@@ -117,7 +117,7 @@ impl AppPaths {
 
     /// App-managed payloads, caches, and staged updates under `%LOCALAPPDATA%\LocalSR`
     /// that the Windows uninstaller removes without deleting user data.
-    #[cfg(any(target_os = "windows", test))]
+    #[cfg(test)]
     pub(crate) fn uninstall_cleanup_paths(&self) -> UninstallCleanup {
         if self.is_portable_copy() {
             return UninstallCleanup::default();
@@ -152,7 +152,7 @@ impl AppPaths {
     }
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(test)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct UninstallCleanup {
     pub recursive_dirs: Vec<PathBuf>,

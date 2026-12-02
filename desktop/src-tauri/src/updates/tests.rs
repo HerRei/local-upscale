@@ -3720,6 +3720,21 @@ fn windows_install_dir_detection_preserves_custom_and_default_locations_and_stri
     );
     assert_eq!(windows_install_dir_from_exe_str("localsr-next.exe"), None);
     assert_eq!(windows_install_dir_from_exe_str(""), None);
+
+    assert_eq!(
+        windows_install_dir_from_exe(Path::new(r"\\?\E:\Apps\My LocalSR\localsr-next.exe")),
+        Some(PathBuf::from(r"E:\Apps\My LocalSR"))
+    );
+    assert_eq!(
+        windows_install_dir_from_exe(Path::new(
+            r"\\?\UNC\fileserver\apps\LocalSR\localsr-next.exe"
+        )),
+        Some(PathBuf::from(r"\\fileserver\apps\LocalSR"))
+    );
+    assert_eq!(
+        windows_install_dir_from_exe(Path::new("localsr-next.exe")),
+        None
+    );
 }
 
 #[test]
@@ -3735,5 +3750,45 @@ fn windows_updater_installer_args_pass_engine_managed_and_unquoted_dir_last() {
     assert_eq!(
         windows_updater_installer_args(None),
         vec!["/LOCALSR_ENGINE_MANAGED=1".to_owned()]
+    );
+    assert_eq!(
+        windows_updater_installer_args_os(Some(Path::new(""))),
+        vec![std::ffi::OsString::from("/LOCALSR_ENGINE_MANAGED=1")]
+    );
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_install_dir_resolves_running_executable_folder_for_updater_args() {
+    let exe = std::env::current_exe().unwrap();
+    let resolved = windows_install_dir().expect("current_exe has an install folder");
+    assert_eq!(Some(resolved.clone()), windows_install_dir_from_exe(&exe));
+    assert!(resolved.is_dir(), "{} should exist", resolved.display());
+    assert!(
+        !resolved.to_string_lossy().starts_with(r"\\?\"),
+        "verbatim prefix should be stripped: {}",
+        resolved.display()
+    );
+    assert!(fs2::available_space(&resolved).unwrap() > 0);
+
+    let args = windows_updater_installer_args_os(Some(&resolved));
+    assert_eq!(args.len(), 2);
+    assert_eq!(args[0], std::ffi::OsStr::new("/LOCALSR_ENGINE_MANAGED=1"));
+    let mut expected_dir_arg = std::ffi::OsString::from("/D=");
+    expected_dir_arg.push(resolved.as_os_str());
+    assert_eq!(args[1], expected_dir_arg);
+
+    // Non-UTF-8 paths fall back to Path::parent().
+    let wide_dir = [u16::from(b'D'), u16::from(b':'), u16::from(b'\\'), 0xD800];
+    let mut wide_exe = wide_dir.to_vec();
+    wide_exe.extend(r"\localsr-next.exe".encode_utf16());
+    let non_utf8_exe = PathBuf::from(
+        <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&wide_exe),
+    );
+    assert_eq!(
+        windows_install_dir_from_exe(&non_utf8_exe),
+        Some(PathBuf::from(
+            <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&wide_dir),
+        ))
     );
 }

@@ -650,11 +650,20 @@ def test_nsis_update_preserves_custom_install_dir_and_uninstall_cleans_appdata_c
     assert 'ReadRegStr $R0 HKLM "${MANUPRODUCTKEY}" ""' in on_init
     assert "StrCmp $R0 $CustomInstallDir" in on_init or "${If} $R0 == $CustomInstallDir" in on_init
 
+    relaunch = template.split("Function BuildAllUsersRelaunchArgs", 1)[1].split("FunctionEnd", 1)[0]
+    assert '${GetOptions} $CMDLINE "/ARGS" $R3' in relaunch
+    assert '${If} $R3 != ""' in relaunch
+
+    on_success = template.split("Function .onInstSuccess", 1)[1].split("FunctionEnd", 1)[0]
+    assert 'StrCpy $R0 ""' in on_success
+
     common = (ROOT / "packaging/windows/common.nsh").read_text(encoding="utf-8")
     assert '${If} $LOCALAPPDATA != ""' in common
     assert 'RMDir /r "$LOCALAPPDATA\\LocalSR\\next\\engines"' in common
     assert 'RMDir /r "$LOCALAPPDATA\\LocalSR\\next\\updates"' in common
     assert 'RMDir /r "$LOCALAPPDATA\\LocalSR\\previews"' in common
+    keep_data = common.split("${Else}", 1)[1]
+    assert 'RMDir /r "$LOCALAPPDATA\\LocalSR"' not in keep_data
 
 
 def test_cuda_overlay_keeps_payload_hook(monkeypatch, tmp_path: Path) -> None:

@@ -703,7 +703,7 @@ fn windows_install_dir_from_exe_str(exe: &str) -> Option<String> {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 fn windows_install_dir_from_exe(exe: &Path) -> Option<PathBuf> {
     if let Some(text) = exe.to_str() {
         return windows_install_dir_from_exe_str(text).map(PathBuf::from);
@@ -3825,7 +3825,7 @@ fn install_package(
                 .map_err(|e| invalid(e.to_string()));
             // Reached only when the installer could not be started.
             let _ = fs::remove_file(state.paths.next_root.join(PENDING_INSTALL));
-            return handed_over;
+            handed_over
         }
         #[cfg(not(windows))]
         {
