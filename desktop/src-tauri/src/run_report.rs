@@ -1226,10 +1226,14 @@ mod tests {
 
     #[test]
     fn an_output_folder_is_used_only_by_the_start_of_its_own_launch_and_only_once() {
+        let root = tempfile::tempdir().unwrap();
+        let results = root.path().join("results");
+        let other = root.path().join("other");
+        let third = root.path().join("third");
         let outputs = RunOutputs::default();
-        outputs.register("L1", &source("a", Some("/a")), Path::new("/results"));
-        outputs.register("L1", &source("b", Some("/b")), Path::new("/other"));
-        outputs.register("L2", &source("c", Some("/c")), Path::new("/third"));
+        outputs.register("L1", &source("a", Some("/a")), &results);
+        outputs.register("L1", &source("b", Some("/b")), &other);
+        outputs.register("L2", &source("c", Some("/c")), &third);
         // The launch's own start: its files get their folders; a file of another launch
         // gets nothing, and that launch keeps its folder for its own start.
         let taken = outputs.take(
@@ -1238,32 +1242,32 @@ mod tests {
         );
         assert_eq!(
             taken,
-            HashMap::from([
-                ("/a".to_owned(), PathBuf::from("/results")),
-                ("/b".to_owned(), PathBuf::from("/other")),
-            ])
+            HashMap::from([("/a".to_owned(), results), ("/b".to_owned(), other)])
         );
         assert_eq!(
             outputs.take(
                 &["L1".into(), "L2".into()],
                 &["/a".into(), "/b".into(), "/c".into()]
             ),
-            HashMap::from([("/c".to_owned(), PathBuf::from("/third"))])
+            HashMap::from([("/c".to_owned(), third)])
         );
     }
 
     #[test]
     fn two_launches_naming_one_photo_keep_their_own_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let folder_a = root.path().join("folder-a");
+        let folder_b = root.path().join("folder-b");
         let outputs = RunOutputs::default();
-        outputs.register("A", &source("a", Some("/a")), Path::new("/folder-a"));
-        outputs.register("B", &source("a", Some("/a")), Path::new("/folder-b"));
+        outputs.register("A", &source("a", Some("/a")), &folder_a);
+        outputs.register("B", &source("a", Some("/a")), &folder_b);
         assert_eq!(
             outputs.take(&["A".into()], &["/a".into()]),
-            HashMap::from([("/a".to_owned(), PathBuf::from("/folder-a"))])
+            HashMap::from([("/a".to_owned(), folder_a)])
         );
         assert_eq!(
             outputs.take(&["B".into()], &["/a".into()]),
-            HashMap::from([("/a".to_owned(), PathBuf::from("/folder-b"))])
+            HashMap::from([("/a".to_owned(), folder_b)])
         );
     }
 
@@ -1298,8 +1302,10 @@ mod tests {
 
     #[test]
     fn a_start_by_hand_drops_the_folder_a_launch_asked_for() {
+        let root = tempfile::tempdir().unwrap();
+        let results = root.path().join("results");
         let outputs = RunOutputs::default();
-        outputs.register("L1", &source("a", Some("/a")), Path::new("/results"));
+        outputs.register("L1", &source("a", Some("/a")), &results);
         assert!(outputs.take(&[], &["/a".into()]).is_empty());
         // The launch's own start comes too late: the folder is gone.
         assert!(outputs.take(&["L1".into()], &["/a".into()]).is_empty());
@@ -1307,9 +1313,11 @@ mod tests {
 
     #[test]
     fn removing_the_media_drops_the_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let results = root.path().join("results");
         let outputs = RunOutputs::default();
-        outputs.register("L1", &source("a", Some("/a")), Path::new("/results"));
-        outputs.register("L1", &source("b", Some("/b")), Path::new("/results"));
+        outputs.register("L1", &source("a", Some("/a")), &results);
+        outputs.register("L1", &source("b", Some("/b")), &results);
         outputs.forget("/a");
         assert_eq!(
             outputs
@@ -1317,7 +1325,7 @@ mod tests {
                 .len(),
             1
         );
-        outputs.register("L1", &source("a", Some("/a")), Path::new("/results"));
+        outputs.register("L1", &source("a", Some("/a")), &results);
         outputs.clear();
         assert!(outputs.take(&["L1".into()], &["/a".into()]).is_empty());
     }

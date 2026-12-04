@@ -4755,8 +4755,10 @@ fn edit_placement_overrides_are_gated_by_engine_feature() {
         .next_queued_job()
         .unwrap()
         .unwrap();
+    let request: serde_json::Value = serde_json::from_str(&edited.request_json).unwrap();
+    let output_path = request["data"]["output_path"].as_str().unwrap();
     assert!(
-        edited.request_json.contains(folder.to_str().unwrap()),
+        Path::new(output_path).starts_with(&folder),
         "{}",
         edited.request_json
     );

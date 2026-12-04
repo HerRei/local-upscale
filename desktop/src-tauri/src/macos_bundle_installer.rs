@@ -1602,6 +1602,11 @@ fn verify_exact_executable_version(
     Ok(())
 }
 
+fn is_app_translocation_path(path: &Path) -> bool {
+    path.components()
+        .any(|c| matches!(c, std::path::Component::Normal(name) if name == "AppTranslocation"))
+}
+
 /// Locate the `.app` bundle directory containing `current_exe`, refusing symlinks and macOS
 /// App Translocation paths.
 pub fn running_macos_app_bundle(current_exe: &Path) -> AppResult<PathBuf> {
@@ -1635,7 +1640,7 @@ pub fn running_macos_app_bundle(current_exe: &Path) -> AppResult<PathBuf> {
     if is_reparse_or_symlink(bundle) || !fs::symlink_metadata(bundle)?.file_type().is_dir() {
         return Err(invalid("Running .app bundle is a link or not a directory"));
     }
-    if bundle.to_string_lossy().contains("/AppTranslocation/") {
+    if is_app_translocation_path(bundle) {
         return Err(invalid(
             "App Translocation bundle cannot be updated in place via delta swap",
         ));
@@ -2717,10 +2722,7 @@ pub(crate) fn swap_macos_app_bundle_with(
             "Installed .app bundle is a link or not a directory",
         )));
     }
-    if current_bundle
-        .to_string_lossy()
-        .contains("/AppTranslocation/")
-    {
+    if is_app_translocation_path(current_bundle) {
         return Err(rb(invalid("Refused to swap an App Translocation bundle")));
     }
     let parent = current_bundle

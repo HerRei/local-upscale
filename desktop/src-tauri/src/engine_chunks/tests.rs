@@ -69,7 +69,7 @@ fn write_engine_fixture(
         "schema_version": 1,
         "engine_id": engine_id,
         "version": version,
-        "os": "linux",
+        "os": std::env::consts::OS,
         "arch": "x86_64",
         "backend": "CPU",
         "protocol_version": PROTOCOL_VERSION,

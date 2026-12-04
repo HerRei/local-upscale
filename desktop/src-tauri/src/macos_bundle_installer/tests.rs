@@ -260,6 +260,7 @@ fn symlink_validation_accepts_internal_relative_and_rejects_escapes_and_engine_l
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn build_and_verify_app_bundle_chunk_store_round_trip_and_tamper_rejection() {
     let dir = TempDir::new().unwrap();
@@ -328,6 +329,7 @@ fn build_and_verify_app_bundle_chunk_store_round_trip_and_tamper_rejection() {
     .is_err());
 }
 
+#[cfg(unix)]
 #[test]
 fn parse_and_verify_rejects_mismatched_contract_and_case_aliases() {
     let dir = TempDir::new().unwrap();
@@ -463,6 +465,7 @@ fn running_bundle_and_parent_writability_checks() {
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn end_to_end_http_range_delta_bundle_download_and_server_200_fallback() {
     use axum::{
@@ -1034,6 +1037,7 @@ fn symlink_graph_validation_rejects_chained_escape_and_cycles() {
     assert!(validate_bundle_symlink_graph(&valid_framework).is_ok());
 }
 
+#[cfg(unix)]
 #[test]
 fn verify_app_bundle_chunk_store_rejects_archive_mismatch_even_with_matching_archive_hash() {
     let dir = TempDir::new().unwrap();

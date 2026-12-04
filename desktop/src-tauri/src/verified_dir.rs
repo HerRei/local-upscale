@@ -1901,10 +1901,13 @@ mod tests {
             .claim_and_consume_private_file("req.json", ".req.claimed")
             .unwrap();
         assert!(!req_path.exists());
+        #[cfg(unix)]
         assert!(!root.path().join(".req.claimed").exists());
         let mut text = String::new();
         std::io::Read::read_to_string(&mut f, &mut text).unwrap();
         assert_eq!(text, "{\"ok\":true}");
+        drop(f);
+        assert!(!root.path().join(".req.claimed").exists());
         assert!(dir
             .claim_and_consume_private_file("req.json", ".req2.claimed")
             .is_err());
