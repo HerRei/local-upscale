@@ -1413,9 +1413,11 @@ mod tests {
         #[test]
         fn a_result_file_goes_only_beside_the_run_file_or_in_the_temporary_folder() {
             let folder = tempfile::tempdir().unwrap();
-            // The run file's folder does not count as temporary here; `/tmp` does.
+            let temp_root = tempfile::tempdir().unwrap();
+            // The run file's folder does not count as temporary here; only `temp_root` does
+            // (a dedicated folder avoids colliding with `/tmp` on Linux, where `tempdir()` lives).
             let mut policy = trusted();
-            policy.temp = vec![PathBuf::from("/tmp")];
+            policy.temp = vec![temp_root.path().to_path_buf()];
             let result_of = |value: &str| {
                 let run = trusted_run(
                     folder.path(),
@@ -1432,15 +1434,21 @@ mod tests {
                 result_of("p.localsr-result.json").as_deref(),
                 Some(beside.to_string_lossy().as_ref())
             );
+            let inside_temp = temp_root.path().join("LocalSR-1/p.localsr-result.json");
+            let inside_temp_str = inside_temp.to_string_lossy().into_owned();
             assert_eq!(
-                result_of("/tmp/LocalSR-1/p.localsr-result.json").as_deref(),
-                Some("/tmp/LocalSR-1/p.localsr-result.json")
+                result_of(&inside_temp_str).as_deref(),
+                Some(inside_temp_str.as_str())
+            );
+            let escaped_temp = format!(
+                "{}/../Users/me/p.localsr-result.json",
+                temp_root.path().to_string_lossy()
             );
             for refused in [
                 "/Users/me/Documents/p.localsr-result.json",
                 "../p.localsr-result.json",
                 "sub/p.localsr-result.json",
-                "/tmp/../Users/me/p.localsr-result.json",
+                escaped_temp.as_str(),
             ] {
                 assert_eq!(result_of(refused), None, "{refused}");
             }

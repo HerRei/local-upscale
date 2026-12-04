@@ -1110,7 +1110,7 @@ mod win {
     const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0000_0020;
     const FILE_NON_DIRECTORY_FILE: u32 = 0x0000_0040;
     const FILE_OPEN_REPARSE_POINT_OPT: u32 = 0x0020_0000;
-    const FILE_DISPOSITION_INFO: u32 = 4;
+    const FILE_DISPOSITION_INFO: i32 = 4;
     const FILE_RENAME_INFORMATION: u32 = 10;
     const FILE_NAMES_INFORMATION: u32 = 12;
     const STATUS_OBJECT_NAME_NOT_FOUND: i32 = -1_073_741_772;
@@ -1183,8 +1183,8 @@ mod win {
         ) -> i32;
         fn SetFileInformationByHandle(
             h_file: *mut core::ffi::c_void,
-            file_information_class: u32,
-            lp_file_information: *mut core::ffi::c_void,
+            file_information_class: i32,
+            lp_file_information: *const core::ffi::c_void,
             dw_buffer_size: u32,
         ) -> i32;
         fn GetFinalPathNameByHandleW(
@@ -1380,12 +1380,12 @@ mod win {
     }
 
     fn set_delete_on_close(file: &File) -> io::Result<()> {
-        let mut delete_flag: u8 = 1;
+        let delete_flag: u8 = 1;
         if unsafe {
             SetFileInformationByHandle(
                 file.as_raw_handle(),
                 FILE_DISPOSITION_INFO,
-                (&mut delete_flag as *mut u8).cast(),
+                (&delete_flag as *const u8).cast(),
                 1,
             )
         } == 0

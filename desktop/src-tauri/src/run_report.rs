@@ -1613,9 +1613,12 @@ mod tests {
             assert!(err.contains("output folder"), "{err}");
 
             // Replacing the approved photo in place is also detected via FileIdentity.
+            // Create the replacement before renaming so Linux filesystems cannot immediately
+            // reuse the unlinked file's inode.
             let canon_a = canonical(&launch.photo);
-            fs::remove_file(&launch.photo).unwrap();
-            fs::write(&launch.photo, b"replaced").unwrap();
+            let replacement = launch.root.join("photo_replacement.tif");
+            fs::write(&replacement, b"replaced").unwrap();
+            fs::rename(&replacement, &launch.photo).unwrap();
             let err2 = launch
                 .state
                 .run_outputs
