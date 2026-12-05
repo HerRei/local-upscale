@@ -333,6 +333,13 @@ final class CoreLogicTests: XCTestCase {
     func testUIFormatting() {
         XCTAssertEqual(ModelKey.best.displayName, "Best")
         XCTAssertEqual(ModelKey.fast.displayName, "Fast")
+        XCTAssertEqual(ModelKey.anime.displayName, "Anime")
+        XCTAssertEqual(ModelVariant.photoM.halo, 28)
+        XCTAssertEqual(ModelVariant.photoS.halo, 20)
+        XCTAssertEqual(ModelVariant.photoXS.halo, 20)
+        XCTAssertEqual(ModelVariant.animeS.halo, 20)
+        XCTAssertEqual(ModelKey.anime.isSpecialized, true)
+        XCTAssertEqual(ModelKey.best.isSpecialized, false)
         XCTAssertEqual(ComputeUnit.npu.displayName, "NPU")
         XCTAssertEqual(ComputeUnit.gpu.displayName, "GPU")
         XCTAssertEqual(ComputeUnit.cpu.displayName, "CPU")
@@ -344,6 +351,43 @@ final class CoreLogicTests: XCTestCase {
         XCTAssertEqual(UIFormatting.formatETA(45.2), "45 s remaining")
         XCTAssertEqual(UIFormatting.formatETA(125.0), "2 min 5 s remaining")
         XCTAssertEqual(UIFormatting.formatETA(120.0), "2 min remaining")
+    }
+
+    func testPerformanceTierClassificationAndBestSelection() {
+        // Fast NPU (A15+/M1 Pro class: Photo S ~24 ms/tile, Photo M ~68 ms/tile).
+        XCTAssertEqual(DevicePerformanceTier.classify(unit: .npu, tileMs: 24.0, variant: .photoS), .high)
+        XCTAssertEqual(DevicePerformanceTier.classify(unit: .npu, tileMs: 68.0, variant: .photoM), .high)
+        // Standard tier (A14 / flagship Android GPU: Photo S ~60 ms/tile).
+        XCTAssertEqual(DevicePerformanceTier.classify(unit: .gpu, tileMs: 60.0, variant: .photoS), .standard)
+        // Compact tier (A13 / mid-range GPU / CPU-only).
+        XCTAssertEqual(DevicePerformanceTier.classify(unit: .npu, tileMs: 140.0, variant: .photoS), .compact)
+        XCTAssertEqual(DevicePerformanceTier.classify(unit: .cpu, tileMs: 12.0, variant: .photoS), .compact)
+
+        // Best automatically picks Photo M on High devices and Photo S on Standard/Compact (unless overridden).
+        XCTAssertEqual(ModelKey.best.resolvedVariant(for: .high), .photoM)
+        XCTAssertEqual(ModelKey.best.resolvedVariant(for: .standard), .photoS)
+        XCTAssertEqual(ModelKey.best.resolvedVariant(for: .compact), .photoS)
+        XCTAssertEqual(ModelKey.best.resolvedVariant(for: .compact, preferPhotoM: true), .photoM)
+        XCTAssertEqual(ModelKey.fast.resolvedVariant(for: .high), .photoXS)
+        XCTAssertEqual(ModelKey.anime.resolvedVariant(for: .compact), .animeS)
+
+        // Measured Best selection from verdicts.
+        let fastS = DeviceVerdict(unit: .npu, reason: "ok", tileMs: 24.0, variant: .photoS)
+        let slowS = DeviceVerdict(unit: .gpu, reason: "ok", tileMs: 80.0, variant: .photoS)
+        let fastM = DeviceVerdict(unit: .npu, reason: "ok", tileMs: 68.0, variant: .photoM)
+        let cpuM = DeviceVerdict(unit: .cpu, reason: "cpu", tileMs: 900.0, variant: .photoM)
+        XCTAssertEqual(DevicePerformanceTier.chooseBestVariant(photoS: nil, photoM: fastM), .photoM)
+        XCTAssertEqual(DevicePerformanceTier.chooseBestVariant(photoS: fastS, photoM: nil), .photoM)
+        XCTAssertEqual(DevicePerformanceTier.chooseBestVariant(photoS: fastS, photoM: cpuM), .photoS)
+        XCTAssertEqual(DevicePerformanceTier.chooseBestVariant(photoS: slowS, photoM: nil), .photoS)
+        XCTAssertEqual(DevicePerformanceTier.chooseBestVariant(photoS: slowS, photoM: nil, preferPhotoM: true), .photoM)
+
+        // Apple hardware pre-probe estimates.
+        XCTAssertEqual(DevicePerformanceTier.estimateFromAppleModel("iPhone18,1", physicalMemoryBytes: Int64(12_000_000_000)), .high)
+        XCTAssertEqual(DevicePerformanceTier.estimateFromAppleModel("iPhone14,2", physicalMemoryBytes: Int64(6_000_000_000)), .high)
+        XCTAssertEqual(DevicePerformanceTier.estimateFromAppleModel("iPhone13,2", physicalMemoryBytes: Int64(4_000_000_000)), .standard)
+        XCTAssertEqual(DevicePerformanceTier.estimateFromAppleModel("iPhone12,3", physicalMemoryBytes: Int64(4_000_000_000)), .compact)
+        XCTAssertEqual(DevicePerformanceTier.estimateFromAppleModel("simulator-iPhone18,1", physicalMemoryBytes: Int64(16_000_000_000)), .compact)
     }
 
     func testScaleFactorTextAndNote() {

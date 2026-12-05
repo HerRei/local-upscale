@@ -22,6 +22,7 @@ import kotlinx.coroutines.runBlocking
 import local.srcore.ComputeUnit
 import local.srcore.DeviceVerdict
 import local.srcore.ModelKey
+import local.srcore.ModelVariant
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -116,20 +117,21 @@ class UpscaleInstrumentedTest {
     @Test
     fun deviceCheckBothModels() = runBlocking<Unit> {
         val checker = DeviceChecker(ctx)
-        for (model in listOf(ModelKey.fast, ModelKey.best)) {
-            checker.forget(model)
-            val report = checker.run(model)
-            log("DEVICE CHECK ${model.rawValue}: unit=${report.verdict.unit.rawValue} reason=\"${report.verdict.reason}\"")
+        for (variant in listOf(ModelVariant.photoXS, ModelVariant.photoS, ModelVariant.photoM, ModelVariant.animeS)) {
+            checker.forget(variant)
+            val report = checker.run(variant)
+            log("DEVICE CHECK ${variant.rawValue}: unit=${report.verdict.unit.rawValue} tileMs=${report.verdict.tileMs} reason=\"${report.verdict.reason}\"")
             for (l in report.lines) log("  $l")
             assertTrue("CPU must at least pass validation: ${report}", !report.verdict.reason.contains("did not pass validation"))
             assertTrue(report.lines.any { it.startsWith("CPU: load") })
             assertTrue("NPU line missing", report.lines.any { it.startsWith("NPU:") })
             assertTrue("GPU line missing", report.lines.any { it.startsWith("GPU:") })
             // The cache round-trips
-            checker.store(model, report.verdict)
-            val cached = checker.cached(model)
+            checker.store(variant, report.verdict)
+            val cached = checker.cached(variant)
             assertNotNull(cached); assertEquals(report.verdict.unit, cached!!.unit); assertEquals(report.verdict.reason, cached.reason)
-            checker.forget(model)
+            assertEquals(variant, cached.variant)
+            checker.forget(variant)
         }
     }
 
@@ -189,14 +191,18 @@ class UpscaleInstrumentedTest {
         val upscaler = newUpscaler()
         val input = makeInput("synthetic_1000x750.jpg", 1000, 750)
         val original = BitmapFactory.decodeFile(input.path)
-        for (model in listOf(ModelKey.fast, ModelKey.best)) {
+        for (model in listOf(ModelKey.fast, ModelKey.best, ModelKey.anime)) {
             val verdict = upscaler.prepare(model)
-            log("E2E ${model.rawValue}: verdict ${verdict.unit.rawValue} (${verdict.reason})")
+            val variant = verdict.variant ?: model.defaultVariant
+            log("E2E ${model.rawValue} (${variant.rawValue}): verdict ${verdict.unit.rawValue} (${verdict.reason})")
+            if (model == ModelKey.best && verdict.unit == ComputeUnit.cpu) {
+                assertEquals("CPU-only device should pick Photo S for Best", ModelVariant.photoS, variant)
+            }
             val fractions = ArrayList<Double>()
             val t0 = System.nanoTime()
             val res = upscaler.upscale("file://${input.absolutePath}", model, false) { fractions.add(it) }
             val ms = (System.nanoTime() - t0) / 1e6
-            val tiles = TilePipeline.tileCount(1000, 750) // 3 x 3 core tiles
+            val tiles = TilePipeline.tileCount(1000, 750, halo = variant.halo)
             log("E2E ${model.rawValue}: ${res.width}x${res.height} on ${res.unit.rawValue} in %.1f s (%.0f ms/tile incl. decode/stitch/encode), result in ${res.outputPath}".format(ms / 1000, ms / tiles))
             log("E2E ${model.rawValue}: output ${File(res.outputPath).length() / 1024} KB, preview ${File(res.previewPath).length() / 1024} KB, progress steps ${fractions.size}")
             checkOutput(input, res, 4000, 3000)

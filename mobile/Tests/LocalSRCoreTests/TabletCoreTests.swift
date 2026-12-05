@@ -326,10 +326,10 @@ final class TabletCoreTests: XCTestCase {
         let notice = try String(contentsOf: url.appendingPathComponent("Models/NOTICE.txt"), encoding: .utf8)
         let phone = ModelNotice.withoutTabletModels(notice)
         XCTAssertTrue(phone.count < notice.count)
-        for kept in ["(localsr_photo_pulse48_v1_x4)", "(localsr_photo_span28_v1_x4)", "MIT License", "(IBMPlexSansVar-Roman)", "SIL OPEN FONT LICENSE"] {
+        for kept in ["(localsr-models)", "CC BY 4.0", "MIT License", "(IBMPlexSansVar-Roman)", "SIL OPEN FONT LICENSE"] {
             XCTAssertTrue(phone.contains(kept), "\(kept) missing")
         }
-        for dropped in ["Tablet models", "(nomos_realplksr)", "(fbcnn)", "(anime_esrgan)", "(span48)", "(apache-2.0)", "END OF TERMS AND CONDITIONS"] {
+        for dropped in ["Tablet models", "(localsr_photo_pulse48_v1_x4)", "(localsr_photo_span28_v1_x4)", "(nomos_realplksr)", "(fbcnn)", "(anime_esrgan)", "(span48)", "(apache-2.0)", "END OF TERMS AND CONDITIONS"] {
             XCTAssertFalse(phone.contains(dropped), "\(dropped) still there")
         }
         XCTAssertEqual(ModelNotice.withoutTabletModels("Only\n====\n\ntext"), "Only\n====\n\ntext")

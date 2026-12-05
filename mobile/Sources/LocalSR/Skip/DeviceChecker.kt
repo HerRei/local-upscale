@@ -16,6 +16,7 @@ import local.srcore.DeviceCheck
 import local.srcore.DeviceMeasurement
 import local.srcore.DeviceVerdict
 import local.srcore.ModelKey
+import local.srcore.ModelVariant
 import local.srcore.TilePlanner
 
 /** What the device check measured, for logs and the About screen. */
@@ -36,14 +37,16 @@ class DeviceChecker(private val context: Context, private val gpuTimeoutMs: Long
     val guard: UnitGuard = UnitGuard.shared(context)
     private val build: String by lazy { appBuild() }
 
-    fun cacheKey(model: ModelKey): String {
+    fun cacheKey(model: ModelKey): String = cacheKey(model.defaultVariant)
+
+    fun cacheKey(variant: ModelVariant): String {
         val soc = if (Build.VERSION.SDK_INT >= 31) "${Build.SOC_MANUFACTURER} ${Build.SOC_MODEL}" else Build.HARDWARE
         val os = "Android ${Build.VERSION.RELEASE} (${Build.VERSION.SDK_INT}) ${Build.FINGERPRINT.hashCode()}"
-        return DeviceCheck.cacheKey(
+        return "v2:" + DeviceCheck.cacheKey(
             deviceModel = "${Build.MANUFACTURER} ${Build.MODEL} $soc",
             osVersion = os,
             appBuild = build,
-            modelKey = model,
+            variant = variant,
         )
     }
 
@@ -54,33 +57,53 @@ class DeviceChecker(private val context: Context, private val gpuTimeoutMs: Long
         "0"
     }
 
-    fun cached(model: ModelKey): DeviceVerdict? {
-        val raw = prefs.getString(cacheKey(model), null) ?: return null
+    fun cached(model: ModelKey): DeviceVerdict? = cached(model.defaultVariant)
+
+    fun cached(variant: ModelVariant): DeviceVerdict? {
+        val raw = prefs.getString(cacheKey(variant), null) ?: return null
         if (raw.contains("its output did not pass validation")) return null
-        val bar = raw.indexOf('|')
-        if (bar < 0) return null
-        val unit = ComputeUnit.init(rawValue = raw.substring(0, bar)) ?: return null
+        val parts = raw.split('|', limit = 3)
+        if (parts.size < 2) return null
+        val unit = ComputeUnit.init(rawValue = parts[0]) ?: return null
         // The unit took the app down (or hung) since this verdict was stored: measure again without it.
-        if (unit != ComputeUnit.cpu && failedUnits(model).contains(unit)) return null
-        return DeviceVerdict(unit = unit, reason = raw.substring(bar + 1))
+        if (unit != ComputeUnit.cpu && failedUnits(variant).contains(unit)) return null
+        val tileMs: Double?
+        val reason: String
+        if (parts.size == 3 && (parts[1].isEmpty() || parts[1].toDoubleOrNull() != null)) {
+            tileMs = parts[1].toDoubleOrNull()
+            reason = parts[2]
+        } else {
+            tileMs = null
+            reason = raw.substring(raw.indexOf('|') + 1)
+        }
+        return DeviceVerdict(unit = unit, reason = reason, tileMs = tileMs, variant = variant)
     }
 
-    /** NPU/GPU units that crashed or hung the app for [model] on this device, OS and app build. */
-    fun failedUnits(model: ModelKey): Set<ComputeUnit> =
-        guard.failedUnits(cacheKey(model)).mapNotNull { ComputeUnit.init(rawValue = it) }.toSet()
+    /** NPU/GPU units that crashed or hung the app for [variant] on this device, OS and app build. */
+    fun failedUnits(model: ModelKey): Set<ComputeUnit> = failedUnits(model.defaultVariant)
 
-    /** Records that [unit] hung for [model]: the check skips it from now on (until the cache key changes). */
-    fun markFailed(model: ModelKey, unit: ComputeUnit, why: String) {
-        Log.w(TAG, "${unit.rawValue} $why for ${model.rawValue}; not using it again for this model")
-        guard.markFailed(cacheKey(model), unit.rawValue)
+    fun failedUnits(variant: ModelVariant): Set<ComputeUnit> =
+        guard.failedUnits(cacheKey(variant)).mapNotNull { ComputeUnit.init(rawValue = it) }.toSet()
+
+    /** Records that [unit] hung for [variant]: the check skips it from now on (until the cache key changes). */
+    fun markFailed(model: ModelKey, unit: ComputeUnit, why: String) = markFailed(model.defaultVariant, unit, why)
+
+    fun markFailed(variant: ModelVariant, unit: ComputeUnit, why: String) {
+        Log.w(TAG, "${unit.rawValue} $why for ${variant.rawValue}; not using it again for this model")
+        guard.markFailed(cacheKey(variant), unit.rawValue)
     }
 
-    fun store(model: ModelKey, verdict: DeviceVerdict) {
-        prefs.edit().putString(cacheKey(model), "${verdict.unit.rawValue}|${verdict.reason}").apply()
+    fun store(model: ModelKey, verdict: DeviceVerdict) = store(verdict.variant ?: model.defaultVariant, verdict)
+
+    fun store(variant: ModelVariant, verdict: DeviceVerdict) {
+        val msStr = verdict.tileMs?.let { "%.2f".format(java.util.Locale.US, it) } ?: ""
+        prefs.edit().putString(cacheKey(variant), "${verdict.unit.rawValue}|$msStr|${verdict.reason}").apply()
     }
 
-    fun forget(model: ModelKey) {
-        prefs.edit().remove(cacheKey(model)).apply()
+    fun forget(model: ModelKey) = forget(model.defaultVariant)
+
+    fun forget(variant: ModelVariant) {
+        prefs.edit().remove(cacheKey(variant)).apply()
     }
 
     /** Loads the bundled probe tile (384x384) as NHWC floats. */
@@ -100,7 +123,7 @@ class DeviceChecker(private val context: Context, private val gpuTimeoutMs: Long
     private class Run(val engineMs: Double, val loadMs: Double, val output: FloatArray)
 
     /** Loads [unit], warms up, then times [timedRuns] runs (median). Returns the last timed output. */
-    private fun runUnit(model: ModelKey, unit: ComputeUnit, input: FloatArray, timedRuns: Int, engine: LiteRtEngine = LiteRtEngine.load(context, model, unit)): Run {
+    private fun runUnit(variant: ModelVariant, unit: ComputeUnit, input: FloatArray, timedRuns: Int, engine: LiteRtEngine = LiteRtEngine.load(context, variant, unit)): Run {
         try {
             engine.invoke(input) // warm-up (GPU compiles shaders, XNNPACK packs weights)
             val times = ArrayList<Double>()
@@ -144,14 +167,16 @@ class DeviceChecker(private val context: Context, private val gpuTimeoutMs: Long
     private fun describe(name: String, m: DeviceMeasurement): String =
         "$name: load %.0f ms, %.1f ms/tile, PSNR vs CPU (4x box-downsampled) %.1f dB, downsample vs input %.1f dB, nan=%s constant=%s".format(m.loadMs, m.tileMs, m.psnrVsCPU, m.psnrDownsampleVsInput, m.hasNaN, m.isConstant)
 
+    suspend fun run(model: ModelKey): DeviceCheckReport = run(model.defaultVariant)
+
     /**
-     * Runs the full check for [model]. Blocking work happens on Dispatchers.Default. Does not touch the cache
+     * Runs the full check for [variant]. Blocking work happens on Dispatchers.Default. Does not touch the cache
      * (the caller stores the verdict if [DeviceCheckReport.cacheable]).
      */
-    suspend fun run(model: ModelKey): DeviceCheckReport = withContext(Dispatchers.Default) {
+    suspend fun run(variant: ModelVariant): DeviceCheckReport = withContext(Dispatchers.Default) {
         val lines = ArrayList<String>()
-        val key = cacheKey(model)
-        val failed = failedUnits(model)
+        val key = cacheKey(variant)
+        val failed = failedUnits(variant)
         val input = try { probeInput() } catch (e: OutOfMemoryError) {
             throw UpscaleException("Device check failed: not enough memory", e)
         }
@@ -161,7 +186,7 @@ class DeviceChecker(private val context: Context, private val gpuTimeoutMs: Long
         var reference: FloatArray? = null
         var cpuFailure: String? = null
         try {
-            val r = runUnit(model, ComputeUnit.cpu, input, timedRuns = 1)
+            val r = runUnit(variant, ComputeUnit.cpu, input, timedRuns = 1)
             cpuMeasure = measure(r, null, input)
             reference = PixelKernels.downsample4x(r.output, PixelKernels.TILE_OUT, PixelKernels.TILE_OUT)
             lines.add(describe("CPU", cpuMeasure))
@@ -179,9 +204,9 @@ class DeviceChecker(private val context: Context, private val gpuTimeoutMs: Long
             lines.add("NPU: skipped (it crashed or hung the app before)")
         } else if (reference != null) {
             try {
-                val loaded = withLoadWatchdog(WATCHDOG_MS, key, ComputeUnit.npu, onDiscard = { it.close() }) { LiteRtEngine.load(context, model, ComputeUnit.npu) }
+                val loaded = withLoadWatchdog(WATCHDOG_MS, key, ComputeUnit.npu, onDiscard = { it.close() }) { LiteRtEngine.load(context, variant, ComputeUnit.npu) }
                 val r = loaded?.let { engine ->
-                    withLoadWatchdog(gpuTimeoutMs, key, ComputeUnit.npu) { runUnit(model, ComputeUnit.npu, input, timedRuns = 3, engine = engine) }
+                    withLoadWatchdog(gpuTimeoutMs, key, ComputeUnit.npu) { runUnit(variant, ComputeUnit.npu, input, timedRuns = 3, engine = engine) }
                         ?: throw UpscaleException("warm-up + timing exceeded $gpuTimeoutMs ms")
                 }
                 if (r == null) {
@@ -207,7 +232,7 @@ class DeviceChecker(private val context: Context, private val gpuTimeoutMs: Long
             lines.add("GPU: skipped (it crashed or hung the app before)")
         } else if (reference != null) {
             try {
-                val r = withLoadWatchdog(gpuTimeoutMs, key, ComputeUnit.gpu) { runUnit(model, ComputeUnit.gpu, input, timedRuns = 3) }
+                val r = withLoadWatchdog(gpuTimeoutMs, key, ComputeUnit.gpu) { runUnit(variant, ComputeUnit.gpu, input, timedRuns = 3) }
                 if (r == null) {
                     lines.add("GPU: load + warm-up + timing exceeded $gpuTimeoutMs ms (treated as failed)")
                 } else {
@@ -224,16 +249,16 @@ class DeviceChecker(private val context: Context, private val gpuTimeoutMs: Long
         }
         currentCoroutineContext().ensureActive()
 
-        var verdict = DeviceCheck.decide(cpu = cpuMeasure, gpu = gpuMeasure, npu = npuMeasure)
+        var verdict = DeviceCheck.decide(cpu = cpuMeasure, gpu = gpuMeasure, npu = npuMeasure)?.withVariant(variant)
             ?: throw UpscaleException(if (cpuFailure == "not enough memory") "Device check failed: not enough memory" else "This device produced invalid output; upscaling is disabled.")
         // An accelerator that passes but is not faster than the CPU is pointless (software GL on an emulator, a slow iGPU).
         val cpuOk = passes(cpuMeasure)
         val chosen = when (verdict.unit) { ComputeUnit.npu -> npuMeasure; ComputeUnit.gpu -> gpuMeasure; ComputeUnit.cpu -> null }
         if (cpuOk && chosen != null && chosen.tileMs >= cpuMeasure!!.tileMs) {
-            verdict = DeviceVerdict(unit = ComputeUnit.cpu, reason = "${verdict.unit.rawValue.uppercase()} passed but is not faster than the CPU (%.0f vs %.0f ms/tile); using CPU.".format(chosen.tileMs, cpuMeasure.tileMs))
+            verdict = DeviceVerdict(unit = ComputeUnit.cpu, reason = "${verdict.unit.rawValue.uppercase()} passed but is not faster than the CPU (%.0f vs %.0f ms/tile); using CPU.".format(chosen.tileMs, cpuMeasure.tileMs), tileMs = cpuMeasure.tileMs, variant = variant)
         }
         val report = DeviceCheckReport(verdict, lines, cacheable)
-        Log.i(TAG, "device check for ${model.rawValue}: $report")
+        Log.i(TAG, "device check for ${variant.rawValue}: $report")
         report
     }
 

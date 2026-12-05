@@ -23,11 +23,13 @@ public enum AppleResources {
             let url = URL(fileURLWithPath: env, isDirectory: true)
             dirs.append(url)
             dirs.append(url.appendingPathComponent("ios", isDirectory: true))
+            dirs.append(url.appendingPathComponent("ios-candidates", isDirectory: true))
         }
         if let root = Bundle.main.resourceURL {
             dirs.append(root)
             dirs.append(root.appendingPathComponent("Models", isDirectory: true))
             dirs.append(root.appendingPathComponent("Models/ios", isDirectory: true))
+            dirs.append(root.appendingPathComponent("ios-candidates", isDirectory: true))
         }
         #if DEBUG || os(macOS)
         // .../mobile/Sources/LocalSR/Apple/AppleResources.swift -> .../mobile/Models
@@ -35,6 +37,7 @@ public enum AppleResources {
         for _ in 0..<4 { url.deleteLastPathComponent() }
         dirs.append(url.appendingPathComponent("Models", isDirectory: true))
         dirs.append(url.appendingPathComponent("Models/ios", isDirectory: true))
+        dirs.append(url.appendingPathComponent("Models/ios-candidates", isDirectory: true))
         #endif
         return dirs
     }
@@ -48,7 +51,11 @@ public enum AppleResources {
     }
 
     public static func modelURL(_ model: ModelKey) throws -> URL {
-        try find(model.fileName + ".mlmodelc")
+        try variantURL(model.defaultVariant)
+    }
+
+    public static func variantURL(_ variant: ModelVariant) throws -> URL {
+        try find(variant.fileName + ".mlmodelc")
     }
 
     /// Whether the app bundle carries the tablet models (only an iPad build does; v1 is iPhone-only).
