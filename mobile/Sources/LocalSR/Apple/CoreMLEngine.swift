@@ -31,6 +31,7 @@ public final class CoreMLEngine: SREngine, @unchecked Sendable {
     }
 
     public private(set) var loadedModel: ModelKey?
+    public private(set) var loadedVariant: ModelVariant?
     public private(set) var loadedUnit: ComputeUnit?
     public private(set) var loadedTabletModel: TabletModelID?
     private var model: MLModel?
@@ -92,23 +93,32 @@ public final class CoreMLEngine: SREngine, @unchecked Sendable {
     }
 
     public func load(model key: ModelKey, unit: ComputeUnit) throws {
-        precondition(modelWindow == Self.window && modelOutputSize == Self.outputSize)
-        let url = try AppleResources.modelURL(key)
-        let loaded = try MLModel(contentsOf: url, configuration: Self.configuration(for: unit))
-        adopt(loaded, key, unit)
+        try load(variant: key.defaultVariant, model: key, unit: unit)
     }
 
     /// Async variant (Core ML loads on its own queue, so a caller can put a timeout around it).
     public func loadAsync(model key: ModelKey, unit: ComputeUnit) async throws {
-        precondition(modelWindow == Self.window && modelOutputSize == Self.outputSize)
-        let url = try AppleResources.modelURL(key)
-        let loaded = try await MLModel.load(contentsOf: url, configuration: Self.configuration(for: unit))
-        adopt(loaded, key, unit)
+        try await loadAsync(variant: key.defaultVariant, model: key, unit: unit)
     }
 
-    private func adopt(_ loaded: MLModel, _ key: ModelKey, _ unit: ComputeUnit) {
+    public func load(variant: ModelVariant, model key: ModelKey? = nil, unit: ComputeUnit) throws {
+        precondition(modelWindow == Self.window && modelOutputSize == Self.outputSize)
+        let url = try AppleResources.variantURL(variant)
+        let loaded = try MLModel(contentsOf: url, configuration: Self.configuration(for: unit))
+        adopt(loaded, key, variant, unit)
+    }
+
+    public func loadAsync(variant: ModelVariant, model key: ModelKey? = nil, unit: ComputeUnit) async throws {
+        precondition(modelWindow == Self.window && modelOutputSize == Self.outputSize)
+        let url = try AppleResources.variantURL(variant)
+        let loaded = try await MLModel.load(contentsOf: url, configuration: Self.configuration(for: unit))
+        adopt(loaded, key, variant, unit)
+    }
+
+    private func adopt(_ loaded: MLModel, _ key: ModelKey?, _ variant: ModelVariant, _ unit: ComputeUnit) {
         model = loaded
         loadedModel = key
+        loadedVariant = variant
         loadedTabletModel = nil
         loadedUnit = unit
         results = [nil, nil]
@@ -144,6 +154,7 @@ public final class CoreMLEngine: SREngine, @unchecked Sendable {
     public func unload() {
         model = nil
         loadedModel = nil
+        loadedVariant = nil
         loadedTabletModel = nil
         loadedUnit = nil
         results = [nil, nil]

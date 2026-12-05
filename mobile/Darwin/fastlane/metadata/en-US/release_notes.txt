@@ -1,1 +1,3 @@
-First release of LocalSR for iPhone.
+- New Photo XS, Photo S, Photo M, and Anime S models, all running offline on the Neural Engine.
+- Best now automatically picks Photo M on fast chips and Photo S on slower ones (with an optional Use Photo M for Best toggle in Settings).
+- Added Anime mode for anime and cartoon artwork.

@@ -1,6 +1,6 @@
 # LocalSR mobile
 
-LocalSR is an on-device 4x photo upscaler for iPhone and Android. It bundles two models: Best (PULSE-48 v1) and Fast (SPAN-28 v1). A per-device check prefers the NPU, with GPU or CPU fallback. The app does not use the network.
+LocalSR is an on-device 4x photo and anime upscaler for iPhone and Android. It offers three modes backed by four bundled models: Best (automatically uses Photo M / PULSE-96x12 on fast chips or Photo S / PULSE-64x8 on slower ones, with an optional override in Settings), Fast (Photo XS / PULSE-48x8), and Anime (Anime S / PULSE-64x8). A per-device check prefers the NPU, with GPU or CPU fallback. The app does not use the network.
 
 ## Layout
 
@@ -39,13 +39,15 @@ The connected Android test uses the `localsr_api36` emulator and takes about 10 
 
 Run `tools/export_models.py` to export models and `tools/export_models.py --check` to check them. See [tools/README.md](tools/README.md) for the required interpreter and dependencies.
 
+Model candidates for the next release and their on-device benchmark (iPhone and Android): [docs/model-candidates-2026-11.md](docs/model-candidates-2026-11.md).
+
 ## Known limits
 
 - Inputs up to 3 MP produce 4× output. Larger inputs produce 2× output after a 12 MP input cap, keeping output at or below 48 MP. An optional Full 4× mode requires sufficient memory and can produce up to 192 MP.
 - The simulator has no NPU. Android NPU use needs vendor runtimes that are not bundled; the check falls back to GPU or CPU.
 - Android output is sRGB JPEG without an HDR gain map. The Android photo picker may strip GPS data.
 - Completed results are restored after process death, but the pending batch queue is not.
-- Measured on real iPhones: both models run on the Neural Engine. A 12 MP photo at Full 4× takes about 1.8 s on an iPhone 17 Pro and 6.6 s on an iPhone 11 Pro. Android has been tested on emulators only.
+- Measured on real iPhones: all four models run 100% on the Neural Engine. On an iPhone 11 Pro (A13, Standard tier -> Photo S for Best), a 1.5 MP photo at 4× takes ~1.6–2.0 s, a 12 MP photo at default 2× takes ~9.4 s (Best), ~7.1 s (Fast), or ~11.5 s (Anime), and 12 MP Full 4× takes ~16.3 s (Best) or ~12.4 s (Fast). Android has been tested on emulators only.
 
 ## Release
 

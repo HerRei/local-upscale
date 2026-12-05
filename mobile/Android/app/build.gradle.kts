@@ -11,7 +11,9 @@ skip {
 
 val modelsDir = projectDir.resolve("../../Models")
 val stageModels = tasks.register<Sync>("stageLocalsrModels") {
-    from(modelsDir.resolve("android")) { include("*.tflite") }
+    from(modelsDir.resolve("android")) {
+        include("localsr_xs.tflite", "localsr_s.tflite", "localsr_m.tflite", "localsr_anime.tflite")
+    }
     // The tablet tier (Models/android-tablet) is a paused idea: set -PlocalsrTablet=true to bundle it.
     if (providers.gradleProperty("localsrTablet").orNull == "true") {
         from(modelsDir.resolve("android-tablet")) { include("*.tflite"); into("tablet") }
@@ -22,6 +24,18 @@ val stageModels = tasks.register<Sync>("stageLocalsrModels") {
 // Everything that reads the assets dir (packaging, lint) waits for the staging task.
 tasks.matching { it.name != "stageLocalsrModels" && (it.name == "preBuild" || it.name.contains("Assets") || it.name.contains("lint", ignoreCase = true)) }.configureEach {
     dependsOn(stageModels)
+}
+// Model benchmark (androidTest ModelBenchInstrumentedTest): stages the shipped Android models plus any
+// optional local candidates in Models/android-candidates alongside bench_tile.png.
+val stageBenchAssets = tasks.register<Sync>("stageLocalsrBenchAssets") {
+    from(modelsDir.resolve("android")) { include("*.tflite") }
+    from(modelsDir.resolve("android-candidates")) { include("*.tflite") }
+    from(projectDir.resolve("../../Darwin/BenchTests")) { include("bench_tile.png") }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    into(layout.buildDirectory.dir("localsr-bench-assets"))
+}
+tasks.matching { it.name != "stageLocalsrBenchAssets" && it.name.contains("AndroidTestAssets") }.configureEach {
+    dependsOn(stageBenchAssets)
 }
 // With -PlocalsrTablet=true a release must include the tablet models; Models/android-tablet is
 // git-ignored, so a fresh clone would otherwise build a tablet APK without them.
@@ -53,6 +67,8 @@ dependencies {
     androidTestImplementation("androidx.test:core:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     androidTestImplementation("androidx.exifinterface:exifinterface:1.4.2")
+    // ModelBenchInstrumentedTest uses the LiteRT CompiledModel API directly (same version as Sources/LocalSR/Skip/skip.yml).
+    androidTestImplementation("com.google.ai.edge.litert:litert:2.3.2")
     androidTestImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
 }
 
@@ -98,6 +114,7 @@ android {
     // The LiteRT models and the device-check probe live in Models/ (shared with the iOS side, single copy in git).
     // They ship only in the APK: stage the Android ones as assets at build time; Models/ios is never included.
     sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("localsr-assets").get().asFile)
+    sourceSets.getByName("androidTest").assets.srcDir(layout.buildDirectory.dir("localsr-bench-assets").get().asFile)
 
     testOptions {
         unitTests.isReturnDefaultValues = true

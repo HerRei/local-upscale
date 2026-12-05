@@ -7,7 +7,7 @@
   },
   "notice": {
     "file": "NOTICE.txt",
-    "sha256": "ec87585afaca28e32824f7f8b9ee52cccde5fb7434a765476df890721e93582a"
+    "sha256": "b0229edac9cf1bc797d7593587205c7a0d156c5b1dd547dde77c264806c60c7f"
   },
   "tools": {
     "coremltools": "9.0",
@@ -17,15 +17,16 @@
     "ai-edge-quantizer": "0.10.1"
   },
   "models": {
-    "best": {
-      "name": "Best",
-      "arch": "PULSE-48",
+    "xs": {
+      "name": "Photo XS",
+      "arch": "PULSE-48x8",
       "scale": 4,
-      "source_checkpoint": "localsr_photo_pulse48_v1_x4.safetensors",
-      "source_sha256": "68ee20bd07522a0a32a641c1187feebe80fd326de540c51df9649df0fd1f1d2c",
+      "halo": 20,
+      "source_checkpoint": "xs_pulse48_lens_dino_gan_s100_flat_x4.safetensors",
+      "source_sha256": "62bc02f552d7e4ee218a1a062d0f5a418cac1b351c65e78844c519dcf487fb90",
       "ios": {
-        "file": "ios/localsr_best.mlmodelc",
-        "sha256": "67c1803fad057aa995612d70493e7686546eae4192b67948b5e59adfaa8ec411",
+        "file": "ios/localsr_xs.mlmodelc",
+        "sha256": "7deb0058e4bf542c08242a1c33c210d38eb93b6654e766bdde6f5623f6c96755",
         "layout": "NCHW",
         "input": {
           "name": "image",
@@ -51,8 +52,8 @@
         "minimum_deployment_target": "iOS17"
       },
       "android": {
-        "file": "android/localsr_best.tflite",
-        "sha256": "cb99bc719751bc17160d2e3cb4e6905e36b53ca014776aacbf941053a0b41d61",
+        "file": "android/localsr_xs.tflite",
+        "sha256": "b7633b4f4f9e133a15284d0c0c42110b5cdf29602acab317725b3adae9b4206c",
         "layout": "NHWC",
         "input": {
           "dtype": "float32",
@@ -75,15 +76,16 @@
         "weights": "float16"
       }
     },
-    "fast": {
-      "name": "Fast",
-      "arch": "SPAN-28",
+    "s": {
+      "name": "Photo S",
+      "arch": "PULSE-64x8",
       "scale": 4,
-      "source_checkpoint": "localsr_photo_span28_v1_x4.safetensors",
-      "source_sha256": "edaa3bf9e62b31f50a799739da6a8a6bf3f1e9d44938bb4bcc3b3ee345b26ed4",
+      "halo": 20,
+      "source_checkpoint": "4xLocalSRPhoto_PULSE-64x8.safetensors",
+      "source_sha256": "73e4b540753cbe8ba2897cef2c6c3e8e51436835fa6c67217a997c3e1b13ea17",
       "ios": {
-        "file": "ios/localsr_fast.mlmodelc",
-        "sha256": "26358751077f4e3b9fa428bd5a21354774ad53ec80212fee46b17bcd1877eabc",
+        "file": "ios/localsr_s.mlmodelc",
+        "sha256": "e97a82fd3963c1e4debdee9f8f528ece04aac7595dfd73b3665445e60f45197d",
         "layout": "NCHW",
         "input": {
           "name": "image",
@@ -109,8 +111,126 @@
         "minimum_deployment_target": "iOS17"
       },
       "android": {
-        "file": "android/localsr_fast.tflite",
-        "sha256": "ceedd1ae35b85685114e4bd509836348bd6b569fef0aabf8ed57447f59e2cbc9",
+        "file": "android/localsr_s.tflite",
+        "sha256": "b91890ed15e13e438fc8eb63a0af51e18b84c6ccb914e7e35a48d91ffd3b354d",
+        "layout": "NHWC",
+        "input": {
+          "dtype": "float32",
+          "shape": [
+            1,
+            384,
+            384,
+            3
+          ]
+        },
+        "output": {
+          "dtype": "float32",
+          "shape": [
+            1,
+            1536,
+            1536,
+            3
+          ]
+        },
+        "weights": "float16"
+      }
+    },
+    "m": {
+      "name": "Photo M",
+      "arch": "PULSE-96x12",
+      "scale": 4,
+      "halo": 28,
+      "source_checkpoint": "4xLocalSRPhoto_PULSE-96x12.safetensors",
+      "source_sha256": "5446207377284658a3c306dd5eac0aa2662f4f9344ee10f59ea3ab4ec67c18c1",
+      "ios": {
+        "file": "ios/localsr_m.mlmodelc",
+        "sha256": "e18efcaedb2193eebfa55a9ffcfa5677899af0b2bc8c578e57fbfa4e02cbb040",
+        "layout": "NCHW",
+        "input": {
+          "name": "image",
+          "dtype": "float16",
+          "shape": [
+            1,
+            3,
+            384,
+            384
+          ]
+        },
+        "output": {
+          "name": "out",
+          "dtype": "float16",
+          "shape": [
+            1,
+            3,
+            1536,
+            1536
+          ]
+        },
+        "weights": "float16",
+        "minimum_deployment_target": "iOS17"
+      },
+      "android": {
+        "file": "android/localsr_m.tflite",
+        "sha256": "04bae99708465fd82a2629b06a64e4649ed87eb538d3bfc3bad503e2cf2c61c0",
+        "layout": "NHWC",
+        "input": {
+          "dtype": "float32",
+          "shape": [
+            1,
+            384,
+            384,
+            3
+          ]
+        },
+        "output": {
+          "dtype": "float32",
+          "shape": [
+            1,
+            1536,
+            1536,
+            3
+          ]
+        },
+        "weights": "float16"
+      }
+    },
+    "anime": {
+      "name": "Anime S",
+      "arch": "PULSE-64x8",
+      "scale": 4,
+      "halo": 20,
+      "source_checkpoint": "4xLocalSRAnime_PULSE-64x8.safetensors",
+      "source_sha256": "ed1e2362b26ac17daa45fcf38b4dbe6681140692eace712e0a0e32debc62212a",
+      "ios": {
+        "file": "ios/localsr_anime.mlmodelc",
+        "sha256": "300eb91b5365711307ff9caff5a1d9bfcc63ac013939d6dacb13250c523c6810",
+        "layout": "NCHW",
+        "input": {
+          "name": "image",
+          "dtype": "float16",
+          "shape": [
+            1,
+            3,
+            384,
+            384
+          ]
+        },
+        "output": {
+          "name": "out",
+          "dtype": "float16",
+          "shape": [
+            1,
+            3,
+            1536,
+            1536
+          ]
+        },
+        "weights": "float16",
+        "minimum_deployment_target": "iOS17"
+      },
+      "android": {
+        "file": "android/localsr_anime.tflite",
+        "sha256": "5b24a86e863036368c7655c40ee5df741a68418d47643965e1b2b56109353b29",
         "layout": "NHWC",
         "input": {
           "dtype": "float32",

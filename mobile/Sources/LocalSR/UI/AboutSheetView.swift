@@ -6,6 +6,7 @@ struct AboutSheetView: View {
     @Environment(\.dismiss) private var dismiss
 
     @AppStorage("fullScale") private var fullScale: Bool = false
+    @AppStorage("preferPhotoMForBest") private var preferPhotoMForBest: Bool = false
     @AppStorage("shareStartsImmediately") private var shareStartsImmediately: Bool = true
 
     @State private var noticeText = ""
@@ -35,6 +36,11 @@ struct AboutSheetView: View {
                         .foregroundStyle(appModel.isFullScaleAvailable || fullScale ? .primary : .secondary)
                         .disabled(!appModel.isFullScaleAvailable && !fullScale)
                         .accessibilityIdentifier("fullScaleToggle")
+
+                    if !isTablet && (appModel.effectivePerformanceTier != .high || preferPhotoMForBest) {
+                        Toggle("Use Photo M for Best", isOn: $preferPhotoMForBest)
+                            .accessibilityIdentifier("preferPhotoMToggle")
+                    }
                 } header: {
                     Text("Upscaling")
                 } footer: {
@@ -72,16 +78,41 @@ struct AboutSheetView: View {
 
                 if !isTablet {
                     Section {
-                        ForEach([ModelKey.best, ModelKey.fast], id: \.self) { model in
-                            let verdict = appModel.verdicts[model]
+                        let tier = appModel.effectivePerformanceTier
+                        VStack(alignment: .leading, spacing: 4.0) {
+                            HStack {
+                                Text("Performance Tier")
+                                    .font(.body)
+                                Spacer()
+                                let badge = appModel.simulatedTierOverride != nil
+                                    ? "\(tier.displayName) (Preview)"
+                                    : (appModel.performanceTierIsMeasured ? "\(tier.displayName) (Measured)" : "\(tier.displayName) (Estimated)")
+                                Text(badge)
+                                    .font(.body)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text(tier.summary)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 2.0)
+                        #if !SKIP
+                        .accessibilityElement(children: .combine)
+                        #endif
+
+                        ForEach(ModelKey.allCases, id: \.self) { model in
+                            let variant = appModel.resolvedVariant(for: model, preferPhotoM: preferPhotoMForBest)
+                            let rawVerdict = appModel.verdicts[model]
+                            let verdict = (rawVerdict?.variant == nil || rawVerdict?.variant == variant) ? rawVerdict : nil
                             VStack(alignment: .leading, spacing: 4.0) {
                                 HStack {
                                     Text(model.displayName)
                                         .font(.body)
                                     Spacer()
-                                    Text(verdict?.unit.platformDisplayName ?? "Checked on first use")
+                                    Text(verdictSummaryText(verdict, variant: variant))
                                         .font(.body)
                                         .foregroundStyle(.secondary)
+                                        .adaptiveMonospacedDigit()
                                 }
                                 if let verdict {
                                     Text(verdict.reason)
@@ -97,8 +128,29 @@ struct AboutSheetView: View {
                     } header: {
                         Text("This Device")
                     } footer: {
-                        Text("LocalSR tests each model once and uses the fastest chip that gives correct results.")
+                        Text("LocalSR checks your chip once, picks Photo M on fast devices or Photo S on slower ones for Best, and uses the fastest valid chip.")
                     }
+
+                    #if DEBUG && !SKIP && targetEnvironment(simulator)
+                    Section {
+                        Picker("Simulated Tier", selection: Binding<String>(
+                            get: { appModel.simulatedTierOverride?.rawValue ?? "auto" },
+                            set: { value in
+                                appModel.applySimulatedTierOverride(DevicePerformanceTier(rawValue: value))
+                            }
+                        )) {
+                            Text("Auto (Simulator \u{2192} Photo S)").tag("auto")
+                            Text("High (A15+ \u{2192} Photo M)").tag(DevicePerformanceTier.high.rawValue)
+                            Text("Standard (A14 \u{2192} Photo S)").tag(DevicePerformanceTier.standard.rawValue)
+                            Text("Compact (A13 / CPU \u{2192} Photo S)").tag(DevicePerformanceTier.compact.rawValue)
+                        }
+                        .accessibilityIdentifier("simulatorTierPicker")
+                    } header: {
+                        Text("Simulator Preview")
+                    } footer: {
+                        Text("Preview whether Best selects Photo M or Photo S across device speed tiers. Debug simulator builds only.")
+                    }
+                    #endif
                 }
 
                 Section {
@@ -190,6 +242,15 @@ struct AboutSheetView: View {
                 noticeText = PlatformSupport.loadNoticeText()
             }
         }
+    }
+
+    private func verdictSummaryText(_ verdict: DeviceVerdict?, variant: ModelVariant) -> String {
+        guard let verdict else { return "\(variant.displayName) \u{00B7} Checked on first use" }
+        if let tileMs = verdict.tileMs, tileMs > 0.0, tileMs.isFinite {
+            let ms = Int(tileMs.rounded())
+            return "\(variant.displayName) \u{00B7} \(verdict.unit.platformDisplayName) \u{00B7} \(ms) ms/tile"
+        }
+        return "\(variant.displayName) \u{00B7} \(verdict.unit.platformDisplayName)"
     }
 
     @ViewBuilder

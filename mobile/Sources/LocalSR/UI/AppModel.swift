@@ -164,6 +164,9 @@ public class AppModel {
     private let defaults: UserDefaults
     private let customInboxDirectory: URL?
     public var verdicts: [ModelKey: DeviceVerdict] = [:]
+    public var performanceTier: DevicePerformanceTier = .standard
+    public var performanceTierIsMeasured: Bool = false
+    public var simulatedTierOverride: DevicePerformanceTier? = nil
     public var savedResultIDs: Set<String> = []
     public var isSaving: Bool = false
     public var isSavingAll: Bool = false
@@ -247,6 +250,58 @@ public class AppModel {
         }
         sweepOrphanedFiles()
         _ = refreshFullScaleAvailability()
+        self.performanceTier = PlatformSupport.initialPerformanceTier()
+        let restoredVerdicts = PlatformSupport.cachedVerdicts(defaults: defaults)
+        self.verdicts = restoredVerdicts
+        for model in ModelKey.allCases {
+            if let v = restoredVerdicts[model] {
+                recordMeasuredTierIfAvailable(model: model, verdict: v)
+            }
+        }
+        #if DEBUG && !SKIP
+        if let rawTier = defaults.string(forKey: "debugSimulatedTier"),
+           let parsed = DevicePerformanceTier(rawValue: rawTier) {
+            self.simulatedTierOverride = parsed
+        }
+        #endif
+    }
+
+    public var effectivePerformanceTier: DevicePerformanceTier {
+        simulatedTierOverride ?? performanceTier
+    }
+
+    public func resolvedVariant(for model: ModelKey, preferPhotoM: Bool = false) -> ModelVariant {
+        if model == .best {
+            if simulatedTierOverride != nil {
+                return model.resolvedVariant(for: effectivePerformanceTier, preferPhotoM: preferPhotoM)
+            }
+            if !preferPhotoM, let v = verdicts[.best]?.variant {
+                return v
+            }
+            return model.resolvedVariant(for: effectivePerformanceTier, preferPhotoM: preferPhotoM)
+        }
+        return model.defaultVariant
+    }
+
+    public func applySimulatedTierOverride(_ tier: DevicePerformanceTier?) {
+        simulatedTierOverride = tier
+        if let tier {
+            defaults.set(tier.rawValue, forKey: "debugSimulatedTier")
+        } else {
+            defaults.removeObject(forKey: "debugSimulatedTier")
+        }
+    }
+
+    public func recordVerdict(_ verdict: DeviceVerdict, for model: ModelKey) {
+        verdicts[model] = verdict
+        recordMeasuredTierIfAvailable(model: model, verdict: verdict)
+    }
+
+    private func recordMeasuredTierIfAvailable(model: ModelKey, verdict: DeviceVerdict) {
+        guard let tileMs = verdict.tileMs, tileMs > 0.0, tileMs.isFinite else { return }
+        let variant = verdict.variant ?? model.defaultVariant
+        performanceTier = DevicePerformanceTier.classify(unit: verdict.unit, tileMs: tileMs, variant: variant)
+        performanceTierIsMeasured = true
     }
 
     /// Removes result folders and input copies that no result or waiting photo refers to: what cancelled, failed or
@@ -685,7 +740,7 @@ public class AppModel {
 
         do {
             let verdict = try await serviceBox.prepare(model: model)
-            verdicts[model] = verdict
+            recordVerdict(verdict, for: model)
             preparingModel = nil
             let updated = try await serviceBox.upscale(input: result.inputURL, model: model, fullScale: fullScale) { @Sendable p in
                 Task { @MainActor in
@@ -776,7 +831,7 @@ public class AppModel {
 
         do {
             let verdict = try await serviceBox.prepare(model: model)
-            verdicts[model] = verdict
+            recordVerdict(verdict, for: model)
             preparingTimerTask?.cancel()
             preparingModel = nil
             preparingElapsedLong = false

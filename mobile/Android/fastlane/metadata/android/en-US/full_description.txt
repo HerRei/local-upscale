@@ -8,7 +8,7 @@ EVERYTHING STAYS ON YOUR PHONE
 
 WHAT YOU GET
 • Up to 3 MP: 4×. Up to 12 MP: 2×. Larger photos are reduced to 12 MP first.
-• Two models: Best for the most detail, Fast for many photos at once.
+• Three modes: Best for the most photo detail (automatically picks Photo M on fast chips or Photo S on slower ones), Fast for quick batches, and Anime for anime and cartoons.
 • Compare before and after with a slider and zoom in to check the details.
 • "Upscale with LocalSR" in the share menu, for one photo or many, with a progress notification while it works.
 

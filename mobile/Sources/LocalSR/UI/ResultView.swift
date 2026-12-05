@@ -105,33 +105,57 @@ struct ResultView: View {
                     Menu {
                         #if SKIP
                         Section("Upscale Again") {
-                            Button {
-                                triggerRerun(to: .best)
-                            } label: {
-                                if selectedModel == .best {
-                                    Label("Best", systemImage: "checkmark")
-                                } else {
-                                    Text("Best")
+                            ForEach(ModelKey.photoModels, id: \.self) { model in
+                                Button {
+                                    triggerRerun(to: model)
+                                } label: {
+                                    if selectedModel == model {
+                                        Label(model.displayName, systemImage: "checkmark")
+                                    } else {
+                                        Text(model.displayName)
+                                    }
                                 }
+                                .disabled(appModel.isBatchRunning || isRerunning)
                             }
-                            .disabled(appModel.isBatchRunning || isRerunning)
-
-                            Button {
-                                triggerRerun(to: .fast)
-                            } label: {
-                                if selectedModel == .fast {
-                                    Label("Fast", systemImage: "checkmark")
-                                } else {
-                                    Text("Fast")
+                        }
+                        Section("Specialized") {
+                            ForEach(ModelKey.specializedModels, id: \.self) { model in
+                                Button {
+                                    triggerRerun(to: model)
+                                } label: {
+                                    if selectedModel == model {
+                                        Label(model.displayName, systemImage: "checkmark")
+                                    } else {
+                                        Text(model.displayName)
+                                    }
                                 }
+                                .disabled(appModel.isBatchRunning || isRerunning)
                             }
-                            .disabled(appModel.isBatchRunning || isRerunning)
                         }
                         #else
                         Section("Upscale Again") {
-                            Picker("Upscale Again", selection: $selectedModel) {
-                                Text("Best").tag(ModelKey.best)
-                                Text("Fast").tag(ModelKey.fast)
+                            Picker("Photos", selection: $selectedModel) {
+                                ForEach(ModelKey.photoModels, id: \.self) { model in
+                                    VStack(alignment: .leading) {
+                                        Text(model.displayName)
+                                        Text(model.menuSubtitle)
+                                    }
+                                    .tag(model)
+                                }
+                            }
+                            .pickerStyle(.inline)
+                        }
+                        .disabled(appModel.isBatchRunning || isRerunning)
+
+                        Section("Specialized") {
+                            Picker("Specialized", selection: $selectedModel) {
+                                ForEach(ModelKey.specializedModels, id: \.self) { model in
+                                    VStack(alignment: .leading) {
+                                        Text(model.displayName)
+                                        Text(model.menuSubtitle)
+                                    }
+                                    .tag(model)
+                                }
                             }
                             .pickerStyle(.inline)
                         }
