@@ -330,12 +330,17 @@ def require_video_room(
     data: Mapping[str, Any], width: int, height: int, frames: int, master: bool = False
 ) -> None:
     destination = Path(data["output_video_path"]).parent
+    scratch = (
+        data.get("temporary_directory")
+        or data.get("output_temporary_directory")
+        or data.get("scratch_directory")
+    )
+    folder = scratch or destination
     if data.get("container") == "sequence":
         # Each picture may approach the uncompressed size. Allow row overhead,
         # per-image headers and the sidecar; scratch sits beside the result.
-        require_room([(destination, (6 * width * height + 2 * height + 4096) * max(frames, 1))])
+        require_room([(folder, (6 * width * height + 2 * height + 4096) * max(frames, 1))])
         return
-    folder = data.get("temporary_directory") or destination
     require_room([(folder, video_bytes(width, height, frames, master))])
 
 
