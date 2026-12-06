@@ -1299,6 +1299,64 @@ def test_stopped_subtitle_packet_is_cut_at_both_ends():
     assert packet.duration == 1000
 
 
+def test_trimmed_video_shortens_straddling_subtitle_duration(tmp_path):
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        pytest.skip("ffmpeg CLI is unavailable for subtitle fixture generation")
+
+    srt = tmp_path / "subs.srt"
+    srt.write_text(
+        "1\n00:00:00,200 --> 00:00:02,000\nFirst straddling start\n\n"
+        "2\n00:00:00,600 --> 00:00:02,500\nSecond straddling start\n\n"
+        "3\n00:00:02,600 --> 00:00:03,500\nThird inside\n",
+        encoding="utf-8",
+    )
+    src = tmp_path / "src_subs.mkv"
+    subprocess.run(
+        [
+            ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=25:duration=4",
+            "-i", str(srt),
+            "-c:v", "ffv1", "-c:s", "subrip",
+            str(src),
+        ],
+        check=True,
+    )
+    trimmed_frames = list(decode_timed_frames(str(src), start_frame=25, end_frame=74))
+    out = tmp_path / "trimmed_subs.mkv"
+    encode_video(
+        trimmed_frames,
+        str(out),
+        fps=25.0,
+        container_format="mkv",
+        video_codec="ffv1",
+        width=64,
+        height=48,
+        audio_source=str(src),
+    )
+    with av.open(str(out)) as container:
+        sub_stream = next(s for s in container.streams if s.type == "subtitle")
+        packets = [
+            (
+                float(p.pts * p.time_base),
+                float(p.duration * p.time_base),
+            )
+            for p in container.demux(sub_stream)
+            if p.pts is not None and p.duration is not None
+        ]
+    # Trimmed window is [1.0s, 3.0s]:
+    # [0.2..2.0] -> pts=0.0, dur=1.0
+    # [0.6..2.5] -> pts=0.0, dur=1.5
+    # [2.6..3.5] -> pts=1.6, dur=0.4 (clipped at 3.0s)
+    assert len(packets) == 3
+    assert packets[0][0] == pytest.approx(0.0, abs=0.02)
+    assert packets[0][1] == pytest.approx(1.0, abs=0.02)
+    assert packets[1][0] == pytest.approx(0.0, abs=0.02)
+    assert packets[1][1] == pytest.approx(1.5, abs=0.02)
+    assert packets[2][0] == pytest.approx(1.6, abs=0.02)
+    assert packets[2][1] == pytest.approx(0.4, abs=0.02)
+
+
 def test_encoder_shutdown_flushes_before_close_even_on_failure():
     from localsr.core.video_io import _close_encoder
 
@@ -1770,3 +1828,55 @@ def test_deflicker_hands_on_its_held_back_frame_when_a_stop_keeps_the_finished_p
         for frame in _deflicker_frames(upstream(), 3, cancel, keep=lambda: False):
             discarded.append(frame)
     assert len(discarded) == 2  # the 3 held-back look-ahead frames go with the discarded job
+
+
+@pytest.mark.parametrize(
+    ("container", "video_codec", "video_bit_depth"),
+    [
+        ("mkv", "ffv1", 10),
+        ("mov", "prores_hq", 8),
+        ("sequence", "png16", 8),
+    ],
+)
+def test_high_depth_video_rejects_temporal_denoise_before_loading_models(
+    tmp_path, container, video_codec, video_bit_depth
+):
+    from localsr.core.external_ffmpeg import ExternalFFmpeg
+    from localsr.core.video_pipeline import VideoFixStage
+
+    src = _make_synthetic_video(tmp_path / "src.mp4", frames=3)
+    adapter = DummyAdapter(scale=1)
+    loaded = []
+
+    class _SpyEngine:
+        def load_model(self, *args, **kwargs):
+            loaded.append(args)
+
+    ext_ff = (
+        ExternalFFmpeg(Path("/usr/bin/ffmpeg"), "7.0", frozenset({"prores_ks"}))
+        if video_codec == "prores_hq"
+        else None
+    )
+    cfg = VideoJobConfig(
+        video_path=str(src),
+        model_path="dummy.pth",
+        output_video_path=str(tmp_path / f"out.{container}"),
+        model_info=adapter.model_info,
+        device_str="cpu",
+        precision_str="fp32",
+        tile_size=64,
+        halo=4,
+        safe_memory=False,
+        container=container,
+        video_codec=video_codec,
+        video_bit_depth=video_bit_depth,
+        external_ffmpeg=ext_ff,
+        preprocess_stages=(
+            VideoFixStage(
+                model_path="", model_info=None, step_id="temporal_denoise", params={"strength": 50}
+            ),
+        ),
+    )
+    with pytest.raises(ValueError, match="Temporal denoise"):
+        run_video_job(cfg, _SpyEngine(), threading.Event())
+    assert loaded == []

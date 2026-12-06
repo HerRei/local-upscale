@@ -361,3 +361,139 @@ def test_the_video_chain_adds_the_check_when_only_faces_is_set(monkeypatch):
     config = SimpleNamespace(postprocess_stages=(), faces=None)
     with pytest.raises(AttributeError):
         video_chain.build_video_stages(SimpleNamespace(config=config))
+
+
+def test_faces_stage_keeps_float32_high_depth_frames_in_unit_range(monkeypatch):
+    import threading
+    from fractions import Fraction
+    from types import SimpleNamespace
+
+    from localsr.core.faces import video as faces_video
+    from localsr.core.video_chain import StreamFrame, _faces_stage
+    from localsr.core.video_io import TimedVideoFrame
+    from localsr.core.video_pipeline import VideoFacesConfig
+
+    seen: dict[str, object] = {}
+
+    class _SpyRestorer:
+        def __init__(self, landmarker, restorer, settings, *, fps, detect_every):
+            pass
+
+        def process(self, source: np.ndarray) -> np.ndarray:
+            seen["dtype"] = source.dtype
+            seen["min"] = float(source.min())
+            seen["max"] = float(source.max())
+            out = source.copy()
+            out[4:12, 4:12, :] = 0.75
+            return out
+
+    class _StubEngine:
+        def loaded_model(self, _path):
+            return (None, "cpu", "fp32")
+
+        def switch_model(self, _path):
+            pass
+
+    monkeypatch.setattr(faces_video, "VideoFaceRestorer", _SpyRestorer)
+    faces = VideoFacesConfig(model_path="face.pth", model_info=object(), landmarker=object())
+    ctx = SimpleNamespace(
+        config=SimpleNamespace(faces=faces),
+        engine=_StubEngine(),
+        cancel_event=threading.Event(),
+        fps=30.0,
+        check_cancelled=lambda: None,
+    )
+    frame_in = TimedVideoFrame(
+        0, np.full((16, 16, 3), 0.5, dtype=np.float32), Fraction(0), Fraction(1, 30), Fraction(1, 30)
+    )
+    frame_out = next(_faces_stage(ctx)(iter([StreamFrame(frame=frame_in)]))).frame
+    assert seen["dtype"] == np.float32
+    assert seen["min"] == pytest.approx(0.5, abs=1e-5)
+    assert seen["max"] == pytest.approx(0.5, abs=1e-5)
+    assert frame_out.rgb.dtype == np.float32
+    assert np.allclose(frame_out.rgb[8, 8], [0.75, 0.75, 0.75], atol=1e-5)
+    assert np.allclose(frame_out.rgb[0, 0], [0.5, 0.5, 0.5], atol=1e-5)
+
+
+def test_hdr_preserve_with_faces_warns_and_skips_instead_of_failing(tmp_path):
+    import threading
+    from fractions import Fraction
+    from types import SimpleNamespace
+
+    import av
+
+    from localsr.core.video_pipeline import VideoFacesConfig, VideoJobConfig, run_video_job
+
+    src = tmp_path / "hdr10.mkv"
+    with av.open(str(src), mode="w", format="matroska") as container:
+        stream = container.add_stream("ffv1", rate=Fraction(24, 1))
+        stream.width = 16
+        stream.height = 16
+        stream.pix_fmt = "yuv420p10le"
+        stream.codec_context.color_primaries = 9
+        stream.codec_context.color_trc = 16
+        stream.codec_context.colorspace = 9
+        stream.codec_context.color_range = 1
+        for i in range(2):
+            f = av.VideoFrame.from_ndarray(
+                np.full((16, 16, 3), 0.25 + 0.1 * i, dtype=np.float32), format="gbrpf32le"
+            ).reformat(
+                format="yuv420p10le",
+                src_colorspace=9,
+                dst_colorspace=9,
+                src_color_range=2,
+                dst_color_range=1,
+            )
+            f.color_primaries = 9
+            f.color_trc = 16
+            f.colorspace = 9
+            f.color_range = 1
+            for pkt in stream.encode(f):
+                container.mux(pkt)
+        for pkt in stream.encode():
+            container.mux(pkt)
+
+    loaded_paths: list[str] = []
+
+    class _StubEngine:
+        def load_model(self, path, device, prec, info, **kw):
+            loaded_paths.append(path)
+
+        def switch_model(self, path):
+            assert path in loaded_paths
+
+        def process_frame(
+            self, img_tensor, model_info, tile_size, halo, cancel_event, progress_callback,
+            safe_memory, tile_callback=None, whole_frame=True, float_output=False
+        ):
+            arr = img_tensor.detach().cpu().numpy()
+            return arr.astype(np.float32) if float_output else np.rint(arr * 255.0).astype(np.uint8)
+
+        def release_model(self):
+            pass
+
+    hat_1x = SimpleNamespace(architecture="HAT", scale=1, in_channels=3, out_channels=3)
+    face_1x = SimpleNamespace(architecture="CodeFormer", scale=1, in_channels=3, out_channels=3)
+    dst = tmp_path / "out.mkv"
+    warnings: list[str] = []
+    cfg = VideoJobConfig(
+        video_path=str(src),
+        model_path="hat1x.pth",
+        output_video_path=str(dst),
+        model_info=hat_1x,
+        device_str="cpu",
+        precision_str="fp32",
+        tile_size=64,
+        halo=4,
+        safe_memory=False,
+        container="mkv",
+        video_codec="ffv1",
+        hdr_mode="preserve",
+        faces=VideoFacesConfig(model_path="face.pth", model_info=face_1x),
+    )
+    result = run_video_job(cfg, _StubEngine(), threading.Event(), warning_callback=warnings.append)
+    assert dst.exists()
+    assert result.output_path == str(dst)
+    assert result.frames_processed == 2
+    assert any("Faces was skipped" in w for w in warnings)
+    assert "face.pth" not in loaded_paths

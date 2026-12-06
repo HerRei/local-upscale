@@ -538,8 +538,7 @@ def test_round_trip_macos_prores_hq_and_prores_422_mov(tmp_path: Path, macos_bri
     assert std_video["codec_tag_string"] == "apcn"
     assert std_video["profile"] == "Standard"
     assert std_video["pix_fmt"] == "yuv422p10le"
-    assert std_video.get("color_range") in {"tv", None}
-    assert std_video.get("color_space") == "smpte170m"
+    _assert_bt709_limited(std_video, allow_missing_range=True)
     _assert_frame_count(std_video)
     std_audio = _stream_of(std_info, "audio")
     # Whole-clip macOS streamed ProRes with keep_partial=True remuxes audio via PyAV,
@@ -627,3 +626,135 @@ def test_round_trip_macos_h264_8bit_mp4(tmp_path: Path, macos_bridge: MediaBridg
     # Whole-clip macOS streamed H.264 with keep_partial=True remuxes PCM via PyAV to Opus in MP4.
     assert audio["codec_name"] == "opus"
     assert audio["sample_rate"] == str(SAMPLE_RATE)
+
+
+def test_8bit_sdr_bt709_source_preserves_matrix_and_tags_every_route(tmp_path: Path):
+    from localsr.core.video_io import decode_timed_frames, encode_video
+
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        pytest.skip("needs ffmpeg")
+    ext_ff = load_external_ffmpeg(ffmpeg)
+
+    src = tmp_path / "src_bt709.mkv"
+    subprocess.run(
+        [
+            ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=30:duration=0.1",
+            "-vf", "scale=out_color_matrix=bt709:out_range=tv",
+            "-c:v", "ffv1", "-pix_fmt", "yuv420p",
+            "-color_primaries", "bt709", "-color_trc", "bt709",
+            "-colorspace", "bt709", "-color_range", "tv",
+            str(src),
+        ],
+        check=True,
+    )
+    frames = list(decode_timed_frames(str(src)))
+    ref_rgb = frames[0].rgb
+
+    for label, cont, codec, eff in [
+        ("av1", "mp4", "av1", None),
+        ("vp9", "mkv", "vp9", None),
+        ("h264", "mp4", "h264", ext_ff),
+        ("hevc", "mp4", "hevc", ext_ff),
+    ]:
+        dst = tmp_path / f"bt709_{label}.{cont}"
+        encode_video(
+            frames,
+            str(dst),
+            fps=30.0,
+            container_format=cont,
+            video_codec=codec,
+            width=160,
+            height=90,
+            external_ffmpeg=eff,
+        )
+        video = _stream_of(_ffprobe(dst), "video")
+        assert video.get("color_primaries") == "bt709", f"{label}: {video}"
+        assert video.get("color_transfer") == "bt709", f"{label}: {video}"
+        assert video.get("color_space") == "bt709", f"{label}: {video}"
+        assert video.get("color_range") == "tv", f"{label}: {video}"
+        with av.open(str(dst)) as c:
+            decoded_frame = next(c.decode(video=0))
+            out_rgb_709 = decoded_frame.reformat(
+                format="rgb24", src_colorspace="ITU709", dst_color_range=2
+            ).to_ndarray()
+            out_rgb_601 = decoded_frame.reformat(
+                format="rgb24", src_colorspace="ITU601", dst_color_range=2
+            ).to_ndarray()
+        err_709 = float(np.abs(ref_rgb.astype(float) - out_rgb_709.astype(float)).mean())
+        err_601 = float(np.abs(ref_rgb.astype(float) - out_rgb_601.astype(float)).mean())
+        assert err_709 < 4.0, f"{label} shifted colours under BT.709 (err_709={err_709:.2f})"
+        assert err_709 < err_601 / 2.0, (
+            f"{label} did not encode with BT.709 (err_709={err_709:.2f}, err_601={err_601:.2f})"
+        )
+
+
+def test_8bit_sdr_full_range_and_untagged_hd_tags(tmp_path: Path):
+    from localsr.core.video_io import decode_timed_frames, encode_video
+
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        pytest.skip("needs ffmpeg")
+    ext_ff = load_external_ffmpeg(ffmpeg)
+
+    # 1. Full-range (yuvj420p / pc) source keeps full range and explicit tags.
+    src_full = tmp_path / "src_full.mp4"
+    subprocess.run(
+        [
+            ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=30:duration=0.1",
+            "-c:v", "libx264", "-pix_fmt", "yuvj420p",
+            str(src_full),
+        ],
+        check=True,
+    )
+    full_frames = list(decode_timed_frames(str(src_full)))
+    for label, codec, eff in [("av1", "av1", None), ("h264", "h264", ext_ff)]:
+        dst = tmp_path / f"full_{label}.mp4"
+        encode_video(
+            full_frames,
+            str(dst),
+            fps=30.0,
+            container_format="mp4",
+            video_codec=codec,
+            width=160,
+            height=90,
+            external_ffmpeg=eff,
+        )
+        video = _stream_of(_ffprobe(dst), "video")
+        assert video.get("color_range") == "pc", f"{label}: {video}"
+        assert video.get("color_space") not in (None, "", "unknown"), f"{label}: {video}"
+        assert video.get("color_primaries") not in (None, "", "unknown"), f"{label}: {video}"
+        assert video.get("color_transfer") not in (None, "", "unknown"), f"{label}: {video}"
+
+    # 2. Untagged HD (1280x720) defaults to BT.709 and tags every route.
+    src_hd = tmp_path / "src_untagged_hd.mkv"
+    subprocess.run(
+        [
+            ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=0.07",
+            "-vf", "scale=out_color_matrix=bt709:out_range=tv",
+            "-c:v", "ffv1", "-pix_fmt", "yuv420p",
+            str(src_hd),
+        ],
+        check=True,
+    )
+    hd_frames = list(decode_timed_frames(str(src_hd)))
+    for label, codec, eff in [("av1", "av1", None), ("h264", "h264", ext_ff)]:
+        dst = tmp_path / f"hd_{label}.mp4"
+        encode_video(
+            hd_frames,
+            str(dst),
+            fps=30.0,
+            container_format="mp4",
+            video_codec=codec,
+            width=1280,
+            height=720,
+            external_ffmpeg=eff,
+        )
+        video = _stream_of(_ffprobe(dst), "video")
+        assert video.get("color_primaries") == "bt709", f"{label}: {video}"
+        assert video.get("color_transfer") == "bt709", f"{label}: {video}"
+        assert video.get("color_space") == "bt709", f"{label}: {video}"
+        assert video.get("color_range") == "tv", f"{label}: {video}"

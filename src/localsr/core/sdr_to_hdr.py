@@ -213,6 +213,11 @@ MASTERING_WHITE = _D65
 MASTERING_MIN_LUMINANCE = 0.0001
 
 
+def _plain_decimal(value: float, places: int) -> str:
+    text = f"{value:.{places}f}".rstrip("0").rstrip(".")
+    return "0" if text in {"", "-0"} else text
+
+
 @dataclass
 class HdrMetadata:
     """HDR10 static metadata: the mastering display (SMPTE ST 2086) and, once the frames are
@@ -222,6 +227,12 @@ class HdrMetadata:
     content_light: ContentLight
     max_luminance: float = REFERENCE_PEAK
     min_luminance: float = MASTERING_MIN_LUMINANCE
+    primaries: tuple[tuple[float, float], tuple[float, float], tuple[float, float]] = (
+        MASTERING_PRIMARIES
+    )
+    white_point: tuple[float, float] = MASTERING_WHITE
+    has_mastering_display: bool = True
+    light_known_upfront: bool = False
 
     def light_levels(self) -> tuple[int, int] | None:
         """(MaxCLL, MaxFALL) in whole cd/m2, or None while nothing was measured."""
@@ -230,44 +241,114 @@ class HdrMetadata:
         return (cll, fall) if cll > 0 else None
 
     def _display(self) -> tuple[tuple[float, float], ...]:
-        red, green, blue = MASTERING_PRIMARIES
-        return green, blue, red, MASTERING_WHITE
+        red, green, blue = self.primaries
+        return green, blue, red, self.white_point
 
     def svtav1_params(self) -> str:
-        """SVT-AV1 ``mastering-display`` (chromaticities and cd/m2). SVT-AV1 starts with
-        the first frame, before MaxCLL and MaxFALL are known, so they are left out."""
-        (gx, gy), (bx, by), (rx, ry), (wx, wy) = self._display()
-        return (
-            f"mastering-display=G({gx},{gy})B({bx},{by})R({rx},{ry})WP({wx},{wy})"
-            f"L({self.max_luminance:g},{self.min_luminance:g})"
-        )
+        """SVT-AV1 ``mastering-display`` (chromaticities and cd/m2) and, when already known
+        from the source before frame 0, ``content-light``."""
+        parts: list[str] = []
+        if self.has_mastering_display:
+            (gx, gy), (bx, by), (rx, ry), (wx, wy) = (
+                (_plain_decimal(x, 5), _plain_decimal(y, 5)) for x, y in self._display()
+            )
+            max_l = _plain_decimal(self.max_luminance, 4)
+            min_l = _plain_decimal(self.min_luminance, 4)
+            parts.append(
+                f"mastering-display=G({gx},{gy})B({bx},{by})R({rx},{ry})WP({wx},{wy})"
+                f"L({max_l},{min_l})"
+            )
+        if self.light_known_upfront and (levels := self.light_levels()) is not None:
+            parts.append(f"content-light={levels[0]},{levels[1]}")
+        return ":".join(parts)
 
     def x265_params(self) -> list[str]:
         """x265 ``master-display`` (0.00002 and 0.0001 cd/m2 units) and ``max-cll``."""
-        (gx, gy), (bx, by), (rx, ry), (wx, wy) = (
-            (round(x / 0.00002), round(y / 0.00002)) for x, y in self._display()
-        )
-        params = [
-            f"master-display=G({gx},{gy})B({bx},{by})R({rx},{ry})WP({wx},{wy})"
-            f"L({round(self.max_luminance / 0.0001)},{round(self.min_luminance / 0.0001)})"
-        ]
+        params: list[str] = []
+        if self.has_mastering_display:
+            (gx, gy), (bx, by), (rx, ry), (wx, wy) = (
+                (round(x / 0.00002), round(y / 0.00002)) for x, y in self._display()
+            )
+            params.append(
+                f"master-display=G({gx},{gy})B({bx},{by})R({rx},{ry})WP({wx},{wy})"
+                f"L({round(self.max_luminance / 0.0001)},{round(self.min_luminance / 0.0001)})"
+            )
         if (levels := self.light_levels()) is not None:
             params.append(f"max-cll={levels[0]},{levels[1]}")
         return params
 
-    def sei_payloads(self) -> tuple[bytes, bytes | None]:
+    def sei_payloads(self) -> tuple[bytes | None, bytes | None]:
         """The mastering display colour volume and content light level SEI payloads
         (big-endian, as H.265 D.2.28 and D.2.35 lay them out), for VideoToolbox."""
-        mastering = b"".join(
-            round(value / 0.00002).to_bytes(2, "big")
-            for point in self._display()
-            for value in point
-        )
-        mastering += round(self.max_luminance / 0.0001).to_bytes(4, "big")
-        mastering += round(self.min_luminance / 0.0001).to_bytes(4, "big")
+        mastering: bytes | None = None
+        if self.has_mastering_display:
+            mastering = b"".join(
+                round(value / 0.00002).to_bytes(2, "big")
+                for point in self._display()
+                for value in point
+            )
+            mastering += round(self.max_luminance / 0.0001).to_bytes(4, "big")
+            mastering += round(self.min_luminance / 0.0001).to_bytes(4, "big")
         levels = self.light_levels()
         light = None if levels is None else b"".join(v.to_bytes(2, "big") for v in levels)
         return mastering, light
+
+
+def hdr_metadata_from_frame(frame) -> HdrMetadata | None:
+    """Read SMPTE ST 2086 mastering display and CTA-861.3 MaxCLL/MaxFALL from a PyAV frame."""
+    import struct
+
+    if frame is None:
+        return None
+    side_data = getattr(frame, "side_data", None)
+    if not side_data:
+        return None
+
+    has_md = False
+    primaries = MASTERING_PRIMARIES
+    white_point = MASTERING_WHITE
+    max_lum = REFERENCE_PEAK
+    min_lum = MASTERING_MIN_LUMINANCE
+    md_entry = side_data.get("MASTERING_DISPLAY_METADATA")
+    if md_entry is not None:
+        raw = bytes(md_entry)
+        if len(raw) >= 88:
+            vals = struct.unpack("<22i", raw[:88])
+            has_primaries, has_luminance = vals[20], vals[21]
+            dens = vals[1:20:2]
+            if has_primaries and has_luminance and all(d > 0 for d in dens):
+                red = (vals[0] / vals[1], vals[2] / vals[3])
+                green = (vals[4] / vals[5], vals[6] / vals[7])
+                blue = (vals[8] / vals[9], vals[10] / vals[11])
+                wp = (vals[12] / vals[13], vals[14] / vals[15])
+                min_candidate = vals[16] / vals[17]
+                max_candidate = vals[18] / vals[19]
+                if max_candidate > 0.0 and min_candidate >= 0.0:
+                    primaries = (red, green, blue)
+                    white_point = wp
+                    min_lum = min_candidate
+                    max_lum = max_candidate
+                    has_md = True
+
+    max_cll = 0
+    max_fall = 0
+    cll_entry = side_data.get("CONTENT_LIGHT_LEVEL")
+    if cll_entry is not None:
+        raw = bytes(cll_entry)
+        if len(raw) >= 8:
+            max_cll, max_fall = struct.unpack("<II", raw[:8])
+
+    if not has_md and max_cll <= 0:
+        return None
+    return HdrMetadata(
+        content_light=ContentLight(max_cll=float(max_cll), max_fall=float(max_fall)),
+        max_luminance=max_lum,
+        min_luminance=min_lum,
+        primaries=primaries,
+        white_point=white_point,
+        has_mastering_display=has_md,
+        light_known_upfront=True,
+    )
 
 
 @dataclass

@@ -11,6 +11,7 @@ intermediate for muxing/re-encoding by the selected export path.
 from __future__ import annotations
 
 import configparser
+import heapq
 import math
 import shutil
 import tarfile
@@ -18,7 +19,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -739,6 +740,43 @@ def _denoise_one_stream(
         out.mux(packet)
 
 
+def _interleave_audio_tracks(track_paths: Sequence[Path], destination: Path) -> None:
+    """Mux single-track FLAC MKVs into one MKV with all streams declared upfront and interleaved."""
+    with ExitStack() as stack:
+        inputs = [
+            stack.enter_context(av.open(str(path), options={"protocol_whitelist": "file"}))
+            for path in track_paths
+        ]
+        with av.open(str(destination), mode="w", format="matroska") as out:
+            iterators = []
+            out_streams = []
+            for container in inputs:
+                in_stream = container.streams.audio[0]
+                out_stream = out.add_stream_from_template(in_stream)
+                out_stream.metadata.update(in_stream.metadata)
+                out_streams.append(out_stream)
+                iterators.append(
+                    (pkt for pkt in container.demux(in_stream) if pkt.dts is not None)
+                )
+            heap: list[tuple[float, int, int, av.Packet]] = []
+            seq = 0
+            for idx, it in enumerate(iterators):
+                pkt = next(it, None)
+                if pkt is not None:
+                    ts = float(pkt.dts * pkt.time_base) if pkt.time_base else 0.0
+                    heapq.heappush(heap, (ts, idx, seq, pkt))
+                    seq += 1
+            while heap:
+                _, idx, _, pkt = heapq.heappop(heap)
+                pkt.stream = out_streams[idx]
+                out.mux(pkt)
+                nxt = next(iterators[idx], None)
+                if nxt is not None:
+                    ts = float(nxt.dts * nxt.time_base) if nxt.time_base else 0.0
+                    heapq.heappush(heap, (ts, idx, seq, nxt))
+                    seq += 1
+
+
 def denoise_video_audio(
     source_path: str | Path,
     output_path: str | Path,
@@ -769,30 +807,59 @@ def denoise_video_audio(
         total_est_work = max(1, len(audio_streams) * est_samples_per_stream)
 
         temp_out = owned_temporary(destination.parent, "audio-denoise")
+        track_temps: list[Path] = []
         completed = False
         try:
-            with av.open(str(temp_out), mode="w", format="matroska") as out:
-                for stream_idx, stream in enumerate(audio_streams):
+            if len(audio_streams) == 1:
+                with av.open(str(temp_out), mode="w", format="matroska") as out:
                     if cancel_event is not None and cancel_event.is_set():
                         raise InterruptedError("video job cancelled")
-                    if stream_idx > 0:
-                        src.seek(0)
                     _denoise_one_stream(
                         src,
-                        stream,
+                        audio_streams[0],
                         out,
                         denoiser,
-                        stream_idx=stream_idx,
+                        stream_idx=0,
                         est_samples_per_stream=est_samples_per_stream,
                         total_est_work=total_est_work,
                         cancel_event=cancel_event,
                         progress_cb=progress_cb,
                     )
+            else:
+                # Matroska requires every stream to be added before the first packet is muxed;
+                # encode each track separately and merge-interleave packets in timestamp order.
+                for stream_idx, stream in enumerate(audio_streams):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise InterruptedError("video job cancelled")
+                    if stream_idx > 0:
+                        src.seek(0)
+                    track_temp = owned_temporary(
+                        destination.parent, f"audio-denoise-track-{stream_idx}"
+                    )
+                    track_temps.append(track_temp)
+                    with av.open(str(track_temp), mode="w", format="matroska") as track_out:
+                        _denoise_one_stream(
+                            src,
+                            stream,
+                            track_out,
+                            denoiser,
+                            stream_idx=stream_idx,
+                            est_samples_per_stream=est_samples_per_stream,
+                            total_est_work=total_est_work,
+                            cancel_event=cancel_event,
+                            progress_cb=progress_cb,
+                        )
+                _interleave_audio_tracks(track_temps, temp_out)
 
             temp_out.replace(destination)
             completed = True
             return True
         finally:
+            for track_temp in track_temps:
+                try:
+                    track_temp.unlink()
+                except FileNotFoundError:
+                    pass
             if not completed:
                 try:
                     temp_out.unlink()

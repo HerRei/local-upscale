@@ -498,6 +498,35 @@ _HDR_COLOR = {
 }
 
 
+def _sdr_color_tags(source: Path, width: int, height: int) -> tuple[str, str, str, str]:
+    """Read SDR colour tags from the FFV1 master, defaulting untagged HD to BT.709."""
+    import av
+
+    from .video_io import resolve_sdr_color
+
+    primaries = transfer = matrix = 2
+    color_range = 0
+    pix_fmt = ""
+    w, h = int(width), int(height)
+    try:
+        with av.open(str(source), options={"protocol_whitelist": "file"}) as container:
+            stream = next((s for s in container.streams if s.type == "video"), None)
+            if stream is not None:
+                ctx = stream.codec_context
+                primaries = int(getattr(ctx, "color_primaries", 2) or 2)
+                transfer = int(getattr(ctx, "color_trc", 2) or 2)
+                matrix = int(getattr(ctx, "colorspace", 2) or 2)
+                color_range = int(getattr(ctx, "color_range", 0) or 0)
+                pix_fmt = str(getattr(ctx, "pix_fmt", "") or "")
+                w = w or int(stream.width or 0)
+                h = h or int(stream.height or 0)
+    except Exception:
+        pass
+    return resolve_sdr_color(
+        primaries, transfer, matrix, color_range, width=w, height=h, pix_fmt=pix_fmt
+    ).ffmpeg_names()
+
+
 def transcode_output(
     ffmpeg: ExternalFFmpeg,
     source: Path,
@@ -570,7 +599,19 @@ def transcode_output(
             "tv",
         ]
     else:
-        video += ["-pix_fmt", "yuv420p"]
+        primaries, transfer, matrix, color_range = _sdr_color_tags(source, width, height)
+        video += [
+            "-pix_fmt",
+            "yuv420p",
+            "-color_primaries",
+            primaries,
+            "-color_trc",
+            transfer,
+            "-colorspace",
+            matrix,
+            "-color_range",
+            color_range,
+        ]
         if encoder == "libx265":
             video += ["-x265-params", "log-level=error"]
     if container in {"mp4", "mov"} and video_codec == "hevc":

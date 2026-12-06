@@ -785,7 +785,8 @@ class SystemCodecs:
                 arguments += ["--hdr", hdr_format]
             if hdr_format and hdr_metadata is not None:
                 mastering, light = hdr_metadata.sei_payloads()
-                arguments += ["--mastering-display", mastering.hex()]
+                if mastering is not None:
+                    arguments += ["--mastering-display", mastering.hex()]
                 if light is not None:
                     arguments += ["--content-light", light.hex()]
             if wav is not None:
@@ -847,6 +848,7 @@ class SystemCodecs:
         fps: float,
         audio: Path | None = None,
         color: dict[str, str] | None = None,
+        full_range: bool | None = None,
         cancel_event: threading.Event | None = None,
     ) -> int:
         """Stream timed RGB frames straight into the system's hardware encoder.
@@ -854,6 +856,8 @@ class SystemCodecs:
         Unlike ``transcode_output`` there is no lossless master: each frame is
         converted to NV12 and piped to the helper as soon as it is restored.
         """
+        from .video_io import resolve_sdr_color
+
         self.encoder_for(video_codec, container=container)
         arguments = [
             "encode",
@@ -876,6 +880,8 @@ class SystemCodecs:
             assert stdin is not None
             count = 0
             origin = None
+            active_color: dict[str, str] = {}
+            active_full_range = False
             try:
                 for frame in frames:
                     if cancel_event is not None and cancel_event.is_set():
@@ -884,14 +890,27 @@ class SystemCodecs:
                     if origin is None:
                         origin = frame.timestamp
                         timescale = frame.time_base.denominator
+                        if color is not None:
+                            active_color = dict(color)
+                            active_full_range = bool(full_range)
+                        else:
+                            resolved = getattr(frame, "color", None) or resolve_sdr_color(
+                                2, 2, 2, 0, width=width, height=height
+                            )
+                            active_color = resolved.color_names()
+                            active_full_range = (
+                                bool(full_range)
+                                if full_range is not None
+                                else resolved.range == 2
+                            )
                         header = {
                             "stream": STREAM_TAG,
                             "width": width,
                             "height": height,
                             "format": "nv12",
                             "timescale": timescale,
-                            "full_range": False,
-                            "color": dict(color) if color else {},
+                            "full_range": active_full_range,
+                            "color": active_color,
                             "fps": float(fps) if fps and fps > 0 else 0.0,
                         }
                         stdin.write(json.dumps(header).encode("utf-8") + b"\n")
@@ -899,16 +918,31 @@ class SystemCodecs:
                     picture = av.VideoFrame.from_ndarray(frame.rgb, format="rgb24")
                     dst_matrix = {
                         "bt709": av.video.reformatter.Colorspace.ITU709,
-                        "smpte170m": av.video.reformatter.Colorspace.ITU601,
+                        "fcc": av.video.reformatter.Colorspace.FCC,
+                        "bt470bg": av.video.reformatter.Colorspace.ITU601,
+                        "smpte170m": av.video.reformatter.Colorspace.SMPTE170M,
                         "bt601": av.video.reformatter.Colorspace.ITU601,
+                        "smpte240m": av.video.reformatter.Colorspace.SMPTE240M,
                         "bt2020nc": av.video.reformatter.Colorspace.BT2020,
                         "bt2020": av.video.reformatter.Colorspace.BT2020,
-                    }.get(str((color or {}).get("matrix") or ""))
-                    if dst_matrix is not None:
+                    }.get(str(active_color.get("matrix") or ""))
+                    dst_range = (
+                        av.video.reformatter.ColorRange.JPEG
+                        if active_full_range
+                        else av.video.reformatter.ColorRange.MPEG
+                    )
+                    if dst_matrix is not None or active_full_range:
+                        matrix_code = (
+                            dst_matrix
+                            if dst_matrix is not None
+                            else av.video.reformatter.Colorspace.ITU601
+                        )
                         picture = picture.reformat(
                             format="nv12",
-                            dst_colorspace=dst_matrix,
-                            dst_color_range=av.video.reformatter.ColorRange.MPEG,
+                            src_colorspace=matrix_code,
+                            dst_colorspace=matrix_code,
+                            src_color_range=av.video.reformatter.ColorRange.JPEG,
+                            dst_color_range=dst_range,
                         )
                     payload = payload_from_frame(picture, "nv12")
                     stdin.write(

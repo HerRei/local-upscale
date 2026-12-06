@@ -388,3 +388,74 @@ def test_a_source_named_like_a_concat_list_is_converted_as_that_file(
     ):
         with av.open(frames) as converted:
             assert converted.streams.video[0].codec_context.name == "ffv1"
+
+
+@pytest.mark.parametrize("codec", ["h264", "hevc"])
+def test_h264_and_hevc_refuse_odd_dimensions_before_loading_models(tmp_path, codec):
+    from types import SimpleNamespace
+
+    from localsr.core.media_bridge import validate_export
+    from localsr.core.video_pipeline import VideoJobConfig, run_video_job
+
+    ext_ff = ExternalFFmpeg("ffmpeg", "7.0", frozenset({"libx264", "libx265"}))
+    # Even dimensions pass validate_export; odd dimensions fail upfront.
+    validate_export(ext_ff, codec, "mp4", size=(128, 72))
+    with pytest.raises(ValueError, match="even width and height"):
+        validate_export(ext_ff, codec, "mp4", size=(127, 71))
+
+    # Full run_video_job must refuse BEFORE loading any model.
+    src = tmp_path / "odd.mkv"
+    with av.open(str(src), mode="w", format="matroska") as container:
+        stream = container.add_stream("ffv1", rate=12)
+        stream.width, stream.height, stream.pix_fmt = 127, 71, "yuv420p"
+        for i in range(2):
+            f = av.VideoFrame.from_ndarray(
+                np.full((71, 127, 3), 100 + i * 20, dtype=np.uint8), format="rgb24"
+            )
+            for pkt in stream.encode(f):
+                container.mux(pkt)
+        for pkt in stream.encode(None):
+            container.mux(pkt)
+
+    loaded = []
+
+    class _SpyEngine:
+        def load_model(self, *args, **kwargs):
+            loaded.append(args)
+
+    info = SimpleNamespace(architecture="Dummy", scale=1, in_channels=3, out_channels=3)
+    cfg = VideoJobConfig(
+        video_path=str(src),
+        model_path="dummy.pth",
+        output_video_path=str(tmp_path / f"out_{codec}.mp4"),
+        model_info=info,
+        device_str="cpu",
+        precision_str="fp32",
+        tile_size=64,
+        halo=4,
+        safe_memory=False,
+        container="mp4",
+        video_codec=codec,
+        output_scale=1,
+        external_ffmpeg=ext_ff,
+    )
+    with pytest.raises(ValueError, match="even width and height"):
+        run_video_job(cfg, _SpyEngine(), threading.Event())
+    assert loaded == []
+
+    # Direct encode_video must refuse BEFORE consuming frames or encoding an FFV1 master.
+    def _must_not_run():
+        raise AssertionError("frames must not be consumed for invalid odd H.264/HEVC size")
+        yield
+
+    with pytest.raises(ValueError, match="even width and height"):
+        encode_video(
+            _must_not_run(),
+            str(tmp_path / f"direct_{codec}.mp4"),
+            fps=12.0,
+            container_format="mp4",
+            video_codec=codec,
+            width=127,
+            height=71,
+            external_ffmpeg=ext_ff,
+        )
