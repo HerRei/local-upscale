@@ -576,6 +576,9 @@
   let progressiveFrame = -1;
   let progressiveStage = 0;
   let committedStagePreview = '';
+  // The newest tile the worker started, until it completes: a step picture that clears the
+  // canvas puts its outline back.
+  let startedTile: { data: WorkerEnvelope['data']; jobId: string } | null = null;
   let decodingStagePreview = '';
   let stagePreviewGeneration = 0;
   let stageDecodeWork: Promise<void> = Promise.resolve();
@@ -1367,6 +1370,26 @@
     }
   }
 
+  function showStartedTile(): void {
+    const started = startedTile;
+    if (!started || selectedMedia?.kind === 'video' || started.jobId !== progressiveJobId) return;
+    if (numeric(started.data.stage_index) !== progressiveStage) return;
+    const percentage = tilePercentages(
+      tileFromData(started.data),
+      boundedPreviewSize({
+        width: numeric(started.data.image_width),
+        height: numeric(started.data.image_height),
+      }),
+    );
+    if (!percentage) return;
+    activeTileX = percentage.x;
+    activeTileY = percentage.y;
+    activeTileWidth = percentage.width;
+    activeTileHeight = percentage.height;
+    activeTileVisible = true;
+    enqueueProgressiveTile(started.data, started.jobId, progressiveGeneration);
+  }
+
   function handleStagePreviewChange(url: string): void {
     if (!url) {
       clearTimeout(stagePreviewTimer);
@@ -1397,6 +1420,7 @@
         pendingStepTiles = [];
         if (shouldClear) {
           clearProgressiveCanvas();
+          showStartedTile();
         }
         if (toFlush.length > 0) {
           const tileGeneration = progressiveGeneration;
@@ -1447,6 +1471,7 @@
     pendingStepTiles = [];
     progressiveFrame = frame;
     progressiveStage = 0;
+    startedTile = null;
     progressiveJobId = jobId;
     clearProgressiveCanvas();
   }
@@ -1546,6 +1571,8 @@
     }
 
     const now = typeof performance === 'undefined' ? Date.now() : performance.now();
+    if (phase === 'started') startedTile = { data, jobId };
+    else if (phase === 'completed') startedTile = null;
     if (phase === 'started') {
       // Geometry is cheap; never sample it together with JPEG decoding. Fast
       // restoration models can finish several tiles within one display frame.
@@ -1731,9 +1758,9 @@
       // preview is being repaired independently.
     }
     // Image restoration is 1×, while upscalers can be 2×/4×. Paint the
-    // pending grid from the worker's actual output bounds for both tasks,
-    // unless an earlier stage already established a full-image base preview.
-    if (!overlappingRegions && !stageBase) paintTileGrid(context, tile, size, true);
+    // pending grid from the worker's actual output bounds for both tasks, also
+    // over the picture an earlier step left.
+    if (!overlappingRegions) paintTileGrid(context, tile, size, true);
     progressiveOutputWidth = tile.image_width;
     progressiveOutputHeight = tile.image_height;
     progressiveVisible = true;

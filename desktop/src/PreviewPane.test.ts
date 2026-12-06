@@ -1106,7 +1106,7 @@ it('shows the viewer background swatch in the preview zoom bar and steps on clic
   expect(setViewerBackground).toHaveBeenCalledWith('grey');
 });
 
-it('uses the colourised stage preview as the opaque base for the upscaling stage without a checkerboard', async () => {
+it('uses the colourised stage preview as the opaque base for the upscaling stage and grids its tiles over it', async () => {
   const fillRect = vi.fn();
   const drawImage = vi.fn();
   const clearRect = vi.fn();
@@ -1168,7 +1168,7 @@ it('uses the colourised stage preview as the opaque base for the upscaling stage
   drawnSources.length = 0;
 
   // Stage 1 (4x upscale) starts and paints one sampled tile; unfinished/skipped tiles
-  // must show the colourised stage 0 base directly without a checkerboard grid.
+  // show the colourised stage 0 base with the grid of the pending tiles over it.
   component.queueProgressiveTile(
     {
       type: 'tile_update',
@@ -1211,8 +1211,8 @@ it('uses the colourised stage preview as the opaque base for the upscaling stage
     'data:image/jpeg;base64,colourised-stage0',
     'data:image/jpeg;base64,upscaled-tile0',
   ]);
-  // Only the single opaque canvas background fillRect, no paintTileGrid checkerboard.
-  expect(fillRect).toHaveBeenCalledTimes(1);
+  // The opaque canvas background, then the cells of the pending grid (8 x 6).
+  expect(fillRect.mock.calls.length).toBeGreaterThanOrEqual(1 + 8 * 6);
   expect(container.querySelector('.source-image')?.getAttribute('src')).toBe(
     'data:image/jpeg;base64,colourised-stage0',
   );
@@ -1447,7 +1447,11 @@ it('updates the stage 1 base if the colourised stage 0 picture arrives after sta
       'data:image/jpeg;base64,colourised-stage0',
     ),
   );
-  expect(drawnSources).toEqual(['data:image/jpeg;base64,colourised-stage0']);
+  // Decoded once, then the canvas of the running step is rebuilt on it.
+  expect(drawnSources).toEqual([
+    'data:image/jpeg;base64,colourised-stage0',
+    'data:image/jpeg;base64,colourised-stage0',
+  ]);
 });
 
 it('uses async decoding on preview images and pauses edit-sweep animation when off', () => {
@@ -2092,6 +2096,155 @@ describe('Viewer between steps', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: 'Noise' }));
     expect(selectStepChip).toHaveBeenCalledWith('job-1#1');
+  });
+
+  describe('tiles of a later step', () => {
+    const small: MediaItem = { ...photo, width: 900, height: 750 };
+
+    function tile(
+      stage: number,
+      phase: 'started' | 'completed',
+      x: number,
+      extra: Record<string, unknown> = {},
+    ): WorkerEnvelope {
+      return {
+        type: 'tile_update',
+        data: {
+          job_id: 'job-2step',
+          stage_index: stage,
+          phase,
+          active_tile_size: 256,
+          output_x: x,
+          output_y: 0,
+          output_width: 256,
+          output_height: 256,
+          image_width: 900,
+          image_height: 750,
+          ...(phase === 'completed' ? { jpeg_base64: `s${stage}-t${x}` } : {}),
+          ...extra,
+        },
+      };
+    }
+
+    function gridSetup() {
+      const calls: string[] = [];
+      const context = new Proxy(
+        { fillStyle: '', strokeStyle: '', lineWidth: 0 },
+        {
+          get(target, name: string) {
+            if (name in target) return (target as Record<string, unknown>)[name];
+            return (...args: unknown[]) => {
+              calls.push(`${name}:${args.join(',')}`);
+            };
+          },
+          set(target, name: string, value) {
+            (target as Record<string, unknown>)[name] = value;
+            return true;
+          },
+        },
+      );
+      vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+        context as unknown as CanvasRenderingContext2D,
+      );
+      vi.stubGlobal(
+        'Image',
+        class {
+          onload?: () => void;
+          onerror?: () => void;
+          private currentSrc = '';
+          get src() {
+            return this.currentSrc;
+          }
+          set src(value: string) {
+            this.currentSrc = value;
+            this.onload?.();
+          }
+          decode() {
+            return Promise.resolve();
+          }
+        },
+      );
+      return calls;
+    }
+
+    it('draws the grid and the finished tiles of a tiled step that follows a region step', async () => {
+      vi.useFakeTimers();
+      try {
+        const calls = gridSetup();
+        const { component, container, rerender } = render(PreviewPane, {
+          selectedMedia: small,
+          resultPreview: '',
+          completedVideoOutput: '',
+          processing: true,
+          stagePreview: '',
+        });
+        // Step 1 (Dust & scratches): a region with its pixels.
+        component.queueProgressiveTile(tile(0, 'completed', 0, { regions: true }), 'job-2step');
+        await vi.advanceTimersByTimeAsync(100);
+        expect(container.querySelector('.progressive-image.visible')).toBeTruthy();
+        calls.length = 0;
+        // Step 1's picture arrives.
+        await rerender({ stagePreview: 'asset://localhost/step1.jpg' });
+        await vi.advanceTimersByTimeAsync(100);
+        // Step 2 (Noise): a tiled step.
+        component.queueProgressiveTile(tile(1, 'started', 0), 'job-2step');
+        component.queueProgressiveTile(tile(1, 'completed', 0), 'job-2step');
+        await vi.advanceTimersByTimeAsync(3000);
+        component.queueProgressiveTile(tile(1, 'started', 256), 'job-2step');
+        component.queueProgressiveTile(tile(1, 'completed', 256), 'job-2step');
+        await vi.advanceTimersByTimeAsync(300);
+        expect(container.querySelector('.progressive-image.visible')).toBeTruthy();
+        expect(calls.filter((call) => call.startsWith('drawImage')).length).toBeGreaterThanOrEqual(2);
+        // The grid of the step's pending tiles (4 x 3 of 256 px) is painted over the picture.
+        expect(calls.filter((call) => call.startsWith('fillRect')).length).toBeGreaterThanOrEqual(12);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps no grid for the regions of a step', async () => {
+      vi.useFakeTimers();
+      try {
+        const calls = gridSetup();
+        const { component } = render(PreviewPane, {
+          selectedMedia: small,
+          resultPreview: '',
+          completedVideoOutput: '',
+          processing: true,
+          stagePreview: '',
+        });
+        component.queueProgressiveTile(tile(0, 'completed', 0, { regions: true }), 'job-2step');
+        await vi.advanceTimersByTimeAsync(100);
+        expect(calls.filter((call) => call.startsWith('fillRect')).length).toBe(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('shows the outline of the first tile of a step when its picture arrives after the tile started', async () => {
+      vi.useFakeTimers();
+      try {
+        gridSetup();
+        const { component, container, rerender } = render(PreviewPane, {
+          selectedMedia: small,
+          resultPreview: '',
+          completedVideoOutput: '',
+          processing: true,
+          stagePreview: '',
+        });
+        component.queueProgressiveTile(tile(0, 'completed', 0, { regions: true }), 'job-2step');
+        await vi.advanceTimersByTimeAsync(100);
+        // Step 2's first tile starts before step 1's picture has arrived.
+        component.queueProgressiveTile(tile(1, 'started', 0), 'job-2step');
+        await vi.advanceTimersByTimeAsync(100);
+        await rerender({ stagePreview: 'asset://localhost/step1.jpg' });
+        await vi.advanceTimersByTimeAsync(300);
+        expect(container.querySelector('.progressive-image.visible')).toBeTruthy();
+        expect(container.querySelector('.active-tile')).toBeTruthy();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });
 
