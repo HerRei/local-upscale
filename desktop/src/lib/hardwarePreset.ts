@@ -229,10 +229,10 @@ export function rankUpscalersForHardware(
     );
   }
 
-  // Best preset: on CPU, dedicated NPU, or < 16 GiB iGPU, cap upscaler complexity
-  // to fast/medium checkpoints (e.g. PULSE-M) when available so Best stays responsive.
+  // Best preset: the best model that fits in memory. Only a CPU without any accelerator caps
+  // it to fast/medium checkpoints (e.g. Photo M), where the top models take minutes per photo.
   let bestPool = pool;
-  if (tier === 'cpu' || tier === 'npu' || tier === 'igpu_small') {
+  if (tier === 'cpu') {
     const responsive = pool.filter((model) => model.speed_factor >= 0.8);
     if (responsive.length > 0) bestPool = responsive;
   }

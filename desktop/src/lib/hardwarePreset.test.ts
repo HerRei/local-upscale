@@ -332,7 +332,7 @@ describe('classifyHardware and planHardwareTag', () => {
 });
 
 describe('hardware-aware Quick and Best presets', () => {
-  it('keeps CPU, NPU, and 8 GB iGPU Best fast on PULSE-M while >=16 GB Apple Silicon steps up to RealPLKSR', () => {
+  it('keeps only CPU Best fast on Photo M; NPU, iGPUs and Macs get the best model that fits', () => {
     const snapshot = demoSnapshot();
 
     expect(
@@ -343,16 +343,22 @@ describe('hardware-aware Quick and Best presets', () => {
     ).toBe('localsr_best_x4_v1');
     expect(
       choosePresetModel(snapshot, 'upscale', 'best', 'photo', {}, 'upscale', NPU)?.model_id,
-    ).toBe('localsr_best_x4_v1');
+    ).toBe('realplksr_nomoswebphoto_x4');
     expect(
       choosePresetModel(snapshot, 'upscale', 'best', 'photo', {}, 'upscale', MAC_8GB)?.model_id,
-    ).toBe('localsr_best_x4_v1');
+    ).toBe('realplksr_nomoswebphoto_x4');
 
     expect(
       choosePresetModel(snapshot, 'upscale', 'quick', 'photo', {}, 'upscale', MAC_16GB)?.model_id,
     ).toBe('localsr_quick_x4_v1');
     expect(
       choosePresetModel(snapshot, 'upscale', 'best', 'photo', {}, 'upscale', MAC_16GB)?.model_id,
+    ).toBe('realplksr_nomoswebphoto_x4');
+    // A 16 GB Mac as the engine reports it: Metal's working set, about 10.7 GiB.
+    const mac16Reported = { ...MAC_16GB, total_memory: Math.round(10.67 * GIB) };
+    expect(
+      choosePresetModel(snapshot, 'upscale', 'best', 'photo', {}, 'upscale', mac16Reported)
+        ?.model_id,
     ).toBe('realplksr_nomoswebphoto_x4');
   });
 

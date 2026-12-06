@@ -20150,6 +20150,8 @@ describe('Text lines and sensitivity', () => {
     snapshot.settings.quality = 'best';
     snapshot.settings.content = 'photo';
     snapshot.settings.selected_model_id = 'localsr_best_x4_v1';
+    // Best is pinned to Photo M (Core ML): this test is about the hardware tag, not the pick.
+    snapshot.settings.preset_pins = { 'upscale/photo/best': 'localsr_best_x4_v1' };
     snapshot.catalog.models.find((m) => m.model_id === 'localsr_best_x4_v1')!.installed = true;
 
     const user = await mountWith(snapshot);
