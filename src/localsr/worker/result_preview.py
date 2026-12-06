@@ -14,6 +14,7 @@ from dataclasses import replace
 from PIL import Image, ImageCms, ImageOps
 
 from localsr.core.image_formats import PILLOW_INPUT_FORMATS, is_system_decoded
+from localsr.core.live_preview import encode_picture
 from localsr.protocol.messages import PreviewFailed, PreviewReady
 
 
@@ -70,10 +71,17 @@ def render_result_preview(data):
             opened.thumbnail((maximum, maximum), Image.Resampling.LANCZOS)
             image = ImageOps.exif_transpose(opened)
             profile = image.info.get("icc_profile")
+            transparent = image.mode in ("RGBA", "LA", "PA") or (
+                image.mode == "P" and "transparency" in image.info
+            )
+            alpha = None
+            if transparent:
+                image = image.convert("RGBA")
+                alpha = image.getchannel("A")
             if profile:
                 try:
                     image = ImageCms.profileToProfile(
-                        image,
+                        image.convert("RGB"),
                         ImageCms.ImageCmsProfile(io.BytesIO(profile)),
                         ImageCms.createProfile("sRGB"),
                         outputMode="RGB",
@@ -83,13 +91,14 @@ def render_result_preview(data):
                         f"Invalid preview ICC profile: {error}", RuntimeWarning, stacklevel=2
                     )
             image = image.convert("RGB")
-            encoded = io.BytesIO()
-            image.save(encoded, format="JPEG", quality=82, optimize=True)
+            if alpha is not None:
+                image.putalpha(alpha)
             return PreviewReady(
                 image_path=path,
                 width=width,
                 height=height,
-                jpeg_base64=base64.b64encode(encoded.getvalue()).decode("ascii"),
+                # PNG when the picture has transparency, else JPEG (the field keeps its name).
+                jpeg_base64=encode_picture(image, 82),
                 preview_width=image.width,
                 preview_height=image.height,
             )

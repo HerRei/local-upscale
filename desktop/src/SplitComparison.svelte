@@ -54,6 +54,7 @@
     {#if reference.src}
       <img
         class="reference-image"
+        style={showing.src && resultClip < 100 ? `clip-path: inset(0 ${100 - resultClip}% 0 0)` : ''}
         src={reference.src}
         alt={`Reference: ${reference.label}`}
         decoding="async"

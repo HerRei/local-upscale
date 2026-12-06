@@ -19,6 +19,7 @@ use crate::{
 const PREVIEW_EXTENSION: &str = ".jpg";
 /// The preview patch's pictures are lossless, so they are PNG files in the same folder.
 const PATCH_EXTENSION: &str = ".png";
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 const ASSET_PREFIXES: [&str; 3] = [
     "asset://localhost/",
     "http://asset.localhost/",
@@ -45,8 +46,16 @@ pub(crate) fn save_png_base64(preview_root: &Path, encoded: &str) -> AppResult<S
     save_bytes(preview_root, &bytes, PATCH_EXTENSION)
 }
 
+/// Stores an engine preview. The engine sends a PNG when the picture has transparency (a JPEG
+/// would lose it) and a JPEG otherwise, in the same field; the file gets the extension of what
+/// it holds.
 pub(crate) fn save_jpeg_bytes(preview_root: &Path, bytes: &[u8]) -> AppResult<String> {
-    save_bytes(preview_root, bytes, PREVIEW_EXTENSION)
+    let extension = if bytes.starts_with(PNG_SIGNATURE) {
+        PATCH_EXTENSION
+    } else {
+        PREVIEW_EXTENSION
+    };
+    save_bytes(preview_root, bytes, extension)
 }
 
 fn save_bytes(preview_root: &Path, bytes: &[u8], extension: &str) -> AppResult<String> {
@@ -448,6 +457,36 @@ mod tests {
         assert_eq!(fs::read(&path_b).unwrap(), bytes_b);
         let files: Vec<_> = fs::read_dir(&preview_root).unwrap().collect();
         assert_eq!(files.len(), 2);
+    }
+
+    #[test]
+    fn a_preview_with_transparency_is_stored_as_png_and_a_jpeg_as_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let preview_root = dir.path().join("previews");
+        let png = b"\x89PNG\r\n\x1a\nrgba-preview";
+        let jpeg = b"\xff\xd8\xff\xe0rgb-preview";
+
+        let png_url = save_jpeg_base64(
+            &preview_root,
+            &base64::engine::general_purpose::STANDARD.encode(png),
+        )
+        .unwrap();
+        let jpeg_url = save_jpeg_bytes(&preview_root, jpeg).unwrap();
+
+        assert!(png_url.ends_with(".png"), "{png_url}");
+        assert!(jpeg_url.ends_with(".jpg"), "{jpeg_url}");
+        let png_path = confined_preview_path(&preview_root, &png_url).unwrap();
+        assert_eq!(fs::read(&png_path).unwrap(), png);
+        // A picture saved by an older version still resolves.
+        let old = preview_root.join(format!("{}.jpg", "0".repeat(64)));
+        fs::write(&old, jpeg).unwrap();
+        assert!(confined_preview_path(&preview_root, &asset_url_for_file(&old).unwrap()).is_some());
+        // The same bytes always give the same name; the formats never share one.
+        assert_eq!(png_url, save_jpeg_bytes(&preview_root, png).unwrap());
+        assert_ne!(
+            png_url.trim_end_matches(".png"),
+            jpeg_url.trim_end_matches(".jpg")
+        );
     }
 
     #[test]

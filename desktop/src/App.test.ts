@@ -6113,7 +6113,8 @@ describe('LocalSR desktop interface', () => {
     await waitFor(() => expect(drawImage).toHaveBeenCalledTimes(1));
     const drawnImage = drawImage.mock.calls[0][0] as { src: string };
     expect(drawnImage.src).toBe('data:image/jpeg;base64,colourised-stage0');
-    expect(fillRect).toHaveBeenCalledTimes(1);
+    // The upscaler's tile grid is painted over the colourised picture.
+    expect(fillRect.mock.calls.length).toBeGreaterThan(1);
   });
 
   it('shows the resolved plan and downloads a missing stage before starting', async () => {

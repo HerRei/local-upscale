@@ -14,7 +14,7 @@ from localsr.protocol.messages import JobRequest, PreviewFailed, PreviewReady
 from localsr.worker.result_preview import ResultPreviewService, render_result_preview
 
 
-def test_preview_preserves_oriented_dimensions_with_bounded_rgb_pixels(tmp_path):
+def test_preview_preserves_oriented_dimensions_with_bounded_pixels(tmp_path):
     image = Image.new("RGBA", (257, 129), (180, 40, 20, 100))
     exif = image.getexif()
     exif[274] = 6
@@ -25,7 +25,8 @@ def test_preview_preserves_oriented_dimensions_with_bounded_rgb_pixels(tmp_path)
     assert (result.width, result.height) == (129, 257)
     with Image.open(io.BytesIO(base64.b64decode(result.jpeg_base64))) as preview:
         assert preview.size == (48, 96)
-        assert preview.mode == "RGB"
+        # The alpha of 100 is kept, so the preview is a PNG.
+        assert preview.mode == "RGBA"
 
 
 def test_latest_selection_has_priority_over_bounded_automatic_previews(monkeypatch):
@@ -450,3 +451,47 @@ def test_a_heic_export_previews(tmp_path):
     result = render_result_preview({"image_path": str(path), "max_dimension": 64})
     assert isinstance(result, PreviewReady)
     assert (result.width, result.height) == (120, 80)
+
+
+def _decoded(encoded):
+    data = base64.b64decode(encoded)
+    return data, Image.open(io.BytesIO(data))
+
+
+def test_result_preview_with_transparency_is_a_png_that_keeps_the_alpha(tmp_path):
+    pixels = np.zeros((40, 60, 4), dtype=np.uint8)
+    pixels[..., :3] = (200, 30, 30)
+    pixels[:, 30:, 3] = 255
+    path = tmp_path / "cutout.png"
+    Image.fromarray(pixels, "RGBA").save(path)
+    result = render_result_preview({"image_path": str(path), "max_dimension": 60})
+    data, preview = _decoded(result.jpeg_base64)
+    assert data.startswith(b"\x89PNG")
+    assert preview.mode == "RGBA"
+    alpha = np.asarray(preview)[..., 3]
+    assert alpha[:, :20].max() == 0
+    assert alpha[:, 40:].min() == 255
+
+
+def test_result_preview_of_a_palette_png_with_transparency_keeps_it(tmp_path):
+    index = np.zeros((32, 32), dtype=np.uint8)
+    index[:, 16:] = 1
+    image = Image.fromarray(index, "P")
+    image.putpalette([0, 0, 0, 255, 0, 0] + [0] * 756)
+    path = tmp_path / "palette.png"
+    image.save(path, transparency=0)
+    result = render_result_preview({"image_path": str(path), "max_dimension": 64})
+    data, preview = _decoded(result.jpeg_base64)
+    assert data.startswith(b"\x89PNG")
+    alpha = np.asarray(preview.convert("RGBA"))[..., 3]
+    assert alpha[:, :8].max() == 0 and alpha[:, 24:].min() == 255
+
+
+def test_result_preview_without_transparency_stays_a_small_jpeg(tmp_path):
+    for mode, name in (("RGB", "plain.png"), ("RGBA", "opaque.png")):
+        path = tmp_path / name
+        Image.new(mode, (50, 30), (10, 120, 200, 255)[: len(mode)]).save(path)
+        result = render_result_preview({"image_path": str(path), "max_dimension": 64})
+        data, preview = _decoded(result.jpeg_base64)
+        assert data.startswith(b"\xff\xd8"), name
+        assert preview.mode == "RGB"

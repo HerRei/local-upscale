@@ -81,6 +81,21 @@ def encode_preview_jpeg(pixels: np.ndarray, max_dimension: int, quality: int) ->
     return base64.b64encode(output.getvalue()).decode("ascii")
 
 
+def encode_picture(image: Image.Image, quality: int) -> str:
+    """A preview as Base64: PNG when ``image`` (RGB or RGBA) has a pixel that is not opaque, so
+    the viewer can show its transparency, else JPEG, which is far smaller."""
+    if image.mode == "RGBA":
+        low, _ = image.getchannel("A").getextrema()
+        if low < 255:
+            output = io.BytesIO()
+            image.save(output, format="PNG", compress_level=3)
+            return base64.b64encode(output.getvalue()).decode("ascii")
+        image = image.convert("RGB")
+    output = io.BytesIO()
+    image.save(output, format="JPEG", quality=quality, optimize=True)
+    return base64.b64encode(output.getvalue()).decode("ascii")
+
+
 class LatestPreviewEncoder:
     """Sample frames into a capacity-one queue and encode them off-thread."""
 

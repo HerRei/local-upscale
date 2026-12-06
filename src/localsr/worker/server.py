@@ -4,7 +4,6 @@ import base64
 import gc
 import importlib
 import importlib.util
-import io
 import json
 import math
 import os
@@ -174,8 +173,13 @@ def send_message(msg):
         sys.stdout.flush()
 
 
-def _encode_chw_jpeg(image, max_dimension: int, quality: int = 78) -> str:
+def _encode_chw_jpeg(image, max_dimension: int, quality: int = 78, alpha=None) -> str:
+    """A bounded preview as Base64: a JPEG, or a PNG when ``alpha`` (height x width, 8-bit)
+    has a transparent pixel, so the viewer can show it."""
+    import numpy as np
     from PIL import Image
+
+    from localsr.core.live_preview import encode_picture
 
     if hasattr(image, "detach"):
         array = image.detach().to("cpu").clamp(0, 1).mul(255).byte().numpy()
@@ -189,11 +193,11 @@ def _encode_chw_jpeg(image, max_dimension: int, quality: int = 78) -> str:
         raise ValueError("Preview data must contain at least one or three channels.")
     rgb = array[:3].transpose(1, 2, 0)
     preview = Image.fromarray(rgb)
+    if alpha is not None:
+        preview.putalpha(Image.fromarray(np.ascontiguousarray(alpha, dtype=np.uint8)))
     maximum = max(64, min(2048, int(max_dimension)))
     preview.thumbnail((maximum, maximum), Image.Resampling.LANCZOS)
-    output = io.BytesIO()
-    preview.save(output, format="JPEG", quality=quality, optimize=True)
-    return base64.b64encode(output.getvalue()).decode("ascii")
+    return encode_picture(preview, quality)
 
 
 def _video_engines() -> list[str]:
@@ -1244,10 +1248,10 @@ class WorkerServer:
                                 )
                             )
                         else:
-                            from localsr.core.image_io import load_preview
+                            from localsr.core.image_io import load_preview_alpha
 
                             report_probe("decoding_image")
-                            pixels, width, height = load_preview(
+                            pixels, alpha, width, height = load_preview_alpha(
                                 media_path,
                                 maximum,
                                 expected_source_file_identity=data.get(
@@ -1262,7 +1266,7 @@ class WorkerServer:
                                     width=int(width),
                                     height=int(height),
                                     jpeg_base64=_encode_chw_jpeg(
-                                        pixels.transpose(2, 0, 1), maximum, quality=82
+                                        pixels.transpose(2, 0, 1), maximum, quality=82, alpha=alpha
                                     ),
                                 )
                             )
