@@ -20240,3 +20240,54 @@ describe('Text lines and sensitivity', () => {
     });
   });
 });
+
+describe('Square request answers', () => {
+  function squareSnapshot(media: MediaItem[]): AppSnapshot {
+    const snapshot = readySnapshot(media);
+    snapshot.engine!.features.push('patch_preview');
+    snapshot.settings = { ...snapshot.settings, task: 'upscale' };
+    return snapshot;
+  }
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const stateChanged = () => (api.listenForStateChange.mock.calls.at(-1)![0] as () => void)();
+
+  it('asks again for an answer that was dropped while the plan was worked out again', async () => {
+    const snapshot = squareSnapshot([image('photo', true)]);
+    const user = await mountWith(snapshot);
+    // The first request stays unanswered until the plan has gone to loading.
+    let answer: () => void = () => undefined;
+    api.requestPatchPreview.mockClear();
+    api.requestPatchPreview.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
+    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalled());
+    expect(api.requestPatchPreview.mock.calls[0][0]).toMatchObject({ slot: 'a', force: true });
+
+    // The plan is worked out again (a setting the square does not use changed) ...
+    const baseImpl = planFetch.defaultImpl!;
+    let release: () => void = () => undefined;
+    planFetch.mock.mockImplementationOnce(
+      (snap, nextSettings, options) =>
+        new Promise((resolve) => {
+          release = () => resolve(baseImpl(snap, nextSettings, options));
+        }),
+    );
+    const changed = structuredClone(snapshot);
+    changed.settings.preview_patch_shown = !changed.settings.preview_patch_shown;
+    api.refreshSnapshot.mockResolvedValue(changed);
+    stateChanged();
+    await pause(50);
+    // ... the host answers the first request meanwhile, and the plan is ready again.
+    answer();
+    await pause(50);
+    release();
+    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(2), {
+      timeout: 2000,
+    });
+    expect(api.requestPatchPreview.mock.calls[1][0]).toMatchObject({ slot: 'a', force: true });
+  });
+});

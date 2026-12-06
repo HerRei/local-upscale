@@ -4782,6 +4782,10 @@
   // A request the host refused: shown as that slot's failed state until the next request.
   let patchErrors: Record<PatchSlot, string> = { a: '', b: '' };
   const patchSentCount: Record<PatchSlot, number> = { a: 0, b: 0 };
+  // The request of a slot that the host has not answered yet, and the force flag a request has to
+  // go out with again once its answer was dropped (the plan was worked out again meanwhile).
+  const patchInFlight: Record<PatchSlot, { force: boolean } | null> = { a: null, b: null };
+  const patchRedo: Record<PatchSlot, { force: boolean } | null> = { a: null, b: null };
   // The picture on a slot is of earlier settings from the moment the wanted request differs from
   // the last one the host answered, until the host has had time to report the new run.
   const patchWantedKey: Record<PatchSlot, string> = { a: '', b: '' };
@@ -5221,6 +5225,13 @@
   function holdPatch(slot: PatchSlot): void {
     patchLatest[slot] = null;
     patchSentCount[slot]++;
+    // The answer of a request still on its way is dropped now: the plan that follows asks again.
+    const flying = patchInFlight[slot];
+    if (flying) {
+      patchInFlight[slot] = null;
+      patchRedo[slot] = flying;
+      patchKeys[slot] = '';
+    }
     // What is on the square is about to be of earlier settings.
     if (patchWantedKey[slot]) setPatchPending(slot, true);
     if (patchTimers[slot]) {
@@ -5703,6 +5714,8 @@
     const forced = force || patchForceNext;
     patchForceNext = false;
     const sentAt = ++patchSentCount[slot];
+    patchInFlight[slot] = { force: forced };
+    patchRedo[slot] = null;
     const sentKey = patchRequestKey(request);
     if (patchErrors[slot]) patchErrors = { ...patchErrors, [slot]: '' };
     const before = snapshot.runtime.patches?.[slot];
@@ -5727,6 +5740,7 @@
       })
       .then(() => {
         if (sentAt !== patchSentCount[slot]) return;
+        patchInFlight[slot] = null;
         patchAnsweredKey[slot] = sentKey;
         // The host reports the run a moment after it has answered; only an older picture at this
         // place needs to stay marked while waiting for that report.
@@ -5744,6 +5758,7 @@
       .catch((error) => {
         console.error('Could not ask for the preview patch', error);
         // Only the newest request of a slot says what is on screen.
+        if (sentAt === patchSentCount[slot]) patchInFlight[slot] = null;
         if (patchOn && sentAt === patchSentCount[slot]) {
           patchErrors = { ...patchErrors, [slot]: String(error) };
         }
@@ -5774,6 +5789,8 @@
   ): void {
     patchLatest[slot] = request;
     if (!request) {
+      patchInFlight[slot] = null;
+      patchRedo[slot] = null;
       patchWantedKey[slot] = '';
       patchAnsweredKey[slot] = '';
       clearTimeout(patchSettleTimers[slot]);
@@ -5815,10 +5832,14 @@
     patchKeys[slot] = key;
     const place = `${request.mediaId}|${request.frameIndex ?? -1}|${request.region.x}|${request.region.y}`;
     if (patchTimers[slot]) clearTimeout(patchTimers[slot]);
+    const redo = patchRedo[slot];
     if (place !== patchPlaces[slot] || renewed) {
       // Opening, deliberately moving the square, or seeking to a new video frame auto-updates immediately.
       patchPlaces[slot] = place;
       sendPatch(request, true);
+    } else if (redo) {
+      // The answer of the request before was dropped: it goes out again as it was.
+      sendPatch(request, redo.force);
     } else {
       patchTimers[slot] = setTimeout(() => sendPatch(request, false), 400);
     }
