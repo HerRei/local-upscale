@@ -66,3 +66,21 @@ def test_exceptions_state_the_section_7_terms() -> None:
     # Copies published under MIT stay MIT.
     assert "0.6.4" in text and "MIT licence" in text
     assert "mobile/" in text and "integrations/" in text
+
+
+def test_frozen_worker_carries_the_licence_and_its_exceptions() -> None:
+    spec = (ROOT / "packaging/tauri_worker.spec").read_text(encoding="utf-8")
+    for name in ("LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md"):
+        assert f'(str(ROOT / "{name}"), "."),' in spec
+
+
+def test_python_distributions_must_carry_the_exceptions() -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "verify_python_package_data", ROOT / "scripts/verify_python_package_data.py"
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert "LICENSE-EXCEPTIONS" in module.REQUIRED_SUFFIXES

@@ -12,9 +12,9 @@ copy keeps its files in the folder LocalSR-Data beside the app.
   smoke  ZIP --report REPORT.json [--no-engine]
 
 On Windows the folder holds LocalSR.exe with the resources the installer puts beside it
-(engine/, LICENSE, THIRD_PARTY_NOTICES.md); the CUDA edition has no engine/, whose 3.5 GB
-are over GitHub's 2 GB per file: that copy downloads or imports its engine into
-LocalSR-Data like any other engine. On Linux it holds the AppImage, on macOS the signed
+(engine/, LICENSE, LICENSE-EXCEPTIONS, THIRD_PARTY_NOTICES.md); the CUDA edition has no
+engine/, whose 3.5 GB are over GitHub's 2 GB per file: that copy downloads or imports its
+engine into LocalSR-Data like any other engine. On Linux it holds the AppImage, on macOS the signed
 and stapled LocalSR.app, zipped with ditto so the bundle keeps its links and signature.
 `smoke` unpacks the zip, runs the host's --headless-smoke-test from it and checks that the
 data folder appeared beside the app and that nothing changed in the account's LocalSR
@@ -139,7 +139,7 @@ def stage(
             if not (engine / "localsr-worker.exe").is_file():
                 raise SystemExit(f"{engine} holds no localsr-worker.exe")
             _copy(engine, folder / "engine")
-        for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+        for name in ("LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md"):
             _copy(ROOT / name, folder / name)
         engine_inside = engine is not None
     elif platform == "linux":

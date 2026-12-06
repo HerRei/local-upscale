@@ -217,7 +217,7 @@ and CUDA, Linux CPU, macOS) also gets `<package stem>-portable.zip`, built by
 `scripts/make_portable_zip.py` in the same job as its package: one top folder with the app,
 `LocalSR-portable.txt` (the marker that makes the copy portable) and `README-portable.txt`.
 On Windows that is `LocalSR.exe` with the installer's resources (`engine/`, `LICENSE`,
-`THIRD_PARTY_NOTICES.md`); the CUDA zip holds no engine, which is over GitHub's 2 GB per
+`LICENSE-EXCEPTIONS`, `THIRD_PARTY_NOTICES.md`); the CUDA zip holds no engine, which is over GitHub's 2 GB per
 file, and that copy downloads or imports its engine into `LocalSR-Data`. On Linux it is
 the CPU AppImage (the CUDA and ROCm AppImages are over the limit; the CPU copy downloads
 their engines). On macOS it is the stapled `LocalSR.app`, zipped with `ditto` and

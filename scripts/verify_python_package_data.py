@@ -9,6 +9,7 @@ import zipfile
 from pathlib import Path
 
 REQUIRED_SUFFIXES = (
+    "LICENSE-EXCEPTIONS",
     "THIRD_PARTY_NOTICES.md",
     "localsr/core/fp16_gate.json",
     "localsr/protocol/worker-protocol.schema.json",

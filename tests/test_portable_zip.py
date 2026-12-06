@@ -84,7 +84,12 @@ def test_a_windows_zip_has_one_folder_with_the_app_its_resources_marker_and_read
         names = set(source.namelist())
         marker = source.read(f"{top}/LocalSR-portable.txt").decode()
         readme = source.read(f"{top}/README-portable.txt").decode()
-    for name in ("engine/localsr-worker.exe", "LICENSE", "THIRD_PARTY_NOTICES.md"):
+    for name in (
+        "engine/localsr-worker.exe",
+        "LICENSE",
+        "LICENSE-EXCEPTIONS",
+        "THIRD_PARTY_NOTICES.md",
+    ):
         assert f"{top}/{name}" in names
     assert "LocalSR-Data" in marker and "Delete this file" in marker
     assert "SmartScreen" in readme and "exFAT" in readme
