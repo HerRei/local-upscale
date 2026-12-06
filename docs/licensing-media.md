@@ -165,8 +165,10 @@ packages are labelled untested wherever they are offered (see
 ## What each download must publish
 
 `scripts/build_source_bundle.py` assembles, from the binary's actual file
-inventory: LocalSR's source at the built commit, the media runtime's exact
-source archives, configure line and relinking instructions, the OpenCV source
+inventory: LocalSR's source at the built commit (with its build scripts and
+lock files; the Mac bundle also records the Python environment the worker was
+frozen from), LocalSR's `LICENSE` and `LICENSE-EXCEPTIONS`, the media runtime's
+exact source archives, configure line and relinking instructions, the OpenCV source
 and recipe, the LibRaw and GCC runtime sources that wheels bundle
 (`packaging/extra-sources.json`), Ubuntu source packages for every library an
 AppImage bundles from the build host (`--apt-sources`), bundled license texts,

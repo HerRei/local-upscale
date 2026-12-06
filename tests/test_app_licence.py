@@ -84,3 +84,16 @@ def test_python_distributions_must_carry_the_exceptions() -> None:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     assert "LICENSE-EXCEPTIONS" in module.REQUIRED_SUFFIXES
+
+
+def test_mac_release_refuses_uncommitted_licence_files() -> None:
+    """The source bundle archives the built commit, so what the app ships must be committed."""
+    script = (ROOT / "scripts/release_macos_beta.sh").read_text(encoding="utf-8")
+    check = re.search(r'git status --porcelain -- ([^)"]+)\)', script)
+    assert check is not None
+    paths = check.group(1).split()
+    for name in ("LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md", "protocol"):
+        assert name in paths
+    # The Mac worker is frozen from the release Mac's environment, not from a lock file in
+    # the repository, so the bundle records that environment.
+    assert '--environment "$OUT/mac-environment.txt"' in script

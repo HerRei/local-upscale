@@ -429,6 +429,11 @@ def build(arguments: argparse.Namespace) -> dict:
     for name in ("LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(ROOT / name, output / name)
     shutil.copy2(ROOT / "packaging" / "ffmpeg" / "codec-policy.json", output / "codec-policy.json")
+    if arguments.environment:
+        # The Mac worker is frozen from the release Mac's Python environment rather than
+        # from a lock file in the repository; this records the exact package versions.
+        shutil.copy2(arguments.environment, output / "build-environment.txt")
+        report["components"]["build-environment"] = "build-environment.txt"
     (output / "README.md").write_text(
         "# LocalSR corresponding source and notices\n\n"
         "This archive accompanies one LocalSR binary download. LocalSR is free software under\n"
@@ -458,7 +463,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inventory", required=True, help="frozen worker, app bundle or AppDir")
     parser.add_argument("--output", required=True, help="empty output directory")
-    parser.add_argument("--commit", help="LocalSR commit to archive (for example HEAD)")
+    # Required: a bundle without LocalSR's own source is not its corresponding source.
+    parser.add_argument(
+        "--commit", required=True, help="LocalSR commit to archive (for example HEAD)"
+    )
     parser.add_argument("--media-source", help="corresponding-source dir from build_lgpl_media")
     parser.add_argument("--opencv-source", help="OpenCV source, patch and recipe directory")
     parser.add_argument(
@@ -469,6 +477,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--apt-sources", action="store_true", help="fetch Ubuntu sources for host libraries"
+    )
+    parser.add_argument(
+        "--environment", help="the package list of the Python environment the worker was built in"
     )
     parser.add_argument(
         "--allow-missing-host-sources",

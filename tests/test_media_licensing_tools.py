@@ -117,6 +117,7 @@ def _bundle_arguments(inventory: Path, output: Path, **overrides) -> argparse.Na
         apt_sources=False,
         allow_missing_host_sources=False,
         extra_source=None,
+        environment=None,
     )
     values.update(overrides)
     return argparse.Namespace(**values)
@@ -155,6 +156,28 @@ def test_source_bundle_collects_sources_licenses_and_manifest(tmp_path: Path):
     manifest = json.loads((output / "manifest.json").read_text())
     assert "codec-policy.json" in manifest["sha256"]
     assert report["components"]["python-distribution-licenses"] == 1
+
+
+def test_a_published_source_bundle_must_contain_localsr_source(tmp_path: Path, capsys):
+    """Without --commit the bundle would hold no LocalSR source, so it would not be the
+    Corresponding Source the AGPL asks for next to each binary."""
+    inventory = tmp_path / "engine"
+    _touch(inventory / "localsr-worker")
+    with pytest.raises(SystemExit):
+        build_source_bundle.main(["--inventory", str(inventory), "--output", str(tmp_path / "o")])
+    assert "--commit" in capsys.readouterr().err
+    assert not (tmp_path / "o").exists()
+
+
+def test_source_bundle_keeps_the_build_environment(tmp_path: Path):
+    inventory = tmp_path / "engine"
+    _touch(inventory / "localsr-worker")
+    environment = _touch(tmp_path / "mac-environment.txt", "torch==2.13.0\n")
+    output = tmp_path / "out"
+    build_source_bundle.build(_bundle_arguments(inventory, output, environment=str(environment)))
+    assert (output / "build-environment.txt").read_text() == "torch==2.13.0\n"
+    manifest = json.loads((output / "manifest.json").read_text())
+    assert "build-environment.txt" in manifest["sha256"]
 
 
 def test_source_bundle_requires_the_openvino_plugin_notice(tmp_path: Path):
