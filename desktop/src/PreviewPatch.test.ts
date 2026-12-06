@@ -495,6 +495,57 @@ describe('PreviewPatch', () => {
     }
   });
 
+  it('does not say Finishing… while an earlier step of the plan is still running', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-05T12:00:00Z'));
+      const twoSteps = [
+        { key: 'upscale', name: '4×', kind: 'upscale', modelId: 'localsr_quick_x4_v1' },
+        { key: 'text', name: 'Text', kind: 'text', modelId: 'flux2_klein_4b_q4_0' },
+      ];
+      const firstStepRunning: PatchState = {
+        media_id: 'm1',
+        state: 'running',
+        region: REGION,
+        estimate_seconds: 0,
+        run_estimate_seconds: 2,
+        error: '',
+        steps: [
+          {
+            kind: 'upscale',
+            fix: '',
+            model_id: 'localsr_quick_x4_v1',
+            state: 'running',
+            url: '',
+            width: 0,
+            height: 0,
+            seconds: 0,
+            note: '',
+          },
+          {
+            kind: 'text',
+            fix: 'text',
+            model_id: 'flux2_klein_4b_q4_0',
+            state: 'waiting',
+            url: '',
+            width: 0,
+            height: 0,
+            seconds: 0,
+            note: '',
+          },
+        ],
+      };
+      renderPatch({ plan: twoSteps, patch: firstStepRunning });
+      await vi.advanceTimersByTimeAsync(15_000);
+      const loadingPill = screen.getByRole('status', { name: 'Previewing' });
+      expect(loadingPill.textContent).toContain('Step 1/2');
+      expect(loadingPill.textContent).not.toContain('Finishing…');
+      expect(loadingPill.textContent).toContain('Still working…');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('caps non-granular multi-step progress inside the active step instead of sticking at ~98%', async () => {
     vi.useFakeTimers();
     try {
