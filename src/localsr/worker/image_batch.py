@@ -364,10 +364,15 @@ class ImageBatchRunner:
         power: PowerSource | None = None,
         memory_budget: int | None = None,
         clock: Callable[[], float] = time.monotonic,
-        keep_partial: Callable[[], bool] | None = None,
+        keep_partial: Callable[[str], bool] | None = None,
+        stopped: Callable[[str], bool] | None = None,
     ) -> None:
-        # Whether the stop of this batch keeps the finished part (one choice for all photos).
+        # Whether the stop of a photo (by its job id) keeps its finished part.
         self.keep_partial = keep_partial
+        # Whether a photo was asked to stop. The lanes share one stop, so a stop for one photo
+        # stops them all; the photos it was not for go back to run on their own. Without it
+        # every stop is for the whole batch.
+        self.stopped = stopped
         self.engine = engine
         self.model_adapter = model_adapter
         self.cancel_event = cancel_event
@@ -405,9 +410,7 @@ class ImageBatchRunner:
         self.lane_tile_counts = {}
         self.lane_notes = []
         if self.cancel_event.is_set():
-            for data in jobs:
-                self.emit(JobCancelled(job_id=str(data["job_id"])))
-            return []
+            return self._end_stopped(jobs)
         # The checkpoint read is bounded and cancellable like a single job's. Its status
         # waits for the first photo's start, and an earlier job's callback must not hear it.
         self.model_adapter.cancel_event = self.cancel_event
@@ -455,15 +458,28 @@ class ImageBatchRunner:
             # photo handed back runs the normal path, which says it for itself.
             self.lane_notes = self._take_engine_notes()
         except InterruptedError:
-            for item in remaining:
-                self.emit(JobCancelled(job_id=str(item["job_id"])))
-            return []
+            return self._end_stopped(remaining)
         except Exception as error:  # noqa: BLE001 - the normal runner reports per photo
             self._log(f"Photo batch lanes are unavailable; using the normal runner: {error}")
             return remaining
         if not runners:
             return remaining
         return self._run_lanes(remaining, handed, model, runners, info, shape, encoders)
+
+    def _stops(self, data: Mapping[str, Any]) -> bool:
+        """Whether the stop that came is for this photo."""
+        return self.stopped is None or self.stopped(str(data["job_id"]))
+
+    def _end_stopped(self, jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """After a stop: cancel the photos it was for, and return the others for the normal
+        runner."""
+        others = []
+        for data in jobs:
+            if self._stops(data):
+                self.emit(JobCancelled(job_id=str(data["job_id"])))
+            else:
+                others.append(data)
+        return others
 
     def _plan(self, jobs: list[dict[str, Any]]) -> NormalizedModelInfo | None:
         if len(jobs) < 2:
@@ -663,8 +679,13 @@ class ImageBatchRunner:
                 lane_failed=lambda lane, error: self._lane_failed(model, lane, error),
                 encoders=encoders,
                 memory_budget=self.memory_budget,
-                keep=(lambda _item: self.keep_partial()) if self.keep_partial else None,
+                keep=(
+                    (lambda item: self.keep_partial(str(item["job_id"])))
+                    if self.keep_partial
+                    else None
+                ),
                 kept=kept,
+                stopped=self._stops,
             )
         finally:
             preview.close()

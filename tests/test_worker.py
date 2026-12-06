@@ -621,26 +621,45 @@ def _batch_jobs(count):
     ]
 
 
-def test_cancelling_any_batch_member_cancels_the_whole_batch():
+def test_a_queue_stop_cancels_the_whole_batch():
     server = WorkerServer()
-    server._request_cancel("photo-1")
+    server._request_cancel("photo-1", whole_batch=True)
     server._activate_batch(["photo-0", "photo-1", "photo-2"])
+    server._request_cancel("photo-1", whole_batch=True)
     assert server.cancel_event.is_set()
     # A photo the lanes hand back runs as its own job and is cancelled too.
-    server._activate_job("photo-2")
+    server._activate_batch_member("photo-2")
     assert server.cancel_event.is_set()
-    server._deactivate_job("photo-2")
     server._deactivate_batch(["photo-0", "photo-1", "photo-2"])
     assert not server.cancel_event.is_set() and not server.pending_cancel_job_ids
     server._activate_job("next")
     assert not server.cancel_event.is_set()
 
     server._activate_batch(["a", "b"])
-    server._request_cancel("unrelated")
+    server._request_cancel("unrelated", whole_batch=True)
     assert not server.cancel_event.is_set()
-    server._request_cancel("b")
+    server._request_cancel("b", whole_batch=True)
     assert server.cancel_event.is_set()
     assert {"a", "b"} <= server.pending_cancel_job_ids
+
+
+def test_a_cancel_request_stops_the_photo_it_names_unless_it_stops_the_whole_batch():
+    server = WorkerServer()
+    server._activate_batch(["a", "b", "c"])
+    server._read_line(json.dumps({"type": "cancel_request", "data": {"job_id": "b"}}))
+    assert server.pending_cancel_job_ids == {"b"}
+    assert not server._keep_partial_for_job("a")
+    server._read_line(
+        json.dumps(
+            {
+                "type": "cancel_request",
+                "data": {"job_id": "c", "keep_partial": True, "whole_batch": True},
+            }
+        )
+    )
+    assert server.pending_cancel_job_ids == {"a", "b", "c"}
+    assert server.cancel_event.is_set()
+    assert server._keep_partial_for_job("a") is True
 
 
 def test_photos_the_lanes_hand_back_run_as_normal_jobs_in_order(monkeypatch, capsys):
@@ -709,7 +728,8 @@ def test_cancelling_a_batch_also_cancels_the_photos_left_for_the_normal_path(mon
 
     def run_job(job_id, data):
         if job_id == "photo-0":
-            server._request_cancel("photo-0")  # The reader thread, mid-photo.
+            # The reader thread, mid-photo: Cancel for the whole queue.
+            server._request_cancel("photo-0", whole_batch=True)
         message = JobCancelled if server.cancel_event.is_set() else JobCompleted
         server_module.send_message(
             message(job_id=job_id)
@@ -724,6 +744,127 @@ def test_cancelling_a_batch_also_cancels_the_photos_left_for_the_normal_path(mon
     ]
     assert terminal == [("job_cancelled", f"photo-{index}") for index in range(3)]
     assert not server.cancel_event.is_set() and not server.pending_cancel_job_ids
+
+
+def _stop_or_finish(server, job_id):
+    import localsr.worker.server as server_module
+    from localsr.protocol.messages import JobCancelled, JobCompleted
+
+    if server.cancel_event.is_set():
+        server_module.send_message(JobCancelled(job_id=job_id))
+    else:
+        server_module.send_message(JobCompleted(job_id=job_id, elapsed_seconds=1.0))
+
+
+def test_stopping_one_photo_of_a_batch_stops_only_that_photo(monkeypatch, capsys):
+    import localsr.worker.image_batch as batch_module
+
+    server = WorkerServer()
+    monkeypatch.setattr(batch_module.ImageBatchRunner, "run", lambda runner, items: items)
+
+    def run_job(job_id, data):
+        if job_id == "photo-1":
+            server._request_cancel("photo-1")  # "Cancel runs for this photo", mid-photo.
+        _stop_or_finish(server, job_id)
+
+    monkeypatch.setattr(server, "_run_job", run_job)
+    server._run_image_batch(_batch_jobs(3))
+    terminal = [
+        (m["type"], m["data"]["job_id"]) for m in _sent(capsys) if m["type"] != "job_started"
+    ]
+    assert terminal == [
+        ("job_completed", "photo-0"),
+        ("job_cancelled", "photo-1"),
+        ("job_completed", "photo-2"),
+    ]
+    assert not server.cancel_event.is_set() and not server.pending_cancel_job_ids
+
+
+def test_stopping_a_photo_that_waits_in_the_batch_ends_it_at_once(monkeypatch, capsys):
+    import localsr.worker.image_batch as batch_module
+
+    server = WorkerServer()
+    monkeypatch.setattr(batch_module.ImageBatchRunner, "run", lambda runner, items: items)
+    ran = []
+
+    def run_job(job_id, data):
+        ran.append(job_id)
+        if job_id == "photo-0":
+            server._request_cancel("photo-2")  # The reader thread: a photo still waiting.
+        _stop_or_finish(server, job_id)
+
+    monkeypatch.setattr(server, "_run_job", run_job)
+    server._run_image_batch(_batch_jobs(3))
+    sent = [(m["type"], m["data"]["job_id"]) for m in _sent(capsys)]
+    # The desktop hears at once that the waiting photo is cancelled; it never starts.
+    assert sent == [
+        ("job_started", "photo-0"),
+        ("job_cancelled", "photo-2"),
+        ("job_completed", "photo-0"),
+        ("job_started", "photo-1"),
+        ("job_completed", "photo-1"),
+    ]
+    assert ran == ["photo-0", "photo-1"]
+    assert not server.cancel_event.is_set() and not server.pending_cancel_job_ids
+
+
+def test_stopping_one_photo_on_the_lanes_runs_the_others_on_their_own(monkeypatch, capsys):
+    import localsr.worker.image_batch as batch_module
+    from localsr.protocol.messages import JobCancelled
+
+    server = WorkerServer()
+    seen = {}
+
+    def lanes(runner, items):
+        runner.announce(items[0])
+        runner.announce(items[1])
+        server._request_cancel("photo-1")  # The reader thread while the lanes run.
+        # The lanes stop for it; only the photo asked for counts as stopped.
+        seen["lanes stopped"] = runner.cancel_event.is_set()
+        seen["stopped"] = [runner.stopped(str(item["job_id"])) for item in items]
+        runner.emit(JobCancelled(job_id="photo-1"))
+        return [items[0], items[2]]
+
+    monkeypatch.setattr(batch_module.ImageBatchRunner, "run", lanes)
+    monkeypatch.setattr(server, "_run_job", lambda job_id, data: _stop_or_finish(server, job_id))
+    server._run_image_batch(_batch_jobs(3))
+    assert seen == {"lanes stopped": True, "stopped": [False, True, False]}
+    terminal = [
+        (m["type"], m["data"]["job_id"]) for m in _sent(capsys) if m["type"] != "job_started"
+    ]
+    assert terminal == [
+        ("job_cancelled", "photo-1"),
+        ("job_completed", "photo-0"),
+        ("job_completed", "photo-2"),
+    ]
+    assert not server.cancel_event.is_set() and not server.pending_cancel_job_ids
+
+
+def test_a_photo_stopped_before_its_batch_starts_is_cancelled_and_the_rest_runs(
+    monkeypatch, capsys
+):
+    import localsr.worker.image_batch as batch_module
+
+    server = WorkerServer()
+    given = []
+
+    def lanes(runner, items):
+        given.extend(str(item["job_id"]) for item in items)
+        return items
+
+    monkeypatch.setattr(batch_module.ImageBatchRunner, "run", lanes)
+    monkeypatch.setattr(server, "_run_job", lambda job_id, data: _stop_or_finish(server, job_id))
+    server._request_cancel("photo-1")  # Read while the batch still waited in the queue.
+    server._run_image_batch(_batch_jobs(3))
+    assert given == ["photo-0", "photo-2"]
+    terminal = [
+        (m["type"], m["data"]["job_id"]) for m in _sent(capsys) if m["type"] != "job_started"
+    ]
+    assert terminal == [
+        ("job_cancelled", "photo-1"),
+        ("job_completed", "photo-0"),
+        ("job_completed", "photo-2"),
+    ]
 
 
 def test_an_unexpected_batch_error_fails_the_started_photos_and_runs_the_others_alone(
@@ -1162,8 +1303,11 @@ def test_pipelined_batch_drains_pending_save_when_next_photo_exceeds_threshold(
     assert kinds.index(("JobCompleted", "photo-0")) < kinds.index(("JobCompleted", "photo-1"))
 
 
+@pytest.mark.parametrize("whole_batch", [True, False], ids=["queue", "photo"])
 @pytest.mark.parametrize("keep_partial", [False, True])
-def test_pipelined_batch_cancel_during_pending_save(tmp_path, monkeypatch, keep_partial):
+def test_pipelined_batch_cancel_during_pending_save(
+    tmp_path, monkeypatch, keep_partial, whole_batch
+):
     server, jobs, messages, _inference_events, image_job_module = _pipelined_batch_setup(
         tmp_path, monkeypatch, 3
     )
@@ -1194,7 +1338,7 @@ def test_pipelined_batch_cancel_during_pending_save(tmp_path, monkeypatch, keep_
     try:
         assert save0_started.wait(timeout=5)
         assert infer1_started.wait(timeout=5)
-        server._request_cancel("photo-1", keep_partial=keep_partial)
+        server._request_cancel("photo-1", keep_partial=keep_partial, whole_batch=whole_batch)
         allow_save0.set()
     finally:
         allow_save0.set()
@@ -1219,7 +1363,8 @@ def test_pipelined_batch_cancel_during_pending_save(tmp_path, monkeypatch, keep_
         assert p1.partial is True
     else:
         assert terminal["photo-1"] == "JobCancelled"
-    assert terminal["photo-2"] == "JobCancelled"
+    # A queue stop ends the photos after it; stopping one photo lets them run.
+    assert terminal["photo-2"] == ("JobCancelled" if whole_batch else "JobCompleted")
     assert server.active_job_id is None and not server.active_batch_job_ids
     assert not server.cancel_event.is_set()
 

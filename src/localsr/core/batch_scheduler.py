@@ -102,6 +102,7 @@ def run_photo_batch(
     poll: float = 0.02,
     keep: Callable[[Any], bool] | None = None,
     kept: Callable[[Any, Any], None] | None = None,
+    stopped: Callable[[Any], bool] | None = None,
 ) -> list[Any]:
     """Process ``items`` and report each exactly once, or return it.
 
@@ -116,7 +117,8 @@ def run_photo_batch(
     is started, and it is reported as it ends. Every other photo is reported
     cancelled at once. When
     ``keep(item)`` says a stop keeps the finished part, ``kept(item, photo)`` saves each
-    open photo that has finished tiles first, and reports it.
+    open photo that has finished tiles first, and reports it. When ``stopped(item)`` says
+    the stop was not for an item, that item is returned unfinished instead.
 
     Returns the items for the normal per-photo runner, in their original order.
     """
@@ -125,6 +127,7 @@ def run_photo_batch(
     if encoders < 1:
         raise ValueError("A photo batch needs at least one encoder.")
     items = list(items)
+    stops = stopped or (lambda _item: True)
     work: queue.Queue = queue.Queue(maxsize=len(lanes))
     # Bounded by construction: every result is a queued tile that a lane took.
     results: queue.SimpleQueue = queue.SimpleQueue()
@@ -371,7 +374,12 @@ def run_photo_batch(
                 # The lanes have stopped: what each open photo holds is final.
                 for entry in (*tiling, *ready):
                     item = items[entry.index]
-                    if not index_open(entry.index) or entry.stitched == 0 or not keep(item):
+                    if (
+                        not index_open(entry.index)
+                        or entry.stitched == 0
+                        or not stops(item)
+                        or not keep(item)
+                    ):
                         continue
                     try:
                         kept(item, entry.photo)
@@ -387,8 +395,10 @@ def run_photo_batch(
             in_encoder = {entry.index for entry in encoding}
             for index in range(len(items)):
                 if index_open(index) and index not in in_encoder:
-                    if cancel.is_set():
+                    if cancel.is_set() and stops(items[index]):
                         resolve_cancelled(index)
+                    elif cancel.is_set():
+                        resolve(index, "returned")
                     else:
                         resolve(index, "failed", InterruptedError("The photo was interrupted."))
             # Every save is of a finished photo: each runs to its end and is reported then.

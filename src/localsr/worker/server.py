@@ -483,6 +483,13 @@ class WorkerServer:
         self.active_batch_job_ids: set[str] = set()
         self.pending_cancel_job_ids: set[str] = set()
         self.pending_cancel_keep_partial: dict[str, bool] = {}
+        # Stops for the whole queue that came before their batch started.
+        self.pending_cancel_whole_batch: set[str] = set()
+        # While the lanes run, a stop for one of their photos stops them all: that photo ends,
+        # and the others go back to run on their own.
+        self._lanes_running = False
+        # The photos the lanes handed back that have not started on their own yet.
+        self._batch_waiting: set[str] = set()
         # Keeping the finished part is always an explicit choice; any other stop discards.
         self.active_cancel_keep_partial = False
         self._model_adapter: Any = None
@@ -594,37 +601,52 @@ class WorkerServer:
         ).start()
         return True
 
-    def _request_cancel(self, requested_job_id: str, keep_partial: bool = False) -> None:
-        """Remember cancellation even if the matching job is still queued."""
+    def _request_cancel(
+        self, requested_job_id: str, keep_partial: bool = False, whole_batch: bool = False
+    ) -> None:
+        """Remember cancellation even if the matching job is still queued.
+
+        A stop names one photo; ``whole_batch`` (Cancel for the whole queue) stops every photo
+        of its batch. A photo whose processing is finished is saved whatever the stop."""
         if not requested_job_id:
             return
         with self.state_lock:
             self.pending_cancel_job_ids.add(requested_job_id)
             self.pending_cancel_keep_partial[requested_job_id] = keep_partial
-            if requested_job_id in self.active_batch_job_ids:
-                # The desktop cancels a whole queue: every photo of the batch,
-                # also those that later run on their own, is cancelled.
+            if whole_batch and requested_job_id not in self.active_batch_job_ids:
+                self.pending_cancel_whole_batch.add(requested_job_id)
+            if requested_job_id in self.active_batch_job_ids and whole_batch:
+                # Every photo of the batch, also those that later run on their own, stops.
                 self.pending_cancel_job_ids |= self.active_batch_job_ids
                 for member_id in self.active_batch_job_ids:
                     self.pending_cancel_keep_partial[member_id] = keep_partial
                 self.active_cancel_keep_partial = keep_partial
                 self.cancel_event.set()
+            elif requested_job_id in self._batch_waiting:
+                # A photo still waiting for its turn ends now; the batch skips it.
+                self._batch_waiting.discard(requested_job_id)
+                send_message(JobCancelled(job_id=requested_job_id))
             elif requested_job_id == self.active_job_id:
                 self.active_cancel_keep_partial = keep_partial
+                self.cancel_event.set()
+            elif requested_job_id in self.active_batch_job_ids and self._lanes_running:
+                # The lanes share one stop: they stop, the photos not asked for go back.
                 self.cancel_event.set()
 
     def _keep_partial_for_job(self, job_id: str) -> bool:
         with self.state_lock:
             if self.shutdown_event.is_set():
                 return False
-            if job_id in self.active_batch_job_ids or job_id == self.active_job_id:
+            if job_id in self.pending_cancel_job_ids:
+                return self.pending_cancel_keep_partial.get(job_id, False)
+            if job_id == self.active_job_id:
                 return self.active_cancel_keep_partial
-            return self.pending_cancel_keep_partial.get(job_id, False)
+            return False
 
-    def _batch_keeps_partial(self) -> bool:
-        """A batch is stopped as one queue: its stop's choice holds for every photo."""
+    def _batch_member_stopped(self, job_id: str) -> bool:
+        """Whether this photo of the running batch was asked to stop; a shutdown stops all."""
         with self.state_lock:
-            return not self.shutdown_event.is_set() and self.active_cancel_keep_partial
+            return self.shutdown_event.is_set() or job_id in self.pending_cancel_job_ids
 
     def _activate_job(self, job_id: str) -> None:
         with self.state_lock:
@@ -651,38 +673,59 @@ class WorkerServer:
             self.active_job_id = None
             self.pending_cancel_job_ids.discard(job_id)
             self.pending_cancel_keep_partial.pop(job_id, None)
+            self.pending_cancel_whole_batch.discard(job_id)
             self.active_cancel_keep_partial = False
             self._clear_cancel_unless_shutting_down()
 
-    def _activate_batch_member(self, job_id: str) -> None:
-        """Focus a batch photo without resetting batch cancellation or pending saves."""
+    def _activate_batch_member(self, job_id: str) -> bool:
+        """Focus a photo the lanes handed back. False when it was cancelled while it waited.
+
+        A stop for an earlier photo ends with it: a photo saving in the background is saved
+        whatever the stop, and this one runs unless it was asked to stop too."""
         with self.state_lock:
+            if job_id not in self._batch_waiting:
+                return False
+            self._batch_waiting.discard(job_id)
             self.active_job_id = job_id
             if self.shutdown_event.is_set():
                 self.active_cancel_keep_partial = False
                 self.cancel_event.set()
             elif job_id in self.pending_cancel_job_ids:
-                self.cancel_event.set()
-
-    def _activate_batch(self, job_ids: list[str]) -> None:
-        with self.state_lock:
-            self.active_batch_job_ids = set(job_ids)
-            if self.shutdown_event.is_set():
-                self.active_cancel_keep_partial = False
-                self.cancel_event.set()
-            elif self.active_batch_job_ids & self.pending_cancel_job_ids:
-                self.pending_cancel_job_ids |= self.active_batch_job_ids
-                self.active_cancel_keep_partial = False
+                self.active_cancel_keep_partial = self.pending_cancel_keep_partial.get(
+                    job_id, False
+                )
                 self.cancel_event.set()
             else:
                 self.active_cancel_keep_partial = False
                 self.cancel_event.clear()
+            return True
+
+    def _activate_batch(self, job_ids: list[str]) -> set[str]:
+        """Start a batch; returns its photos that were asked to stop before it started."""
+        with self.state_lock:
+            self.active_batch_job_ids = set(job_ids)
+            self._batch_waiting = set()
+            self.active_cancel_keep_partial = False
+            whole = self.active_batch_job_ids & self.pending_cancel_whole_batch
+            if whole:
+                keep = self.pending_cancel_keep_partial.get(next(iter(whole)), False)
+                for member_id in self.active_batch_job_ids:
+                    self.pending_cancel_keep_partial[member_id] = keep
+                self.pending_cancel_job_ids |= self.active_batch_job_ids
+            if self.shutdown_event.is_set():
+                self.cancel_event.set()
+                return set(job_ids)
+            self.cancel_event.clear()
+            return self.active_batch_job_ids & self.pending_cancel_job_ids
 
     def _deactivate_batch(self, job_ids: list[str]) -> None:
         with self.state_lock:
             self.active_job_id = None
             self.active_batch_job_ids = set()
+            self._lanes_running = False
+            self._batch_waiting = set()
             self.pending_cancel_job_ids.difference_update(job_ids)
+            self.pending_cancel_whole_batch.difference_update(job_ids)
             for job_id in job_ids:
                 self.pending_cancel_keep_partial.pop(job_id, None)
             self.active_cancel_keep_partial = False
@@ -807,9 +850,11 @@ class WorkerServer:
         elif request_type == "cancel_request":
             requested_job_id = data.get("job_id") if isinstance(data, dict) else None
             keep_partial = data.get("keep_partial") if isinstance(data, dict) else None
+            whole_batch = data.get("whole_batch") if isinstance(data, dict) else None
             self._request_cancel(
                 requested_job_id if isinstance(requested_job_id, str) else "",
                 keep_partial=keep_partial if isinstance(keep_partial, bool) else False,
+                whole_batch=whole_batch is True,
             )
 
     def _submit_diagnosis(self, data: object) -> None:
@@ -1233,6 +1278,7 @@ class WorkerServer:
                         if requested_job_id != self.active_job_id:
                             self.pending_cancel_job_ids.discard(requested_job_id)
                             self.pending_cancel_keep_partial.pop(requested_job_id, None)
+                            self.pending_cancel_whole_batch.discard(requested_job_id)
 
                 elif req_type == "image_batch_request":
                     self._run_image_batch(data.get("jobs"))
@@ -1741,7 +1787,8 @@ class WorkerServer:
 
         try:
             if in_batch:
-                self._activate_batch_member(job_id)
+                if not self._activate_batch_member(job_id):
+                    return  # Cancelled while it waited; the desktop was told then.
             else:
                 self._activate_job(job_id)
             if not announced and not (in_batch and self.cancel_event.is_set()):
@@ -1807,7 +1854,11 @@ class WorkerServer:
                 started.add(message.job_id)
             send_message(message)
 
-        self._activate_batch(ids)
+        stopped = self._activate_batch(ids)
+        for job_id in ids:
+            if job_id in stopped:
+                emit(JobCancelled(job_id=job_id))
+        remaining = [job for job in jobs if str(job["job_id"]) not in stopped]
         previous_checkpoint_policy = self.model_adapter.allow_unverified_checkpoints
         previous_approved_checkpoint = getattr(self.model_adapter, "approved_checkpoint", None)
         digest = jobs[0].get("approved_checkpoint_sha256")
@@ -1816,20 +1867,27 @@ class WorkerServer:
         if requested_checkpoint_policy is not None:
             self.model_adapter.allow_unverified_checkpoints = bool(requested_checkpoint_policy)
         try:
+            with self.state_lock:
+                self._lanes_running = True
             self._check_approved_checkpoint(jobs[0])
-            returned = ImageBatchRunner(
-                engine=self.engine,
-                model_adapter=self.model_adapter,
-                cancel_event=self.cancel_event,
-                emit=emit,
-                emit_preview=self._emit_live_preview,
-                preview_factory=_latest_preview_encoder(),
-                keep_partial=self._batch_keeps_partial,
-            ).run(jobs)
+            returned = (
+                ImageBatchRunner(
+                    engine=self.engine,
+                    model_adapter=self.model_adapter,
+                    cancel_event=self.cancel_event,
+                    emit=emit,
+                    emit_preview=self._emit_live_preview,
+                    preview_factory=_latest_preview_encoder(),
+                    keep_partial=self._keep_partial_for_job,
+                    stopped=self._batch_member_stopped,
+                ).run(remaining)
+                if remaining
+                else []
+            )
         except Exception as error:  # noqa: BLE001 - the process boundary, as for one job
             traceback.print_exc(file=sys.stderr)
             self.restart_after_job = _device_lost(error)
-            for job in jobs:
+            for job in remaining:
                 job_id = str(job["job_id"])
                 if job_id in started and job_id not in terminal:
                     send_message(
@@ -1843,13 +1901,17 @@ class WorkerServer:
             # queue; after a lost device the desktop sends it to the next engine.
             returned = [
                 job
-                for job in jobs
+                for job in remaining
                 if str(job["job_id"]) not in started | terminal and not self.restart_after_job
             ]
         finally:
             self.model_adapter.release()
             self.model_adapter.allow_unverified_checkpoints = previous_checkpoint_policy
             self.model_adapter.approved_checkpoint = previous_approved_checkpoint
+        with self.state_lock:
+            # From here a stop for one photo stops only that one.
+            self._lanes_running = False
+            self._batch_waiting = {str(job["job_id"]) for job in returned}
         try:
             self._restart_if_required()
             from localsr.worker.image_job import SavePipeline

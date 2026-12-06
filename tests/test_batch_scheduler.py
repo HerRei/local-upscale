@@ -750,3 +750,50 @@ def test_a_stop_still_saves_every_photo_whose_tiles_are_all_done():
     assert sorted(encoded) == [0, 1, 2]
     assert statuses[3] == statuses[4] == "cancelled"
     assert len(outcomes) == 5
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_a_stop_for_one_photo_ends_it_and_hands_the_unfinished_others_back(keep):
+    """Stopping one photo stops the lanes: that photo is cancelled (or its finished tiles
+    kept), and the photos still being tiled or not started go back to the caller, which
+    runs them on their own."""
+    cancel = threading.Event()
+    photos, kept = {}, []
+    calls = Counter()
+    lock = threading.Lock()
+
+    def open_photo(key):
+        photos[key] = Photo(key, tiles=20)
+        return photos[key]
+
+    def lane(photo, tile):
+        with lock:
+            calls[photo.key] += 1
+            if photo.key == 1 and calls[1] >= 3:
+                cancel.set()
+        return photo.key, tile
+
+    def save_kept(key, photo):
+        assert not photo.closed and photo.stitched
+        kept.append(key)
+
+    outcomes, deferred = run(
+        range(4),
+        open_photo,
+        [lane] * 2,
+        cancel=cancel,
+        stopped=lambda key: key == 1,
+        keep=lambda _key: keep,
+        kept=save_kept,
+    )
+    statuses = {key: status for key, status, _ in outcomes}
+    if keep and photos[1].stitched:
+        assert kept == [1] and 1 not in statuses
+    else:
+        assert kept == [] and statuses[1] == "cancelled"
+    assert 1 not in deferred
+    # Photos 2 and 3 cannot be done: photo 1 had most of its tiles to go at the stop.
+    assert {2, 3} <= set(deferred)
+    assert all(status == "done" for key, status in statuses.items() if key != 1)
+    assert set(statuses) | set(deferred) | set(kept) == set(range(4))
+    assert all(photo.closed for photo in photos.values())

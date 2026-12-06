@@ -4671,6 +4671,196 @@ fn cancelling_a_running_batch_settles_its_unstarted_photos_and_frees_the_queue()
 }
 
 #[test]
+fn a_queue_stop_asks_the_engine_to_stop_the_whole_batch() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    ready_for_batches(&state);
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, true).unwrap());
+    let _ = receiver.try_recv().unwrap();
+    apply_worker_envelope(&state, &envelope("job_started", json!({"job_id": "a"}))).unwrap();
+    crate::commands::cancel_jobs_checked(&state, false).unwrap();
+    let cancel: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    assert_eq!(cancel["data"]["job_id"], "a");
+    assert_eq!(cancel["data"]["whole_batch"], true);
+    assert!(protocol_validator().is_valid(&cancel));
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+#[test]
+fn stopping_the_batch_photo_on_screen_stops_only_that_photo() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    ready_for_batches(&state);
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, true).unwrap());
+    let _ = receiver.try_recv().unwrap();
+    apply_worker_envelope(&state, &envelope("job_started", json!({"job_id": "a"}))).unwrap();
+
+    crate::commands::cancel_jobs_for_media_checked(&state, "a", false).unwrap();
+    let cancel: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    assert_eq!(cancel["data"]["job_id"], "a");
+    assert!(cancel["data"].get("whole_batch").is_none());
+    assert!(receiver.try_recv().is_err());
+    {
+        let cancellation = lock(&state.worker.cancellation).unwrap();
+        assert!(cancellation.is_cancelling("a"));
+        assert!(!cancellation.is_cancelling("b") && !cancellation.is_cancelling("c"));
+    }
+    assert_eq!(status(&state, "b"), "queued");
+    assert_eq!(status(&state, "c"), "queued");
+
+    // The engine ends "a" and goes on with the others.
+    apply_worker_envelope(&state, &envelope("job_cancelled", json!({"job_id": "a"}))).unwrap();
+    lock(&state.worker.cancellation)
+        .unwrap()
+        .finish_member("a")
+        .unwrap();
+    for id in ["b", "c"] {
+        apply_worker_envelope(&state, &envelope("job_started", json!({"job_id": id}))).unwrap();
+        let output = directory.path().join("out").join(format!("{id}.png"));
+        assert!(accept_envelope(
+            &state,
+            &envelope(
+                "job_completed",
+                json!({"job_id": id, "output_path": output})
+            )
+        )
+        .unwrap());
+        lock(&state.worker.cancellation)
+            .unwrap()
+            .finish_member(id)
+            .unwrap();
+    }
+    assert_eq!(status(&state, "a"), "cancelled");
+    assert_eq!(status(&state, "b"), "completed");
+    assert_eq!(status(&state, "c"), "completed");
+    let runtime = lock(&state.runtime).unwrap();
+    assert!(runtime.active_job_id.is_empty());
+    assert!(runtime.active_batch_job_ids.is_empty());
+}
+
+#[test]
+fn stopping_a_batch_photo_that_has_not_started_lets_the_engine_end_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    ready_for_batches(&state);
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, true).unwrap());
+    let _ = receiver.try_recv().unwrap();
+    apply_worker_envelope(&state, &envelope("job_started", json!({"job_id": "a"}))).unwrap();
+
+    // "b" waits in the batch the engine runs: the engine must hear of the stop, or it
+    // runs "b" and the batch never ends.
+    crate::commands::cancel_jobs_for_media_checked(&state, "b", false).unwrap();
+    let cancel: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    assert_eq!(cancel["type"], "cancel_request");
+    assert_eq!(cancel["data"]["job_id"], "b");
+    assert!(cancel["data"].get("whole_batch").is_none());
+    assert_ne!(status(&state, "b"), "cancelled");
+    {
+        let cancellation = lock(&state.worker.cancellation).unwrap();
+        assert!(!cancellation.is_cancelling("a"));
+        // The engine ends "b" when it comes to it; "a" runs on meanwhile.
+        let later = std::time::Instant::now() + crate::cancellation::CANCEL_GRACE * 2;
+        assert!(!cancellation.expired(later));
+    }
+
+    assert!(accept_envelope(&state, &envelope("job_cancelled", json!({"job_id": "b"}))).unwrap());
+    lock(&state.worker.cancellation)
+        .unwrap()
+        .finish_member("b")
+        .unwrap();
+    for id in ["a", "c"] {
+        if id == "c" {
+            apply_worker_envelope(&state, &envelope("job_started", json!({"job_id": id}))).unwrap();
+        }
+        let output = directory.path().join("out").join(format!("{id}.png"));
+        assert!(accept_envelope(
+            &state,
+            &envelope(
+                "job_completed",
+                json!({"job_id": id, "output_path": output})
+            )
+        )
+        .unwrap());
+        lock(&state.worker.cancellation)
+            .unwrap()
+            .finish_member(id)
+            .unwrap();
+    }
+    assert_eq!(status(&state, "a"), "completed");
+    assert_eq!(status(&state, "b"), "cancelled");
+    assert_eq!(status(&state, "c"), "completed");
+    let runtime = lock(&state.runtime).unwrap();
+    assert!(runtime.active_job_id.is_empty());
+    assert!(runtime.active_batch_job_ids.is_empty());
+}
+
+#[test]
+fn stopping_a_batch_photo_that_is_saving_lets_it_finish_past_the_deadline() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    ready_for_batches(&state);
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, true).unwrap());
+    let _ = receiver.try_recv().unwrap();
+    // "a" is finished and saving while "b" runs on screen.
+    accept_envelope(&state, &envelope("job_started", json!({"job_id": "a"}))).unwrap();
+    accept_envelope(&state, &envelope("job_started", json!({"job_id": "b"}))).unwrap();
+    crate::commands::cancel_jobs_for_media_checked(&state, "a", false).unwrap();
+    {
+        let cancellation = lock(&state.worker.cancellation).unwrap();
+        assert!(!cancellation.is_cancelling("a") && !cancellation.is_cancelling("b"));
+        // Saving a large photo can take longer than the stop's grace; the engine, which
+        // also runs "b", is not restarted for it.
+        let later = std::time::Instant::now() + crate::cancellation::CANCEL_GRACE * 2;
+        assert!(!cancellation.expired(later));
+    }
+    let output = directory.path().join("out").join("a.png");
+    assert!(accept_envelope(
+        &state,
+        &envelope(
+            "job_completed",
+            json!({"job_id": "a", "output_path": output})
+        )
+    )
+    .unwrap());
+    lock(&state.worker.cancellation)
+        .unwrap()
+        .finish_member("a")
+        .unwrap();
+    assert_eq!(status(&state, "a"), "completed");
+    assert_eq!(lock(&state.runtime).unwrap().active_job_id, "b");
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+#[test]
+fn stopping_one_photo_and_keeping_its_part_gets_the_saving_time() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    ready_for_batches(&state);
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, true).unwrap());
+    let _ = receiver.try_recv().unwrap();
+    accept_envelope(&state, &envelope("job_started", json!({"job_id": "a"}))).unwrap();
+    assert_eq!(lock(&state.runtime).unwrap().can_keep_partial, Some(true));
+
+    crate::commands::cancel_jobs_for_media_checked(&state, "a", true).unwrap();
+    let cancel: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    assert_eq!(cancel["data"]["keep_partial"], true);
+    // Saving the kept part of a large photo takes longer than a plain stop.
+    let later = std::time::Instant::now() + crate::cancellation::CANCEL_GRACE * 2;
+    assert!(!lock(&state.worker.cancellation).unwrap().expired(later));
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+#[test]
 fn batch_preserves_keep_partial_across_job_started_handover_and_grants_finalizing_grace() {
     let directory = tempfile::tempdir().unwrap();
     let state = batch_state(directory.path());

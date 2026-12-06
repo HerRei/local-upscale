@@ -390,7 +390,11 @@
             "data": {
               "type": "object",
               "required": ["job_id"],
-              "properties": { "job_id": { "type": "string", "minLength": 1 } },
+              "properties": {
+                "job_id": { "type": "string", "minLength": 1 },
+                "keep_partial": { "type": "boolean" },
+                "whole_batch": { "type": "boolean" }
+              },
               "additionalProperties": false
             }
           }

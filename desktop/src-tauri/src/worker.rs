@@ -1370,7 +1370,7 @@ fn stop_queue_locked(state: &Arc<AppState>, reason: &str) -> AppResult<()> {
             drop(db);
             let _ = send(
                 state,
-                &json!({"type": "cancel_request", "data": {"job_id": active, "keep_partial": false}}),
+                &json!({"type": "cancel_request", "data": {"job_id": active, "keep_partial": false, "whole_batch": true}}),
             );
         }
     }
