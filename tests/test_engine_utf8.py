@@ -29,6 +29,12 @@ def missing_encodings(source):
             if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
                 if func.value.id in {"Image", "av", "wave", "os"}:
                     continue
+            # A PyAV codec context's open() starts the codec; it opens no file.
+            if isinstance(func, ast.Attribute) and (
+                (isinstance(func.value, ast.Attribute) and func.value.attr == "codec_context")
+                or (isinstance(func.value, ast.Name) and func.value.id == "codec_context")
+            ):
+                continue
             default = "w+b" if name != "open" else "r"
             position = (
                 0
@@ -67,6 +73,8 @@ def missing_encodings(source):
         ("tempfile.TemporaryFile()", False),
         ('Image.open("x")', False),
         ('os.open("x", os.O_RDONLY)', False),
+        ("stream.codec_context.open()", False),
+        ("codec_context.open()", False),
     ],
 )
 def test_encoding_guard_examples(source, missing):
