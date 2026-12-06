@@ -1452,6 +1452,80 @@ fn try_others_and_the_estimate_refuse_what_the_engine_cannot_run_as_start_does()
 }
 
 #[test]
+fn try_others_keeps_fix_stage_masks_and_non_raw_dng_tiff_fallback() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, ids) = trial_state(directory.path(), 2, upscaler);
+    state.grants.grant_output_folder(directory.path());
+    // Install one noise-fix model and enable step_areas + 16-bit + dng features.
+    let noise_model_id: String = {
+        let mut catalog = lock(&state.catalog).unwrap();
+        let img_path = directory.path().join("photo.png");
+        let model = catalog
+            .models
+            .iter_mut()
+            .find(|m| m.purposes.iter().any(|p| p == "denoise") && m.native_scale == 1)
+            .expect("bundled noise model");
+        model.installed = true;
+        model.installed_path = Some(img_path.to_string_lossy().into_owned());
+        model.model_id.clone()
+    };
+    *lock(&state.engine).unwrap() = Some(crate::types::EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "test".into(),
+        engine_version: "0".into(),
+        features: vec![
+            "image".into(),
+            "image_pipeline".into(),
+            "image_step_areas".into(),
+            "image_16bit".into(),
+            "image_dng".into(),
+        ],
+        model_formats: vec![],
+        video_engines: vec![],
+    });
+    // Paint a local area on the `noise` fix stage.
+    set_step_strokes_checked(
+        &state,
+        "media",
+        "noise",
+        &[crate::repair_mask::RepairStroke {
+            mode: crate::repair_mask::StrokeMode::Paint,
+            size: 20.0,
+            points: vec![20.0, 20.0, 40.0, 20.0],
+        }],
+    )
+    .unwrap();
+    let mut base = input("upscale");
+    base.output_directory = directory.path().to_string_lossy().into_owned();
+    base.model_id = ids[0].clone();
+    base.output_format = "dng".into();
+    base.output_bit_depth = 16;
+    base.fix_stages = vec![crate::types::FixStageSelection {
+        fix: "noise".into(),
+        model_id: noise_model_id,
+        ..Default::default()
+    }];
+
+    let candidates = trial_candidates(&state, "media", &ids, &base, true).unwrap();
+    assert_eq!(candidates.len(), 2);
+    for candidate in &candidates {
+        // Non-RAW photo.png must fall back from DNG to 16-bit TIFF, matching input_for_photo.
+        assert_eq!(candidate.input.output_format, "tif");
+        assert_eq!(candidate.input.output_bit_depth, 16);
+        // Painted area on the noise fix stage must be kept on every trial candidate.
+        assert!(
+            candidate.input.fix_stages[0]
+                .mask_path
+                .as_deref()
+                .is_some_and(|p| p.contains("paint-media-noise-")),
+            "{:?}",
+            candidate.input.fix_stages
+        );
+    }
+}
+
+#[test]
 fn a_pair_decodes_each_result_once_and_never_the_original() {
     let directory = tempfile::tempdir().unwrap();
     let db = crate::database::Database::open(&directory.path().join("q.db")).unwrap();
@@ -11790,6 +11864,39 @@ mod step_areas {
         assert!(step_mask_path(&state, "c", "repair", false)
             .unwrap()
             .is_some());
+    }
+
+    #[test]
+    fn erasing_all_paint_clears_step_areas_so_ui_matches_whole_photo() {
+        let (_directory, state) = areas_state();
+        set_step_strokes_checked(
+            &state,
+            "a",
+            "sharpen",
+            &[
+                RepairStroke {
+                    mode: StrokeMode::Paint,
+                    size: 20.0,
+                    points: vec![50.0, 50.0],
+                },
+                RepairStroke {
+                    mode: StrokeMode::Erase,
+                    size: 100.0,
+                    points: vec![50.0, 50.0],
+                },
+            ],
+        )
+        .unwrap();
+        let media = lock(&state.database)
+            .unwrap()
+            .get_media("a")
+            .unwrap()
+            .unwrap();
+        assert!(
+            !media.step_areas.contains_key("sharpen"),
+            "erased-all area should not be shown as Painted: {:?}",
+            media.step_areas
+        );
     }
 
     #[test]

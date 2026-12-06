@@ -9,6 +9,7 @@ import tempfile
 import threading
 import warnings
 import zlib
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -223,6 +224,38 @@ def _is_float_tiff(source: str | Path | bytes) -> bool:
         return 3 in tuple(directory.get(339) or ())  # SampleFormat: IEEE floating point
     except (OSError, SyntaxError, ValueError, TypeError, EOFError):
         return False
+
+
+@lru_cache(maxsize=1)
+def _srgb_gray_profile_bytes() -> bytes:
+    """Minimal ICC v2 Gray profile with the sRGB transfer curve and D50 PCS white point."""
+    x = np.linspace(0.0, 1.0, 4096, dtype=np.float64)
+    linear = np.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4)
+    lut = np.clip(np.rint(linear * 65535.0), 0, 65535).astype(">u2").tobytes()
+    ktrc = b"curv\0\0\0\0" + struct.pack(">I", 4096) + lut
+    d50 = struct.pack(">3i", round(0.9642 * 65536), 65536, round(0.8249 * 65536))
+    desc = b"desc\0\0\0\0" + struct.pack(">I", 10) + b"sRGB Gray\0" + b"\0" * 67
+    tags = [(b"desc", desc), (b"wtpt", b"XYZ \0\0\0\0" + d50), (b"kTRC", ktrc)]
+    offset = 128 + 4 + 12 * len(tags)
+    table, body = struct.pack(">I", len(tags)), b""
+    for signature, payload in tags:
+        payload += b"\0" * (-len(payload) % 4)
+        table += signature + struct.pack(">II", offset + len(body), len(payload))
+        body += payload
+    header = struct.pack(">I", offset + len(body)) + b"lcms" + bytes([2, 0x10, 0, 0])
+    header += b"mntrGRAYXYZ " + struct.pack(">6H", 2026, 1, 1, 0, 0, 0) + b"acspAPPL"
+    header += b"\0" * 24 + d50 + b"lcms" + b"\0" * 44
+    return header + table + body
+
+
+def _gray_icc_to_srgb_lut(source: ImageCms.ImageCmsProfile) -> np.ndarray:
+    """65536-entry uint16 LUT mapping a GRAY ICC profile to 16-bit sRGB codes."""
+    dst = ImageCms.ImageCmsProfile(io.BytesIO(_srgb_gray_profile_bytes()))
+    transform = ImageCms.buildTransform(
+        source, dst, "I;16", "I;16", flags=ImageCms.Flags.NOOPTIMIZE
+    )
+    ramp = np.arange(65536, dtype=np.uint16).reshape(1, 65536)
+    return np.asarray(ImageCms.applyTransform(Image.fromarray(ramp), transform))[0]
 
 
 def _to_srgb(
@@ -1082,7 +1115,15 @@ class ImageManager:
                 ImageCms.buildTransform(
                     src_profile, srgb_profile, "L" if grey_source else "RGB", "RGB"
                 )
-                kept_icc = icc_profile_bytes
+                if str(src_profile.profile.xcolor_space).strip() == "GRAY":
+                    # A 16-bit output always has three RGB planes, so a GRAY profile cannot
+                    # be embedded; convert to sRGB at 16-bit precision now, as 8-bit load does.
+                    lut = _gray_icc_to_srgb_lut(src_profile)
+                    codes = np.clip(np.rint(arr_float * 65535.0), 0, 65535).astype(np.uint16)
+                    arr_float = lut[codes].astype(np.float32) / 65535.0
+                    kept_icc = ImageCms.ImageCmsProfile(srgb_profile).tobytes()
+                else:
+                    kept_icc = icc_profile_bytes
             except (ImageCms.PyCMSError, OSError, ValueError) as e:
                 has_invalid_icc = True
                 warnings.warn(f"Invalid ICC profile: {e}", RuntimeWarning, stacklevel=2)
@@ -1445,6 +1486,18 @@ class ImageManager:
             rgb16[:, :, 1] = luma
             rgb16[:, :, 2] = luma
 
+        if icc_profile:
+            try:
+                profile = ImageCms.ImageCmsProfile(io.BytesIO(icc_profile))
+                if str(profile.profile.xcolor_space).strip() == "GRAY":
+                    lut = _gray_icc_to_srgb_lut(profile)
+                    rgb16 = lut[rgb16]
+                    icc_profile = ImageCms.ImageCmsProfile(
+                        ImageCms.createProfile("sRGB")
+                    ).tobytes()
+            except (ImageCms.PyCMSError, OSError, ValueError):
+                pass
+
         out_pixels: np.ndarray = rgb16
         if self.alpha_channel is not None:
             alpha_arr = np.asarray(self.alpha_channel)
@@ -1516,6 +1569,7 @@ class ImageManager:
                             safe_exif=safe_exif,
                             preserve_metadata=preserve_metadata,
                             cancel_event=cancel_event,
+                            ppi=ppi,
                         )
                     else:
                         write_tiff_16(
@@ -1540,6 +1594,7 @@ class ImageManager:
                         safe_exif=safe_exif,
                         preserve_metadata=preserve_metadata,
                         cancel_event=cancel_event,
+                        ppi=ppi,
                     )
                 else:
                     write_tiff_16(

@@ -455,6 +455,25 @@ fn request_stages(request: &Value) -> Vec<ResultStage> {
     stages
 }
 
+const MAX_FILE_NAME_BYTES: usize = 255;
+
+fn fit_partial_stem<'a>(stem: &'a str, ending: &str) -> &'a str {
+    let mut end = MAX_FILE_NAME_BYTES
+        .saturating_sub(ending.len())
+        .min(stem.len());
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    &stem[..end]
+}
+
+fn partial_extension_with_dot(path: &Path) -> String {
+    match path.extension().and_then(|ext| ext.to_str()) {
+        Some(ext) if !ext.is_empty() => format!(".{ext}"),
+        _ => String::new(),
+    }
+}
+
 pub(crate) fn partial_output_seconds(requested: &Path, reported: &Path) -> Option<u64> {
     if requested.parent() != reported.parent() || requested.extension() != reported.extension() {
         return None;
@@ -465,7 +484,12 @@ pub(crate) fn partial_output_seconds(requested: &Path, reported: &Path) -> Optio
     ) else {
         return None;
     };
-    let duration = name.strip_prefix(&format!("{stem}_partial_"))?;
+    let (head, duration) = name.rsplit_once("_partial_")?;
+    let suffix = partial_extension_with_dot(requested);
+    let ending = format!("_partial_{duration}{suffix}");
+    if head != fit_partial_stem(stem, &ending) {
+        return None;
+    }
     parse_minutes_seconds(without_copy_number(duration), 'm', 's')
 }
 
@@ -481,8 +505,15 @@ pub(crate) fn is_partial_photo_output(requested: &Path, reported: &Path) -> bool
     ) else {
         return false;
     };
-    name.strip_prefix(&format!("{stem}_partial"))
-        .is_some_and(|rest| rest.is_empty() || without_copy_number(rest).is_empty())
+    let Some((head, rest)) = name.rsplit_once("_partial") else {
+        return false;
+    };
+    if !(rest.is_empty() || without_copy_number(rest).is_empty()) {
+        return false;
+    }
+    let suffix = partial_extension_with_dot(requested);
+    let ending = format!("_partial{rest}{suffix}");
+    head == fit_partial_stem(stem, &ending)
 }
 
 /// Drops the `-N` the engine appends when a kept part's name is already taken.
@@ -674,6 +705,43 @@ mod tests {
             photo,
             Path::new("/out/other_partial.png")
         ));
+    }
+
+    #[test]
+    fn kept_parts_with_trimmed_long_stems_are_recognised() {
+        use crate::results::{is_partial_photo_output, partial_output_seconds};
+        use std::path::PathBuf;
+
+        let ascii_stem = "a".repeat(251);
+        let photo = PathBuf::from(format!("/out/{ascii_stem}.png"));
+        let trimmed_photo = PathBuf::from(format!("/out/{}_partial.png", "a".repeat(243)));
+        let trimmed_photo_2 = PathBuf::from(format!("/out/{}_partial-2.png", "a".repeat(241)));
+        assert!(is_partial_photo_output(&photo, &trimmed_photo));
+        assert!(is_partial_photo_output(&photo, &trimmed_photo_2));
+        assert!(!is_partial_photo_output(
+            &photo,
+            &PathBuf::from(format!("/out/{}_partial.png", "b".repeat(243)))
+        ));
+
+        let multi_stem = format!("{}x", "ü".repeat(125)); // 251 UTF-8 bytes
+        let multi_photo = PathBuf::from(format!("/out/{multi_stem}.png"));
+        let multi_partial = PathBuf::from(format!("/out/{}_partial.png", "ü".repeat(121))); // 242 + 12 = 254 bytes
+        assert!(is_partial_photo_output(&multi_photo, &multi_partial));
+
+        let video = PathBuf::from(format!("/out/{ascii_stem}.mp4"));
+        let trimmed_video =
+            PathBuf::from(format!("/out/{}_partial_0m12s.mp4", "a".repeat(237)));
+        let trimmed_video_2 =
+            PathBuf::from(format!("/out/{}_partial_0m12s-2.mp4", "a".repeat(235)));
+        assert_eq!(partial_output_seconds(&video, &trimmed_video), Some(12));
+        assert_eq!(partial_output_seconds(&video, &trimmed_video_2), Some(12));
+        assert_eq!(
+            partial_output_seconds(
+                &video,
+                &PathBuf::from(format!("/out/{}_partial_0m12s.mp4", "b".repeat(237)))
+            ),
+            None
+        );
     }
 
     use serde_json::json;

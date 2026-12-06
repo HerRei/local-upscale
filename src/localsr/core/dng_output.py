@@ -88,6 +88,7 @@ def write_raw_dng(
     safe_exif: Mapping[int, Any] | None,
     preserve_metadata: bool,
     cancel_event: threading.Event | None = None,
+    ppi: int | None = None,
 ) -> None:
     """Write the finished ``(h, w, 3)`` uint16 ``picture`` as a Linear DNG in the camera colours
     of the RAW photo at ``source``, with that photo's metadata."""
@@ -96,4 +97,4 @@ def write_raw_dng(
     metadata = dng_metadata(
         read_raw_metadata(source), safe_exif, preserve_metadata=preserve_metadata
     )
-    write_linear_dng(destination, picture, colour, metadata, cancel_event=cancel_event)
+    write_linear_dng(destination, picture, colour, metadata, cancel_event=cancel_event, ppi=ppi)

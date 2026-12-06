@@ -49,7 +49,13 @@ from .media_codecs import (
     subtitle_omitted_note,
     validate_output,
 )
-from .output_publish import DiscardOnStop, OutputExistsError, owned_temporary, publish_output
+from .output_publish import (
+    DiscardOnStop,
+    OutputExistsError,
+    fit_output_stem,
+    owned_temporary,
+    publish_output,
+)
 from .pixel_budget import MAX_INPUT_PIXELS, require_pixel_budget
 from .video_audio import add_converted_audio_stream, needs_audio_transcode, opus_packets
 from .video_normalization import (
@@ -975,11 +981,16 @@ def partial_destination(destination: Path, seconds: float) -> Path:
     """`<name>_partial_<m>m<ss>s.<ext>` beside the requested output, numbered when that
     name is taken: a kept part is never lost to an earlier one of the same length."""
     whole = int(seconds)
-    stem = f"{destination.stem}_partial_{whole // 60}m{whole % 60:02d}s"
-    candidate = destination.with_name(f"{stem}{destination.suffix}")
+    tag = f"_partial_{whole // 60}m{whole % 60:02d}s"
+    suffix = destination.suffix
+    ending = f"{tag}{suffix}"
+    stem = fit_output_stem(destination.parent, destination.stem, ending)
+    candidate = destination.with_name(f"{stem}{ending}")
     number = 2
     while os.path.lexists(candidate):
-        candidate = destination.with_name(f"{stem}-{number}{destination.suffix}")
+        ending = f"{tag}-{number}{suffix}"
+        stem = fit_output_stem(destination.parent, destination.stem, ending)
+        candidate = destination.with_name(f"{stem}{ending}")
         number += 1
     return candidate
 

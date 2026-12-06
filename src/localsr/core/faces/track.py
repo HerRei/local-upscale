@@ -153,7 +153,7 @@ class FaceTracker:
         track.last_transform = result
         track.smoothed = five_from(result)
 
-    def update(self, rgb: np.ndarray) -> list[Track]:
+    def update(self, rgb: np.ndarray, *, min_face: float | None = None) -> list[Track]:
         """Advance to the next frame (8-bit or 0..1 float RGB) and return the live tracks that
         have a visible weight, largest first."""
         self.frame += 1
@@ -181,7 +181,7 @@ class FaceTracker:
             track.misses = 0
             self._smooth(track, face.five)
         if self.frame % self.detect_every == 0 or not self.tracks:
-            self._detect(rgb)
+            self._detect(rgb, min_face=min_face)
         for track in self.tracks:
             track.age += 1
             if track.misses == 0:
@@ -193,9 +193,10 @@ class FaceTracker:
         self._drop_duplicates()
         return sorted([t for t in self.tracks if t.weight > 0.0], key=lambda t: -t.eye_distance)
 
-    def _detect(self, rgb: np.ndarray) -> None:
+    def _detect(self, rgb: np.ndarray, *, min_face: float | None = None) -> None:
         self.detector_calls += 1
-        for face in self.landmarker.detect(rgb, min_face=self.min_face):
+        threshold = self.min_face if min_face is None else min_face
+        for face in self.landmarker.detect(rgb, min_face=threshold):
             centre = face.five.mean(axis=0)
             match = None
             for track in self.tracks:

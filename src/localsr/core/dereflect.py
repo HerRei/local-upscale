@@ -47,6 +47,9 @@ FEATURE = "image_dereflect"
 PROCESSING_RESOLUTION = 768
 MAX_TILES_PER_AXIS = 4
 MIN_OVERLAP = 64
+# Cap the long edge when enlarging a narrow strip/banner to PROCESSING_RESOLUTION on its
+# short edge, so extreme aspect ratios (e.g. 5000 x 1) do not allocate tens of GB.
+MAX_UPSCALED_LONG_EDGE = 8192
 # The authors' default: tiles of the photo's short edge (their --more-tiles switches it off).
 SHORT_EDGE_TILES = True
 # The authors' timestep 499 / 1000, as their bfloat16 transformer sees it (bf16(0.499)).
@@ -123,7 +126,8 @@ def tile_grid(width: int, height: int, *, short_edge: bool = SHORT_EDGE_TILES) -
     target = preferred or PROCESSING_RESOLUTION
     if width < target or height < target:
         scale = target / min(width, height)
-        width, height = round(scale * width), round(scale * height)
+        width = min(round(scale * width), MAX_UPSCALED_LONG_EDGE)
+        height = min(round(scale * height), MAX_UPSCALED_LONG_EDGE)
     low = max(_required_side(width), _required_side(height), MIN_OVERLAP + 1)
     high = min(width, height)
     side = high if low > high else max(low, min(target, high))

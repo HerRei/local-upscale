@@ -306,6 +306,89 @@ pub fn keeps_paint(step: &str) -> bool {
         .is_some_and(crate::steps::StepDefinition::takes_paint)
 }
 
+/// Whether `stroke` (regardless of its mode) covers every pixel of `width` x `height`, as
+/// `inverted()`'s full-photo covering stroke does.
+fn stroke_covers_canvas(stroke: &RepairStroke, width: u32, height: u32) -> bool {
+    if width == 0 || height == 0 || stroke.points.len() < 2 {
+        return false;
+    }
+    let radius = stroke.size / 2.0;
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    );
+    for pair in stroke.points.chunks_exact(2) {
+        let x = pair[0].clamp(-REACH, REACH);
+        let y = pair[1].clamp(-REACH, REACH);
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+    }
+    // Cheap reject: the stroke's expanded bounding box must reach all four corner pixel centres.
+    if min_x - radius > 0.5
+        || min_y - radius > 0.5
+        || max_x + radius < f64::from(width) - 0.5
+        || max_y + radius < f64::from(height) - 0.5
+    {
+        return false;
+    }
+    let (w, h) = (width as usize, height as usize);
+    let mut probe = vec![0_u8; w * h];
+    rasterize_strokes(&mut probe, std::slice::from_ref(stroke), w, h, |_| 255);
+    probe.iter().all(|&pixel| pixel != 0)
+}
+
+/// Whether `strokes` leave at least one painted pixel inside `width` x `height`.
+pub fn has_painted_pixels(strokes: &[RepairStroke], width: u32, height: u32) -> bool {
+    if width == 0 || height == 0 || !strokes.iter().any(|s| s.mode == StrokeMode::Paint) {
+        return false;
+    }
+    if !strokes.iter().any(|s| s.mode == StrokeMode::Erase) {
+        let (max_x, max_y) = (f64::from(width) - 0.5, f64::from(height) - 0.5);
+        for stroke in strokes.iter().filter(|s| s.mode == StrokeMode::Paint) {
+            let radius = stroke.size / 2.0;
+            let points: Vec<(f64, f64)> = stroke
+                .points
+                .chunks_exact(2)
+                .map(|pair| (pair[0].clamp(-REACH, REACH), pair[1].clamp(-REACH, REACH)))
+                .collect();
+            for pair in points.windows(2).chain(
+                (points.len() == 1)
+                    .then_some(points.as_slice())
+                    .into_iter(),
+            ) {
+                let a = pair[0];
+                let b = pair.last().copied().unwrap_or(a);
+                let cx = ((a.0 + b.0) * 0.5).clamp(0.5, max_x).floor() + 0.5;
+                let cy = ((a.1 + b.1) * 0.5).clamp(0.5, max_y).floor() + 0.5;
+                let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                let len2 = dx * dx + dy * dy;
+                for (px, py) in [(cx, cy), (a.0.clamp(0.5, max_x), a.1.clamp(0.5, max_y)), (b.0.clamp(0.5, max_x), b.1.clamp(0.5, max_y))] {
+                    let qx = (px - 0.5).round().clamp(0.0, f64::from(width - 1)) + 0.5;
+                    let qy = (py - 0.5).round().clamp(0.0, f64::from(height - 1)) + 0.5;
+                    let t = if len2 > 0.0 {
+                        (((qx - a.0) * dx + (qy - a.1) * dy) / len2).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    if (qx - (a.0 + t * dx)).hypot(qy - (a.1 + t * dy)) <= radius {
+                        return true;
+                    }
+                }
+            }
+        }
+        return draw_mask_over(None, strokes, width, height)
+            .iter()
+            .any(|&pixel| pixel != 0);
+    }
+    draw_mask_over(None, strokes, width, height)
+        .iter()
+        .any(|&pixel| pixel != 0)
+}
+
 /// The mask of the area a step works on: the same strokes, drawn with a soft edge. Painted is
 /// 255 and the edge falls to 0 over a distance that follows the brush (`feather_sigma`), so the
 /// step fades into the rest of the photo instead of stopping on a line. What the person erased
@@ -314,9 +397,22 @@ pub fn keeps_paint(step: &str) -> bool {
 /// in by the paint's wide blur.
 pub fn draw_area_mask(strokes: &[RepairStroke], width: u32, height: u32) -> Vec<u8> {
     let (w, h) = (width as usize, height as usize);
-    let mut pixels = draw_mask_over(None, strokes, width, height);
+    // A full-photo covering stroke (such as Invert's) overwrites everything before it and has no
+    // internal edge of its own, so it must not inflate feather_sigma or erase_feather_sigma.
+    let last_cover = strokes
+        .iter()
+        .rposition(|stroke| stroke_covers_canvas(stroke, width, height));
+    let (base_filled, active) = match last_cover {
+        Some(index) => (
+            strokes[index].mode == StrokeMode::Paint,
+            &strokes[index + 1..],
+        ),
+        None => (false, strokes),
+    };
+    let base = base_filled.then(|| vec![255_u8; w * h]);
+    let mut pixels = draw_mask_over(base, active, width, height);
     // The erased pixels that stayed erased (a later paint stroke over them cancels the erase).
-    let erasers: Vec<RepairStroke> = strokes
+    let erasers: Vec<RepairStroke> = active
         .iter()
         .filter(|stroke| stroke.mode == StrokeMode::Erase)
         .map(|stroke| RepairStroke {
@@ -335,9 +431,16 @@ pub fn draw_area_mask(strokes: &[RepairStroke], width: u32, height: u32) -> Vec<
             *hole = 0;
         }
     }
-    soften(&mut pixels, w, h, feather_sigma(strokes));
+    let has_active_paint = active.iter().any(|stroke| stroke.mode == StrokeMode::Paint);
+    if base_filled && !has_active_paint {
+        // Pure inverted mask (solid canvas minus erased strokes): feather only the erased holes
+        // with the erase brush, so the result is the exact soft complement of the original strokes.
+        pixels.fill(255);
+    } else {
+        soften(&mut pixels, w, h, feather_sigma(active));
+    }
     if holes.iter().any(|hole| *hole != 0) {
-        soften(&mut holes, w, h, erase_feather_sigma(strokes));
+        soften(&mut holes, w, h, erase_feather_sigma(active));
         for (pixel, hole) in pixels.iter_mut().zip(&holes) {
             *pixel = ((u32::from(*pixel) * u32::from(255 - *hole) + 127) / 255) as u8;
         }
@@ -975,6 +1078,30 @@ mod tests {
         let bytes = fs::read(&path).unwrap();
         assert_eq!(u32::from_be_bytes(bytes[16..20].try_into().unwrap()), 50);
         assert!(!path.with_extension("png.part").exists());
+    }
+
+    #[test]
+    fn inverted_area_mask_keeps_brush_feathering_and_fine_strokes() {
+        let (w, h) = (800_u32, 600_u32);
+        let cover_pts = vec![0.0, 300.0, 800.0, 300.0];
+        let cover_paint = stroke(StrokeMode::Paint, 600.0, &cover_pts);
+        let cover_erase = stroke(StrokeMode::Erase, 600.0, &cover_pts);
+        let fine_paint = stroke(StrokeMode::Paint, 20.0, &[300.0, 300.0, 500.0, 300.0]);
+        let fine_erase = stroke(StrokeMode::Erase, 20.0, &[300.0, 300.0, 500.0, 300.0]);
+
+        // 1x invert: [cover(paint), erase(20)] should feather with the 20 px brush (sigma 2.5),
+        // not the 600 px cover stroke (sigma 48): center is 0 and 40 px away stays solid 255.
+        let once = draw_area_mask(&[cover_paint.clone(), fine_erase], w, h);
+        assert_eq!(at(&once, w as usize, 400, 300), 0);
+        assert_eq!(at(&once, w as usize, 400, 260), 255);
+
+        // Legacy 2x invert [cover(paint), cover(erase), paint(20)] must keep the fine stroke solid
+        // (255), not erase 97.6% of it down to ~6/255.
+        let twice = draw_area_mask(&[cover_paint, cover_erase, fine_paint.clone()], w, h);
+        let orig = draw_area_mask(&[fine_paint], w, h);
+        assert_eq!(at(&twice, w as usize, 400, 300), 255);
+        assert_eq!(at(&twice, w as usize, 400, 260), 0);
+        assert_eq!(twice, orig);
     }
 
     #[test]

@@ -286,10 +286,21 @@ export function redo(history: PaintHistory): PaintHistory {
 
 const WIDEST_BRUSH = 1024;
 
+function sameStroke(a: RepairStroke, b: RepairStroke): boolean {
+  return (
+    a.mode === b.mode &&
+    a.size === b.size &&
+    a.points.length === b.points.length &&
+    a.points.every((value, index) => value === b.points[index])
+  );
+}
+
 /**
  * Swaps painted and unpainted: one paint stroke that covers the photo, then the old strokes with
  * their modes swapped (so what was painted is erased and what was erased is painted over it).
- * Null when the host's limits would not take the list. One new list, so Undo takes it back whole.
+ * Inverting an already-inverted list strips its leading cover stroke instead of stacking cover
+ * pairs. Null when the host's limits would not take the list. One new list, so Undo takes it back
+ * whole.
  */
 export function inverted(strokes: readonly RepairStroke[], image: Size): RepairStroke[] | null {
   const width = Math.max(1, image.width);
@@ -309,11 +320,14 @@ export function inverted(strokes: readonly RepairStroke[], image: Size): RepairS
     if (row >= last) break;
   }
   const cover: RepairStroke = { mode: 'paint', size, points };
-  const swapped = strokes.map((stroke): RepairStroke => ({
+  const swapMode = (stroke: RepairStroke): RepairStroke => ({
     ...stroke,
     mode: stroke.mode === 'paint' ? 'erase' : 'paint',
-  }));
-  const next = [cover, ...swapped];
+  });
+  if (strokes.length > 0 && sameStroke(strokes[0], cover)) {
+    return strokes.slice(1).map(swapMode);
+  }
+  const next = [cover, ...strokes.map(swapMode)];
   const numbers = next.reduce((total, entry) => total + entry.points.length, 0);
   return next.length <= MAX_STROKES && numbers <= MAX_NUMBERS ? next : null;
 }

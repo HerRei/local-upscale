@@ -103,6 +103,26 @@ def test_output_allocation_never_overwrites_source_or_previous_result(tmp_path):
     assert output.name == "photo_localsr_4x_1.png"
 
 
+@pytest.mark.parametrize("stem", ["a" * 251, "ü" * 125 + "a"])
+def test_unique_output_path_fits_long_and_multibyte_filenames(tmp_path, stem):
+    source = tmp_path / f"{stem}.png"
+    first = _unique_output_path(
+        source, tmp_path, output_format="png", scale=4, video_container="mp4"
+    )
+    assert first.suffix == ".png"
+    assert first.stem.endswith("_localsr_4x")
+    assert len(first.name.encode("utf-8")) <= 255
+    first.write_bytes(b"one")
+
+    second = _unique_output_path(
+        source, tmp_path, output_format="png", scale=4, video_container="mp4"
+    )
+    assert second.suffix == ".png"
+    assert second.stem.endswith("_localsr_4x_1")
+    assert len(second.name.encode("utf-8")) <= 255
+    second.write_bytes(b"two")
+
+
 def test_automation_parser_exposes_process_benchmark_and_watch_commands():
     parser = build_automation_parser()
     process = parser.parse_args(["process", "a.png", "--output", "out"])

@@ -1266,12 +1266,18 @@ pub(crate) fn set_step_strokes_checked(
     } else {
         serde_json::to_string(strokes)?
     };
-    database.set_step_strokes(
-        media_id,
-        step,
-        &json,
-        crate::repair_mask::count_marks_for_step(step, strokes),
-    )?;
+    let mut marks = crate::repair_mask::count_marks_for_step(step, strokes);
+    if marks > 0
+        && crate::steps::registry()
+            .step(step)
+            .is_some_and(crate::steps::StepDefinition::takes_area)
+        && media.width > 0
+        && media.height > 0
+        && !crate::repair_mask::has_painted_pixels(strokes, media.width, media.height)
+    {
+        marks = 0;
+    }
+    database.set_step_strokes(media_id, step, &json, marks)?;
     Ok(())
 }
 
@@ -3591,6 +3597,17 @@ fn trial_candidates(
                 return Err(AppError::Validation(format!(
                     "{name}: a checkpoint is no longer installed."
                 )));
+            }
+        }
+        input.output_format.clone_from(&photo.output_format);
+        input.output_bit_depth = photo.output_bit_depth;
+        for selection in &mut input.fix_stages {
+            if let Some(source) = photo
+                .fix_stages
+                .iter()
+                .find(|stage| stage.fix == selection.fix)
+            {
+                selection.mask_path.clone_from(&source.mask_path);
             }
         }
         input.step_stages.clone_from(&photo.step_stages);

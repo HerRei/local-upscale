@@ -200,6 +200,25 @@ def test_the_authors_short_edge_tiles():
         dereflect.tile_grid(0, 10)
 
 
+@pytest.mark.parametrize(
+    "width,height",
+    [(1000, 1), (5000, 1), (5000, 4), (1, 5000), (50000, 2)],
+)
+def test_tile_grid_bounds_narrow_banner_images(width, height):
+    """Upscaling a thin strip/banner to 768 px on the short edge must cap the long edge so
+    working buffers and tile count stay bounded instead of allocating tens of GB."""
+    grid = dereflect.tile_grid(width, height)
+    assert max(grid.width, grid.height) <= 8192
+    assert min(grid.width, grid.height) == dereflect.PROCESSING_RESOLUTION
+    assert len(grid.tiles) <= 16
+    assert grid.width * grid.height * 3 * 4 <= 100 * 1024 * 1024
+    # Verify working_picture + compose round-trip on a thin strip.
+    if max(width, height) <= 5000:
+        picture = np.full((height, width, 3), 0.5, dtype=np.float32)
+        work = dereflect.working_picture(picture, grid)
+        assert work.shape == (grid.height, grid.width, 3)
+
+
 def test_blend_weights_and_a_region_equal_the_whole_picture_there():
     window = dereflect.tile_window(5)
     np.testing.assert_allclose(window[2], [1e-3, 0.5, 1.0, 0.5, 1e-3])
