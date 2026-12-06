@@ -534,7 +534,6 @@ MODEL_CATALOG = (
     CatalogModel(
         model_id="localsr_anime_x4_v1",
         family="localsr_anime",
-        variant="Small",
         role="Anime, cel animation, and cartoons",
         stage="upscale",
         name="LocalSR Anime S",
@@ -569,7 +568,6 @@ MODEL_CATALOG = (
     CatalogModel(
         model_id="localsr_illustration_x4_v1",
         family="localsr_illustration",
-        variant="Small",
         role="Illustrations, vector art, and prints",
         stage="upscale",
         name="LocalSR Illustration S",
