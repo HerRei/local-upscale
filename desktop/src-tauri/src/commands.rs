@@ -3258,9 +3258,10 @@ pub(crate) fn cancel_jobs_checked(state: &AppState, keep_partial: bool) -> AppRe
                 "Stopping at the next model step. A stalled engine will restart automatically."
                     .into();
         }
+        // The engine stops every photo of the batch, not only the one on screen.
         worker::send(
             state,
-            &json!({"type": "cancel_request", "data": {"job_id": active, "keep_partial": keep_partial}}),
+            &json!({"type": "cancel_request", "data": {"job_id": active, "keep_partial": keep_partial, "whole_batch": true}}),
         )?;
     }
     drop(cancellation);
@@ -3351,24 +3352,55 @@ pub(crate) fn cancel_jobs_for_media_checked(
 ) -> AppResult<()> {
     let _scheduler = lock(&state.scheduler)?;
     let mut cancellation = lock(&state.worker.cancellation)?;
-    let active = lock(&state.database)?.cancel_jobs_for_media(media_id)?;
-    if let Some(active) = active {
-        if !cancellation.is_cancelling(&active) {
-            cancellation.request(&active, std::time::Instant::now());
-            {
-                let mut runtime = lock(&state.runtime)?;
-                if runtime.active_job_id == active {
-                    runtime.status_title = "Cancelling".into();
-                    runtime.status_detail =
-                        "Stopping this image's run at the next model step. Other images stay queued."
-                            .into();
-                }
+    // A photo of the batch the engine runs that has not started yet is the engine's to end:
+    // it is told, as the photo on screen is, and the batch goes on without it.
+    let mut waiting = Vec::new();
+    let active = {
+        let db = lock(&state.database)?;
+        for id in &cancellation.job_ids {
+            if db.job_is_queued(id)? && db.job_media_id(id)?.as_deref() == Some(media_id) {
+                db.mark_batch_cancelling(id)?;
+                waiting.push(id.clone());
             }
-            worker::send(
-                state,
-                &json!({"type": "cancel_request", "data": {"job_id": active, "keep_partial": keep_partial}}),
-            )?;
         }
+        db.cancel_jobs_for_media(media_id)?
+            .filter(|id| !waiting.contains(id))
+    };
+    let (shown, batch) = {
+        let runtime = lock(&state.runtime)?;
+        (
+            runtime.active_job_id.clone(),
+            runtime.active_batch_job_ids.clone(),
+        )
+    };
+    let now = std::time::Instant::now();
+    for id in active.into_iter().chain(waiting) {
+        if cancellation.is_cancelling(&id) {
+            continue;
+        }
+        // Another photo of the batch is saving its finished result, which a stop lets
+        // finish (see cancel_jobs_checked), or has not started and is ended when the engine
+        // comes to it. Neither is held to the stop's deadline: a restart of the engine
+        // would end the whole batch.
+        if id == shown || !batch.contains(&id) {
+            cancellation.request(&id, now);
+        }
+        if id == shown {
+            let mut runtime = lock(&state.runtime)?;
+            runtime.status_title = "Cancelling".into();
+            runtime.status_detail =
+                "Stopping this image's run at the next model step. Other images stay queued."
+                    .into();
+            // Keeping the finished part means saving it, as for a stop of the queue.
+            if keep_partial && runtime.can_keep_partial == Some(true) {
+                cancellation.partial_finalizing(&id, now);
+            }
+        }
+        // Only this photo stops; the rest of its batch goes on.
+        worker::send(
+            state,
+            &json!({"type": "cancel_request", "data": {"job_id": id, "keep_partial": keep_partial}}),
+        )?;
     }
     drop(cancellation);
     crate::stay_awake::sync(state);

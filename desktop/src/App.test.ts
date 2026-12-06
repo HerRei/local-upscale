@@ -11404,6 +11404,41 @@ describe('Stopping a running photo', () => {
     }
   });
 
+  /** A stage starts, as the window hears it; `primary` marks the main model's. */
+  async function startStage(index: number, step: string, primary: boolean): Promise<void> {
+    const emitWorker = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
+    emitWorker({
+      type: 'stage_started',
+      data: { job_id: 'img-1', stage_index: index, stage_count: 3, step, primary },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+
+  it('offers the photo without the steps still to run once the main model is done', async () => {
+    const user = await mountWith(runningPhotoSnapshot());
+    await startStage(0, 'upscale', true);
+    await reportTiles(40, 40);
+    await startStage(1, 'sharpen', false);
+    await reportTiles(0, 0);
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Stop photo.png?' });
+    expect(dialog.textContent).toContain(
+      'The main model is done. If you keep it, the photo is saved without the steps still to run.',
+    );
+    expect(dialog.textContent).not.toContain('tiles');
+    await user.click(within(dialog).getByRole('button', { name: 'Keep finished part' }));
+    await waitFor(() => expect(api.cancelJobs).toHaveBeenCalledWith(true));
+  });
+
+  it('cancels at once during a step before the main model, whatever tiles it counts', async () => {
+    const user = await mountWith(runningPhotoSnapshot());
+    await startStage(0, 'noise', false);
+    await reportTiles(3, 4);
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await waitFor(() => expect(api.cancelJobs).toHaveBeenCalledWith(false));
+  });
+
   it('follows the saved answer without asking', async () => {
     const keep = runningPhotoSnapshot();
     keep.settings.stopped_job_result = 'keep';

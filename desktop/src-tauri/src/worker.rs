@@ -1206,6 +1206,9 @@ fn stopped_title(data: &Value) -> String {
         let done = data["finished_tiles"].as_array().map_or(0, Vec::len);
         return format!("Stopped, kept {done} of {tiles} tiles");
     }
+    if kept_after_main_model(data) {
+        return "Stopped, kept the finished part".into();
+    }
     let kept = seconds(data, "kept_seconds");
     let frames = integer(data, "kept_frames");
     if kept < 1.0 && frames > 0 {
@@ -1218,6 +1221,14 @@ fn stopped_title(data: &Value) -> String {
     format!("Stopped, kept {}:{:02}", duration / 60, duration % 60)
 }
 
+/// A photo stopped after its main model: all of it is kept, without the steps after it.
+/// A video's completion says what it kept in seconds and frames.
+fn kept_after_main_model(data: &Value) -> bool {
+    integer(data, "total_tiles") == 0
+        && data.get("kept_seconds").is_none()
+        && data.get("kept_frames").is_none()
+}
+
 /// What results.rs shows of a kept part, from the completion message.
 fn partial_record(data: &Value) -> Value {
     if integer(data, "total_tiles") > 0 {
@@ -1225,6 +1236,8 @@ fn partial_record(data: &Value) -> Value {
             "finished_tiles": data["finished_tiles"].clone(),
             "total_tiles": integer(data, "total_tiles"),
         })
+    } else if kept_after_main_model(data) {
+        json!({"finished_tiles": [], "total_tiles": 0, "steps_left": true})
     } else {
         json!({
             "kept_seconds": seconds(data, "kept_seconds"),
@@ -1405,7 +1418,7 @@ fn stop_queue_locked(state: &Arc<AppState>, reason: &str) -> AppResult<()> {
             drop(db);
             let _ = send(
                 state,
-                &json!({"type": "cancel_request", "data": {"job_id": active, "keep_partial": false}}),
+                &json!({"type": "cancel_request", "data": {"job_id": active, "keep_partial": false, "whole_batch": true}}),
             );
         }
     }
@@ -2423,6 +2436,23 @@ fn apply_job_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppRe
                 crate::results::catalog_label(&catalog, &model_id).unwrap_or(model_id)
             };
             let mut runtime = lock(&state.runtime)?;
+            // Only the main model's finished tiles can be kept; after it, the whole result
+            // can. An engine that does not say which stage is the main model counts all.
+            if let Some(primary) = data.get("primary").and_then(Value::as_bool) {
+                if runtime.active_job_id == string(data, "job_id") {
+                    let after = matches!(runtime.main_model.as_str(), "running" | "done");
+                    runtime.main_model = match (primary, after) {
+                        (true, _) => "running",
+                        (false, true) => "done",
+                        (false, false) => "waiting",
+                    }
+                    .into();
+                    if runtime.main_model != "done" {
+                        runtime.tiles_completed = 0;
+                        runtime.tiles_total = 0;
+                    }
+                }
+            }
             let Some(at) = job_step_index(&runtime, data) else {
                 let stage = stage_label(&kind);
                 let index = integer(data, "stage_index").saturating_add(1);
@@ -2516,7 +2546,8 @@ fn apply_job_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppRe
             let mut runtime = lock(&state.runtime)?;
             runtime.progress = progress;
             let editing = string(data, "unit") == "steps";
-            if !editing && data.get("completed_tiles").is_some() {
+            let main_model = matches!(runtime.main_model.as_str(), "" | "running");
+            if !editing && main_model && data.get("completed_tiles").is_some() {
                 runtime.tiles_completed = integer(data, "completed_tiles");
                 runtime.tiles_total = integer(data, "total_tiles");
             }

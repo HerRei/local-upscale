@@ -386,3 +386,236 @@ def test_a_stop_that_keeps_after_the_last_tile_saves_the_whole_photo(tmp_path, m
     assert terminal[0]["data"]["output_path"].endswith("photo_upscaled_2x.png")
     with Image.open(tmp_path / "photo_upscaled_2x.png") as result:
         assert (np.asarray(result) == 150).all()
+
+
+class StagePreview:
+    """A live preview that shows nothing, for jobs with steps (they hand it their pictures)."""
+
+    __test__ = False
+
+    def __init__(self, *_args, **_kwargs):
+        pass
+
+    def submit(self, **_kwargs):
+        pass
+
+    def flush(self):
+        pass
+
+    def close(self):
+        pass
+
+
+def _run_photo(tmp_path, monkeypatch, process_image, stages=None, stopping=None):
+    """Run one photo job (an 8 x 8 photo, a 2x model the test fakes) through the worker loop;
+    returns the messages it sent. ``stopping["server"]`` is the worker, for a fake step that
+    asks it to stop as the reader thread would."""
+    import localsr.worker.server as server_module
+
+    source = tmp_path / "photo.png"
+    Image.new("RGB", (8, 8), (32, 64, 96)).save(source)
+    messages = []
+    server = WorkerServer()
+    if stopping is not None:
+        stopping["server"] = server
+    server.model_adapter = SimpleNamespace(
+        inspect=lambda path: NormalizedModelInfo("Test", 2, 3, 3, True, False, 1, 1, path, []),
+        release=lambda: None,
+    )
+    server.engine = SimpleNamespace(
+        process_image=lambda **kwargs: process_image(server, **kwargs),
+        release_model=lambda *args: None,
+        release_models_except=lambda *args: None,
+        load_model=lambda *args, **kwargs: ("cpu", "fp32"),
+        active_model=None,
+    )
+    monkeypatch.setattr(server_module, "LatestPreviewEncoder", StagePreview)
+    monkeypatch.setattr(server, "reader_thread_func", lambda: None)
+    monkeypatch.setattr(
+        server_module,
+        "send_message",
+        lambda message: messages.append(json.loads(message.to_json())),
+    )
+    model = str(tmp_path / "model.pth")
+    data = {
+        "job_id": "job-0",
+        "image_path": str(source),
+        "model_path": model,
+        "output_path": str(tmp_path / "photo_upscaled_2x.png"),
+        "scratch_directory": str(tmp_path / "scratch"),
+        "output_format": "png",
+        "device": "cpu",
+        "precision": "fp32",
+        "tile_size": 64,
+        "halo": 8,
+        "jpeg_quality": 98,
+        "preserve_metadata": True,
+        "safe_memory": True,
+        "preview_enabled": False,
+    }
+    if stages is not None:
+        data["stages"] = [
+            {**stage, "model_path": model} if stage.get("role") == "primary" else stage
+            for stage in stages
+        ]
+    server.message_queue.put({"type": "job_request", "data": data})
+    server.message_queue.put({"type": "shutdown_request"})
+    server.run()
+    return messages
+
+
+def _whole_output(server, **kwargs):
+    writer = OutputWriter((3, 16, 16), temporary_directory=kwargs["temporary_directory"])
+    writer.mmap[:] = 150  # every tile done
+    return writer
+
+
+def _terminal(messages):
+    return [m for m in messages if m["type"] in {"job_completed", "job_cancelled", "job_failed"}]
+
+
+def test_a_stop_while_a_finished_photo_is_written_does_not_throw_it_away(tmp_path, monkeypatch):
+    import localsr.worker.image_job as image_job
+
+    real_save = image_job.save_output
+    stopping = {}
+
+    def save_while_stopped(manager, writer, image, info, data, cancel_event):
+        # Stop (discard) comes after the last tile, while the file is being written.
+        stopping["server"]._request_cancel("job-0")
+        return real_save(manager, writer, image, info, data, cancel_event)
+
+    monkeypatch.setattr(image_job, "save_output", save_while_stopped)
+    messages = _run_photo(tmp_path, monkeypatch, _whole_output, stopping=stopping)
+    terminal = _terminal(messages)
+    assert [m["type"] for m in terminal] == ["job_completed"]
+    assert terminal[0]["data"]["partial"] is False
+    with Image.open(tmp_path / "photo_upscaled_2x.png") as result:
+        assert (np.asarray(result) == 150).all()
+
+
+def _upscale_then(*steps):
+    # Natural sharpen at full strength: its result is what the (fake) step makes.
+    params = {"sharpen": {"strength": 1.0}}
+    return [
+        {"kind": "upscale", "role": "primary", "model_id": "test_up", "params": {}},
+        *({"kind": step, "step": step, "params": params.get(step, {})} for step in steps),
+    ]
+
+
+def test_a_stop_that_keeps_during_a_finishing_step_saves_the_photo_without_it(
+    tmp_path, monkeypatch
+):
+    import localsr.worker.image_job as image_job
+
+    def sharpen(runner, image, *_args):
+        # The first finishing step runs to its end: its change is in the kept photo.
+        return {**image, "tensor": image["tensor"] * 0 + 0.8}
+
+    def grain(runner, image, *_args):
+        # Stop, keeping the finished part, while the grain is being made.
+        stopping["server"]._request_cancel("job-0", keep_partial=True)
+        runner._check_cancelled()
+        raise AssertionError("the step went on after the stop")
+
+    stopping = {}
+    monkeypatch.setitem(image_job.IMAGE_STEP_HANDLERS, "sharpen", sharpen)
+    monkeypatch.setitem(image_job.IMAGE_STEP_HANDLERS, "grain", grain)
+    messages = _run_photo(
+        tmp_path,
+        monkeypatch,
+        _whole_output,
+        stages=_upscale_then("sharpen", "grain"),
+        stopping=stopping,
+    )
+    terminal = _terminal(messages)
+    assert [m["type"] for m in terminal] == ["job_completed"]
+    done = terminal[0]["data"]
+    assert done["partial"] is True
+    assert done["output_path"] == str(tmp_path / "photo_upscaled_2x_partial.png")
+    assert "Film grain was not applied." in done["notes"]
+    assert not (tmp_path / "photo_upscaled_2x.png").exists()
+    with Image.open(done["output_path"]) as result:
+        pixels = np.asarray(result)
+    assert pixels.shape[:2] == (16, 16)
+    assert (pixels == 204).all()  # the main model's result with Natural sharpen, no grain
+    assert not list((tmp_path / "scratch").glob("localsr-output-*.dat"))
+
+
+def test_a_stop_that_keeps_before_the_finishing_steps_names_every_one(tmp_path, monkeypatch):
+    import localsr.worker.image_job as image_job
+
+    def process_image(server, **kwargs):
+        writer = _whole_output(server, **kwargs)
+        # The stop comes as the last tile is done: the main model's result is whole.
+        server._request_cancel("job-0", keep_partial=True)
+        return writer
+
+    def no_step(*_args):
+        raise AssertionError("a step ran after the stop")
+
+    monkeypatch.setitem(image_job.IMAGE_STEP_HANDLERS, "sharpen", no_step)
+    monkeypatch.setitem(image_job.IMAGE_STEP_HANDLERS, "grain", no_step)
+    messages = _run_photo(
+        tmp_path, monkeypatch, process_image, stages=_upscale_then("sharpen", "grain")
+    )
+    terminal = _terminal(messages)
+    assert [m["type"] for m in terminal] == ["job_completed"]
+    done = terminal[0]["data"]
+    assert done["partial"] is True
+    assert done["output_path"].endswith("photo_upscaled_2x_partial.png")
+    assert "Natural sharpen and Film grain were not applied." in done["notes"]
+    with Image.open(done["output_path"]) as result:
+        assert (np.asarray(result) == 150).all()
+
+
+def test_a_stop_that_keeps_during_a_fix_before_the_main_model_keeps_nothing(tmp_path, monkeypatch):
+    import localsr.worker.image_job as image_job
+
+    def denoise(runner, image, *_args):
+        stopping["server"]._request_cancel("job-0", keep_partial=True)
+        runner._check_cancelled()
+        return image
+
+    stopping = {}
+    monkeypatch.setitem(image_job.IMAGE_STEP_HANDLERS, "noise", denoise)
+
+    def process_image(server, **kwargs):
+        raise AssertionError("the main model ran after the stop")
+
+    messages = _run_photo(
+        tmp_path,
+        monkeypatch,
+        process_image,
+        stopping=stopping,
+        stages=[
+            {
+                "kind": "restore",
+                "role": "fix",
+                "fix": "noise",
+                "model_id": "test_noise",
+                "model_path": str(tmp_path / "noise.pth"),
+                "params": {},
+            },
+            {"kind": "upscale", "role": "primary", "model_id": "test_up", "params": {}},
+        ],
+    )
+    assert [m["type"] for m in _terminal(messages)] == ["job_cancelled"]
+    assert not list(tmp_path.glob("photo_upscaled_2x*"))
+
+
+def test_the_note_of_a_kept_picture_names_the_steps_it_lacks():
+    from localsr.core.pipeline import PipelineStage
+    from localsr.worker.image_job import StepsStopped, _steps_left_note
+
+    text, dehalo, grain = (PipelineStage(step, "") for step in ("text", "dehalo", "grain"))
+    assert _steps_left_note(StepsStopped(None, 2, [grain], True)) == "Film grain was not applied."
+    assert (
+        _steps_left_note(StepsStopped(None, 2, [text, dehalo, grain], False))
+        == "Text, Dehalo and Film grain were not applied."
+    )
+    # A Text step changes the picture as it goes: a stop inside it leaves it part done.
+    assert (
+        _steps_left_note(StepsStopped(None, 2, [text, grain], True))
+        == "Text was not finished. Film grain was not applied."
+    )

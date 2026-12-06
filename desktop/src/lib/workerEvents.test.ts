@@ -314,6 +314,35 @@ describe('desktop state', () => {
     expect(snapshot.runtime.tiles_completed).toBe(0);
   });
 
+  it('counts only the main model’s tiles toward a kept part', () => {
+    let snapshot = applyWorkerEnvelope(demoSnapshot(), {
+      type: 'job_started',
+      data: { job_id: 'job-1', can_keep_partial: true },
+    });
+    const apply = (type: string, data: Record<string, unknown>) =>
+      (snapshot = applyWorkerEnvelope(snapshot, { type, data: { job_id: 'job-1', ...data } }));
+    const stage = (index: number, step: string, primary: boolean) =>
+      apply('stage_started', { stage_index: index, stage_count: 3, step, primary });
+    const seen = () => [
+      snapshot.runtime.main_model,
+      snapshot.runtime.tiles_completed,
+      snapshot.runtime.tiles_total,
+    ];
+    // A fix before the main model: nothing of it can be kept.
+    stage(0, 'noise', false);
+    apply('progress', { percentage: 10, completed_tiles: 1, total_tiles: 2 });
+    expect(seen()).toEqual(['waiting', 0, 0]);
+    stage(1, 'upscale', true);
+    apply('progress', { percentage: 50, completed_tiles: 144, total_tiles: 144 });
+    expect(seen()).toEqual(['running', 144, 144]);
+    // A step after it: the whole result can be kept, whatever the step counts.
+    stage(2, 'grain', false);
+    apply('progress', { percentage: 90, completed_tiles: 3, total_tiles: 10 });
+    expect(seen()).toEqual(['done', 144, 144]);
+    apply('job_cancelled', {});
+    expect(seen()).toEqual(['', 0, 0]);
+  });
+
   it('names the Reflections step and its size, then counts its tiles with the time left', () => {
     let snapshot = applyWorkerEnvelope(demoSnapshot(), {
       type: 'job_started',

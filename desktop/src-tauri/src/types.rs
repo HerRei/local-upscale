@@ -1283,6 +1283,11 @@ pub struct RuntimeStatus {
     pub tiles_completed: u64,
     #[serde(default)]
     pub tiles_total: u64,
+    /// Where the running photo job is with its main model: "waiting" (a step before it
+    /// runs), "running" or "done" (a step after it runs); "" when the engine does not
+    /// say. Only the main model's tiles can be kept, and once it is done, all of it.
+    #[serde(default)]
+    pub main_model: String,
     /// The running photo job's steps; empty outside a job of two or more steps.
     #[serde(default)]
     pub job_steps: Vec<JobStep>,
@@ -1517,6 +1522,7 @@ impl RuntimeStatus {
             }
             self.tiles_completed = 0;
             self.tiles_total = 0;
+            self.main_model.clear();
         }
         self.active_job_id = id;
         self.hardware_note.clear();
@@ -1531,6 +1537,7 @@ impl RuntimeStatus {
         self.can_keep_partial = None;
         self.tiles_completed = 0;
         self.tiles_total = 0;
+        self.main_model.clear();
         std::mem::take(&mut self.active_job_id)
     }
 
@@ -1587,6 +1594,7 @@ impl Default for RuntimeStatus {
             can_keep_partial: None,
             tiles_completed: 0,
             tiles_total: 0,
+            main_model: String::new(),
             job_steps: Vec::new(),
             last_steps: None,
             patches: None,

@@ -114,6 +114,12 @@ describe('the Unfinished mark', () => {
     // Without any size the tiles cannot be placed.
     expect(unfinishedMark(photo(4))).toEqual({ label: 'Unfinished · 1 of 4 tiles' });
   });
+  it('marks no tile of a photo kept whole, without the steps after its main model', () => {
+    const whole = result({ kind: 'upscale', finished_tiles: [], total_tiles: 0, scale: 4 });
+    expect(unfinishedMark(whole, { decoded: { width: 400, height: 200 } })).toEqual({
+      label: 'Unfinished',
+    });
+  });
 });
 
 describe('the marks over an unfinished photo', () => {

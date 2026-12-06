@@ -3915,6 +3915,13 @@ fn a_kept_part_is_named_in_frames_below_a_second_and_in_tiles_for_a_photo() {
         partial_record(&json!({"kept_seconds": 0.074, "kept_frames": 2})),
         json!({"kept_seconds": 0.074, "kept_frames": 2})
     );
+    // A photo stopped after its main model keeps all of it, without the steps after it.
+    let whole = json!({"partial": true, "finished_tiles": [], "total_tiles": 0});
+    assert_eq!(stopped_title(&whole), "Stopped, kept the finished part");
+    assert_eq!(
+        partial_record(&whole),
+        json!({"finished_tiles": [], "total_tiles": 0, "steps_left": true})
+    );
 }
 
 #[test]
@@ -4880,6 +4887,196 @@ fn cancelling_a_running_batch_settles_its_unstarted_photos_and_frees_the_queue()
 }
 
 #[test]
+fn a_queue_stop_asks_the_engine_to_stop_the_whole_batch() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    ready_for_batches(&state);
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, true).unwrap());
+    let _ = receiver.try_recv().unwrap();
+    apply_worker_envelope(&state, &envelope("job_started", json!({"job_id": "a"}))).unwrap();
+    crate::commands::cancel_jobs_checked(&state, false).unwrap();
+    let cancel: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    assert_eq!(cancel["data"]["job_id"], "a");
+    assert_eq!(cancel["data"]["whole_batch"], true);
+    assert!(protocol_validator().is_valid(&cancel));
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+#[test]
+fn stopping_the_batch_photo_on_screen_stops_only_that_photo() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    ready_for_batches(&state);
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, true).unwrap());
+    let _ = receiver.try_recv().unwrap();
+    apply_worker_envelope(&state, &envelope("job_started", json!({"job_id": "a"}))).unwrap();
+
+    crate::commands::cancel_jobs_for_media_checked(&state, "a", false).unwrap();
+    let cancel: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    assert_eq!(cancel["data"]["job_id"], "a");
+    assert!(cancel["data"].get("whole_batch").is_none());
+    assert!(receiver.try_recv().is_err());
+    {
+        let cancellation = lock(&state.worker.cancellation).unwrap();
+        assert!(cancellation.is_cancelling("a"));
+        assert!(!cancellation.is_cancelling("b") && !cancellation.is_cancelling("c"));
+    }
+    assert_eq!(status(&state, "b"), "queued");
+    assert_eq!(status(&state, "c"), "queued");
+
+    // The engine ends "a" and goes on with the others.
+    apply_worker_envelope(&state, &envelope("job_cancelled", json!({"job_id": "a"}))).unwrap();
+    lock(&state.worker.cancellation)
+        .unwrap()
+        .finish_member("a")
+        .unwrap();
+    for id in ["b", "c"] {
+        apply_worker_envelope(&state, &envelope("job_started", json!({"job_id": id}))).unwrap();
+        let output = directory.path().join("out").join(format!("{id}.png"));
+        assert!(accept_envelope(
+            &state,
+            &envelope(
+                "job_completed",
+                json!({"job_id": id, "output_path": output})
+            )
+        )
+        .unwrap());
+        lock(&state.worker.cancellation)
+            .unwrap()
+            .finish_member(id)
+            .unwrap();
+    }
+    assert_eq!(status(&state, "a"), "cancelled");
+    assert_eq!(status(&state, "b"), "completed");
+    assert_eq!(status(&state, "c"), "completed");
+    let runtime = lock(&state.runtime).unwrap();
+    assert!(runtime.active_job_id.is_empty());
+    assert!(runtime.active_batch_job_ids.is_empty());
+}
+
+#[test]
+fn stopping_a_batch_photo_that_has_not_started_lets_the_engine_end_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    ready_for_batches(&state);
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, true).unwrap());
+    let _ = receiver.try_recv().unwrap();
+    apply_worker_envelope(&state, &envelope("job_started", json!({"job_id": "a"}))).unwrap();
+
+    // "b" waits in the batch the engine runs: the engine must hear of the stop, or it
+    // runs "b" and the batch never ends.
+    crate::commands::cancel_jobs_for_media_checked(&state, "b", false).unwrap();
+    let cancel: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    assert_eq!(cancel["type"], "cancel_request");
+    assert_eq!(cancel["data"]["job_id"], "b");
+    assert!(cancel["data"].get("whole_batch").is_none());
+    assert_ne!(status(&state, "b"), "cancelled");
+    {
+        let cancellation = lock(&state.worker.cancellation).unwrap();
+        assert!(!cancellation.is_cancelling("a"));
+        // The engine ends "b" when it comes to it; "a" runs on meanwhile.
+        let later = std::time::Instant::now() + crate::cancellation::CANCEL_GRACE * 2;
+        assert!(!cancellation.expired(later));
+    }
+
+    assert!(accept_envelope(&state, &envelope("job_cancelled", json!({"job_id": "b"}))).unwrap());
+    lock(&state.worker.cancellation)
+        .unwrap()
+        .finish_member("b")
+        .unwrap();
+    for id in ["a", "c"] {
+        if id == "c" {
+            apply_worker_envelope(&state, &envelope("job_started", json!({"job_id": id}))).unwrap();
+        }
+        let output = directory.path().join("out").join(format!("{id}.png"));
+        assert!(accept_envelope(
+            &state,
+            &envelope(
+                "job_completed",
+                json!({"job_id": id, "output_path": output})
+            )
+        )
+        .unwrap());
+        lock(&state.worker.cancellation)
+            .unwrap()
+            .finish_member(id)
+            .unwrap();
+    }
+    assert_eq!(status(&state, "a"), "completed");
+    assert_eq!(status(&state, "b"), "cancelled");
+    assert_eq!(status(&state, "c"), "completed");
+    let runtime = lock(&state.runtime).unwrap();
+    assert!(runtime.active_job_id.is_empty());
+    assert!(runtime.active_batch_job_ids.is_empty());
+}
+
+#[test]
+fn stopping_a_batch_photo_that_is_saving_lets_it_finish_past_the_deadline() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    ready_for_batches(&state);
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, true).unwrap());
+    let _ = receiver.try_recv().unwrap();
+    // "a" is finished and saving while "b" runs on screen.
+    accept_envelope(&state, &envelope("job_started", json!({"job_id": "a"}))).unwrap();
+    accept_envelope(&state, &envelope("job_started", json!({"job_id": "b"}))).unwrap();
+    crate::commands::cancel_jobs_for_media_checked(&state, "a", false).unwrap();
+    {
+        let cancellation = lock(&state.worker.cancellation).unwrap();
+        assert!(!cancellation.is_cancelling("a") && !cancellation.is_cancelling("b"));
+        // Saving a large photo can take longer than the stop's grace; the engine, which
+        // also runs "b", is not restarted for it.
+        let later = std::time::Instant::now() + crate::cancellation::CANCEL_GRACE * 2;
+        assert!(!cancellation.expired(later));
+    }
+    let output = directory.path().join("out").join("a.png");
+    assert!(accept_envelope(
+        &state,
+        &envelope(
+            "job_completed",
+            json!({"job_id": "a", "output_path": output})
+        )
+    )
+    .unwrap());
+    lock(&state.worker.cancellation)
+        .unwrap()
+        .finish_member("a")
+        .unwrap();
+    assert_eq!(status(&state, "a"), "completed");
+    assert_eq!(lock(&state.runtime).unwrap().active_job_id, "b");
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+#[test]
+fn stopping_one_photo_and_keeping_its_part_gets_the_saving_time() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    ready_for_batches(&state);
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, true).unwrap());
+    let _ = receiver.try_recv().unwrap();
+    accept_envelope(&state, &envelope("job_started", json!({"job_id": "a"}))).unwrap();
+    assert_eq!(lock(&state.runtime).unwrap().can_keep_partial, Some(true));
+
+    crate::commands::cancel_jobs_for_media_checked(&state, "a", true).unwrap();
+    let cancel: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    assert_eq!(cancel["data"]["keep_partial"], true);
+    // Saving the kept part of a large photo takes longer than a plain stop.
+    let later = std::time::Instant::now() + crate::cancellation::CANCEL_GRACE * 2;
+    assert!(!lock(&state.worker.cancellation).unwrap().expired(later));
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+#[test]
 fn batch_preserves_keep_partial_across_job_started_handover_and_grants_finalizing_grace() {
     let directory = tempfile::tempdir().unwrap();
     let state = batch_state(directory.path());
@@ -5236,6 +5433,88 @@ fn stage_messages_move_the_steps_and_name_the_running_one() {
     );
     // Outside a job there are no steps.
     assert!(lock(&state.runtime).unwrap().job_steps.is_empty());
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+#[test]
+fn only_the_main_models_tiles_count_toward_a_kept_part() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, _) = dispatch_to_engine(
+        directory.path(),
+        |output| three_step_job("p", output),
+        &["image", "stage_results"],
+    );
+    let apply = |kind: &str, data: Value| {
+        assert!(
+            accept_envelope(&state, &envelope(kind, data)).unwrap(),
+            "{kind}"
+        );
+    };
+    let stage = |index: u32, kind: &str, primary: bool| {
+        json!({"job_id": "p", "stage_index": index, "stage_count": 3, "stage_kind": kind,
+               "model_id": "", "step": "", "fix": "", "primary": primary})
+    };
+    let tiles = |done: u64, total: u64| json!({"job_id": "p", "percentage": 10.0, "completed_tiles": done, "total_tiles": total});
+    let seen = |state: &AppState| {
+        let runtime = lock(&state.runtime).unwrap();
+        let snapshot = serde_json::to_value(&*runtime).unwrap();
+        (
+            runtime.tiles_completed,
+            runtime.tiles_total,
+            snapshot["main_model"].as_str().unwrap_or("?").to_owned(),
+        )
+    };
+    apply("job_started", json!({"job_id": "p"}));
+    // A fix before the main model: nothing of it can be kept.
+    apply("stage_started", stage(0, "deblock", false));
+    apply("progress", tiles(1, 2));
+    assert_eq!(seen(&state), (0, 0, "waiting".into()));
+    apply("stage_started", stage(1, "upscale", true));
+    apply("progress", tiles(144, 144));
+    assert_eq!(seen(&state), (144, 144, "running".into()));
+    // A step after it: the whole result can be kept, whatever the step counts.
+    apply("stage_started", stage(2, "grain", false));
+    apply("progress", tiles(3, 10));
+    assert_eq!(seen(&state), (144, 144, "done".into()));
+    apply(
+        "job_completed",
+        json!({"job_id": "p", "partial": true, "finished_tiles": [], "total_tiles": 0,
+               "notes": "Film grain was not applied.",
+               "output_path": directory.path().join("out").join("p_partial.png")}),
+    );
+    assert_eq!(
+        lock(&state.runtime).unwrap().status_title,
+        "Stopped, kept the finished part"
+    );
+    assert_eq!(seen(&state), (0, 0, "".into()));
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+#[test]
+fn an_engine_that_does_not_name_the_main_model_counts_every_stages_tiles() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, _) = dispatch_to_engine(
+        directory.path(),
+        |output| three_step_job("p", output),
+        &["image", "stage_results"],
+    );
+    for (kind, data) in [
+        ("job_started", json!({"job_id": "p"})),
+        (
+            "stage_started",
+            json!({"job_id": "p", "stage_index": 0, "stage_count": 3, "stage_kind": "deblock",
+                   "model_id": "", "step": "", "fix": ""}),
+        ),
+        (
+            "progress",
+            json!({"job_id": "p", "percentage": 10.0, "completed_tiles": 1, "total_tiles": 2}),
+        ),
+    ] {
+        assert!(accept_envelope(&state, &envelope(kind, data)).unwrap());
+    }
+    let snapshot = serde_json::to_value(&*lock(&state.runtime).unwrap()).unwrap();
+    assert_eq!(snapshot["tiles_completed"], 1);
+    assert_eq!(snapshot["main_model"], "");
     lock(&state.worker.cancellation).unwrap().finish().unwrap();
 }
 

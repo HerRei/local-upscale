@@ -213,6 +213,7 @@ class ImageJobProgress:
                 model_id=stage.model_id,
                 step=stage.step_id,
                 fix=stage.fix or "",
+                primary=index == self.pipeline.primary_index,
             )
         )
 

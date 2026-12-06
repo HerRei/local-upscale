@@ -285,6 +285,7 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
         next.runtime.total_frames = 0;
         next.runtime.tiles_completed = 0;
         next.runtime.tiles_total = 0;
+        next.runtime.main_model = '';
         next.runtime.can_keep_partial = undefined;
         next.runtime.job_steps = [];
       }
@@ -333,10 +334,18 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
         : snapshot.settings.task === 'video';
       const name = stepName({ kind, fix }, stepSettings(snapshot), isVideo);
       const modelId = String(step?.model_id || data.model_id || '');
+      // Only the main model's finished tiles can be kept; after it, the whole result can.
+      // An engine that does not say which stage is the main model counts every stage's.
+      if (typeof data.primary === 'boolean') {
+        const after = next.runtime.main_model === 'running' || next.runtime.main_model === 'done';
+        next.runtime.main_model = data.primary ? 'running' : after ? 'done' : 'waiting';
+      }
       // A new stage starts its tiles again: none of them is finished yet.
       next.runtime.progress = 0;
-      next.runtime.tiles_completed = 0;
-      next.runtime.tiles_total = 0;
+      if (next.runtime.main_model !== 'done') {
+        next.runtime.tiles_completed = 0;
+        next.runtime.tiles_total = 0;
+      }
       next.runtime.status_title =
         count > 1
           ? `Step ${index + 1} of ${count} · ${name}`
@@ -395,7 +404,11 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       next.runtime.progress = Number(data.percentage ?? 0);
       // An Edit counts steps; only tiles can be kept when a photo is stopped. A message
       // that names a phase without a count leaves the count as it was.
-      if (data.unit !== 'steps' && typeof data.completed_tiles === 'number') {
+      if (
+        data.unit !== 'steps' &&
+        typeof data.completed_tiles === 'number' &&
+        (!next.runtime.main_model || next.runtime.main_model === 'running')
+      ) {
         next.runtime.tiles_completed = data.completed_tiles;
         if (typeof data.total_tiles === 'number') next.runtime.tiles_total = data.total_tiles;
       }
@@ -662,6 +675,7 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       next.runtime.total_frames = 0;
       next.runtime.tiles_completed = 0;
       next.runtime.tiles_total = 0;
+      next.runtime.main_model = '';
       next.runtime.can_keep_partial = undefined;
       next.runtime.hardware_note = '';
       next.runtime.job_steps = [];
@@ -688,6 +702,7 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       next.runtime.total_frames = 0;
       next.runtime.tiles_completed = 0;
       next.runtime.tiles_total = 0;
+      next.runtime.main_model = '';
       next.runtime.can_keep_partial = undefined;
       next.runtime.hardware_note = '';
       next.runtime.job_steps = [];
@@ -701,6 +716,7 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       next.runtime.total_frames = 0;
       next.runtime.tiles_completed = 0;
       next.runtime.tiles_total = 0;
+      next.runtime.main_model = '';
       next.runtime.can_keep_partial = undefined;
       next.runtime.hardware_note = '';
       next.runtime.job_steps = [];
