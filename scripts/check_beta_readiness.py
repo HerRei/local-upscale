@@ -86,12 +86,13 @@ def hosted_file_blockers(root: Path = ROOT) -> list[str]:
         )
     catalog = (root / "src" / "localsr" / "core" / "model_catalog.py").read_text(encoding="utf-8")
     found = re.search(r'^FACES_MODEL_REVISION = (?:"([^"]*)"|(\w+))', catalog, re.MULTILINE)
-    # `FACES_MODEL_REVISION = UNSET_REVISION` (a name, not a commit) is the unset state.
-    if found is None or not re.fullmatch(r"[0-9a-f]{40}", found.group(1) or ""):
+    # `FACES_MODEL_REVISION = UNSET_REVISION` (or `"revision-not-set"`) is the unset state;
+    # a release tag (`v1`) on HerRei/localsr-app-models or a 40-hex commit satisfies the check.
+    if found is None or not re.fullmatch(r"([0-9a-f]{40}|v\d+(?:\.\d+)*)", found.group(1) or ""):
         blockers.append(
             "hosted-faces-model: FACES_MODEL_REVISION in src/localsr/core/model_catalog.py is "
-            "unset. Host faces/localsr_faces_x1.safetensors in HerRei/localsr-models and set "
-            "FACES_MODEL_REVISION to that commit before release."
+            "unset. Host localsr_faces_x1.safetensors in HerRei/localsr-app-models and set "
+            "FACES_MODEL_REVISION before release."
         )
     v2_found = re.search(r'^LOCALSR_MODELS_V2_RELEASE = (?:"([^"]*)"|(\w+))', catalog, re.MULTILINE)
     if v2_found is not None:
@@ -100,8 +101,20 @@ def hosted_file_blockers(root: Path = ROOT) -> list[str]:
             blockers.append(
                 "hosted-own-sr-v2-models: LOCALSR_MODELS_V2_RELEASE in "
                 "src/localsr/core/model_catalog.py is unset. Publish HerRei/localsr-models "
-                "release v2 (Anime S, Illustration S, Film S/M, Old Video S/M) and set "
-                "LOCALSR_MODELS_V2_RELEASE to that tag before release."
+                "release v2 (Anime S and Illustration S) and set LOCALSR_MODELS_V2_RELEASE "
+                "to that tag before release."
+            )
+    vintage_found = re.search(
+        r'^LOCALSR_VINTAGE_MODELS_RELEASE = (?:"([^"]*)"|(\w+))', catalog, re.MULTILINE
+    )
+    if vintage_found is not None:
+        vintage_val = vintage_found.group(1) or ""
+        if not vintage_val or vintage_val == "revision-not-set":
+            blockers.append(
+                "hosted-vintage-models: LOCALSR_VINTAGE_MODELS_RELEASE in "
+                "src/localsr/core/model_catalog.py is unset while Film S/M and Old Video S/M "
+                "await their blind-test gates. Publish the winning checkpoints (or remove "
+                "unshipped entries from MODEL_CATALOG) before release."
             )
     # Autopilot v1 ships with diagnosis model v7 (hybrid: network noise + rules JPEG), judged by
     # the real gates (PolyU AUROC 0.94, clean 45/45, JPEG Spearman 0.92); gate 7.1 (synthetic

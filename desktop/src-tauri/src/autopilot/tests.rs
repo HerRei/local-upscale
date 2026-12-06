@@ -80,6 +80,17 @@ impl Harness {
             settings.fix_stages.clear();
             settings.fixes.clear();
         }
+        {
+            let mut catalog = lock(&state.catalog).unwrap();
+            if let Some(model) = catalog
+                .models
+                .iter_mut()
+                .find(|m| m.model_id == "localsr_diagnosis_v2")
+            {
+                model.installed = true;
+                model.installed_path = Some("/models/localsr_diagnosis_v2.onnx".into());
+            }
+        }
         let (sender, sent) = mpsc::channel();
         *lock(&state.worker.sender).unwrap() = Some(sender);
         Self {
@@ -198,8 +209,8 @@ fn a_check_names_the_media_rows_path_and_the_schema_accepts_it() {
     assert_eq!(data["threads"], 2);
     assert_eq!(data["max_crops"], 9);
     assert_eq!(data["low_priority"], false);
-    // The rules: no model, no file.
-    assert!(data["model_id"].is_null() && data["model_path"].is_null());
+    assert_eq!(data["model_id"], "localsr_diagnosis_v2");
+    assert_eq!(data["model_path"], "/models/localsr_diagnosis_v2.onnx");
     let schema: Value = serde_json::from_str(include_str!(
         "../../../../protocol/worker-protocol.schema.json"
     ))
@@ -311,6 +322,9 @@ fn an_unready_item_is_not_checked_while_a_ready_video_is() {
 
 fn with_check_model(harness: &Harness, installed: bool) -> String {
     let mut catalog = lock(&harness.state.catalog).unwrap();
+    catalog
+        .models
+        .retain(|m| !m.purposes.iter().any(|p| p == "diagnosis"));
     let mut model = catalog
         .models
         .iter()

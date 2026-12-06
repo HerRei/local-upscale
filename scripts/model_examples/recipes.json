@@ -62,7 +62,7 @@
       "kind": "upscale",
       "status": "no-download",
       "before_name": "art-upscale",
-      "reason": "LOCALSR_MODELS_V2_RELEASE in model_catalog.py is unset until HerRei/localsr-models release v2 is published (check_beta_readiness.py blocks release until then).",
+      "reason": "Published in HerRei/localsr-models release v2; example images will be generated with scripts/make_model_examples.py.",
       "source": "cartoon-elephant",
       "prepare": [{"op": "flatten", "colour": [255, 255, 255]}, {"op": "resize", "width": 300}],
       "focus": [0.5, 0.5],
@@ -85,7 +85,7 @@
       "kind": "upscale",
       "status": "no-download",
       "before_name": "film-upscale",
-      "reason": "LOCALSR_MODELS_V2_RELEASE in model_catalog.py is unset until HerRei/localsr-models release v2 is published (check_beta_readiness.py blocks release until then).",
+      "reason": "LOCALSR_VINTAGE_MODELS_RELEASE in model_catalog.py is unset while Film S/M await their blind-test gate (check_beta_readiness.py blocks release until resolved).",
       "source": "michigan-avenue-1940",
       "prepare": [{"op": "crop", "box": [80, 230, 4140, 2740]}, {"op": "resize", "width": 1000}],
       "focus": [0.45, 0.42],
@@ -108,7 +108,7 @@
       "kind": "upscale",
       "status": "no-download",
       "before_name": "old-video-upscale",
-      "reason": "LOCALSR_MODELS_V2_RELEASE in model_catalog.py is unset until HerRei/localsr-models release v2 is published (check_beta_readiness.py blocks release until then).",
+      "reason": "LOCALSR_VINTAGE_MODELS_RELEASE in model_catalog.py is unset while Old Video S/M await their blind-test gate (check_beta_readiness.py blocks release until resolved).",
       "source": "clothes-line",
       "prepare": [{"op": "resize", "width": 640}, {"op": "jpeg", "quality": 35}],
       "focus": [0.43, 0.585],
@@ -268,6 +268,12 @@
       "match": {"catalog": "audio_models"},
       "status": "no-picture",
       "reason": "An audio model changes the sound, not the picture: its example would be a short before-and-after sound clip, which the library does not show yet."
+    },
+    {
+      "id": "diagnosis",
+      "match": {"catalog": "models", "purposes": "diagnosis"},
+      "status": "no-picture",
+      "reason": "The photo check scores noise and compression damage in nine places of a photo for Suggestions; it makes no picture of its own."
     },
     {
       "id": "edit-speed",

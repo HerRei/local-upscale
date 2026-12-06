@@ -8138,6 +8138,11 @@ fn validate_model_for_task(model: &CatalogModel, task: &str) -> AppResult<()> {
             "the Faces model cannot be used as the primary model".into(),
         ));
     }
+    if model.purposes.iter().any(|purpose| purpose == "diagnosis") {
+        return Err(AppError::Validation(
+            "the Photo Check model cannot be used as the primary model".into(),
+        ));
+    }
     match task {
         "upscale" | "video" if model.native_scale <= 1 => Err(AppError::Validation(
             "choose an upscaling model for this task".into(),
