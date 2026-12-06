@@ -7,7 +7,7 @@ import {
   recipeSettingsPatch,
   sameFixStages,
 } from './recipes';
-import { recipeDetails, recipePlanLine } from './recipeList';
+import { recipeDetails, recipeMissingBytes, recipePlanLine } from './recipeList';
 import type { Recipe, UiSettings } from './types';
 
 describe('recipeFixStages and recipeMatches', () => {
@@ -428,5 +428,37 @@ describe('a recipe saved with the old Faces step', () => {
     const details = recipeDetails(old, snapshot, snapshot.settings);
     expect(details.steps.map((step) => step.name)).not.toContain('Faces');
     expect(details.steps).toHaveLength(2);
+  });
+
+  it('keeps active step_stages out of recipeDetails and recipeMissingBytes', () => {
+    const plain: Recipe = {
+      id: 'plain-4x',
+      name: 'Plain 4x',
+      task: 'upscale',
+      quality: 'quick',
+      model_id: 'localsr_quick_x4_v1',
+      output_scale: 4,
+      tile_size: 256,
+      halo: 32,
+      precision: 'fp16',
+      safe_memory: false,
+      output_format: 'jpg',
+      fixes: [],
+      stages: [{ kind: 'upscale', model_id: 'localsr_quick_x4_v1' }],
+    };
+    const withSteps: UiSettings = {
+      ...snapshot.settings,
+      step_stages: [
+        { step: 'lowlight', model_id: 'cidnet_lowlight', params: { lowlight_strength: 0.5 } },
+        { step: 'remove_background', model_id: 'birefnet_general' },
+        { step: 'grain', params: { strength: 25, size: 1, colour: false } },
+      ],
+    };
+    const details = recipeDetails(plain, snapshot, withSteps);
+    expect(details.steps.map((step) => step.name)).toEqual(['Upscale 4×']);
+    expect(details.output).not.toContain('transparent');
+    expect(recipeMissingBytes(plain, snapshot, withSteps)).toBe(
+      recipeMissingBytes(plain, snapshot, snapshot.settings),
+    );
   });
 });

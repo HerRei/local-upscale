@@ -1521,6 +1521,20 @@ impl Database {
         }))
     }
 
+    pub fn unfinished_job_needs_step_download(&self, download_id: &str) -> AppResult<bool> {
+        let steps = crate::steps::registry();
+        Ok(self.unfinished_requests()?.iter().any(|request| {
+            request["data"]["stages"].as_array().is_some_and(|stages| {
+                stages.iter().any(|stage| {
+                    stage["step"]
+                        .as_str()
+                        .and_then(|id| steps.step(id))
+                        .is_some_and(|step| step.downloads.iter().any(|dl| dl.id == download_id))
+                })
+            })
+        }))
+    }
+
     pub fn next_queued_job(&self) -> AppResult<Option<PendingJob>> {
         Ok(self
             .connection

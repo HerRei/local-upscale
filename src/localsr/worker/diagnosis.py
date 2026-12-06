@@ -108,8 +108,15 @@ def _lower_thread_priority() -> Callable[[], None] | None:
         return lambda: system.pthread_set_qos_class_self_np(previous, 0)
     if sys.platform == "win32":
         import ctypes
+        from ctypes import wintypes
 
         kernel = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        kernel.GetCurrentThread.argtypes = []
+        kernel.GetCurrentThread.restype = wintypes.HANDLE
+        kernel.GetThreadPriority.argtypes = [wintypes.HANDLE]
+        kernel.GetThreadPriority.restype = ctypes.c_int
+        kernel.SetThreadPriority.argtypes = [wintypes.HANDLE, ctypes.c_int]
+        kernel.SetThreadPriority.restype = wintypes.BOOL
         thread = kernel.GetCurrentThread()
         previous = kernel.GetThreadPriority(thread)
         below_normal = -1

@@ -250,18 +250,29 @@ export function resultFormatWarning(
 ): string {
   if (!photo || settings.task !== 'upscale') return '';
   const target = settings.target_size;
-  if (target && target.kind !== 'print') return '';
+  const limit = formatMaxEdge(format);
+  if (
+    target &&
+    target.kind !== 'print' &&
+    (target.kind === 'long_edge' || (target.pixels ?? 0) > limit)
+  ) {
+    return '';
+  }
   const edge = resultEdge(settings, photo[0], photo[1]);
-  if (edge <= formatMaxEdge(format)) return '';
-  const what = target ? 'The print size' : `${settings.output_scale}×`;
+  if (edge <= limit) return '';
+  const what = target
+    ? target.kind === 'print'
+      ? 'The print size'
+      : describeTarget(target)
+    : `${settings.output_scale}×`;
   return `${what} makes this photo ${edge} px ${photo[0] >= photo[1] ? 'wide' : 'tall'}. ${formatLimitFact(format)}`;
 }
 
 /**
  * Why a setting cannot be used, or null: the box's own reason (`targetBox`), with a photo that
- * photo's (`planTarget`), then the limit of the output `format`. A size in pixels ends on exactly
- * that many pixels, so no photo fits it; a print size depends on the photo's shape and is judged
- * only with `photo` (its pixels).
+ * photo's (`planTarget`), then the limit of the output `format`. A size in pixels ends on at least
+ * that many pixels, and with `photo` both sides of `width` and `height` are checked; a print size
+ * depends on the photo's shape and is judged only with `photo` (its pixels).
  */
 export function targetProblem(
   setting: TargetSizeSetting,
@@ -275,6 +286,10 @@ export function targetProblem(
     if (photo) {
       const plan = planTarget(box, photo[0], photo[1]);
       if (typeof plan === 'string') return plan;
+      if ((setting.pixels ?? 0) <= limit && Math.max(plan.width, plan.height) > limit) {
+        const name = format.toLowerCase() === 'webp' ? 'WebP' : 'JPEG';
+        return `A ${name} image holds at most ${limit} pixels on a side, and this one would be ${plan.width} × ${plan.height} px. Choose a smaller size or another format.`;
+      }
     }
     return (setting.pixels ?? 0) > limit ? formatLimitSentence(format) : null;
   }

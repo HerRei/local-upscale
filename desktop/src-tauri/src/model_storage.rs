@@ -337,7 +337,7 @@ fn collect_entries(
 
     {
         let catalog = lock(&state.catalog)?;
-        for model in &catalog.models {
+        for model in catalog.models.iter().chain(&catalog.step_downloads) {
             let filename = safe_model_filename(&model.filename)?;
             let rel = PathBuf::from(filename);
             if !seen.insert(rel.clone()) {
@@ -1696,6 +1696,55 @@ mod tests {
             assert!(!state.model_root_missing());
             assert!(paths.model_root.join(&model.filename).is_file());
             assert!(state.catalog.lock().unwrap().models[0].installed);
+        });
+    }
+
+    #[test]
+    fn move_relocates_step_download_detectors_and_marks_them_installed() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (state, _, _, _) = test_state_with_catalog(dir.path());
+            let det_bytes = b"detector-onnx-payload".to_vec();
+            {
+                let mut catalog = state.catalog.lock().unwrap();
+                let base_dl = bundled_catalog().unwrap().step_downloads[0].clone();
+                catalog.step_downloads = vec![CatalogModel {
+                    model_id: "test_step_detector".into(),
+                    name: "Test Detector".into(),
+                    filename: "test_detector.onnx".into(),
+                    size_bytes: det_bytes.len() as u64,
+                    sha256: sha256_hex(&det_bytes),
+                    installed: true,
+                    installed_path: Some(
+                        state
+                            .paths
+                            .model_root
+                            .join("test_detector.onnx")
+                            .to_string_lossy()
+                            .into_owned(),
+                    ),
+                    ..base_dl
+                }];
+            }
+            fs::write(state.paths.model_root.join("test_detector.onnx"), &det_bytes).unwrap();
+
+            let dest = dir.path().join("moved-models");
+            fs::create_dir_all(&dest).unwrap();
+            state.grants.grant_model_folder(&dest);
+
+            change_model_directory_with_env::<tauri::Wry>(
+                &state,
+                None,
+                Some(&dest.to_string_lossy()),
+                MoveEnv::default(),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(fs::read(dest.join("test_detector.onnx")).unwrap(), det_bytes);
+            assert!(!state.paths.model_root.join("test_detector.onnx").exists());
+            assert!(state.catalog.lock().unwrap().step_downloads[0].installed);
         });
     }
 }

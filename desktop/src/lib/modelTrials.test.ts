@@ -60,4 +60,20 @@ describe('model trials', () => {
       '4×, JPEG artifacts fix, ' + settings.output_format.toUpperCase(),
     );
   });
+
+  it('allows 2x upscalers and names the target size when target_size is set in Upscale', () => {
+    const snapshot = demoSnapshot();
+    const models = snapshot.catalog.models.map((model) => ({ ...model, installed: true }));
+    const two = models.find((m) => m.native_scale === 2 && !m.purposes.includes('face'))!;
+    const targeted = {
+      ...snapshot.settings,
+      task: 'upscale' as const,
+      output_scale: 4,
+      output_format: 'png' as const,
+      target_size: { kind: 'long_edge' as const, pixels: 1800 },
+      fixes: [],
+    };
+    expect(trialIncompatibility(two, targeted)).toBe('');
+    expect(keptTrialSettings(targeted)).toBe('1800 px, PNG');
+  });
 });

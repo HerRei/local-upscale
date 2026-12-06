@@ -1902,6 +1902,14 @@ pub(crate) fn save_recipe_checked(state: &AppState, mut recipe: Recipe) -> AppRe
             "16-bit output is only supported for PNG and TIFF images.".into(),
         ));
     }
+    if recipe.task != "upscale" {
+        recipe.target_size = None;
+    }
+    if let Some(target) = &recipe.target_size {
+        target
+            .validate_for_format(&recipe.output_format)
+            .map_err(|reason| AppError::Validation(format!("Size: {reason}.")))?;
+    }
     validate_recipe_stages(&recipe)?;
     if !recipe.custom_model_path.trim().is_empty() {
         state
@@ -2393,6 +2401,15 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     for item in media {
         let photo_input = input_for_photo(state, &input, &item, true)?;
         if photo_has_work(&photo_input) {
+            if let Some(target) = photo_input
+                .target_size
+                .as_ref()
+                .filter(|_| photo_input.task == "upscale" && item.width > 0 && item.height > 0)
+            {
+                target
+                    .validate_for_photo(&photo_input.output_format, item.width, item.height)
+                    .map_err(|reason| AppError::Validation(format!("Size: {reason}.")))?;
+            }
             painted_inputs.push((item, photo_input));
         }
     }
@@ -3501,6 +3518,15 @@ fn trial_candidates(
         return Err(AppError::Validation(
             "Paint over the marks on a photo first.".into(),
         ));
+    }
+    if let Some(target) = photo
+        .target_size
+        .as_ref()
+        .filter(|_| photo.task == "upscale" && media.width > 0 && media.height > 0)
+    {
+        target
+            .validate_for_photo(&photo.output_format, media.width, media.height)
+            .map_err(|reason| AppError::Validation(format!("Size: {reason}.")))?;
     }
     let step_models = {
         let features = engine_features(state)?;
@@ -5443,6 +5469,7 @@ fn remove_model_checked(state: &AppState, model_id: &str) -> AppResult<()> {
         match catalog
             .models
             .iter()
+            .chain(&catalog.step_downloads)
             .find(|model| model.model_id == model_id)
         {
             Some(model) if !model.installed => {
@@ -5456,10 +5483,15 @@ fn remove_model_checked(state: &AppState, model_id: &str) -> AppResult<()> {
     };
     match path {
         Some(path) => {
-            if lock(&state.database)?.unfinished_job_needs_model(&path)? {
-                return Err(AppError::Validation(
-                    "a queued job still needs this model; finish or cancel it first".into(),
-                ));
+            {
+                let db = lock(&state.database)?;
+                if db.unfinished_job_needs_model(&path)?
+                    || db.unfinished_job_needs_step_download(model_id)?
+                {
+                    return Err(AppError::Validation(
+                        "a queued job still needs this model; finish or cancel it first".into(),
+                    ));
+                }
             }
             if path.is_file() {
                 fs::remove_file(&path)?;
@@ -5510,6 +5542,7 @@ pub(crate) fn import_catalog_model_checked(
         let model = catalog
             .models
             .iter()
+            .chain(&catalog.step_downloads)
             .find(|model| model.model_id == model_id)
             .ok_or_else(|| AppError::Validation("unknown catalog model".into()))?;
         (
@@ -7874,7 +7907,13 @@ fn resolve_model_selection_with(
             )));
         }
         let largest = bundle.scales.iter().copied().max().unwrap_or(1);
-        if input.output_scale > largest {
+        if crate::job_plan::exceeds_model_scale(
+            &input.task,
+            restoring,
+            input.target_size.is_some(),
+            input.output_scale,
+            largest,
+        ) {
             return Err(AppError::Validation(format!(
                 "the selected model supports output scales up to {largest}×"
             )));
@@ -7899,7 +7938,13 @@ fn resolve_model_selection_with(
             .find(|model| model.model_id == input.model_id)
             .ok_or_else(|| AppError::Validation("unknown image model".into()))?;
         validate_model_for_task(model, if restoring { "denoise" } else { &input.task })?;
-        if !restoring && input.output_scale > model.native_scale {
+        if crate::job_plan::exceeds_model_scale(
+            &input.task,
+            restoring,
+            input.target_size.is_some(),
+            input.output_scale,
+            model.native_scale,
+        ) {
             return Err(AppError::Validation(format!(
                 "the selected model supports output scales up to {}×",
                 model.native_scale
@@ -8326,13 +8371,17 @@ fn build_job_request(
                     input.output_scale.min(*native_scale).max(1)
                 }),
             },
-            target_size: input
-                .target_size
-                .as_ref()
-                .filter(|_| input.task == "upscale")
-                .map(crate::target_size::TargetSizeSetting::to_box)
-                .transpose()
-                .map_err(AppError::Validation)?,
+            target_size: match input.target_size.as_ref().filter(|_| input.task == "upscale") {
+                Some(target) => {
+                    if media.width > 0 && media.height > 0 {
+                        target
+                            .validate_for_photo(&input.output_format, media.width, media.height)
+                            .map_err(|reason| AppError::Validation(format!("Size: {reason}.")))?;
+                    }
+                    Some(target.to_box().map_err(AppError::Validation)?)
+                }
+                None => None,
+            },
             output_ppi: input
                 .target_size
                 .as_ref()

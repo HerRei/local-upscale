@@ -46,7 +46,9 @@
   $: automaticHardware =
     Boolean(system) &&
     (settings.video_container ?? 'mp4') === 'mp4' &&
-    settings.video_hdr_mode !== 'preserve';
+    settings.video_hdr_mode !== 'preserve' &&
+    (Boolean(selectedMedia?.hdr_format) ||
+      !(settings.step_stages ?? []).some((stage) => stage.step === 'sdr_to_hdr'));
   $: externalCodec = codec === 'h264' || codec === 'hevc';
   $: system = systemCodecs(capabilities);
   $: foundFfmpeg = detectedFfmpeg(capabilities);
@@ -64,10 +66,12 @@
   $: limitEdge = ((): number => {
     if (settings.task !== 'upscale') return 0;
     const target = settings.target_size;
-    if (target && target.kind !== 'print') return target.pixels ?? 0;
-    return selectedMedia?.kind === 'image' && selectedMedia.width > 0 && selectedMedia.height > 0
-      ? resultEdge(settings, selectedMedia.width, selectedMedia.height)
-      : 0;
+    const mediaEdge =
+      selectedMedia?.kind === 'image' && selectedMedia.width > 0 && selectedMedia.height > 0
+        ? resultEdge(settings, selectedMedia.width, selectedMedia.height)
+        : 0;
+    if (target && target.kind !== 'print') return Math.max(target.pixels ?? 0, mediaEdge);
+    return mediaEdge;
   })();
   $: transparent = setsAlpha(settings);
   $: savedFormat = savedPhotoFormat(settings);

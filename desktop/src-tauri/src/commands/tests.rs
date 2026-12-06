@@ -12303,3 +12303,198 @@ fn add_request_media_rejects_unapproved_photo_for_signed_launch() {
         fs::canonicalize(root.join("out")).unwrap()
     );
 }
+
+#[test]
+fn save_recipe_checked_validates_target_size_and_clears_it_outside_upscale() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(AppPaths::under(directory.path())).unwrap();
+
+    let mut bad = recipe_named("bad-target");
+    bad.target_size = Some(long_edge(0));
+    let err = save_recipe_checked(&state, bad).unwrap_err();
+    assert!(err.to_string().contains("Size:"), "{err}");
+
+    let mut bad_webp = recipe_named("webp-over");
+    bad_webp.output_format = "webp".into();
+    bad_webp.target_size = Some(long_edge(20_000));
+    let err = save_recipe_checked(&state, bad_webp).unwrap_err();
+    assert!(err.to_string().contains("WebP"), "{err}");
+
+    let mut valid = recipe_named("print-target");
+    valid.target_size = Some(print_size());
+    save_recipe_checked(&state, valid).unwrap();
+    assert_eq!(
+        lock(&state.recipes).unwrap()[0].target_size,
+        Some(print_size())
+    );
+
+    let mut restore = recipe_named("restore-no-target");
+    restore.task = "denoise".into();
+    restore.output_scale = 1;
+    restore.target_size = Some(print_size());
+    save_recipe_checked(&state, restore).unwrap();
+    assert_eq!(lock(&state.recipes).unwrap()[1].target_size, None);
+}
+
+#[test]
+fn target_size_allows_2x_upscaler_in_start_patch_and_trials_when_output_scale_is_4() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, four_ids) = trial_state(directory.path(), 1, upscaler);
+    let two_id = {
+        let mut catalog = lock(&state.catalog).unwrap();
+        let two = catalog
+            .models
+            .iter_mut()
+            .find(|m| m.native_scale == 2 && !m.purposes.iter().any(|p| p == "face"))
+            .unwrap();
+        let file = directory.path().join("two.safetensors");
+        fs::write(&file, b"weights").unwrap();
+        two.installed = true;
+        two.installed_path = Some(file.to_string_lossy().into_owned());
+        two.model_id.clone()
+    };
+    *lock(&state.engine).unwrap() = Some(crate::types::EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "localsr.pytorch-spandrel".into(),
+        engine_version: "0.7.0".into(),
+        features: vec![
+            "image".into(),
+            crate::target_size::FEATURE.into(),
+            "patch_preview".into(),
+        ],
+        model_formats: vec![".safetensors".into(), ".pth".into()],
+        video_engines: Vec::new(),
+    });
+    state.grants.grant_output_folder(directory.path());
+
+    let mut targeted = input("upscale");
+    targeted.output_scale = 4;
+    targeted.target_size = Some(long_edge(180));
+    targeted.output_directory = directory.path().to_string_lossy().into_owned();
+    targeted.model_id = two_id.clone();
+
+    resolve_model_selection(&state, &targeted).unwrap();
+    let media = lock(&state.database)
+        .unwrap()
+        .get_media("media")
+        .unwrap()
+        .unwrap();
+    let patch = patch_plan(&state, targeted.clone(), &media).unwrap();
+    assert_eq!(patch.output_scale, 2);
+
+    let mut base = targeted.clone();
+    base.model_id = four_ids[0].clone();
+    let candidates = trial_candidates(
+        &state,
+        "media",
+        &[four_ids[0].clone(), two_id.clone()],
+        &base,
+        false,
+    )
+    .unwrap();
+    assert_eq!(candidates.len(), 2);
+}
+
+#[test]
+fn target_size_width_and_height_check_both_axes_against_format_limits_in_host() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, ids) = trial_state(directory.path(), 1, upscaler);
+    {
+        let db = lock(&state.database).unwrap();
+        let media = db.get_media("media").unwrap().unwrap();
+        db.update_media_probe(
+            &media.path,
+            "image",
+            3000,
+            1500,
+            1,
+            0.0,
+            0.0,
+            "preview",
+            "",
+            "",
+            true,
+            "",
+        )
+        .unwrap();
+    }
+    *lock(&state.engine).unwrap() = Some(crate::types::EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "localsr.pytorch-spandrel".into(),
+        engine_version: "0.7.0".into(),
+        features: vec!["image".into(), crate::target_size::FEATURE.into()],
+        model_formats: vec![".safetensors".into(), ".pth".into()],
+        video_engines: Vec::new(),
+    });
+    state.grants.grant_output_folder(directory.path());
+
+    let mut webp_job = input("upscale");
+    webp_job.model_id = ids[0].clone();
+    webp_job.output_directory = directory.path().to_string_lossy().into_owned();
+    webp_job.output_format = "webp".into();
+    webp_job.target_size = Some(crate::target_size::TargetSizeSetting {
+        kind: "height".into(),
+        pixels: 10_000,
+        ..Default::default()
+    });
+    let err = start_jobs_checked(&state, webp_job).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("WebP") && msg.contains("16383") && msg.contains("20000"),
+        "{msg}"
+    );
+    assert!(no_jobs(&state));
+}
+
+#[test]
+fn import_and_remove_model_support_step_downloads() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(AppPaths::under(directory.path())).unwrap();
+    let payload = b"step-detector-weights";
+    let digest = crate::catalog::sha256_file(&{
+        let tmp = directory.path().join("hash-src.bin");
+        fs::write(&tmp, payload).unwrap();
+        tmp
+    })
+    .unwrap();
+    let dl_id = {
+        let mut catalog = lock(&state.catalog).unwrap();
+        let entry = catalog
+            .step_downloads
+            .first_mut()
+            .expect("bundled catalog has step_downloads");
+        entry.size_bytes = payload.len() as u64;
+        entry.sha256 = digest;
+        entry.terms_acceptance_required = false;
+        entry.installed = false;
+        entry.installed_path = None;
+        entry.model_id.clone()
+    };
+    let source = directory.path().join("detector.onnx");
+    fs::write(&source, payload).unwrap();
+    state.grants.grant_model_file(&source);
+
+    import_catalog_model_checked(&state, &dl_id, &source.to_string_lossy(), false).unwrap();
+    assert!(
+        lock(&state.catalog)
+            .unwrap()
+            .step_downloads
+            .iter()
+            .find(|m| m.model_id == dl_id)
+            .unwrap()
+            .installed
+    );
+
+    remove_model_checked(&state, &dl_id).unwrap();
+    assert!(
+        !lock(&state.catalog)
+            .unwrap()
+            .step_downloads
+            .iter()
+            .find(|m| m.model_id == dl_id)
+            .unwrap()
+            .installed
+    );
+}
