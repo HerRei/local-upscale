@@ -117,6 +117,20 @@ const ENDED_STATES: [&str; 4] = ["completed", "failed", "cancelled", "interrupte
 /// How many set-aside copies of damaged queue files are kept; older ones are removed.
 const KEPT_DAMAGED_FILES: usize = 3;
 
+/// Whether a job's `partial_json` records a kept part. A whole video stores only its
+/// written length there (`output_duration_seconds`), which is not a kept part.
+fn kept_part(raw: &str) -> bool {
+    if raw.is_empty() {
+        return false;
+    }
+    match serde_json::from_str::<serde_json::Value>(raw) {
+        Ok(serde_json::Value::Object(fields)) => {
+            fields.keys().any(|key| key != "output_duration_seconds")
+        }
+        _ => true,
+    }
+}
+
 impl Database {
     /// Open the queue. A file SQLite cannot use (not a database, corrupt, a table
     /// that does not fit) is moved aside next to itself and a new queue is made, so
@@ -906,7 +920,7 @@ impl Database {
     /// The jobs with `ids`, by id (a launch's report, `run_report::RunJobs`).
     pub fn jobs_by_id(&self, ids: &[String]) -> AppResult<HashMap<String, RunJob>> {
         let mut statement = self.connection.prepare(
-            "SELECT status, progress, output_path, output_sha256, error, partial_json != '' FROM jobs WHERE id = ?1",
+            "SELECT status, progress, output_path, output_sha256, error, partial_json FROM jobs WHERE id = ?1",
         )?;
         let mut jobs = HashMap::new();
         for id in ids {
@@ -917,7 +931,7 @@ impl Database {
                     output_path: row.get(2)?,
                     output_sha256: row.get(3)?,
                     error: row.get(4)?,
-                    partial: row.get(5)?,
+                    partial: kept_part(&row.get::<_, String>(5)?),
                 })
             });
             match job {

@@ -551,6 +551,10 @@ pub fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResultSumma
         .unwrap_or_default();
     let total_tiles = kept["total_tiles"].as_u64().unwrap_or(0);
     let recorded_seconds = kept["kept_seconds"].as_f64().filter(|s| *s > 0.0);
+    let output_duration_seconds = kept["output_duration_seconds"]
+        .as_f64()
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .unwrap_or(output_duration_seconds);
     Ok(ResultSummary {
         job_id: row.get(0)?,
         completed_at: row.get(1)?,

@@ -1256,28 +1256,77 @@ fn job_can_keep_partial(state: &AppState, message: &Value) -> bool {
         return false;
     }
     let data = &message["data"];
-    let codec = data["video_codec"].as_str().unwrap_or("av1");
-    if matches!(codec, "av1" | "vp9" | "ffv1" | "auto") {
-        return true;
-    }
-    if data["video_bit_depth"].as_u64() == Some(10) || !matches!(codec, "h264" | "hevc" | "prores")
-    {
-        return false;
-    }
-    if !data["start_frame"].is_null() || !data["end_frame"].is_null() {
-        return false;
-    }
     let container = data["container"].as_str().unwrap_or("mp4");
     let hdr_mode = data["hdr_mode"].as_str().unwrap_or("reject");
     let video_path = data["video_path"].as_str().unwrap_or_default();
     let media = lock(&state.database)
         .ok()
         .and_then(|db| db.get_media_by_path(video_path).ok().flatten());
-    if hdr_mode == "preserve"
-        && media
-            .as_ref()
-            .is_some_and(|item| !item.hdr_format.is_empty())
+    let source_is_hdr = media
+        .as_ref()
+        .is_some_and(|item| !item.hdr_format.is_empty());
+    let has_sdr_to_hdr = data["stages"].as_array().is_some_and(|stages| {
+        stages.iter().any(|stage| {
+            stage["step"].as_str() == Some("sdr_to_hdr")
+                || stage["kind"].as_str() == Some("sdr_to_hdr")
+        })
+    });
+    let effective_hdr_mode = if has_sdr_to_hdr && !source_is_hdr {
+        "preserve"
+    } else {
+        hdr_mode
+    };
+    let caps = lock(&state.capabilities).ok();
+    let system = caps
+        .as_ref()
+        .and_then(|info| info.media.get("system_codecs"))
+        .filter(|value| !value.is_null());
+    let system_supports = |target_codec: &str, target_container: &str| {
+        let Some(system) = system else {
+            return false;
+        };
+        let has_codec = system["encode"]
+            .as_array()
+            .is_some_and(|list| list.iter().any(|entry| entry.as_str() == Some(target_codec)));
+        let has_container = system["containers"]
+            .as_array()
+            .is_some_and(|list| list.iter().any(|entry| entry.as_str() == Some(target_container)));
+        has_codec && has_container
+    };
+    let requested_codec = data["video_codec"].as_str().unwrap_or("av1");
+    let codec = if requested_codec == "auto" {
+        if effective_hdr_mode != "preserve" && system_supports("hevc", container) {
+            "hevc"
+        } else if container == "mov" {
+            "hevc"
+        } else {
+            "av1"
+        }
+    } else {
+        requested_codec
+    };
+    if matches!(codec, "av1" | "vp9" | "ffv1") {
+        return true;
+    }
+    if data["video_bit_depth"].as_u64() == Some(10) || !matches!(codec, "h264" | "hevc" | "prores")
     {
+        return false;
+    }
+    // A Video AI engine writes a lossless master first and converts it at the end, so a
+    // stopped job has nothing to keep on the system encoders.
+    if data["model_kind"]
+        .as_str()
+        .is_some_and(|kind| kind != "spandrel_image")
+    {
+        return false;
+    }
+    if !data["start_frame"].is_null()
+        || !data["end_frame"].is_null()
+        || data["fps"].as_f64().is_some_and(|v| v > 0.0)
+    {
+        return false;
+    }
+    if effective_hdr_mode == "preserve" && (source_is_hdr || has_sdr_to_hdr) {
         return false;
     }
     if let Some(item) = media.as_ref() {
@@ -1288,21 +1337,7 @@ fn job_can_keep_partial(state: &AppState, message: &Value) -> bool {
             return false;
         }
     }
-    let caps = lock(&state.capabilities).ok();
-    let system = caps
-        .as_ref()
-        .and_then(|info| info.media.get("system_codecs"))
-        .filter(|value| !value.is_null());
-    let Some(system) = system else {
-        return false;
-    };
-    let has_codec = system["encode"]
-        .as_array()
-        .is_some_and(|list| list.iter().any(|entry| entry.as_str() == Some(codec)));
-    let has_container = system["containers"]
-        .as_array()
-        .is_some_and(|list| list.iter().any(|entry| entry.as_str() == Some(container)));
-    has_codec && has_container
+    system_supports(codec, container)
 }
 
 /// Why the job stored as `request_json` cannot be written, or None when it fits.
@@ -2938,6 +2973,11 @@ fn apply_job_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppRe
                 database.record_job_duration(&id, seconds(data, "elapsed_seconds"))?;
                 if partial {
                     database.record_partial(&id, &partial_record(data))?;
+                } else if let Some(duration) = data["output_duration_seconds"]
+                    .as_f64()
+                    .filter(|s| s.is_finite() && *s > 0.0)
+                {
+                    database.record_partial(&id, &json!({ "output_duration_seconds": duration }))?;
                 }
             }
             let (stale, unkept) = {
