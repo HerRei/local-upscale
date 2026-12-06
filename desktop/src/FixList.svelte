@@ -380,13 +380,13 @@
     return field ? Boolean(currentSettings[field]) : false;
   }
 
-  /** De-flicker and Colour of a video, which 10-bit output turns off (a ticked one can still go). */
+  /** De-flicker, Colour and Temporal denoise of a video, which high-bit-depth output turns off (a ticked one can still go). */
   function lockedByDepth(row: FixRow, ticked: boolean): boolean {
     return (
       highDepth &&
       !ticked &&
       mediaKind === 'video' &&
-      (row.id === 'deflicker' || row.id === 'colour')
+      (row.id === 'deflicker' || row.id === 'colour' || row.id === TEMPORAL_STEP)
     );
   }
 

@@ -331,9 +331,14 @@ describe('FixList', () => {
   describe('with 10-bit output', () => {
     const lock = 'Not available with 10-bit output.';
 
-    it('De-flicker and Colour are disabled with their reason, and the others are not', () => {
-      render(FixList, { ...props('video', { task: 'video' }, []), highDepth: true });
-      for (const name of ['De-flicker', 'Colour']) {
+    it('De-flicker, Colour and Temporal denoise are disabled with their reason, and the others are not', async () => {
+      const user = userEvent.setup();
+      render(FixList, {
+        ...props('video', { task: 'video' }, ['video_temporal_denoise']),
+        highDepth: true,
+      });
+      await user.click(screen.getByRole('button', { name: /More fixes/i }));
+      for (const name of ['De-flicker', 'Colour', 'Temporal denoise']) {
         const box = screen.getByRole('checkbox', { name }) as HTMLInputElement;
         expect(box.disabled, name).toBe(true);
         expect(box.closest('.fix-row')?.getAttribute('title'), name).toBe(lock);

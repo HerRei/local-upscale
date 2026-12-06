@@ -281,12 +281,15 @@ export function av1FilmGrainOffered(
 
 /** The things that work on 8-bit pictures and so cannot be on with 10-bit output. */
 export function highDepthBlocks(
-  settings: Pick<UiSettings, 'deflicker' | 'video_interpolation' | 'fix_stages'>,
+  settings: Pick<UiSettings, 'deflicker' | 'video_interpolation' | 'fix_stages' | 'step_stages'>,
 ): string[] {
   return [
     ...(settings.deflicker ? ['De-flicker'] : []),
     ...((settings.video_interpolation ?? 'off') !== 'off' ? ['added frames'] : []),
     ...(settings.fix_stages.some((stage) => stage.fix === 'colour') ? ['Colour'] : []),
+    ...((settings.step_stages ?? []).some((stage) => stage.step === 'temporal_denoise')
+      ? ['Temporal denoise']
+      : []),
   ];
 }
 
@@ -389,6 +392,7 @@ export function highDepthLock(settings: UiSettings, context: BitDepthContext): b
     return false;
   }
   if (settings.video_codec === 'prores_hq') return true;
+  if (settings.video_container === 'sequence') return true;
   const state = bitDepthState(settings, context);
   return state.shown && state.value === 10;
 }
