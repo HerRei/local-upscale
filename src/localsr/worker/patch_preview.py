@@ -286,6 +286,9 @@ class _NullProgress:
     def tile(self, *_args: Any, **_kwargs: Any) -> None:
         pass
 
+    def region(self, *_args: Any, **_kwargs: Any) -> None:
+        pass
+
 
 class _StageProgress(_NullProgress):
     """Forwards tile/step progress from primary/Kandinsky steps to PatchStage messages."""

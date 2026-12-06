@@ -8,6 +8,7 @@ supplies the faces, so no detector files are needed here (the detector has its o
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,6 +23,7 @@ from localsr.core import face_detection
 from localsr.core.faces.landmarks import DetectedFace
 from localsr.core.faces.track import five_from
 from localsr.core.steps import STEPS_BY_ID, is_model_step_stage
+from localsr.worker import server as worker_server
 from localsr.worker.server import WorkerServer
 
 WIDTH, HEIGHT = 1200, 900
@@ -102,7 +104,9 @@ def _photo_file(tmp_path: Path) -> np.ndarray:
     return pixels
 
 
-def _job(tmp_path: Path, checkpoint: Path, strength: float | None = None) -> dict:
+def _job(
+    tmp_path: Path, checkpoint: Path, strength: float | None = None, preview: bool = False
+) -> dict:
     stage = {
         "kind": "faces",
         "step": "faces",
@@ -127,12 +131,14 @@ def _job(tmp_path: Path, checkpoint: Path, strength: float | None = None) -> dic
         "preserve_metadata": True,
         "safe_memory": True,
         "output_scale": 1,
-        "preview_enabled": False,
+        "preview_enabled": preview,
         "stages": [stage],
     }
 
 
-def _run(tmp_path, monkeypatch, fives, *, texture=0.0, strength=None) -> tuple[np.ndarray, dict]:
+def _run(
+    tmp_path, monkeypatch, fives, *, texture=0.0, strength=None, preview=False
+) -> tuple[np.ndarray, dict]:
     from localsr.core.inference import InferenceEngine
     from localsr.core.model_adapter import ModelAdapter
 
@@ -146,13 +152,16 @@ def _run(tmp_path, monkeypatch, fives, *, texture=0.0, strength=None) -> tuple[n
     server = WorkerServer()
     server.model_adapter = adapter
     server.engine = InferenceEngine(adapter)
-    data = _job(tmp_path, checkpoint, strength)
+    data = _job(tmp_path, checkpoint, strength, preview)
+    sent: list = []
+    monkeypatch.setattr(worker_server, "send_message", sent.append)
     server._run_job(data["job_id"], data)
     with Image.open(data["output_path"]) as image:
         return source, {
             "output": np.asarray(image),
             "landmarker": landmarker,
             "engine": server.engine,
+            "messages": [json.loads(message.to_json()) for message in sent],
         }
 
 
@@ -204,6 +213,42 @@ def test_the_models_change_reaches_only_the_faces_and_the_strength_is_applied_on
     changed_half = half["output"].astype(np.int16) - source.astype(np.int16)
     ratio = np.abs(changed_half[300:540, 480:720]).sum() / inside
     assert ratio == pytest.approx(0.5, abs=0.06)
+
+
+def test_each_face_is_a_square_in_the_viewer_and_the_picture_is_unchanged(tmp_path, monkeypatch):
+    from localsr.worker.job_progress import ImageJobProgress
+
+    five = [_five((600.0, 420.0), 1.0), _five((300.0, 500.0), 0.5, 10.0)]
+    # The job as it ran before the squares: nothing is reported as a region.
+    with monkeypatch.context() as before:
+        before.setattr(ImageJobProgress, "region", lambda *_a, **_k: None)
+        (tmp_path / "old").mkdir()
+        source, old = _run(tmp_path / "old", monkeypatch, five, texture=60.0, preview=True)
+    shown_dir = tmp_path / "new"
+    shown_dir.mkdir()
+    source, new = _run(shown_dir, monkeypatch, five, texture=60.0, preview=True)
+    assert np.array_equal(new["output"], old["output"])
+    assert not [m for m in old["messages"] if m["data"].get("regions")]
+
+    tiles = [m["data"] for m in new["messages"] if m["type"] == "tile_update"]
+    # Both faces go through the model in one block on the CPU: the block is outlined by its first
+    # face, then each face is painted as it is pasted back.
+    assert [t["phase"] for t in tiles] == ["started", "completed", "completed"]
+    assert all(
+        t["regions"] is True and (t["image_width"], t["image_height"]) == (WIDTH, HEIGHT)
+        for t in tiles
+    )
+    assert [t["completed_tiles"] for t in tiles if t["phase"] == "completed"] == [1, 2]
+    assert [t["total_tiles"] for t in tiles] == [2, 2, 2]
+    first = tiles[0]  # the larger face (eye distance) comes first, boxed by its crop's footprint
+    assert 0 <= first["output_x"] < 600 < first["output_x"] + first["output_width"] <= WIDTH
+    assert 0 <= first["output_y"] < 420 < first["output_y"] + first["output_height"] <= HEIGHT
+    frames = [
+        m["data"]
+        for m in new["messages"]
+        if m["type"] == "live_preview_frame" and m["data"].get("regions")
+    ]
+    assert frames and all(f["jpeg_base64"] and f["preview_kind"] == "tile" for f in frames)
 
 
 def test_a_photo_with_no_face_comes_back_untouched_and_says_so(tmp_path, monkeypatch, caplog):

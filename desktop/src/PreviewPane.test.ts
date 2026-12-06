@@ -1218,6 +1218,157 @@ it('uses the colourised stage preview as the opaque base for the upscaling stage
   );
 });
 
+it('outlines and paints the regions of a photo step without a regular grid, edges and one-pixel regions included', async () => {
+  const fillRect = vi.fn();
+  const drawImage = vi.fn();
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    fillStyle: '',
+    fillRect,
+    clearRect: vi.fn(),
+    drawImage,
+  } as unknown as CanvasRenderingContext2D);
+  vi.stubGlobal(
+    'Image',
+    class {
+      onload?: () => void;
+      set src(_value: string) {
+        this.onload?.();
+      }
+    },
+  );
+  vi.spyOn(performance, 'now').mockReturnValue(1000);
+  const selectedMedia: MediaItem = {
+    id: 'dust',
+    path: '/dust.png',
+    name: 'dust.png',
+    kind: 'image',
+    width: 900,
+    height: 300,
+    frame_count: 1,
+    fps: 0,
+    duration_seconds: 0,
+    preview_data_url: 'data:image/jpeg;base64,source',
+    probe_status: 'ready',
+    error: '',
+    selected: true,
+  };
+  const { component, container } = render(PreviewPane, {
+    selectedMedia,
+    resultPreview: '',
+    completedVideoOutput: '',
+    processing: true,
+  });
+  const region = (changes: Record<string, unknown>) =>
+    component.queueProgressiveTile(
+      {
+        type: 'tile_update',
+        data: {
+          job_id: 'dust-job',
+          stage_index: 0,
+          regions: true,
+          image_width: 900,
+          image_height: 300,
+          active_tile_size: 256,
+          ...changes,
+        },
+      },
+      'dust-job',
+    );
+  // A window at the left edge, 256 px wide: outlined when it starts, with no tile grid under it.
+  region({ phase: 'started', output_x: 0, output_y: 22, output_width: 256, output_height: 256 });
+  await waitFor(() => expect(container.querySelector('.progressive-image.visible')).toBeTruthy());
+  const active = container.querySelector('.active-tile') as HTMLElement;
+  expect(parseFloat(active.style.left)).toBeCloseTo(0);
+  expect(parseFloat(active.style.width)).toBeCloseTo((256 / 900) * 100, 0);
+  // Only the opaque surface and the source are drawn: no checkerboard for windows that differ in
+  // size and may overlap.
+  expect(fillRect).toHaveBeenCalledTimes(1);
+  region({
+    phase: 'completed',
+    output_x: 0,
+    output_y: 22,
+    output_width: 256,
+    output_height: 256,
+    jpeg_base64: 'window',
+  });
+  await waitFor(() => expect(drawImage).toHaveBeenCalledTimes(2)); // source + the window
+  expect(drawImage.mock.calls[1].slice(1)).toEqual([0, 22, 256, 256]);
+  await waitFor(() => expect(container.querySelector('.active-tile')).toBeNull());
+  // A one-pixel-wide region at the right edge keeps at least one canvas pixel.
+  vi.spyOn(performance, 'now').mockReturnValue(2000);
+  region({
+    phase: 'completed',
+    output_x: 899,
+    output_y: 0,
+    output_width: 1,
+    output_height: 300,
+    jpeg_base64: 'edge',
+  });
+  await waitFor(() => expect(drawImage).toHaveBeenCalledTimes(3));
+  expect(drawImage.mock.calls[2].slice(1)).toEqual([899, 0, 1, 300]);
+  expect(fillRect).toHaveBeenCalledTimes(1);
+});
+
+it('still paints the regular tile grid for ordinary first-stage tiles', async () => {
+  const fillRect = vi.fn();
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    fillStyle: '',
+    fillRect,
+    clearRect: vi.fn(),
+    drawImage: vi.fn(),
+  } as unknown as CanvasRenderingContext2D);
+  vi.stubGlobal(
+    'Image',
+    class {
+      onload?: () => void;
+      set src(_value: string) {
+        this.onload?.();
+      }
+    },
+  );
+  const selectedMedia: MediaItem = {
+    id: 'grid',
+    path: '/grid.png',
+    name: 'grid.png',
+    kind: 'image',
+    width: 900,
+    height: 300,
+    frame_count: 1,
+    fps: 0,
+    duration_seconds: 0,
+    preview_data_url: 'data:image/jpeg;base64,source',
+    probe_status: 'ready',
+    error: '',
+    selected: true,
+  };
+  const { component, container } = render(PreviewPane, {
+    selectedMedia,
+    resultPreview: '',
+    completedVideoOutput: '',
+    processing: true,
+  });
+  component.queueProgressiveTile(
+    {
+      type: 'tile_update',
+      data: {
+        job_id: 'grid-job',
+        stage_index: 0,
+        phase: 'started',
+        output_x: 0,
+        output_y: 0,
+        output_width: 300,
+        output_height: 300,
+        image_width: 900,
+        image_height: 300,
+        active_tile_size: 300,
+      },
+    },
+    'grid-job',
+  );
+  await waitFor(() => expect(container.querySelector('.progressive-image.visible')).toBeTruthy());
+  expect(fillRect.mock.calls.length).toBeGreaterThan(1); // the surface and the 3 grid squares
+});
+
 it('updates the stage 1 base if the colourised stage 0 picture arrives after stage 1 started', async () => {
   const fillRect = vi.fn();
   const drawImage = vi.fn();

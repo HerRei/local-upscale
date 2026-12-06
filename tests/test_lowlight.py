@@ -607,3 +607,101 @@ def test_the_real_model_brightens_a_dark_photo():
     )
     assert levels[0] < levels[1] < levels[2]
     assert levels[2] > 2 * levels[0]
+
+
+# ----- the squares the viewer shows ----------------------------------------------------------
+
+
+def _strips_shown(picture, analysis, strength):
+    seen = []
+
+    def region(phase, box, pixels, done, total):
+        seen.append((phase, box, None if pixels is None else pixels().clone(), done, total))
+
+    plain, _ = lowlight.render(picture, analysis, CPU, strength=strength)
+    shown, _ = lowlight.render(picture, analysis, CPU, strength=strength, on_region=region)
+    return plain, shown, seen
+
+
+def test_each_strip_is_a_square_as_it_is_rendered_and_the_picture_is_unchanged():
+    picture = _night(1300, 64)
+    analysis = lowlight.analyse(picture, GainNet(), CPU, lowlight.ANALYSIS_PIXELS)
+    plain, shown, seen = _strips_shown(picture, analysis, 1.0)
+    assert torch.equal(plain, shown)
+    parts = lowlight.strips(1300)
+    assert len(parts) == 3
+    assert [(phase, box, done, total) for phase, box, _pixels, done, total in seen] == [
+        item
+        for index, (top, bottom) in enumerate(parts)
+        for item in (
+            ("started", (0, top, 64, bottom), index, 3),
+            ("completed", (0, top, 64, bottom), index + 1, 3),
+        )
+    ]
+    for phase, (_left, top, _right, bottom), pixels, _done, _total in seen:
+        if phase == "completed":
+            assert torch.equal(pixels, shown[:, top:bottom])  # the strip's finished rows
+
+
+def test_a_blended_strength_paints_a_strip_only_once_it_is_final():
+    picture = _night(1300, 64)
+    analysis = lowlight.analyse(picture, GainNet(), CPU, lowlight.ANALYSIS_PIXELS)
+    plain, shown, seen = _strips_shown(picture, analysis, 0.5)
+    assert torch.equal(plain, shown)
+    phases = [phase for phase, *_rest in seen]
+    # The first pass (the model's colour) only outlines the strips; the second finishes each.
+    assert phases == ["started"] * 3 + ["started", "completed"] * 3
+    for phase, (_left, top, _right, bottom), pixels, _done, _total in seen:
+        if phase == "completed":
+            assert torch.equal(pixels, shown[:, top:bottom])
+
+
+def test_the_handler_shows_only_the_render_strips_and_leaves_the_picture_as_it_was():
+    from localsr.worker.image_job import _run_lowlight_stage
+
+    def run(with_regions):
+        regions, reported = [], []
+
+        def pieces(done, total, *, seconds_each, detail):
+            reported.append((done, total))
+
+        def region(phase, box, pixels, done, total, width, height):
+            regions.append(
+                (phase, box, None if pixels is None else pixels(), done, total, width, height)
+            )
+
+        runner = SimpleNamespace(_check_cancelled=lambda: None, _log=lambda _message: None)
+        progress = SimpleNamespace(pieces=pieces, **({"region": region} if with_regions else {}))
+        stage = PipelineStage(
+            kind="lowlight", step_id="lowlight", params={"lowlight_strength": 1.0}
+        )
+        result = _run_lowlight_stage(
+            runner,
+            {"tensor": _night(1300, 80)},
+            stage,
+            0,
+            {"safe_memory": True},
+            progress,
+            [],
+            SimpleNamespace(module=GainNet(), device=CPU),
+        )
+        return result["tensor"], regions, reported
+
+    plain, none, reported = run(False)
+    shown, regions, reported_again = run(True)
+    assert none == [] and torch.equal(plain, shown)
+    assert reported == reported_again  # the plain progress of the analysis and the render stands
+    parts = lowlight.strips(1300)
+    # Only the render works on regions of the output; the analysis (a smaller copy) shows none.
+    assert [(phase, box, done, total) for phase, box, _p, done, total, _w, _h in regions] == [
+        item
+        for index, (top, bottom) in enumerate(parts)
+        for item in (
+            ("started", (0, top, 80, bottom - top), index, 3),
+            ("completed", (0, top, 80, bottom - top), index + 1, 3),
+        )
+    ]
+    assert all((w, h) == (80, 1300) for *_rest, w, h in regions)
+    for phase, (_x, _top, _w, rows), pixels, *_rest in regions:
+        if phase == "completed":
+            assert pixels.dtype == np.uint8 and pixels.shape == (3, rows, 80)

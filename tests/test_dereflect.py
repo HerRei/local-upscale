@@ -763,3 +763,132 @@ def test_it_gets_the_picture_dust_and_scratches_made(monkeypatch, tmp_path, stub
     WorkerServer()._run_job("glass", data)
     assert darkest and min(darkest) > 100
     assert Path(data["output_path"]).is_file()
+
+
+# ----- the squares the viewer shows ----------------------------------------------------------
+
+
+def _regions_of(picture, tmp_path, *, on_region=True):
+    """run_stage's result and what it reported as regions (pixels made when asked)."""
+    seen = []
+
+    def region(phase, box, pixels, done, total):
+        seen.append((phase, box, None if pixels is None else pixels(), done, total))
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir(exist_ok=True)
+    result = dereflect.run_stage(
+        picture,
+        "windowseat_q2",
+        tmp_path,
+        "mps",
+        threading.Event(),
+        scratch=str(scratch),
+        on_tile=lambda *_: None,
+        **({"on_region": region} if on_region else {}),
+    )
+    return result, seen
+
+
+def test_every_tile_is_a_square_and_the_picture_is_unchanged(monkeypatch, tmp_path, stub_runtime):
+    rng = np.random.default_rng(3)
+    picture = rng.random((900, 1500, 3)).astype(np.float32)
+    monkeypatch.setattr(image_edit.subprocess, "Popen", _Tiles(change=lambda tile: 255 - tile))
+    plain, none = _regions_of(picture, tmp_path, on_region=False)
+    shown, seen = _regions_of(picture, tmp_path)
+    assert none == []
+    np.testing.assert_array_equal(shown, plain)
+    grid = dereflect.tile_grid(1500, 900)
+    assert len(grid.tiles) == 2
+    # Each tile is outlined when it starts and painted when it is done, in order.
+    assert [(phase, done, total) for phase, _box, _pixels, done, total in seen] == [
+        ("started", 0, 2),
+        ("completed", 1, 2),
+        ("started", 1, 2),
+        ("completed", 2, 2),
+    ]
+    assert [box for _phase, box, *_rest in seen[::2]] == list(grid.tiles)
+    assert [box for _phase, box, *_rest in seen[1::2]] == list(grid.tiles)
+    for phase, (x0, y0, x1, y1), pixels, _done, _total in seen:
+        if phase == "started":
+            assert pixels is None
+        else:
+            assert pixels.shape == (y1 - y0, x1 - x0, 3) and pixels.dtype == np.float32
+            assert 0.0 <= pixels.min() and pixels.max() <= 1.0
+
+
+def test_tiles_of_an_enlarged_small_photo_are_boxed_on_the_photo(
+    monkeypatch, tmp_path, stub_runtime
+):
+    picture = np.full((300, 500, 3), 0.4, np.float32)
+    monkeypatch.setattr(image_edit.subprocess, "Popen", _Tiles())
+    grid = dereflect.tile_grid(500, 300)
+    assert grid.height == 768 and grid.width > 500  # the working picture is the photo enlarged
+    _, seen = _regions_of(picture, tmp_path)
+    boxes = [box for phase, box, *_rest in seen if phase == "started"]
+    assert boxes[0][:2] == (0, 0)
+    for left, top, right, bottom in boxes:
+        assert 0 <= left < right <= 500 and 0 <= top < bottom <= 300
+    assert max(right for _l, _t, right, _b in boxes) == 500
+    assert max(bottom for _l, _t, _r, bottom in boxes) == 300
+
+
+def test_the_handler_shows_the_tiles_on_the_photo_and_returns_the_same_picture(
+    monkeypatch, tmp_path, stub_runtime
+):
+    import torch
+
+    monkeypatch.setattr(image_edit.subprocess, "Popen", _Tiles(change=lambda tile: 255 - tile))
+    shown = []
+
+    class Progress:
+        def update(self, completed, total, active_tile_size, *, detail=""):
+            pass
+
+        def region(self, phase, box, pixels, done, total, width, height):
+            shown.append(
+                (phase, box, None if pixels is None else pixels(), done, total, width, height)
+            )
+
+    class Runner:
+        cancel_event = threading.Event()
+        engine = type("Engine", (), {"release_models_except": lambda self, keep: None})()
+
+        def _log(self, message):
+            pass
+
+    rng = np.random.default_rng(5)
+    image = {"tensor": torch.from_numpy(rng.random((3, 700, 1200)).astype(np.float32))}
+    stage = image_job.PipelineStage(
+        **{
+            "kind": "dereflect",
+            "step_id": "dereflect",
+            "model_id": "windowseat_q2",
+            "model_path": str(tmp_path),
+        }
+    )
+    result = image_job._run_dereflect_stage(
+        Runner(), image, stage, 0, {"device": "mps"}, Progress(), []
+    )
+    plain = image_job._run_dereflect_stage(
+        Runner(),
+        image,
+        stage,
+        0,
+        {"device": "mps"},
+        type("P", (), {"update": lambda *a, **k: None})(),
+        [],
+    )
+    assert torch.equal(result["tensor"], plain["tensor"])
+    assert [(phase, done, total) for phase, _b, _p, done, total, _w, _h in shown] == [
+        ("started", 0, 2),
+        ("completed", 1, 2),
+        ("started", 1, 2),
+        ("completed", 2, 2),
+    ]
+    # Boxes are (x, y, width, height) of the photo; the pixels are 8-bit channels first.
+    assert all((w, h) == (1200, 700) for *_rest, w, h in shown)
+    for phase, (x, y, width, height), pixels, *_rest in shown:
+        assert 0 <= x and x + width <= 1200 and 0 <= y and y + height <= 700
+        if phase == "completed":
+            assert pixels.dtype == np.uint8 and pixels.shape[0] == 3

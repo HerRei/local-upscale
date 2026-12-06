@@ -277,3 +277,47 @@ def test_a_face_larger_than_the_crop_keeps_the_detail_the_crop_cannot_hold():
         return float(np.abs(high[760:840, 960:1040]).mean())
 
     assert fine_energy(out) > 0.9 * fine_energy(photo)
+
+
+# ----- the squares the viewer shows ----------------------------------------------------------
+
+
+def test_each_face_is_a_square_painted_once_it_is_pasted_back():
+    photo = _photo()
+    faces = [
+        _face(_five((300.0, 300.0), 1.0, 0.0)),
+        _face(_five((900.0, 500.0), 0.8, 15.0)),
+        _face(_five((1190.0, 890.0), 1.0, 0.0)),  # cut by the photo's corner
+    ]
+
+    def model(crops):
+        return crops + 0.05
+
+    settings = FaceSettings(min_eye_distance=1, batch=2)
+    plain, _ = restore_faces(photo, faces, model, settings)
+    seen = []
+
+    def region(phase, box, pixels, done, total):
+        seen.append((phase, box, None if pixels is None else pixels().copy(), done, total))
+
+    shown, report = restore_faces(photo, faces, model, settings, on_region=region)
+    np.testing.assert_array_equal(shown, plain)
+    assert report.restored == 3
+    # A block of two faces starts with its first face; every face is painted when pasted.
+    assert [(phase, done, total) for phase, _box, _pixels, done, total in seen] == [
+        ("started", 0, 3),
+        ("completed", 1, 3),
+        ("completed", 2, 3),
+        ("started", 2, 3),
+        ("completed", 3, 3),
+    ]
+    height, width = photo.shape[:2]
+    for phase, (left, top, right, bottom), pixels, _done, _total in seen:
+        assert 0 <= left < right <= width and 0 <= top < bottom <= height
+        if phase == "completed":
+            assert pixels.shape == (bottom - top, right - left, 3)
+    # The face at the corner has a box cut by the photo's edge; the pixels given for it are the
+    # picture as it ends up there (a later face's footprint may touch it, but gives way).
+    (corner,) = [item for item in seen if item[0] == "completed" and item[1][2:] == (width, height)]
+    _phase, (left, top, right, bottom), pixels, _done, _total = corner
+    np.testing.assert_allclose(pixels, shown[top:bottom, left:right], atol=1e-5)

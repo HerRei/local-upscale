@@ -76,7 +76,7 @@ from localsr.protocol.messages import (
     WarningMessage,
     WorkerMessage,
 )
-from localsr.worker.job_progress import ImageJobProgress
+from localsr.worker.job_progress import ImageJobProgress, region_pixels
 
 # 8-bit ImageManager.save allocates ~8 B/px (Pillow image + strips) plus encoder
 # buffers; 16 B/px (32 B/px for 16-bit) keeps an overlapped save within a
@@ -708,6 +708,32 @@ def encode_stage_picture(pixels: np.ndarray, max_dimension: int) -> tuple[str, i
     return base64.b64encode(encoded.getvalue()).decode("ascii"), picture.width, picture.height
 
 
+def _region_reporter(
+    progress: ImageJobProgress, width: int, height: int, *, channels_last: bool = True
+) -> Callable[..., None]:
+    """What a step that works on regions of its own (``on_region`` of core/repair.py, lowlight,
+    dereflect, remove_objects, faces) calls: it shows each region in the viewer as an outlined
+    and then painted square of the step's ``width`` x ``height`` picture (`progress.region`).
+    The pixels the step offers are cut only when the viewer would take a picture now. A picture
+    of the work must never stop the work, so a failure here is dropped."""
+
+    def report(phase, box, pixels, done: int, total: int) -> None:
+        try:
+            left, top, right, bottom = box
+            shown = (
+                None
+                if pixels is None
+                else lambda: region_pixels(pixels(), channels_last=channels_last)
+            )
+            progress.region(
+                phase, (left, top, right - left, bottom - top), shown, done, total, width, height
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+    return report
+
+
 def _run_colour_fix_stage(
     runner: ImageJobRunner,
     image: dict[str, Any],
@@ -826,6 +852,7 @@ def _run_repair_stage(
         open_model=repair.stage_model(stage.model_id, stage.model_path),
         check_cancelled=runner._check_cancelled,
         report=report,
+        on_region=_region_reporter(progress, width, height),
     )
     if result.windows:
         runner._log(
@@ -944,6 +971,7 @@ def _run_remove_stage(
             variations=variations,
             check_cancelled=runner._check_cancelled,
             report=report,
+            on_region=_region_reporter(progress, width, height),
         )
     runner._log(
         f"Removed objects with {result.method} in {result.windows} windows "
@@ -1115,7 +1143,14 @@ def _run_lowlight_stage(runner, image, stage, _index, data, progress, _notes, mo
     # The lighter analysis is the fallback on a device that ran out of memory at the full one; a
     # device without room for it ends the job with the engine's memory message.
     analysis = lowlight.analyse_fitting(picture, network, model.device, pixels, step, retrying)
-    result, _ = lowlight.render(picture, analysis, model.device, strength=strength, step=step)
+    result, _ = lowlight.render(
+        picture,
+        analysis,
+        model.device,
+        strength=strength,
+        step=step,
+        on_region=_region_reporter(progress, int(picture.shape[-1]), height, channels_last=False),
+    )
     analysed = lowlight.analysis_size(analysis.height, analysis.width, analysis.pixels)
     runner._log(
         f"Low light analysed the photo at {analysed[1]} x {analysed[0]} px (noise "
@@ -1202,6 +1237,7 @@ def _run_dereflect_stage(runner, image, stage, _index, data, progress, _notes):
         scratch=data.get("scratch_directory") or None,
         on_tile=tiles,
         log=runner._log,
+        on_region=_region_reporter(progress, picture.shape[1], picture.shape[0]),
     )
     return {**image, "tensor": torch.from_numpy(np.ascontiguousarray(result.transpose(2, 0, 1)))}
 
@@ -1353,6 +1389,7 @@ def _run_faces_stage(runner, image, stage, _index, data, progress, notes, model)
         faces.FaceSettings(),
         check_cancelled=runner._check_cancelled,
         progress=step,
+        on_region=_region_reporter(progress, photo.shape[1], photo.shape[0]),
     )
     runner._log(f"Faces: {report.note()} {time.monotonic() - started_at:.1f} s.")
     notes.append(report.note())

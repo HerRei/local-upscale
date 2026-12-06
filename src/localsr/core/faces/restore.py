@@ -7,7 +7,9 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .align import SIZE, AlignedFace, align_face
+from localsr.core.live_preview import RegionReport
+
+from .align import SIZE, AlignedFace, _footprint, align_face
 from .landmarks import DetectedFace, FaceLandmarker
 from .paste import PasteOptions, paste_change
 
@@ -91,11 +93,17 @@ def restore_faces(
     *,
     check_cancelled: Callable[[], None] | None = None,
     progress: Callable[[int, int], None] | None = None,
+    on_region: RegionReport | None = None,
 ) -> tuple[np.ndarray, FaceReport]:
     """``photo`` (float32 RGB, 0..1) with the model's change added at each face.
 
     The result is a new array; the faces are taken largest first and the smallest are left alone
     (``min_eye_distance``, ``max_faces``).
+
+    ``on_region`` shows each face: "started" with the box its paste covers (left, top, right,
+    bottom) when the model begins on its block of faces (for the block's first face), and
+    "completed" with a function that returns that box of the picture (height x width x 3, float
+    0..1) once the face is pasted back. The result does not depend on it.
     """
     settings = settings or FaceSettings()
     report = FaceReport(found=len(faces))
@@ -119,10 +127,14 @@ def restore_faces(
             aligned.append((face, crop))
     taken: list = []
     done = 0
+    height, width = photo.shape[:2]
     for start in range(0, len(aligned), max(1, settings.batch)):
         if check_cancelled is not None:
             check_cancelled()
         block = aligned[start : start + max(1, settings.batch)]
+        if on_region is not None:
+            box = _footprint(block[0][1].matrix, SIZE, width, height)
+            on_region("started", box, None, done, len(aligned))
         restored = np.clip(restore(np.stack([crop.crop for _, crop in block])), 0.0, 1.0)
         if restored.shape != (len(block), SIZE, SIZE, 3):
             raise ValueError(
@@ -135,6 +147,17 @@ def restore_faces(
             report.restored += 1
             report.eye_distances.append(face.eye_distance)
             done += 1
+            if on_region is not None:
+                left, top, right, bottom = _footprint(crop.matrix, SIZE, width, height)
+                on_region(
+                    "completed",
+                    (left, top, right, bottom),
+                    lambda y0=top, y1=bottom, x0=left, x1=right: np.clip(
+                        out[y0:y1, x0:x1], 0.0, 1.0
+                    ),
+                    done,
+                    len(aligned),
+                )
             if progress is not None:
                 progress(done, len(aligned))
     np.clip(out, 0.0, 1.0, out=out)

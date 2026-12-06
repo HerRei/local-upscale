@@ -35,6 +35,7 @@ from typing import Any
 
 import numpy as np
 
+from localsr.core.live_preview import RegionReport
 from localsr.core.model_catalog import INPAINT_MODEL, verify_file_checksum
 
 # Telea reads this many pixels around each painted pixel.
@@ -169,10 +170,16 @@ def fill_windows(
     *,
     check_cancelled: Callable[[], None] = lambda: None,
     report: Callable[[int, int], None] | None = None,
+    on_region: RegionReport | None = None,
 ) -> tuple[np.ndarray, np.ndarray, int]:
     """``picture`` (uint8, height x width x 3) with the wide marks filled window by window, the
     pixels that were filled, and how many windows ran. A window whose marks an earlier window
-    already filled is skipped; a window fills every unfilled wide pixel inside it."""
+    already filled is skipped; a window fills every unfilled wide pixel inside it.
+
+    ``on_region("started" or "completed", box, pixels, index, total)`` follows each window that
+    runs: its box (left, top, right, bottom) when the model begins on it, and again with a
+    function that returns the window's finished 8-bit pixels (height x width x 3) when it is
+    done. Nothing in the result depends on it."""
     out = picture.copy()
     todo = plan.wide.copy()
     total = len(plan.windows)
@@ -185,6 +192,8 @@ def fill_windows(
         if todo[y0:y1, x0:x1].any():
             left, top, right, bottom = window.box
             hole = todo[top:bottom, left:right].copy()
+            if on_region is not None:
+                on_region("started", window.box, None, index, total)
             result = fill(np.ascontiguousarray(out[top:bottom, left:right]), hole)
             if result.shape != hole.shape + (3,) or result.dtype != np.uint8:
                 raise ValueError(
@@ -195,6 +204,8 @@ def fill_windows(
             view[hole] = result[hole]
             todo[top:bottom, left:right] &= ~hole
             runs += 1
+            if on_region is not None:
+                on_region("completed", window.box, lambda view=view: view, index + 1, total)
         if report is not None:
             report(index + 1, total)
     return out, plan.wide & ~todo, runs
@@ -262,6 +273,7 @@ def repair_picture(
     open_model: Callable[[], WindowFill] | None = None,
     check_cancelled: Callable[[], None] = lambda: None,
     report: Callable[[int, int], None] | None = None,
+    on_region: RegionReport | None = None,
 ) -> RepairResult:
     """``pixels`` (float, channels x height x width, 0..1) with the ``painted`` pixels filled.
 
@@ -297,7 +309,7 @@ def repair_picture(
         telea8 = np.stack([np.rint(levels / 257.0).astype(np.uint8) for levels in telea], axis=-1)
         rgb = telea8 if channels == 3 else np.repeat(telea8, 3, axis=-1)
         filled, done, runs = fill_windows(
-            rgb, plan, fill, check_cancelled=check_cancelled, report=report
+            rgb, plan, fill, check_cancelled=check_cancelled, report=report, on_region=on_region
         )
     except InterruptedError:
         raise

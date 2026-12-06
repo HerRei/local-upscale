@@ -477,9 +477,16 @@ class TileUpdate:
     frame_index: int = -1
     stage_index: int = 0
     processing_stage: str = ""
+    # A step that works on regions of its own (the windows of Dust & scratches, a face, a strip
+    # of Low light): they differ in size and may overlap, so the viewer draws no regular grid
+    # for them. Left out of the message when false.
+    regions: bool = False
 
     def to_json(self) -> str:
-        return json.dumps({"type": "tile_update", "data": asdict(self)})
+        data = asdict(self)
+        if not data["regions"]:
+            del data["regions"]  # Keep the wire format unchanged for ordinary tiles.
+        return json.dumps({"type": "tile_update", "data": data})
 
 
 @dataclass
@@ -490,7 +497,9 @@ class BenchmarkTile(TileUpdate):
     scale: int = 4
 
     def to_json(self) -> str:
-        return json.dumps({"type": "benchmark_tile", "data": asdict(self)})
+        data = asdict(self)
+        del data["regions"]  # A benchmark runs the plain tiled models only.
+        return json.dumps({"type": "benchmark_tile", "data": data})
 
 
 @dataclass
@@ -508,9 +517,14 @@ class LivePreviewFrame:
     frame_index: int = -1
     active_tile_size: int = 0
     stage_index: int = 0
+    # See TileUpdate.regions. Left out of the message when false.
+    regions: bool = False
 
     def to_json(self) -> str:
-        return json.dumps({"type": "live_preview_frame", "data": asdict(self)})
+        data = asdict(self)
+        if not data["regions"]:
+            del data["regions"]
+        return json.dumps({"type": "live_preview_frame", "data": data})
 
 
 @dataclass

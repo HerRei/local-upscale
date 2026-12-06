@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from localsr.core.exemplar_fill import exemplar_fill, hole_thickness
+from localsr.core.live_preview import RegionReport
 
 STEP_ID = "remove"
 FEATURE = "image_remove_objects"
@@ -475,6 +476,7 @@ def remove_objects(
     variations: int = 1,
     check_cancelled: Callable[[], None] = lambda: None,
     report: Callable[[int, int], None] | None = None,
+    on_region: RegionReport | None = None,
 ) -> RemoveResult:
     """``picture`` (float32 0..1, height x width x channels) with the painted ``mask`` (bool)
     filled. ``fills`` holds the methods this engine can run (``classic`` at least).
@@ -482,6 +484,11 @@ def remove_objects(
     ``method`` is one of METHODS; ``auto`` chooses per object (``choose_method``). A generative
     fill with ``variations`` > 1 makes that many pictures, the n-th with ``seed + n``; the first
     is the result, the others come back in ``variations``.
+
+    ``on_region`` follows each object, the unit whose fill is final once it is pasted (its
+    windows overlap): "started" with the box the object's fill covers (``paste_box``), then
+    "completed" with a function that returns that box of the result (float 0..1, height x width
+    x channels). Nothing in the result depends on it.
     """
     if method not in METHODS:
         raise ValueError(f"Unknown removal method {method!r}.")
@@ -510,7 +517,9 @@ def remove_objects(
         if report is not None:
             report(runs, total)
 
-    for group in groups:
+    for number, group in enumerate(groups):
+        if on_region is not None:
+            on_region("started", group.paste_box, None, number, len(groups))
         # Predictions for one object share its original pixels. Average overlaps, then apply
         # the feather once, so a crop edge cannot blend the same pixels a second time.
         object_fills, strongest = fill_object(
@@ -525,6 +534,15 @@ def remove_objects(
         for variant, fill in enumerate(object_fills):
             paste(outs[variant], fill, group.paste_box, strongest)
         used.add(group.method)
+        if on_region is not None:
+            left, top, right, bottom = group.paste_box
+            on_region(
+                "completed",
+                group.paste_box,
+                lambda y0=top, y1=bottom, x0=left, x1=right: outs[0][y0:y1, x0:x1],
+                number + 1,
+                len(groups),
+            )
     chosen = method if method != "auto" else "+".join(sorted(used)) or "classic"
     result = RemoveResult(outs[0], chosen, windows=runs)
     result.variations = [(seed + n, outs[n]) for n in range(1, count)]

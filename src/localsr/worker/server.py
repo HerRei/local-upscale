@@ -1906,6 +1906,7 @@ class WorkerServer:
                 frame_index=packet.frame_index,
                 active_tile_size=packet.active_tile_size,
                 stage_index=packet.stage_index,
+                regions=bool(packet.regions),
             )
         )
 
