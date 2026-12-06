@@ -449,7 +449,7 @@ describe('Edit recipes, rules', () => {
     ).toEqual(['date']);
   });
 
-  it('counts the bundle and, in Quick, the Lightning file that are not downloaded', () => {
+  it('counts the bundle and, when Lightning is on, the Lightning file that are not downloaded', () => {
     const snapshot = withLightning();
     const bundle = snapshot.edit.models.find((model) => model.model_id === 'qwen_edit_2511_q2_k')!;
     const addon = snapshot.edit.addons![0];
@@ -465,7 +465,7 @@ describe('Edit recipes, rules', () => {
     expect(recipeMissingBytes(colourise, snapshot, snapshot.settings)).toBe(0);
   });
 
-  it('details the one Edit step, Quality, the run and no output', () => {
+  it('details the one Edit step, Lightning in the run, and no Quality or output', () => {
     const snapshot = withLightning();
     snapshot.edit.models.find((model) => model.model_id === 'qwen_edit_2511_q2_k')!.installed =
       true;
@@ -480,16 +480,16 @@ describe('Edit recipes, rules', () => {
         },
       ],
       output: '',
-      quality: 'Quick',
-      run: '512 px · 4 steps · Seed 42',
+      quality: '',
+      run: '512 px · Lightning · 4 steps · Seed 42',
       downloadBytes: 0,
     });
-    const best = recipeDetails(
+    const full = recipeDetails(
       { ...colourise, edit_speed: 'full', edit_steps: 30 },
       snapshot,
       snapshot.settings,
     );
-    expect([best.quality, best.run]).toEqual(['Best', '512 px · 30 steps · Seed 42']);
+    expect([full.quality, full.run]).toEqual(['', '512 px · 30 steps · Seed 42']);
     const noRow = recipeDetails(
       { ...colourise, edit_model_id: 'flux2_klein_4b_q4_0', edit_speed: undefined },
       snapshot,

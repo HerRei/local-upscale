@@ -85,10 +85,10 @@ async function open(
 
 const lightning: EditModel = demoSnapshot().edit.addons![0];
 
-describe('AdvancedSettings Steps with the Quality row', () => {
+describe('AdvancedSettings Steps with Lightning', () => {
   const withRow = (speed: EditSpeed) => ({ model: qwenQ3, addon: lightning, speed });
 
-  it('shows 4, disabled, with its reason, in Quick and writes nothing', async () => {
+  it('shows 4, disabled, with its reason, when Lightning is on and writes nothing', async () => {
     const { updateSettings } = await open(
       { edit_steps: 30 },
       base,
@@ -99,16 +99,16 @@ describe('AdvancedSettings Steps with the Quality row', () => {
     const steps = screen.getByLabelText('Steps') as HTMLInputElement;
     expect(steps.disabled).toBe(true);
     expect(steps.value).toBe('4');
-    expect(steps.title).toBe('Quick always runs 4 steps.');
-    expect(screen.getByText(/^Quick runs 4 steps\./).textContent?.replace(/\s+/g, ' ')).toBe(
-      'Quick runs 4 steps. The same seed with the same prompt and image repeats a result.',
+    expect(steps.title).toBe('Lightning always runs 4 steps.');
+    expect(screen.getByText(/^Lightning runs 4 steps\./).textContent?.replace(/\s+/g, ' ')).toBe(
+      'Lightning runs 4 steps. The same seed with the same prompt and image repeats a result.',
     );
     await userEvent.setup().type(steps, '12');
     expect(steps.value).toBe('4');
     expect(updateSettings).not.toHaveBeenCalled();
   });
 
-  it('keeps the saved number for Best, enabled', async () => {
+  it('keeps the saved number when Lightning is off, enabled', async () => {
     await open({ edit_steps: 30 }, base, vi.fn(), vi.fn(), withRow('full'));
     const steps = screen.getByLabelText('Steps') as HTMLInputElement;
     expect(steps.disabled).toBe(false);
@@ -119,7 +119,7 @@ describe('AdvancedSettings Steps with the Quality row', () => {
     );
   });
 
-  it('does not move Edit size in Quick on a Mac', async () => {
+  it('does not move Edit size when Lightning is on on a Mac', async () => {
     await open({}, macCaps, vi.fn(), vi.fn(), withRow('lightning'));
     const quick = (screen.getByLabelText('Edit size') as HTMLSelectElement).value;
     cleanup();

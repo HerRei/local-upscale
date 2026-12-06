@@ -1,6 +1,12 @@
 export type TaskKind = 'upscale' | 'denoise' | 'edit' | 'video';
 export type SettingsSection =
-  'general' | 'appearance' | 'performance' | 'storage' | 'privacy' | 'labs';
+  | 'general'
+  | 'appearance'
+  | 'performance'
+  | 'benchmark'
+  | 'storage'
+  | 'privacy'
+  | 'labs';
 export type MediaKind = 'image' | 'video' | 'unknown';
 export type JobStatus =
   | 'queued'
@@ -64,7 +70,7 @@ export interface CatalogModel {
 }
 
 export type Quality = 'quick' | 'best' | 'custom';
-export type ContentKind = 'photo' | 'illustration' | 'face';
+export type ContentKind = 'photo' | 'illustration' | 'film' | 'old_video' | 'face';
 export type FixKind = 'noise' | 'jpeg' | 'blur' | 'colour' | 'faces';
 export type StageKind = 'upscale' | 'deblock' | 'restore' | 'face_recovery';
 export type RightsStatus = 'verified' | 'attribution' | 'unresolved' | 'non_commercial';
@@ -488,7 +494,7 @@ export interface RecipeStage {
 }
 
 export interface UiSettings {
-  appearance: 'dark' | 'light' | 'system';
+  appearance: 'dark' | 'light' | 'system' | 'christmas';
   colour_blind_palette: boolean;
   contrast?: 'system' | 'standard' | 'high';
   viewer_background?: 'checker' | 'black' | 'grey' | 'white';
@@ -498,6 +504,20 @@ export interface UiSettings {
   preview_patch_shown?: boolean;
   /** Suggestions (Settings › Labs), off by default; host-owned like `preview_patch`. */
   suggestions?: boolean;
+  /** Automatically guess Content (Photo/Illustration/Film/Old video) when opening media. */
+  auto_detect_content?: boolean;
+  /** Scale Quick & Best presets according to the active CPU/NPU/iGPU/dGPU tier. */
+  hardware_aware_presets?: boolean;
+  /** Press and hold on the preview image or video to briefly flip to Before. */
+  preview_hold_compare?: boolean;
+  /** Use WebGL shaders for synchronized split video comparison (off forces 2D canvas). */
+  video_compare_webgl?: boolean;
+  /** Automatically reveal finished output files in the file manager. */
+  open_output_on_finish?: boolean;
+  /** Automatically run Auto recipe when opening a photo or video (when Suggestions is on). */
+  auto_recipe_on_open?: boolean;
+  /** Show subtle falling snow while the Christmas theme is active. */
+  festive_snow?: boolean;
   accent?: 'system' | 'localsr';
   interface_scale: 100 | 110 | 125;
   batch_mode: boolean;
@@ -712,12 +732,26 @@ export interface AutopilotRegion {
   jpeg: number;
 }
 
-/** Exactly what `use_suggestion` writes: one fix's tick, model and strength. */
-export interface AutopilotChange {
-  fix: 'jpeg' | 'noise';
+/** One fix stage proposed by `use_suggestion`. */
+export interface AutopilotFixChange {
+  fix: Exclude<FixKind, 'faces'>;
   model_id: string;
   strength: number;
-  held_by?: 'pin';
+  held_by?: string;
+}
+
+/** What `use_suggestion` writes: either a single fix or a full 0.7.0 multi-field recipe. */
+export interface AutopilotChange {
+  fix: string;
+  model_id: string;
+  strength: number;
+  held_by?: string;
+  content?: ContentKind;
+  output_scale?: number;
+  upscaler_model_id?: string;
+  fixes?: AutopilotFixChange[];
+  steps?: StepStageSelection[];
+  video_deflicker?: boolean;
 }
 
 /** What `Use` wrote, for whichever photo; `undo_suggestion` reverts it. */
@@ -760,8 +794,12 @@ export interface PatchState {
   state: 'idle' | 'running' | 'ready' | 'stale' | 'busy' | 'failed';
   media_id: string;
   region: PatchRegion | null;
+  /** Video frame index the patch was rendered for (-1 for photos). */
+  frame_index?: number;
   /** 0 when unknown. */
   estimate_seconds: number;
+  /** Estimated seconds for an active run (0 when unknown). */
+  run_estimate_seconds?: number;
   error: string;
   steps: PatchStep[];
 }
@@ -948,6 +986,7 @@ export interface BenchmarkResult {
   cpu_avx2?: boolean | null;
   cpu_memory_format?: string | null;
   missing_presets?: MissingPresetModel[];
+  completed_at_unix?: number;
   benchmarked_models?: BenchmarkedModelSummary[];
 }
 
@@ -965,6 +1004,8 @@ export interface VideoComparisonSources {
   original_url: string;
   /** Empty while the video has no finished result; only the source plays. */
   enhanced_url: string;
+  /** Frame-paired single combined video for zero-drift Original/Enhanced playback. */
+  combined?: CompareVideoSources;
 }
 
 export interface CompareVideoSlot {

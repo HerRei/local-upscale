@@ -3777,7 +3777,7 @@ describe('painting the area of a step', () => {
     expect(screen.getByRole('toolbar', { name: 'Noise: area' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Invert' })).toBeTruthy();
     expect(document.getElementById('help-noise-area')?.textContent).toMatch(
-      /^Paint where Noise should work\. Everywhere else the photo stays as it was before this step/,
+      /^Paint where Noise applies, with a soft edge and the rest of the photo left untouched/,
     );
   });
 

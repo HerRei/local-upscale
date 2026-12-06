@@ -2,6 +2,7 @@
   import { themeColor } from './lib/themeColor';
   import { onMount, tick } from 'svelte';
   import VideoComparison from './VideoComparison.svelte';
+  import VideoTransport from './VideoTransport.svelte';
   import EmptyStage from './EmptyStage.svelte';
   import CropGuide from './CropGuide.svelte';
   import MaskPaint from './MaskPaint.svelte';
@@ -175,6 +176,7 @@
   /** The plan line's names, one per step; empty when nothing would run. */
   export let patchPlan: PatchPlanEntry[] = [];
   export let patchDownloadSize = '';
+  export let patchEstimateSeconds = 0;
   /** The panel's line for a plan with nothing in it. */
   export let patchEmptyReason = '';
   /** The row that opened the preview, when the Enhance panel is a page of its own (`Noise`). */
@@ -185,13 +187,24 @@
   export let patchOpenEnhance: () => void = () => {};
   /** The patch moved (and once for a file's first position): ask for a new preview. */
   export let patchMoved: (mediaId: string, region: PatchRegion) => void = () => {};
+  export let patchFrame = -1;
+  export let patchFrameChanged: (mediaId: string, frame: number) => void = () => {};
   export let updatePatch: () => void = () => {};
   export let downloadPatchModel: () => void = () => {};
+  /** Hide the viewer-header Preview toggle when the Enhance panel foot already owns it. */
+  export let hidePatchToggle = false;
+  export let hideSectionToggle = false;
+  /** Press and hold on the preview image or video to flip to Before. */
+  export let holdToCompare = true;
+  /** Use GPU WebGL shaders for synchronized split video comparison. */
+  export let useWebgl = true;
   /** Why a pair is shown as a single result, for example a different framing. */
   export let comparisonNote = '';
   export let completedVideoOutput: string;
   /** The result is slow motion: it plays on its own clock, so only Enhanced is offered. */
   export let slowResult = false;
+  /** The video result ran Stabilise, which crops and shifts moving edges relative to the source. */
+  export let stabilisedVideoResult = false;
   export let videoResultId = '';
   export let compactHidden = false;
   export let viewerBackground: ViewerBackground = 'checker';
@@ -341,6 +354,7 @@
   ) as { id: ComparisonView; label: string; title: string }[];
   let comparisonView: ComparisonView = 'split';
   let holdingOriginal = false;
+  let holdingToggle = false;
   $: if (slowResult && comparisonView !== 'enhanced') comparisonView = 'enhanced';
   // Two saved sides compare even while one of them is still decoding.
   $: loading = loadingLabel !== '';
@@ -355,14 +369,24 @@
     patchVisible ||
     Boolean(singleFrame && resultPreview) ||
     Boolean(processing && (committedStagePreview || hasLiveTiles || videoSourcePreview));
-  $: if (!canPeek) holdingOriginal = false;
+  $: if (!canPeek) {
+    holdingOriginal = false;
+    holdingToggle = false;
+  }
   // Painting shows the Original; the chosen view comes back when it ends.
   $: activeView = painting ? 'original' : comparisonView;
-  $: shownView = holdingOriginal && !slowResult ? 'original' : activeView;
+  $: shownView =
+    holdingOriginal && !slowResult
+      ? 'original'
+      : holdingToggle && !slowResult
+        ? activeView === 'original'
+          ? 'enhanced'
+          : 'original'
+        : activeView;
   $: resultClip = loading
     ? 0
     : singleFrame
-      ? holdingOriginal
+      ? holdingOriginal || holdingToggle
         ? 100
         : 0
       : shownView === 'original'
@@ -490,7 +514,7 @@
     tilesPinned[side] === mark.id || tilesHovered === side || tilesFocused === side;
   $: if (tilesHovered && !marks.some((entry) => entry.side === tilesHovered)) tilesHovered = '';
   $: if (tilesFocused && !marks.some((entry) => entry.side === tilesFocused)) tilesFocused = '';
-  $: liveTilesShown = hasLiveTiles && !holdingOriginal;
+  $: liveTilesShown = hasLiveTiles && !holdingOriginal && !holdingToggle;
   $: frameKey = singleFrame ? `${singleFrame.width}x${singleFrame.height}` : '';
   let laidOutFrame = '';
   $: if (frameKey !== laidOutFrame) {
@@ -545,11 +569,76 @@
   // the host through `patch`.
   let patchPositions: Record<string, PatchRegion> = {};
   let patchPicked: string | null = null;
-  // Not offered for a video: the player takes the still picture's place.
-  // Nor while two saved results are compared: the square is cut from the photo itself.
-  // Nor while a saved result in its own framing is shown: its pixels are not the photo's.
+  let patchVideoEl: HTMLVideoElement | undefined;
+  let patchVideoReady = false;
+  let patchVideoPlaying = false;
+  let patchPlaybackRate = 1;
+  const PATCH_RATES = [0.5, 1, 1.5, 2];
+  let patchScrubFrame = 0;
+  let patchScrubbing = false;
+  $: patchVideoFps = selectedMedia?.kind === 'video' && selectedMedia.fps > 0 ? selectedMedia.fps : 24;
+  $: patchMaxFrame =
+    selectedMedia?.kind === 'video' ? Math.max(0, (selectedMedia.frame_count ?? 1) - 1) : 0;
+  $: if (!patchScrubbing && !patchVideoPlaying && patchFrame >= 0 && selectedMedia?.kind === 'video') {
+    patchScrubFrame = Math.max(0, Math.min(patchMaxFrame, patchFrame));
+  }
+  function seekPatchVideo(frame: number): void {
+    if (!patchVideoEl || !selectedMedia || selectedMedia.kind !== 'video') return;
+    const fps = patchVideoFps;
+    const clamped = Math.max(0, Math.min(patchMaxFrame, frame));
+    const target = (clamped + 0.01) / fps;
+    if (Number.isFinite(target) && Math.abs(patchVideoEl.currentTime - target) > 0.002) {
+      try {
+        patchVideoEl.currentTime = target;
+      } catch {
+        // Ignore seek before metadata loads; on:loadedmetadata re-seeks.
+      }
+    }
+  }
+  $: if (patchBar && patchVideoEl && !patchVideoPlaying && selectedMedia?.kind === 'video') {
+    seekPatchVideo(patchScrubFrame);
+  }
+  function commitPatchFrame(frame: number): void {
+    if (!selectedMedia || selectedMedia.kind !== 'video') return;
+    if (patchVideoEl && !patchVideoEl.paused) patchVideoEl.pause();
+    patchVideoPlaying = false;
+    const clamped = Math.max(0, Math.min(patchMaxFrame, Math.round(frame)));
+    patchScrubFrame = clamped;
+    patchScrubbing = false;
+    seekPatchVideo(clamped);
+    patchFrameChanged(selectedMedia.id, clamped);
+  }
+  function togglePatchVideoPlay(): void {
+    if (!patchVideoEl || !selectedMedia || selectedMedia.kind !== 'video') return;
+    if (patchVideoPlaying) {
+      patchVideoEl.pause();
+      patchVideoPlaying = false;
+      commitPatchFrame(Math.round(patchVideoEl.currentTime * patchVideoFps));
+    } else {
+      patchVideoEl.playbackRate = patchPlaybackRate;
+      void patchVideoEl.play().then(
+        () => {
+          patchVideoPlaying = true;
+        },
+        () => {
+          patchVideoPlaying = false;
+        },
+      );
+    }
+  }
+  function nextPatchPlaybackRate(): void {
+    patchPlaybackRate = PATCH_RATES[(PATCH_RATES.indexOf(patchPlaybackRate) + 1) % PATCH_RATES.length];
+    if (patchVideoEl) patchVideoEl.playbackRate = patchPlaybackRate;
+  }
+  // Offered for a photo or frame-by-frame video (the still first frame takes the player's place
+  // while the square is open). Not offered while two saved results are compared, or for a single-
+  // frame result in its own framing.
   $: patchOffered =
-    patchAvailable && !editing && selectedMedia?.kind === 'image' && !pairShown && !singleFrame;
+    patchAvailable &&
+    !editing &&
+    (selectedMedia?.kind === 'image' || selectedMedia?.kind === 'video') &&
+    !pairShown &&
+    !singleFrame;
   $: patchEmpty = patchPlan.length === 0 && !patchCompare?.bEntries?.length;
   $: patchBlocked = processing || patchJobBusy;
   // Pressed exactly while the bar is on screen.
@@ -559,8 +648,10 @@
     : patchPressed
       ? 'Close the preview (P or Esc)'
       : patchEmpty
-        ? 'Tick a fix or choose a larger size first.'
-        : 'Shows what the ticked fixes and the size do on a part of this photo (P)';
+        ? 'Tick a tool or choose a larger size first.'
+        : selectedMedia?.kind === 'video'
+          ? 'Place one square on the video frame to inspect the final output (P)'
+          : 'Place one square on this photo to inspect the final output (P)';
   $: patchRegion = selectedMedia ? (patchPositions[selectedMedia.id] ?? null) : null;
   $: patchState = patch && selectedMedia && patch.media_id === selectedMedia.id ? patch : null;
   $: patchStateB = patchB && selectedMedia && patchB.media_id === selectedMedia.id ? patchB : null;
@@ -753,6 +844,15 @@
     const expectedSession = patchPressed ? patchSession : patchSession + 1;
     const shouldCentre = !patchPressed || point !== undefined;
     if (!patchPressed) {
+      updateViewport(false);
+      if (selectedMedia.kind === 'video') {
+        const fps = selectedMedia.fps > 0 ? selectedMedia.fps : 24;
+        const maxFrame = Math.max(0, (selectedMedia.frame_count ?? 1) - 1);
+        const initialTime = videoPlayer ? videoPlayer.frameTime() : Math.max(0, patchFrame) / fps;
+        const initialFrame = Math.max(0, Math.min(maxFrame, Math.round(initialTime * fps)));
+        patchScrubFrame = initialFrame;
+        patchFrameChanged(selectedMedia.id, initialFrame);
+      }
       patchReturn = {
         mediaId: selectedMedia.id,
         zoom,
@@ -762,14 +862,27 @@
         focus: document.activeElement,
       };
       comparisonView = 'original';
-      openingView(region);
+      if (selectedMedia.kind === 'video' && point === undefined) {
+        zoom = 1;
+        panX = 0;
+        panY = 0;
+      } else {
+        openingView(region);
+      }
     } else if (point !== undefined) {
+      updateViewport(false);
       openingView(region);
     }
     setPatchShown(true);
-    if (shouldCentre) void settleOpeningView(region, expectedSession);
+    if (shouldCentre && (selectedMedia.kind !== 'video' || point !== undefined)) {
+      void settleOpeningView(region, expectedSession);
+    }
     void focusPatchTarget(
-      focusSquare ? '.patch-bar .patch-bar-square' : '.patch-bar .step-chip[aria-pressed="true"]',
+      patchCompare
+        ? focusSquare
+          ? '.patch-bar .patch-bar-square'
+          : '.patch-bar .step-chip[aria-pressed="true"]'
+        : '.patch-move-handle',
     );
   }
 
@@ -799,6 +912,9 @@
       panX = back.panX;
       panY = back.panY;
       comparisonView = back.view;
+      if (selectedMedia.kind === 'video') {
+        returnTo = { time: patchScrubFrame / patchVideoFps, rate: 1 };
+      }
     }
     void restoreFocus(back?.focus ?? null, patchSession);
   }
@@ -825,7 +941,7 @@
       patchPositions = { ...patchPositions, [selectedMedia.id]: region };
       patchMoved(selectedMedia.id, region);
     }
-    patchPicked = key;
+    patchPicked = patchCompare ? key : null;
     showPatch(point, Boolean(point));
   }
 
@@ -947,7 +1063,7 @@
     }
   }
 
-  function toggleSection(): void {
+  export function toggleSection(): void {
     if (sectionPressed) closeSectionByUser();
     else showSection();
   }
@@ -1045,9 +1161,10 @@
   }
 
   $: if ((selectedMedia?.id ?? '') !== viewedMediaId) {
-    // Another file ends the preview; the first file shown does not count.
-    if (viewedMediaId !== '' && patchShown) setPatchShown(false);
+    // Another file ends the preview; opening on a video also keeps the normal video player until Preview is pressed.
+    if ((viewedMediaId !== '' || selectedMedia?.kind === 'video') && patchShown) setPatchShown(false);
     viewedMediaId = selectedMedia?.id ?? '';
+    patchVideoPlaying = false;
     previewNaturalWidth = Math.max(1, selectedMedia?.width ?? 1);
     previewNaturalHeight = Math.max(1, selectedMedia?.height ?? 1);
     sourcePreviewWidth = 0;
@@ -1055,6 +1172,7 @@
     laidOutSourcePreview = '';
     previewRetryMediaId = '';
     patchPicked = null;
+    patchVideoReady = false;
     clearScheduledRegions(true);
     resetProgressivePreview();
     resetView();
@@ -1708,12 +1826,13 @@
   }
 
   function onWheel(event: WheelEvent): void {
-    if (!sourcePreview) return;
+    if ((videoComparison && !patchBar) || !sourcePreview || event.deltaY === 0) return;
     event.preventDefault();
     setZoom(zoom * (event.deltaY < 0 ? 1.12 : 1 / 1.12), event.clientX, event.clientY);
   }
 
   function pointerDown(event: PointerEvent): void {
+    if (videoComparison && !patchBar) return;
     const target = event.target instanceof Element ? event.target : null;
     if (paintsHere) {
       if (target?.closest('button, input, select, textarea')) return;
@@ -1730,26 +1849,34 @@
       return;
     }
     if (event.button !== 0) return;
-    if (splitActive && (target?.closest('.compare-line') || pointerNearComparison(event))) {
+    if (splitActive && shownView === 'split' && target?.closest('.compare-line')) {
       draggingComparison = true;
       dragging = false;
+      holdingToggle = false;
       updateComparisonFromPointer(event.clientX);
       (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
       event.preventDefault();
       return;
     }
-    if (target?.closest('button, input, select, textarea')) return;
-    // With the preview on, a press and release within a few pixels places the square there; a
-    // longer drag pans, as always.
-    clickStart = patchBar
-      ? { pointerId: event.pointerId, x: event.clientX, y: event.clientY, panX, panY }
-      : null;
+    if (target?.closest('button, input, select, textarea, a')) return;
+    // Preview square is repositioned only via its Move handle so stray clicks never trigger recompute.
+    clickStart = null;
+    if (holdToCompare && !patchBar && !videoComparison && canPeek && !slowResult) {
+      holdingToggle = true;
+      panMoved = false;
+      startPan(event);
+      (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+      event.preventDefault();
+      return;
+    }
+    panMoved = true;
     startPan(event);
   }
 
   const CLICK_SLOP = 4;
   let clickStart: { pointerId: number; x: number; y: number; panX: number; panY: number } | null =
     null;
+  let panMoved = true;
   let patchLayer: PreviewPatch | undefined;
 
   /** The press at (x, y) of the canvas, as a point of the photo in source pixels; null off it. */
@@ -1835,10 +1962,17 @@
       clickStart = null;
     }
     if (!dragging) return;
+    const dx = event.clientX - dragStartX;
+    const dy = event.clientY - dragStartY;
+    if (!panMoved && Math.hypot(dx, dy) > CLICK_SLOP) {
+      panMoved = true;
+      holdingToggle = false;
+    }
+    if (!panMoved && holdingToggle) return;
     const bounded = clampPatchPan(
       {
-        x: panStartX + event.clientX - dragStartX,
-        y: panStartY + event.clientY - dragStartY,
+        x: panStartX + dx,
+        y: panStartY + dy,
       },
       currentPanBounds(),
     );
@@ -1852,20 +1986,11 @@
     if (maskPaint?.stroking()) maskPaint.end();
     dragging = false;
     draggingComparison = false;
+    holdingToggle = false;
+    panMoved = true;
     if (event && (event.currentTarget as HTMLElement).hasPointerCapture?.(event.pointerId)) {
       (event.currentTarget as HTMLElement).releasePointerCapture?.(event.pointerId);
     }
-  }
-
-  function pointerNearComparison(event: PointerEvent): boolean {
-    if (!canvasWell || !splitActive || shownView !== 'split') return false;
-    const rectangle = canvasWell.getBoundingClientRect();
-    const y = event.clientY - rectangle.top;
-    return (
-      y >= comparison.top &&
-      y <= comparison.bottom &&
-      Math.abs(event.clientX - rectangle.left - comparison.x) <= 32
-    );
   }
 
   /** A new divider position, held on the visible part of the image. */
@@ -1961,9 +2086,15 @@
     const oldRequest = videoRequestId;
     videoRequestId = '';
     if (oldRequest && api.isTauri()) void api.cancelVideoComparison(oldRequest).catch(() => {});
+    const wasSection = videoComparisonKey.includes(':section:');
     videoComparisonKey = key;
     if (key && !key.includes(':section:')) {
-      comparisonView = completedVideoOutput ? 'enhanced' : 'original';
+      comparisonView = completedVideoOutput
+        ? slowResult || stabilisedVideoResult
+          ? 'enhanced'
+          : 'split'
+        : 'original';
+      if (completedVideoOutput && !wasSection) returnTo = null;
     }
     videoComparison = null;
     videoComparisonError = '';
@@ -2055,7 +2186,7 @@
     }
     previewNaturalWidth = Math.max(1, image.naturalWidth);
     previewNaturalHeight = Math.max(1, image.naturalHeight);
-    if (processing) {
+    if (processing || patchBar) {
       updateViewport(false);
       return;
     }
@@ -2147,6 +2278,8 @@
   on:keyup={windowKeyUp}
   on:blur={() => {
     holdingOriginal = false;
+    holdingToggle = false;
+    panMoved = true;
     spaceHeld = false;
   }}
 />
@@ -2183,6 +2316,7 @@
         pan={{ x: panX, y: panY }}
         onZoomTo={zoomToResult}
         region={patchRegion}
+        frameIndex={selectedMedia.kind === 'video' ? patchFrame : -1}
         showFrame={patchVisible}
         loadingPhoto={patchLoading}
         patch={patchState}
@@ -2195,7 +2329,9 @@
         plan={patchPlan}
         bind:picked={patchPicked}
         {holdingOriginal}
+        spacePanning={spaceHeld}
         downloadSize={patchDownloadSize}
+        expectedSeconds={patchEstimateSeconds}
         emptyReason={patchEmptyReason || undefined}
         backTo={patchBackTo}
         onBack={patchBack}
@@ -2212,20 +2348,21 @@
   {/snippet}
 
   {#snippet patchButton()}
-    {#if patchOffered}
+    {#if patchOffered && !hidePatchToggle}
       <button
         type="button"
         class="patch-toggle"
         aria-pressed={patchPressed}
         disabled={patchBlocked || (patchEmpty && !patchPressed)}
         title={patchButtonTitle}
-        on:click={togglePatch}>Preview on photo</button
+        on:click={togglePatch}
+        >{selectedMedia?.kind === 'video' ? 'Preview square' : 'Preview on photo'}</button
       >
     {/if}
   {/snippet}
 
   {#snippet sectionButton()}
-    {#if sectionAvailable}
+    {#if sectionAvailable && !hideSectionToggle}
       <button
         type="button"
         class="patch-toggle"
@@ -2280,13 +2417,11 @@
     class="canvas-well"
     class:rendering={liveTilesShown}
     class:panning={dragging}
-    class:placing={patchBar}
     class:comparing={draggingComparison}
     class:painting={paintsHere && !spaceHeld}
     class:moving={paintsHere && spaceHeld}
     role="application"
     aria-label="Media comparison canvas"
-    title={patchBar ? 'Click to move the preview here' : undefined}
     on:wheel={onWheel}
     on:pointerenter={() => (pointerOverCanvas = true)}
     on:pointerleave={() => {
@@ -2306,7 +2441,7 @@
         </p>{/if}
       <!-- Always mounted: showing and hiding it must never restart its animation. -->
       <div class="edit-sweep" class:on={processing && editing} aria-hidden="true"></div>
-      {#if videoComparison}
+      {#if videoComparison && !patchBar}
         {#key videoComparisonKey}
           <VideoComparison
             bind:this={videoPlayer}
@@ -2314,6 +2449,7 @@
             sourceWidth={selectedMedia.width}
             sourceHeight={selectedMedia.height}
             enhancedSrc={videoComparison.enhanced_url}
+            combined={videoComparison.combined}
             cropGuide={processing ? null : cropGuide}
             fps={sectionClipShown ? selectedMedia.fps : videoFps}
             keptFrames={videoComparison.enhanced_url && !sectionClipShown
@@ -2333,6 +2469,8 @@
             view={sectionClipShown ? (holdingOriginal ? 'original' : sectionView) : shownView}
             {viewerBackground}
             {setViewerBackground}
+            {holdToCompare}
+            {useWebgl}
             on:compatibilityneeded={compatiblePlayback}
           />
         {/key}
@@ -2340,7 +2478,7 @@
         <SplitComparison
           stageStyle={`width:${stageWidth}px;height:${stageHeight}px;left:50%;top:50%;transform:translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})`}
           split={splitActive}
-          view={activeView}
+          view={shownView}
           peeking={holdingOriginal}
           {resultClip}
           showing={showingSide}
@@ -2359,7 +2497,7 @@
             class="source-image"
             class:waiting-frame={waitingForVideoFrame}
             class:contained={Boolean(singleFrame)}
-            class:covered={Boolean(singleFrame) && !holdingOriginal}
+            class:covered={Boolean(singleFrame) && !holdingOriginal && !holdingToggle}
             src={displayedSourcePreview}
             alt={processing && videoSourcePreview
               ? `Source frame ${videoSourceFrame + 1} of ${selectedMedia.name}`
@@ -2369,7 +2507,39 @@
             on:load={onPreviewLoad}
             on:error={onSourcePreviewError}
           />
-          {#if currentOriginalRegion && !liveTilesShown && (!singleFrame || holdingOriginal)}
+          {#if patchBar && selectedMedia.kind === 'video' && videoComparison?.original_url}
+            <video
+              bind:this={patchVideoEl}
+              class="source-image patch-video-source"
+              class:ready={patchVideoReady}
+              src={videoComparison.original_url}
+              muted
+              playsinline
+              preload="auto"
+              on:loadedmetadata={() => seekPatchVideo(patchScrubFrame)}
+              on:loadeddata={() => {
+                patchVideoReady = true;
+                seekPatchVideo(patchScrubFrame);
+              }}
+              on:timeupdate={() => {
+                if (patchVideoPlaying && patchVideoEl) {
+                  patchScrubFrame = Math.max(
+                    0,
+                    Math.min(patchMaxFrame, Math.round(patchVideoEl.currentTime * patchVideoFps)),
+                  );
+                }
+              }}
+              on:ended={() => {
+                patchVideoPlaying = false;
+                commitPatchFrame(patchMaxFrame);
+              }}
+              on:emptied={() => {
+                patchVideoReady = false;
+                patchVideoPlaying = false;
+              }}
+            ></video>
+          {/if}
+          {#if currentOriginalRegion && !liveTilesShown && (!singleFrame || holdingOriginal || holdingToggle)}
             <img
               class="region-image"
               style={cropStyle(currentOriginalRegion.bounds, {
@@ -2476,6 +2646,52 @@
           </PaintBar>
         {/if}
         {@render patchView()}
+        {#if patchBar && selectedMedia?.kind === 'video'}
+          <div
+            class="video-hud patch-video-hud"
+            role="group"
+            aria-label="Video preview controls"
+            on:pointerdown|stopPropagation
+            on:wheel|stopPropagation
+          >
+            <VideoTransport
+              playing={patchVideoPlaying}
+              currentTime={patchScrubFrame / patchVideoFps}
+              duration={patchMaxFrame / patchVideoFps}
+              playbackRate={patchPlaybackRate}
+              label="video"
+              toggle={togglePatchVideoPlay}
+              seek={(seconds) => commitPatchFrame(Math.round(seconds * patchVideoFps))}
+              nextRate={nextPatchPlaybackRate}
+              step={patchMaxFrame > 0 ? (dir) => commitPatchFrame(patchScrubFrame + dir) : undefined}
+              frames={patchMaxFrame + 1}
+              frame={patchScrubFrame}
+              seekFrame={(index) => commitPatchFrame(index)}
+            />
+            <div class="zoom-hud" role="group" aria-label="Preview zoom">
+              <button
+                aria-label="Zoom out"
+                disabled={zoom <= minZoom}
+                on:click={() => setZoom(zoom / 1.25)}>−</button
+              >
+              <span title={`Dynamic maximum ${Math.round(maxZoom * 100)}%`}
+                >{Math.round(zoom * 100)}%</span
+              >
+              <button
+                aria-label="Zoom in"
+                disabled={zoom >= maxZoom}
+                on:click={() => setZoom(zoom * 1.25)}>+</button
+              >
+              <button class:active={Math.abs(zoom - 1) < 0.001} on:click={fitView}>Fit</button>
+              <button
+                class:active={Math.abs(zoom - actualPixelZoom) < 0.001}
+                title="One source pixel per screen pixel"
+                on:click={() => setZoom(actualPixelZoom)}>1:1</button
+              >
+              <BackgroundSwitch value={viewerBackground} set={setViewerBackground} />
+            </div>
+          </div>
+        {/if}
         {#if loading}<div class="pair-loading">
             <PreviewActivity media={selectedMedia} loading={loadingLabel} />
           </div>{/if}
@@ -2735,14 +2951,18 @@
   }
   .playback-note {
     position: absolute;
-    top: 48px;
-    left: 12px;
-    right: 12px;
     z-index: 8;
-    pointer-events: none;
-    background: var(--overlay-pill-bg);
+    left: 16px;
+    bottom: 58px;
+    max-width: calc(100% - 32px);
+    margin: 0;
     padding: 6px 10px;
-    font-size: 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--preview-hud-bg);
+    color: var(--secondary);
+    font-size: calc(11px * var(--ui-scale));
+    pointer-events: none;
   }
   @keyframes playback-spin {
     to {
@@ -2837,9 +3057,12 @@
     font-size: calc(11px * var(--ui-scale));
     pointer-events: none;
   }
-  /* Above the Original's label chip at the same corner. */
+  /* Above the Original's label chip or the video transport bar at the bottom. */
   .canvas-well:has(:global(.divider-labels)) .comparison-note {
     bottom: calc(max(12px, var(--notice-room, 0px)) + 11px * var(--ui-scale) * 1.3 + 10px + 8px);
+  }
+  .canvas-well:has(:global(.video-hud)) .comparison-note {
+    bottom: 58px;
   }
   @keyframes tile-pulse {
     50% {

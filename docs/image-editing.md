@@ -63,12 +63,15 @@ encoder and the FLUX.2 autoencoder); it is the default family on 16–36 GB Macs
 Mage-Flow-Edit-Turbo is a four-step, 4B editor (MIT via Comfy-Org's repack and
 johnsor's Q6_K GGUF, with Qwen3-VL-4B-Instruct under Apache-2.0 for text and
 reference vision); it runs on the CPU on every computer and is chosen automatically only beside a
-card too small for Qwen and FLUX.2 klein when system memory holds it. The
+card too small for Qwen and FLUX.2 klein when system memory holds it. FLUX.3 Image
+Klein (5.6B, 16-step distilled editor, Qwen3-VL-4B-Instruct text encoder and FLUX.2
+autoencoder) is offered as an opt-in family under FLUX Kommunity License v1.0
+(`terms_acceptance_required: true`, never chosen automatically as a default). The
 bundled native runtime is stable-diffusion.cpp revision
-`3f8527a46c54ecf4cb4ed6003da8e8982283c73c`. Qwen and Mage-Flow bundles have four components
-(diffusion transformer, text encoder, vision projection, VAE); a FLUX.2 klein bundle
-has three, since it conditions on the encoded reference image instead of a vision
-projector. Every component has a pinned upstream revision, exact byte size and
+`f036d778c08c8dc7173adda072848cd89f22e47f`. Qwen and Mage-Flow bundles have four components
+(diffusion transformer, text encoder, vision projection, VAE); FLUX.2 klein and
+FLUX.3 Image Klein bundles have three, since they condition on the encoded reference
+image instead of a vision projector. Every component has a pinned upstream revision, exact byte size and
 SHA-256 digest.
 Downloads resume through LocalSR's existing downloader and are verified before
 installation and again before inference. Components are shared within each model
@@ -367,8 +370,9 @@ Upstream references:
 - https://github.com/microsoft/Mage
 - https://huggingface.co/Comfy-Org/Mage-Flow
 - https://huggingface.co/johnsor/Mage-Flow-Edit-Turbo-GGUF
-- https://github.com/leejet/stable-diffusion.cpp/blob/3f8527a46c54ecf4cb4ed6003da8e8982283c73c/docs/qwen_image_edit.md
-- https://github.com/leejet/stable-diffusion.cpp/blob/3f8527a46c54ecf4cb4ed6003da8e8982283c73c/docs/mage_flow.md
+- https://huggingface.co/black-forest-labs/flux-3-image-klein
+- https://huggingface.co/unsloth/flux-3-image-klein-GGUF
+- https://github.com/leejet/stable-diffusion.cpp/blob/f036d778c08c8dc7173adda072848cd89f22e47f/docs/models/flux3.md
 
 Automated tests use simulated memory profiles and small fixtures, not real
 weights. On real hardware FLUX.2 klein 4B Q4_0, Mage-Flow-Edit-Turbo Q6_K (CPU on Mac)

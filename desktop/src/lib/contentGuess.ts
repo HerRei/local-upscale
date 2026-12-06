@@ -1,0 +1,274 @@
+import type { AutopilotPlan, MediaItem, MediaKind } from './types';
+
+export type AutoContentKind = 'photo' | 'illustration' | 'film' | 'old_video';
+
+export interface ContentGuess {
+  content: AutoContentKind;
+  confidence: 'high' | 'medium' | 'default';
+  reason: string;
+}
+
+const OLD_VIDEO_NAME_RE =
+  /(?:^|[\s._\-/\\()])(vhs|s-?vhs|hi8|video8|minidv|betamax|camcorder|ntsc|pal|dvd|vob|interlaced|deinterlace|tv[-_ ]?rip|crt|composite|tape|dv[-_ ]?capture)(?:$|[\s._\-/\\()])/i;
+
+const FILM_NAME_RE =
+  /(?:^|[\s._\-/\\()])(8mm|super[-_ ]?8|16mm|35mm|65mm|70mm|kodak|portra|ultramax|ektar|tri[-_ ]?x|ilford|hp5|fp4|cinestill|fuji(?:color|film|chrome)?|velvia|provia|agfa|negative|film[-_ ]?scan|film[-_ ]?grain|celluloid|reel|telecine)(?:$|[\s._\-/\\()])/i;
+
+const ILLUSTRATION_NAME_RE =
+  /(?:^|[\s._\-/\\()])(anime|manga|cartoon|comic|cel|sprite|pixel[-_ ]?art|line[-_ ]?art|sketch|drawing|illustrat(?:ion|ed)|artwork|fan[-_ ]?art|chibi|toon|vector|clipart|concept[-_ ]?art|watercolor|gouache|storyboard|animation|animatic)(?:$|[\s._\-/\\()])/i;
+
+const SD_BROADCAST_SIZES = new Set([
+  '720x480',
+  '720x576',
+  '704x480',
+  '704x576',
+  '640x480',
+  '768x576',
+  '480x360',
+  '352x240',
+  '352x288',
+  '320x240',
+]);
+
+function nameAndParent(media: Pick<MediaItem, 'name' | 'path'>): string {
+  const parts = (media.path || '').split(/[\\/]/).filter(Boolean);
+  const parent = parts.length >= 2 ? parts[parts.length - 2] : '';
+  return parent ? `${parent} ${media.name}` : media.name;
+}
+
+/**
+ * Synchronous, zero-cost Content guess from file metadata, video scan flags,
+ * standard-definition broadcast dimensions, and filename/folder cues.
+ */
+export function guessContentFromMetadata(
+  media:
+    | Pick<MediaItem, 'name' | 'path' | 'kind' | 'width' | 'height' | 'fps' | 'field_order'>
+    | undefined,
+): ContentGuess {
+  if (!media) return { content: 'photo', confidence: 'default', reason: '' };
+
+  if (media.kind === 'video' && (media.field_order === 'tff' || media.field_order === 'bff')) {
+    return { content: 'old_video', confidence: 'high', reason: 'Interlaced video' };
+  }
+
+  const label = nameAndParent(media);
+
+  if (ILLUSTRATION_NAME_RE.test(label)) {
+    return { content: 'illustration', confidence: 'high', reason: 'Artwork or animation name' };
+  }
+  if (OLD_VIDEO_NAME_RE.test(label)) {
+    return { content: 'old_video', confidence: 'high', reason: 'Analog or broadcast video name' };
+  }
+  if (FILM_NAME_RE.test(label)) {
+    return { content: 'film', confidence: 'high', reason: 'Film stock or scan name' };
+  }
+
+  if (media.kind === 'video') {
+    if (media.fps >= 15.5 && media.fps <= 18.5) {
+      return { content: 'film', confidence: 'medium', reason: 'Classic film frame rate' };
+    }
+    if (media.width > 0 && media.height > 0) {
+      const dims = `${media.width}x${media.height}`;
+      if (SD_BROADCAST_SIZES.has(dims)) {
+        return { content: 'old_video', confidence: 'medium', reason: 'Standard-definition video' };
+      }
+    }
+  }
+
+  return { content: 'photo', confidence: 'default', reason: 'Default for camera media' };
+}
+
+/**
+ * Fast pixel-level Content heuristic over a downsampled RGBA thumbnail (typically 64×64).
+ * Deliberately conservative so normal camera photos stay `photo`, while flat-shaded
+ * illustrations/anime/screenshots with crisp edges classify as `illustration` and
+ * grainy monochrome/sepia scans classify as `film`.
+ */
+export function guessContentFromPixels(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  _mediaKind: MediaKind = 'image',
+): ContentGuess | null {
+  if (width < 8 || height < 8 || rgba.length < width * height * 4) return null;
+
+  const totalPixels = width * height;
+  const binCounts = new Uint32Array(4096); // 4-bit per channel (16×16×16)
+  let flatPairs = 0;
+  let strongEdgePairs = 0;
+  let totalPairs = 0;
+
+  let satSum = 0;
+  let midtoneLapSum = 0;
+  let midtoneCount = 0;
+  let shadowLapSum = 0;
+  let shadowCount = 0;
+
+  const luma = new Float32Array(totalPixels);
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      const p = idx * 4;
+      const r = rgba[p];
+      const g = rgba[p + 1];
+      const b = rgba[p + 2];
+
+      const bin = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+      binCounts[bin] += 1;
+
+      const maxC = r > g ? (r > b ? r : b) : g > b ? g : b;
+      const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
+      satSum += maxC > 0 ? (maxC - minC) / maxC : 0;
+      luma[idx] = 0.299 * r + 0.587 * g + 0.114 * b;
+
+      if (x + 1 < width) {
+        const q = (idx + 1) * 4;
+        const d = Math.max(
+          Math.abs(r - rgba[q]),
+          Math.abs(g - rgba[q + 1]),
+          Math.abs(b - rgba[q + 2]),
+        );
+        if (d <= 4) flatPairs += 1;
+        if (d >= 28) strongEdgePairs += 1;
+        totalPairs += 1;
+      }
+      if (y + 1 < height) {
+        const q = (idx + width) * 4;
+        const d = Math.max(
+          Math.abs(r - rgba[q]),
+          Math.abs(g - rgba[q + 1]),
+          Math.abs(b - rgba[q + 2]),
+        );
+        if (d <= 4) flatPairs += 1;
+        if (d >= 28) strongEdgePairs += 1;
+        totalPairs += 1;
+      }
+    }
+  }
+
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      const idx = y * width + x;
+      const c = luma[idx];
+      const lap = Math.abs(
+        4 * c - luma[idx - 1] - luma[idx + 1] - luma[idx - width] - luma[idx + width],
+      );
+      if (c >= 55 && c <= 200) {
+        midtoneLapSum += lap;
+        midtoneCount += 1;
+      } else if (c < 55) {
+        shadowLapSum += lap;
+        shadowCount += 1;
+      }
+    }
+  }
+
+  let uniqueBins = 0;
+  const topBins: number[] = [];
+  for (let i = 0; i < 4096; i++) {
+    const count = binCounts[i];
+    if (count > 0) {
+      uniqueBins += 1;
+      if (topBins.length < 8) {
+        topBins.push(count);
+        topBins.sort((a, b) => b - a);
+      } else if (count > topBins[7]) {
+        topBins[7] = count;
+        topBins.sort((a, b) => b - a);
+      }
+    }
+  }
+  const top8Sum = topBins.reduce((sum, count) => sum + count, 0);
+  const top8Coverage = top8Sum / totalPixels;
+  const flatRatio = totalPairs > 0 ? flatPairs / totalPairs : 0;
+  const edgeRatio = totalPairs > 0 ? strongEdgePairs / totalPairs : 0;
+  const meanSat = satSum / totalPixels;
+
+  // Flat-shaded artwork, anime, cartoons, comics: high flat fills + clean ink/color boundaries.
+  if (
+    (flatRatio >= 0.62 && edgeRatio >= 0.05 && top8Coverage >= 0.52) ||
+    (flatRatio >= 0.72 && edgeRatio >= 0.035 && uniqueBins <= 64)
+  ) {
+    return {
+      content: 'illustration',
+      confidence: 'medium',
+      reason: 'Flat colour regions and crisp lines',
+    };
+  }
+
+  // Monochrome/sepia film scans with fine midtone-peaked grain texture.
+  const midtoneLap = midtoneCount > 0 ? midtoneLapSum / midtoneCount : 0;
+  const shadowLap = shadowCount > 0 ? shadowLapSum / shadowCount : 0;
+  if (
+    meanSat < 0.08 &&
+    midtoneCount >= totalPixels * 0.25 &&
+    midtoneLap >= 9.0 &&
+    (shadowCount < 16 || midtoneLap >= shadowLap * 1.1) &&
+    flatRatio < 0.35
+  ) {
+    return {
+      content: 'film',
+      confidence: 'medium',
+      reason: 'Monochrome midtone grain texture',
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Analyze an already-loaded preview data URL in the browser using an offscreen
+ * 64×64 canvas. Safe no-op in SSR/jsdom/headless environments without canvas 2D.
+ */
+export async function guessContentFromPreviewUrl(
+  previewUrl: string,
+  mediaKind: MediaKind = 'image',
+): Promise<ContentGuess | null> {
+  if (!previewUrl || typeof document === 'undefined' || typeof Image === 'undefined') {
+    return null;
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const w = Math.max(8, Math.min(64, img.naturalWidth || 64));
+        const h = Math.max(8, Math.min(64, img.naturalHeight || 64));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        const data = ctx.getImageData(0, 0, w, h).data;
+        resolve(guessContentFromPixels(data, w, h, mediaKind));
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = previewUrl;
+  });
+}
+
+const VALID_CONTENTS = new Set<AutoContentKind>(['photo', 'illustration', 'film', 'old_video']);
+
+/** Extract a confirmed Content domain from an Autopilot diagnosis plan when available. */
+export function contentFromAutopilot(
+  plan: AutopilotPlan | null | undefined,
+  mediaId: string | undefined,
+): AutoContentKind | null {
+  if (!plan || !mediaId || plan.media_id !== mediaId) return null;
+  const fromChange = plan.change?.content as AutoContentKind | undefined;
+  if (fromChange && VALID_CONTENTS.has(fromChange)) return fromChange;
+  const contentFinding = plan.findings?.find((finding) => finding.defect === 'content');
+  const fromEvidence = contentFinding?.evidence?.kind;
+  if (typeof fromEvidence === 'string' && VALID_CONTENTS.has(fromEvidence as AutoContentKind)) {
+    return fromEvidence as AutoContentKind;
+  }
+  return null;
+}

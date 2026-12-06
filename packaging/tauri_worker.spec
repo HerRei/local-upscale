@@ -196,6 +196,8 @@ hiddenimports = sorted(
             "diffusers.models.autoencoders.autoencoder_kl",
             "diffusers.models.transformers.transformer_kandinsky",
             "gguf",
+            "localsr.core.diagnosis",
+            "localsr.core.diagnosis_measures",
             "localsr.image_models.kandinsky_sr",
             "PIL._tkinter_finder",
             "av",

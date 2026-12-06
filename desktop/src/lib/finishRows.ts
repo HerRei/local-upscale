@@ -47,6 +47,7 @@ export interface FinishRow {
   id: FinishStep;
   label: string;
   title: string;
+  tip?: string;
   tag: '' | 'Labs';
   /** The value is one of these stops (Dehalo, Natural sharpen). */
   choice?: RowChoice;
@@ -60,6 +61,7 @@ export interface FinishRow {
 interface FinishCopy {
   label: string;
   title: string;
+  tip: string;
   tag: '' | 'Labs';
 }
 
@@ -69,26 +71,38 @@ function finishCopy(step: FinishStep, media: 'image' | 'video'): FinishCopy {
       return {
         label: 'Faces',
         title: 'Restores small or soft faces.',
+        tip: 'Restores small or soft faces at the final size, where a restored face can look different from the real person. Check the result.',
         tag: 'Labs',
       };
     case 'text':
       return {
         label: 'Text',
         title: 'Keeps lettering readable when the photo is enlarged.',
+        tip: 'Finds lines of lettering and rebuilds them from the original photo instead of letting the upscaler redraw them, which needs an enlargement. Downloads 4.7 MB once.',
         tag: 'Labs',
       };
     case 'dehalo':
       return {
         label: 'Dehalo',
         title: 'Removes the bright and dark rims beside edges.',
+        tip: 'Removes the bright and dark rims beside sharp edges that over-sharpened photos or some upscalers leave behind.',
         tag: '',
       };
     case 'sharpen':
-      return { label: 'Natural sharpen', title: 'Crisper edges without rims.', tag: '' };
+      return {
+        label: 'Natural sharpen',
+        title: 'Crisper edges without rims.',
+        tip: 'Makes edges crisper at the final size without bright rims and leaves flat noise alone, where Light or Medium is plenty after an upscaler.',
+        tag: '',
+      };
     case 'grain':
       return {
         label: 'Film grain',
         title: `Adds grain to the finished ${media === 'video' ? 'video' : 'picture'}.`,
+        tip:
+          media === 'video'
+            ? 'Adds film grain at the final size to hide overly smooth areas, which makes video files much larger at high amounts.'
+            : 'Adds film grain at the final size, which hides the smooth look left by strong denoising.',
         tag: '',
       };
   }
@@ -149,6 +163,7 @@ export function finishRows(
         id,
         label: copy.label,
         title: copy.title,
+        tip: copy.tip,
         tag: copy.tag,
         ...(id === DEHALO_STEP
           ? {
@@ -396,13 +411,13 @@ export function splitFinishRows<T extends Pick<FinishRow, 'id'>>(
 
 const TIP_SENTENCES: Record<FinishStep, (thing: string) => string> = {
   faces: () =>
-    'Faces restores small or soft faces; a restored face can look different from the person, so check it.',
+    'Faces restores small or soft faces, and a restored face can look different from the person, so check it.',
   text: () =>
-    'Text keeps lettering readable: it finds the lines of text and makes them again from the photo instead of letting the upscaler redraw them. It does nothing at Same size, and the first use downloads 4.7 MB.',
+    'Text keeps lettering readable by finding lines of text and rebuilding them from the photo instead of letting the upscaler redraw them. It does nothing at Same size, and first use downloads 4.7 MB.',
   dehalo: () =>
     'Dehalo removes the bright and dark rims beside edges that over-sharpened photos and some upscalers leave.',
   sharpen: () =>
-    'Natural sharpen makes edges crisper without rims and leaves noise alone; an upscaler already sharpens, so use less after one.',
+    'Natural sharpen makes edges crisper without rims and leaves noise alone. An upscaler already sharpens, so use less after one.',
   grain: () => 'Film grain adds grain, which hides the smooth look of a strong noise fix.',
 };
 

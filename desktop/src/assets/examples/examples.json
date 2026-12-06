@@ -1020,6 +1020,23 @@
     "view": "detail",
     "before": "photo-upscale-x4-before.webp",
     "after": "kandinsky-imagesr-2-q8-after.webp",
+    "variants": [
+      {
+        "label": "Faithful",
+        "after": "kandinsky-imagesr-2-q8-faithful-after.webp",
+        "settings": "4\u00d7 \u00b7 Kandinsky ImageSR 2.0 Q8 \u00b7 Creativity Faithful"
+      },
+      {
+        "label": "Balanced",
+        "after": "kandinsky-imagesr-2-q8-after.webp",
+        "settings": "4\u00d7 \u00b7 Kandinsky ImageSR 2.0 Q8 \u00b7 Creativity Balanced"
+      },
+      {
+        "label": "Creative",
+        "after": "kandinsky-imagesr-2-q8-creative-after.webp",
+        "settings": "4\u00d7 \u00b7 Kandinsky ImageSR 2.0 Q8 \u00b7 Creativity Creative"
+      }
+    ],
     "width": 624,
     "height": 390,
     "crop": {

@@ -52,7 +52,11 @@
   import { mediaInRun, queueRunSince } from './lib/queueRun';
   import { isSaving } from './lib/rowRun';
   import EnhancePanel from './EnhancePanel.svelte';
-  import type { EnhancePanelActions, EnhancePanelView, PatchStepId } from './lib/enhancePanel';
+  import type {
+    EnhancePanelActions,
+    EnhancePanelView,
+    PatchStepId,
+  } from './lib/enhancePanel';
   import FileName from './FileName.svelte';
   import FFmpegNotice from './FFmpegNotice.svelte';
   import { exportNeedsExternalFFmpeg, probeNeedsExternalFFmpeg, systemCodecs } from './lib/ffmpeg';
@@ -114,6 +118,7 @@
     CREATIVITY_PARAM,
     creativityOf,
     enhancesAtSameSize,
+    listedPhotoModels,
     photoModelUnavailable,
   } from './lib/photoBundles';
   import {
@@ -203,16 +208,25 @@
   } from './lib/jobSteps';
   import { formatBytes, formatDuration, formatVideoClock } from './lib/format';
   import { plainEngineError, recommendedEngineOffer } from './lib/engines';
-  import { videoAvailability } from './lib/videoEngines';
+  import {
+    choosePhotoBundleForPreset,
+    chooseVideoBundleForPreset,
+  } from './lib/hardwarePreset';
+  import {
+    contentFromAutopilot,
+    guessContentFromMetadata,
+    guessContentFromPreviewUrl,
+  } from './lib/contentGuess';
+  import { videoAvailability, videoModelsForJob } from './lib/videoEngines';
   import { buildStartInput } from './lib/startInput';
   import { createEditEstimate, createStartEstimate } from './lib/startEstimate';
   import { patchPlanEntries, patchRequestKey } from './lib/previewPatch';
   import {
     carriesOn,
+    describeChange,
     runUse,
     strongestPlace,
     suggestedEntries,
-    suggestionChangeText,
   } from './lib/autopilot';
   import { demoSnapshot } from './lib/demo';
   import { modal } from './lib/modal';
@@ -1004,6 +1018,7 @@
             settings.content,
             settings.preset_pins,
             'upscale',
+            presetDevice,
           )
     : selectedModel;
   $: sizeMaxScale = sizeUpscaler?.native_scale ?? 4;
@@ -1213,6 +1228,9 @@
   $: mediaMatchesTask = selectedMedia
     ? (settings.task === 'video') === (selectedMedia.kind === 'video')
     : false;
+  $: if (!booting && !handlingLaunchIntents && !settingsLocked && selectedMedia && !mediaMatchesTask) {
+    ensureTaskMatchesSelection();
+  }
   $: inflightMediaIds = new Set(
     snapshot.jobs
       .filter((job) => ['queued', 'starting', 'running', 'cancelling'].includes(job.status))
@@ -1737,6 +1755,20 @@
     selectedMedia?.kind === 'video' && (selectedMedia.id !== activeJobMediaId || videoChoice.pinned)
       ? (videoResult?.output_path ?? '')
       : '';
+  $: stabilisedVideoResult = Boolean(
+    completedVideoOutput &&
+      (videoResult?.stages?.some((stage) => stage.kind === 'stabilise') ||
+        videoResult?.ui?.fixes?.includes('stabilise')),
+  );
+  $: videoPatchMotionNote =
+    selectedMedia?.kind === 'video' &&
+    patchActive &&
+    !usingTemporalVideo &&
+    Boolean(settings.step_stages?.some((stage) => stage.step === 'stabilise'))
+      ? 'Stabilise crops moving edges in Preview section and full video exports.'
+      : stabilisedVideoResult && !patchActive
+        ? 'Stabilise crops moving edges, so open Compare for side-by-side video views.'
+        : '';
   $: videoResultId = completedVideoOutput ? videoChoice.showing : '';
   $: outputDimensions = selectedMedia
     ? settings.task === 'edit'
@@ -1764,6 +1796,7 @@
         settings.content,
         settings.preset_pins,
         videoTask,
+        presetDevice,
       )
     : undefined;
   $: bestModel = settings.task
@@ -1774,15 +1807,16 @@
         settings.content,
         settings.preset_pins,
         videoTask,
+        presetDevice,
       )
     : undefined;
-  $: quickDownload = presetDownload('quick', snapshot, settings);
-  $: bestDownload = presetDownload('best', snapshot, settings);
+  $: quickDownload = presetDownload('quick', snapshot, settings, presetDevice);
+  $: bestDownload = presetDownload('best', snapshot, settings, presetDevice);
   // Settings saved before the model library exist without a quality; infer it
   // from the selection so Quick/Best light up correctly after an update.
   $: activeQuality = ((): Quality => {
-    if (usingTemporalVideo) return 'custom';
     if (settings.quality) return settings.quality;
+    if (usingTemporalVideo) return 'custom';
     if (settings.selected_model_id === '__custom__') return 'custom';
     if (settings.fix_stages.length) return 'custom';
     if (bestModel && settings.selected_model_id === bestModel.model_id) return 'best';
@@ -1804,7 +1838,7 @@
     });
   }
   $: plan = $planState.stages;
-  $: pickedChanges = changedPicks(snapshot, settings, plan, sessionPicks);
+  $: pickedChanges = changedPicks(snapshot, settings, plan, sessionPicks, presetDevice);
   // The run time on the cost line: asked for what Start would process, never while a job
   // runs (the host reads every measured run from the queue database to answer).
   const startEstimate = createStartEstimate();
@@ -1936,6 +1970,7 @@
   $: activeDevice = snapshot.capabilities.devices.find(
     (device) => device.id === settings.device_id,
   );
+  $: presetDevice = (settings.hardware_aware_presets ?? true) ? activeDevice : undefined;
   // A finished job keeps its own message while its result is selected.
   $: idleSummary =
     selectedMedia &&
@@ -2160,6 +2195,9 @@
       try {
         snapshot = await api.bootstrap();
         normalizeLoadedSettings();
+        if (snapshot.settings.task && snapshot.settings.task !== 'video') {
+          lastImageTask = snapshot.settings.task;
+        }
         ensureEditSpeed();
         setupAppearance = snapshot.settings.appearance ?? 'dark';
         setupColourBlind = snapshot.settings.colour_blind_palette ?? false;
@@ -2772,12 +2810,17 @@
   function suggestionHolds(selection: FixStageSelection): boolean {
     const applied = snapshot.runtime.autopilot?.applied;
     const photo = snapshot.media.find((media) => media.selected);
-    return Boolean(
-      applied &&
-      photo &&
-      applied.media_id === photo.id &&
-      applied.fields.fix === selection.fix &&
-      applied.fields.model_id === selection.model_id,
+    if (!applied || !photo || applied.media_id !== photo.id) return false;
+    if (applied.fields.fix === selection.fix && applied.fields.model_id === selection.model_id) {
+      return true;
+    }
+    const fixes = Array.isArray(applied.fields.fixes) ? applied.fields.fixes : [];
+    return fixes.some(
+      (entry) =>
+        entry &&
+        typeof entry === 'object' &&
+        (entry as Record<string, unknown>).fix === selection.fix &&
+        (entry as Record<string, unknown>).model_id === selection.model_id,
     );
   }
 
@@ -2829,7 +2872,7 @@
       chosen.add(selection.fix);
       return {
         ...selection,
-        model_id: chooseFixModel(snapshot, selection.fix, quality, pins)?.model_id ?? '',
+        model_id: chooseFixModel(snapshot, selection.fix, quality, pins, presetDevice)?.model_id ?? '',
       };
     });
     const patchSettings: Partial<UiSettings> = {
@@ -2866,7 +2909,15 @@
     } else {
       const primary = keepPrimary
         ? undefined
-        : choosePresetModel(snapshot, task, quality, current.content, pins, currentVideoTask);
+        : choosePresetModel(
+            snapshot,
+            task,
+            quality,
+            current.content,
+            pins,
+            currentVideoTask,
+            presetDevice,
+          );
       if (primary) {
         patchSettings.selected_model_id = primary.model_id;
         // Quick and Best are frame-by-frame recipes; a saved SeedVR2 or FlashVSR
@@ -2888,7 +2939,137 @@
     termsAccepted = {};
   }
 
+  let manualContentByMediaId = new Set<string>();
+  let contentAutoByMediaId = new Map<string, { content: UiSettings['content']; reason: string }>();
+  let lastAutoContentKey = '';
+  let lastPixelContentKey = '';
+
+  function applyAutoContent(
+    mediaId: string,
+    guessed: UiSettings['content'],
+    reason: string,
+  ): void {
+    if (manualContentByMediaId.has(mediaId)) return;
+    if (selectedMedia?.id !== mediaId) return;
+    if (settingsLocked || !settings.task || settings.task === 'edit') return;
+    const nextMap = new Map(contentAutoByMediaId);
+    nextMap.set(mediaId, { content: guessed, reason });
+    contentAutoByMediaId = nextMap;
+    if (settings.content !== guessed) {
+      sessionPicks = clearedOn(sessionPicks, { type: 'content' });
+      resolveRecipe(
+        { content: guessed, quality: activeQuality },
+        { keepScale: true, keepVideoEngine: true },
+      );
+    }
+  }
+
+  $: contentAutoEntry = selectedMedia ? contentAutoByMediaId.get(selectedMedia.id) : undefined;
+  $: contentAuto = Boolean(
+    (settings.auto_detect_content ?? true) &&
+      selectedMedia &&
+      !manualContentByMediaId.has(selectedMedia.id) &&
+      contentAutoEntry &&
+      contentAutoEntry.content === settings.content,
+  );
+  $: contentAutoReason = contentAuto ? (contentAutoEntry?.reason ?? '') : '';
+
+  // Automatically guess Content whenever a new media item opens, its metadata
+  // arrives, or Autopilot reports a detected domain (never overriding manual picks).
+  $: if (
+    !booting &&
+    (settings.auto_detect_content ?? true) &&
+    selectedMedia &&
+    !settingsLocked &&
+    settings.task &&
+    settings.task !== 'edit' &&
+    !manualContentByMediaId.has(selectedMedia.id)
+  ) {
+    const apContent = contentFromAutopilot(snapshot.runtime.autopilot, selectedMedia.id);
+    const key = [
+      selectedMedia.id,
+      selectedMedia.probe_status,
+      selectedMedia.width,
+      selectedMedia.height,
+      selectedMedia.fps,
+      selectedMedia.field_order ?? '',
+      apContent ?? '',
+    ].join('|');
+    if (key !== lastAutoContentKey) {
+      lastAutoContentKey = key;
+      if (apContent) {
+        applyAutoContent(selectedMedia.id, apContent, 'Detected by Suggest');
+      } else {
+        const meta = guessContentFromMetadata(selectedMedia);
+        applyAutoContent(selectedMedia.id, meta.content, meta.reason);
+        if (meta.confidence === 'default' && selectedMedia.preview_data_url) {
+          const pxKey = `${selectedMedia.id}|${selectedMedia.preview_data_url.slice(0, 96)}`;
+          if (pxKey !== lastPixelContentKey) {
+            lastPixelContentKey = pxKey;
+            const targetId = selectedMedia.id;
+            const targetKind = selectedMedia.kind;
+            void guessContentFromPreviewUrl(selectedMedia.preview_data_url, targetKind).then(
+              (pixelGuess) => {
+                if (!pixelGuess || manualContentByMediaId.has(targetId)) return;
+                if (selectedMedia?.id !== targetId) return;
+                applyAutoContent(targetId, pixelGuess.content, pixelGuess.reason);
+              },
+            );
+          }
+        }
+      }
+    }
+  }
+
+  let autoDiagnosedMediaIds = new Set<string>();
+  $: if (
+    !booting &&
+    selectedMedia &&
+    selectedMedia.probe_status === 'ready' &&
+    !settingsLocked &&
+    settings.suggestions &&
+    settings.auto_recipe_on_open &&
+    settings.task &&
+    settings.task !== 'edit' &&
+    snapshot.engine?.features.includes('diagnosis') &&
+    !autoDiagnosedMediaIds.has(selectedMedia.id) &&
+    snapshot.runtime.autopilot?.media_id !== selectedMedia.id
+  ) {
+    autoDiagnosedMediaIds.add(selectedMedia.id);
+    void api
+      .requestDiagnosis(selectedMedia.id)
+      .catch((error) => console.debug('Auto recipe on open skipped', error));
+  }
+
+  let knownCompletedJobIds = new Set<string>();
+  let completedJobsPrimed = false;
+  $: if (!booting) {
+    const completed = snapshot.jobs.filter(
+      (job) => job.status === 'completed' && Boolean(job.output_path),
+    );
+    if (!completedJobsPrimed) {
+      for (const job of completed) knownCompletedJobIds.add(job.id);
+      completedJobsPrimed = true;
+    } else {
+      for (const job of completed) {
+        if (!knownCompletedJobIds.has(job.id)) {
+          knownCompletedJobIds.add(job.id);
+          if (settings.open_output_on_finish && api.isTauri()) {
+            void api
+              .revealResult(job.output_path)
+              .catch((error) => console.debug('Could not reveal finished output', error));
+          }
+        }
+      }
+    }
+  }
+
   function setContent(content: UiSettings['content']): void {
+    if (selectedMedia) {
+      const nextManual = new Set(manualContentByMediaId);
+      nextManual.add(selectedMedia.id);
+      manualContentByMediaId = nextManual;
+    }
     if (settings.content === content) return;
     // The upscaler pick was for the other content's slot.
     sessionPicks = clearedOn(sessionPicks, { type: 'content' });
@@ -2965,6 +3146,7 @@
       settings.content,
       settings.preset_pins,
       videoTask,
+      presetDevice,
     );
     sessionPicks =
       preset?.model_id === model.model_id
@@ -2991,7 +3173,7 @@
       });
       return;
     }
-    const preset = chooseFixModel(snapshot, fix, quality, settings.preset_pins);
+    const preset = chooseFixModel(snapshot, fix, quality, settings.preset_pins, presetDevice);
     sessionPicks =
       preset?.model_id === model.model_id
         ? withoutPick(sessionPicks, fix)
@@ -3018,7 +3200,7 @@
     }
     let picks = NO_PICKS;
     for (const stage of applied.fix_stages) {
-      const preset = chooseFixModel(snapshot, stage.fix, quality, applied.preset_pins);
+      const preset = chooseFixModel(snapshot, stage.fix, quality, applied.preset_pins, presetDevice);
       if (stage.model_id && preset?.model_id !== stage.model_id) {
         picks = withPick(picks, stage.fix, stage.model_id);
       }
@@ -3031,6 +3213,7 @@
         applied.content,
         applied.preset_pins,
         applied.video_task === 'denoise' ? 'denoise' : 'upscale',
+        presetDevice,
       );
       if (preset && preset.model_id !== applied.selected_model_id) {
         picks = withPick(picks, 'upscaler', applied.selected_model_id);
@@ -3627,7 +3810,7 @@
   function ensureTaskMatchesSelection(): void {
     if (!selectedMedia) return;
     if (selectedMedia.kind === 'video' && settings.task !== 'video') {
-      if (settings.task === 'upscale' || settings.task === 'denoise') lastImageTask = settings.task;
+      if (settings.task) lastImageTask = settings.task;
       setTask('video');
     } else if (selectedMedia.kind === 'image' && (settings.task === 'video' || !settings.task)) {
       setTask(lastImageTask);
@@ -3637,7 +3820,7 @@
   async function selectQueueMedia(id: string, restoreLive = true): Promise<void> {
     if (restoreLive && id === activeJobMediaId && pairChoices[id]?.pinned)
       pairChoices = without(pairChoices, id);
-    if (settings.task === 'upscale' || settings.task === 'denoise') lastImageTask = settings.task;
+    if (settings.task && settings.task !== 'video') lastImageTask = settings.task;
     try {
       await api.selectMedia(id);
     } catch (error) {
@@ -3646,6 +3829,7 @@
     }
     await refresh();
     ensureTaskMatchesSelection();
+    if (restoreLive) mainTab = 'preview';
     page = 'preview';
   }
 
@@ -3760,6 +3944,7 @@
       showModal('Could not add dropped files', String(error));
       return;
     }
+    mainTab = 'preview';
     page = 'preview';
     await refresh();
     ensureTaskMatchesSelection();
@@ -3778,6 +3963,7 @@
       showModal('Could not add files', String(error));
       return;
     }
+    mainTab = 'preview';
     page = 'preview';
     await refresh();
     ensureTaskMatchesSelection();
@@ -3797,6 +3983,7 @@
       showModal('Could not add the folder', String(error));
       return;
     }
+    mainTab = 'preview';
     page = 'preview';
     await refresh();
     ensureTaskMatchesSelection();
@@ -3817,6 +4004,7 @@
       showModal('Could not open the image sequence', String(error));
       return;
     }
+    mainTab = 'preview';
     page = 'preview';
     await refresh();
     ensureTaskMatchesSelection();
@@ -4205,11 +4393,31 @@
     if (path) selectCustomModel(path);
   }
 
+  function availablePhotoBundlesForDevice(): CatalogVideoModel[] {
+    return listedPhotoModels(snapshot.catalog, 'upscale', snapshot.engine?.features ?? []).filter(
+      (bundle) =>
+        !photoModelUnavailable(bundle, snapshot.engine, snapshot.capabilities, settings.device_id),
+    );
+  }
+
+  function availableVideoBundlesForDevice(): CatalogVideoModel[] {
+    return videoModelsForJob(snapshot.catalog, 'video', 'upscale').filter(
+      (bundle) => !videoAvailable[bundle.model_id],
+    );
+  }
+
   function useVideoModelForJob(model: CatalogVideoModel | undefined): void {
     if (!model) return;
+    const presetKind: 'quick' | 'best' =
+      activeQuality === 'quick' || activeQuality === 'best' ? activeQuality : 'best';
+    const presetBundle = chooseVideoBundleForPreset(
+      availableVideoBundlesForDevice(),
+      presetKind,
+      presetDevice,
+    );
     updateSettings({
       selected_video_model_id: model.model_id,
-      quality: 'custom',
+      quality: presetBundle?.model_id === model.model_id ? presetKind : 'custom',
       output_scale: Math.min(4, Math.max(2, settings.output_scale)),
     });
     termsAccepted = {};
@@ -4219,16 +4427,70 @@
   /** Kandinsky ImageSR for this job: an upscale model of a photo, Same size included. */
   function usePhotoModelForJob(model: CatalogVideoModel | undefined): void {
     if (!model) return;
+    const presetKind: 'quick' | 'best' =
+      activeQuality === 'quick' || activeQuality === 'best' ? activeQuality : 'best';
+    const presetBundle = choosePhotoBundleForPreset(
+      availablePhotoBundlesForDevice(),
+      presetKind,
+      presetDevice,
+    );
     updateSettings({
       selected_model_id: model.model_id,
       task: 'upscale',
-      quality: 'custom',
+      quality: presetBundle?.model_id === model.model_id ? presetKind : 'custom',
       allow_unsafe_pickle_model: false,
       output_scale: restoring ? 1 : Math.min(4, Math.max(1, settings.output_scale)),
     });
     upscalerBeforeSameSize = '';
     termsAccepted = {};
     libraryOpen = false;
+  }
+
+  /** Switch Upscale Method between classical faithful/frame-by-frame and Redraw · AI / Video AI. */
+  function setUpscaleMethod(method: 'faithful' | 'generative'): void {
+    if (refusedWhileLocked() || !settings.task || settings.task === 'edit') return;
+    const targetQuality: 'quick' | 'best' =
+      activeQuality === 'quick' || activeQuality === 'best' ? activeQuality : 'best';
+    if (method === 'generative') {
+      if (settings.task === 'video') {
+        const bundle = chooseVideoBundleForPreset(
+          availableVideoBundlesForDevice(),
+          targetQuality,
+          presetDevice,
+        );
+        if (!bundle) return;
+        updateSettings({
+          video_task: 'upscale',
+          selected_video_model_id: bundle.model_id,
+          quality: targetQuality,
+          output_scale: Math.min(4, Math.max(2, settings.output_scale)),
+        });
+        termsAccepted = {};
+        return;
+      }
+      const bundle = choosePhotoBundleForPreset(
+        availablePhotoBundlesForDevice(),
+        targetQuality,
+        presetDevice,
+      );
+      if (!bundle) return;
+      updateSettings({
+        selected_model_id: bundle.model_id,
+        task: 'upscale',
+        quality: targetQuality,
+        allow_unsafe_pickle_model: false,
+        output_scale: restoring ? 1 : Math.min(4, Math.max(1, settings.output_scale)),
+      });
+      upscalerBeforeSameSize = '';
+      termsAccepted = {};
+      return;
+    }
+    // Switching back to Faithful (photo) or Per frame (video): restore the active Preset's classical model.
+    if (chosenPhotoModel && settings.output_scale === 1) {
+      setTask('denoise');
+    }
+    sessionPicks = clearedOn(sessionPicks, { type: 'quality' });
+    resolveRecipe({ quality: targetQuality }, { keepScale: true });
   }
 
   function selectPrimaryModel(modelId: string): void {
@@ -4281,13 +4543,11 @@
 
   function applyPreset(kind: 'quick' | 'best'): void {
     if (refusedWhileLocked()) return;
-    // Edit has its own Quick and Best (the Quality row), where the model offers them.
-    if (settings.task === 'edit' && editSpeedNow) {
-      updateSettings({ edit_speed: kind === 'quick' ? 'lightning' : 'full' });
-      return;
-    }
     if (settings.task === 'edit') {
-      showModal('No Quick or Best here', 'This edit model has no Quick or Best.');
+      showModal(
+        'No Quick or Best here',
+        'Edit has no Quick or Best presets. Use Lightning under the prompt when the model offers it.',
+      );
       return;
     }
     if (!settings.task) {
@@ -4296,11 +4556,47 @@
     }
     upscalerBeforeSameSize = '';
     lastAppliedRecipeId = '';
-    // Quick and Best never choose Kandinsky ImageSR: at its Same size they go to Same size's
-    // own task first, and the fixes stay ticked.
-    if (chosenPhotoModel && settings.output_scale === 1) setTask('denoise');
     // Every press, also on the pressed segment, forgets the picks.
     sessionPicks = clearedOn(sessionPicks, { type: 'quality' });
+    // In Video AI mode, Quick picks FlashVSR v1.1 and Best picks hardware-sized SeedVR2.
+    if (usingTemporalVideo) {
+      const bundle = chooseVideoBundleForPreset(
+        availableVideoBundlesForDevice(),
+        kind,
+        presetDevice,
+      );
+      updateSettings({
+        quality: kind,
+        ...(bundle ? { selected_video_model_id: bundle.model_id } : {}),
+      });
+      termsAccepted = {};
+      return;
+    }
+    // In Redraw · AI (Kandinsky) mode, keep Kandinsky (Q8 vs BF16 by hardware) and update all fix models.
+    if (chosenPhotoModel) {
+      const bundle = choosePhotoBundleForPreset(
+        availablePhotoBundlesForDevice(),
+        kind,
+        presetDevice,
+      );
+      const fix_stages = settings.fix_stages.map((selection) => {
+        if (suggestionHolds(selection)) return selection;
+        return {
+          ...selection,
+          model_id:
+            chooseFixModel(snapshot, selection.fix, kind, settings.preset_pins, presetDevice)
+              ?.model_id ?? '',
+        };
+      });
+      updateSettings({
+        quality: kind,
+        ...(bundle ? { selected_model_id: bundle.model_id } : {}),
+        fix_stages,
+        fixes: fix_stages.map((selection) => selection.fix),
+      });
+      termsAccepted = {};
+      return;
+    }
     // Keep the current size: Quick and Best choose the upscaler and every fix model.
     resolveRecipe({ quality: kind }, { keepScale: true });
   }
@@ -4422,6 +4718,7 @@
   // The preview patch (spec section 3). The pane owns where the frame is and reports moves;
   // here the plan and the settings turn into requests for the host, which decides whether to run.
   let patchRegions: Record<string, PatchRegion> = {};
+  let patchFrames: Record<string, number> = {};
   // Per slot: the last request's key and place, its pending timer, and the request itself.
   const patchKeys: Record<PatchSlot, string> = { a: '', b: '' };
   const patchPlaces: Record<PatchSlot, string> = { a: '', b: '' };
@@ -4457,7 +4754,7 @@
     if (
       patchSettleTimers[slot] &&
       patchWantedKey[slot] === patchAnsweredKey[slot] &&
-      (state === 'running' || state === 'stale' || state === 'failed')
+      (state === 'running' || state === 'ready' || state === 'stale' || state === 'failed')
     ) {
       clearTimeout(patchSettleTimers[slot]);
       patchSettleTimers[slot] = undefined;
@@ -4469,6 +4766,7 @@
     mediaId: string;
     slot: PatchSlot;
     region: PatchRegion;
+    frameIndex?: number;
     input: StartBatchInput;
     replace?: PatchReplace;
     alternative?: string;
@@ -4487,17 +4785,22 @@
   let suggestionUseRefused = 0;
   let patchSide: PatchSlot = 'a';
   const patchSeen = { pick: '', shown: false };
-  // The preview is a tool that is opened and left: it is window state, never saved, and it is
-  // not offered for a video (the player takes the still picture's place).
+  // The preview is a tool that is opened and left: it is window state, never saved. Offered for
+  // photos and for frame-by-frame videos (temporal video models use section clip preview instead).
   let patchOn = false;
   $: patchShown = patchOn;
   let patchSettling = false;
   $: patchAvailable =
     Boolean(snapshot.engine?.features.includes('patch_preview')) &&
-    (settings.task === 'upscale' || settings.task === 'denoise') &&
+    (settings.task === 'upscale' || settings.task === 'denoise' || settings.task === 'video') &&
     !patchSettling;
   // The file the patch is cut from.
-  $: patchMedia = patchAvailable && selectedMedia?.kind === 'image' ? selectedMedia : undefined;
+  $: patchMedia =
+    patchAvailable &&
+    (selectedMedia?.kind === 'image' ||
+      (selectedMedia?.kind === 'video' && settings.task === 'video'))
+      ? selectedMedia
+      : undefined;
   $: patchJobBusy =
     Boolean(snapshot.runtime.active_job_id) ||
     startingJob ||
@@ -4726,6 +5029,7 @@
       : '';
   })();
   $: patchRegion = patchMedia ? (patchRegions[patchMedia.id] ?? null) : null;
+  $: patchFrame = patchMedia?.kind === 'video' ? (patchFrames[patchMedia.id] ?? 0) : -1;
   $: patchActive =
     patchAvailable &&
     patchOn &&
@@ -4735,6 +5039,26 @@
     patchRegion !== null &&
     !paintingRepair &&
     $planState.status === 'ready';
+  $: patchEstimateSeconds = (() => {
+    if (!patchActive || !patchMedia || !patchRegion) return 0;
+    const full = $startSeconds;
+    if (full === null || !(full > 0)) return 0;
+    const areaRatio = Math.min(
+      1,
+      ((patchRegion.width + 64) * (patchRegion.height + 64)) /
+        Math.max(1, patchMedia.width * patchMedia.height),
+    );
+    if (patchMedia.kind === 'video') {
+      if (usingTemporalVideo) {
+        const totalFrames = Math.max(1, patchMedia.frame_count || 37);
+        const previewFrames = Math.min(totalFrames, 5);
+        return Math.max(1, full * (previewFrames / totalFrames) * Math.max(0.18, areaRatio));
+      }
+      const perFrame = full / Math.max(1, patchMedia.frame_count || 1);
+      return perFrame * Math.max(0.15, areaRatio);
+    }
+    return full * Math.max(0.15, areaRatio);
+  })();
   // A step's parameters while its slider moves (Low light): the patch follows them, nothing
   // is saved. A job that starts ends the draft.
   let stepDraft: { step: string; params: Record<string, unknown> } | null = null;
@@ -4808,6 +5132,7 @@
             mediaId: patchMedia.id,
             slot: 'a',
             region: patchRegion,
+            frameIndex: patchFrame,
             input: patchInput,
             repairRev: patchMedia.repair_rev ?? 0,
             removeRev: patchMedia.remove_rev ?? 0,
@@ -4825,6 +5150,7 @@
             mediaId: patchMedia.id,
             slot: 'b',
             region: patchRegion,
+            frameIndex: patchFrame,
             input: patchInput,
             ...(patchBPick ? { replace: patchBPick } : { alternative: suggestionPick!.planId }),
             repairRev: patchMedia.repair_rev ?? 0,
@@ -4937,12 +5263,25 @@
               patchAnswerB?.steps,
               suggestionPick.change,
               suggestionModelName,
+              (id) => {
+                const found = snapshot.catalog.models.find((entry) => entry.model_id === id);
+                return found ? displayName(found) : id;
+              },
             ),
-            useTitle: `Uses the suggestion: ${suggestionChangeText(
-              suggestionPick.change,
-              settings.fix_stages.some((stage) => stage.fix === suggestionPick?.change.fix),
-              suggestionModelName,
-            )}`,
+            useTitle: `Uses the suggestion: ${describeChange(suggestionPick.change, {
+              ticked: new Map(
+                settings.fix_stages.map((stage) => [
+                  stage.fix as string,
+                  { model_id: stage.model_id, strength: 1 },
+                ]),
+              ),
+              tickedSteps: new Set((settings.step_stages ?? []).map((stage) => stage.step)),
+              isVideo: selectedMedia?.kind === 'video' || settings.task === 'video',
+              modelName: (id) => {
+                const found = snapshot.catalog.models.find((entry) => entry.model_id === id);
+                return found ? displayName(found) : id;
+              },
+            })}`,
             keepTitle: 'Closes the comparison and changes nothing',
             error: patchCompareError,
             tip: 'Plan flips between your settings and the suggested ones; X flips too.',
@@ -4977,7 +5316,7 @@
     if (key === 'upscale') {
       document
         .querySelector<HTMLElement>(
-          'button[aria-label="Change the upscaler"], button[aria-label="Change the restore model"]',
+          '[data-upscale-library], button[aria-label="Change the upscaler"], button[aria-label="Change the restore model"]',
         )
         ?.focus();
       return;
@@ -4994,8 +5333,23 @@
 
   function openPatch(): void {
     if (patchOn) return;
+    if (sectionOn) sectionOn = false;
     patchOn = true;
     void queuePatchShown(true);
+  }
+
+  async function togglePatchPreview(): Promise<void> {
+    if (!patchAvailable || !patchMedia || patchJobBusy) return;
+    if (patchOn) {
+      closePatch();
+      return;
+    }
+    if (compactLayout || mainTab === 'compare') {
+      mainTab = 'preview';
+      page = 'preview';
+      await tick();
+    }
+    previewPane?.showPatch();
   }
 
   /** Ends the preview: both slots and their timers stop, a comparison and any error end. */
@@ -5190,6 +5544,7 @@
         mediaId: request.mediaId,
         slot,
         region: request.region,
+        frameIndex: request.frameIndex ?? null,
         input: request.input,
         replace: request.replace ?? null,
         alternative: request.alternative ?? null,
@@ -5284,12 +5639,12 @@
       return;
     }
     patchKeys[slot] = key;
-    const place = `${request.mediaId}|${request.region.x}|${request.region.y}`;
+    const place = `${request.mediaId}|${request.frameIndex ?? -1}|${request.region.x}|${request.region.y}`;
     if (patchTimers[slot]) clearTimeout(patchTimers[slot]);
     if (place !== patchPlaces[slot] || renewed) {
-      // A new file or position was already waited for by the pane; a new candidate is a click.
+      // Opening, deliberately moving the square, or seeking to a new video frame auto-updates immediately.
       patchPlaces[slot] = place;
-      sendPatch(request, false);
+      sendPatch(request, true);
     } else {
       patchTimers[slot] = setTimeout(() => sendPatch(request, false), 400);
     }
@@ -5703,7 +6058,11 @@
     cropGuide = fraction;
   }
 
-  function seeFixOnPhoto(fix: PatchStepId): void {
+  async function seeFixOnPhoto(fix: PatchStepId): Promise<void> {
+    if (mainTab === 'compare') {
+      mainTab = 'preview';
+      await tick();
+    }
     page = 'preview';
     previewPane?.showPatchStep(fix);
     // Only a preview that opened remembers the row (a refused one leaves nothing behind).
@@ -5753,6 +6112,8 @@
       await api.startJobs(input);
       editBatch = null;
       unpinResults(ids);
+      mainTab = 'preview';
+      page = 'preview';
       await refresh();
     } catch (error) {
       showModal('Could not start', String(error));
@@ -5821,6 +6182,7 @@
             : null;
       }
       unpinResults(ids);
+      mainTab = 'preview';
       page = 'preview';
       await refresh();
     } catch (error) {
@@ -6335,6 +6697,7 @@
         run: async () => {
           try {
             const approvedIds = await api.approveUntrustedLaunchRequest(requestId);
+            mainTab = 'preview';
             page = 'preview';
             await refresh();
             if (approvedIds.length) {
@@ -6344,6 +6707,7 @@
               } catch {
                 // The photos were added; the list shows them.
               }
+              ensureTaskMatchesSelection();
             } else {
               showModal(
                 'No photos were added',
@@ -6366,6 +6730,7 @@
       addedIds = intent.from_request_file
         ? await api.addRequestMedia(intent.files, intent.launch_id ?? undefined)
         : await api.addMedia(intent.files, false);
+      mainTab = 'preview';
       page = 'preview';
       await refresh();
     }
@@ -6748,7 +7113,8 @@
   async function exportBenchmark(): Promise<void> {
     try {
       if (await api.exportBenchmark()) {
-        modalMessage = 'Benchmark JSON exported. LocalSR never uploads benchmark data.';
+        modalMessage =
+          'Benchmark JSON exported. Results stay local unless you choose to upload anonymously.';
       }
     } catch (error) {
       modalMessage = `Could not export benchmark JSON: ${String(error)}`;
@@ -7035,6 +7401,7 @@
     updateRecipe,
     applyWorkflow,
     setContent,
+    setUpscaleMethod,
     radioGroupKeydown,
     toggleFix,
     checkPhoto: api.requestDiagnosis,
@@ -7043,8 +7410,14 @@
     undoSuggestion: api.undoSuggestion,
     previewSuggestion: (plan) => void previewSuggestion(plan),
     loadSpeeds: api.modelSpeeds,
+    enableSuggestions: async () => {
+      await setPreference('suggestions', true);
+      await refresh();
+    },
     pickFixModel,
     pickUpscaler,
+    pickPhotoModel: (model) => usePhotoModelForJob(model),
+    pickVideoModel: (model) => useVideoModelForJob(model),
     resetPicks,
     seeFixOnPhoto,
     previewStepParams,
@@ -7161,6 +7534,15 @@
     removeFacts,
     textFacts,
     areaFacts,
+    patchOffered: Boolean(
+      settings.task !== 'edit' && !shownView.singleFrame && patchAvailable && patchMedia,
+    ),
+    patchShown: patchOn,
+    patchBlocked: patchJobBusy,
+    patchEmpty: patchPlan.length === 0 && !suggestionPick,
+    contentAuto,
+    contentAutoReason,
+    compactLayout,
   };
 </script>
 
@@ -7176,6 +7558,9 @@
   class:status-extra={Boolean(hardwareNote || hardwareHint)}
   style={`--ui-scale:${settings.interface_scale / 100}`}
 >
+  {#if settings.appearance === 'christmas' && (settings.festive_snow ?? true)}
+    <div class="festive-snow" aria-hidden="true"></div>
+  {/if}
   <!-- Only narrow windows need a bar: it switches between the panes that no longer fit side by side. -->
   <header class="toolbar" data-tauri-drag-region>
     <nav class="compact-nav view-switch pane-tabs" aria-label="Workspace">
@@ -7185,6 +7570,32 @@
       <button class:active={page === 'preview'} on:click={() => (page = 'preview')}>Viewer</button>
       <button class:active={page === 'enhance'} on:click={() => (page = 'enhance')}>Enhance</button>
     </nav>
+    {#if compactLayout}
+      <button
+        type="button"
+        class="button icon-only top-settings-btn toolbar-settings-btn"
+        aria-label="Settings"
+        aria-keyshortcuts={detectPlatform() === 'macos' ? 'Meta+,' : 'Control+,'}
+        title={detectPlatform() === 'macos' ? 'Settings (⌘,)' : 'Settings (Ctrl+,)'}
+        on:click={() => openSettings('general')}
+      >
+        <svg
+          aria-hidden="true"
+          xmlns="http://www.w3.org/2000/svg"
+          width="15"
+          height="15"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          ><circle cx="12" cy="12" r="3" /><path
+            d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"
+          /></svg
+        >
+      </button>
+    {/if}
   </header>
 
   <UpdatePanel
@@ -7272,8 +7683,10 @@
       locked={settingsLocked}
       removeMedia={(id) =>
         attempt('Could not remove the item', async () => {
+          if (settings.task && settings.task !== 'video') lastImageTask = settings.task;
           await api.removeMedia(id);
           await refresh();
+          ensureTaskMatchesSelection();
         })}
       clearMedia={askClearMedia}
     />
@@ -7323,6 +7736,7 @@
           close={() => (mainTab = 'preview')}
           viewerBackground={snapshot.settings.viewer_background ?? 'checker'}
           setViewerBackground={(value) => void setPreference('viewer_background', value)}
+          useWebgl={snapshot.settings.video_compare_webgl ?? true}
           asTab
         >
           <svelte:fragment slot="tabs">{@render paneTabs()}</svelte:fragment>
@@ -7333,6 +7747,8 @@
           bind:liveFrame
           viewerBackground={snapshot.settings.viewer_background ?? 'checker'}
           setViewerBackground={(value) => void setPreference('viewer_background', value)}
+          holdToCompare={snapshot.settings.preview_hold_compare ?? true}
+          useWebgl={snapshot.settings.video_compare_webgl ?? true}
           editing={settings.task === 'edit'}
           processing={Boolean(
             activeJobMediaId &&
@@ -7425,12 +7841,13 @@
           referenceUnfinished={shownView.referenceUnfinished}
           videoFps={(completedVideoOutput && videoResult?.output_fps) || selectedMedia?.fps || 0}
           loadingLabel={pairLoadingLabel}
-          comparisonNote={comparisonNote || sequenceNote}
+          comparisonNote={comparisonNote || sequenceNote || videoPatchMotionNote}
           showLiveTiles={selectedMedia?.kind === 'video' ? !videoChoice.pinned : !choice.pinned}
           comparisonError={selectedComparisonError}
           {completedVideoOutput}
           slowResult={Boolean(completedVideoOutput) &&
             isSlowMotionResult(videoResult, selectedMedia)}
+          {stabilisedVideoResult}
           {videoResultId}
           compactHidden={page !== 'preview'}
           addFiles={() => void addFiles()}
@@ -7444,7 +7861,10 @@
           onSectionStop={() => void stopSection()}
           sectionEmpty={hasNothingToRun}
           sectionShown={sectionOn}
-          setSectionShown={(shown) => (sectionOn = shown)}
+          setSectionShown={(shown) => {
+            if (shown && patchOn) closePatch();
+            sectionOn = shown;
+          }}
           sectionMoved={(id, range) => (sectionRanges = { ...sectionRanges, [id]: range })}
           {patchAvailable}
           {patchShown}
@@ -7464,14 +7884,20 @@
           {keepA}
           {patchPlan}
           {patchDownloadSize}
+          {patchEstimateSeconds}
           patchEmptyReason={nothingToRunReason}
           {patchBackTo}
           patchBack={() => void backToPatchRow()}
           patchOpenEnhanceOffered={compactLayout}
           patchOpenEnhance={() => (page = 'enhance')}
           patchMoved={(mediaId, region) => (patchRegions = { ...patchRegions, [mediaId]: region })}
+          {patchFrame}
+          patchFrameChanged={(mediaId, frame) =>
+            (patchFrames = { ...patchFrames, [mediaId]: frame })}
           {updatePatch}
           downloadPatchModel={() => void downloadPatchModel()}
+          hidePatchToggle={!compactLayout}
+          hideSectionToggle={!compactLayout && usingTemporalVideo}
         />
       {/if}
     </div>
@@ -7681,6 +8107,44 @@
                 ? 'Cancel downloads'
                 : 'Cancel download'}</button
           >{/if}
+        {#if settings.task !== 'edit' && !shownView.singleFrame && patchAvailable && patchMedia}
+          <button
+            type="button"
+            class="button foot-preview-btn"
+            class:active={patchOn}
+            aria-pressed={patchOn}
+            disabled={patchJobBusy || (patchPlan.length === 0 && !suggestionPick && !patchOn)}
+            title={patchJobBusy
+              ? 'Available when the job finishes.'
+              : patchOn
+                ? 'Close the one-square preview (P or Esc)'
+                : patchPlan.length === 0 && !suggestionPick
+                  ? 'Choose a larger size or tick a tool first.'
+                  : selectedMedia?.kind === 'video'
+                    ? 'Drag or place one square on this video frame to preview the final output (P)'
+                    : 'Drag or place one square on this photo to preview the final output (P)'}
+            on:click={() => void togglePatchPreview()}
+          >
+            <svg
+              aria-hidden="true"
+              xmlns="http://www.w3.org/2000/svg"
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              ><rect x="4" y="4" width="16" height="16" rx="1" /><circle
+                cx="12"
+                cy="12"
+                r="3"
+              /></svg
+            >
+            <span>{patchOn ? 'Preview on' : 'Preview'}</span>
+          </button>
+        {/if}
         {#if scopeChoice}
           <button
             class="button start scope-one"
@@ -7782,6 +8246,7 @@
     rememberFix={rememberFixModel}
     forgetFix={forgetFixModel}
     {useEditModel}
+    setEditSpeed={(speed) => updateSettings({ edit_speed: speed })}
     pin={pinPreset}
     download={(model, accepted) => runDownload(model, accepted ?? false)}
     importFile={(model, accepted) => runDownload(model, accepted)}
@@ -7826,12 +8291,22 @@
 
 {#if settingsOpen}
   <SettingsSheet
+    {snapshot}
     settings={defaultSettings}
     capabilities={snapshot.capabilities}
     engines={snapshot.engines}
     section={settingsSection}
     focusTarget={settingsFocusTarget}
     {settingsLocked}
+    benchmarkRunning={benchmarkRunning}
+    benchmarkBusy={benchmarkSetup !== 'idle' || Boolean(snapshot.runtime.active_job_id)}
+    benchmarkBlockReason={benchmarkStartBlockReason}
+    {benchmarkError}
+    onRunBenchmark={runBenchmark}
+    onCancelBenchmark={() => void api.cancelJobs(false)}
+    onExportBenchmark={exportBenchmark}
+    onFetchBenchmarkLeaderboard={api.fetchBenchmarkLeaderboard}
+    onSubmitBenchmarkLeaderboard={api.submitBenchmarkLeaderboard}
     suggestionsAvailable={Boolean(snapshot.engine?.features.includes('diagnosis'))}
     defaultModelDirectory={snapshot.default_model_directory ?? ''}
     modelDirectoryMissing={Boolean(snapshot.model_directory_missing)}
@@ -8099,12 +8574,20 @@
               <span class="eyebrow">Benchmark v3</span>
               <h3 id="benchmark-title">CPU & GPU Benchmarks</h3>
             </div>
-            <span class="benchmark-private">100% local</span>
+            <span class="benchmark-private">Local until uploaded</span>
           </div>
           <p class="benchmark-intro">
             Measures every available processor side by side on your downloaded Quick and Best
-            Quality preset models. Each device’s output is checked against the CPU before its speed
-            counts.
+            Quality preset models, plus a built-in CPU cleanup pass. You can also run and compare
+            scores in{' '}
+            <button
+              type="button"
+              class="link-button"
+              on:click={() => {
+                closeModal();
+                openSettings('benchmark');
+              }}>Settings › Benchmark</button
+            >.
           </p>
 
           {#if benchmarkMissingPresets.length && benchmarkInstalledPresets.length}

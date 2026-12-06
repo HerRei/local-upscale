@@ -86,6 +86,11 @@ CUSTOM_EDIT_FAMILIES: dict[str, dict] = {
         "default_steps": 4,
         "cfg_scale": 1.0,
     },
+    "flux3-klein": {
+        "roles": ("diffusion", "text_encoder", "vae"),
+        "default_steps": 16,
+        "cfg_scale": 1.0,
+    },
     "mage-flow-edit-turbo": {
         "roles": ("diffusion", "text_encoder", "vision", "vae"),
         "default_steps": 4,
@@ -421,10 +426,14 @@ class EditProgress:
     # Log markers that start each phase after the first two.
     MARKERS = (
         (2, "loading tensors completed"),
+        (2, "VAE weights:"),
         (3, "encode_first_stage completed"),
         (4, "get_learned_condition completed"),
+        (4, "computing condition graph completed"),
+        (4, "sampling started:"),
         (5, "sampling completed"),
         (6, "decode_first_stage completed"),
+        (6, "computing vae decode graph completed"),
     )
 
     def __init__(self, steps: int, clock=time.monotonic):

@@ -9,6 +9,11 @@
   import { commonDuration, synchronizationDecision } from './lib/video-sync';
   import { moveHandle, setIn, setOut, type SectionRange } from './lib/videoSection';
   import {
+    createCompareWebglRenderer,
+    type CompareWebglRenderer,
+  } from './lib/compareVideoWebgl';
+  import type { CompareVideoSources } from './lib/types';
+  import {
     clampPan,
     comparisonGeometry,
     fitSize,
@@ -20,6 +25,8 @@
   export let originalSrc: string;
   // Empty before a job has a result: the source plays alone, without a divider.
   export let enhancedSrc: string;
+  /** Optional frame-paired single combined video for zero-drift Original/Enhanced playback. */
+  export let combined: CompareVideoSources | undefined = undefined;
   // Probed source size; the original's own frame size replaces it once loaded.
   export let sourceWidth = 0;
   export let sourceHeight = 0;
@@ -35,6 +42,8 @@
   export let keptSeconds = 0;
   export let viewerBackground: ViewerBackground = 'checker';
   export let setViewerBackground: (value: ViewerBackground) => void = () => {};
+  export let holdToCompare = true;
+  export let useWebgl = true;
 
   /**
    * The section the preview runs (seconds), drawn on the timeline. Playback loops inside it. The
@@ -60,6 +69,20 @@
   // which drives time and playback in both modes; `original` stays unset.
   let original: HTMLVideoElement | undefined;
   let enhanced: HTMLVideoElement;
+  let combinedAudio: HTMLAudioElement | undefined;
+  let combinedCanvasEl: HTMLCanvasElement | undefined;
+  let combinedGl: CompareWebglRenderer | null = null;
+  let combined2dCtx: CanvasRenderingContext2D | null = null;
+  let combinedGlFailed = false;
+  let combinedCanvasIs2d = false;
+  let combinedPainted = false;
+  let lastCombinedUrl = '';
+  let combinedFrameId: number | undefined;
+  let combinedRafId: number | undefined;
+  let combinedSeekFrameId: number | undefined;
+  let combinedSeekTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastCombinedFrame: number | null = null;
+  let lastCombinedTime = -1;
   let playing = false;
   let currentTime = 0;
   let duration = 0;
@@ -79,8 +102,11 @@
   let panX = 0;
   let panY = 0;
   let panning = false;
+  let panMoved = false;
   let comparing = false;
+  let holdingToggle = false;
   let panStart = { x: 0, y: 0, panX: 0, panY: 0 };
+  const HOLD_PAN_SLOP = 4;
 
   $: frame = {
     width: frameWidth || sourceWidth || 16,
@@ -89,6 +115,8 @@
   $: fitted = fitSize({ width: canvasWidth, height: canvasHeight }, frame);
   $: limits = zoomLimits(frame, fitted);
   $: actualPixelZoom = Math.max(limits.min, Math.min(limits.max, limits.actual));
+  $: panLimit = panBounds({ width: canvasWidth, height: canvasHeight }, fitted, zoom);
+  $: canPanViewport = panLimit.x > 0.5 || panLimit.y > 0.5;
   $: comparison = comparisonGeometry(
     { width: canvasWidth, height: canvasHeight },
     fitted,
@@ -97,6 +125,36 @@
     compare,
   );
   $: single = !enhancedSrc;
+  $: if (single) holdingToggle = false;
+  $: displayView = single
+    ? view
+    : holdingToggle
+      ? view === 'original'
+        ? 'enhanced'
+        : 'original'
+      : view;
+  $: useCombined = Boolean(
+    !single && combined && combined.video_url && combined.slots.length >= 2,
+  );
+  $: if ((combined?.video_url ?? '') !== lastCombinedUrl) {
+    lastCombinedUrl = combined?.video_url ?? '';
+    combinedGlFailed = false;
+    combinedPainted = false;
+    combinedAudioFallback = false;
+    lastAudioSyncAt = 0;
+    lastCombinedFrame = null;
+    lastCombinedTime = -1;
+  }
+  let combinedAudioFallback = false;
+  let lastAudioSyncAt = 0;
+  $: primaryCombinedAudioUrl = useCombined ? (combined?.slots[1]?.audio_url || '') : '';
+  $: combinedAudioUrl =
+    useCombined && primaryCombinedAudioUrl
+      ? combinedAudioFallback && enhancedSrc
+        ? enhancedSrc
+        : primaryCombinedAudioUrl
+      : '';
+  $: effectiveOriginalOffset = useCombined ? 0 : originalOffset;
   // Steps go by the result's frames. A kept part's length is kept_frames / fps when both
   // are known, so audio overhang in the container does not stretch the frame grid.
   $: keptDuration =
@@ -119,9 +177,9 @@
   $: frameIndex = Math.max(0, Math.min(frameCount - 1, Math.floor(currentTime * frameRate + 1e-6)));
   $: clip = single
     ? 0
-    : view === 'original'
+    : displayView === 'original'
       ? 100
-      : view === 'enhanced'
+      : displayView === 'enhanced'
         ? 0
         : comparison.imagePercent;
 
@@ -149,7 +207,8 @@
   }
 
   export function setZoom(next: number, clientX?: number, clientY?: number): void {
-    const bounded = Math.max(limits.min, Math.min(limits.max, next));
+    const raw = Math.max(limits.min, Math.min(limits.max, next));
+    const bounded = Math.abs(raw - 1) < 0.01 ? 1 : raw;
     if (bounded === zoom) return;
     if (bounded === 1 || !viewport) {
       zoom = bounded;
@@ -185,24 +244,16 @@
   }
 
   function wheel(event: WheelEvent): void {
+    if (event.deltaY === 0) return;
     event.preventDefault();
     setZoom(zoom * (event.deltaY < 0 ? 1.12 : 1 / 1.12), event.clientX, event.clientY);
   }
 
-  function nearComparison(event: PointerEvent): boolean {
-    if (single || view !== 'split') return false;
-    const bounds = viewport.getBoundingClientRect();
-    const y = event.clientY - bounds.top;
-    return (
-      y >= comparison.top &&
-      y <= comparison.bottom &&
-      Math.abs(event.clientX - bounds.left - comparison.x) <= 32
-    );
-  }
+  let dragBounds: { left: number; width: number } | null = null;
 
   /** A new divider position, held on the visible part of the frame. */
   function updateComparison(clientX: number): void {
-    const bounds = viewport.getBoundingClientRect();
+    const bounds = dragBounds ?? viewport.getBoundingClientRect();
     compare = comparisonGeometry(
       { width: canvasWidth, height: canvasHeight },
       fitted,
@@ -215,17 +266,30 @@
   function pointerDown(event: PointerEvent): void {
     if (event.button !== 0) return;
     const target = event.target instanceof Element ? event.target : null;
-    if (target?.closest('.compare-line') || nearComparison(event)) {
+    if (target?.closest('button, input, select, textarea')) return;
+    if (!single && view === 'split' && target?.closest('.compare-line')) {
+      const rect = viewport.getBoundingClientRect();
+      dragBounds = { left: rect.left, width: rect.width };
       comparing = true;
+      holdingToggle = false;
       updateComparison(event.clientX);
-    } else {
-      const bounds = currentPanBounds();
-      if (bounds.x <= 0 && bounds.y <= 0) return;
+      viewport.setPointerCapture?.(event.pointerId);
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    const bounds = currentPanBounds();
+    const canPan = bounds.x > 0 || bounds.y > 0;
+    if (holdToCompare && !single) holdingToggle = true;
+    if (canPan) {
       panning = true;
+      panMoved = false;
       panStart = { x: event.clientX, y: event.clientY, panX, panY };
     }
-    viewport.setPointerCapture?.(event.pointerId);
-    event.preventDefault();
+    if ((holdToCompare && !single) || canPan) {
+      viewport.setPointerCapture?.(event.pointerId);
+      event.preventDefault();
+    }
   }
 
   function pointerMove(event: PointerEvent): void {
@@ -235,10 +299,17 @@
       return;
     }
     if (!panning) return;
+    const dx = event.clientX - panStart.x;
+    const dy = event.clientY - panStart.y;
+    if (!panMoved && Math.hypot(dx, dy) > HOLD_PAN_SLOP) {
+      panMoved = true;
+      holdingToggle = false;
+    }
+    if (!panMoved && holdingToggle) return;
     const pan = clampPan(
       {
-        x: panStart.panX + (event.clientX - panStart.x),
-        y: panStart.panY + (event.clientY - panStart.y),
+        x: panStart.panX + dx,
+        y: panStart.panY + dy,
       },
       currentPanBounds(),
     );
@@ -248,7 +319,10 @@
 
   function pointerUp(event: PointerEvent): void {
     panning = false;
+    panMoved = false;
     comparing = false;
+    dragBounds = null;
+    holdingToggle = false;
     if (viewport.hasPointerCapture?.(event.pointerId))
       viewport.releasePointerCapture?.(event.pointerId);
   }
@@ -262,6 +336,222 @@
     event.preventDefault();
   }
 
+  function stopCombinedClock(): void {
+    if (combinedFrameId !== undefined) enhanced?.cancelVideoFrameCallback?.(combinedFrameId);
+    if (combinedRafId !== undefined) cancelAnimationFrame(combinedRafId);
+    combinedFrameId = undefined;
+    combinedRafId = undefined;
+  }
+
+  function stopCombinedSeekPaint(): void {
+    if (combinedSeekFrameId !== undefined) {
+      enhanced?.cancelVideoFrameCallback?.(combinedSeekFrameId);
+      combinedSeekFrameId = undefined;
+    }
+    if (combinedSeekTimer !== undefined) {
+      clearTimeout(combinedSeekTimer);
+      combinedSeekTimer = undefined;
+    }
+  }
+
+  function schedulePausedSeekPaint(): void {
+    stopCombinedSeekPaint();
+    if (!useCombined || !enhanced || playing) return;
+    if (enhanced.requestVideoFrameCallback) {
+      combinedSeekFrameId = enhanced.requestVideoFrameCallback((_now, metadata) => {
+        combinedSeekFrameId = undefined;
+        paintCombined(true, metadata?.presentedFrames);
+      });
+    } else {
+      combinedSeekTimer = setTimeout(() => {
+        combinedSeekTimer = undefined;
+        if (!playing) paintCombined(true);
+      }, 100);
+    }
+  }
+
+  function combinedSourceFrame(): { width: number; height: number } {
+    return {
+      width: enhanced?.videoWidth || combined?.width || 1,
+      height: enhanced?.videoHeight || combined?.height || 1,
+    };
+  }
+
+  function fallbackCombinedTo2d(): void {
+    combinedGl?.destroy();
+    combinedGl = null;
+    combined2dCtx = null;
+    combinedCanvasIs2d = false;
+    if (!combinedGlFailed) combinedGlFailed = true;
+  }
+
+  function drawCombinedFrame(): boolean {
+    if (!useCombined || !combined || !enhancedLoaded) return false;
+    const s0 = combined.slots[0];
+    const s1 = combined.slots[1];
+    if (!s0 || !s1 || s0.width <= 0 || s0.height <= 0 || s1.width <= 0 || s1.height <= 0)
+      return false;
+    const sourceFrame = combinedSourceFrame();
+    const split = Math.max(0, Math.min(1, clip / 100));
+    const maxW = Math.max(s0.width, s1.width);
+    const maxH = Math.max(s0.height, s1.height);
+    const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
+    // Uniform scale keeps the backing aspect ratio identical to the fitted stage.
+    const scale = Math.min(
+      1,
+      Math.max(
+        1 / Math.max(1, maxW, maxH),
+        Math.min((fitted.width * zoom * dpr) / maxW, (fitted.height * zoom * dpr) / maxH),
+      ),
+    );
+    const targetW = Math.max(1, Math.round(maxW * scale));
+    const targetH = Math.max(1, Math.round(maxH * scale));
+    if (!combinedGlFailed && combinedGl && !combinedGl.lost && !combinedGl.failed) {
+      const drew = combinedGl.draw(targetW, targetH, s0, s1, sourceFrame, split);
+      if (drew) combinedPainted = true;
+      return drew;
+    }
+    if (combinedGlFailed && combinedCanvasIs2d && combinedCanvasEl && enhanced && enhanced.readyState >= 2) {
+      if (!combined2dCtx) combined2dCtx = combinedCanvasEl.getContext('2d', { alpha: false });
+      if (!combined2dCtx) return false;
+      if (combinedCanvasEl.width !== targetW) combinedCanvasEl.width = targetW;
+      if (combinedCanvasEl.height !== targetH) combinedCanvasEl.height = targetH;
+      const splitPx = Math.round(targetW * split);
+      if (splitPx > 0) {
+        const sw0 = Math.max(1, Math.round((s0.width * splitPx) / targetW));
+        combined2dCtx.drawImage(enhanced, s0.x, s0.y, sw0, s0.height, 0, 0, splitPx, targetH);
+      }
+      if (splitPx < targetW) {
+        const sx1 = s1.x + Math.round((s1.width * splitPx) / targetW);
+        const sw1 = Math.max(1, s1.x + s1.width - sx1);
+        combined2dCtx.drawImage(
+          enhanced,
+          sx1,
+          s1.y,
+          sw1,
+          s1.height,
+          splitPx,
+          0,
+          targetW - splitPx,
+          targetH,
+        );
+      }
+      combinedPainted = true;
+      return true;
+    }
+    return false;
+  }
+
+  function paintCombined(force = true, presentedFrames?: number): void {
+    if (!useCombined || !enhanced || enhanced.readyState < 2 || !enhancedLoaded) return;
+    if (!force) {
+      if (presentedFrames !== undefined) {
+        if (presentedFrames === lastCombinedFrame) return;
+      } else if (enhanced.currentTime === lastCombinedTime) {
+        return;
+      }
+    }
+    if (!combinedGlFailed && combinedGl && !combinedGl.lost && !combinedGl.failed) {
+      const upload = combinedGl.upload(enhanced);
+      if (upload === 'not-ready') return;
+      if (upload === 'error') {
+        fallbackCombinedTo2d();
+        return;
+      }
+      lastCombinedFrame = presentedFrames ?? null;
+      lastCombinedTime = enhanced.currentTime;
+      drawCombinedFrame();
+      return;
+    }
+    if (!combinedGlFailed && (!combinedGl || combinedGl.lost || combinedGl.failed)) {
+      fallbackCombinedTo2d();
+      return;
+    }
+    lastCombinedFrame = presentedFrames ?? null;
+    lastCombinedTime = enhanced.currentTime;
+    drawCombinedFrame();
+  }
+
+  function syncCombinedAudio(): void {
+    if (!useCombined || !combinedAudio || !combinedAudioUrl || !enhanced) return;
+    const cap = finiteDuration(combinedAudio);
+    const t = enhanced.currentTime || 0;
+    if (enhanced.paused || enhanced.seeking || enhanced.readyState < 3 || (cap > 0 && t >= cap)) {
+      if (!combinedAudio.paused) combinedAudio.pause();
+      return;
+    }
+    if (combinedAudio.playbackRate !== playbackRate) combinedAudio.playbackRate = playbackRate;
+    const nowMs = performance.now();
+    const threshold = combinedAudio.paused ? 0.04 : 0.45;
+    const cooldown = combinedAudio.paused ? 0 : 1500;
+    if (
+      !combinedAudio.seeking &&
+      (cooldown === 0 || nowMs - lastAudioSyncAt >= cooldown) &&
+      Math.abs(combinedAudio.currentTime - t) > threshold
+    ) {
+      lastAudioSyncAt = nowMs;
+      combinedAudio.currentTime = cap > 0 ? Math.min(t, cap) : t;
+    }
+    if (combinedAudio.paused && combinedAudio.readyState >= 2) {
+      void combinedAudio.play().catch(() => {});
+    }
+  }
+
+  function scheduleCombinedClock(): void {
+    stopCombinedClock();
+    if (!useCombined || !playing || !enhanced || enhanced.paused) return;
+    if (enhanced.requestVideoFrameCallback) {
+      combinedFrameId = enhanced.requestVideoFrameCallback((_now, metadata) => {
+        stopCombinedClock();
+        paintCombined(false, metadata?.presentedFrames);
+        syncCombinedAudio();
+        scheduleCombinedClock();
+      });
+      return;
+    }
+    combinedRafId = requestAnimationFrame(() => {
+      stopCombinedClock();
+      paintCombined(false);
+      syncCombinedAudio();
+      scheduleCombinedClock();
+    });
+  }
+
+  $: if (!useWebgl && !combinedGlFailed) {
+    fallbackCombinedTo2d();
+  }
+
+  function combinedCanvasAction(canvas: HTMLCanvasElement) {
+    combinedCanvasEl = canvas;
+    combined2dCtx = null;
+    if (useWebgl && !combinedGlFailed) {
+      combinedCanvasIs2d = false;
+      combinedGl = createCompareWebglRenderer(canvas, fallbackCombinedTo2d);
+      if (!combinedGl) {
+        combinedGlFailed = true;
+      }
+    } else {
+      combinedGl = null;
+      combinedCanvasIs2d = true;
+    }
+    paintCombined(true);
+    return {
+      destroy() {
+        combinedGl?.destroy();
+        combinedGl = null;
+        combined2dCtx = null;
+        if (combinedCanvasEl === canvas) {
+          combinedCanvasEl = undefined;
+          combinedCanvasIs2d = false;
+        }
+      },
+    };
+  }
+
+  $: if (useCombined && enhancedLoaded && (clip >= 0 || fitted || zoom)) {
+    drawCombinedFrame();
+  }
+
   function retryPlayback(): void {
     playbackError = '';
     playing = false;
@@ -270,45 +560,70 @@
     duration = 0;
     originalLoaded = false;
     enhancedLoaded = false;
+    combinedPainted = false;
+    combinedGlFailed = false;
     originalMeta = false;
     enhancedMeta = false;
     started = false;
+    lastCombinedFrame = null;
+    lastCombinedTime = -1;
+    stopCombinedClock();
+    stopCombinedSeekPaint();
     clearPendingSeeks();
     for (const video of [original, enhanced]) {
       video?.pause();
       video?.load();
+    }
+    if (combinedAudio) {
+      combinedAudio.pause();
+      combinedAudio.load();
     }
   }
 
   let originalMeta = false;
   let enhancedMeta = false;
   function originalMetadata(): void {
+    if (useCombined && combined) {
+      frameWidth = combined.slots[0]?.width || sourceWidth || 0;
+      frameHeight = combined.slots[0]?.height || sourceHeight || 0;
+      originalMeta = true;
+      enhancedMeta = true;
+      updateDuration();
+      return;
+    }
     const source = original ?? enhanced;
     frameWidth = source.videoWidth || 0;
     frameHeight = source.videoHeight || 0;
     if (single) enhancedMeta = true;
     else originalMeta = true;
     // The original starts where the clip's part of it does.
-    if (original && originalOffset > 0) {
-      original.currentTime = Math.min(currentTime + originalOffset, finiteDuration(original));
+    if (original && effectiveOriginalOffset > 0) {
+      applyVideoSeek('original', original, currentTime + effectiveOriginalOffset);
     }
     updateDuration();
   }
 
   function enhancedMetadata(): void {
+    if (useCombined && combined) {
+      frameWidth = combined.slots[0]?.width || sourceWidth || 0;
+      frameHeight = combined.slots[0]?.height || sourceHeight || 0;
+      originalMeta = true;
+    }
     enhancedMeta = true;
     updateDuration();
   }
 
   let started = false;
   function updateDuration(): void {
-    const common = commonDuration(
-      original ? Math.max(0, (original.duration || 0) - originalOffset) : 0,
-      enhanced?.duration ?? 0,
-    );
+    const common = useCombined
+      ? commonDuration(combined?.duration ?? 0, enhanced?.duration ?? 0)
+      : commonDuration(
+          original ? Math.max(0, (original.duration || 0) - effectiveOriginalOffset) : 0,
+          enhanced?.duration ?? 0,
+        );
     duration =
       keptDuration > 0 && common > 0 ? Math.min(common, keptDuration) : common || keptDuration;
-    const bothMeta = single ? enhancedMeta : originalMeta && enhancedMeta;
+    const bothMeta = single || useCombined ? enhancedMeta : originalMeta && enhancedMeta;
     if (!started && bothMeta && duration > 0 && (startTime > 0 || startRate !== 1)) {
       started = true;
       setRate(startRate);
@@ -327,17 +642,44 @@
     wantedPlaySilent = false;
     clearPendingSeeks();
     try {
-      if (original) original.playbackRate = playbackRate;
+      if (original) {
+        original.playbackRate = playbackRate;
+        const target = Math.min(
+          (enhanced.currentTime || 0) + effectiveOriginalOffset,
+          finiteDuration(original),
+        );
+        if (Math.abs(original.currentTime - target) > 0.02) {
+          original.currentTime = target;
+        }
+      }
       enhanced.playbackRate = playbackRate;
       await Promise.all([original?.play(), enhanced.play()]);
       playing = true;
+      if (useCombined) {
+        syncCombinedAudio();
+        paintCombined(true);
+        scheduleCombinedClock();
+      }
     } catch (error) {
       original?.pause();
       enhanced.pause();
+      combinedAudio?.pause();
+      stopCombinedClock();
       playing = false;
       if (!silent) {
         playbackError = `Playback could not start. Retry the comparison or open the saved file: ${String(error)}`;
       }
+    }
+  }
+
+  function alignDualOnPause(): void {
+    if (single || useCombined || !original || !enhanced || original.seeking) return;
+    const target = Math.min(
+      (enhanced.currentTime || 0) + effectiveOriginalOffset,
+      finiteDuration(original),
+    );
+    if (Number.isFinite(target) && Math.abs(original.currentTime - target) > 0.01) {
+      applyVideoSeek('original', original, target);
     }
   }
 
@@ -348,7 +690,11 @@
       wantedPlaySilent = false;
       enhanced.pause();
       original?.pause();
+      combinedAudio?.pause();
+      stopCombinedClock();
       playing = false;
+      alignDualOnPause();
+      if (useCombined) paintCombined(true);
       return;
     }
     clearPendingSeeks();
@@ -397,11 +743,23 @@
   function seek(seconds: number): void {
     const target = Math.max(0, Math.min(duration || 0, seconds));
     currentTime = target;
-    applyVideoSeek('original', original, target + originalOffset);
+    applyVideoSeek('original', original, target + effectiveOriginalOffset);
     applyVideoSeek('enhanced', enhanced, target);
+    if (useCombined && combinedAudio && combinedAudioUrl) {
+      const cap = finiteDuration(combinedAudio);
+      if (cap > 0 && target >= cap) combinedAudio.pause();
+      else if (Math.abs(combinedAudio.currentTime - target) > 0.01) {
+        combinedAudio.currentTime = cap > 0 ? Math.min(target, cap) : target;
+      }
+    }
+    if (useCombined) paintCombined(true);
   }
 
   function ensureSeekLanded(which: 'original' | 'enhanced'): void {
+    if (useCombined && which === 'enhanced') {
+      paintCombined(true);
+      schedulePausedSeekPaint();
+    }
     if (playing) {
       pendingSeek[which] = null;
       return;
@@ -432,11 +790,13 @@
     wantedPlay = false;
     enhanced.pause();
     original?.pause();
+    combinedAudio?.pause();
+    stopCombinedClock();
     playing = false;
     seekFrame(frameIndex + direction);
   }
 
-  function finiteDuration(video: HTMLVideoElement): number {
+  function finiteDuration(video: HTMLMediaElement): number {
     return Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
   }
 
@@ -459,21 +819,32 @@
       }
       enhanced.pause();
       original?.pause();
+      combinedAudio?.pause();
+      stopCombinedClock();
       playing = false;
       if (keptDuration > 0 && frameCount > 0) seekFrame(frameCount - 1);
       else seek(duration);
       return;
     }
+    if (useCombined) {
+      syncCombinedAudio();
+      return;
+    }
     if (!original || original.seeking) return;
     const decision = synchronizationDecision(
       enhanced.currentTime,
-      original.currentTime - originalOffset,
+      original.currentTime - effectiveOriginalOffset,
       enhanced.paused,
       playbackRate,
     );
     if (decision.seekTo !== null)
-      original.currentTime = Math.min(decision.seekTo + originalOffset, finiteDuration(original));
-    original.playbackRate = decision.playbackRate;
+      original.currentTime = Math.min(
+        decision.seekTo + effectiveOriginalOffset,
+        finiteDuration(original),
+      );
+    if (original.playbackRate !== decision.playbackRate) {
+      original.playbackRate = decision.playbackRate;
+    }
   }
 
   /** What the pane remembers when it opens the section: where the player is and how fast. */
@@ -499,7 +870,10 @@
     wantedPlay = false;
     enhanced?.pause();
     original?.pause();
+    combinedAudio?.pause();
+    stopCombinedClock();
     playing = false;
+    alignDualOnPause();
   }
 
   export function goTo(seconds: number): void {
@@ -510,6 +884,7 @@
     playbackRate = rate;
     if (original) original.playbackRate = rate;
     if (enhanced) enhanced.playbackRate = rate;
+    if (combinedAudio) combinedAudio.playbackRate = rate;
   }
 
   function sectionHandle(handle: 'start' | 'end', range: SectionRange): void {
@@ -570,15 +945,34 @@
 
   /** A clip starts by itself; a browser that refuses leaves it paused, without an error. */
   async function startLoop(): Promise<void> {
+    if (!single && !useCombined && effectiveOriginalOffset > 0 && (!originalMeta || original?.seeking)) {
+      wantedPlay = true;
+      wantedPlaySilent = true;
+      return;
+    }
     try {
       clearPendingSeeks();
-      if (original) original.playbackRate = playbackRate;
+      if (original) {
+        original.playbackRate = playbackRate;
+        const target = Math.min(
+          (enhanced.currentTime || 0) + effectiveOriginalOffset,
+          finiteDuration(original),
+        );
+        if (Math.abs(original.currentTime - target) > 0.02) original.currentTime = target;
+      }
       if (enhanced) enhanced.playbackRate = playbackRate;
       await Promise.all([original?.play(), enhanced.play()]);
       playing = true;
+      if (useCombined) {
+        syncCombinedAudio();
+        paintCombined(true);
+        scheduleCombinedClock();
+      }
     } catch {
       original?.pause();
       enhanced.pause();
+      combinedAudio?.pause();
+      stopCombinedClock();
       playing = false;
     }
   }
@@ -587,6 +981,7 @@
     playbackRate = RATES[(RATES.indexOf(playbackRate) + 1) % RATES.length];
     if (original) original.playbackRate = playbackRate;
     enhanced.playbackRate = playbackRate;
+    if (combinedAudio) combinedAudio.playbackRate = playbackRate;
   }
 
   // Space plays and pauses while the comparison (or nothing in particular) has focus.
@@ -606,8 +1001,13 @@
     const video = event.currentTarget as HTMLVideoElement;
     const code = video.error?.code ?? 0;
     playing = false;
+    wantedPlay = false;
+    wantedPlaySilent = false;
     original?.pause();
     enhanced.pause();
+    combinedAudio?.pause();
+    stopCombinedClock();
+    stopCombinedSeekPaint();
     if (code === 3 || code === 4) dispatch('compatibilityneeded');
     playbackError = `${single ? 'The' : which} video could not be loaded in this player (media error ${code}). Retry the comparison or open the saved file.`;
   }
@@ -622,16 +1022,33 @@
 
   onDestroy(() => {
     if (watching) cancelAnimationFrame(watching);
+    stopCombinedClock();
+    stopCombinedSeekPaint();
+    combinedGl?.destroy();
+    combinedGl = null;
     for (const video of [original, enhanced]) {
       if (!video) continue;
       video.pause();
       video.removeAttribute('src');
       video.load();
     }
+    if (combinedAudio) {
+      combinedAudio.pause();
+      combinedAudio.removeAttribute('src');
+      combinedAudio.load();
+    }
   });
 </script>
 
-<svelte:window on:keydown={windowKeyDown} />
+<svelte:window
+  on:keydown={windowKeyDown}
+  on:blur={() => {
+    holdingToggle = false;
+    panning = false;
+    panMoved = false;
+    comparing = false;
+  }}
+/>
 
 <div
   class="video-comparison"
@@ -647,8 +1064,7 @@
   <div
     bind:this={viewport}
     class="video-viewport"
-    class:pannable={zoom > 1}
-    class:panning
+    class:panning={panning && panMoved}
     class:comparing
     role="application"
     aria-label="Video comparison viewport · scroll to zoom, drag to pan"
@@ -658,79 +1074,184 @@
     on:pointerup={pointerUp}
     on:pointercancel={pointerUp}
   >
+    {#if useCombined && combined}
+      <!-- svelte-ignore a11y_media_has_caption -->
+      <video
+        class="compare-video-source"
+        bind:this={enhanced}
+        crossorigin="anonymous"
+        src={combined.video_url}
+        muted
+        playsinline
+        preload="auto"
+        aria-hidden="true"
+        on:loadedmetadata={enhancedMetadata}
+        on:loadeddata={() => {
+          originalLoaded = true;
+          enhancedLoaded = true;
+          paintCombined(true);
+          if (loops) void startLoop();
+        }}
+        on:canplay={() => {
+          paintCombined(true);
+          syncCombinedAudio();
+          if (wantedPlay && !enhanced.seeking) void commitPlay();
+        }}
+        on:waiting={() => combinedAudio?.pause()}
+        on:seeking={() => combinedAudio?.pause()}
+        on:playing={() => {
+          syncCombinedAudio();
+          scheduleCombinedClock();
+        }}
+        on:seeked={() => ensureSeekLanded('enhanced')}
+        on:timeupdate={updateTime}
+        on:ended={() => {
+          const shouldLoop = (playing || wantedPlay) && (Boolean(section) || loops);
+          playing = false;
+          wantedPlay = false;
+          wantedPlaySilent = false;
+          combinedAudio?.pause();
+          stopCombinedClock();
+          paintCombined(true);
+          if (shouldLoop) {
+            seek(section?.start ?? 0);
+            if (enhanced.seeking) {
+              wantedPlay = true;
+              wantedPlaySilent = true;
+            } else {
+              void startLoop();
+            }
+          }
+        }}
+        on:pause={() => {
+          if (enhanced.ended && (playing || wantedPlay) && (Boolean(section) || loops)) return;
+          wantedPlay = false;
+          wantedPlaySilent = false;
+          playing = false;
+          combinedAudio?.pause();
+          stopCombinedClock();
+          paintCombined(true);
+        }}
+        on:play={() => {
+          playing = true;
+          syncCombinedAudio();
+          scheduleCombinedClock();
+        }}
+        on:error={(event) => mediaError('Enhanced', event)}
+      ></video>
+      <audio
+        class="compare-audio-source"
+        bind:this={combinedAudio}
+        crossorigin="anonymous"
+        src={combinedAudioUrl || undefined}
+        muted={!combinedAudioUrl}
+        preload="auto"
+        aria-hidden="true"
+        on:canplay={() => syncCombinedAudio()}
+        on:error={() => {
+          if (!combinedAudioFallback && primaryCombinedAudioUrl && enhancedSrc) {
+            combinedAudioFallback = true;
+          }
+        }}
+      ></audio>
+    {/if}
     <div
       class="image-stage video-stage"
+      class:pannable={canPanViewport}
       style={`width:${fitted.width}px;height:${fitted.height}px;left:50%;top:50%;transform:translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})`}
     >
-      {#if !single}
-        <video
-          bind:this={original}
-          src={originalSrc}
-          muted
-          playsinline
-          preload="auto"
-          on:loadedmetadata={originalMetadata}
-          on:loadeddata={() => (originalLoaded = true)}
-          on:seeked={() => ensureSeekLanded('original')}
-          on:error={(event) => mediaError('Original', event)}
-        ></video>
-      {/if}
-      <div class="enhanced-clip" style={`clip-path: inset(0 0 0 ${clip}%)`}>
-        <!-- Captions remain embedded in user media; LocalSR does not invent an external track URL. -->
-        <!-- svelte-ignore a11y_media_has_caption -->
-        <video
-          bind:this={enhanced}
-          src={single ? originalSrc : enhancedSrc}
-          playsinline
-          preload="auto"
-          on:loadedmetadata={single ? originalMetadata : enhancedMetadata}
-          on:loadeddata={() => {
-            enhancedLoaded = true;
-            if (loops) void startLoop();
-          }}
-          on:seeked={() => ensureSeekLanded('enhanced')}
-          on:timeupdate={updateTime}
-          on:ended={() => {
-            const shouldLoop = (playing || wantedPlay) && (Boolean(section) || loops);
-            playing = false;
-            wantedPlay = false;
-            wantedPlaySilent = false;
-            original?.pause();
-            // A section that reaches the end of the video, and a clip, loop from their start.
-            if (shouldLoop) {
-              seek(section?.start ?? 0);
-              if (enhanced.seeking || original?.seeking) {
-                wantedPlay = true;
-                wantedPlaySilent = true;
-              } else {
-                void startLoop();
+      {#if useCombined && combined}
+        {#key combinedGlFailed}
+          <canvas
+            use:combinedCanvasAction
+            aria-label="Original and enhanced video comparison"
+          ></canvas>
+        {/key}
+      {:else}
+        {#if !single}
+          <video
+            bind:this={original}
+            src={originalSrc}
+            muted
+            playsinline
+            preload="auto"
+            on:loadedmetadata={() => {
+              originalMetadata();
+              if (wantedPlay && enhancedLoaded && !original?.seeking && !enhanced?.seeking) {
+                void commitPlay();
               }
-            }
-          }}
-          on:pause={() => {
-            // Natural media-end fires `pause` right before `ended`; keep `playing` for `on:ended` to loop.
-            if (enhanced.ended && (playing || wantedPlay) && (Boolean(section) || loops)) return;
-            // Also when paused from outside, such as the keyboard's media keys.
-            wantedPlay = false;
-            wantedPlaySilent = false;
-            playing = false;
-            original?.pause();
-          }}
-          on:playing={() => {
-            if (original?.paused) void original.play().catch(() => undefined);
-          }}
-          on:play={() => (playing = true)}
-          on:error={(event) => mediaError('Enhanced', event)}
-        ></video>
-      </div>
+            }}
+            on:loadeddata={() => {
+              originalLoaded = true;
+              if (wantedPlay && enhancedLoaded && !original?.seeking && !enhanced?.seeking) {
+                void commitPlay();
+              }
+            }}
+            on:seeked={() => ensureSeekLanded('original')}
+            on:error={(event) => mediaError('Original', event)}
+          ></video>
+        {/if}
+        <div class="enhanced-clip" style={`clip-path: inset(0 0 0 ${clip}%)`}>
+          <!-- Captions remain embedded in user media; LocalSR does not invent an external track URL. -->
+          <!-- svelte-ignore a11y_media_has_caption -->
+          <video
+            bind:this={enhanced}
+            src={single ? originalSrc : enhancedSrc}
+            playsinline
+            preload="auto"
+            on:loadedmetadata={single ? originalMetadata : enhancedMetadata}
+            on:loadeddata={() => {
+              enhancedLoaded = true;
+              if (loops) void startLoop();
+            }}
+            on:seeked={() => ensureSeekLanded('enhanced')}
+            on:timeupdate={updateTime}
+            on:ended={() => {
+              const shouldLoop = (playing || wantedPlay) && (Boolean(section) || loops);
+              playing = false;
+              wantedPlay = false;
+              wantedPlaySilent = false;
+              original?.pause();
+              // A section that reaches the end of the video, and a clip, loop from their start.
+              if (shouldLoop) {
+                seek(section?.start ?? 0);
+                if (enhanced.seeking || original?.seeking) {
+                  wantedPlay = true;
+                  wantedPlaySilent = true;
+                } else {
+                  void startLoop();
+                }
+              }
+            }}
+            on:pause={() => {
+              // Natural media-end fires `pause` right before `ended`; keep `playing` for `on:ended` to loop.
+              if (enhanced.ended && (playing || wantedPlay) && (Boolean(section) || loops)) return;
+              // Also when paused from outside, such as the keyboard's media keys.
+              wantedPlay = false;
+              wantedPlaySilent = false;
+              playing = false;
+              original?.pause();
+              alignDualOnPause();
+            }}
+            on:playing={() => {
+              if (original && original.paused && !original.seeking) {
+                if (original.playbackRate !== playbackRate) original.playbackRate = playbackRate;
+                void original.play().catch(() => undefined);
+              }
+            }}
+            on:play={() => (playing = true)}
+            on:error={(event) => mediaError('Enhanced', event)}
+          ></video>
+        </div>
+      {/if}
       {#if single && cropGuide !== null}<CropGuide fraction={cropGuide} />{/if}
     </div>
     {#if !single}<div
         class="compare-line"
-        class:held={view !== 'split'}
+        class:held={displayView !== 'split'}
         role="slider"
-        tabindex={view === 'split' ? 0 : -1}
-        aria-hidden={view !== 'split'}
+        tabindex={displayView === 'split' ? 0 : -1}
+        aria-hidden={displayView !== 'split'}
         aria-label="Video before and after comparison"
         aria-valuemin="0"
         aria-valuemax="100"
@@ -741,7 +1262,7 @@
       >
         <span aria-hidden="true">↔</span>
       </div>{/if}
-    {#if view === 'original' && !single}<span class="original-chip" role="status">Original</span
+    {#if displayView === 'original' && !single}<span class="original-chip" role="status">Original</span
       >{/if}
   </div>
   <div class="video-hud">
@@ -797,7 +1318,7 @@
         >{single ? 'Retry' : 'Retry comparison'}</button
       >
     </div>
-  {:else if (!single && !originalLoaded) || !enhancedLoaded}
+  {:else if (!single && !originalLoaded) || !enhancedLoaded || (useCombined && !combinedPainted)}
     <div class="video-loading" role="status">
       <i aria-hidden="true"></i>{single ? 'Loading video…' : 'Loading video comparison…'}
     </div>

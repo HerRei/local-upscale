@@ -14,7 +14,7 @@ use serde_json::json;
 use tauri::{AppHandle, Emitter};
 use tokio::{
     fs,
-    io::AsyncWriteExt,
+    io::{AsyncWriteExt, BufWriter},
     sync::{Mutex as AsyncMutex, Notify, Semaphore, SemaphorePermit},
 };
 
@@ -139,6 +139,7 @@ impl DownloadEnv {
         Ok(Client::builder()
             .user_agent(concat!("LocalSR/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(20))
+            .tcp_keepalive(Duration::from_secs(15))
             .redirect(policy)
             .build()?)
     }
@@ -966,9 +967,11 @@ async fn download_one<R: tauri::Runtime>(
     let mut outage_started = env.retry_now(clock_start);
     let mut failures = 0_u32;
     let mut server_attempts = 0_u32;
+    let mut trickle_reconnects = 0_u32;
     loop {
         check_cancel(cancellation)?;
         let before = fs::metadata(&partial).await.map(|m| m.len()).unwrap_or(0);
+        let mut saw_healthy_burst = false;
         let result = download_attempt(
             client,
             app,
@@ -981,6 +984,8 @@ async fn download_one<R: tauri::Runtime>(
             overall_total,
             cancellation,
             env,
+            trickle_reconnects < MAX_CONSECUTIVE_TRICKLE_RECONNECTS,
+            &mut saw_healthy_burst,
         )
         .await;
         let error = match result {
@@ -992,22 +997,52 @@ async fn download_one<R: tauri::Runtime>(
         if message.starts_with("model server sent more data than expected") {
             return Err(error);
         }
-        let is_server = message.contains("model server returned HTTP");
+        let is_trickle = message.starts_with(TRICKLE_ERROR);
+        let after = fs::metadata(&partial).await.map(|m| m.len()).unwrap_or(0);
+        let made_progress = after > before;
+        if is_trickle {
+            if saw_healthy_burst && made_progress {
+                trickle_reconnects = 0;
+            } else {
+                trickle_reconnects = trickle_reconnects.saturating_add(1);
+            }
+            outage_started = env.retry_now(clock_start);
+            failures = 0;
+            env.retry_sleep(Duration::from_secs(1), cancellation, cancel_notify)
+                .await?;
+            continue;
+        }
+        if saw_healthy_burst && made_progress {
+            trickle_reconnects = 0;
+        }
+        if made_progress {
+            server_attempts = 0;
+        }
+        let is_retryable_server = message.contains("model server returned HTTP 408")
+            || message.contains("model server returned HTTP 429")
+            || message.contains("model server returned HTTP 5");
         let connection = matches!(error, AppError::Network(_))
             || message.starts_with("connection ended")
             || message.starts_with("the model server stopped sending data");
-        if !connection && !is_server {
+        if !connection && !is_retryable_server {
             return Err(error);
         }
-        if is_server {
+        if is_retryable_server {
             server_attempts += 1;
-            if server_attempts >= 4 {
+            if server_attempts >= 6 {
                 return Err(AppError::Download(format!(
-                    "download did not complete after four attempts: {error}"
+                    "download did not complete after {server_attempts} attempts: {error}"
                 )));
             }
+            let backoff = match server_attempts {
+                1 => 2,
+                2 => 5,
+                3 => 12,
+                4 => 25,
+                _ => 45,
+            };
             env.retry_sleep(
-                Duration::from_secs(server_attempts as u64),
+                Duration::from_secs(backoff),
                 cancellation,
                 cancel_notify,
             )
@@ -1093,6 +1128,8 @@ async fn download_attempt<R: tauri::Runtime>(
     overall_total: u64,
     cancellation: &AtomicBool,
     env: DownloadEnv,
+    allow_trickle_reconnect: bool,
+    saw_healthy_burst: &mut bool,
 ) -> AppResult<()> {
     let existing = fs::metadata(partial)
         .await
@@ -1118,6 +1155,13 @@ async fn download_attempt<R: tauri::Runtime>(
         return Err(AppError::Download("model redirect left HTTPS".into()));
     }
     let status = response.status();
+    if offset > 0 && status == StatusCode::RANGE_NOT_SATISFIABLE {
+        // Stale or mismatched partial file: discard and retry cleanly from byte 0.
+        let _ = fs::remove_file(partial).await;
+        return Err(AppError::Download(
+            "connection ended before resume range could be satisfied".into(),
+        ));
+    }
     if !status.is_success() {
         return Err(AppError::Download(format!(
             "model server returned HTTP {status}"
@@ -1136,10 +1180,19 @@ async fn download_attempt<R: tauri::Runtime>(
             ));
         }
     }
+    let accept_ranges_bytes = response
+        .headers()
+        .get(header::ACCEPT_RANGES)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.eq_ignore_ascii_case("bytes"));
+    // Only trust Accept-Ranges on an initial full GET; if a ranged GET got 200 OK instead of
+    // 206 Partial Content, the server ignored Range and reconnecting would restart from byte 0.
+    let can_resume = resume || (offset == 0 && accept_ranges_bytes);
     let mut downloaded = if resume { offset } else { 0 };
     let mut last_published = downloaded;
     let mut last_published_at = tokio::time::Instant::now();
-    let mut output = if resume {
+    let mut trickle = TrickleGuard::new(tokio::time::Instant::now());
+    let file = if resume {
         fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -1148,9 +1201,26 @@ async fn download_attempt<R: tauri::Runtime>(
     } else {
         fs::File::create(partial).await?
     };
+    let mut output = BufWriter::with_capacity(256 * 1024, file);
     let mut stream = response.bytes_stream();
-    while let Some(chunk) = until_data(stream.next(), cancellation, STALL_LIMIT).await? {
-        let chunk = chunk?;
+    loop {
+        let next = match until_data(stream.next(), cancellation, STALL_LIMIT).await {
+            Ok(item) => item,
+            Err(error) => {
+                let _ = output.flush().await;
+                return Err(error);
+            }
+        };
+        let Some(chunk) = next else {
+            break;
+        };
+        let chunk = match chunk {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                let _ = output.flush().await;
+                return Err(error.into());
+            }
+        };
         downloaded = downloaded.saturating_add(chunk.len() as u64);
         if downloaded > expected_size {
             return Err(AppError::Download(
@@ -1177,9 +1247,17 @@ async fn download_attempt<R: tauri::Runtime>(
             last_published = downloaded;
             last_published_at = tokio::time::Instant::now();
         }
+        let slowed = trickle.record(chunk.len() as u64, tokio::time::Instant::now());
+        if trickle.saw_healthy_burst() {
+            *saw_healthy_burst = true;
+        }
+        if allow_trickle_reconnect && can_resume && slowed && downloaded < expected_size {
+            output.flush().await?;
+            return Err(AppError::Download(TRICKLE_ERROR.into()));
+        }
     }
     output.flush().await?;
-    output.sync_all().await?;
+    output.into_inner().sync_all().await?;
     if downloaded != expected_size {
         return Err(AppError::Download(format!(
             "connection ended at {downloaded} of {expected_size} bytes"
@@ -1363,8 +1441,54 @@ fn emit_download_event<R: tauri::Runtime>(
 /// How long a server may stay silent, before it answers and between two pieces of the
 /// file, before the attempt is given up. The attempt can resume from the partial file.
 const STALL_LIMIT: Duration = Duration::from_secs(45);
+/// Sustained low-speed reconnect window for resumable downloads: if a stream stays under
+/// 100 KB/s for 30 s, reopen with `Range` resume so a throttled CDN connection recovers.
+const TRICKLE_WINDOW: Duration = Duration::from_secs(30);
+const TRICKLE_MIN_BYTES_PER_SEC: u64 = 100 * 1024;
+const HEALTHY_BURST_BYTES: u64 = 5 * 1024 * 1024;
+const HEALTHY_BYTES_PER_SEC: u64 = 250 * 1024;
+const MAX_CONSECUTIVE_TRICKLE_RECONNECTS: u32 = 2;
+const TRICKLE_ERROR: &str = "the model server connection slowed to a trickle";
 /// How often a wait for the server looks at the cancel flag.
 const CANCEL_POLL: Duration = Duration::from_millis(250);
+
+struct TrickleGuard {
+    window_start: tokio::time::Instant,
+    window_bytes: u64,
+    healthy_burst: bool,
+}
+
+impl TrickleGuard {
+    fn new(now: tokio::time::Instant) -> Self {
+        Self {
+            window_start: now,
+            window_bytes: 0,
+            healthy_burst: false,
+        }
+    }
+
+    fn saw_healthy_burst(&self) -> bool {
+        self.healthy_burst
+    }
+
+    /// Record `bytes` received at `now`; returns true when a full `TRICKLE_WINDOW` averaged
+    /// below `TRICKLE_MIN_BYTES_PER_SEC`.
+    fn record(&mut self, bytes: u64, now: tokio::time::Instant) -> bool {
+        self.window_bytes = self.window_bytes.saturating_add(bytes);
+        let elapsed = now.saturating_duration_since(self.window_start);
+        let elapsed_ms = elapsed.as_millis().max(1) as u64;
+        let bytes_per_sec = self.window_bytes.saturating_mul(1000) / elapsed_ms;
+        if self.window_bytes >= HEALTHY_BURST_BYTES && bytes_per_sec >= HEALTHY_BYTES_PER_SEC {
+            self.healthy_burst = true;
+        }
+        if elapsed < TRICKLE_WINDOW {
+            return false;
+        }
+        self.window_start = now;
+        self.window_bytes = 0;
+        bytes_per_sec < TRICKLE_MIN_BYTES_PER_SEC
+    }
+}
 
 /// Wait for `data`, but end the wait when the user cancels or the server has been
 /// silent for `stall_limit`. A dead connection never answers, so without this a
@@ -3188,6 +3312,20 @@ mod tests {
 
             server.abort();
         });
+    }
+
+    #[test]
+    fn trickle_guard_flags_sustained_slow_streams_and_tracks_healthy_bursts() {
+        let start = tokio::time::Instant::now();
+        let mut guard = TrickleGuard::new(start);
+        // 6 MB in 5 seconds (~1.2 MB/s) is healthy and marks saw_healthy_burst.
+        assert!(!guard.record(6 * 1024 * 1024, start + Duration::from_secs(5)));
+        assert!(guard.saw_healthy_burst());
+        // Full 30 s window ending above threshold resets without triggering.
+        assert!(!guard.record(1024, start + TRICKLE_WINDOW));
+        // Next 30 s window with only 30 KB/s triggers a trickle reconnect.
+        assert!(!guard.record(500 * 1024, start + TRICKLE_WINDOW + Duration::from_secs(15)));
+        assert!(guard.record(400 * 1024, start + TRICKLE_WINDOW * 2));
     }
 
     fn bytes_chunk(bytes: Vec<u8>) -> Vec<u8> {

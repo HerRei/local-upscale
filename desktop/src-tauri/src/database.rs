@@ -39,6 +39,15 @@ pub struct StepPaint {
     pub rev: u32,
 }
 
+/// Completed video output path and frame trim metadata queried atomically (`Database::media_video_result`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VideoResultSelection {
+    pub output_path: String,
+    pub start_frame: Option<u64>,
+    pub end_frame: Option<u64>,
+    pub kept_frames: Option<u64>,
+}
+
 /// A job that `admit_jobs` inserts. `ui_json` is host-only metadata.
 #[derive(Clone, Debug)]
 pub struct NewJob {
@@ -337,6 +346,32 @@ impl Database {
             "CREATE INDEX IF NOT EXISTS jobs_media_results_idx ON jobs(media_id, updated_at)",
             [],
         )?;
+        // Saved model run speeds survive media/job clearing forever, with paths and prompts
+        // scrubbed before storage.
+        connection.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS saved_model_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id TEXT UNIQUE,
+                request_json TEXT NOT NULL,
+                width INTEGER NOT NULL DEFAULT 0,
+                height INTEGER NOT NULL DEFAULT 0,
+                frame_count INTEGER NOT NULL DEFAULT 0,
+                hdr_format TEXT NOT NULL DEFAULT '',
+                elapsed_seconds REAL NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS saved_model_runs_idx ON saved_model_runs(created_at DESC, id DESC);
+            CREATE TABLE IF NOT EXISTS saved_engine_speeds (
+                profile_key TEXT PRIMARY KEY,
+                speeds_json TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            ",
+        )?;
+        if let Err(error) = backfill_saved_model_runs(&connection) {
+            eprintln!("LocalSR could not copy earlier job speeds: {error}");
+        }
         let mut database = Self {
             connection,
             interrupted_scratch: Vec::new(),
@@ -722,19 +757,30 @@ impl Database {
         if working {
             return Err(AppError::Validation(CANNOT_REMOVE_RUNNING.into()));
         }
-        let was_selected = transaction
-            .query_row("SELECT selected FROM media WHERE id=?1", [id], |row| {
-                row.get::<_, bool>(0)
-            })
-            .optional()?
-            .unwrap_or(false);
+        let removed = transaction
+            .query_row(
+                "SELECT selected, kind, created_at, rowid FROM media WHERE id=?1",
+                [id],
+                |row| {
+                    Ok((
+                        row.get::<_, bool>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
         transaction.execute("DELETE FROM media WHERE id = ?1", [id])?;
-        if was_selected {
+        if let Some((true, kind, created_at, row_id)) = removed {
             transaction.execute(
                 "UPDATE media SET selected = 1 WHERE id = COALESCE(
                    (SELECT media_id FROM jobs WHERE status IN ('starting','running','cancelling') ORDER BY rowid LIMIT 1),
-                   (SELECT id FROM media ORDER BY created_at, rowid LIMIT 1))",
-                [],
+                   (SELECT id FROM media WHERE kind = ?1 AND (created_at > ?2 OR (created_at = ?2 AND rowid > ?3)) ORDER BY created_at ASC, rowid ASC LIMIT 1),
+                   (SELECT id FROM media WHERE kind = ?1 ORDER BY created_at DESC, rowid DESC LIMIT 1),
+                   (SELECT id FROM media WHERE created_at > ?2 OR (created_at = ?2 AND rowid > ?3) ORDER BY created_at ASC, rowid ASC LIMIT 1),
+                   (SELECT id FROM media ORDER BY created_at DESC, rowid DESC LIMIT 1))",
+                params![kind, created_at, row_id],
             )?;
         }
         transaction.commit()?;
@@ -1113,6 +1159,67 @@ impl Database {
         Ok(value["kept_frames"].as_u64().filter(|&n| n > 0))
     }
 
+    /// Output path and frame trim (`start_frame`, `end_frame`, inclusive as sent to the
+    /// worker) plus `kept_frames` for one completed video job, queried atomically with
+    /// `hidden = 0` so Preview's output path and timing metadata always describe the same job.
+    pub fn media_video_result(
+        &self,
+        media_id: &str,
+        job_id: Option<&str>,
+    ) -> AppResult<Option<VideoResultSelection>> {
+        let row: Option<(String, String, String)> = match job_id {
+            Some("") => return Ok(None),
+            Some(id) => {
+                let found: Option<(String, String, String)> = self
+                    .connection
+                    .query_row(
+                        "SELECT output_path, request_json, partial_json FROM jobs WHERE id=?1 AND media_id=?2 AND hidden=0 AND status='completed' AND output_path != ''",
+                        params![id, media_id],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    )
+                    .optional()?;
+                let Some((path, request_raw, partial_raw)) = found else {
+                    return Err(AppError::Validation(
+                        "choose a completed result of this video".into(),
+                    ));
+                };
+                let replaced = std::fs::symlink_metadata(&path).is_err()
+                    || crate::results::ensure_not_linked(Path::new(&path)).is_err();
+                if replaced || !Path::new(&path).is_file() {
+                    return Err(AppError::Validation(
+                        "this result's file is no longer available".into(),
+                    ));
+                }
+                Some((path, request_raw, partial_raw))
+            }
+            None => self
+                .connection
+                .query_row(
+                    &format!("SELECT output_path, request_json, partial_json FROM jobs WHERE media_id=?1 AND hidden=0 AND status='completed' AND output_path != '' AND {NOT_A_SECTION} ORDER BY updated_at DESC, rowid DESC LIMIT 1"),
+                    [media_id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()?,
+        };
+        let Some((output_path, request_raw, partial_raw)) = row else {
+            return Ok(None);
+        };
+        let req = serde_json::from_str::<serde_json::Value>(&request_raw).ok();
+        let start_frame = req.as_ref().and_then(|v| v["data"]["start_frame"].as_u64());
+        let end_frame = req.as_ref().and_then(|v| v["data"]["end_frame"].as_u64());
+        let kept_frames = (!partial_raw.is_empty())
+            .then(|| serde_json::from_str::<serde_json::Value>(&partial_raw).ok())
+            .flatten()
+            .and_then(|v| v["kept_frames"].as_u64())
+            .filter(|&n| n > 0);
+        Ok(Some(VideoResultSelection {
+            output_path,
+            start_frame,
+            end_frame,
+            kept_frames,
+        }))
+    }
+
     /// Cancel the queued jobs of one media and mark its active job as
     /// cancelling. Returns that active job, which the caller signals.
     pub fn cancel_jobs_for_media(&self, media_id: &str) -> AppResult<Option<String>> {
@@ -1208,6 +1315,60 @@ impl Database {
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Saved completed runs across all sessions, newest first, unaffected by clearing inputs.
+    pub fn saved_finished_runs(&self, limit: u32) -> AppResult<Vec<FinishedRun>> {
+        let mut statement = self.connection.prepare(
+            "SELECT request_json, width, height, frame_count, hdr_format, elapsed_seconds
+               FROM saved_model_runs
+              WHERE elapsed_seconds > 0
+              ORDER BY created_at DESC, id DESC LIMIT ?1",
+        )?;
+        let rows = statement.query_map([limit], |row| {
+            Ok(FinishedRun {
+                request_json: row.get(0)?,
+                width: row.get(1)?,
+                height: row.get(2)?,
+                frame_count: u64::try_from(row.get::<_, i64>(3)?).unwrap_or_default(),
+                hdr: row.get(4)?,
+                elapsed_seconds: row.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn save_engine_speeds(
+        &self,
+        profile_key: &str,
+        speeds: &[serde_json::Value],
+    ) -> AppResult<()> {
+        if profile_key.is_empty() || speeds.is_empty() {
+            return Ok(());
+        }
+        let raw = serde_json::to_string(speeds)
+            .map_err(|err| AppError::Config(format!("could not encode speeds: {err}")))?;
+        self.connection.execute(
+            "INSERT INTO saved_engine_speeds (profile_key, speeds_json, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(profile_key) DO UPDATE SET speeds_json = ?2, updated_at = ?3",
+            params![profile_key, raw, now_millis()],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_engine_speeds(&self, profile_key: &str) -> AppResult<Vec<serde_json::Value>> {
+        let raw: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT speeds_json FROM saved_engine_speeds WHERE profile_key = ?1",
+                [profile_key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(raw
+            .and_then(|text| serde_json::from_str::<Vec<serde_json::Value>>(&text).ok())
+            .unwrap_or_default())
     }
 
     /// Every completed, measured job as (work profile, units, seconds), newest first.
@@ -1579,11 +1740,63 @@ impl Database {
 
     pub fn record_job_duration(&self, id: &str, seconds: f64) -> AppResult<()> {
         if seconds.is_finite() && seconds > 0.0 {
-            self.connection.execute(
+            let changed = self.connection.execute(
                 "UPDATE jobs SET elapsed_seconds=?2 WHERE id=?1 AND status='completed'",
                 params![id, seconds],
             )?;
+            if changed > 0 {
+                self.save_completed_job_speed(id, seconds)?;
+            }
         }
+        Ok(())
+    }
+
+    fn save_completed_job_speed(&self, id: &str, seconds: f64) -> AppResult<()> {
+        let found: Option<(String, u32, u32, i64, String, i64)> = self
+            .connection
+            .query_row(
+                "SELECT jobs.request_json, media.width, media.height, media.frame_count, media.hdr_format, jobs.updated_at
+                   FROM jobs JOIN media ON media.id = jobs.media_id
+                  WHERE jobs.id = ?1 AND jobs.status = 'completed'",
+                [id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((request_json, width, height, frame_count, hdr_format, updated_at)) = found else {
+            return Ok(());
+        };
+        let Some(scrubbed) = scrub_request_for_speed(&request_json) else {
+            return Ok(());
+        };
+        self.connection.execute(
+            "INSERT INTO saved_model_runs (job_id, request_json, width, height, frame_count, hdr_format, elapsed_seconds, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(job_id) DO UPDATE SET elapsed_seconds = ?7",
+            params![
+                id,
+                scrubbed,
+                width,
+                height,
+                frame_count,
+                hdr_format,
+                seconds,
+                updated_at
+            ],
+        )?;
+        self.connection.execute(
+            "DELETE FROM saved_model_runs WHERE id NOT IN
+               (SELECT id FROM saved_model_runs ORDER BY created_at DESC, id DESC LIMIT 600)",
+            [],
+        )?;
         Ok(())
     }
 
@@ -1845,6 +2058,89 @@ pub(crate) fn now_millis() -> i64 {
         .as_millis()
         .try_into()
         .unwrap_or(i64::MAX)
+}
+
+fn scrub_request_for_speed(request_json: &str) -> Option<String> {
+    let mut request: serde_json::Value = serde_json::from_str(request_json).ok()?;
+    let data = request.get_mut("data")?.as_object_mut()?;
+    for private_key in [
+        "job_id",
+        "image_path",
+        "video_path",
+        "output_path",
+        "output_video_path",
+        "scratch_directory",
+        "temporary_directory",
+        "output_temporary_directory",
+        "expected_output_dir_identity",
+        "expected_scratch_dir_identity",
+        "expected_source_file_identity",
+        "prompt",
+        "negative_prompt",
+        "bundle_dir",
+    ] {
+        data.remove(private_key);
+    }
+    for path_key in ["model_path", "face_model_path"] {
+        if data
+            .get(path_key)
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|text| !text.is_empty())
+        {
+            data.insert(path_key.into(), serde_json::Value::String("_".into()));
+        }
+    }
+    if let Some(stages) = data
+        .get_mut("stages")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for stage in stages.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+            stage.remove("mask_path");
+            if stage
+                .get("model_path")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|text| !text.is_empty())
+            {
+                stage.insert("model_path".into(), serde_json::Value::String("_".into()));
+            }
+        }
+    }
+    serde_json::to_string(&request).ok()
+}
+
+fn backfill_saved_model_runs(connection: &Connection) -> AppResult<()> {
+    let mut statement = connection.prepare(
+        "SELECT jobs.id, jobs.request_json, media.width, media.height, media.frame_count, media.hdr_format, jobs.elapsed_seconds, jobs.updated_at
+           FROM jobs JOIN media ON media.id = jobs.media_id
+          WHERE jobs.status = 'completed' AND jobs.elapsed_seconds > 0
+            AND NOT EXISTS(SELECT 1 FROM saved_model_runs WHERE job_id = jobs.id)
+          ORDER BY jobs.updated_at ASC, jobs.rowid ASC LIMIT 600",
+    )?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, u32>(2)?,
+                row.get::<_, u32>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, f64>(6)?,
+                row.get::<_, i64>(7)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(statement);
+    for (id, request_json, width, height, frame_count, hdr_format, seconds, updated_at) in rows {
+        if let Some(scrubbed) = scrub_request_for_speed(&request_json) {
+            connection.execute(
+                "INSERT OR IGNORE INTO saved_model_runs (job_id, request_json, width, height, frame_count, hdr_format, elapsed_seconds, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![id, scrubbed, width, height, frame_count, hdr_format, seconds, updated_at],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

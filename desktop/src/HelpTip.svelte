@@ -11,6 +11,7 @@
 
   let open = false;
   let above = false;
+  let trigger: HTMLSpanElement;
   let tip: HTMLSpanElement;
   const id = `help-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
 
@@ -20,6 +21,7 @@
     open = true;
     above = false;
     await tick();
+    if (!tip) return;
     const box = tip.getBoundingClientRect();
     let clip = { top: 0, bottom: window.innerHeight };
     for (let node = tip.parentElement; node; node = node.parentElement) {
@@ -28,21 +30,31 @@
         break;
       }
     }
-    const room = box.top - clip.top - (tip.offsetParent?.clientHeight ?? 0) - 12;
+    const anchor = (tip.offsetParent ?? tip.parentElement)?.getBoundingClientRect();
+    const room = (anchor ? anchor.top : box.top) - clip.top - 8;
     above = box.bottom > clip.bottom && room >= box.height;
+  }
+
+  function leave(event: MouseEvent): void {
+    const next = event.relatedTarget as Node | null;
+    if (next && (next === tip || tip?.contains(next) || next === trigger || trigger?.contains(next))) {
+      return;
+    }
+    open = false;
   }
 </script>
 
 <!-- Not a <button>: a button inside a disabled fieldset (settings while a job runs) is
      disabled too, and reading help stays allowed then. -->
 <span
+  bind:this={trigger}
   role="button"
   tabindex="0"
   class="help-tip"
   aria-label={`About ${label}`}
   aria-describedby={id}
   on:mouseenter={show}
-  on:mouseleave={() => (open = false)}
+  on:mouseleave={leave}
   on:focus={show}
   on:blur={() => (open = false)}
   on:click={show}
@@ -57,6 +69,12 @@
       void show();
     }
   }}>?</span
-><span bind:this={tip} class="help-tip-text" class:above role="tooltip" {id} hidden={!open}
-  >{text}</span
+><span
+  bind:this={tip}
+  class="help-tip-text"
+  class:above
+  role="tooltip"
+  {id}
+  hidden={!open}
+  on:mouseleave={leave}>{text}</span
 >

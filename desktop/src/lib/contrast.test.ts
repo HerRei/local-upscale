@@ -88,6 +88,7 @@ describe.each([
       ['--recipe-button-text', '--accent'],
       ['--danger-text-warm', '--danger-surface'],
       ['--warning-text', '--base'],
+      ['--labs-text', '--base'],
       ['--success-strong', '--base'],
     );
     for (const surface of ['--panel', '--raised', '--hover']) {
@@ -108,6 +109,7 @@ describe.each([
     for (const [foreground, fill] of [
       ['--danger-text', '--danger-fill'],
       ['--warning-text', '--warning-fill'],
+      ['--labs-text', '--labs-fill'],
       ['--success-strong', '--success-fill'],
     ]) {
       expect(
@@ -149,6 +151,7 @@ describe.each([
       ['--recipe-button-text', '--accent'],
       ['--danger-text-warm', '--danger-surface'],
       ['--warning-text', '--base'],
+      ['--labs-text', '--base'],
       ['--success-strong', '--base'],
     );
     for (const surface of ['--panel', '--raised', '--hover']) {
@@ -158,6 +161,7 @@ describe.each([
     for (const [foreground, fill] of [
       ['--danger-text', '--danger-fill'],
       ['--warning-text', '--warning-fill'],
+      ['--labs-text', '--labs-fill'],
       ['--success-strong', '--success-fill'],
     ]) {
       expect(
@@ -208,9 +212,9 @@ describe('high contrast token sets', () => {
     );
     const existingCb = new Set(tokensForSelector('[data-palette="colour-blind"]'));
 
-    expect(block1.size).toBe(118);
+    expect(block1.size).toBe(121);
     expect(block2).toEqual(block1);
-    expect(block3.size).toBe(33);
+    expect(block3.size).toBe(37);
     expect(block4).toEqual(block3);
     expect(block3).toEqual(existingCb);
 

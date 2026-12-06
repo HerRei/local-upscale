@@ -160,6 +160,7 @@ pub struct PatchAsk {
     pub media_id: String,
     pub slot: String,
     pub region: PatchRegion,
+    pub frame_index: Option<i64>,
     pub input: StartBatchInput,
     pub replace: Option<PatchReplace>,
     /// Slot b only: the `plan_id` of the suggestion to show (Suggestions' `Preview`). The host
@@ -177,6 +178,7 @@ pub async fn request_patch_preview(
     media_id: String,
     slot: String,
     region: PatchRegion,
+    frame_index: Option<i64>,
     input: StartBatchInput,
     replace: Option<PatchReplace>,
     alternative: Option<String>,
@@ -192,6 +194,7 @@ pub async fn request_patch_preview(
                 media_id,
                 slot,
                 region,
+                frame_index,
                 input,
                 replace,
                 alternative,
@@ -631,6 +634,12 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
         )));
     }
     validate_region(&ask.region, media.width, media.height)?;
+    let frame_index: i64 = if media.kind == "video" {
+        let max_frame = media.frame_count.saturating_sub(1) as i64;
+        ask.frame_index.unwrap_or(0).clamp(0, max_frame)
+    } else {
+        -1
+    };
 
     let busy = !lock(&state.runtime)?.active_job_id.is_empty()
         || lock(&state.database)?.next_queued_job()?.is_some();
@@ -640,6 +649,7 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
         patch.state = "busy".into();
         patch.media_id.clone_from(&ask.media_id);
         patch.region = Some(ask.region.clone());
+        patch.frame_index = frame_index;
         return Ok(());
     }
     let mode = lock(&state.settings)?.preview_patch.clone();
@@ -668,20 +678,29 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
         device,
         precision,
     } = patch_plan(state, input.clone(), &media)?;
+    let registry = crate::steps::registry();
     let first_missing = stages.iter().position(|stage| {
-        stage
-            .model_id
-            .as_ref()
-            .is_some_and(|id| missing.contains(id))
+        let skipped_in_patch = stage
+            .step
+            .as_deref()
+            .or(stage.kind.as_deref())
+            .and_then(|id| registry.step(id))
+            .is_some_and(|step| step.mask_edits_detection || step.output_alpha);
+        !skipped_in_patch
+            && stage
+                .model_id
+                .as_ref()
+                .is_some_and(|id| missing.contains(id))
     });
     let mut runnable = first_missing.unwrap_or(stages.len());
     if let Some(limit) = ask.stage_limit {
         runnable = runnable.min(limit);
     }
     let context = format!(
-        "{}|{}|{:?}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}",
         media.path,
         ask.media_id,
+        frame_index,
         (
             ask.region.x,
             ask.region.y,
@@ -772,7 +791,7 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
                 let is_done = |index: usize| {
                     old.steps
                         .get(index)
-                        .is_some_and(|step| step.state == "done")
+                        .is_some_and(|step| matches!(step.state.as_str(), "done" | "skipped"))
                 };
                 // A step being mixed again by the run this request replaces: it still shows its
                 // last picture, and the engine still holds what it mixes.
@@ -846,7 +865,8 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
         let database = lock(&state.database)?;
         let mut untimed = false;
         for step in template.iter().take(runnable).skip(shown + mixed) {
-            if crate::catalog::photo_bundle_scales(&step.model_id).is_some()
+            if (step.kind == "video_ai"
+                || crate::catalog::photo_bundle_scales(&step.model_id).is_some())
                 && database
                     .patch_seconds(&timing_key(&step.model_id, output_scale), &device)?
                     .is_none()
@@ -905,7 +925,7 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
         "patch_id": patch_id,
         "slot": slot,
         "image_path": media.path,
-        "frame_index": if media.kind == "video" { 0 } else { -1 },
+        "frame_index": frame_index,
         "region": {
             "x": ask.region.x,
             "y": ask.region.y,
@@ -967,6 +987,7 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
         // slider asks for the steps up to its own alone, and then the later ones show nothing.
         let same_place = ask.stage_limit.is_none()
             && patch.media_id == ask.media_id
+            && patch.frame_index == frame_index
             && patch.region.as_ref() == Some(&ask.region);
         if same_place {
             for (index, step) in steps.iter_mut().enumerate().skip(shown) {
@@ -997,10 +1018,16 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
             .collect();
         patch.media_id.clone_from(&ask.media_id);
         patch.region = Some(ask.region.clone());
+        patch.frame_index = frame_index;
         patch.error.clear();
         patch.steps = steps;
         // A wait shows no time while Reflections' seconds per tile are not known.
         patch.estimate_seconds = if (wait || rest_waits) && !unmeasured_tiles {
+            estimate
+        } else {
+            0.0
+        };
+        patch.run_estimate_seconds = if run && !unmeasured_tiles {
             estimate
         } else {
             0.0
@@ -1097,6 +1124,7 @@ pub(crate) fn apply_message(
                 book.remove_objects.clear();
             }
             if patch.state == "running" {
+                patch.run_estimate_seconds = 0.0;
                 patch.state = if engine_dropped_tiles || book.slot(slot).rest_waits {
                     "stale"
                 } else {
@@ -1118,6 +1146,7 @@ pub(crate) fn apply_message(
         "patch_failed" => {
             book.slot(slot).running = false;
             patch.state = "failed".into();
+            patch.run_estimate_seconds = 0.0;
             patch.error = data["error_message"]
                 .as_str()
                 .unwrap_or_default()
@@ -1134,6 +1163,7 @@ pub(crate) fn apply_message(
             book.slot(slot).running = false;
             if patch.state == "running" {
                 patch.state = "idle".into();
+                patch.run_estimate_seconds = 0.0;
                 for step in &mut patch.steps {
                     if step.state == "running" {
                         step.state = "waiting".into();

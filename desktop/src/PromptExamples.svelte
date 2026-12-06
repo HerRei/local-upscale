@@ -1,9 +1,11 @@
 <script lang="ts">
   import { detectPlatform } from './lib/platform';
   import {
+    PROMPT_CATEGORIES,
     insertPrompt,
     isExampleText,
     keepForUndo,
+    type PromptCategory,
     type PromptExample,
   } from './lib/promptExamples';
 
@@ -13,8 +15,30 @@
   export let onClose: () => void;
 
   const undoKey = detectPlatform() === 'macos' ? '⌘Z' : 'Ctrl+Z';
+  let activeCategory: 'all' | PromptCategory = 'all';
 
+  $: availableCategories = PROMPT_CATEGORIES.filter((cat) =>
+    examples.some((ex) => ex.category === cat.id),
+  );
+  $: filtered =
+    activeCategory === 'all'
+      ? examples
+      : examples.filter((ex) => ex.category === activeCategory);
   $: replacesText = value.trim() !== '' && !isExampleText(value);
+
+  function promptParts(raw: string): { text: string; slot: boolean }[] {
+    const parts: { text: string; slot: boolean }[] = [];
+    let cursor = 0;
+    const re = /\[([^\]]+)\]/g;
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(raw)) !== null) {
+      if (match.index > cursor) parts.push({ text: raw.slice(cursor, match.index), slot: false });
+      parts.push({ text: match[1], slot: true });
+      cursor = match.index + match[0].length;
+    }
+    if (cursor < raw.length) parts.push({ text: raw.slice(cursor), slot: false });
+    return parts;
+  }
 
   function choose(example: PromptExample): void {
     if (!textarea) return;
@@ -28,22 +52,52 @@
 </script>
 
 <div class="prompt-examples">
-  {#each examples as example (example.title)}
-    <button
-      type="button"
-      class="prompt-example"
-      title={example.prompt}
-      on:click={() => choose(example)}
-    >
-      <b>{example.title}</b>
-      <span class="prompt-example-text">{example.prompt.replace(/[[\]]/g, '')}</span>
-      {#if example.note}<span class="prompt-example-note">{example.note}</span>{/if}
-    </button>
-  {/each}
-  <p class="prompt-examples-warning">
-    Edit redraws the picture and can change faces. Compare before you keep it.
-  </p>
-  {#if replacesText}
-    <p class="prompt-examples-warning">Replaces your text. {undoKey} brings it back.</p>
+  {#if availableCategories.length > 1}
+    <div class="prompt-cat-bar" role="tablist" aria-label="Prompt categories">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeCategory === 'all'}
+        class="prompt-cat-pill"
+        class:active={activeCategory === 'all'}
+        on:click={() => (activeCategory = 'all')}>All</button
+      >
+      {#each availableCategories as cat (cat.id)}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeCategory === cat.id}
+          class="prompt-cat-pill"
+          class:active={activeCategory === cat.id}
+          on:click={() => (activeCategory = cat.id)}>{cat.label}</button
+        >
+      {/each}
+    </div>
   {/if}
+  <div class="prompt-examples-list">
+    {#each filtered as example (example.title)}
+      <button
+        type="button"
+        class="prompt-example"
+        title={example.prompt.replace(/[[\]]/g, '')}
+        on:click={() => choose(example)}
+      >
+        <b>{example.title}</b>
+        <span class="prompt-example-text"
+          >{#each promptParts(example.prompt) as part}{#if part.slot}<mark class="prompt-slot"
+                >{part.text}</mark
+              >{:else}{part.text}{/if}{/each}</span
+        >
+        {#if example.note}<span class="prompt-example-note">{example.note}</span>{/if}
+      </button>
+    {/each}
+  </div>
+  <div class="prompt-examples-foot">
+    <p class="prompt-examples-warning">
+      Edit redraws the picture and can change small faces or text. Compare before keeping.
+    </p>
+    {#if replacesText}
+      <p class="prompt-examples-warning">Replaces your text. {undoKey} brings it back.</p>
+    {/if}
+  </div>
 </div>

@@ -189,6 +189,9 @@ def encode_spec(
             "deadline": "realtime" if fast else "good",
             "cpu-used": "8" if fast else "4",
         }
+        if fast:
+            options["g"] = "30"
+            options["frame-parallel"] = "1"
         if high_depth:
             options["profile"] = "2"
         return VideoEncodeSpec("vp9", "libvpx-vp9", pixel_format, options)

@@ -138,6 +138,7 @@ REVISIONS = {
     "unsloth/Qwen3-4B-GGUF": "22c9fc8a8c7700b76a1789366280a6a5a1ad1120",
     "Comfy-Org/vae-text-encorder-for-flux-klein-4b": "5f526678002e43af5551dadb73ce2e8c91b43afe",
     "johnsor/Mage-Flow-Edit-Turbo-GGUF": "93a5c5ca0cab9021d5c251e36168725681f0c45f",
+    "unsloth/flux-3-image-klein-GGUF": "12ef13ce920d53f45fe805093910c899668b9e76",
     "Qwen/Qwen3-VL-4B-Instruct-GGUF": "1cd86afb9a95c410a6038ab3b40d8b578c892266",
     "Comfy-Org/Mage-Flow": "6ff68fbf3c667325e961d551691b246791d5eec0",
     "lightx2v/Qwen-Image-Edit-2511-Lightning": "107d238d68b8387e32843d0b4a2e24ceb0d3ad86",
@@ -608,6 +609,50 @@ def main():
             "automated_download_allowed": True,
         }
     )
+    # FLUX.3 Image Klein (5.6B, 16-step distilled editor): published by Black Forest Labs under
+    # FLUX Kommunity License v1.0 (<$5M annual gross revenue cap for commercial outputs,
+    # non-commercial weight distribution, mandatory licence notice). Offered behind explicit
+    # licence acceptance (`terms_acceptance_required: True`) from Unsloth's ungated GGUF release
+    # (which carries LICENSE.md and NOTICE.md), paired with Qwen3-VL-4B-Instruct (Apache-2.0) and
+    # the FLUX.2 autoencoder (Apache-2.0); never mirrored on HerRei/localsr-models and never
+    # selected automatically as a default.
+    for quant, encoder in (("Q4_K_M", "Q4_K_M"), ("Q8_0", "Q8_0")):
+        files = [
+            file(
+                "diffusion",
+                "unsloth/flux-3-image-klein-GGUF",
+                f"flux-3-image-klein-{quant}.gguf",
+            ),
+            file(
+                "text_encoder",
+                "Qwen/Qwen3-VL-4B-Instruct-GGUF",
+                f"Qwen3VL-4B-Instruct-{encoder}.gguf",
+            ),
+            file(
+                "vae",
+                "Comfy-Org/vae-text-encorder-for-flux-klein-4b",
+                "split_files/vae/flux2-vae.safetensors",
+            ),
+        ]
+        models.append(
+            {
+                "model_id": f"flux3_image_klein_{quant.lower()}",
+                "name": f"FLUX.3 Image Klein · {quant}",
+                "family": "flux-3-image-klein",
+                "quantization": quant,
+                "files": files,
+                "default_steps": 16,
+                "cfg_scale": 1.0,
+                "author": "Black Forest Labs (GGUF by Unsloth)",
+                "license_name": "FLUX Kommunity v1.0",
+                "license_url": "https://huggingface.co/black-forest-labs/flux-3-image-klein/blob/main/LICENSE.md",
+                "source_url": "https://huggingface.co/black-forest-labs/flux-3-image-klein",
+                "commercial_use_allowed": False,
+                "attribution_required": True,
+                "terms_acceptance_required": True,
+                "automated_download_allowed": True,
+            }
+        )
     # Qwen Image Edit 2511 Lightning: LightX2V's 4-step distilled LoRA for the 2511 editor,
     # Apache-2.0 (model card front matter `license: apache-2.0`; the companion repository
     # ModelTC/Qwen-Image-Lightning carries the Apache-2.0 text). It is a speed add-on of

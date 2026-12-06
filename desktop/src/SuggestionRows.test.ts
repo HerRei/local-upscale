@@ -431,4 +431,55 @@ describe('Suggestions in YOUR PHOTO', () => {
       expect(screen.queryByText(/Download the photo check/)).toBeNull();
     });
   });
+
+  describe('Suggest card fallbacks', () => {
+    it('offers a 1-click Switch to Per frame & suggest button when Video AI is selected', async () => {
+      const user = userEvent.setup();
+      const onMakePhotoPreset = vi.fn();
+      const start = props(
+        plan({
+          check: 'not_offered',
+          reason: { code: 'main_model', args: { model_id: 'flashvsr_v11' } },
+        }),
+        { task: 'video' },
+      );
+      start.selectedMedia = { ...start.selectedMedia, kind: 'video' } as MediaItem;
+      const view = render(SuggestionRows, { ...start, card: true, onMakePhotoPreset });
+      (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
+        'a',
+      );
+      expect(await screen.findByText(/Video AI enhances the whole clip on its own/)).toBeTruthy();
+      const btn = screen.getByRole('button', { name: 'Switch to Per frame & suggest' });
+      await user.click(btn);
+      expect(onMakePhotoPreset).toHaveBeenCalledOnce();
+
+      await view.rerender({
+        snapshot: {
+          ...start.snapshot,
+          runtime: {
+            ...start.snapshot.runtime,
+            autopilot: plan({ plan_id: 'p2', check: 'not_checked' }),
+          },
+        },
+      });
+      await waitFor(() => expect(start.check).toHaveBeenCalledExactlyOnceWith('a'));
+    });
+
+    it('renders Looks clean when the check finds no issues', async () => {
+      const start = props(
+        plan({
+          check: 'checked',
+          findings: [],
+          state: 'none',
+          reason: { code: 'no_confident_finding', args: {} },
+        }),
+      );
+      const view = render(SuggestionRows, { ...start, card: true });
+      (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
+        'a',
+      );
+      expect(await screen.findByText('Looks clean')).toBeTruthy();
+      expect(screen.getByText(/No noise, blur or compression issues detected/)).toBeTruthy();
+    });
+  });
 });

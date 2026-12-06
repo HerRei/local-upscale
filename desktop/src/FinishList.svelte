@@ -69,6 +69,13 @@
   export let textFacts: MediaFacts = { marks: 0, marked: 0, photos: 0, open: false };
   export let paintText: EnhancePanelActions['paintText'] = () => {};
   export let moreOpen = false;
+  /** Section heading shown above the rows; set `hideHead` when folded into another section. */
+  export let heading = 'Finish';
+  export let hideHead = false;
+  /** Show every row directly instead of collapsing behind `More`. */
+  export let showAll = false;
+  /** Expand tool options inline in a recessed tray beneath each ticked row instead of a floating popover. */
+  export let inlineExpand = false;
   /** The catalog: Faces is offered when it lists a model of purpose `face_recovery`. */
   export let models: readonly CatalogModel[] = [];
   /** Models being downloaded now (a model in it is not counted as missing). */
@@ -99,11 +106,15 @@
     mediaKind === 'image' &&
     features.includes(TEXT_MASK_FEATURE) &&
     features.includes(TEXT_DETECT_FEATURE);
-  $: tip = finishTip(
-    mediaKind,
-    rows.map((row) => row.id),
-    textMaskOffered,
-  );
+  $: tip = inlineExpand
+    ? mediaKind === 'video'
+      ? 'Runs on the finished video at its final size, and turns off when HDR is preserved. None of these steps is saved in a recipe.'
+      : 'Runs on the finished picture at its final size, after clean-up and enlarging. None of these steps is saved in a recipe.'
+    : finishTip(
+        mediaKind,
+        rows.map((row) => row.id),
+        textMaskOffered,
+      );
 
   function textButtonTitle(facts: MediaFacts, locked: boolean, why: string): string {
     if (locked) return 'Available when the job finishes.';
@@ -168,11 +179,9 @@
     return { media, preservingHdr: hdrPreserved, enlarges: true, hdrSource: false };
   }
 
-  $: ({ shown, hiddenCount } = splitFinishRows(
-    rows,
-    (row) => isTicked(row, stages, mediaKind, preservingHdr),
-    moreOpen,
-  ));
+  $: ({ shown, hiddenCount } = showAll
+    ? { shown: [...rows], hiddenCount: 0 }
+    : splitFinishRows(rows, (row) => isTicked(row, stages, mediaKind, preservingHdr), moreOpen));
 
   // Film grain's sliders: what the pointer shows while one moves. Nothing is saved until release.
   let grainOpen = false;
@@ -218,7 +227,31 @@
     endGrainDraft();
   }
 
+  let expandedRow: string | null = null;
+  function toggleExpanded(id: string): void {
+    expandedRow = expandedRow === id ? null : id;
+  }
+  $: if (inlineExpand) {
+    if (settingsLocked) {
+      expandedRow = null;
+    } else if (expandedRow) {
+      const active = rows.find((candidate) => candidate.id === expandedRow);
+      if (!active || !isTicked(active, stages, mediaKind, preservingHdr)) {
+        expandedRow = null;
+      }
+    }
+    grainOpen = expandedRow === GRAIN_STEP;
+    facesOpen = expandedRow === FACES_STEP;
+  }
+
   function toggle(row: FinishRow, checked: boolean): void {
+    if (inlineExpand) {
+      if (checked && row.id !== TEXT_STEP) {
+        expandedRow = row.id;
+      } else if (!checked && expandedRow === row.id) {
+        expandedRow = null;
+      }
+    }
     updateSettings({
       step_stages: withStepStage(
         settings.step_stages,
@@ -276,29 +309,34 @@
 </script>
 
 {#if rows.length > 0}
-  <div class="panel-row finish-head" bind:this={headEl}>
-    <div class="panel-key">
-      <span class="panel-label" id="finish-label">Finish</span><HelpTip label="Finish" text={tip} />
+  {#if !hideHead}
+    <div class="panel-head finish-head" bind:this={headEl}>
+      <span class="panel-head-title" id="finish-label">{heading}</span>
+      <span class="finish-head-end">
+        {#if hiddenCount > 0}
+          <button
+            type="button"
+            class="link-button fix-more finish-more"
+            aria-expanded={moreOpen}
+            on:click={toggleMore}
+          >
+            {moreOpen ? 'Fewer' : `More (${hiddenCount})`}
+          </button>
+        {/if}
+        <HelpTip label={heading} text={tip} />
+      </span>
     </div>
-    {#if hiddenCount > 0}
-      <button
-        type="button"
-        class="link-button fix-more finish-more"
-        aria-expanded={moreOpen}
-        on:click={toggleMore}
-      >
-        {moreOpen ? 'Fewer' : `More (${hiddenCount})`}
-      </button>
-    {/if}
-  </div>
+  {/if}
   {#if shown.length > 0}
-    <div class="fix-list" role="group" aria-label="Finish" bind:this={listEl}>
+    <div class="fix-list" role="group" aria-label={heading} bind:this={listEl}>
       {#each shown as row (row.id)}
         {@const ticked = isTicked(row, stages, mediaKind, preservingHdr)}
         {@const entry = entryOf(row)}
         {@const why = reason(row)}
         {@const rowDisabled = why !== '' && !ticked}
         {@const value = valueOf(row, entry)}
+        {@const expanded = inlineExpand && expandedRow === row.id}
+        <div class="fix-item" class:expanded>
         <div
           class="fix-row"
           class:disabled={rowDisabled && !settingsLocked}
@@ -317,6 +355,9 @@
           {#if row.tag}
             <span class="fix-tag">{row.tag}</span>
           {/if}
+          {#if inlineExpand && (row.tip || row.title)}
+            <HelpTip label={row.label} text={row.tip || row.title} />
+          {/if}
           {#if ticked && row.id === TEXT_STEP && textMaskOffered}
             <button
               type="button"
@@ -332,18 +373,21 @@
           {/if}
           {#if ticked && row.choice}
             {@const current = finishStrength(row.id, entry)}
-            <Popover
-              label={`${row.label} options`}
-              triggerLabel={`${row.label} options, ${value}${areaPainted(row.id) ? ', on a painted area' : ''}`}
-              triggerClass="fix-value"
-              triggerTitle={value}
-              disabled={settingsLocked}
-              let:close
-            >
-              <svelte:fragment slot="trigger">
+            {#if inlineExpand}
+              <button
+                type="button"
+                class="fix-value"
+                class:expanded
+                aria-expanded={expanded}
+                aria-label={`${row.label} options, ${value}${areaPainted(row.id) ? ', on a painted area' : ''}`}
+                title={value}
+                disabled={settingsLocked}
+                on:click={() => toggleExpanded(row.id)}
+              >
                 {#if areaPainted(row.id)}<span class="area-mark" aria-hidden="true"
                   ></span>{/if}<span class="fix-value-text">{value}</span><svg
-                  class="pop-chevron"
+                  class="pop-chevron tray-chevron"
+                  class:open={expanded}
                   aria-hidden="true"
                   xmlns="http://www.w3.org/2000/svg"
                   width="12"
@@ -353,67 +397,95 @@
                   stroke="currentColor"
                   stroke-width="2.25"
                   stroke-linecap="round"
-                  stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                  stroke-linejoin="round"><path d="m9 6 6 6-6 6" /></svg
                 >
-              </svelte:fragment>
-              <div class="fix-pop-head">{row.label}</div>
-              <div
-                class="seg-inline strength-switch"
-                role="radiogroup"
-                aria-label={row.choice.name}
+              </button>
+            {:else}
+              <Popover
+                label={`${row.label} options`}
+                triggerLabel={`${row.label} options, ${value}${areaPainted(row.id) ? ', on a painted area' : ''}`}
+                triggerClass="fix-value"
+                triggerTitle={value}
+                disabled={settingsLocked}
+                let:close
               >
-                {#each row.choice.options as option (option.value)}
-                  {@const active = Math.abs(Number(option.value) - current) <= 0.005}
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    class:active
-                    data-autofocus={active ? '' : undefined}
-                    title={option.title}
-                    on:keydown={radioGroupKeydown}
-                    on:click={() => setStrength(row, Number(option.value))}>{option.label}</button
+                <svelte:fragment slot="trigger">
+                  {#if areaPainted(row.id)}<span class="area-mark" aria-hidden="true"
+                    ></span>{/if}<span class="fix-value-text">{value}</span><svg
+                    class="pop-chevron"
+                    aria-hidden="true"
+                    xmlns="http://www.w3.org/2000/svg"
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2.25"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
                   >
-                {/each}
-              </div>
-              {#if areasShown && takesArea(row.id)}
-                <StepArea
-                  painted={areaPainted(row.id)}
-                  photoOpen={areas.open}
-                  paint={() => {
-                    close(true);
-                    paintArea(row.id, row.label);
-                  }}
-                  whole={() => clearArea(row.id)}
-                />
-              {/if}
-              {#if patchLink === 'photo'}
-                <div class="fix-pop-change">
-                  <button
-                    class="link-button"
-                    type="button"
-                    on:click={() => {
-                      close(true);
-                      seeFixOnPhoto(row.id);
-                    }}>See it on this {mediaKind === 'video' ? 'frame' : 'photo'}</button
-                  >
+                </svelte:fragment>
+                <div class="fix-pop-head">{row.label}</div>
+                <div
+                  class="seg-inline strength-switch"
+                  role="radiogroup"
+                  aria-label={row.choice.name}
+                >
+                  {#each row.choice.options as option (option.value)}
+                    {@const active = Math.abs(Number(option.value) - current) <= 0.005}
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      class:active
+                      data-autofocus={active ? '' : undefined}
+                      title={option.title}
+                      on:keydown={radioGroupKeydown}
+                      on:click={() => setStrength(row, Number(option.value))}>{option.label}</button
+                    >
+                  {/each}
                 </div>
-              {/if}
-            </Popover>
+                {#if areasShown && takesArea(row.id)}
+                  <StepArea
+                    painted={areaPainted(row.id)}
+                    photoOpen={areas.open}
+                    paint={() => {
+                      close(true);
+                      paintArea(row.id, row.label);
+                    }}
+                    whole={() => clearArea(row.id)}
+                  />
+                {/if}
+                {#if patchLink === 'photo'}
+                  <div class="fix-pop-change">
+                    <button
+                      class="link-button"
+                      type="button"
+                      on:click={() => {
+                        close(true);
+                        seeFixOnPhoto(row.id);
+                      }}>See it on this {mediaKind === 'video' ? 'frame' : 'photo'}</button
+                    >
+                  </div>
+                {/if}
+              </Popover>
+            {/if}
           {/if}
           {#if ticked && row.id === FACES_STEP && row.amount}
-            <Popover
-              label={`${row.label} options`}
-              triggerLabel={`${row.label} options, ${value}`}
-              triggerClass="fix-value"
-              triggerTitle={`${value}${facesModel ? ` · ${displayName(facesModel)}` : ''}`}
-              disabled={settingsLocked}
-              bind:open={facesOpen}
-              let:close
-            >
-              <svelte:fragment slot="trigger">
+            {#if inlineExpand}
+              <button
+                type="button"
+                class="fix-value"
+                class:expanded
+                aria-expanded={expanded}
+                aria-label={`${row.label} options, ${value}`}
+                title={`${value}${facesModel ? ` · ${displayName(facesModel)}` : ''}`}
+                disabled={settingsLocked}
+                on:click={() => toggleExpanded(row.id)}
+              >
                 <span class="fix-value-text">{value}</span><svg
-                  class="pop-chevron"
+                  class="pop-chevron tray-chevron"
+                  class:open={expanded}
                   aria-hidden="true"
                   xmlns="http://www.w3.org/2000/svg"
                   width="12"
@@ -423,60 +495,89 @@
                   stroke="currentColor"
                   stroke-width="2.25"
                   stroke-linecap="round"
-                  stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                  stroke-linejoin="round"><path d="m9 6 6 6-6 6" /></svg
                 >
-              </svelte:fragment>
-              <div class="fix-pop-head">{row.label}</div>
-              <AmountSlider
-                id="faces-strength"
-                label={row.amount.name}
-                value={facesPercent}
-                min={row.amount.min}
-                max={row.amount.max}
-                step={row.amount.step}
-                text={`${facesPercent}%`}
-                valueText={`${facesPercent} %`}
-                drag={dragFaces}
-                commit={setFaces}
-                end={endFacesDraft}
-              />
-              <div class="fix-pop-model">
-                <span>Model</span><strong>{facesModel ? displayName(facesModel) : ''}</strong>
-              </div>
-              {#if facesModel?.support_tier === 'labs'}<p class="fix-pop-note">Labs</p>{/if}
-              <p class="fix-pop-note">
-                At 100 % you see everything the model does; lower it to keep more of the original. A
-                restored face can look different from the person: check it at 100 %.
-              </p>
-              {#if patchLink === 'photo'}
-                <div class="fix-pop-change">
-                  <button
-                    class="link-button"
-                    type="button"
-                    on:click={() => {
-                      close(true);
-                      seeFixOnPhoto(row.id);
-                    }}>See it on this {mediaKind === 'video' ? 'frame' : 'photo'}</button
+              </button>
+            {:else}
+              <Popover
+                label={`${row.label} options`}
+                triggerLabel={`${row.label} options, ${value}`}
+                triggerClass="fix-value"
+                triggerTitle={`${value}${facesModel ? ` · ${displayName(facesModel)}` : ''}`}
+                disabled={settingsLocked}
+                bind:open={facesOpen}
+                let:close
+              >
+                <svelte:fragment slot="trigger">
+                  <span class="fix-value-text">{value}</span><svg
+                    class="pop-chevron"
+                    aria-hidden="true"
+                    xmlns="http://www.w3.org/2000/svg"
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2.25"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
                   >
+                </svelte:fragment>
+                <div class="fix-pop-head">{row.label}</div>
+                <AmountSlider
+                  id="faces-strength"
+                  label={row.amount.name}
+                  value={facesPercent}
+                  min={row.amount.min}
+                  max={row.amount.max}
+                  step={row.amount.step}
+                  text={`${facesPercent}%`}
+                  valueText={`${facesPercent} %`}
+                  drag={dragFaces}
+                  commit={setFaces}
+                  end={endFacesDraft}
+                />
+                <div class="fix-pop-model">
+                  <span>Model</span><strong>{facesModel ? displayName(facesModel) : ''}</strong>
                 </div>
-              {/if}
-            </Popover>
+                {#if facesModel?.support_tier === 'labs'}<p class="fix-pop-note">Labs</p>{/if}
+                <p class="fix-pop-note">
+                  At 100 % you see everything the model does; lower it to keep more of the original. A
+                  restored face can look different from the person: check it at 100 %.
+                </p>
+                {#if patchLink === 'photo'}
+                  <div class="fix-pop-change">
+                    <button
+                      class="link-button"
+                      type="button"
+                      on:click={() => {
+                        close(true);
+                        seeFixOnPhoto(row.id);
+                      }}>See it on this {mediaKind === 'video' ? 'frame' : 'photo'}</button
+                    >
+                  </div>
+                {/if}
+              </Popover>
+            {/if}
           {/if}
           {#if ticked && row.amount && row.size}
             {@const grainValue = `${grainAmountShown}%`}
-            <Popover
-              label={`${row.label} options`}
-              triggerLabel={`${row.label} options, ${grainValue}${areaPainted(row.id) ? ', on a painted area' : ''}`}
-              triggerClass="fix-value"
-              triggerTitle={grainValue}
-              disabled={settingsLocked}
-              bind:open={grainOpen}
-              let:close
-            >
-              <svelte:fragment slot="trigger">
+            {@const grainSummary = `${grainAmountShown}% · ${grainSizeLabel(grainSizeShown)}`}
+            {#if inlineExpand}
+              <button
+                type="button"
+                class="fix-value"
+                class:expanded
+                aria-expanded={expanded}
+                aria-label={`${row.label} options, ${grainSummary}${areaPainted(row.id) ? ', on a painted area' : ''}`}
+                title={grainSummary}
+                disabled={settingsLocked}
+                on:click={() => toggleExpanded(row.id)}
+              >
                 {#if areaPainted(row.id)}<span class="area-mark" aria-hidden="true"
-                  ></span>{/if}<span class="fix-value-text">{grainValue}</span><svg
-                  class="pop-chevron"
+                  ></span>{/if}<span class="fix-value-text">{grainSummary}</span><svg
+                  class="pop-chevron tray-chevron"
+                  class:open={expanded}
                   aria-hidden="true"
                   xmlns="http://www.w3.org/2000/svg"
                   width="12"
@@ -486,68 +587,292 @@
                   stroke="currentColor"
                   stroke-width="2.25"
                   stroke-linecap="round"
-                  stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                  stroke-linejoin="round"><path d="m9 6 6 6-6 6" /></svg
                 >
-              </svelte:fragment>
-              <div class="fix-pop-head">{row.label}</div>
-              <AmountSlider
-                id="grain-amount"
-                label={row.amount.name}
-                value={grainAmountShown}
-                min={row.amount.min}
-                max={row.amount.max}
-                step={row.amount.step}
-                text={grainValue}
-                valueText={`${grainAmountShown} %`}
-                drag={(value) => dragGrain('strength', value)}
-                commit={(value) => setGrain({ strength: value })}
-                end={endGrainDraft}
-              />
-              <AmountSlider
-                id="grain-size"
-                label={row.size.name}
-                value={grainSizeShown}
-                min={row.size.min}
-                max={row.size.max}
-                step={row.size.step}
-                text={grainSizeLabel(grainSizeShown)}
-                drag={(value) => dragGrain('size', value)}
-                commit={(value) => setGrain({ size: value })}
-                end={endGrainDraft}
-              />
-              <label class="check-row" title="Grain in each colour channel instead of grey grain">
-                <input
-                  type="checkbox"
-                  checked={grainColour(grainEntry)}
-                  on:change={(event) => setGrain({ colour: event.currentTarget.checked })}
+              </button>
+            {:else}
+              <Popover
+                label={`${row.label} options`}
+                triggerLabel={`${row.label} options, ${grainValue}${areaPainted(row.id) ? ', on a painted area' : ''}`}
+                triggerClass="fix-value"
+                triggerTitle={grainValue}
+                disabled={settingsLocked}
+                bind:open={grainOpen}
+                let:close
+              >
+                <svelte:fragment slot="trigger">
+                  {#if areaPainted(row.id)}<span class="area-mark" aria-hidden="true"
+                    ></span>{/if}<span class="fix-value-text">{grainValue}</span><svg
+                    class="pop-chevron"
+                    aria-hidden="true"
+                    xmlns="http://www.w3.org/2000/svg"
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2.25"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                  >
+                </svelte:fragment>
+                <div class="fix-pop-head">{row.label}</div>
+                <AmountSlider
+                  id="grain-amount"
+                  label={row.amount.name}
+                  value={grainAmountShown}
+                  min={row.amount.min}
+                  max={row.amount.max}
+                  step={row.amount.step}
+                  text={grainValue}
+                  valueText={`${grainAmountShown} %`}
+                  drag={(value) => dragGrain('strength', value)}
+                  commit={(value) => setGrain({ strength: value })}
+                  end={endGrainDraft}
                 />
-                Colour
-              </label>
+                <AmountSlider
+                  id="grain-size"
+                  label={row.size.name}
+                  value={grainSizeShown}
+                  min={row.size.min}
+                  max={row.size.max}
+                  step={row.size.step}
+                  text={grainSizeLabel(grainSizeShown)}
+                  drag={(value) => dragGrain('size', value)}
+                  commit={(value) => setGrain({ size: value })}
+                  end={endGrainDraft}
+                />
+                <label class="check-row" title="Grain in each colour channel instead of grey grain">
+                  <input
+                    type="checkbox"
+                    checked={grainColour(grainEntry)}
+                    on:change={(event) => setGrain({ colour: event.currentTarget.checked })}
+                  />
+                  Colour
+                </label>
+                {#if areasShown && takesArea(row.id)}
+                  <StepArea
+                    painted={areaPainted(row.id)}
+                    photoOpen={areas.open}
+                    paint={() => {
+                      close(true);
+                      paintArea(row.id, row.label);
+                    }}
+                    whole={() => clearArea(row.id)}
+                  />
+                {/if}
+                {#if patchLink === 'photo'}
+                  <div class="fix-pop-change">
+                    <button
+                      class="link-button"
+                      type="button"
+                      on:click={() => {
+                        close(true);
+                        seeFixOnPhoto(row.id);
+                      }}>See it on this {mediaKind === 'video' ? 'frame' : 'photo'}</button
+                    >
+                  </div>
+                {/if}
+              </Popover>
+            {/if}
+          {/if}
+        </div>
+        {#if expanded && ticked}
+          <div class="inline-tray" role="group" aria-label={`${row.label} options`}>
+            {#if row.choice}
+              {@const current = finishStrength(row.id, entry)}
+              <div class="tray-grid-row">
+                <span class="tray-key">Strength</span>
+                <div class="seg-inline" role="radiogroup" aria-label={row.choice.name}>
+                  {#each row.choice.options as option (option.value)}
+                    {@const active = Math.abs(Number(option.value) - current) <= 0.005}
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      class:active
+                      title={option.title}
+                      on:keydown={radioGroupKeydown}
+                      on:click={() => setStrength(row, Number(option.value))}>{option.label}</button
+                    >
+                  {/each}
+                </div>
+              </div>
               {#if areasShown && takesArea(row.id)}
-                <StepArea
-                  painted={areaPainted(row.id)}
-                  photoOpen={areas.open}
-                  paint={() => {
-                    close(true);
-                    paintArea(row.id, row.label);
-                  }}
-                  whole={() => clearArea(row.id)}
-                />
+                <div class="tray-grid-row">
+                  <span class="tray-key">Area</span>
+                  <div class="tray-area">
+                    <span class:painted={areaPainted(row.id)}
+                      >{areaPainted(row.id) ? 'Painted area' : 'Whole photo'}</span
+                    >
+                    <div class="tray-area-btns">
+                      <button
+                        type="button"
+                        class="button tray-btn"
+                        disabled={!areas.open}
+                        title={areas.open
+                          ? 'Paint where this step should work'
+                          : 'Open a photo first.'}
+                        on:click={() => paintArea(row.id, row.label)}
+                        >{areaPainted(row.id) ? 'Edit…' : 'Paint mask…'}</button
+                      >
+                      {#if areaPainted(row.id)}
+                        <button
+                          type="button"
+                          class="link-button muted"
+                          disabled={!areas.open}
+                          on:click={() => clearArea(row.id)}>Clear</button
+                        >
+                      {/if}
+                    </div>
+                  </div>
+                </div>
               {/if}
               {#if patchLink === 'photo'}
-                <div class="fix-pop-change">
+                <div class="tray-foot">
                   <button
-                    class="link-button"
+                    class="link-button muted"
                     type="button"
-                    on:click={() => {
-                      close(true);
-                      seeFixOnPhoto(row.id);
-                    }}>See it on this {mediaKind === 'video' ? 'frame' : 'photo'}</button
+                    on:click={() => seeFixOnPhoto(row.id)}
+                    >See on {mediaKind === 'video' ? 'frame' : 'photo'}</button
                   >
                 </div>
               {/if}
-            </Popover>
-          {/if}
+            {:else if row.id === FACES_STEP && row.amount}
+              <div class="tray-grid-row">
+                <label class="tray-key" for="faces-strength-inline">Strength</label>
+                <div class="tray-slider">
+                  <input
+                    id="faces-strength-inline"
+                    type="range"
+                    min={row.amount.min}
+                    max={row.amount.max}
+                    step={row.amount.step}
+                    value={facesPercent}
+                    aria-valuetext={`${facesPercent} %`}
+                    on:input={(event) => dragFaces(Number(event.currentTarget.value))}
+                    on:change={(event) => setFaces(Number(event.currentTarget.value))}
+                    on:pointerup={endFacesDraft}
+                    on:pointercancel={endFacesDraft}
+                  />
+                  <span class="tray-slider-num">{facesPercent}%</span>
+                </div>
+              </div>
+              {#if facesModel}
+                <div class="tray-grid-row">
+                  <span class="tray-key">Model</span>
+                  <span class="tray-static">{displayName(facesModel)}</span>
+                </div>
+              {/if}
+              <p class="tray-note">
+                Lower strength keeps more of the original likeness; check restored faces at 100 %.
+              </p>
+              {#if patchLink === 'photo'}
+                <div class="tray-foot">
+                  <button
+                    class="link-button muted"
+                    type="button"
+                    on:click={() => seeFixOnPhoto(row.id)}
+                    >See on {mediaKind === 'video' ? 'frame' : 'photo'}</button
+                  >
+                </div>
+              {/if}
+            {:else if row.amount && row.size}
+              <div class="tray-grid-row">
+                <label class="tray-key" for="grain-amount-inline">Amount</label>
+                <div class="tray-slider">
+                  <input
+                    id="grain-amount-inline"
+                    type="range"
+                    min={row.amount.min}
+                    max={row.amount.max}
+                    step={row.amount.step}
+                    value={grainAmountShown}
+                    aria-valuetext={`${grainAmountShown} %`}
+                    on:input={(event) => dragGrain('strength', Number(event.currentTarget.value))}
+                    on:change={(event) => setGrain({ strength: Number(event.currentTarget.value) })}
+                    on:pointerup={endGrainDraft}
+                    on:pointercancel={endGrainDraft}
+                  />
+                  <span class="tray-slider-num">{grainAmountShown}%</span>
+                </div>
+              </div>
+              <div class="tray-grid-row">
+                <label class="tray-key" for="grain-size-inline">Size</label>
+                <div class="tray-slider">
+                  <input
+                    id="grain-size-inline"
+                    type="range"
+                    min={row.size.min}
+                    max={row.size.max}
+                    step={row.size.step}
+                    value={grainSizeShown}
+                    aria-valuetext={grainSizeLabel(grainSizeShown)}
+                    on:input={(event) => dragGrain('size', Number(event.currentTarget.value))}
+                    on:change={(event) => setGrain({ size: Number(event.currentTarget.value) })}
+                    on:pointerup={endGrainDraft}
+                    on:pointercancel={endGrainDraft}
+                  />
+                  <span class="tray-slider-num">{grainSizeLabel(grainSizeShown)}</span>
+                </div>
+              </div>
+              <div class="tray-grid-row">
+                <span class="tray-key">Chroma</span>
+                <label
+                  class="tray-check"
+                  title="Grain in each colour channel instead of grey grain"
+                >
+                  <input
+                    type="checkbox"
+                    checked={grainColour(grainEntry)}
+                    on:change={(event) => setGrain({ colour: event.currentTarget.checked })}
+                  />
+                  <span>Colour grain</span>
+                </label>
+              </div>
+              {#if areasShown && takesArea(row.id)}
+                <div class="tray-grid-row">
+                  <span class="tray-key">Area</span>
+                  <div class="tray-area">
+                    <span class:painted={areaPainted(row.id)}
+                      >{areaPainted(row.id) ? 'Painted area' : 'Whole photo'}</span
+                    >
+                    <div class="tray-area-btns">
+                      <button
+                        type="button"
+                        class="button tray-btn"
+                        disabled={!areas.open}
+                        title={areas.open
+                          ? 'Paint where this step should work'
+                          : 'Open a photo first.'}
+                        on:click={() => paintArea(row.id, row.label)}
+                        >{areaPainted(row.id) ? 'Edit…' : 'Paint mask…'}</button
+                      >
+                      {#if areaPainted(row.id)}
+                        <button
+                          type="button"
+                          class="link-button muted"
+                          disabled={!areas.open}
+                          on:click={() => clearArea(row.id)}>Clear</button
+                        >
+                      {/if}
+                    </div>
+                  </div>
+                </div>
+              {/if}
+              {#if patchLink === 'photo'}
+                <div class="tray-foot">
+                  <button
+                    class="link-button muted"
+                    type="button"
+                    on:click={() => seeFixOnPhoto(row.id)}
+                    >See on {mediaKind === 'video' ? 'frame' : 'photo'}</button
+                  >
+                </div>
+              {/if}
+            {/if}
+          </div>
+        {/if}
         </div>
       {/each}
     </div>

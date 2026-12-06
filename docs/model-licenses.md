@@ -207,7 +207,19 @@ checkpoint rights.
   [PULSE](https://huggingface.co/Phips/PULSE) specification (`src/localsr/image_models/pulse/NOTICE.md`).
   The weights come from LocalSR's own training runs, not Philip Hofmann's checkpoints.
 
-### LocalSR Photo Check (`localsr_diagnosis_v1`)
+### LocalSR Anime S, Illustration S, Film S/M, and Old Video S/M by Hermes Reisner (`localsr_anime_x4_v1`, `localsr_illustration_x4_v1`, `localsr_film_x4_v1`, `localsr_film_m_x4_v1`, `localsr_old_video_x4_v1`, `localsr_old_video_m_x4_v1`)
+
+- Exact upstream assets from LocalSR's own [`HerRei/localsr-models`](https://github.com/HerRei/localsr-models) `v2` release (gated by `hosted-own-sr-v2-models` in `scripts/check_beta_readiness.py` until `LOCALSR_MODELS_V2_RELEASE` is set):
+  - `4xLocalSRAnime_PULSE-64x8.safetensors`: `2,480,144` bytes, SHA-256 `ed1e2362b26ac17daa45fcf38b4dbe6681140692eace712e0a0e32debc62212a`.
+  - `4xLocalSRIllustration_PULSE-64x8.safetensors`: `2,480,120` bytes, SHA-256 `841e1355950dee94b32d2bd1eb1d43e424f95f14ab4ce368987a6114b2d3630a`.
+  - `4xLocalSRFilm_PULSE-64x8.safetensors`: `2,479,984` bytes, SHA-256 `6a0a4145cf8fc4019f00b66fa5d652cec2183cdaf025ea4172375167b944308b`.
+  - `4xLocalSRFilm_PULSE-96x12.safetensors`: `8,142,824` bytes, SHA-256 `787244c8102a71bfd7100b3f0a3273cdcccdabb73a8f97ffd6ea5264775c12ec`.
+  - `4xLocalSROldVideo_PULSE-64x8.safetensors`: `2,480,016` bytes, SHA-256 `decd03429f6993dc746f7ab1a4db0089f6642de14482ba59739742ae10fa0ea1`.
+  - `4xLocalSROldVideo_PULSE-96x12.safetensors`: `8,142,856` bytes, SHA-256 `f3a6c907a5db96b94a91f0135efa8885b104e4ddc708e0d18a5c87e79a0f8250`.
+- Weights: [CC BY 4.0](https://github.com/HerRei/localsr-models/blob/main/LICENSE-WEIGHTS); commercial use allowed with attribution: *LocalSR models by Hermes Reisner (https://github.com/HerRei/localsr-models), CC BY 4.0*.
+- Training data: Film S/M and Old Video S/M were trained exclusively on CC0 `lucid-cc0-v2-hc-512` photographs with domain-specific film and analog/SD video degradations (`cc0_only: true`). Illustration S was trained only on CC0/PD art (`illus-v1`, 28,141 tiles: Openclipart, Cleveland Museum of Art, Met Museum Open Access, PD12M art, Nina Paley, OpenGameArt). Anime S was trained on CC0/PD art plus CC BY animation frames (`anime-v1`, 19,179 tiles: Blender Open Movies CC BY 3.0/4.0 and Morevna Project CC BY 3.0).
+
+### LocalSR Photo Check (`localsr_diagnosis_v1`, `localsr_diagnosis_v2`)
 
 - Exact asset: `localsr_diagnosis_v1.onnx` (v7, 1,415,777 parameters, opset 17, fp32), `5,686,948`
   bytes, SHA-256 `bb12a54f75a5f38cae825986e0d310f1b082be8dc47cf77decd10e96f5a8f2d8`, hosted in
@@ -628,8 +640,30 @@ describes the bundles and what they need.
   MIT), paired with Qwen3-VL-4B-Instruct text and vision encoders
   ([Qwen/Qwen3-VL-4B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF),
   Apache-2.0).
-- **Qwen Image 2.1** is not offered: its Qwen Research License permits research and evaluation
-  only.
+- **FLUX.3 Image Klein** (`flux3_image_klein_q4_k_m`, `flux3_image_klein_q8_0`) —
+  [Black Forest Labs](https://huggingface.co/black-forest-labs/flux-3-image-klein),
+  [FLUX Kommunity License v1.0](https://huggingface.co/black-forest-labs/flux-3-image-klein/blob/main/LICENSE.md).
+  Pinned to Unsloth's ungated GGUF quantizations
+  ([unsloth/flux-3-image-klein-GGUF](https://huggingface.co/unsloth/flux-3-image-klein-GGUF),
+  commit `12ef13ce920d53f45fe805093910c899668b9e76`: `flux-3-image-klein-Q4_K_M.gguf`,
+  `3,666,908,064` bytes, SHA-256 `a0fe17e27da7660832a3ae3fe35b9c5cd0d81566a4ea5ec7bb4a26421d4f8542`;
+  `flux-3-image-klein-Q8_0.gguf`, `6,092,755,872` bytes, SHA-256
+  `af562de40a975439a0f55340221bf48c951e2fc5ad0e11df0bdd73c8091eefcf`, distributed with the
+  upstream `LICENSE.md` and `NOTICE.md`), paired with Qwen3-VL-4B-Instruct text encoders
+  ([Qwen/Qwen3-VL-4B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF),
+  Apache-2.0, commit `1cd86afb9a95c410a6038ab3b40d8b578c892266`) and the FLUX.2 autoencoder
+  ([Comfy-Org/vae-text-encorder-for-flux-klein-4b](https://huggingface.co/Comfy-Org/vae-text-encorder-for-flux-klein-4b),
+  Apache-2.0, commit `5f526678002e43af5551dadb73ce2e8c91b43afe`). Because FLUX Kommunity License
+  v1.0 restricts weight redistribution to non-commercial purposes and caps commercial output use
+  at Qualifying Users under US$5,000,000 annual gross revenue (including affiliates) alongside the
+  Acceptable Use Policy, LocalSR never mirrors these weights on `HerRei/localsr-models`, never
+  auto-selects them as a default (`recommendAnyEditModel` keeps `FLUX.2 klein 4B` and `Qwen Image
+  Edit 2511` under Apache-2.0 as defaults), and gates both download and inference behind explicit
+  `terms_acceptance_required: true` confirmation (`commercial_use_allowed: false`). Required
+  Section 3(b) notice:
+  > This FLUX Model is licensed by Black Forest Labs Inc. under the FLUX Kommunity License. Copyright Black Forest Labs Inc. IN NO EVENT SHALL BLACK FOREST LABS INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.
+- **Qwen Image 2.1** is not offered in the built-in download catalog (supported only via **Your own
+  file**): its Qwen Research License permits research and evaluation only.
 
 ### WindowSeat (`windowseat_q4`, `windowseat_q3`, `windowseat_q2`)
 

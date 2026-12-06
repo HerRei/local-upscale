@@ -1,5 +1,5 @@
-//! Private streaming transport for WebKitGTK video. No directory is served:
-//! only native-authorized files have unguessable, session-lifetime URLs.
+//! Private streaming transport for macOS WKWebView and Linux WebKitGTK video.
+//! No directory is served: only native-authorized files have unguessable, session-lifetime URLs.
 
 use std::{
     collections::HashMap,
@@ -91,10 +91,37 @@ impl Drop for MediaServer {
     }
 }
 
-async fn stream_file(State(shared): State<Shared>, request: Request) -> Response {
-    if request.method() != Method::GET && request.method() != Method::HEAD {
-        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+fn allowed_origin(request: &Request) -> Result<Option<HeaderValue>, StatusCode> {
+    let Some(origin) = request.headers().get(header::ORIGIN) else {
+        return Ok(None);
+    };
+    let Ok(raw) = origin.to_str() else {
+        return Err(StatusCode::FORBIDDEN);
+    };
+    let allowed = matches!(
+        raw,
+        "tauri://localhost" | "https://tauri.localhost" | "http://tauri.localhost"
+    ) || (cfg!(debug_assertions)
+        && matches!(raw, "http://localhost:1420" | "http://127.0.0.1:1420"));
+    if !allowed {
+        return Err(StatusCode::FORBIDDEN);
     }
+    Ok(Some(origin.clone()))
+}
+
+fn apply_cors(response: &mut Response, origin: Option<&HeaderValue>) {
+    let headers = response.headers_mut();
+    headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+    if let Some(origin) = origin {
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
+        headers.insert(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static("Content-Range, Accept-Ranges, Content-Length"),
+        );
+    }
+}
+
+async fn stream_file(State(shared): State<Shared>, request: Request) -> Response {
     // A page on another site that makes the browser resolve its own name to this
     // address (DNS rebinding) still sends its own name as the host.
     let host = request
@@ -104,17 +131,48 @@ async fn stream_file(State(shared): State<Shared>, request: Request) -> Response
     if host != Some(shared.host.as_str()) {
         return StatusCode::MISDIRECTED_REQUEST.into_response();
     }
+    let origin = match allowed_origin(&request) {
+        Ok(origin) => origin,
+        Err(status) => return status.into_response(),
+    };
+    if request.method() == Method::OPTIONS {
+        let mut response = StatusCode::NO_CONTENT.into_response();
+        apply_cors(&mut response, origin.as_ref());
+        let headers = response.headers_mut();
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("GET, HEAD, OPTIONS"),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("Range, If-Range"),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_MAX_AGE,
+            HeaderValue::from_static("600"),
+        );
+        return response;
+    }
+    if request.method() != Method::GET && request.method() != Method::HEAD {
+        let mut response = StatusCode::METHOD_NOT_ALLOWED.into_response();
+        apply_cors(&mut response, origin.as_ref());
+        return response;
+    }
     let path = shared.files.lock().ok().and_then(|files| {
         files
             .get(request.uri().path().trim_start_matches('/'))
             .cloned()
     });
     let Some(path) = path else {
-        return StatusCode::NOT_FOUND.into_response();
+        let mut response = StatusCode::NOT_FOUND.into_response();
+        apply_cors(&mut response, origin.as_ref());
+        return response;
     };
     // Reject a registered path subsequently replaced by a symlink to another file.
     if tokio::fs::canonicalize(&path).await.ok().as_ref() != Some(&path) {
-        return StatusCode::NOT_FOUND.into_response();
+        let mut response = StatusCode::NOT_FOUND.into_response();
+        apply_cors(&mut response, origin.as_ref());
+        return response;
     }
     // ServeFile implements HEAD, full responses, suffix/open/closed byte ranges,
     // and 416. Streaming uses bounded 64 KiB buffers even for multi-GB media.
@@ -124,9 +182,14 @@ async fn stream_file(State(shared): State<Shared>, request: Request) -> Response
             response
                 .headers_mut()
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            apply_cors(&mut response, origin.as_ref());
             response
         }
-        Err(_) => StatusCode::NOT_FOUND.into_response(),
+        Err(_) => {
+            let mut response = StatusCode::NOT_FOUND.into_response();
+            apply_cors(&mut response, origin.as_ref());
+            response
+        }
     }
 }
 
@@ -241,6 +304,83 @@ mod tests {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
             panic!("media listener remained open after disposal");
+        });
+    }
+
+    #[test]
+    fn cors_allows_tauri_origins_handles_preflight_and_rejects_foreign_origins() {
+        tauri::async_runtime::block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let file = directory.path().join("clip.mp4");
+            std::fs::write(&file, b"0123456789").unwrap();
+            let server = MediaServer::start().unwrap();
+            let url = server.url_for(&file).unwrap();
+            let client = reqwest::Client::new();
+
+            let preflight = client
+                .request(reqwest::Method::OPTIONS, &url)
+                .header("Origin", "tauri://localhost")
+                .header("Access-Control-Request-Method", "GET")
+                .header("Access-Control-Request-Headers", "Range")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(preflight.status(), 204);
+            assert_eq!(
+                preflight.headers()["access-control-allow-origin"],
+                "tauri://localhost"
+            );
+            assert_eq!(preflight.headers()["vary"], "Origin");
+            assert!(preflight.headers()["access-control-allow-methods"]
+                .to_str()
+                .unwrap()
+                .contains("GET"));
+            assert!(preflight.headers()["access-control-allow-headers"]
+                .to_str()
+                .unwrap()
+                .contains("Range"));
+
+            let range_resp = client
+                .get(&url)
+                .header("Origin", "tauri://localhost")
+                .header("Range", "bytes=0-3")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(range_resp.status(), 206);
+            assert_eq!(
+                range_resp.headers()["access-control-allow-origin"],
+                "tauri://localhost"
+            );
+            assert_eq!(range_resp.headers()["vary"], "Origin");
+            assert!(range_resp.headers()["access-control-expose-headers"]
+                .to_str()
+                .unwrap()
+                .contains("Content-Range"));
+            assert_eq!(range_resp.text().await.unwrap(), "0123");
+
+            let no_origin = client.get(&url).send().await.unwrap();
+            assert_eq!(no_origin.status(), 200);
+            assert_eq!(no_origin.headers()["vary"], "Origin");
+            assert!(!no_origin
+                .headers()
+                .contains_key("access-control-allow-origin"));
+
+            let bad_get = client
+                .get(&url)
+                .header("Origin", "https://evil.example")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(bad_get.status(), 403);
+
+            let bad_preflight = client
+                .request(reqwest::Method::OPTIONS, &url)
+                .header("Origin", "https://evil.example")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(bad_preflight.status(), 403);
         });
     }
 }

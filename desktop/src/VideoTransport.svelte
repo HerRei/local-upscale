@@ -66,6 +66,25 @@
   }
 
   let dragging: 'start' | 'end' | null = null;
+  let scrubbing = false;
+  let scrubTime = 0;
+  let scrubFrame = 0;
+
+  function beginScrubTime(event: PointerEvent): void {
+    if (event.button !== 0) return;
+    scrubbing = true;
+    scrubTime = Number((event.currentTarget as HTMLInputElement).value);
+  }
+
+  function beginScrubFrame(event: PointerEvent): void {
+    if (event.button !== 0) return;
+    scrubbing = true;
+    scrubFrame = Math.max(0, Number((event.currentTarget as HTMLInputElement).value) - 1);
+  }
+
+  function endScrub(): void {
+    scrubbing = false;
+  }
 
   function handleDown(event: PointerEvent, handle: 'start' | 'end'): void {
     if (event.button !== 0) return;
@@ -99,14 +118,18 @@
     event.stopPropagation();
     onSectionStep?.(handle, direction, event.shiftKey ? 'second' : 'frame');
   }
+  $: shownTime = scrubbing ? scrubTime : currentTime;
+  $: shownFrame = scrubbing ? scrubFrame : frame;
   $: played = counted
     ? frames > 1
-      ? (frame / (frames - 1)) * 100
+      ? (shownFrame / (frames - 1)) * 100
       : 100
     : duration > 0
-      ? Math.min(100, (currentTime / duration) * 100)
+      ? Math.min(100, (shownTime / duration) * 100)
       : 0;
 </script>
+
+<svelte:window on:pointerup={endScrub} on:pointercancel={endScrub} />
 
 <div class="video-transport" role="group" aria-label="Video playback controls">
   <button
@@ -152,24 +175,31 @@
     </button>
   {/if}
   {#if counted}
-    <span class="transport-time">Frame {frame + 1}</span>
+    <span class="transport-time">Frame {shownFrame + 1}</span>
     <input
       class="transport-scrubber"
       aria-label="Video frame"
-      aria-valuetext={`Frame ${frame + 1} of ${frames}`}
+      aria-valuetext={`Frame ${shownFrame + 1} of ${frames}`}
       type="range"
       min="1"
       max={frames}
       step="1"
-      value={frame + 1}
+      value={shownFrame + 1}
       disabled={frames < 2}
       style={`--played:${played}%`}
+      on:pointerdown={beginScrubFrame}
+      on:change={endScrub}
+      on:blur={endScrub}
       on:keydown={scrubberKey}
-      on:input={(event) => seekFrame?.(Number(event.currentTarget.value) - 1)}
+      on:input={(event) => {
+        const index = Number(event.currentTarget.value) - 1;
+        if (scrubbing) scrubFrame = index;
+        seekFrame?.(index);
+      }}
     />
     <span class="transport-time">{frames} {frames === 1 ? 'frame' : 'frames'}</span>
   {:else}
-    <span class="transport-time">{formatMediaTime(currentTime, fractional)}</span>
+    <span class="transport-time">{formatMediaTime(shownTime, fractional)}</span>
     <div class="transport-track" bind:this={track}>
       <input
         class="transport-scrubber"
@@ -177,11 +207,18 @@
         type="range"
         min="0"
         max={duration || 0}
-        step="0.01"
-        value={currentTime}
+        step="0.001"
+        value={shownTime}
         style={`--played:${played}%`}
+        on:pointerdown={beginScrubTime}
+        on:change={endScrub}
+        on:blur={endScrub}
         on:keydown={scrubberKey}
-        on:input={(event) => seek(Number(event.currentTarget.value))}
+        on:input={(event) => {
+          const next = Number(event.currentTarget.value);
+          if (scrubbing) scrubTime = next;
+          seek(next);
+        }}
       />
       {#if marked && section}
         <span

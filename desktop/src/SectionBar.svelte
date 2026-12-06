@@ -21,7 +21,7 @@
   export let onClose: () => void = () => {};
 
   const TIP =
-    'Runs everything the panel is set to on a short part of the video, so you can judge it before the whole job. Move to a frame and press I for the start and O for the end, or drag the ends of the marked part of the timeline. The result plays beside the original and loops. Out of date means it was made with earlier settings. Start always processes the whole video. The preview closes when you start the job, open another file or press Esc.';
+    'Runs your current settings on a short video clip where you set the start and end with I and O or by dragging the timeline markers, so you can check the result first. Start runs the whole video. Press Esc to close.';
 
   const VIEWS = [
     { id: 'original', label: 'Original', title: 'The video, with the marked part' },

@@ -297,6 +297,17 @@ export interface EnhancePanelView {
   textFacts: MediaFacts;
   /** The area line of the rows' popovers: offered by the host, a photo open, its painted areas. */
   areaFacts: AreaFacts;
+  /** One-square preview button next to Upscale (works for photos and frame-by-frame videos). */
+  patchOffered?: boolean;
+  patchShown?: boolean;
+  patchBlocked?: boolean;
+  patchEmpty?: boolean;
+  /** Whether the current Content choice was auto-detected for the open media. */
+  contentAuto?: boolean;
+  /** Short explanation of why Content was auto-detected (tooltip). */
+  contentAutoReason?: string;
+  /** True when the window uses the narrow (<1280 px) toolbar layout. */
+  compactLayout?: boolean;
 }
 
 export interface EnhancePanelActions {
@@ -314,12 +325,18 @@ export interface EnhancePanelActions {
   updateRecipe: () => Promise<void>;
   applyWorkflow: (workflow: Workflow) => void;
   setContent: (content: UiSettings['content']) => void;
+  /** Switch between classical faithful/frame-by-frame upscaling and Redraw · AI / Video AI. */
+  setUpscaleMethod?: (method: 'faithful' | 'generative') => void;
   radioGroupKeydown: (event: KeyboardEvent) => void;
   toggleFix: (fix: FixKind) => void;
   /** A fix model chosen in its row's list: a pick for this job, nothing saved. */
   pickFixModel: (model: CatalogModel, fix: Exclude<FixKind, 'faces'>) => void;
   /** The upscaler chosen in its list: a pick for this job, nothing saved. */
   pickUpscaler: (model: CatalogModel) => void;
+  /** A photo bundle (Kandinsky ImageSR) chosen in the Upscaler list for this job. */
+  pickPhotoModel?: (model: CatalogVideoModel) => void;
+  /** A temporal video model (FlashVSR / SeedVR2) chosen in the Video model list for this job. */
+  pickVideoModel?: (model: CatalogVideoModel) => void;
   /** Forgets every pick and goes back to the pressed preset's models. */
   resetPicks: () => void;
   /** Turns the preview patch on with this fix's (or step's) chip pressed. */
@@ -375,4 +392,6 @@ export interface EnhancePanelActions {
   previewSuggestion: (plan: AutopilotPlan) => void;
   /** This computer's measured speeds, for the time a suggestion adds. */
   loadSpeeds: (device: string) => Promise<import('./modelTime').ModelSpeedsAnswer>;
+  /** Enables Suggestions when the user clicks Auto recipe before flipping the Labs switch. */
+  enableSuggestions?: () => Promise<void>;
 }

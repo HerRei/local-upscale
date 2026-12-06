@@ -685,6 +685,27 @@ pub struct UiSettings {
     /// the user turns it on.
     #[serde(default)]
     pub suggestions: bool,
+    /// Automatically guess Content (Photo/Illustration/Film/Old video) when opening media.
+    #[serde(default = "default_true")]
+    pub auto_detect_content: bool,
+    /// Scale Quick and Best presets according to the active CPU/NPU/iGPU/dGPU tier.
+    #[serde(default = "default_true")]
+    pub hardware_aware_presets: bool,
+    /// Press and hold on the preview image or video to briefly show Before.
+    #[serde(default = "default_true")]
+    pub preview_hold_compare: bool,
+    /// Use GPU WebGL shaders for synchronized split video comparison (off forces 2D canvas).
+    #[serde(default = "default_true")]
+    pub video_compare_webgl: bool,
+    /// Automatically reveal finished output files in the system file manager.
+    #[serde(default)]
+    pub open_output_on_finish: bool,
+    /// Run Auto recipe automatically when a photo or video opens (when Suggestions is enabled).
+    #[serde(default)]
+    pub auto_recipe_on_open: bool,
+    /// Show subtle falling snow while the Christmas theme is active.
+    #[serde(default = "default_true")]
+    pub festive_snow: bool,
 }
 
 pub const MAX_RECIPES: usize = 100;
@@ -781,11 +802,13 @@ fn deserialize_appearance<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<String, D::Error> {
     let value = String::deserialize(deserializer)?;
-    Ok(if matches!(value.as_str(), "dark" | "light" | "system") {
-        value
-    } else {
-        default_appearance()
-    })
+    Ok(
+        if matches!(value.as_str(), "dark" | "light" | "system" | "christmas") {
+            value
+        } else {
+            default_appearance()
+        },
+    )
 }
 
 fn deserialize_contrast<'de, D: serde::Deserializer<'de>>(
@@ -930,6 +953,13 @@ impl Default for UiSettings {
             preview_patch: default_preview_patch(),
             preview_patch_shown: false,
             suggestions: false,
+            auto_detect_content: true,
+            hardware_aware_presets: true,
+            preview_hold_compare: true,
+            video_compare_webgl: true,
+            open_output_on_finish: false,
+            auto_recipe_on_open: false,
+            festive_snow: true,
         }
     }
 }
@@ -1021,14 +1051,24 @@ pub struct PatchStep {
 }
 
 /// One preview patch variant.
+fn default_patch_frame_index() -> i64 {
+    -1
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct PatchState {
     /// `idle`, `running`, `ready`, `stale`, `busy` or `failed`.
     pub state: String,
     pub media_id: String,
     pub region: Option<PatchRegion>,
+    /// Video frame index the patch was rendered for (`-1` for photos).
+    #[serde(default = "default_patch_frame_index")]
+    pub frame_index: i64,
     /// 0 when unknown.
     pub estimate_seconds: f64,
+    /// Estimated seconds for an active run (`0` when not running or unknown).
+    #[serde(default)]
+    pub run_estimate_seconds: f64,
     pub error: String,
     pub steps: Vec<PatchStep>,
 }
@@ -1039,7 +1079,9 @@ impl Default for PatchState {
             state: "idle".into(),
             media_id: String::new(),
             region: None,
+            frame_index: -1,
             estimate_seconds: 0.0,
+            run_estimate_seconds: 0.0,
             error: String::new(),
             steps: Vec::new(),
         }
@@ -1118,16 +1160,50 @@ pub struct AutopilotRegion {
     pub jpeg: f64,
 }
 
-/// The one fix a suggestion changes: its tick, its model, its strength.
+/// One fix row a suggestion ticks or updates.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
-pub struct AutopilotChange {
+pub struct AutopilotFixChange {
     pub fix: String,
     pub model_id: String,
     /// 0.4 Light, 0.7 Medium, 1.0 Full.
     pub strength: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_by: Option<String>,
+}
+
+/// What a suggestion changes when `Use` is pressed: single-fix fields stay populated when a fix is
+/// included, alongside multi-field recipe choices (`content`, `output_scale`, `upscaler_model_id`,
+/// `fixes`, `steps`, `video_deflicker`).
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct AutopilotChange {
+    #[serde(default)]
+    pub fix: String,
+    #[serde(default)]
+    pub model_id: String,
+    /// 0.4 Light, 0.7 Medium, 1.0 Full.
+    #[serde(default)]
+    pub strength: f64,
     /// `pin`: the model is the user's saved choice for this fix and Quality.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_by: Option<String>,
+    /// Target `Content` (`photo`, `illustration`, `film`, `old_video`) when changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    /// Target `Size` (`1` Same size, `2` 2×, `4` 4×) when changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_scale: Option<u32>,
+    /// Preset upscaler model chosen for `(quality, content, output_scale)` when `output_scale > 1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upscaler_model_id: Option<String>,
+    /// Fix stages to tick or update (`blur`, `jpeg`, `noise`), in pipeline order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixes: Vec<AutopilotFixChange>,
+    /// Step stages to enable (`faces`, `lowlight`, `dehalo`, `text`, `deinterlace`, `stabilise`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<StepStageSelection>,
+    /// Video `De-flicker` toggle when recommended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_deflicker: Option<bool>,
 }
 
 /// A reason code and its values; the window turns it into words.
@@ -1715,6 +1791,8 @@ pub struct VideoComparisonSources {
     pub enhanced_path: String,
     pub original_url: Option<String>,
     pub enhanced_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub combined: Option<CompareVideoSources>,
 }
 
 #[derive(Clone, Debug, Serialize)]

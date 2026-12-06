@@ -132,9 +132,16 @@ def _verified_model(data: dict[str, Any]) -> tuple[str | None, str | None]:
     model_id = data.get("model_id")
     if model_id is None:
         return None, None
-    from localsr.core.model_catalog import CATALOG_BY_ID, ModelPurpose, verify_file_checksum
+    from localsr.core.model_catalog import (
+        CATALOG_BY_ID,
+        PENDING_DIAGNOSIS_MODEL,
+        ModelPurpose,
+        verify_file_checksum,
+    )
 
     model = CATALOG_BY_ID.get(model_id)
+    if model is None and model_id == PENDING_DIAGNOSIS_MODEL.model_id:
+        model = PENDING_DIAGNOSIS_MODEL
     if model is None or ModelPurpose.DIAGNOSIS not in model.purposes:
         raise _Refused("model", "This engine does not know the check's model. Update LocalSR.")
     if not verify_file_checksum(data["model_path"], model.sha256, expected_size=model.size_bytes):
@@ -256,7 +263,11 @@ class DiagnosisService:
                 file_identity=before,
                 schema=found["schema"],
                 preprocessing=found["preprocessing"],
-                model_id=data.get("model_id") or "",
+                model_id=(
+                    (found["model_id"] or "")
+                    if "model_id" in found
+                    else (data.get("model_id") or "")
+                ),
                 calibration=found["calibration"],
                 defects=found["defects"],
                 regions=found["regions"],

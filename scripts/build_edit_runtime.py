@@ -14,22 +14,22 @@ import urllib.request
 import zipfile
 from pathlib import Path, PurePosixPath
 
-REVISION = "3f8527a46c54ecf4cb4ed6003da8e8982283c73c"
+REVISION = "f036d778c08c8dc7173adda072848cd89f22e47f"
 ROOT = Path(__file__).resolve().parents[1]
-TAG = "master-929-3f8527a"
+TAG = "master-1195-f036d77"
 RELEASE_BASE = f"https://github.com/leejet/stable-diffusion.cpp/releases/download/{TAG}/"
 PREBUILT = {
     ("win32", "CPU"): (
-        "sd-master-3f8527a-bin-win-cpu-x64.zip",
-        "5e7caca2080321b25a12c1fa4175cb7d953f2b182309f8f73bfc9c725231d26c",
+        "sd-master-f036d77-bin-win-cpu-x64.zip",
+        "8b6446e99c00d800a109c2d47ef3ffb2b9ac8c9478a219ddef4e67770bc00c23",
     ),
     ("win32", "CUDA"): (
-        "sd-master-3f8527a-bin-win-cuda12-x64.zip",
-        "217d6dead9abd3f827fc338268555cc179234e7e6330ef21ecb1c985e19d2dc7",
+        "sd-master-f036d77-bin-win-cuda12-x64.zip",
+        "3a30181439cd144d99e59fe4cfe9ea818634a0da5a3427291bbb8763c5774993",
     ),
     ("win32", "ROCM"): (
-        "sd-master-3f8527a-bin-win-rocm-7.14.0-x64.zip",
-        "13fd3a7f159a73b6ff6b046665db4009fc4f253eef8c14d93f0e9612818606e3",
+        "sd-master-f036d77-bin-win-rocm-10.1.0-x64.zip",
+        "3dfdb311d50ee4a98408ec2bd4546aee00d49b53f0393aefbc1a24265c752a43",
     ),
 }
 WINDOWS_CUDA_RUNTIME = (
@@ -40,7 +40,7 @@ WINDOWS_CUDA_RUNTIME = (
 # reflections (WindowSeat) runs with. Applied to the runtimes built here (Metal, Linux CPU and
 # Vulkan); the prebuilt Windows archives are upstream's own and do not have them.
 SOURCE_PATCH = ROOT / "packaging/patches/stable-diffusion-cpp-cond-file-one-step.patch"
-SOURCE_PATCH_SHA256 = "8bf0bb7a8b76595cf1a2b0b9189597be6af3bc111b68eda60f5b8cfac64f5377"
+SOURCE_PATCH_SHA256 = "2061a14b6d419482559b378ddd77eb18a8796859f43e83ebd76ea45e8ce2684b"
 
 
 def unpack_verified_release(asset, destination: Path):
@@ -186,6 +186,7 @@ def build(backend: str, destination: Path, source: Path | None = None, arch: str
         "-DGGML_NATIVE=OFF",
         "-DSD_WEBP=OFF",
         "-DSD_WEBM=OFF",
+        "-DSD_OPENSSL=OFF",
         "-DGGML_METAL_EMBED_LIBRARY=ON",
     ]
     # Linux CUDA/ROCm editions use the native Vulkan backend, built here like the CPU edition: the

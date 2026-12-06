@@ -65,6 +65,15 @@ pub const CUSTOM_EDIT_FAMILIES: &[EditFamilySpec] = &[
         cpu_only: false,
     },
     EditFamilySpec {
+        id: "flux3-klein",
+        label: "FLUX.3 Image Klein",
+        needs_vision: false,
+        default_steps: 16,
+        cfg_scale: 1.0,
+        expected_sd_version: "Flux.3 Image Klein",
+        cpu_only: false,
+    },
+    EditFamilySpec {
         id: "mage-flow-edit-turbo",
         label: "Mage-Flow-Edit-Turbo",
         needs_vision: true,
@@ -731,6 +740,11 @@ fn detect_gguf_edit_family_reader<R: Read>(mut reader: R) -> Option<&'static str
                 || value.contains("qwen_image_edit_2511")
             {
                 meta_hint = Some("qwen-image-edit-2511");
+            } else if value.contains("flux-3")
+                || value.contains("flux.3")
+                || value.contains("flux3")
+            {
+                meta_hint = Some("flux3-klein");
             } else if value.contains("flux-2-klein")
                 || value.contains("flux.2-klein")
                 || value.contains("flux2-klein")
@@ -749,6 +763,7 @@ fn detect_gguf_edit_family_reader<R: Read>(mut reader: R) -> Option<&'static str
     let mut has_block_12 = false;
     let mut has_flux2 = false;
     let mut has_flux2_dev = false;
+    let mut has_flux3 = false;
     for _ in 0..tensor_count {
         let name = read_gguf_string(&mut reader).ok()?;
         let n_dims = read_u32_le(&mut reader).ok()?;
@@ -774,6 +789,8 @@ fn detect_gguf_edit_family_reader<R: Read>(mut reader: R) -> Option<&'static str
             has_flux2 = true;
         } else if name.contains("single_blocks.47.") {
             has_flux2_dev = true;
+        } else if name.contains("txt_mode_blocks.0.") || name.contains("emb_in.image.weight") {
+            has_flux3 = true;
         }
     }
     if has_qwen21 {
@@ -782,6 +799,8 @@ fn detect_gguf_edit_family_reader<R: Read>(mut reader: R) -> Option<&'static str
         Some("mage-flow-edit-turbo")
     } else if has_qwen {
         Some("qwen-image-edit-2511")
+    } else if has_flux3 {
+        Some("flux3-klein")
     } else if has_flux2 && !has_flux2_dev {
         Some("flux2-klein")
     } else {
@@ -925,9 +944,19 @@ pub fn verify_custom_edit_load(runtime: &Path, custom: &CustomEditModel) -> Resu
                     if !version.is_empty() {
                         detected_version = Some(version.to_owned());
                     }
+                } else if let Some((_, rest)) = line.split_once("Detected model family:") {
+                    let trimmed = rest.trim();
+                    let version = trimmed
+                        .rsplit_once(" (")
+                        .map(|(head, _)| head.trim())
+                        .unwrap_or(trimmed);
+                    if !version.is_empty() {
+                        detected_version = Some(version.to_owned());
+                    }
                 }
                 if line.contains("model metadata validated")
                     || line.contains("total params memory size =")
+                    || line.contains("VAE weights:")
                 {
                     validated = true;
                     let _ = child.kill();
@@ -1276,14 +1305,14 @@ mod tests {
     #[test]
     fn all_edit_bundles_pin_each_component_under_an_open_license() {
         let entries: Vec<EditModel> = serde_json::from_str(EDIT_CATALOG).unwrap();
-        assert_eq!(entries.len(), 14);
+        assert_eq!(entries.len(), 16);
         let (step_models, entries): (Vec<EditModel>, Vec<EditModel>) = entries
             .into_iter()
             .partition(|model| model.kind.as_deref() == Some(STEP_MODEL_KIND));
         assert_eq!(step_models.len(), 3);
         let (addons, models): (Vec<EditModel>, Vec<EditModel>) =
             entries.into_iter().partition(|model| model.kind.is_some());
-        assert_eq!(models.len(), 10);
+        assert_eq!(models.len(), 12);
         let [addon] = addons.as_slice() else {
             panic!("one speed add-on")
         };
@@ -1296,10 +1325,10 @@ mod tests {
         assert_eq!(addon.commercial_use_allowed, Some(true));
         assert!(addon.automated_download_allowed && !addon.terms_acceptance_required);
         for model in models {
-            // Qwen and Mage-Flow bundles carry a vision projector; FLUX.2 klein edits without one.
+            // Qwen and Mage-Flow bundles carry a vision projector; FLUX.2/FLUX.3 klein edit without one.
             assert_eq!(
                 model.files.len(),
-                if model.family.starts_with("flux2") {
+                if model.family.starts_with("flux2") || model.family == "flux-3-image-klein" {
                     3
                 } else {
                     4
@@ -1311,14 +1340,24 @@ mod tests {
                 assert!(file.download_url.starts_with("https://huggingface.co/"));
                 assert!(!file.download_url.contains("/resolve/main/"));
             }
-            // Only openly licensed bundles are offered.
-            assert!(matches!(model.license_name.as_str(), "Apache-2.0" | "MIT"));
             assert!(!model.author.is_empty());
             assert!(model.source_url.starts_with("https://"));
             assert!(model.license_url.starts_with("https://"));
-            assert_eq!(model.commercial_use_allowed, Some(true));
-            assert_eq!(model.attribution_required, model.license_name != "MIT");
-            assert!(!model.terms_acceptance_required);
+            if model.family == "flux-3-image-klein" {
+                assert_eq!(model.license_name, "FLUX Kommunity v1.0");
+                assert_eq!(model.commercial_use_allowed, Some(false));
+                assert!(model.attribution_required);
+                assert!(model.terms_acceptance_required);
+                for file in &model.files {
+                    assert!(!file.download_url.contains("HerRei/localsr-models"));
+                }
+            } else {
+                // Default built-in bundles stay 100% open-licensed without terms gates.
+                assert!(matches!(model.license_name.as_str(), "Apache-2.0" | "MIT"));
+                assert_eq!(model.commercial_use_allowed, Some(true));
+                assert_eq!(model.attribution_required, model.license_name != "MIT");
+                assert!(!model.terms_acceptance_required);
+            }
         }
     }
 
@@ -1697,6 +1736,14 @@ mod tests {
             None,
         );
         assert_eq!(detect_gguf_edit_family(&klein), Some("flux2-klein"));
+
+        let flux3 = dir.path().join("flux3.gguf");
+        write_gguf_header(
+            &flux3,
+            &["model.diffusion_model.txt_mode_blocks.0.attn.qkv.weight"],
+            None,
+        );
+        assert_eq!(detect_gguf_edit_family(&flux3), Some("flux3-klein"));
 
         let not_gguf = dir.path().join("other.safetensors");
         std::fs::write(&not_gguf, b"not gguf").unwrap();

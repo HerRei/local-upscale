@@ -217,6 +217,7 @@ def test_the_real_catalog_face_model_revision_is_unset_and_the_release_check_ref
     assert model.sha256 == "bd27f3bc34bd04a9b8b15435e4530947aa201ac8481cd131f0696ec71b689527"
     blockers = beta_readiness.hosted_file_blockers(ROOT)
     assert any(item.startswith("hosted-faces-model:") for item in blockers)
+    assert any(item.startswith("hosted-own-sr-v2-models:") for item in blockers)
 
 
 def test_an_unmeasured_autopilot_table_blocks_a_release_and_a_measured_one_does_not(tmp_path):

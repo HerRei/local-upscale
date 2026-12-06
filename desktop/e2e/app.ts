@@ -54,6 +54,13 @@ export const contrastOnPage = (locator: Locator) =>
  * models…` at its foot; a video model's row opens the library directly.
  */
 export async function openUpscalerLibrary(page: Page): Promise<void> {
+  const chooseOthers = page
+    .getByRole('region', { name: 'Upscale' })
+    .getByRole('button', { name: 'Choose others…' });
+  if (await chooseOthers.isVisible()) {
+    await chooseOthers.click();
+    return;
+  }
   await page.getByRole('button', { name: 'Change the upscaler' }).click();
   const all = page.getByRole('button', { name: /^All \d+ models…$/ });
   await expect(all.or(page.getByRole('dialog', { name: 'Model library' }))).toBeVisible();

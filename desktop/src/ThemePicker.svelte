@@ -14,6 +14,7 @@
     { id: 'dark', label: 'Dark' },
     { id: 'light', label: 'Light' },
     { id: 'system', label: 'Match system' },
+    { id: 'christmas', label: 'Christmas' },
   ];
 
   let tileButtons: HTMLButtonElement[] = [];
@@ -82,6 +83,7 @@
       {:else}
         <div
           class="setup-mock"
+          class:setup-mock-christmas={option.id === 'christmas'}
           aria-hidden="true"
           data-theme={option.id}
           data-palette={colourBlind ? 'colour-blind' : 'default'}

@@ -555,3 +555,23 @@ def test_thread_probe_restores_the_worker_thread_count(monkeypatch):
             cancel_event=threading.Event(),
         )
     assert calls == [2, 7]
+
+
+def test_builtin_cleanup_benchmark_produces_valid_result():
+    import time
+    from localsr.core import benchmark_v3
+
+    res = benchmark_v3._run_v3_builtin_cleanup(
+        devices=[{"id": "cpu", "type": "cpu", "name": "Test CPU"}],
+        recommended_threads=2,
+        cancel_event=threading.Event(),
+        clock=time.perf_counter,
+    )
+    assert res is not None
+    assert res.preset == "cleanup"
+    assert res.model_id == "builtin_cleanup"
+    assert res.seconds_per_input_mp is not None and res.seconds_per_input_mp > 0
+    assert res.cv_percent is not None
+    assert len(res.scenes) == 1
+    assert isinstance(res.scenes[0], dict)
+    assert res.scenes[0]["scene_id"] == "s3-cleanup"

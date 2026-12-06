@@ -1040,6 +1040,39 @@ fn removal_never_leaves_a_job_for_a_missing_picture_and_selects_the_running_one(
 }
 
 #[test]
+fn removing_selected_media_prefers_same_kind_neighbor_then_falls_back_to_remaining_item() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(&directory.path().join("queue.db")).unwrap();
+    db.insert_media("photo", "/tmp/DSCF4325.jpg", "DSCF4325.jpg", "image")
+        .unwrap();
+    db.insert_media("clip1", "/tmp/clip1.mov", "clip1.mov", "video")
+        .unwrap();
+    db.insert_media("clip2", "/tmp/clip2.mov", "clip2.mov", "video")
+        .unwrap();
+    db.select_media("clip1").unwrap();
+
+    db.remove_media_guarded("clip1", &[]).unwrap();
+    let selected: Vec<String> = db
+        .list_media()
+        .unwrap()
+        .into_iter()
+        .filter(|media| media.selected)
+        .map(|media| media.id)
+        .collect();
+    assert_eq!(selected, ["clip2"]);
+
+    db.remove_media_guarded("clip2", &[]).unwrap();
+    let selected_after_last_video: Vec<String> = db
+        .list_media()
+        .unwrap()
+        .into_iter()
+        .filter(|media| media.selected)
+        .map(|media| media.id)
+        .collect();
+    assert_eq!(selected_after_last_video, ["photo"]);
+}
+
+#[test]
 fn a_finished_edit_is_listed_with_the_results_of_its_image() {
     let directory = tempfile::tempdir().unwrap();
     let db = Database::open(&directory.path().join("queue.db")).unwrap();

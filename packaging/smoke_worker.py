@@ -17,6 +17,7 @@ def main() -> int:
 
     requests = "\n".join(
         (
+            json.dumps({"type": "handshake_request", "data": {"protocol_version": 1}}),
             json.dumps({"type": "capabilities_request", "data": {}}),
             json.dumps({"type": "shutdown_request", "data": {}}),
             "",
@@ -32,6 +33,7 @@ def main() -> int:
     )
     message_types = []
     devices = []
+    features = []
     for line in completed.stdout.splitlines():
         try:
             message = json.loads(line)
@@ -39,15 +41,25 @@ def main() -> int:
             continue
         if isinstance(message, dict):
             message_types.append(message.get("type"))
+            if message.get("type") == "engine_info":
+                features = message.get("data", {}).get("features", [])
             if message.get("type") == "capabilities_info":
                 devices = message.get("data", {}).get("devices", [])
 
-    required = {"worker_ready", "capabilities_info"}
+    required = {"worker_ready", "engine_info", "capabilities_info"}
     if completed.returncode != 0 or not required.issubset(message_types):
         print(completed.stdout, file=sys.stderr)
         print(completed.stderr, file=sys.stderr)
         print(
             f"Worker smoke test failed (exit {completed.returncode}, messages {message_types}).",
+            file=sys.stderr,
+        )
+        return 1
+    if "diagnosis" not in features:
+        print(completed.stderr, file=sys.stderr)
+        print(
+            "The packaged worker does not advertise the 'diagnosis' feature "
+            f"(features={features}).",
             file=sys.stderr,
         )
         return 1

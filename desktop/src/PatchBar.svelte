@@ -81,7 +81,7 @@
   export let onKeepA: () => void = () => {};
 
   const TIP =
-    'The square shows this part of the photo after each step, made the way the job makes it. A model that redraws the picture, such as Kandinsky ImageSR, can come out slightly different on the whole photo. Click the photo to move the square. Showing picks the step; Original is the photo as it is, and holding M shows it for a moment. A step with a line through it cannot be shown on a part of a photo. Out of date means the square was made with earlier settings. Nothing is saved. The preview closes when you start the job, open another file or press Esc.';
+    'Shows this square after each step, run the same way as the full job. Click the photo to move the square. Showing picks the step, Space toggles On and Off, and holding M shows Original. Nothing is saved. Closes when you start the job, open another file, or press Esc.';
   const ORIGINAL_TITLE = 'The photo as it is. Hold M to see it for a moment.';
   const ARROWS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'];
 

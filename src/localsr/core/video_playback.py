@@ -9,18 +9,21 @@ import json
 import os
 import sys
 import time
+import wave
 from collections.abc import Iterator, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
 from fractions import Fraction
+from math import ceil
 from pathlib import Path
 
 import av
 import numpy as np
 from PIL import Image
 
-from .media_bridge import decodable_source, load_media_bridge
-from .media_codecs import audio_stream_usable
+from .media_bridge import as_bridge, decodable_source, load_media_bridge
+from .media_codecs import audio_stream_usable, stream_decodable
+from .system_codecs import SystemCodecsError
 from .video_audio import add_opus_stream, opus_packets
 from .video_io import (
     TimedVideoFrame,
@@ -39,6 +42,8 @@ class CompareSource:
     path: Path
     kept_frames: int | None = None
     audio_path: Path | None = None
+    start_frame: int | None = None
+    end_frame: int | None = None
 
 
 @dataclass(frozen=True)
@@ -79,10 +84,13 @@ def prepare_playback(
             destination,
             report=report,
             cancel_event=cancel_event,
+            external_ffmpeg=external_ffmpeg,
         )
 
 
-def _prepare_playback(source, audio_source, destination, *, report, cancel_event):
+def _prepare_playback(
+    source, audio_source, destination, *, report, cancel_event, external_ffmpeg=None
+):
     probe = probe_video(str(source))
     if probe.width * probe.height > 80_000_000:
         raise ValueError("This video's dimensions exceed the playback conversion limit.")
@@ -122,6 +130,62 @@ def _prepare_playback(source, audio_source, destination, *, report, cancel_event
             }
         )
 
+    bridge = as_bridge(external_ffmpeg)
+    system_codecs = bridge.system if bridge is not None else None
+    if destination.suffix.lower() == ".mp4" and system_codecs is not None:
+        hw_codec = "h264" if max(width, height) <= 2304 else "hevc"
+        hw_color = {"primaries": "bt709", "transfer": "bt709", "matrix": "bt709"}
+        tmp_mp4 = destination.with_name(f".{destination.name}.{os.getpid()}.tmp.mp4")
+        tmp_wav = destination.with_name(f".{destination.name}.{os.getpid()}.tmp.wav")
+        try:
+            has_wav = False
+            if probe.has_audio:
+                try:
+                    has_wav = _extract_audio_wav(
+                        Path(audio_source),
+                        tmp_wav,
+                        start_seconds=0.0,
+                        end_seconds=float("inf"),
+                        cancel_event=cancel_event,
+                    )
+                except InterruptedError:
+                    raise
+                except (av.AVError, OSError, ValueError):
+                    has_wav = False
+            system_codecs.encode_frames(
+                frames(),
+                tmp_mp4,
+                video_codec=hw_codec,
+                container="mp4",
+                crf=22,
+                fps=probe.fps or 30.0,
+                audio=tmp_wav if has_wav else None,
+                color=hw_color,
+                cancel_event=cancel_event,
+            )
+            os.replace(tmp_mp4, destination)
+            report(
+                {
+                    "stage": "Playback copy ready",
+                    "frame": probe.frame_count,
+                    "total": probe.frame_count,
+                    "elapsed_seconds": time.monotonic() - started,
+                }
+            )
+            return
+        except InterruptedError:
+            raise
+        except (SystemCodecsError, OSError) as error:
+            print(
+                f"LocalSR: hardware single-video encode failed, falling back to VP9 WebM: {error}",
+                file=sys.stderr,
+            )
+        finally:
+            tmp_mp4.unlink(missing_ok=True)
+            tmp_wav.unlink(missing_ok=True)
+            for sidecar in tmp_mp4.parent.glob(f"{tmp_mp4.name}.sb-*"):
+                sidecar.unlink(missing_ok=True)
+
     encode_video(
         frames(),
         str(destination),
@@ -136,9 +200,10 @@ def _prepare_playback(source, audio_source, destination, *, report, cancel_event
         crf=23,
         warning_callback=lambda _message: None,
         sdr_bt709=bool(probe.hdr_format),
-        encoder_threads=2,
+        encoder_threads=min(6, os.cpu_count() or 2),
         # The disposable playback copy is app-owned; a retry may overwrite it.
         replace_existing=True,
+        declare_frame_rate=False,
     )
     report(
         {
@@ -300,6 +365,121 @@ def _paint_slot(
         canvas[top_start:y, x : x + w] = rgb[:1, :]
 
 
+def _extract_audio_wav(
+    source: Path,
+    destination: Path,
+    *,
+    start_seconds: float,
+    end_seconds: float,
+    cancel_event=None,
+) -> bool:
+    """Extract trimmed 16-bit PCM WAV for zero-contention native playback in macOS WKWebView."""
+    start = Fraction(str(max(0.0, start_seconds)))
+    end = Fraction(str(end_seconds)) if end_seconds != float("inf") else None
+    temporary = destination.with_name(f".{destination.name}.{os.getpid()}.tmp.wav")
+    wrote_samples = False
+    try:
+        with av.open(str(source), options={"protocol_whitelist": "file"}) as container:
+            audio = next(
+                (s for s in container.streams if s.type == "audio" and stream_decodable(s)),
+                None,
+            )
+            if audio is None:
+                return False
+            channels = 1 if audio.codec_context.layout.nb_channels == 1 else 2
+            layout = "mono" if channels == 1 else "stereo"
+            rate = int(audio.rate or 48000)
+            resampler = av.AudioResampler(format="s16", layout=layout, rate=rate)
+            next_input_time = None
+
+            def write_chunk(wav_out, converted) -> None:
+                nonlocal wrote_samples
+                if converted.pts is None or converted.time_base is None:
+                    return
+                timestamp = converted.pts * converted.time_base
+                left = max(0, ceil((start - timestamp) * rate))
+                right = (
+                    min(converted.samples, ceil((end - timestamp) * rate))
+                    if end is not None
+                    else converted.samples
+                )
+                if right <= left:
+                    return
+                raw = bytes(converted.planes[0])
+                byte_start = left * channels * 2
+                byte_end = right * channels * 2
+                chunk = raw[byte_start:byte_end]
+                if chunk:
+                    wav_out.writeframes(chunk)
+                    wrote_samples = True
+
+            with wave.open(str(temporary), "wb") as wav_out:
+                wav_out.setnchannels(channels)
+                wav_out.setsampwidth(2)
+                wav_out.setframerate(rate)
+                first = True
+                for frame in container.decode(audio):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise InterruptedError("video job cancelled")
+                    if frame.pts is None and next_input_time is not None:
+                        frame.time_base = Fraction(1, frame.sample_rate)
+                        frame.pts = round(next_input_time * frame.sample_rate)
+                    if frame.pts is not None and frame.time_base is not None:
+                        next_input_time = frame.pts * frame.time_base + Fraction(
+                            frame.samples, frame.sample_rate
+                        )
+                    if (
+                        end is not None
+                        and frame.pts is not None
+                        and frame.time_base is not None
+                        and frame.pts * frame.time_base >= end
+                    ):
+                        break
+                    for converted in resampler.resample(frame):
+                        if first and converted.pts is not None and converted.time_base is not None:
+                            first = False
+                            gap = float(converted.pts * converted.time_base - start)
+                            if gap > 0.001:
+                                pad = bytes(int(gap * rate) * channels * 2)
+                                if pad:
+                                    wav_out.writeframes(pad)
+                                    wrote_samples = True
+                        write_chunk(wav_out, converted)
+                for converted in resampler.resample(None):
+                    write_chunk(wav_out, converted)
+        if not wrote_samples:
+            return False
+        os.replace(temporary, destination)
+        return True
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _extract_compare_audio(
+    source: Path,
+    destination: Path,
+    *,
+    start_seconds: float,
+    end_seconds: float,
+    cancel_event=None,
+) -> bool:
+    if destination.suffix.lower() == ".wav":
+        return _extract_audio_wav(
+            source,
+            destination,
+            start_seconds=start_seconds,
+            end_seconds=end_seconds,
+            cancel_event=cancel_event,
+        )
+    return _extract_audio_webm(
+        source,
+        destination,
+        start_seconds=start_seconds,
+        end_seconds=end_seconds,
+        cancel_event=cancel_event,
+    )
+
+
 def _extract_audio_webm(
     source: Path,
     destination: Path,
@@ -339,6 +519,7 @@ def prepare_compare_playback(
     sources: Sequence[CompareSource],
     destination: str | Path,
     *,
+    fallback_destination: str | Path | None = None,
     progress=None,
     cancel_event=None,
     external_ffmpeg=None,
@@ -386,14 +567,49 @@ def prepare_compare_playback(
             item.kept_frames if item.kept_frames and item.kept_frames > 0 else None
             for item in sources
         ]
+        start_frames = [
+            item.start_frame if item.start_frame is not None and item.start_frame > 0 else 0
+            for item in sources
+        ]
+        end_frames = [
+            item.end_frame if item.end_frame is not None and item.end_frame >= 0 else None
+            for item in sources
+        ]
+        decode_threads = min(6, os.cpu_count() or 2)
+
+        def effective_end(start: int, end: int | None, kept: int | None) -> int | None:
+            kept_end = (start + kept - 1) if kept is not None else None
+            if end is not None and kept_end is not None:
+                return min(end, kept_end)
+            return end if end is not None else kept_end
+
+        pair_limits = [
+            min(kept, max(1, end - start + 1))
+            if end is not None and kept is not None
+            else (max(1, end - start + 1) if end is not None else kept)
+            for start, end, kept in zip(start_frames, end_frames, kept_counts, strict=True)
+        ]
+
         total_estimate = max(
             1,
             *(
-                min(p.frame_count, k) if (p.frame_count and k) else (k or p.frame_count or 1)
-                for p, k in zip(probes, kept_counts, strict=True)
+                (
+                    min(p.frame_count, end + 1) - start
+                    if end is not None and p.frame_count
+                    else (end - start + 1)
+                    if end is not None
+                    else min(p.frame_count, k)
+                    if (p.frame_count and k)
+                    else (k or max(1, (p.frame_count or 1) - start))
+                )
+                for p, start, end, k in zip(
+                    probes, start_frames, end_frames, kept_counts, strict=True
+                )
             ),
         )
-        has_limit = any(k is not None for k in kept_counts)
+        has_limit = any(
+            k is not None or e is not None for k, e in zip(kept_counts, end_frames, strict=True)
+        )
         origins: list[Fraction | None] = [None] * len(sources)
         total_duration = Fraction(0)
         last_report = 0.0
@@ -403,69 +619,128 @@ def prepare_compare_playback(
             streams = [
                 decode_timed_frames(
                     str(frame_src),
-                    end_frame=(kept - 1) if kept is not None else None,
+                    start_frame=start if start > 0 else None,
+                    end_frame=effective_end(start, end, kept),
                     cancel_event=cancel_event,
                     hdr_mode="tone_map",
-                    decoder_threads=2,
+                    decoder_threads=decode_threads,
                 )
-                for (frame_src, _), kept in zip(opened, kept_counts, strict=True)
+                for (frame_src, _), start, end, kept in zip(
+                    opened, start_frames, end_frames, kept_counts, strict=True
+                )
             ]
-            canvas = np.zeros((layout.height, layout.width, 3), dtype=np.uint8)
-            last_indices: list[int | None] = [None] * len(sources)
-            out_index = 0
-            for ts, dur, slot_frames in pair_compare_frames(streams, kept_frames=kept_counts):
-                for idx, (slot_frame, rect) in enumerate(
-                    zip(slot_frames, layout.slots, strict=True)
-                ):
-                    if origins[idx] is None:
-                        origins[idx] = slot_frame.timestamp
-                    if last_indices[idx] != slot_frame.index:
-                        if (
-                            slot_frame.rgb.shape[1] != rect.width
-                            or slot_frame.rgb.shape[0] != rect.height
-                        ):
-                            resized = np.asarray(
-                                Image.fromarray(slot_frame.rgb).resize(
-                                    (rect.width, rect.height), Image.Resampling.LANCZOS
+            try:
+                canvas = np.zeros((layout.height, layout.width, 3), dtype=np.uint8)
+                last_indices: list[int | None] = [None] * len(sources)
+                out_index = 0
+                for ts, dur, slot_frames in pair_compare_frames(streams, kept_frames=pair_limits):
+                    for idx, (slot_frame, rect) in enumerate(
+                        zip(slot_frames, layout.slots, strict=True)
+                    ):
+                        if origins[idx] is None:
+                            origins[idx] = slot_frame.timestamp
+                        if last_indices[idx] != slot_frame.index:
+                            if (
+                                slot_frame.rgb.shape[1] != rect.width
+                                or slot_frame.rgb.shape[0] != rect.height
+                            ):
+                                resized = np.asarray(
+                                    Image.fromarray(slot_frame.rgb).resize(
+                                        (rect.width, rect.height), Image.Resampling.LANCZOS
+                                    )
                                 )
-                            )
-                        else:
-                            resized = slot_frame.rgb
-                        _paint_slot(canvas, resized, rect)
-                        last_indices[idx] = slot_frame.index
-                total_duration = ts + dur
-                now = time.monotonic()
-                if now - last_report >= 0.25:
-                    report(
-                        {
-                            "stage": "Converting video for playback",
-                            "frame": min(total_estimate, out_index + 1),
-                            "total": total_estimate,
-                            "elapsed_seconds": now - started,
-                        }
-                    )
-                    last_report = now
-                yield TimedVideoFrame(out_index, canvas.copy(), ts, dur, COMPARE_TIME_BASE)
-                out_index += 1
+                            else:
+                                resized = slot_frame.rgb
+                            _paint_slot(canvas, resized, rect)
+                            last_indices[idx] = slot_frame.index
+                    total_duration = ts + dur
+                    now = time.monotonic()
+                    if now - last_report >= 0.25:
+                        report(
+                            {
+                                "stage": "Converting video for playback",
+                                "frame": min(total_estimate, out_index + 1),
+                                "total": total_estimate,
+                                "elapsed_seconds": now - started,
+                            }
+                        )
+                        last_report = now
+                    yield TimedVideoFrame(out_index, canvas.copy(), ts, dur, COMPARE_TIME_BASE)
+                    out_index += 1
+            finally:
+                for stream in streams:
+                    stream.close()
 
-        encode_video(
-            frames(),
-            str(destination),
-            fps=max_fps,
-            width=layout.width,
-            height=layout.height,
-            container_format="webm",
-            video_codec="vp9",
-            fast=True,
-            audio_source=None,
-            cancel_event=cancel_event,
-            crf=23,
-            warning_callback=lambda _message: None,
-            sdr_bt709=any(bool(p.hdr_format) for p in probes),
-            encoder_threads=2,
-            replace_existing=True,
-            declare_frame_rate=False,
-        )
+        sdr_bt709 = any(bool(p.hdr_format) for p in probes)
+        bridge = as_bridge(external_ffmpeg)
+        system_codecs = bridge.system if bridge is not None else None
+        final_video = destination
+        encoded_hw = False
+        if destination.suffix.lower() == ".mp4" and system_codecs is not None:
+            hw_codec = "h264" if max(layout.width, layout.height) <= 2304 else "hevc"
+            hw_color = {"primaries": "bt709", "transfer": "bt709", "matrix": "bt709"}
+            tmp_mp4 = destination.with_name(f".{destination.name}.{os.getpid()}.tmp.mp4")
+            try:
+                system_codecs.encode_frames(
+                    frames(),
+                    tmp_mp4,
+                    video_codec=hw_codec,
+                    container="mp4",
+                    crf=22,
+                    fps=max_fps,
+                    color=hw_color,
+                    cancel_event=cancel_event,
+                )
+                os.replace(tmp_mp4, destination)
+                encoded_hw = True
+            except InterruptedError:
+                raise
+            except (SystemCodecsError, OSError) as error:
+                print(
+                    f"LocalSR: hardware compare encode failed, falling back to VP9 WebM: {error}",
+                    file=sys.stderr,
+                )
+                origins = [None] * len(sources)
+                total_duration = Fraction(0)
+            finally:
+                tmp_mp4.unlink(missing_ok=True)
+                # Remove any macOS AVAssetWriter temporary .sb-* sidecar left next to tmp_mp4.
+                for sidecar in tmp_mp4.parent.glob(f"{tmp_mp4.name}.sb-*"):
+                    sidecar.unlink(missing_ok=True)
+
+        if not encoded_hw:
+            if final_video.suffix.lower() == ".mp4":
+                candidate = (
+                    Path(fallback_destination)
+                    if fallback_destination is not None
+                    else destination.with_suffix(".webm")
+                )
+                final_video = (
+                    candidate.with_suffix(".webm")
+                    if candidate.suffix.lower() == ".mp4"
+                    else candidate
+                )
+            for item in sources:
+                if Path(item.path).resolve() == final_video.resolve():
+                    raise ValueError("Playback conversion must not replace a source.")
+            encode_video(
+                frames(),
+                str(final_video),
+                fps=max_fps,
+                width=layout.width,
+                height=layout.height,
+                container_format="webm",
+                video_codec="vp9",
+                fast=True,
+                audio_source=None,
+                cancel_event=cancel_event,
+                crf=23,
+                warning_callback=lambda _message: None,
+                sdr_bt709=sdr_bt709,
+                encoder_threads=decode_threads,
+                replace_existing=True,
+                declare_frame_rate=False,
+            )
 
         report(
             {
@@ -485,13 +760,22 @@ def prepare_compare_playback(
             if item.audio_path is not None and probe.has_audio:
                 origin_seconds = float(origins[idx] or 0)
                 slot_end = origin_seconds + end_limit if end_limit != float("inf") else float("inf")
-                has_audio = _extract_audio_webm(
-                    audio_src,
-                    Path(item.audio_path),
-                    start_seconds=origin_seconds,
-                    end_seconds=slot_end,
-                    cancel_event=cancel_event,
-                )
+                try:
+                    has_audio = _extract_compare_audio(
+                        audio_src,
+                        Path(item.audio_path),
+                        start_seconds=origin_seconds,
+                        end_seconds=slot_end,
+                        cancel_event=cancel_event,
+                    )
+                except InterruptedError:
+                    raise
+                except Exception as error:
+                    print(
+                        f"LocalSR: skipping compare audio track for slot {idx}: {error}",
+                        file=sys.stderr,
+                    )
+                    has_audio = False
                 if has_audio:
                     audio_file = Path(item.audio_path).name
             slots_manifest.append(
@@ -516,6 +800,7 @@ def prepare_compare_playback(
             }
         )
         return {
+            "video_file": final_video.name,
             "width": layout.width,
             "height": layout.height,
             "duration": float(total_duration),
@@ -527,7 +812,7 @@ def compare_main(arguments):
     import argparse
 
     parser = argparse.ArgumentParser(
-        description="Create a combined Compare VP9/WebM playback copy."
+        description="Create a combined Compare playback copy."
     )
     parser.add_argument("request_json")
     options = parser.parse_args(arguments)
@@ -538,19 +823,25 @@ def compare_main(arguments):
                 path=Path(entry["path"]),
                 kept_frames=entry.get("kept_frames"),
                 audio_path=Path(entry["audio_path"]) if entry.get("audio_path") else None,
+                start_frame=entry.get("start_frame"),
+                end_frame=entry.get("end_frame"),
             )
             for entry in request["sources"]
         ]
         manifest = prepare_compare_playback(
             sources,
             request["output_video"],
+            fallback_destination=request.get("fallback_video"),
             progress=lambda value: print(json.dumps(value), flush=True),
             external_ffmpeg=load_media_bridge(None),
         )
         manifest_path = Path(request["output_manifest"])
         tmp = manifest_path.with_name(f".{manifest_path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(manifest), encoding="utf-8")
-        os.replace(tmp, manifest_path)
+        try:
+            tmp.write_text(json.dumps(manifest), encoding="utf-8")
+            os.replace(tmp, manifest_path)
+        finally:
+            tmp.unlink(missing_ok=True)
     except Exception as error:
         print(str(error), file=sys.stderr)
         return 1

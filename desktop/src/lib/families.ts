@@ -17,7 +17,7 @@ export interface SizeLine {
   /** How it fits the selected device; `unavailable` for a video model the engine cannot use. */
   fit: Fit | 'unavailable';
   /** Which kind of model, so the caller can look up its time. */
-  kind: 'image' | 'video' | 'edit' | 'reflection';
+  kind: 'image' | 'video' | 'edit' | 'reflection' | 'photo_bundle';
 }
 
 /** What the family of a bundle model needs from the window: the device, not the catalog. */
@@ -32,6 +32,8 @@ export interface FamilyContext {
   reflections: EditModel[];
   /** The reasons the engine cannot run a video model, by model id. */
   videoUnavailable: Record<string, unknown>;
+  /** The reasons the engine cannot run a photo bundle (Kandinsky), by model id. */
+  photoUnavailable?: Record<string, unknown>;
 }
 
 function need(
@@ -56,6 +58,7 @@ export function familyOf(
     ...snapshot.catalog.video_models,
     ...(snapshot.catalog.interpolation_models ?? []),
   ];
+  const photoBundles = snapshot.catalog.photo_models ?? [];
   const bundle = snapshot.edit.models.find((model) => model.model_id === modelId);
   const { reflections } = context;
   let lines: SizeLine[] = [];
@@ -85,6 +88,25 @@ export function familyOf(
         fit: context.videoUnavailable[model.model_id] ? 'unavailable' : 'runs',
         kind: 'video',
       }));
+  }
+  const pickedPhoto = photoBundles.find((model) => model.model_id === modelId);
+  if (pickedPhoto?.family) {
+    lines = photoBundles
+      .filter((model) => model.family === pickedPhoto.family)
+      .map((model) => {
+        const shortTag =
+          /\b(Q\d+\S*|BF16|FP16|FP8)\b/i.exec(model.name)?.[1] ??
+          model.name.replace(/\s+—\s+Labs$/, '');
+        return {
+          model_id: model.model_id,
+          variant: model.variant || (/q8/i.test(shortTag) ? 'Compact' : 'Full detail'),
+          tag: shortTag,
+          download: model.total_size_bytes,
+          need: need(model, context.onMac),
+          fit: context.photoUnavailable?.[model.model_id] ? 'too_heavy' : 'runs',
+          kind: 'photo_bundle' as const,
+        };
+      });
   }
   if (bundle && !bundle.kind) {
     lines = snapshot.edit.models

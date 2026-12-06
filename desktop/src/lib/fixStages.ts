@@ -1,6 +1,14 @@
+import { rankFixesForHardware } from './hardwarePreset';
 import { fixesOf, presetMayPick, rankForQuality, rightsAllowPreset } from './plan';
 import { DEFAULT_FIX_ORDER, FIX_ROW_LABELS, fixDefaultStageKind } from './steps';
-import type { AppSnapshot, CatalogModel, FixKind, FixStageSelection, Quality } from './types';
+import type {
+  AppSnapshot,
+  CatalogModel,
+  DeviceInfo,
+  FixKind,
+  FixStageSelection,
+  Quality,
+} from './types';
 /**
  * Architectures whose output the engine checks before it clips it, and rejects when it is
  * unstable (`validate_raw` in `src/localsr/core/inference.py`; fixStages.test.ts reads the
@@ -93,17 +101,20 @@ export function rememberedFixModel(
   return model && fitsFix(model, fix) && rightsAllowPreset(model) ? model : undefined;
 }
 
-/** The 1× checkpoint a Fix chip resolves to: the user's own choice, else by quality. */
+/** The 1× checkpoint a Fix chip resolves to: the user's own choice, else by quality and hardware. */
 export function chooseFixModel(
   snapshot: AppSnapshot,
   fix: Exclude<FixKind, 'faces'>,
   quality: 'quick' | 'best',
   pins: Record<string, string> = {},
+  device?: DeviceInfo,
 ): CatalogModel | undefined {
   const remembered = rememberedFixModel(snapshot, fix, quality, pins);
   if (remembered) return remembered;
   const candidates = snapshot.catalog.models.filter(
     (model) => fitsFix(model, fix) && presetMayPick(model),
   );
-  return rankForQuality(candidates, quality)[0];
+  return (device
+    ? rankFixesForHardware(candidates, quality, device)
+    : rankForQuality(candidates, quality))[0];
 }

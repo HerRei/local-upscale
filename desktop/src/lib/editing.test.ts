@@ -404,6 +404,7 @@ describe('Edit helpers', () => {
       'qwen-image-edit-2511',
       'qwen-image-2.1',
       'flux2-klein',
+      'flux3-klein',
       'mage-flow-edit-turbo',
     ]);
     expect(customEditFamilySpec('qwen-image-2.1')).toMatchObject({
@@ -416,6 +417,11 @@ describe('Edit helpers', () => {
       defaultSteps: 4,
       cfgScale: 1,
     });
+    expect(customEditFamilySpec('flux3-klein')).toMatchObject({
+      needsVision: false,
+      defaultSteps: 16,
+      cfgScale: 1,
+    });
     expect(customEditFamilySpec('mage-flow-edit-turbo')).toMatchObject({
       needsVision: true,
       defaultSteps: 4,
@@ -423,7 +429,23 @@ describe('Edit helpers', () => {
     });
     expect(editFamilyLabel('qwen-image-2.1')).toBe('Qwen Image 2.1');
     expect(editFamilyLabel('flux2-klein')).toBe('FLUX.2 klein');
+    expect(editFamilyLabel('flux3-klein')).toBe('FLUX.3 Image Klein');
+    expect(editFamilyLabel('flux-3-image-klein')).toBe('FLUX.3 Image Klein');
     expect(editFamilyLabel('mage-flow-edit-turbo')).toBe('Mage-Flow-Edit-Turbo');
+  });
+
+  it('never picks terms-gated FLUX.3 Image Klein as a default edit model', () => {
+    const flux3Only = models.filter((model) => model.family === 'flux-3-image-klein');
+    expect(flux3Only.map((model) => model.model_id)).toEqual([
+      'flux3_image_klein_q4_k_m',
+      'flux3_image_klein_q8_0',
+    ]);
+    const capabilities = demoSnapshot().capabilities;
+    capabilities.system_ram_total = 32 * EDIT_GIB;
+    expect(recommendAnyEditModel(flux3Only, capabilities, gpu('mps', 32))).toBeUndefined();
+    expect(recommendAnyEditModel(models, capabilities, gpu('mps', 16))?.model_id).toBe(
+      'flux2_klein_4b_q8_0',
+    );
   });
 
   it('keeps FLUX.2 klein as the Mac default while offering Mage-Flow-Edit-Turbo on 16 GB', () => {

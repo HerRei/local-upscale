@@ -457,7 +457,7 @@ describe('SettingsSheet', () => {
     const tipButton = screen.getByRole('button', { name: 'About Viewer background' });
     await user.click(tipButton);
     expect(screen.getByRole('tooltip').textContent).toContain(
-      'What is shown behind the picture in the viewer and in Compare. Grey is the neutral 18% grey used to judge brightness and colour. Black and White show how edges and transparent areas hold up. Checkerboard shows where a picture is transparent. Saved files are not changed.',
+      'Background behind pictures in the viewer and Compare. Grey is 18% neutral grey for judging brightness and colour, Black and White check edges, and Checkerboard shows transparency. Saved files are unchanged.',
     );
 
     cleanup();
@@ -824,10 +824,38 @@ describe('SettingsSheet', () => {
     it('says what Suggestions do in the copy words', () => {
       renderSheet({ section: 'labs', suggestionsAvailable: true });
       expect(
-        screen.getByText(
-          'Checks a photo for noise and JPEG compression when you ask, and suggests one fix. Nothing changes until you press Use.',
-        ),
+        screen.getByText(/Inspects photos and videos.*Nothing changes until you press Use\./),
       ).toBeTruthy();
+    });
+
+    it('offers new General, Performance, Appearance Christmas theme, and Labs switches', async () => {
+      const user = userEvent.setup();
+      const general = renderSheet({ section: 'general' });
+      await user.click(screen.getByRole('switch', { name: 'Auto-detect content type' }));
+      expect(general.props.setPreference).toHaveBeenCalledWith('auto_detect_content', false);
+      await user.click(screen.getByRole('switch', { name: 'Hold preview to compare original' }));
+      expect(general.props.setPreference).toHaveBeenCalledWith('preview_hold_compare', false);
+      general.unmount();
+
+      const perf = renderSheet({ section: 'performance' });
+      await user.click(
+        screen.getByRole('switch', { name: 'Tune Quick & Best presets for your hardware' }),
+      );
+      expect(perf.props.setPreference).toHaveBeenCalledWith('hardware_aware_presets', false);
+      await user.click(
+        screen.getByRole('switch', { name: 'GPU-accelerated video split comparison' }),
+      );
+      expect(perf.props.setPreference).toHaveBeenCalledWith('video_compare_webgl', false);
+      perf.unmount();
+
+      const appearance = renderSheet({
+        section: 'appearance',
+        settings: { ...demoSnapshot().settings, appearance: 'christmas' },
+      });
+      expect(screen.getByRole('radio', { name: 'Christmas' })).toBeTruthy();
+      await user.click(screen.getByRole('switch', { name: 'Gentle snowfall' }));
+      expect(appearance.props.setPreference).toHaveBeenCalledWith('festive_snow', false);
+      appearance.unmount();
     });
 
     it('shows the switch on when the host says so', () => {

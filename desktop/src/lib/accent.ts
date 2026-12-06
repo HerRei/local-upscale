@@ -124,6 +124,7 @@ export function createAccentController(read: () => Promise<SystemAccent | null> 
     if (
       !hasApplied ||
       !pair ||
+      root.dataset.theme === 'christmas' ||
       accentPref !== 'system' ||
       palette !== 'default' ||
       contrast !== 'standard'

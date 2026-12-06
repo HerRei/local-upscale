@@ -273,8 +273,9 @@ fn no_check_runs_beside_a_cpu_job_and_one_beside_a_gpu_job_runs_at_low_priority(
 }
 
 #[test]
-fn a_video_or_an_unready_picture_is_not_checked() {
+fn an_unready_item_is_not_checked_while_a_ready_video_is() {
     let harness = Harness::new();
+    // Ready video IS checked in 0.7.0.
     lock(&harness.state.database)
         .unwrap()
         .update_media_probe(
@@ -282,9 +283,9 @@ fn a_video_or_an_unready_picture_is_not_checked() {
             "video",
             1920,
             1080,
-            10,
+            60,
             24.0,
-            1.0,
+            2.5,
             "",
             "",
             "",
@@ -292,7 +293,19 @@ fn a_video_or_an_unready_picture_is_not_checked() {
             "",
         )
         .unwrap();
-    assert!(request_checked(&harness.state, "photo").is_err());
+    let req = harness.ask();
+    assert_eq!(req["type"], "diagnose_request");
+
+    // Unready media (probe failed / not ready) is refused.
+    let harness = Harness::new();
+    let pending = harness.directory.path().join("pending.jpg");
+    std::fs::write(&pending, "x").unwrap();
+    harness.state.grants.grant_media_file(&pending);
+    lock(&harness.state.database)
+        .unwrap()
+        .insert_media("pending", pending.to_str().unwrap(), "pending.jpg", "image")
+        .unwrap();
+    assert!(request_checked(&harness.state, "pending").is_err());
     assert!(harness.sent().is_empty());
 }
 
@@ -1038,6 +1051,7 @@ fn use_ticks_the_fix_at_its_place_in_the_default_order() {
             model_id: FBCNN.into(),
             strength: 0.4,
             held_by: None,
+            ..AutopilotChange::default()
         },
     );
     assert_eq!(stages[0].fix, "jpeg");
@@ -1049,6 +1063,7 @@ fn use_ticks_the_fix_at_its_place_in_the_default_order() {
             model_id: "nafnet_gopro_deblur".into(),
             strength: 1.0,
             held_by: None,
+            ..AutopilotChange::default()
         },
     );
     let order: Vec<&str> = stages.iter().map(|stage| stage.fix.as_str()).collect();
@@ -1095,6 +1110,7 @@ fn patch_ask(slot: &str, alternative: Option<String>) -> crate::patch_preview::P
             width: 384,
             height: 384,
         },
+        frame_index: None,
         input: patch_input(),
         replace: None,
         alternative,
@@ -1174,4 +1190,236 @@ fn the_suggestions_switch_is_a_host_preference_a_window_save_keeps() {
     assert!(
         crate::commands::apply_preference(&harness.state, "suggestions", &json!("on")).is_err()
     );
+}
+
+// --- Full 0.7.0 multi-field photo & video recipes ---------------------------------------
+
+#[test]
+fn full_recipe_picks_content_upscale_scale_faces_and_protects_film_grain_with_undo() {
+    let harness = Harness::with_features(&[
+        FEATURE,
+        "fix_strength",
+        "stage_params_and_masks",
+        "image_multi_fix",
+        "patch_preview",
+        "image_faces",
+        "image_dehalo",
+        "image_lowlight",
+        "image_text",
+    ]);
+    // 1. Small film scan with moderate film grain + blur + 2 small faces:
+    //    - switches Content -> `film`
+    //    - switches Size -> `2x` (from default 4x)
+    //    - ticks `blur` and `faces` (0.7 strength)
+    //    - protects `film_grain` (does NOT tick digital `noise` removal for `clear` grain!)
+    harness.checked(json!({
+        "noise": {"severity": 0.55, "level": "clear", "sure": true, "evidence": {"iso": null, "crops_over": 7}},
+        "jpeg": {"severity": 0.0, "level": "none", "sure": true, "evidence": {"table_quality": null, "grid_crops": 0}},
+        "blur": {"severity": 0.62, "level": "clear", "sure": true, "evidence": {"kind": "defocus", "sharp_crops": 0, "blurred_crops": 6}},
+        "halos": {"severity": 0.0, "level": "none", "sure": true, "evidence": {"overshoot": 0.0, "rim_crops": 0}},
+        "lowlight": {"severity": 0.0, "level": "none", "sure": true, "evidence": {"median_luma": 118.0, "dark_share": 0.05}},
+        "text": {"severity": 0.0, "level": "none", "sure": true, "evidence": {"line_count": 0, "source": "strokes"}},
+        "faces": {"severity": 0.80, "level": "strong", "sure": true, "evidence": {"count": 2, "min_face_px": 92, "max_face_px": 115, "needs_restore": true}},
+        "upscale": {"severity": 0.55, "level": "clear", "sure": true, "evidence": {"recommended_scale": 2, "reason": "medium", "already_upscaled": false, "width": 2000, "height": 1500, "megapixels": 3.0}},
+        "content": {"severity": 0.78, "level": "strong", "sure": true, "evidence": {"kind": "film", "subkind": "grain", "monochrome": false, "tone": "colour", "film_grain": true, "media": "image"}}
+    }));
+
+    let plan = harness.plan();
+    assert_eq!(plan.state, "suggest", "{plan:?}");
+    let change = plan.change.clone().unwrap();
+    assert_eq!(change.content.as_deref(), Some("film"));
+    assert_eq!(change.output_scale, Some(2));
+    assert_eq!(change.fixes.len(), 1);
+    assert_eq!(change.fixes[0].fix, "blur");
+    assert!(!change.fixes.iter().any(|f| f.fix == "noise"));
+    assert!(plan.notes.iter().any(|n| n.code == "film_grain_kept"));
+    assert!(change.steps.iter().any(|s| s.step == "faces"));
+
+    use_checked(&harness.state, &plan.plan_id).unwrap();
+    {
+        let settings = lock(&harness.state.settings).unwrap();
+        assert_eq!(settings.content, "film");
+        assert_eq!(settings.output_scale, 2);
+        assert_eq!(settings.task, "upscale");
+        assert_eq!(settings.fix_stages.len(), 1);
+        assert_eq!(settings.fix_stages[0].fix, "blur");
+        assert!(settings.step_stages.iter().any(|s| s.step == "faces"));
+    }
+    assert_eq!(harness.plan().state, "matches");
+
+    undo_checked(&harness.state).unwrap();
+    {
+        let settings = lock(&harness.state.settings).unwrap();
+        assert_eq!(settings.content, "photo");
+        assert_eq!(settings.output_scale, 4);
+        assert!(settings.fix_stages.is_empty());
+        assert!(settings.step_stages.is_empty());
+    }
+}
+
+#[test]
+fn high_res_photo_recommends_same_size_and_switches_task_to_denoise_with_undo() {
+    let harness = Harness::new();
+    harness.checked(json!({
+        "noise": {"severity": 0.80, "level": "strong", "sure": true, "evidence": {"iso": 6400, "crops_over": 9}},
+        "jpeg": {"severity": 0.0, "level": "none", "sure": true, "evidence": {"table_quality": 95, "grid_crops": 0}},
+        "blur": {"severity": 0.0, "level": "none", "sure": true, "evidence": {"kind": "none", "sharp_crops": 8, "blurred_crops": 0}},
+        "halos": {"severity": 0.0, "level": "none", "sure": true, "evidence": {"overshoot": 0.0, "rim_crops": 0}},
+        "lowlight": {"severity": 0.0, "level": "none", "sure": true, "evidence": {"median_luma": 120.0, "dark_share": 0.0}},
+        "text": {"severity": 0.0, "level": "none", "sure": true, "evidence": {"line_count": 0, "source": "strokes"}},
+        "faces": {"severity": 0.0, "level": "none", "sure": true, "evidence": {"count": 0, "min_face_px": 0, "max_face_px": 0, "needs_restore": false}},
+        "upscale": {"severity": 0.0, "level": "none", "sure": true, "evidence": {"recommended_scale": 1, "reason": "high_res", "already_upscaled": false, "width": 4000, "height": 3000, "megapixels": 12.0}},
+        "content": {"severity": 0.0, "level": "none", "sure": true, "evidence": {"kind": "photo", "subkind": "", "monochrome": false, "tone": "colour", "film_grain": false, "media": "image"}}
+    }));
+
+    let plan = harness.plan();
+    assert_eq!(plan.state, "suggest");
+    let change = plan.change.clone().unwrap();
+    assert_eq!(change.output_scale, Some(1));
+    assert_eq!(change.fixes.len(), 1);
+    assert_eq!(change.fixes[0].fix, "noise");
+
+    use_checked(&harness.state, &plan.plan_id).unwrap();
+    {
+        let settings = lock(&harness.state.settings).unwrap();
+        assert_eq!(settings.task, "denoise");
+        assert_eq!(settings.output_scale, 1);
+        assert_eq!(settings.selected_model_id, NAFNET);
+    }
+    undo_checked(&harness.state).unwrap();
+    {
+        let settings = lock(&harness.state.settings).unwrap();
+        assert_eq!(settings.task, "upscale");
+        assert_eq!(settings.output_scale, 4);
+        assert_eq!(settings.selected_model_id, BEST_UPSCALER);
+    }
+}
+
+#[test]
+fn clean_high_res_video_with_no_defects_reports_no_confident_finding_instead_of_empty_recipe() {
+    let harness = Harness::with_features(&[FEATURE, "fix_strength", "stage_params_and_masks"]);
+    lock(&harness.state.database)
+        .unwrap()
+        .update_media_probe(
+            harness.photo.to_str().unwrap(),
+            "video",
+            1440,
+            1920,
+            60,
+            29.34,
+            2.0,
+            "",
+            "",
+            "",
+            true,
+            "",
+        )
+        .unwrap();
+    harness.settings(|s| {
+        s.task = "video".into();
+        s.video_task = "upscale".into();
+        s.output_scale = 4;
+        s.selected_video_model_id = "frame_by_frame".into();
+        s.deflicker = false;
+    });
+    harness.checked(json!({
+        "noise": {"severity": 0.0, "level": "none", "sure": true, "evidence": {"crops_over": 0}},
+        "jpeg": {"severity": 0.0, "level": "none", "sure": true, "evidence": {"grid_crops": 0}},
+        "blur": {"severity": 0.0, "level": "none", "sure": true, "evidence": {"kind": "none", "sharp_crops": 8, "blurred_crops": 0}},
+        "halos": {"severity": 0.0, "level": "none", "sure": true, "evidence": {"overshoot": 0.0, "rim_crops": 0}},
+        "lowlight": {"severity": 0.0, "level": "none", "sure": true, "evidence": {"median_luma": 120.0, "dark_share": 0.0}},
+        "faces": {"severity": 0.0, "level": "none", "sure": true, "evidence": {"count": 0, "min_face_px": 0, "max_face_px": 0, "needs_restore": false}},
+        "upscale": {"severity": 0.0, "level": "none", "sure": true, "evidence": {"recommended_scale": 1, "reason": "already_upscaled", "already_upscaled": true, "width": 1440, "height": 1920, "megapixels": 2.76}},
+        "content": {"severity": 0.0, "level": "none", "sure": true, "evidence": {"kind": "photo", "subkind": "", "monochrome": false, "tone": "colour", "film_grain": false, "media": "video"}},
+        "scan": {"severity": 0.0, "level": "none", "sure": true, "evidence": {"scan": "progressive"}},
+        "flicker": {"severity": 0.0, "level": "none", "sure": true, "evidence": {}},
+        "shake": {"severity": 0.0, "level": "none", "sure": true, "evidence": {}}
+    }));
+
+    let plan = harness.plan();
+    assert_eq!(plan.state, "none");
+    assert!(plan.change.is_none());
+    assert_eq!(plan.reason.code, "no_confident_finding");
+}
+
+#[test]
+fn video_recipe_sets_old_video_deinterlace_deflicker_and_stabilise_with_undo() {
+    let harness = Harness::with_features(&[
+        FEATURE,
+        "fix_strength",
+        "stage_params_and_masks",
+        "image_multi_fix",
+        "video_deinterlace",
+        "video_inverse_telecine",
+        "video_stabilise",
+        "image_faces",
+    ]);
+    lock(&harness.state.database)
+        .unwrap()
+        .update_media_probe(
+            harness.photo.to_str().unwrap(),
+            "video",
+            720,
+            480,
+            120,
+            29.97,
+            4.0,
+            "",
+            "",
+            "",
+            true,
+            "",
+        )
+        .unwrap();
+    harness.settings(|s| {
+        s.task = "video".into();
+        s.video_task = "denoise".into();
+        s.output_scale = 1;
+        s.selected_video_model_id = "frame_by_frame".into();
+        s.deflicker = false;
+    });
+
+    harness.checked(json!({
+        "noise": {"severity": 0.0, "level": "none", "sure": true, "evidence": {}},
+        "jpeg": {"severity": 0.65, "level": "clear", "sure": true, "evidence": {}},
+        "blur": {"severity": 0.0, "level": "none", "sure": true, "evidence": {}},
+        "halos": {"severity": 0.0, "level": "none", "sure": true, "evidence": {}},
+        "faces": {"severity": 0.0, "level": "none", "sure": true, "evidence": {"count": 0, "needs_restore": false}},
+        "upscale": {"severity": 0.80, "level": "strong", "sure": true, "evidence": {"recommended_scale": 4, "reason": "sd", "already_upscaled": false}},
+        "content": {"severity": 0.85, "level": "strong", "sure": true, "evidence": {"kind": "old_video", "subkind": "interlaced", "monochrome": false, "tone": "colour", "film_grain": false, "media": "video"}},
+        "scan": {"severity": 0.82, "level": "strong", "sure": true, "evidence": {"scan": "interlaced", "field_order": "tff", "duplicates": false, "fps": 29.97}},
+        "flicker": {"severity": 0.68, "level": "clear", "sure": true, "evidence": {"step_log": 0.025, "bit_depth": 8}},
+        "shake": {"severity": 0.62, "level": "clear", "sure": true, "evidence": {"jitter_ratio": 0.006, "smoothing": "medium"}}
+    }));
+
+    let plan = harness.plan();
+    assert_eq!(plan.state, "suggest", "{plan:?}");
+    let change = plan.change.clone().unwrap();
+    assert_eq!(change.content.as_deref(), Some("old_video"));
+    assert_eq!(change.output_scale, Some(4));
+    assert_eq!(change.video_deflicker, Some(true));
+    assert!(change.steps.iter().any(|s| s.step == "deinterlace"));
+    assert!(change.steps.iter().any(|s| s.step == "stabilise"));
+
+    use_checked(&harness.state, &plan.plan_id).unwrap();
+    {
+        let settings = lock(&harness.state.settings).unwrap();
+        assert_eq!(settings.content, "old_video");
+        assert_eq!(settings.video_task, "upscale");
+        assert_eq!(settings.output_scale, 4);
+        assert!(settings.deflicker);
+        assert!(settings.step_stages.iter().any(|s| s.step == "deinterlace"));
+        assert!(settings.step_stages.iter().any(|s| s.step == "stabilise"));
+    }
+    assert_eq!(harness.plan().state, "matches");
+
+    undo_checked(&harness.state).unwrap();
+    {
+        let settings = lock(&harness.state.settings).unwrap();
+        assert_eq!(settings.content, "photo");
+        assert_eq!(settings.video_task, "denoise");
+        assert_eq!(settings.output_scale, 1);
+        assert!(!settings.deflicker);
+        assert!(settings.step_stages.is_empty());
+    }
 }

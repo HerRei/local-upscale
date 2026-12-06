@@ -216,7 +216,14 @@ export type PreferenceName =
   | 'interface_scale'
   | 'preview_patch'
   | 'preview_patch_shown'
-  | 'suggestions';
+  | 'suggestions'
+  | 'auto_detect_content'
+  | 'hardware_aware_presets'
+  | 'preview_hold_compare'
+  | 'video_compare_webgl'
+  | 'open_output_on_finish'
+  | 'auto_recipe_on_open'
+  | 'festive_snow';
 
 /** One app-wide preference, saved by the host on its own: a full settings save never changes it. */
 export const setPreference = (
@@ -340,6 +347,49 @@ export const exportBenchmark = async (): Promise<boolean> => {
   await invoke('export_benchmark', { destination });
   return true;
 };
+
+export interface LeaderboardSubmitResponse {
+  status: 'uploaded' | 'endpoint_not_configured';
+  message: string;
+  rank?: number | null;
+  percentile?: number | null;
+  total_entries?: number | null;
+  leaderboard_url?: string | null;
+  entries?: unknown;
+}
+
+export interface LeaderboardFetchResponse {
+  status: 'ok' | 'endpoint_not_configured';
+  message: string;
+  entries: unknown;
+  total_runs?: number | null;
+  updated_at?: string | null;
+  leaderboard_url?: string | null;
+}
+
+export const fetchBenchmarkLeaderboard = async (): Promise<LeaderboardFetchResponse> => {
+  if (!isTauri()) {
+    return {
+      status: 'endpoint_not_configured',
+      message: 'Public leaderboard is not live yet. Showing built-in reference baselines.',
+      entries: [],
+    };
+  }
+  return invoke<LeaderboardFetchResponse>('fetch_benchmark_leaderboard');
+};
+
+export const submitBenchmarkLeaderboard = async (
+  payload: unknown,
+): Promise<LeaderboardSubmitResponse> => {
+  if (!isTauri()) {
+    return {
+      status: 'endpoint_not_configured',
+      message:
+        "The public LocalSR leaderboard server isn't live yet. Your anonymized submission JSON is ready to copy or export locally.",
+    };
+  }
+  return invoke<LeaderboardSubmitResponse>('submit_benchmark_leaderboard', { payload });
+};
 /** Suggest FFmpeg executables installed on this computer; LocalSR never bundles one. */
 export async function detectExternalFFmpeg(): Promise<string[]> {
   if (!isTauri()) return [];
@@ -408,65 +458,27 @@ export async function chooseExternalFFmpeg(current: string): Promise<string | nu
   return invoke<string | null>('choose_external_ffmpeg', { current });
 }
 
-export const prepareVideoComparison = async (
-  mediaId: string,
-  requestId: string,
-  forceCompatible = false,
-  resultId?: string,
-  deferConversion = false,
-): Promise<VideoComparisonSources> => {
-  const paths = await invoke<{
-    playback_note: string;
-    original_path: string;
-    enhanced_path: string;
-    original_url?: string | null;
-    enhanced_url?: string | null;
-  }>('prepare_video_comparison', {
-    mediaId,
-    requestId,
-    forceCompatible,
-    resultId,
-    deferConversion,
-  });
-  return {
-    playback_note: paths.playback_note,
-    original_url: paths.original_url ?? convertFileSrc(paths.original_path),
-    // Empty before a job finishes: the player then shows the source alone.
-    enhanced_url:
-      paths.enhanced_url ?? (paths.enhanced_path ? convertFileSrc(paths.enhanced_path) : ''),
-  };
-};
-/** One combined playback copy and per-side crop/audio descriptors for a Compare generation. */
-export const prepareCompareVideo = async (
-  generation: number,
-  requestId: string,
-  forceCompatible = false,
-  deferConversion = false,
-): Promise<CompareVideoSources> => {
-  const result = await invoke<{
-    playback_note: string;
-    video_path: string;
-    video_url?: string | null;
+interface RawCompareVideoSources {
+  playback_note: string;
+  video_path: string;
+  video_url?: string | null;
+  width: number;
+  height: number;
+  duration: number;
+  slots: {
+    x: number;
+    y: number;
     width: number;
     height: number;
+    fps: number;
     duration: number;
-    slots: {
-      x: number;
-      y: number;
-      width: number;
-      height: number;
-      fps: number;
-      duration: number;
-      frames: number;
-      audio_path: string;
-      audio_url?: string | null;
-    }[];
-  }>('prepare_compare_video', {
-    generation,
-    requestId,
-    forceCompatible,
-    deferConversion,
-  });
+    frames: number;
+    audio_path: string;
+    audio_url?: string | null;
+  }[];
+}
+
+function resolveCompareVideoSources(result: RawCompareVideoSources): CompareVideoSources {
   return {
     playback_note: result.playback_note,
     video_url: result.video_url ?? (result.video_path ? convertFileSrc(result.video_path) : ''),
@@ -484,6 +496,52 @@ export const prepareCompareVideo = async (
       audio_url: slot.audio_url ?? (slot.audio_path ? convertFileSrc(slot.audio_path) : ''),
     })),
   };
+}
+
+export const prepareVideoComparison = async (
+  mediaId: string,
+  requestId: string,
+  forceCompatible = false,
+  resultId?: string,
+  deferConversion = false,
+): Promise<VideoComparisonSources> => {
+  const paths = await invoke<{
+    playback_note: string;
+    original_path: string;
+    enhanced_path: string;
+    original_url?: string | null;
+    enhanced_url?: string | null;
+    combined?: RawCompareVideoSources | null;
+  }>('prepare_video_comparison', {
+    mediaId,
+    requestId,
+    forceCompatible,
+    resultId,
+    deferConversion,
+  });
+  return {
+    playback_note: paths.playback_note,
+    original_url: paths.original_url ?? convertFileSrc(paths.original_path),
+    // Empty before a job finishes: the player then shows the source alone.
+    enhanced_url:
+      paths.enhanced_url ?? (paths.enhanced_path ? convertFileSrc(paths.enhanced_path) : ''),
+    combined: paths.combined ? resolveCompareVideoSources(paths.combined) : undefined,
+  };
+};
+/** One combined playback copy and per-side crop/audio descriptors for a Compare generation. */
+export const prepareCompareVideo = async (
+  generation: number,
+  requestId: string,
+  forceCompatible = false,
+  deferConversion = false,
+): Promise<CompareVideoSources> => {
+  const result = await invoke<RawCompareVideoSources>('prepare_compare_video', {
+    generation,
+    requestId,
+    forceCompatible,
+    deferConversion,
+  });
+  return resolveCompareVideoSources(result);
 };
 export const cancelVideoComparison = (requestId: string): Promise<void> =>
   invoke('cancel_video_comparison', { requestId });
@@ -689,6 +747,7 @@ export const requestPatchPreview = (request: {
   mediaId: string;
   slot: 'a' | 'b';
   region: import('./types').PatchRegion;
+  frameIndex?: number | null;
   input: import('./types').StartBatchInput;
   replace?: import('./types').PatchReplace | null;
   alternative?: string | null;
@@ -699,6 +758,7 @@ export const requestPatchPreview = (request: {
     mediaId: request.mediaId,
     slot: request.slot,
     region: request.region,
+    frameIndex: request.frameIndex ?? null,
     input: request.input,
     replace: request.replace ?? null,
     alternative: request.alternative ?? null,

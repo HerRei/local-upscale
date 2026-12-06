@@ -56,14 +56,15 @@ V3_SCENES: tuple[SceneSpec, ...] = (
 )
 
 WARMUP_MIN_ITERATIONS = 2
-WARMUP_MAX_SECONDS = 15.0
-MEASURE_TARGET_SECONDS = 10.0
-MEASURE_MIN_ITERATIONS = 5
-MEASURE_MAX_SECONDS = 25.0
+WARMUP_MAX_SECONDS = 8.0
+MEASURE_TARGET_SECONDS = 5.0
+MEASURE_MIN_ITERATIONS = 4
+MEASURE_MAX_SECONDS = 14.0
 MEASURE_MIN_SLOW_ITERATIONS = 2
 THREAD_PROBE_SECONDS = 8.0
 THREAD_PROBE_MIN_ITERATIONS = 3
 NEURAL_ENGINE_DEVICE_ID = "neural-engine"
+CLEANUP_SCENE = SceneSpec("s3-cleanup", 1024, 768, 256, "pipeline-cleanup")
 
 
 def compute_psnr(first: np.ndarray, second: np.ndarray) -> float:
@@ -974,12 +975,27 @@ def run_benchmark_v3(
         torch.set_num_threads(previous_threads)
         engine.neural_engine_enabled = previous_neural_engine
 
-    # Pick overall recommended device across benchmarked models. Prefer a device
+    # Zero-download deterministic CPU pipeline & cleanup task (sharpen + dehalo + tiling).
+    if not cancel_event.is_set():
+        cleanup_result = _run_v3_builtin_cleanup(
+            devices=devices,
+            recommended_threads=int(cpu_threads_info["recommended_threads"]),
+            cancel_event=cancel_event,
+            clock=clock,
+        )
+        if cleanup_result is not None:
+            raw_results.append(cleanup_result)
+
+    # Pick overall recommended device across benchmarked neural models. Prefer a device
     # that passed correctness for the most benchmarked models, breaking ties by
     # lowest geometric-mean seconds per input MP.
     by_device: dict[str, list[V3DeviceResult]] = {}
     for item in raw_results:
-        if item.matched_cpu is True and item.seconds_per_input_mp is not None:
+        if (
+            item.preset != "cleanup"
+            and item.matched_cpu is True
+            and item.seconds_per_input_mp is not None
+        ):
             by_device.setdefault(item.device, []).append(item)
 
     overall_winner_id: str | None = None
@@ -1027,7 +1043,9 @@ def run_benchmark_v3(
     cpu_scores = [
         float(d["score"])
         for d in verified_entries
-        if d.get("device_type") == "cpu" and float(d.get("score") or 0) > 0
+        if d.get("preset") != "cleanup"
+        and d.get("device_type") == "cpu"
+        and float(d.get("score") or 0) > 0
     ]
     thermal_states = {str(d.get("thermal_state", "unknown")) for d in verified_entries}
     primary_model = available_models[0]["model"]
@@ -1056,3 +1074,88 @@ def run_benchmark_v3(
         model_name=primary_model.name,
         scale=int(primary_model.native_scale),
     )
+
+
+def _run_v3_builtin_cleanup(
+    *,
+    devices: list[dict[str, Any]],
+    recommended_threads: int,
+    cancel_event: threading.Event,
+    clock: Callable[[], float],
+) -> V3DeviceResult | None:
+    """Measure deterministic CPU image cleanup (dehalo + natural sharpen) on 1024x768."""
+    cpu_entry = next((d for d in devices if str(d.get("type", "")).lower() == "cpu"), None)
+    cpu_name = str(cpu_entry.get("name") or "CPU") if cpu_entry else "CPU"
+    from .sharpen_steps import run_on_tensor
+
+    previous_threads = torch.get_num_threads()
+    try:
+        if recommended_threads > 0:
+            torch.set_num_threads(recommended_threads)
+        scene_tensor = _scene_tensor(CLEANUP_SCENE)
+        if cancel_event.is_set():
+            raise InterruptedError("benchmark cancelled")
+        # Warmup pass
+        _ = run_on_tensor("sharpen", run_on_tensor("dehalo", scene_tensor, scale=1.0), scale=1.0)
+
+        timings: list[float] = []
+        started = clock()
+        while len(timings) < 4 or (clock() - started < 2.0 and len(timings) < 12):
+            if cancel_event.is_set():
+                raise InterruptedError("benchmark cancelled")
+            t0 = clock()
+            out = run_on_tensor(
+                "sharpen", run_on_tensor("dehalo", scene_tensor, scale=1.0), scale=1.0
+            )
+            _ = float(out.mean().item())
+            timings.append(max(1e-9, clock() - t0))
+
+        input_mp = (CLEANUP_SCENE.width * CLEANUP_SCENE.height) / 1_000_000.0
+        median_s = float(statistics.median(timings))
+        cv_ratio = float(coefficient_of_variation(timings))
+        cv_pct = round(cv_ratio * 100.0, 2) if math.isfinite(cv_ratio) else None
+        sec_per_mp = median_s / max(1e-6, input_mp)
+        mp_per_s = input_mp / max(1e-6, median_s)
+        scene_dict = {
+            **SceneResult(
+                scene_id=CLEANUP_SCENE.scene_id,
+                purpose=CLEANUP_SCENE.purpose,
+                input_width=CLEANUP_SCENE.width,
+                input_height=CLEANUP_SCENE.height,
+                output_width=CLEANUP_SCENE.width,
+                output_height=CLEANUP_SCENE.height,
+                iterations=len(timings),
+                median_ms=round(median_s * 1000.0, 3),
+                p05_ms=round(percentile(timings, 5) * 1000.0, 3),
+                p95_ms=round(percentile(timings, 95) * 1000.0, 3),
+                cv_percent=cv_pct,
+                megapixels_per_second=round(mp_per_s, 4),
+                encode_ms=None,
+                preview=None,
+            ).to_dict(),
+            "seconds_per_input_mp": round(sec_per_mp, 4),
+        }
+        return V3DeviceResult(
+            device="cpu",
+            device_type="cpu",
+            device_name=cpu_name,
+            preset="cleanup",
+            model_id="builtin_cleanup",
+            model_name="Pipeline & Cleanup",
+            thermal_state=_thermal_state("cpu"),
+            warmup_iterations=1,
+            peak_memory_bytes=None,
+            peak_device_memory_bytes=None,
+            stable=cv_pct is not None and cv_pct <= 8.0,
+            cv_percent=cv_pct,
+            score=round(mp_per_s, 3),
+            seconds_per_input_mp=round(sec_per_mp, 4),
+            matched_cpu=True,
+            psnr_db=None,
+            status="ok",
+            status_note=None,
+            recommended=True,
+            scenes=[scene_dict],
+        )
+    finally:
+        torch.set_num_threads(previous_threads)

@@ -319,7 +319,7 @@ describe('FixList', () => {
       const view = render(FixList, props('video', { task: 'video' }, [FEATURE]));
       await user.click(screen.getByRole('button', { name: 'About Fix' }));
       expect(screen.getByRole('tooltip').textContent).toContain(
-        'Temporal denoise compares each frame with the frames around it and runs before the other fixes; cuts and motion are followed. It can be ticked together with Noise.',
+        'Temporal denoise compares each frame with the frames around it and runs before the other fixes, following cuts and motion. It can be ticked together with Noise.',
       );
       view.unmount();
       render(FixList, props('video', { task: 'video' }, []));

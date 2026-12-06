@@ -12,7 +12,7 @@
   /** The menu's accessible name: `Model for Noise`, `Upscaler model`. */
   export let menuName: string;
   export let tip =
-    'Quick and Best mark the models those two choices use. A model you choose here is used for this job; press Quick or Best to go back. All models opens the library, with an example picture, the time on this computer and the licence of each, and the buttons that keep a model for good.';
+    'Quick and Best mark what those presets use. Choosing a model here applies to this job, and All models opens the library with examples, speeds, and licences.';
   export let choose: (modelId: string) => void;
 
   let menu: HTMLDivElement | undefined;
@@ -67,7 +67,7 @@
       data-autofocus={option.modelId === stopId ? '' : undefined}
       on:click={() => choose(option.modelId)}
     >
-      <span class="picker-dot" aria-hidden="true">{option.chosen ? '●' : '○'}</span>
+      <span class="picker-dot" aria-hidden="true">{option.chosen ? '✓' : ''}</span>
       <span class="picker-body">
         <span class="picker-line">
           <span class="picker-name">{option.name}</span>
@@ -87,6 +87,7 @@
 
 <style>
   .picker-head {
+    position: relative;
     display: flex;
     align-items: center;
     margin: 8px 0 2px;
@@ -102,9 +103,9 @@
   .picker-option {
     display: flex;
     align-items: flex-start;
-    gap: 8px;
+    gap: 7px;
     width: 100%;
-    padding: 5px 4px;
+    padding: 6px 7px;
     border: 0;
     border-radius: var(--radius);
     background: transparent;
@@ -112,6 +113,9 @@
     font: inherit;
     font-size: calc(12px * var(--ui-scale));
     text-align: left;
+  }
+  .picker-option.chosen {
+    background: var(--row-selected);
   }
   .picker-option:hover:not(:disabled) {
     background: var(--hover);
@@ -126,7 +130,8 @@
   .picker-dot {
     flex: none;
     width: 1em;
-    color: var(--secondary);
+    color: var(--accent-text);
+    font-weight: 600;
     line-height: 1.4;
   }
   .picker-body {

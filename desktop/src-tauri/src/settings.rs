@@ -161,6 +161,7 @@ fn parse_document(contents: &str) -> Option<SettingsDocument> {
     }
     pin_the_first_recipes_of_an_older_file(&mut value);
     read_automatic_precision(&mut value);
+    read_domain_content(&mut value);
     drop_the_old_faces_step(&mut value);
     serde_json::from_value(value).ok()
 }
@@ -226,6 +227,35 @@ fn read_automatic_precision(value: &mut Value) {
     for holder in precision_holders(value) {
         if holder.remove(AUTOMATIC_PRECISION) == Some(Value::Bool(true)) {
             holder.insert("precision".into(), "auto".into());
+        }
+    }
+}
+
+/// LocalSR 0.6 accepts only `""`, `"photo"` and `"illustration"` in `content`. Domain slots
+/// added in 0.7 (`"film"`, `"old_video"`) are stored in `content_domain` while `content` keeps
+/// `"photo"` on disk, so a downgrade to 0.6 still loads and saves cleanly.
+const DOMAIN_CONTENT: &str = "content_domain";
+
+fn write_domain_content(value: &mut Value) {
+    for holder in precision_holders(value) {
+        if let Some(domain @ ("film" | "old_video")) = holder
+            .get("content")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .as_deref()
+        {
+            holder.insert(DOMAIN_CONTENT.into(), Value::String(domain.to_owned()));
+            holder.insert("content".into(), "photo".into());
+        }
+    }
+}
+
+fn read_domain_content(value: &mut Value) {
+    for holder in precision_holders(value) {
+        if let Some(Value::String(domain)) = holder.remove(DOMAIN_CONTENT) {
+            if matches!(domain.as_str(), "film" | "old_video") {
+                holder.insert("content".into(), Value::String(domain));
+            }
         }
     }
 }
@@ -403,6 +433,7 @@ pub fn save(paths: &AppPaths, settings: &UiSettings, recipes: &[Recipe]) -> AppR
     };
     let mut value = serde_json::to_value(&document)?;
     write_automatic_precision(&mut value);
+    write_domain_content(&mut value);
     let bytes = serde_json::to_vec_pretty(&value)?;
     let temporary = paths.settings.with_extension("json.tmp");
     fs::write(&temporary, bytes)?;

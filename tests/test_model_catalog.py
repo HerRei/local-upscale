@@ -67,6 +67,12 @@ def test_catalog_has_all_curated_models():
         "realplksr_hfa2k_anime_x4",
         "localsr_quick_x4_v1",
         "localsr_best_x4_v1",
+        "localsr_anime_x4_v1",
+        "localsr_illustration_x4_v1",
+        "localsr_film_x4_v1",
+        "localsr_film_m_x4_v1",
+        "localsr_old_video_x4_v1",
+        "localsr_old_video_m_x4_v1",
         "span_photo_x4",
         "realplksr_nomoswebphoto_x4",
         "realesrgan_x2plus",
@@ -87,11 +93,11 @@ def test_catalog_has_all_curated_models():
     ]
     catalog_ids = [model.model_id for model in MODEL_CATALOG]
     assert catalog_ids == expected_ids
-    assert len(MODEL_CATALOG) == 25
+    assert len(MODEL_CATALOG) == 31
 
     # Verify uniqueness of IDs and filenames
-    assert len({model.model_id for model in MODEL_CATALOG}) == 25
-    assert len({model.filename for model in MODEL_CATALOG}) == 25
+    assert len({model.model_id for model in MODEL_CATALOG}) == 31
+    assert len({model.filename for model in MODEL_CATALOG}) == 31
 
 
 def test_recent_same_size_rewrite_cannot_reuse_a_checksum_verdict(tmp_path, monkeypatch):
@@ -337,6 +343,33 @@ def test_spandrel_compatible_models_metadata():
     assert localsr_best.license_name == "CC BY 4.0"
     assert localsr_best.author == "Hermes Reisner"
     assert localsr_best.source_url == "https://github.com/HerRei/localsr-models"
+
+    # 6. LocalSR Anime S and Illustration S (PULSE v2)
+    localsr_anime = CATALOG_BY_ID.get("localsr_anime_x4_v1")
+    assert localsr_anime is not None
+    assert localsr_anime.name == "LocalSR Anime S"
+    assert localsr_anime.architecture == "PULSE"
+    assert localsr_anime.scale == 4
+    assert localsr_anime.purposes == (ModelPurpose.ANIME,)
+    assert localsr_anime.size_bytes == 2_480_144
+    assert (
+        localsr_anime.sha256 == "ed1e2362b26ac17daa45fcf38b4dbe6681140692eace712e0a0e32debc62212a"
+    )
+    assert localsr_anime.license_name == "CC BY 4.0"
+    assert localsr_anime.commercial_use_status == "allowed"
+
+    localsr_illus = CATALOG_BY_ID.get("localsr_illustration_x4_v1")
+    assert localsr_illus is not None
+    assert localsr_illus.name == "LocalSR Illustration S"
+    assert localsr_illus.architecture == "PULSE"
+    assert localsr_illus.scale == 4
+    assert localsr_illus.purposes == (ModelPurpose.ILLUSTRATION,)
+    assert localsr_illus.size_bytes == 2_480_120
+    assert (
+        localsr_illus.sha256 == "841e1355950dee94b32d2bd1eb1d43e424f95f14ab4ce368987a6114b2d3630a"
+    )
+    assert localsr_illus.license_name == "CC BY 4.0"
+    assert localsr_illus.commercial_use_status == "allowed"
 
 
 def test_video_model_catalog_tiers():
@@ -752,7 +785,9 @@ def test_default_model_directory(monkeypatch, tmp_path):
 
 
 def test_specialist_models_stay_out_of_the_presets():
-    assert {model.model_id for model in MODEL_CATALOG if not model.preset_eligible} == {
+    from localsr.core.model_catalog import LOCALSR_MODELS_V2_RELEASE, UNSET_REVISION
+
+    expected = {
         "bhi_dat2_real_x4",
         "realwebphoto_v4_dat2_x4",
         "birefnet_general",
@@ -760,6 +795,9 @@ def test_specialist_models_stay_out_of_the_presets():
         "cidnet_lowlight",
         "localsr_faces_x1",
     }
+    if LOCALSR_MODELS_V2_RELEASE == UNSET_REVISION:
+        expected |= {"localsr_anime_x4_v1", "localsr_illustration_x4_v1"}
+    assert {model.model_id for model in MODEL_CATALOG if not model.preset_eligible} == expected
 
 
 @pytest.mark.parametrize("corrupt", [False, True])

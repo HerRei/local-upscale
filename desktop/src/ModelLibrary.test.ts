@@ -89,9 +89,11 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
     const { openLicense, openSource } = renderLibrary();
 
     await user.click(screen.getByRole('button', { name: /^Video \(Labs\)/ }));
-    await user.click(screen.getByRole('button', { name: /^SeedVR2-3B FP8 — Labs/ }));
+    await user.click(screen.getByRole('button', { name: /^SeedVR2-3B/ }));
 
     const detail = screen.getByLabelText('Model details');
+    const quantisations = within(detail).getByRole('list', { name: 'Quantisations' });
+    await user.click(within(quantisations).getByRole('button', { name: /^Compact, SeedVR2-3B FP8/ }));
     expect(within(detail).getByRole('heading', { name: 'SeedVR2-3B FP8 — Labs' })).toBeTruthy();
     expect(within(detail).getByText('License')).toBeTruthy();
     expect(within(detail).getByText('Source')).toBeTruthy();
@@ -169,7 +171,7 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
     });
 
     await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
-    await user.click(screen.getByRole('button', { name: /^Balanced\s*Q4_0/ }));
+    await user.click(screen.getByRole('button', { name: /^FLUX\.2 klein 4B/ }));
 
     const detail = screen.getByLabelText('Model details');
     expect(within(detail).getByRole('heading', { name: 'FLUX.2 klein 4B · Q4_0' })).toBeTruthy();
@@ -181,6 +183,52 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
     );
     expect(openLicense).toHaveBeenCalledWith('flux2_klein_4b_q4_0');
     expect(openSource).toHaveBeenCalledWith('flux2_klein_4b_q4_0');
+  });
+
+  it('gates FLUX.3 Image Klein behind explicit FLUX Kommunity v1.0 acceptance and shows BFL notice', async () => {
+    const user = userEvent.setup();
+    const download = vi.fn(async () => {});
+    const { openLicense } = renderLibrary(undefined, {}, { download });
+
+    await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
+    expect(screen.getByText('FLUX Kommunity v1.0 · <$5M rev')).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: /^FLUX\.3 Image Klein/ }));
+
+    const detail = screen.getByLabelText('Model details');
+    expect(
+      within(detail).getByRole('heading', { name: 'FLUX.3 Image Klein · Q4_K_M' }),
+    ).toBeTruthy();
+    expect(
+      within(detail).getByText(
+        /IN NO EVENT SHALL BLACK FOREST LABS INC\. BE LIABLE FOR ANY CLAIM/,
+      ),
+    ).toBeTruthy();
+    expect(
+      within(detail).getByText(
+        'Non-commercial distribution · commercial outputs under US$5M rev · review terms',
+      ),
+    ).toBeTruthy();
+
+    const downloadBtn = within(detail).getByRole('button', {
+      name: /^Download /,
+    }) as HTMLButtonElement;
+    expect(downloadBtn.disabled).toBe(true);
+
+    const checkbox = within(detail).getByRole('checkbox', {
+      name: /I reviewed the FLUX Kommunity v1\.0 and Acceptable Use Policy and accept them\./,
+    });
+    await user.click(checkbox);
+    expect(downloadBtn.disabled).toBe(false);
+
+    await user.click(within(detail).getByRole('button', { name: 'FLUX Kommunity v1.0 ↗' }));
+    expect(openLicense).toHaveBeenCalledWith('flux3_image_klein_q4_k_m');
+
+    await user.click(downloadBtn);
+    expect(download).toHaveBeenCalledWith(
+      expect.objectContaining({ model_id: 'flux3_image_klein_q4_k_m' }),
+      true,
+    );
   });
 
   it('shows filename and "Your own file" without invented license for user custom files', async () => {
@@ -238,121 +286,108 @@ describe('Lightning', () => {
   const open = async (user: ReturnType<typeof userEvent.setup>) =>
     user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
 
-  it('lists the row last under Qwen and not under FLUX.2 klein, without a Chosen pill', async () => {
+  it('shows Lightning 4-step mode checkbox under Qwen and not under FLUX.2 klein, with no separate list row', async () => {
     const user = userEvent.setup();
     renderLibrary((snapshot) => mac(snapshot));
     await open(user);
-    const entries = [...document.querySelectorAll('.list-head, .row')].map((node) => ({
-      head: node.classList.contains('list-head'),
-      text: node.textContent?.replace(/\s+/g, ' ').trim() ?? '',
-    }));
-    const qwen = entries.findIndex(
-      (entry) => entry.head && entry.text.startsWith('Qwen Image Edit'),
-    );
-    const klein = entries.findIndex((entry) => entry.head && entry.text.startsWith('FLUX.2 klein'));
-    const light = entries.findIndex((entry) => entry.text.startsWith('Lightning 4-step'));
-    expect(entries.filter((entry) => entry.text.startsWith('Lightning 4-step'))).toHaveLength(1);
-    // The last row of the Qwen list, right before the next family's heading.
-    expect(qwen).toBeGreaterThanOrEqual(0);
-    expect(light).toBeGreaterThan(qwen);
-    // Small is the Qwen list's last row, after Compact (Q2_K): it is offered beside it.
-    expect(entries[light - 1].text).toContain('Small');
-    expect(entries[light - 2].text).toContain('Compact');
-    expect(light).toBe(klein === -1 ? entries.length - 1 : klein - 1);
-    expect(entries[light].text).toBe('Lightning 4-stepLoRA For Quick quality 850 MB');
-    expect(entries[light].text).not.toContain('Chosen');
+    const list = within(screen.getByLabelText('Models'));
+    // One row per model family — no separate Lightning row in the Edit list.
+    expect(list.queryByRole('button', { name: /^Lightning 4-step/ })).toBeNull();
+    expect(list.getByRole('button', { name: /^Qwen Image Edit 2511/ })).toBeTruthy();
+    expect(list.getByRole('button', { name: /^FLUX\.2 klein 4B/ })).toBeTruthy();
+
+    await user.click(list.getByRole('button', { name: /^Qwen Image Edit 2511/ }));
+    let detail = screen.getByLabelText('Model details');
+    expect(within(detail).getByText('Lightning 4-step mode')).toBeTruthy();
+    expect(within(detail).getByText('Lightning LoRA')).toBeTruthy();
+    expect(within(detail).getByRole('checkbox')).toBeTruthy();
+
+    await user.click(list.getByRole('button', { name: /^FLUX\.2 klein 4B/ }));
+    detail = screen.getByLabelText('Model details');
+    expect(within(detail).queryByText('Lightning 4-step mode')).toBeNull();
   });
 
-  it('does not list the row when the engine lacks the feature', async () => {
+  it('does not show the Lightning 4-step mode card when the engine lacks the feature', async () => {
     const user = userEvent.setup();
     renderLibrary((snapshot) => {
       mac(snapshot);
       snapshot.engine!.features = ['image_edit'];
     });
     await open(user);
-    expect(screen.queryByRole('button', { name: /^Lightning 4-step/ })).toBeNull();
+    await user.click(screen.getByRole('button', { name: /^Qwen Image Edit 2511/ }));
+    const detail = screen.getByLabelText('Model details');
+    expect(within(detail).queryByText('Lightning 4-step mode')).toBeNull();
   });
 
-  it('shows the Compact row as fitting, with its warning line and fit text', async () => {
+  it('shows Qwen Compact as fitting, with its warning line and fit text', async () => {
     const user = userEvent.setup();
     renderLibrary((snapshot) => mac(snapshot));
     await open(user);
-    expect(
-      screen.queryByRole('button', { name: /^Show \d+ more that need more memory/ }),
-    ).toBeTruthy();
-    await user.click(
-      screen.getByRole('button', { name: /^Compact\s*Q2_K\s*Needs 16 GB of memory/ }),
-    );
+    await user.click(screen.getByRole('button', { name: /^Qwen Image Edit 2511/ }));
     const detail = screen.getByLabelText('Model details');
     expect(detail.textContent).toContain(
       'Needs most of the memory · this Mac has 16 GB of unified memory',
     );
   });
 
-  it('lists Small beside Compact with its own badge and the same memory need', async () => {
+  it('lists Small beside Compact in Qwen Quantisations boxes with its own badge and memory need', async () => {
     const user = userEvent.setup();
     renderLibrary((snapshot) => mac(snapshot));
     await open(user);
-    const row = screen.getByRole('button', { name: /^Small\s*Q2_K mix\s*Needs 16 GB of memory/ });
-    expect(row.textContent).not.toContain('Chosen');
-    await user.click(row);
+    await user.click(screen.getByRole('button', { name: /^Qwen Image Edit 2511/ }));
     const detail = screen.getByLabelText('Model details');
+    const quantisations = within(detail).getByRole('list', { name: 'Quantisations' });
+    const smallBox = within(quantisations).getByRole('button', { name: /^Small, Q2_K mix/ });
+    expect(smallBox.textContent).toContain('needs 16 GB');
+    await user.click(smallBox);
     expect(detail.textContent).toContain('Qwen Image Edit 2511 · Small');
     expect(detail.textContent).toContain('Apache-2.0');
     expect(within(detail).getByText('16 GB memory')).toBeTruthy();
   });
 
-  it('describes the file, offers its download and no Use for this job', async () => {
+  it('toggles Lightning 4-step mode via checkbox and offers inline add-on download', async () => {
     const user = userEvent.setup();
-    const { openLicense, openSource } = renderLibrary((snapshot) => mac(snapshot));
+    const setEditSpeed = vi.fn();
+    renderLibrary((snapshot) => mac(snapshot), {}, { setEditSpeed });
     await open(user);
-    await user.click(screen.getByRole('button', { name: /^Lightning 4-step/ }));
+    await user.click(screen.getByRole('button', { name: /^Qwen Image Edit 2511/ }));
     const detail = screen.getByLabelText('Model details');
-    expect(within(detail).getByRole('heading', { name: 'Lightning 4-step' })).toBeTruthy();
-    expect(within(detail).getByText('Qwen Image Edit 2511 · add-on')).toBeTruthy();
-    expect(
-      within(detail)
-        .getByText(/^Lets Qwen Image Edit 2511 finish an edit in 4 steps/)
-        .textContent?.replace(/\s+/g, ' '),
-    ).toBe(
-      'Lets Qwen Image Edit 2511 finish an edit in 4 steps in place of 40. Edit uses it when Quality is Quick. One file serves every size of the model.',
-    );
-    const facts = within(detail)
-      .getAllByRole('definition')
-      .map((node) => node.textContent);
-    // Time here comes first, and says so while no edit with it was timed.
-    expect(facts.slice(0, 3)).toEqual(['No time yet', '850 MB', '4']);
-    expect(within(detail).queryByText('Needs')).toBeNull();
-    expect(within(detail).queryByText('Largest edit here')).toBeNull();
-    expect(within(detail).getByText('LoRA · safetensors · 1 file')).toBeTruthy();
-    expect(within(detail).getByText('Allowed · attribution kept')).toBeTruthy();
+    const checkbox = within(detail).getByRole('checkbox') as HTMLInputElement;
+    expect(checkbox.checked).toBe(true);
+    expect(within(detail).getByText('850 MB')).toBeTruthy();
     expect(within(detail).getByRole('button', { name: 'Download 850 MB' })).toBeTruthy();
-    expect(within(detail).queryByRole('button', { name: 'Use for this job' })).toBeNull();
-    await user.click(within(detail).getByRole('button', { name: 'Apache-2.0 ↗' }));
-    await user.click(within(detail).getByRole('button', { name: 'LightX2V · model source' }));
-    expect(openLicense).toHaveBeenCalledWith(LIGHTNING_ID);
-    expect(openSource).toHaveBeenCalledWith(LIGHTNING_ID);
+    await user.click(checkbox);
+    expect(setEditSpeed).toHaveBeenCalledWith('full');
   });
 
-  it('installed: offers Remove, with the warning only while Quick applies', async () => {
+  it('installed: offers inline Remove add-on in Qwen details and warns under Installed while Lightning applies', async () => {
     const user = userEvent.setup();
     const quick = renderLibrary((snapshot) => mac(snapshot, true, 'lightning'));
     await open(user);
-    await user.click(screen.getByRole('button', { name: /^Lightning 4-step/ }));
+    await user.click(screen.getByRole('button', { name: /^Qwen Image Edit 2511/ }));
     let detail = screen.getByLabelText('Model details');
+    expect(within(detail).getByText('✓ Installed')).toBeTruthy();
+    expect(within(detail).getByRole('button', { name: 'Remove add-on' })).toBeTruthy();
+    expect(quick.snapshot.edit.addons![0].model_id).toBe(LIGHTNING_ID);
+
+    // Selecting the add-on directly under Installed still shows its full detail + Lightning warning.
+    await user.click(screen.getByRole('button', { name: /^Installed/ }));
+    await user.click(screen.getByRole('button', { name: /^Lightning 4-step/ }));
+    detail = screen.getByLabelText('Model details');
     expect(within(detail).getByText('✓ Installed · integrity checked before use')).toBeTruthy();
     expect(within(detail).getByRole('button', { name: 'Remove from this computer' })).toBeTruthy();
     expect(
-      within(detail).getByText('Quick uses this file. Removing it means downloading 850 MB again.'),
+      within(detail).getByText(
+        'Lightning uses this file. Removing it means downloading 850 MB again.',
+      ),
     ).toBeTruthy();
-    expect(quick.snapshot.edit.addons![0].model_id).toBe(LIGHTNING_ID);
     cleanup();
     renderLibrary((snapshot) => mac(snapshot, true, 'full'));
-    await open(user);
+    await user.click(screen.getByRole('button', { name: /^Installed/ }));
     await user.click(screen.getByRole('button', { name: /^Lightning 4-step/ }));
     detail = screen.getByLabelText('Model details');
     expect(within(detail).getByRole('button', { name: 'Remove from this computer' })).toBeTruthy();
-    expect(within(detail).queryByText(/^Quick uses this file/)).toBeNull();
+    expect(within(detail).queryByText(/^Lightning uses this file/)).toBeNull();
   });
 
   it('lists it under Installed when installed, with its role', async () => {
@@ -361,7 +396,7 @@ describe('Lightning', () => {
     await user.click(screen.getByRole('button', { name: /^Installed/ }));
     const row = screen.getByRole('button', { name: /^Lightning 4-step/ });
     expect(row.textContent?.replace(/\s+/g, ' ')).toContain(
-      'Lightning 4-step Edit with a prompt · add-on for Quick',
+      'Lightning 4-step Edit with a prompt · Lightning add-on',
     );
     cleanup();
     renderLibrary((snapshot) => mac(snapshot, false));
@@ -416,12 +451,8 @@ describe('Mage-Flow-Edit-Turbo on a PC', () => {
     const user = userEvent.setup();
     renderLibrary((snapshot) => pc(snapshot, 16));
     await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
-    const head = [...document.querySelectorAll('.list-head')].find((node) =>
-      text(node).startsWith('Mage-Flow-Edit-Turbo'),
-    )!;
-    expect(text(head)).toBe('Mage-Flow-Edit-Turbo4-step editor (CPU only)');
-    const row = screen.getByRole('button', { name: /^High detail\s*Q6_K/ });
-    expect(text(row)).toContain('Needs 10 GB of memory');
+    const row = screen.getByRole('button', { name: /^Mage-Flow-Edit-Turbo/ });
+    expect(text(row)).toContain('4-step editor (CPU only)');
     expect(text(row)).not.toContain('GPU memory');
     await user.click(row);
     const detail = screen.getByLabelText('Model details');
@@ -437,8 +468,10 @@ describe('Mage-Flow-Edit-Turbo on a PC', () => {
     const user = userEvent.setup();
     renderLibrary((snapshot) => pc(snapshot, 8));
     await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
-    await user.click(screen.getByRole('button', { name: /^Show \d+ more that need more memory/ }));
-    const row = screen.getByRole('button', { name: /^High detail\s*Q6_K\s*Needs 10 GB of memory/ });
+    await user.click(
+      screen.getByRole('button', { name: /^Show \d+ more models? that needs? more memory/ }),
+    );
+    const row = screen.getByRole('button', { name: /^Mage-Flow-Edit-Turbo/ });
     await user.click(row);
     expect(text(screen.getByLabelText('Model details'))).toContain(
       'Too heavy for this computer · this computer has 8 GB of memory',
@@ -486,36 +519,39 @@ describe('WindowSeat', () => {
   const text = (node: Element) => node.textContent?.replace(/\s+/g, ' ').trim() ?? '';
   const FIX = /^Fix noise, blur, JPEG, colour/;
 
-  it('ends the fix group with the family head and three rows, Small, Medium, Large, each with Labs', async () => {
+  it('ends the fix group with Reflections · Labs and a unified WindowSeat family row', async () => {
     const user = userEvent.setup();
     renderLibrary((snapshot) => card(snapshot));
     await open(user, FIX);
     const entries = [...document.querySelectorAll('.list-head, .row')].map(text);
-    const head = entries.findIndex((entry) => entry.startsWith('WindowSeat'));
-    expect(entries[head]).toBe('WindowSeatRemoves reflections from photos taken through glass');
-    expect(entries.slice(head + 1)).toEqual([
-      'SmallQ2 Needs 8 GB of GPU memory · Labs 7.9 GB',
-      'MediumQ3 Needs 12 GB of GPU memory · Labs 10.2 GB',
-      'LargeQ4 Needs 16 GB of GPU memory · Labs 13.5 GB',
-    ]);
+    const head = entries.findIndex((entry) => entry.startsWith('Reflections · Labs'));
+    const nextHead = entries.findIndex((entry, index) => index > head && entry.startsWith('Legacy'));
+    expect(entries[head]).toBe(
+      'Reflections · LabsRemoves reflections from photos taken through glass',
+    );
+    const rows = entries.slice(head + 1, nextHead === -1 ? undefined : nextHead);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toContain('WindowSeat3 quantisations');
+    expect(rows[0]).toContain('7.9–13.5 GB');
+    expect(rows[0]).toContain('Pick quantisation');
   });
 
-  it('counts the three sizes in the group, and lists none without the feature', async () => {
+  it('counts the unified family in the group, and lists none without the feature', async () => {
     const count = () => screen.getByRole('button', { name: FIX }).textContent!;
     renderLibrary((snapshot) => card(snapshot, { feature: false }));
     const without = Number(/(\d+)\s*$/.exec(count())![1]);
     cleanup();
     renderLibrary((snapshot) => card(snapshot));
-    expect(Number(/(\d+)\s*$/.exec(count())![1])).toBe(without + 3);
+    expect(Number(/(\d+)\s*$/.exec(count())![1])).toBe(without + 1);
     cleanup();
     const user = userEvent.setup();
     renderLibrary((snapshot) => card(snapshot, { feature: false }));
     await open(user, FIX);
-    expect(screen.queryByRole('button', { name: /^Small\s*Q2/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^WindowSeat/ })).toBeNull();
     expect(document.body.textContent).not.toContain('WindowSeat');
   });
 
-  it('on a Mac says what Small and Medium need and that Large is not offered', async () => {
+  it('on a Mac lists Small and Medium memory needs in Quantisations and marks Large too heavy', async () => {
     const user = userEvent.setup();
     renderLibrary((snapshot) => {
       card(snapshot);
@@ -535,18 +571,19 @@ describe('WindowSeat', () => {
       snapshot.settings.device_id = 'mps';
     });
     await open(user, FIX);
-    expect(
-      screen.getByRole('button', { name: /^Small\s*Q2\s*Needs 16 GB of memory · Labs/ }),
-    ).toBeTruthy();
-    expect(
-      screen.getByRole('button', {
-        name: /^Medium\s*Q3\s*Needs 16 GB of memory · Labs/,
-      }),
-    ).toBeTruthy();
-    await user.click(
-      screen.getByRole('button', { name: /^Large\s*Q4\s*Not offered on a Mac · Labs/ }),
+    await user.click(screen.getByRole('button', { name: /^WindowSeat/ }));
+    const detail = screen.getByLabelText('Model details');
+    const quantisations = within(detail).getByRole('list', { name: 'Quantisations' });
+    expect(within(quantisations).getByRole('button', { name: /^Small, Q2/ }).textContent).toContain(
+      'needs 16 GB',
     );
-    const facts = within(screen.getByLabelText('Model details'))
+    expect(
+      within(quantisations).getByRole('button', { name: /^Medium, Q3/ }).textContent,
+    ).toContain('needs 16 GB');
+    const largeBtn = within(quantisations).getByRole('button', { name: /^Large, Q4/ });
+    expect(largeBtn.textContent).toContain('Too heavy');
+    await user.click(largeBtn);
+    const facts = within(detail)
       .getAllByRole('definition')
       .map((node) => node.textContent);
     expect(facts.slice(0, 2)).toEqual(['13.5 GB', 'Not on a Mac']);
@@ -557,27 +594,32 @@ describe('WindowSeat', () => {
     renderLibrary((snapshot) => card(snapshot));
     await open(user, /^Edit with a prompt/);
     expect(document.body.textContent).not.toContain('WindowSeat');
-    expect(screen.queryByRole('button', { name: /^Large\s*Q4/ })).toBeNull();
   });
 
-  it('a size that does not fit stays listed and says what it needs', async () => {
+  it('a size that does not fit stays listed in Quantisations and says what it needs', async () => {
     const user = userEvent.setup();
     renderLibrary((snapshot) => {
       card(snapshot);
       snapshot.capabilities.devices[0].total_memory = 6 * 1024 ** 3;
     });
     await open(user, FIX);
-    expect(
-      screen.getByRole('button', { name: /^Large\s*Q4\s*Needs 16 GB of GPU memory/ }),
-    ).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: /^WindowSeat/ }));
+    const quantisations = within(screen.getByLabelText('Model details')).getByRole('list', {
+      name: 'Quantisations',
+    });
+    const largeBtn = within(quantisations).getByRole('button', { name: /^Large, Q4/ });
+    expect(largeBtn.textContent).toContain('needs 16 GB');
+    expect(largeBtn.textContent).toContain('Too heavy');
   });
 
   it('details have the head, the text and Download, and no Use for this job or Largest edit', async () => {
     const user = userEvent.setup();
     const { openLicense, openSource } = renderLibrary((snapshot) => card(snapshot));
     await open(user, FIX);
-    await user.click(screen.getByRole('button', { name: /^Large\s*Q4/ }));
+    await user.click(screen.getByRole('button', { name: /^WindowSeat/ }));
     const detail = screen.getByLabelText('Model details');
+    const quantisations = within(detail).getByRole('list', { name: 'Quantisations' });
+    await user.click(within(quantisations).getByRole('button', { name: /^Large, Q4/ }));
     expect(within(detail).getByRole('heading', { name: 'WindowSeat · Q4' })).toBeTruthy();
     expect(within(detail).getByText('Removes reflections · 3 files')).toBeTruthy();
     expect(within(detail).getByText('Labs')).toBeTruthy();
@@ -586,10 +628,9 @@ describe('WindowSeat', () => {
     ).toBe(
       'Removes reflections from photos taken through glass, for the Reflections fix. WindowSeat is an add-on by its authors for Qwen Image Edit 2509; LocalSR merged the two and made three sizes of the result. It works without a prompt. Small may remove strong reflections only partly.',
     );
-    const facts = within(detail)
-      .getAllByRole('definition')
-      .map((node) => node.textContent);
-    expect(facts.slice(0, 2)).toEqual(['13.5 GB', '16 GB GPU memory']);
+    const factsEl = detail.querySelector('.facts') as HTMLElement;
+    expect(within(factsEl).getByText('13.5 GB')).toBeTruthy();
+    expect(within(factsEl).getByText('16 GB GPU memory')).toBeTruthy();
     expect(within(detail).queryByText('Largest edit here')).toBeNull();
     expect(within(detail).queryByText('Runtime')).toBeNull();
     expect(within(detail).getByText('GGUF Q4 · 3 files')).toBeTruthy();
@@ -607,11 +648,10 @@ describe('WindowSeat', () => {
       card(snapshot, { installed: ['windowseat_q3'], ticked: 'windowseat_q3' }),
     );
     await open(user, FIX);
-    const medium = screen.getByRole('button', { name: /^Medium\s*Q3/ });
-    expect(text(medium)).toContain('Chosen');
-    expect(text(medium)).toContain('Installed');
-    expect(text(screen.getByRole('button', { name: /^Small\s*Q2/ }))).not.toContain('Chosen');
-    await user.click(medium);
+    const row = screen.getByRole('button', { name: /^WindowSeat/ });
+    expect(text(row)).toContain('Chosen');
+    expect(text(row)).toContain('Installed');
+    await user.click(row);
     const detail = screen.getByLabelText('Model details');
     expect(within(detail).getByText('✓ Installed · integrity checked before use')).toBeTruthy();
     expect(within(detail).getByRole('button', { name: 'Remove from this computer' })).toBeTruthy();
@@ -626,9 +666,9 @@ describe('WindowSeat', () => {
     const user = userEvent.setup();
     renderLibrary((snapshot) => card(snapshot, { installed: ['windowseat_q3'] }));
     await open(user, FIX);
-    const medium = screen.getByRole('button', { name: /^Medium\s*Q3/ });
-    expect(text(medium)).not.toContain('Chosen');
-    await user.click(medium);
+    const row = screen.getByRole('button', { name: /^WindowSeat/ });
+    expect(text(row)).not.toContain('Chosen');
+    await user.click(row);
     expect(screen.queryByText(/^Reflections uses this model/)).toBeNull();
   });
 
@@ -698,38 +738,40 @@ describe('Generative', () => {
         .map((match) => [match[1], Number(match[2])]),
     );
 
-  it('ends For this job and Upscale photos with the head and two rows, and counts them', async () => {
+  it('lists Kandinsky under For this job and Upscale photos (even when opened from Edit), and counts the family', async () => {
     const user = userEvent.setup();
     renderLibrary((snapshot) => card(snapshot), { slot: 'primary' });
     const rowsAfterHead = () => {
       const head = screen.getByText('Generative · Labs').closest('.list-head')!;
       const rows: string[] = [];
-      for (let node = head.nextElementSibling; node; node = node.nextElementSibling) {
+      for (
+        let node = head.nextElementSibling;
+        node && !node.classList.contains('list-head');
+        node = node.nextElementSibling
+      ) {
         rows.push(node.querySelector('.name')?.textContent ?? '');
       }
       return rows;
     };
-    expect(rowsAfterHead()).toEqual([
-      'Kandinsky ImageSR 2.0 Q8 — Labs',
-      'Kandinsky ImageSR 2.0 BF16 — Labs',
-    ]);
+    expect(rowsAfterHead()).toEqual(['Kandinsky ImageSR 2.02 quantisations']);
     const withRows = counts();
     cleanup();
     renderLibrary((snapshot) => card(snapshot, { feature: false }), { slot: 'primary' });
     const without = counts();
-    expect(withRows['For this job']).toBe(without['For this job'] + 2);
-    expect(withRows['Upscale photos']).toBe(without['Upscale photos'] + 2);
+    expect(withRows['For this job']).toBe(without['For this job'] + 1);
+    expect(withRows['Upscale photos']).toBe(without['Upscale photos'] + 1);
     expect(screen.queryByText('Generative · Labs')).toBeNull();
     await user.click(screen.getByRole('button', { name: /^Upscale photos/ }));
     expect(screen.queryByRole('button', { name: /^Kandinsky/ })).toBeNull();
     cleanup();
-    renderLibrary((snapshot) => card(snapshot), { slot: 'primary' });
+    // Even when opened from Edit, clicking Upscale photos still shows Kandinsky ImageSR 2.0!
+    renderLibrary((snapshot) => card(snapshot), { task: 'edit', slot: 'edit' });
     await user.click(screen.getByRole('button', { name: /^Upscale photos/ }));
     expect(screen.getByText('Generative · Labs')).toBeTruthy();
-    expect(screen.getAllByRole('button', { name: /^Kandinsky ImageSR 2\.0/ })).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: /^Kandinsky ImageSR 2\.0/ })).toHaveLength(1);
   });
 
-  it('is not listed for a video, a fix or Edit', () => {
+  it('is not listed in For this job for a video, a fix or Edit', () => {
     for (const context of [
       { task: 'video' as const, slot: 'primary' as const },
       { task: 'denoise' as const, slot: 'fix' as const },
@@ -741,20 +783,16 @@ describe('Generative', () => {
     }
   });
 
-  it('tags a variant the card cannot hold with what it needs, and disables Use for this job', async () => {
+  it('tags a variant the card cannot hold in Quantisations and disables Use for this job', async () => {
     const user = userEvent.setup();
-    const use = vi.fn();
     renderLibrary((snapshot) => card(snapshot), { slot: 'primary' });
-    void use;
-    const bf16 = screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0 BF16/ });
-    expect(within(bf16).getByText('Needs 16 GB')).toBeTruthy();
-    expect(
-      within(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0 Q8/ })).queryByText(
-        /^Needs/,
-      ),
-    ).toBeNull();
-    await user.click(bf16);
+    const row = screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
+    await user.click(row);
     const detail = screen.getByLabelText('Model details');
+    const quantisations = within(detail).getByRole('list', { name: 'Quantisations' });
+    const bf16 = within(quantisations).getByRole('button', { name: /^Full detail, BF16/ });
+    expect(bf16.textContent).toContain('needs 16 GB');
+    await user.click(bf16);
     expect(text(detail)).toContain('needs 16 GB of GPU memory. This GPU has 12 GB.');
     expect(
       (within(detail).getByRole('button', { name: 'Use for this job' }) as HTMLButtonElement)
@@ -762,15 +800,25 @@ describe('Generative', () => {
     ).toBe(true);
   });
 
-  it('shows the facts, the licences of both parts and two files, and no video lines', async () => {
+  it('shows the facts, Creativity example stops, the licences of both parts and two files, and no video lines', async () => {
     const user = userEvent.setup();
     const { openLicense } = renderLibrary((snapshot) => card(snapshot), { slot: 'primary' });
-    await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0 Q8/ }));
+    await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
     const detail = screen.getByLabelText('Model details');
     expect(
       within(detail).getByRole('heading', { name: 'Kandinsky ImageSR 2.0 Q8 — Labs' }),
     ).toBeTruthy();
     expect(text(detail)).toContain('Kandinsky Lab · 2 files');
+    // Creativity slider stops (Before | Faithful | Balanced | Creative) are shown on the example.
+    const radios = within(
+      within(detail).getByRole('radiogroup', { name: 'Example picture' }),
+    ).getAllByRole('radio');
+    expect(radios.map((radio) => radio.textContent)).toEqual([
+      'Before',
+      'Faithful',
+      'Balanced',
+      'Creative',
+    ]);
     for (const [name, value] of [
       ['Download', '4.4 GB'],
       ['Needs', '10 GB GPU memory'],
@@ -800,9 +848,9 @@ describe('Generative', () => {
     renderLibrary((snapshot) => card(snapshot, { chosen: 'kandinsky_imagesr_2_q8' }), {
       slot: 'primary',
     });
-    const q8 = screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0 Q8/ });
-    expect(within(q8).getByText('Chosen')).toBeTruthy();
-    expect(q8.getAttribute('aria-pressed')).toBe('true');
+    const row = screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
+    expect(within(row).getByText('Chosen')).toBeTruthy();
+    expect(row.getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByRole('heading', { name: 'Kandinsky ImageSR 2.0 Q8 — Labs' })).toBeTruthy();
   });
 
@@ -857,6 +905,7 @@ describe('Examples', () => {
         example.before,
         example.after,
         ...(example.whole ? [example.whole.before, example.whole.after] : []),
+        ...(example.variants?.map((variant) => variant.after) ?? []),
       ]),
     );
     let total = 0;
@@ -933,7 +982,15 @@ describe('Examples', () => {
     expect(ownless.map(([id]) => id).sort()).toEqual([
       'deepfilternet3', // audio: nothing to show
       'dpdfnet8_48khz_hr', // audio
+      'flux3_image_klein_q4_k_m', // new 0.7.0 opt-in FLUX.3 Image Klein: no own picture yet
+      'flux3_image_klein_q8_0',
       'kandinsky_imagesr_2_bf16', // borrows Q8's picture
+      'localsr_anime_x4_v1', // new 0.7.0 domain model: no own picture yet
+      'localsr_film_m_x4_v1',
+      'localsr_film_x4_v1',
+      'localsr_illustration_x4_v1',
+      'localsr_old_video_m_x4_v1',
+      'localsr_old_video_x4_v1',
       'nafnet_reds_deblur', // borrows the Blur fix's picture until it has its own
       'qwen_edit_2511_q5_k_m', // borrow the nearest Qwen size's
       'qwen_edit_2511_q6_k',
@@ -950,7 +1007,20 @@ describe('Examples', () => {
         .filter(([, choice]) => !choice)
         .map(([id]) => id)
         .sort(),
-    ).toEqual(['deepfilternet3', 'dpdfnet8_48khz_hr', 'seedvr2_7b_q4', 'seedvr2_7b_sharp_q4']);
+    ).toEqual([
+      'deepfilternet3',
+      'dpdfnet8_48khz_hr',
+      'flux3_image_klein_q4_k_m',
+      'flux3_image_klein_q8_0',
+      'localsr_anime_x4_v1',
+      'localsr_film_m_x4_v1',
+      'localsr_film_x4_v1',
+      'localsr_illustration_x4_v1',
+      'localsr_old_video_m_x4_v1',
+      'localsr_old_video_x4_v1',
+      'seedvr2_7b_q4',
+      'seedvr2_7b_sharp_q4',
+    ]);
     for (const id of [
       'kandinsky_imagesr_2_bf16',
       'qwen_edit_2511_q5_k_m',
@@ -1438,16 +1508,14 @@ describe('Library rows', () => {
     expect(document.querySelector('.meter, .meters, .dots')).toBeNull();
   });
 
-  it('shows no head text, empty cells and no Quality or Speed text without any speed', async () => {
+  it('shows hardware estimates on cold start without Quality or Speed text', async () => {
     renderLibrary(timedMac, {}, speedsOf({ speeds: [], runs: [] }));
     const list = screen.getByLabelText('Models');
     await Promise.resolve();
-    expect(list.querySelector('.list-head > span')?.textContent).toBe('');
-    for (const cell of list.querySelectorAll('.row .time'))
-      expect(cell.textContent?.trim()).toBe('');
-    expect(list.querySelectorAll('.row .time')).not.toHaveLength(0);
+    expect(list.querySelector('.list-head > span')?.textContent).toBe('Times for a 1 MP photo');
+    const hatRow = rowOf(/^HAT-L ×4 ImageNet/);
+    expect(hatRow.querySelector('.time')?.textContent).toContain('estimate');
     expect(list.textContent).not.toMatch(/Quality|Speed/);
-    // The details have no Speed fact either, and say so in words.
     const labels = [...document.querySelectorAll('.detail dt')].map((node) => node.textContent);
     expect(labels).toEqual([
       'Time here',
@@ -1559,9 +1627,9 @@ describe('Library rows', () => {
     expect(row.textContent).toContain('about 1.4 seconds per frame');
     expect(row.textContent).not.toMatch(/Quality|Speed/);
     const seed = within(screen.getByLabelText('Models')).getByRole('button', {
-      name: /^SeedVR2-3B — /,
+      name: /^SeedVR2-3B/,
     });
-    expect(seed.querySelector('.time')?.textContent?.trim()).toBe('');
+    expect(seed.querySelector('.time')?.textContent).toContain('estimate per frame');
   });
 
   it('shows a measured edit and the Lightning add-on one edit each', async () => {
@@ -1600,12 +1668,10 @@ describe('Library rows', () => {
       }),
     );
     await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
-    const compact = rowOf(/^Compact/);
-    await waitFor(() => expect(compact.textContent).toContain('≈ 4 min'));
-    expect(compact.textContent).toContain('per edit');
-    const lightning = rowOf(/^Lightning 4-step/);
-    expect(lightning.textContent).toContain('≈ 25 s');
-    expect(lightning.textContent).toContain('per edit');
+    const qwen = rowOf(/^Qwen Image Edit 2511/);
+    await waitFor(() => expect(qwen.textContent).toContain('≈ 4 min'));
+    expect(qwen.textContent).toContain('per edit');
+    expect(within(screen.getByLabelText('Models')).queryByRole('button', { name: /^Lightning 4-step/ })).toBeNull();
   });
 });
 
@@ -1772,7 +1838,7 @@ describe('Sizes', () => {
     );
   });
 
-  it('lists the sizes of an edit family; Full detail is too heavy on 16 GB and a click opens the hidden rows', async () => {
+  it('lists the quantisations of an edit family; Full detail is too heavy on 16 GB and a click selects it', async () => {
     const user = userEvent.setup();
     renderLibrary(
       (snapshot) => {
@@ -1790,7 +1856,7 @@ describe('Sizes', () => {
       },
       { slot: 'edit', task: 'edit', select: 'qwen_edit_2511_q2_k' },
     );
-    const sizes = within(detail()).getByRole('list', { name: 'Sizes of this model' });
+    const sizes = within(detail()).getByRole('list', { name: 'Quantisations' });
     const lines = within(sizes).getAllByRole('button');
     expect(lines.length).toBeGreaterThanOrEqual(2);
     // Sorted by download size: Small (Q2_K mix) is a little smaller than Compact (Q2_K).
@@ -1802,37 +1868,58 @@ describe('Sizes', () => {
     expect(lines[1].textContent).toContain('needs 16 GB');
     const full = lines.find((line) => line.textContent?.includes('Full detail'))!;
     expect(full.textContent).toContain('Too heavy');
-    const models = () => within(screen.getByLabelText('Models'));
-    // The sizes that need more memory than this computer has wait behind one button.
-    expect(
-      screen.getByRole('button', { name: /^Show \d+ more that need more memory/ }),
-    ).toBeTruthy();
     await user.click(full);
-    expect(screen.getByRole('button', { name: /^Hide models that need more memory/ })).toBeTruthy();
-    const pressed = models()
-      .getAllByRole('button', { name: /^Full detail/ })
-      .filter((row) => row.getAttribute('aria-pressed') === 'true');
-    expect(pressed).toHaveLength(1);
-    expect(pressed[0].textContent).toContain('Q8_0');
     expect(within(detail()).getByRole('heading', { name: /Qwen.*Q8_0/ })).toBeTruthy();
+    expect(
+      within(screen.getByLabelText('Models'))
+        .getByRole('button', { name: /^Qwen Image Edit 2511/ })
+        .getAttribute('aria-pressed'),
+    ).toBe('true');
   });
 
-  it('lists SeedVR2-3B beside its FP8 and Q4 in the video pane', async () => {
+  it('consolidates SeedVR2-3B into one family row and lists Light, Compact, and Full detail under Quantisations at the top of details', async () => {
     const user = userEvent.setup();
     renderLibrary(timedMac);
-    await user.click(screen.getByRole('button', { name: /^Video \(Labs\)/ }));
-    await user.click(
-      within(screen.getByLabelText('Models')).getByRole('button', { name: /^SeedVR2-3B — / }),
-    );
-    const lines = within(
-      within(detail()).getByRole('list', { name: 'Sizes of this model' }),
-    ).getAllByRole('button');
+    const videoRail = screen.getByRole('button', { name: /^Video \(Labs\)/ });
+    expect(videoRail.textContent).toBe('Video (Labs)4');
+    await user.click(videoRail);
+    const list = within(screen.getByLabelText('Models'));
+    expect(list.getAllByRole('button', { name: /^SeedVR2-3B/ })).toHaveLength(1);
+    expect(list.getAllByRole('button', { name: /^SeedVR2-7B/ })).toHaveLength(1);
+
+    const seed3bRow = list.getByRole('button', { name: /^SeedVR2-3B/ });
+    expect(seed3bRow.textContent).toContain('3 quantisations');
+    expect(seed3bRow.textContent).toContain('2.5–7.3 GB');
+    expect(seed3bRow.textContent).toContain('Pick quantisation');
+    await user.click(seed3bRow);
+
+    const quantList = within(detail()).getByRole('list', { name: 'Quantisations' });
+    const lines = within(quantList).getAllByRole('button');
     expect(lines.map((line) => line.querySelector('.size-variant')?.textContent)).toEqual([
       'Light',
       'Compact',
       'Full detail',
     ]);
-    expect(lines.map((line) => line.getAttribute('aria-current'))).toEqual([null, null, 'true']);
+    expect(lines.map((line) => line.getAttribute('aria-current'))).toEqual(['true', null, null]);
+
+    // Quantisations is rendered above the facts block so it is immediately visible without scrolling.
+    const sizesBox = detail().querySelector('.sizes.quant-callout')!;
+    const factsBox = detail().querySelector('.facts')!;
+    expect(
+      Boolean(sizesBox.compareDocumentPosition(factsBox) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+
+    // Clicking an inline quantisation chip on the list row also selects that variant directly.
+    const fp8Chip = [...seed3bRow.querySelectorAll('.quant-chip')].find(
+      (chip) => chip.textContent === 'FP8',
+    ) as HTMLElement;
+    await user.click(fp8Chip);
+    expect(within(detail()).getByRole('heading', { name: 'SeedVR2-3B FP8 — Labs' })).toBeTruthy();
+    expect(
+      within(within(detail()).getByRole('list', { name: 'Quantisations' }))
+        .getAllByRole('button')
+        .map((line) => line.getAttribute('aria-current')),
+    ).toEqual([null, 'true', null]);
   });
 
   it('lists SeedVR2-7B Q4 beside its Sharp size, apart from the 3B sizes', async () => {
@@ -1840,11 +1927,11 @@ describe('Sizes', () => {
     renderLibrary(timedMac);
     await user.click(screen.getByRole('button', { name: /^Video \(Labs\)/ }));
     await user.click(
-      within(screen.getByLabelText('Models')).getByRole('button', { name: /^SeedVR2-7B Q4 — / }),
+      within(screen.getByLabelText('Models')).getByRole('button', { name: /^SeedVR2-7B/ }),
     );
     expect(within(detail()).getByRole('heading', { name: 'SeedVR2-7B Q4 — Labs' })).toBeTruthy();
     const lines = within(
-      within(detail()).getByRole('list', { name: 'Sizes of this model' }),
+      within(detail()).getByRole('list', { name: 'Quantisations' }),
     ).getAllByRole('button');
     expect(lines.map((line) => line.querySelector('.size-variant')?.textContent)).toEqual([
       'Balanced',
@@ -1861,5 +1948,80 @@ describe('Sizes', () => {
     renderLibrary(timedMac, { select: 'swinir_m_real_x4_gan' });
     expect(within(detail()).queryByText('Sizes of this model')).toBeNull();
     expect(detail().querySelector('.sizes')).toBeNull();
+  });
+});
+
+describe('Strict faithful and Legacy sections', () => {
+  it('lists HAT-L and HAT-S under Strict faithful and only superseded models under Legacy', async () => {
+    const user = userEvent.setup();
+    renderLibrary(timedMac);
+    const list = screen.getByLabelText('Models');
+    const items = [...list.querySelectorAll('.list-head, .row')];
+    const strictHeadIdx = items.findIndex(
+      (node) =>
+        node.classList.contains('list-head') && node.textContent?.startsWith('Strict faithful'),
+    );
+    const legacyHeadIdx = items.findIndex(
+      (node) => node.classList.contains('list-head') && node.textContent?.startsWith('Legacy'),
+    );
+    expect(strictHeadIdx).toBeGreaterThan(0);
+    expect(legacyHeadIdx).toBeGreaterThan(strictHeadIdx);
+    const strictNames = items
+      .slice(strictHeadIdx + 1, legacyHeadIdx)
+      .filter((node) => node.classList.contains('row'))
+      .map((node) => node.querySelector('.name')?.textContent ?? '');
+    expect(strictNames).toContain('HAT-L ×4 ImageNet');
+    expect(strictNames).toContain('HAT-S ×4');
+
+    const legacyNames = items
+      .slice(legacyHeadIdx + 1)
+      .map((node) => node.querySelector('.name')?.textContent ?? '');
+    expect(legacyNames).toContain('Real-ESRGAN ×4');
+    expect(legacyNames).not.toContain('HAT-S ×4');
+    expect(legacyNames).not.toContain('HAT-L ×4 ImageNet');
+    expect(legacyNames).toContain('SPAN ×4 NomosUni');
+    // Active presets stay above Strict faithful.
+    const activeNames = items
+      .slice(0, strictHeadIdx)
+      .map((node) => node.querySelector('.name')?.textContent ?? '');
+    expect(activeNames).toContain('LocalSR Photo S');
+    expect(activeNames).toContain('LocalSR Photo M');
+    expect(activeNames).toContain('RealPLKSR ×4 NomosWebPhoto');
+
+    await user.click(within(list).getByRole('button', { name: /^HAT-L ×4 ImageNet/ }));
+    const detail = screen.getByLabelText('Model details');
+    expect(within(detail).getByText('Strict faithful')).toBeTruthy();
+    expect(within(detail).queryByText('Legacy')).toBeNull();
+
+    await user.click(within(list).getByRole('button', { name: /^Real-ESRGAN ×4/ }));
+    expect(within(detail).getByText('Legacy')).toBeTruthy();
+    expect(within(detail).getByText(/Legacy — superseded by/)).toBeTruthy();
+  });
+
+  it('keeps active Illustration presets above Legacy and moves RealPLKSR HFA2k to Legacy', async () => {
+    const user = userEvent.setup();
+    renderLibrary(timedMac);
+    await user.click(screen.getByRole('button', { name: /^Illustration/ }));
+    const items = [...screen.getByLabelText('Models').querySelectorAll('.list-head, .row')];
+    const legacyIdx = items.findIndex(
+      (node) => node.classList.contains('list-head') && node.textContent?.startsWith('Legacy'),
+    );
+    expect(legacyIdx).toBeGreaterThan(0);
+    const above = items
+      .slice(0, legacyIdx)
+      .map((node) => node.querySelector('.name')?.textContent ?? '');
+    const below = items
+      .slice(legacyIdx + 1)
+      .map((node) => node.querySelector('.name')?.textContent ?? '');
+    expect(above).toContain('ESRGAN ×4 HFA2k');
+    expect(above).toContain('Real-ESRGAN ×4 Anime');
+    expect(below).toContain('RealPLKSR ×4 HFA2k');
+  });
+
+  it('flags native 2× upscalers with a 2× native pill in the library list', () => {
+    renderLibrary(timedMac);
+    const list = screen.getByLabelText('Models');
+    const row = within(list).getByRole('button', { name: /^Real-ESRGAN ×2/ });
+    expect(within(row).getByText('2× native')).toBeTruthy();
   });
 });

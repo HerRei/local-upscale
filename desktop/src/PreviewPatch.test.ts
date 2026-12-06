@@ -1,0 +1,531 @@
+// @vitest-environment jsdom
+import { fireEvent, render, screen } from '@testing-library/svelte';
+import { describe, expect, it, vi } from 'vitest';
+import PreviewPatch from './PreviewPatch.svelte';
+import type { PatchState } from './lib/types';
+
+const REGION = { x: 256, y: 256, width: 256, height: 256 };
+const PLAN = [{ key: 'upscale', name: 'Upscale 4×', kind: 'upscale', modelId: 'localsr_quick_x4_v1' }];
+
+function donePatch(): PatchState {
+  return {
+    media_id: 'm1',
+    state: 'ready',
+    region: REGION,
+    estimate_seconds: 0,
+    error: '',
+    steps: [
+      {
+        kind: 'upscale',
+        fix: '',
+        model_id: 'localsr_quick_x4_v1',
+        state: 'done',
+        url: 'data:image/png;base64,AAAA',
+        width: 1024,
+        height: 1024,
+        seconds: 0.4,
+        note: '',
+      },
+    ],
+  };
+}
+
+function runningPatch(): PatchState {
+  return {
+    media_id: 'm1',
+    state: 'running',
+    region: REGION,
+    estimate_seconds: 0,
+    error: '',
+    steps: [
+      {
+        kind: 'upscale',
+        fix: '',
+        model_id: 'localsr_quick_x4_v1',
+        state: 'running',
+        url: '',
+        width: 0,
+        height: 0,
+        seconds: 0,
+        note: '',
+      },
+    ],
+  };
+}
+
+function renderPatch(overrides: Record<string, unknown> = {}) {
+  const onMove = vi.fn();
+  const onUpdate = vi.fn();
+  const onClose = vi.fn();
+  const res = render(PreviewPatch, {
+    media: { id: 'm1', width: 1024, height: 1024 },
+    stageStyle: 'width:512px;height:512px;left:50%;top:50%;transform:translate(-50%,-50%) scale(1)',
+    zoom: 1,
+    canvas: { width: 800, height: 600 },
+    stage: { width: 512, height: 512 },
+    pan: { x: 0, y: 0 },
+    region: REGION,
+    showFrame: true,
+    loadingPhoto: false,
+    patch: donePatch(),
+    plan: PLAN,
+    onMove,
+    onUpdate,
+    onClose,
+    ...overrides,
+  });
+  return { ...res, onMove, onUpdate, onClose };
+}
+
+describe('PreviewPatch', () => {
+  it('hides the top PatchBar in normal preview and renders the compact Move handle instead', () => {
+    const { container } = renderPatch();
+    expect(container.querySelector('.patch-bar')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Drag handle to move preview square' })).toBeTruthy();
+  });
+
+  it('toggles preview result on and off when clicking the square without moving it', async () => {
+    const { onMove } = renderPatch();
+    const frame = screen.getByTestId('patch-frame');
+    const toggle = screen.getByRole('switch', { name: 'Toggle enhanced preview' });
+    expect(frame.querySelector('img')).toBeTruthy();
+    expect(frame.getAttribute('aria-pressed')).toBe('true');
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(toggle.textContent?.trim()).toBe('On');
+
+    await fireEvent.pointerDown(frame, { button: 0, pointerId: 1, clientX: 300, clientY: 300 });
+    await fireEvent.pointerUp(frame, { button: 0, pointerId: 1, clientX: 301, clientY: 300 });
+
+    expect(frame.querySelector('img')).toBeNull();
+    expect(frame.getAttribute('aria-pressed')).toBe('false');
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(toggle.textContent?.trim()).toBe('Off');
+    expect(onMove).not.toHaveBeenCalled();
+
+    // Clicking again restores the enhanced preview with zero recompute.
+    await fireEvent.pointerDown(frame, { button: 0, pointerId: 2, clientX: 300, clientY: 300 });
+    await fireEvent.pointerUp(frame, { button: 0, pointerId: 2, clientX: 300, clientY: 300 });
+    expect(frame.querySelector('img')).toBeTruthy();
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(onMove).not.toHaveBeenCalled();
+  });
+
+  it('switches enhanced preview on and off from the floating pill switch without recomputing', async () => {
+    const { onMove, onUpdate } = renderPatch();
+    const frame = screen.getByTestId('patch-frame');
+    const toggle = screen.getByRole('switch', { name: 'Toggle enhanced preview' });
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(frame.querySelector('img')).toBeTruthy();
+
+    await fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(toggle.textContent?.trim()).toBe('Off');
+    expect(frame.querySelector('img')).toBeNull();
+    expect(onMove).not.toHaveBeenCalled();
+    expect(onUpdate).not.toHaveBeenCalled();
+
+    await fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(toggle.textContent?.trim()).toBe('On');
+    expect(frame.querySelector('img')).toBeTruthy();
+    expect(onMove).not.toHaveBeenCalled();
+    expect(onUpdate).not.toHaveBeenCalled();
+  });
+
+  it('ignores accidental small bumps on the Move handle and only moves past 10 px drag', async () => {
+    const { onMove } = renderPatch();
+    const handle = screen.getByRole('button', { name: 'Drag handle to move preview square' });
+
+    // Small 4 px accidental nudge does nothing.
+    await fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 300, clientY: 200 });
+    await fireEvent.pointerMove(handle, { button: 0, pointerId: 1, clientX: 304, clientY: 200 });
+    await fireEvent.pointerUp(handle, { button: 0, pointerId: 1, clientX: 304, clientY: 200 });
+    expect(onMove).not.toHaveBeenCalled();
+
+    // Deliberate 60 px drag moves and emits onMove on drop.
+    await fireEvent.pointerDown(handle, { button: 0, pointerId: 2, clientX: 300, clientY: 200 });
+    await fireEvent.pointerMove(handle, { button: 0, pointerId: 2, clientX: 360, clientY: 240 });
+    await fireEvent.pointerUp(handle, { button: 0, pointerId: 2, clientX: 360, clientY: 240 });
+    expect(onMove).toHaveBeenCalledTimes(1);
+    expect(onMove.mock.calls[0][0].x).toBeGreaterThan(REGION.x);
+  });
+
+  it('shows only a progress bar while computing and removes it immediately when ready', async () => {
+    const { container, rerender } = renderPatch({ patch: runningPatch() });
+    const frame = screen.getByTestId('patch-frame');
+    expect(frame.querySelector('img')).toBeNull();
+    const loadingPill = screen.getByRole('status', { name: 'Previewing' });
+    expect(loadingPill.textContent?.trim()).toBe('');
+    const progress = container.querySelector('progress.patch-progress') as HTMLProgressElement | null;
+    expect(progress).toBeTruthy();
+    expect(progress?.hasAttribute('value')).toBe(false);
+
+    // When ready, the progress bar disappears immediately and the final result image shows.
+    await rerender({ patch: donePatch() });
+    expect(screen.queryByRole('status', { name: 'Previewing' })).toBeNull();
+    expect(container.querySelector('progress.patch-progress')).toBeNull();
+    expect(frame.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,AAAA');
+  });
+
+  it('does not display intermediate steps during multi-step runs and only reveals the final step', async () => {
+    const multiPlan = [
+      { key: 'blur', name: 'Blur', modelId: 'nafnet_reds_deblur' },
+      { key: 'jpeg', name: 'JPEG', modelId: 'fbcnn_color' },
+      { key: 'upscale', name: '2×', modelId: 'localsr_quick_x4_v1' },
+    ];
+    const inBetween: PatchState = {
+      media_id: 'm1',
+      state: 'running',
+      region: REGION,
+      estimate_seconds: 0,
+      error: '',
+      steps: [
+        {
+          kind: 'fix',
+          fix: 'blur',
+          model_id: 'nafnet_reds_deblur',
+          state: 'done',
+          url: 'data:image/png;base64,STEP0',
+          width: 256,
+          height: 256,
+          seconds: 1.5,
+          note: '',
+        },
+        {
+          kind: 'fix',
+          fix: 'jpeg',
+          model_id: 'fbcnn_color',
+          state: 'running',
+          url: '',
+          width: 0,
+          height: 0,
+          seconds: 0,
+          note: '',
+          done: 2,
+          total: 4,
+        },
+        {
+          kind: 'upscale',
+          fix: '',
+          model_id: 'localsr_quick_x4_v1',
+          state: 'waiting',
+          url: '',
+          width: 0,
+          height: 0,
+          seconds: 0,
+          note: '',
+        },
+      ],
+    };
+    const { container, rerender } = renderPatch({ plan: multiPlan, patch: inBetween });
+    const frame = screen.getByTestId('patch-frame');
+    // Intermediate step 0 is done, but the square must stay on the original until the final step finishes.
+    expect(frame.querySelector('img')).toBeNull();
+    const progress = container.querySelector('progress.patch-progress') as HTMLProgressElement | null;
+    expect(progress?.value).toBeCloseTo(1.5);
+    expect(progress?.max).toBe(3);
+
+    // If a later step is missing a model, intermediate steps still do not show.
+    const stoppedOnMissing: PatchState = {
+      ...inBetween,
+      state: 'ready',
+      steps: [
+        inBetween.steps[0],
+        { ...inBetween.steps[1], state: 'done', url: 'data:image/png;base64,STEP1' },
+        { ...inBetween.steps[2], state: 'missing' },
+      ],
+    };
+    await rerender({ plan: multiPlan, patch: stoppedOnMissing, downloadSize: '5 MB' });
+    expect(frame.querySelector('img')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Download 5 MB' })).toBeTruthy();
+
+    // Once all steps complete, the progress bar is gone and only the final step image is shown.
+    const finished: PatchState = {
+      ...inBetween,
+      state: 'ready',
+      steps: [
+        inBetween.steps[0],
+        { ...inBetween.steps[1], state: 'done', url: 'data:image/png;base64,STEP1' },
+        {
+          ...inBetween.steps[2],
+          state: 'done',
+          url: 'data:image/png;base64,FINAL',
+          width: 512,
+          height: 512,
+          seconds: 0.3,
+        },
+      ],
+    };
+    await rerender({ plan: multiPlan, patch: finished });
+    expect(container.querySelector('progress.patch-progress')).toBeNull();
+    expect(frame.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,FINAL');
+  });
+
+  it('shows granular progress when a step reports done/total (e.g. Kandinsky tiles or Video AI)', () => {
+    const granular = runningPatch();
+    granular.steps[0].done = 2;
+    granular.steps[0].total = 4;
+    const { container } = renderPatch({ patch: granular });
+    const progress = container.querySelector('progress.patch-progress') as HTMLProgressElement | null;
+    expect(progress).toBeTruthy();
+    expect(progress?.value).toBe(2);
+    expect(progress?.max).toBe(4);
+  });
+
+  it('shows approximate %, elapsed timer and steady countdown ETA on runs expected to take 8s+', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-05T12:00:00Z'));
+      const multiPlan = [
+        { key: 'blur', name: 'Blur', modelId: 'nafnet_reds_deblur' },
+        { key: 'jpeg', name: 'JPEG', modelId: 'fbcnn_color' },
+        { key: 'upscale', name: '4×', modelId: 'localsr_quick_x4_v1' },
+      ];
+      const patch: PatchState = {
+        media_id: 'm1',
+        state: 'running',
+        region: REGION,
+        estimate_seconds: 0,
+        run_estimate_seconds: 15,
+        error: '',
+        steps: [
+          {
+            kind: 'fix',
+            fix: 'blur',
+            model_id: 'nafnet_reds_deblur',
+            state: 'done',
+            url: 'data:image/png;base64,STEP0',
+            width: 256,
+            height: 256,
+            seconds: 4,
+            note: '',
+          },
+          {
+            kind: 'fix',
+            fix: 'jpeg',
+            model_id: 'fbcnn_color',
+            state: 'running',
+            url: '',
+            width: 0,
+            height: 0,
+            seconds: 0,
+            note: '',
+          },
+          {
+            kind: 'upscale',
+            fix: '',
+            model_id: 'localsr_quick_x4_v1',
+            state: 'waiting',
+            url: '',
+            width: 0,
+            height: 0,
+            seconds: 0,
+            note: '',
+          },
+        ],
+      };
+      renderPatch({ plan: multiPlan, patch });
+      const loadingPill = screen.getByRole('status', { name: 'Previewing' });
+      expect(loadingPill.textContent).toContain('~33%');
+      expect(loadingPill.textContent).toContain('0:00');
+      expect(loadingPill.textContent).toContain('ETA ~0:15');
+
+      // Advancing time while step 2 is still running must count ETA strictly DOWN, never up.
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(loadingPill.textContent).toContain('0:04');
+      expect(loadingPill.textContent).toContain('ETA ~0:11');
+      expect(loadingPill.textContent).toContain('Step 2/3');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not flip the switch to Off when clicked before the preview result is ready', async () => {
+    const { rerender } = renderPatch({ patch: runningPatch() });
+    const frame = screen.getByTestId('patch-frame');
+    const toggle = screen.getByRole('switch', { name: 'Toggle enhanced preview' }) as HTMLButtonElement;
+    expect(toggle.disabled).toBe(true);
+
+    await fireEvent.pointerDown(frame, { button: 0, pointerId: 1, clientX: 300, clientY: 300 });
+    await fireEvent.pointerUp(frame, { button: 0, pointerId: 1, clientX: 300, clientY: 300 });
+
+    await rerender({ patch: donePatch() });
+    expect(toggle.disabled).toBe(false);
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(frame.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,AAAA');
+  });
+
+  it('toggles On and Off with Space once ready (including from Move handle) and auto-hides the Space tip', async () => {
+    vi.useFakeTimers();
+    try {
+      const { container, rerender } = renderPatch({ patch: runningPatch() });
+      const toggle = screen.getByRole('switch', { name: 'Toggle enhanced preview' });
+      const handle = screen.getByRole('button', { name: 'Drag handle to move preview square' });
+      handle.focus();
+
+      // Space does nothing while preview is still running.
+      await fireEvent.keyDown(handle, { key: ' ' });
+      expect(container.querySelector('.patch-status-pill.space-hint')).toBeNull();
+
+      // Finishing reveals the short Space tip once, then dismisses it after 2.6 s.
+      await rerender({ patch: donePatch() });
+      expect(container.querySelector('.patch-status-pill.space-hint')?.textContent).toContain(
+        'Toggle with Space',
+      );
+      await vi.advanceTimersByTimeAsync(2700);
+      expect(container.querySelector('.patch-status-pill.space-hint')).toBeNull();
+
+      // Pressing Space toggles Off and back On without recomputing.
+      await fireEvent.keyDown(handle, { key: ' ' });
+      expect(toggle.getAttribute('aria-checked')).toBe('false');
+      expect(toggle.textContent?.trim()).toBe('Off');
+      await fireEvent.keyDown(window, { key: ' ' });
+      expect(toggle.getAttribute('aria-checked')).toBe('true');
+      expect(toggle.textContent?.trim()).toBe('On');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('switches an overrun step like Text to Finishing… instead of sticking at ETA ~0:01', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-05T12:00:00Z'));
+      const textPlan = [
+        { key: 'upscale', name: '4×', kind: 'upscale', modelId: 'localsr_quick_x4_v1' },
+        { key: 'text', name: 'Text', kind: 'text', modelId: 'flux2_klein_4b_q4_0' },
+      ];
+      const runningTextStep: PatchState = {
+        media_id: 'm1',
+        state: 'running',
+        region: REGION,
+        estimate_seconds: 0,
+        run_estimate_seconds: 2,
+        error: '',
+        steps: [
+          {
+            kind: 'upscale',
+            fix: '',
+            model_id: 'localsr_quick_x4_v1',
+            state: 'done',
+            url: 'data:image/png;base64,UP',
+            width: 1024,
+            height: 1024,
+            seconds: 1.2,
+            note: '',
+          },
+          {
+            kind: 'text',
+            fix: 'text',
+            model_id: 'flux2_klein_4b_q4_0',
+            state: 'running',
+            url: '',
+            width: 0,
+            height: 0,
+            seconds: 0,
+            note: '',
+          },
+        ],
+      };
+      renderPatch({ plan: textPlan, patch: runningTextStep });
+      await vi.advanceTimersByTimeAsync(15_000);
+      const loadingPill = screen.getByRole('status', { name: 'Previewing' });
+      expect(loadingPill.textContent).toContain('0:15');
+      expect(loadingPill.textContent).toContain('Finishing…');
+      expect(loadingPill.textContent).not.toContain('ETA ~0:01');
+      expect(loadingPill.textContent).not.toContain('~98%');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('caps non-granular multi-step progress inside the active step instead of sticking at ~98%', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-05T12:00:00Z'));
+      const fivePlan = [
+        { key: 'upscale', name: '4×', modelId: 'localsr_photo_m_x4_v1' },
+        { key: 'faces', name: 'Faces', modelId: 'localsr_faces_x1' },
+        { key: 'dehalo', name: 'Dehalo' },
+        { key: 'sharpen', name: 'Natural sharpen' },
+        { key: 'grain', name: 'Film grain' },
+      ];
+      const patch: PatchState = {
+        media_id: 'm1',
+        state: 'running',
+        region: REGION,
+        estimate_seconds: 0,
+        run_estimate_seconds: 2,
+        error: '',
+        steps: [
+          {
+            kind: 'upscale',
+            fix: '',
+            model_id: 'localsr_photo_m_x4_v1',
+            state: 'done',
+            url: 'data:image/png;base64,S0',
+            width: 1024,
+            height: 1024,
+            seconds: 1.0,
+            note: '',
+          },
+          {
+            kind: 'faces',
+            fix: 'faces',
+            model_id: 'localsr_faces_x1',
+            state: 'done',
+            url: 'data:image/png;base64,S1',
+            width: 1024,
+            height: 1024,
+            seconds: 1.5,
+            note: '',
+          },
+          {
+            kind: 'dehalo',
+            fix: 'dehalo',
+            model_id: '',
+            state: 'done',
+            url: 'data:image/png;base64,S2',
+            width: 1024,
+            height: 1024,
+            seconds: 0.2,
+            note: '',
+          },
+          {
+            kind: 'sharpen',
+            fix: 'sharpen',
+            model_id: '',
+            state: 'running',
+            url: '',
+            width: 0,
+            height: 0,
+            seconds: 0,
+            note: '',
+          },
+          {
+            kind: 'grain',
+            fix: 'grain',
+            model_id: '',
+            state: 'waiting',
+            url: '',
+            width: 0,
+            height: 0,
+            seconds: 0,
+            note: '',
+          },
+        ],
+      };
+      renderPatch({ plan: fivePlan, patch });
+      await vi.advanceTimersByTimeAsync(65_000);
+      const loadingPill = screen.getByRole('status', { name: 'Previewing' });
+      expect(loadingPill.textContent).toContain('Step 4/5');
+      expect(loadingPill.textContent).not.toContain('~98%');
+      expect(loadingPill.textContent).not.toContain('~92%');
+      const pctMatch = /~(\d+)%/.exec(loadingPill.textContent ?? '');
+      expect(pctMatch).not.toBeNull();
+      expect(Number(pctMatch![1])).toBeLessThanOrEqual(70);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

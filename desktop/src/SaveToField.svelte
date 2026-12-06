@@ -18,7 +18,7 @@
     <span class="label-with-tip"
       ><small>Save to</small><HelpTip
         label="Save to"
-        text="The folder where results are saved; it starts as your Desktop. Results get new names and never replace an existing file, and the original photo is not changed."
+        text="Folder where results are saved, starting on your Desktop. Results get new names, existing files are never replaced, and originals stay untouched."
       /></span
     ><span class="directory-path">{outputDirectory || 'Choose an output folder'}</span>
   </div>

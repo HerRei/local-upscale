@@ -43,6 +43,7 @@
   } from './lib/photoBundles';
   import {
     NO_SPEEDS,
+    hardwareBundleEstimate,
     modelTime,
     referenceFor,
     runBasisText,
@@ -52,6 +53,8 @@
     timeBasisText,
     timeCell,
     timesHead,
+    type BundleEstimate,
+    type HardwareContext,
     type JobPhoto,
     type ModelRun,
     type ModelSpeedsAnswer,
@@ -104,6 +107,12 @@
     editSpeedAddon,
     editVariantName,
   } from './lib/editing';
+  import {
+    isLegacyModel,
+    isStrictFaithfulModel,
+    legacyInfo,
+    strictFaithfulInfo,
+  } from './lib/legacyModels';
   import type {
     AppSnapshot,
     CatalogModel,
@@ -157,6 +166,8 @@
   export let rememberFix: (model: CatalogModel, fix: Exclude<FixKind, 'faces'>) => void;
   export let forgetFix: (fix: Exclude<FixKind, 'faces'>) => void;
   export let useEditModel: (model: EditModel) => void;
+  export let setEditSpeed: ((speed: import('./lib/types').EditSpeed) => void) | undefined =
+    undefined;
   export let pin: (model: CatalogModel, quality: 'quick' | 'best') => void;
   // "Try others…": the image, the settings frozen when the sheet opened, and
   // the action that queues one run per ticked model.
@@ -266,14 +277,19 @@
     context.slot === 'primary'
       ? videoModelsForJob(snapshot.catalog, context.task, context.videoTask)
       : [];
-  // Kandinsky ImageSR (Labs): rows while the engine lists its feature, and in Photo and Same
-  // size jobs of the primary slot; an installed variant is under Installed whatever the engine says.
+  // Kandinsky ImageSR (Labs): always listed under Upscale photos while the engine lists its
+  // feature, and in Photo / Same size jobs of the primary slot under For this job; an installed
+  // variant is under Installed whatever the engine says.
   $: photoBundles = snapshot.catalog.photo_models ?? [];
-  $: listedBundles =
-    context.slot === 'primary' || context.slot === 'browse'
+  $: listedBundles = listedPhotoModels(
+    snapshot.catalog,
+    'upscale',
+    snapshot.engine?.features ?? [],
+  );
+  $: jobBundles =
+    context.slot === 'primary'
       ? listedPhotoModels(snapshot.catalog, context.task, snapshot.engine?.features ?? [])
       : [];
-  $: jobBundles = context.slot === 'primary' ? listedBundles : [];
   $: photoUnavailable = Object.fromEntries(
     photoBundles.map((model) => [
       model.model_id,
@@ -314,6 +330,7 @@
   $: examplePool = [
     ...snapshot.catalog.models.map(subjectOfCatalog),
     ...videoModels.map(subjectOfVideo),
+    ...photoBundles.map(subjectOfVideo),
     ...interpolationModels.map(subjectOfVideo),
     ...editModels.map((model) => subjectOfEdit(model, reflectionSizes)),
     ...(snapshot.edit.addons ?? []).map((model) => subjectOfEdit(model)),
@@ -368,13 +385,131 @@
   $: onMac = editGpu?.id === 'mps';
   $: editFamilies = EDIT_FAMILIES.map((family) => {
     const members = editModels.filter((model) => model.family === family.id);
+    const fitting = members.filter((model) => editFit(model) !== 'too_heavy');
+    const heavy = members.filter((model) => editFit(model) === 'too_heavy');
+    const addons = editAddons.filter((addon) => addon.family === family.id);
     return {
       ...family,
-      fitting: members.filter((model) => editFit(model) !== 'too_heavy'),
-      heavy: members.filter((model) => editFit(model) === 'too_heavy'),
+      members,
+      fitting,
+      heavy,
+      addons,
     };
   }).sort((left, right) => Number(right.fitting.length > 0) - Number(left.fitting.length > 0));
-  $: heavyEditCount = editFamilies.reduce((total, family) => total + family.heavy.length, 0);
+  $: heavyEditFamiliesCount = editFamilies.filter(
+    (family) => family.fitting.length === 0 && family.heavy.length > 0,
+  ).length;
+  function familyRepresentative(family: (typeof editFamilies)[number]): EditModel | undefined {
+    if (
+      selectedEdit &&
+      selectedEdit.model_id !== '__custom__' &&
+      family.members.some((model) => model.model_id === selectedEdit?.model_id)
+    ) {
+      return selectedEdit;
+    }
+    const pool = family.fitting.length > 0 ? family.fitting : family.heavy;
+    return (
+      pool.find((model) => model.model_id === settings.edit_model_id) ??
+      family.members.find((model) => model.model_id === settings.edit_model_id) ??
+      pool.find((model) => model.installed) ??
+      pool[0]
+    );
+  }
+  function familySizeRange(members: ReadonlyArray<{ total_size_bytes: number }>): string {
+    if (!members.length) return '';
+    const sizes = members.map((m) => m.total_size_bytes);
+    const min = Math.min(...sizes);
+    const max = Math.max(...sizes);
+    if (min === max) return formatBytes(min);
+    const minStr = formatBytes(min);
+    const maxStr = formatBytes(max);
+    const minMatch = /^([\d.]+)\s+(\S+)$/.exec(minStr);
+    const maxMatch = /^([\d.]+)\s+(\S+)$/.exec(maxStr);
+    if (minMatch && maxMatch && minMatch[2] === maxMatch[2]) {
+      return `${minMatch[1]}–${maxMatch[1]} ${maxMatch[2]}`;
+    }
+    return `${minStr}–${maxStr}`;
+  }
+
+  interface VideoFamily {
+    id: string;
+    label: string;
+    summary: string;
+    engine_kind: string;
+    members: CatalogVideoModel[];
+  }
+
+  function videoQuantChipLabel(model: CatalogVideoModel): string {
+    const short = videoModelShortName(model);
+    const match = /\b(Sharp\s+Q\d+|Q\d+\S*|FP8|FP16|BF16)\b/i.exec(short);
+    if (match) return match[1];
+    if (/full/i.test(model.variant ?? '')) return 'FP16';
+    return model.variant || short;
+  }
+
+  function groupVideoFamilies(list: CatalogVideoModel[]): VideoFamily[] {
+    const map = new Map<string, CatalogVideoModel[]>();
+    for (const model of list) {
+      const key = model.family || model.model_id;
+      const bucket = map.get(key);
+      if (bucket) bucket.push(model);
+      else map.set(key, [model]);
+    }
+    return [...map.entries()].map(([id, members]) => {
+      if (members.length === 1) {
+        const only = members[0];
+        return {
+          id,
+          label: only.name,
+          summary: videoModelSummary(only),
+          engine_kind: only.engine_kind,
+          members,
+        };
+      }
+      const baseLabel = videoModelShortName(members[0]).replace(
+        /\s+(?:Sharp\s+Q\d+|Q\d+\S*|FP8|FP16|BF16)$/i,
+        '',
+      );
+      const rawSummary = (
+        members.find((m) => m.summary?.trim())?.summary?.trim() ??
+        videoModelSummary(members[0]).replace(/\b(?:Sharp\s+)?Q\d+\s+/i, '')
+      ).replace(/,\s*(?:Q\d+\S*|BF16|FP16|FP8)$/i, '');
+      return {
+        id,
+        label: baseLabel,
+        summary: rawSummary,
+        engine_kind: members[0].engine_kind,
+        members,
+      };
+    });
+  }
+
+  function videoFamilyRepresentative(family: VideoFamily): CatalogVideoModel {
+    if (
+      selectedVideo &&
+      family.members.some((model) => model.model_id === selectedVideo?.model_id)
+    ) {
+      return selectedVideo;
+    }
+    const sorted = [...family.members].sort(
+      (left, right) => left.total_size_bytes - right.total_size_bytes,
+    );
+    const bundle = photoBundles.some((item) => item.model_id === sorted[0]?.model_id);
+    const unavail = bundle ? photoUnavailable : videoUnavailable;
+    return (
+      family.members.find((model) =>
+        bundle
+          ? model.model_id === chosenPhotoId
+          : context.task === 'video' &&
+            !restoring &&
+            model.model_id === settings.selected_video_model_id,
+      ) ??
+      sorted.find((model) => model.installed && !unavail[model.model_id]) ??
+      sorted.find((model) => model.installed) ??
+      sorted.find((model) => !unavail[model.model_id]) ??
+      sorted[0]
+    );
+  }
   $: isUpscaler = (model: CatalogModel): boolean =>
     model.native_scale > 1 && !model.purposes.includes('face');
   $: jobModels = ((): CatalogModel[] => {
@@ -437,6 +572,13 @@
     }
   }
 
+  $: flashVsrModels = videoModels.filter((model) => model.engine_kind === 'flashvsr');
+  $: seedVrModels = videoModels.filter((model) => model.engine_kind !== 'flashvsr');
+  $: videoFamilies = groupVideoFamilies(videoModels);
+  $: seedVrFamilies = groupVideoFamilies(seedVrModels);
+  $: jobVideoFamilies = groupVideoFamilies(jobVideoModels);
+  $: listedBundleFamilies = groupVideoFamilies(listedBundles);
+  $: jobBundleFamilies = groupVideoFamilies(jobBundles);
   $: groups = [
     ...(context.slot !== 'browse' &&
     context.slot !== 'edit' &&
@@ -446,7 +588,7 @@
           {
             id: 'job' as GroupId,
             label: 'For this job',
-            count: jobModels.length + jobVideoModels.length + jobBundles.length,
+            count: jobModels.length + jobVideoFamilies.length + jobBundleFamilies.length,
           },
         ]
       : []),
@@ -458,7 +600,7 @@
           (model) =>
             isUpscaler(model) &&
             (model.purposes.includes('photo') || model.purposes.includes('general')),
-        ).length + listedBundles.length,
+        ).length + listedBundleFamilies.length,
     },
     {
       id: 'illustration' as GroupId,
@@ -474,12 +616,12 @@
       label: 'Fix noise, blur, JPEG, colour',
       count:
         models.filter((model) => model.native_scale === 1 && !model.purposes.includes('face'))
-          .length + reflectionShown.length,
+          .length + (reflectionShown.length ? 1 : 0),
     },
     {
       id: 'video' as GroupId,
       label: 'Video (Labs)',
-      count: videoModels.length + interpolationModels.length,
+      count: videoFamilies.length + interpolationModels.length,
     },
     ...(audioModels.length
       ? [{ id: 'audio' as GroupId, label: 'Audio', count: audioModels.length }]
@@ -487,7 +629,7 @@
     {
       id: 'edit' as GroupId,
       label: 'Edit with a prompt',
-      count: editModels.length + editAddons.length,
+      count: editFamilies.filter((family) => family.members.length > 0).length,
     },
     {
       id: 'installed' as GroupId,
@@ -532,6 +674,18 @@
         return [];
     }
   })();
+  $: splitLegacy =
+    context.slot !== 'try' &&
+    (group === 'job' || group === 'photos' || group === 'illustration' || group === 'fix');
+  $: strictFaithfulRows = splitLegacy
+    ? rows.filter((model) => isStrictFaithfulModel(model.model_id))
+    : [];
+  $: legacyRows = splitLegacy ? rows.filter((model) => isLegacyModel(model.model_id)) : [];
+  $: primaryRows = splitLegacy
+    ? rows.filter(
+        (model) => !isStrictFaithfulModel(model.model_id) && !isLegacyModel(model.model_id),
+      )
+    : rows;
   $: installedBytes =
     models
       .filter((model) => model.installed)
@@ -559,7 +713,10 @@
   $: selectedInterpolation = interpolationModels.find((model) => model.model_id === selectedId);
   $: selectedVideo =
     [...videoModels, ...photoBundles].find((model) => model.model_id === selectedId) ??
-    (group === 'video' && !selectedInterpolation ? videoModels[0] : undefined);
+    (group === 'video' && !selectedInterpolation
+      ? (flashVsrModels[0] ??
+        [...videoModels].sort((left, right) => left.total_size_bytes - right.total_size_bytes)[0])
+      : undefined);
   $: selectedIsBundle = Boolean(
     selectedVideo && photoBundles.some((model) => model.model_id === selectedVideo?.model_id),
   );
@@ -572,7 +729,9 @@
   $: selected =
     selectedEdit || selectedAudio || selectedVideo || selectedInterpolation || selectedOwn
       ? undefined
-      : (snapshot.catalog.models.find((model) => model.model_id === selectedId) ?? rows[0]);
+      : (snapshot.catalog.models.find((model) => model.model_id === selectedId) ??
+        primaryRows[0] ??
+        rows[0]);
   // What the selected model's row uses it for, when a step does: the warning under Remove.
   // A model several steps use (MI-GAN: Dust & scratches and Remove objects) names a ticked one.
   $: selectedSteps =
@@ -630,9 +789,24 @@
   }
 
   $: benchmark = snapshot.latest_benchmark;
+  $: hardwareContext = {
+    device,
+    systemRamBytes: snapshot.capabilities?.system_ram_total,
+  } satisfies HardwareContext;
+  $: editHardwareContext = {
+    device: editGpu,
+    systemRamBytes: snapshot.capabilities?.system_ram_total,
+  } satisfies HardwareContext;
+  $: classicForVideo = group === 'job' && context.task === 'video';
   /** A classic model's time for the job its list is for, with the job. */
   $: timeOf = (model: CatalogModel) => {
-    const reference = referenceFor(model, group === 'job' ? jobPhoto : undefined);
+    const videoFrameRef = classicForVideo
+      ? (jobPhoto ?? { width: 1920, height: 1080 })
+      : undefined;
+    const reference = referenceFor(
+      model,
+      classicForVideo ? videoFrameRef : group === 'job' ? jobPhoto : undefined,
+    );
     const time =
       fitOf(model) === 'too_heavy'
         ? undefined
@@ -644,13 +818,12 @@
             deviceId: speedDevice,
             neuralEngine: accelerator(model) === 'Neural Engine',
             reference,
+            hardware: isStepModel(model) ? undefined : hardwareContext,
           });
-    const cell: TimeCell | undefined = time ? timeCell(time, reference) : undefined;
+    const cell: TimeCell | undefined = time
+      ? timeCell(time, reference, { forVideo: classicForVideo })
+      : undefined;
     return { time, reference, cell };
-  };
-  $: runCellOf = (modelId: string, speed?: 'full' | 'lightning'): TimeCell | undefined => {
-    const run = runOf(speed ? editRuns : speeds.runs, modelId, speed);
-    return run ? runCell(run) : undefined;
   };
   // A Lightning edit's time belongs to the add-on, of whichever size of the family ran it.
   $: addonRun = (addon: EditModel): ModelRun | undefined =>
@@ -661,6 +834,113 @@
           (model) => model.model_id === run.model_id && model.family === addon.family,
         ),
     );
+  $: bundleOrVideoEstimate = (model: CatalogVideoModel): BundleEstimate | undefined => {
+    const bundle = photoBundles.some((item) => item.model_id === model.model_id);
+    const run = runOf(speeds.runs, model.model_id);
+    if (run) {
+      const cell = runCell(run);
+      return (
+        cell && {
+          cell,
+          job: runJob(bundle ? 'photo_bundle' : 'video', run),
+          basisText: runBasisText(run, device?.name ?? 'this device'),
+        }
+      );
+    }
+    const unavailable = bundle
+      ? photoUnavailable[model.model_id]
+      : videoUnavailable[model.model_id];
+    if (unavailable && snapshot.engine !== null) {
+      return undefined;
+    }
+    return hardwareBundleEstimate(
+      bundle ? 'photo_bundle' : 'video',
+      model.model_id,
+      speedDevice,
+      device?.name ?? 'this device',
+      hardwareContext,
+    );
+  };
+  $: interpolationEstimate = (model: CatalogVideoModel): BundleEstimate | undefined => {
+    const run = runOf(speeds.runs, model.model_id);
+    if (run) {
+      const cell = runCell(run);
+      return (
+        cell && {
+          cell,
+          job: runJob('interpolation', run),
+          basisText: runBasisText(run, device?.name ?? 'this device'),
+        }
+      );
+    }
+    return hardwareBundleEstimate(
+      'interpolation',
+      model.model_id,
+      speedDevice,
+      device?.name ?? 'this device',
+      hardwareContext,
+    );
+  };
+  $: reflectionEstimate = (model: EditModel): BundleEstimate | undefined => {
+    if (dereflectSizeFit(model, snapshot.capabilities, editGpu) === 'too_heavy') return undefined;
+    const unitName = editHardwareLabel(snapshot.capabilities, editGpu, model);
+    const run = runOf(editRuns, model.model_id);
+    if (run) {
+      const cell = runCell(run);
+      return (
+        cell && {
+          cell,
+          job: runJob('reflection', run),
+          basisText: runBasisText(run, unitName),
+        }
+      );
+    }
+    return hardwareBundleEstimate(
+      'reflection',
+      model.model_id,
+      editGpu?.id ?? speedDevice,
+      unitName,
+      editHardwareContext,
+    );
+  };
+  $: editEstimate = (
+    model: EditModel,
+    speedMode: 'full' | 'lightning' = 'full',
+  ): BundleEstimate | undefined => {
+    if (model.model_id === '__custom__' || editFit(model) === 'too_heavy') return undefined;
+    const unitName = editHardwareLabel(snapshot.capabilities, editGpu, model);
+    const run =
+      model.kind === 'speed_addon'
+        ? addonRun(model)
+        : runOf(editRuns, model.model_id, speedMode);
+    if (run) {
+      const without = editRuns.find(
+        (candidate) =>
+          candidate.model_id === run.model_id &&
+          candidate.detail.speed === 'full' &&
+          candidate.detail.max_dimension === run.detail.max_dimension,
+      );
+      const cell = runCell(run);
+      return (
+        cell && {
+          cell,
+          job: runJob('edit', run),
+          basisText: runBasisText(run, unitName, without),
+        }
+      );
+    }
+    return hardwareBundleEstimate(
+      'edit',
+      model.model_id,
+      editGpu?.id ?? speedDevice,
+      unitName,
+      editHardwareContext,
+      {
+        speed: model.kind === 'speed_addon' ? 'lightning' : speedMode,
+        cpuOnly: Boolean(model.cpu_only),
+      },
+    );
+  };
   $: rowsHaveTimes = rows.some((model) => Boolean(timeOf(model).cell));
   $: listHead =
     group === 'job'
@@ -677,6 +957,7 @@
     reflectionFit: (model: EditModel) => dereflectSizeFit(model, snapshot.capabilities, editGpu),
     reflections: reflectionSizes,
     videoUnavailable,
+    photoUnavailable,
   } satisfies FamilyContext;
   $: sizeLines = ((): SizeLine[] => {
     const shown = selectedEdit ?? selectedVideo ?? selectedInterpolation ?? selected;
@@ -690,10 +971,20 @@
       const cell = model ? timeOf(model).cell : undefined;
       return cell && { text: cell.text, spoken: cell.duration };
     }
-    const cell =
-      line.kind === 'reflection'
-        ? undefined
-        : runCellOf(line.model_id, line.kind === 'edit' ? 'full' : undefined);
+    if (line.kind === 'video' || line.kind === 'photo_bundle') {
+      const model = [...videoModels, ...photoBundles].find(
+        (entry) => entry.model_id === line.model_id,
+      );
+      const cell = model ? bundleOrVideoEstimate(model)?.cell : undefined;
+      return cell && { text: cell.text, spoken: cell.duration };
+    }
+    if (line.kind === 'reflection') {
+      const model = reflectionSizes.find((entry) => entry.model_id === line.model_id);
+      const cell = model ? reflectionEstimate(model)?.cell : undefined;
+      return cell && { text: cell.text, spoken: cell.duration };
+    }
+    const model = editModels.find((entry) => entry.model_id === line.model_id);
+    const cell = model ? editEstimate(model, 'full')?.cell : undefined;
     return cell && { text: cell.text, spoken: cell.duration };
   };
 
@@ -1097,7 +1388,7 @@
                   >{/if}
               </div>
             </div>
-            {@render timeCellView(runCellOf(model.model_id))}
+            {@render timeCellView(bundleOrVideoEstimate(model)?.cell)}
             <div class="right">
               <b>{formatBytes(model.total_size_bytes)}</b>{#if dl}<span
                   class:downloading={dl.status === 'downloading'}
@@ -1107,6 +1398,88 @@
                 >{:else}<span>Not downloaded</span>{/if}
             </div>
           </button>
+        {/snippet}
+        {#snippet videoFamilyRow(family: VideoFamily)}
+          {#if family.members.length === 1}
+            {@render videoRow(family.members[0])}
+          {:else}
+            {@const sorted = [...family.members].sort(
+              (left, right) => left.total_size_bytes - right.total_size_bytes,
+            )}
+            {@const rep = videoFamilyRepresentative(family)}
+            {@const bundle = photoBundles.some((item) => item.model_id === rep.model_id)}
+            {@const unavailMap = bundle ? photoUnavailable : videoUnavailable}
+            {@const isSelected = Boolean(
+              selectedVideo &&
+                family.members.some((model) => model.model_id === selectedVideo?.model_id),
+            )}
+            {@const activeMember =
+              isSelected && selectedVideo ? selectedVideo : rep}
+            {@const isChosen = bundle
+              ? family.members.some((model) => model.model_id === chosenPhotoId)
+              : context.task === 'video' &&
+                !restoring &&
+                family.members.some((model) => model.model_id === settings.selected_video_model_id)}
+            {@const allUnavailable = family.members.every((model) =>
+              Boolean(unavailMap[model.model_id]),
+            )}
+            {@const unavailableTag = allUnavailable ? unavailMap[rep.model_id]?.tag : ''}
+            {@const anyInstalled = family.members.some((model) => model.installed)}
+            {@const activeDl = family.members
+              .map((model) => downloadMap.get(model.model_id))
+              .find(Boolean)}
+            {@const activeErr = family.members
+              .map((model) => downloadErrors[model.model_id])
+              .find(Boolean)}
+            <button
+              class="row"
+              type="button"
+              class:selected={isSelected}
+              aria-pressed={isSelected}
+              on:click={() => selectRow(rep)}
+            >
+              <div>
+                <div class="name">
+                  {family.label}<small class="tech">{family.members.length} quantisations</small>
+                </div>
+                <div class="role">{family.summary}</div>
+                <div class="quant-strip" aria-hidden="true">
+                  {#each sorted as member (member.model_id)}
+                    <!-- svelte-ignore a11y_click_events_have_key_events -->
+                    <!-- svelte-ignore a11y_no_static_element_interactions -->
+                    <span
+                      class="quant-chip"
+                      class:active={(isSelected && activeMember.model_id === member.model_id) ||
+                        (bundle
+                          ? chosenPhotoId === member.model_id
+                          : isChosen && settings.selected_video_model_id === member.model_id)}
+                      class:installed={member.installed}
+                      class:dimmed={Boolean(unavailMap[member.model_id])}
+                      title={`${videoModelShortName(member)} · ${formatBytes(member.total_size_bytes)}`}
+                      on:click|stopPropagation={() => selectRow(member)}
+                      >{videoQuantChipLabel(member)}</span
+                    >
+                  {/each}
+                </div>
+                <div class="pills">
+                  <span class="pill labs">Labs</span><span class="pill"
+                    >{bundle ? photoModelLicences(rep) : rep.license_name}</span
+                  >{#if isChosen}<span class="pill quick">Chosen</span>{/if}{#if unavailableTag}<span
+                      class="pill bad">{unavailableTag}</span
+                    >{/if}
+                </div>
+              </div>
+              {@render timeCellView(bundleOrVideoEstimate(activeMember)?.cell)}
+              <div class="right">
+                <b>{familySizeRange(family.members)}</b>{#if activeDl}<span
+                    class:downloading={activeDl.status === 'downloading'}
+                    >{activeDl.status === 'queued' ? 'Waiting' : 'Downloading'}</span
+                  >{:else if activeErr}<span class="error">Failed</span>{:else if anyInstalled}<span
+                    class="ok">Installed</span
+                  >{:else}<span class="quant-pick-hint">Pick quantisation</span>{/if}
+              </div>
+            </button>
+          {/if}
         {/snippet}
         {#snippet interpolationRow(model: CatalogVideoModel)}
           {@const dl = downloadMap.get(model.model_id)}
@@ -1125,7 +1498,7 @@
                 <span class="pill labs">Labs</span><span class="pill">{model.license_name}</span>
               </div>
             </div>
-            {@render timeCellView(runCellOf(model.model_id))}
+            {@render timeCellView(interpolationEstimate(model)?.cell)}
             <div class="right">
               <b>{formatBytes(model.total_size_bytes)}</b>{#if dl}<span
                   class:downloading={dl.status === 'downloading'}
@@ -1133,6 +1506,59 @@
                 >{:else if dlError}<span class="error">Failed</span>{:else if model.installed}<span
                   class="ok">Installed</span
                 >{:else}<span>Not downloaded</span>{/if}
+            </div>
+          </button>
+        {/snippet}
+        {#snippet catalogRow(model: CatalogModel, legacy = false, strictFaithful = false)}
+          <button
+            class="row"
+            class:legacy-row={legacy}
+            type="button"
+            class:selected={selected?.model_id === model.model_id}
+            aria-pressed={selected?.model_id === model.model_id}
+            on:click={() => selectRow(model)}
+          >
+            <div>
+              <div class="name">{displayName(model)}</div>
+              <div class="role">{model.role || model.description}</div>
+              {#if fitLines.get(model.model_id)}
+                {@const line = fitLines.get(model.model_id)}
+                <div class="fit row-fit" title={line?.text}>
+                  <i aria-hidden="true" class:warn={line?.fit !== 'runs'}></i><span
+                    >{line?.text}</span
+                  >
+                </div>
+              {/if}
+              <!-- Badges mark exceptions only: a license that limits use, a model that
+                   will struggle here, a non-4x native scale, a strict faithful transformer, or a legacy model. -->
+              {#if legacy || strictFaithful || (model.native_scale > 1 && model.native_scale !== 4) || model.model_id === quickId || model.model_id === bestId || model.support_tier === 'labs' || model.commercial_use_allowed !== true || ['heavy', 'too_heavy'].includes(fitOf(model))}
+                <div class="pills">
+                  {#if model.native_scale > 1 && model.native_scale !== 4}<span class="pill"
+                      >{model.native_scale}× native</span
+                    >{/if}
+                  {#if strictFaithful}<span class="pill">Strict faithful</span>{/if}
+                  {#if legacy}<span class="pill legacy">Legacy</span>{/if}
+                  {#if model.model_id === quickId}<span class="pill quick">Quick</span>{/if}
+                  {#if model.model_id === bestId}<span class="pill best">Best</span>{/if}
+                  {#if model.support_tier === 'labs'}<span class="pill labs">Labs</span>{/if}
+                  {#if model.commercial_use_allowed !== true}<span class="pill warn"
+                      >{rightsLabel(model)}</span
+                    >{/if}
+                  {#if fitOf(model) === 'heavy'}<span class="pill warn">Heavy here</span
+                    >{:else if fitOf(model) === 'too_heavy'}<span class="pill bad">Too heavy</span
+                    >{/if}
+                </div>
+              {/if}
+            </div>
+            {@render timeCellView(timeOf(model).cell)}
+            <div class="right">
+              <b>{formatBytes(model.size_bytes)}</b>{#if downloadMap.get(model.model_id)}
+                {@const dl = downloadMap.get(model.model_id)}<span
+                  class:downloading={dl?.status === 'downloading'}
+                  >{dl?.status === 'queued' ? 'Waiting' : 'Downloading'}</span
+                >{:else if downloadErrors[model.model_id]}<span class="error">Failed</span
+                >{:else if model.installed}<span class="ok">Installed</span
+                >{:else if !model.automated_download_allowed}<span>Your file</span>{/if}
             </div>
           </button>
         {/snippet}
@@ -1161,8 +1587,11 @@
               <div>
                 <div class="name">{displayName(model)}</div>
                 <div class="role">{reason || model.role || model.description}</div>
-                {#if model.model_id === quickId || model.model_id === bestId || ['heavy', 'too_heavy'].includes(fitFor(model, device))}
+                {#if (model.native_scale > 1 && model.native_scale !== 4) || model.model_id === quickId || model.model_id === bestId || ['heavy', 'too_heavy'].includes(fitFor(model, device))}
                   <div class="pills">
+                    {#if model.native_scale > 1 && model.native_scale !== 4}<span class="pill"
+                        >{model.native_scale}× native</span
+                      >{/if}
                     {#if model.model_id === quickId}<span class="pill quick">Quick</span>{/if}
                     {#if model.model_id === bestId}<span class="pill best">Best</span>{/if}
                     {#if fitFor(model, device) === 'heavy'}<span class="pill warn">Heavy here</span
@@ -1180,14 +1609,26 @@
             </label>
           {/each}
         {:else if group === 'video'}
-          <div class="list-head">
-            Video · Labs<span
-              >{videoModels.length === 1 ? '1 model' : `${videoModels.length} models`}</span
-            >
-          </div>
-          {#each videoModels as model (model.model_id)}
-            {@render videoRow(model)}
-          {/each}
+          {#if flashVsrModels.length}
+            <div class="list-head">
+              FlashVSR · Labs<span>fast multi-frame upscaler</span>
+            </div>
+            {#each flashVsrModels as model (model.model_id)}
+              {@render videoRow(model)}
+            {/each}
+          {/if}
+          {#if seedVrFamilies.length}
+            <div class="list-head">
+              SeedVR2 · Labs<span
+                >{seedVrFamilies.length === 1
+                  ? '1 model'
+                  : `${seedVrFamilies.length} models · multi-frame detail`}</span
+              >
+            </div>
+            {#each seedVrFamilies as family (family.id)}
+              {@render videoFamilyRow(family)}
+            {/each}
+          {/if}
           {#if interpolationModels.length}
             <div class="list-head">
               Frame interpolation · Labs<span
@@ -1235,84 +1676,98 @@
           {/each}
         {:else if group === 'edit'}
           {#each editFamilies as family (family.id)}
-            {@const shown = showHeavyEdit ? [...family.fitting, ...family.heavy] : family.fitting}
-            {#if shown.length}
-              <div class="list-head">
-                {family.label}<span>{family.summary.split(' · ')[0]}</span>
-              </div>
-            {/if}
-            {#each shown as model (model.model_id)}
-              {@const dl = downloadMap.get(model.model_id)}
-              {@const dlError = downloadErrors[model.model_id]}
+            {@const visible = family.fitting.length > 0 || (showHeavyEdit && family.heavy.length > 0)}
+            {@const rep = familyRepresentative(family)}
+            {#if visible && rep}
+              {@const pool = family.fitting.length > 0 ? family.fitting : family.heavy}
+              {@const sortedMembers = [...family.members].sort(
+                (left, right) => left.total_size_bytes - right.total_size_bytes,
+              )}
+              {@const isSelected = Boolean(
+                selectedEdit &&
+                  selectedEdit.model_id !== '__custom__' &&
+                  selectedEdit.family === family.id,
+              )}
+              {@const activeEdit =
+                isSelected && selectedEdit && selectedEdit.model_id !== '__custom__'
+                  ? selectedEdit
+                  : rep}
+              {@const isChosen = family.members.some(
+                (model) => model.model_id === settings.edit_model_id,
+              )}
+              {@const anyInstalled = family.members.some((model) => model.installed)}
+              {@const activeDl = family.members
+                .map((model) => downloadMap.get(model.model_id))
+                .find(Boolean)}
+              {@const activeErr = family.members
+                .map((model) => downloadErrors[model.model_id])
+                .find(Boolean)}
               <button
                 class="row"
                 type="button"
-                class:selected={selectedEdit?.model_id === model.model_id}
-                aria-pressed={selectedEdit?.model_id === model.model_id}
-                on:click={() => selectRow(model)}
+                class:selected={isSelected}
+                aria-pressed={isSelected}
+                on:click={() => selectRow(rep)}
               >
                 <div>
                   <div class="name">
-                    {editVariantName(model)}<small class="tech">{model.quantization}</small>
+                    {family.label}<small class="tech"
+                      >{family.members.length > 1
+                        ? `${family.members.length} quantisations`
+                        : rep.quantization}</small
+                    >
                   </div>
                   <div class="role">
-                    {editNeedsLine(model, editFit(model) === 'too_heavy')}
+                    {family.summary.split(' · ')[0]}
                   </div>
-                  {#if settings.edit_model_id === model.model_id || model.terms_acceptance_required}
+                  {#if family.members.length > 1}
+                    <div class="quant-strip" aria-hidden="true">
+                      {#each sortedMembers as member (member.model_id)}
+                        {@const heavyMember = editFit(member) === 'too_heavy'}
+                        <!-- svelte-ignore a11y_click_events_have_key_events -->
+                        <!-- svelte-ignore a11y_no_static_element_interactions -->
+                        <span
+                          class="quant-chip"
+                          class:active={(isSelected && activeEdit.model_id === member.model_id) ||
+                            settings.edit_model_id === member.model_id}
+                          class:installed={member.installed}
+                          class:dimmed={heavyMember}
+                          title={`${editVariantName(member)} · ${member.quantization} · ${formatBytes(member.total_size_bytes)}`}
+                          on:click|stopPropagation={() => {
+                            if (heavyMember) showHeavyEdit = true;
+                            selectRow(member);
+                          }}>{member.quantization}</span
+                        >
+                      {/each}
+                    </div>
+                  {/if}
+                  {#if isChosen || family.addons.length > 0 || rep.terms_acceptance_required}
                     <div class="pills">
-                      {#if settings.edit_model_id === model.model_id}<span class="pill quick"
-                          >Chosen</span
-                        >{/if}
-                      {#if model.terms_acceptance_required}<span class="pill warn"
-                          >{model.license_name}</span
+                      {#if isChosen}<span class="pill quick">Chosen</span>{/if}
+                      {#if family.addons.length > 0}<span class="pill">4-step Lightning</span>{/if}
+                      {#if rep.terms_acceptance_required}<span class="pill warn"
+                          >{rep.family === 'flux-3-image-klein'
+                            ? 'FLUX Kommunity v1.0 · <$5M rev'
+                            : rep.license_name}</span
                         >{/if}
                     </div>
                   {/if}
                 </div>
-                {@render timeCellView(
-                  editFit(model) === 'too_heavy' ? undefined : runCellOf(model.model_id, 'full'),
-                )}
+                {@render timeCellView(editEstimate(activeEdit, 'full')?.cell)}
                 <div class="right">
-                  <b>{formatBytes(model.total_size_bytes)}</b>{#if dl}<span
-                      class:downloading={dl.status === 'downloading'}
-                      >{dl.status === 'queued' ? 'Waiting' : 'Downloading'}</span
-                    >{:else if dlError}<span class="error">Failed</span
-                    >{:else if model.installed}<span class="ok">Installed</span>{/if}
+                  <b>{familySizeRange(pool)}</b>{#if activeDl}<span
+                      class:downloading={activeDl.status === 'downloading'}
+                      >{activeDl.status === 'queued' ? 'Waiting' : 'Downloading'}</span
+                    >{:else if activeErr}<span class="error">Failed</span
+                    >{:else if anyInstalled}<span class="ok">Installed</span
+                    >{:else if family.members.length > 1}<span class="quant-pick-hint"
+                      >Pick quantisation</span
+                    >{/if}
                 </div>
               </button>
-            {/each}
-            {#if shown.length}
-              {#each editAddons.filter((addon) => addon.family === family.id) as addon (addon.model_id)}
-                {@const dl = downloadMap.get(addon.model_id)}
-                {@const dlError = downloadErrors[addon.model_id]}
-                <button
-                  class="row"
-                  type="button"
-                  class:selected={selectedEdit?.model_id === addon.model_id}
-                  aria-pressed={selectedEdit?.model_id === addon.model_id}
-                  on:click={() => selectRow(addon)}
-                >
-                  <div>
-                    <div class="name">
-                      {editAddonName(addon)}<small class="tech">LoRA</small>
-                    </div>
-                    <div class="role">For Quick quality</div>
-                  </div>
-                  {@render timeCellView(
-                    addonRun(addon) ? runCell(addonRun(addon) as ModelRun) : undefined,
-                  )}
-                  <div class="right">
-                    <b>{formatBytes(addon.total_size_bytes)}</b>{#if dl}<span
-                        class:downloading={dl.status === 'downloading'}
-                        >{dl.status === 'queued' ? 'Waiting' : 'Downloading'}</span
-                      >{:else if dlError}<span class="error">Failed</span
-                      >{:else if addon.installed}<span class="ok">Installed</span>{/if}
-                  </div>
-                </button>
-              {/each}
             {/if}
           {/each}
-          {#if heavyEditCount}
+          {#if heavyEditFamiliesCount}
             <button
               class="list-more"
               type="button"
@@ -1320,7 +1775,7 @@
               on:click={() => (showHeavyEdit = !showHeavyEdit)}
               >{showHeavyEdit
                 ? 'Hide models that need more memory'
-                : `Show ${heavyEditCount} more that need more memory than this computer has`}</button
+                : `Show ${heavyEditFamiliesCount} more ${heavyEditFamiliesCount === 1 ? 'model that needs' : 'models that need'} more memory`}</button
             >
           {/if}
           {#if customEdit}
@@ -1422,7 +1877,7 @@
                   ? `INSTALLED · ${formatBytes(installedBytes)}`
                   : groups.find((item) => item.id === group)?.label}{/if}<span>{listHead}</span>
           </div>
-          {#each rows as model (model.model_id)}
+          {#each primaryRows as model (model.model_id)}
             {#if group === 'installed'}
               <div class="row installed-row" class:selected={selected?.model_id === model.model_id}>
                 <button class="row-select" type="button" on:click={() => selectRow(model)}>
@@ -1434,6 +1889,11 @@
                         ? 'Used by Quick'
                         : (model.role ?? '')}
                   </div>
+                  {#if model.native_scale > 1 && model.native_scale !== 4}
+                    <div class="pills">
+                      <span class="pill">{model.native_scale}× native</span>
+                    </div>
+                  {/if}
                 </button>
                 <div class="right">
                   <b>{formatBytes(model.size_bytes)}</b><span class="ok">Verified</span>
@@ -1447,105 +1907,103 @@
                 >
               </div>
             {:else}
-              <button
-                class="row"
-                type="button"
-                class:selected={selected?.model_id === model.model_id}
-                aria-pressed={selected?.model_id === model.model_id}
-                on:click={() => selectRow(model)}
-              >
-                <div>
-                  <div class="name">{displayName(model)}</div>
-                  <div class="role">{model.role || model.description}</div>
-                  {#if fitLines.get(model.model_id)}
-                    {@const line = fitLines.get(model.model_id)}
-                    <div class="fit row-fit" title={line?.text}>
-                      <i aria-hidden="true" class:warn={line?.fit !== 'runs'}></i><span
-                        >{line?.text}</span
-                      >
-                    </div>
-                  {/if}
-                  <!-- Badges mark exceptions only: a license that limits use, a model that
-                       will struggle here. Everything else is in the details. -->
-                  {#if model.model_id === quickId || model.model_id === bestId || model.support_tier === 'labs' || model.commercial_use_allowed !== true || ['heavy', 'too_heavy'].includes(fitOf(model))}
-                    <div class="pills">
-                      {#if model.model_id === quickId}<span class="pill quick">Quick</span>{/if}
-                      {#if model.model_id === bestId}<span class="pill best">Best</span>{/if}
-                      {#if model.support_tier === 'labs'}<span class="pill labs">Labs</span>{/if}
-                      {#if model.commercial_use_allowed !== true}<span class="pill warn"
-                          >{rightsLabel(model)}</span
-                        >{/if}
-                      {#if fitOf(model) === 'heavy'}<span class="pill warn">Heavy here</span
-                        >{:else if fitOf(model) === 'too_heavy'}<span class="pill bad"
-                          >Too heavy</span
-                        >{/if}
-                    </div>
-                  {/if}
-                </div>
-                {@render timeCellView(timeOf(model).cell)}
-                <div class="right">
-                  <b>{formatBytes(model.size_bytes)}</b>{#if downloadMap.get(model.model_id)}
-                    {@const dl = downloadMap.get(model.model_id)}<span
-                      class:downloading={dl?.status === 'downloading'}
-                      >{dl?.status === 'queued' ? 'Waiting' : 'Downloading'}</span
-                    >{:else if downloadErrors[model.model_id]}<span class="error">Failed</span
-                    >{:else if model.installed}<span class="ok">Installed</span
-                    >{:else if !model.automated_download_allowed}<span>Your file</span>{/if}
-                </div>
-              </button>
+              {@render catalogRow(model, false)}
             {/if}
           {/each}
-          {#if group === 'fix' && reflectionShown.length}
+          {#if strictFaithfulRows.length}
             <div class="list-head">
-              {DEREFLECT_FAMILY.label}<span>{DEREFLECT_FAMILY.summary}</span>
+              Strict faithful<span>non-inventing transformers · zero hallucination</span>
             </div>
-            {#each reflectionShown as model (model.model_id)}
-              {@const dl = downloadMap.get(model.model_id)}
-              {@const dlError = downloadErrors[model.model_id]}
-              <button
-                class="row"
-                type="button"
-                class:selected={selectedEdit?.model_id === model.model_id}
-                aria-pressed={selectedEdit?.model_id === model.model_id}
-                on:click={() => selectRow(model)}
-              >
-                <div>
-                  <div class="name">
-                    {dereflectSizeName(model, reflectionSizes)}<small class="tech"
-                      >{dereflectTech(model)}</small
-                    >
-                  </div>
-                  <div class="role">
-                    {dereflectSizeFit(model, snapshot.capabilities, editGpu) === 'too_heavy'
-                      ? dereflectMissing(model, editGpu)
-                      : dereflectNeeds(model, editGpu).replace(/^n/, 'N')} · Labs
-                  </div>
-                  {#if reflectionChosen?.model_id === model.model_id}
-                    <div class="pills"><span class="pill quick">Chosen</span></div>
-                  {/if}
-                </div>
-                <div class="right">
-                  <b>{dereflectDownload(model)}</b>{#if dl}<span
-                      class:downloading={dl.status === 'downloading'}
-                      >{dl.status === 'queued' ? 'Waiting' : 'Downloading'}</span
-                    >{:else if dlError}<span class="error">Failed</span
-                    >{:else if model.installed}<span class="ok">Installed</span>{/if}
-                </div>
-              </button>
+            {#each strictFaithfulRows as model (model.model_id)}
+              {@render catalogRow(model, false, true)}
             {/each}
           {/if}
-          {#if (group === 'job' ? jobBundles : group === 'photos' ? listedBundles : []).length}
+          {#if group === 'fix' && reflectionShown.length}
+            {@const sortedRefl = [...reflectionShown].sort(
+              (left, right) => left.total_size_bytes - right.total_size_bytes,
+            )}
+            {@const isReflSelected = Boolean(
+              selectedEdit &&
+                reflectionShown.some((model) => model.model_id === selectedEdit?.model_id),
+            )}
+            {@const repRefl =
+              (isReflSelected && selectedEdit ? selectedEdit : undefined) ??
+              reflectionChosen ??
+              sortedRefl.find(
+                (model) => dereflectSizeFit(model, snapshot.capabilities, editGpu) !== 'too_heavy',
+              ) ??
+              sortedRefl[0]}
+            {@const anyReflInstalled = reflectionShown.some((model) => model.installed)}
+            {@const activeReflDl = reflectionShown
+              .map((model) => downloadMap.get(model.model_id))
+              .find(Boolean)}
+            {@const activeReflErr = reflectionShown
+              .map((model) => downloadErrors[model.model_id])
+              .find(Boolean)}
+            <div class="list-head">
+              Reflections · Labs<span>{DEREFLECT_FAMILY.summary}</span>
+            </div>
+            <button
+              class="row"
+              type="button"
+              class:selected={isReflSelected}
+              aria-pressed={isReflSelected}
+              on:click={() => selectRow(repRefl)}
+            >
+              <div>
+                <div class="name">
+                  {DEREFLECT_FAMILY.label}<small class="tech"
+                    >{reflectionShown.length} quantisations</small
+                  >
+                </div>
+                <div class="role">{DEREFLECT_FAMILY.summary}</div>
+                <div class="quant-strip" aria-hidden="true">
+                  {#each sortedRefl as member (member.model_id)}
+                    {@const heavyRefl =
+                      dereflectSizeFit(member, snapshot.capabilities, editGpu) === 'too_heavy'}
+                    <!-- svelte-ignore a11y_click_events_have_key_events -->
+                    <!-- svelte-ignore a11y_no_static_element_interactions -->
+                    <span
+                      class="quant-chip"
+                      class:active={(isReflSelected && repRefl.model_id === member.model_id) ||
+                        reflectionChosen?.model_id === member.model_id}
+                      class:installed={member.installed}
+                      class:dimmed={heavyRefl}
+                      title={`${dereflectSizeName(member, reflectionSizes)} · ${dereflectTech(member)} · ${dereflectDownload(member)}`}
+                      on:click|stopPropagation={() => selectRow(member)}
+                      >{dereflectTech(member)}</span
+                    >
+                  {/each}
+                </div>
+                <div class="pills">
+                  <span class="pill labs">Labs</span><span class="pill">{repRefl.license_name}</span
+                  >{#if reflectionChosen}<span class="pill quick">Chosen</span>{/if}
+                </div>
+              </div>
+              {@render timeCellView(reflectionEstimate(repRefl)?.cell)}
+              <div class="right">
+                <b>{familySizeRange(reflectionShown)}</b>{#if activeReflDl}<span
+                    class:downloading={activeReflDl.status === 'downloading'}
+                    >{activeReflDl.status === 'queued' ? 'Waiting' : 'Downloading'}</span
+                  >{:else if activeReflErr}<span class="error">Failed</span
+                  >{:else if anyReflInstalled}<span class="ok">Installed</span>{:else}<span
+                    class="quant-pick-hint">Pick quantisation</span
+                  >{/if}
+              </div>
+            </button>
+          {/if}
+          {#if (group === 'job' ? jobBundleFamilies : group === 'photos' ? listedBundleFamilies : []).length}
             <div class="list-head">
               <div class="label-with-tip">
                 {GENERATIVE_HEAD}<HelpTip label="Generative" text={GENERATIVE_TIP} />
               </div>
               <span>{GENERATIVE_BLURB}</span>
             </div>
-            {#each group === 'job' ? jobBundles : listedBundles as model (model.model_id)}
-              {@render videoRow(model)}
+            {#each group === 'job' ? jobBundleFamilies : listedBundleFamilies as family (family.id)}
+              {@render videoFamilyRow(family)}
             {/each}
           {/if}
-          {#if group === 'job' && jobVideoModels.length}
+          {#if group === 'job' && jobVideoFamilies.length}
             <div class="list-head">
               <div class="label-with-tip">
                 Several frames at once · Labs<HelpTip
@@ -1555,8 +2013,16 @@
               </div>
               <span>use neighbouring frames · much slower</span>
             </div>
-            {#each jobVideoModels as model (model.model_id)}
-              {@render videoRow(model)}
+            {#each jobVideoFamilies as family (family.id)}
+              {@render videoFamilyRow(family)}
+            {/each}
+          {/if}
+          {#if legacyRows.length}
+            <div class="list-head">
+              Legacy<span>older checkpoints kept for compatibility</span>
+            </div>
+            {#each legacyRows as model (model.model_id)}
+              {@render catalogRow(model, true)}
             {/each}
           {/if}
           {#if group === 'installed'}
@@ -1657,7 +2123,7 @@
                     {model.kind === 'step_model'
                       ? `Removes reflections · ${model.files.length} files`
                       : model.kind
-                        ? 'Edit with a prompt · add-on for Quick'
+                        ? 'Edit with a prompt · Lightning add-on'
                         : `Edit with a prompt · ${model.files.length} components`}
                   </div>
                 </button>
@@ -1695,11 +2161,11 @@
             />
           {/if}
         {/snippet}
-        {#snippet runFact(run: ModelRun | undefined, job: string)}
+        {#snippet estFact(est: BundleEstimate | undefined)}
           <div>
             <dt>Time here</dt>
-            <dd title={run ? job : undefined}>
-              {#if run}{runCell(run)?.text}<small>{job}</small>{:else}No time yet{/if}
+            <dd title={est ? est.job : undefined}>
+              {#if est}{est.cell.text}<small>{est.job}</small>{:else}No time yet{/if}
             </dd>
           </div>
         {/snippet}
@@ -1800,11 +2266,13 @@
                 : selectedVideo.license_name}
             </div>
           </div>
+          {@render sizesOfModel()}
           {@render exampleOf(subjectOfVideo(selectedVideo))}
           <p class="model-description">{selectedVideo.description}</p>
-          {@const videoRun = runOf(speeds.runs, selectedVideo.model_id)}
+          {@const videoEst = bundleOrVideoEstimate(selectedVideo)}
           {#if selectedIsBundle}
             <dl class="facts">
+              {#if !photoUnavailable[selectedVideo.model_id]}{@render estFact(videoEst)}{/if}
               <div>
                 <dt>Download</dt>
                 <dd>{formatBytes(selectedVideo.total_size_bytes)}</dd>
@@ -1831,10 +2299,12 @@
                 <i aria-hidden="true" class="warn"></i>{photoUnavailable[selectedVideo.model_id]
                   ?.reason}
               </div>
+            {:else if videoEst}
+              <p class="time-basis">{videoEst.basisText}</p>
             {/if}
           {:else}
             <dl class="facts">
-              {@render runFact(videoRun, videoRun ? runJob('video', videoRun) : '')}
+              {#if !videoUnavailable[selectedVideo.model_id]}{@render estFact(videoEst)}{/if}
               <div>
                 <dt>Download</dt>
                 <dd>{formatBytes(selectedVideo.total_size_bytes)}</dd>
@@ -1857,10 +2327,10 @@
                 <i aria-hidden="true" class="warn"></i>{videoUnavailable[selectedVideo.model_id]
                   ?.reason}
               </div>
+            {:else if videoEst}
+              <p class="time-basis">{videoEst.basisText}</p>
             {/if}
-            <p class="time-basis">{runBasisText(videoRun, device?.name ?? 'this device')}</p>
           {/if}
-          {@render sizesOfModel()}
           <dl class="kv">
             {#if selectedIsBundle && selectedVideo.licenses?.length}
               {#each selectedVideo.licenses as part (part.part)}
@@ -1958,12 +2428,9 @@
           </div>
           {@render exampleOf(subjectOfVideo(selectedInterpolation))}
           <p class="model-description">{selectedInterpolation.description}</p>
-          {@const interpolationRun = runOf(speeds.runs, selectedInterpolation.model_id)}
+          {@const interpolationEst = interpolationEstimate(selectedInterpolation)}
           <dl class="facts">
-            {@render runFact(
-              interpolationRun,
-              interpolationRun ? runJob('interpolation', interpolationRun) : '',
-            )}
+            {@render estFact(interpolationEst)}
             <div>
               <dt>Download</dt>
               <dd>{formatBytes(selectedInterpolation.total_size_bytes)}</dd>
@@ -1977,9 +2444,9 @@
               <dd>{selectedInterpolation.temporal_window} frames at once</dd>
             </div>
           </dl>
-          <p class="time-basis">
-            {runBasisText(interpolationRun, device?.name ?? 'this device')}
-          </p>
+          {#if interpolationEst}
+            <p class="time-basis">{interpolationEst.basisText}</p>
+          {/if}
           {@render sizesOfModel()}
           <dl class="kv">
             {@render licenseAndSource(
@@ -2095,20 +2562,12 @@
             : editFit(selectedEdit)}
           {@const isCustomEdit = selectedEdit.model_id === '__custom__'}
           {@const isAddon = selectedEdit.kind === 'speed_addon'}
-          {@const timed = !isCustomEdit && !isReflection && fit !== 'too_heavy'}
-          {@const editRun = !timed
+          {@const timed = !isCustomEdit && fit !== 'too_heavy'}
+          {@const editEst = !timed
             ? undefined
-            : isAddon
-              ? addonRun(selectedEdit)
-              : runOf(editRuns, selectedEdit.model_id, 'full')}
-          {@const withoutAddon = editRun
-            ? editRuns.find(
-                (run) =>
-                  run.model_id === editRun.model_id &&
-                  run.detail.speed === 'full' &&
-                  run.detail.max_dimension === editRun.detail.max_dimension,
-              )
-            : undefined}
+            : isReflection
+              ? reflectionEstimate(selectedEdit)
+              : editEstimate(selectedEdit, isAddon ? 'lightning' : 'full')}
           <div>
             <h3>
               {isCustomEdit
@@ -2125,6 +2584,7 @@
             </div>
             {#if isReflection}<div class="pills"><span class="pill labs">Labs</span></div>{/if}
           </div>
+          {@render sizesOfModel()}
           {#if !isCustomEdit}{@render exampleOf(subjectOfEdit(selectedEdit, reflectionSizes))}{/if}
           <p class="model-description">
             {#if isReflection}
@@ -2134,7 +2594,7 @@
               strong reflections only partly.
             {:else if isAddon}
               Lets {editFamilyLabel(selectedEdit.family)} finish an edit in {selectedEdit.default_steps}
-              steps in place of 40. Edit uses it when Quality is Quick. One file serves every size of
+              steps in place of 40 when Lightning is on. One file serves every size of
               the model.
             {:else if isCustomEdit}
               {editFamilySummary(selectedEdit.family)}. Local files stay where they are, and the
@@ -2145,7 +2605,7 @@
             {/if}
           </p>
           <dl class="facts">
-            {#if timed}{@render runFact(editRun, editRun ? runJob('edit', editRun) : '')}{/if}
+            {#if timed}{@render estFact(editEst)}{/if}
             <div>
               <dt>{isCustomEdit ? 'Size' : 'Download'}</dt>
               <dd>{formatBytes(selectedEdit.total_size_bytes)}</dd>
@@ -2177,16 +2637,77 @@
               )}
             </div>
           {/if}
-          {#if timed}
-            <p class="time-basis">
-              {runBasisText(
-                editRun,
-                editHardwareLabel(snapshot.capabilities, editGpu, selectedEdit),
-                withoutAddon,
-              )}
-            </p>
+          {#if timed && editEst}
+            <p class="time-basis">{editEst.basisText}</p>
           {/if}
-          {@render sizesOfModel()}
+          {#if !isReflection && !isAddon && !isCustomEdit}
+            {@const familyAddon = editAddons.find((addon) => addon.family === selectedEdit.family)}
+            {#if familyAddon}
+              {@const addonDl = downloadMap.get(familyAddon.model_id)}
+              {@const addonErr = downloadErrors[familyAddon.model_id]}
+              {@const lightningOn = (settings.edit_speed ?? 'lightning') === 'lightning'}
+              <div class="addon-toggle-card">
+                <label class="addon-toggle-row">
+                  <input
+                    type="checkbox"
+                    checked={lightningOn}
+                    disabled={busy}
+                    on:change={(event) => {
+                      const next = event.currentTarget.checked ? 'lightning' : 'full';
+                      setEditSpeed?.(next);
+                    }}
+                  />
+                  <span class="addon-toggle-copy">
+                    <span class="addon-toggle-head">
+                      <b>Lightning 4-step mode</b>
+                      <small class="tech">Lightning LoRA</small>
+                      <span class="addon-toggle-size"
+                        >{formatBytes(familyAddon.total_size_bytes)}</span
+                      >
+                    </span>
+                    <span class="addon-toggle-desc">
+                      Finishes Lightning edits in {familyAddon.default_steps} steps instead of {selectedEdit.default_steps}.
+                      One add-on works with every quantisation of {editFamilyLabel(
+                        selectedEdit.family,
+                      )}.
+                    </span>
+                  </span>
+                </label>
+                {#if addonErr}<p class="download-error" role="alert">{addonErr}</p>{/if}
+                <div class="addon-toggle-actions">
+                  {#if familyAddon.installed}
+                    <span class="ok">✓ Installed</span>
+                    <button
+                      type="button"
+                      class="link-button"
+                      disabled={busy}
+                      on:click={() => void remove(familyAddon)}>Remove add-on</button
+                    >
+                  {:else if addonDl}
+                    <span class="downloading"
+                      >{addonDl.status === 'queued'
+                        ? 'Waiting…'
+                        : `Downloading ${Math.round(addonDl.progress)}%`}</span
+                    >
+                    <button
+                      type="button"
+                      class="link-button"
+                      on:click={() => void cancelDownload(familyAddon.model_id)}>Cancel</button
+                    >
+                  {:else}
+                    <span class="addon-toggle-note">Downloads automatically on first Lightning edit</span>
+                    <button
+                      type="button"
+                      class="button compact"
+                      disabled={busy}
+                      on:click={() => void download(familyAddon)}
+                      >Download {formatBytes(familyAddon.total_size_bytes)}</button
+                    >
+                  {/if}
+                </div>
+              </div>
+            {/if}
+          {/if}
 
           <dl class="kv">
             {#if isCustomEdit}
@@ -2234,7 +2755,9 @@
                 </div>{/if}
               {@render integrityAndRights(
                 selectedEdit.terms_acceptance_required
-                  ? 'Research license · review the terms'
+                  ? selectedEdit.family === 'flux-3-image-klein'
+                    ? 'Non-commercial distribution · commercial outputs under US$5M rev · review terms'
+                    : `${selectedEdit.license_name} · review the terms`
                   : commercialUseLabel({
                       ...selectedEdit,
                       commercial_use_allowed: selectedEdit.commercial_use_allowed ?? true,
@@ -2242,6 +2765,14 @@
               )}
             {/if}
           </dl>
+          {#if selectedEdit.family === 'flux-3-image-klein'}
+            <p class="license-notice">
+              This FLUX Model is licensed by Black Forest Labs Inc. under the FLUX Kommunity
+              License. Copyright Black Forest Labs Inc. IN NO EVENT SHALL BLACK FOREST LABS INC. BE
+              LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+              TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.
+            </p>
+          {/if}
           <div class="actions">
             {#if isCustomEdit}
               {#if selectedEdit.installed}
@@ -2268,8 +2799,10 @@
                 {@const dlError = downloadErrors[selectedEdit.model_id]}
                 {#if selectedEdit.terms_acceptance_required}
                   <label class="terms"
-                    ><input type="checkbox" bind:checked={termsAccepted} /> I reviewed the Qwen Research
-                    License and accept its terms.</label
+                    ><input type="checkbox" bind:checked={termsAccepted} /> I reviewed the {selectedEdit.license_name}
+                    {selectedEdit.family === 'flux-3-image-klein'
+                      ? 'and Acceptable Use Policy'
+                      : 'terms'} and accept them.</label
                   >
                 {/if}
                 {#if dlError}<p class="download-error" role="alert">{dlError}</p>{/if}
@@ -2302,7 +2835,7 @@
                 >
                 {#if isAddon && quickApplies && chosenAddon?.model_id === selectedEdit.model_id}
                   <p class="inline-warning">
-                    Quick uses this file. Removing it means downloading {formatBytes(
+                    Lightning uses this file. Removing it means downloading {formatBytes(
                       selectedEdit.total_size_bytes,
                     )} again.
                   </p>
@@ -2321,16 +2854,27 @@
           {@const rating = timeOf(selected)}
           {@const roleText = selected.role || selected.name}
           {@const line = fitLines.get(selected.model_id)}
+          {@const leg = legacyInfo(selected.model_id)}
+          {@const strict = strictFaithfulInfo(selected.model_id)}
           {@const total = line?.total_memory ? Math.round(line.total_memory / 1024 ** 3) : 0}
           <div class="title-block">
             <div class="title-line">
               <h3>{displayName(selected)}</h3>
+              {#if strict}<span class="pill">Strict faithful</span>{/if}
+              {#if leg}<span class="pill legacy">Legacy</span>{/if}
               {#if selected.support_tier === 'labs'}<span class="pill labs">Labs</span>{/if}
             </div>
             <div class="role" title={roleText}>{roleText}</div>
           </div>
           {@render exampleOf(subjectOfCatalog(selected))}
           <p class="model-description">{selected.description}</p>
+          {#if strict}
+            <p class="legacy-note">{strict.summary}</p>
+          {:else if leg}
+            <p class="legacy-note">
+              Legacy — superseded by {leg.replacedBy}. {leg.reason}.
+            </p>
+          {/if}
           <dl class="facts">
             {#if !selectedStep && fitOf(selected) !== 'too_heavy'}
               <div>

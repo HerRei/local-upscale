@@ -240,15 +240,17 @@ def test_the_payload_is_the_diagnosis_message_of_the_design(clean_png):
     assert result["schema"] == 1 and result["preprocessing"] == "p1"
     assert result["model_id"] is None
     assert result["calibration"] == diagnosis.load_calibration().version == "c1"
-    assert set(result["defects"]) == {"noise", "jpeg"}
+    assert set(result["defects"]) == set(diagnosis.PHOTO_DEFECT_KEYS)
+    for defect in result["defects"].values():
+        assert set(defect) == {"severity", "level", "sure", "evidence"}
+        assert 0.0 <= defect["severity"] <= 1.0 and defect["level"] in diagnosis.LEVELS
+        assert isinstance(defect["sure"], bool) and isinstance(defect["evidence"], dict)
     for name, evidence in (
         ("noise", {"iso", "crops_over"}),
         ("jpeg", {"table_quality", "grid_crops"}),
     ):
         defect = result["defects"][name]
-        assert set(defect) == {"severity", "level", "sure", "evidence"}
-        assert 0.0 <= defect["severity"] <= 1.0 and defect["level"] in diagnosis.LEVELS
-        assert isinstance(defect["sure"], bool) and set(defect["evidence"]) == evidence
+        assert set(defect["evidence"]) == evidence
     assert len(result["regions"]) == 9
     for region in result["regions"]:
         assert set(region) == {"x", "y", "size", "noise", "jpeg"} and region["size"] == 224
@@ -397,10 +399,13 @@ def refused(path, reason: str) -> str:
     return caught.value.message
 
 
-def test_videos_and_raw_files_are_not_checked(tmp_path):
-    for name in ("clip.mp4", "photo.dng", "photo.cr3"):
+def test_raw_files_are_refused_and_broken_videos_are_unreadable(tmp_path):
+    for name in ("photo.dng", "photo.cr3"):
         (tmp_path / name).write_bytes(b"\0" * 64)
         refused(tmp_path / name, "unsupported")
+    broken_video = tmp_path / "clip.mp4"
+    broken_video.write_bytes(b"\0" * 64)
+    refused(broken_video, "unreadable")
 
 
 def test_cmyk_is_not_checked(tmp_path):
@@ -802,6 +807,21 @@ def test_the_model_is_checked_against_its_sha256_before_loading(tmp_path, tiny_m
     assert loaded == []
 
 
+def test_a_broken_onnx_runtime_falls_back_to_the_rules(tmp_path, tiny_model, monkeypatch):
+    import onnxruntime as ort
+
+    path, sha256 = tiny_model
+    photo = save(tmp_path / "photo.png", noisy(scene(), sigma=25.0))
+    diagnosis._SESSION.clear()
+    monkeypatch.setattr(
+        ort, "InferenceSession", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no AVX"))
+    )
+    with calibrated(sha256):
+        result = diagnosis.check_photo(photo, model_path=path, model_sha256=sha256)
+    assert len(result["regions"]) == 9
+    assert result["defects"]["noise"]["level"] in ("clear", "strong")
+
+
 def test_an_uncalibrated_model_is_refused(tmp_path, tiny_model):
     path, sha256 = tiny_model
     with pytest.raises(diagnosis.DiagnosisUnsupported) as caught:
@@ -1034,22 +1054,32 @@ def test_the_shipped_calibration_is_c1_and_records_what_fitted_it():
         assert [k[1] for k in knots] == sorted(k[1] for k in knots)
 
 
-def test_the_shipped_calibration_includes_v7_and_gives_the_measured_boundaries():
+def test_the_shipped_calibration_includes_v7_and_v2_and_gives_the_measured_boundaries():
     from localsr.core.model_catalog import PENDING_DIAGNOSIS_MODEL
 
     calibration = diagnosis.load_calibration()
-    sha256 = PENDING_DIAGNOSIS_MODEL.sha256
-    assert sha256 in calibration.network
+    v7_sha256 = "bb12a54f75a5f38cae825986e0d310f1b082be8dc47cf77decd10e96f5a8f2d8"
+    v2_sha256 = PENDING_DIAGNOSIS_MODEL.sha256
+    assert v7_sha256 in calibration.network
+    assert v2_sha256 in calibration.network
     assert calibration.boundaries == {"slight": 0.2, "clear": 0.45, "strong": 0.7}
-    noise_knots = calibration.network[sha256]["curves"]["noise"]
-    assert noise_knots == [
+
+    v7_noise_knots = calibration.network[v7_sha256]["curves"]["noise"]
+    assert v7_noise_knots == [
         (0.0, 0.0),
         (0.0717, 0.2),
         (0.1841, 0.45),
         (0.2701, 0.7),
         (0.3733, 1.0),
     ]
-    assert calibration.network[sha256]["variance_max"]["noise"] == 1e30
+    assert calibration.network[v7_sha256]["variance_max"]["noise"] == 1e30
+
+    v2_noise_knots = calibration.network[v2_sha256]["curves"]["noise"]
+    v2_jpeg_knots = calibration.network[v2_sha256]["curves"]["jpeg"]
+    assert [k[1] for k in v2_noise_knots] == [0.0, 0.2, 0.45, 0.7, 1.0]
+    assert [k[1] for k in v2_jpeg_knots] == [0.0, 0.2, 0.45, 0.7, 1.0]
+    assert [k[0] for k in v2_noise_knots] == sorted(k[0] for k in v2_noise_knots)
+    assert [k[0] for k in v2_jpeg_knots] == sorted(k[0] for k in v2_jpeg_knots)
     for raw, expected_sev, expected_level in (
         (0.0, 0.0, "none"),
         (0.0717, 0.2, "slight"),
@@ -1057,7 +1087,7 @@ def test_the_shipped_calibration_includes_v7_and_gives_the_measured_boundaries()
         (0.2701, 0.7, "strong"),
         (0.3733, 1.0, "strong"),
     ):
-        sev = float(np.interp(raw, [k[0] for k in noise_knots], [k[1] for k in noise_knots]))
+        sev = float(np.interp(raw, [k[0] for k in v7_noise_knots], [k[1] for k in v7_noise_knots]))
         assert sev == pytest.approx(expected_sev, abs=1e-9)
         assert calibration.level(sev) == expected_level
     for raw, expected_sev, expected_level in (
@@ -1158,3 +1188,208 @@ def test_importing_the_check_loads_nothing_heavy():
         check=True,
     )
     assert json.loads(completed.stdout.strip()) == []
+
+
+# Extended 0.7.0 signals: upscale, faces, content, blur, lowlight, halos, video --------------
+
+
+def _anime_picture(width: int = 800, height: int = 600) -> np.ndarray:
+    """Flat cel-shaded colour regions separated by dark ink outlines."""
+    canvas = np.full((height, width, 3), (232, 240, 252), dtype=np.uint8)
+    y, x = np.ogrid[:height, :width]
+    # Sky band, hills, character blocks and crisp dark outlines.
+    canvas[height // 2 :, :] = (122, 198, 134)
+    for cx, cy, r, fill in (
+        (220, 250, 110, (245, 196, 172)),
+        (220, 420, 145, (58, 92, 184)),
+        (540, 290, 95, (238, 92, 108)),
+        (540, 440, 120, (250, 214, 92)),
+    ):
+        dist2 = (x - cx) ** 2 + (y - cy) ** 2
+        canvas[dist2 <= (r + 3) ** 2] = (24, 22, 28)
+        canvas[dist2 <= r**2] = fill
+    canvas[height // 2 - 2 : height // 2 + 2, :] = (24, 22, 28)
+    return canvas
+
+
+def _film_picture(width: int = 900, height: int = 675, seed: int = 19) -> np.ndarray:
+    """Photographic tones with spatially correlated luminance grain peaking in midtones."""
+    from localsr.core.luma_ops import gaussian
+
+    rng = np.random.default_rng(seed)
+    base = scene(width, height, seed=seed).astype(np.float32)
+    # Lift deep blacks and compress highlights slightly like a film scan, with dark border areas
+    # and midtone zones so midtone-peaked halide grain is observable.
+    base[:140, :] *= 0.25
+    luma = base @ measures.LUMA
+    raw_grain = gaussian(rng.normal(0.0, 1.0, (height, width)).astype(np.float32), 0.85)
+    raw_grain /= max(float(raw_grain.std()), 1e-6)
+    mid_weight = np.clip(1.0 - np.abs(luma - 125.0) / 115.0, 0.22, 1.0)
+    grain = raw_grain * (5.8 * mid_weight)
+    # Monochrome/dye-coupled grain moves RGB together with tiny channel jitter.
+    rgb_grain = grain[..., None] + rng.normal(0.0, 0.45, base.shape).astype(np.float32)
+    return np.clip(np.rint(base + rgb_grain), 0, 255).astype(np.uint8)
+
+
+def _write_mp4(
+    path: Path, frames: list[np.ndarray], *, fps: int = 24, interlaced: bool = False
+) -> Path:
+    import av
+
+    height, width = frames[0].shape[:2]
+    with av.open(str(path), mode="w") as container:
+        codec = "mpeg2video" if interlaced else "libx264"
+        stream = container.add_stream(codec, rate=fps)
+        stream.width = width
+        stream.height = height
+        stream.pix_fmt = "yuv420p"
+        if interlaced:
+            stream.options = {"flags": "+ilme+ildct", "qscale:v": "3"}
+        else:
+            stream.options = {"crf": "16", "preset": "ultrafast"}
+        for idx, rgb in enumerate(frames):
+            vframe = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+            vframe = vframe.reformat(format="yuv420p")
+            vframe.pts = idx
+            for packet in stream.encode(vframe):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    return path
+
+
+def test_upscale_chooses_4x_2x_and_same_and_catches_already_upscaled_photos(tmp_path):
+    small = diagnosis.check_photo(save(tmp_path / "small.png", scene(800, 600)))
+    medium = diagnosis.check_photo(save(tmp_path / "medium.png", scene(2000, 1500)))
+    large = diagnosis.check_photo(save(tmp_path / "large.png", scene(3800, 2600)))
+
+    assert small["defects"]["upscale"]["evidence"]["recommended_scale"] == 4
+    assert small["defects"]["upscale"]["sure"] is True
+    assert medium["defects"]["upscale"]["evidence"]["recommended_scale"] == 2
+    assert large["defects"]["upscale"]["evidence"]["recommended_scale"] == 1
+
+    # Enlarge a 600 x 450 picture 4x with smooth bilinear interpolation -> 2400 x 1800 (4.3 MP)
+    # without genuine 1 px detail: Autopilot must not upscale it again.
+    tiny = Image.fromarray(scene(600, 450))
+    blown_up = np.asarray(tiny.resize((2400, 1800), Image.Resampling.BILINEAR))
+    prior = diagnosis.check_photo(save(tmp_path / "already_up.png", blown_up))
+    assert prior["defects"]["upscale"]["evidence"]["already_upscaled"] is True
+    assert prior["defects"]["upscale"]["evidence"]["recommended_scale"] == 1
+
+
+def test_faces_reports_no_faces_and_distinguishes_degraded_from_sharp_portraits(
+    tmp_path, monkeypatch
+):
+    plain = diagnosis.check_photo(save(tmp_path / "plain.png", scene(900, 675)))
+    assert plain["defects"]["faces"]["evidence"]["count"] == 0
+    assert plain["defects"]["faces"]["level"] == "none"
+    assert plain["defects"]["faces"]["sure"] is True
+
+    # Small face on an 800 x 600 photo -> needs_restore True, clear/strong.
+    monkeypatch.setattr(diagnosis, "_detect_faces_readonly", lambda views, w, h: (2, 95, 110, True))
+    small_faces = diagnosis.check_photo(save(tmp_path / "group.png", scene(800, 600)))
+    assert small_faces["defects"]["faces"]["evidence"] == {
+        "count": 2,
+        "min_face_px": 95,
+        "max_face_px": 110,
+        "needs_restore": True,
+    }
+    assert small_faces["defects"]["faces"]["level"] == "strong"
+    assert small_faces["defects"]["faces"]["sure"] is True
+
+    # Large clean face on a 10 MP studio photo (recommended_scale == 1, no noise/blur/jpeg) ->
+    # reported in Found (`slight`, count=1) with needs_restore False so it is not over-smoothed.
+    monkeypatch.setattr(
+        diagnosis, "_detect_faces_readonly", lambda views, w, h: (1, 720, 720, True)
+    )
+    studio = diagnosis.check_photo(save(tmp_path / "studio.png", scene(3800, 2700)))
+    assert studio["defects"]["faces"]["evidence"]["count"] == 1
+    assert studio["defects"]["faces"]["evidence"]["needs_restore"] is False
+    assert studio["defects"]["faces"]["level"] == "slight"
+
+
+def test_content_distinguishes_photo_illustration_film_and_monochrome(tmp_path):
+    photo_res = diagnosis.check_photo(save(tmp_path / "photo.png", scene()))
+    assert photo_res["defects"]["content"]["evidence"]["kind"] == "photo"
+    assert photo_res["defects"]["content"]["evidence"]["monochrome"] is False
+
+    # Digital sensor white noise stays `photo`, not `film`.
+    digital_noisy = diagnosis.check_photo(save(tmp_path / "digital.png", noisy(scene(), 16)))
+    assert digital_noisy["defects"]["content"]["evidence"]["kind"] == "photo"
+    assert digital_noisy["defects"]["content"]["evidence"]["film_grain"] is False
+
+    anime_res = diagnosis.check_photo(save(tmp_path / "anime.png", _anime_picture()))
+    assert anime_res["defects"]["content"]["evidence"]["kind"] == "illustration"
+    assert anime_res["defects"]["content"]["sure"] is True
+
+    film_res = diagnosis.check_photo(save(tmp_path / "film.png", _film_picture()))
+    assert film_res["defects"]["content"]["evidence"]["kind"] == "film"
+    assert film_res["defects"]["content"]["evidence"]["film_grain"] is True
+    assert film_res["defects"]["content"]["sure"] is True
+
+    grey = Image.fromarray(scene()).convert("L").convert("RGB")
+    bw_res = diagnosis.check_photo(save(tmp_path / "bw.png", np.asarray(grey)))
+    assert bw_res["defects"]["content"]["evidence"]["monochrome"] is True
+    assert bw_res["defects"]["content"]["evidence"]["tone"] == "bw"
+
+
+def test_blur_lowlight_and_halos_are_found_while_bokeh_is_protected(tmp_path):
+    from PIL import ImageFilter
+
+    sharp_pic = scene(900, 675)
+    blurred_pic = np.asarray(Image.fromarray(sharp_pic).filter(ImageFilter.GaussianBlur(3.2)))
+    blur_res = diagnosis.check_photo(save(tmp_path / "blur.png", blurred_pic))
+    assert blur_res["defects"]["blur"]["level"] in ("clear", "strong")
+    assert blur_res["defects"]["blur"]["sure"] is True
+
+    # Portrait bokeh: sharp centre/lower-centre subject over a blurred background must not
+    # recommend full-frame deblurring.
+    bokeh = blurred_pic.copy()
+    bokeh[160:640, 260:640] = sharp_pic[160:640, 260:640]
+    bokeh_res = diagnosis.check_photo(save(tmp_path / "bokeh.png", bokeh))
+    assert bokeh_res["defects"]["blur"]["level"] == "none"
+
+    dark_pic = np.clip(np.rint(sharp_pic.astype(np.float32) * 0.22), 0, 255).astype(np.uint8)
+    dark_res = diagnosis.check_photo(save(tmp_path / "dark.png", dark_pic))
+    assert dark_res["defects"]["lowlight"]["level"] in ("clear", "strong")
+    assert dark_res["defects"]["lowlight"]["sure"] is True
+
+    smooth = np.asarray(Image.fromarray(sharp_pic).filter(ImageFilter.GaussianBlur(1.6))).astype(
+        np.float32
+    )
+    halo_pic = np.clip(np.rint(sharp_pic.astype(np.float32) + 1.45 * (sharp_pic - smooth)), 0, 255)
+    halo_res = diagnosis.check_photo(save(tmp_path / "halo.png", halo_pic.astype(np.uint8)))
+    assert halo_res["defects"]["halos"]["level"] in ("clear", "strong")
+
+
+def test_video_clips_are_checked_for_scale_scan_content_and_flicker(tmp_path):
+    base = scene(480, 360)
+    flicker_frames = []
+    for idx in range(20):
+        gain = 1.08 if idx % 2 == 0 else 0.92
+        shifted = np.roll(base, idx * 2, axis=1)
+        flicker_frames.append(
+            np.clip(np.rint(shifted.astype(np.float32) * gain), 0, 255).astype(np.uint8)
+        )
+    clip = _write_mp4(tmp_path / "sd_flicker.mp4", flicker_frames, fps=24)
+    res = diagnosis.check_photo(clip)
+    assert set(res["defects"]) == set(diagnosis.VIDEO_DEFECT_KEYS)
+    assert res["defects"]["upscale"]["evidence"]["recommended_scale"] == 4
+    assert res["defects"]["scan"]["evidence"]["scan"] == "progressive"
+    assert res["defects"]["flicker"]["level"] in ("clear", "strong")
+    assert res["defects"]["faces"]["evidence"]["count"] == 0
+
+    # Weave moving top and bottom fields into interlaced frames -> detected as interlaced old_video.
+    interlaced_frames = []
+    for idx in range(24):
+        top = np.roll(base, idx * 8, axis=1)
+        bot = np.roll(base, idx * 8 + 4, axis=1)
+        woven = top.copy()
+        woven[1::2] = bot[1::2]
+        interlaced_frames.append(woven)
+    interlaced_clip = _write_mp4(
+        tmp_path / "interlaced.mpg", interlaced_frames, fps=30, interlaced=True
+    )
+    inter_res = diagnosis.check_photo(interlaced_clip)
+    assert inter_res["defects"]["scan"]["evidence"]["scan"] == "interlaced"
+    assert inter_res["defects"]["content"]["evidence"]["kind"] == "old_video"

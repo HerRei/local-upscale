@@ -30,6 +30,11 @@ export const EDIT_FAMILIES: { id: string; label: string; summary: string }[] = [
     // GPU output was wrong on Metal and under Vulkan.
     summary: '4-step editor (CPU only) · MIT',
   },
+  {
+    id: 'flux-3-image-klein',
+    label: 'FLUX.3 Image Klein',
+    summary: '16-step distilled editor · FLUX Kommunity v1.0 (<$5M rev)',
+  },
 ];
 
 export interface CustomEditFamilySpec {
@@ -65,6 +70,14 @@ export const CUSTOM_EDIT_FAMILIES: CustomEditFamilySpec[] = [
     summary: 'Fast 4-step editor',
     needsVision: false,
     defaultSteps: 4,
+    cfgScale: 1.0,
+  },
+  {
+    id: 'flux3-klein',
+    label: 'FLUX.3 Image Klein',
+    summary: '16-step distilled editor',
+    needsVision: false,
+    defaultSteps: 16,
     cfgScale: 1.0,
   },
   {
@@ -283,8 +296,12 @@ export function recommendAnyEditModel(
 ): EditModel | undefined {
   // A speed add-on shares the catalog file but is never a model to edit with: as "the
   // smallest bundle of all" it would win the last fallback below. A size that is an alternative
-  // to another (Qwen Small beside Q2_K) is offered in its place, never started with.
-  const models = listed.filter((model) => !model.kind && !model.alternative_to);
+  // to another (Qwen Small beside Q2_K) is offered in its place, never started with, and a
+  // bundle gated behind explicit licence terms (FLUX.3 Image Klein) is never selected as a
+  // default.
+  const models = listed.filter(
+    (model) => !model.kind && !model.alternative_to && !model.terms_acceptance_required,
+  );
   if (device?.id === 'mps') {
     const budget = capabilities.system_ram_total * MAC_DEFAULT_EDIT_SHARE;
     for (const family of EDIT_FAMILIES) {

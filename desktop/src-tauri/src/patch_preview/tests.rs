@@ -103,6 +103,7 @@ impl Harness {
                 width: 384,
                 height: 384,
             },
+            frame_index: None,
             input,
             replace: None,
             alternative: None,
@@ -338,15 +339,36 @@ fn a_video_patch_uses_its_first_frame_and_leaves_out_deflicker_frames_and_audio(
 }
 
 #[test]
-fn a_temporal_video_engine_gets_no_patch() {
+fn a_temporal_video_engine_builds_a_video_ai_patch_on_requested_frame() {
     let harness = Harness::new();
     add_video(&harness);
+    {
+        let mut catalog = lock(&harness.state.catalog).unwrap();
+        if let Some(model) = catalog
+            .video_models
+            .iter_mut()
+            .find(|m| m.model_id == "seedvr2_3b")
+        {
+            model.installed = true;
+            model.installed_path = Some("/tmp/seedvr2_3b".into());
+        }
+    }
     let mut video = input();
     video.task = "video".into();
     video.video_model_id = "seedvr2_3b".into();
-    let error = request_checked(&harness.state, video_ask(&harness, video)).unwrap_err();
-    assert!(error.to_string().contains("frame-by-frame"));
-    assert!(harness.messages().is_empty());
+    let mut ask = video_ask(&harness, video);
+    ask.frame_index = Some(42);
+    ask.force = true;
+    request_checked(&harness.state, ask).unwrap();
+    let sent = harness.messages();
+    assert_eq!(sent.len(), 1);
+    let data = &sent[0]["data"];
+    assert_eq!(data["frame_index"], 42);
+    let stages = data["stages"].as_array().unwrap();
+    assert_eq!(stages.len(), 1);
+    assert_eq!(stages[0]["kind"], "video_ai");
+    assert_eq!(stages[0]["model_id"], "seedvr2_3b");
+    assert_eq!(harness.patch("a").frame_index, 42);
 }
 
 #[test]
@@ -1769,4 +1791,50 @@ mod remove {
             None
         );
     }
+}
+
+#[test]
+fn uninstalled_text_and_cutout_steps_do_not_block_downstream_patch_stages() {
+    let harness = Harness::new();
+    lock(&harness.state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .extend([
+            "image_text".into(),
+            "image_sharpen".into(),
+            "image_background_removal".into(),
+        ]);
+    measured(&harness, 1.0, 1.0);
+    let mut ask_input = input();
+    ask_input.step_stages = vec![
+        StepStageSelection {
+            step: "text".into(),
+            model_id: None,
+            params: None,
+            mask_path: None,
+        },
+        StepStageSelection {
+            step: "sharpen".into(),
+            model_id: None,
+            params: None,
+            mask_path: None,
+        },
+        StepStageSelection {
+            step: "remove_background".into(),
+            model_id: Some("birefnet_general".into()),
+            params: None,
+            mask_path: None,
+        },
+    ];
+    let mut ask = harness.ask("a", ask_input);
+    ask.force = true;
+    request_checked(&harness.state, ask).unwrap();
+    let patch = harness.patch("a");
+    assert_eq!(patch.state, "running");
+    assert!(patch.steps.iter().all(|step| step.state != "missing"));
+    let sent = harness.messages().pop().unwrap();
+    let stages = sent["data"]["stages"].as_array().unwrap();
+    assert!(stages.iter().any(|stage| stage["step"] == "sharpen"));
 }

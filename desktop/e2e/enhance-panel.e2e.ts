@@ -258,11 +258,11 @@ test('LocalSR accent fills Start and checked fixes', async ({ page }) => {
   await openApp(page, ready);
   await showPane(page, 'enhance');
   const start = page.locator('.status-actions button.primary.start');
-  await expect(start).toHaveCSS('background-color', 'rgb(58, 110, 165)');
+  await expect(start).toHaveCSS('background-color', 'rgb(179, 69, 42)');
   await expect(start).toHaveCSS('color', 'rgb(255, 255, 255)');
   expect(await contrastOnPage(start)).toBeGreaterThanOrEqual(4.5);
   await fix(page, 'Noise').check();
-  await expect(fix(page, 'Noise')).toHaveCSS('background-color', 'rgb(58, 110, 165)');
+  await expect(fix(page, 'Noise')).toHaveCSS('background-color', 'rgb(179, 69, 42)');
 });
 
 test('a custom checkpoint needs a file in the foot', async ({ page }) => {
@@ -309,7 +309,7 @@ test('system accent and accessible palette overrides', async ({ page }) => {
   for (const [extra, expected] of [
     [{}, 'rgb(255, 199, 38)'],
     [{ colour_blind_palette: true }, 'rgb(58, 110, 165)'],
-    [{ contrast: 'high' }, 'rgb(36, 74, 117)'],
+    [{ contrast: 'high' }, 'rgb(130, 40, 20)'],
   ] as const) {
     await openApp(page, {
       ...ready,

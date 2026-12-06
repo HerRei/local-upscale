@@ -196,8 +196,25 @@ class PatchCache:
         self.colour_model: str | None = None
         # The last photo's decoded pixels: ((file identity, frame, bit depth), source).
         self.source: tuple[tuple, _Source] | None = None
+        # Loaded temporal video engine (FlashVSR / SeedVR2) kept warm while previewing frames.
+        self.temporal_engine: tuple[tuple, Any] | None = None
+
+    def release_temporal(self) -> None:
+        if self.temporal_engine is None:
+            return
+        _, engine = self.temporal_engine
+        self.temporal_engine = None
+        for method in ("close", "release"):
+            fn = getattr(engine, method, None)
+            if callable(fn):
+                try:
+                    fn()
+                except Exception:  # noqa: BLE001
+                    pass
+                break
 
     def clear(self) -> None:
+        self.release_temporal()
         self.source = None
         self.steps.clear()
         self.geometries.clear()
@@ -268,6 +285,46 @@ class _NullProgress:
 
     def tile(self, *_args: Any, **_kwargs: Any) -> None:
         pass
+
+
+class _StageProgress(_NullProgress):
+    """Forwards tile/step progress from primary/Kandinsky steps to PatchStage messages."""
+
+    def __init__(
+        self,
+        patch_id: str,
+        index: int,
+        count: int,
+        emit: Callable[[WorkerMessage], None],
+    ) -> None:
+        super().__init__(patch_id)
+        self._index = index
+        self._count = count
+        self._emit = emit
+        self._last = (-1, -1)
+
+    def update(self, completed: int = 0, total: int = 0, *_args: Any, **_kwargs: Any) -> None:
+        try:
+            done_i = max(0, int(completed))
+            total_i = max(0, int(total))
+        except (TypeError, ValueError):
+            return
+        if total_i <= 0:
+            return
+        pair = (min(done_i, total_i), total_i)
+        if pair == self._last:
+            return
+        self._last = pair
+        self._emit(
+            PatchStage(
+                patch_id=self.job_id,
+                stage_index=self._index,
+                stage_count=self._count,
+                state="running",
+                done=pair[0],
+                total=pair[1],
+            )
+        )
 
 
 class _Source:
@@ -488,6 +545,10 @@ class PatchRunner:
     def run(self, patch_id: str, data: Mapping[str, Any]) -> None:
         started_at = time.monotonic()
         self.emit(PatchStarted(patch_id=patch_id))
+        raw_stages = [item for item in data["stages"] if isinstance(item, dict)]
+        if len(raw_stages) == 1 and raw_stages[0].get("kind") == "video_ai":
+            self._run_temporal_video(patch_id, raw_stages[0], data, started_at)
+            return
         pipeline, chips = self._plan(data)
         stage_count = len(chips)
         job = self._job_data(data)
@@ -818,13 +879,15 @@ class PatchRunner:
             result = self._colour(chip, info, working, geometry, job, identity, frame, path)
             result_scale = scale
         elif is_primary:
-            result, result_scale = self._primary(chip, pipeline, working, scale, job)
+            result, result_scale = self._primary(
+                chip, pipeline, working, scale, job, position=position
+            )
         else:
             input_image = _to_image(working)
             stage_job = job
             if chip.step_id in SHARPENING_STEPS:
                 input_image.update(
-                    self._finish_context(chip, pipeline, job, scale, geometry, source)
+                    self._finish_context(chip, pipeline, job, working, scale, geometry, source)
                 )
                 stage_job = {**job, "output_scale": scale}
             image = self.runner._run_stage(
@@ -856,6 +919,7 @@ class PatchRunner:
         chip: PipelineStage,
         pipeline: ImagePipeline,
         job: dict[str, Any],
+        working: np.ndarray,
         scale: int,
         geometry: _Geometry,
         source: tuple[tuple, int, str],
@@ -882,9 +946,18 @@ class PatchRunner:
                     if stage.step_id == "sharpen"
                 )
             ]
+            # Avoid running neural-network upscale/restoration prefixes across the whole
+            # multi-megapixel frame just to measure scalar noise for a single preview square.
+            model_prefix = any(
+                stage is pipeline.primary
+                or bool(stage.model_path)
+                or photo_model(stage.model_id) is not None
+                for stage in before
+            )
             key = (
                 identity,
                 frame,
+                geometry.box if model_prefix else None,
                 self.bit_depth,
                 scale,
                 job["tile_size"],
@@ -895,10 +968,18 @@ class PatchRunner:
             )
             noise = self.cache.sharpen_noise.get(key)
             if noise is None:
-                image = self._finish_input(photo, before, pipeline, job, scale)
-                noise = photo_noise(
-                    image["tensor"], finish_alpha(image), finish_weights(image, self.bit_depth)
-                )
+                if model_prefix:
+                    crop_image = _to_image(working)
+                    noise = photo_noise(
+                        crop_image["tensor"],
+                        alpha,
+                        finish_weights(crop_image, self.bit_depth),
+                    )
+                else:
+                    image = self._finish_input(photo, before, pipeline, job, scale)
+                    noise = photo_noise(
+                        image["tensor"], finish_alpha(image), finish_weights(image, self.bit_depth)
+                    )
                 self.cache.remember(self.cache.sharpen_noise, key, noise, _GEOMETRIES_KEPT)
             context["finish_noise"] = noise
         return context
@@ -1071,16 +1152,182 @@ class PatchRunner:
         working: np.ndarray,
         scale: int,
         job: Mapping[str, Any],
+        *,
+        position: tuple[str, int, int] | None = None,
     ) -> tuple[np.ndarray, int]:
+        progress: _NullProgress = (
+            _StageProgress(position[0], position[1], position[2], self.emit)
+            if position is not None
+            else _NullProgress("")
+        )
         with ExitStack() as resources:
             writer, info = self.runner._primary(
-                _to_image(working), pipeline, job, _NullProgress(""), resources
+                _to_image(working), pipeline, job, progress, resources
             )
             pixels = np.array(writer.get_array(), copy=True)
         final = int(job.get("output_scale") or info.scale)
         from localsr.worker.image_job import final_scale_pixels
 
         return final_scale_pixels(pixels, info.scale, final), scale * final
+
+    def _run_temporal_video(
+        self,
+        patch_id: str,
+        stage: Mapping[str, Any],
+        data: Mapping[str, Any],
+        started_at: float,
+    ) -> None:
+        """Preview one square of any video frame through FlashVSR or SeedVR2."""
+        from localsr.core.video_engines import resolve_video_engine
+        from localsr.core.video_io import decode_timed_frames
+
+        job = self._job_data(data)
+        self.bit_depth = 8
+        path = str(data["image_path"])
+        frame = max(0, int(data.get("frame_index", 0)))
+        region = data["region"]
+        region_key = tuple(int(region[name]) for name in ("x", "y", "width", "height"))
+        padding = int(data.get("padding", 32))
+        params = stage.get("params") if isinstance(stage.get("params"), Mapping) else {}
+        engine_kind = str(params.get("engine_kind") or "")
+        model_id = str(stage.get("model_id") or "")
+        bundle_dir = str(stage.get("model_path") or "")
+        target_resolution = int(params.get("target_resolution") or 0)
+        frame_count = int(params.get("frame_count") or 0)
+        identity = _file_identity(path)
+        cache_key = (
+            "video_ai",
+            identity,
+            frame,
+            region_key,
+            padding,
+            engine_kind,
+            model_id,
+            bundle_dir,
+            target_resolution,
+            job["device"],
+            job["precision"],
+            job["output_scale"],
+        )
+        cached = self.cache.get(cache_key)
+        if cached is not None:
+            self._announce(patch_id, 0, 1, cached, cached=True)
+            self.emit(
+                PatchCompleted(patch_id=patch_id, elapsed_seconds=time.monotonic() - started_at)
+            )
+            return
+
+        self.emit(PatchStage(patch_id=patch_id, stage_index=0, stage_count=1, state="running"))
+        step_started = time.monotonic()
+
+        # Decode a small 5-frame temporal window centered on `frame` for fast, true temporal context.
+        start_f = max(0, frame - 2)
+        end_f = frame + 2
+        if frame_count > 0:
+            end_f = min(frame_count - 1, end_f)
+            start_f = min(start_f, end_f)
+        decoded: list[np.ndarray] = []
+        frames_iter = decode_timed_frames(
+            path, start_f, end_f, self.cancel_event, hdr_mode="tone_map", decoder_threads=1
+        )
+        try:
+            for item in frames_iter:
+                self._check_cancelled()
+                decoded.append(np.ascontiguousarray(np.asarray(item.rgb, dtype=np.uint8)))
+        finally:
+            frames_iter.close()
+        if not decoded:
+            raise ValueError("This video has no frame to preview.")
+
+        center_idx = min(max(0, frame - start_f), len(decoded) - 1)
+        src_h, src_w = int(decoded[0].shape[0]), int(decoded[0].shape[1])
+        dummy_source = _Source(pixels=decoded[center_idx])
+        geometry = _geometry(dummy_source, region, padding)
+        left, top, right, bottom = geometry.box
+        crop_w = right - left
+        crop_h = bottom - top
+        cropped_frames = [np.ascontiguousarray(frm[top:bottom, left:right]) for frm in decoded]
+
+        src_short = max(1, min(src_w, src_h))
+        if target_resolution > 0:
+            ratio = float(target_resolution) / float(src_short)
+        else:
+            ratio = float(job.get("output_scale") or 1)
+        ratio = max(1.0, min(4.0, ratio))
+        crop_short = max(1, min(crop_w, crop_h))
+        crop_res = max(64, int(round(crop_short * ratio)))
+
+        engine_key = (engine_kind, model_id, bundle_dir, str(job["device"]), str(job["precision"]))
+        if self.cache.temporal_engine is not None and self.cache.temporal_engine[0] == engine_key:
+            engine = self.cache.temporal_engine[1]
+        else:
+            self.cache.release_temporal()
+            self.engine.release_models_except(set())
+            factory = resolve_video_engine(engine_kind)
+            if factory is None:
+                raise ValueError(f"Video AI engine '{engine_kind}' is unavailable.")
+            if engine_kind == "seedvr2":
+                engine = factory(
+                    bundle_dir,
+                    str(job["device"]),
+                    str(job["precision"]),
+                    model_id=model_id,
+                )
+            else:
+                engine = factory(bundle_dir, str(job["device"]), str(job["precision"]))
+            self.cache.temporal_engine = (engine_key, engine)
+
+        def on_progress(_stage: str, completed: int = 0, total: int = 0) -> None:
+            self._check_cancelled()
+            if total and int(total) > 0:
+                self.emit(
+                    PatchStage(
+                        patch_id=patch_id,
+                        stage_index=0,
+                        stage_count=1,
+                        state="running",
+                        done=min(max(0, int(completed)), int(total)),
+                        total=int(total),
+                    )
+                )
+
+        self._check_cancelled()
+        enhanced = engine.process_frames(
+            cropped_frames,
+            resolution=crop_res,
+            batch_size=len(cropped_frames),
+            temporal_overlap=0,
+            seed=42,
+            cancel_event=self.cancel_event,
+            progress_callback=on_progress,
+        )
+        if not enhanced:
+            raise ValueError("Video AI returned no frames for the preview.")
+        center_out = np.ascontiguousarray(enhanced[min(center_idx, len(enhanced) - 1)])
+        out_h, out_w = int(center_out.shape[0]), int(center_out.shape[1])
+
+        offset_x, offset_y = geometry.offset
+        reg_w, reg_h = geometry.size
+        sx = out_w / float(max(1, crop_w))
+        sy = out_h / float(max(1, crop_h))
+        x0 = max(0, min(out_w - 1, int(round(offset_x * sx))))
+        y0 = max(0, min(out_h - 1, int(round(offset_y * sy))))
+        x1 = max(x0 + 1, min(out_w, int(round((offset_x + reg_w) * sx))))
+        y1 = max(y0 + 1, min(out_h, int(round((offset_y + reg_h) * sy))))
+        cut_hwc = np.ascontiguousarray(center_out[y0:y1, x0:x1])
+        cut_chw = np.ascontiguousarray(cut_hwc.transpose(2, 0, 1))
+
+        done = _Done(
+            working=cut_chw,
+            png=_encode_png(cut_chw),
+            width=int(cut_chw.shape[2]),
+            height=int(cut_chw.shape[1]),
+            seconds=time.monotonic() - step_started,
+            scale=max(1, int(round(ratio))),
+        )
+        self.cache.put(cache_key, done)
+        self._announce(patch_id, 0, 1, done, cached=False)
+        self.emit(PatchCompleted(patch_id=patch_id, elapsed_seconds=time.monotonic() - started_at))
 
     def _colour(
         self,

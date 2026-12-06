@@ -467,10 +467,10 @@ def test_candidate_n_stays_out_of_the_catalog_until_its_file_is_published():
         released_diagnosis_models,
     )
 
-    assert PENDING_DIAGNOSIS_MODEL.size_bytes == 5_686_948
+    assert PENDING_DIAGNOSIS_MODEL.size_bytes == 6_958_397
     assert (
         PENDING_DIAGNOSIS_MODEL.sha256
-        == "bb12a54f75a5f38cae825986e0d310f1b082be8dc47cf77decd10e96f5a8f2d8"
+        == "6dc4be40432b1f9f165e893b3f3981bdd5571f092225330e9e983ac3663f4d69"
     )
     assert PENDING_DIAGNOSIS_MODEL.download_url == ""
     assert PENDING_DIAGNOSIS_MODEL.license_name == "CC BY 4.0"

@@ -146,6 +146,60 @@
           ]
         ]
       }
+    },
+    "6dc4be40432b1f9f165e893b3f3981bdd5571f092225330e9e983ac3663f4d69": {
+      "variance_max": {
+        "noise": 0.007498050822000354,
+        "jpeg": 0.00970291648911397
+      },
+      "noise": {
+        "knots": [
+          [
+            0.0,
+            0.0
+          ],
+          [
+            0.154,
+            0.2
+          ],
+          [
+            0.155,
+            0.45
+          ],
+          [
+            0.1689,
+            0.7
+          ],
+          [
+            0.1857,
+            1.0
+          ]
+        ]
+      },
+      "jpeg": {
+        "knots": [
+          [
+            0.0,
+            0.0
+          ],
+          [
+            0.0985,
+            0.2
+          ],
+          [
+            0.1776,
+            0.45
+          ],
+          [
+            0.2968,
+            0.7
+          ],
+          [
+            0.4398,
+            1.0
+          ]
+        ]
+      }
     }
   },
   "fitted": {
@@ -261,6 +315,46 @@
             "found": 0.4319526627218935,
             "wrong": 0.02079002079002079,
             "limits_met": false
+          }
+        }
+      }
+    },
+    "6dc4be40432b1f9f165e893b3f3981bdd5571f092225330e9e983ac3663f4d69": {
+      "date": "2026-12-04",
+      "command": "scripts/diagnosis_eval.py fit --manifest ap-diag/ladder/manifest.jsonl --cache ap-diag/ladder/readings-v2-seed1.jsonl --model ap-diag/n-v2-seed1/localsr_diagnosis_v2_v2_seed1.onnx --sha256 6dc4be40432b1f9f165e893b3f3981bdd5571f092225330e9e983ac3663f4d69 --out ap-diag/n-v2-seed1/calibration-with-v2-seed1.json",
+      "model": "localsr_diagnosis_v2_v2_seed1.onnx",
+      "data": {
+        "manifest": "ap-diag/ladder/manifest.jsonl",
+        "manifest_sha256": "109f8942e7db71548faaada26fa4e0a7321d78692e43243c446cb798ddba88c2",
+        "manifest_name": "diagnosis synthetic ladder",
+        "split": "fit",
+        "pictures": 481
+      },
+      "on_fit_data": {
+        "level_error": {
+          "noise": {
+            "slight": 0.2931,
+            "clear": 0.2432,
+            "strong": 0.2453
+          },
+          "jpeg": {
+            "slight": 0.0915,
+            "clear": 0.0936,
+            "strong": 0.1476
+          }
+        },
+        "sure": {
+          "noise": {
+            "clean_false": 0.023255813953488372,
+            "found": 0.30597014925373134,
+            "wrong": 0.058212058212058215,
+            "limits_met": false
+          },
+          "jpeg": {
+            "clean_false": 0.0,
+            "found": 0.6390532544378699,
+            "wrong": 0.008316008316008316,
+            "limits_met": true
           }
         }
       }

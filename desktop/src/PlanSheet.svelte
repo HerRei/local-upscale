@@ -20,7 +20,10 @@
     type PlanStage,
   } from './lib/plan';
   import { slowMotionName } from './lib/planLine';
-  import { creativityLabel, creativityOf } from './lib/photoBundles';
+  import { formatBytes } from './lib/format';
+  import type { PickerOption } from './lib/modelPicker';
+  import { creativityLabel, creativityOf, photoModelUnavailable } from './lib/photoBundles';
+  import type { VideoUnavailable } from './lib/videoEngines';
   import {
     lowLightPercent,
     lowLightStrength,
@@ -67,6 +70,18 @@
   export let openLibrary: EnhancePanelActions['openLibrary'];
   export let moveFix: EnhancePanelActions['moveFix'];
   export let refreshCapabilities: EnhancePanelActions['refreshCapabilities'];
+  export let upscalerListed = false;
+  export let activeUpscaleModelValue = '';
+  export let activeUpscalePrimaryOptions: PickerOption[] = [];
+  export let activeUpscaleLegacyOptions: PickerOption[] = [];
+  export let videoBundleList: import('./lib/types').CatalogVideoModel[] = [];
+  export let videoAvailable: Record<string, VideoUnavailable | undefined> = {};
+  export let photoBundleList: import('./lib/types').CatalogVideoModel[] = [];
+  export let chosenPhotoModel: import('./lib/types').CatalogVideoModel | undefined = undefined;
+  export let upscalerTitle: string | undefined = undefined;
+  export let hasCustomModels = false;
+  export let onSelectUpscaleModel: ((event: Event) => void) | undefined = undefined;
+  export let onResetModels: (() => void) | undefined = undefined;
 
   $: reflectionSizes = dereflectModels(snapshot.edit);
   /** Reflections' note: its size and Labs, with the fit label when the size is heavy for this computer. */
@@ -102,6 +117,87 @@
   }
 </script>
 
+{#if upscalerListed && onSelectUpscaleModel}
+  <div class="sheet-model-head">
+    <span class="eyebrow">Upscale model</span>
+    {#if hasCustomModels && onResetModels}
+      <button
+        type="button"
+        class="link-button"
+        disabled={settingsLocked}
+        on:click={onResetModels}>Reset to Auto</button
+      >
+    {/if}
+  </div>
+  <div class="sheet-model-row">
+    <select
+      id="advanced-upscale-model"
+      class="sheet-model-select"
+      aria-label="Upscale model"
+      value={activeUpscaleModelValue}
+      title={upscalerTitle}
+      disabled={settingsLocked}
+      on:change={onSelectUpscaleModel}
+    >
+      {#if usingTemporalVideo}
+        {#each videoBundleList as bundle (bundle.model_id)}
+          {@const unavail = videoAvailable[bundle.model_id]}
+          <option value={bundle.model_id} disabled={Boolean(unavail)}>
+            {videoModelShortName(bundle)}{unavail
+              ? ` · ${unavail.tag}`
+              : bundle.installed
+                ? ' · Installed'
+                : ` · ${formatBytes(bundle.total_size_bytes)}`}
+          </option>
+        {/each}
+      {:else if chosenPhotoModel}
+        {#each photoBundleList as bundle (bundle.model_id)}
+          {@const unavail = photoModelUnavailable(
+            bundle,
+            snapshot.engine,
+            snapshot.capabilities,
+            settings.device_id,
+          )}
+          <option value={bundle.model_id} disabled={Boolean(unavail)}>
+            {videoModelShortName(bundle)}{unavail
+              ? ` · ${unavail.tag}`
+              : bundle.installed
+                ? ' · Installed'
+                : ` · ${formatBytes(bundle.total_size_bytes)}`}
+          </option>
+        {/each}
+      {:else}
+        {#each activeUpscalePrimaryOptions as option (option.modelId)}
+          {@const compactNotes = option.notes.map((note) => note.replace(/\s+download$/i, ''))}
+          {@const tags = [
+            ...option.presets.map((p) => (p === 'quick' ? 'Quick' : 'Best')),
+            ...compactNotes,
+          ]}
+          <option value={option.modelId} disabled={option.disabled}>
+            {option.name}{tags.length ? ` · ${tags.join(' · ')}` : ''}
+          </option>
+        {/each}
+        {#if activeUpscaleLegacyOptions.length > 0}
+          <optgroup label="Legacy">
+            {#each activeUpscaleLegacyOptions as option (option.modelId)}
+              <option value={option.modelId} disabled={option.disabled}>
+                {option.name} · Legacy
+              </option>
+            {/each}
+          </optgroup>
+        {/if}
+      {/if}
+      <option value="__library__">Choose others…</option>
+    </select>
+    <button
+      type="button"
+      class="button compact"
+      disabled={settingsLocked}
+      on:click={() => openFromSheet('primary')}>Library…</button
+    >
+  </div>
+  <hr class="sheet-sep" />
+{/if}
 <span class="eyebrow">Plan</span>
 <div
   class="plan"
@@ -220,8 +316,8 @@
             >{stepNames[index] ?? stage.label}<HelpTip
               label="Colour"
               text={settings.task === 'video'
-                ? "Adds colour to black-and-white videos. Colours are the model's guess and are carried between frames so they stay steady."
-                : "Adds colour to black-and-white photos. The colours are the model's guess. A photo that already has colour is recoloured too."}
+                ? "Adds colour to black-and-white videos. Colours are the model's guess and carry from frame to frame so they stay steady."
+                : "Adds colour to black-and-white photos, where colours are the model's guess. Colour photos get recoloured too."}
             /></span
           >{:else}{stepNames[index] ?? stage.label}{/if}</span
       >
@@ -271,6 +367,13 @@
                 >↑</button
               >{/if}
           </span>
+        {:else if stage.role === 'fix' && stage.fix}
+          <button
+            type="button"
+            class="link-button"
+            disabled={settingsLocked}
+            on:click={() => openFromSheet('fix', stage.fix)}>Change…</button
+          >
         {/if}
       </div>
       {#if tryOthers}<div class="plan-links">
@@ -285,7 +388,7 @@
               on:click={() => openFromSheet('try', stage.fix)}>Try others…</button
             ><HelpTip
               label="Try others"
-              text="Runs this photo once per model you pick, with the same settings. Each result is kept as its own file, and Showing in the preview lets you flip between them."
+              text="Runs this photo once for each model you pick with the same settings. Each result saves to its own file, and Showing lets you flip between them."
             /></span
           >
         </div>{/if}
@@ -322,3 +425,25 @@
   {refreshCapabilities}
   disabled={settingsLocked}
 />
+
+<style>
+  .sheet-model-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+  .sheet-model-head .eyebrow {
+    margin: 0;
+  }
+  .sheet-model-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .sheet-model-select {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+</style>

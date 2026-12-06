@@ -6,7 +6,7 @@ import {
   presetSlot,
   type PlanStage,
 } from './plan';
-import type { AppSnapshot, CatalogModel, FixKind, UiSettings } from './types';
+import type { AppSnapshot, CatalogModel, DeviceInfo, FixKind, UiSettings } from './types';
 
 type FixName = Exclude<FixKind, 'faces'>;
 
@@ -105,6 +105,7 @@ export function changedPicks(
   settings: PinSettings,
   plan: readonly PlanStage[],
   picks: SessionPicks,
+  device?: DeviceInfo,
 ): ChangedPick[] {
   const quality = settings.quality;
   if ((quality !== 'quick' && quality !== 'best') || !settings.task || settings.task === 'edit') {
@@ -117,7 +118,7 @@ export function changedPicks(
     if (stage.role !== 'fix' || !stage.fix || !stage.model) continue;
     const picked = picks.fixes[stage.fix];
     if (!picked || stage.model.model_id !== picked) continue;
-    const preset = chooseFixModel(snapshot, stage.fix, quality, settings.preset_pins);
+    const preset = chooseFixModel(snapshot, stage.fix, quality, settings.preset_pins, device);
     if (preset?.model_id !== picked) changed.push({ key: stage.fix, model: stage.model, preset });
   }
   const primary = plan.find((stage) => stage.role === 'primary');
@@ -129,6 +130,7 @@ export function changedPicks(
       settings.content,
       settings.preset_pins,
       effectiveVideoTask(settings),
+      device,
     );
     const model = byId(picks.upscaler);
     if (model && preset?.model_id !== picks.upscaler) {

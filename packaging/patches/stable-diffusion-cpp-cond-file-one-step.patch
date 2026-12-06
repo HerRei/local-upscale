@@ -1,4 +1,4 @@
-LocalSR's change to stable-diffusion.cpp 3f8527a46c54ecf4cb4ed6003da8e8982283c73c (MIT), applied by
+LocalSR's change to stable-diffusion.cpp f036d778c08c8dc7173adda072848cd89f22e47f (MIT), applied by
 scripts/build_edit_runtime.py to the Metal (macOS) and CPU/Vulkan (Linux) builds. It adds two sd-cli options
 for one-step predictors such as WindowSeat reflection removal, and changes nothing without them:
 
@@ -10,10 +10,10 @@ for one-step predictors such as WindowSeat reflection removal, and changes nothi
                     x - (x - denoised) / sigma, which for a flow model is x - v; img_gen only, not with --hires
 
 diff --git a/examples/common/common.cpp b/examples/common/common.cpp
-index dc15b4e..81b0c09 100644
+index 9d0bbdd..f07ec4b 100644
 --- a/examples/common/common.cpp
 +++ b/examples/common/common.cpp
-@@ -410,6 +410,13 @@ ArgOptions SDContextParams::get_options() {
+@@ -408,6 +408,13 @@ ArgOptions SDContextParams::get_options() {
           "path to the llm text encoder. For example: (qwenvl2.5 for qwen-image, mistral-small3.2 for flux2, ...)",
           0,
           &llm_path},
@@ -27,7 +27,7 @@ index dc15b4e..81b0c09 100644
          {"",
           "--tokenizer",
           "tokenizer.json path, or comma-separated main=FILE,clip-l=FILE,clip-g=FILE assignments; required for PiD and Lens",
-@@ -854,6 +861,11 @@ bool SDContextParams::validate(SDMode mode) {
+@@ -864,6 +871,11 @@ bool SDContextParams::validate(SDMode mode) {
          }
      }
  
@@ -36,18 +36,19 @@ index dc15b4e..81b0c09 100644
 +        return false;
 +    }
 +
-     if (str_to_vae_format(vae_format) == SD_VAE_FORMAT_COUNT) {
-         LOG_ERROR("error: vae_format must be 'auto', 'flux', 'sd3', 'flux2', or 'wan'");
+     if (!to_context_opt()) {
+         LOG_ERROR("%s", sd_get_last_error());
          return false;
-@@ -1029,6 +1041,7 @@ sd_ctx_params_t SDContextParams::to_sd_ctx_params_t(bool taesd_preview) {
-     sd_ctx_params.auto_fit                        = auto_fit;
-     sd_ctx_params.rpc_servers                     = rpc_servers.c_str();
-     sd_ctx_params.model_args                      = model_args.empty() ? nullptr : model_args.c_str();
-+    sd_ctx_params.condition_file                  = condition_file.empty() ? nullptr : condition_file.c_str();
-     return sd_ctx_params;
- }
- 
-@@ -1354,6 +1367,12 @@ ArgOptions SDGenerationParams::get_options() {
+@@ -1030,6 +1042,8 @@ SDOptPtr SDContextParams::to_context_opt() {
+         opt.set_string("photo_maker_path", photo_maker_path);
+     if (!pulid_weights_path.empty())
+         opt.set_string("pulid_weights_path", pulid_weights_path);
++    if (!condition_file.empty())
++        opt.set_string("condition_file", condition_file);
+     opt.set_string("tensor_type_rules", tensor_type_rules);
+     opt.set_int("n_threads", n_threads);
+     opt.set_int("conditioning_cache_size", conditioning_cache_size);
+@@ -1285,6 +1299,12 @@ ArgOptions SDGenerationParams::get_options() {
           "enable highres fix",
           true,
           &hires_enabled},
@@ -60,23 +61,32 @@ index dc15b4e..81b0c09 100644
      };
  
      auto on_seed_arg = [&](int argc, const char** argv, int index) {
-@@ -2512,6 +2531,11 @@ bool SDGenerationParams::validate(SDMode mode) {
-         LOG_ERROR("--image-preprocess requires img_gen or vid_gen mode");
-         return false;
+@@ -2523,6 +2543,11 @@ bool SDGenerationParams::validate(SDMode mode) {
+         }
      }
-+    if (sample_params.one_step && (mode != IMG_GEN || hires_enabled)) {
+ 
++    if (sample_params.one_step.value_or(false) && (mode != IMG_GEN || hires_enabled.value_or(false))) {
 +        LOG_ERROR("error: --one-step works in img_gen mode without --hires only");
 +        return false;
 +    }
 +
-     if (batch_count <= 0) {
-         LOG_ERROR("error: batch_count must be greater than 0");
-         return false;
+     if (mode == IMG_GEN || mode == VID_GEN) {
+         auto opt = mode == VID_GEN ? to_video_opt() : to_image_opt();
+         if (!opt) {
+@@ -2565,6 +2590,8 @@ static void set_sample_options(SDOptBuilder& opt, const std::string& prefix, con
+         opt.set_int("sample.shifted_timestep", params.shifted_timestep);
+         if (sigmas)
+             opt.set_floats((prefix + "sigmas").c_str(), sigmas->data(), sigmas->size());
++        if (params.one_step)
++            opt.set_bool("sample.one_step", params.one_step);
+     }
+     opt.set_int((prefix + "steps").c_str(), params.sample_steps);
+ }
 diff --git a/examples/common/common.h b/examples/common/common.h
-index d0d39b7..62919a8 100644
+index 2935955..9c43e75 100644
 --- a/examples/common/common.h
 +++ b/examples/common/common.h
-@@ -142,6 +142,7 @@ struct SDContextParams {
+@@ -150,6 +150,7 @@ struct SDContextParams {
      std::string embedding_dir;
      std::string photo_maker_path;
      std::string pulid_weights_path;
@@ -84,303 +94,419 @@ index d0d39b7..62919a8 100644
      sd_type_t wtype = SD_TYPE_COUNT;
      std::string tensor_type_rules;
      std::string lora_model_dir = ".";
-diff --git a/include/stable-diffusion.h b/include/stable-diffusion.h
-index 8e5577d..0c450e5 100644
---- a/include/stable-diffusion.h
-+++ b/include/stable-diffusion.h
-@@ -250,6 +250,7 @@ typedef struct {
-     const char* tokenizer;           // tokenizer.json path or main=FILE,clip-l=FILE,clip-g=FILE assignments; required for PiD and Lens
-     bool sage_attn;
-     int conditioning_cache_size;  // Maximum cached conditioning entries per context; 0 disables caching (default: 4)
-+    const char* condition_file;   // Optional precomputed prompt conditioning (SDCOND1 file) used instead of the text encoder, which is then not loaded
- } sd_ctx_params_t;
+diff --git a/examples/common/options.h b/examples/common/options.h
+index 3b86032..cd32f01 100644
+--- a/examples/common/options.h
++++ b/examples/common/options.h
+@@ -92,6 +92,7 @@ struct SDSampleParams {
+     std::optional<float> eta;
+     std::optional<int> shifted_timestep;
+     std::optional<float> flow_shift;
++    std::optional<bool> one_step;
+ };
  
- typedef struct {
-@@ -304,6 +305,7 @@ typedef struct {
-     int custom_sigmas_count;
-     float flow_shift;
-     const char* extra_sample_args;
-+    bool one_step;  // One model call at the first sigma on the init latent without noise, returning x - (x - denoised) / sigma
- } sd_sample_params_t;
+ struct SDCacheParams {
+diff --git a/src/api/generation_image.cpp b/src/api/generation_image.cpp
+index 8d2fa41..65833b3 100644
+--- a/src/api/generation_image.cpp
++++ b/src/api/generation_image.cpp
+@@ -55,6 +55,8 @@ namespace sd::api {
+     }
  
- typedef struct {
-diff --git a/src/model_manager.cpp b/src/model_manager.cpp
-index e719825..313444d 100644
---- a/src/model_manager.cpp
-+++ b/src/model_manager.cpp
-@@ -110,6 +110,10 @@ void ModelManager::set_common_ignore_tensors(std::set<std::string> ignore_tensor
-     common_ignore_tensors_ = std::move(ignore_tensors);
- }
- 
-+void ModelManager::set_ignored_components(std::set<ModelComponent> components) {
-+    ignored_components_ = std::move(components);
-+}
-+
- bool ModelManager::prepare_lora_sources(std::vector<LoraSpec>& loras) {
-     ModelLoader candidate = model_loader_;
-     std::vector<LoraSpec> resolved;
-@@ -741,6 +745,9 @@ void ModelManager::reset_lora_applied_params() {
- }
- 
- bool ModelManager::should_ignore(const TensorState& state) const {
-+    if (ignored_components_.count(state.component) != 0) {
-+        return true;
-+    }
-     for (const auto& ignore_prefix : common_ignore_tensors_) {
-         if (starts_with(state.name, ignore_prefix)) {
+     static bool prompt_has_vision(const GenerationTemplate& request) {
++        if (request.context.model.config.context.condition_file && *request.context.model.config.context.condition_file)
++            return false;
+         const auto* vision_path = request.context.model.config.context.llm_vision_path;
+         if (vision_path && *vision_path)
              return true;
-diff --git a/src/model_manager.h b/src/model_manager.h
-index 643fc07..7670fcf 100644
---- a/src/model_manager.h
-+++ b/src/model_manager.h
-@@ -103,6 +103,7 @@ private:
-     std::map<uintptr_t, std::function<bool()>> workspace_reclaimers_;
-     bool warned_split_lora_skip_ = false;
-     std::set<std::string> common_ignore_tensors_;
-+    std::set<ModelComponent> ignored_components_;
-     std::vector<LoraSpec> loras_;
-     std::set<ModelLoader::FileId> lora_sources_;
-     bool applying_loras_             = false;
-@@ -203,6 +204,8 @@ public:
-     void set_enable_mmap(bool enable_mmap) { enable_mmap_ = enable_mmap; }
-     void set_writable_mmap(bool writable_mmap) { writable_mmap_ = writable_mmap; }
-     void set_common_ignore_tensors(std::set<std::string> ignore_tensors);
-+    // Components whose tensors are neither validated nor loaded, such as a conditioner whose output comes from a file.
-+    void set_ignored_components(std::set<ModelComponent> components);
-     bool prepare_lora_sources(std::vector<LoraSpec>& loras);
-     bool set_loras(std::vector<LoraSpec> loras, SDVersion version);
-     void set_split_buffer_type(ggml_backend_t compute_backend, ggml_backend_buffer_type_t split_buft, const std::vector<std::pair<ggml_backend_t, size_t>>& device_limits);
-diff --git a/src/pipeline/diffusion_engine.cpp b/src/pipeline/diffusion_engine.cpp
-index 359b27b..e2488f8 100644
---- a/src/pipeline/diffusion_engine.cpp
-+++ b/src/pipeline/diffusion_engine.cpp
-@@ -3,7 +3,9 @@
+diff --git a/src/api/generation_program.cpp b/src/api/generation_program.cpp
+index 30cb658..0bd5015 100644
+--- a/src/api/generation_program.cpp
++++ b/src/api/generation_program.cpp
+@@ -1,10 +1,17 @@
+ #include "api/generation_program.h"
+ 
  #include <algorithm>
- #include <cinttypes>
++#include <cinttypes>
  #include <cmath>
 +#include <cstdio>
- #include <cstdlib>
 +#include <cstring>
- #include <list>
- #include <mutex>
- #include <set>
-@@ -922,6 +924,36 @@ bool StableDiffusionGGML::set_sage_attention_enabled(bool enabled) {
-     return true;
- }
++#include <vector>
  
-+// A conditioning file holds the magic "SDCOND1\0", int64 dim, int64 tokens, then tokens x dim little-endian
-+// float32 values, token-major: the text encoder's output for one prompt, read once in place of encoding it.
-+static bool read_condition_file(const char* path, sd::Tensor<float>* out) {
-+    FILE* file = std::fopen(path, "rb");
-+    if (file == nullptr) {
-+        LOG_ERROR("cannot open conditioning file '%s'", path);
-+        return false;
-+    }
-+    char magic[8]   = {};
-+    int64_t dims[2] = {0, 0};
-+    bool ok         = std::fread(magic, 1, sizeof(magic), file) == sizeof(magic) &&
-+              std::memcmp(magic, "SDCOND1", sizeof(magic)) == 0 &&
-+              std::fread(dims, sizeof(int64_t), 2, file) == 2 &&
-+              dims[0] > 0 && dims[0] <= 65536 && dims[1] > 0 && dims[1] <= 65536;
-+    std::vector<float> values;
-+    if (ok) {
-+        values.resize(static_cast<size_t>(dims[0] * dims[1]));
-+        ok = std::fread(values.data(), sizeof(float), values.size(), file) == values.size() &&
-+             std::fgetc(file) == EOF;
-+    }
-+    std::fclose(file);
-+    if (!ok) {
-+        LOG_ERROR("invalid conditioning file '%s'", path);
-+        return false;
-+    }
-+    *out = sd::Tensor<float>({dims[0], dims[1], 1}, std::move(values));
-+    LOG_INFO("conditioning from file '%s': %" PRId64 " tokens x %" PRId64, path, dims[1], dims[0]);
-+    return true;
-+}
-+
- bool StableDiffusionGGML::init(const sd_ctx_params_t* sd_ctx_params) {
- #ifdef SD_USE_UPSTREAM_GGML
-     LOG_WARN(
-@@ -943,6 +975,11 @@ bool StableDiffusionGGML::init(const sd_ctx_params_t* sd_ctx_params) {
-         return false;
-     }
-     conditioning_cache_->set_capacity(static_cast<size_t>(sd_ctx_params->conditioning_cache_size));
-+    file_condition = {};
-+    if (sd_ctx_params->condition_file != nullptr && sd_ctx_params->condition_file[0] != '\0' &&
-+        !read_condition_file(sd_ctx_params->condition_file, &file_condition)) {
-+        return false;
-+    }
-     auto configuration = std::make_unique<ModelConfig>(*sd_ctx_params);
-     n_threads          = sd_ctx_params->n_threads;
-     tensor_executor    = std::make_unique<sd::ParallelExecutor>(n_threads > 0 ? n_threads : sd_get_num_physical_cores());
-@@ -1266,6 +1303,9 @@ bool StableDiffusionGGML::validate_and_load_runners() {
-     }
- 
-     model_manager->set_common_ignore_tensors(ignore_tensors);
-+    // With a conditioning file the text encoder never runs, so its weights need not be given.
-+    model_manager->set_ignored_components(file_condition.empty() ? std::set<ModelComponent>{}
-+                                                                 : std::set<ModelComponent>{ModelComponent::Conditioner});
-     if (!model_manager->validate_registered_tensors()) {
-         LOG_ERROR("model metadata validation failed");
-         return false;
-@@ -1840,6 +1880,10 @@ bool StableDiffusionGGML::apply_loras(const sd_lora_t* loras, uint32_t lora_coun
- }
- 
- SDCondition StableDiffusionGGML::get_learned_condition(const ConditionerParams& params) {
-+    if (!file_condition.empty()) {
-+        LOG_ERROR("the text encoder is not loaded with a conditioning file; guidance needs --cfg-scale 1");
-+        return {};
-+    }
-     return conditioning_cache_->get(*cond_stage_model, n_threads, params);
- }
- 
-@@ -2273,7 +2317,8 @@ sd::Tensor<float> StableDiffusionGGML::sample(const std::shared_ptr<DiffusionMod
-                                               float frame_rate,
-                                               const sd_cache_params_t* cache_params,
-                                               bool preview_final_step,
--                                              const sd::Tensor<float>& video_positions) {
-+                                              const sd::Tensor<float>& video_positions,
-+                                              bool one_step) {
-     struct RunnerEndOnExit {
-         GGMLRunner* runner = nullptr;
-         ~RunnerEndOnExit() {
-@@ -2378,7 +2423,8 @@ sd::Tensor<float> StableDiffusionGGML::sample(const std::shared_ptr<DiffusionMod
-     const sd::Tensor<float>& sampling_init_latent = processed_init_latent.empty()
-                                                         ? init_latent
-                                                         : processed_init_latent;
--    sd::Tensor<float> x_t                         = !noise.empty()
-+    // One-step mode samples the clean init latent: no noise is added.
-+    sd::Tensor<float> x_t                         = !noise.empty() && !one_step
-                                                         ? denoiser->noise_scaling(sigmas[0], noise, sampling_init_latent)
-                                                         : sampling_init_latent;
-     sd::Tensor<float> denoised                    = x_t;
-@@ -2728,7 +2774,22 @@ sd::Tensor<float> StableDiffusionGGML::sample(const std::shared_ptr<DiffusionMod
-         return output;
++#include "api/tensor.h"
+ #include "conditioning/prompt_input.h"
++#include "core/file_access.h"
+ #include "core/image_geometry.h"
++#include "core/util.h"
+ #include "model/vae/geometry.hpp"
+ #include "name_conversion.h"
+ #include "runtime/guidance.h"
+@@ -159,9 +166,36 @@ namespace sd::api {
+         std::map<std::string, std::string> fields;
      };
  
--    auto x0_opt = sample_k_diffusion(method, denoise, x_t, sigmas, sampler_rng, eta, is_flow_denoiser, extra_sample_args, denoiser);
-+    sd::Tensor<float> x0_opt;
-+    if (one_step) {
-+        // One model call at sigmas[0]. For a flow model denoised = x - sigma * v, so this returns x - v:
-+        // the output of a one-step predictor such as WindowSeat, which is trained to take that step.
-+        if (sigmas.size() < 2 || !(sigmas[0] > 0.f)) {
-+            LOG_ERROR("one-step sampling needs a first sigma above 0");
-+        } else {
-+            LOG_INFO("one-step sampling at sigma %.6f", sigmas[0]);
-+            auto output = denoise(x_t, sigmas[0], 1);
-+            if (!output.pred.empty()) {
-+                x0_opt = x_t - (x_t - output.pred) * (1.0f / sigmas[0]);
-+            }
++    // A conditioning file holds the magic "SDCOND1\0", int64 dim, int64 tokens, then tokens x dim little-endian
++    // float32 values, token-major: the text encoder's output for one prompt, read once in place of encoding it.
++    static std::shared_ptr<sd_tensor_t> read_condition_file(const char* path) {
++        require_file_access(path, SD_DGL_FILE_READ_MODEL);
++        FILE* file = std::fopen(path, "rb");
++        if (file == nullptr)
++            throw dgl::Error(SD_STATUS_LOAD_FAILED, std::string("cannot open conditioning file '") + path + "'");
++        char magic[8]   = {};
++        int64_t dims[2] = {0, 0};
++        bool ok         = std::fread(magic, 1, sizeof(magic), file) == sizeof(magic) &&
++                  std::memcmp(magic, "SDCOND1", sizeof(magic)) == 0 &&
++                  std::fread(dims, sizeof(int64_t), 2, file) == 2 &&
++                  dims[0] > 0 && dims[0] <= 65536 && dims[1] > 0 && dims[1] <= 65536;
++        std::vector<float> values;
++        if (ok) {
++            values.resize(static_cast<size_t>(dims[0] * dims[1]));
++            ok = std::fread(values.data(), sizeof(float), values.size(), file) == values.size() &&
++                 std::fgetc(file) == EOF;
 +        }
-+    } else {
-+        x0_opt = sample_k_diffusion(method, denoise, x_t, sigmas, sampler_rng, eta, is_flow_denoiser, extra_sample_args, denoiser);
++        std::fclose(file);
++        if (!ok)
++            throw dgl::Error(SD_STATUS_LOAD_FAILED, std::string("invalid conditioning file '") + path + "'");
++        LOG_INFO("conditioning from file '%s': %" PRId64 " tokens x %" PRId64, path, dims[1], dims[0]);
++        return std::make_shared<sd_tensor_t>(sd::Tensor<float>({dims[0], dims[1], 1}, std::move(values)));
 +    }
-     if (x0_opt.empty()) {
-         LOG_ERROR("Diffusion model sampling failed");
-         if (control_net) {
-diff --git a/src/pipeline/diffusion_engine.h b/src/pipeline/diffusion_engine.h
-index d1a8866..105581a 100644
---- a/src/pipeline/diffusion_engine.h
-+++ b/src/pipeline/diffusion_engine.h
-@@ -63,6 +63,8 @@ public:
-     float active_flow_shift  = INFINITY;
- 
-     std::shared_ptr<Conditioner> cond_stage_model;
-+    // The prompt conditioning read from sd_ctx_params_t::condition_file; empty when the text encoder makes it.
-+    sd::Tensor<float> file_condition;
-     std::shared_ptr<FrozenCLIPVisionEmbedder> clip_vision;  // for svd or wan2.1 i2v
-     std::shared_ptr<DiffusionModelRunner> diffusion_model;
-     std::shared_ptr<DiffusionModelRunner> high_noise_diffusion_model;
-@@ -140,7 +142,8 @@ public:
-                                 &sd_ctx_params_t::pulid_weights_path, &sd_ctx_params_t::tensor_type_rules,
-                                 &sd_ctx_params_t::max_vram, &sd_ctx_params_t::backend,
-                                 &sd_ctx_params_t::params_backend, &sd_ctx_params_t::split_mode,
--                                &sd_ctx_params_t::rpc_servers, &sd_ctx_params_t::model_args}) {
-+                                &sd_ctx_params_t::rpc_servers, &sd_ctx_params_t::model_args,
-+                                &sd_ctx_params_t::condition_file}) {
-                 strings.emplace_back(SAFE_STR(initial.*member));
-                 params.*member = strings.back().c_str();
-             }
-@@ -452,7 +455,8 @@ public:
-                              float frame_rate,
-                              const sd_cache_params_t* cache_params,
-                              bool preview_final_step,
--                             const sd::Tensor<float>& video_positions = {});
-+                             const sd::Tensor<float>& video_positions = {},
-+                             bool one_step                            = false);
- 
-     int get_vae_scale_factor();
- 
-diff --git a/src/pipeline/image.cpp b/src/pipeline/image.cpp
-index d3d25c8..7fda110 100644
---- a/src/pipeline/image.cpp
-+++ b/src/pipeline/image.cpp
-@@ -443,7 +443,12 @@ namespace sd::pipeline {
-         sd->compute_ip_adapter_tokens(sd_img_gen_params->ip_adapter_image, sd_img_gen_params->ip_adapter_strength);
-         int64_t prepare_start_ms         = ggml_time_ms();
-         condition_params.zero_out_masked = false;
--        auto cond                        = sd->get_learned_condition(condition_params);
-+        SDCondition cond;
-+        if (sd->file_condition.empty()) {
-+            cond = sd->get_learned_condition(condition_params);
-+        } else {
-+            cond.c_crossattn = sd->file_condition;
++
+     static ComponentBindings component_bindings(const ContextConfig& settings, const ModelDefinition& definition) {
+-        const auto primary = text(settings.diffusion_model_path).empty() ? text(settings.model_path) : text(settings.diffusion_model_path);
+-        auto text_path     = text(settings.llm_path);
++        const bool has_cond_file = settings.condition_file && *settings.condition_file;
++        const auto primary       = text(settings.diffusion_model_path).empty() ? text(settings.model_path) : text(settings.diffusion_model_path);
++        auto text_path           = text(settings.llm_path);
+         if (text_path.empty())
+             text_path = text(settings.model_path);
+         if (text_path.empty())
+@@ -170,7 +204,7 @@ namespace sd::api {
+                     text_path = path;
+                     break;
+                 }
+-        if (text_path.empty())
++        if (text_path.empty() && !has_cond_file)
+             throw dgl::Error(SD_STATUS_INVALID_ARGUMENT, "a checkpoint or text encoder path is required");
+         const bool mandatory_tae = definition.version == VERSION_SDXS_512_DS || definition.version == VERSION_SDXS_09;
+         const bool tae           = settings.taesd_path && *settings.taesd_path && (!settings.tae_preview_only || mandatory_tae);
+@@ -191,11 +225,14 @@ namespace sd::api {
+             static const char* formats[]{"flux", "sd3", "flux2", "wan"};
+             vae_options["vae_format"] = formats[int(settings.vae_format)];
+         }
++        auto values = nlohmann::json{{"model_path", primary}, {"vae_path", vae_path}};
++        if (!has_cond_file)
++            values["text_path"] = text_path;
+         return {tae,
+-                {{"model_path", primary}, {"text_path", text_path}, {"vae_path", vae_path}},
++                std::move(values),
+                 {{"model_loader", sd_version_is_unet(definition.version) ? "load_unet" : "load_dit"},
+                  {"model_options", arguments(loader_options(settings, SDBackendModule::DIFFUSION, definition))},
+-                 {"text_options", arguments(text_options)},
++                 {"text_options", has_cond_file ? "" : arguments(text_options)},
+                  {"vae_loader", tae ? "load_tae" : "load_vae"},
+                  {"vae_options", arguments(vae_options)}}};
+     }
+@@ -204,6 +241,11 @@ namespace sd::api {
+         auto& model            = context.model;
+         const auto& definition = model.definition(context);
+         const auto& settings   = model.config.context;
++        const bool has_cond_file = settings.condition_file && *settings.condition_file;
++        if (has_cond_file && video)
++            throw dgl::Error(SD_STATUS_INVALID_ARGUMENT, "--cond-file works in img_gen mode only");
++        if (image.sample_params.one_step && (video || image.hires.enabled))
++            throw dgl::Error(SD_STATUS_INVALID_ARGUMENT, "--one-step works in img_gen mode without --hires only");
+         if (!supports_generation(definition, video != nullptr))
+             throw dgl::Error(SD_STATUS_UNSUPPORTED, "this model requires a video or dedicated DGL workflow");
+         const auto components = component_bindings(settings, definition);
+@@ -260,8 +302,12 @@ namespace sd::api {
+         auto sample_options = cache_options(explicit_options) + ", observer = preview(decoder = " + preview_decoder + arguments({{"circular_x", image.circular_x}, {"circular_y", image.circular_y}}) + ")";
+         if (image.sample_params.extra_sample_args && *image.sample_params.extra_sample_args)
+             sample_options += ", extra_args = " + literal(image.sample_params.extra_sample_args);
++        if (image.sample_params.one_step)
++            sample_options += ", one_step = true";
+         const auto to_vae            = sd_version_is_unet(definition.version) ? "unet_to_vae_latents" : "dit_to_vae_latents";
+         const auto patches           = lora_bindings(settings, definition.version, image.loras, image.lora_count);
++        if (has_cond_file && patches.text != "base_text")
++            throw dgl::Error(SD_STATUS_INVALID_ARGUMENT, "the text encoder is not loaded with a conditioning file; text-encoder LoRAs cannot be applied");
+         const auto apg               = sd::guidance::parse_adaptive_projected_guidance_args(image.sample_params.extra_sample_args);
+         const bool use_apg           = sd::guidance::is_adaptive_projected_guidance_enabled(apg);
+         const auto guidance_schedule = sd::guidance::parse_guidance_schedule(image.sample_params.extra_sample_args);
+@@ -314,6 +360,21 @@ namespace sd::api {
+         request.flags["encode_negative"] = image.sample_params.guidance.txt_cfg != 1.f || use_apg || request.flags.value("image_guidance", false) ||
+                                            method == EULER_CFG_PP_SAMPLE_METHOD || method == EULER_A_CFG_PP_SAMPLE_METHOD ||
+                                            std::any_of(guidance_schedule.begin(), guidance_schedule.end(), [](float scale) { return scale != 1.f; });
++        request.flags["condition_file"]  = has_cond_file;
++        request.flags["one_step"]        = image.sample_params.one_step;
++        if (has_cond_file) {
++            const auto& entry = fields.at("entry");
++            if (entry != "image" && entry != "image_edit" && entry != "image_inpaint")
++                throw dgl::Error(SD_STATUS_UNSUPPORTED, "--cond-file is not supported by this workflow");
++            if (request.flags.at("encode_negative").get<bool>() || request.flags.value("reference_image_guidance", false))
++                throw dgl::Error(SD_STATUS_INVALID_ARGUMENT, "the text encoder is not loaded with a conditioning file; guidance needs --cfg-scale 1");
++            program.inputs.emplace("file_crossattn", dgl::Value::object(read_condition_file(settings.condition_file)));
 +        }
-         if (cond.empty()) {
-             LOG_ERROR("failed to encode prompt");
-             return std::nullopt;
-@@ -893,7 +898,9 @@ namespace sd::pipeline {
-                                                0,
-                                                static_cast<float>(request.fps),
-                                                request.cache_params,
--                                               true);
-+                                               true,
-+                                               sd::Tensor<float>(),
-+                                               plan.one_step);
-             int64_t sampling_end  = ggml_time_ms();
-             if (!x_0.empty()) {
-                 LOG_INFO("sampling completed, taking %.2fs", (sampling_end - sampling_start) * 1.0f / 1000);
-diff --git a/src/pipeline/request.cpp b/src/pipeline/request.cpp
-index 075ae67..8165561 100644
---- a/src/pipeline/request.cpp
-+++ b/src/pipeline/request.cpp
-@@ -371,6 +371,7 @@ namespace sd::pipeline {
-                              const GenerationRequest* request,
-                              const sd_sample_params_t* sample_params) {
-         sample_method = resolve_sample_method(sd, sample_method);
-+        one_step      = sample_params->one_step;
++        if (image.sample_params.one_step) {
++            const auto& entry = fields.at("entry");
++            if (entry != "image" && entry != "image_edit" && entry != "image_inpaint")
++                throw dgl::Error(SD_STATUS_UNSUPPORTED, "--one-step is not supported by this workflow");
++        }
+         request.flags["shared_rng"]      = sampler_type == settings.rng_type;
+         if (sampler_type != settings.rng_type)
+             values["sampler_rng_type"] = sd_rng_type_name(sampler_type);
+diff --git a/src/api/options.cpp b/src/api/options.cpp
+index f056647..b593577 100644
+--- a/src/api/options.cpp
++++ b/src/api/options.cpp
+@@ -298,6 +298,7 @@ static void add_context_specs(std::vector<ParamSpec>& specs) {
+     ctx.string("clip_l_path", &sd::ContextConfig::clip_l_path);
+     ctx.string("clip_vision_path", &sd::ContextConfig::clip_vision_path);
+     ctx.integer("conditioning_cache_size", &sd::ContextConfig::conditioning_cache_size, 0, INT32_MAX);
++    ctx.string("condition_file", &sd::ContextConfig::condition_file);
+     ctx.string("control_net_path", &sd::ContextConfig::control_net_path);
+     ctx.string("max_ram", &sd::ContextConfig::max_ram);
+     ctx.boolean("diffusion_conv_direct", &sd::ContextConfig::diffusion_conv_direct);
+@@ -405,6 +406,7 @@ static void add_sampling_specs(std::vector<ParamSpec>& specs) {
+     sample.choice("sample.method", &sd::SampleConfig::sample_method, str_to_sample_method, SAMPLE_METHOD_COUNT, true);
+     sample.choice("sample.scheduler", &sd::SampleConfig::scheduler, str_to_scheduler, SCHEDULER_COUNT, true);
+     sample.array("sample.sigmas", &sd::SampleConfig::custom_sigmas, &sd::SampleConfig::custom_sigmas_count, valid_sigmas, "sigmas require at least two strictly decreasing nonnegative entries ending in zero, or an empty array");
++    sample.boolean("sample.one_step", &sd::SampleConfig::one_step);
+     sample.integer("sample.steps", &sd::SampleConfig::sample_steps, 1, INT32_MAX);
  
-         total_steps = sample_steps + std::max(0, high_noise_sample_steps);
+     guidance.number("sample.guidance.distilled_guidance", &sd::GuidanceConfig::distilled_guidance);
+diff --git a/src/api/templates/image.dgl b/src/api/templates/image.dgl
+index 75e0745..a4c2153 100644
+--- a/src/api/templates/image.dgl
++++ b/src/api/templates/image.dgl
+@@ -8,11 +8,15 @@ var {
  
-diff --git a/src/pipeline/request.h b/src/pipeline/request.h
-index fac4aba..58f56c1 100644
---- a/src/pipeline/request.h
-+++ b/src/pipeline/request.h
-@@ -82,6 +82,7 @@ namespace sd::pipeline {
-         int high_noise_sample_steps                   = 0;
-         int total_steps                               = 0;
-         float moe_boundary                            = 0.f;
-+        bool one_step                                 = false;
-         std::vector<float> sigmas;
+ fn main({{inputs}}) {
+     base_model = {{model_loader}}(model_path{{model_options}})
++{% if not flags.condition_file %}
+     base_text = load_text_encoder(text_path{{text_options}})
++{% endif %}
+     vae = {{vae_loader}}(vae_path{{vae_options}})
+ {{loras}}
+     model = {{patched_model}}
++{% if not flags.condition_file %}
+     text = {{patched_text}}
++{% endif %}
+     encode_rng = make_rng(rng_type, seed = seed)
+ {% if flags.has_init %}
+     source = fit_canvas(input_image, width, height, mode = "nearest")
+@@ -36,7 +40,11 @@ fn main({{inputs}}) {
+ {% if flags.separate_negative_model %}
+     negative_model = load_dit(negative_model_path{{model_options}})
+ {% endif %}
++{% if flags.condition_file %}
++    positive_text = {crossattn = file_crossattn}
++{% else %}
+     positive_text = encode_prompt(text, prompt, width = width, height = height{{prompt_options}})
++{% endif %}
+ {% if flags.minit2i %}
+     negative_text = zero_out(positive_text, fields = ["vector"])
+ {% elif flags.ming %}
+@@ -76,7 +84,9 @@ fn main({{inputs}}) {
+ {% else %}
+     sampler_rng = make_rng(sampler_rng_type, seed = seed)
+ {% endif %}
+-{% if flags.hidream_o1 %}
++{% if flags.one_step %}
++    start = base
++{% elif flags.hidream_o1 %}
+     start = add_noise(guided, base, tensor::mul(tensor::randn_like(base, rng = rng), eta), sigma = sigmas[0])
+ {% else %}
+     start = add_noise(guided, base, tensor::randn_like(base, rng = rng), sigma = sigmas[0])
+diff --git a/src/api/templates/image_edit.dgl b/src/api/templates/image_edit.dgl
+index 6cd8c83..dad3562 100644
+--- a/src/api/templates/image_edit.dgl
++++ b/src/api/templates/image_edit.dgl
+@@ -8,11 +8,15 @@ var {
  
-         SamplePlan(StableDiffusionGGML* sd,
-diff --git a/src/stable-diffusion.cpp b/src/stable-diffusion.cpp
-index b13c055..971f777 100644
---- a/src/stable-diffusion.cpp
-+++ b/src/stable-diffusion.cpp
-@@ -349,6 +349,7 @@ void sd_ctx_params_init(sd_ctx_params_t* sd_ctx_params) {
-     sd_ctx_params->rpc_servers               = nullptr;
-     sd_ctx_params->model_args                = nullptr;
-     sd_ctx_params->pulid_weights_path        = nullptr;
-+    sd_ctx_params->condition_file            = nullptr;
- }
+ fn main({{inputs}}) {
+     base_model = {{model_loader}}(model_path{{model_options}})
++{% if not flags.condition_file %}
+     base_text = load_text_encoder(text_path{{text_options}})
++{% endif %}
+     vae = {{vae_loader}}(vae_path{{vae_options}})
+ {{loras}}
+     model = {{patched_model}}
++{% if not flags.condition_file %}
+     text = {{patched_text}}
++{% endif %}
+     encode_rng = make_rng(rng_type, seed = seed)
+ {% if flags.has_init %}
+     source = fit_canvas(input_image, width, height, mode = "nearest")
+@@ -51,7 +55,11 @@ fn main({{inputs}}) {
+ {% if flags.separate_negative_model %}
+     negative_model = load_dit(negative_model_path{{model_options}})
+ {% endif %}
++{% if flags.condition_file %}
++    positive_text = {crossattn = file_crossattn}
++{% else %}
+     positive_text = encode_prompt(text, prompt, width = width, height = height{{prompt_options}})
++{% endif %}
+ {% if flags.minit2i %}
+     negative_text = zero_out(positive_text, fields = ["vector"])
+ {% elif flags.ming %}
+@@ -91,7 +99,9 @@ fn main({{inputs}}) {
+ {% else %}
+     sampler_rng = make_rng(sampler_rng_type, seed = seed)
+ {% endif %}
+-{% if flags.hidream_o1 %}
++{% if flags.one_step %}
++    start = base
++{% elif flags.hidream_o1 %}
+     start = add_noise(guided, base, tensor::mul(tensor::randn_like(base, rng = rng), eta), sigma = sigmas[0])
+ {% else %}
+     start = add_noise(guided, base, tensor::randn_like(base, rng = rng), sigma = sigmas[0])
+diff --git a/src/api/templates/image_inpaint.dgl b/src/api/templates/image_inpaint.dgl
+index 536e820..7bf4c9f 100644
+--- a/src/api/templates/image_inpaint.dgl
++++ b/src/api/templates/image_inpaint.dgl
+@@ -8,11 +8,15 @@ var {
  
- char* sd_ctx_params_to_str(const sd_ctx_params_t* sd_ctx_params) {
-@@ -461,6 +462,7 @@ void sd_sample_params_init(sd_sample_params_t* sample_params) {
-     sample_params->custom_sigmas_count         = 0;
-     sample_params->flow_shift                  = INFINITY;
-     sample_params->extra_sample_args           = nullptr;
-+    sample_params->one_step                    = false;
- }
+ fn main({{inputs}}) {
+     base_model = {{model_loader}}(model_path{{model_options}})
++{% if not flags.condition_file %}
+     base_text = load_text_encoder(text_path{{text_options}})
++{% endif %}
+     vae = {{vae_loader}}(vae_path{{vae_options}})
+ {{loras}}
+     model = {{patched_model}}
++{% if not flags.condition_file %}
+     text = {{patched_text}}
++{% endif %}
+     encode_rng = make_rng(rng_type, seed = seed)
+ {% if flags.has_init %}
+     source = fit_canvas(input_image, width, height, mode = "nearest")
+@@ -93,7 +97,11 @@ fn main({{inputs}}) {
+ {% if flags.separate_negative_model %}
+     negative_model = load_dit(negative_model_path{{model_options}})
+ {% endif %}
++{% if flags.condition_file %}
++    positive_text = {crossattn = file_crossattn}
++{% else %}
+     positive_text = encode_prompt(text, prompt, width = width, height = height{{prompt_options}})
++{% endif %}
+ {% if flags.minit2i %}
+     negative_text = zero_out(positive_text, fields = ["vector"])
+ {% elif flags.ming %}
+@@ -133,7 +141,9 @@ fn main({{inputs}}) {
+ {% else %}
+     sampler_rng = make_rng(sampler_rng_type, seed = seed)
+ {% endif %}
+-{% if flags.hidream_o1 %}
++{% if flags.one_step %}
++    start = base
++{% elif flags.hidream_o1 %}
+     start = add_noise(guided, base, tensor::mul(tensor::randn_like(base, rng = rng), eta), sigma = sigmas[0])
+ {% else %}
+     start = add_noise(guided, base, tensor::randn_like(base, rng = rng), sigma = sigmas[0])
+diff --git a/src/config.cpp b/src/config.cpp
+index a7f3add..fae6f43 100644
+--- a/src/config.cpp
++++ b/src/config.cpp
+@@ -16,6 +16,7 @@ namespace sd {
+         custom_sigmas_count         = 0;
+         flow_shift                  = INFINITY;
+         extra_sample_args           = nullptr;
++        one_step                    = false;
+     }
  
- char* sd_sample_params_to_str(const sd_sample_params_t* sample_params) {
+     CacheConfig::CacheConfig() {
+@@ -72,6 +73,7 @@ namespace sd {
+         auto_fit                  = true;
+         rpc_servers               = nullptr;
+         model_args                = nullptr;
++        condition_file            = nullptr;
+     }
+ 
+     ImageConfig::ImageConfig() {
+diff --git a/src/config.h b/src/config.h
+index d0acd93..2d48550 100644
+--- a/src/config.h
++++ b/src/config.h
+@@ -36,6 +36,7 @@ namespace sd {
+         int custom_sigmas_count;
+         float flow_shift;
+         const char* extra_sample_args;
++        bool one_step{};
+ 
+         SampleConfig();
+     };
+@@ -124,6 +125,7 @@ namespace sd {
+         int conditioning_cache_size{};   // Maximum cached conditioning entries per context; 0 disables caching (default: 4)
+         const char* flash_attn_mode{};   // on/off/auto or module assignments (e.g. "auto,te=off"); NULL/empty honors legacy flags.
+         const char* conv_direct_mode{};  // on/off/auto or diffusion/vae/controlnet assignments; NULL/empty honors legacy flags.
++        const char* condition_file{};    // Optional precomputed prompt conditioning (SDCOND1 file) used instead of the text encoder, which is then not loaded
+ 
+         ContextConfig();
+     };
+diff --git a/src/dgl/bindings/arguments.cpp b/src/dgl/bindings/arguments.cpp
+index 5908d0b..3be2571 100644
+--- a/src/dgl/bindings/arguments.cpp
++++ b/src/dgl/bindings/arguments.cpp
+@@ -85,6 +85,8 @@ namespace sd::dgl {
+         }
+         options.mask_input = get_bool(args, "mask_input");
+         options.extra_args = get_string(args, "extra_args");
++        if (args.count("one_step"))
++            options.one_step = get_bool(args, "one_step");
+         if (args.count("finish"))
+             options.finish = get_bool(args, "finish");
+         if (args.count("cache"))
+diff --git a/src/dgl/bindings/registration.cpp b/src/dgl/bindings/registration.cpp
+index f21c4f1..ec4f449 100644
+--- a/src/dgl/bindings/registration.cpp
++++ b/src/dgl/bindings/registration.cpp
+@@ -648,6 +648,7 @@ namespace sd::dgl {
+             required("rng", Kind::Rng), choice("method", std::move(sample_methods), "euler"), number("eta", 0, 100, 1),
+             optional("base", Kind::Tensor), optional("denoise_mask", Kind::Tensor), optional("mask_input", Kind::Boolean, false),
+             optional("extra_args", Kind::String, ""),
++            optional("one_step", Kind::Boolean, false),
+             optional("finish", Kind::Boolean),
+             optional("cache", Kind::Dict), optional("observer", Kind::SamplingObserver)};
+         registry["sample"]          = make_operation(sampling_arguments, {Kind::Tensor}, sample_tensor);
+diff --git a/src/dgl/ops/sampling.cpp b/src/dgl/ops/sampling.cpp
+index f040539..d1db668 100644
+--- a/src/dgl/ops/sampling.cpp
++++ b/src/dgl/ops/sampling.cpp
+@@ -48,9 +48,23 @@ namespace sd::dgl::ops {
+         PredictionExecution execution(predictor, sigmas, {options.cache ? &*options.cache : nullptr, need_unconditional, false, options.batched_cfg});
+         const auto& parameterization = execution.parameterization();
+         SamplingSolver solver;
+-        solver.execute = [&](const Tensor<float>& start, const SamplePrediction& evaluate) {
+-            return sample_k_diffusion(method, evaluate, start, sigmas, rng, options.eta, parameterization.is_flow(), options.extra_args.c_str());
+-        };
++        if (options.one_step) {
++            // One model call at sigmas[0]. For a flow model denoised = x - sigma * v, so this returns x - v:
++            // the output of a one-step predictor such as WindowSeat, which is trained to take that step.
++            if (sigmas.size() < 2 || !(sigmas[0] > 0.f))
++                throw std::runtime_error("one-step sampling needs a first sigma above 0");
++            solver.execute = [&](const Tensor<float>& start, const SamplePrediction& evaluate) -> Tensor<float> {
++                LOG_INFO("one-step sampling at sigma %.6f", sigmas[0]);
++                auto output = evaluate(start, sigmas[0], 1);
++                if (output.pred.empty())
++                    return {};
++                return start - (start - output.pred) * (1.0f / sigmas[0]);
++            };
++        } else {
++            solver.execute = [&](const Tensor<float>& start, const SamplePrediction& evaluate) {
++                return sample_k_diffusion(method, evaluate, start, sigmas, rng, options.eta, parameterization.is_flow(), options.extra_args.c_str());
++            };
++        }
+         return run_sample(input, sigmas, execution, solver, options, events);
+     }
+ 
+diff --git a/src/dgl/ops/sampling.h b/src/dgl/ops/sampling.h
+index 9cf837d..cc81284 100644
+--- a/src/dgl/ops/sampling.h
++++ b/src/dgl/ops/sampling.h
+@@ -34,6 +34,7 @@ namespace sd::dgl {
+             std::optional<CacheConfig> cache;
+             std::shared_ptr<SamplingObserver> observer;
+             bool batched_cfg = true;
++            bool one_step    = false;
+         };
+ 
+         using SamplePrediction = std::function<sd::guidance::GuiderOutput(const Tensor<float>&, float, int)>;

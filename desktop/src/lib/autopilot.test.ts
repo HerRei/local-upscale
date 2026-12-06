@@ -195,7 +195,7 @@ describe('Found and Suggested (4.1)', () => {
       context(),
     )!.found.tip;
     expect(tip).toBe(
-      'Suggestions were measured for one photo at a time, with Content on Photo, Quality on Quick or Best, at Same size, 2× and 4×, and with the upscaler the Quality picks.',
+      'Suggestions are calibrated on single photos with Content on Photo, Preset on Quick or Best, and Size on Same, 2×, or 4×.',
     );
   });
 
@@ -604,5 +604,269 @@ describe('suggestion preview comparison (W3.8)', () => {
         throw new Error('The settings file is locked.');
       }, 'p1'),
     ).toEqual({ ok: false, refused: false, message: 'The settings file is locked.' });
+  });
+});
+
+describe('full 0.7.0 multi-field recipes (photo and video)', () => {
+  const names: Record<string, string> = {
+    nafnet_sidd_width64: 'NAFNet SIDD Width64',
+    fbcnn_color: 'FBCNN Color',
+    localsr_film_m_x4_v1: 'LocalSR Film M',
+    localsr_illus_m_x4_v1: 'LocalSR Illustration M',
+    localsr_old_video_m_x4_v1: 'LocalSR Old Video M',
+  };
+  const recipeContext = (fields: Partial<SuggestionContext> = {}): SuggestionContext =>
+    context({
+      modelName: (id) => names[id] ?? id,
+      ...fields,
+    });
+
+  it('guesses Film still, reports face count, chooses 2x scale, and keeps film grain', () => {
+    const view = suggestionView(
+      plan({
+        findings: [
+          {
+            defect: 'content',
+            level: 'strong',
+            severity: 0.85,
+            sure: true,
+            evidence: { kind: 'film', monochrome: false },
+          },
+          {
+            defect: 'upscale',
+            level: 'clear',
+            severity: 0.5,
+            sure: true,
+            evidence: { scale: 2, reason: 'sd', already_upscaled: false },
+          },
+          {
+            defect: 'faces',
+            level: 'clear',
+            severity: 0.65,
+            sure: true,
+            evidence: { count: 1, min_face_px: 88, needs_restore: true },
+          },
+          noise('strong'),
+        ],
+        change: {
+          fix: '',
+          model_id: '',
+          strength: 0,
+          content: 'film',
+          output_scale: 2,
+          upscaler_model_id: 'localsr_film_m_x4_v1',
+          fixes: [],
+          steps: [{ step: 'faces', model_id: 'localsr_faces_x1', params: { strength: 0.7 } }],
+        },
+        reason: { code: 'recipe', args: { content: 'film', scale: 2 } },
+        notes: [{ code: 'film_grain_kept', args: {} }],
+      }),
+      recipeContext(),
+    )!;
+    expect(view.found.text).toBe('Film still · 1 face (small) · Film grain (kept)');
+    expect(view.found.tip).toContain(
+      'Film grain was kept instead of smoothed out as digital noise.',
+    );
+    expect(view.found.tip).toContain('1 face detected (smallest 88 px)');
+    expect(view.suggested).toMatchObject({
+      change: 'Content: Film still · Size: 2× · LocalSR Film M · Tick Faces · Medium',
+      use: true,
+      undo: false,
+    });
+  });
+
+  it('detects already-upscaled photos with no faces and recommends Same size', () => {
+    const view = suggestionView(
+      plan({
+        findings: [
+          {
+            defect: 'content',
+            level: 'strong',
+            severity: 0.9,
+            sure: true,
+            evidence: { kind: 'photo', monochrome: true, tone: 'bw' },
+          },
+          {
+            defect: 'upscale',
+            level: 'none',
+            severity: 0.0,
+            sure: true,
+            evidence: { scale: 1, reason: 'already_upscaled', already_upscaled: true },
+          },
+          {
+            defect: 'faces',
+            level: 'none',
+            severity: 0.0,
+            sure: true,
+            evidence: { count: 0 },
+          },
+          noise('strong'),
+        ],
+        change: {
+          fix: 'noise',
+          model_id: 'nafnet_sidd_width64',
+          strength: 1,
+          output_scale: 1,
+          fixes: [{ fix: 'noise', model_id: 'nafnet_sidd_width64', strength: 1 }],
+          steps: [],
+        },
+        reason: { code: 'recipe', args: { content: 'photo', scale: 1 } },
+        notes: [{ code: 'colour_offer', args: {} }],
+      }),
+      recipeContext(),
+    )!;
+    expect(view.found.text).toBe('Photo (B&W) · No faces · Already upscaled · Strong noise');
+    expect(view.found.tip).toContain(
+      'already enlarged, so Same size avoids sharpening artefacts twice',
+    );
+    expect(view.found.tip).toContain(
+      'Black-and-white input: tick Colour if you want colourisation.',
+    );
+    expect(view.suggested).toMatchObject({
+      change: 'Size: Same · Tick Noise · NAFNet SIDD Width64 · Full',
+      use: true,
+    });
+  });
+
+  it('says clearly when a checked video or photo has no issues to fix and explains Video AI mode', () => {
+    const cleanVideo = suggestionView(
+      plan({
+        state: 'none',
+        change: undefined,
+        findings: [
+          {
+            defect: 'content',
+            level: 'none',
+            severity: 0,
+            sure: true,
+            evidence: { kind: 'photo', monochrome: false, media: 'video' },
+          },
+          {
+            defect: 'upscale',
+            level: 'none',
+            severity: 0,
+            sure: true,
+            evidence: { scale: 1, reason: 'already_upscaled', already_upscaled: true },
+          },
+          {
+            defect: 'faces',
+            level: 'none',
+            severity: 0,
+            sure: true,
+            evidence: { count: 0 },
+          },
+        ],
+        reason: { code: 'no_confident_finding', args: {} },
+      }),
+      recipeContext({ isVideo: true }),
+    )!;
+    expect(cleanVideo.found.text).toBe('Video · No faces · Already upscaled');
+    expect(cleanVideo.suggested).toEqual({
+      text: 'No issues found in this video. No cleanup fixes needed.',
+      undo: false,
+    });
+
+    const videoAiNotOffered = suggestionView(
+      plan({
+        check: 'not_offered',
+        state: 'none',
+        reason: { code: 'main_model', args: { model_id: 'flashvsr_v11' } },
+      }),
+      recipeContext({
+        isVideo: true,
+        modelName: (id) => (id === 'flashvsr_v11' ? 'FlashVSR v1.1' : id),
+      }),
+    )!;
+    expect(videoAiNotOffered.found.text).toBe(
+      'Not offered: switch Method to Per frame to inspect (FlashVSR v1.1 runs its own full-clip pipeline)',
+    );
+  });
+
+  it('uses video wording and describes Old video scan, flicker, and camera shake', () => {
+    const notChecked = suggestionView(
+      plan({ check: 'not_checked', state: 'none' }),
+      recipeContext({ isVideo: true }),
+    )!;
+    expect(notChecked.found.action).toEqual({ kind: 'check', label: 'Check this video' });
+
+    const checking = suggestionView(
+      plan({ check: 'checking', state: 'none' }),
+      recipeContext({ isVideo: true }),
+    )!;
+    expect(checking.found.text).toBe('Checking this video…');
+
+    const checked = suggestionView(
+      plan({
+        findings: [
+          {
+            defect: 'content',
+            level: 'strong',
+            severity: 0.88,
+            sure: true,
+            evidence: { kind: 'old_video', subkind: 'interlaced' },
+          },
+          {
+            defect: 'upscale',
+            level: 'clear',
+            severity: 0.5,
+            sure: true,
+            evidence: { scale: 2, reason: 'sd', already_upscaled: false },
+          },
+          {
+            defect: 'faces',
+            level: 'clear',
+            severity: 0.6,
+            sure: true,
+            evidence: { count: 2, min_face_px: 72, needs_restore: true },
+          },
+          {
+            defect: 'scan',
+            level: 'strong',
+            severity: 0.9,
+            sure: true,
+            evidence: { mode: 'interlaced', parity: 'tff' },
+          },
+          {
+            defect: 'flicker',
+            level: 'clear',
+            severity: 0.62,
+            sure: true,
+            evidence: {},
+          },
+          {
+            defect: 'shake',
+            level: 'clear',
+            severity: 0.58,
+            sure: true,
+            evidence: {},
+          },
+        ],
+        change: {
+          fix: '',
+          model_id: '',
+          strength: 0,
+          content: 'old_video',
+          output_scale: 2,
+          upscaler_model_id: 'localsr_old_video_m_x4_v1',
+          fixes: [],
+          steps: [
+            { step: 'faces', model_id: 'localsr_faces_x1', params: { strength: 0.7 } },
+            { step: 'deinterlace', params: { mode: 'frame', parity: 'tff' } },
+            { step: 'stabilise', params: { smoothing: 'medium' } },
+          ],
+          video_deflicker: true,
+        },
+        reason: { code: 'recipe', args: { content: 'old_video', scale: 2 } },
+      }),
+      recipeContext({ isVideo: true }),
+    )!;
+    expect(checked.found.text).toBe(
+      'Old video (interlaced) · 2 faces (small) · Interlaced fields · Brightness flicker · Camera shake',
+    );
+    expect(checked.suggested).toMatchObject({
+      change:
+        'Content: Old video · Size: 2× · LocalSR Old Video M · Tick Faces · Medium · Scan: Deinterlace · Tick Stabilise (medium) · Tick De-flicker',
+      use: true,
+    });
   });
 });

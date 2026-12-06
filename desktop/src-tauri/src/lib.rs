@@ -29,7 +29,9 @@ mod integrations;
 mod job_plan;
 mod launch;
 pub mod macos_bundle_installer;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "macos", test))]
+mod macos_window;
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 mod media_server;
 mod model_speeds;
 mod model_storage;
@@ -231,6 +233,8 @@ pub fn run() {
     if let Ok(executable) = env::current_exe() {
         engine_payload::recover_beside(&executable);
     }
+    #[cfg(target_os = "macos")]
+    macos_window::disable_state_restoration("com.localsr.desktop.next");
 
     let application = match build_application(initial_args, cwd, parsed.smoke_test, token_problem) {
         Ok(application) => application,
@@ -253,7 +257,7 @@ pub fn run() {
             {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             if let Ok(mut server) = state.media_server.lock() {
                 server.take();
             };
@@ -338,7 +342,7 @@ fn build_application(
     token_problem: Option<String>,
 ) -> tauri::Result<tauri::App> {
     let context = app_context();
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         // This plugin must be registered first. A second file-manager launch
         // is folded into the existing queue instead of starting a competing
         // worker and SQLite connection.
@@ -350,10 +354,20 @@ fn build_application(
         .on_window_event(|window, event| {
             grant_dropped_window_paths(window.app_handle(), event);
             hide_instead_of_close(window, event);
+            #[cfg(target_os = "macos")]
+            if matches!(event, tauri::WindowEvent::Focused(true)) && window.label() == "main" {
+                macos_window::recover_or_repaint_main_webview(window.app_handle());
+            }
         })
         .on_webview_event(|webview, event| {
             grant_dropped_webview_paths(webview.app_handle(), event);
-        })
+        });
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(|webview| {
+        eprintln!("LocalSR webview content process terminated; reloading");
+        let _ = webview.reload();
+    });
+    builder
         .setup(move |app| {
             let state = Arc::new(AppState::new()?);
             if let Err(error) = cache_cleanup::cleanup_at_start(&state) {
@@ -404,6 +418,8 @@ fn build_application(
             let pins = lock(&state.settings)?.recipe_pins.clone();
             native_menu::install(app, &lock(&state.recipes)?, &pins)?;
             tray::install(app.handle());
+            #[cfg(target_os = "macos")]
+            macos_window::configure_main_window(app.handle());
             fit_main_window(app.handle());
             let startup_state = state.clone();
             let startup_app = app.handle().clone();
@@ -501,6 +517,8 @@ fn build_application(
             commands::start_edit,
             commands::start_benchmark,
             commands::export_benchmark,
+            commands::fetch_benchmark_leaderboard,
+            commands::submit_benchmark_leaderboard,
             commands::prepare_video_comparison,
             commands::prepare_compare_video,
             commands::cancel_video_comparison,
@@ -789,6 +807,8 @@ pub(crate) fn focus_main_window(app: &tauri::AppHandle) {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
+    #[cfg(target_os = "macos")]
+    macos_window::recover_or_repaint_main_webview(app);
 }
 
 fn start_smoke_monitor(app: tauri::AppHandle, state: Arc<AppState>) {

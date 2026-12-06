@@ -40,6 +40,7 @@ export interface FixRow {
   source: 'fix_stage' | 'setting' | 'step_stage';
   label: string;
   title: string;
+  tip?: string;
   tag: '' | 'Labs';
   common: boolean;
   /** The row's value is this choice; its popover shows it as segments. */
@@ -358,7 +359,7 @@ export const REMOVE_METHODS: readonly { value: RemoveMethod; label: string; titl
   {
     value: 'generative',
     label: 'Generative',
-    title: 'A large model redraws the place. Slow; the result can differ each time.',
+    title: 'A large model redraws the place. Slow, and the result can differ each time.',
   },
 ];
 
@@ -417,6 +418,7 @@ const COMMON_ROWS = new Set<string>([
 interface RowCopy {
   label: string;
   title: string;
+  tip: string;
 }
 
 function copyForRow(step: StepDefinition, media: 'image' | 'video', modelled: boolean): RowCopy {
@@ -425,38 +427,48 @@ function copyForRow(step: StepDefinition, media: 'image' | 'video', modelled: bo
       return {
         label: 'Blur',
         title: 'Reduces blur from motion or missed focus.',
+        tip: 'Sharpens motion blur or slightly missed focus at the original size before enlarging, where heavy camera shake softens only partly.',
       };
     case 'jpeg':
       return media === 'video'
         ? {
             label: 'Compression',
             title: 'Removes blocks and ringing left by video compression.',
+            tip: 'Cleans blockiness and edge ringing from heavy video compression at the original size before enlarging, and Light or Medium keeps more fine texture.',
           }
         : {
             label: 'JPEG artifacts',
             title: 'Removes blocks and ringing left by JPEG compression.',
+            tip: 'Cleans 8×8 blocks and edge ringing from JPEG compression at the original size before enlarging, and Light or Medium keeps more fine texture.',
           };
     case 'noise':
       return {
         label: 'Noise',
         title: 'Removes grain and sensor noise.',
+        tip: 'Removes sensor noise and grain at the original size before enlarging, where Light and Medium mix back part of the original texture.',
       };
     case 'colour':
       return {
         label: 'Colour',
         title: `Adds colour to black-and-white ${media === 'video' ? 'videos' : 'photos'}`,
+        tip:
+          media === 'video'
+            ? "Adds colour to black-and-white videos, where the colours are the model's guess and carry from frame to frame so they stay steady."
+            : "Adds colour to black-and-white photos, where the colours are the model's guess and colour photos get recoloured too.",
       };
     case 'stabilise':
       return {
         label: 'Stabilise',
         title:
           'Steadies shaky handheld video. The picture is enlarged a little so its moving edges stay out of view.',
+        tip: 'Steadies shaky handheld video and crops the moving edges out slightly so the frame stays full. Rolling-shutter wobble stays.',
       };
     case 'remove':
       return {
         label: 'Remove objects',
         title:
           'Takes out what you paint over, such as a person, a sign or a cable, and fills the place from its surroundings.',
+        tip: 'Removes people, cables, or signs that you paint over and fills the gap from the surroundings, where large objects over detailed backgrounds can look invented.',
       };
     case 'repair':
       return {
@@ -465,33 +477,40 @@ function copyForRow(step: StepDefinition, media: 'image' | 'video', modelled: bo
         title: modelled
           ? 'Repairs marks that you paint over: dust, scratches, spots, stains.'
           : 'Repairs small marks that you paint over: dust, scratches, spots.',
+        tip: modelled
+          ? 'Fills dust, scratches, spots, and stains that you paint over, or marks found with Find marks. Keep the brush close.'
+          : 'Fills small dust specks, scratches, and spots that you paint over from the pixels right beside them. Wide marks smear.',
       };
     case 'dereflect':
       return {
         label: 'Reflections',
         title:
           'Removes reflections from a photo taken through glass: a shop window, a car window, a museum case, a picture frame.',
+        tip: 'Removes window or glass reflections from a photo taken through a pane before other fixes run, which can shift brightness a bit. Mirror reflections stay.',
       };
     case 'lowlight':
       return {
         label: 'Low light',
         title:
           'Brightens photos taken in too little light. A photo that is already bright changes little.',
+        tip: 'Lifts dark shadows in photos taken in too little light before other fixes run, where 50% keeps a night photo looking like night. Bright photos barely change.',
       };
     case 'temporal_denoise':
       return {
         label: 'Temporal denoise',
         title:
           'Takes out noise that changes from frame to frame by comparing each frame with its neighbours.',
+        tip: 'Compares each frame with neighbouring frames to remove shifting video noise before other fixes run, following cuts and motion. Works with Noise too.',
       };
     case 'deflicker':
       return {
         label: 'De-flicker',
         title:
           'Evens out brightness flicker in the original video and the shimmer that frame-by-frame upscaling adds in still areas. It decides from the original, so motion, cuts and real light changes pass through. Adds about 40 ms per frame. Off by default.',
+        tip: 'Evens out brightness flicker and frame-by-frame shimmer in still areas after upscaling, where motion, scene cuts, and real light changes pass through.',
       };
     default:
-      return { label: step.label, title: '' };
+      return { label: step.label, title: '', tip: '' };
   }
 }
 
@@ -561,6 +580,7 @@ export function fixRows(
             : 'fix_stage',
         label: copy.label,
         title: copy.title,
+        tip: copy.tip,
         tag: LABS_ROWS.has(step.id) ? 'Labs' : '',
         common: COMMON_ROWS.has(step.id),
         ...(step.id === REPAIR_STEP || step.id === REMOVE_STEP ? { paints: true } : {}),

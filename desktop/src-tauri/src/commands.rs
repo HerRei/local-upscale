@@ -1509,6 +1509,13 @@ fn keep_update_switches(current: &UiSettings, incoming: &mut UiSettings) {
     incoming.preview_patch = current.preview_patch.clone();
     incoming.preview_patch_shown = current.preview_patch_shown;
     incoming.suggestions = current.suggestions;
+    incoming.auto_detect_content = current.auto_detect_content;
+    incoming.hardware_aware_presets = current.hardware_aware_presets;
+    incoming.preview_hold_compare = current.preview_hold_compare;
+    incoming.video_compare_webgl = current.video_compare_webgl;
+    incoming.open_output_on_finish = current.open_output_on_finish;
+    incoming.auto_recipe_on_open = current.auto_recipe_on_open;
+    incoming.festive_snow = current.festive_snow;
     incoming.skipped_update_version = current.skipped_update_version.clone();
     incoming.model_directory = current.model_directory.clone();
     incoming.gpu_download_notice_dismissed = current.gpu_download_notice_dismissed;
@@ -1628,7 +1635,10 @@ pub(crate) fn set_privacy_choice(
 }
 
 fn apply_privacy_choice(state: &AppState, choices: SetupChoices) -> AppResult<()> {
-    if !matches!(choices.appearance.as_str(), "dark" | "light" | "system") {
+    if !matches!(
+        choices.appearance.as_str(),
+        "dark" | "light" | "system" | "christmas"
+    ) {
         return Err(AppError::Validation("unknown appearance".into()));
     }
     if !matches!(choices.contrast.as_str(), "system" | "standard" | "high") {
@@ -1709,10 +1719,17 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
                 })?;
             }
             "suggestions" => settings.suggestions = bool_value()?,
+            "auto_detect_content" => settings.auto_detect_content = bool_value()?,
+            "hardware_aware_presets" => settings.hardware_aware_presets = bool_value()?,
+            "preview_hold_compare" => settings.preview_hold_compare = bool_value()?,
+            "video_compare_webgl" => settings.video_compare_webgl = bool_value()?,
+            "open_output_on_finish" => settings.open_output_on_finish = bool_value()?,
+            "auto_recipe_on_open" => settings.auto_recipe_on_open = bool_value()?,
+            "festive_snow" => settings.festive_snow = bool_value()?,
             "appearance" => {
                 let appearance = value
                     .as_str()
-                    .filter(|s| matches!(*s, "dark" | "light" | "system"))
+                    .filter(|s| matches!(*s, "dark" | "light" | "system" | "christmas"))
                     .ok_or_else(|| AppError::Validation("unknown appearance".into()))?;
                 settings.appearance = appearance.into();
             }
@@ -4264,6 +4281,157 @@ fn start_benchmark_checked(state: &Arc<AppState>) -> AppResult<()> {
     Ok(())
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct LeaderboardSubmitResponse {
+    pub status: String,
+    pub message: String,
+    pub rank: Option<u64>,
+    pub percentile: Option<u64>,
+    pub total_entries: Option<u64>,
+    pub leaderboard_url: Option<String>,
+    pub entries: Option<serde_json::Value>,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct LeaderboardFetchResponse {
+    pub status: String,
+    pub message: String,
+    pub entries: serde_json::Value,
+    pub total_runs: Option<u64>,
+    pub updated_at: Option<String>,
+    pub leaderboard_url: Option<String>,
+}
+
+fn sanitize_leaderboard_url(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.starts_with("https://") {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
+}
+
+#[tauri::command]
+pub async fn fetch_benchmark_leaderboard() -> AppResult<LeaderboardFetchResponse> {
+    let endpoint = option_env!("LOCALSR_LEADERBOARD_URL")
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let Some(endpoint) = endpoint else {
+        return Ok(LeaderboardFetchResponse {
+            status: "endpoint_not_configured".into(),
+            message: "Public leaderboard isn't live yet. Showing built-in reference baselines."
+                .into(),
+            entries: serde_json::Value::Array(Vec::new()),
+            total_runs: None,
+            updated_at: None,
+            leaderboard_url: None,
+        });
+    };
+    if !endpoint.starts_with("https://") {
+        return Err(AppError::Validation(
+            "Leaderboard endpoint must use HTTPS.".into(),
+        ));
+    }
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+        .map_err(|error| {
+            AppError::Config(format!("Could not prepare leaderboard request: {error}"))
+        })?;
+    let response = client
+        .get(endpoint)
+        .header("Accept", "application/json")
+        .header("User-Agent", format!("LocalSR/{}", env!("CARGO_PKG_VERSION")))
+        .send()
+        .await
+        .map_err(|error| AppError::Config(format!("Could not reach leaderboard server: {error}")))?;
+    if !response.status().is_success() {
+        return Err(AppError::Config(format!(
+            "Leaderboard server returned HTTP {}.",
+            response.status().as_u16()
+        )));
+    }
+    let body: serde_json::Value = response.json().await.unwrap_or(serde_json::Value::Null);
+    let entries = if body.is_array() {
+        body.clone()
+    } else if body["entries"].is_array() {
+        body["entries"].clone()
+    } else {
+        serde_json::Value::Array(Vec::new())
+    };
+    Ok(LeaderboardFetchResponse {
+        status: "ok".into(),
+        message: body["message"].as_str().unwrap_or("").to_owned(),
+        entries,
+        total_runs: body["total_runs"]
+            .as_u64()
+            .or_else(|| body["total_entries"].as_u64()),
+        updated_at: body["updated_at"].as_str().map(str::to_owned),
+        leaderboard_url: sanitize_leaderboard_url(body["leaderboard_url"].as_str()),
+    })
+}
+
+#[tauri::command]
+pub async fn submit_benchmark_leaderboard(
+    payload: serde_json::Value,
+) -> AppResult<LeaderboardSubmitResponse> {
+    let endpoint = option_env!("LOCALSR_LEADERBOARD_URL")
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let Some(endpoint) = endpoint else {
+        return Ok(LeaderboardSubmitResponse {
+            status: "endpoint_not_configured".into(),
+            message: "The public LocalSR leaderboard server isn't live yet. Your anonymized submission JSON is ready to copy or export locally.".into(),
+            rank: None,
+            percentile: None,
+            total_entries: None,
+            leaderboard_url: None,
+            entries: None,
+        });
+    };
+    if !endpoint.starts_with("https://") {
+        return Err(AppError::Validation(
+            "Leaderboard endpoint must use HTTPS.".into(),
+        ));
+    }
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+        .map_err(|error| AppError::Config(format!("Could not prepare leaderboard upload: {error}")))?;
+    let response = client
+        .post(endpoint)
+        .header("User-Agent", format!("LocalSR/{}", env!("CARGO_PKG_VERSION")))
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|error| AppError::Config(format!("Could not reach leaderboard server: {error}")))?;
+    if !response.status().is_success() {
+        return Err(AppError::Config(format!(
+            "Leaderboard server returned HTTP {}.",
+            response.status().as_u16()
+        )));
+    }
+    let body: serde_json::Value = response.json().await.unwrap_or(serde_json::Value::Null);
+    Ok(LeaderboardSubmitResponse {
+        status: "uploaded".into(),
+        message: body["message"]
+            .as_str()
+            .unwrap_or("Anonymous benchmark result submitted to the LocalSR leaderboard.")
+            .to_owned(),
+        rank: body["rank"].as_u64(),
+        percentile: body["percentile"].as_u64(),
+        total_entries: body["total_entries"].as_u64(),
+        leaderboard_url: sanitize_leaderboard_url(body["leaderboard_url"].as_str()),
+        entries: if body["entries"].is_array() {
+            Some(body["entries"].clone())
+        } else {
+            None
+        },
+    })
+}
+
 #[tauri::command]
 pub fn export_benchmark(state: State<'_, Arc<AppState>>, destination: String) -> AppResult<()> {
     let resolved = state.grants.check_export_file(Path::new(&destination))?;
@@ -4599,7 +4767,7 @@ pub async fn prepare_compare_video(
     app: AppHandle,
     generation: u64,
     request_id: String,
-    _force_compatible: bool,
+    force_compatible: bool,
     defer_conversion: Option<bool>,
 ) -> AppResult<CompareVideoSources> {
     let slot_inputs = {
@@ -4615,6 +4783,7 @@ pub async fn prepare_compare_video(
             &app,
             &request_id,
             &slot_inputs,
+            force_compatible,
             defer_conversion.unwrap_or(false),
             cancel,
         )
@@ -4641,11 +4810,32 @@ fn canonical_video(path: PathBuf) -> AppResult<PathBuf> {
     }
 }
 
-pub(crate) fn resolve_video_comparison_inputs(
+struct VideoComparisonTarget {
+    original: PathBuf,
+    enhanced: Option<PathBuf>,
+    enhanced_recorded: Option<PathBuf>,
+    start_frame: Option<u64>,
+    end_frame: Option<u64>,
+    kept_frames: Option<u64>,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn with_media_server<T>(
+    state: &AppState,
+    f: impl FnOnce(&crate::media_server::MediaServer) -> AppResult<T>,
+) -> AppResult<T> {
+    let mut server = lock(&state.media_server)?;
+    if server.is_none() {
+        *server = Some(crate::media_server::MediaServer::start()?);
+    }
+    f(server.as_ref().expect("media server was initialized"))
+}
+
+fn resolve_video_comparison_target(
     state: &AppState,
     media_id: &str,
     result_id: Option<&str>,
-) -> AppResult<(PathBuf, Option<PathBuf>)> {
+) -> AppResult<VideoComparisonTarget> {
     let database = lock(&state.database)?;
     let media = database
         .get_media(media_id)?
@@ -4656,18 +4846,40 @@ pub(crate) fn resolve_video_comparison_inputs(
         ));
     }
     state.grants.check_media_input(Path::new(&media.path))?;
-    // Before a job finishes there is no output: play the source alone.
-    let output = match result_id {
-        Some("") => None,
-        Some(id) => Some(database.media_result_output(media_id, id)?),
-        None => database.latest_completed_output_for_media(media_id)?,
-    };
+    let selected = database.media_video_result(media_id, result_id)?;
     let original = canonical_video(PathBuf::from(media.path))?;
-    let enhanced = output
-        .map(PathBuf::from)
-        .map(canonical_result_video)
-        .transpose()?;
-    Ok((original, enhanced))
+    let (enhanced, enhanced_recorded, start_frame, end_frame, kept_frames) = match selected {
+        Some(found) => {
+            let recorded = PathBuf::from(found.output_path);
+            let canonical = canonical_result_video(recorded.clone())?;
+            (
+                Some(canonical),
+                Some(recorded),
+                found.start_frame,
+                found.end_frame,
+                found.kept_frames,
+            )
+        }
+        None => (None, None, None, None, None),
+    };
+    Ok(VideoComparisonTarget {
+        original,
+        enhanced,
+        enhanced_recorded,
+        start_frame,
+        end_frame,
+        kept_frames,
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn resolve_video_comparison_inputs(
+    state: &AppState,
+    media_id: &str,
+    result_id: Option<&str>,
+) -> AppResult<(PathBuf, Option<PathBuf>)> {
+    let target = resolve_video_comparison_target(state, media_id, result_id)?;
+    Ok((target.original, target.enhanced))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4681,7 +4893,174 @@ fn video_comparison_sources(
     defer_conversion: bool,
     cancel: Arc<std::sync::atomic::AtomicBool>,
 ) -> AppResult<VideoComparisonSources> {
-    let (original, enhanced) = resolve_video_comparison_inputs(state, media_id, result_id)?;
+    let target = resolve_video_comparison_target(state, media_id, result_id)?;
+    let original = target.original;
+    let enhanced = target.enhanced;
+    let enhanced_recorded = target.enhanced_recorded;
+    let prefer_mp4 = cfg!(target_os = "macos") && !force_compatible;
+
+    // When comparing original + enhanced in Preview, pair both streams into one
+    // frame-exact combined playback video (reusing Compare's content-addressed cache)
+    // so VFR sources, edit lists, and section previews never drift out of sync.
+    if let Some(enhanced_path) = enhanced.as_ref() {
+        let compare_inputs = vec![
+            crate::video_preview::ComparePlaybackInput {
+                path: original.clone(),
+                kept_frames: None,
+                start_frame: target.start_frame,
+                end_frame: target.end_frame,
+            },
+            crate::video_preview::ComparePlaybackInput {
+                path: enhanced_path.clone(),
+                kept_frames: target.kept_frames,
+                start_frame: None,
+                end_frame: None,
+            },
+        ];
+        if defer_conversion
+            && !state.video_preview.is_compare_cached(
+                &compare_inputs,
+                &state.paths.work_root,
+                prefer_mp4,
+            )?
+        {
+            return Err(AppError::Validation(
+                "This video needs a playback conversion. It will load when the current video is done."
+                    .into(),
+            ));
+        }
+        let reporter = app.clone();
+        let request = request_id.to_owned();
+        let media = media_id.to_owned();
+        let combined_result = state.video_preview.convert_compare(
+            &compare_inputs,
+            &state.paths.work_root,
+            prefer_mp4,
+            || worker::codec_helper_command(state, app),
+            Arc::clone(&cancel),
+            move |mut data| {
+                data["request_id"] = json!(request);
+                data["media_id"] = json!(media);
+                let _ = reporter.emit("video-comparison-progress", data);
+            },
+        );
+        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(AppError::Validation(
+                "Playback conversion cancelled.".into(),
+            ));
+        }
+        match combined_result {
+            Ok(prepared) => {
+                // Re-verify the recorded result path was not replaced by a symlink during conversion.
+                if let Some(recorded) = enhanced_recorded.as_deref() {
+                    if canonical_result_video(recorded.to_path_buf())? != *enhanced_path {
+                        return Err(AppError::Validation(
+                            "this result's file is no longer available".into(),
+                        ));
+                    }
+                }
+                let scope = app.asset_protocol_scope();
+                scope.allow_file(&prepared.video_path).map_err(|error| {
+                    AppError::Config(format!(
+                        "could not authorize the combined video preview: {error}"
+                    ))
+                })?;
+                for slot in &prepared.slots {
+                    if let Some(audio) = &slot.audio_path {
+                        scope.allow_file(audio).map_err(|error| {
+                            AppError::Config(format!(
+                                "could not authorize the preview audio: {error}"
+                            ))
+                        })?;
+                    }
+                }
+                // When `combined` succeeded, VideoComparison plays `combined.video_url` directly;
+                // skip running a second redundant single-video conversion on `original`.
+                let original_playback = original.clone();
+                allow_video_preview_pair(
+                    &scope,
+                    &original_playback,
+                    Some(enhanced_path.as_path()),
+                )?;
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let (original_url, enhanced_url, combined_video_url, combined_audio_urls) =
+                    with_media_server(state, |server| {
+                        let orig_url = Some(server.url_for(&original_playback)?);
+                        let enh_url = Some(server.url_for(enhanced_path)?);
+                        let video_url = Some(server.url_for(&prepared.video_path)?);
+                        let audio_urls = prepared
+                            .slots
+                            .iter()
+                            .map(|slot| {
+                                slot.audio_path
+                                    .as_deref()
+                                    .map(|path| server.url_for(path))
+                                    .transpose()
+                            })
+                            .collect::<AppResult<Vec<_>>>()?;
+                        Ok((orig_url, enh_url, video_url, audio_urls))
+                    })?;
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                let (original_url, enhanced_url, combined_video_url, combined_audio_urls): (
+                    Option<String>,
+                    Option<String>,
+                    Option<String>,
+                    Vec<Option<String>>,
+                ) = (None, None, None, vec![None; prepared.slots.len()]);
+
+                let slots: Vec<CompareVideoSlot> = prepared
+                    .slots
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, p)| CompareVideoSlot {
+                        x: p.x,
+                        y: p.y,
+                        width: p.width,
+                        height: p.height,
+                        fps: p.fps,
+                        duration: p.duration,
+                        frames: p.frames,
+                        audio_path: p
+                            .audio_path
+                            .as_ref()
+                            .map(|path| path.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                        audio_url: combined_audio_urls[idx].clone(),
+                    })
+                    .collect();
+                let note = "Compatible SDR playback copy · up to 1280 px per side. Source and saved exports are unchanged.";
+                return Ok(VideoComparisonSources {
+                    playback_note: if force_compatible {
+                        note.into()
+                    } else {
+                        String::new()
+                    },
+                    original_path: original_playback.to_string_lossy().into_owned(),
+                    enhanced_path: enhanced_path.to_string_lossy().into_owned(),
+                    original_url,
+                    enhanced_url,
+                    combined: Some(CompareVideoSources {
+                        playback_note: note.into(),
+                        video_path: prepared.video_path.to_string_lossy().into_owned(),
+                        video_url: combined_video_url,
+                        width: prepared.width,
+                        height: prepared.height,
+                        duration: prepared.duration,
+                        slots,
+                    }),
+                });
+            }
+            Err(error) => {
+                if error.to_string().contains("cancelled") {
+                    return Err(error);
+                }
+                eprintln!(
+                    "LocalSR: combined preview conversion failed, falling back to dual video sources: {error}"
+                );
+            }
+        }
+    }
+
     let mut converted = false;
     let mut playback = |path: PathBuf| -> AppResult<PathBuf> {
         if force_compatible || crate::video_preview::needs_conversion(&path) {
@@ -4690,7 +5069,9 @@ fn video_comparison_sources(
                     "This video needs a playback conversion. It will load when the current video is done.".into(),
                 ));
             }
-            converted = true;
+            if force_compatible || !crate::video_preview::is_native_playback_container(&path) {
+                converted = true;
+            }
             let reporter = app.clone();
             let request = request_id.to_owned();
             let media = media_id.to_owned();
@@ -4716,25 +5097,26 @@ fn video_comparison_sources(
             "Playback conversion cancelled.".into(),
         ));
     }
+    if let Some(recorded) = enhanced_recorded.as_deref() {
+        let _ = canonical_result_video(recorded.to_path_buf())?;
+    }
+    if let Some(enhanced_path) = enhanced.as_deref() {
+        crate::results::ensure_not_linked(enhanced_path)?;
+    }
     allow_video_preview_pair(&app.asset_protocol_scope(), &original, enhanced.as_deref())?;
-    // WebKitGTK cannot reliably play media through a custom URI scheme.
-    // A private loopback stream provides normal HTTP byte-range seeking.
-    #[cfg(target_os = "linux")]
-    let (original_url, enhanced_url) = {
-        let mut server = lock(&state.media_server)?;
-        if server.is_none() {
-            *server = Some(crate::media_server::MediaServer::start()?);
-        }
-        let server = server.as_ref().expect("media server was initialized");
-        (
+    // Use the loopback HTTP MediaServer on macOS and Linux for proper byte-range seeking
+    // without WKURLSchemeHandler full-file buffering or per-chunk file re-opens.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let (original_url, enhanced_url) = with_media_server(state, |server| {
+        Ok((
             Some(server.url_for(&original)?),
             enhanced
                 .as_deref()
                 .map(|path| server.url_for(path))
                 .transpose()?,
-        )
-    };
-    #[cfg(not(target_os = "linux"))]
+        ))
+    })?;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let (original_url, enhanced_url) = (None, None);
     Ok(crate::video_preview::sources(
         original,
@@ -4750,9 +5132,11 @@ fn compare_video_sources(
     app: &AppHandle,
     request_id: &str,
     slot_inputs: &[Option<crate::compare::CompareVideoInput>],
+    force_compatible: bool,
     defer_conversion: bool,
     cancel: Arc<std::sync::atomic::AtomicBool>,
 ) -> AppResult<CompareVideoSources> {
+    let prefer_mp4 = cfg!(target_os = "macos") && !force_compatible;
     let mut ready_positions = Vec::new();
     let mut compare_inputs = Vec::new();
     for (index, maybe) in slot_inputs.iter().enumerate() {
@@ -4770,6 +5154,8 @@ fn compare_video_sources(
         compare_inputs.push(crate::video_preview::ComparePlaybackInput {
             path: canonical,
             kept_frames: input.kept_frames,
+            start_frame: None,
+            end_frame: None,
         });
     }
     if compare_inputs.is_empty() {
@@ -4778,9 +5164,11 @@ fn compare_video_sources(
         ));
     }
     if defer_conversion
-        && !state
-            .video_preview
-            .is_compare_cached(&compare_inputs, &state.paths.work_root)?
+        && !state.video_preview.is_compare_cached(
+            &compare_inputs,
+            &state.paths.work_root,
+            prefer_mp4,
+        )?
     {
         return Err(AppError::Validation(
             "This video needs a playback conversion. It will load when the current video is done."
@@ -4792,7 +5180,8 @@ fn compare_video_sources(
     let prepared = state.video_preview.convert_compare(
         &compare_inputs,
         &state.paths.work_root,
-        worker::codec_helper_command(state, app)?,
+        prefer_mp4,
+        || worker::codec_helper_command(state, app),
         Arc::clone(&cancel),
         move |mut data| {
             data["request_id"] = json!(request);
@@ -4820,13 +5209,8 @@ fn compare_video_sources(
             })?;
         }
     }
-    #[cfg(target_os = "linux")]
-    let media_server_urls = {
-        let mut server = lock(&state.media_server)?;
-        if server.is_none() {
-            *server = Some(crate::media_server::MediaServer::start()?);
-        }
-        let server = server.as_ref().expect("media server was initialized");
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let media_server_urls = with_media_server(state, |server| {
         let video_url = Some(server.url_for(&prepared.video_path)?);
         let audio_urls = prepared
             .slots
@@ -4838,9 +5222,9 @@ fn compare_video_sources(
                     .transpose()
             })
             .collect::<AppResult<Vec<_>>>()?;
-        (video_url, audio_urls)
-    };
-    #[cfg(not(target_os = "linux"))]
+        Ok((video_url, audio_urls))
+    })?;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let media_server_urls: (Option<String>, Vec<Option<String>>) =
         (None, vec![None; prepared.slots.len()]);
 
@@ -6382,7 +6766,10 @@ fn validate_settings(settings: &UiSettings) -> AppResult<()> {
         }
     }
     if !matches!(settings.quality.as_str(), "" | "quick" | "best" | "custom")
-        || !matches!(settings.content.as_str(), "" | "photo" | "illustration")
+        || !matches!(
+            settings.content.as_str(),
+            "" | "photo" | "illustration" | "film" | "old_video"
+        )
         || settings.fixes.len() > limits.max_fix_chips
         || !settings
             .fixes
@@ -7395,9 +7782,13 @@ fn resolve_model_selection_with(
             .find(|model| model.model_id == input.video_model_id)
             .ok_or_else(|| AppError::Validation("unknown temporal video model".into()))?;
         if !model.installed {
-            return Err(AppError::Validation(
-                "download and verify the video model first".into(),
-            ));
+            if let Some(missing) = missing.as_deref_mut() {
+                missing.push(model.model_id.clone());
+            } else {
+                return Err(AppError::Validation(
+                    "download and verify the video model first".into(),
+                ));
+            }
         }
         return Ok(ModelSelection::Temporal {
             model_id: model.model_id.clone(),
@@ -8258,12 +8649,13 @@ pub(crate) fn patch_plan(
         ));
     }
     if video {
-        if input.video_model_id != "frame_by_frame" {
-            return Err(AppError::Validation(
-                "the preview patch shows frame-by-frame video only".into(),
-            ));
+        if input.video_model_id == "frame_by_frame" {
+            refuse_finish_steps_on_preserved_hdr(&input, media)?;
+        } else {
+            // Temporal video models (FlashVSR, SeedVR2) run on their own without per-frame image fixes.
+            input.fix_stages.clear();
+            input.step_stages.clear();
         }
-        refuse_finish_steps_on_preserved_hdr(&input, media)?;
         // A still cannot show changes over time or sound; these stages are not run.
         input.deflicker = false;
         input.video_interpolation = "off".into();
@@ -8299,6 +8691,53 @@ pub(crate) fn patch_plan(
         resolve_model_selection_with(state, &resolving, Some(&mut missing))?
     };
     validate_checkpoint_engine(&selection, lock(&state.engine)?.as_ref())?;
+    let precision = if input.precision == "auto"
+        && !lock(&state.engine)?
+            .as_ref()
+            .is_some_and(|info| info.features.iter().any(|f| f == "precision_auto"))
+    {
+        "fp32".to_owned()
+    } else {
+        input.precision.clone()
+    };
+    if let ModelSelection::Temporal {
+        model_id,
+        engine_kind,
+        bundle_dir,
+        ..
+    } = &selection
+    {
+        let shortest = media.width.min(media.height).max(1);
+        let target_resolution = if input.video_target_resolution > 0 {
+            input.video_target_resolution
+        } else {
+            shortest.saturating_mul(input.output_scale.max(1))
+        };
+        let scale = ((f64::from(target_resolution) / f64::from(shortest)).round() as u32)
+            .clamp(1, 4);
+        let mut params = serde_json::Map::new();
+        params.insert("engine_kind".into(), json!(engine_kind));
+        params.insert("target_resolution".into(), json!(target_resolution));
+        params.insert("frame_count".into(), json!(media.frame_count));
+        return Ok(PatchPlan {
+            stages: vec![crate::protocol::PipelineStageRequest {
+                kind: Some("video_ai".into()),
+                step: None,
+                role: Some("primary".into()),
+                fix: None,
+                model_id: Some(model_id.clone()),
+                model_path: Some(bundle_dir.clone()),
+                params: Some(params),
+                mask_path: None,
+                execution: None,
+                fidelity: None,
+            }],
+            output_scale: scale,
+            missing,
+            device: input.device,
+            precision,
+        });
+    }
     let ModelSelection::Image {
         model_id,
         path,
@@ -8310,17 +8749,8 @@ pub(crate) fn patch_plan(
     } = &selection
     else {
         return Err(AppError::Validation(
-            "the preview patch needs an image plan".into(),
+            "the preview patch needs an image or video plan".into(),
         ));
-    };
-    let precision = if input.precision == "auto"
-        && !lock(&state.engine)?
-            .as_ref()
-            .is_some_and(|info| info.features.iter().any(|f| f == "precision_auto"))
-    {
-        "fp32".to_owned()
-    } else {
-        input.precision.clone()
     };
     Ok(PatchPlan {
         stages: image_pipeline_stages(
@@ -9175,6 +9605,10 @@ pub fn delete_all_crash_reports(state: State<'_, Arc<AppState>>) -> AppResult<()
 #[tauri::command]
 pub fn record_frontend_error(state: State<'_, Arc<AppState>>, message: String, stack: String) {
     use std::sync::atomic::Ordering;
+    eprintln!(
+        "LocalSR frontend error: {}",
+        crate::crash_reports::redact(&message)
+    );
     if !state
         .settings
         .lock()

@@ -176,7 +176,7 @@ const PHOTO_BUNDLE_TILE: u32 = 1024;
 
 /// The factor a photo job's main photo bundle runs at: x1 at 1×, else the smallest of x2 and
 /// x4 that reaches the scale (`factor_for` in the engine). None without such a model.
-fn photo_bundle_factor(data: &serde_json::Map<String, Value>) -> Option<u32> {
+pub(crate) fn photo_bundle_factor(data: &serde_json::Map<String, Value>) -> Option<u32> {
     let scales = data
         .get("stages")
         .and_then(Value::as_array)?
@@ -208,7 +208,7 @@ fn tile_count(length: u32, tile: u32, stride: u32) -> u64 {
 }
 
 /// The engine's tiles for a photo of `width` x `height` at `factor` (`plan_tiles`).
-fn photo_bundle_tiles(width: u32, height: u32, factor: u32) -> u64 {
+pub(crate) fn photo_bundle_tiles(width: u32, height: u32, factor: u32) -> u64 {
     let lq_tile = PHOTO_BUNDLE_TILE / factor.max(1);
     let stride = (lq_tile * 3 / 4).max(1);
     tile_count(width, lq_tile, stride) * tile_count(height, lq_tile, stride)

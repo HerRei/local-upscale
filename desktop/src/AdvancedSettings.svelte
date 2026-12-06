@@ -81,7 +81,7 @@
         <span class="label-with-tip"
           ><label for="edit-size">Edit size</label><HelpTip
             label="Edit size"
-            text="The photo is scaled down to this longest edge before editing, and the result has that size. Larger sizes keep more detail but need more memory. Sizes above what LocalSR recommends for this computer and model are disabled, unless Expert, further down, allows them."
+            text="Scales the photo down to this longest edge before editing and gives the result that size, where larger sizes keep more detail and need more memory. Expert unlocks larger sizes."
           /></span
         ><select
           id="edit-size"
@@ -103,8 +103,8 @@
         <div>
           <label for="edit-steps">Steps</label><HelpTip
             label="Steps"
-            text={`How many refinement passes the model makes, from 1 to 60. More steps take longer. Choosing another model resets this to that model's own number.${
-              addon ? ` Quick always runs ${quickSteps} steps; this number is for Best.` : ''
+            text={`How many passes the model makes, from 1 to 60. More steps take longer, and switching models resets to that model's default.${
+              addon ? ` Lightning always runs ${quickSteps} steps, so turn Lightning off to use this number.` : ''
             }`}
           /><input
             id="edit-steps"
@@ -112,7 +112,7 @@
             min="1"
             max="60"
             disabled={quick}
-            title={quick ? `Quick always runs ${quickSteps} steps.` : undefined}
+            title={quick ? `Lightning always runs ${quickSteps} steps.` : undefined}
             value={quick ? quickSteps : settings.edit_steps || editModel?.default_steps || 40}
             on:change={(event) =>
               updateSettings({
@@ -126,7 +126,7 @@
         <div>
           <label for="edit-seed">Seed</label><HelpTip
             label="Seed"
-            text="The number the model's random choices start from. Try another one to get a different version of the same edit. A batch uses this seed for every photo."
+            text="Starting number for the model's random choices. Pick another number for a different version of the same edit. A batch uses this seed for every photo."
           /><input
             id="edit-seed"
             type="number"
@@ -144,7 +144,7 @@
         </div>
       </div>
       <p class="model-description">
-        {#if quick}Quick runs {quickSteps} steps.{:else if editModel}{`${editModel.name} is tuned for ${editModel.default_steps} steps.`}{:else}More
+        {#if quick}Lightning runs {quickSteps} steps.{:else if editModel}{`${editModel.name} is tuned for ${editModel.default_steps} steps.`}{:else}More
           steps take longer.{/if}
         The same seed with the same prompt and image repeats a result.
       </p>
@@ -187,10 +187,10 @@
                 ><label for="edit-text-encoder">Text encoder</label><HelpTip
                   label="Text encoder"
                   text={cpuOnly
-                    ? 'The text encoder is the part of the model that reads your description. Mage-Flow runs entirely on the CPU, so the text encoder stays there.'
+                    ? 'Reads your prompt. Mage-Flow runs on the CPU, so the text encoder stays there.'
                     : isMac
-                      ? 'The text encoder is the part of the model that reads your description. Automatic runs it on the CPU, which needs the least memory. GPU can be faster but needs more memory at once; if the Mac has too little, the edit stops with a not-enough-memory message.'
-                      : "The text encoder is the part of the model that reads your description. Automatic runs it on the GPU when it fits there beside the rest of the model, which is much faster, and on the CPU when it does not. GPU always runs it there; if the GPU's memory is too small, the edit stops with a not-enough-memory message. CPU frees GPU memory and makes every edit much slower."}
+                      ? 'Reads your prompt. Automatic keeps it on the CPU to save memory, and GPU is faster when the Mac has enough free memory.'
+                      : 'Reads your prompt. Automatic puts it on the GPU when it fits and falls back to the CPU when memory is tight. CPU saves GPU memory at a slower speed.'}
                 /></span
               ><select
                 id="edit-text-encoder"
@@ -211,10 +211,10 @@
                 ><label for="edit-vae">VAE</label><HelpTip
                   label="VAE"
                   text={cpuOnly
-                    ? 'The VAE turns your photo into the form the model works on and turns the result back into a picture. Mage-Flow runs entirely on the CPU, so the VAE stays there.'
+                    ? 'Encodes the photo and decodes the result. Mage-Flow runs on the CPU, so the VAE stays there.'
                     : isMac
-                      ? 'The VAE turns your photo into the form the model works on and turns the result back into a picture. Automatic runs it on the CPU. GPU can be faster but needs more memory at once; if the Mac has too little, the edit stops with a not-enough-memory message.'
-                      : 'The VAE turns your photo into the form the model works on and turns the result back into a picture. Automatic runs it on the GPU when it fits, which is faster, most of all at large sizes. GPU always runs it there and can stop the edit with a not-enough-memory message. CPU frees GPU memory and is slower.'}
+                      ? 'Encodes the photo and decodes the result. Automatic keeps it on the CPU to save memory, and GPU is faster when enough memory is free.'
+                      : 'Encodes the photo and decodes the result. Automatic uses the GPU when it fits, which helps most at large sizes, and CPU saves GPU memory.'}
                 /></span
               ><select
                 id="edit-vae"
@@ -236,7 +236,7 @@
                   <span class="label-with-tip"
                     ><label for="edit-vram-limit">GPU memory</label><HelpTip
                       label="GPU memory"
-                      text="How much of the graphics card's memory an edit may use. Automatic takes what is free and keeps back at least 1 GB for the screen and other apps. A higher limit can allow a larger Edit size or keep more of the model on the GPU; if that much is not really free, the edit gets much slower or stops with a not-enough-memory message. A lower limit leaves room for other apps."
+                      text="Caps how much graphics memory an edit can take, where Automatic uses what is free and keeps at least 1 GB back for the screen and other apps."
                     /></span
                   ><select
                     id="edit-vram-limit"
@@ -266,7 +266,7 @@
                   /> Allow any edit size</label
                 ><HelpTip
                   label="Allow any edit size"
-                  text="Lets you choose any Edit size, also one above what LocalSR recommends for this computer and model. LocalSR then uses your size as it is and no longer picks a smaller one that fits. If the memory is not enough, the edit gets very slow or stops with a not-enough-memory message. Untick it, or choose a smaller size, to be safe again."
+                  text="Unlocks Edit sizes above what LocalSR recommends for this computer, where running short of memory slows the edit down a lot or stops it with an out-of-memory error."
                 />
               </div>
             {/if}

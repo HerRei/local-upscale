@@ -61,7 +61,7 @@ const lightning = demoSnapshot().edit.addons![0];
 
 const variants: Variant[] = [
   {
-    name: 'edit on a Mac with the Quality row, in Quick',
+    name: 'edit on a Mac with Lightning on',
     settings: { task: 'edit', device_id: 'mps' },
     capabilities: mac,
     features: EXPERT_FEATURES,
@@ -175,7 +175,7 @@ describe('every labelled control in Advanced has a help tip or a reason not to',
 });
 
 describe('the Steps tip', () => {
-  it('ends with the added sentence only when the Quality row shows', async () => {
+  it('ends with the Lightning sentence only when the model offers Lightning', async () => {
     const [withRow, withoutRow] = [variants[0], variants.find((item) => !item.quality)!];
     const tipText = async (variant: Variant) => {
       const root = await open(variant);
@@ -184,9 +184,9 @@ describe('the Steps tip', () => {
       return tip?.textContent ?? '';
     };
     expect(await tipText(withRow)).toMatch(
-      / Quick always runs 4 steps; this number is for Best\.$/,
+      / Lightning always runs 4 steps, so turn Lightning off to use this number\.$/,
     );
-    expect(await tipText(withoutRow)).not.toContain('Quick');
+    expect(await tipText(withoutRow)).not.toContain('Lightning');
   });
 });
 

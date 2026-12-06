@@ -93,6 +93,16 @@ def hosted_file_blockers(root: Path = ROOT) -> list[str]:
             "unset. Host faces/localsr_faces_x1.safetensors in HerRei/localsr-models and set "
             "FACES_MODEL_REVISION to that commit before release."
         )
+    v2_found = re.search(r'^LOCALSR_MODELS_V2_RELEASE = (?:"([^"]*)"|(\w+))', catalog, re.MULTILINE)
+    if v2_found is not None:
+        v2_val = v2_found.group(1) or ""
+        if not v2_val or v2_val == "revision-not-set":
+            blockers.append(
+                "hosted-own-sr-v2-models: LOCALSR_MODELS_V2_RELEASE in "
+                "src/localsr/core/model_catalog.py is unset. Publish HerRei/localsr-models "
+                "release v2 (Anime S, Illustration S, Film S/M, Old Video S/M) and set "
+                "LOCALSR_MODELS_V2_RELEASE to that tag before release."
+            )
     # Autopilot v1 ships with diagnosis model v7 (hybrid: network noise + rules JPEG), judged by
     # the real gates (PolyU AUROC 0.94, clean 45/45, JPEG Spearman 0.92); gate 7.1 (synthetic
     # noise 0.81 vs 0.9) stays a target for the next model, and noise suggestions are only offered
@@ -104,7 +114,7 @@ def hosted_file_blockers(root: Path = ROOT) -> list[str]:
     ):
         blockers.append(
             "hosted-diagnosis-model: PENDING_DIAGNOSIS_MODEL in src/localsr/core/model_catalog.py "
-            "has no hosted download_url yet. Upload localsr_diagnosis_v1 (onnx + card + "
+            "has no hosted download_url yet. Upload localsr_diagnosis_v2 (onnx + card + "
             "calibration) to HerRei/localsr-models and fill its download_url."
         )
     # The autopilot's suggestion table ships with the app; the pilot prior says "measured": false

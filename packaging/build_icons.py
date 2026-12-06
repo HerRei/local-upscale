@@ -227,6 +227,7 @@ def write_apple_icon_bundle(bundle_dir: Path) -> None:
                         "hidden-specializations": [
                             {"value": False},
                             {"appearance": "dark", "value": True},
+                            {"appearance": "tinted", "value": True},
                         ],
                     },
                     {
@@ -235,6 +236,7 @@ def write_apple_icon_bundle(bundle_dir: Path) -> None:
                         "hidden-specializations": [
                             {"value": True},
                             {"appearance": "dark", "value": False},
+                            {"appearance": "tinted", "value": False},
                         ],
                     },
                 ],

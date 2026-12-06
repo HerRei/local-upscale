@@ -8,6 +8,7 @@
   import { findScroller, revealInScroller } from './lib/revealInScroller';
 
   export let placement: 'row' | 'sheet' = 'row';
+  export let align: 'right' | 'left' = 'right';
   export let label: string;
   export let open = false;
   export let width = 230;
@@ -49,8 +50,21 @@
     if (returnFocus) triggerEl?.focus();
   }
 
+  function activateSelf(): void {
+    if (closeActive && closeActive !== closeSelf) closeActive();
+    closeActive = closeSelf;
+    void positionSurface();
+  }
+
+  let wasOpen = false;
   $: if (disabled && open) closeSelf();
-  $: if (!open) clearActive();
+  $: if (open && !wasOpen) {
+    wasOpen = true;
+    activateSelf();
+  } else if (!open && wasOpen) {
+    wasOpen = false;
+    clearActive();
+  }
 
   onDestroy(clearActive);
 
@@ -214,6 +228,7 @@
         id={panelId}
         class="pop"
         class:above
+        class:align-left={align === 'left'}
         role="group"
         tabindex="-1"
         aria-label={label}

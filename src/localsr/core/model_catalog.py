@@ -46,6 +46,8 @@ class ModelPurpose(StrEnum):
     PHOTO = "photo"
     ANIME = "anime"
     ILLUSTRATION = "illustration"
+    FILM = "film"
+    OLD_VIDEO = "old_video"
     DENOISE = "denoise"
     DEBLUR = "deblur"
     COLORIZE = "colorize"
@@ -157,7 +159,7 @@ class CatalogModel:
 
     @property
     def content(self) -> tuple[str, ...]:
-        """Content types the checkpoint is meant for: photo, illustration, face."""
+        """Content types the checkpoint is meant for: photo, illustration, film, old_video, face."""
         found: list[str] = []
         if ModelPurpose.FACE in self.purposes:
             found.append("face")
@@ -165,6 +167,10 @@ class CatalogModel:
             found.append("photo")
         if ModelPurpose.ILLUSTRATION in self.purposes or ModelPurpose.ANIME in self.purposes:
             found.append("illustration")
+        if ModelPurpose.FILM in self.purposes:
+            found.append("film")
+        if ModelPurpose.OLD_VIDEO in self.purposes:
+            found.append("old_video")
         return tuple(found)
 
     @property
@@ -280,6 +286,9 @@ STEP_DOWNLOADS: dict[str, CatalogModel] = {
 # is hosted (model card and measurements: Notes/070-work/faces/s1).
 UNSET_REVISION = "revision-not-set"
 FACES_MODEL_REVISION = UNSET_REVISION
+# Release tag on HerRei/localsr-models holding Anime S, Illustration S, Film S/M, and Old Video S/M (release v2).
+# Keeps UNSET_REVISION until v2 is published on release day (`hosted-own-sr-v2-models`).
+LOCALSR_MODELS_V2_RELEASE = UNSET_REVISION
 
 
 MODEL_CATALOG = (
@@ -512,6 +521,218 @@ MODEL_CATALOG = (
         architecture="PULSE",
         native_scale=4,
         purposes=(ModelPurpose.PHOTO,),
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=32,
+        source_url="https://github.com/HerRei/localsr-models",
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        memory_factor=0.65,
+        time_factor=0.55,
+        speed_factor=0.88,
+        relative_time=0.12,
+        vram_estimate_mb=700,
+        commercial_use_status="allowed",
+    ),
+    CatalogModel(
+        model_id="localsr_anime_x4_v1",
+        family="localsr_anime",
+        variant="Small",
+        role="Anime, cel animation, and cartoons",
+        stage="upscale",
+        name="LocalSR Anime S",
+        filename="4xLocalSRAnime_PULSE-64x8.safetensors",
+        description=(
+            "Compact ×4 anime upscaler (PULSE, 0.62M parameters) trained on licence-clean "
+            "CC0, public domain, and CC BY animation frames and line art. Runs entirely on "
+            "Apple's Neural Engine."
+        ),
+        size_bytes=2_480_144,
+        sha256="ed1e2362b26ac17daa45fcf38b4dbe6681140692eace712e0a0e32debc62212a",
+        download_url=(
+            f"https://github.com/HerRei/localsr-models/releases/download/"
+            f"{LOCALSR_MODELS_V2_RELEASE}/4xLocalSRAnime_PULSE-64x8.safetensors"
+        ),
+        architecture="PULSE",
+        native_scale=4,
+        purposes=(ModelPurpose.ANIME,),
+        quality_tier=QualityTier.HIGH,
+        speed_tier=SpeedTier.FAST,
+        recommended_halo=32,
+        source_url="https://github.com/HerRei/localsr-models",
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        memory_factor=0.50,
+        time_factor=0.35,
+        speed_factor=0.98,
+        relative_time=0.075,
+        vram_estimate_mb=500,
+        commercial_use_status="allowed",
+        preset_eligible=LOCALSR_MODELS_V2_RELEASE != UNSET_REVISION,
+    ),
+    CatalogModel(
+        model_id="localsr_illustration_x4_v1",
+        family="localsr_illustration",
+        variant="Small",
+        role="Illustrations, vector art, and prints",
+        stage="upscale",
+        name="LocalSR Illustration S",
+        filename="4xLocalSRIllustration_PULSE-64x8.safetensors",
+        description=(
+            "Compact ×4 illustration upscaler (PULSE, 0.62M parameters) trained only on CC0 "
+            "and public-domain illustrations, prints, and vector art. Keeps flat colours and "
+            "crisp linework and runs entirely on Apple's Neural Engine."
+        ),
+        size_bytes=2_480_120,
+        sha256="841e1355950dee94b32d2bd1eb1d43e424f95f14ab4ce368987a6114b2d3630a",
+        download_url=(
+            f"https://github.com/HerRei/localsr-models/releases/download/"
+            f"{LOCALSR_MODELS_V2_RELEASE}/4xLocalSRIllustration_PULSE-64x8.safetensors"
+        ),
+        architecture="PULSE",
+        native_scale=4,
+        purposes=(ModelPurpose.ILLUSTRATION,),
+        quality_tier=QualityTier.HIGH,
+        speed_tier=SpeedTier.FAST,
+        recommended_halo=32,
+        source_url="https://github.com/HerRei/localsr-models",
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        memory_factor=0.50,
+        time_factor=0.35,
+        speed_factor=0.98,
+        relative_time=0.075,
+        vram_estimate_mb=500,
+        commercial_use_status="allowed",
+        preset_eligible=LOCALSR_MODELS_V2_RELEASE != UNSET_REVISION,
+    ),
+    CatalogModel(
+        model_id="localsr_film_x4_v1",
+        family="localsr_film",
+        variant="Small",
+        role="8 mm / 16 mm / 35 mm film scans and stills",
+        stage="upscale",
+        name="LocalSR Film S",
+        filename="4xLocalSRFilm_PULSE-64x8.safetensors",
+        description=(
+            "Compact ×4 film upscaler (PULSE, 0.62M parameters) trained only on CC0 photographs "
+            "with analog film grain, gate weave, halation, and scan degradations. Runs entirely "
+            "on Apple's Neural Engine."
+        ),
+        size_bytes=2_479_984,
+        sha256="6a0a4145cf8fc4019f00b66fa5d652cec2183cdaf025ea4172375167b944308b",
+        download_url=(
+            f"https://github.com/HerRei/localsr-models/releases/download/"
+            f"{LOCALSR_MODELS_V2_RELEASE}/4xLocalSRFilm_PULSE-64x8.safetensors"
+        ),
+        architecture="PULSE",
+        native_scale=4,
+        purposes=(ModelPurpose.FILM,),
+        quality_tier=QualityTier.HIGH,
+        speed_tier=SpeedTier.FAST,
+        recommended_halo=32,
+        source_url="https://github.com/HerRei/localsr-models",
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        memory_factor=0.50,
+        time_factor=0.35,
+        speed_factor=0.98,
+        relative_time=0.075,
+        vram_estimate_mb=500,
+        commercial_use_status="allowed",
+    ),
+    CatalogModel(
+        model_id="localsr_film_m_x4_v1",
+        family="localsr_film",
+        variant="Medium",
+        role="Detailed film stills and 16 mm / 35 mm transfers",
+        stage="upscale",
+        name="LocalSR Film M",
+        filename="4xLocalSRFilm_PULSE-96x12.safetensors",
+        description=(
+            "×4 film upscaler (PULSE, 2.03M parameters) trained only on CC0 photographs with "
+            "soft lens, emulsion grain, and low-resolution scan regimes. Runs entirely on "
+            "Apple's Neural Engine."
+        ),
+        size_bytes=8_142_824,
+        sha256="787244c8102a71bfd7100b3f0a3273cdcccdabb73a8f97ffd6ea5264775c12ec",
+        download_url=(
+            f"https://github.com/HerRei/localsr-models/releases/download/"
+            f"{LOCALSR_MODELS_V2_RELEASE}/4xLocalSRFilm_PULSE-96x12.safetensors"
+        ),
+        architecture="PULSE",
+        native_scale=4,
+        purposes=(ModelPurpose.FILM,),
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=32,
+        source_url="https://github.com/HerRei/localsr-models",
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        memory_factor=0.65,
+        time_factor=0.55,
+        speed_factor=0.88,
+        relative_time=0.12,
+        vram_estimate_mb=700,
+        commercial_use_status="allowed",
+    ),
+    CatalogModel(
+        model_id="localsr_old_video_x4_v1",
+        family="localsr_old_video",
+        variant="Small",
+        role="VHS, DV, DVD, and early digital camcorders",
+        stage="upscale",
+        name="LocalSR Old Video S",
+        filename="4xLocalSROldVideo_PULSE-64x8.safetensors",
+        description=(
+            "Compact ×4 old-video upscaler (PULSE, 0.62M parameters) trained only on CC0 "
+            "photographs with DVD/DV/camcorder ringing, chroma subsampling, and block "
+            "degradations. Runs entirely on Apple's Neural Engine."
+        ),
+        size_bytes=2_480_016,
+        sha256="decd03429f6993dc746f7ab1a4db0089f6642de14482ba59739742ae10fa0ea1",
+        download_url=(
+            f"https://github.com/HerRei/localsr-models/releases/download/"
+            f"{LOCALSR_MODELS_V2_RELEASE}/4xLocalSROldVideo_PULSE-64x8.safetensors"
+        ),
+        architecture="PULSE",
+        native_scale=4,
+        purposes=(ModelPurpose.OLD_VIDEO,),
+        quality_tier=QualityTier.HIGH,
+        speed_tier=SpeedTier.FAST,
+        recommended_halo=32,
+        source_url="https://github.com/HerRei/localsr-models",
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        memory_factor=0.50,
+        time_factor=0.35,
+        speed_factor=0.98,
+        relative_time=0.075,
+        vram_estimate_mb=500,
+        commercial_use_status="allowed",
+    ),
+    CatalogModel(
+        model_id="localsr_old_video_m_x4_v1",
+        family="localsr_old_video",
+        variant="Medium",
+        role="Detailed VHS, DV, and standard-definition transfers",
+        stage="upscale",
+        name="LocalSR Old Video M",
+        filename="4xLocalSROldVideo_PULSE-96x12.safetensors",
+        description=(
+            "×4 old-video upscaler (PULSE, 2.03M parameters) trained only on CC0 photographs "
+            "with standard-definition broadcast, DV, and camcorder compression regimes. Runs "
+            "entirely on Apple's Neural Engine."
+        ),
+        size_bytes=8_142_856,
+        sha256="f3a6c907a5db96b94a91f0135efa8885b104e4ddc708e0d18a5c87e79a0f8250",
+        download_url=(
+            f"https://github.com/HerRei/localsr-models/releases/download/"
+            f"{LOCALSR_MODELS_V2_RELEASE}/4xLocalSROldVideo_PULSE-96x12.safetensors"
+        ),
+        architecture="PULSE",
+        native_scale=4,
+        purposes=(ModelPurpose.OLD_VIDEO,),
         quality_tier=QualityTier.MAXIMUM,
         speed_tier=SpeedTier.MEDIUM,
         recommended_halo=32,
@@ -1053,28 +1274,28 @@ MODEL_CATALOG = (
     ),
 )
 
-# Candidate N of the photo check (docs/design/autopilot.md, 5.3 and 5.4): LocalSR's own small
-# network (v7, 1,415,777 parameters, 5,686,948 bytes), trained only on CC0 lucid-cc0-v2-hc-512
-# (its card's `licence_note`). Its file is not uploaded yet, so `download_url` stays empty and
-# `released_diagnosis_models` keeps it out of MODEL_CATALOG while `scripts/check_beta_readiness.py`
-# blocks release (`hosted-diagnosis-model`). On release day, upload localsr_diagnosis_v1 (onnx +
-# card + calibration) and fill `download_url`; `released_diagnosis_models` then adds it to the
-# catalog by itself.
+# Candidate N of the photo check (docs/design/autopilot.md, 5.3 and 5.4): LocalSR's Diagnosis v2
+# network (1.71M parameters, 6,958,397 bytes, NoisePhysicsBranch + PhaseBranch + 2-layer cross-crop
+# attention), trained on CC0 native-resolution photos with ISP noise and JPEG/WebP/HEIC/AVIF codecs.
+# Currently pinned to v2_seed1 while v2_seed2 finishes on ddp; both v1 (v7) and v2_seed1 are
+# calibrated in diagnosis_calibration.json. Its file is not uploaded yet, so `download_url` stays
+# empty and `released_diagnosis_models` keeps it out of MODEL_CATALOG while
+# `scripts/check_beta_readiness.py` blocks release (`hosted-diagnosis-model`).
 PENDING_DIAGNOSIS_MODEL = CatalogModel(
-    model_id="localsr_diagnosis_v1",
-    name="LocalSR Photo Check",
-    role="Finds clear JPEG damage and noise for Suggestions",
+    model_id="localsr_diagnosis_v2",
+    name="LocalSR Photo Check v2",
+    role="Finds clear compression damage and noise for Suggestions",
     stage="diagnosis",
-    filename="localsr_diagnosis_v1.onnx",
+    filename="localsr_diagnosis_v2.onnx",
     description=(
-        "Looks at nine places of a photo at its own pixels and says how clear its noise is for "
-        "Suggestions (trained only on CC0 lucid-cc0-v2-hc-512; paired with pixel/table rules for "
-        "JPEG damage). Runs on the CPU in well under a second."
+        "Looks jointly at nine places of a photo at its own pixels to score sensor noise and "
+        "JPEG/WebP/HEIC/AVIF compression damage for Suggestions (trained on CC0 photos). "
+        "Runs on the CPU in well under a second."
     ),
-    size_bytes=5_686_948,
-    sha256="bb12a54f75a5f38cae825986e0d310f1b082be8dc47cf77decd10e96f5a8f2d8",
+    size_bytes=6_958_397,
+    sha256="6dc4be40432b1f9f165e893b3f3981bdd5571f092225330e9e983ac3663f4d69",
     download_url="",
-    architecture="LocalSR Diagnosis",
+    architecture="LocalSR Diagnosis v2",
     native_scale=1,
     purposes=(ModelPurpose.DIAGNOSIS,),
     speed_tier=SpeedTier.FAST,

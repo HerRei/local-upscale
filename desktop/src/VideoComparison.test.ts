@@ -313,7 +313,7 @@ describe('video comparison player', () => {
     expect(readZoom()).toContain('228%');
   });
 
-  it('holds the divider on the frame and drags it from anywhere on its line', async () => {
+  it('drags the divider only from its notch and holds on the canvas to toggle Before/After', async () => {
     canvasRect(800, 450);
     const { container } = render(VideoComparison, {
       originalSrc: 'asset://localhost/original.mp4',
@@ -323,19 +323,81 @@ describe('video comparison player', () => {
     });
     const viewport = container.querySelector('.video-viewport') as HTMLDivElement;
     const divider = screen.getByRole('slider', { name: 'Video before and after comparison' });
+    const notch = divider.querySelector('span') as HTMLSpanElement;
+    const clip = () => container.querySelector('.enhanced-clip')?.getAttribute('style');
     // The fitted frame is 700.4 × 394 px, centred: the line spans its height only.
     expect(divider.style.top).toBe('28px');
     expect(divider.style.height).toBe('394px');
+    // Holding off the notch toggles to Original without disturbing the divider.
     await fireEvent.pointerDown(viewport, { button: 0, clientX: 410, clientY: 100, pointerId: 1 });
+    expect(clip()).toContain('inset(0 0 0 100%)');
+    expect(container.querySelector('.original-chip')?.textContent).toBe('Original');
     await fireEvent.pointerMove(viewport, { clientX: 225, clientY: 100, pointerId: 1 });
     await fireEvent.pointerUp(viewport, { pointerId: 1 });
+    expect(divider.getAttribute('aria-valuenow')).toBe('50');
+    expect(clip()).toContain('inset(0 0 0 50%)');
+    // Dragging from the notch moves the divider.
+    await fireEvent.pointerDown(notch, { button: 0, clientX: 400, clientY: 225, pointerId: 2 });
+    await fireEvent.pointerMove(viewport, { clientX: 225, clientY: 225, pointerId: 2 });
+    await fireEvent.pointerUp(viewport, { pointerId: 2 });
     expect(divider.getAttribute('aria-valuenow')).toBe('25');
     // Past the frame's edge the divider stops on it.
-    await fireEvent.pointerDown(viewport, { button: 0, clientX: 225, clientY: 100, pointerId: 2 });
-    await fireEvent.pointerMove(viewport, { clientX: 5, clientY: 100, pointerId: 2 });
-    await fireEvent.pointerUp(viewport, { pointerId: 2 });
+    await fireEvent.pointerDown(notch, { button: 0, clientX: 225, clientY: 225, pointerId: 3 });
+    await fireEvent.pointerMove(viewport, { clientX: 5, clientY: 225, pointerId: 3 });
+    await fireEvent.pointerUp(viewport, { pointerId: 3 });
     expect(divider.getAttribute('aria-valuenow')).toBe('0');
     expect(parseFloat(divider.style.left)).toBeCloseTo(49.78, 2);
+  });
+
+  it('sets crossorigin="anonymous" on combined video and falls back to a fresh 2D canvas on WebGL failure', async () => {
+    canvasRect(800, 450);
+    const drawImage = vi.fn();
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    const claimed = new WeakSet<HTMLCanvasElement>();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
+      this: HTMLCanvasElement,
+      type: string,
+    ) {
+      if (type === 'webgl2' || type === 'webgl') {
+        claimed.add(this);
+        return null;
+      }
+      if (type === '2d') {
+        // Real browsers return null if getContext('2d') is called on a WebGL-claimed canvas.
+        return claimed.has(this) ? null : ({ drawImage } as unknown as CanvasRenderingContext2D);
+      }
+      return origGetContext.call(this, type as never);
+    } as typeof HTMLCanvasElement.prototype.getContext);
+
+    const { container } = render(VideoComparison, {
+      originalSrc: 'http://127.0.0.1:9999/orig',
+      enhancedSrc: 'http://127.0.0.1:9999/enh',
+      combined: {
+        playback_note: '',
+        video_url: 'http://127.0.0.1:9999/combined',
+        width: 1284,
+        height: 720,
+        duration: 2,
+        slots: [
+          { x: 0, y: 0, width: 640, height: 720, fps: 30, duration: 2, frames: 60, audio_url: 'http://127.0.0.1:9999/a0' },
+          { x: 644, y: 0, width: 640, height: 720, fps: 30, duration: 2, frames: 60, audio_url: '' },
+        ],
+      },
+      sourceWidth: 640,
+      sourceHeight: 720,
+    });
+    const video = container.querySelector('video.compare-video-source') as HTMLVideoElement;
+    expect(video.getAttribute('crossorigin')).toBe('anonymous');
+    const audio = container.querySelector('audio.compare-audio-source') as HTMLAudioElement;
+    // Silent enhanced slot must NOT leak slot 0 original audio.
+    expect(audio.getAttribute('src')).toBeNull();
+    Object.defineProperty(video, 'readyState', { configurable: true, value: 4 });
+    Object.defineProperty(video, 'videoWidth', { configurable: true, value: 1284 });
+    Object.defineProperty(video, 'videoHeight', { configurable: true, value: 720 });
+    Object.defineProperty(video, 'duration', { configurable: true, value: 2 });
+    await fireEvent.loadedMetadata(video);
+    await fireEvent.loadedData(video);
+    expect(drawImage).toHaveBeenCalled();
   });
 
   it('plays and pauses with Space unless a control has focus', async () => {
@@ -1036,5 +1098,42 @@ describe('video comparison slider', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: 'Play video' }));
     expect(seeks).toEqual([8]);
+  });
+
+  it('shows the grab cursor only when zoomed past the viewport bounds, never at Fit or 104% in-frame', async () => {
+    canvasRect(800, 1000);
+    const { container } = render(VideoComparison, {
+      originalSrc: 'asset://localhost/original.mp4',
+      enhancedSrc: 'asset://localhost/enhanced.mp4',
+      sourceWidth: 720,
+      sourceHeight: 960,
+    });
+    const viewport = container.querySelector('.video-viewport') as HTMLDivElement;
+    const stage = container.querySelector('.video-stage') as HTMLDivElement;
+    const readZoom = () => screen.getByRole('group', { name: 'Video zoom' }).textContent;
+
+    expect(readZoom()).toContain('100%');
+    expect(viewport.classList.contains('pannable')).toBe(false);
+    expect(stage.classList.contains('pannable')).toBe(false);
+
+    // At 1:1 (960 / 944 ≈ 102%) the 960 px frame still fits inside the 1000 px viewport: no hand cursor.
+    await fireEvent.click(screen.getByRole('button', { name: '1:1' }));
+    expect(stage.classList.contains('pannable')).toBe(false);
+    expect(viewport.classList.contains('pannable')).toBe(false);
+
+    // Horizontal wheel deltaY === 0 does not accidentally change zoom.
+    await fireEvent.wheel(viewport, { deltaY: 0, deltaX: 30, clientX: 400, clientY: 500 });
+    expect(stage.classList.contains('pannable')).toBe(false);
+
+    // Zooming past the viewport bounds enables pannable on the video stage, and panning only after drag movement.
+    await fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
+    expect(stage.classList.contains('pannable')).toBe(true);
+    expect(viewport.classList.contains('pannable')).toBe(false);
+    await fireEvent.pointerDown(viewport, { button: 0, clientX: 400, clientY: 500, pointerId: 1 });
+    expect(viewport.classList.contains('panning')).toBe(false);
+    await fireEvent.pointerMove(viewport, { clientX: 420, clientY: 520, pointerId: 1 });
+    expect(viewport.classList.contains('panning')).toBe(true);
+    await fireEvent.pointerUp(viewport, { pointerId: 1 });
+    expect(viewport.classList.contains('panning')).toBe(false);
   });
 });

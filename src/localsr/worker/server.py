@@ -1019,6 +1019,7 @@ class WorkerServer:
         tiles and the decoded photo (72 MB at 24 MP) that the preview patches kept: a job or the
         idle release wants the memory."""
         if self.patch_cache is not None:
+            self.patch_cache.release_temporal()
             self.patch_cache.lowlight.clear()
             self.patch_cache.dereflect.clear()
             self.patch_cache.remove_fills.clear()
@@ -3077,6 +3078,8 @@ DEFERRED_IMPORTS = (
 MODEL_IMPORTS = (
     "diffusers.models.autoencoders.autoencoder_kl",
     "gguf",
+    "localsr.core.diagnosis",
+    "localsr.core.diagnosis_measures",
     "localsr.image_models.kandinsky_sr",
     "safetensors",
 )

@@ -450,4 +450,88 @@ describe('SingleVideoCompareSync', () => {
     await sync.ready(video);
     expect(video.currentTime).toBeCloseTo(120.5 / 60);
   });
+
+  it('does not chop playing music with repeated seeks under normal audio pipeline latency or canplay events', async () => {
+    let clockMs = 1000;
+    const video = player(10);
+    const audio = player(10);
+    let audioSeeks = 0;
+    let internalTime = 0;
+    Object.defineProperty(audio, 'currentTime', {
+      get: () => internalTime,
+      set: (v: number) => {
+        audioSeeks += 1;
+        internalTime = v;
+      },
+    });
+
+    const sync = new SingleVideoCompareSync(
+      video,
+      [
+        { fps: 30, duration: 10 },
+        { fps: 30, duration: 10 },
+      ],
+      () => clockMs,
+    );
+    sync.setAudio(audio, 10, 'http://127.0.0.1:9999/audio-0.wav');
+    await sync.play();
+    audioSeeks = 0;
+
+    // Simulate 60 playback frames with 120 ms CoreAudio/IPC reporting offset and repeated canplay re-registrations.
+    for (let i = 1; i <= 60; i += 1) {
+      clockMs += 33;
+      video.currentTime = i / 30;
+      internalTime = Math.max(0, video.currentTime - 0.12);
+      sync.setAudio(audio, 10, 'http://127.0.0.1:9999/audio-0.wav');
+      sync.tick();
+    }
+    expect(audioSeeks).toBe(0);
+
+    // Genuine >450 ms desync after the 1500 ms cooldown does resync once.
+    clockMs += 1600;
+    video.currentTime = 4.0;
+    internalTime = 3.2;
+    sync.tick();
+    expect(audioSeeks).toBe(1);
+    expect(audio.currentTime).toBeCloseTo(4.0);
+  });
+
+  it('coalesces rapid scrub seeks while decoding and never snaps time backward during seeking', async () => {
+    const video = player(4);
+    let currentTimeValue = 0.2;
+    const seeksIssued: number[] = [];
+    Object.defineProperty(video, 'currentTime', {
+      get: () => currentTimeValue,
+      set: (next: number) => {
+        seeksIssued.push(next);
+        video.seeking = true;
+      },
+    });
+
+    const sync = new SingleVideoCompareSync(video, [
+      { fps: 30, duration: 4 },
+      { fps: 30, duration: 4 },
+    ]);
+    await sync.play();
+
+    // First scrub starts a hardware decode; subsequent 120 Hz scrubs coalesce without aborting it.
+    sync.scrub(1.0);
+    sync.scrub(1.4);
+    sync.scrub(2.0);
+    expect(seeksIssued).toHaveLength(1);
+    expect(seeksIssued[0]).toBeCloseTo(30.5 / 30);
+    expect(sync.time).toBeCloseTo(60.5 / 30);
+
+    // A frame tick while `video.seeking` is still true must not yank `sync.time` back to 0.2s or pause playback.
+    sync.tick();
+    expect(sync.time).toBeCloseTo(60.5 / 30);
+    expect(sync.playing).toBe(true);
+
+    // Once the first decode lands, `ready()` dispatches the latest coalesced target immediately.
+    currentTimeValue = seeksIssued[0];
+    video.seeking = false;
+    await sync.ready(video);
+    expect(seeksIssued).toHaveLength(2);
+    expect(seeksIssued[1]).toBeCloseTo(60.5 / 30);
+  });
 });

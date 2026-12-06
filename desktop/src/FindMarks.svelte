@@ -76,7 +76,7 @@
   <div class="fix-pop-head find-head">
     <span>Find marks</span><HelpTip
       label="Find marks"
-      text="LocalSR looks for specks, hairs and scratches and marks them in their own colour. Nothing is filled until you start: paint adds marks, Erase takes marks off, also found ones. Careful finds only clear marks. Thorough finds fainter ones too and can mark fine detail such as eyelashes, eye highlights, thin branches or stars. On fine texture such as foliage, fabric or rough water it finds few, and marks wider than about 20 px are left to your brush. Searching again replaces what was found and keeps your paint. Many marks for the size of the photo usually means that stars, sand, glints or small text were taken for dust: look at them before you start."
+      text="Nothing is filled until you start. Careful marks clear dust specks, hairs, and scratches in their own colour, and Thorough catches fainter marks where stars, eyelashes, or small glints can get flagged too."
     />
   </div>
   {#if searching}

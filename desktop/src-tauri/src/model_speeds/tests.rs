@@ -286,3 +286,71 @@ fn an_engine_that_does_not_answer_leaves_no_speeds_and_no_waiting_request() {
         .unwrap()
         .is_empty());
 }
+
+#[test]
+fn one_finished_job_is_saved_forever_even_after_inputs_are_cleared() {
+    let harness = Harness::new(&["image"]);
+    harness.finished_job("only-once", &video("seedvr2_3b", "mps", 10, 55.0), 55.0);
+    lock(&harness.state.database)
+        .unwrap()
+        .clear_media()
+        .unwrap();
+    let answer = model_speeds_waiting(&harness.state, "mps", Duration::from_millis(30)).unwrap();
+    assert_eq!(answer.runs.len(), 1);
+    assert_eq!(answer.runs[0].model_id, "seedvr2_3b");
+    assert_eq!(answer.runs[0].unit, "frame");
+    assert_eq!(answer.runs[0].seconds, 5.5);
+}
+
+#[test]
+fn kandinsky_and_windowseat_single_runs_are_saved_and_normalized() {
+    let harness = Harness::new(&["image"]);
+    let kandinsky = FinishedRun {
+        request_json: json!({"type": "job_request", "data": {
+            "device": "mps",
+            "output_scale": 4,
+            "model_path": "/models/kandinsky",
+            "stages": [{"kind": "upscale", "model_id": "kandinsky_imagesr_2_q8", "model_path": "/models/kandinsky"}]
+        }})
+        .to_string(),
+        width: 1000,
+        height: 1000,
+        frame_count: 1,
+        hdr: String::new(),
+        elapsed_seconds: 42.0,
+    };
+    let windowseat = FinishedRun {
+        request_json: json!({"type": "job_request", "data": {
+            "device": "mps",
+            "output_scale": 1,
+            "model_path": "",
+            "stages": [{"kind": "denoise", "step": "dereflect", "model_id": "windowseat_q2", "model_path": "/models/ws"}]
+        }})
+        .to_string(),
+        width: 4032,
+        height: 3024,
+        frame_count: 1,
+        hdr: String::new(),
+        elapsed_seconds: 50.0,
+    };
+    harness.finished_job("k1", &kandinsky, 42.0);
+    harness.finished_job("w1", &windowseat, 50.0);
+    lock(&harness.state.database)
+        .unwrap()
+        .clear_media()
+        .unwrap();
+    let answer = model_speeds_waiting(&harness.state, "mps", Duration::from_millis(30)).unwrap();
+    assert_eq!(answer.runs.len(), 2);
+    let k_run = answer
+        .runs
+        .iter()
+        .find(|r| r.model_id == "kandinsky_imagesr_2_q8")
+        .unwrap();
+    assert_eq!((k_run.unit.as_str(), k_run.seconds), ("photo", 42.0));
+    let w_run = answer
+        .runs
+        .iter()
+        .find(|r| r.model_id == "windowseat_q2")
+        .unwrap();
+    assert_eq!((w_run.unit.as_str(), w_run.seconds), ("photo", 50.0));
+}

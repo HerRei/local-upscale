@@ -15,7 +15,7 @@
   /** Opens the page of the picture's source; rejects with the reason when it cannot. */
   export let openSource: ((sourceId: string) => Promise<void>) | undefined = undefined;
 
-  type Side = 'before' | 'after' | 'partner';
+  type Side = 'before' | 'after' | 'partner' | `variant:${number}`;
   type View = 'whole' | 'detail';
 
   // Both stay while another model is selected, so a click on a neighbouring row flips the
@@ -25,22 +25,56 @@
   let held = false;
   let aboutOpen = false;
   let sourceError = '';
+  let lastExampleId = '';
 
+  $: variants = example.variants ?? [];
+  $: defaultVariantIndex = variants.length
+    ? Math.max(
+        0,
+        variants.findIndex((item) => item.after === example.after),
+      )
+    : -1;
+  $: if (example.id !== lastExampleId) {
+    lastExampleId = example.id;
+    if (variants.length) {
+      if (!side.startsWith('variant:')) side = `variant:${defaultVariantIndex}`;
+    } else if (side.startsWith('variant:')) {
+      side = 'after';
+    }
+  }
   $: if (side === 'partner' && !partner) side = 'after';
+  $: if (side.startsWith('variant:')) {
+    const idx = Number(side.slice('variant:'.length));
+    if (!variants[idx]) side = variants.length ? `variant:${defaultVariantIndex}` : 'after';
+  }
   $: shown = held ? 'before' : side;
   $: hasWhole = Boolean(example.whole);
   $: view = (hasWhole ? (viewChoice ?? 'whole') : example.view) satisfies View;
+  $: activeVariant = shown.startsWith('variant:')
+    ? variants[Number(shown.slice('variant:'.length))]
+    : undefined;
   $: entry = shown === 'partner' && partner ? partner.example : example;
   $: pair = (view === 'whole' && entry.whole ? entry.whole : entry) as ExamplePair;
-  $: file = shown === 'before' ? pair.before : pair.after;
+  $: file =
+    shown === 'before'
+      ? pair.before
+      : activeVariant && view !== 'whole'
+        ? activeVariant.after
+        : pair.after;
+  $: activeSettings = activeVariant?.settings ?? entry.made.settings;
   // A cut-out lies on the viewer's checkered background; its before picture is opaque.
   $: transparent =
     entry.kind === 'step' && entry.step === 'remove_background' && shown !== 'before';
-  $: segments = [
-    { id: 'before' as const, label: 'Before' },
-    { id: 'after' as const, label: partner ? partner.ownLabel : 'After' },
-    ...(partner ? [{ id: 'partner' as const, label: partner.label }] : []),
-  ];
+  $: segments = variants.length
+    ? [
+        { id: 'before' as Side, label: 'Before' },
+        ...variants.map((item, idx) => ({ id: `variant:${idx}` as Side, label: item.label })),
+      ]
+    : [
+        { id: 'before' as Side, label: 'Before' },
+        { id: 'after' as Side, label: partner ? partner.ownLabel : 'After' },
+        ...(partner ? [{ id: 'partner' as Side, label: partner.label }] : []),
+      ];
   $: views = [
     { id: 'whole' as const, label: 'Whole' },
     { id: 'detail' as const, label: 'Detail' },
@@ -170,7 +204,7 @@
         </div>
         <div>
           <dt>Made with</dt>
-          <dd>LocalSR {example.made.app} · {example.made.settings}</dd>
+          <dd>LocalSR {example.made.app} · {activeSettings}</dd>
         </div>
         {#if example.kind === 'edit' && example.made.prompt}
           <div>

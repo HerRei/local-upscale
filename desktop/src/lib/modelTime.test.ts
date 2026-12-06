@@ -273,4 +273,46 @@ describe('the words of a time', () => {
       'With it ≈ 25 s, without ≈ 4 min, for a 768 px edit on Apple M1 Pro.',
     );
   });
+
+  it('provides cold-start hardware estimates and estimate per frame for video', async () => {
+    const { hardwareBundleEstimate } = await import('./modelTime');
+    const m1Pro = {
+      device: {
+        id: 'mps',
+        type: 'mps',
+        name: 'Apple M1 Pro',
+        total_memory: 16 * 1024 ** 3,
+        free_memory: 12 * 1024 ** 3,
+        supports_fp16: true,
+        is_integrated: true,
+        recommended_tile_sizes: [256],
+      },
+    };
+    const coremlEst = modelTime({
+      ...base,
+      model: model('light'),
+      speeds: [],
+      neuralEngine: true,
+      reference: sixteen,
+      hardware: m1Pro,
+    });
+    expect(coremlEst?.basis).toBe('hardware');
+    expect(coremlEst?.seconds).toBeGreaterThan(0);
+
+    const ddcolorEst = modelTime({
+      ...base,
+      model: model('colour'),
+      speeds: [],
+      reference: referenceFor({ native_scale: 1 }),
+      hardware: m1Pro,
+    });
+    expect(ddcolorEst?.basis).toBe('hardware');
+    expect(ddcolorEst?.perRun).toBe(true);
+
+    const videoEst = hardwareBundleEstimate('video', 'seedvr2_3b_q4', 'mps', 'Apple M1 Pro', m1Pro);
+    expect(videoEst?.cell.basis).toBe('estimate per frame');
+
+    const videoClassicCell = timeCell(coremlEst!, sixteen, { forVideo: true });
+    expect(videoClassicCell?.basis).toBe('estimate per frame');
+  });
 });

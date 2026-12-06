@@ -36,6 +36,12 @@ def _purpose_match(model: CatalogModel, purpose: ModelPurpose | str) -> int:
         p in ("illustration", "anime") for p in model_purposes
     ):
         return 2
+    if target in ("film", "old_video"):
+        if target in model_purposes:
+            return 2
+        if "photo" in model_purposes or "general" in model_purposes:
+            return 1
+        return 0
     if target in ("deblur", "restoration") and any(
         p in ("deblur", "restoration") for p in model_purposes
     ):
@@ -80,6 +86,35 @@ def _balanced_score(model: CatalogModel) -> float:
     return (quality_val * 2.0) + (speed_val * 1.5) + (speed_factor * 1.0) - (mem_factor * 0.8)
 
 
+class HardwareTier(StrEnum):
+    CPU = "cpu"
+    NPU = "npu"
+    IGPU_SMALL = "igpu_small"
+    IGPU_LARGE = "igpu_large"
+    DGPU = "dgpu"
+
+
+def classify_hardware_tier(
+    device_type: str | None,
+    *,
+    is_integrated: bool = False,
+    total_memory_bytes: int = 0,
+) -> HardwareTier | None:
+    if not device_type:
+        return None
+    kind = device_type.lower()
+    mem_gb = total_memory_bytes / (1024**3) if total_memory_bytes > 0 else 0.0
+    if kind == "cpu":
+        return HardwareTier.CPU
+    if kind == "npu":
+        return HardwareTier.NPU
+    if kind == "mps" or is_integrated:
+        if 0 < mem_gb < 15:
+            return HardwareTier.IGPU_SMALL
+        return HardwareTier.IGPU_LARGE
+    return HardwareTier.DGPU
+
+
 def rank_models_for_preset(
     models: Sequence[CatalogModel],
     mode: Preset | PresetMode | str,
@@ -87,6 +122,8 @@ def rank_models_for_preset(
     purpose: ModelPurpose | str = ModelPurpose.PHOTO,
     output_scale: int | None = None,
     installed_model_ids: Set[str] = frozenset(),
+    hardware_tier: HardwareTier | str | None = None,
+    device_memory_bytes: int = 0,
 ) -> tuple[CatalogModel, ...]:
     if output_scale is not None and output_scale < 1:
         raise ValueError("Output scale must be at least 1.")
@@ -104,9 +141,35 @@ def rank_models_for_preset(
         and _rights_allow_preset(model)
         and model.preset_eligible
     ]
+    tier = HardwareTier(str(hardware_tier).lower()) if hardware_tier is not None else None
+    mem_gb = device_memory_bytes / (1024**3) if device_memory_bytes > 0 else 0.0
+    if eligible and device_memory_bytes > 0:
+        within_memory = [
+            model
+            for model in eligible
+            if not model.vram_estimate_mb
+            or model.vram_estimate_mb * 1024 * 1024 <= device_memory_bytes
+        ]
+        if within_memory:
+            eligible = within_memory
 
     category = _mode_category(mode)
     if category == "fast":
+        if tier == HardwareTier.DGPU and mem_gb >= 5.5 and target_scale > 1:
+            fast_enough = [m for m in eligible if getattr(m, "speed_factor", 0.0) >= 0.85]
+            if fast_enough:
+                fast_enough.sort(
+                    key=lambda model: (
+                        -_purpose_match(model, purpose),
+                        -int(model.quality_tier),
+                        -int(model.speed_tier),
+                        -getattr(model, "speed_factor", 0.0),
+                        model.memory_factor,
+                        -(model.model_id in installed_model_ids),
+                        model.model_id,
+                    )
+                )
+                return tuple(fast_enough)
         eligible.sort(
             key=lambda model: (
                 -_purpose_match(model, purpose),
@@ -140,6 +203,20 @@ def rank_models_for_preset(
             )
         )
     else:  # ultra / best
+        if tier in (HardwareTier.CPU, HardwareTier.NPU, HardwareTier.IGPU_SMALL) and target_scale > 1:
+            best_match = max((_purpose_match(m, purpose) for m in eligible), default=0)
+            responsive = [
+                m
+                for m in eligible
+                if _purpose_match(m, purpose) == best_match
+                and getattr(m, "speed_factor", 0.0) >= 0.80
+            ]
+            if responsive:
+                eligible = responsive
+        elif tier == HardwareTier.CPU and target_scale == 1:
+            cpu_safe = [m for m in eligible if model_memory_safe_on_cpu(m)]
+            if cpu_safe:
+                eligible = cpu_safe
         eligible.sort(
             key=lambda model: (
                 -_purpose_match(model, purpose),
@@ -151,6 +228,10 @@ def rank_models_for_preset(
             )
         )
     return tuple(eligible)
+
+
+def model_memory_safe_on_cpu(model: CatalogModel) -> bool:
+    return float(model.memory_factor) <= 1.3
 
 
 def select_model_for_preset(

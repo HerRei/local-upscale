@@ -1,54 +1,118 @@
+export type PromptCategory = 'restore' | 'light' | 'scene' | 'subject';
+
+export const PROMPT_CATEGORIES: { id: PromptCategory; label: string }[] = [
+  { id: 'restore', label: 'Restore' },
+  { id: 'light', label: 'Light' },
+  { id: 'scene', label: 'Scene' },
+  { id: 'subject', label: 'Subject' },
+];
+
 export interface PromptExample {
   title: string;
+  category: PromptCategory;
   prompt: string;
   /** Shown under the prompt; the Colour entry points to the Fix that only adds colour. */
   note?: string;
-  /** Edit model families this prompt passed on; the list-wide families apply when absent. */
+  /** Edit model families this prompt is shown for; list-wide families apply when absent. */
   families?: string[];
 }
 
 export const PROMPT_EXAMPLES: PromptExample[] = [
   {
-    title: 'Scratches and dust',
+    title: 'Scratches & dust',
+    category: 'restore',
     prompt:
       'Remove the scratches, dust specks and stains. Keep the faces, the grain and everything else unchanged.',
-    families: [],
   },
   {
-    title: 'Colour',
+    title: 'Remove object',
+    category: 'restore',
+    prompt:
+      'Remove [the person on the left] and fill the gap with what is behind. Keep everyone and everything else unchanged.',
+  },
+  {
+    title: 'Remove glare',
+    category: 'restore',
+    prompt:
+      'Remove glare and reflections from [the glasses]. Keep the eyes, skin texture and lighting unchanged.',
+  },
+  {
+    title: 'Colourise B&W',
+    category: 'light',
     prompt:
       'Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.',
     note: 'Repaints the photo. To only add colour, use Fix › Colour.',
   },
   {
-    title: 'Remove something',
+    title: 'Golden hour',
+    category: 'light',
     prompt:
-      'Remove [the person on the left] and fill the gap with what is behind. Keep everyone and everything else unchanged.',
-    families: [],
+      'Shift the lighting to warm late-afternoon golden-hour sun. Keep the subject, clothing and framing unchanged.',
   },
   {
-    title: 'New background',
+    title: 'Soften shadows',
+    category: 'light',
     prompt:
-      'Replace the background with [a plain light grey wall]. Keep the person, their clothing and the light on them unchanged.',
-    families: [],
+      'Soften the harsh shadows on [the face] while keeping natural contrast and skin texture.',
   },
   {
     title: 'Film look',
+    category: 'light',
     prompt:
-      'Give the photo a subtle colour-film look: a little warmer, a little softer contrast and fine grain. Keep the colours natural, and the subject and the framing unchanged.',
-    families: [],
+      'Give the photo a subtle colour-film look: a little warmer, softer contrast and fine grain. Keep the subject and framing unchanged.',
+  },
+  {
+    title: 'Replace background',
+    category: 'scene',
+    prompt:
+      'Replace the background with [a plain light grey wall]. Keep the person, their clothing and the light on them unchanged.',
+  },
+  {
+    title: 'Portrait blur',
+    category: 'scene',
+    prompt:
+      'Softly blur the background like a wide-aperture portrait lens. Keep the subject sharp and unchanged.',
+  },
+  {
+    title: 'Replace sky',
+    category: 'scene',
+    prompt:
+      'Replace the sky with [a clear blue sky with soft white clouds]. Match the ambient light on the foreground.',
+  },
+  {
+    title: 'Season shift',
+    category: 'scene',
+    prompt:
+      'Change the surroundings to [early autumn foliage]. Keep the people, buildings and framing unchanged.',
+  },
+  {
+    title: 'Change clothing',
+    category: 'subject',
+    prompt:
+      'Change [the jacket] to [a dark navy wool coat]. Keep the face, pose and lighting unchanged.',
+  },
+  {
+    title: 'Natural smile',
+    category: 'subject',
+    prompt:
+      'Give [the person on the left] a relaxed, natural smile. Keep their identity, pose and lighting unchanged.',
+  },
+  {
+    title: 'Product studio shot',
+    category: 'subject',
+    prompt:
+      'Place [the product] on a clean matte surface with soft studio lighting and gentle shadow. Keep labels and text exact.',
   },
 ];
 
-/**
- * Edit model families the examples passed on (task E0, 2026-11-28, at the 512 px these models get
- * on 16-32 GB machines, three photos per prompt: FLUX.2 klein 4B Q4_0 on a Mac, Qwen Image Edit
- * 2511 Q4_K_M on a 16 GB GPU). Only Colour passed on both. Film look turned photos strongly orange
- * on klein and redrew small text (date stamps, signs) on Qwen; the other three redrew small faces
- * on both. Those carry `families: []` until a family passes them. Qwen's Q3_K_S is not tested.
- * Mage-Flow-Edit-Turbo and the user's own edit model get no examples.
- */
-export const PROMPT_EXAMPLE_FAMILIES: string[] = ['flux2-klein-4b', 'qwen-image-edit-2511'];
+export const PROMPT_EXAMPLE_FAMILIES: string[] = [
+  'flux2-klein-4b',
+  'flux2-klein',
+  'flux-3-image-klein',
+  'flux3-klein',
+  'qwen-image-edit-2511',
+  'mage-flow-edit-turbo',
+];
 
 export function examplesFor(family: string | undefined): PromptExample[] {
   if (!family) return [];
@@ -64,12 +128,12 @@ export interface InsertedPrompt {
   undoable: boolean;
 }
 
-/** The text without its brackets and the span between them, if any. */
+/** The text without its brackets and the first slot span, if any. */
 export function splitSlot(prompt: string): { text: string; slot: [number, number] | null } {
   const match = /\[([^\]]*)\]/.exec(prompt);
   if (!match) return { text: prompt, slot: null };
   const start = match.index;
-  const text = prompt.slice(0, start) + match[1] + prompt.slice(start + match[0].length);
+  const text = prompt.replace(/\[([^\]]*)\]/g, '$1');
   return { text, slot: [start, start + match[1].length] };
 }
 

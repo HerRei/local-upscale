@@ -93,7 +93,7 @@
     <span class="label-with-tip"
       ><label for="device">Hardware</label><HelpTip
         label="Hardware"
-        text="Which processor runs the model. A GPU is much faster than the CPU. On a Mac, Neural Engine runs the models it supports, such as Quick, on Apple's AI chip; for other models only the Apple GPU and the CPU are listed, and your choice is kept for the next model that supports it."
+        text="Processor that runs the model, where GPUs are much faster than the CPU. On a Mac, Neural Engine runs supported models like Quick, and your pick returns on the next model that supports it."
       /></span
     ><select
       id="device"
@@ -131,7 +131,7 @@
       ></span><span class="live-setting-label">Run at low priority</span></span
     ><HelpTip
       label="Run at low priority"
-      text="Keeps other apps responsive while LocalSR works. Jobs take longer, on a Mac about twice as long. It applies to the running job and the whole queue, and you can switch it during a job. Settings holds the default for the next start of LocalSR."
+      text="Keeps other apps responsive and makes jobs take longer, about twice as long on a Mac. You can switch it mid-job, and Settings sets the startup default."
     />
   </div>
   {#if hardwareDiffers || priorityDiffers}
@@ -152,7 +152,7 @@
       <div>
         <label for="tile-size">Tile</label><HelpTip
           label="Tile"
-          text="How large a piece of the picture is processed at once, in pixels. Larger tiles are a little faster but need more memory; the result barely changes. Choose a smaller tile if you run out of memory."
+          text="Piece size processed at once in pixels, where larger tiles are a bit faster and need more memory with almost the same result. Lower it if memory runs out."
         /><select
           id="tile-size"
           {disabled}
@@ -165,7 +165,7 @@
       <div>
         <label for="halo-size">Halo</label><HelpTip
           label="Halo"
-          text="How many pixels around each tile the model also sees, so the seams between tiles do not show. A larger halo is slower and rarely needed."
+          text="Overlap in pixels around each tile so seams between tiles do not show, where larger halos are slower and rarely needed."
         /><select
           id="halo-size"
           {disabled}
@@ -177,7 +177,7 @@
       <div>
         <label for="precision">Precision</label><HelpTip
           label="Precision"
-          text="Auto uses FP16 on Apple GPUs for verified models, and FP32 elsewhere. FP32 is the safe choice. FP16 is faster and needs less memory where supported. Keep FP32 on the CPU; DirectML and OpenVINO always use FP32, an Intel NPU always FP16."
+          text="Auto picks FP16 on Apple GPUs for verified models and FP32 elsewhere. FP16 is faster and lighter where supported. Keep FP32 on CPU, DirectML, and OpenVINO, and Intel NPUs run FP16."
         /><select
           id="precision"
           disabled={disabled ||
@@ -202,7 +202,7 @@
         /> Safe memory mode</label
       ><HelpTip
         label="Safe memory mode"
-        text="Leaves more memory to the rest of the computer: LocalSR takes a smaller share of the GPU's memory and clears its cache after every tile. A little slower. Turn it on if the computer gets sluggish or a job runs out of memory."
+        text="Takes a smaller share of GPU memory and clears cache after every tile, which is a bit slower and helps when the computer stalls or runs out of memory."
       />
     </div>{/if}
   <div class="hardware-card">
@@ -211,7 +211,7 @@
         ? 'Hardware ready'
         : `${capabilities.system_memory_pressure_level} memory pressure`}<HelpTip
         label="Memory pressure"
-        text="How much of the computer's memory is in use: low below 75%, moderate from 75%, high from 90%. The bar shows that share. Refresh reads the hardware and the memory again."
+        text="Share of system memory in use: low below 75%, moderate from 75%, and high from 90%. Refresh reads hardware and memory again."
       /></span
     ><!-- Not a <button>: this stays usable while the settings above are locked. The wider
          word is laid out hidden, so the line does not move when the label changes. -->

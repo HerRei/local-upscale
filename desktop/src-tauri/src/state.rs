@@ -93,7 +93,7 @@ pub struct AppState {
     pub video_preview: crate::video_preview::VideoPreviewControl,
     pub updates: crate::updates::UpdateControl,
     pub engines: crate::engine_manager::EngineControl,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub media_server: Mutex<Option<crate::media_server::MediaServer>>,
     pub paths: AppPaths,
     pub frontend_error_recorded: AtomicBool,
@@ -233,7 +233,7 @@ impl AppState {
             video_preview: crate::video_preview::VideoPreviewControl::default(),
             updates: crate::updates::UpdateControl::default(),
             engines: crate::engine_manager::EngineControl::default(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             media_server: Mutex::new(None),
             paths,
             frontend_error_recorded: AtomicBool::new(false),

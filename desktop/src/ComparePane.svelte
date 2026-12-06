@@ -14,6 +14,11 @@
   import type { CompareVideoSlot } from './lib/types';
   import { SingleVideoCompareSync } from './lib/compare-video-sync';
   import { croppedBoxView, croppedSlotDraw, slotFrameSize } from './lib/compareVideoCrop';
+  import {
+    createCompareWebglRenderer,
+    isAppleWebKit,
+    type CompareWebglRenderer,
+  } from './lib/compareVideoWebgl';
   import VideoTransport from './VideoTransport.svelte';
   import BackgroundSwitch from './BackgroundSwitch.svelte';
   import type { ViewerBackground } from './lib/viewerBackground';
@@ -53,6 +58,7 @@
   export let compactHidden = false;
   export let viewerBackground: ViewerBackground = 'checker';
   export let setViewerBackground: (value: ViewerBackground) => void = () => {};
+  export let useWebgl = true;
 
   const BAR = 26;
   let well: HTMLDivElement | undefined;
@@ -103,6 +109,16 @@
   let audioElement: HTMLAudioElement | undefined;
   let stagingCanvas: HTMLCanvasElement | undefined;
   const canvases = new Map<number, HTMLCanvasElement>();
+  const contexts = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D | null>();
+  let sliderGl: CompareWebglRenderer | null = null;
+  let sliderGlFailed = false;
+  let lastPaintedUrl = '';
+  let lastPaintedFrame: number | null = null;
+  let lastPaintedTime = -1;
+  let lastTransportAt = 0;
+  let seekFrameId: number | undefined;
+  let seekTimer: ReturnType<typeof setTimeout> | undefined;
+  let preparedItemSet = '';
   let sync: SingleVideoCompareSync | undefined;
   let playing = false;
   let currentTime = 0;
@@ -129,23 +145,43 @@
   let preparationQueue = Promise.resolve();
   let fallbackUsed = false;
 
-  function updateTransport(): void {
+  function updateTransport(force = true): void {
+    const nextPlaying = sync?.requestedPlayback ?? wantedPlayback;
+    const nextLimited = sync?.limited ?? false;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (
+      !force &&
+      nextPlaying === playing &&
+      nextLimited === limited &&
+      now - lastTransportAt < 80
+    ) {
+      return;
+    }
+    lastTransportAt = now;
     if (sync && sync.duration > 0) {
       wantedPlayback = sync.requestedPlayback;
       desiredTime = sync.time;
     }
-    playing = sync?.requestedPlayback ?? wantedPlayback;
+    playing = nextPlaying;
     currentTime = sync?.time ?? desiredTime;
     duration = sync?.duration ?? 0;
     frames = sync?.frames ?? 0;
     frame = sync?.frame ?? 0;
-    limited = sync?.limited ?? false;
+    limited = nextLimited;
   }
   function stopClock(): void {
     if (frameId !== undefined) frameVideo?.cancelVideoFrameCallback(frameId);
     if (animationId !== undefined) cancelAnimationFrame(animationId);
     frameId = animationId = undefined;
     frameVideo = undefined;
+  }
+  function getCanvasContext(canvas: HTMLCanvasElement): CanvasRenderingContext2D | null {
+    let ctx = contexts.get(canvas);
+    if (ctx === undefined) {
+      ctx = canvas.getContext('2d', { alpha: false });
+      contexts.set(canvas, ctx);
+    }
+    return ctx;
   }
   function paintCanvas(
     index: number,
@@ -156,11 +192,34 @@
     const slot = videoState.slots[index];
     if (!slot || slot.width <= 0 || slot.height <= 0) return;
     const draw = croppedSlotDraw(slot, sourceFrame);
-    if (canvas.width !== draw.dw) canvas.width = draw.dw;
-    if (canvas.height !== draw.dh) canvas.height = draw.dh;
-    canvas
-      .getContext('2d')
-      ?.drawImage(source, draw.sx, draw.sy, draw.sw, draw.sh, draw.dx, draw.dy, draw.dw, draw.dh);
+    const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
+    let targetW = draw.dw;
+    let targetH = draw.dh;
+    if (shownLayout === 'boxes' && cell.width > 1 && cell.height > 1) {
+      const fit = fitSize(cell, { width: draw.dw, height: draw.dh }, 12);
+      const scale = Math.min(
+        1,
+        Math.max(
+          1 / Math.max(1, draw.dw, draw.dh),
+          Math.min((fit.width * zoom * dpr) / draw.dw, (fit.height * zoom * dpr) / draw.dh),
+        ),
+      );
+      targetW = Math.max(1, Math.round(draw.dw * scale));
+      targetH = Math.max(1, Math.round(draw.dh * scale));
+    }
+    if (canvas.width !== targetW) canvas.width = targetW;
+    if (canvas.height !== targetH) canvas.height = targetH;
+    getCanvasContext(canvas)?.drawImage(
+      source,
+      draw.sx,
+      draw.sy,
+      draw.sw,
+      draw.sh,
+      0,
+      0,
+      targetW,
+      targetH,
+    );
   }
   function snapshotCombinedFrame(): {
     source: CanvasImageSource;
@@ -171,12 +230,18 @@
       width: combinedVideo.videoWidth || videoState.width || 1,
       height: combinedVideo.videoHeight || videoState.height || 1,
     };
+    // On macOS WKWebView, `combinedVideo` is backed by a GPU IOSurface and synchronous
+    // `drawImage(combinedVideo, ...)` blits all boxes from the same frame in ~0.05 ms,
+    // avoiding a 1684x1280+ off-DOM staging canvas allocation and full-atlas copy.
+    if (isAppleWebKit()) {
+      return { source: combinedVideo, frame };
+    }
     // Copy the live video element once into an offscreen staging canvas so every side
     // crops from the exact same decoded frame even when WebKit updates AVPlayer async.
     if (!stagingCanvas && typeof document !== 'undefined') {
       stagingCanvas = document.createElement('canvas');
     }
-    const stagingCtx = stagingCanvas?.getContext('2d');
+    const stagingCtx = stagingCanvas ? getCanvasContext(stagingCanvas) : null;
     if (stagingCanvas && stagingCtx) {
       if (stagingCanvas.width !== frame.width) stagingCanvas.width = frame.width;
       if (stagingCanvas.height !== frame.height) stagingCanvas.height = frame.height;
@@ -185,27 +250,115 @@
     }
     return { source: combinedVideo, frame };
   }
-  function paintAll(): void {
+  function combinedSourceFrame(): { width: number; height: number } {
+    return {
+      width: combinedVideo?.videoWidth || videoState.width || 1,
+      height: combinedVideo?.videoHeight || videoState.height || 1,
+    };
+  }
+  function fallbackSliderTo2d(): void {
+    sliderGl?.destroy();
+    sliderGl = null;
+    if (!sliderGlFailed) sliderGlFailed = true;
+  }
+  function drawSliderGl(): void {
+    if (sliderGlFailed || !sliderGl || sliderGl.lost || sliderGl.failed || !videoState.loaded)
+      return;
+    const raw0 = videoState.slots[0];
+    const raw1 = videoState.slots[1];
+    const valid0 = raw0 && raw0.width > 0 && raw0.height > 0 ? raw0 : null;
+    const valid1 = raw1 && raw1.width > 0 && raw1.height > 0 ? raw1 : null;
+    if (!valid0 && !valid1) return;
+    const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
+    const maxW = Math.max(valid0?.width ?? 0, valid1?.width ?? 0);
+    const maxH = Math.max(valid0?.height ?? 0, valid1?.height ?? 0);
+    const scale = Math.min(
+      1,
+      Math.max(
+        1 / Math.max(1, maxW, maxH),
+        Math.min((fitted.width * zoom * dpr) / maxW, (fitted.height * zoom * dpr) / maxH),
+      ),
+    );
+    const targetW = Math.max(1, Math.round(maxW * scale));
+    const targetH = Math.max(1, Math.round(maxH * scale));
+    const leftSlot = valid0 ?? valid1!;
+    const rightSlot = valid0 && valid1 ? valid1 : null;
+    sliderGl.draw(
+      targetW,
+      targetH,
+      leftSlot,
+      rightSlot,
+      combinedSourceFrame(),
+      geometry.imagePercent / 100,
+    );
+  }
+  $: if (!sliderGlFailed && sliderGl && videoState.loaded && geometry && fitted && zoom) {
+    drawSliderGl();
+  }
+  function paintAll(force = true, presentedFrames?: number): void {
+    if (!combinedVideo || combinedVideo.readyState < 2 || !videoState.loaded) return;
+    if (!force && lastPaintedUrl === videoState.url) {
+      if (presentedFrames !== undefined) {
+        if (presentedFrames === lastPaintedFrame) return;
+      } else if (combinedVideo.currentTime === lastPaintedTime) {
+        return;
+      }
+    }
+
+    if (shownLayout === 'slider' && !sliderGlFailed) {
+      if (sliderGl && !sliderGl.lost && !sliderGl.failed) {
+        const upload = sliderGl.upload(combinedVideo);
+        if (upload === 'not-ready') return;
+        if (upload === 'error') {
+          fallbackSliderTo2d();
+          return;
+        }
+        lastPaintedUrl = videoState.url;
+        lastPaintedFrame = presentedFrames ?? null;
+        lastPaintedTime = combinedVideo.currentTime;
+        drawSliderGl();
+        return;
+      }
+      if (!sliderGl || sliderGl.lost || sliderGl.failed) {
+        fallbackSliderTo2d();
+        return;
+      }
+    }
+
+    if (canvases.size === 0) return;
     const snap = snapshotCombinedFrame();
     if (!snap) return;
-    for (const [index, canvas] of canvases) paintCanvas(index, canvas, snap.source, snap.frame);
+    lastPaintedUrl = videoState.url;
+    lastPaintedFrame = presentedFrames ?? null;
+    lastPaintedTime = combinedVideo.currentTime;
+    for (const [index, canvas] of canvases) {
+      paintCanvas(index, canvas, snap.source, snap.frame);
+    }
   }
   function clock(): void {
     stopClock();
     if (!sync?.playing || destroyed) return;
     const master = combinedVideo && !combinedVideo.paused ? combinedVideo : undefined;
-    const update = () => {
+    if (master?.requestVideoFrameCallback) {
+      // Drive paints strictly from decoded video frames (not 120 Hz rAF) so WebKit
+      // doesn't hammer drawImage/texImage2D 4-5× per frame on ProMotion displays.
+      frameVideo = master;
+      frameId = master.requestVideoFrameCallback((_now, metadata) => {
+        stopClock();
+        sync?.tick();
+        paintAll(false, metadata?.presentedFrames);
+        updateTransport(false);
+        clock();
+      });
+      return;
+    }
+    animationId = requestAnimationFrame(() => {
       stopClock();
       sync?.tick();
-      paintAll();
-      updateTransport();
+      paintAll(false);
+      updateTransport(false);
       clock();
-    };
-    if (master?.requestVideoFrameCallback) {
-      frameVideo = master;
-      frameId = master.requestVideoFrameCallback(update);
-    }
-    animationId = requestAnimationFrame(update);
+    });
   }
   function applyAudioSelection(): void {
     if (!sync) return;
@@ -214,7 +367,7 @@
       sync.setAudio(null);
       return;
     }
-    sync.setAudio(audioElement, slot.duration || videoState.duration);
+    sync.setAudio(audioElement, slot.duration || videoState.duration, slot.audio_url);
   }
   function rebuild(): void {
     const time = sync && sync.duration > 0 ? sync.time : desiredTime;
@@ -272,15 +425,15 @@
   }
   function seek(seconds: number): void {
     sync?.scrub(seconds);
-    paintAll();
+    if (!combinedVideo?.seeking) paintAll();
     updateTransport();
-    clock();
+    if (sync?.playing) clock();
   }
   function seekFrame(index: number): void {
     sync?.seekFrame(index);
-    paintAll();
+    if (!combinedVideo?.seeking) paintAll();
     updateTransport();
-    clock();
+    if (sync?.playing) clock();
   }
   function step(direction: -1 | 1): void {
     wantedPlayback = false;
@@ -304,6 +457,31 @@
     media.removeAttribute('src');
     media.load();
   }
+  $: if (!useWebgl && !sliderGlFailed) {
+    fallbackSliderTo2d();
+  }
+  function sliderWebglCanvas(canvas: HTMLCanvasElement) {
+    if (!useWebgl) {
+      sliderGlFailed = true;
+      return { destroy() {} };
+    }
+    sliderGl = createCompareWebglRenderer(canvas, fallbackSliderTo2d);
+    if (!sliderGl) {
+      sliderGlFailed = true;
+      return { destroy() {} };
+    }
+    if (combinedVideo && combinedVideo.readyState >= 2 && videoState.loaded) {
+      const upload = sliderGl.upload(combinedVideo);
+      if (upload === 'ok') drawSliderGl();
+      else if (upload === 'error') fallbackSliderTo2d();
+    }
+    return {
+      destroy() {
+        sliderGl?.destroy();
+        sliderGl = null;
+      },
+    };
+  }
   function videoCanvas(canvas: HTMLCanvasElement, index: number) {
     let slotIndex = index;
     canvases.set(slotIndex, canvas);
@@ -324,14 +502,30 @@
       },
     };
   }
-  let seekRepaints: ReturnType<typeof setTimeout>[] = [];
+  function stopSeekRepaint(): void {
+    if (seekFrameId !== undefined) {
+      combinedVideo?.cancelVideoFrameCallback?.(seekFrameId);
+      seekFrameId = undefined;
+    }
+    if (seekTimer !== undefined) {
+      clearTimeout(seekTimer);
+      seekTimer = undefined;
+    }
+  }
   function repaintAfterSeek(): void {
-    for (const id of seekRepaints) clearTimeout(id);
-    seekRepaints = [0, 100, 300].map((delay) =>
-      setTimeout(() => {
-        if (!destroyed && !sync?.playing) paintAll();
-      }, delay),
-    );
+    stopSeekRepaint();
+    if (destroyed || sync?.playing || !combinedVideo) return;
+    if (combinedVideo.requestVideoFrameCallback) {
+      seekFrameId = combinedVideo.requestVideoFrameCallback((_now, metadata) => {
+        seekFrameId = undefined;
+        if (!destroyed && !sync?.playing) paintAll(true, metadata?.presentedFrames);
+      });
+    } else {
+      seekTimer = setTimeout(() => {
+        seekTimer = undefined;
+        if (!destroyed && !sync?.playing) paintAll(true);
+      }, 120);
+    }
   }
   function combinedPlayer(video: HTMLVideoElement) {
     const stalled = () => {
@@ -340,13 +534,13 @@
       updateTransport();
       clock();
     };
-    const ready = () => {
+    const ready = (forcePaint: boolean) => {
       if (!videoState.loaded) return;
-      paintAll();
-      // Linux WebKit (GStreamer) hands drawImage the previous frame for a moment after
-      // a seek completes; paint again once the new frame has had time to arrive.
-      repaintAfterSeek();
+      paintAll(forcePaint);
       const pending = sync?.ready(video);
+      // Linux WebKit (GStreamer) hands drawImage the previous frame for a moment after
+      // a seek completes; paint again once the final seek has landed.
+      if (!video.seeking) repaintAfterSeek();
       updateTransport();
       clock();
       void pending
@@ -356,6 +550,8 @@
         })
         .catch(() => {});
     };
+    const onCanPlay = () => ready(false);
+    const onSeeked = () => ready(true);
     const loaded = () => {
       if (videoState.status !== 'ready') return;
       videoState = { ...videoState, loaded: true };
@@ -368,15 +564,15 @@
       stopClock();
     };
     video.addEventListener('waiting', stalled);
-    video.addEventListener('canplay', ready);
-    video.addEventListener('seeked', ready);
+    video.addEventListener('canplay', onCanPlay);
+    video.addEventListener('seeked', onSeeked);
     video.addEventListener('loadeddata', loaded);
     video.addEventListener('ended', ended);
     return {
       destroy() {
         video.removeEventListener('waiting', stalled);
-        video.removeEventListener('canplay', ready);
-        video.removeEventListener('seeked', ready);
+        video.removeEventListener('canplay', onCanPlay);
+        video.removeEventListener('seeked', onSeeked);
         video.removeEventListener('loadeddata', loaded);
         video.removeEventListener('ended', ended);
         release(video);
@@ -398,13 +594,41 @@
       },
     };
   }
-  async function prepareCompare(revision: number, force = fallbackUsed): Promise<void> {
+  async function prepareCompare(
+    revision: number,
+    force = fallbackUsed,
+    keepVideo = false,
+  ): Promise<void> {
     if (destroyed || revision !== preparationRevision) return;
     const id = crypto.randomUUID();
     requestId = id;
     try {
       const descriptor = await prepareVideo(generation, id, force, engineBusy);
       if (destroyed || revision !== preparationRevision) return;
+      if (
+        keepVideo &&
+        videoState.loaded &&
+        videoState.url &&
+        descriptor.video_url === videoState.url
+      ) {
+        // Reordering slots (e.g. swapping 1 and 2) reuses the exact same combined atlas:
+        // remap the slot rectangles and audio without tearing down live playback.
+        videoState = {
+          ...videoState,
+          note: descriptor.playback_note || '',
+          width: descriptor.width,
+          height: descriptor.height,
+          duration: descriptor.duration,
+          slots: descriptor.slots,
+        };
+        void tick().then(() => {
+          applyAudioSelection();
+          paintAll(true);
+          updateTransport(true);
+        });
+        return;
+      }
+      sliderGlFailed = false;
       videoState = {
         status: 'ready',
         error: '',
@@ -432,6 +656,29 @@
     preparationKey = key;
     const revision = ++preparationRevision;
     if (requestId) void cancelVideo(requestId).catch(() => {});
+    const readyCount = entries.filter((item) => item.status === 'ready').length;
+    const nextItemSet =
+      entries.length >= 2 && readyCount > 0
+        ? JSON.stringify(
+            entries
+              .map((item) => [item.key, item.status])
+              .sort(([a], [b]) => a.localeCompare(b)),
+          )
+        : '';
+    const sameSet = Boolean(
+      nextItemSet &&
+        nextItemSet === preparedItemSet &&
+        videoState.status === 'ready' &&
+        videoState.loaded &&
+        videoState.url,
+    );
+    preparedItemSet = nextItemSet;
+    if (sameSet) {
+      preparationQueue = preparationQueue
+        .catch(() => {})
+        .then(() => prepareCompare(revision, fallbackUsed, true));
+      return;
+    }
     const nextMediaKey =
       entries.length >= 2
         ? [...new Set(entries.map((item) => item.pick.media_id))].sort().join('|')
@@ -440,6 +687,7 @@
     if (sync && sync.duration > 0) desiredTime = sync.time;
     sync?.pause();
     stopClock();
+    stopSeekRepaint();
     if (nextMediaKey) {
       if (!sameMedia) desiredTime = 0;
       lastMediaKey = nextMediaKey;
@@ -449,10 +697,10 @@
     }
     wantedPlayback = false;
     fallbackUsed = false;
+    sliderGlFailed = false;
     if (combinedVideo) release(combinedVideo);
     if (audioElement) release(audioElement);
     sync = undefined;
-    const readyCount = entries.filter((item) => item.status === 'ready').length;
     videoState =
       entries.length >= 2 && readyCount > 0
         ? { ...emptyVideoState(), status: 'loading' }
@@ -581,7 +829,7 @@
   onDestroy(() => {
     destroyed = true;
     clearTimeout(detailsTimer);
-    for (const id of seekRepaints) clearTimeout(id);
+    stopSeekRepaint();
     preparationRevision++;
     if (requestId) void cancelVideo(requestId).catch(() => {});
     sync?.pause();
@@ -777,6 +1025,7 @@
   }
 
   function onWheel(event: WheelEvent): void {
+    if (event.deltaY === 0) return;
     event.preventDefault();
     setZoom(
       zoom * (event.deltaY < 0 ? 1.12 : 1 / 1.12),
@@ -786,20 +1035,11 @@
     );
   }
 
-  function nearLine(event: PointerEvent): boolean {
-    if (shownLayout !== 'slider' || !well) return false;
-    const rect = well.getBoundingClientRect();
-    const y = event.clientY - rect.top;
-    return (
-      y >= geometry.top &&
-      y <= geometry.bottom &&
-      Math.abs(event.clientX - rect.left - geometry.x) <= 32
-    );
-  }
+  let lineDragBounds: { left: number; width: number } | null = null;
 
   function placeLine(clientX: number): void {
     if (!well) return;
-    const rect = well.getBoundingClientRect();
+    const rect = lineDragBounds ?? well.getBoundingClientRect();
     compare = comparisonGeometry(
       { width: canvasWidth, height: canvasHeight },
       fitted,
@@ -813,7 +1053,11 @@
     if (event.button !== 0) return;
     const target = event.target instanceof Element ? event.target : null;
     if (target?.closest('button')) return;
-    if (target?.closest('.compare-line') || nearLine(event)) {
+    if (shownLayout === 'slider' && target?.closest('.compare-line')) {
+      if (well) {
+        const rect = well.getBoundingClientRect();
+        lineDragBounds = { left: rect.left, width: rect.width };
+      }
       draggingLine = true;
       placeLine(event.clientX);
       (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
@@ -846,6 +1090,7 @@
   function pointerUp(): void {
     dragging = false;
     draggingLine = false;
+    lineDragBounds = null;
   }
 
   function lineKey(event: KeyboardEvent): void {
@@ -912,7 +1157,7 @@
               >{/if}<FileName {name} />{/each}{/if}</span
       ><HelpTip
         label="Compare"
-        text="The slider holds slot 1 against slot 2; boxes show every slot with one zoom and pan. Zoom enlarges the preview."
+        text="Slider compares slot 1 against slot 2, and Boxes shows every slot with shared zoom and pan."
       /></span
     >
     <div class="compare-tools">
@@ -1020,6 +1265,7 @@
           class="compare-video-source"
           bind:this={combinedVideo}
           use:combinedPlayer
+          crossorigin="anonymous"
           src={videoState.url || undefined}
           muted
           playsinline
@@ -1031,6 +1277,7 @@
           class="compare-audio-source"
           bind:this={audioElement}
           use:audioPlayer
+          crossorigin="anonymous"
           src={activeAudioUrl || undefined}
           muted={!activeAudioUrl}
           preload="auto"
@@ -1049,13 +1296,23 @@
           style={`width:${fitted.width}px;height:${fitted.height}px;left:50%;top:50%;transform:translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})`}
         >
           {#if videos}
-            {#each items.slice(0, 2) as item, index (item.key)}
+            {#if !sliderGlFailed}
               <canvas
-                use:videoCanvas={index}
-                aria-label={`${index + 1}: ${item.label}`}
-                style={index ? `clip-path: inset(0 0 0 ${geometry.imagePercent}%)` : ''}
+                use:sliderWebglCanvas
+                aria-label={`1: ${items[0].label} vs 2: ${items[1].label}`}
               ></canvas>
-            {/each}
+            {:else}
+              {@const hasSlot0 = Boolean(
+                videoState.slots[0] && videoState.slots[0].width > 0 && videoState.slots[0].height > 0,
+              )}
+              {#each items.slice(0, 2) as item, index (item.key)}
+                <canvas
+                  use:videoCanvas={index}
+                  aria-label={`${index + 1}: ${item.label}`}
+                  style={index && hasSlot0 ? `clip-path: inset(0 0 0 ${geometry.imagePercent}%)` : ''}
+                ></canvas>
+              {/each}
+            {/if}
           {:else}
             <img
               class="source-image"

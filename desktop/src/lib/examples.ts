@@ -33,6 +33,8 @@ export interface ModelExampleEntry extends ExamplePair {
   crop: { x: number; y: number; width: number; height: number };
   /** The whole picture, reduced, for kinds where it shows the change. */
   whole?: ExamplePair;
+  /** Parameter stops of the same model on the same source (e.g. Kandinsky Creativity stops). */
+  variants?: { label: string; after: string; settings?: string }[];
   alt: string;
   source: { id: string; title: string; author: string; url: string; licence: string };
   made: {
@@ -227,7 +229,7 @@ export function examplePartner(
   const own = exampleForModel(model.model_id, examples);
   if (!own) return undefined;
   const baseId = own.made.base_model_id;
-  if (baseId) {
+  if (baseId && baseId !== model.model_id) {
     const base = exampleForModel(baseId, examples);
     const baseSubject = pool.find((other) => other.model_id === baseId);
     if (!base || !baseSubject || !sameBefore(own, base)) return undefined;

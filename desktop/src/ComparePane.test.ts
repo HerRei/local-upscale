@@ -391,8 +391,12 @@ it('drives the shared transport and cropped canvases from one video clock and ca
     expect(request).toHaveBeenCalled();
     drawImage.mockClear();
     video.currentTime = 1;
-    frame?.(0, {} as VideoFrameCallbackMetadata);
+    frame?.(0, { presentedFrames: 1 } as VideoFrameCallbackMetadata);
     expect(drawImage).toHaveBeenCalledTimes(3);
+    // Duplicate callback for the same presented frame skips redundant canvas blits.
+    drawImage.mockClear();
+    frame?.(16, { presentedFrames: 1 } as VideoFrameCallbackMetadata);
+    expect(drawImage).toHaveBeenCalledTimes(0);
     await fireEvent.click(screen.getByRole('button', { name: 'Playback speed' }));
     expect(video.playbackRate).toBe(1.5);
     expect(video.muted).toBe(true);

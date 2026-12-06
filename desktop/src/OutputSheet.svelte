@@ -112,10 +112,10 @@
   $: colourOutputTip = selectedMedia?.hdr_format
     ? [
         preservingHdr
-          ? `Keeps ${selectedMedia.hdr_format} in float precision through HAT and exports 10-bit BT.2020 HEVC. Source light and colour constrain the model’s added detail. HAT models were trained on SDR; HDR detail quality is experimental. Thumbnails and live tiles use SDR tone mapping. Final playback depends on system HDR support. Dolby Vision dynamic metadata is not retained; compatible HLG/PQ base video is preserved.`
-          : `This ${selectedMedia.hdr_format} video is tone-mapped to SDR before enhancement and exported as 8-bit SDR. The preview uses the same conversion.`,
+          ? `Keeps ${selectedMedia.hdr_format} in float precision through HAT and exports 10-bit BT.2020 HEVC. Thumbnails and live tiles are tone-mapped to SDR, and Dolby Vision dynamic metadata is not kept.`
+          : `Converts this ${selectedMedia.hdr_format} video to 8-bit SDR before enhancing, matching the preview.`,
         settings.selected_model_id === '__custom__' && !usingTemporalVideo
-          ? 'HDR preservation remains available for custom checkpoints. The current adapter requires HAT; compatibility is checked when the model loads.'
+          ? 'Custom checkpoints need a HAT model, checked when the file loads.'
           : '',
       ]
         .filter(Boolean)
@@ -161,7 +161,7 @@
       <span class="label-with-tip"
         ><label for="format">Format</label><HelpTip
           label="Format"
-          text={`PNG and TIFF are lossless. JPEG, WebP and HEIC make smaller files at some loss of detail, which the quality slider sets. HEIC is offered on Mac only.${transparent ? ' While the background is removed, JPEG and HEIC are not offered: they cannot store transparency, so the result is saved as PNG.' : ''}${imageFormats.some((choice) => choice.value === 'dng') ? ' DNG is for camera RAW photos: the result is a Linear DNG that Lightroom, Capture One or darktable keep editing as a RAW file. It is always 16-bit. A photo that is not a RAW is saved as a 16-bit TIFF instead.' : ''}`}
+          text={`PNG and TIFF are lossless. JPEG, WebP, and HEIC make smaller files, and the quality slider sets how much detail they keep. HEIC is Mac only.${transparent ? ' With Remove background on, JPEG and HEIC are off because they cannot store transparency.' : ''}${imageFormats.some((choice) => choice.value === 'dng') ? ' DNG writes a 16-bit Linear DNG from camera RAW photos for Lightroom, Capture One, or darktable, and non-RAW files save as 16-bit TIFF.' : ''}`}
         /></span
       ><select
         id="format"
@@ -190,7 +190,7 @@
           <span class="label-with-tip"
             ><label for="quality">{qualityName} quality</label><HelpTip
               label={`${qualityName} quality`}
-              text="Higher values keep more detail and make larger files; lower values make smaller files with more visible compression. The default is 98."
+              text="Higher numbers keep more detail and make larger files, and lower numbers compress harder. Default is 98."
             /></span
           ><b>{settings.jpeg_quality}</b>
         </div>
@@ -214,7 +214,7 @@
         /> Preserve safe metadata and colour profile</label
       ><HelpTip
         label="Metadata and colour profile"
-        text="Keeps the date, artist and copyright tags and the colour profile, converted to sRGB. GPS position, camera serial numbers and similar tags are never copied. With this off, the file carries none of it."
+        text="Keeps date, artist, and copyright tags plus the colour profile converted to sRGB. GPS coordinates and camera serial numbers are never copied."
       />
     </div>
   {:else}
@@ -222,7 +222,7 @@
       <span class="label-with-tip"
         ><label for="container">Container</label><HelpTip
           label="Container"
-          text={`The file type of the result. MP4 is the default; MKV keeps any audio LocalSR can decode as it is; MOV, on a Mac only, holds HEVC or ProRes. The video format list follows this choice.${containers.some((choice) => choice.value === 'sequence') ? ' Image sequence writes one 16-bit picture per frame into a folder, with the sound beside it as WAV, for editing programs.' : ''}`}
+          text={`MP4 is the default. MKV keeps decoded audio untouched, and MOV on a Mac holds HEVC or ProRes.${containers.some((choice) => choice.value === 'sequence') ? ' Image sequence writes one 16-bit frame per file into a folder, with WAV audio beside it.' : ''}`}
         /></span
       ><select
         id="container"
@@ -241,7 +241,7 @@
       <span class="label-with-tip"
         ><label for="video-codec">Video format</label><HelpTip
           label="Video format"
-          text="How the video is compressed. AV1, VP9 and lossless FFV1 are built into LocalSR; H.264 and HEVC are written by macOS or by an FFmpeg you installed. Automatic picks what this computer offers."
+          text="AV1, VP9, and lossless FFV1 are built in. H.264 and HEVC come from macOS or an installed FFmpeg, and Automatic picks what this computer supports."
         /></span
       ><select
         id="video-codec"
@@ -259,7 +259,7 @@
         <span class="label-with-tip"
           ><span class="field-label" id="bit-depth-label">Bit depth</span><HelpTip
             label="Bit depth"
-            text="10-bit keeps smoother gradients in skies and shadows and is what an editing program expects from an intermediate. The video is worked on in full precision, which takes more memory and time. It needs AV1, VP9, FFV1 or HEVC. De-flicker, added frames and Colour work on 8-bit pictures and are off with it."
+            text="10-bit keeps smoother gradients in skies and shadows for editing, and runs in full precision so it needs more time and memory. Needs AV1, VP9, FFV1, or HEVC. De-flicker, added frames, and Colour work in 8-bit and turn off."
           /></span
         >
         <div class="seg-inline" role="radiogroup" aria-labelledby="bit-depth-label">
@@ -302,7 +302,7 @@
       <span class="label-with-tip"
         ><span class="field-label">External FFmpeg</span><HelpTip
           label="External FFmpeg"
-          text="FFmpeg is a free video program that you install yourself. Leave this empty unless a video will not open or an export format asks for it; LocalSR uses the one it finds on this computer."
+          text="Free video tool you install yourself. Leave this empty unless a video will not open or an export format asks for it, since LocalSR finds an installed copy automatically."
         /></span
       >
       <div class="engine-value">
@@ -317,7 +317,7 @@
           <span class="label-with-tip"
             ><label for="crf">Video quality · CRF</label><HelpTip
               label="Video quality"
-              text="Lower numbers keep more detail and make larger files; higher numbers make smaller files. It has no effect on lossless FFV1 or on ProRes. The default is 18."
+              text="Lower numbers keep more detail and make larger files, and higher numbers make smaller files. Lossless FFV1 and ProRes ignore it. Default is 18."
             /></span
           ><b>{settings.video_crf}</b>
         </div>
@@ -343,7 +343,7 @@
           /> AV1 film-grain synthesis</label
         ><HelpTip
           label="AV1 film-grain synthesis"
-          text="Signals Film grain as AV1 parameters instead of keeping all the noise in every frame. This usually makes moderate or strong grain smaller, though low strengths or high CRF may save nothing. Playback uses the player's own grain generator."
+          text="Stores Film grain as AV1 parameters instead of encoding every grain speck, which makes medium or strong grain smaller. Your video player generates the grain at playback."
         />
       </div>
     {/if}
@@ -380,7 +380,7 @@
         <span class="label-with-tip"
           ><label for="hdr-output">Colour output</label><HelpTip
             label="Colour output"
-            text="SDR writes the video as it is. HDR10 and HLG stretch the highlights for an HDR screen: shadows, mid-tones and skin keep their brightness. HDR strength sets how bright white becomes, from about 330 to 1000 nits. The video is written in 10-bit."
+            text="SDR keeps the brightness range as it is. HDR10 and HLG lift highlights for HDR screens in 10-bit, and shadows, mid-tones, and skin keep their brightness."
           /></span
         ><select
           id="hdr-output"
@@ -400,7 +400,7 @@
             <span class="label-with-tip"
               ><label for="hdr-strength">HDR strength</label><HelpTip
                 label="HDR strength"
-                text="How bright full white becomes on an HDR screen: 0 is about 330 nits, 100 is 1000."
+                text="Sets how bright full white gets on an HDR screen, from about 330 nits at 0 to 1000 nits at 100."
               /></span
             ><b>{hdrPercent}</b>
           </div>
@@ -432,7 +432,7 @@
         /> Clean up audio</label
       ><HelpTip
         label="Clean up audio"
-        text="Removes background noise such as hum, wind and hiss from speech. Music may sound worse."
+        text="Removes background hum, wind, and hiss from speech. Music can sound worse."
       />{#if selectedMedia?.audio_warning}<HelpTip
           label="this video's audio"
           text={selectedMedia.audio_warning}

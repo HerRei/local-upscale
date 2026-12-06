@@ -362,6 +362,9 @@ class _IntermediateAudio:
         self.mux_until(None)
         for packet in self.stream.encode():
             self.container.mux(packet)
+        self.close()
+
+    def close(self) -> None:
         self.source.close()
 
 
@@ -539,6 +542,12 @@ class SystemCodecs:
                 if process.poll() is None:
                     process.kill()
                     process.wait()
+                for pipe in (process.stdin, process.stdout):
+                    if pipe is not None:
+                        try:
+                            pipe.close()
+                        except OSError:
+                            pass
                 if watcher is not None:
                     # The helper has ended, so the watcher returns within its 0.1 s poll.
                     watcher.join(timeout=1.0)
@@ -647,17 +656,21 @@ class SystemCodecs:
                         _IntermediateVideo(container, header) if header.get("video") else None
                     )
                     audio_writer = _IntermediateAudio(container, soundtrack) if soundtrack else None
-                    if video_writer is not None:
-                        for pts, _duration, payload in self._frames(process, cancel_event):
-                            if audio_writer is not None:
-                                audio_writer.mux_until(pts / video_writer.timescale)
-                            video_writer.write(pts, payload)
-                            count += 1
-                            if progress is not None:
-                                progress(count)
-                        video_writer.flush()
-                    if audio_writer is not None:
-                        audio_writer.flush()
+                    try:
+                        if video_writer is not None:
+                            for pts, _duration, payload in self._frames(process, cancel_event):
+                                if audio_writer is not None:
+                                    audio_writer.mux_until(pts / video_writer.timescale)
+                                video_writer.write(pts, payload)
+                                count += 1
+                                if progress is not None:
+                                    progress(count)
+                            video_writer.flush()
+                        if audio_writer is not None:
+                            audio_writer.flush()
+                    finally:
+                        if audio_writer is not None:
+                            audio_writer.close()
                 self._wait(process, cancel_event, "source conversion")
                 if process.returncode != 0:
                     raise self._failure(process, "source conversion")
@@ -777,9 +790,10 @@ class SystemCodecs:
                     arguments += ["--content-light", light.hex()]
             if wav is not None:
                 arguments += ["--audio", str(wav)]
+            process_kwargs = {"cancel_event": cancel_event} if cancel_event is not None else {}
             with (
                 av.open(str(source), options={"protocol_whitelist": "file"}) as master,
-                self._process(arguments, stdin=True) as process,
+                self._process(arguments, stdin=True, **process_kwargs) as process,
             ):
                 stdin = process.stdin
                 assert stdin is not None
@@ -832,6 +846,7 @@ class SystemCodecs:
         crf: int,
         fps: float,
         audio: Path | None = None,
+        color: dict[str, str] | None = None,
         cancel_event: threading.Event | None = None,
     ) -> int:
         """Stream timed RGB frames straight into the system's hardware encoder.
@@ -855,7 +870,8 @@ class SystemCodecs:
             arguments.append("--no-reordering")
         if audio is not None:
             arguments += ["--audio", str(audio)]
-        with self._process(arguments, stdin=True) as process:
+        process_kwargs = {"cancel_event": cancel_event} if cancel_event is not None else {}
+        with self._process(arguments, stdin=True, **process_kwargs) as process:
             stdin = process.stdin
             assert stdin is not None
             count = 0
@@ -875,12 +891,25 @@ class SystemCodecs:
                             "format": "nv12",
                             "timescale": timescale,
                             "full_range": False,
-                            "color": {},
+                            "color": dict(color) if color else {},
                             "fps": float(fps) if fps and fps > 0 else 0.0,
                         }
                         stdin.write(json.dumps(header).encode("utf-8") + b"\n")
                     pts = int(round((frame.timestamp - origin) * timescale))
                     picture = av.VideoFrame.from_ndarray(frame.rgb, format="rgb24")
+                    dst_matrix = {
+                        "bt709": av.video.reformatter.Colorspace.ITU709,
+                        "smpte170m": av.video.reformatter.Colorspace.ITU601,
+                        "bt601": av.video.reformatter.Colorspace.ITU601,
+                        "bt2020nc": av.video.reformatter.Colorspace.BT2020,
+                        "bt2020": av.video.reformatter.Colorspace.BT2020,
+                    }.get(str((color or {}).get("matrix") or ""))
+                    if dst_matrix is not None:
+                        picture = picture.reformat(
+                            format="nv12",
+                            dst_colorspace=dst_matrix,
+                            dst_color_range=av.video.reformatter.ColorRange.MPEG,
+                        )
                     payload = payload_from_frame(picture, "nv12")
                     stdin.write(
                         FRAME_HEADER.pack(pts, int(round(frame.duration * timescale)), len(payload))

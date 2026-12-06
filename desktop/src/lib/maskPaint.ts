@@ -103,13 +103,13 @@ export function paintKey(target: PaintTarget, mediaId: string): string {
 
 const REPAIR_TIP_START = 'Paint over each mark: a speck of dust, a scratch, a spot';
 const REPAIR_TIP_END =
-  'Zoom in with the wheel to see small marks; hold Space and drag to move the picture. B paints, E erases, [ and ] change the brush, and holding M hides the paint. Each photo keeps its own marks, and a photo without marks is left as it is.';
+  'B paints, E erases, [ and ] resize the brush, and holding M hides paint. Each photo keeps its own marks.';
 
 /** The Dust & scratches `?` of the bar; with the fill model it names MI-GAN and its download. */
 export function repairTip(model: boolean, missingSize: string): string {
   return model
-    ? `${REPAIR_TIP_START}, a stain. When you start, LocalSR fills the painted places before the other fixes and the upscale. Thin marks are filled from the picture right beside them. Wider ones are filled by a small model, MI-GAN, which continues the surroundings into the gap. Use a brush that just covers the mark: a hairline painted with a wide brush is treated as a wide mark. A mark across a face, lettering or other fine detail can still come out wrong. ${REPAIR_TIP_END}${missingSize ? ` The first start downloads ${missingSize}.` : ''}`
-    : `${REPAIR_TIP_START}. When you start, LocalSR fills the painted places from the picture around them, before the other fixes and the upscale. This works for small marks on even areas such as sky, walls and skin. A large area, or one that crosses fine detail, comes out smeared. ${REPAIR_TIP_END}`;
+    ? `${REPAIR_TIP_START}, a stain. Thin marks fill from adjacent pixels, and wider ones are filled by a small model, MI-GAN, before other fixes run. Keep the brush close to the mark. A mark over a face, lettering, or fine detail can still come out wrong. ${REPAIR_TIP_END}${missingSize ? ` The first start downloads ${missingSize}.` : ''}`
+    : `${REPAIR_TIP_START}. Painted places fill from nearby pixels before other fixes run, which suits small marks on sky, walls, and skin. Wide areas or marks over fine detail come out smeared. ${REPAIR_TIP_END}`;
 }
 
 /** The Remove objects `?` of the bar; while MI-GAN is not downloaded the first start fetches it. */
@@ -117,18 +117,18 @@ export function removeTip(missingSize: string, preview = false): string {
   const previewSentence = preview
     ? ' Preview ends painting and shows the fill on a square of the photo.'
     : '';
-  return `Paint over everything that should go, a little beyond its edge and including its shadow. When you start, LocalSR fills each painted place from what is around it, before the other fixes and the upscale. Automatic fills thin things such as cables from the photo itself and thicker ones with a model. A large object in front of a detailed background can come out blurred or invented: look at the result.${previewSentence} Zoom in with the wheel; hold Space and drag to move the picture. B paints, E erases, [ and ] change the brush, and holding M hides the paint. Each photo keeps its own paint, and a photo without paint is left as it is.${missingSize ? ` The first start downloads ${missingSize}.` : ''}`;
+  return `Paint slightly past the edge of what should go, including its shadow. Thin items like cables fill from nearby pixels, and larger ones fill with MI-GAN before other fixes run, where detailed backgrounds can look invented.${previewSentence} ${REPAIR_TIP_END}${missingSize ? ` The first start downloads ${missingSize}.` : ''}`;
 }
 
 /** The `?` of the bar while the area of a step is painted. */
 export function areaTip(label: string): string {
-  return `Paint where ${label} should work. Everywhere else the photo stays as it was before this step, and the edge of the paint is soft. Each photo keeps its own area; a photo without paint gets the step everywhere. B paints, E erases, [ and ] change the brush, and holding M hides the paint.`;
+  return `Paint where ${label} applies, with a soft edge and the rest of the photo left untouched. An unpainted photo runs ${label} everywhere. B paints, E erases, [ and ] resize the brush, and holding M hides paint.`;
 }
 
 /** The `?` of the bar for Text. */
 export function textTip(mac: boolean, stops = false): string {
   const alt = mac ? 'Option' : 'Alt';
-  return `The outlined lines are the text LocalSR finds on this photo. When you start, each one is made again from the photo instead of being redrawn by the upscaler. Paint Text over lettering that was missed. Paint Not text over an outline that is no lettering, such as a fence or a pattern. Erase takes your paint off again, and your paint always wins over what is found. The lines are found again when the job runs, after the fixes, so an outline can sit a little differently. B paints Text, holding ${alt} paints Not text, E erases, [ and ] change the brush, and holding M hides the paint and the outlines. Each photo keeps its own paint.${stops ? ' Careful, Normal and Thorough set how readily lettering is found, for every photo.' : ''}`;
+  return `Outlines show the text LocalSR found to rebuild from the original photo instead of letting the upscaler redraw it. Paint Text on missed lettering, hold ${alt} for Not text on false matches like fences, and press E to erase.${stops ? ' Careful, Normal, and Thorough set how readily lettering is found.' : ''}`;
 }
 
 /** What the rows need to show the area line: the host offers it, a photo is open, its stroke counts. */

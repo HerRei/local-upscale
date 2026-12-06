@@ -271,7 +271,6 @@ const VIDEO_ONLY_KINDS: ReadonlySet<PlanStage['kind']> = new Set([
   'deflicker',
   'interpolate',
   'audio_denoise',
-  'video',
   'edit',
   'deinterlace',
   'stabilise',
@@ -296,15 +295,21 @@ export function patchPlanEntries(
     name: names[index].replace(/^Upscale (?=\d)/, ''),
     modelName: stage.model
       ? displayName(stage.model)
-      : stage.photoModel
-        ? stage.photoModel.name.split(' — ')[0]
-        : stage.kind === 'dereflect' && stage.editModel
-          ? DEREFLECT_FAMILY.label
-          : undefined,
+      : stage.videoModel
+        ? stage.videoModel.name
+        : stage.photoModel
+          ? stage.photoModel.name.split(' — ')[0]
+          : stage.kind === 'dereflect' && stage.editModel
+            ? DEREFLECT_FAMILY.label
+            : undefined,
     needsPanel: !stage.installed && stage.needsFile ? true : undefined,
-    key: stage.fix ?? stage.kind,
+    key: stage.kind === 'video' ? 'video_ai' : (stage.fix ?? stage.kind),
     modelId:
-      stage.model?.model_id ?? stage.photoModel?.model_id ?? stage.editModel?.model_id ?? undefined,
+      stage.model?.model_id ??
+      stage.videoModel?.model_id ??
+      stage.photoModel?.model_id ??
+      stage.editModel?.model_id ??
+      undefined,
   }));
 }
 
@@ -475,6 +480,7 @@ export function patchRequestKey(request: {
   mediaId: string;
   slot: 'a' | 'b';
   region: PatchRegion;
+  frameIndex?: number;
   input: Partial<StartBatchInput>;
   replace?: { slot: 'a' | 'b'; fix: string; model_id: string } | null;
   alternative?: string | null;
@@ -488,12 +494,15 @@ export function patchRequestKey(request: {
   return JSON.stringify([
     request.mediaId,
     request.slot,
+    request.frameIndex ?? -1,
     request.region.x,
     request.region.y,
     request.region.width,
     request.region.height,
     input.task,
     input.model_id,
+    input.video_model_id ?? null,
+    input.video_target_resolution ?? null,
     input.fix_stages,
     input.step_stages,
     input.output_scale,

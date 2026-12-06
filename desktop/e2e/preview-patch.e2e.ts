@@ -1321,9 +1321,10 @@ test.describe('preview patch, Kandinsky ImageSR', () => {
     await expect(frame(page)).not.toHaveClass(/dashed/);
     const before = (await requests(page)).length;
     await showPane(page, 'enhance');
-    await page.getByRole('button', { name: /^Creativity options, / }).click();
-    await page.getByRole('radio', { name: 'Creative' }).click();
-    await page.keyboard.press('Escape');
+    await page
+      .getByRole('radiogroup', { name: 'Creativity' })
+      .getByRole('radio', { name: 'Creative' })
+      .click();
     await showPane(page, 'preview');
     await expect.poll(async () => (await requests(page)).length).toBeGreaterThan(before);
     const last = (await requests(page)).at(-1)!;

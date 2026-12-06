@@ -593,13 +593,15 @@ function editRecipeStep(recipe: Recipe, snapshot: AppSnapshot): EditRecipeStep {
   };
 }
 
-/** `512 px · 4 steps · Seed 42`: the saved size, the steps that will run, the seed. */
+/** `512 px · Lightning · 4 steps · Seed 42`: the saved size, Lightning when active, the steps, the seed. */
 function editRecipeRun(recipe: Recipe, model: EditModel | undefined, addon?: EditModel): string {
+  const lightningOn = recipe.edit_speed === 'lightning' && Boolean(addon);
   const steps = model
     ? editStepsFor({ edit_steps: recipe.edit_steps ?? 0 }, model, recipe.edit_speed ?? null, addon)
     : recipe.edit_steps || 0;
   return [
     recipe.edit_max_dimension ? `${recipe.edit_max_dimension} px` : '',
+    lightningOn ? 'Lightning' : '',
     steps ? `${steps} step${steps === 1 ? '' : 's'}` : '',
     recipe.edit_seed !== undefined ? `Seed ${recipe.edit_seed}` : '',
   ]
@@ -630,8 +632,7 @@ export function recipeDetails(
       steps: [step],
       // An edit writes a PNG beside the others in Save to; a recipe does not choose it.
       output: '',
-      quality:
-        recipe.edit_speed === 'lightning' ? 'Quick' : recipe.edit_speed === 'full' ? 'Best' : '',
+      quality: '',
       run: editRecipeRun(recipe, model, addon),
       downloadBytes: step.downloadBytes,
     };

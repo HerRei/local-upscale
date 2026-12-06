@@ -48,7 +48,7 @@ export const CREATIVITY_STOPS: readonly { value: number; label: string; title: s
 export const GENERATIVE_HEAD = 'Generative · Labs';
 export const GENERATIVE_BLURB = 'add detail of their own · much slower';
 export const GENERATIVE_TIP =
-  'Generative: the model draws the picture anew from the photo and adds fine detail of its own: single hairs, skin, fabric. The detail is made up to fit the photo, not recovered from it, so the result is less true to the original than the models above give. Faces are redrawn too and are not the real people. Much slower, and it needs several GB of memory. Not on the CPU. Still experimental (Labs).';
+  'Draws the picture anew from the photo and invents fine detail like hair, skin, and fabric, where faces are redrawn too so they do not match the real people. GPU only. Experimental (Labs).';
 
 /** The creativity the next start sends: the saved one, the release default without one. */
 export function creativityOf(primaryParams: Record<string, number> | undefined): number {

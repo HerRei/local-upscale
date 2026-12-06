@@ -386,13 +386,17 @@ export class SingleVideoCompareSync {
   private wanted = false;
   private blocked = false;
   private retriedTarget: number | null = null;
+  private pendingSeekTarget: number | null = null;
   private audioPlayer: ComparePlayer | null = null;
   private audioDuration = 0;
+  private audioKey = '';
+  private lastAudioSyncAt = -Infinity;
   private revision = 0;
 
   constructor(
     private video: ComparePlayer,
     private slots: CompareSlotTiming[],
+    private now: () => number = () => performance.now(),
   ) {
     this.video.muted = true;
   }
@@ -438,13 +442,18 @@ export class SingleVideoCompareSync {
     return frameIndexAt(this.time, this.frames, this.frameRate);
   }
 
-  setAudio(player: ComparePlayer | null, duration = 0): void {
+  setAudio(player: ComparePlayer | null, duration = 0, key = ''): void {
+    const changed = this.audioPlayer !== player || (key !== '' && this.audioKey !== key);
     if (this.audioPlayer && this.audioPlayer !== player) {
       this.audioPlayer.pause();
       this.audioPlayer.muted = true;
     }
     this.audioPlayer = player;
     this.audioDuration = duration;
+    this.audioKey = player ? key : '';
+    if (changed) {
+      this.lastAudioSyncAt = -Infinity;
+    }
     if (!player) return;
     player.muted = false;
     player.playbackRate = this.speed;
@@ -467,11 +476,22 @@ export class SingleVideoCompareSync {
     if (!player) return;
     const cap = this.audioCap();
     if (cap <= 0 || this.time >= cap) {
-      player.pause();
+      if (!player.paused) player.pause();
       return;
     }
-    player.playbackRate = this.speed;
-    if (!player.seeking && Math.abs(player.currentTime - this.time) > 0.06) {
+    if (player.playbackRate !== this.speed) player.playbackRate = this.speed;
+    const nowMs = this.now();
+    // Align tightly (40 ms) before starting a paused track; once playing, let CoreAudio's
+    // hardware sample clock run uninterrupted unless genuine drift exceeds 450 ms, so repeated
+    // seeks never flush the audio ring buffer or chop music playback.
+    const threshold = player.paused ? 0.04 : 0.45;
+    const cooldown = player.paused ? 0 : 1500;
+    if (
+      !player.seeking &&
+      (cooldown === 0 || nowMs - this.lastAudioSyncAt >= cooldown) &&
+      Math.abs(player.currentTime - this.time) > threshold
+    ) {
+      this.lastAudioSyncAt = nowMs;
       player.currentTime = Math.min(this.time, cap);
     }
     if (this.playing && !this.video.paused && player.paused && player.readyState >= 2) {
@@ -481,6 +501,7 @@ export class SingleVideoCompareSync {
 
   private stop(): void {
     this.playing = false;
+    this.lastAudioSyncAt = -Infinity;
     this.revision++;
     this.video.pause();
     this.audioPlayer?.pause();
@@ -488,7 +509,12 @@ export class SingleVideoCompareSync {
 
   pause(): void {
     const wasActive = this.playing || this.wanted;
-    if ((this.playing || wasActive) && !this.video.seeking && this.time < length(this.video)) {
+    if (
+      (this.playing || wasActive) &&
+      !this.video.seeking &&
+      this.pendingSeekTarget === null &&
+      this.time < length(this.video)
+    ) {
       this.time = Math.max(0, Math.min(this.duration, this.video.currentTime));
     }
     this.wanted = false;
@@ -541,9 +567,18 @@ export class SingleVideoCompareSync {
   seek(seconds: number): void {
     this.time = Math.max(0, Math.min(this.duration, seconds));
     this.retriedTarget = null;
+    this.lastAudioSyncAt = -Infinity;
     const target = Math.min(this.time, length(this.video));
-    if (Math.abs(this.video.currentTime - target) > 0.0001) {
-      this.video.currentTime = target;
+    if (this.video.seeking) {
+      // Coalesce rapid pointer scrubs while a hardware GOP decode is already in flight so
+      // AVFoundation/WebKit can finish and paint intermediate frames instead of cancelling
+      // the in-flight decode on every 120 Hz input event.
+      this.pendingSeekTarget = target;
+    } else {
+      this.pendingSeekTarget = null;
+      if (Math.abs(this.video.currentTime - target) > 0.0001) {
+        this.video.currentTime = target;
+      }
     }
     if (this.time >= length(this.video)) this.video.pause();
     const audio = this.audioPlayer;
@@ -551,7 +586,11 @@ export class SingleVideoCompareSync {
       const cap = this.audioCap();
       if (cap <= 0 || this.time >= cap) {
         audio.pause();
-      } else if (Math.abs(audio.currentTime - this.time) > 0.0001) {
+      } else if (
+        !this.video.seeking &&
+        !audio.seeking &&
+        Math.abs(audio.currentTime - this.time) > 0.0001
+      ) {
         audio.currentTime = Math.min(this.time, cap);
       }
     }
@@ -587,7 +626,22 @@ export class SingleVideoCompareSync {
 
   async ready(video: ComparePlayer): Promise<void> {
     if (video !== this.video) return;
+    if (!video.seeking && this.pendingSeekTarget !== null) {
+      const next = this.pendingSeekTarget;
+      this.pendingSeekTarget = null;
+      if (Math.abs(video.currentTime - next) > 0.0001) {
+        video.currentTime = next;
+        return;
+      }
+    }
     if (!video.seeking && video.readyState >= 3) this.blocked = false;
+    const audio = this.audioPlayer;
+    if (audio && !video.seeking && !audio.seeking && !this.playing) {
+      const cap = this.audioCap();
+      if (cap > 0 && this.time < cap && Math.abs(audio.currentTime - this.time) > 0.01) {
+        audio.currentTime = Math.min(this.time, cap);
+      }
+    }
     if (!this.playing && !this.wanted && !video.seeking && this.duration > 0) {
       const target = Math.min(this.time, length(video));
       if (Math.abs(video.currentTime - target) > 0.02 && this.retriedTarget !== target) {
@@ -596,14 +650,17 @@ export class SingleVideoCompareSync {
         return;
       }
     }
-    if (this.wanted && !this.playing && !this.blocked) {
+    if (this.wanted && !this.playing && !this.blocked && !video.seeking) {
       await this.play();
     }
   }
 
   tick(): void {
     if (this.playing) {
-      if (this.video.seeking || (this.video.readyState < 3 && this.time < length(this.video))) {
+      // While WebKit is seeking, `video.currentTime` can report the pre-seek timestamp; never
+      // overwrite `this.time` backward or stop/restart playback during a timeline drag.
+      if (this.video.seeking) return;
+      if (this.video.readyState < 2 && this.time < length(this.video)) {
         this.time = Math.min(this.duration, this.video.currentTime);
         this.blocked = true;
         this.stop();
@@ -616,8 +673,6 @@ export class SingleVideoCompareSync {
         // WebKit (GStreamer) paints the first frame after a seek out of end-of-stream.
         this.finish();
       } else if (this.time >= this.duration) this.pause();
-    } else if (!this.wanted && !this.video.seeking && this.time < length(this.video)) {
-      this.time = Math.min(this.duration, this.video.currentTime);
     }
   }
 }

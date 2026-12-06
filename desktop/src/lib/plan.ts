@@ -1,5 +1,6 @@
 import { editSpeed } from './editing';
 import { formatBytes } from './format';
+import { rankUpscalersForHardware } from './hardwarePreset';
 import { targetLabel, targetOnlyResizes } from './targetSize';
 import {
   FIX_ROW_LABELS,
@@ -73,6 +74,10 @@ function contentMatch(model: CatalogModel, content: ContentKind): number {
   if (content === 'illustration') {
     if (model.purposes.includes('illustration') || model.purposes.includes('anime')) return 2;
     return model.purposes.includes('general') ? 1 : 0;
+  }
+  if (content === 'film' || content === 'old_video') {
+    if (model.purposes.includes(content)) return 2;
+    return model.purposes.includes('photo') || model.purposes.includes('general') ? 1 : 0;
   }
   if (model.purposes.includes('photo')) return 2;
   return model.purposes.includes('general') ? 1 : 0;
@@ -918,21 +923,19 @@ export function libraryModelsForTask(
     .filter((model) => {
       if (model.native_scale <= 1 || model.purposes.includes('face') || isStepModel(model))
         return false;
-      return content === 'illustration'
-        ? model.purposes.some((purpose) => ['illustration', 'anime', 'general'].includes(purpose))
-        : model.purposes.some((purpose) => ['photo', 'general'].includes(purpose));
+      if (content === 'illustration') {
+        return model.purposes.some((purpose) =>
+          ['illustration', 'anime', 'general'].includes(purpose),
+        );
+      }
+      if (content === 'film' || content === 'old_video') {
+        return model.purposes.some((purpose) => [content, 'photo', 'general'].includes(purpose));
+      }
+      return model.purposes.some((purpose) => ['photo', 'general'].includes(purpose));
     })
     .sort((left, right) => {
-      const matches = (model: CatalogModel) =>
-        content === 'illustration'
-          ? model.purposes.some((purpose) => ['illustration', 'anime'].includes(purpose))
-            ? 2
-            : 1
-          : model.purposes.includes('photo')
-            ? 2
-            : 1;
       return (
-        matches(right) - matches(left) ||
+        contentMatch(right, content) - contentMatch(left, content) ||
         right.quality_tier - left.quality_tier ||
         right.speed_tier - left.speed_tier
       );
@@ -959,6 +962,7 @@ export function choosePresetModel(
   content: ContentKind = 'photo',
   pins: Record<string, string> = {},
   videoTask: 'upscale' | 'denoise' = 'upscale',
+  device?: DeviceInfo,
 ): CatalogModel | undefined {
   const restoring = task === 'denoise' || (task === 'video' && videoTask === 'denoise');
   const candidates = modelsForTask(snapshot, task, videoTask);
@@ -973,10 +977,12 @@ export function choosePresetModel(
   );
   if (task === 'video' && videoTask === 'denoise') return undefined;
   if (restoring) return rankForQuality(eligible, quality)[0];
-  const ranked = rankForQuality(eligible, quality);
-  return ranked.sort(
-    (left, right) => contentMatch(right, content) - contentMatch(left, content),
-  )[0];
+  const bestMatch = Math.max(0, ...eligible.map((model) => contentMatch(model, content)));
+  const topMatched = eligible.filter((model) => contentMatch(model, content) === bestMatch);
+  const ranked = device
+    ? rankUpscalersForHardware(topMatched, quality, device)
+    : rankForQuality(topMatched, quality);
+  return ranked[0];
 }
 
 /** Download size for a preset, counting each model once. */
@@ -984,6 +990,7 @@ export function presetDownload(
   quality: 'quick' | 'best',
   current: AppSnapshot,
   ui: UiSettings,
+  device?: DeviceInfo,
 ): string {
   const task = ui.task;
   if (!task || task === 'edit') return '';
@@ -992,12 +999,12 @@ export function presetDownload(
     task === 'video' && !restoring && ui.selected_video_model_id !== 'frame_by_frame';
   const fixes = (
     !temporal && (task === 'upscale' || task === 'video' || restoring) ? ui.fix_stages : []
-  ).map((selection) => chooseFixModel(current, selection.fix, quality, ui.preset_pins));
+  ).map((selection) => chooseFixModel(current, selection.fix, quality, ui.preset_pins, device));
   // At Same size no upscaler runs, so only the chosen fixes are counted.
   const primary =
     restoring || skipsUpscaleModel(ui)
       ? undefined
-      : choosePresetModel(current, task, quality, ui.content, ui.preset_pins, ui.video_task);
+      : choosePresetModel(current, task, quality, ui.content, ui.preset_pins, ui.video_task, device);
   const models = new Map(
     [primary, ...fixes]
       .filter((model): model is CatalogModel => model !== undefined)

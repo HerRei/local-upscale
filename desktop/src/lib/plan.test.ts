@@ -336,6 +336,18 @@ describe('model library resolution', () => {
     expect(choosePresetModel(snapshot, 'upscale', 'quick', 'illustration')?.model_id).toBe(
       'realesrgan_x4plus_anime_6b',
     );
+    expect(choosePresetModel(snapshot, 'upscale', 'quick', 'film')?.model_id).toBe(
+      'localsr_film_x4_v1',
+    );
+    expect(choosePresetModel(snapshot, 'upscale', 'best', 'film')?.model_id).toBe(
+      'localsr_film_m_x4_v1',
+    );
+    expect(choosePresetModel(snapshot, 'upscale', 'quick', 'old_video')?.model_id).toBe(
+      'localsr_old_video_x4_v1',
+    );
+    expect(choosePresetModel(snapshot, 'upscale', 'best', 'old_video')?.model_id).toBe(
+      'localsr_old_video_m_x4_v1',
+    );
     expect(
       choosePresetModel(snapshot, 'upscale', 'best', 'illustration', {
         'upscale/illustration/best': 'realplksr_hfa2k_anime_x4',

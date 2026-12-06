@@ -36,7 +36,7 @@ test('colour-blind palette and high contrast keep the stylesheet accent over the
     },
   });
   const startCb = page.getByRole('button', { name: 'Upscale selected' });
-  await expect(startCb).toHaveCSS('background-color', 'rgb(58, 110, 165)');
+  await expect(startCb).toHaveCSS('background-color', 'rgb(23, 80, 42)');
   await expect(startCb).toHaveCSS('color', 'rgb(255, 255, 255)');
 
   await openApp(page, {
@@ -50,17 +50,17 @@ test('colour-blind palette and high contrast keep the stylesheet accent over the
     },
   });
   const startHc = page.getByRole('button', { name: 'Upscale selected' });
-  await expect(startHc).toHaveCSS('background-color', 'rgb(36, 74, 117)');
+  await expect(startHc).toHaveCSS('background-color', 'rgb(20, 67, 143)');
   await expect(startHc).toHaveCSS('color', 'rgb(255, 255, 255)');
 });
 
-test('accent localsr keeps LocalSR blue with white text', async ({ page }) => {
+test('accent localsr keeps default blue with white text', async ({ page }) => {
   await openApp(page, {
     ...ready,
     systemAccent: YELLOW,
   });
 
   const start = page.getByRole('button', { name: 'Upscale selected' });
-  await expect(start).toHaveCSS('background-color', 'rgb(58, 110, 165)');
+  await expect(start).toHaveCSS('background-color', 'rgb(41, 104, 222)');
   await expect(start).toHaveCSS('color', 'rgb(255, 255, 255)');
 });

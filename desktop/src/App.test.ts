@@ -158,6 +158,15 @@ const api = vi.hoisted(() => ({
   retryJobOnCpu: vi.fn(async (_jobId: string): Promise<void> => undefined),
   startBenchmark: vi.fn(async () => undefined),
   exportBenchmark: vi.fn(async () => true),
+  fetchBenchmarkLeaderboard: vi.fn(async () => ({
+    status: 'endpoint_not_configured' as const,
+    message: '',
+    entries: [],
+  })),
+  submitBenchmarkLeaderboard: vi.fn(async () => ({
+    status: 'endpoint_not_configured' as const,
+    message: '',
+  })),
   cancelVideoComparison: vi.fn(async () => {}),
   listenVideoComparisonProgress: vi.fn(async () => () => {}),
   prepareVideoComparison: vi.fn(async () => ({
@@ -659,7 +668,7 @@ describe('Appearance from the host', () => {
     });
   });
 
-  it('shows the accent switch on macOS user agents and hides it on Windows user agents', async () => {
+  it('shows the system accent switch across macOS and Windows user agents', async () => {
     const uaDesc = Object.getOwnPropertyDescriptor(navigator, 'userAgent');
     onTestFinished(() => {
       if (uaDesc) Object.defineProperty(navigator, 'userAgent', uaDesc);
@@ -677,7 +686,7 @@ describe('Appearance from the host', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Settings' });
     await user.click(within(dialog).getByRole('tab', { name: 'Appearance' }));
     const accentSwitch = within(dialog).getByRole('switch', {
-      name: 'Use the macOS accent colour',
+      name: 'Use the system accent colour',
     }) as HTMLInputElement;
     expect(accentSwitch.checked).toBe(true);
     await user.click(accentSwitch);
@@ -695,8 +704,8 @@ describe('Appearance from the host', () => {
     const winDialog = await screen.findByRole('dialog', { name: 'Settings' });
     await winUser.click(within(winDialog).getByRole('tab', { name: 'Appearance' }));
     expect(
-      within(winDialog).queryByRole('switch', { name: 'Use the macOS accent colour' }),
-    ).toBeNull();
+      within(winDialog).getByRole('switch', { name: 'Use the system accent colour' }),
+    ).toBeTruthy();
   });
 
   it('keeps saved contrast and viewer background during first-run theme preview', async () => {
@@ -892,20 +901,17 @@ describe('Edit task', () => {
   it('asks for license acceptance in the library before fetching a restricted bundle', async () => {
     const snapshot = editSnapshot(26);
     snapshot.edit.models.forEach((model) => (model.installed = false));
-    const restricted = snapshot.edit.models.find(
-      (model) => model.model_id === 'flux2_klein_4b_q8_0',
-    )!;
-    restricted.terms_acceptance_required = true;
     const user = await mountWith(snapshot);
     await chooseTask(user, /^Edit$/);
     await user.click(screen.getByRole('button', { name: 'Change the edit model' }));
     const dialog = screen.getByRole('dialog', { name: 'Model library' });
     expect(within(dialog).getByText('Choosing for Edit')).toBeTruthy();
-    expect(within(dialog).getByText('FLUX.2 klein 4B')).toBeTruthy();
-    await user.click(
-      within(dialog).getByRole('button', { name: /^Full detail\s*Q8_0\s*Needs 16 GB of memory/ }),
-    );
-    expect(within(dialog).getByText('Research license · review the terms')).toBeTruthy();
+    await user.click(within(dialog).getByRole('button', { name: /^FLUX\.3 Image Klein/ }));
+    expect(
+      within(dialog).getByText(
+        'Non-commercial distribution · commercial outputs under US$5M rev · review terms',
+      ),
+    ).toBeTruthy();
     const download = within(dialog).getByRole('button', {
       name: /^Download [\d.]+ GB$/,
     }) as HTMLButtonElement;
@@ -913,10 +919,10 @@ describe('Edit task', () => {
     await user.click(within(dialog).getByRole('checkbox'));
     expect(download.disabled).toBe(false);
     await user.click(download);
-    expect(api.downloadModel).toHaveBeenCalledWith('flux2_klein_4b_q8_0', true);
+    expect(api.downloadModel).toHaveBeenCalledWith('flux3_image_klein_q4_k_m', true);
     await user.click(within(dialog).getByRole('button', { name: 'Use for this job' }));
     expect(api.saveSettings).toHaveBeenLastCalledWith(
-      expect.objectContaining({ edit_model_id: 'flux2_klein_4b_q8_0' }),
+      expect.objectContaining({ edit_model_id: 'flux3_image_klein_q4_k_m' }),
     );
     expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull();
   });
@@ -1090,63 +1096,44 @@ function qualitySnapshot(
   return snapshot;
 }
 
-describe('Edit quality', () => {
-  const quality = () => screen.getByRole('radiogroup', { name: 'Quality' });
-  const radio = (name: 'Quick' | 'Best') =>
-    within(quality()).getByRole('radio', { name }) as HTMLButtonElement;
+describe('Edit Lightning toggle', () => {
+  const lightningSwitch = () => screen.getByRole('switch', { name: 'Lightning' }) as HTMLInputElement;
   const footCost = () => document.querySelector('.foot-cost')?.textContent?.replace(/\s+/g, ' ');
 
-  it('puts the row under Task, with Quick checked and the measured sentence in its tip', async () => {
+  it('puts the Lightning switch directly under the prompt box with no Quality row, checked by default, and the measured sentence in its tip', async () => {
     const user = await mountWith(qualitySnapshot(16));
-    const task = screen.getByRole('group', { name: 'Task' });
-    // The second row of the first section, as for a photo; not in the Model section.
-    expect(quality().closest('.panel-row')!.previousElementSibling).toBe(
-      task.closest('.panel-row'),
-    );
-    expect(quality().closest('section')).toBe(task.closest('section'));
-    expect(screen.getByRole('region', { name: 'Model plan' }).contains(quality())).toBe(false);
-    expect(radio('Quick').getAttribute('aria-checked')).toBe('true');
-    expect(radio('Best').getAttribute('aria-checked')).toBe('false');
-    await user.click(screen.getByRole('button', { name: 'About Quality' }));
+    expect(screen.queryByRole('radiogroup', { name: 'Quality' })).toBeNull();
+    const promptSection = screen.getByRole('region', { name: 'Edit prompt' });
+    const textarea = screen.getByLabelText('What to change');
+    const sw = lightningSwitch();
+    expect(promptSection.contains(sw)).toBe(true);
+    expect(sw.closest('.edit-lightning-row')!.previousElementSibling).toBe(textarea);
+    expect(sw.checked).toBe(true);
+    await user.click(screen.getByRole('button', { name: 'About Lightning' }));
     const tip = screen.getByRole('tooltip').textContent ?? '';
-    expect(tip).toContain('Quick runs the edit in 4 steps with Lightning, a small add-on');
+    expect(tip).toContain('Lightning runs the edit in 4 steps with a small add-on');
     expect(tip).toContain(
-      'Measured on a 16 GB M1 Pro Mac at 512 px: 2.3 minutes with Quick, 20.6 with Best.',
+      'Measured on a 16 GB M1 Pro Mac at 512 px: 2.3 minutes with Lightning, 20.6 without it.',
     );
     expect(tip).toContain('Removing an object or replacing a background follows');
-    expect(tip.endsWith(' The first Quick edit downloads 850 MB.')).toBe(true);
+    expect(tip.endsWith(' The first Lightning edit downloads 850 MB.')).toBe(true);
   });
 
-  it('is disabled for FLUX.2 klein, without the engine feature and for your own model, and its tip says why', async () => {
-    const disabled = () => [radio('Quick').disabled, radio('Best').disabled];
-    const neither = () => [
-      radio('Quick').getAttribute('aria-checked'),
-      radio('Best').getAttribute('aria-checked'),
-    ];
-    const tipOf = async () => {
-      const user = userEvent.setup();
-      const button = screen.getByRole('button', { name: 'About Quality' });
-      expect(button.hasAttribute('disabled')).toBe(false);
-      expect(button.getAttribute('aria-disabled')).not.toBe('true');
-      await user.click(button);
-      return screen.getByRole('tooltip').textContent;
-    };
+  it('hides the Lightning switch completely for FLUX.2 klein, without the engine feature, and for your own model', async () => {
     const klein = qualitySnapshot(16, [], 'flux2_klein_4b_q4_0');
     await mountWith(klein);
-    expect(disabled()).toEqual([true, true]);
-    expect(neither()).toEqual(['false', 'false']);
-    expect(await tipOf()).toBe(
-      'FLUX.2 klein 4B always runs in 4 steps, so there is nothing to choose here.',
-    );
+    expect(screen.queryByRole('radiogroup', { name: 'Quality' })).toBeNull();
+    expect(screen.queryByRole('switch', { name: 'Lightning' })).toBeNull();
     cleanup();
+
     const noFeature = qualitySnapshot(16);
     noFeature.engine!.features = noFeature.engine!.features.filter(
       (feature) => feature !== 'edit_lightning',
     );
     await mountWith(noFeature);
-    expect(disabled()).toEqual([true, true]);
-    expect(await tipOf()).toBe('This engine cannot run Quick edits. Update LocalSR.');
+    expect(screen.queryByRole('switch', { name: 'Lightning' })).toBeNull();
     cleanup();
+
     const own = qualitySnapshot(32);
     own.settings.edit_model_id = '__custom__';
     own.settings.custom_edit_model = {
@@ -1159,30 +1146,26 @@ describe('Edit quality', () => {
     const base = own.edit.models.find((entry) => entry.model_id === 'qwen_edit_2511_q4_k_m')!;
     own.edit.custom_model = { ...base, model_id: '__custom__', name: 'Your edit model' };
     await mountWith(own);
-    expect(disabled()).toEqual([true, true]);
-    expect(await tipOf()).toBe(
-      'Your own edit model runs the steps you set under Advanced, so there is nothing to choose here.',
-    );
+    expect(screen.queryByRole('switch', { name: 'Lightning' })).toBeNull();
   });
 
-  it('lists one model row and never a row for Quick', async () => {
+  it('lists one model row and never a row for Lightning', async () => {
     await mountWith(qualitySnapshot(16));
     const stages = screen.getByRole('list', { name: 'Stages' });
     const rows = await within(stages).findAllByRole('listitem');
     expect(rows).toHaveLength(1);
     expect(rows[0].textContent).toContain('Edit');
-    expect(within(stages).queryByText('Quick')).toBeNull();
+    expect(within(stages).queryByText('Lightning')).toBeNull();
   });
 
-  it('counts the 850 MB file in the cost line and on Start while the model is installed', async () => {
+  it('counts the 850 MB file on Lightning and on Start while the model is installed', async () => {
     const snapshot = qualitySnapshot(16, ['model']);
     snapshot.settings.edit_speed = 'lightning';
     const user = await mountWith(snapshot);
     await user.type(screen.getByLabelText('What to change'), 'Add snow');
-    await waitFor(() => expect(footCost()).toContain('850 MB to download'));
-    expect(radio('Quick').title).toBe('4 steps · 850 MB download');
-    expect(radio('Best').title).toBe('40 steps');
-    const start = screen.getByRole('button', { name: 'Download 850 MB, then edit' });
+    expect(lightningSwitch().title).toBe('4 steps · 850 MB download');
+    const start = await screen.findByRole('button', { name: 'Download 850 MB, then edit' });
+    expect(document.querySelector('.foot-cost-download')).toBeNull();
     await user.click(start);
     expect(api.downloadModel).toHaveBeenCalledWith('qwen_edit_2511_lightning_4step', false);
     expect(api.downloadModel).toHaveBeenCalledTimes(1);
@@ -1190,18 +1173,18 @@ describe('Edit quality', () => {
 
   it('adds the model and the file into one download when both are missing', async () => {
     const user = await mountWith(qualitySnapshot(16));
-    await waitFor(() => expect(footCost()).toContain('12.4 GB to download'));
     await user.type(screen.getByLabelText('What to change'), 'Add snow');
-    await user.click(screen.getByRole('button', { name: 'Download 12.4 GB, then edit' }));
+    const start = await screen.findByRole('button', { name: 'Download 12.4 GB, then edit' });
+    await user.click(start);
     expect(api.downloadModel.mock.calls.map((call) => call[0]).sort()).toEqual([
       'qwen_edit_2511_lightning_4step',
       'qwen_edit_2511_q2_k',
     ]);
   });
 
-  it('keeps an existing install on Best until the user chooses, without a new download', async () => {
+  it('keeps an existing install with Lightning off until the user turns it on, without a new download', async () => {
     const user = await mountWith(qualitySnapshot(16, ['model']));
-    expect(radio('Best').getAttribute('aria-checked')).toBe('true');
+    expect(lightningSwitch().checked).toBe(false);
     expect(footCost()).toBeUndefined();
     await user.type(screen.getByLabelText('What to change'), 'Add snow');
     await user.click(screen.getByRole('button', { name: 'Edit selected' }));
@@ -1210,17 +1193,20 @@ describe('Edit quality', () => {
     );
   });
 
-  it('saves Best and drops the 850 MB from the cost line', async () => {
+  it('saves Lightning off and switches Start from Download 850 MB to Edit selected', async () => {
     const snapshot = qualitySnapshot(16, ['model']);
     snapshot.settings.edit_speed = 'lightning';
     const user = await mountWith(snapshot);
-    await waitFor(() => expect(footCost()).toContain('850 MB to download'));
-    await user.click(radio('Best'));
+    await user.type(screen.getByLabelText('What to change'), 'Add snow');
+    await screen.findByRole('button', { name: 'Download 850 MB, then edit' });
+    await user.click(lightningSwitch());
     expect(api.saveSettings).toHaveBeenLastCalledWith(
       expect.objectContaining({ edit_speed: 'full' }),
     );
-    expect(radio('Best').getAttribute('aria-checked')).toBe('true');
-    await waitFor(() => expect(footCost() ?? '').not.toContain('850 MB'));
+    expect(lightningSwitch().checked).toBe(false);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Edit selected' })).toBeTruthy(),
+    );
   });
 
   /** Mounts a live snapshot; `change()` edits it and tells the app the host's state moved. */
@@ -1236,7 +1222,7 @@ describe('Edit quality', () => {
     });
     render(App);
     await waitFor(() => expect(api.listenForStateChange).toHaveBeenCalled());
-    await screen.findByRole('radiogroup', { name: 'Quality' });
+    await screen.findByRole('switch', { name: 'Lightning' });
     const change = async (edit: (value: AppSnapshot) => void) => {
       edit(live);
       (api.listenForStateChange.mock.calls[0][0] as () => void)();
@@ -1245,9 +1231,9 @@ describe('Edit quality', () => {
     return { user: userEvent.setup(), change };
   }
 
-  it('keeps Quick when the model gets installed later, and still asks for the 850 MB', async () => {
+  it('keeps Lightning on when the model gets installed later, and still asks for the 850 MB', async () => {
     const { user, change } = await mountLive(qualitySnapshot(16));
-    expect(radio('Quick').getAttribute('aria-checked')).toBe('true');
+    expect(lightningSwitch().checked).toBe(true);
     await change((value) =>
       value.edit.models.forEach(
         (entry) => (entry.installed = entry.model_id === 'qwen_edit_2511_q2_k'),
@@ -1257,27 +1243,27 @@ describe('Edit quality', () => {
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'Download 850 MB, then edit' })).toBeTruthy(),
     );
-    expect(radio('Quick').getAttribute('aria-checked')).toBe('true');
+    expect(lightningSwitch().checked).toBe(true);
   });
 
-  it('keeps Quick when the Lightning file is removed, and asks for the 850 MB again', async () => {
+  it('keeps Lightning on when the Lightning file is removed, and asks for the 850 MB again', async () => {
     const { user, change } = await mountLive(qualitySnapshot(16, ['model', 'file']));
-    expect(radio('Quick').getAttribute('aria-checked')).toBe('true');
+    expect(lightningSwitch().checked).toBe(true);
     await change((value) => value.edit.addons!.forEach((entry) => (entry.installed = false)));
     await user.type(screen.getByLabelText('What to change'), 'Add snow');
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'Download 850 MB, then edit' })).toBeTruthy(),
     );
-    expect(radio('Quick').getAttribute('aria-checked')).toBe('true');
+    expect(lightningSwitch().checked).toBe(true);
   });
 
-  it('saves Best at the first start for a 0.6 install: the model without the file, no setting', async () => {
+  it('saves full speed at the first start for a 0.6 install: the model without the file, no setting', async () => {
     await mountWith(qualitySnapshot(16, ['model']));
     expect(api.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ edit_speed: 'full' }));
-    expect(radio('Best').getAttribute('aria-checked')).toBe('true');
+    expect(lightningSwitch().checked).toBe(false);
   });
 
-  it('saves no Quality default at a start with a job running, while the host refuses saves', async () => {
+  it('saves no speed default at a start with a job running, while the host refuses saves', async () => {
     const snapshot = qualitySnapshot(16, ['model']);
     snapshot.runtime = { ...snapshot.runtime, active_job_id: 'job-running' };
     await mountWith(snapshot);
@@ -1287,7 +1273,7 @@ describe('Edit quality', () => {
     );
   });
 
-  it('keeps Quick when the 850 MB download fails during Start after the model arrived', async () => {
+  it('keeps Lightning on when the 850 MB download fails during Start after the model arrived', async () => {
     const { user, change } = await mountLive(qualitySnapshot(16));
     api.downloadModel.mockImplementation(async (id: string) => {
       if (id === 'qwen_edit_2511_lightning_4step') throw new Error('network down');
@@ -1299,13 +1285,13 @@ describe('Edit quality', () => {
     await user.click(screen.getByRole('button', { name: 'Download 12.4 GB, then edit' }));
     await waitFor(() => expect(api.downloadModel).toHaveBeenCalledTimes(2));
     await tick();
-    expect(radio('Quick').getAttribute('aria-checked')).toBe('true');
+    expect(lightningSwitch().checked).toBe(true);
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'Download 850 MB, then edit' })).toBeTruthy(),
     );
   });
 
-  it('starts Quick with 4 steps and Best with the saved 40', async () => {
+  it('starts Lightning with 4 steps and full speed with the saved 30', async () => {
     const snapshot = qualitySnapshot(16, ['model', 'file']);
     snapshot.settings.edit_speed = 'lightning';
     snapshot.settings.edit_steps = 30;
@@ -1315,15 +1301,15 @@ describe('Edit quality', () => {
     expect(api.startEdit).toHaveBeenLastCalledWith(
       expect.objectContaining({ model_id: 'qwen_edit_2511_q2_k', steps: 4, speed: 'lightning' }),
     );
-    await user.click(radio('Best'));
-    expect(radio('Best').title).toBe('30 steps');
+    await user.click(lightningSwitch());
+    expect(lightningSwitch().title).toBe('30 steps');
     await user.click(screen.getByRole('button', { name: 'Edit selected' }));
     expect(api.startEdit).toHaveBeenLastCalledWith(
       expect.objectContaining({ steps: 30, speed: 'full' }),
     );
   });
 
-  it('sends the model its own 40 steps in Best when none is saved', async () => {
+  it('sends the model its own 40 steps when Lightning is off and none is saved', async () => {
     const snapshot = qualitySnapshot(16, ['model', 'file']);
     snapshot.settings.edit_speed = 'full';
     const user = await mountWith(snapshot);
@@ -1334,7 +1320,7 @@ describe('Edit quality', () => {
     );
   });
 
-  it('shows the engine refusal in Last error and keeps both radios usable', async () => {
+  it('shows the engine refusal in Last error and keeps the Lightning switch usable', async () => {
     await mountWith(qualitySnapshot(16, ['model', 'file']));
     const callback = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
     const message =
@@ -1344,17 +1330,15 @@ describe('Edit quality', () => {
     await waitFor(() =>
       expect(screen.getByRole('alert', { name: 'Last error' }).textContent).toContain(message),
     );
-    expect(radio('Quick').disabled).toBe(false);
-    expect(radio('Best').disabled).toBe(false);
+    expect(lightningSwitch().disabled).toBe(false);
   });
 
-  it('disables both radios while a job runs, keeping the checked one readable', async () => {
+  it('disables the Lightning switch while a job runs, keeping its checked state readable', async () => {
     const snapshot = qualitySnapshot(16, ['model', 'file']);
     snapshot.runtime.active_job_id = 'job-running';
     await mountWith(snapshot);
-    expect(radio('Quick').matches(':disabled')).toBe(true);
-    expect(radio('Best').matches(':disabled')).toBe(true);
-    expect(radio('Quick').getAttribute('aria-checked')).toBe('true');
+    expect(lightningSwitch().matches(':disabled')).toBe(true);
+    expect(lightningSwitch().checked).toBe(true);
   });
 
   it('asks the host for the edit time and shows it on the cost line', async () => {
@@ -1386,7 +1370,7 @@ describe('Edit quality', () => {
     const user = await mountWith(qualitySnapshot(16, ['model', 'file']));
     await chooseMenuItem('view.models');
     const dialog = screen.getByRole('dialog', { name: 'Model library' });
-    await user.click(within(dialog).getByRole('button', { name: /^Edit with a prompt/ }));
+    await user.click(within(dialog).getByRole('button', { name: /^Installed/ }));
     await user.click(within(dialog).getByRole('button', { name: /^Lightning 4-step/ }));
     await user.click(within(dialog).getByRole('button', { name: 'LightX2V · model source' }));
     await user.click(within(dialog).getByRole('button', { name: /^Apache-2\.0/ }));
@@ -8389,6 +8373,38 @@ describe('Comparing saved results', () => {
     ).toBe('false');
   });
 
+  it('leaves video Compare and shows Preview when clicking an item in Inputs', async () => {
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+    const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+    try {
+      const current = readySnapshot([image('DSCF4325'), video('IMG_1081', true)]);
+      current.settings.task = 'video';
+      api.listAllMediaResults.mockResolvedValue([
+        historyOf('IMG_1081', [{ ...row('best'), kind: 'video', output_fps: 28.36 }]),
+      ]);
+      api.selectMedia.mockImplementation(async (id: string) => {
+        current.media.forEach((item) => (item.selected = item.id === id));
+        api.refreshSnapshot.mockResolvedValue(structuredClone(current));
+      });
+      const user = await mountWith(current);
+      await user.click(screen.getByRole('tab', { name: /Outputs/ }));
+      await user.click(await screen.findByRole('checkbox', { name: 'Original, IMG_1081.mp4' }));
+      await user.click(screen.getByRole('checkbox', { name: 'best, IMG_1081.mp4' }));
+      await user.click(screen.getByRole('button', { name: 'Compare these 2' }));
+      expect(document.querySelector('.compare-pane')).toBeTruthy();
+
+      await user.click(screen.getByRole('tab', { name: /^Inputs/ }));
+      await user.click(screen.getByRole('button', { name: /^DSCF4325\.png/ }));
+      await waitFor(() => expect(document.querySelector('.compare-pane')).toBeNull());
+      expect(document.querySelector('.preview-header .file-name')?.getAttribute('title')).toBe(
+        'DSCF4325.png',
+      );
+    } finally {
+      pause.mockRestore();
+      load.mockRestore();
+    }
+  });
+
   it('drops the picks of an image that left the list, in Compare and in the request to the host', async () => {
     const snapshot = pairHost(readySnapshot([image('first', true), image('second')]));
     snapshot.jobs = [completedJob('a1', 'first'), completedJob('b1', 'second')];
@@ -8644,6 +8660,26 @@ describe('Dialogs and refused host calls', () => {
     await waitFor(() =>
       expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Remove first.png' })),
     );
+  });
+
+  it('switches the task back to match a remaining photo when the selected video is removed', async () => {
+    const current = readySnapshot([image('DSCF4325', false), video('IMG_4120', true)]);
+    current.settings.task = 'video';
+    const user = await mountWith(current);
+    api.saveSettings.mockClear();
+
+    api.removeMedia.mockImplementationOnce(async () => {
+      current.media = [{ ...image('DSCF4325', true) }];
+      api.refreshSnapshot.mockResolvedValue(structuredClone(current));
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Remove IMG_4120.mp4' }));
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ task: 'upscale' }),
+      ),
+    );
+    expect(screen.queryByText(/does not match video/i)).toBeNull();
   });
 
   describe('when the host refuses what the user asked for', () => {
@@ -13887,22 +13923,19 @@ describe('Job progress while a model downloads', () => {
 });
 
 describe('Quick and Best shortcuts in Edit', () => {
-  const radio = (name: 'Quick' | 'Best') =>
-    within(screen.getByRole('radiogroup', { name: 'Quality' })).getByRole('radio', { name });
-
-  it('choose the Quality of an edit model that offers it', async () => {
+  it('do not toggle Lightning and say Edit has no Quick or Best, even when Lightning is offered', async () => {
     const snapshot = qualitySnapshot(16, ['model', 'file']);
     await mountWith(snapshot);
     followingHost(snapshot);
-    expect(radio('Quick').getAttribute('aria-checked')).toBe('true');
+    const sw = screen.getByRole('switch', { name: 'Lightning' }) as HTMLInputElement;
+    expect(sw.checked).toBe(true);
     await chooseMenuItem('preset.best');
-    await waitFor(() => expect(radio('Best').getAttribute('aria-checked')).toBe('true'));
-    expect(screen.queryByRole('dialog')).toBeNull();
-    await chooseMenuItem('preset.quick');
-    await waitFor(() => expect(radio('Quick').getAttribute('aria-checked')).toBe('true'));
+    const dialog = await screen.findByRole('dialog', { name: 'No Quick or Best here' });
+    expect(dialog.textContent).not.toContain('Choose a task');
+    expect(sw.checked).toBe(true);
   });
 
-  it('say the model has none, instead of asking for a task', async () => {
+  it('say Edit has no Quick or Best on FLUX.2 klein, instead of asking for a task', async () => {
     const snapshot = qualitySnapshot(16, ['model', 'file'], 'flux2_klein_4b_q4_0');
     await mountWith(snapshot);
     await chooseMenuItem('preset.quick');
@@ -18008,8 +18041,9 @@ describe('Kandinsky ImageSR', () => {
 
   const savedSettings = () => api.saveSettings.mock.calls.at(-1)![0] as UiSettings;
   const planLineText = () => document.querySelector('.foot-plan-text')?.textContent?.trim();
-  const creativityTrigger = () =>
-    screen.getByRole('button', { name: /^Creativity options, / }) as HTMLButtonElement;
+  const creativityGroup = () => screen.getByRole('radiogroup', { name: 'Creativity' });
+  const creativityStop = (name: string) =>
+    within(creativityGroup()).getByRole('radio', { name }) as HTMLButtonElement;
 
   it('lists both variants under the Generative head of For this job, Q8 first', async () => {
     const user = await mountWith(kandinskySnapshot());
@@ -18081,8 +18115,8 @@ describe('Kandinsky ImageSR', () => {
     expect(screen.queryByText('Creativity')).toBeNull();
     await takeQ8(user);
     expect(screen.getByText('Creativity')).toBeTruthy();
-    expect(creativityTrigger().textContent).toContain('Balanced');
-    expect(creativityTrigger().title).toBe('Creativity 4 of 8');
+    expect(creativityStop('Balanced').getAttribute('aria-checked')).toBe('true');
+    expect(creativityStop('Balanced').title).toBe('The release default (4 of 8)');
     await user.click(screen.getByRole('radio', { name: 'Same size' }));
     expect(screen.getByText('Creativity')).toBeTruthy();
     cleanup();
@@ -18209,8 +18243,8 @@ describe('Kandinsky ImageSR', () => {
     expect(
       (screen.getByRole('button', { name: 'Upscale selected' }) as HTMLButtonElement).disabled,
     ).toBe(true);
-    expect(creativityTrigger().disabled).toBe(true);
-    expect(creativityTrigger().textContent).toContain('Balanced');
+    expect(creativityStop('Balanced').disabled).toBe(true);
+    expect(creativityStop('Balanced').getAttribute('aria-checked')).toBe('true');
     const library = await openUpscalerLibrary(user);
     const row = within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0 BF16/ });
     expect(within(row).getByText('Needs 24 GB')).toBeTruthy();
@@ -18257,9 +18291,7 @@ describe('Kandinsky ImageSR', () => {
     snapshot.settings.quality = 'custom';
     snapshot.settings.selected_model_id = Q8;
     const user = await mountWith(snapshot);
-    await user.click(creativityTrigger());
-    await user.click(screen.getByRole('radio', { name: 'Creative' }));
-    await user.keyboard('{Escape}');
+    await user.click(creativityStop('Creative'));
     await user.click(screen.getByRole('button', { name: 'Upscale selected' }));
     await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
     expect(api.startJobs).toHaveBeenCalledWith(
@@ -18348,45 +18380,40 @@ describe('Kandinsky ImageSR', () => {
       ),
     );
     expect(document.body.textContent).toContain('Preparing Kandinsky ImageSR 2.0 Q8.');
-    expect(creativityTrigger().disabled).toBe(true);
+    expect(creativityStop('Balanced').disabled).toBe(true);
   });
 
-  it('opens the popover with the three stops, the facts and the note', async () => {
+  it('renders the inline segmented Creativity stops and explains faces and lettering in its help tip', async () => {
     const snapshot = kandinskySnapshot({ gpuGb: 16 });
     snapshot.settings.quality = 'custom';
     snapshot.settings.selected_model_id = Q8;
     const user = await mountWith(snapshot);
-    await user.click(creativityTrigger());
-    const popover = screen.getByRole('group', { name: 'Creativity options' });
-    expect(within(popover).getByText('Kandinsky ImageSR 2.0 Q8')).toBeTruthy();
-    const stops = within(popover).getAllByRole('radio');
+    const stops = within(creativityGroup()).getAllByRole('radio');
     expect(stops.map((stop) => stop.textContent)).toEqual(['Faithful', 'Balanced', 'Creative']);
     expect(stops.map((stop) => stop.getAttribute('aria-checked'))).toEqual([
       'false',
       'true',
       'false',
     ]);
-    expect(popover.textContent).toContain('Labs · 4.4 GB download · needs 10 GB of GPU memory');
-    const said = popover.textContent!.replace(/\s+/g, ' ');
-    expect(said).toContain('at Creative they look older');
-    expect(said).toContain('damaged lettering can turn into other letters');
+    await user.click(screen.getByRole('button', { name: 'About Creativity' }));
+    const said = screen.getByRole('tooltip').textContent!.replace(/\s+/g, ' ');
+    expect(said).toContain('faces are redrawn at every level');
+    expect(said).toContain('damaged lettering can change at Creative');
   });
 
-  it('saves a stop, changes the plan line and keeps the popover open', async () => {
+  it('saves a stop directly and updates the plan line', async () => {
     const snapshot = kandinskySnapshot({ installed: true });
     snapshot.settings.quality = 'custom';
     snapshot.settings.selected_model_id = Q8;
     const user = await mountWith(snapshot);
-    await user.click(creativityTrigger());
-    await user.click(screen.getByRole('radio', { name: 'Creative' }));
+    await user.click(creativityStop('Creative'));
     expect(savedSettings().primary_params).toEqual({ creativity: 8 });
-    expect(creativityTrigger().textContent).toContain('Creative');
+    expect(creativityStop('Creative').getAttribute('aria-checked')).toBe('true');
     expect(planLineText()).toBe('Upscale 4× (Creative)');
-    expect(screen.getByRole('group', { name: 'Creativity options' })).toBeTruthy();
-    await user.click(screen.getByRole('radio', { name: 'Faithful' }));
+    await user.click(creativityStop('Faithful'));
     expect(savedSettings().primary_params).toEqual({ creativity: 0 });
     expect(planLineText()).toBe('Upscale 4× (Faithful)');
-    await user.click(screen.getByRole('radio', { name: 'Balanced' }));
+    await user.click(creativityStop('Balanced'));
     expect(planLineText()).toBe('Upscale 4×');
   });
 
@@ -18430,7 +18457,6 @@ describe('Kandinsky ImageSR', () => {
     snapshot.engine!.features.push('patch_preview');
     snapshot.settings.preview_patch_shown = false;
     const user = await mountWith(snapshot);
-    await user.click(creativityTrigger());
     await user.click(screen.getByRole('button', { name: 'See it on this photo' }));
     await waitFor(() =>
       expect(api.setPreference).toHaveBeenCalledWith('preview_patch_shown', true),
@@ -19798,5 +19824,44 @@ describe('Text lines and sensitivity', () => {
     await user.click(screen.getByRole('radio', { name: 'Normal' }));
     expect(savedStages()).toEqual([{ step: 'text' }]);
     await waitFor(() => expect(document.querySelectorAll('.text-line-outline')).toHaveLength(2));
+  });
+
+  it('shows the active model row under Upscale and opens the Model library on Choose others…', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.output_scale = 4;
+    const user = await mountWith(snapshot);
+    const upscale = screen.getByRole('region', { name: 'Upscale' });
+    const fourX = within(upscale).getByRole('radio', { name: '4×' });
+    expect(fourX.querySelector('.size-native-sub')?.textContent).toBe('native');
+    const row = upscale.querySelector('.upscale-model-row') as HTMLElement;
+    expect(row).not.toBeNull();
+    expect(row.querySelector('.upscale-model-name-text')?.textContent).toBe('LocalSR Photo S');
+    expect(row.querySelector('.plan-note')?.textContent).toContain('Installed');
+    await user.click(within(row).getByRole('button', { name: 'Choose others…' }));
+    expect(screen.getByRole('dialog', { name: 'Model library' })).toBeTruthy();
+
+    cleanup();
+    const same = readySnapshot([image('photo', true)]);
+    same.settings.task = 'upscale';
+    same.settings.output_scale = 1;
+    await mountWith(same);
+    expect(
+      screen.getByRole('region', { name: 'Upscale' }).querySelector('.upscale-model-row'),
+    ).toBeNull();
+
+    cleanup();
+    const clip = readySnapshot([video('clip', true)]);
+    clip.settings.task = 'video';
+    clip.settings.selected_video_model_id = clip.catalog.video_models[0].model_id;
+    const videoUser = await mountWith(clip);
+    const videoUpscale = screen.getByRole('region', { name: 'Upscale' });
+    const videoRow = videoUpscale.querySelector('.upscale-model-row') as HTMLElement;
+    expect(videoRow).not.toBeNull();
+    expect(videoRow.querySelector('.plan-note')?.textContent).toContain(
+      'Several frames at once · Labs',
+    );
+    await videoUser.click(within(videoRow).getByRole('button', { name: 'Choose others…' }));
+    expect(screen.getByRole('dialog', { name: 'Model library' })).toBeTruthy();
   });
 });

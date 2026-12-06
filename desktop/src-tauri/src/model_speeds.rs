@@ -92,16 +92,35 @@ fn model_speeds_waiting(
     device: &str,
     timeout: Duration,
 ) -> AppResult<ModelSpeedsAnswer> {
-    let finished = lock(&state.database)?.finished_runs(RECENT_JOBS)?;
+    let saved = {
+        let database = lock(&state.database)?;
+        let permanent = database.saved_finished_runs(RECENT_JOBS)?;
+        if permanent.is_empty() {
+            database.finished_runs(RECENT_JOBS)?
+        } else {
+            permanent
+        }
+    };
     Ok(ModelSpeedsAnswer {
         speeds: engine_speeds(state, device, timeout),
-        runs: model_runs(&finished, device),
+        runs: saved_runs(&saved, device),
     })
 }
 
 /// A request the engine cannot answer (no such feature, no worker, no answer in time)
-/// leaves the library with the Benchmark's times; it is never an error.
+/// falls back to the last saved engine speeds in SQLite (or empty); it is never an error.
 fn engine_speeds(state: &AppState, device: &str, timeout: Duration) -> Vec<Value> {
+    let (precision, neural_engine) = match lock(&state.settings) {
+        Ok(settings) => (settings.precision.clone(), settings.neural_engine),
+        Err(_) => return Vec::new(),
+    };
+    let profile_key = format!("{device}|{precision}|{neural_engine}");
+    let cached = || {
+        lock(&state.database)
+            .ok()
+            .and_then(|db| db.load_engine_speeds(&profile_key).ok())
+            .unwrap_or_default()
+    };
     let listed = lock(&state.engine)
         .ok()
         .and_then(|engine| {
@@ -111,14 +130,10 @@ fn engine_speeds(state: &AppState, device: &str, timeout: Duration) -> Vec<Value
         })
         .unwrap_or(false);
     if !listed {
-        return Vec::new();
+        return cached();
     }
-    let (precision, neural_engine) = match lock(&state.settings) {
-        Ok(settings) => (settings.precision.clone(), settings.neural_engine),
-        Err(_) => return Vec::new(),
-    };
     let Ok((id, receiver)) = state.model_speeds.register() else {
-        return Vec::new();
+        return cached();
     };
     let sent = crate::worker::send(
         state,
@@ -134,9 +149,16 @@ fn engine_speeds(state: &AppState, device: &str, timeout: Duration) -> Vec<Value
         Err(_) => None,
     };
     state.model_speeds.forget(id);
-    speeds
-        .and_then(|speeds| speeds.as_array().cloned())
-        .unwrap_or_default()
+    match speeds.and_then(|speeds| speeds.as_array().cloned()) {
+        Some(entries) if !entries.is_empty() => {
+            if let Ok(db) = lock(&state.database) {
+                let _ = db.save_engine_speeds(&profile_key, &entries);
+            }
+            entries
+        }
+        Some(_) => cached(),
+        None => cached(),
+    }
 }
 
 /// The model, the unit and the workload of a finished job, and its units of work, for the
@@ -189,8 +211,77 @@ fn workload(run: &FinishedRun, device: &str) -> Option<Workload> {
             })
         }
         "video_job_request" => video_workload(run, &request),
+        "job_request" => photo_bundle_or_dereflect_workload(run, &request, device),
         _ => None,
     }
+}
+
+fn photo_bundle_or_dereflect_workload(
+    run: &FinishedRun,
+    request: &Value,
+    device: &str,
+) -> Option<Workload> {
+    let data = request["data"].as_object()?;
+    let stages = data.get("stages")?.as_array()?;
+    if stages.len() != 1
+        || data.get("face_model_path").is_some_and(|v| !v.is_null())
+        || run.width == 0
+        || run.height == 0
+    {
+        return None;
+    }
+    let stage = &stages[0];
+    if stage["kind"] == "upscale" {
+        let model_id = stage["model_id"]
+            .as_str()
+            .filter(|id| crate::catalog::photo_bundle_scales(id).is_some())?;
+        let factor = queue_timing::photo_bundle_factor(data)?;
+        let tiles = queue_timing::photo_bundle_tiles(run.width, run.height, factor) as f64;
+        if tiles <= 0.0 {
+            return None;
+        }
+        // Normalize to a 1 MP -> 4x reference photo (25 tiles of 1024 px output).
+        return Some(Workload {
+            model_id: model_id.to_owned(),
+            unit: "photo",
+            variant: String::new(),
+            key: json!({"type": "photo_bundle", "model_id": model_id, "device": device, "factor": factor})
+                .to_string(),
+            units: tiles / 25.0,
+            detail: json!({
+                "width": run.width,
+                "height": run.height,
+                "output_scale": factor,
+            }),
+        });
+    }
+    if stage["step"] == "dereflect"
+        && data
+            .get("output_scale")
+            .and_then(Value::as_u64)
+            .unwrap_or(1)
+            == 1
+    {
+        let model_id = stage["model_id"].as_str().filter(|id| !id.is_empty())?;
+        let tiles = f64::from(crate::dereflect::dereflect_tiles(run.width, run.height));
+        if tiles <= 0.0 {
+            return None;
+        }
+        // Normalize to a 12 MP reference photo (2 WindowSeat tiles).
+        return Some(Workload {
+            model_id: model_id.to_owned(),
+            unit: "photo",
+            variant: String::new(),
+            key: json!({"type": "dereflect", "model_id": model_id, "device": device}).to_string(),
+            units: tiles / 2.0,
+            detail: json!({
+                "width": run.width,
+                "height": run.height,
+                "step": "dereflect",
+            }),
+        });
+    }
+    None
 }
 
 fn video_workload(run: &FinishedRun, request: &Value) -> Option<Workload> {
@@ -262,7 +353,22 @@ fn video_workload(run: &FinishedRun, request: &Value) -> Option<Workload> {
 
 /// For each video, interpolation and edit model, the typical seconds per unit of its newest
 /// workload on `device` that has two finished runs. `finished` is newest first.
+#[cfg(test)]
 pub fn model_runs(finished: &[FinishedRun], device: &str) -> Vec<ModelRun> {
+    collect_model_runs(finished, device, false)
+}
+
+/// Like `model_runs`, and also includes models that have been run once so a user's first run
+/// of a heavy model is remembered permanently.
+pub fn saved_runs(finished: &[FinishedRun], device: &str) -> Vec<ModelRun> {
+    collect_model_runs(finished, device, true)
+}
+
+fn collect_model_runs(
+    finished: &[FinishedRun],
+    device: &str,
+    allow_single: bool,
+) -> Vec<ModelRun> {
     struct Group {
         workload: Workload,
         runs: Vec<(f64, f64)>,
@@ -305,6 +411,28 @@ pub fn model_runs(finished: &[FinishedRun], device: &str) -> Vec<ModelRun> {
                 seconds,
                 detail: work.detail.clone(),
             });
+        }
+    }
+    if allow_single {
+        for group in &groups {
+            let work = &group.workload;
+            if chosen.iter().any(|entry| {
+                entry.model_id == work.model_id
+                    && entry.unit == work.unit
+                    && entry.detail["speed"] == work.detail["speed"]
+            }) {
+                continue;
+            }
+            if let Some(&(units, seconds)) = group.runs.first().filter(|&&(u, s)| {
+                u.is_finite() && s.is_finite() && u > 0.0 && s > 0.0
+            }) {
+                chosen.push(ModelRun {
+                    model_id: work.model_id.clone(),
+                    unit: work.unit.into(),
+                    seconds: seconds / units,
+                    detail: work.detail.clone(),
+                });
+            }
         }
     }
     chosen

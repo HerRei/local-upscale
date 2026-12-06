@@ -109,7 +109,7 @@
       {/if}
       <HelpTip
         label="Engine"
-        text="NVIDIA CUDA is fastest on NVIDIA cards. DirectML works with AMD, Intel and NVIDIA cards on Windows. CPU works everywhere and is slowest."
+        text="NVIDIA CUDA is fastest on NVIDIA cards. DirectML runs on AMD, Intel, and NVIDIA cards on Windows, and CPU runs everywhere at the slowest speed."
       />
     </p>
 
@@ -264,7 +264,7 @@
         >
         <HelpTip
           label="Import engine"
-          text="Choose a downloaded .engine-payload.json file. Keep its .part files and .sig signature files in the same folder."
+          text="Pick a downloaded .engine-payload.json file with its .part and .sig files kept in the same folder."
         />
       </div>
       <button type="button" class="button" disabled={lockClose} on:click={handleClose}>Close</button

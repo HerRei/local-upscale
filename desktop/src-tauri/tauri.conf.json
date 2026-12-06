@@ -30,6 +30,8 @@
         "center": true,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
+        "backgroundThrottling": "throttle",
+        "backgroundColor": [22, 22, 22, 255],
         "trafficLightPosition": {
           "x": 18,
           "y": 28

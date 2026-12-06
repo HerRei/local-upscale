@@ -103,7 +103,7 @@
         <span class="label-with-tip"
           ><label for="custom-edit-family">Model family</label><HelpTip
             label="Model family"
-            text={`Tells LocalSR how to run your files and sets the defaults. For this family: ${spec.defaultSteps} steps, CFG ${spec.cfgScale}.`}
+            text={`Tells LocalSR how to run your files and sets defaults (${spec.defaultSteps} steps, CFG ${spec.cfgScale}).`}
           /></span
         >
         <select

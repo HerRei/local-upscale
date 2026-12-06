@@ -144,7 +144,7 @@ describe('paint targets', () => {
   });
 
   it('the Dust & scratches tip is what the bar said before', () => {
-    expect(repairTip(false, '')).toContain('This works for small marks on even areas');
+    expect(repairTip(false, '')).toContain('suits small marks on sky, walls, and skin');
     expect(repairTip(false, '')).not.toContain('MI-GAN');
     expect(repairTip(true, '28 MB')).toContain('a small model, MI-GAN');
     expect(repairTip(true, '28 MB')).toContain(' The first start downloads 28 MB.');
@@ -153,7 +153,7 @@ describe('paint targets', () => {
 
   it('the Remove objects tip is the spec’s and names the download only while MI-GAN is missing', () => {
     expect(removeTip('')).toBe(
-      'Paint over everything that should go, a little beyond its edge and including its shadow. When you start, LocalSR fills each painted place from what is around it, before the other fixes and the upscale. Automatic fills thin things such as cables from the photo itself and thicker ones with a model. A large object in front of a detailed background can come out blurred or invented: look at the result. Zoom in with the wheel; hold Space and drag to move the picture. B paints, E erases, [ and ] change the brush, and holding M hides the paint. Each photo keeps its own paint, and a photo without paint is left as it is.',
+      'Paint slightly past the edge of what should go, including its shadow. Thin items like cables fill from nearby pixels, and larger ones fill with MI-GAN before other fixes run, where detailed backgrounds can look invented. B paints, E erases, [ and ] resize the brush, and holding M hides paint. Each photo keeps its own marks.',
     );
     expect(removeTip('28 MB')).toMatch(/ The first start downloads 28 MB\.$/);
   });
@@ -161,7 +161,7 @@ describe('paint targets', () => {
   it('the tip names Preview only when offered', () => {
     expect(removeTip('', false)).not.toContain('Preview');
     expect(removeTip('', true)).toContain(
-      'look at the result. Preview ends painting and shows the fill on a square of the photo. Zoom in with the wheel',
+      'can look invented. Preview ends painting and shows the fill on a square of the photo. B paints',
     );
   });
 
@@ -282,7 +282,7 @@ describe('the area of a step', () => {
 
   it("the area bar's tip names the row", () => {
     expect(areaTip('Noise')).toBe(
-      'Paint where Noise should work. Everywhere else the photo stays as it was before this step, and the edge of the paint is soft. Each photo keeps its own area; a photo without paint gets the step everywhere. B paints, E erases, [ and ] change the brush, and holding M hides the paint.',
+      'Paint where Noise applies, with a soft edge and the rest of the photo left untouched. An unpainted photo runs Noise everywhere. B paints, E erases, [ and ] resize the brush, and holding M hides paint.',
     );
   });
 
@@ -309,9 +309,9 @@ describe('the area of a step', () => {
     expect(strokeMode('erase', true)).toBe('erase');
     expect(strokeMode('paint', true, false)).toBe('erase');
 
-    expect(textTip(false, false)).toContain('holding Alt paints Not text');
-    expect(textTip(false, false)).not.toContain('Careful, Normal and Thorough');
-    expect(textTip(true, true)).toContain('holding Option paints Not text');
-    expect(textTip(true, true)).toContain('Careful, Normal and Thorough');
+    expect(textTip(false, false)).toContain('hold Alt for Not text');
+    expect(textTip(false, false)).not.toContain('Careful, Normal, and Thorough');
+    expect(textTip(true, true)).toContain('hold Option for Not text');
+    expect(textTip(true, true)).toContain('Careful, Normal, and Thorough');
   });
 });

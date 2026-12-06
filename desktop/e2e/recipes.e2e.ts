@@ -55,13 +55,19 @@ test('a recipe brings its creativity back and loses its tick at another stop', a
   await showPane(page, 'enhance');
   const note = page.getByRole('button', { name: 'Not now' });
   if (await note.isVisible()) await note.click();
-  const stop = page.getByRole('button', { name: /^Creativity options, / });
-  await expect(stop).toHaveText('Balanced');
+  const group = page.getByRole('radiogroup', { name: 'Creativity' });
+  await expect(group.getByRole('radio', { name: 'Balanced' })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
   await page.getByRole('button', { name: 'Recipes' }).click();
   const row = page.getByRole('button', { name: /^Lively/ });
   await expect(row).toContainText('Upscale 4× (Creative)');
   await row.click();
-  await expect(stop).toHaveText('Creative');
+  await expect(group.getByRole('radio', { name: 'Creative' })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
   await expect(page.locator('.foot-plan')).toHaveText('Upscale 4× (Creative)');
   await page.getByRole('button', { name: 'Recipes' }).click();
   await expect(page.getByRole('button', { name: /^Lively/ })).toHaveAttribute(
@@ -69,9 +75,7 @@ test('a recipe brings its creativity back and loses its tick at another stop', a
     'true',
   );
   await page.keyboard.press('Escape');
-  await stop.click();
-  await page.getByRole('radio', { name: 'Faithful' }).click();
-  await page.keyboard.press('Escape');
+  await group.getByRole('radio', { name: 'Faithful' }).click();
   await page.getByRole('button', { name: 'Recipes' }).click();
   await expect(page.getByRole('button', { name: /^Lively/ })).toHaveAttribute(
     'aria-pressed',

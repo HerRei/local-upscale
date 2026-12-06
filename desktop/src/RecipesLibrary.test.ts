@@ -397,7 +397,7 @@ describe('Recipes library, Edit recipes', () => {
     snapshot.recipes = [colourise, makeRecipe('phone', 'Phone photos')];
   };
 
-  it('shows the instruction, the one step, Quality and the run, and no output', async () => {
+  it('shows the instruction, the one step, Lightning in the run, and no Quality or output', async () => {
     const user = userEvent.setup();
     mountLibrary(withEdit);
     await user.click(screen.getByRole('button', { name: /^Colourise prints/ }));
@@ -412,7 +412,8 @@ describe('Recipes library, Edit recipes', () => {
     const facts = [...detail.querySelectorAll('.recipe-kv > div')].map((row) =>
       row.textContent?.replace(/\s+/g, ' ').trim(),
     );
-    expect(facts).toEqual(['Quality Quick', 'This run 512 px · 4 steps · Seed 42']);
+    expect(facts).toEqual(['This run 512 px · Lightning · 4 steps · Seed 42']);
+    expect(within(detail).queryByText('Quality')).toBeNull();
     expect(within(detail).queryByText('Output')).toBeNull();
     expect(within(detail).getByText('Nothing to download')).toBeTruthy();
     // The row's second line.
@@ -421,7 +422,7 @@ describe('Recipes library, Edit recipes', () => {
     ).toBe('Edit · Add natural colour to this black-and-white photo…');
   });
 
-  it('leaves the Quality line out for a model without the row', async () => {
+  it('omits Lightning from the run for a model without the add-on', async () => {
     const user = userEvent.setup();
     mountLibrary((snapshot) => {
       withEdit(snapshot);
@@ -432,6 +433,7 @@ describe('Recipes library, Edit recipes', () => {
     await user.click(screen.getByRole('button', { name: /^Colourise prints/ }));
     const detail = screen.getByLabelText('Recipe details');
     expect(within(detail).queryByText('Quality')).toBeNull();
+    expect(within(detail).getByText('512 px · 4 steps · Seed 42')).toBeTruthy();
     expect(within(detail).getByText('FLUX.2 klein 4B · Balanced')).toBeTruthy();
   });
 

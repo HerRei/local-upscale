@@ -26,10 +26,15 @@ const OUTPUT = JSON.parse(
 
 function pictures(example: ModelExampleEntry): [string, number, number][] {
   const pairs = [example, ...(example.whole ? [example.whole] : [])];
-  return pairs.flatMap((pair) => [
-    [pair.before, pair.width, pair.height] as [string, number, number],
-    [pair.after, pair.width, pair.height] as [string, number, number],
-  ]);
+  return [
+    ...pairs.flatMap((pair) => [
+      [pair.before, pair.width, pair.height] as [string, number, number],
+      [pair.after, pair.width, pair.height] as [string, number, number],
+    ]),
+    ...(example.variants?.map(
+      (variant) => [variant.after, example.width, example.height] as [string, number, number],
+    ) ?? []),
+  ];
 }
 
 /** Width and height from a lossy (VP8) or extended (VP8X, with alpha) WebP header. */
@@ -204,6 +209,21 @@ describe('examples for any model', () => {
     });
     // The model it was made with does not flip back: only the add-on names its base.
     expect(examplePartner(model, [addon, model], [lightning, full])).toBeUndefined();
+    // An edit model whose manifest entry repeats its own id as base_model_id compares family sizes,
+    // never "40 steps" against "40 steps".
+    const editSizes = demoSnapshot().edit.models.map((item) => subjectOfEdit(item));
+    const q4 = editSizes.find((item) => item.model_id === 'qwen_edit_2511_q4_k_m')!;
+    const q4Partner = examplePartner(q4, editSizes);
+    expect(q4Partner).toBeDefined();
+    expect(q4Partner!.ownLabel).not.toBe(q4Partner!.label);
+    expect(q4Partner!.ownLabel).toBe('Balanced');
+    // Kandinsky ImageSR 2.0 exposes Faithful / Balanced / Creative creativity variants.
+    const kandinsky = exampleForModel('kandinsky_imagesr_2_q8')!;
+    expect(kandinsky.variants?.map((item) => item.label)).toEqual([
+      'Faithful',
+      'Balanced',
+      'Creative',
+    ]);
     // A base on another picture is no partner.
     const other = { ...full, before: 'other-before.webp' };
     expect(examplePartner(addon, [addon, model], [lightning, other])).toBeUndefined();
