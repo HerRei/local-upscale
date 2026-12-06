@@ -1597,6 +1597,76 @@ fn a_pair_decodes_each_result_once_and_never_the_original() {
 }
 
 #[test]
+fn removing_or_clearing_media_keeps_pair_generation_monotonic() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(AppPaths::under(directory.path())).unwrap();
+    let add_ready_image = |id: &str, path: &str, name: &str| {
+        let db = lock(&state.database).unwrap();
+        db.insert_media(id, path, name, "image").unwrap();
+        db.update_media_probe(
+            path, "image", 640, 480, 1, 0.0, 0.0, "thumb", "", "", true, "",
+        )
+        .unwrap();
+        db.get_media(id).unwrap().unwrap()
+    };
+    let alpha = add_ready_image("alpha", "/tmp/alpha.png", "alpha.png");
+    let deep = add_ready_image("deep", "/tmp/deep.tif", "deep.tif");
+
+    {
+        let mut runtime = lock(&state.runtime).unwrap();
+        let r1 = plan_pair_requests(&mut runtime, &alpha, ("ja", "/ja.png"), ("original", ""));
+        assert_eq!(r1[0]["data"]["generation"], 1);
+        let r2 = plan_pair_requests(&mut runtime, &deep, ("jd", "/jd.tif"), ("original", ""));
+        assert_eq!(r2[0]["data"]["generation"], 2);
+        let r3 = plan_pair_requests(&mut runtime, &alpha, ("ja", "/ja.png"), ("original", ""));
+        assert_eq!(r3[0]["data"]["generation"], 3);
+        runtime.preview_original.media_id = "alpha".into();
+        runtime.preview_original.generation = 3;
+    }
+
+    remove_media_checked(&state, "alpha").unwrap();
+    {
+        let mut runtime = lock(&state.runtime).unwrap();
+        assert!(runtime.comparison_pair.media_id.is_empty());
+        assert_eq!(runtime.preview_original.generation, 3);
+        let after_remove =
+            plan_pair_requests(&mut runtime, &deep, ("jd", "/jd.tif"), ("original", ""));
+        assert_eq!(after_remove[0]["data"]["generation"], 4);
+    }
+
+    clear_results_checked(&state).unwrap();
+    {
+        let mut runtime = lock(&state.runtime).unwrap();
+        let after_clear_results = plan_pair_requests(
+            &mut runtime,
+            &deep,
+            ("jd#0", "/step0.png"),
+            ("original", ""),
+        );
+        assert_eq!(after_clear_results[0]["data"]["generation"], 5);
+        runtime.last_steps = Some(crate::types::LastSteps {
+            media_id: "deep".into(),
+            job_id: "jd".into(),
+            directory: directory.path().join("steps"),
+            steps: Vec::new(),
+        });
+        crate::step_results::release_locked(&mut runtime, Some("deep"), false);
+        assert!(runtime.comparison_pair.media_id.is_empty());
+        let after_step_release =
+            plan_pair_requests(&mut runtime, &deep, ("jd", "/jd.tif"), ("original", ""));
+        assert_eq!(after_step_release[0]["data"]["generation"], 6);
+    }
+
+    clear_media_checked(&state).unwrap();
+    let next = add_ready_image("next", "/tmp/next.png", "next.png");
+    let mut runtime = lock(&state.runtime).unwrap();
+    assert_eq!(runtime.preview_original.generation, 3);
+    let after_clear_media =
+        plan_pair_requests(&mut runtime, &next, ("jn", "/jn.png"), ("original", ""));
+    assert_eq!(after_clear_media[0]["data"]["generation"], 7);
+}
+
+#[test]
 fn trial_names_sanitize_models_and_keep_collision_counters() {
     let directory = tempfile::tempdir().unwrap();
     let mut base = input("upscale");

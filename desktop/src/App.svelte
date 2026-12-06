@@ -55,7 +55,7 @@
   import { EtaDisplay, etaView, withEta } from './lib/eta-display';
   import MediaQueue from './MediaQueue.svelte';
   import { mediaInRun, queueRunSince } from './lib/queueRun';
-  import { interruptedReason, isSaving } from './lib/rowRun';
+  import { CANNOT_REMOVE, beingWorkedOn, interruptedReason, isSaving } from './lib/rowRun';
   import EnhancePanel from './EnhancePanel.svelte';
   import type { EnhancePanelActions, EnhancePanelView, PatchStepId } from './lib/enhancePanel';
   import FileName from './FileName.svelte';
@@ -114,7 +114,12 @@
     photoModelRunsAt1x,
     type PlanStage,
   } from './lib/plan';
-  import { targetResult } from './lib/targetSize';
+  import {
+    flushTargetSizeDraft,
+    targetProblem,
+    targetResult,
+    targetSizeDraftProblem,
+  } from './lib/targetSize';
   import {
     CREATIVITY_PARAM,
     creativityOf,
@@ -1388,7 +1393,48 @@
     snapshot.runtime.status_title !== 'Cancelling';
   const allReady = (items: MediaItem[]): boolean =>
     items.length > 0 && items.every((media) => media.probe_status === 'ready');
-  $: canQueue = queueReady && allReady(queueSelection);
+  function targetSizeProblemFor(
+    target: UiSettings['target_size'],
+    draftProblem: string,
+    format: string,
+    items: MediaItem[],
+  ): string {
+    if (!target) return '';
+    if (draftProblem) return draftProblem;
+    const readyImages = items.filter(
+      (media) => media.kind === 'image' && media.width > 0 && media.height > 0,
+    );
+    const one =
+      readyImages.length === 1
+        ? ([readyImages[0].width, readyImages[0].height] as const)
+        : undefined;
+    const base = targetProblem(target, format, one);
+    if (base) return base;
+    for (const media of readyImages) {
+      const problem = targetProblem(target, format, [media.width, media.height]);
+      if (problem) return problem;
+    }
+    return '';
+  }
+  $: sizeProblemQueue = targetSizeProblemFor(
+    sizeTarget,
+    $targetSizeDraftProblem,
+    settings.output_format,
+    queueSelection,
+  );
+  $: sizeProblemOne = targetSizeProblemFor(
+    sizeTarget,
+    $targetSizeDraftProblem,
+    settings.output_format,
+    selectedOnly,
+  );
+  $: sizeProblemAll = targetSizeProblemFor(
+    sizeTarget,
+    $targetSizeDraftProblem,
+    settings.output_format,
+    queueableMedia,
+  );
+  $: canQueue = queueReady && !sizeProblemQueue && allReady(queueSelection);
   $: canStart = !snapshot.runtime.active_job_id && canQueue;
   // The one picture the selection names, and the batch the task could take: the two scopes
   // the status bar offers side by side when there is a choice.
@@ -1405,8 +1451,10 @@
     snapshot.media.length > 1 &&
     taskMedia.filter((media) => !inflightMediaIds.has(media.id)).length > 1 &&
     !snapshot.runtime.active_job_id;
-  $: canStartOne = !snapshot.runtime.active_job_id && queueReady && allReady(selectedOnly);
-  $: canStartAll = !snapshot.runtime.active_job_id && queueReady && allReady(queueableMedia);
+  $: canStartOne =
+    !snapshot.runtime.active_job_id && queueReady && !sizeProblemOne && allReady(selectedOnly);
+  $: canStartAll =
+    !snapshot.runtime.active_job_id && queueReady && !sizeProblemAll && allReady(queueableMedia);
   // The last Edit batch of this session: after a stop or failures, `Edit the other 3` edits the
   // photos of it that have no result yet, with the same instruction and settings. It goes with
   // any other start, and is not offered once the settings or the list differ from the batch's.
@@ -1978,6 +2026,7 @@
   $: startAfterOffer =
     anyDownloadBlockingStart &&
     planTargetsDownloading &&
+    !sizeProblemQueue &&
     !preparing &&
     !snapshot.runtime.active_job_id &&
     queueSelection.length > 0 &&
@@ -2000,6 +2049,7 @@
       startAfterIds = [];
       return;
     }
+    if (!flushTargetSizeDraft()) return;
     startAfterIds = planNeeds.map((target) => target.model_id);
     startAfterDownload = startIntent();
   }
@@ -2063,9 +2113,9 @@
     (!usingTemporalVideo || !temporalUnavailableReason) &&
     !photoModelReason &&
     (settings.task !== 'edit' || !editBlockReason);
-  $: canPrepare = prepareReady && allReady(queueSelection);
-  $: canPrepareOne = prepareReady && allReady(selectedOnly);
-  $: canPrepareAll = prepareReady && allReady(queueableMedia);
+  $: canPrepare = prepareReady && !sizeProblemQueue && allReady(queueSelection);
+  $: canPrepareOne = prepareReady && !sizeProblemOne && allReady(selectedOnly);
+  $: canPrepareAll = prepareReady && !sizeProblemAll && allReady(queueableMedia);
   $: startVerb =
     settings.task === 'video'
       ? 'start video'
@@ -2256,20 +2306,22 @@
   $: singleHint =
     $planState.status === 'error'
       ? 'Could not work out the plan. Try again.'
-      : hasNothingToRun
-        ? nothingToRunReason
-        : anyDownloadBlockingStart
-          ? 'Wait for the download to finish.'
-          : snapshot.media.length < 2
-            ? ''
-            : unreadyMedia
-              ? preparingNote(unreadyMedia)
-              : mismatchNote ||
-                (queueableMedia.length === 0 && runnableMedia.length > 0
-                  ? `All ${runnableMedia.length} compatible item${runnableMedia.length === 1 ? ' is' : 's are'} already running or queued.`
-                  : canStart || canPrepare
-                    ? incompatibleNote
-                    : '');
+      : sizeProblemQueue
+        ? sizeProblemQueue
+        : hasNothingToRun
+          ? nothingToRunReason
+          : anyDownloadBlockingStart
+            ? 'Wait for the download to finish.'
+            : snapshot.media.length < 2
+              ? ''
+              : unreadyMedia
+                ? preparingNote(unreadyMedia)
+                : mismatchNote ||
+                  (queueableMedia.length === 0 && runnableMedia.length > 0
+                    ? `All ${runnableMedia.length} compatible item${runnableMedia.length === 1 ? ' is' : 's are'} already running or queued.`
+                    : canStart || canPrepare
+                      ? incompatibleNote
+                      : '');
   $: oneUnready = selectedOnly.find((media) => media.probe_status !== 'ready');
   $: allUnready = queueableMedia.find((media) => media.probe_status !== 'ready');
   $: oneTitle =
@@ -2277,12 +2329,14 @@
       ? 'Could not work out the plan. Try again.'
       : anyDownloadBlockingStart
         ? 'Wait for the download to finish.'
-        : oneUnready
-          ? preparingNote(oneUnready)
-          : hasNothingToRun
-            ? nothingToRunReason
-            : mismatchNote ||
-              (canPrepareOne ? `Downloads ${formatBytes(downloads.bytes)} first.` : '');
+        : sizeProblemOne
+          ? sizeProblemOne
+          : oneUnready
+            ? preparingNote(oneUnready)
+            : hasNothingToRun
+              ? nothingToRunReason
+              : mismatchNote ||
+                (canPrepareOne ? `Downloads ${formatBytes(downloads.bytes)} first.` : '');
   $: skippedUnreadableNote =
     snapshot.media.length > 1 &&
     !snapshot.runtime.active_job_id &&
@@ -2297,21 +2351,23 @@
       ? 'Could not work out the plan. Try again.'
       : anyDownloadBlockingStart
         ? 'Wait for the download to finish.'
-        : allUnready
-          ? preparingNote(allUnready)
-          : !queueableMedia.length && unreadableTaskMedia.length
-            ? preparingNote(unreadableTaskMedia[0])
-            : queueHasNothingToRun
-              ? nothingToRunReason
-              : canStartAll || canPrepareAll
-                ? skippedUnreadableNote ||
-                  incompatibleNote ||
-                  (settings.task === 'edit'
-                    ? `Edits ${queueableMedia.length} photos one after another, each with this instruction and seed ${settings.edit_seed}.`
-                    : '')
-                : queueableMedia.length === 0 && runnableMedia.length > 0
-                  ? `All ${runnableMedia.length} compatible item${runnableMedia.length === 1 ? ' is' : 's are'} already running or queued.`
-                  : '';
+        : sizeProblemAll
+          ? sizeProblemAll
+          : allUnready
+            ? preparingNote(allUnready)
+            : !queueableMedia.length && unreadableTaskMedia.length
+              ? preparingNote(unreadableTaskMedia[0])
+              : queueHasNothingToRun
+                ? nothingToRunReason
+                : canStartAll || canPrepareAll
+                  ? skippedUnreadableNote ||
+                    incompatibleNote ||
+                    (settings.task === 'edit'
+                      ? `Edits ${queueableMedia.length} photos one after another, each with this instruction and seed ${settings.edit_seed}.`
+                      : '')
+                  : queueableMedia.length === 0 && runnableMedia.length > 0
+                    ? `All ${runnableMedia.length} compatible item${runnableMedia.length === 1 ? ' is' : 's are'} already running or queued.`
+                    : '';
   // What the primary button says it does to all: "Upscale all 52", "Start all 5 videos".
   $: allPhrase = `${
     startVerb === 'start video' ? 'start' : startVerb
@@ -2352,9 +2408,7 @@
         : 'Select a compatible item before starting.'
       : unreadyMedia
         ? scopeHint
-        : hasNothingToRun
-          ? nothingToRunReason
-          : tailBlockReason);
+        : sizeProblemQueue || (hasNothingToRun ? nothingToRunReason : tailBlockReason));
   $: allBlockReason =
     headBlockReason ||
     (!queueableMedia.length
@@ -2363,9 +2417,7 @@
         : 'Select a compatible item before starting.'
       : allUnready
         ? preparingNote(allUnready)
-        : queueHasNothingToRun
-          ? nothingToRunReason
-          : tailBlockReason);
+        : sizeProblemAll || (queueHasNothingToRun ? nothingToRunReason : tailBlockReason));
 
   let themeForRefresh: (
     settings: Pick<
@@ -3705,6 +3757,8 @@
   }
 
   async function prepareAndStart(thenText?: string): Promise<void> {
+    if (!flushTargetSizeDraft()) return;
+    await tick();
     const settled = await planClient.settled();
     if (settled.status === 'error') return;
     await tick();
@@ -3751,6 +3805,8 @@
   /** The status bar's two start buttons. The scope used is kept in the settings, so File > Start
    *  and automatic starts repeat it. */
   async function startScope(batch: boolean): Promise<void> {
+    if (!flushTargetSizeDraft()) return;
+    await tick();
     const settled = await planClient.settled();
     if (settled.status === 'error') return;
     if (settings.batch_mode !== batch) updateSettings({ batch_mode: batch });
@@ -5669,6 +5725,8 @@
   let previewMenuBtn: HTMLButtonElement | undefined;
   let previewVideoReady = false;
   let previewVideoWaiting = false;
+  $: previewMediaReason =
+    selectedMedia && selectedMedia.probe_status !== 'ready' ? preparingNote(selectedMedia) : '';
   $: squareOffered = Boolean(
     settings.task !== 'edit' &&
     !shownView.singleFrame &&
@@ -5676,32 +5734,50 @@
     (patchMedia || patchSequence),
   );
   $: sectionOffer = Boolean(
-    sectionOffered && settings.task !== 'edit' && selectedMedia?.kind === 'video',
+    (sectionOffered ||
+      (settings.task === 'video' &&
+        selectedMedia?.kind === 'video' &&
+        selectedMedia.probe_status !== 'ready')) &&
+    settings.task !== 'edit' &&
+    selectedMedia?.kind === 'video',
   );
   $: sectionOfferInMenu = sectionOffer && !previewVideoWaiting;
   $: anyPreviewOn = patchOn || sectionOn;
   $: bothPreviewsOffered = squareOffered && sectionOfferInMenu;
-  $: squareDisabled = patchJobBusy || patchSequence || (patchPlan.length === 0 && !suggestionPick);
+  $: squareDisabled =
+    patchJobBusy ||
+    Boolean(previewMediaReason) ||
+    patchSequence ||
+    (patchPlan.length === 0 && !suggestionPick);
   $: squareDisabledReason = patchJobBusy
     ? 'Available when the job finishes.'
-    : patchSequence
-      ? 'Not available for an image sequence.'
-      : patchPlan.length === 0 && !suggestionPick
-        ? 'Tick a tool or choose a larger size first.'
-        : '';
-  $: sectionDisabled = otherJobBusy || previewVideoWaiting || !previewVideoReady || hasNothingToRun;
+    : previewMediaReason
+      ? previewMediaReason
+      : patchSequence
+        ? 'Not available for an image sequence.'
+        : patchPlan.length === 0 && !suggestionPick
+          ? 'Tick a tool or choose a larger size first.'
+          : '';
+  $: sectionDisabled =
+    otherJobBusy ||
+    Boolean(previewMediaReason) ||
+    previewVideoWaiting ||
+    !previewVideoReady ||
+    hasNothingToRun;
   $: sectionDisabledReason =
     otherJobBusy || previewVideoWaiting
       ? 'Available when the job finishes.'
-      : !previewVideoReady
-        ? 'Available once video playback loads.'
-        : hasNothingToRun
-          ? 'Tick a fix or choose a larger size first.'
-          : '';
+      : previewMediaReason
+        ? previewMediaReason
+        : !previewVideoReady
+          ? 'Available once video playback loads.'
+          : hasNothingToRun
+            ? 'Tick a fix or choose a larger size first.'
+            : '';
   $: footPreviewDisabled = anyPreviewOn
     ? false
     : bothPreviewsOffered
-      ? patchJobBusy && otherJobBusy
+      ? (patchJobBusy && otherJobBusy) || Boolean(previewMediaReason)
       : squareOffered
         ? squareDisabled
         : sectionDisabled;
@@ -5712,14 +5788,16 @@
     : bothPreviewsOffered
       ? patchJobBusy && otherJobBusy
         ? 'Available when the job finishes.'
-        : 'Preview a square or a few seconds (P, ⇧P)'
+        : previewMediaReason || 'Preview a square or a few seconds (P, ⇧P)'
       : squareOffered
         ? squareDisabled
           ? patchJobBusy
             ? 'Available when the job finishes.'
-            : patchSequence
-              ? 'Not available for an image sequence.'
-              : 'Choose a larger size or tick a tool first.'
+            : previewMediaReason
+              ? previewMediaReason
+              : patchSequence
+                ? 'Not available for an image sequence.'
+                : 'Choose a larger size or tick a tool first.'
           : selectedMedia?.kind === 'video'
             ? 'Drag or place one square on this video frame to preview the final output (P)'
             : 'Drag or place one square on this photo to preview the final output (P)'
@@ -6522,6 +6600,7 @@
     editPromptOverride?: string,
     expectedSettings?: UiSettings,
   ): Promise<void> {
+    if (!mediaIds && !flushTargetSizeDraft()) return;
     const settled = await planClient.settled();
     if (settled.status === 'error') return;
     await tick();
@@ -7448,11 +7527,18 @@
         case 'file.clear':
           askClearMedia();
           break;
-        case 'file.start':
+        case 'file.start': {
+          const writesBefore = settingsWrites;
+          if (!flushTargetSizeDraft()) {
+            showModal('Cannot start yet', startBlockReason);
+            break;
+          }
+          if (settingsWrites !== writesBefore) await tick();
           if (canStart) await start();
           else if (canPrepare) await prepareAndStart();
           else showModal('Cannot start yet', startBlockReason);
           break;
+        }
         case 'file.cancel':
           if (preparing) await cancelPreparation();
           else await cancelWork();
@@ -8153,13 +8239,27 @@
       {addFiles}
       {addFolder}
       locked={settingsLocked}
-      removeMedia={(id) =>
-        attempt('Could not remove the item', async () => {
+      removeMedia={async (id) => {
+        if (
+          beingWorkedOn(
+            snapshot.jobs,
+            id,
+            snapshot.runtime.active_batch_job_ids ?? emptyBatchJobIds,
+          )
+        ) {
+          showModal('Could not remove the item', CANNOT_REMOVE);
+          return;
+        }
+        await attempt('Could not remove the item', async () => {
           if (settings.task && settings.task !== 'video') lastImageTask = settings.task;
           await api.removeMedia(id);
+          histories = without(histories, id);
+          historyFailures = without(historyFailures, id);
+          pairChoices = without(pairChoices, id);
           await refresh();
           ensureTaskMatchesSelection();
-        })}
+        });
+      }}
       clearMedia={askClearMedia}
     />
 
@@ -8548,6 +8648,7 @@
       {#if snapshot.runtime.active_job_id}
         <!-- A count of 0 means there is nothing to add or start: no button, and no room kept. -->
         {#if queueSelection.length}<button
+            type="button"
             class="button queue-more"
             disabled={!canAppendToQueue}
             on:click={() => start()}
@@ -8673,6 +8774,7 @@
         {/if}
         {#if scopeChoice}
           <button
+            type="button"
             class="button start scope-one"
             disabled={!canStartOne && !canPrepareOne}
             title={oneTitle ||
@@ -8681,6 +8783,7 @@
             on:click={() => void startScope(false)}>Only this one</button
           >
           <button
+            type="button"
             class="button start"
             class:primary={!offerEditRest}
             disabled={!canStartAll && !canPrepareAll}
@@ -8692,6 +8795,7 @@
           >
           {#if offerEditRest}
             <button
+              type="button"
               class="button primary start"
               disabled={!canStartRest}
               title={canStartRest
@@ -8702,6 +8806,7 @@
           {/if}
         {:else if canPrepare}
           <button
+            type="button"
             class="button primary start"
             title={singleHint || undefined}
             on:click={() => void prepareAndStart()}
@@ -8709,6 +8814,7 @@
           >
         {:else if startAfterOffer && (!batchLabel || queueSelection.length)}
           <button
+            type="button"
             class="button primary start"
             aria-pressed={Boolean(startAfterDownload)}
             title={startAfterDownload
@@ -8721,6 +8827,7 @@
           >
         {:else if !batchLabel || queueSelection.length}
           <button
+            type="button"
             class="button primary start"
             disabled={!canStart}
             title={singleHint || (!canStart ? startBlockReason : '') || undefined}

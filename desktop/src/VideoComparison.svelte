@@ -984,7 +984,12 @@
       return;
     const target = event.target instanceof Element ? event.target : null;
     if (target && target !== document.body && !viewport?.parentElement?.contains(target)) return;
-    if (target?.closest('button, input, textarea, select, [contenteditable]')) return;
+    if (
+      target?.closest(
+        'button, input, textarea, select, [contenteditable], [role="slider"], [role="switch"], [role="checkbox"], [role="radio"]',
+      )
+    )
+      return;
     event.preventDefault();
     void togglePlayback();
   }

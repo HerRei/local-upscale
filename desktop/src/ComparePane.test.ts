@@ -998,3 +998,20 @@ it('shows Pause and starts the playback clock before video.play settles, stoppin
     load.mockRestore();
   }
 });
+
+it('does not step video frames with arrows when a button or radio in the pane has focus', async () => {
+  const restore = mockPlayers();
+  try {
+    const { view, video } = await loadedVideos([clip('one'), clip('two')], [4, 4]);
+    const sliderRadio = screen.getByRole('radio', { name: 'Slider' });
+    const playBtn = screen.getByRole('button', { name: 'Play comparison' });
+    for (const control of [sliderRadio, playBtn]) {
+      control.focus();
+      expect(await fireEvent.keyDown(control, { key: 'ArrowRight' })).toBe(true);
+      expect(video.currentTime).toBe(0);
+    }
+    view.unmount();
+  } finally {
+    restore();
+  }
+});

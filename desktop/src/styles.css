@@ -1607,7 +1607,7 @@ select:focus-visible {
 .remove svg {
   display: block;
 }
-.remove:hover:not(:disabled) {
+.remove:hover:not(:disabled):not([aria-disabled='true']) {
   background: var(--danger-hover-bg);
   color: var(--text);
 }
@@ -1616,7 +1616,8 @@ select:focus-visible {
 .remove:focus-visible {
   opacity: 1;
 }
-.remove:disabled {
+.remove:disabled,
+.remove[aria-disabled='true'] {
   cursor: default;
   opacity: 0.4;
 }

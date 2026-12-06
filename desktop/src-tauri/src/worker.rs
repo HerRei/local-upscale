@@ -3166,7 +3166,10 @@ fn apply_pair_preview(
     preview_url: Option<&str>,
 ) -> Vec<String> {
     let pair = &mut runtime.comparison_pair;
-    if data["generation"].as_u64() != Some(pair.generation) || pair.generation == 0 {
+    if pair.media_id.is_empty()
+        || data["generation"].as_u64() != Some(pair.generation)
+        || pair.generation == 0
+    {
         return Vec::new();
     }
     let slot = match data["slot"].as_str() {

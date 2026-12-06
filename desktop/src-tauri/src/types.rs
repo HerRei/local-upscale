@@ -1622,6 +1622,20 @@ pub struct ComparisonPair {
     pub region_request_id: u64,
 }
 
+impl ComparisonPair {
+    /// Clears the shown pair while keeping `generation` monotonic for the worker's preview gate.
+    pub fn clear(&mut self) -> Self {
+        let generation = self.generation;
+        std::mem::replace(
+            self,
+            Self {
+                generation,
+                ..Default::default()
+            },
+        )
+    }
+}
+
 /// Full-resolution crop state for the Original layer in the main preview.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct PreviewOriginalRegion {
@@ -1638,6 +1652,19 @@ pub struct PreviewOriginalRegion {
     pub file: Option<crate::compare::FileIdentity>,
     #[serde(skip)]
     pub request_id: u64,
+}
+
+impl PreviewOriginalRegion {
+    pub fn clear(&mut self) -> Self {
+        let generation = self.generation;
+        std::mem::replace(
+            self,
+            Self {
+                generation,
+                ..Default::default()
+            },
+        )
+    }
 }
 
 /// One side of the pair. The Original is drawn from the probe thumbnail the

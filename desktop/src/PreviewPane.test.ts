@@ -4099,6 +4099,16 @@ describe('the section of a video', () => {
     await fireEvent.keyDown(field, { key: 'p' });
     expect(bar()).not.toBeNull();
     field.remove();
+    const slider = document.createElement('input');
+    slider.type = 'range';
+    document.body.append(slider);
+    slider.focus();
+    await fireEvent.keyDown(slider, { key: 'o' });
+    expect(screen.getByText('Section 0:04.0 – 0:09.0 · 5.0 s')).toBeTruthy();
+    slider.remove();
+    const startHandle = screen.getByRole('slider', { name: 'Section start' });
+    startHandle.focus();
+    expect(await fireEvent.keyDown(startHandle, { key: ' ' })).toBe(true);
     await press('p');
     await waitFor(() => expect(bar()).toBeNull());
   });
@@ -4216,6 +4226,37 @@ describe('painting Dust & scratches', () => {
     expect(paint()?.classList.contains('hidden')).toBe(true);
     await fireEvent.keyUp(window, { key: 'm' });
     expect(paint()?.classList.contains('hidden')).toBe(false);
+  });
+
+  it('leaves Space and letter keys to focused checkboxes, sliders, selects, and buttons', async () => {
+    const { container } = render(PreviewPane, {
+      selectedMedia: photo,
+      resultPreview: '',
+      completedVideoOutput: '',
+      painting: true,
+    });
+    const canvas = screen.getByRole('application', { name: 'Media comparison canvas' });
+    const doneBtn = screen.getByRole('button', { name: 'Done' });
+    const brushSlider = screen.getByRole('slider', { name: 'Brush size' });
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    const select = document.createElement('select');
+    document.body.append(checkbox, select);
+    try {
+      for (const control of [doneBtn, brushSlider, checkbox, select]) {
+        control.focus();
+        expect(await fireEvent.keyDown(control, { key: ' ' })).toBe(true);
+        expect(canvas.classList.contains('moving')).toBe(false);
+      }
+      checkbox.focus();
+      expect(await fireEvent.keyDown(checkbox, { key: 'e' })).toBe(true);
+      expect(screen.getByRole('radio', { name: 'Erase' }).getAttribute('aria-checked')).toBe(
+        'false',
+      );
+    } finally {
+      checkbox.remove();
+      select.remove();
+    }
   });
 });
 

@@ -1109,9 +1109,11 @@
       if (
         target &&
         (target === document.body || target.closest('.compare-pane')) &&
-        !target.closest('input, textarea, select, [contenteditable]')
+        !target.closest(
+          'button, input, textarea, select, [contenteditable], [role="slider"], [role="radiogroup"], [role="tablist"], [role="switch"], [role="checkbox"]',
+        )
       ) {
-        if (event.key === ' ' && !target.closest('button')) {
+        if (event.key === ' ') {
           event.preventDefault();
           togglePlayback();
           return;

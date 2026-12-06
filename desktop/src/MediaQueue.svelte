@@ -64,12 +64,15 @@
   export let clearMedia: () => void;
 
   /** The row that held the keyboard goes with the item; the focus moves to the row that takes its place. */
-  async function removeRow(id: string): Promise<void> {
+  async function removeRow(id: string, worked = false): Promise<void> {
     const index = items.findIndex((item) => item.id === id);
     await removeMedia(id);
+    if (worked) return;
     await tick();
     if (document.activeElement && document.activeElement !== document.body) return;
-    const buttons = document.querySelectorAll<HTMLButtonElement>('.media-list .remove:enabled');
+    const buttons = document.querySelectorAll<HTMLButtonElement>(
+      '.media-list .remove:enabled:not([aria-disabled="true"])',
+    );
     buttons[Math.min(index, buttons.length - 1)]?.focus();
   }
 
@@ -267,11 +270,11 @@
           <button
             type="button"
             class="remove"
-            disabled={state.worked}
+            aria-disabled={state.worked ? 'true' : undefined}
             title={state.worked ? CANNOT_REMOVE : undefined}
             aria-label={`Remove ${media.name}`}
             {...state.worked ? { 'aria-description': CANNOT_REMOVE } : {}}
-            on:click|stopPropagation={() => removeRow(media.id)}
+            on:click|stopPropagation={() => removeRow(media.id, state.worked)}
             ><svg
               xmlns="http://www.w3.org/2000/svg"
               width="16"

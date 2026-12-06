@@ -442,6 +442,8 @@ fn pair_previews_reject_stale_success_and_failure_even_for_the_same_path() {
         Arc::new(AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap());
     {
         let mut runtime = lock(&state.runtime).unwrap();
+        // A shown pair always names its media; a cleared one does not and takes no answer.
+        runtime.comparison_pair.media_id = "m1".into();
         runtime.comparison_pair.generation = 2;
         runtime.comparison_pair.showing.target_id = "job-a".into();
         runtime.comparison_pair.showing.output_path = "/a.png".into();

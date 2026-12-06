@@ -669,7 +669,12 @@
   function flipKey(event: KeyboardEvent): void {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     const target = event.target instanceof Element ? event.target : null;
-    if (target?.closest('input, textarea, select, [contenteditable], [aria-modal="true"]')) return;
+    if (
+      target?.closest(
+        'input, textarea, select, [contenteditable], [aria-modal="true"], [role="listbox"], [role="combobox"], [role="menu"]',
+      )
+    )
+      return;
     if (event.key.toLowerCase() === 'm') {
       dismissHint();
       return;
