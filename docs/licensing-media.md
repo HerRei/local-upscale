@@ -176,7 +176,9 @@ AppImage bundles from the build host (`--apt-sources`), bundled license texts,
 same server as the binary.
 
 The About window and the Update dialog state: “This software uses libraries from
-the FFmpeg project under the LGPLv2.1.”
+the FFmpeg project under the LGPLv2.1.” Both also say that LocalSR is free
+software under the GNU AGPL v3 with the additional terms in `LICENSE-EXCEPTIONS`,
+and comes with no warranty.
 
 ## Legal assessment
 
