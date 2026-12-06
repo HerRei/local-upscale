@@ -2647,17 +2647,20 @@
             ></video>
           {/if}
           {#if currentOriginalRegion && !liveTilesShown && (!singleFrame || holdingOriginal)}
-            <img
-              class="region-image"
-              style={cropStyle(currentOriginalRegion.bounds, {
-                width: selectedMedia.width,
-                height: selectedMedia.height,
-              })}
-              src={currentOriginalRegion.data_url}
-              alt=""
-              decoding="async"
-              draggable="false"
-            />
+            <!-- Clipped like the Original: a cut-out's transparent parts show the background. -->
+            <div class="region-overlay" style={sourceClip}>
+              <img
+                class="region-image"
+                style={cropStyle(currentOriginalRegion.bounds, {
+                  width: selectedMedia.width,
+                  height: selectedMedia.height,
+                })}
+                src={currentOriginalRegion.data_url}
+                alt=""
+                decoding="async"
+                draggable="false"
+              />
+            </div>
           {/if}
           {#if cropGuide !== null && selectedMedia.kind === 'video' && !processing}
             <CropGuide fraction={cropGuide} />

@@ -148,6 +148,12 @@ it('debounces region requests while zooming and clears them on leaving Compare',
     expect(canvas.querySelector('.region-image')?.getAttribute('src')).toBe(
       'data:image/png;base64,crop',
     );
+    // Item 1 and its crop end at the divider, so a cut-out on the right shows the background.
+    const firstClip = canvas.querySelector('.source-image')?.getAttribute('style') ?? '';
+    expect(firstClip).toMatch(/clip-path: inset\(0 [\d.]+% 0 0\)/);
+    expect(
+      canvas.querySelector('.region-image')?.closest('.region-overlay')?.getAttribute('style'),
+    ).toBe(firstClip);
     await fireEvent.wheel(canvas, { deltaY: -1, clientX: 150, clientY: 150 });
     expect(canvas.querySelector('.region-image')).toBeNull();
     view.unmount();

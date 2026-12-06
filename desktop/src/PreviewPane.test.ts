@@ -1602,6 +1602,12 @@ it('debounces region requests on zoom for both sides, aligns crops, and clears o
     expect(regions).toHaveLength(2);
     expect(regions[0].getAttribute('src')).toBe('data:image/png;base64,origcrop');
     expect(regions[1].getAttribute('src')).toBe('data:image/png;base64,showcrop');
+    // The Original's crop is drawn only where the Original is, so a cut-out's transparent
+    // parts show the viewer's background, not the Original's crop.
+    const originalOverlay = regions[0].closest('.region-overlay');
+    expect(originalOverlay).not.toBeNull();
+    expect(originalOverlay?.getAttribute('style')).toBe(sourceImg.getAttribute('style'));
+    expect(sourceImg.getAttribute('style')).toContain('clip-path');
     const pct = (style: string | null) =>
       [...(style ?? '').matchAll(/([\d.]+)%/g)].map((m) => Number(m[1]));
     for (let i = 0; i < 4; i++) {

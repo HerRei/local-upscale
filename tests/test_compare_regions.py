@@ -259,3 +259,57 @@ def test_region_service_accepts_preview_slots_and_preserves_identity(tmp_path):
             emitted.get(timeout=0.1)
     finally:
         service.close()
+
+
+@pytest.mark.parametrize("cached", [True, False])
+def test_a_crop_of_a_picture_with_transparency_keeps_it(tmp_path, cached):
+    """A cut-out's crop keeps its alpha: the viewer shows its background through it, not black."""
+    path = tmp_path / "cutout.png"
+    image = Image.new("RGBA", (8, 8), (0, 0, 0, 0))
+    for x in range(2, 6):
+        for y in range(2, 6):
+            image.putpixel((x, y), (255, 0, 0, 255))
+    image.save(path)
+    # A budget too small to keep the decode crops it straight from the file.
+    cache = RegionCache(1024 if cached else 100)
+    answer = cache.render(
+        {
+            "image_path": str(path),
+            "x": 0,
+            "y": 0,
+            "width": 8,
+            "height": 8,
+            "target_width": 8,
+            "target_height": 8,
+            "slot": "original",
+            "generation": 1,
+            "target_id": "job",
+            "request_id": 1,
+        }
+    )
+    with Image.open(io.BytesIO(base64.b64decode(answer.png_base64))) as crop:
+        assert crop.mode == "RGBA"
+        assert crop.getpixel((0, 0))[3] == 0
+        assert crop.getpixel((3, 3)) == (255, 0, 0, 255)
+
+
+def test_a_crop_of_an_opaque_picture_stays_rgb(tmp_path):
+    path = tmp_path / "opaque.png"
+    Image.new("RGB", (8, 8), "red").save(path)
+    answer = RegionCache(1024).render(
+        {
+            "image_path": str(path),
+            "x": 0,
+            "y": 0,
+            "width": 8,
+            "height": 8,
+            "target_width": 8,
+            "target_height": 8,
+            "slot": "original",
+            "generation": 1,
+            "target_id": "job",
+            "request_id": 1,
+        }
+    )
+    with Image.open(io.BytesIO(base64.b64decode(answer.png_base64))) as crop:
+        assert crop.mode == "RGB"

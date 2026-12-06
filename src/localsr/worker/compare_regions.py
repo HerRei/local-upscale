@@ -63,7 +63,12 @@ class RegionCache:
 
     @staticmethod
     def _finish(image):
-        """Profile to sRGB and RGB: the pixels a crop shows."""
+        """Profile to sRGB and RGB, plus the alpha of a cut-out: the pixels a crop shows."""
+        alpha = None
+        if image.has_transparency_data:
+            image = image.convert("RGBA")
+            alpha = image.getchannel("A")
+            image = image.convert("RGB")
         profile = image.info.get("icc_profile")
         if profile:
             try:
@@ -75,7 +80,10 @@ class RegionCache:
                 )
             except (ImageCms.PyCMSError, OSError, ValueError):
                 pass
-        return image.convert("RGB")
+        image = image.convert("RGB")
+        if alpha is not None:
+            image.putalpha(alpha)
+        return image
 
     def render(self, data):
         identity = {

@@ -39,6 +39,9 @@
     : split && view === 'original'
       ? referenceLabel
       : '';
+  // The reference ends at the divider, its crop too: a cut-out shows the background there.
+  $: referenceClip =
+    showing.src && resultClip < 100 ? `clip-path: inset(0 ${100 - resultClip}% 0 0)` : '';
   $: sideLabels = split && view === 'split' && !peeking && Boolean(showing.label);
 
   function placeholder(side: ComparisonSide): string {
@@ -54,26 +57,26 @@
     {#if reference.src}
       <img
         class="reference-image"
-        style={showing.src && resultClip < 100
-          ? `clip-path: inset(0 ${100 - resultClip}% 0 0)`
-          : ''}
+        style={referenceClip}
         src={reference.src}
         alt={`Reference: ${reference.label}`}
         decoding="async"
         draggable="false"
       />
       {#if reference.region && reference.width && reference.height}
-        <img
-          class="region-image"
-          style={cropStyle(reference.region.bounds, {
-            width: reference.width,
-            height: reference.height,
-          })}
-          src={reference.region.data_url}
-          alt=""
-          decoding="async"
-          draggable="false"
-        />
+        <div class="region-overlay" style={referenceClip}>
+          <img
+            class="region-image"
+            style={cropStyle(reference.region.bounds, {
+              width: reference.width,
+              height: reference.height,
+            })}
+            src={reference.region.data_url}
+            alt=""
+            decoding="async"
+            draggable="false"
+          />
+        </div>
       {/if}
     {:else}
       <div class="side-placeholder" class:failed={reference.state === 'error'} role="status">

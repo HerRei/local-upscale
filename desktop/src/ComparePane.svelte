@@ -901,6 +901,8 @@
     { x: panX, y: panY },
     compare,
   );
+  // Item 1 under the divider ends where item 2 starts (cut-outs show the background).
+  $: firstClip = `clip-path: inset(0 ${100 - geometry.imagePercent}% 0 0)`;
   $: desiredRegions = regionsFor(items, shownLayout, cell, fitted, zoom, panX, panY);
   $: desiredKey = JSON.stringify([generation, desiredRegions]);
   $: if (!videos) scheduleRegions(desiredKey, generation, desiredRegions);
@@ -1321,22 +1323,26 @@
               {/each}
             {/if}
           {:else}
+            <!-- Item 1 ends at the divider, its crop too: a cut-out on the right shows the background. -->
             <img
               class="source-image"
+              style={firstClip}
               src={items[0].preview_data_url}
               alt={`1: ${items[0].label}`}
               decoding="async"
               draggable="false"
             />
             {#if currentCrop(items[0], 0, desiredRegions)}
-              <img
-                class="region-image"
-                style={cropStyle(items[0])}
-                src={items[0].region?.data_url}
-                alt=""
-                decoding="async"
-                draggable="false"
-              />
+              <div class="region-overlay" style={firstClip}>
+                <img
+                  class="region-image"
+                  style={cropStyle(items[0])}
+                  src={items[0].region?.data_url}
+                  alt=""
+                  decoding="async"
+                  draggable="false"
+                />
+              </div>
             {/if}
             <img
               class="result-image"
