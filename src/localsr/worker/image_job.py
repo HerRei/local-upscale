@@ -852,6 +852,7 @@ def _run_repair_stage(
         open_model=repair.stage_model(stage.model_id, stage.model_path),
         check_cancelled=runner._check_cancelled,
         report=report,
+        on_region=_region_reporter(progress, width, height),
     )
     if result.windows:
         runner._log(

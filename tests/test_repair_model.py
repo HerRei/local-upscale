@@ -466,7 +466,9 @@ class _Adapter:
         pass
 
 
-def _job(tmp_path, monkeypatch, source: Path, stage: dict, *, depth: int = 8, after=None):
+def _job(
+    tmp_path, monkeypatch, source: Path, stage: dict, *, depth: int = 8, after=None, preview=False
+):
     sent: list = []
     monkeypatch.setattr(worker_server, "send_message", sent.append)
     data = {
@@ -484,7 +486,7 @@ def _job(tmp_path, monkeypatch, source: Path, stage: dict, *, depth: int = 8, af
         "preserve_metadata": True,
         "safe_memory": True,
         "output_scale": 1,
-        "preview_enabled": False,
+        "preview_enabled": preview,
         "stages": [stage],
         **({"output_bit_depth": 16} if depth == 16 else {}),
     }
@@ -695,3 +697,127 @@ def test_real_migan_fills_a_wide_mark_better_than_telea():
     # The right mask polarity fills the hole; the wrong one would copy the white mark through.
     assert (filled[wide] >= 245).mean() < 0.05
     assert error(filled) < error(telea)
+
+
+# ----- the squares the viewer shows ----------------------------------------------------------
+
+
+def test_each_window_that_runs_is_a_square_and_the_fill_is_unchanged():
+    picture = _stripes(900, 300)
+    painted = _paint(
+        300, 900, ("circle", 100, 150, 20), ("circle", 450, 150, 20), ("circle", 800, 150, 20)
+    )
+    plain = repair.repair_picture(
+        _chw(picture), painted, open_model=lambda: repair.MiganFill(FakeMigan())
+    )
+    seen = []
+
+    def region(phase, box, pixels, done, total):
+        seen.append((phase, box, None if pixels is None else pixels().copy(), done, total))
+
+    shown = repair.repair_picture(
+        _chw(picture),
+        painted,
+        open_model=lambda: repair.MiganFill(FakeMigan()),
+        on_region=region,
+    )
+    np.testing.assert_array_equal(shown.pixels, plain.pixels)
+    windows = repair.plan_repair(painted).windows
+    assert [window.box for window in windows] == [
+        box for phase, box, *_ in seen if phase == "started"
+    ]
+    assert [(phase, done, total) for phase, _box, _pixels, done, total in seen] == [
+        item
+        for number in range(3)
+        for item in (("started", number, 3), ("completed", number + 1, 3))
+    ]
+    for phase, (left, top, right, bottom), pixels, _done, _total in seen:
+        if phase == "completed":
+            # The window's finished pixels: the model's colour in the hole, the 8-bit photo around.
+            assert pixels.shape == (bottom - top, right - left, 3) and pixels.dtype == np.uint8
+            hole = painted[top:bottom, left:right]
+            assert (pixels[hole] == COLOUR).all()
+            assert (pixels[~hole] == picture[top:bottom, left:right][~hole]).all()
+
+
+def test_a_window_whose_marks_an_earlier_one_filled_is_not_shown():
+    picture = _stripes(320, 240)
+    painted = _paint(240, 320, ("circle", 160, 120, 20))
+    plan = repair.plan_repair(painted)
+    window = plan.windows[0]
+    twice = repair.RepairPlan(plan.wide, (window, window))
+    seen = []
+    repair.fill_windows(
+        picture,
+        twice,
+        repair.MiganFill(FakeMigan()),
+        on_region=lambda phase, *_rest: seen.append(phase),
+    )
+    assert seen == ["started", "completed"]
+
+
+def test_a_job_shows_the_windows_and_keeps_the_picture(model_file, tmp_path, monkeypatch):
+    from localsr.worker.job_progress import ImageJobProgress
+
+    path, _sessions = model_file
+    picture = _stripes(900, 300)
+    painted = _paint(
+        300, 900, ("circle", 100, 150, 20), ("circle", 450, 150, 20), ("circle", 800, 150, 20)
+    )
+    source = tmp_path / "in.png"
+    Image.fromarray(picture).save(source)
+    mask = tmp_path / "mask.png"
+    Image.fromarray(painted.astype(np.uint8) * 255).save(mask)
+    stage = _repair_stage(mask, path)
+
+    # The job as it ran before the squares: nothing is reported as a region.
+    with monkeypatch.context() as before:
+        before.setattr(ImageJobProgress, "region", lambda *_a, **_k: None)
+        (tmp_path / "old").mkdir()
+        old_output, old_messages, _ = _job(
+            tmp_path / "old", monkeypatch, source, stage, preview=True
+        )
+    old_bytes = old_output.read_bytes()
+    assert not [m for m in old_messages if m["data"].get("regions")]
+
+    output, messages, _server = _job(tmp_path, monkeypatch, source, stage, preview=True)
+    assert output.read_bytes() == old_bytes
+
+    tiles = [m["data"] for m in messages if m["type"] == "tile_update"]
+    assert all(
+        t["regions"] is True and t["image_width"] == 900 and t["image_height"] == 300 for t in tiles
+    )
+    windows = repair.plan_repair(painted).windows
+    expected = [window.box for window in windows]
+    assert [
+        (
+            t["output_x"],
+            t["output_y"],
+            t["output_x"] + t["output_width"],
+            t["output_y"] + t["output_height"],
+        )
+        for t in tiles
+        if t["phase"] == "started"
+    ] == expected
+    assert [t["phase"] for t in tiles] == ["started", "completed"] * 3
+    assert [t["completed_tiles"] for t in tiles if t["phase"] == "completed"] == [1, 2, 3]
+    # The viewer is sent the pixels of the windows it samples: the first, and the last at once.
+    # (The whole picture's tile after them is the job's own end-of-run picture.)
+    frames = [
+        m["data"]
+        for m in messages
+        if m["type"] == "live_preview_frame" and m["data"]["preview_kind"] == "tile"
+    ]
+    shown = [f for f in frames if f.get("regions")]
+    assert [(f["output_x"], f["output_y"]) for f in shown] == [expected[0][:2], expected[-1][:2]]
+    assert all(f["jpeg_base64"] and f["image_width"] == 900 for f in shown)
+    assert frames[-1]["output_width"] == 900 and "regions" not in frames[-1]
+    # Plain tiles keep the wire format they always had.
+    assert (
+        "regions"
+        not in json.loads(
+            __import__("localsr.protocol.messages", fromlist=["x"])
+            .TileUpdate("j", "started", 0, 0, 0, 0, 0, 0, 0, 0, 0)
+            .to_json()
+        )["data"]
+    )
