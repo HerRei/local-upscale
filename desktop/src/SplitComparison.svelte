@@ -32,7 +32,13 @@
 
   $: referenceLabel = reference?.label ?? 'Original';
   $: showingLabel = showing.label || 'enhanced';
-  $: chip = peeking ? 'Original' : split && view === 'original' ? referenceLabel : '';
+  $: chip = peeking
+    ? view === 'enhanced' && !reference
+      ? 'Enhanced'
+      : 'Original'
+    : split && view === 'original'
+      ? referenceLabel
+      : '';
   $: sideLabels = split && view === 'split' && !peeking && Boolean(showing.label);
 
   function placeholder(side: ComparisonSide): string {

@@ -219,7 +219,6 @@ export type PreferenceName =
   | 'suggestions'
   | 'auto_detect_content'
   | 'hardware_aware_presets'
-  | 'preview_hold_compare'
   | 'video_compare_webgl'
   | 'open_output_on_finish'
   | 'auto_recipe_on_open'

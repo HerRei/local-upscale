@@ -313,7 +313,7 @@ describe('video comparison player', () => {
     expect(readZoom()).toContain('228%');
   });
 
-  it('drags the divider only from its notch and holds on the canvas to toggle Before/After', async () => {
+  it('drags the divider only from its notch and does not flip on canvas pointer press', async () => {
     canvasRect(800, 450);
     const { container } = render(VideoComparison, {
       originalSrc: 'asset://localhost/original.mp4',
@@ -328,10 +328,10 @@ describe('video comparison player', () => {
     // The fitted frame is 700.4 × 394 px, centred: the line spans its height only.
     expect(divider.style.top).toBe('28px');
     expect(divider.style.height).toBe('394px');
-    // Holding off the notch toggles to Original without disturbing the divider.
+    // Pressing off the notch does not toggle to Original or disturb the divider.
     await fireEvent.pointerDown(viewport, { button: 0, clientX: 410, clientY: 100, pointerId: 1 });
-    expect(clip()).toContain('inset(0 0 0 100%)');
-    expect(container.querySelector('.original-chip')?.textContent).toBe('Original');
+    expect(clip()).toContain('inset(0 0 0 50%)');
+    expect(container.querySelector('.original-chip')).toBeNull();
     await fireEvent.pointerMove(viewport, { clientX: 225, clientY: 100, pointerId: 1 });
     await fireEvent.pointerUp(viewport, { pointerId: 1 });
     expect(divider.getAttribute('aria-valuenow')).toBe('50');
@@ -347,6 +347,22 @@ describe('video comparison player', () => {
     await fireEvent.pointerUp(viewport, { pointerId: 3 });
     expect(divider.getAttribute('aria-valuenow')).toBe('0');
     expect(parseFloat(divider.style.left)).toBeCloseTo(49.78, 2);
+  });
+
+  it('names the peeked side in the top-left chip when peeking is true', async () => {
+    const { container, rerender } = render(VideoComparison, {
+      originalSrc: 'asset://localhost/original.mp4',
+      enhancedSrc: 'asset://localhost/enhanced.mp4',
+      view: 'original',
+      peeking: false,
+    });
+    expect(container.querySelector('.original-chip')?.textContent).toBe('Original');
+    await rerender({ view: 'enhanced', peeking: true });
+    expect(container.querySelector('.original-chip')?.textContent).toBe('Enhanced');
+    await rerender({ view: 'original', peeking: true });
+    expect(container.querySelector('.original-chip')?.textContent).toBe('Original');
+    await rerender({ view: 'enhanced', peeking: false });
+    expect(container.querySelector('.original-chip')).toBeNull();
   });
 
   it('sets crossorigin="anonymous" on combined video and falls back to a fresh 2D canvas on WebGL failure', async () => {

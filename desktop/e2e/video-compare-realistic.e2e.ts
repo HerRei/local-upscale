@@ -138,11 +138,23 @@ test.describe('realistic video comparison (1080p, 4K, mixed fps/lengths, VFR)', 
     const dragged = Number(await divider.getAttribute('aria-valuenow'));
     expect(dragged).toBeLessThan(35);
 
-    // Hold M to peek original
+    // Pressing on the canvas does not flip to Original
+    await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.5);
+    await expect(page.locator('.original-chip')).toHaveCount(0);
+
+    // Hold M to peek original from Split, and Enhanced from Original
     await page.keyboard.down('m');
-    await expect(page.locator('.original-chip')).toBeVisible();
+    await expect(page.locator('.original-chip')).toHaveText('Original');
     await page.keyboard.up('m');
     await expect(page.locator('.original-chip')).toHaveCount(0);
+
+    await views.getByRole('radio', { name: 'Original' }).click();
+    await expect(page.locator('.original-chip')).toHaveText('Original');
+    await page.keyboard.down('m');
+    await expect(page.locator('.original-chip')).toHaveText('Enhanced');
+    await page.keyboard.up('m');
+    await expect(page.locator('.original-chip')).toHaveText('Original');
+    await views.getByRole('radio', { name: 'Split' }).click();
 
     // Zoom 1:1, pan, and drag divider while zoomed
     await page.getByRole('button', { name: '1:1' }).click();

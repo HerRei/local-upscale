@@ -1511,7 +1511,6 @@ fn keep_update_switches(current: &UiSettings, incoming: &mut UiSettings) {
     incoming.suggestions = current.suggestions;
     incoming.auto_detect_content = current.auto_detect_content;
     incoming.hardware_aware_presets = current.hardware_aware_presets;
-    incoming.preview_hold_compare = current.preview_hold_compare;
     incoming.video_compare_webgl = current.video_compare_webgl;
     incoming.open_output_on_finish = current.open_output_on_finish;
     incoming.auto_recipe_on_open = current.auto_recipe_on_open;
@@ -1721,7 +1720,6 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
             "suggestions" => settings.suggestions = bool_value()?,
             "auto_detect_content" => settings.auto_detect_content = bool_value()?,
             "hardware_aware_presets" => settings.hardware_aware_presets = bool_value()?,
-            "preview_hold_compare" => settings.preview_hold_compare = bool_value()?,
             "video_compare_webgl" => settings.video_compare_webgl = bool_value()?,
             "open_output_on_finish" => settings.open_output_on_finish = bool_value()?,
             "auto_recipe_on_open" => settings.auto_recipe_on_open = bool_value()?,

@@ -81,8 +81,8 @@
   export let onKeepA: () => void = () => {};
 
   const TIP =
-    'Shows this square after each step, run the same way as the full job. Click the photo to move the square. Showing picks the step, Space toggles On and Off, and holding M shows Original. Nothing is saved. Closes when you start the job, open another file, or press Esc.';
-  const ORIGINAL_TITLE = 'The photo as it is. Hold M to see it for a moment.';
+    'Shows this square after each step, run the same way as the full job. Click the photo to move the square. Showing picks the step, and holding M shows the other side. Nothing is saved. Closes when you start the job, open another file, or press Esc.';
+  const ORIGINAL_TITLE = 'The photo as it is · hold M for the result';
   const ARROWS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'];
 
   $: shownChips = chips.map((chip) =>

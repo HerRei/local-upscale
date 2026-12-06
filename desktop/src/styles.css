@@ -1710,7 +1710,7 @@ select:focus-visible {
 /* The name shrinks first and keeps its end. When even a short name would not fit beside
    the size, the size wraps onto a second line that the fixed height hides. */
 .header-file {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
   display: flex;
   flex-wrap: wrap;
@@ -1720,6 +1720,21 @@ select:focus-visible {
   overflow: hidden;
   font-size: calc(12px * var(--ui-scale));
   line-height: 1.4;
+}
+.header-help {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  margin-left: -2px;
+}
+.header-help .help-tip {
+  vertical-align: 0;
+}
+.header-help .help-tip-text {
+  right: auto;
+  width: min(300px, 60vw);
+  white-space: normal;
 }
 .header-name {
   flex: 1 1 96px;
@@ -6915,15 +6930,8 @@ label.setting-label {
   user-select: none;
   -webkit-user-select: none;
 }
-.patch-frame.clickable {
-  pointer-events: auto;
-  cursor: pointer;
-}
 .patch-frame.dragging {
   cursor: grabbing;
-}
-.patch-frame:focus-visible {
-  outline: none;
 }
 /* Drawn in `.patch-layer` screen coordinates so the 1 px border stays 1 screen pixel at every
    zoom without nested inverse-scale layout boxes inside `.patch-frame`. */
@@ -7143,19 +7151,32 @@ label.setting-label {
   border-color: var(--danger-border);
   color: var(--danger-text);
 }
-.patch-status-pill.space-hint {
-  pointer-events: none;
-  padding: 4px 10px;
-  font-size: calc(11px * var(--ui-scale));
-  color: var(--secondary);
-  animation: patch-space-hint-fade 2.6s ease-out forwards;
-}
-.patch-space-hint-text {
+.hold-m-hint {
   white-space: nowrap;
+  animation: hold-m-hint-fade 4s ease-out forwards;
 }
-@keyframes patch-space-hint-fade {
+.canvas-well > .hold-m-hint {
+  left: 50%;
+  transform: translateX(-50%);
+}
+.canvas-well .patch-layer .hold-m-hint {
+  left: auto;
+  bottom: auto;
+  transform: translateX(-50%);
+  z-index: 6;
+}
+.hold-m-hint kbd {
+  display: inline-block;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-family: inherit;
+  font-size: inherit;
+  line-height: 1.3;
+}
+@keyframes hold-m-hint-fade {
   0%,
-  72% {
+  80% {
     opacity: 1;
   }
   100% {
@@ -7275,7 +7296,7 @@ label.setting-label {
   }
   .patch-frame-outline.computing,
   .patch-frame.unmeasured.computing,
-  .patch-status-pill.space-hint {
+  .hold-m-hint {
     animation: none;
   }
 }

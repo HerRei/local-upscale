@@ -828,13 +828,12 @@ describe('SettingsSheet', () => {
       ).toBeTruthy();
     });
 
-    it('offers new General, Performance, Appearance Christmas theme, and Labs switches', async () => {
+    it('offers new General, Performance, Appearance Christmas theme, and Labs switches without hold-compare', async () => {
       const user = userEvent.setup();
       const general = renderSheet({ section: 'general' });
+      expect(document.getElementById('settings-hold-compare')).toBeNull();
       await user.click(screen.getByRole('switch', { name: 'Auto-detect content type' }));
       expect(general.props.setPreference).toHaveBeenCalledWith('auto_detect_content', false);
-      await user.click(screen.getByRole('switch', { name: 'Hold preview to compare original' }));
-      expect(general.props.setPreference).toHaveBeenCalledWith('preview_hold_compare', false);
       general.unmount();
 
       const perf = renderSheet({ section: 'performance' });

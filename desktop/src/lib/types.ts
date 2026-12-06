@@ -1,12 +1,6 @@
 export type TaskKind = 'upscale' | 'denoise' | 'edit' | 'video';
 export type SettingsSection =
-  | 'general'
-  | 'appearance'
-  | 'performance'
-  | 'benchmark'
-  | 'storage'
-  | 'privacy'
-  | 'labs';
+  'general' | 'appearance' | 'performance' | 'benchmark' | 'storage' | 'privacy' | 'labs';
 export type MediaKind = 'image' | 'video' | 'unknown';
 export type JobStatus =
   | 'queued'
@@ -508,8 +502,6 @@ export interface UiSettings {
   auto_detect_content?: boolean;
   /** Scale Quick & Best presets according to the active CPU/NPU/iGPU/dGPU tier. */
   hardware_aware_presets?: boolean;
-  /** Press and hold on the preview image or video to briefly flip to Before. */
-  preview_hold_compare?: boolean;
   /** Use WebGL shaders for synchronized split video comparison (off forces 2D canvas). */
   video_compare_webgl?: boolean;
   /** Automatically reveal finished output files in the file manager. */

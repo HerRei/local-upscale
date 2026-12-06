@@ -31,7 +31,7 @@ describe('PatchBar', () => {
     ).toEqual(['Original', 'Noise', '4×']);
     expect(bar().textContent).toContain('Showing');
     expect(within(chips).getByRole('button', { name: 'Original' }).getAttribute('title')).toBe(
-      'The photo as it is. Hold M to see it for a moment.',
+      'The photo as it is · hold M for the result',
     );
     expect(within(chips).getByRole('button', { name: 'Noise' }).getAttribute('title')).toBe(
       'After Noise · 2.1 s',

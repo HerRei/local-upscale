@@ -26,7 +26,7 @@
   const VIEWS = [
     { id: 'original', label: 'Original', title: 'The video, with the marked part' },
     { id: 'split', label: 'Split', title: 'Original left, result right · drag the divider' },
-    { id: 'enhanced', label: 'Result', title: 'Show only the result' },
+    { id: 'enhanced', label: 'Result', title: 'Show only the result · hold M for the original' },
   ] as const;
 
   $: chips = VIEWS.map((entry): StepChip => ({ ...entry, pressed: entry.id === view }));

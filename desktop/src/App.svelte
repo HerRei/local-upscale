@@ -7851,7 +7851,6 @@
           bind:liveFrame
           viewerBackground={snapshot.settings.viewer_background ?? 'checker'}
           setViewerBackground={(value) => void setPreference('viewer_background', value)}
-          holdToCompare={snapshot.settings.preview_hold_compare ?? true}
           useWebgl={snapshot.settings.video_compare_webgl ?? true}
           editing={settings.task === 'edit'}
           processing={Boolean(

@@ -388,28 +388,6 @@
 
           <div class="setting-row">
             <div class="setting-copy">
-              <label class="setting-label" for="settings-hold-compare"
-                >Hold preview to compare original</label
-              >
-              <p class="setting-desc" id="settings-hold-compare-desc">
-                Press and hold on the preview image or video to briefly show Before. Drag the
-                centre handle to move the split line.
-              </p>
-            </div>
-            <input
-              id="settings-hold-compare"
-              class="switch"
-              type="checkbox"
-              role="switch"
-              aria-describedby="settings-hold-compare-desc"
-              checked={settings.preview_hold_compare ?? true}
-              on:change={(event) =>
-                setPreference('preview_hold_compare', event.currentTarget.checked)}
-            />
-          </div>
-
-          <div class="setting-row">
-            <div class="setting-copy">
               <label class="setting-label" for="settings-preserve-metadata"
                 >Preserve photo metadata by default</label
               >
@@ -649,8 +627,7 @@
 
           <div class="setting-row">
             <div class="setting-copy">
-              <label class="setting-label" for="settings-accent"
-                >Use the system accent colour</label
+              <label class="setting-label" for="settings-accent">Use the system accent colour</label
               >
               <p class="setting-desc" id="settings-accent-desc">
                 Buttons and ticks follow your operating system's accent colour when available. Off

@@ -17,7 +17,9 @@
   import UnfinishedTiles from './UnfinishedTiles.svelte';
   import BackgroundSwitch from './BackgroundSwitch.svelte';
   import StepChips from './StepChips.svelte';
+  import HelpTip from './HelpTip.svelte';
   import PreviewPatch from './PreviewPatch.svelte';
+  import { claimHoldMHint } from './lib/holdMHint';
   import {
     centreRegion,
     clampPatchPan,
@@ -195,8 +197,6 @@
   /** Hide the viewer-header Preview toggle when the Enhance panel foot already owns it. */
   export let hidePatchToggle = false;
   export let hideSectionToggle = false;
-  /** Press and hold on the preview image or video to flip to Before. */
-  export let holdToCompare = true;
   /** Use GPU WebGL shaders for synchronized split video comparison. */
   export let useWebgl = true;
   /** Why a pair is shown as a single result, for example a different framing. */
@@ -330,7 +330,7 @@
     { x: panX, y: panY },
     compare,
   );
-  // The header switch keeps a view; holding M peeks at the original from any of them.
+  // The header switch keeps a view; holding M peeks at the other side from any of them.
   // With a saved result as the reference the views are Reference / Split /
   // Showing, and M still shows the real Original, not the reference.
   type ComparisonView = 'original' | 'split' | 'enhanced';
@@ -340,24 +340,39 @@
           {
             id: 'original',
             label: 'Reference',
-            title: 'Show only the reference · hold M to peek at the original',
+            title: 'Show only the reference · hold M for the original',
           },
           {
             id: 'split',
             label: 'Split',
             title: 'Reference left, Showing right · drag the divider',
           },
-          { id: 'enhanced', label: 'Showing', title: 'Show only the Showing result' },
+          {
+            id: 'enhanced',
+            label: 'Showing',
+            title: 'Show only the Showing result · hold M for the original',
+          },
         ]
       : [
-          { id: 'original', label: 'Original', title: 'Show only the original · hold M to peek' },
-          { id: 'split', label: 'Split', title: 'Original left, result right · drag the divider' },
-          { id: 'enhanced', label: 'Enhanced', title: 'Show only the result' },
+          {
+            id: 'original',
+            label: 'Original',
+            title: 'Show only the original · hold M for the result',
+          },
+          {
+            id: 'split',
+            label: 'Split',
+            title: 'Original left, result right · drag the divider',
+          },
+          {
+            id: 'enhanced',
+            label: 'Enhanced',
+            title: 'Show only the result · hold M for the original',
+          },
         ]
   ) as { id: ComparisonView; label: string; title: string }[];
   let comparisonView: ComparisonView = 'split';
   let holdingOriginal = false;
-  let holdingToggle = false;
   $: if (slowResult && comparisonView !== 'enhanced') comparisonView = 'enhanced';
   // Two saved sides compare even while one of them is still decoding.
   $: loading = loadingLabel !== '';
@@ -378,22 +393,21 @@
     Boolean(processing && (committedStagePreview || hasLiveTiles || videoSourcePreview));
   $: if (!canPeek) {
     holdingOriginal = false;
-    holdingToggle = false;
   }
   // Painting shows the Original; the chosen view comes back when it ends.
   $: activeView = painting ? 'original' : comparisonView;
-  $: shownView =
-    holdingOriginal && !slowResult
+  $: peekSwapsView = holdingOriginal && !slowResult && !painting && !patchVisible;
+  $: shownView = !peekSwapsView
+    ? activeView
+    : pairShown || !canCompare
       ? 'original'
-      : holdingToggle && !slowResult
-        ? activeView === 'original'
-          ? 'enhanced'
-          : 'original'
-        : activeView;
+      : activeView === 'original'
+        ? 'enhanced'
+        : 'original';
   $: resultClip = loading
     ? 0
     : singleFrame
-      ? holdingOriginal || holdingToggle
+      ? holdingOriginal
         ? 100
         : 0
       : shownView === 'original'
@@ -425,8 +439,9 @@
         zoom,
         pan: { x: panX, y: panY },
         pixelRatio: typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1,
-        comparisonView: activeView,
-        peeking: holdingOriginal,
+        comparisonView:
+          activeView === 'original' && shownView === 'enhanced' ? 'enhanced' : activeView,
+        peeking: holdingOriginal && !painting,
         singleFrame: Boolean(singleFrame),
         referenceIsResult: pairShown,
         original:
@@ -521,7 +536,29 @@
     tilesPinned[side] === mark.id || tilesHovered === side || tilesFocused === side;
   $: if (tilesHovered && !marks.some((entry) => entry.side === tilesHovered)) tilesHovered = '';
   $: if (tilesFocused && !marks.some((entry) => entry.side === tilesFocused)) tilesFocused = '';
-  $: liveTilesShown = hasLiveTiles && !holdingOriginal && !holdingToggle;
+  $: liveTilesShown = hasLiveTiles && !holdingOriginal;
+  let holdMHintVisible = false;
+  let holdMHintTimer: ReturnType<typeof setTimeout> | undefined;
+  let wasMainHoldMReady = false;
+  $: mainHoldMReady = canCompare && !slowResult && !painting && !processing && !patchBar;
+  function dismissHoldMHint(): void {
+    holdMHintVisible = false;
+    clearTimeout(holdMHintTimer);
+    holdMHintTimer = undefined;
+  }
+  $: if (mainHoldMReady && !wasMainHoldMReady) {
+    wasMainHoldMReady = true;
+    if (claimHoldMHint()) {
+      holdMHintVisible = true;
+      clearTimeout(holdMHintTimer);
+      holdMHintTimer = setTimeout(() => {
+        holdMHintVisible = false;
+      }, 4000);
+    }
+  } else if (!mainHoldMReady && wasMainHoldMReady) {
+    wasMainHoldMReady = false;
+    dismissHoldMHint();
+  }
   $: frameKey = singleFrame ? `${singleFrame.width}x${singleFrame.height}` : '';
   let laidOutFrame = '';
   $: if (frameKey !== laidOutFrame) {
@@ -1230,6 +1267,7 @@
       progressiveGeneration += 1;
       clearTimeout(stagePreviewTimer);
       stagePreviewTimer = undefined;
+      dismissHoldMHint();
       clearTimeout(regionTimer);
       regionKey = '';
       hadRegionRequest = false;
@@ -1869,31 +1907,23 @@
     if (splitActive && shownView === 'split' && target?.closest('.compare-line')) {
       draggingComparison = true;
       dragging = false;
-      holdingToggle = false;
+      dismissHoldMHint();
       updateComparisonFromPointer(event.clientX);
       (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
       event.preventDefault();
       return;
     }
     if (target?.closest('button, input, select, textarea, a')) return;
+    dismissHoldMHint();
+    patchLayer?.dismissHint();
     // Preview square is repositioned only via its Move handle so stray clicks never trigger recompute.
     clickStart = null;
-    if (holdToCompare && !patchBar && !videoComparison && canPeek && !slowResult) {
-      holdingToggle = true;
-      panMoved = false;
-      startPan(event);
-      (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
-      event.preventDefault();
-      return;
-    }
-    panMoved = true;
     startPan(event);
   }
 
   const CLICK_SLOP = 4;
   let clickStart: { pointerId: number; x: number; y: number; panX: number; panY: number } | null =
     null;
-  let panMoved = true;
   let patchLayer: PreviewPatch | undefined;
 
   /** The press at (x, y) of the canvas, as a point of the photo in source pixels; null off it. */
@@ -1981,11 +2011,6 @@
     if (!dragging) return;
     const dx = event.clientX - dragStartX;
     const dy = event.clientY - dragStartY;
-    if (!panMoved && Math.hypot(dx, dy) > CLICK_SLOP) {
-      panMoved = true;
-      holdingToggle = false;
-    }
-    if (!panMoved && holdingToggle) return;
     const bounded = clampPatchPan(
       {
         x: panStartX + dx,
@@ -2003,8 +2028,6 @@
     if (maskPaint?.stroking()) maskPaint.end();
     dragging = false;
     draggingComparison = false;
-    holdingToggle = false;
-    panMoved = true;
     if (event && (event.currentTarget as HTMLElement).hasPointerCapture?.(event.pointerId)) {
       (event.currentTarget as HTMLElement).releasePointerCapture?.(event.pointerId);
     }
@@ -2087,8 +2110,11 @@
     if (patchKey(event)) return;
     if (sectionKey(event)) return;
     if (!canPeek || slowResult || !holdsOriginalKey(event)) return;
+    if (compactHidden || (paneRoot && getComputedStyle(paneRoot).display === 'none')) return;
     const target = event.target instanceof Element ? event.target : null;
     if (target?.closest('input, textarea, select, [contenteditable], [aria-modal="true"]')) return;
+    dismissHoldMHint();
+    patchLayer?.dismissHint();
     holdingOriginal = true;
     event.preventDefault();
   }
@@ -2305,8 +2331,6 @@
   on:keyup={windowKeyUp}
   on:blur={() => {
     holdingOriginal = false;
-    holdingToggle = false;
-    panMoved = true;
     spaceHeld = false;
   }}
 />
@@ -2415,6 +2439,16 @@
           : 'No media selected'}</span
       >
     </div>
+    {#if selectedMedia && !painting}
+      <span class="header-help">
+        <HelpTip
+          label="Preview"
+          text={selectedMedia.kind === 'video'
+            ? 'Hold M to see the original, or the result while Original is shown. Space plays and pauses.'
+            : 'Hold M to see the original, or the result while Original is shown. Scroll to zoom and drag to move the picture.'}
+        />
+      </span>
+    {/if}
     {#if painting}
       <!-- While painting the head names the photo only. -->
     {:else if patchPressed || sectionPressed}
@@ -2494,10 +2528,17 @@
             startRate={returnTo?.rate ?? 1}
             originalOffset={sectionClipShown ? (sectionClip?.offset ?? 0) : 0}
             loops={sectionClipShown}
-            view={sectionClipShown ? (holdingOriginal ? 'original' : sectionView) : shownView}
+            view={sectionClipShown
+              ? holdingOriginal
+                ? sectionView === 'original'
+                  ? 'enhanced'
+                  : 'original'
+                : sectionView
+              : shownView}
+            peeking={holdingOriginal && !painting}
+            onCanvasPress={dismissHoldMHint}
             {viewerBackground}
             {setViewerBackground}
-            {holdToCompare}
             {useWebgl}
             on:compatibilityneeded={compatiblePlayback}
           />
@@ -2507,7 +2548,7 @@
           stageStyle={`width:${stageWidth}px;height:${stageHeight}px;left:50%;top:50%;transform:translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})`}
           split={splitActive}
           view={shownView}
-          peeking={holdingOriginal}
+          peeking={holdingOriginal && !painting}
           {resultClip}
           showing={showingSide}
           reference={referenceSide}
@@ -2525,7 +2566,7 @@
             class="source-image"
             class:waiting-frame={waitingForVideoFrame}
             class:contained={Boolean(singleFrame)}
-            class:covered={Boolean(singleFrame) && !holdingOriginal && !holdingToggle}
+            class:covered={Boolean(singleFrame) && !holdingOriginal}
             src={displayedSourcePreview}
             alt={processing && videoSourcePreview
               ? `Source frame ${videoSourceFrame + 1} of ${selectedMedia.name}`
@@ -2567,7 +2608,7 @@
               }}
             ></video>
           {/if}
-          {#if currentOriginalRegion && !liveTilesShown && (!singleFrame || holdingOriginal || holdingToggle)}
+          {#if currentOriginalRegion && !liveTilesShown && (!singleFrame || holdingOriginal)}
             <img
               class="region-image"
               style={cropStyle(currentOriginalRegion.bounds, {
@@ -2901,6 +2942,13 @@
             on:click={() => void loadVideoComparison(videoComparisonKey)}>Try again</button
           >
         </div>
+      {/if}
+      {#if holdMHintVisible}
+        <p class="viewer-note hold-m-hint" aria-hidden="true">
+          Hold <kbd>M</kbd> for the {activeView === 'original' && !pairShown
+            ? 'result'
+            : 'original'}
+        </p>
       {/if}
     {:else}
       <EmptyStage {addFiles} {dropping} {openWorkflows} />

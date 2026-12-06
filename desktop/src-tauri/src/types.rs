@@ -691,9 +691,6 @@ pub struct UiSettings {
     /// Scale Quick and Best presets according to the active CPU/NPU/iGPU/dGPU tier.
     #[serde(default = "default_true")]
     pub hardware_aware_presets: bool,
-    /// Press and hold on the preview image or video to briefly show Before.
-    #[serde(default = "default_true")]
-    pub preview_hold_compare: bool,
     /// Use GPU WebGL shaders for synchronized split video comparison (off forces 2D canvas).
     #[serde(default = "default_true")]
     pub video_compare_webgl: bool,
@@ -955,7 +952,6 @@ impl Default for UiSettings {
             suggestions: false,
             auto_detect_content: true,
             hardware_aware_presets: true,
-            preview_hold_compare: true,
             video_compare_webgl: true,
             open_output_on_finish: false,
             auto_recipe_on_open: false,
@@ -2189,5 +2185,15 @@ mod tests {
         result.retain_device_scores(None, 5555);
         assert_eq!(result.device_history.len(), 2);
         assert_eq!(result.device_history[0].completed_at_unix, 5555);
+    }
+
+    #[test]
+    fn ui_settings_accepts_retired_preview_hold_compare_field() {
+        let legacy = serde_json::json!({
+            "preview_hold_compare": false,
+            "appearance": "dark"
+        });
+        let settings: UiSettings = serde_json::from_value(legacy).unwrap();
+        assert_eq!(settings.appearance, "dark");
     }
 }

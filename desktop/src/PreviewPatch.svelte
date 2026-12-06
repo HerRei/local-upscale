@@ -8,6 +8,7 @@
    */
   import { onDestroy } from 'svelte';
   import PatchBar, { type PatchBarState } from './PatchBar.svelte';
+  import { claimHoldMHint } from './lib/holdMHint';
   import type { StepChip } from './lib/jobSteps';
   import { cropStyle } from './lib/compareRegions';
   import {
@@ -99,7 +100,6 @@
 
   const MOVE_DELAY = 250;
   const MOVE_THRESHOLD_PX = 10;
-  const TOGGLE_SLOP_PX = 5;
 
   let moving: PatchRegion | null = null;
   let moveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -111,7 +111,6 @@
     active: boolean;
     moved: boolean;
   } | null = null;
-  let frameTap: { pointerId: number; x: number; y: number } | null = null;
   let handleEl: HTMLButtonElement | undefined;
   let now = Date.now();
   let runningSince = 0;
@@ -124,9 +123,8 @@
   let lastAnchorFrac = 0;
   let lastPrior = 0;
   let lastShownPct = 0;
-  let shownSpaceHintOnce = false;
-  let spaceHintVisible = false;
-  let spaceHintTimer: ReturnType<typeof setTimeout> | undefined;
+  let holdMHintVisible = false;
+  let holdMHintTimer: ReturnType<typeof setTimeout> | undefined;
   let wasEndResultReady = false;
   let clock: ReturnType<typeof setInterval> | undefined;
   let bar: PatchBar | undefined;
@@ -134,6 +132,13 @@
   export function focusSquare(): void {
     if (compare) bar?.focusSquare();
     else handleEl?.focus();
+  }
+
+  /** Dismiss the one-time hold-M hint at once (e.g. on canvas press or M keydown). */
+  export function dismissHint(): void {
+    holdMHintVisible = false;
+    clearTimeout(holdMHintTimer);
+    holdMHintTimer = undefined;
   }
 
   // Both sides compare one square of the photo; the side shown owns the chips, the picture and
@@ -157,10 +162,10 @@
   // not answered for the new position yet, the frame shows the original.
   $: pictureHere = Boolean(
     current?.region &&
-      current.region.x === shown.x &&
-      current.region.y === shown.y &&
-      current.region.width === shown.width &&
-      (frameIndex < 0 || current.frame_index === undefined || current.frame_index === frameIndex),
+    current.region.x === shown.x &&
+    current.region.y === shown.y &&
+    current.region.width === shown.width &&
+    (frameIndex < 0 || current.frame_index === undefined || current.frame_index === frameIndex),
   );
   $: failed = current?.state === 'failed';
   $: steps = failed ? [] : matchedSteps(current, slotPlan);
@@ -169,8 +174,7 @@
   $: missingIndex = steps.findIndex((step) => step.state === 'missing');
   $: missingEntry = missingIndex >= 0 ? slotPlan[missingIndex] : undefined;
   $: allStepsDone =
-    steps.length > 0 &&
-    steps.every((step) => step.state === 'done' || step.state === 'skipped');
+    steps.length > 0 && steps.every((step) => step.state === 'done' || step.state === 'skipped');
   $: finalDoneIndex = (() => {
     if (!allStepsDone) return -1;
     for (let index = steps.length - 1; index >= 0; index--) {
@@ -186,18 +190,16 @@
     finalDoneIndex >= 0;
   $: if (endResultReady && !wasEndResultReady) {
     wasEndResultReady = true;
-    if (!compare && !shownSpaceHintOnce) {
-      shownSpaceHintOnce = true;
-      spaceHintVisible = true;
-      clearTimeout(spaceHintTimer);
-      spaceHintTimer = setTimeout(() => {
-        spaceHintVisible = false;
-      }, 2600);
+    if (!compare && claimHoldMHint()) {
+      holdMHintVisible = true;
+      clearTimeout(holdMHintTimer);
+      holdMHintTimer = setTimeout(() => {
+        holdMHintVisible = false;
+      }, 4000);
     }
   } else if (!endResultReady && wasEndResultReady) {
     wasEndResultReady = false;
-    spaceHintVisible = false;
-    clearTimeout(spaceHintTimer);
+    dismissHint();
   }
   $: pickedOriginal = picked === 'original';
   $: shownIndex = pickedOriginal
@@ -207,8 +209,14 @@
       : endResultReady
         ? finalDoneIndex
         : -1;
-  $: showOriginal = holdingOriginal || moving !== null || !pictureHere || shownIndex < 0;
-  $: picture = showOriginal ? null : (steps[shownIndex] ?? null);
+  $: peekResultIndex = compare ? shownStep(steps, null) : endResultReady ? finalDoneIndex : -1;
+  $: showOriginal =
+    moving !== null ||
+    !pictureHere ||
+    (holdingOriginal ? !pickedOriginal || peekResultIndex < 0 : shownIndex < 0);
+  $: picture = showOriginal
+    ? null
+    : (steps[holdingOriginal && pickedOriginal ? peekResultIndex : shownIndex] ?? null);
   // The square is dashed while its picture is not of the current settings: while it waits for a
   // click, or while it runs and the picture on it is the last one of earlier settings.
   // `Zoom to N%`: the pressed step is an upscale, and the viewer is below its own pixels.
@@ -251,7 +259,7 @@
   $: stalePicture = slotPending && picture !== null && !loadingPhoto && !failed;
   $: dashed = compare
     ? waiting || (current?.state === 'running' && olderPicture) || stalePicture
-    : !endResultReady || moving !== null || holdingOriginal;
+    : !endResultReady || moving !== null || (holdingOriginal && !pickedOriginal);
   $: outOfDate =
     (waiting ? keptPicture : current?.state === 'running' && olderPicture) || stalePicture;
   $: runningIndex = steps.findIndex((step) => step.state === 'running');
@@ -346,15 +354,15 @@
   $: completedUnits = Math.min(totalSteps, doneSteps + stepFraction);
   $: patchComputing = Boolean(
     !loadingPhoto &&
-      !failed &&
-      slotPlan.length > 0 &&
-      (missingIndex < 0 || current?.state === 'running') &&
-      current?.state !== 'stale' &&
-      current?.state !== 'idle' &&
-      current?.state !== 'busy' &&
-      (current?.state === 'running' ||
-        slotPending ||
-        (current?.state !== 'ready' && !pictureHere && !frameDrag?.active)),
+    !failed &&
+    slotPlan.length > 0 &&
+    (missingIndex < 0 || current?.state === 'running') &&
+    current?.state !== 'stale' &&
+    current?.state !== 'idle' &&
+    current?.state !== 'busy' &&
+    (current?.state === 'running' ||
+      slotPending ||
+      (current?.state !== 'ready' && !pictureHere && !frameDrag?.active)),
   );
   $: if (patchComputing && !wasComputing) {
     wasComputing = true;
@@ -464,10 +472,10 @@
     rawCountdown !== null && rawCountdown > 1 ? Math.max(2, Math.round(rawCountdown)) : null;
   $: showLongRunHud = Boolean(
     patchComputing &&
-      (priorEstimate >= 8 ||
-        patchElapsed >= 8 ||
-        etaOverran ||
-        (etaRemaining !== null && patchElapsed + etaRemaining >= 8)),
+    (priorEstimate >= 8 ||
+      patchElapsed >= 8 ||
+      etaOverran ||
+      (etaRemaining !== null && patchElapsed + etaRemaining >= 8)),
   );
   $: approxPercent = (() => {
     if (!patchComputing) {
@@ -488,7 +496,10 @@
       } else {
         frac = Math.min(0.98, rawFraction);
       }
-    } else if (etaRemaining !== null && (patchElapsed > 0 || rawFraction > 0 || priorEstimate >= 8)) {
+    } else if (
+      etaRemaining !== null &&
+      (patchElapsed > 0 || rawFraction > 0 || priorEstimate >= 8)
+    ) {
       const timeFrac = patchElapsed / Math.max(1, patchElapsed + etaRemaining);
       if (totalSteps > 1) {
         const stepSpan = 1 / totalSteps;
@@ -525,41 +536,15 @@
   $: barDeterminate =
     (showLongRunHud && approxPercent !== null && approxPercent > 0) || progressDeterminate;
   $: barMax = showLongRunHud && approxPercent !== null && approxPercent > 0 ? 100 : progressMax;
-  $: barVal = showLongRunHud && approxPercent !== null && approxPercent > 0 ? approxPercent : progressVal;
+  $: barVal =
+    showLongRunHud && approxPercent !== null && approxPercent > 0 ? approxPercent : progressVal;
 
   $: canDragHandle = !spacePanning;
 
   function togglePreviewResult(): void {
     if (loadingPhoto || failed || slotPlan.length === 0 || (!compare && !endResultReady)) return;
-    spaceHintVisible = false;
-    clearTimeout(spaceHintTimer);
+    dismissHint();
     picked = pickedOriginal ? null : 'original';
-  }
-
-  function framePointerDown(event: PointerEvent): void {
-    if (event.button !== 0 || spacePanning) return;
-    window.getSelection?.()?.removeAllRanges();
-    frameTap = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
-  }
-
-  function framePointerUp(event: PointerEvent): void {
-    if (!frameTap || event.pointerId !== frameTap.pointerId) return;
-    const tap = frameTap;
-    frameTap = null;
-    if (Math.hypot(event.clientX - tap.x, event.clientY - tap.y) <= TOGGLE_SLOP_PX) {
-      togglePreviewResult();
-    }
-  }
-
-  function framePointerCancel(): void {
-    frameTap = null;
-  }
-
-  function frameKeydown(event: KeyboardEvent): void {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      togglePreviewResult();
-    }
   }
 
   function handlePointerDown(event: PointerEvent): void {
@@ -596,10 +581,7 @@
     if (!(pxPerSourceX > 0) || !(pxPerSourceY > 0)) return;
     const dx = (event.clientX - frameDrag.startX) / pxPerSourceX;
     const dy = (event.clientY - frameDrag.startY) / pxPerSourceY;
-    const next = snapRegion(
-      { x: frameDrag.origin.x + dx, y: frameDrag.origin.y + dy },
-      image,
-    );
+    const next = snapRegion({ x: frameDrag.origin.x + dx, y: frameDrag.origin.y + dy }, image);
     if (next.x !== frameDrag.origin.x || next.y !== frameDrag.origin.y) {
       frameDrag.moved = true;
     }
@@ -678,34 +660,17 @@
     : null;
 
   function flipKey(event: KeyboardEvent): void {
-    if (event.repeat || event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) {
-      return;
-    }
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
     const target = event.target instanceof Element ? event.target : null;
     if (target?.closest('input, textarea, select, [contenteditable], [aria-modal="true"]')) return;
+    if (event.key.toLowerCase() === 'm') {
+      dismissHint();
+      return;
+    }
+    if (event.repeat || event.defaultPrevented) return;
     if (compare && event.key.toLowerCase() === 'x') {
       event.preventDefault();
       side = side === 'a' ? 'b' : 'a';
-      return;
-    }
-    if (
-      !compare &&
-      showFrame &&
-      !loadingPhoto &&
-      endResultReady &&
-      !spacePanning &&
-      event.key === ' '
-    ) {
-      if (
-        !target?.closest('.patch-move-handle') &&
-        target?.closest(
-          'button, a, [role="button"], [role="switch"], [role="radio"], [role="menuitemradio"], [role="tab"], [role="option"], summary',
-        )
-      ) {
-        return;
-      }
-      event.preventDefault();
-      togglePreviewResult();
     }
   }
 
@@ -715,7 +680,7 @@
 
   onDestroy(() => {
     clearTimeout(moveTimer);
-    clearTimeout(spaceHintTimer);
+    clearTimeout(holdMHintTimer);
     clearInterval(clock);
   });
 </script>
@@ -727,27 +692,16 @@
     <div class="patch-stage" style={stageStyle}>
       <div
         class="patch-frame"
-        class:dashed={dashed || pickedOriginal || Boolean(frameDrag?.active)}
-        class:clickable={!spacePanning}
+        class:dashed={dashed || (pickedOriginal && !holdingOriginal) || Boolean(frameDrag?.active)}
         class:computing={patchComputing}
         class:dragging={Boolean(frameDrag?.active)}
         class:unmeasured={!screenRect}
-        role="button"
-        tabindex="0"
-        aria-pressed={!pickedOriginal}
-        aria-label={pickedOriginal ? 'Show enhanced preview' : 'Show original inside preview square'}
-        title={pickedOriginal
-          ? 'Click or press Space to show preview'
-          : 'Click or press Space to see original'}
+        aria-label="Preview square"
         style={cropStyle(
           { ...shown, target_width: shown.width, target_height: shown.height },
           image,
         )}
         data-testid="patch-frame"
-        on:pointerdown={framePointerDown}
-        on:pointerup={framePointerUp}
-        on:pointercancel={framePointerCancel}
-        on:keydown={frameKeydown}
       >
         {#if picture?.url}<img src={picture.url} alt="" decoding="async" draggable="false" />{/if}
       </div>
@@ -755,7 +709,7 @@
     {#if screenRect}
       <div
         class="patch-frame-outline"
-        class:dashed={dashed || pickedOriginal || Boolean(frameDrag?.active)}
+        class:dashed={dashed || (pickedOriginal && !holdingOriginal) || Boolean(frameDrag?.active)}
         class:computing={patchComputing}
         aria-hidden="true"
         style={`left:${screenRect.left}px;top:${screenRect.top}px;width:${Math.max(0, screenRect.right - screenRect.left)}px;height:${Math.max(0, screenRect.bottom - screenRect.top)}px`}
@@ -782,13 +736,7 @@
           on:pointercancel={handlePointerUp}
           on:keydown={handleKeydown}
         >
-          <svg
-            aria-hidden="true"
-            width="10"
-            height="10"
-            viewBox="0 0 12 12"
-            fill="currentColor"
-          >
+          <svg aria-hidden="true" width="10" height="10" viewBox="0 0 12 12" fill="currentColor">
             <circle cx="3" cy="2.5" r="1.15" />
             <circle cx="9" cy="2.5" r="1.15" />
             <circle cx="3" cy="6" r="1.15" />
@@ -812,8 +760,8 @@
               ? 'Generating preview…'
               : 'Preview not ready yet'
             : pickedOriginal
-              ? 'Turn enhanced preview on · Space'
-              : 'Turn enhanced preview off · Space'}
+              ? 'Show the result · hold M to peek'
+              : 'Show the original · hold M to peek'}
           on:click={togglePreviewResult}
         >
           <span class="patch-switch-track" aria-hidden="true"
@@ -868,9 +816,7 @@
           {#if showLongRunHud}
             <div class="patch-progress-meta">
               <span class="patch-pct-text">{pctHeadline}</span>
-              <span class="patch-eta-text"
-                >{timerText}{etaText ? ` · ${etaText}` : ''}</span
-              >
+              <span class="patch-eta-text">{timerText}{etaText ? ` · ${etaText}` : ''}</span>
             </div>
           {/if}
         </div>
@@ -922,13 +868,13 @@
             }}>Retry</button
           >
         </div>
-      {:else if spaceHintVisible && endResultReady}
+      {:else if holdMHintVisible && endResultReady}
         <div
-          class="patch-status-pill space-hint"
+          class="viewer-note hold-m-hint patch-hold-m-hint"
           aria-hidden="true"
-          style={`left:${statusPos.x}px;top:${statusPos.y}px`}
+          style={`left:${statusPos.x}px;top:${statusPos.y}px;bottom:auto`}
         >
-          <span class="patch-space-hint-text">Toggle with Space</span>
+          Hold <kbd>M</kbd> for the {pickedOriginal ? 'result' : 'original'}
         </div>
       {/if}
     {/if}

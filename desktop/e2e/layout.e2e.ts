@@ -859,3 +859,90 @@ test.describe('preview controls and playback banner (spec B & D)', () => {
     expect(pBox.x + pBox.width).toBeLessThanOrEqual(btnBox.x);
   });
 });
+
+test.describe('hold M and hint (spec A)', () => {
+  test('main preview shows header HelpTip, view titles, one-time hint, and M peeks both ways', async ({
+    page,
+  }) => {
+    await openApp(page, withOutputs);
+    await showPane(page, 'preview');
+    const header = page.locator('.preview-header');
+    await expect(header.locator('.help-tip')).toHaveCount(1);
+    const tipTrigger = header.getByRole('button', { name: 'About Preview' });
+    await tipTrigger.hover();
+    await expect(header.getByRole('tooltip')).toContainText('Hold M to see the original');
+
+    const views = page.getByRole('radiogroup', { name: 'Comparison view' });
+    await expect(views.getByRole('radio', { name: 'Original' })).toHaveAttribute(
+      'title',
+      'Show only the original · hold M for the result',
+    );
+    await expect(views.getByRole('radio', { name: 'Enhanced' })).toHaveAttribute(
+      'title',
+      'Show only the result · hold M for the original',
+    );
+
+    const hint = page.locator('.hold-m-hint');
+    await expect(hint).toHaveText('Hold M for the original');
+    const canvas = page.getByRole('application', { name: 'Media comparison canvas' });
+    const cBox = await box(canvas);
+    await page.mouse.click(cBox.x + cBox.width * 0.5, cBox.y + cBox.height * 0.5);
+    await expect(hint).toHaveCount(0);
+    await expect(page.locator('.original-chip')).toHaveCount(0);
+
+    await views.getByRole('radio', { name: 'Original' }).click();
+    await expect(page.locator('.original-chip')).toHaveText('Original');
+    await page.keyboard.down('m');
+    await expect(page.locator('.original-chip')).toHaveText('Enhanced');
+    await page.keyboard.up('m');
+    await expect(page.locator('.original-chip')).toHaveText('Original');
+  });
+
+  test('preview square shows hold-M pill, ignores click and Space, and flips with M from On and Off', async ({
+    page,
+  }, info) => {
+    await openApp(page, grainy);
+    await showPane(page, 'preview');
+    const width = info.project.use.viewport!.width;
+    if (width >= 1280) {
+      await page.locator('.status-bar .foot-preview-btn').click();
+    } else {
+      await page.locator('.preview-header .patch-toggle').first().click();
+    }
+    const frame = page.getByTestId('patch-frame');
+    const toggle = page.getByRole('switch', { name: 'Toggle enhanced preview' });
+    await expect(toggle).toBeEnabled({ timeout: 10_000 });
+    const pill = page.locator('.patch-hold-m-hint');
+    await expect(pill).toHaveText('Hold M for the original');
+    await expect(page.locator('.patch-layer')).not.toContainText('Space');
+
+    // Clicking the square or pressing Space does not flip it.
+    const fBox = await box(frame);
+    await page.mouse.click(fBox.x + fBox.width * 0.5, fBox.y + fBox.height * 0.5);
+    await expect(pill).toHaveCount(0);
+    await expect(toggle).toHaveAttribute('aria-checked', 'true');
+    await page.keyboard.press('Space');
+    await expect(toggle).toHaveAttribute('aria-checked', 'true');
+
+    // Holding M peeks at the original from On, and peeks at the result from Off.
+    await page.keyboard.down('m');
+    await expect(frame.locator('img')).toHaveCount(0);
+    await page.keyboard.up('m');
+    await expect(frame.locator('img')).toHaveCount(1);
+
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-checked', 'false');
+    await expect(frame.locator('img')).toHaveCount(0);
+    await page.keyboard.down('m');
+    await expect(frame.locator('img')).toHaveCount(1);
+    await page.keyboard.up('m');
+    await expect(frame.locator('img')).toHaveCount(0);
+  });
+
+  test('Settings General has no hold-compare switch', async ({ page }) => {
+    await openApp(page, withOutputs);
+    await emit(page, 'native-menu-action', 'app.settings');
+    await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible();
+    await expect(page.locator('#settings-hold-compare')).toHaveCount(0);
+  });
+});

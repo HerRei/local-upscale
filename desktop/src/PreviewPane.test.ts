@@ -2,11 +2,16 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { resetHoldMHint } from './lib/holdMHint';
 import { boundedPreviewSize, canvasTileRect } from './lib/progressive-preview';
 import { pickPatchRegion } from './lib/previewPatch';
 import PreviewPane from './PreviewPane.svelte';
 import type { MediaItem, WorkerEnvelope } from './lib/types';
+
+beforeEach(() => {
+  resetHoldMHint();
+});
 
 afterEach(() => {
   cleanup();
@@ -664,13 +669,43 @@ describe('image comparison', () => {
     expect(divider.style.left).toBe('408px');
   });
 
-  it('switches between original, split and enhanced from the header and peeks with M', async () => {
+  it('switches between original, split and enhanced from the header, peeks the other side with M, and exposes header HelpTip and view titles', async () => {
     const { container, clip, component } = await renderComparison();
     const chip = () => container.querySelector('.original-chip');
     const divider = () => container.querySelector('.compare-line') as HTMLElement;
     const option = (name: string) => screen.getByRole('radio', { name });
     expect(screen.getByRole('radiogroup', { name: 'Comparison view' })).toBeTruthy();
     expect(option('Split').getAttribute('aria-checked')).toBe('true');
+
+    // View switch titles match Spec A table.
+    expect(option('Original').getAttribute('title')).toBe(
+      'Show only the original · hold M for the result',
+    );
+    expect(option('Split').getAttribute('title')).toBe(
+      'Original left, result right · drag the divider',
+    );
+    expect(option('Enhanced').getAttribute('title')).toBe(
+      'Show only the result · hold M for the original',
+    );
+
+    // Header has one .help-tip whose text contains "Hold M".
+    const headerTips = container.querySelectorAll('.preview-header .help-tip');
+    expect(headerTips).toHaveLength(1);
+    expect(headerTips[0].getAttribute('aria-label')).toBe('About Preview');
+    expect(container.querySelector('.preview-header .help-tip-text')?.textContent?.trim()).toBe(
+      'Hold M to see the original, or the result while Original is shown. Scroll to zoom and drag to move the picture.',
+    );
+
+    // Pressing the picture no longer flips the view; the once-per-launch hint dismisses on press.
+    expect(container.querySelector('.hold-m-hint')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Hold M for the original',
+    );
+    const canvas = container.querySelector('.canvas-well') as HTMLElement;
+    await fireEvent.pointerDown(canvas, { button: 0, clientX: 200, clientY: 200, pointerId: 1 });
+    await fireEvent.pointerUp(canvas, { button: 0, clientX: 200, clientY: 200, pointerId: 1 });
+    expect(container.querySelector('.hold-m-hint')).toBeNull();
+    expect(clip()).toBe(50);
+    expect(chip()).toBeNull();
 
     await fireEvent.click(option('Enhanced'));
     expect(option('Enhanced').getAttribute('aria-checked')).toBe('true');
@@ -680,7 +715,7 @@ describe('image comparison', () => {
     expect(divider().getAttribute('tabindex')).toBe('-1');
     expect(chip()).toBeNull();
 
-    // Holding M peeks at the original from any view, then returns to it.
+    // Holding M peeks at the original from Enhanced, then returns to it.
     await fireEvent.keyDown(window, { key: 'm' });
     expect(chip()?.textContent).toBe('Original');
     expect(clip()).toBe(100);
@@ -692,9 +727,17 @@ describe('image comparison', () => {
     await fireEvent.keyDown(window, { key: 'm', metaKey: true });
     expect(chip()).toBeNull();
 
+    // Holding M from Original peeks at the Enhanced result with chip "Enhanced".
     await fireEvent.click(option('Original'));
     expect(chip()?.textContent).toBe('Original');
     expect(clip()).toBe(100);
+    await fireEvent.keyDown(window, { key: 'm' });
+    expect(chip()?.textContent).toBe('Enhanced');
+    expect(clip()).toBe(0);
+    await fireEvent.keyUp(window, { key: 'm' });
+    expect(chip()?.textContent).toBe('Original');
+    expect(clip()).toBe(100);
+
     await fireEvent.click(option('Split'));
     expect(chip()).toBeNull();
     expect(clip()).toBe(50);
@@ -706,6 +749,75 @@ describe('image comparison', () => {
     component.resetView();
     await waitFor(() => expect(option('Split').getAttribute('aria-checked')).toBe('true'));
     expect(clip()).toBe(50);
+  });
+
+  it('shows the hold-M pill only in the first surface within a session (square, then main preview)', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      width: 800,
+      height: 600,
+      top: 0,
+      left: 0,
+      right: 800,
+      bottom: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+    const first = render(PreviewPane, {
+      selectedMedia: photo,
+      resultPreview: '',
+      completedVideoOutput: '',
+      patchAvailable: true,
+      patchShown: true,
+      patchPlan: [{ key: 'upscale', name: '4×', modelId: 'localsr_quick_x4_v1' }],
+      patch: {
+        media_id: photo.id,
+        state: 'ready',
+        region: { x: 816, y: 304, width: 384, height: 384 },
+        estimate_seconds: 0,
+        error: '',
+        steps: [
+          {
+            kind: 'upscale',
+            fix: '',
+            model_id: 'localsr_quick_x4_v1',
+            state: 'done',
+            url: 'data:image/png;base64,PATCH',
+            width: 1024,
+            height: 1024,
+            seconds: 0.3,
+            note: '',
+          },
+        ],
+      },
+      patchMoved: () => {},
+    });
+    await waitFor(() =>
+      expect(
+        first.container
+          .querySelector('.patch-hold-m-hint')
+          ?.textContent?.replace(/\s+/g, ' ')
+          .trim(),
+      ).toBe('Hold M for the original'),
+    );
+    first.unmount();
+
+    const second = await renderComparison();
+    expect(second.container.querySelector('.hold-m-hint')).toBeNull();
+  });
+
+  it('keeps reference view titles equal to the Spec A table', async () => {
+    const { rerender } = await renderComparison();
+    await rerender(pair);
+    expect(screen.getByRole('radio', { name: 'Reference' }).getAttribute('title')).toBe(
+      'Show only the reference · hold M for the original',
+    );
+    expect(screen.getByRole('radio', { name: 'Split' }).getAttribute('title')).toBe(
+      'Reference left, Showing right · drag the divider',
+    );
+    expect(screen.getByRole('radio', { name: 'Showing' }).getAttribute('title')).toBe(
+      'Show only the Showing result · hold M for the original',
+    );
   });
 
   it('marks an unfinished photo and shows its finished tiles from the mark', async () => {
@@ -1723,6 +1835,15 @@ describe('Viewer between steps', () => {
     await waitFor(() => expect(drawImage).toHaveBeenCalledTimes(2));
     expect(container.querySelector('.progressive-image.visible')).toBeTruthy();
 
+    // Bug 4: pressing the picture during a run keeps the live tile squares.
+    const canvas = container.querySelector('.canvas-well') as HTMLElement;
+    await fireEvent.pointerDown(canvas, { button: 0, clientX: 200, clientY: 200, pointerId: 1 });
+    expect(container.querySelector('.progressive-image.visible')).toBeTruthy();
+    expect(container.querySelector('.step-label')?.textContent).toBe('Step 2 of 4 · Upscale 4×');
+    expect(container.querySelector('.original-chip')).toBeNull();
+    await fireEvent.pointerUp(canvas, { button: 0, clientX: 200, clientY: 200, pointerId: 1 });
+    expect(container.querySelector('.progressive-image.visible')).toBeTruthy();
+
     await fireEvent.keyDown(window, { key: 'm' });
     expect(container.querySelector('.source-image')?.getAttribute('src')).toBe(
       'data:image/jpeg;base64,source-orig',
@@ -1736,6 +1857,7 @@ describe('Viewer between steps', () => {
     expect(container.querySelector('.progressive-image.visible')).toBeTruthy();
     expect(container.querySelector('.original-chip')).toBeNull();
     expect(container.querySelector('.step-label')?.textContent).toBe('Step 2 of 4 · Upscale 4×');
+    expect(container.querySelector('.hold-m-hint')).toBeNull();
   });
 
   it('does not render the step label when stepLabel is empty or processing is false', async () => {
@@ -3736,6 +3858,8 @@ describe('painting Dust & scratches', () => {
     });
     expect(screen.queryByRole('radiogroup', { name: 'Comparison view' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Preview on photo' })).toBeNull();
+    expect(container.querySelector('.preview-header .help-tip')).toBeNull();
+    expect(container.querySelector('.hold-m-hint')).toBeNull();
     const paint = () => container.querySelector('.mask-paint');
     expect(paint()?.classList.contains('hidden')).toBe(false);
     await fireEvent.keyDown(window, { key: 'm' });
@@ -4034,9 +4158,98 @@ describe('section clip with prior unfinished video result', () => {
     expect(view.container.querySelector('.enhanced-clip')?.getAttribute('style')).toContain(
       'inset(0 0 0 100%)',
     );
+    expect(view.container.querySelector('.original-chip')?.textContent).toBe('Original');
     await fireEvent.keyUp(window, { key: 'm' });
     expect(view.container.querySelector('.enhanced-clip')?.getAttribute('style')).toContain(
       'inset(0 0 0 50%)',
     );
+
+    // Header HelpTip shows video copy.
+    expect(
+      view.container.querySelector('.preview-header .help-tip-text')?.textContent?.trim(),
+    ).toBe(
+      'Hold M to see the original, or the result while Original is shown. Space plays and pauses.',
+    );
+  });
+
+  it('video comparison shows hold-M hint once, peeks Enhanced from Original, and keeps Space as play/pause', async () => {
+    const api = await import('./lib/api');
+    vi.spyOn(api, 'isTauri').mockReturnValue(true);
+    vi.spyOn(api, 'listenVideoComparisonProgress').mockResolvedValue(() => {});
+    vi.spyOn(api, 'cancelVideoComparison').mockResolvedValue();
+    vi.spyOn(api, 'prepareVideoComparison').mockResolvedValue({
+      original_url: 'asset://localhost/orig.mp4',
+      enhanced_url: 'asset://localhost/enh.mp4',
+      playback_note: '',
+    });
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      width: 800,
+      height: 600,
+      top: 0,
+      left: 0,
+      right: 800,
+      bottom: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+    const clip: MediaItem = {
+      id: 'v-cmp',
+      path: '/fixture/clip.mp4',
+      name: 'clip.mp4',
+      kind: 'video',
+      width: 1920,
+      height: 1080,
+      fps: 24,
+      frame_count: 480,
+      duration_seconds: 20,
+      preview_data_url: 'data:image/jpeg;base64,first',
+      probe_status: 'ready',
+      error: '',
+      selected: true,
+    };
+    const view = render(PreviewPane, {
+      selectedMedia: clip,
+      resultPreview: '',
+      completedVideoOutput: '/fixture/done.mp4',
+      videoFps: 24,
+    });
+    await waitFor(() => expect(view.container.querySelectorAll('video')).toHaveLength(2));
+
+    expect(
+      view.container.querySelector('.hold-m-hint')?.textContent?.replace(/\s+/g, ' ').trim(),
+    ).toBe('Hold M for the original');
+
+    // Pressing on the video viewport dismisses the hint and does not flip to Original.
+    const viewport = view.container.querySelector('.video-viewport') as HTMLElement;
+    await fireEvent.pointerDown(viewport, { button: 0, clientX: 200, clientY: 200, pointerId: 1 });
+    await fireEvent.pointerUp(viewport, { button: 0, clientX: 200, clientY: 200, pointerId: 1 });
+    expect(view.container.querySelector('.hold-m-hint')).toBeNull();
+    expect(view.container.querySelector('.enhanced-clip')?.getAttribute('style')).toContain(
+      'inset(0 0 0 50%)',
+    );
+
+    // Space still plays/pauses the video comparison.
+    const enhanced = view.container.querySelectorAll('video')[1] as HTMLVideoElement;
+    Object.defineProperty(enhanced, 'paused', { configurable: true, value: true });
+    await fireEvent.keyDown(document.body, { key: ' ' });
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalled();
+
+    // Switching to Original and holding M peeks at Enhanced with chip "Enhanced".
+    await fireEvent.click(screen.getByRole('radio', { name: 'Original' }));
+    expect(view.container.querySelector('.enhanced-clip')?.getAttribute('style')).toContain(
+      'inset(0 0 0 100%)',
+    );
+    expect(view.container.querySelector('.original-chip')?.textContent).toBe('Original');
+    await fireEvent.keyDown(window, { key: 'm' });
+    expect(view.container.querySelector('.enhanced-clip')?.getAttribute('style')).toContain(
+      'inset(0 0 0 0%)',
+    );
+    expect(view.container.querySelector('.original-chip')?.textContent).toBe('Enhanced');
+    await fireEvent.keyUp(window, { key: 'm' });
+    expect(view.container.querySelector('.original-chip')?.textContent).toBe('Original');
   });
 });

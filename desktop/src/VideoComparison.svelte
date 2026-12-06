@@ -39,7 +39,8 @@
   export let keptSeconds = 0;
   export let viewerBackground: ViewerBackground = 'checker';
   export let setViewerBackground: (value: ViewerBackground) => void = () => {};
-  export let holdToCompare = true;
+  export let peeking = false;
+  export let onCanvasPress: () => void = () => {};
   export let useWebgl = true;
 
   /**
@@ -101,9 +102,7 @@
   let panning = false;
   let panMoved = false;
   let comparing = false;
-  let holdingToggle = false;
   let panStart = { x: 0, y: 0, panX: 0, panY: 0 };
-  const HOLD_PAN_SLOP = 4;
 
   $: frame = {
     width: frameWidth || sourceWidth || 16,
@@ -122,14 +121,7 @@
     compare,
   );
   $: single = !enhancedSrc;
-  $: if (single) holdingToggle = false;
-  $: displayView = single
-    ? view
-    : holdingToggle
-      ? view === 'original'
-        ? 'enhanced'
-        : 'original'
-      : view;
+  $: displayView = view;
   $: useCombined = Boolean(!single && combined && combined.video_url && combined.slots.length >= 2);
   $: if ((combined?.video_url ?? '') !== lastCombinedUrl) {
     lastCombinedUrl = combined?.video_url ?? '';
@@ -262,11 +254,11 @@
     if (event.button !== 0) return;
     const target = event.target instanceof Element ? event.target : null;
     if (target?.closest('button, input, select, textarea')) return;
+    onCanvasPress();
     if (!single && view === 'split' && target?.closest('.compare-line')) {
       const rect = viewport.getBoundingClientRect();
       dragBounds = { left: rect.left, width: rect.width };
       comparing = true;
-      holdingToggle = false;
       updateComparison(event.clientX);
       viewport.setPointerCapture?.(event.pointerId);
       event.preventDefault();
@@ -275,13 +267,10 @@
     }
     const bounds = currentPanBounds();
     const canPan = bounds.x > 0 || bounds.y > 0;
-    if (holdToCompare && !single) holdingToggle = true;
     if (canPan) {
       panning = true;
       panMoved = false;
       panStart = { x: event.clientX, y: event.clientY, panX, panY };
-    }
-    if ((holdToCompare && !single) || canPan) {
       viewport.setPointerCapture?.(event.pointerId);
       event.preventDefault();
     }
@@ -296,11 +285,9 @@
     if (!panning) return;
     const dx = event.clientX - panStart.x;
     const dy = event.clientY - panStart.y;
-    if (!panMoved && Math.hypot(dx, dy) > HOLD_PAN_SLOP) {
+    if (!panMoved && Math.hypot(dx, dy) > 4) {
       panMoved = true;
-      holdingToggle = false;
     }
-    if (!panMoved && holdingToggle) return;
     const pan = clampPan(
       {
         x: panStart.panX + dx,
@@ -317,7 +304,6 @@
     panMoved = false;
     comparing = false;
     dragBounds = null;
-    holdingToggle = false;
     if (viewport.hasPointerCapture?.(event.pointerId))
       viewport.releasePointerCapture?.(event.pointerId);
   }
@@ -1049,7 +1035,6 @@
 <svelte:window
   on:keydown={windowKeyDown}
   on:blur={() => {
-    holdingToggle = false;
     panning = false;
     panMoved = false;
     comparing = false;
@@ -1266,8 +1251,9 @@
       >
         <span aria-hidden="true">↔</span>
       </div>{/if}
-    {#if displayView === 'original' && !single}<span class="original-chip" role="status"
-        >Original</span
+    {#if !single && (displayView === 'original' || (peeking && displayView === 'enhanced'))}<span
+        class="original-chip"
+        role="status">{displayView === 'enhanced' ? 'Enhanced' : 'Original'}</span
       >{/if}
   </div>
   <div class="video-hud">

@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen } from '@testing-library/svelte';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetHoldMHint } from './lib/holdMHint';
 import PreviewPatch from './PreviewPatch.svelte';
 import type { PatchState } from './lib/types';
 
 const REGION = { x: 256, y: 256, width: 256, height: 256 };
-const PLAN = [{ key: 'upscale', name: 'Upscale 4×', kind: 'upscale', modelId: 'localsr_quick_x4_v1' }];
+const PLAN = [
+  { key: 'upscale', name: 'Upscale 4×', kind: 'upscale', modelId: 'localsr_quick_x4_v1' },
+];
 
 function donePatch(): PatchState {
   return {
@@ -78,36 +81,44 @@ function renderPatch(overrides: Record<string, unknown> = {}) {
 }
 
 describe('PreviewPatch', () => {
+  beforeEach(() => {
+    resetHoldMHint();
+  });
+
   it('hides the top PatchBar in normal preview and renders the compact Move handle instead', () => {
     const { container } = renderPatch();
     expect(container.querySelector('.patch-bar')).toBeNull();
     expect(screen.getByRole('button', { name: 'Drag handle to move preview square' })).toBeTruthy();
   });
 
-  it('toggles preview result on and off when clicking the square without moving it', async () => {
+  it('does not flip when clicking or pressing Enter/Space on the square; the switch is the toggle', async () => {
     const { onMove } = renderPatch();
     const frame = screen.getByTestId('patch-frame');
     const toggle = screen.getByRole('switch', { name: 'Toggle enhanced preview' });
+    expect(frame.getAttribute('aria-label')).toBe('Preview square');
+    expect(frame.getAttribute('role')).toBeNull();
+    expect(frame.getAttribute('aria-pressed')).toBeNull();
+    expect(frame.getAttribute('title')).toBeNull();
     expect(frame.querySelector('img')).toBeTruthy();
-    expect(frame.getAttribute('aria-pressed')).toBe('true');
     expect(toggle.getAttribute('aria-checked')).toBe('true');
     expect(toggle.textContent?.trim()).toBe('On');
+    expect(toggle.getAttribute('title')).toBe('Show the original · hold M to peek');
 
     await fireEvent.pointerDown(frame, { button: 0, pointerId: 1, clientX: 300, clientY: 300 });
     await fireEvent.pointerUp(frame, { button: 0, pointerId: 1, clientX: 301, clientY: 300 });
+    await fireEvent.keyDown(frame, { key: 'Enter' });
+    await fireEvent.keyDown(frame, { key: ' ' });
 
-    expect(frame.querySelector('img')).toBeNull();
-    expect(frame.getAttribute('aria-pressed')).toBe('false');
-    expect(toggle.getAttribute('aria-checked')).toBe('false');
-    expect(toggle.textContent?.trim()).toBe('Off');
-    expect(onMove).not.toHaveBeenCalled();
-
-    // Clicking again restores the enhanced preview with zero recompute.
-    await fireEvent.pointerDown(frame, { button: 0, pointerId: 2, clientX: 300, clientY: 300 });
-    await fireEvent.pointerUp(frame, { button: 0, pointerId: 2, clientX: 300, clientY: 300 });
     expect(frame.querySelector('img')).toBeTruthy();
     expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(toggle.textContent?.trim()).toBe('On');
     expect(onMove).not.toHaveBeenCalled();
+
+    await fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(toggle.textContent?.trim()).toBe('Off');
+    expect(toggle.getAttribute('title')).toBe('Show the result · hold M to peek');
+    expect(frame.querySelector('img')).toBeNull();
   });
 
   it('switches enhanced preview on and off from the floating pill switch without recomputing', async () => {
@@ -156,7 +167,9 @@ describe('PreviewPatch', () => {
     expect(frame.querySelector('img')).toBeNull();
     const loadingPill = screen.getByRole('status', { name: 'Previewing' });
     expect(loadingPill.textContent?.trim()).toBe('');
-    const progress = container.querySelector('progress.patch-progress') as HTMLProgressElement | null;
+    const progress = container.querySelector(
+      'progress.patch-progress',
+    ) as HTMLProgressElement | null;
     expect(progress).toBeTruthy();
     expect(progress?.hasAttribute('value')).toBe(false);
 
@@ -221,7 +234,9 @@ describe('PreviewPatch', () => {
     const frame = screen.getByTestId('patch-frame');
     // Intermediate step 0 is done, but the square must stay on the original until the final step finishes.
     expect(frame.querySelector('img')).toBeNull();
-    const progress = container.querySelector('progress.patch-progress') as HTMLProgressElement | null;
+    const progress = container.querySelector(
+      'progress.patch-progress',
+    ) as HTMLProgressElement | null;
     expect(progress?.value).toBeCloseTo(1.5);
     expect(progress?.max).toBe(3);
 
@@ -266,7 +281,9 @@ describe('PreviewPatch', () => {
     granular.steps[0].done = 2;
     granular.steps[0].total = 4;
     const { container } = renderPatch({ patch: granular });
-    const progress = container.querySelector('progress.patch-progress') as HTMLProgressElement | null;
+    const progress = container.querySelector(
+      'progress.patch-progress',
+    ) as HTMLProgressElement | null;
     expect(progress).toBeTruthy();
     expect(progress?.value).toBe(2);
     expect(progress?.max).toBe(4);
@@ -343,7 +360,9 @@ describe('PreviewPatch', () => {
   it('does not flip the switch to Off when clicked before the preview result is ready', async () => {
     const { rerender } = renderPatch({ patch: runningPatch() });
     const frame = screen.getByTestId('patch-frame');
-    const toggle = screen.getByRole('switch', { name: 'Toggle enhanced preview' }) as HTMLButtonElement;
+    const toggle = screen.getByRole('switch', {
+      name: 'Toggle enhanced preview',
+    }) as HTMLButtonElement;
     expect(toggle.disabled).toBe(true);
 
     await fireEvent.pointerDown(frame, { button: 0, pointerId: 1, clientX: 300, clientY: 300 });
@@ -355,33 +374,70 @@ describe('PreviewPatch', () => {
     expect(frame.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,AAAA');
   });
 
-  it('toggles On and Off with Space once ready (including from Move handle) and auto-hides the Space tip', async () => {
+  it('shows the hold-M pill when ready, never mentions Space, dismisses on M or 4s, and holds M to flip from On or Off', async () => {
     vi.useFakeTimers();
     try {
       const { container, rerender } = renderPatch({ patch: runningPatch() });
       const toggle = screen.getByRole('switch', { name: 'Toggle enhanced preview' });
       const handle = screen.getByRole('button', { name: 'Drag handle to move preview square' });
+      const frame = screen.getByTestId('patch-frame');
       handle.focus();
 
-      // Space does nothing while preview is still running.
-      await fireEvent.keyDown(handle, { key: ' ' });
-      expect(container.querySelector('.patch-status-pill.space-hint')).toBeNull();
+      // Hint stays hidden while running.
+      expect(container.querySelector('.hold-m-hint')).toBeNull();
 
-      // Finishing reveals the short Space tip once, then dismisses it after 2.6 s.
+      // Finishing reveals the hold-M pill once; no element mentions Space.
       await rerender({ patch: donePatch() });
-      expect(container.querySelector('.patch-status-pill.space-hint')?.textContent).toContain(
-        'Toggle with Space',
-      );
-      await vi.advanceTimersByTimeAsync(2700);
-      expect(container.querySelector('.patch-status-pill.space-hint')).toBeNull();
+      const hint = container.querySelector('.hold-m-hint');
+      expect(hint?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Hold M for the original');
+      expect(hint?.querySelector('kbd')?.textContent).toBe('M');
+      expect(container.textContent).not.toContain('Space');
+      expect(
+        Array.from(container.querySelectorAll('[title], [aria-label]')).some(
+          (el) =>
+            (el.getAttribute('title') ?? '').includes('Space') ||
+            (el.getAttribute('aria-label') ?? '').includes('Space'),
+        ),
+      ).toBe(false);
 
-      // Pressing Space toggles Off and back On without recomputing.
+      // Pressing Space does NOT toggle On/Off.
       await fireEvent.keyDown(handle, { key: ' ' });
-      expect(toggle.getAttribute('aria-checked')).toBe('false');
-      expect(toggle.textContent?.trim()).toBe('Off');
       await fireEvent.keyDown(window, { key: ' ' });
       expect(toggle.getAttribute('aria-checked')).toBe('true');
       expect(toggle.textContent?.trim()).toBe('On');
+
+      // keydown M dismisses the pill at once.
+      await fireEvent.keyDown(window, { key: 'm' });
+      expect(container.querySelector('.hold-m-hint')).toBeNull();
+
+      // Holding M peeks at the original when On, and peeks at the result when Off.
+      await rerender({ holdingOriginal: true });
+      expect(frame.querySelector('img')).toBeNull();
+      expect(frame.classList.contains('dashed')).toBe(true);
+      await rerender({ holdingOriginal: false });
+      expect(frame.querySelector('img')).toBeTruthy();
+
+      await fireEvent.click(toggle);
+      expect(toggle.textContent?.trim()).toBe('Off');
+      expect(frame.querySelector('img')).toBeNull();
+      await rerender({ holdingOriginal: true });
+      expect(frame.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,AAAA');
+      expect(frame.classList.contains('dashed')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('auto-hides the hold-M pill after 4 s', async () => {
+    vi.useFakeTimers();
+    try {
+      const { container, rerender } = renderPatch({ patch: runningPatch() });
+      await rerender({ patch: donePatch() });
+      expect(container.querySelector('.hold-m-hint')).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(3900);
+      expect(container.querySelector('.hold-m-hint')).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(container.querySelector('.hold-m-hint')).toBeNull();
     } finally {
       vi.useRealTimers();
     }
