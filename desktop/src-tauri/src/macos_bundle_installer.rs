@@ -59,6 +59,9 @@ pub const MAX_APP_EMPTY_DIRS: usize = 4_096;
 pub const MAX_SYMLINK_TARGET_LEN: usize = 512;
 pub const MAX_SYMLINK_EXPANSIONS: usize = 32;
 pub const MACOS_SWAP_JOURNAL: &str = "macos-bundle-swap-journal.json";
+/// Beside the journal: which journal file failed to recover at the previous start.
+#[cfg(target_os = "macos")]
+const MACOS_SWAP_RECOVERY_FAILED: &str = "macos-bundle-swap-recovery-failed.txt";
 
 const ENGINE_PREFIX: &str = "Contents/Resources/engine/";
 const ENGINE_DIR_REL: &str = "Contents/Resources/engine";
@@ -2896,6 +2899,93 @@ pub(crate) fn is_macos_swap_journal_absent(path: &Path) -> bool {
     matches!(fs::symlink_metadata(path), Err(err) if err.kind() == io::ErrorKind::NotFound)
 }
 
+/// Whether startup must stop after `recovered`: the outcome of recovering an interrupted macOS
+/// bundle swap, or the error that kept recovery from running (no running `.app` bundle).
+#[cfg(target_os = "macos")]
+pub(crate) fn macos_swap_recovery_stops_start(
+    journal: &Path,
+    recovered: AppResult<MacosSwapRecovery>,
+) -> bool {
+    let failed_note = journal.with_file_name(MACOS_SWAP_RECOVERY_FAILED);
+    match recovered {
+        Ok(MacosSwapRecovery::None | MacosSwapRecovery::CleanedCommitted) => {
+            let _ = fs::remove_file(failed_note);
+            false
+        }
+        Ok(MacosSwapRecovery::RolledBack | MacosSwapRecovery::RolledBackNeedsCleanup) => {
+            let _ = fs::remove_file(failed_note);
+            // Never automatically execute any journal-selected path; exit this
+            // unaccepted process cleanly so normal startup does not confirm the
+            // wrong engine and the user reopens the restored app bundle.
+            eprintln!(
+                "LocalSR restored the previous version after an interrupted update; reopen LocalSR."
+            );
+            true
+        }
+        Err(error) => {
+            if is_macos_swap_journal_absent(journal) {
+                let _ = fs::remove_file(failed_note);
+                return false;
+            }
+            eprintln!("LocalSR: could not recover an interrupted macOS bundle update: {error}");
+            // Stop normal startup unless the macOS swap journal is confirmed NotFound so
+            // engine recovery cannot confirm the wrong version: once, as a passing problem may
+            // clear by the next start, but not at every start.
+            !give_up_after_second_failure(journal, &failed_note)
+        }
+    }
+}
+
+/// After recovering `journal` failed at this start: note that, or, when it failed at the
+/// previous start too, give the journal up and return true so this start goes on. The bundle
+/// at the app's path then stays as it is: no later rollback can swap it out from under an
+/// engine that startup reconciled with the running version, which happens only now that the
+/// journal is gone.
+#[cfg(target_os = "macos")]
+fn give_up_after_second_failure(journal: &Path, failed_note: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Some(folder) = journal.parent() else {
+        return false;
+    };
+    // Another LocalSR holds the lock while it recovers the journal: that is not a failure.
+    let Ok(_lock) = update_storage::lock_folder(folder) else {
+        return false;
+    };
+    let meta = match fs::symlink_metadata(journal) {
+        Ok(meta) => meta,
+        Err(err) => return err.kind() == io::ErrorKind::NotFound,
+    };
+    // The journal file, not its contents: an update writes a new file, which counts anew.
+    let this_journal = format!(
+        "{}:{}:{}:{}.{}",
+        meta.dev(),
+        meta.ino(),
+        meta.len(),
+        meta.mtime(),
+        meta.mtime_nsec()
+    );
+    if fs::read_to_string(failed_note).ok().as_deref() != Some(this_journal.as_str()) {
+        if let Err(error) = update_storage::write_atomic(failed_note, this_journal.as_bytes()) {
+            eprintln!("LocalSR: could not note the failed update recovery: {error}");
+        }
+        return false;
+    }
+    match fs::remove_file(journal) {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => {
+            eprintln!("LocalSR: could not give up the interrupted update: {error}");
+            return false;
+        }
+    }
+    let _ = update_storage::sync_dir(folder);
+    let _ = fs::remove_file(failed_note);
+    eprintln!(
+        "LocalSR: an interrupted macOS update could not be recovered at two starts in a row; it is given up and the installed app starts as it is"
+    );
+    true
+}
+
 #[cfg(target_os = "macos")]
 fn open_dir_nofollow(path: &Path) -> io::Result<std::os::fd::OwnedFd> {
     use std::ffi::CString;
@@ -3052,6 +3142,20 @@ pub(crate) fn recover_interrupted_macos_swap_with(
     let record: MacosSwapJournal = serde_json::from_slice(&bytes)
         .map_err(|e| invalid(format!("Corrupt macOS swap journal: {e}")))?;
 
+    // The user moved, renamed or deleted the bundle this journal names: nothing at its path can
+    // be rolled back or cleaned up, and the running copy is another one. Forget the journal so
+    // that copy starts; the bundle the journal left beside the old path stays there.
+    if matches!(fs::symlink_metadata(&record.current), Err(err) if err.kind() == io::ErrorKind::NotFound)
+    {
+        eprintln!(
+            "LocalSR: the app of an interrupted update is no longer at {}; the update is given up",
+            record.current.display()
+        );
+        fs::remove_file(journal)?;
+        update_storage::sync_dir(journal_parent)?;
+        return Ok(MacosSwapRecovery::None);
+    }
+
     let cur_name_ok = record
         .current
         .file_name()
@@ -3150,7 +3254,15 @@ pub(crate) fn recover_interrupted_macos_swap_with(
             if matches!(cur_id, BundleIdProbe::Present(id) if Some(id) == record.new_bundle_id)
                 && staged_id == BundleIdProbe::Present(record.old_bundle_id)
             {
-                remove_staged_bundle_safely(&record.staged, running_bundle)?;
+                // The update is committed. An old bundle this user cannot delete (files of
+                // another account, a locked folder) stays where it is: retrying at every start
+                // would stop LocalSR from starting at all.
+                if let Err(error) = remove_staged_bundle_safely(&record.staged, running_bundle) {
+                    eprintln!(
+                        "LocalSR: could not delete the previous version at {} after the update; it stays there: {error}",
+                        record.staged.display()
+                    );
+                }
             }
             fs::remove_file(journal)?;
             update_storage::sync_dir(journal_parent)?;
@@ -3287,6 +3399,24 @@ pub(crate) fn recover_interrupted_macos_swap_with(
                 && staged_id == BundleIdProbe::Absent
             {
                 // Confirmed swap never ran and staged copy is genuinely absent: safe to clear.
+                fs::remove_file(journal)?;
+                update_storage::sync_dir(journal_parent)?;
+                Ok(MacosSwapRecovery::None)
+            } else if matches!(cur_id, BundleIdProbe::Present(id) if id != new_id && id != record.old_bundle_id)
+            {
+                // The user replaced the app with another copy (a fresh download, say), and that
+                // copy is the one running: a rollback would put the old bundle over it. Forget
+                // the journal; the bundle it left beside the app is ours and no longer needed.
+                if matches!(staged_id, BundleIdProbe::Present(id) if id == new_id || id == record.old_bundle_id)
+                {
+                    if let Err(error) = remove_staged_bundle_safely(&record.staged, running_bundle)
+                    {
+                        eprintln!(
+                            "LocalSR: could not delete {} after the app was replaced: {error}",
+                            record.staged.display()
+                        );
+                    }
+                }
                 fs::remove_file(journal)?;
                 update_storage::sync_dir(journal_parent)?;
                 Ok(MacosSwapRecovery::None)

@@ -3162,7 +3162,10 @@ fn configured_engine_ids(
     if host.store {
         return (Vec::new(), None);
     }
-    recover_previous_active_engine(&paths.next_root, env!("CARGO_PKG_VERSION"));
+    // An engine switch that a crash cut short was undone at start
+    // (`recover_engine_switch_at_start`). Not here: this lookup also runs while this process
+    // installs an update, between its switch and the app swap, and in that update's own startup
+    // check of the new executable.
     let active = fs::read_to_string(paths.next_root.join("active-engine.txt"))
         .ok()
         .map(|raw| raw.trim().to_owned());
@@ -4085,6 +4088,18 @@ fn fall_back_to_engine_package(
         app_size + engine.map_or(0, |engine| engine.downloads().map(|file| file.size).sum());
     status.stage = "available".into();
     Ok(())
+}
+
+/// Once the install has taken the changed engine from its delta build, the staged update
+/// cannot be installed again: the build was moved into the engine folder, so an install that
+/// fails after that takes it along, and the engine parts were never downloaded. The update is
+/// then offered for download again, which builds the engine anew from `delta-cache`.
+fn unstage_once_delta_build_taken(state: &AppState, delta_build_dir: &Path) {
+    if !delta_build_dir.is_dir() {
+        if let Ok(mut staged) = state.updates.staged.lock() {
+            *staged = None;
+        }
+    }
 }
 
 /// The files an update downloads for a changed engine: from the app archive only the
@@ -5157,6 +5172,7 @@ fn install_checked(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
         }
         (None, None) => EngineFrom::Parts,
     };
+    let from_delta_build = matches!(from, EngineFrom::DeltaBuild { .. });
     let engine_files = lock(&state.worker.engine_files)?;
     let mut stopped_for_engine = false;
     let prepared = prepare_update_engine_for(
@@ -5194,6 +5210,9 @@ fn install_checked(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
         Some(&checked.update.version),
         || stop_running_engine_for_publish(state, &checked.engine_id, &mut stopped_for_engine),
     );
+    if from_delta_build {
+        unstage_once_delta_build_taken(state, &delta_build_dir);
+    }
     let (_, engine_swap) = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {
@@ -5595,6 +5614,17 @@ fn record_previous_active_engine(
     )
 }
 
+/// At start, after `recover_interrupted_update`: undo an engine switch that a crash cut short,
+/// for the version that runs now. Only at start, never during an install of this process.
+pub fn recover_engine_switch_at_start() {
+    if crate::distribution::managed_by_store() {
+        return;
+    }
+    if let Ok(paths) = crate::paths::AppPaths::discover() {
+        recover_previous_active_engine(&paths.next_root, env!("CARGO_PKG_VERSION"));
+    }
+}
+
 /// If a crash occurred after `active-engine.txt` switched to a new engine and before the app
 /// swap completed, restore the previous engine selection when the old app starts again; if the
 /// target version is running, discard the journal.
@@ -5958,59 +5988,17 @@ pub fn recover_interrupted_update() -> bool {
         let macos_journal = paths
             .next_root
             .join(crate::macos_bundle_installer::MACOS_SWAP_JOURNAL);
-        let running_exe = match std::env::current_exe() {
-            Ok(exe) => exe,
-            Err(error) => {
-                if !crate::macos_bundle_installer::is_macos_swap_journal_absent(&macos_journal) {
-                    eprintln!(
-                        "LocalSR: could not resolve running executable while macOS swap journal is unresolved: {error}"
-                    );
-                    return true;
-                }
-                return false;
-            }
-        };
-        let running_bundle = match crate::macos_bundle_installer::running_macos_app_bundle(
-            &running_exe,
-        ) {
-            Ok(bundle) => bundle,
-            Err(_) => {
-                if !crate::macos_bundle_installer::is_macos_swap_journal_absent(&macos_journal) {
-                    eprintln!(
-                            "LocalSR: an interrupted macOS bundle update journal is unresolved outside a running .app bundle; refusing to confirm startup state."
-                        );
-                    return true;
-                }
-                return false;
-            }
-        };
-        match crate::macos_bundle_installer::recover_interrupted_macos_swap(
-            &macos_journal,
-            &running_bundle,
-        ) {
-            Ok(
-                crate::macos_bundle_installer::MacosSwapRecovery::None
-                | crate::macos_bundle_installer::MacosSwapRecovery::CleanedCommitted,
-            ) => false,
-            Ok(
-                crate::macos_bundle_installer::MacosSwapRecovery::RolledBack
-                | crate::macos_bundle_installer::MacosSwapRecovery::RolledBackNeedsCleanup,
-            ) => {
-                // Never automatically execute any journal-selected path; exit this
-                // unaccepted process cleanly so normal startup does not confirm the
-                // wrong engine and the user reopens the restored app bundle.
-                eprintln!(
-                    "LocalSR restored the previous version after an interrupted update; reopen LocalSR."
-                );
-                true
-            }
-            Err(error) => {
-                eprintln!("LocalSR: could not recover an interrupted macOS bundle update: {error}");
-                // Stop normal startup unless the macOS swap journal is confirmed NotFound so
-                // engine recovery cannot confirm the wrong version.
-                !crate::macos_bundle_installer::is_macos_swap_journal_absent(&macos_journal)
-            }
-        }
+        // Recovery is bound to the running `.app` bundle; without one it cannot run.
+        let recovered = std::env::current_exe()
+            .map_err(AppError::from)
+            .and_then(|exe| crate::macos_bundle_installer::running_macos_app_bundle(&exe))
+            .and_then(|bundle| {
+                crate::macos_bundle_installer::recover_interrupted_macos_swap(
+                    &macos_journal,
+                    &bundle,
+                )
+            });
+        crate::macos_bundle_installer::macos_swap_recovery_stops_start(&macos_journal, recovered)
     }
     #[cfg(target_os = "linux")]
     {
