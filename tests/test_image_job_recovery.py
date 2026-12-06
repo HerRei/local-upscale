@@ -386,3 +386,109 @@ def test_a_stop_that_keeps_after_the_last_tile_saves_the_whole_photo(tmp_path, m
     assert terminal[0]["data"]["output_path"].endswith("photo_upscaled_2x.png")
     with Image.open(tmp_path / "photo_upscaled_2x.png") as result:
         assert (np.asarray(result) == 150).all()
+
+
+class StagePreview:
+    """A live preview that shows nothing, for jobs with steps (they hand it their pictures)."""
+
+    __test__ = False
+
+    def __init__(self, *_args, **_kwargs):
+        pass
+
+    def submit(self, **_kwargs):
+        pass
+
+    def flush(self):
+        pass
+
+    def close(self):
+        pass
+
+
+def _run_photo(tmp_path, monkeypatch, process_image, stages=None, stopping=None):
+    """Run one photo job (an 8 x 8 photo, a 2x model the test fakes) through the worker loop;
+    returns the messages it sent. ``stopping["server"]`` is the worker, for a fake step that
+    asks it to stop as the reader thread would."""
+    import localsr.worker.server as server_module
+
+    source = tmp_path / "photo.png"
+    Image.new("RGB", (8, 8), (32, 64, 96)).save(source)
+    messages = []
+    server = WorkerServer()
+    if stopping is not None:
+        stopping["server"] = server
+    server.model_adapter = SimpleNamespace(
+        inspect=lambda path: NormalizedModelInfo("Test", 2, 3, 3, True, False, 1, 1, path, []),
+        release=lambda: None,
+    )
+    server.engine = SimpleNamespace(
+        process_image=lambda **kwargs: process_image(server, **kwargs),
+        release_model=lambda *args: None,
+        release_models_except=lambda *args: None,
+        load_model=lambda *args, **kwargs: ("cpu", "fp32"),
+        active_model=None,
+    )
+    monkeypatch.setattr(server_module, "LatestPreviewEncoder", StagePreview)
+    monkeypatch.setattr(server, "reader_thread_func", lambda: None)
+    monkeypatch.setattr(
+        server_module,
+        "send_message",
+        lambda message: messages.append(json.loads(message.to_json())),
+    )
+    model = str(tmp_path / "model.pth")
+    data = {
+        "job_id": "job-0",
+        "image_path": str(source),
+        "model_path": model,
+        "output_path": str(tmp_path / "photo_upscaled_2x.png"),
+        "scratch_directory": str(tmp_path / "scratch"),
+        "output_format": "png",
+        "device": "cpu",
+        "precision": "fp32",
+        "tile_size": 64,
+        "halo": 8,
+        "jpeg_quality": 98,
+        "preserve_metadata": True,
+        "safe_memory": True,
+        "preview_enabled": False,
+    }
+    if stages is not None:
+        data["stages"] = [
+            {**stage, "model_path": model} if stage.get("role") == "primary" else stage
+            for stage in stages
+        ]
+    server.message_queue.put({"type": "job_request", "data": data})
+    server.message_queue.put({"type": "shutdown_request"})
+    server.run()
+    return messages
+
+
+def _whole_output(server, **kwargs):
+    writer = OutputWriter((3, 16, 16), temporary_directory=kwargs["temporary_directory"])
+    writer.mmap[:] = 150  # every tile done
+    return writer
+
+
+def _terminal(messages):
+    return [m for m in messages if m["type"] in {"job_completed", "job_cancelled", "job_failed"}]
+
+
+def test_a_stop_while_a_finished_photo_is_written_does_not_throw_it_away(tmp_path, monkeypatch):
+    import localsr.worker.image_job as image_job
+
+    real_save = image_job.save_output
+    stopping = {}
+
+    def save_while_stopped(manager, writer, image, info, data, cancel_event):
+        # Stop (discard) comes after the last tile, while the file is being written.
+        stopping["server"]._request_cancel("job-0")
+        return real_save(manager, writer, image, info, data, cancel_event)
+
+    monkeypatch.setattr(image_job, "save_output", save_while_stopped)
+    messages = _run_photo(tmp_path, monkeypatch, _whole_output, stopping=stopping)
+    terminal = _terminal(messages)
+    assert [m["type"] for m in terminal] == ["job_completed"]
+    assert terminal[0]["data"]["partial"] is False
+    with Image.open(tmp_path / "photo_upscaled_2x.png") as result:
+        assert (np.asarray(result) == 150).all()

@@ -64,8 +64,6 @@ def test_save_status_precedes_write_and_replaces_old_message():
 
 
 def test_background_save_reports_once_before_writing(monkeypatch):
-    import threading
-
     from localsr.worker.image_job import SavePipeline, _SaveTask
 
     events = []
@@ -88,7 +86,6 @@ def test_background_save_reports_once_before_writing(monkeypatch):
         notes=[],
         started_at=0,
         inference_started_at=0,
-        discard_signal=threading.Event(),
         emit=events.append,
         log=Mock(),
     )

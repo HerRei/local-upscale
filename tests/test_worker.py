@@ -1170,6 +1170,7 @@ def test_pipelined_batch_cancel_during_pending_save(tmp_path, monkeypatch, keep_
     save0_started = threading.Event()
     infer1_started = threading.Event()
     allow_save0 = threading.Event()
+    saved = []
 
     def slow_save(manager, writer, image, info, data, cancel_event):
         if data["job_id"] == "photo-0":
@@ -1177,6 +1178,7 @@ def test_pipelined_batch_cancel_during_pending_save(tmp_path, monkeypatch, keep_
             assert allow_save0.wait(timeout=5)
         if cancel_event.is_set():
             raise InterruptedError("cancelled")
+        saved.append(data["job_id"])
         return []
 
     def on_infer_start(job_id, cancel_event):
@@ -1204,8 +1206,10 @@ def test_pipelined_batch_cancel_during_pending_save(tmp_path, monkeypatch, keep_
         for m in messages
         if type(m).__name__ in ("JobCompleted", "JobCancelled", "JobFailed")
     }
+    # Photo 0 had finished before the stop: it is saved whatever the stop says.
+    assert terminal["photo-0"] == "JobCompleted"
+    assert "photo-0" in saved
     if keep_partial:
-        assert terminal["photo-0"] == "JobCompleted"
         assert terminal["photo-1"] == "JobCompleted"
         p1 = next(
             m
@@ -1213,13 +1217,9 @@ def test_pipelined_batch_cancel_during_pending_save(tmp_path, monkeypatch, keep_
             if getattr(m, "job_id", None) == "photo-1" and type(m).__name__ == "JobCompleted"
         )
         assert p1.partial is True
-        assert terminal["photo-2"] == "JobCancelled"
     else:
-        assert terminal == {
-            "photo-0": "JobCancelled",
-            "photo-1": "JobCancelled",
-            "photo-2": "JobCancelled",
-        }
+        assert terminal["photo-1"] == "JobCancelled"
+    assert terminal["photo-2"] == "JobCancelled"
     assert server.active_job_id is None and not server.active_batch_job_ids
     assert not server.cancel_event.is_set()
 

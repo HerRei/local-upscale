@@ -112,7 +112,6 @@ class _SaveTask:
     notes: list[str]
     started_at: float
     inference_started_at: float
-    discard_signal: DiscardOnStop
     emit: Callable[[WorkerMessage], None]
     log: Callable[[str], None]
 
@@ -321,13 +320,15 @@ class SavePipeline:
             try:
                 task.log("Writing final output...")
                 emit_save_status(task.emit, task.job_id, task.writer, task.info, task.data)
+                # The photo is finished: a stop that comes now, for it or for a later photo,
+                # does not throw it away.
                 save_notes = save_output(
                     task.manager,
                     task.writer,
                     task.image,
                     task.info,
                     task.data,
-                    task.discard_signal,
+                    threading.Event(),
                 )
             except InterruptedError:
                 task.emit(JobCancelled(job_id=task.job_id))
@@ -1639,7 +1640,8 @@ class ImageJobRunner:
                     )
                     if finish_scale != info.scale:
                         info = replace(info, scale=finish_scale)
-                # Every tile is done: a stop that keeps the finished part saves it whole.
+                # Every step is done: a stop that keeps the finished part saves it whole, and
+                # from here on no stop throws the result away.
                 if self._discard_signal().is_set():
                     raise InterruptedError("Cancelled before the output was saved.")
                 shape = getattr(writer, "shape", None)
@@ -1673,7 +1675,6 @@ class ImageJobRunner:
                                 notes=notes,
                                 started_at=started_at,
                                 inference_started_at=inf_start,
-                                discard_signal=self._discard_signal(),
                                 emit=self.emit,
                                 log=self._log,
                             )
@@ -2486,7 +2487,8 @@ class ImageJobRunner:
         info: NormalizedModelInfo,
         data: Mapping[str, Any],
     ) -> list[str]:
-        return save_output(manager, writer, image, info, data, self._discard_signal())
+        # The image is finished; a stop during the write does not throw it away.
+        return save_output(manager, writer, image, info, data, threading.Event())
 
     def _discard_signal(self) -> DiscardOnStop:
         """Set when a stop discards; a stop that keeps lets a finished image be saved."""
