@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import base64
 import gc
-import io
 import os
 import shutil
 import sys
@@ -36,7 +34,7 @@ from localsr.core.image_io import (
     source_size,
 )
 from localsr.core.inference import InferenceEngine, UnstableRestorationError
-from localsr.core.live_preview import LatestPreviewEncoder, PreviewPacket
+from localsr.core.live_preview import LatestPreviewEncoder, PreviewPacket, encode_picture
 from localsr.core.memory_errors import is_device_out_of_memory, is_out_of_memory
 from localsr.core.model_adapter import ModelAdapter, NormalizedModelInfo
 from localsr.core.model_catalog import CATALOG_BY_ID
@@ -695,17 +693,23 @@ def _display_pixels(tensor: Any) -> np.ndarray:
     return tensor.detach().cpu().clamp(0, 1).mul(255).round().byte().numpy()
 
 
-def encode_stage_picture(pixels: np.ndarray, max_dimension: int) -> tuple[str, int, int]:
+def encode_stage_picture(
+    pixels: np.ndarray, max_dimension: int, alpha: Any = None
+) -> tuple[str, int, int]:
     """8-bit CHW ``pixels`` reduced to ``max_dimension`` on the long side, as a Base64 JPEG
-    with its width and height."""
+    with its width and height. A picture with a transparent pixel (``alpha``, its plane) is a
+    PNG instead, so the viewer can show the transparency."""
     array = np.asarray(pixels)
     if array.shape[0] == 1:
         array = np.repeat(array, 3, axis=0)
     picture = Image.fromarray(np.ascontiguousarray(array[:3].transpose(1, 2, 0)))
+    if alpha is not None:
+        plane = _alpha_plane_8bit(alpha)
+        if plane.size != picture.size:
+            plane = plane.resize(picture.size, Image.Resampling.BILINEAR)
+        picture.putalpha(plane)
     picture.thumbnail((max_dimension, max_dimension), Image.Resampling.LANCZOS)
-    encoded = io.BytesIO()
-    picture.save(encoded, format="JPEG", quality=STAGE_PICTURE_JPEG_QUALITY, optimize=True)
-    return base64.b64encode(encoded.getvalue()).decode("ascii"), picture.width, picture.height
+    return encode_picture(picture, STAGE_PICTURE_JPEG_QUALITY), picture.width, picture.height
 
 
 def _region_reporter(
@@ -1935,7 +1939,9 @@ class ImageJobRunner:
             if pixels is None:
                 pixels = _display_pixels(image["tensor"])
             _, height, width = pixels.shape
-            encoded, preview_width, preview_height = encode_stage_picture(pixels, picture_limit)
+            encoded, preview_width, preview_height = encode_stage_picture(
+                pixels, picture_limit, image.get("alpha_image")
+            )
         except Exception as error:  # noqa: BLE001 - a missing picture must not stop the job
             self._log(f"The picture after step {index + 1} could not be made: {error}")
             return result

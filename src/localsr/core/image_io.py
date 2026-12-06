@@ -374,6 +374,32 @@ def load_preview(
     return result["pixels"], result["width"], result["height"]
 
 
+def load_preview_alpha(
+    path: str,
+    max_dimension: int,
+    *,
+    expected_source_file_identity: dict[str, int] | None = None,
+) -> tuple[np.ndarray, np.ndarray | None, int, int]:
+    """`load_preview` with the preview's 8-bit alpha plane (height x width), or None when no
+    pixel of the picture is transparent."""
+    maximum = max(64, min(2048, int(max_dimension)))
+    manager = ImageManager()
+    try:
+        result = manager._load(
+            path,
+            preview_dimension=maximum,
+            expected_source_file_identity=expected_source_file_identity,
+        )
+    except Exception as error:
+        if _is_decode_failure(error):
+            raise _unreadable(path) from error
+        raise
+    alpha = result.get("alpha")
+    if alpha is not None and alpha.min() == 255:
+        alpha = None
+    return result["pixels"], alpha, result["width"], result["height"]
+
+
 def source_size(path: str) -> tuple[int, int]:
     """The oriented pixel size of a photo, from its header where the format allows."""
     if not (is_raw_input(path) or is_system_decoded(path)):
@@ -908,7 +934,19 @@ class ImageManager:
             size = _preview_size(full_width, full_height, preview_dimension)
             if img.size != size:
                 img = img.resize(size, Image.Resampling.LANCZOS, reducing_gap=2.0)
-            return {"pixels": np.asarray(img), "width": full_width, "height": full_height}
+            result = {"pixels": np.asarray(img), "width": full_width, "height": full_height}
+            if self.alpha_channel is not None:
+                plane = self.alpha_channel
+                if plane.mode != "L":
+                    plane = Image.fromarray(
+                        (np.asarray(plane).astype(np.uint32) >> (8 if plane.mode == "I;16" else 0))
+                        .clip(0, 255)
+                        .astype(np.uint8)
+                    )
+                if plane.size != size:
+                    plane = plane.resize(size, Image.Resampling.BILINEAR)
+                result["alpha"] = np.asarray(plane)
+            return result
 
         pixels = np.array(img)
         if as_pixels:

@@ -162,3 +162,49 @@ def test_raw_preview_uses_half_size_only_far_above_the_preview_size(
     assert (width, height) == (short_side, long_side)
     assert pixels.shape == (2048, round(2048 * short_side / long_side), 3)
     assert calls[0]["half_size"] is half
+
+
+def test_probe_preview_of_a_picture_with_transparency_is_a_png_with_its_alpha(tmp_path):
+    from localsr.core.image_io import load_preview_alpha
+
+    index = np.zeros((80, 120), dtype=np.uint8)
+    index[:, 60:] = 1
+    image = Image.fromarray(index, "P")
+    image.putpalette([0, 0, 0, 255, 0, 0] + [0] * 756)
+    path = tmp_path / "circle.png"
+    image.save(path, transparency=0)
+    pixels, alpha, width, height = load_preview_alpha(str(path), 64)
+    assert (width, height) == (120, 80)
+    assert alpha is not None and alpha.shape == pixels.shape[:2]
+    assert alpha[:, :20].max() == 0 and alpha[:, -20:].min() == 255
+    encoded = _encode_chw_jpeg(pixels.transpose(2, 0, 1), 64, quality=82, alpha=alpha)
+    data = base64.b64decode(encoded)
+    assert data.startswith(b"\x89PNG")
+    assert np.asarray(Image.open(io.BytesIO(data)))[..., 3].min() == 0
+
+
+def test_probe_preview_of_an_opaque_picture_is_still_a_jpeg(tmp_path):
+    from localsr.core.image_io import load_preview_alpha
+
+    path = tmp_path / "opaque.png"
+    Image.new("RGBA", (50, 30), (1, 2, 3, 255)).save(path)
+    pixels, alpha, _, _ = load_preview_alpha(str(path), 64)
+    assert alpha is None
+    data = base64.b64decode(_encode_chw_jpeg(pixels.transpose(2, 0, 1), 64, quality=82))
+    assert data.startswith(b"\xff\xd8")
+
+
+def test_a_step_picture_with_transparency_is_a_png_with_its_alpha():
+    from localsr.worker.image_job import encode_stage_picture
+
+    pixels = np.full((3, 40, 60), 90, dtype=np.uint8)
+    alpha = Image.fromarray(
+        np.where(np.arange(60) < 30, 0, 255).astype(np.uint8)[None, :].repeat(40, 0)
+    )
+    encoded, width, height = encode_stage_picture(pixels, 30, alpha)
+    data = base64.b64decode(encoded)
+    assert data.startswith(b"\x89PNG") and (width, height) == (30, 20)
+    picture = np.asarray(Image.open(io.BytesIO(data)))
+    assert picture[..., 3].min() == 0 and picture[..., 3].max() == 255
+    opaque, _, _ = encode_stage_picture(pixels, 30)
+    assert base64.b64decode(opaque).startswith(b"\xff\xd8")
