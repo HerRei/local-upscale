@@ -540,7 +540,7 @@
       "support_tier": "supported",
       "terms_acceptance_required": false,
       "time_factor": 0.35,
-      "variant": "Small",
+      "variant": "",
       "vram_estimate_mb": 500
     },
     {
@@ -587,7 +587,7 @@
       "support_tier": "supported",
       "terms_acceptance_required": false,
       "time_factor": 0.35,
-      "variant": "Small",
+      "variant": "",
       "vram_estimate_mb": 500
     },
     {

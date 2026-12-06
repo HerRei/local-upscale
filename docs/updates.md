@@ -133,11 +133,12 @@ folder into the new one. Store editions and the .deb are never portable.
 
 ### Anonymous update-check count
 
-After a successful check, direct builds send one request to
+After a successful check, direct builds send one request, at most once per UTC day, to
 `https://macmini-ci.tail34a4e0.ts.net/ping/update-check?v=<version>&t=<platform key>&c=<channel>`,
 for example `v=0.1.6-beta&t=darwin-aarch64-mps-native&c=beta` or
 `t=windows-x86_64-cuda-native`. It carries no install or user ID and no cookies,
-times out after five seconds and never affects the check. The usage counter counts active
+times out after five seconds and never affects the check. The app keeps only the date of the last count it sent, in
+`update-count-day` beside the settings; a failed send is tried again at the next check. The usage counter counts active
 installs per day without storing the IP address (see `packaging/hosting/stats/`).
 Turn it off with **Send an anonymous count with each update check** in
 **Settings → Privacy & updates** (setting `anonymous_update_count`). With the launch check off, the count is

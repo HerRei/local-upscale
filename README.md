@@ -205,7 +205,7 @@ the finish sound. Installs that already made these choices keep them.
   itself on the Mac, on Windows and as a Linux AppImage. **Check for Updates…**
   still works when you ask. Updates come from GitHub Releases, and the app checks
   their signature before it replaces anything.
-- **Anonymous count:** after a check, the app sends the app version, platform
+- **Anonymous count:** after a check, at most once a day, the app sends the app version, platform
   and channel to my Mac mini at `macmini-ci.tail34a4e0.ts.net`, without an
   install ID or cookies.
 - **Crash reports:** stored only on your computer and never sent automatically.

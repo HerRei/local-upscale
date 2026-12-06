@@ -1308,6 +1308,44 @@ fn usage_ping_url(base: &str, version: &str, target: &str, channel: &str) -> Opt
     Some(url)
 }
 
+/// The UTC date as `YYYY-MM-DD`; the stats server's daily totals are UTC too.
+fn utc_day(now: std::time::SystemTime) -> String {
+    let seconds = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let days = (seconds / 86_400) as i64;
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 { month_index + 3 } else { month_index - 9 };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// Sends the count when the last successful one was on an earlier UTC day. The file holds
+/// that date and nothing else; a failed send leaves it alone, so the next check tries again.
+async fn count_once_a_day<F: std::future::Future<Output = bool>>(
+    file: &Path,
+    now: std::time::SystemTime,
+    send: impl FnOnce() -> F,
+) -> bool {
+    let today = utc_day(now);
+    let last = fs::read_to_string(file).unwrap_or_default();
+    if last.trim() >= today.as_str() {
+        return false;
+    }
+    if !send().await {
+        return false;
+    }
+    let _ = crate::update_storage::write_atomic(file, today.as_bytes());
+    true
+}
+
 fn send_usage_ping(state: &AppState, app: &AppHandle, config: &UpdateConfig, channel: &str) {
     let enabled = lock(&state.settings).is_ok_and(|settings| settings.anonymous_update_count);
     if !enabled || crate::distribution::managed_by_store() {
@@ -1321,17 +1359,25 @@ fn send_usage_ping(state: &AppState, app: &AppHandle, config: &UpdateConfig, cha
     ) else {
         return;
     };
+    let file = state.paths.next_root.join("update-count-day");
     tauri::async_runtime::spawn(async move {
-        let Ok(client) = reqwest::Client::builder()
-            .https_only(true)
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(5))
-            .user_agent(concat!("LocalSR/", env!("CARGO_PKG_VERSION")))
-            .build()
-        else {
-            return;
-        };
-        let _ = client.get(url).send().await;
+        count_once_a_day(&file, std::time::SystemTime::now(), || async move {
+            let Ok(client) = reqwest::Client::builder()
+                .https_only(true)
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(5))
+                .user_agent(concat!("LocalSR/", env!("CARGO_PKG_VERSION")))
+                .build()
+            else {
+                return false;
+            };
+            client
+                .get(url)
+                .send()
+                .await
+                .is_ok_and(|response| response.status().is_success())
+        })
+        .await;
     });
 }
 

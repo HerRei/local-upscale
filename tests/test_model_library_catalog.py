@@ -86,7 +86,13 @@ def test_rights_status_is_separate_from_support_tier() -> None:
             "face_recovery",
         }
         assert set(entry["fixes"]) <= {"noise", "jpeg", "blur", "colour"}
-        assert set(entry["content"]) <= {"photo", "illustration", "face"}
+        assert set(entry["content"]) <= {
+            "photo",
+            "illustration",
+            "film",
+            "old_video",
+            "face",
+        }
         assert entry["rights_status"] in {"verified", "attribution", "unresolved", "non_commercial"}
 
 
