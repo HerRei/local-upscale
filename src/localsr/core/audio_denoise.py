@@ -755,9 +755,7 @@ def _interleave_audio_tracks(track_paths: Sequence[Path], destination: Path) -> 
                 out_stream = out.add_stream_from_template(in_stream)
                 out_stream.metadata.update(in_stream.metadata)
                 out_streams.append(out_stream)
-                iterators.append(
-                    (pkt for pkt in container.demux(in_stream) if pkt.dts is not None)
-                )
+                iterators.append((pkt for pkt in container.demux(in_stream) if pkt.dts is not None))
             heap: list[tuple[float, int, int, av.Packet]] = []
             seq = 0
             for idx, it in enumerate(iterators):

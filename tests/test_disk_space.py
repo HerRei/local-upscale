@@ -432,7 +432,10 @@ def test_photo_batch_disk_check_measures_raw_and_heic_batches(tmp_path, monkeypa
 
     info = NormalizedModelInfo("Test", 4, 3, 3, True, False, 1, 1, "m.pth", [])
     runner, _ = _batch_runner(tmp_path)
-    tiny_volume = lambda _folder: Volume(device=1, free=1 * GB + 1024, total=50 * GB, system=False)
+
+    def tiny_volume(_folder):
+        return Volume(device=1, free=1 * GB + 1024, total=50 * GB, system=False)
+
     monkeypatch.setattr(disk_space, "volume_of", tiny_volume)
 
     raw_path = make_bayer_dng(tmp_path / "shot.dng", width=256, height=256)

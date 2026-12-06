@@ -404,7 +404,11 @@ def test_faces_stage_keeps_float32_high_depth_frames_in_unit_range(monkeypatch):
         check_cancelled=lambda: None,
     )
     frame_in = TimedVideoFrame(
-        0, np.full((16, 16, 3), 0.5, dtype=np.float32), Fraction(0), Fraction(1, 30), Fraction(1, 30)
+        0,
+        np.full((16, 16, 3), 0.5, dtype=np.float32),
+        Fraction(0),
+        Fraction(1, 30),
+        Fraction(1, 30),
     )
     frame_out = next(_faces_stage(ctx)(iter([StreamFrame(frame=frame_in)]))).frame
     assert seen["dtype"] == np.float32
@@ -463,8 +467,17 @@ def test_hdr_preserve_with_faces_warns_and_skips_instead_of_failing(tmp_path):
             assert path in loaded_paths
 
         def process_frame(
-            self, img_tensor, model_info, tile_size, halo, cancel_event, progress_callback,
-            safe_memory, tile_callback=None, whole_frame=True, float_output=False
+            self,
+            img_tensor,
+            model_info,
+            tile_size,
+            halo,
+            cancel_event,
+            progress_callback,
+            safe_memory,
+            tile_callback=None,
+            whole_frame=True,
+            float_output=False,
         ):
             arr = img_tensor.detach().cpu().numpy()
             return arr.astype(np.float32) if float_output else np.rint(arr * 255.0).astype(np.uint8)

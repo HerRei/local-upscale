@@ -730,9 +730,7 @@ def _faces_stage(ctx: VideoChainContext) -> VideoStreamStage:
             ctx.engine.switch_model(faces.model_path)
             is_float = np.issubdtype(rgb.dtype, np.floating)
             source = (
-                rgb.astype(np.float32, copy=False)
-                if is_float
-                else rgb.astype(np.float32) / 255.0
+                rgb.astype(np.float32, copy=False) if is_float else rgb.astype(np.float32) / 255.0
             )
             restored = restorer.process(source)
             touched = np.any(restored != source, axis=2)

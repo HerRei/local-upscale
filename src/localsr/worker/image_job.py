@@ -53,7 +53,7 @@ from localsr.core.pipeline import (
     PipelineStageError,
     resolve_image_pipeline,
 )
-from localsr.core.sharpen_steps import SHARPENING_STEPS, photo_luma_weights
+from localsr.core.sharpen_steps import photo_luma_weights
 from localsr.core.sharpen_steps import run_on_tensor as run_sharpening_step
 from localsr.core.steps import (
     FIX_SHORT_NAMES,

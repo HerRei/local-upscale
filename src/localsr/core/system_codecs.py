@@ -899,9 +899,7 @@ class SystemCodecs:
                             )
                             active_color = resolved.color_names()
                             active_full_range = (
-                                bool(full_range)
-                                if full_range is not None
-                                else resolved.range == 2
+                                bool(full_range) if full_range is not None else resolved.range == 2
                             )
                         header = {
                             "stream": STREAM_TAG,

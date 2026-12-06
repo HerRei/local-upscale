@@ -587,7 +587,9 @@ def test_encode_frames_writes_color_tags_and_full_range_header(tmp_path, monkeyp
     assert header["full_range"] is True
     assert header["color"] == {"primaries": "bt709", "transfer": "bt709", "matrix": "bt709"}
     _, _, length = FRAME_HEADER.unpack_from(payload_bytes)
-    y_plane = np.frombuffer(payload_bytes[FRAME_HEADER.size : FRAME_HEADER.size + 16 * 16], dtype=np.uint8)
+    y_plane = np.frombuffer(
+        payload_bytes[FRAME_HEADER.size : FRAME_HEADER.size + 16 * 16], dtype=np.uint8
+    )
     # Full-range BT.709 pure green (0,255,0) has Y ≈ 0.7152 * 255 ≈ 182 (vs BT.601 limited Y ≈ 145).
     assert int(y_plane.mean()) > 175
 

@@ -1492,9 +1492,7 @@ class ImageManager:
                 if str(profile.profile.xcolor_space).strip() == "GRAY":
                     lut = _gray_icc_to_srgb_lut(profile)
                     rgb16 = lut[rgb16]
-                    icc_profile = ImageCms.ImageCmsProfile(
-                        ImageCms.createProfile("sRGB")
-                    ).tobytes()
+                    icc_profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
             except (ImageCms.PyCMSError, OSError, ValueError):
                 pass
 

@@ -4421,10 +4421,15 @@ pub async fn fetch_benchmark_leaderboard() -> AppResult<LeaderboardFetchResponse
     let response = client
         .get(endpoint)
         .header("Accept", "application/json")
-        .header("User-Agent", format!("LocalSR/{}", env!("CARGO_PKG_VERSION")))
+        .header(
+            "User-Agent",
+            format!("LocalSR/{}", env!("CARGO_PKG_VERSION")),
+        )
         .send()
         .await
-        .map_err(|error| AppError::Config(format!("Could not reach leaderboard server: {error}")))?;
+        .map_err(|error| {
+            AppError::Config(format!("Could not reach leaderboard server: {error}"))
+        })?;
     if !response.status().is_success() {
         return Err(AppError::Config(format!(
             "Leaderboard server returned HTTP {}.",
@@ -4478,14 +4483,21 @@ pub async fn submit_benchmark_leaderboard(
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(8))
         .build()
-        .map_err(|error| AppError::Config(format!("Could not prepare leaderboard upload: {error}")))?;
+        .map_err(|error| {
+            AppError::Config(format!("Could not prepare leaderboard upload: {error}"))
+        })?;
     let response = client
         .post(endpoint)
-        .header("User-Agent", format!("LocalSR/{}", env!("CARGO_PKG_VERSION")))
+        .header(
+            "User-Agent",
+            format!("LocalSR/{}", env!("CARGO_PKG_VERSION")),
+        )
         .json(&payload)
         .send()
         .await
-        .map_err(|error| AppError::Config(format!("Could not reach leaderboard server: {error}")))?;
+        .map_err(|error| {
+            AppError::Config(format!("Could not reach leaderboard server: {error}"))
+        })?;
     if !response.status().is_success() {
         return Err(AppError::Config(format!(
             "Leaderboard server returned HTTP {}.",
@@ -8399,7 +8411,11 @@ fn build_job_request(
                     input.output_scale.min(*native_scale).max(1)
                 }),
             },
-            target_size: match input.target_size.as_ref().filter(|_| input.task == "upscale") {
+            target_size: match input
+                .target_size
+                .as_ref()
+                .filter(|_| input.task == "upscale")
+            {
                 Some(target) => {
                     if media.width > 0 && media.height > 0 {
                         target
@@ -8820,8 +8836,8 @@ pub(crate) fn patch_plan(
         } else {
             shortest.saturating_mul(input.output_scale.max(1))
         };
-        let scale = ((f64::from(target_resolution) / f64::from(shortest)).round() as u32)
-            .clamp(1, 4);
+        let scale =
+            ((f64::from(target_resolution) / f64::from(shortest)).round() as u32).clamp(1, 4);
         let mut params = serde_json::Map::new();
         params.insert("engine_kind".into(), json!(engine_kind));
         params.insert("target_resolution".into(), json!(target_resolution));

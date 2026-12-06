@@ -645,9 +645,7 @@ def transcode_output(
                             warning_callback(note)
                     if text_subs:
                         subtitles_copy = [
-                            arg
-                            for stream in text_subs
-                            for arg in ("-map", f"0:{stream.index}")
+                            arg for stream in text_subs for arg in ("-map", f"0:{stream.index}")
                         ] + ["-c:s", "mov_text"]
                         has_mapped_subtitles = True
                     else:

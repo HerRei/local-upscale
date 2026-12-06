@@ -355,18 +355,21 @@ pub fn has_painted_pixels(strokes: &[RepairStroke], width: u32, height: u32) -> 
                 .chunks_exact(2)
                 .map(|pair| (pair[0].clamp(-REACH, REACH), pair[1].clamp(-REACH, REACH)))
                 .collect();
-            for pair in points.windows(2).chain(
-                (points.len() == 1)
-                    .then_some(points.as_slice())
-                    .into_iter(),
-            ) {
+            for pair in points
+                .windows(2)
+                .chain((points.len() == 1).then_some(points.as_slice()).into_iter())
+            {
                 let a = pair[0];
                 let b = pair.last().copied().unwrap_or(a);
                 let cx = ((a.0 + b.0) * 0.5).clamp(0.5, max_x).floor() + 0.5;
                 let cy = ((a.1 + b.1) * 0.5).clamp(0.5, max_y).floor() + 0.5;
                 let (dx, dy) = (b.0 - a.0, b.1 - a.1);
                 let len2 = dx * dx + dy * dy;
-                for (px, py) in [(cx, cy), (a.0.clamp(0.5, max_x), a.1.clamp(0.5, max_y)), (b.0.clamp(0.5, max_x), b.1.clamp(0.5, max_y))] {
+                for (px, py) in [
+                    (cx, cy),
+                    (a.0.clamp(0.5, max_x), a.1.clamp(0.5, max_y)),
+                    (b.0.clamp(0.5, max_x), b.1.clamp(0.5, max_y)),
+                ] {
                     let qx = (px - 0.5).round().clamp(0.0, f64::from(width - 1)) + 0.5;
                     let qy = (py - 0.5).round().clamp(0.0, f64::from(height - 1)) + 0.5;
                     let t = if len2 > 0.0 {

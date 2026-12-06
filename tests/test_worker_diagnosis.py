@@ -551,7 +551,9 @@ def test_windows_thread_priority_sets_64bit_handle_argtypes_and_restype(monkeypa
         SetThreadPriority=FakeFn("SetThreadPriority", set_thread_priority),
     )
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(ctypes, "windll", types.SimpleNamespace(kernel32=fake_kernel), raising=False)
+    monkeypatch.setattr(
+        ctypes, "windll", types.SimpleNamespace(kernel32=fake_kernel), raising=False
+    )
 
     restore = _lower_thread_priority()
     assert restore is not None

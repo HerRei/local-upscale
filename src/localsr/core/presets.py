@@ -203,7 +203,10 @@ def rank_models_for_preset(
             )
         )
     else:  # ultra / best
-        if tier in (HardwareTier.CPU, HardwareTier.NPU, HardwareTier.IGPU_SMALL) and target_scale > 1:
+        if (
+            tier in (HardwareTier.CPU, HardwareTier.NPU, HardwareTier.IGPU_SMALL)
+            and target_scale > 1
+        ):
             best_match = max((_purpose_match(m, purpose) for m in eligible), default=0)
             responsive = [
                 m

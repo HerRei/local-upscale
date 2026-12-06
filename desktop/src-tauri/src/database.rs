@@ -2122,7 +2122,10 @@ fn scrub_request_for_speed(request_json: &str) -> Option<String> {
         .get_mut("stages")
         .and_then(serde_json::Value::as_array_mut)
     {
-        for stage in stages.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+        for stage in stages
+            .iter_mut()
+            .filter_map(serde_json::Value::as_object_mut)
+        {
             stage.remove("mask_path");
             if stage
                 .get("model_path")

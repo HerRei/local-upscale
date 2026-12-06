@@ -171,7 +171,6 @@ def test_hdr10_preservation_carries_mastering_display_and_light_levels(tmp_path)
     import shutil
     import struct
     import subprocess
-
     from dataclasses import replace
 
     from localsr.core.external_ffmpeg import load_external_ffmpeg
@@ -184,11 +183,27 @@ def test_hdr10_preservation_carries_mastering_display_and_light_levels(tmp_path)
     src = tmp_path / "src_hdr10_meta.mp4"
     subprocess.run(
         [
-            ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
-            "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=24:duration=0.15",
-            "-c:v", "libx265", "-pix_fmt", "yuv420p10le",
-            "-color_primaries", "bt2020", "-color_trc", "smpte2084",
-            "-colorspace", "bt2020nc", "-color_range", "tv",
+            ffmpeg,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=64x48:rate=24:duration=0.15",
+            "-c:v",
+            "libx265",
+            "-pix_fmt",
+            "yuv420p10le",
+            "-color_primaries",
+            "bt2020",
+            "-color_trc",
+            "smpte2084",
+            "-colorspace",
+            "bt2020nc",
+            "-color_range",
+            "tv",
             "-x265-params",
             "log-level=error:hdr10=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc"
             ":master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)"

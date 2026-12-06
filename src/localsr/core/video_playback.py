@@ -811,9 +811,7 @@ def prepare_compare_playback(
 def compare_main(arguments):
     import argparse
 
-    parser = argparse.ArgumentParser(
-        description="Create a combined Compare playback copy."
-    )
+    parser = argparse.ArgumentParser(description="Create a combined Compare playback copy.")
     parser.add_argument("request_json")
     options = parser.parse_args(arguments)
     try:

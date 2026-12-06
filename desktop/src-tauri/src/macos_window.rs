@@ -14,7 +14,11 @@ use std::path::{Path, PathBuf};
 #[cfg(any(target_os = "macos", test))]
 fn saved_state_dir_for(home_dir: &Path, bundle_id: &str) -> Option<PathBuf> {
     let trimmed = bundle_id.trim();
-    if trimmed.is_empty() || trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains("..") {
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+    {
         return None;
     }
     Some(
@@ -30,7 +34,10 @@ fn saved_state_dir_for(home_dir: &Path, bundle_id: &str) -> Option<PathBuf> {
 #[cfg(target_os = "macos")]
 pub(crate) fn disable_state_restoration(bundle_id: &str) {
     use directories::BaseDirs;
-    use objc2::{msg_send, runtime::{AnyClass, AnyObject, Bool}};
+    use objc2::{
+        msg_send,
+        runtime::{AnyClass, AnyObject, Bool},
+    };
     use objc2_foundation::ns_string;
 
     if let Some(base) = BaseDirs::new() {
@@ -47,10 +54,8 @@ pub(crate) fn disable_state_restoration(bundle_id: &str) {
         if let Some(cls) = AnyClass::get(c"NSUserDefaults") {
             let defaults: *mut AnyObject = msg_send![cls, standardUserDefaults];
             if !defaults.is_null() {
-                let _: () =
-                    msg_send![defaults, setBool: Bool::YES, forKey: ns_string!("ApplePersistenceIgnoreState")];
-                let _: () =
-                    msg_send![defaults, setBool: Bool::NO, forKey: ns_string!("NSQuitAlwaysKeepsWindows")];
+                let _: () = msg_send![defaults, setBool: Bool::YES, forKey: ns_string!("ApplePersistenceIgnoreState")];
+                let _: () = msg_send![defaults, setBool: Bool::NO, forKey: ns_string!("NSQuitAlwaysKeepsWindows")];
             }
         }
     }
@@ -60,7 +65,10 @@ pub(crate) fn disable_state_restoration(bundle_id: &str) {
 /// auto-relaunch so reboots never spawn an orphaned fullscreen Space.
 #[cfg(target_os = "macos")]
 pub(crate) fn configure_main_window(app: &tauri::AppHandle) {
-    use objc2::{msg_send, runtime::{AnyClass, AnyObject, Bool}};
+    use objc2::{
+        msg_send,
+        runtime::{AnyClass, AnyObject, Bool},
+    };
     use tauri::Manager;
 
     // SAFETY: `.setup(...)` runs on the macOS main thread after `NSApplication` exists.
@@ -86,7 +94,10 @@ pub(crate) fn configure_main_window(app: &tauri::AppHandle) {
 /// `WebContent` process died and left an empty page.
 #[cfg(target_os = "macos")]
 pub(crate) fn recover_or_repaint_main_webview(app: &tauri::AppHandle) {
-    use objc2::{msg_send, runtime::{AnyObject, Bool}};
+    use objc2::{
+        msg_send,
+        runtime::{AnyObject, Bool},
+    };
     use objc2_foundation::NSString;
     use tauri::Manager;
 

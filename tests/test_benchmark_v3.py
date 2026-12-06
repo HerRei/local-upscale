@@ -559,6 +559,7 @@ def test_thread_probe_restores_the_worker_thread_count(monkeypatch):
 
 def test_builtin_cleanup_benchmark_produces_valid_result():
     import time
+
     from localsr.core import benchmark_v3
 
     res = benchmark_v3._run_v3_builtin_cleanup(

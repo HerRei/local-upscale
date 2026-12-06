@@ -311,9 +311,7 @@ def subtitle_is_text(stream) -> bool:
 def subtitle_is_bitmap(stream) -> bool:
     """Whether ``stream`` is a bitmap subtitle stream (such as PGS, VobSub or DVB)."""
     codec = (
-        stream.codec_context.codec
-        if stream_decodable(stream)
-        else getattr(stream, "codec", None)
+        stream.codec_context.codec if stream_decodable(stream) else getattr(stream, "codec", None)
     )
     if codec is None:
         return False

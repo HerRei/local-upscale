@@ -506,12 +506,22 @@ mod tests {
     fn validate_for_photo_checks_both_axes_against_webp_and_jpeg_limits() {
         let h = setting("height", 10_000);
         let err = h.validate_for_photo("webp", 3000, 1500).unwrap_err();
-        assert!(err.contains("WebP") && err.contains("16383") && err.contains("20000 \u{00d7} 10000 px"), "{err}");
+        assert!(
+            err.contains("WebP")
+                && err.contains("16383")
+                && err.contains("20000 \u{00d7} 10000 px"),
+            "{err}"
+        );
         assert!(h.validate_for_photo("png", 3000, 1500).is_ok());
 
         let w = setting("width", 10_000);
         let err = w.validate_for_photo("jpg", 1000, 6552).unwrap_err();
-        assert!(err.contains("JPEG") && err.contains("65500") && err.contains("10000 \u{00d7} 65520 px"), "{err}");
+        assert!(
+            err.contains("JPEG")
+                && err.contains("65500")
+                && err.contains("10000 \u{00d7} 65520 px"),
+            "{err}"
+        );
         assert!(w.validate_for_photo("png", 1000, 6552).is_ok());
     }
 }

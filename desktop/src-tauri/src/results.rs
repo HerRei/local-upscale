@@ -729,8 +729,7 @@ mod tests {
         assert!(is_partial_photo_output(&multi_photo, &multi_partial));
 
         let video = PathBuf::from(format!("/out/{ascii_stem}.mp4"));
-        let trimmed_video =
-            PathBuf::from(format!("/out/{}_partial_0m12s.mp4", "a".repeat(237)));
+        let trimmed_video = PathBuf::from(format!("/out/{}_partial_0m12s.mp4", "a".repeat(237)));
         let trimmed_video_2 =
             PathBuf::from(format!("/out/{}_partial_0m12s-2.mp4", "a".repeat(235)));
         assert_eq!(partial_output_seconds(&video, &trimmed_video), Some(12));
@@ -1033,7 +1032,10 @@ mod tests {
                 "stages": [{"kind": "grain", "step": "grain"}]
             }
         });
-        assert_eq!(super::request_model(&grain), (String::new(), "Film grain".into()));
+        assert_eq!(
+            super::request_model(&grain),
+            (String::new(), "Film grain".into())
+        );
         assert_eq!(summary_label(grain), "Film grain");
 
         let dehalo_sharpen = json!({

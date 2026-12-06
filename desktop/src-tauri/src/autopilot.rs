@@ -796,7 +796,10 @@ fn size_of(settings: &UiSettings, media: &MediaItem) -> u32 {
         1
     } else if let Some(target) = &settings.target_size {
         if media.width > 0 && media.height > 0 {
-            if let Ok(plan) = target.to_box().and_then(|b| b.plan(media.width, media.height)) {
+            if let Ok(plan) = target
+                .to_box()
+                .and_then(|b| b.plan(media.width, media.height))
+            {
                 return plan.model_scale;
             }
         }
@@ -2124,13 +2127,12 @@ pub(crate) fn status_for(
         selected,
         busy,
     };
-    let local_sha = if diagnosis_model(catalog).is_none()
-        && local_diagnosis_path(state, settings).is_some()
-    {
-        Some(LOCAL_DIAGNOSIS_SHA256)
-    } else {
-        None
-    };
+    let local_sha =
+        if diagnosis_model(catalog).is_none() && local_diagnosis_path(state, settings).is_some() {
+            Some(LOCAL_DIAGNOSIS_SHA256)
+        } else {
+            None
+        };
     let mut book = lock(&state.autopilot).ok()?;
     plan_for_with_model(&inputs, &mut book, identity.as_ref(), local_sha)
 }

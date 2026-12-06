@@ -1789,13 +1789,21 @@ fn a_whole_video_with_its_written_length_is_not_reported_as_kept_part() {
     let db = Database::open(&directory.path().join("queue.db")).unwrap();
     db.insert_media("v", "/p/v.mp4", "v", "video").unwrap();
     db.insert_job("whole", "v", "{}").unwrap();
-    db.finish_job("whole", "completed", "/tmp/whole.mp4", "").unwrap();
-    db.record_partial("whole", &serde_json::json!({"output_duration_seconds": 6.36}))
+    db.finish_job("whole", "completed", "/tmp/whole.mp4", "")
         .unwrap();
+    db.record_partial(
+        "whole",
+        &serde_json::json!({"output_duration_seconds": 6.36}),
+    )
+    .unwrap();
     db.insert_job("kept", "v", "{}").unwrap();
-    db.finish_job("kept", "completed", "/tmp/kept.mp4", "").unwrap();
-    db.record_partial("kept", &serde_json::json!({"kept_seconds": 2.0, "kept_frames": 60}))
+    db.finish_job("kept", "completed", "/tmp/kept.mp4", "")
         .unwrap();
+    db.record_partial(
+        "kept",
+        &serde_json::json!({"kept_seconds": 2.0, "kept_frames": 60}),
+    )
+    .unwrap();
     let jobs = db.jobs_by_id(&["whole".into(), "kept".into()]).unwrap();
     assert!(!jobs["whole"].partial);
     assert!(jobs["kept"].partial);

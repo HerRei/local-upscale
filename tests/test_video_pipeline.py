@@ -1314,10 +1314,21 @@ def test_trimmed_video_shortens_straddling_subtitle_duration(tmp_path):
     src = tmp_path / "src_subs.mkv"
     subprocess.run(
         [
-            ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
-            "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=25:duration=4",
-            "-i", str(srt),
-            "-c:v", "ffv1", "-c:s", "subrip",
+            ffmpeg,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=64x48:rate=25:duration=4",
+            "-i",
+            str(srt),
+            "-c:v",
+            "ffv1",
+            "-c:s",
+            "subrip",
             str(src),
         ],
         check=True,
@@ -2055,7 +2066,9 @@ def test_mp4_output_notes_omitted_bitmap_subtitles(tmp_path):
             threading.Event(),
         )
         ext_notes = ext_engine.take_notes()
-        assert any("bitmap" in note.lower() and "mp4" in note.lower() for note in ext_notes), ext_notes
+        assert any("bitmap" in note.lower() and "mp4" in note.lower() for note in ext_notes), (
+            ext_notes
+        )
         with av.open(str(ext_out)) as container:
             assert len(container.streams.subtitles) == 0
 

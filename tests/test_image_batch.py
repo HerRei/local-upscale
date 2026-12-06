@@ -797,4 +797,6 @@ def test_overlapping_photo_preview_warning_keeps_its_own_job_id(tmp_path, monkey
     assert setup.terminal() == [("0", "job_completed"), ("1", "job_completed")]
     warnings = [m["data"] for m in setup.messages if m["type"] == "live_preview_warning"]
     assert warnings, "expected a live_preview_warning from photo 0"
-    assert all(w["job_id"] == "0" and "broken preview frame" in w["message"] for w in warnings), warnings
+    assert all(w["job_id"] == "0" and "broken preview frame" in w["message"] for w in warnings), (
+        warnings
+    )

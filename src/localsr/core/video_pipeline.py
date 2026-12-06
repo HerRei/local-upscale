@@ -485,7 +485,9 @@ def _run_video_job(
         total_frames = round(total_frames * scan.frames_per_source_frame)
     if before_upscale and interpolation is not None:
         total_frames = interpolation.expected_frames(total_frames, fps)
-    base_fps = config.fps_override if config.fps_override else (probe.fps if probe.fps > 0 else 25.0)
+    base_fps = (
+        config.fps_override if config.fps_override else (probe.fps if probe.fps > 0 else 25.0)
+    )
     expected_seconds = (
         probe.duration_seconds
         if (

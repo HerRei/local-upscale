@@ -1002,7 +1002,8 @@ mod tests {
     #[test]
     fn windows_integrations_strip_verbatim_drive_prefix_from_executable_and_picker() {
         let verbatim_exe = Path::new(r"\\?\C:\Program Files\LocalSR\localsr-next.exe");
-        let verbatim_picker = Path::new(r"\\?\C:\Users\Alice\AppData\Local\LocalSR\recipe_picker.ps1");
+        let verbatim_picker =
+            Path::new(r"\\?\C:\Users\Alice\AppData\Local\LocalSR\recipe_picker.ps1");
         let registry = windows_registry_entries(verbatim_exe, verbatim_picker);
         for entry in &registry {
             assert!(

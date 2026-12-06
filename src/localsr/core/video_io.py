@@ -1454,7 +1454,11 @@ def encode_video(
         )
     try:
         return _encode_video(
-            frames, destination_path, video_codec=video_codec, note_callback=note_callback, **options
+            frames,
+            destination_path,
+            video_codec=video_codec,
+            note_callback=note_callback,
+            **options,
         )
     except Exception as error:
         if video_codec in {"h264", "hevc"} and system_export_failure(error):

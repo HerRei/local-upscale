@@ -1727,7 +1727,11 @@ mod tests {
                     ..base_dl
                 }];
             }
-            fs::write(state.paths.model_root.join("test_detector.onnx"), &det_bytes).unwrap();
+            fs::write(
+                state.paths.model_root.join("test_detector.onnx"),
+                &det_bytes,
+            )
+            .unwrap();
 
             let dest = dir.path().join("moved-models");
             fs::create_dir_all(&dest).unwrap();
@@ -1742,7 +1746,10 @@ mod tests {
             .await
             .unwrap();
 
-            assert_eq!(fs::read(dest.join("test_detector.onnx")).unwrap(), det_bytes);
+            assert_eq!(
+                fs::read(dest.join("test_detector.onnx")).unwrap(),
+                det_bytes
+            );
             assert!(!state.paths.model_root.join("test_detector.onnx").exists());
             assert!(state.catalog.lock().unwrap().step_downloads[0].installed);
         });

@@ -1087,7 +1087,10 @@ mod tests {
 
         for win_path in [r"D:\Results", r"D:\", r"D:/Results", r"\\nas\share\Results"] {
             assert_eq!(resolved_path(&copy, win_path), win_path);
-            assert_eq!(stored_path(&copy, &resolved_path(&copy, win_path)), win_path);
+            assert_eq!(
+                stored_path(&copy, &resolved_path(&copy, win_path)),
+                win_path
+            );
             assert!(output_folder_missing_on(false, win_path), "{win_path}");
         }
         for unix_path in ["/Users/alice/Desktop", "/home/anna/Results"] {
