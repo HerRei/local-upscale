@@ -205,6 +205,7 @@ mod tests {
             )
             .chain(catalog.audio_models.iter().map(|model| &model.model_id))
             .chain(catalog.photo_models.iter().map(|model| &model.model_id))
+            .chain(catalog.step_downloads.iter().map(|model| &model.model_id))
         {
             assert!(ids.insert(id), "duplicate catalog id: {id}");
         }

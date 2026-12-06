@@ -100,6 +100,31 @@ impl TargetSizeSetting {
         Ok(())
     }
 
+    /// Validate this target size for one photo (`width` x `height`) and its output `format`,
+    /// checking both resolved axes against the format's limit.
+    pub fn validate_for_photo(
+        &self,
+        format: &str,
+        width: u32,
+        height: u32,
+    ) -> Result<TargetPlan, String> {
+        self.validate_for_format(format)?;
+        let plan = self.to_box()?.plan(width, height)?;
+        let limit = format_max_edge(format);
+        if plan.width.max(plan.height) > limit {
+            let name = if format.eq_ignore_ascii_case("webp") {
+                "WebP"
+            } else {
+                "JPEG"
+            };
+            return Err(format!(
+                "a {name} image holds at most {limit} pixels on a side, and this one would be {} \u{00d7} {} px; choose a smaller size or another format",
+                plan.width, plan.height
+            ));
+        }
+        Ok(plan)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if let Some(ppi) = self.ppi {
             if !in_ppi_range(ppi) {
@@ -475,5 +500,18 @@ mod tests {
             value,
             serde_json::json!({"max_width": 3543, "max_height": 2362, "match_orientation": true})
         );
+    }
+
+    #[test]
+    fn validate_for_photo_checks_both_axes_against_webp_and_jpeg_limits() {
+        let h = setting("height", 10_000);
+        let err = h.validate_for_photo("webp", 3000, 1500).unwrap_err();
+        assert!(err.contains("WebP") && err.contains("16383") && err.contains("20000 \u{00d7} 10000 px"), "{err}");
+        assert!(h.validate_for_photo("png", 3000, 1500).is_ok());
+
+        let w = setting("width", 10_000);
+        let err = w.validate_for_photo("jpg", 1000, 6552).unwrap_err();
+        assert!(err.contains("JPEG") && err.contains("65500") && err.contains("10000 \u{00d7} 65520 px"), "{err}");
+        assert!(w.validate_for_photo("png", 1000, 6552).is_ok());
     }
 }

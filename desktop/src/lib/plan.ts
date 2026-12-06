@@ -119,6 +119,16 @@ export function isRestoreTask(settings: Pick<UiSettings, 'task' | 'video_task'>)
   );
 }
 
+/** Whether `output_scale` asks for more than `maxScale` (a photo `target_size` resizes any upscaler's output). */
+export function exceedsModelScale(
+  settings: Pick<UiSettings, 'task' | 'video_task' | 'output_scale' | 'target_size'>,
+  maxScale: number,
+): boolean {
+  if (isRestoreTask(settings)) return false;
+  if (settings.task === 'upscale' && settings.target_size) return false;
+  return settings.output_scale > maxScale;
+}
+
 /** Upscale always starts at 2×; kept for caller compatibility. */
 export function skipsUpscaleModel(
   _settings: Pick<

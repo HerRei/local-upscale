@@ -196,4 +196,32 @@ describe('workflows', () => {
       }),
     ).toBe(false);
   });
+
+  it('clears target_size on apply, stops matching with one, and keeps active step_stages out of card details', () => {
+    const { snapshot, settings } = start();
+    const old = WORKFLOWS[0];
+    const withExtras: UiSettings = {
+      ...settings,
+      target_size: { kind: 'print', width: 20, height: 30, unit: 'cm', ppi: 300 },
+      step_stages: [
+        { step: 'lowlight', model_id: 'cidnet_lowlight', params: { lowlight_strength: 0.5 } },
+        { step: 'remove_background', model_id: 'birefnet_general' },
+        { step: 'grain', params: { strength: 25, size: 1, colour: false } },
+      ],
+    };
+    const patch = workflowSettings(old, snapshot, withExtras);
+    expect(patch.target_size).toBeNull();
+    const applied = { ...withExtras, ...patch } as UiSettings;
+    expect(workflowMatches(old, snapshot, applied)).toBe(true);
+    expect(
+      workflowMatches(old, snapshot, {
+        ...applied,
+        target_size: { kind: 'long_edge', pixels: 3000 },
+      }),
+    ).toBe(false);
+    expect(workflowPlan(old, snapshot, withExtras)).toEqual(workflowPlan(old, snapshot, settings));
+    expect(workflowDownload(old, snapshot, withExtras)).toEqual(
+      workflowDownload(old, snapshot, settings),
+    );
+  });
 });

@@ -249,6 +249,27 @@ describe('the limit of an output format', () => {
       planTarget({ max_width: 60_000, max_height: 60_000 }, 2000, 1000),
     );
   });
+
+  it('checks the aspect-scaled other axis of width and height against WebP and JPEG limits', () => {
+    expect(targetProblem({ kind: 'height', pixels: 10_000 }, 'webp', [3000, 1500])).toBe(
+      'A WebP image holds at most 16383 pixels on a side, and this one would be 20000 × 10000 px. Choose a smaller size or another format.',
+    );
+    expect(targetProblem({ kind: 'height', pixels: 10_000 }, 'png', [3000, 1500])).toBeNull();
+    expect(targetProblem({ kind: 'width', pixels: 10_000 }, 'jpg', [1000, 6552])).toBe(
+      'A JPEG image holds at most 65500 pixels on a side, and this one would be 10000 × 65520 px. Choose a smaller size or another format.',
+    );
+    expect(
+      resultFormatWarning(
+        {
+          output_scale: 4,
+          task: 'upscale',
+          target_size: { kind: 'height', pixels: 10_000 },
+        },
+        'webp',
+        [3000, 1500],
+      ),
+    ).toBe('10000 px high makes this photo 20000 px wide. A WebP image holds at most 16383 pixels on a side.');
+  });
 });
 
 describe('the result of a factor', () => {

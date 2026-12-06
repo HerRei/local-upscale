@@ -684,7 +684,7 @@
               ? { id: chosenPhotoModel.model_id, name: primaryName, line: 'Labs' }
               : undefined,
         device: activeDevice,
-        scale: settings.output_scale,
+        scale: settings.task === 'upscale' && settings.target_size ? 0 : settings.output_scale,
         limit: upscalerModels.length + 1,
       })
     : [];

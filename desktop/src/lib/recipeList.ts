@@ -495,7 +495,7 @@ function recipeStagesForDetail(
   settings: UiSettings,
 ): { previewSettings: UiSettings; stages: PlanStage[] } {
   const patch = recipeSettingsPatch(recipe, snapshot, settings);
-  const previewSettings: UiSettings = { ...settings, ...patch };
+  const previewSettings: UiSettings = { ...settings, ...patch, step_stages: [] };
   const restoring = isRestoreRecipe(recipe, snapshot.catalog);
   if (restoring && previewSettings.fix_stages.length === 0 && !recipe.stages?.length) {
     if (recipe.fixes?.length) {

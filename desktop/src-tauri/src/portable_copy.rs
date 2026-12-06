@@ -135,11 +135,11 @@ fn detect_here() -> Option<PortableCopy> {
 /// A path without the verbatim prefix `\\?\` that `canonicalize` adds on Windows to a drive
 /// path, so the data folder reads `E:\LocalSR\LocalSR-Data` in the window and compares with
 /// the folders the user chooses. Other paths, and paths on other systems, stay as they are.
-fn plain_path(path: PathBuf) -> PathBuf {
+pub(crate) fn plain_path(path: PathBuf) -> PathBuf {
     plain_path_on(cfg!(windows), path)
 }
 
-fn plain_path_on(windows: bool, path: PathBuf) -> PathBuf {
+pub(crate) fn plain_path_on(windows: bool, path: PathBuf) -> PathBuf {
     if windows {
         if let Some(rest) = path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
             if rest.as_bytes().get(1) == Some(&b':') {
@@ -280,10 +280,21 @@ pub(crate) fn stored_path(copy: &PortableCopy, path: &str) -> String {
     path.to_owned()
 }
 
+fn has_windows_prefix(path: &str) -> bool {
+    path.starts_with(r"\\")
+        || matches!(path.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
+}
+
+fn has_unix_root(path: &str) -> bool {
+    path.starts_with('/') && !path.starts_with("//")
+}
+
 /// The full path on this computer of a folder the settings file keeps (`stored_path`): a
 /// relative one lies in the portable folder, wherever it is now.
 pub(crate) fn resolved_path(copy: &PortableCopy, stored: &str) -> String {
     let relative = !stored.is_empty()
+        && !has_windows_prefix(stored)
+        && !stored.starts_with('/')
         && Path::new(stored)
             .components()
             .all(|part| !matches!(part, Component::Prefix(_) | Component::RootDir));
@@ -323,11 +334,21 @@ fn lexical(path: &Path) -> PathBuf {
 /// folder LocalSR makes on the first save, such as `LocalSR Results` beside the photos,
 /// has its parent.
 pub(crate) fn output_folder_missing(path: &str) -> bool {
+    output_folder_missing_on(cfg!(windows), path)
+}
+
+fn output_folder_missing_on(windows: bool, path: &str) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    if windows && has_unix_root(path) {
+        return true;
+    }
+    if !windows && has_windows_prefix(path) {
+        return true;
+    }
     let path = Path::new(path);
-    !path.as_os_str().is_empty()
-        && path.is_absolute()
-        && !path.is_dir()
-        && !path.parent().is_some_and(Path::is_dir)
+    path.is_absolute() && !path.is_dir() && !path.parent().is_some_and(Path::is_dir)
 }
 
 /// A portable copy's Save to folder that is not on this computer: results go to the
@@ -1053,5 +1074,40 @@ mod tests {
         assert_eq!(get("CUDA_CACHE_PATH"), None);
         assert!(variables.iter().all(|(_, path)| path.starts_with(cache)));
         assert!(engine_environment(None, |_| false).is_empty());
+    }
+
+    #[test]
+    fn cross_os_full_paths_stay_intact_and_fall_back_when_missing() {
+        let folder = tempfile::tempdir().unwrap();
+        let copy = PortableCopy {
+            data: folder.path().join(DATA_FOLDER),
+            read_only: None,
+        };
+        let desktop = folder.path().join("Desktop");
+
+        for win_path in [r"D:\Results", r"D:\", r"D:/Results", r"\\nas\share\Results"] {
+            assert_eq!(resolved_path(&copy, win_path), win_path);
+            assert_eq!(stored_path(&copy, &resolved_path(&copy, win_path)), win_path);
+            assert!(output_folder_missing_on(false, win_path), "{win_path}");
+        }
+        for unix_path in ["/Users/alice/Desktop", "/home/anna/Results"] {
+            assert!(output_folder_missing_on(true, unix_path), "{unix_path}");
+        }
+        assert!(!output_folder_missing_on(true, ""));
+        assert!(!output_folder_missing_on(false, ""));
+
+        #[cfg(not(windows))]
+        {
+            let mut settings = crate::types::UiSettings {
+                output_directory: r"D:\Results".into(),
+                ..Default::default()
+            };
+            let fallback = OutputFallback::apply(Some(&copy), &mut settings, &desktop)
+                .expect("Windows drive path on Unix should fall back to default output");
+            assert_eq!(fallback.stored, r"D:\Results");
+            assert_eq!(settings.output_directory, desktop.to_string_lossy());
+            fallback.restore(&mut settings);
+            assert_eq!(settings.output_directory, r"D:\Results");
+        }
     }
 }

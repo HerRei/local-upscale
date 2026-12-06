@@ -504,3 +504,57 @@ def test_a_check_opens_no_socket(photo, monkeypatch, check_model):
     (answer,) = answers.wait_for(1)
     service.close()
     assert answer["type"] == "diagnosis"
+
+
+def test_windows_thread_priority_sets_64bit_handle_argtypes_and_restype(monkeypatch):
+    import ctypes
+    import sys
+    import types
+    from ctypes import wintypes
+
+    from localsr.worker.diagnosis import _lower_thread_priority
+
+    pseudo_handle = 0xFFFFFFFFFFFFFFFE
+    calls: list[tuple[str, object]] = []
+
+    class FakeFn:
+        def __init__(self, name, impl):
+            self.name = name
+            self._impl = impl
+            self.argtypes = None
+            self.restype = ctypes.c_int
+
+        def __call__(self, *args):
+            return self._impl(self, *args)
+
+    def get_current_thread(fn):
+        assert fn.restype == wintypes.HANDLE
+        assert fn.argtypes == []
+        return pseudo_handle
+
+    def get_thread_priority(fn, handle):
+        assert fn.argtypes == [wintypes.HANDLE]
+        assert fn.restype == ctypes.c_int
+        assert handle == pseudo_handle
+        return 0
+
+    def set_thread_priority(fn, handle, priority):
+        assert fn.argtypes == [wintypes.HANDLE, ctypes.c_int]
+        assert fn.restype == wintypes.BOOL
+        assert handle == pseudo_handle
+        calls.append(("set", priority))
+        return 1
+
+    fake_kernel = types.SimpleNamespace(
+        GetCurrentThread=FakeFn("GetCurrentThread", get_current_thread),
+        GetThreadPriority=FakeFn("GetThreadPriority", get_thread_priority),
+        SetThreadPriority=FakeFn("SetThreadPriority", set_thread_priority),
+    )
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(ctypes, "windll", types.SimpleNamespace(kernel32=fake_kernel), raising=False)
+
+    restore = _lower_thread_priority()
+    assert restore is not None
+    assert calls == [("set", -1)]
+    restore()
+    assert calls == [("set", -1), ("set", 0)]

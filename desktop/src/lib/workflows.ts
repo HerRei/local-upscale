@@ -59,6 +59,7 @@ export function workflowSettings(
     content,
     fix_stages,
     fixes: workflow.fixes,
+    ...(settings.target_size ? { target_size: null } : {}),
   };
   if (workflow.output_scale === 1) {
     // Same size is Restore, and its model is the last fix (`setSize` makes the same task).
@@ -97,6 +98,7 @@ export function workflowMatches(
     (settings.quality || 'custom') === patch.quality &&
     settings.selected_model_id === patch.selected_model_id &&
     settings.output_scale === patch.output_scale &&
+    !settings.target_size &&
     sameFixStages(settings.fix_stages, patch.fix_stages ?? [])
   );
 }
@@ -106,7 +108,11 @@ function workflowStages(
   snapshot: AppSnapshot,
   settings: UiSettings,
 ): { stages: PlanStage[]; ui: UiSettings } {
-  const ui = { ...settings, ...workflowSettings(workflow, snapshot, settings) } as UiSettings;
+  const ui = {
+    ...settings,
+    ...workflowSettings(workflow, snapshot, settings),
+    step_stages: [],
+  } as UiSettings;
   const stages = resolvePlan(snapshot, ui, { usingTemporalVideo: false });
   return { stages, ui };
 }

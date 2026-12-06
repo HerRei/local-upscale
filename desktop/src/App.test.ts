@@ -19086,6 +19086,32 @@ describe('Custom size', () => {
       'Custom asks for an exact size: a long edge, a width or a height in pixels, or a print size at a PPI.',
     );
   });
+
+  it('saves a recipe with its target size and matches right away', async () => {
+    const snapshot = photoSnapshot();
+    const print = { kind: 'print' as const, width: 20, height: 30, unit: 'cm' as const, ppi: 300 };
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.target_size = print;
+    const user = await mountWith(snapshot);
+    api.saveRecipe.mockImplementationOnce(async (recipe: Recipe) => {
+      api.refreshSnapshot.mockResolvedValue({
+        ...structuredClone(snapshot),
+        recipes: [recipe],
+      });
+    });
+    await user.click(screen.getByRole('button', { name: 'Recipes' }));
+    await user.click(screen.getByRole('button', { name: 'Save current as recipe…' }));
+    await user.type(screen.getByRole('textbox', { name: 'Recipe name' }), 'Print 20x30');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.saveRecipe).toHaveBeenCalledTimes(1));
+    const saved = api.saveRecipe.mock.calls[0][0] as Recipe;
+    expect(saved.target_size).toEqual(print);
+    if (!screen.queryByRole('group', { name: 'Recipes' })) {
+      await user.click(screen.getByRole('button', { name: 'Recipes' }));
+    }
+    const row = await screen.findByRole('button', { name: /^Print 20x30/ });
+    expect(row.getAttribute('aria-pressed')).toBe('true');
+  });
 });
 
 describe('Format limits', () => {

@@ -343,6 +343,21 @@ describe('Format limits', () => {
     renderSheet({ task: 'video' }, base, { selectedMedia: photo(6000, 4000) });
     expect(screen.queryByLabelText('Format')).toBeNull();
   });
+
+  it('disables WebP when a height target makes a wide photo exceed 16383 px', () => {
+    renderSheet(
+      {
+        task: 'upscale',
+        output_scale: 4,
+        output_format: 'png',
+        target_size: { kind: 'height', pixels: 10_000 },
+      },
+      base,
+      { selectedMedia: photo(3000, 1500) },
+    );
+    expect(option('webp').disabled).toBe(true);
+    expect(option('webp').textContent).toBe('WebP · up to 16383 px');
+  });
 });
 
 describe('MOV video output', () => {
@@ -906,6 +921,23 @@ describe('HDR colour output and audio cleanup', () => {
     renderSheet({ task: 'video', video_clean_audio: true }, mac);
     expect(screen.queryByText(/Clean up audio/i)).toBeNull();
     expect(document.getElementById('audio-model')).toBeNull();
+  });
+
+  it('labels Automatic as AV1 on macOS when SDR to HDR is enabled on an SDR MP4', () => {
+    renderSheet(
+      {
+        task: 'video',
+        video_container: 'mp4',
+        video_codec: 'auto',
+        video_hdr_mode: 'tone_map',
+        step_stages: [{ step: 'sdr_to_hdr', params: { format: 'pq', strength: 0.5 } }],
+      },
+      mac,
+      { features: ['video_sdr_to_hdr'] },
+    );
+    const select = screen.getByLabelText('Video format') as HTMLSelectElement;
+    const auto = Array.from(select.options).find((entry) => entry.value === 'auto')!;
+    expect(auto.textContent).toBe('Automatic · AV1');
   });
 });
 

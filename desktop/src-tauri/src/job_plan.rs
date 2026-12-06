@@ -196,6 +196,17 @@ pub fn fits_fix(model: &CatalogModel, fix: &str) -> bool {
         && fixes_of(model).iter().any(|entry| entry == fix)
 }
 
+/// Whether `output_scale` asks for more than `max_scale` (a photo `target_size` resizes any upscaler's output).
+pub fn exceeds_model_scale(
+    task: &str,
+    restoring: bool,
+    has_target_size: bool,
+    output_scale: u32,
+    max_scale: u32,
+) -> bool {
+    !restoring && !(task == "upscale" && has_target_size) && output_scale > max_scale
+}
+
 pub fn remembered_fix_model<'a>(
     catalog: &'a CatalogManifest,
     fix: &str,

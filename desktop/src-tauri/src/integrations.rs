@@ -55,7 +55,7 @@ fn base_dirs() -> AppResult<BaseDirs> {
 }
 
 fn integration_executable() -> AppResult<PathBuf> {
-    let current = fs::canonicalize(env::current_exe()?)?;
+    let current = crate::portable_copy::plain_path(fs::canonicalize(env::current_exe()?)?);
     #[cfg(target_os = "linux")]
     {
         Ok(resolve_linux_executable(
@@ -648,6 +648,8 @@ struct RegistryEntry {
 
 #[cfg(any(target_os = "windows", test))]
 fn windows_registry_entries(executable: &Path, picker: &Path) -> Vec<RegistryEntry> {
+    let executable = crate::portable_copy::plain_path_on(true, executable.to_path_buf());
+    let picker = crate::portable_copy::plain_path_on(true, picker.to_path_buf());
     let executable = executable.to_string_lossy();
     let picker = picker.to_string_lossy();
     let command_root =
@@ -766,6 +768,7 @@ fn registry_add(key: &str, name: Option<&str>, value: &str) -> AppResult<()> {
 
 #[cfg(any(target_os = "windows", test))]
 fn windows_recipe_picker(executable: &Path) -> String {
+    let executable = crate::portable_copy::plain_path_on(true, executable.to_path_buf());
     let executable = executable.to_string_lossy().replace('\'', "''");
     format!(
         r#"Add-Type -AssemblyName System.Windows.Forms
@@ -994,5 +997,26 @@ mod tests {
         assert!(!should_offer_linux_menu(true, false, false, false));
         assert!(!should_offer_linux_menu(true, true, true, false));
         assert!(!should_offer_linux_menu(true, true, false, true));
+    }
+
+    #[test]
+    fn windows_integrations_strip_verbatim_drive_prefix_from_executable_and_picker() {
+        let verbatim_exe = Path::new(r"\\?\C:\Program Files\LocalSR\localsr-next.exe");
+        let verbatim_picker = Path::new(r"\\?\C:\Users\Alice\AppData\Local\LocalSR\recipe_picker.ps1");
+        let registry = windows_registry_entries(verbatim_exe, verbatim_picker);
+        for entry in &registry {
+            assert!(
+                !entry.value.contains(r"\\?\"),
+                "registry entry leaked verbatim prefix: {} = {}",
+                entry.key,
+                entry.value
+            );
+        }
+        let picker = windows_recipe_picker(verbatim_exe);
+        assert!(
+            picker.contains(r"Start-Process -FilePath 'C:\Program Files\LocalSR\localsr-next.exe'"),
+            "{picker}"
+        );
+        assert!(!picker.contains(r"\\?\"), "{picker}");
     }
 }

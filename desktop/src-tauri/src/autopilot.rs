@@ -783,8 +783,9 @@ pub(crate) fn settings_revision(settings: &UiSettings) -> String {
     hex(read.to_string().as_bytes())[..16].to_owned()
 }
 
-/// Same size runs no upscaler: the Restore task, or Upscale at 1x.
-fn size_of(settings: &UiSettings) -> u32 {
+/// Same size runs no upscaler: the Restore task, Upscale at 1x, or a target size that only
+/// resizes this photo (`resample_only`).
+fn size_of(settings: &UiSettings, media: &MediaItem) -> u32 {
     if settings.task == "video" {
         if settings.video_task == "denoise" {
             1
@@ -793,6 +794,13 @@ fn size_of(settings: &UiSettings) -> u32 {
         }
     } else if settings.task == "denoise" {
         1
+    } else if let Some(target) = &settings.target_size {
+        if media.width > 0 && media.height > 0 {
+            if let Ok(plan) = target.to_box().and_then(|b| b.plan(media.width, media.height)) {
+                return plan.model_scale;
+            }
+        }
+        settings.output_scale
     } else {
         settings.output_scale
     }
@@ -1258,7 +1266,7 @@ fn decide_full_recipe(inputs: &Inputs, findings: &[AutopilotFinding], quality: &
     }
 
     // 2. Target Size (`1` Same, `2` 2x, `4` 4x) & Upscaler.
-    let current_scale = size_of(settings);
+    let current_scale = size_of(settings, media);
     let mut target_scale = current_scale;
     if settings.target_size.is_none() {
         if let Some(uf) = find("upscale").filter(|f| f.sure) {
@@ -1762,7 +1770,7 @@ fn decide(
     if confident.is_empty() {
         return Decision::nothing("none", reason("no_confident_finding", &[]));
     }
-    let size = size_of(settings);
+    let size = size_of(settings, inputs.selected[0]);
     if !table.sizes.contains(&size) {
         return Decision::nothing("none", reason("size", &[("scale", json!(size))]));
     }
@@ -2225,8 +2233,12 @@ fn apply_step_item(
 ) -> Option<StepStageSelection> {
     if let Some(existing) = stages.iter_mut().find(|s| s.step == item.step) {
         let before = existing.clone();
-        existing.model_id.clone_from(&item.model_id);
-        existing.params.clone_from(&item.params);
+        if item.model_id.is_some() {
+            existing.model_id.clone_from(&item.model_id);
+        }
+        if existing.params.is_none() && item.params.is_some() {
+            existing.params.clone_from(&item.params);
+        }
         return Some(before);
     }
     let reg = crate::steps::registry();
@@ -2296,9 +2308,15 @@ fn write_change(
     let mut applied_steps = Vec::new();
     for step_item in &change.steps {
         let before = apply_step_item(&mut settings.step_stages, step_item);
+        let written = settings
+            .step_stages
+            .iter()
+            .find(|s| s.step == step_item.step)
+            .cloned()
+            .unwrap_or_else(|| step_item.clone());
         applied_steps.push(AppliedStep {
             step: step_item.step.clone(),
-            written: step_item.clone(),
+            written,
             previous: before,
         });
     }
@@ -2571,9 +2589,16 @@ pub(crate) fn apply_alternative(
     }
     if let Some(scale) = change.output_scale {
         input.output_scale = scale;
-        input.task = if scale == 1 { "denoise" } else { "upscale" }.into();
+        if input.task == "video" {
+            input.video_task = if scale == 1 { "denoise" } else { "upscale" }.into();
+        } else {
+            input.target_size = None;
+            input.task = if scale == 1 { "denoise" } else { "upscale" }.into();
+        }
     }
-    if input.task == "denoise" {
+    let at_same =
+        input.task == "denoise" || (input.task == "video" && input.video_task == "denoise");
+    if at_same {
         input.model_id = last_fix_model(&input.fix_stages);
     } else if let Some(up_id) = &change.upscaler_model_id {
         input.model_id.clone_from(up_id);

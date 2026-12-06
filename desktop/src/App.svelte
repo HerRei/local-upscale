@@ -6849,6 +6849,9 @@
       ...(settings.task === 'video' ? { video_task: videoTask } : {}),
       model_id: settings.selected_model_id,
       output_scale: restoring ? 1 : settings.output_scale,
+      ...(settings.task === 'upscale' && !restoring && settings.target_size
+        ? { target_size: settings.target_size }
+        : {}),
       tile_size: settings.tile_size,
       halo: settings.halo,
       precision: settings.precision,
