@@ -126,6 +126,7 @@
   export let moreOpen = false;
   /** The video is written in 10-bit: De-flicker and Colour work on 8-bit pictures and are off. */
   export let highDepth = false;
+  export let highDepthReason = 'Not available with 10-bit output.';
   /** A model chosen in a row's list for this job (a pick, nothing saved). */
   export let pickFixModel: EnhancePanelActions['pickFixModel'] = () => {};
   /** The model Quick or Best uses for a fix here, with the saved pins. */
@@ -411,7 +412,7 @@
       }
       return row.title;
     }
-    if (lockedByDepth(row, ticked)) return 'Not available with 10-bit output.';
+    if (lockedByDepth(row, ticked)) return highDepthReason;
     if (row.id === DEREFLECT_STEP) {
       if (!reflectionFits) {
         return `Not available on ${reflectionNeed.where}: Reflections needs ${reflectionNeed.need}.`;

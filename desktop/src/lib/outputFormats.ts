@@ -315,6 +315,34 @@ function turnOffReason(blocks: readonly string[]): string {
   return `Turn off ${list} first: ${plural ? 'they work' : 'it works'} on 8-bit pictures.`;
 }
 
+/** Whether the selected video output is a 16-bit image sequence (PNG16 or TIFF16). */
+function isSequenceOutput(
+  settings: Pick<UiSettings, 'video_container' | 'video_codec'>,
+): boolean {
+  return (
+    settings.video_container === 'sequence' ||
+    settings.video_codec === 'png16' ||
+    settings.video_codec === 'tiff16'
+  );
+}
+
+/** Short reason why a high-bit-depth output cannot run while 8-bit options are active, or null. */
+export function highDepthBlockReason(
+  settings: Pick<UiSettings, 'deflicker' | 'video_interpolation' | 'fix_stages'>,
+): string | null {
+  const blocks = highDepthBlocks(settings);
+  return blocks.length > 0 ? turnOffReason(blocks) : null;
+}
+
+/** Short reason shown on 8-bit controls locked by the selected high-bit-depth output. */
+export function highDepthLockReason(
+  settings: Pick<UiSettings, 'video_container' | 'video_codec'>,
+): string {
+  return isSequenceOutput(settings)
+    ? 'Not available with 16-bit image sequence.'
+    : 'Not available with 10-bit output.';
+}
+
 /**
  * The Bit depth row of the Output sheet: whether it is offered, which segment is pressed and
  * which cannot be, with the reason (docs/design/gui-wave2.md, Bit depth states).
@@ -381,14 +409,14 @@ export function bitDepthState(settings: UiSettings, context: BitDepthContext): B
 
 /**
  * The output is high-bit-depth, so De-flicker, Colour and added frames are off: a shown 10-bit
- * row at 10, or ProRes 422 HQ. A stored 10-bit that the row does not show is no lock, as
- * nothing could unlock it.
+ * row at 10, ProRes 422 HQ, or a 16-bit image sequence. A stored 10-bit that the row does not
+ * show is no lock, as nothing could unlock it.
  */
 export function highDepthLock(settings: UiSettings, context: BitDepthContext): boolean {
   if (settings.task !== 'video' || context.usingTemporalVideo || context.preservingHdr) {
     return false;
   }
-  if (settings.video_codec === 'prores_hq') return true;
+  if (settings.video_codec === 'prores_hq' || isSequenceOutput(settings)) return true;
   const state = bitDepthState(settings, context);
   return state.shown && state.value === 10;
 }

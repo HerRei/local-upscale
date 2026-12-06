@@ -365,6 +365,20 @@ describe('FixList', () => {
         (screen.getByRole('checkbox', { name: 'De-flicker' }) as HTMLInputElement).disabled,
       ).toBe(false);
     });
+
+    it('uses the provided high-depth reason for 16-bit image sequences', () => {
+      const sequenceReason = 'Not available with 16-bit image sequence.';
+      render(FixList, {
+        ...props('video', { task: 'video' }, []),
+        highDepth: true,
+        highDepthReason: sequenceReason,
+      });
+      for (const name of ['De-flicker', 'Colour']) {
+        const box = screen.getByRole('checkbox', { name }) as HTMLInputElement;
+        expect(box.disabled, name).toBe(true);
+        expect(box.closest('.fix-row')?.getAttribute('title'), name).toBe(sequenceReason);
+      }
+    });
   });
 
   describe('Remove objects', () => {

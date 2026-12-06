@@ -13,6 +13,7 @@
     colourOutputValue,
     hdrPatch,
     hdrStrength,
+    highDepthBlockReason,
     sdrOnlyFormat,
     sdrToHdrOffered,
     containerChoices,
@@ -78,6 +79,7 @@
     settings.video_container !== 'sequence' && codec !== 'prores' && codec !== 'prores_hq';
   $: sourceHdr = Boolean(selectedMedia?.hdr_format);
   $: bitDepth = bitDepthState(settings, { features, usingTemporalVideo, preservingHdr, sourceHdr });
+  $: depthBlock = !usingTemporalVideo && !preservingHdr ? highDepthBlockReason(settings) : null;
   $: av1GrainOffered = av1FilmGrainOffered(settings, {
     capabilities,
     features,
@@ -219,9 +221,14 @@
         value={settings.video_container}
         on:change={(event) =>
           chooseContainer(event.currentTarget.value as UiSettings['video_container'])}
-        >{#each containers as choice}{@const sdrOnly = hdrOn && choice.value === 'sequence'}<option
+        >{#each containers as choice}{@const sdrOnly =
+            (hdrOn || preservingHdr) && choice.value === 'sequence'}{@const depthBlocked =
+            choice.value === 'sequence' &&
+            settings.video_container !== 'sequence' &&
+            Boolean(depthBlock)}<option
             value={choice.value}
-            disabled={(choice.value === 'mp4' && codec === 'ffv1') || sdrOnly}
+            title={depthBlocked ? (depthBlock ?? undefined) : undefined}
+            disabled={(choice.value === 'mp4' && codec === 'ffv1') || sdrOnly || depthBlocked}
             >{choice.label}{sdrOnly ? sdrOnlyNote : ''}</option
           >{/each}</select
       >
@@ -237,9 +244,11 @@
         {disabled}
         value={codec}
         on:change={(event) => chooseCodec(event.currentTarget.value as VideoCodec)}
-        >{#each codecs as value}{@const sdrOnly = hdrOn && sdrOnlyFormat(value, undefined)}<option
+        >{#each codecs as value}{@const sdrOnly = hdrOn && sdrOnlyFormat(value, undefined)}{@const depthBlocked =
+            value === 'prores_hq' && codec !== 'prores_hq' && Boolean(depthBlock)}<option
             {value}
-            disabled={sdrOnly}>{codecLabel(value)}{sdrOnly ? sdrOnlyNote : ''}</option
+            title={depthBlocked ? (depthBlock ?? undefined) : undefined}
+            disabled={sdrOnly || depthBlocked}>{codecLabel(value)}{sdrOnly ? sdrOnlyNote : ''}</option
           >{/each}</select
       >
     </div>
