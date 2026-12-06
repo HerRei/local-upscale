@@ -189,16 +189,39 @@ pub fn request_model(request: &Value) -> (String, String) {
             .file_stem()
             .and_then(|name| name.to_str())
             .filter(|name| !name.is_empty())
+            .map(str::to_owned)
             .unwrap_or_else(|| {
+                let is_video = request["type"].as_str() == Some("video_job_request");
+                if !is_video {
+                    let steps = crate::steps::registry();
+                    let names: Vec<&str> = stages
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|stage| {
+                            stage["step"]
+                                .as_str()
+                                .and_then(|step_id| steps.step(step_id))
+                                .or_else(|| {
+                                    stage["kind"].as_str().and_then(|kind| {
+                                        steps.step_for_stage(kind, stage["fix"].as_str())
+                                    })
+                                })
+                                .map(|step| step.label.as_str())
+                                .filter(|label| !label.is_empty())
+                        })
+                        .collect();
+                    if !names.is_empty() {
+                        return names.join(" + ");
+                    }
+                }
                 if data["deflicker"].as_bool() == Some(true) {
-                    "De-flicker"
-                } else if data["output_scale"].as_u64() == Some(1) {
-                    "Video"
+                    "De-flicker".into()
+                } else if is_video && data["output_scale"].as_u64() == Some(1) {
+                    "Video".into()
                 } else {
-                    "Unknown model"
+                    "Unknown model".into()
                 }
             })
-            .to_owned()
     } else {
         id.clone()
     };
@@ -899,5 +922,70 @@ mod tests {
             .unwrap();
         assert!(!complete.partial);
         assert_eq!(complete.kept_seconds, 0.0);
+    }
+
+    #[test]
+    fn non_model_photo_steps_use_step_labels_while_videos_keep_video_labels() {
+        let directory = tempfile::tempdir().unwrap();
+        let catalog =
+            crate::catalog::load_catalog(&crate::paths::AppPaths::under(directory.path())).unwrap();
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let summary_label = |request: serde_json::Value| {
+            let mut summary = db
+                .query_row(
+                    "SELECT 'job', 1, 'completed', '/out/p.png', '', 1.0, ?1, '', NULL, NULL",
+                    [request.to_string()],
+                    super::summary_from_row,
+                )
+                .unwrap();
+            super::label_summary(&catalog, &mut summary);
+            summary.model_label
+        };
+
+        let grain = json!({
+            "type": "job_request",
+            "data": {
+                "output_scale": 1,
+                "stages": [{"kind": "grain", "step": "grain"}]
+            }
+        });
+        assert_eq!(super::request_model(&grain), (String::new(), "Film grain".into()));
+        assert_eq!(summary_label(grain), "Film grain");
+
+        let dehalo_sharpen = json!({
+            "type": "job_request",
+            "data": {
+                "output_scale": 1,
+                "stages": [
+                    {"kind": "dehalo", "step": "dehalo"},
+                    {"kind": "sharpen", "step": "sharpen"}
+                ]
+            }
+        });
+        assert_eq!(
+            super::request_model(&dehalo_sharpen),
+            (String::new(), "Dehalo + Natural sharpen".into())
+        );
+        assert_eq!(summary_label(dehalo_sharpen), "Dehalo + Natural sharpen");
+
+        let video_steps = json!({
+            "type": "video_job_request",
+            "data": {
+                "output_scale": 1,
+                "stages": [{"kind": "grain", "step": "grain"}]
+            }
+        });
+        assert_eq!(
+            super::request_model(&video_steps),
+            (String::new(), "Video".into())
+        );
+        let video_deflicker = json!({
+            "type": "video_job_request",
+            "data": {"output_scale": 1, "deflicker": true}
+        });
+        assert_eq!(
+            super::request_model(&video_deflicker),
+            (String::new(), "De-flicker".into())
+        );
     }
 }

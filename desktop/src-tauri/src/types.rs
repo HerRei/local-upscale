@@ -1270,6 +1270,9 @@ pub struct RuntimeStatus {
     /// How long a cancelled job may take to stop before the engine is restarted.
     #[serde(default)]
     pub cancel_grace_seconds: u64,
+    /// Queued jobs left from before LocalSR closed that this start-up continues.
+    #[serde(default)]
+    pub resumed_queued_jobs: u32,
     #[serde(default)]
     pub queue_paused: bool,
     #[serde(default)]
@@ -1581,6 +1584,7 @@ impl Default for RuntimeStatus {
             hardware_note: String::new(),
             engine_retry: false,
             cancel_grace_seconds: 0,
+            resumed_queued_jobs: 0,
             queue_paused: false,
             frames_processed: 0,
             total_frames: 0,

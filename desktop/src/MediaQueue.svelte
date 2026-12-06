@@ -1,6 +1,12 @@
 <script lang="ts">
   import { tabFromKey } from './lib/keyboard';
-  import { CANNOT_REMOVE, EMPTY_QUEUE_ROW, followAllowed, queueRowStates } from './lib/rowRun';
+  import {
+    CANNOT_REMOVE,
+    EMPTY_QUEUE_ROW,
+    followAllowed,
+    interruptedReason,
+    queueRowStates,
+  } from './lib/rowRun';
   import { tick } from 'svelte';
   import FileName from './FileName.svelte';
   import OutputsList from './OutputsList.svelte';
@@ -8,9 +14,12 @@
   import type { ComparePick } from './lib/types';
   import { formatDuration } from './lib/format';
   import type { StepNameSettings } from './lib/jobSteps';
+  import { needThumbnail } from './lib/needThumbnail';
   import type { JobRecord, JobStep, MediaItem } from './lib/types';
 
   export let groups: OutputGroup[];
+  export let thumbnailsActive = false;
+  export let requestThumbnail: ((media: MediaItem) => void) | undefined = undefined;
   export let picks: ComparePick[];
   export let togglePick: (pick: ComparePick) => void;
   export let clearPicks: () => void;
@@ -151,6 +160,8 @@
   {#if tab === 'outputs'}
     <OutputsList
       {groups}
+      {thumbnailsActive}
+      {requestThumbnail}
       {picks}
       {togglePick}
       {clearPicks}
@@ -211,13 +222,21 @@
             aria-current={media.selected ? 'true' : undefined}
             on:click={() => selectQueueMedia(media.id)}
           >
-            <div class="thumb">
+            <div
+              class="thumb"
+              use:needThumbnail={{
+                media,
+                active: thumbnailsActive,
+                request: requestThumbnail,
+              }}
+            >
               {#if media.preview_data_url}<img
                   src={media.preview_data_url}
                   alt=""
                   decoding="async"
                   width="44"
                   height="44"
+                  on:error={() => requestThumbnail?.(media)}
                 />{:else}<span>{media.kind === 'video' ? 'VID' : 'IMG'}</span>{/if}
               {#if media.kind === 'video'}<b>▶</b>{/if}
             </div>
@@ -236,6 +255,9 @@
               {#if !inflightMediaIds.has(media.id) && state.failed}<small
                   class="queue-state failed"
                   title={state.failed.error}>Could not finish</small
+                >{:else if !inflightMediaIds.has(media.id) && state.interrupted}<small
+                  class="queue-state"
+                  title={interruptedReason(state.interrupted.error)}>Interrupted</small
                 >{/if}
               {#if run.text}<small class="queue-state" title={run.title || undefined}
                   >{run.text}</small

@@ -215,7 +215,7 @@ const api = vi.hoisted(() => ({
     async (_mediaId: string, _keepPartial?: boolean): Promise<void> => undefined,
   ),
   refreshCapabilities: vi.fn(async () => undefined),
-  probePath: vi.fn(async () => undefined),
+  probePath: vi.fn(async (_path: string): Promise<void> => undefined),
   detectExternalFFmpeg: vi.fn(async (): Promise<string[]> => []),
   chooseExternalFFmpeg: vi.fn(async (): Promise<string | null> => null),
   openFfmpegDownloadPage: vi.fn(async () => undefined),
@@ -4240,6 +4240,42 @@ describe('LocalSR desktop interface', () => {
       expect(primary.getAttribute('title')).toBe(
         '2 image items can be queued with this setup; select the other media type to configure it separately.',
       );
+    });
+
+    it('skips unreadable files in the batch count and run, and states visibly how many are skipped', async () => {
+      const broken = (id: string, selected = false): MediaItem => ({
+        ...image(id, selected),
+        probe_status: 'failed',
+        error: 'Truncated file.',
+        width: 0,
+        height: 0,
+      });
+      const snapshot = readySnapshot([
+        broken('broken-a', true),
+        image('first'),
+        image('second'),
+        broken('broken-b'),
+      ]);
+      snapshot.settings.task = 'upscale';
+      const user = await mountWith(snapshot);
+
+      const one = screen.getByRole('button', { name: 'Only this one' }) as HTMLButtonElement;
+      expect(one.disabled).toBe(true);
+      const all = screen.getByRole('button', { name: 'Upscale all 2' }) as HTMLButtonElement;
+      expect(all.disabled).toBe(false);
+      expect(screen.getByText("2 files can't be read and are skipped.")).toBeTruthy();
+
+      await user.click(all);
+      await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+      expect(api.startJobs).toHaveBeenCalledWith(
+        expect.objectContaining({ media_ids: ['first', 'second'], batch_mode: true }),
+      );
+
+      cleanup();
+      const singleSkip = readySnapshot([image('first', true), image('second'), broken('broken-a')]);
+      singleSkip.settings.task = 'upscale';
+      await mountWith(singleSkip);
+      expect(screen.getByText("1 file can't be read and is skipped.")).toBeTruthy();
     });
 
     it('gives one primary button with the explanation when only one item can run', async () => {
@@ -11066,6 +11102,79 @@ describe('Clearing the model cache', () => {
     await user.click(within(again).getByRole('button', { name: 'Clear cache' }));
     await waitFor(() => expect(api.clearCache).toHaveBeenCalledTimes(1));
   });
+
+  it('rebuilds thumbnails for inputs and outputs on demand after Clear cache', async () => {
+    const state = readySnapshot([image('first', true), video('second', false)]);
+    api.listAllMediaResults.mockResolvedValue([
+      historyOf('first', [row('job-1')]),
+      historyOf('second', [
+        row('job-2', { kind: 'video', output_path: '/out/job-2.mp4', output_name: 'job-2.mp4' }),
+      ]),
+    ]);
+    api.getCacheSize.mockResolvedValue(12 * 1024 * 1024);
+    const user = await mountWith(state);
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+    const listener = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
+
+    api.clearCache.mockImplementationOnce(async () => {
+      for (const item of state.media) item.preview_data_url = '';
+      return 0;
+    });
+    api.probePath.mockImplementation(async (path: string) => {
+      const item = state.media.find((entry) => entry.path === path);
+      if (!item) return;
+      item.preview_data_url = `data:image/jpeg;base64,rebuilt-${item.id}`;
+      listener({
+        type: 'media_info',
+        data: {
+          media_path: path,
+          media_kind: item.kind,
+          width: item.width,
+          height: item.height,
+          frame_count: item.frame_count,
+          fps: item.fps,
+          duration_seconds: item.duration_seconds,
+          preview_url: item.preview_data_url,
+        },
+      });
+    });
+
+    await chooseMenuItem('app.settings');
+    const settings = await screen.findByRole('dialog', { name: 'Settings' });
+    await user.click(within(settings).getByRole('tab', { name: 'Storage' }));
+    await user.click(await within(settings).findByRole('button', { name: 'Clear cache' }));
+    const confirm = await screen.findByRole('dialog', { name: 'Clear the model cache?' });
+    await user.click(within(confirm).getByRole('button', { name: 'Clear cache' }));
+    await waitFor(() => expect(api.clearCache).toHaveBeenCalledTimes(1));
+
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull());
+
+    await waitFor(() => {
+      expect(api.probePath).toHaveBeenCalledWith('/private/first.png');
+      expect(api.probePath).toHaveBeenCalledWith('/private/second.mp4');
+    });
+
+    const mediaPane = document.querySelector('aside.media-pane') as HTMLElement;
+    await waitFor(() => {
+      const imgs = [...mediaPane.querySelectorAll<HTMLImageElement>('.thumb img')];
+      expect(imgs.map((el) => el.getAttribute('src'))).toEqual([
+        'data:image/jpeg;base64,rebuilt-first',
+        'data:image/jpeg;base64,rebuilt-second',
+      ]);
+    });
+
+    await user.click(within(mediaPane).getByRole('tab', { name: /Outputs/i }));
+    await waitFor(() => {
+      const imgs = [...mediaPane.querySelectorAll<HTMLImageElement>('.thumb img')];
+      expect(imgs.some((el) => el.getAttribute('src') === 'data:image/jpeg;base64,rebuilt-first')).toBe(
+        true,
+      );
+      expect(imgs.some((el) => el.getAttribute('src') === 'data:image/jpeg;base64,rebuilt-second')).toBe(
+        true,
+      );
+    });
+  });
 });
 
 describe('Stopping a running job', () => {
@@ -13439,6 +13548,73 @@ describe('Download status bar, Start, and failures', () => {
     await user.click(cancelBtn);
     await waitFor(() => expect(api.cancelDownload).toHaveBeenCalledWith('localsr_quick_x4_v1'));
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('disarms Upscale when downloaded when that download is cancelled from the model library', async () => {
+    const state = readySnapshot([image('photo', true)]);
+    state.settings.task = 'upscale';
+    state.settings.quality = 'quick';
+    state.settings.selected_model_id = 'localsr_quick_x4_v1';
+    state.catalog.models.find((m) => m.model_id === 'localsr_quick_x4_v1')!.installed = false;
+    state.runtime.downloads = [
+      {
+        model_id: 'localsr_quick_x4_v1',
+        status: 'downloading',
+        progress: 20,
+        downloaded_bytes: 5_000_000,
+        total_bytes: 25_000_000,
+      },
+    ];
+    const user = await mountWith(state);
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+    const listener = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
+
+    const armBtn = screen.getByRole('button', { name: 'Upscale when downloaded' });
+    await user.click(armBtn);
+    expect(screen.getByRole('button', { name: 'Starts when downloaded' })).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: 'Choose others…' }));
+    const library = await screen.findByRole('dialog', { name: 'Model library' });
+    api.cancelDownload.mockImplementationOnce(async () => {
+      state.runtime.downloads = [];
+      listener({
+        type: 'download-cancelled',
+        data: { model_id: 'localsr_quick_x4_v1', downloaded_bytes: 5_000_000, total_bytes: 25_000_000 },
+      });
+    });
+    await user.click(within(library).getByRole('button', { name: /Cancel .* download/i }));
+    await waitFor(() => expect(api.cancelDownload).toHaveBeenCalledWith('localsr_quick_x4_v1'));
+
+    // If the user starts that download again or installs it later, it must NOT still be armed.
+    state.runtime.downloads = [
+      {
+        model_id: 'localsr_quick_x4_v1',
+        status: 'downloading',
+        progress: 5,
+        downloaded_bytes: 1_000_000,
+        total_bytes: 25_000_000,
+      },
+    ];
+    listener({
+      type: 'download-started',
+      data: { model_id: 'localsr_quick_x4_v1', total_bytes: 25_000_000 },
+    });
+    const footer = document.querySelector('footer.status-bar') as HTMLElement;
+    await waitFor(() =>
+      expect(
+        within(footer).getByRole('button', { name: 'Upscale when downloaded' }),
+      ).toBeTruthy(),
+    );
+
+    const refreshesBefore = api.refreshSnapshot.mock.calls.length;
+    state.catalog.models.find((m) => m.model_id === 'localsr_quick_x4_v1')!.installed = true;
+    state.runtime.downloads = [];
+    listener({ type: 'download-completed', data: { model_id: 'localsr_quick_x4_v1' } });
+    await waitFor(() =>
+      expect(api.refreshSnapshot.mock.calls.length).toBeGreaterThan(refreshesBefore),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(api.startJobs).not.toHaveBeenCalled();
   });
 
   it('keeps the job title and adds an extra line without Cancel download when a job runs during a download', async () => {
@@ -20238,5 +20414,262 @@ describe('Text lines and sensitivity', () => {
       expect(document.querySelector('.preset-meta-copy')?.textContent).toContain('1 custom');
       expect(screen.getByRole('button', { name: 'Reset custom models to preset' })).toBeTruthy();
     });
+  });
+
+  it('ties the finished or failed status line to the selected file and stays neutral on another or unreadable file', async () => {
+    const first = image('first', true);
+    const second = image('second');
+    const fresh = image('fresh');
+    const broken: MediaItem = {
+      ...image('broken'),
+      probe_status: 'failed',
+      error: 'Truncated PNG.',
+      width: 0,
+      height: 0,
+    };
+    const state = readySnapshot([first, second, fresh, broken]);
+    state.settings.task = 'upscale';
+    state.settings.batch_mode = false;
+
+    const selectMedia = (selectedId: string) => {
+      state.media = state.media.map((item) => ({ ...item, selected: item.id === selectedId }));
+    };
+    const user = await mountWith(state);
+    api.selectMedia.mockImplementation(async (id: string) => {
+      selectMedia(id);
+    });
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+    api.listMediaResults.mockImplementation(async (mediaId: string) => ({
+      media_id: mediaId,
+      results:
+        mediaId === 'first' && state.jobs.some((j) => j.id === 'job-1' && j.status === 'completed')
+          ? [
+              {
+                job_id: 'job-1',
+                completed_at: 10,
+                status: 'completed',
+                kind: 'upscale',
+                output_path: '/out/first.png',
+                output_name: 'first.png',
+                size_bytes: 1024,
+                available: true,
+                model_id: 'localsr_best_x4_v1',
+                model_label: 'LocalSR Photo M',
+                output_duration_seconds: 0,
+                output_fps: 0,
+                scale: 4,
+                prompt: '',
+                max_dimension: 0,
+                stages: [],
+                notes: '',
+                elapsed_seconds: 1,
+                device: 'mps',
+                neural_engine: false,
+                ui: null,
+              },
+            ]
+          : [],
+      total_count: mediaId === 'first' ? 1 : 0,
+      completed_count: mediaId === 'first' ? 1 : 0,
+      available_count: mediaId === 'first' ? 1 : 0,
+      default_result_id:
+        mediaId === 'first' && state.jobs.some((j) => j.id === 'job-1' && j.status === 'completed')
+          ? 'job-1'
+          : null,
+      next_before: null,
+    }));
+    const listener = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
+
+    listener({
+      type: 'job_started',
+      data: { job_id: 'job-1', media_id: 'first', media_kind: 'image' },
+    });
+    state.jobs = [
+      {
+        id: 'job-1',
+        media_id: 'first',
+        media_name: 'first.png',
+        media_kind: 'image',
+        status: 'completed',
+        progress: 100,
+        output_path: '/out/first.png',
+        error: '',
+        created_at: 10,
+      },
+    ];
+    state.runtime.status_title = 'Complete';
+    state.runtime.status_detail = 'The output was written successfully.';
+    state.runtime.last_output_path = '/out/first.png';
+    listener({
+      type: 'job_completed',
+      data: { job_id: 'job-1', media_id: 'first', output_path: '/out/first.png' },
+    });
+
+    await waitFor(() => {
+      expect(document.querySelector('.status-copy strong')?.textContent).toBe('Complete');
+      expect(document.querySelector('.status-detail')?.textContent).toBe(
+        'The output was written successfully.',
+      );
+    });
+
+    await user.click(screen.getAllByRole('button', { name: /broken\.png/i })[0]);
+    await waitFor(() =>
+      expect(document.querySelector('.preview-header')?.textContent).toContain('broken.png'),
+    );
+    expect(document.querySelector('.status-copy strong')?.textContent).toBe('Ready');
+    expect(document.querySelector('.status-detail')?.textContent).toBe(
+      'The isolated inference engine is ready.',
+    );
+
+    await user.click(screen.getAllByRole('button', { name: /second\.png/i })[0]);
+    await waitFor(() =>
+      expect(document.querySelector('.preview-header')?.textContent).toContain('second.png'),
+    );
+    listener({
+      type: 'job_started',
+      data: { job_id: 'job-2', media_id: 'second', media_kind: 'image' },
+    });
+    state.jobs = [
+      {
+        id: 'job-2',
+        media_id: 'second',
+        media_name: 'second.png',
+        media_kind: 'image',
+        status: 'failed',
+        progress: 0,
+        output_path: '',
+        error: 'Out of GPU memory.',
+        created_at: 20,
+      },
+      ...state.jobs,
+    ];
+    state.runtime.status_title = 'Could not finish';
+    state.runtime.status_detail = 'Out of GPU memory.';
+    listener({
+      type: 'job_failed',
+      data: { job_id: 'job-2', error_message: 'Out of GPU memory.' },
+    });
+
+    await waitFor(() => {
+      expect(document.querySelector('.status-copy strong')?.textContent).toBe('Could not finish');
+      expect(document.querySelector('.status-detail')?.textContent).toBe('Out of GPU memory.');
+    });
+
+    await user.click(screen.getAllByRole('button', { name: /broken\.png/i })[0]);
+    await waitFor(() =>
+      expect(document.querySelector('.preview-header')?.textContent).toContain('broken.png'),
+    );
+    expect(document.querySelector('.status-copy strong')?.textContent).toBe('Ready');
+    expect(document.querySelector('.status-detail')?.textContent).toBe(
+      'The isolated inference engine is ready.',
+    );
+
+    await user.click(screen.getAllByRole('button', { name: /fresh\.png/i })[0]);
+    await waitFor(() =>
+      expect(document.querySelector('.preview-header')?.textContent).toContain('fresh.png'),
+    );
+    expect(document.querySelector('.status-copy strong')?.textContent).toBe('Ready');
+    expect(document.querySelector('.status-detail')?.textContent).toContain('640 × 480 →');
+
+    await user.click(screen.getAllByRole('button', { name: /second\.png/i })[0]);
+    await waitFor(() =>
+      expect(document.querySelector('.preview-header')?.textContent).toContain('second.png'),
+    );
+    expect(document.querySelector('.status-copy strong')?.textContent).toBe('Could not finish');
+    expect(document.querySelector('.status-detail')?.textContent).toBe('Out of GPU memory.');
+  });
+
+  it('shows Interrupted in the row and status bar and announces resumed queued jobs once after restart', async () => {
+    const state = readySnapshot([image('p1', true), image('p2'), image('p3'), image('p4')]);
+    state.settings.task = 'upscale';
+    state.runtime.active_job_id = 'job-2';
+    state.runtime.status_title = 'Processing';
+    state.runtime.status_detail = 'Upscaling tiles…';
+    state.runtime.progress = 25;
+    state.jobs = [
+      {
+        id: 'job-3',
+        media_id: 'p3',
+        media_name: 'p3.png',
+        media_kind: 'image',
+        status: 'queued',
+        progress: 0,
+        output_path: '',
+        error: '',
+        created_at: 30,
+      },
+      {
+        id: 'job-2',
+        media_id: 'p2',
+        media_name: 'p2.png',
+        media_kind: 'image',
+        status: 'running',
+        progress: 25,
+        output_path: '',
+        error: '',
+        created_at: 20,
+      },
+      {
+        id: 'job-1',
+        media_id: 'p1',
+        media_name: 'p1.png',
+        media_kind: 'image',
+        status: 'interrupted',
+        progress: 40,
+        output_path: '',
+        error: 'The desktop host stopped before the job finished.',
+        created_at: 10,
+      },
+    ];
+
+    api.bootstrap.mockResolvedValue(structuredClone(state));
+    api.selectMedia.mockImplementation(async (id: string) => {
+      state.media = state.media.map((item) => ({ ...item, selected: item.id === id }));
+    });
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+    render(App);
+    const user = userEvent.setup();
+
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toContain('Processing'),
+    );
+    const firstRow = document.querySelectorAll('.media-pane .media-row')[0];
+    expect(firstRow?.querySelector('.queue-state')?.textContent).toBe('Interrupted');
+    expect(screen.getByText('Continuing 2 queued from before LocalSR closed.')).toBeTruthy();
+
+    // Once the resumed queue finishes, the continuing notice disappears and p1 shows Interrupted.
+    state.runtime.active_job_id = '';
+    state.runtime.status_title = 'Complete';
+    state.runtime.status_detail = 'The output was written successfully.';
+    state.runtime.last_output_path = '/out/p3.png';
+    state.jobs = state.jobs.map((job) =>
+      job.id === 'job-1'
+        ? job
+        : { ...job, status: 'completed', progress: 100, output_path: `/out/${job.media_id}.png` },
+    );
+    (api.listenForStateChange.mock.calls[0][0] as () => void)();
+
+    await waitFor(() =>
+      expect(screen.queryByText('Continuing 2 queued from before LocalSR closed.')).toBeNull(),
+    );
+    expect(document.querySelector('.status-copy strong')?.textContent).toBe('Interrupted');
+    expect(document.querySelector('.status-detail')?.textContent).toBe(
+      'LocalSR closed before this job finished.',
+    );
+
+    await user.click(screen.getAllByRole('button', { name: /p4\.png/i })[0]);
+    await waitFor(() =>
+      expect(document.querySelector('.preview-header')?.textContent).toContain('p4.png'),
+    );
+    expect(document.querySelector('.status-copy strong')?.textContent).toBe('Ready');
+
+    await user.click(screen.getAllByRole('button', { name: /p1\.png/i })[0]);
+    await waitFor(() =>
+      expect(document.querySelector('.preview-header')?.textContent).toContain('p1.png'),
+    );
+    expect(document.querySelector('.status-copy strong')?.textContent).toBe('Interrupted');
+    expect(document.querySelector('.status-detail')?.textContent).toBe(
+      'LocalSR closed before this job finished.',
+    );
   });
 });

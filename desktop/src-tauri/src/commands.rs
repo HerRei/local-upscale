@@ -259,6 +259,7 @@ pub(crate) fn start_edit_checked(
         .consume_for_media(&input.launch_ids, &launch_media_paths);
     // A launch's report covers the jobs its own start admitted.
     state.run_jobs.record(&input.launch_ids, &admitted);
+    lock(&state.runtime)?.resumed_queued_jobs = 0;
     crate::stay_awake::sync(state);
     Ok(())
 }
@@ -2521,6 +2522,7 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
         .consume_for_media(&input.launch_ids, &launch_media_paths);
     // A launch's report covers the jobs its own start admitted.
     state.run_jobs.record(&input.launch_ids, &admitted);
+    lock(&state.runtime)?.resumed_queued_jobs = 0;
     crate::stay_awake::sync(state);
     Ok(())
 }
@@ -3219,7 +3221,11 @@ pub(crate) fn cancel_jobs_checked(state: &AppState, keep_partial: bool) -> AppRe
         .worker
         .queue_paused
         .store(false, std::sync::atomic::Ordering::SeqCst);
-    lock(&state.runtime)?.queue_paused = false;
+    {
+        let mut runtime = lock(&state.runtime)?;
+        runtime.queue_paused = false;
+        runtime.resumed_queued_jobs = 0;
+    }
     let mut cancellation = lock(&state.worker.cancellation)?;
     let batch_ids = cancellation.job_ids.clone();
     lock(&state.database)?.cancel_queued_jobs_except(&batch_ids)?;

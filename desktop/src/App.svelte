@@ -50,7 +50,7 @@
   import { EtaDisplay, etaView, withEta } from './lib/eta-display';
   import MediaQueue from './MediaQueue.svelte';
   import { mediaInRun, queueRunSince } from './lib/queueRun';
-  import { isSaving } from './lib/rowRun';
+  import { interruptedReason, isSaving } from './lib/rowRun';
   import EnhancePanel from './EnhancePanel.svelte';
   import type { EnhancePanelActions, EnhancePanelView, PatchStepId } from './lib/enhancePanel';
   import FileName from './FileName.svelte';
@@ -249,6 +249,7 @@
     FoundMark,
     FixStageSelection,
     IntegrationStatus,
+    JobRecord,
     JobStep,
     LaunchIntent,
     MediaItem,
@@ -836,11 +837,28 @@
     modalConfirm = { label: 'Clear cache', run: clearCache };
   }
 
+  const requestedThumbnails = new Set<string>();
+
+  function requestThumbnail(media: MediaItem): void {
+    if (!media.path || media.probe_status !== 'ready' || requestedThumbnails.has(media.path))
+      return;
+    requestedThumbnails.add(media.path);
+    void api.probePath(media.path).catch(() => {
+      requestedThumbnails.delete(media.path);
+    });
+  }
+
   async function clearCache(): Promise<void> {
     if (clearingCache) return;
     clearingCache = true;
     try {
       cacheSize = await api.clearCache();
+      requestedThumbnails.clear();
+      previewPane?.allowPreviewRetry();
+      pairKey = '';
+      imageComparisonKey = '';
+      compareRevision += 1;
+      await refresh();
     } catch (error) {
       showModal('Could not clear the cache', String(error));
     } finally {
@@ -1262,7 +1280,12 @@
   $: taskMedia = settings.task
     ? snapshot.media.filter((media) => (settings.task === 'video') === (media.kind === 'video'))
     : [];
-  $: runnableMedia = taskMedia.filter((media) => photoRuns(media, paintOnlyWork));
+  $: unreadableTaskMedia = taskMedia.filter(
+    (media) => !inflightMediaIds.has(media.id) && media.probe_status === 'failed',
+  );
+  $: runnableMedia = taskMedia.filter(
+    (media) => media.probe_status !== 'failed' && photoRuns(media, paintOnlyWork),
+  );
   $: queueableMedia = runnableMedia.filter((media) => !inflightMediaIds.has(media.id));
   // While a queue runs only new input can be added: a picture with any job in this run
   // (waiting, running, finished, failed or cancelled) is not offered again.
@@ -2022,10 +2045,26 @@
   );
   $: presetDevice = (settings.hardware_aware_presets ?? true) ? activeDevice : undefined;
   let lastCompletedMediaId = '';
+  let lastFailureMediaId = '';
+  $: selectedLatestJob = selectedMedia
+    ? snapshot.jobs
+        .filter((job) => job.media_id === selectedMedia?.id)
+        .reduce<JobRecord | undefined>(
+          (latest, job) => (!latest || job.created_at > latest.created_at ? job : latest),
+          undefined,
+        )
+    : undefined;
+  $: completedMediaId =
+    lastCompletedMediaId ||
+    (snapshot.runtime.last_output_path
+      ? (snapshot.jobs.find((job) => job.output_path === snapshot.runtime.last_output_path)
+          ?.media_id ?? '')
+      : '');
   $: completeBelongsElsewhere =
-    snapshot.runtime.status_title === 'Complete' &&
+    (snapshot.runtime.status_title === 'Complete' ||
+      snapshot.runtime.status_title.startsWith('Stopped, kept ')) &&
     !selectedOutputPath &&
-    (!selectedMedia || selectedMedia.id !== lastCompletedMediaId);
+    (!selectedMedia || selectedMedia.id !== completedMediaId);
   $: idleHardwareTag =
     settings.task === 'edit' && !editingDevice
       ? 'no supported GPU'
@@ -2035,19 +2074,6 @@
           snapshot.capabilities,
           settings.task === 'edit' ? editingDevice : activeDevice,
         ) || 'detecting hardware';
-  // A finished job keeps its own message while its result is selected.
-  $: idleSummary =
-    selectedMedia &&
-    (['Ready', 'Model ready', 'Download paused', 'Download stopped', 'Cancelled'].includes(
-      snapshot.runtime.status_title,
-    ) ||
-      (snapshot.runtime.status_title === 'Complete' && !selectedOutputPath)) &&
-    !activeDownload &&
-    !preparing &&
-    !booting &&
-    (canStart || canPrepare)
-      ? `${selectedMedia.width} × ${selectedMedia.height} → ${outputDimensions} · ${idleHardwareTag}`
-      : '';
   // The last failure also stands above Advanced, next to the setting that can fix it. It stays
   // until the next job starts, also while the engine restarts after it (a driver reset) and
   // the status line moves on to "Starting engine" and "Ready".
@@ -2056,9 +2082,79 @@
   $: if (snapshot.runtime.active_job_id) {
     lastFailure = '';
     lastFailureJobId = '';
+    lastFailureMediaId = '';
   } else if (snapshot.runtime.status_title === 'Could not finish') {
     lastFailure = snapshot.runtime.status_detail;
   }
+  $: failedMediaId =
+    lastFailureMediaId ||
+    (lastFailureJobId
+      ? snapshot.jobs.find((job) => job.id === lastFailureJobId)?.media_id
+      : undefined) ||
+    snapshot.jobs
+      .filter((job) => job.status === 'failed')
+      .reduce<JobRecord | undefined>(
+        (latest, job) => (!latest || job.created_at > latest.created_at ? job : latest),
+        undefined,
+      )?.media_id ||
+    '';
+  $: failureBelongsElsewhere =
+    Boolean(failedMediaId && (!selectedMedia || selectedMedia.id !== failedMediaId)) ||
+    Boolean(selectedLatestJob && selectedLatestJob.status !== 'failed');
+  let resumedQueueNote = '';
+  $: if (
+    resumedQueueNote &&
+    (cancelling ||
+      (!booting &&
+        !snapshot.runtime.active_job_id &&
+        !snapshot.jobs.some((job) =>
+          ['queued', 'starting', 'running', 'cancelling'].includes(job.status),
+        )))
+  ) {
+    resumedQueueNote = '';
+  }
+  $: selectedInterrupted = Boolean(
+    !selectedOutputPath &&
+    selectedLatestJob?.status === 'interrupted' &&
+    snapshot.runtime.worker === 'ready' &&
+    snapshot.runtime.status_title !== 'Warning',
+  );
+  $: statusOutcomeElsewhere =
+    completeBelongsElsewhere ||
+    (snapshot.runtime.status_title === 'Could not finish' && failureBelongsElsewhere);
+  $: effectiveStatusTitle = selectedInterrupted
+    ? 'Interrupted'
+    : statusOutcomeElsewhere
+      ? selectedOutputPath
+        ? 'Complete'
+        : 'Ready'
+      : snapshot.runtime.status_title;
+  $: effectiveStatusDetail = selectedInterrupted
+    ? interruptedReason(selectedLatestJob?.error)
+    : statusOutcomeElsewhere
+      ? selectedOutputPath
+        ? showingRow?.notes || videoResult?.notes || 'The output was written successfully.'
+        : snapshot.runtime.worker === 'ready'
+          ? 'The isolated inference engine is ready.'
+          : ''
+      : selectedOutputPath &&
+          snapshot.runtime.last_output_path &&
+          selectedOutputPath !== snapshot.runtime.last_output_path
+        ? showingRow?.notes || videoResult?.notes || 'The output was written successfully.'
+        : runningStatusDetail;
+  // A finished job keeps its own message while its result is selected.
+  $: idleSummary =
+    selectedMedia &&
+    (['Ready', 'Model ready', 'Download paused', 'Download stopped', 'Cancelled'].includes(
+      effectiveStatusTitle,
+    ) ||
+      (effectiveStatusTitle === 'Complete' && !selectedOutputPath)) &&
+    !activeDownload &&
+    !preparing &&
+    !booting &&
+    (canStart || canPrepare)
+      ? `${selectedMedia.width} × ${selectedMedia.height} → ${outputDimensions} · ${idleHardwareTag}`
+      : '';
   let failureNote: HTMLElement | undefined;
   $: failedJobIdForRetry =
     lastFailureJobId || snapshot.jobs.find((job) => job.status === 'failed')?.id || '';
@@ -2151,6 +2247,15 @@
             ? nothingToRunReason
             : mismatchNote ||
               (canPrepareOne ? `Downloads ${formatBytes(downloads.bytes)} first.` : '');
+  $: skippedUnreadableNote =
+    snapshot.media.length > 1 &&
+    !snapshot.runtime.active_job_id &&
+    unreadableTaskMedia.length > 0 &&
+    queueableMedia.length > 0
+      ? unreadableTaskMedia.length === 1
+        ? "1 file can't be read and is skipped."
+        : `${unreadableTaskMedia.length} files can't be read and are skipped.`
+      : '';
   $: allTitle =
     $planState.status === 'error'
       ? 'Could not work out the plan. Try again.'
@@ -2158,16 +2263,21 @@
         ? 'Wait for the download to finish.'
         : allUnready
           ? preparingNote(allUnready)
-          : queueHasNothingToRun
-            ? nothingToRunReason
-            : incompatibleNote ||
-              (settings.task === 'edit' && (canStartAll || canPrepareAll)
-                ? `Edits ${queueableMedia.length} photos one after another, each with this instruction and seed ${settings.edit_seed}.`
-                : '');
+          : !queueableMedia.length && unreadableTaskMedia.length
+            ? preparingNote(unreadableTaskMedia[0])
+            : queueHasNothingToRun
+              ? nothingToRunReason
+              : skippedUnreadableNote ||
+                incompatibleNote ||
+                (settings.task === 'edit' && (canStartAll || canPrepareAll)
+                  ? `Edits ${queueableMedia.length} photos one after another, each with this instruction and seed ${settings.edit_seed}.`
+                  : '');
   // What the primary button says it does to all: "Upscale all 52", "Start all 5 videos".
   $: allPhrase = `${
     startVerb === 'start video' ? 'start' : startVerb
-  } all ${queueableMedia.length}${settings.task === 'video' ? ' videos' : ''}`;
+  } all ${queueableMedia.length}${
+    settings.task === 'video' ? (queueableMedia.length === 1 ? ' video' : ' videos') : ''
+  }`;
   $: lockReason = cancelling
     ? 'Stopping your queue… Controls unlock when processing has stopped and temporary output is removed.'
     : 'Finish or cancel the run to change settings.';
@@ -2186,7 +2296,9 @@
               : !settings.task
                 ? 'Choose a task before starting.'
                 : !queueSelection.length
-                  ? 'Select a compatible item before starting.'
+                  ? unreadableTaskMedia.length
+                    ? preparingNote(unreadableTaskMedia[0])
+                    : 'Select a compatible item before starting.'
                   : unreadyMedia
                     ? scopeHint
                     : hasNothingToRun
@@ -2236,6 +2348,16 @@
     void (async () => {
       try {
         snapshot = await api.bootstrap();
+        const resumedCount =
+          snapshot.runtime.resumed_queued_jobs ||
+          (snapshot.jobs.some((job) => job.status === 'interrupted')
+            ? snapshot.jobs.filter((job) =>
+                ['queued', 'starting', 'running'].includes(job.status),
+              ).length
+            : 0);
+        if (resumedCount > 0) {
+          resumedQueueNote = `Continuing ${resumedCount} queued from before LocalSR closed.`;
+        }
         normalizeLoadedSettings();
         if (snapshot.settings.task && snapshot.settings.task !== 'video') {
           lastImageTask = snapshot.settings.task;
@@ -2549,6 +2671,7 @@
     const pinned = Boolean(selectedMedia && pairChoices[selectedMedia.id]?.pinned);
     if (message.type === 'job_started') {
       lastCompletedMediaId = '';
+      lastFailureMediaId = '';
       rememberedFailureIds = [];
       livePreviewWarning = '';
       if (!pinned) resetView();
@@ -2557,7 +2680,9 @@
       !offScreen &&
       (message.type === 'job_completed' || message.type === 'video_job_completed')
     ) {
-      lastCompletedMediaId = snapshot.jobs.find((job) => job.id === messageJob)?.media_id ?? '';
+      lastCompletedMediaId =
+        snapshot.jobs.find((job) => job.id === messageJob)?.media_id ??
+        (String(message.data.media_id ?? '') || selectedMedia?.id || '');
       livePreviewWarning = '';
       resetProgressivePreview();
       if (!pinned) resetView();
@@ -2565,17 +2690,26 @@
       lastCompletedMediaId = '';
       livePreviewWarning = '';
       resetProgressivePreview();
-      if (message.type === 'job_failed') lastFailureJobId = messageJob;
+      if (message.type === 'job_failed') {
+        lastFailureJobId = messageJob;
+        lastFailureMediaId =
+          snapshot.jobs.find((job) => job.id === messageJob)?.media_id ??
+          (String(message.data.media_id ?? '') || selectedMedia?.id || '');
+      }
     }
     if (message.type === 'media_info') {
+      const infoPath = String(message.data.media_path ?? '');
+      if (infoPath) requestedThumbnails.delete(infoPath);
       if (
-        String(message.data.media_path ?? '') === selectedMedia?.path &&
+        infoPath === selectedMedia?.path &&
         (message.data.preview_url || message.data.jpeg_base64)
       ) {
         previewPane?.allowPreviewRetry();
       }
       scheduleRefresh();
     } else if (message.type === 'media_probe_failed') {
+      const failedPath = String(message.data.media_path ?? '');
+      if (failedPath) requestedThumbnails.delete(failedPath);
       noteFfmpegProbeFailure(message.data);
       scheduleRefresh();
     }
@@ -2594,6 +2728,10 @@
       } else if (message.type === 'download-completed' && id) {
         downloadRun.completed(id);
       } else if (message.type === 'download-cancelled' && id) {
+        if (startAfterDownload && startAfterIds.includes(id)) {
+          startAfterDownload = '';
+          startAfterIds = [];
+        }
         downloadRun.dropped(id);
       }
       if (id && (message.type === 'download-completed' || message.type === 'download-cancelled')) {
@@ -2612,7 +2750,7 @@
       if (message.type === 'download-completed') scheduleRefresh();
     } else if (message.type === 'download-failed') {
       const id = String(message.data.model_id ?? '');
-      if (id) {
+      if (id && !cancelledDownloads.has(id)) {
         downloadRun.dropped(id);
         keptDownloadBytes = withKeptBytes(keptDownloadBytes, id, message.data.downloaded_bytes);
         const errorMessage = String(message.data.error_message ?? 'Download failed.');
@@ -3576,6 +3714,7 @@
       await api.retryJobOnCpu(jobId);
       lastFailure = '';
       lastFailureJobId = '';
+      lastFailureMediaId = '';
       if (api.isTauri()) await refresh();
     });
   }
@@ -4666,6 +4805,10 @@
   }
 
   async function cancelDownloadById(modelId: string): Promise<void> {
+    if (startAfterDownload && startAfterIds.includes(modelId)) {
+      startAfterDownload = '';
+      startAfterIds = [];
+    }
     cancelledDownloads.add(modelId);
     await attempt('Could not cancel the download', () => api.cancelDownload(modelId));
   }
@@ -6262,6 +6405,7 @@
     const ids = mediaIds ?? queueSelection.map((media) => media.id);
     if (!ids.length) return;
     downloadedNote = '';
+    resumedQueueNote = '';
     if (settings.task === 'edit') {
       await startEdit(ids, false, launchIds, editPromptOverride);
       return;
@@ -6335,6 +6479,7 @@
   ): Promise<void> {
     if (!editModel || !editingDevice || !ids.length) return;
     rememberedFailureIds = [];
+    resumedQueueNote = '';
     startingJob = true;
     const before = new Set(snapshot.jobs.map((job) => job.id));
     try {
@@ -7696,8 +7841,8 @@
     videoMemoryEngine,
     selectedMemory,
     outputDimensions,
-    lastFailure,
-    acceleratorFailure,
+    lastFailure: failureBelongsElsewhere ? '' : lastFailure,
+    acceleratorFailure: !failureBelongsElsewhere && acceleratorFailure,
     interpolationSupported,
     patchLink: patchLinkOffer,
     suggestionPreviewing: Boolean(suggestionPick && patchOn),
@@ -7827,6 +7972,10 @@
     <MediaQueue
       bind:this={mediaQueue}
       groups={compareGroups}
+      thumbnailsActive={!booting &&
+        snapshot.runtime.worker === 'ready' &&
+        !snapshot.runtime.active_job_id}
+      {requestThumbnail}
       picks={comparePicks}
       togglePick={(pick) => setComparePicks(toggleSlot(comparePicks, pick, snapshot.media))}
       clearPicks={() => setComparePicks([])}
@@ -8117,9 +8266,7 @@
                     ? `${downloadStatus.title} · ${Math.round(downloadStatus.percent)}%`
                     : !preparing && downloadFailureLine
                       ? downloadFailureLine.title
-                      : completeBelongsElsewhere
-                        ? 'Ready'
-                        : snapshot.runtime.status_title}{snapshot.runtime.active_job_id &&
+                      : effectiveStatusTitle}{snapshot.runtime.active_job_id &&
           snapshot.runtime.progress > 0 &&
           !saving &&
           !cancelling
@@ -8148,7 +8295,7 @@
                   : downloadedNote ||
                     stoppedNote ||
                     idleSummary ||
-                    runningStatusDetail ||
+                    effectiveStatusDetail ||
                     undefined}
           >{#if booting}Starting the engine…{:else if snapshot.runtime.active_job_id}{activityDetail ||
               stoppedNote ||
@@ -8161,7 +8308,7 @@
               >{/if}{:else}{downloadedNote ||
               stoppedNote ||
               idleSummary ||
-              runningStatusDetail}{/if}</span
+              effectiveStatusDetail}{/if}</span
         >
         {#if snapshot.runtime.active_job_id && downloadStatus}<span
             class="status-note"
@@ -8172,6 +8319,8 @@
               downloadStatus.percent,
             )}%</span
           >{/if}
+        {#if resumedQueueNote}<span class="status-note" role="status">{resumedQueueNote}</span>{/if}
+        {#if skippedUnreadableNote}<span class="status-note">{skippedUnreadableNote}</span>{/if}
         {#if settings.low_priority}<span class="status-note">Low priority</span>{/if}
         {#if hardwareNote}<span class="status-note" title={hardwareNote}>{hardwareNote}</span>{/if}
         {#if hardwareHint}<span class="status-note" title={hardwareHint.text}

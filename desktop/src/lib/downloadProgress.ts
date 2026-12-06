@@ -264,8 +264,12 @@ export function downloadFailureText(
         : 'Arrived damaged and was removed. Start again to download it once more.',
     };
   }
+  const raw =
+    !withName && failure.name && failure.message.startsWith(`${failure.name}: `)
+      ? failure.message.slice(failure.name.length + 2)
+      : failure.message;
   return {
     title: 'Download failed',
-    detail: sentenceCase(failure.message),
+    detail: sentenceCase(raw),
   };
 }

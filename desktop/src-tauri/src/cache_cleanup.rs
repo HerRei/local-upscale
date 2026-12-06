@@ -254,8 +254,13 @@ pub fn cache_size(state: State<'_, std::sync::Arc<AppState>>) -> AppResult<u64> 
 }
 
 #[tauri::command]
-pub fn clear_cache(state: State<'_, std::sync::Arc<AppState>>) -> AppResult<u64> {
-    guarded_cleanup(&state, std::slice::from_ref(&state.paths.cache_base), true)
+pub fn clear_cache(
+    state: State<'_, std::sync::Arc<AppState>>,
+    app: tauri::AppHandle,
+) -> AppResult<u64> {
+    let bytes = guarded_cleanup(&state, std::slice::from_ref(&state.paths.cache_base), true)?;
+    crate::state::emit_state_changed(&app);
+    Ok(bytes)
 }
 
 #[cfg(test)]

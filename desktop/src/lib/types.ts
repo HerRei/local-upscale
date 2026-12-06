@@ -847,6 +847,8 @@ export interface RuntimeStatus {
   hardware_note: string;
   /** How long a cancelled job may take to stop before the engine is restarted. */
   cancel_grace_seconds?: number;
+  /** Queued jobs left from before LocalSR closed that this start-up continues. */
+  resumed_queued_jobs?: number;
   queue_paused?: boolean;
   frames_processed?: number;
   total_frames?: number;
