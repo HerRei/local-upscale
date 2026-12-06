@@ -873,11 +873,12 @@ export function withKeptBytes(
 }
 
 /**
- * A model that only a step uses (background removal, the Dust & scratches fill, Low light, Faces):
- * never an upscaler, a fix or Restore's model. Mirrors `validate_model_for_task` in commands.rs.
+ * A model that only a step uses (background removal, the Dust & scratches fill, Low light, Faces,
+ * or Photo Check for Suggestions): never an upscaler, a fix or Restore's model. Mirrors
+ * `validate_model_for_task` in commands.rs.
  */
 export function isStepModel(model: CatalogModel): boolean {
-  return ['background', 'inpaint', 'lowlight', 'face_recovery'].some((purpose) =>
+  return ['background', 'inpaint', 'lowlight', 'face_recovery', 'diagnosis'].some((purpose) =>
     model.purposes.includes(purpose),
   );
 }
@@ -1004,7 +1005,15 @@ export function presetDownload(
   const primary =
     restoring || skipsUpscaleModel(ui)
       ? undefined
-      : choosePresetModel(current, task, quality, ui.content, ui.preset_pins, ui.video_task, device);
+      : choosePresetModel(
+          current,
+          task,
+          quality,
+          ui.content,
+          ui.preset_pins,
+          ui.video_task,
+          device,
+        );
   const models = new Map(
     [primary, ...fixes]
       .filter((model): model is CatalogModel => model !== undefined)

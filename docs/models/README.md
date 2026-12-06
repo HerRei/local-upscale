@@ -158,8 +158,9 @@ conditions. LocalSR downloads the publisher's checkpoint files unchanged.
 Stock HAT is by XPixel Group. The two face-tuned HAT companions (HAT-S Face, HAT-L Face) were
 removed from the catalog in 0.7.0 because their checkpoint and training-data rights were never
 verified. LocalSR no longer lists, downloads or pairs them; the Faces step uses LocalSR's own
-face model (`localsr_faces_x1`, Apache-2.0, trained on public-domain portraits and Z-Image-Turbo
-synthetic faces) instead.
+face model (`localsr_faces_x1`, PolyForm Shield 1.0.0, trained on public-domain portraits and
+Z-Image-Turbo synthetic faces; commercial rights in your own processed photos and videos are
+unrestricted) instead.
 
 See [model licenses](../model-licenses.md) for sources, provenance and restrictions
 for the full catalog, including NAFNet, FBCNN, Real-ESRGAN and the face detector.

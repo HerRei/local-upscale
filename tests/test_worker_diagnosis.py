@@ -472,23 +472,21 @@ def test_candidate_n_stays_out_of_the_catalog_until_its_file_is_published():
         PENDING_DIAGNOSIS_MODEL.sha256
         == "6dc4be40432b1f9f165e893b3f3981bdd5571f092225330e9e983ac3663f4d69"
     )
-    assert PENDING_DIAGNOSIS_MODEL.download_url == ""
-    assert PENDING_DIAGNOSIS_MODEL.license_name == "CC BY 4.0"
-    assert PENDING_DIAGNOSIS_MODEL.model_id not in model_catalog.CATALOG_BY_ID
-    assert not any(ModelPurpose.DIAGNOSIS in model.purposes for model in MODEL_CATALOG)
-    assert released_diagnosis_models() == ()
-    published = replace(
-        PENDING_DIAGNOSIS_MODEL,
-        size_bytes=9_000_000,
-        sha256="a" * 64,
-        download_url="https://github.com/HerRei/localsr-models/releases/download/v2/x.onnx",
+    assert PENDING_DIAGNOSIS_MODEL.download_url == (
+        "https://github.com/HerRei/localsr-app-models/releases/download/v1/"
+        "localsr_diagnosis_v2.onnx"
     )
-    assert released_diagnosis_models((published,)) == (published,)
+    assert PENDING_DIAGNOSIS_MODEL.license_name == "PolyForm-Shield-1.0.0"
+    assert PENDING_DIAGNOSIS_MODEL.model_id in model_catalog.CATALOG_BY_ID
+    assert any(ModelPurpose.DIAGNOSIS in model.purposes for model in MODEL_CATALOG)
+    assert released_diagnosis_models() == (PENDING_DIAGNOSIS_MODEL,)
+    unpublished = replace(PENDING_DIAGNOSIS_MODEL, download_url="")
+    assert released_diagnosis_models((unpublished,)) == ()
     # Never a fix, an upscaler or a preset's choice.
-    assert published.preset_eligible is False
-    assert published.fixes == () and published.content == ()
-    assert published.stage_kind == "diagnosis"
-    assert published.rights_status == "attribution"
+    assert PENDING_DIAGNOSIS_MODEL.preset_eligible is False
+    assert PENDING_DIAGNOSIS_MODEL.fixes == () and PENDING_DIAGNOSIS_MODEL.content == ()
+    assert PENDING_DIAGNOSIS_MODEL.stage_kind == "diagnosis"
+    assert PENDING_DIAGNOSIS_MODEL.rights_status == "verified"
 
 
 def test_a_check_opens_no_socket(photo, monkeypatch, check_model):

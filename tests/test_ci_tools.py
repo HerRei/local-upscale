@@ -207,17 +207,26 @@ def test_release_readiness_blocks_while_the_hosted_files_have_no_revision(tmp_pa
     assert len(blockers) == 1 and blockers[0].startswith("hosted-faces-model:")
 
 
-def test_the_real_catalog_face_model_revision_is_unset_and_the_release_check_refuses_it():
-    from localsr.core.model_catalog import CATALOG_BY_ID, FACES_MODEL_REVISION
+def test_the_real_catalog_hosted_models_pass_and_held_vintage_models_still_block():
+    from localsr.core.model_catalog import (
+        CATALOG_BY_ID,
+        FACES_MODEL_REVISION,
+        LOCALSR_MODELS_V2_RELEASE,
+        LOCALSR_VINTAGE_MODELS_RELEASE,
+    )
 
     model = CATALOG_BY_ID["localsr_faces_x1"]
-    assert FACES_MODEL_REVISION == "revision-not-set"
-    assert f"/resolve/{FACES_MODEL_REVISION}/" in model.download_url
+    assert FACES_MODEL_REVISION == "v1"
+    assert f"/releases/download/{FACES_MODEL_REVISION}/" in model.download_url
     assert model.size_bytes == 68_510_420
     assert model.sha256 == "bd27f3bc34bd04a9b8b15435e4530947aa201ac8481cd131f0696ec71b689527"
+    assert LOCALSR_MODELS_V2_RELEASE == "v2"
+    assert LOCALSR_VINTAGE_MODELS_RELEASE == "revision-not-set"
     blockers = beta_readiness.hosted_file_blockers(ROOT)
-    assert any(item.startswith("hosted-faces-model:") for item in blockers)
-    assert any(item.startswith("hosted-own-sr-v2-models:") for item in blockers)
+    assert not any(item.startswith("hosted-faces-model:") for item in blockers)
+    assert not any(item.startswith("hosted-own-sr-v2-models:") for item in blockers)
+    assert not any(item.startswith("hosted-diagnosis-model:") for item in blockers)
+    assert any(item.startswith("hosted-vintage-models:") for item in blockers)
 
 
 def test_an_unmeasured_autopilot_table_blocks_a_release_and_a_measured_one_does_not(tmp_path):
@@ -253,7 +262,7 @@ def test_an_unhosted_diagnosis_model_blocks_release_until_its_url_is_filled(tmp_
         encoding="utf-8",
     )
     assert beta_readiness.hosted_file_blockers(root) == []
-    assert any(
+    assert not any(
         item.startswith("hosted-diagnosis-model:")
         for item in beta_readiness.hosted_file_blockers(ROOT)
     )
