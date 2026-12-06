@@ -226,7 +226,8 @@ runs. Once your models are downloaded, LocalSR works offline.
 ## FAQ
 
 **Why is it free?** It's my own project, made alongside uni. There is no paid
-version, no account and no advertising, and the code is MIT licensed.
+version, no account and no advertising, and the desktop app is free software
+under the GNU AGPL v3.
 
 **Can I use my own models?** Yes, compatible `.safetensors` files work as a
 custom checkpoint for upscaling and restoration. `.pth`, `.pt` and `.ckpt`
@@ -273,7 +274,17 @@ see [SECURITY.md](SECURITY.md). For anything else:
 
 ## Licence
 
-LocalSR is [MIT licensed](LICENSE). Models keep their authors' licences, shown
-in the app before download. Bundled libraries are listed in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), and each release includes the
-source of its LGPL components.
+From 0.7.0 on, the LocalSR desktop app is free software under the GNU Affero
+General Public License, version 3 only ([LICENSE](LICENSE)), with the additional
+terms in [LICENSE-EXCEPTIONS](LICENSE-EXCEPTIONS): permission to ship the NVIDIA,
+Intel, Microsoft and AMD GPU runtimes under their own terms, and no rights to the
+LocalSR name or logo. Versions up to 0.6.4 stay under the MIT licence, and so do
+the phone app in [mobile/](mobile/LICENSE) and the Lightroom Classic and Photoshop
+plugins in [integrations/](integrations/LICENSE).
+
+Models keep their authors' licences, shown in the app before download. Bundled
+libraries are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Each
+download has a source bundle beside it with LocalSR's source at that build's
+commit and the sources of its LGPL components.
+
+Contributions are accepted under the [contributor licence agreement](docs/legal/CLA.md).

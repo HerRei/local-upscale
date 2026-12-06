@@ -2,6 +2,15 @@
 
 ## [0.7.0-beta] - Unreleased
 
+- **Licence: GNU AGPL v3 for the desktop app.** From 0.7.0 on, LocalSR's own code is under the
+  GNU Affero General Public License, version 3 only (`LICENSE`), with the section 7 terms in
+  `LICENSE-EXCEPTIONS`: permission to ship the NVIDIA, Intel, Microsoft and AMD GPU runtimes under
+  their own terms, changed versions marked as changed, and no rights to the LocalSR name or logo.
+  Versions up to 0.6.4 and copies of the 0.7.0 release candidate published before the change stay
+  under the MIT licence, and so do the phone app (`mobile/`) and the Adobe plugins
+  (`integrations/`). The About window and Software Update name the licence, every package and
+  source bundle carries `LICENSE-EXCEPTIONS`, and contributions need the contributor licence
+  agreement (`docs/legal/CLA.md`).
 - **Adobe Photoshop & Lightroom Classic plugins.** Two MIT-licensed plugins under `integrations/`
   send photos to LocalSR and bring the finished results back on macOS and Windows. In Lightroom
   Classic (**Edit in LocalSR…**), selected originals or 16-bit TIFF copies with edits are sent

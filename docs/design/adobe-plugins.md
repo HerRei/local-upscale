@@ -385,9 +385,9 @@ Classic SDK download, which could not be fetched (it comes with an Adobe sign-in
   "redistributed at no charge", "which typically occurs in … GPL, AGPL, LGPL". The plugins
   contain none of Adobe's tools (the Lightroom and UXP APIs are provided by the host
   applications), and they are MIT-licensed in their own folder with their own `LICENSE`, so
-  this is not triggered. **If 0.7.0 moves to AGPL, keep `integrations/` under MIT and do
-  not ship Adobe SDK files in the repository.** The Lightroom SDK zip (headers, samples) must
-  not be committed.
+  this is not triggered. **0.7.0 moves the desktop app to the AGPL; `integrations/` stays
+  under MIT. Do not ship Adobe SDK files in the repository.** The Lightroom SDK zip (headers,
+  samples) must not be committed.
 - **6.16 (machine learning):** Adobe Services or Software, "or any content, data, output … derived
   from" them, may not be used to "create, train, test, or otherwise improve any machine learning
   algorithms". The plugins send the user's own photos to the user's own copy of LocalSR to be
