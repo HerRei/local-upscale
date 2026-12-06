@@ -2896,6 +2896,36 @@ pub(crate) fn is_macos_swap_journal_absent(path: &Path) -> bool {
     matches!(fs::symlink_metadata(path), Err(err) if err.kind() == io::ErrorKind::NotFound)
 }
 
+/// Whether startup must stop after `recovered`: the outcome of recovering an interrupted macOS
+/// bundle swap, or the error that kept recovery from running (no running `.app` bundle).
+#[cfg(target_os = "macos")]
+pub(crate) fn macos_swap_recovery_stops_start(
+    journal: &Path,
+    recovered: AppResult<MacosSwapRecovery>,
+) -> bool {
+    match recovered {
+        Ok(MacosSwapRecovery::None | MacosSwapRecovery::CleanedCommitted) => false,
+        Ok(MacosSwapRecovery::RolledBack | MacosSwapRecovery::RolledBackNeedsCleanup) => {
+            // Never automatically execute any journal-selected path; exit this
+            // unaccepted process cleanly so normal startup does not confirm the
+            // wrong engine and the user reopens the restored app bundle.
+            eprintln!(
+                "LocalSR restored the previous version after an interrupted update; reopen LocalSR."
+            );
+            true
+        }
+        Err(error) => {
+            if is_macos_swap_journal_absent(journal) {
+                return false;
+            }
+            eprintln!("LocalSR: could not recover an interrupted macOS bundle update: {error}");
+            // Stop normal startup unless the macOS swap journal is confirmed NotFound so
+            // engine recovery cannot confirm the wrong version.
+            true
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn open_dir_nofollow(path: &Path) -> io::Result<std::os::fd::OwnedFd> {
     use std::ffi::CString;

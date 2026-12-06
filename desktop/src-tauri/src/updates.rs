@@ -5958,59 +5958,17 @@ pub fn recover_interrupted_update() -> bool {
         let macos_journal = paths
             .next_root
             .join(crate::macos_bundle_installer::MACOS_SWAP_JOURNAL);
-        let running_exe = match std::env::current_exe() {
-            Ok(exe) => exe,
-            Err(error) => {
-                if !crate::macos_bundle_installer::is_macos_swap_journal_absent(&macos_journal) {
-                    eprintln!(
-                        "LocalSR: could not resolve running executable while macOS swap journal is unresolved: {error}"
-                    );
-                    return true;
-                }
-                return false;
-            }
-        };
-        let running_bundle = match crate::macos_bundle_installer::running_macos_app_bundle(
-            &running_exe,
-        ) {
-            Ok(bundle) => bundle,
-            Err(_) => {
-                if !crate::macos_bundle_installer::is_macos_swap_journal_absent(&macos_journal) {
-                    eprintln!(
-                            "LocalSR: an interrupted macOS bundle update journal is unresolved outside a running .app bundle; refusing to confirm startup state."
-                        );
-                    return true;
-                }
-                return false;
-            }
-        };
-        match crate::macos_bundle_installer::recover_interrupted_macos_swap(
-            &macos_journal,
-            &running_bundle,
-        ) {
-            Ok(
-                crate::macos_bundle_installer::MacosSwapRecovery::None
-                | crate::macos_bundle_installer::MacosSwapRecovery::CleanedCommitted,
-            ) => false,
-            Ok(
-                crate::macos_bundle_installer::MacosSwapRecovery::RolledBack
-                | crate::macos_bundle_installer::MacosSwapRecovery::RolledBackNeedsCleanup,
-            ) => {
-                // Never automatically execute any journal-selected path; exit this
-                // unaccepted process cleanly so normal startup does not confirm the
-                // wrong engine and the user reopens the restored app bundle.
-                eprintln!(
-                    "LocalSR restored the previous version after an interrupted update; reopen LocalSR."
-                );
-                true
-            }
-            Err(error) => {
-                eprintln!("LocalSR: could not recover an interrupted macOS bundle update: {error}");
-                // Stop normal startup unless the macOS swap journal is confirmed NotFound so
-                // engine recovery cannot confirm the wrong version.
-                !crate::macos_bundle_installer::is_macos_swap_journal_absent(&macos_journal)
-            }
-        }
+        // Recovery is bound to the running `.app` bundle; without one it cannot run.
+        let recovered = std::env::current_exe()
+            .map_err(AppError::from)
+            .and_then(|exe| crate::macos_bundle_installer::running_macos_app_bundle(&exe))
+            .and_then(|bundle| {
+                crate::macos_bundle_installer::recover_interrupted_macos_swap(
+                    &macos_journal,
+                    &bundle,
+                )
+            });
+        crate::macos_bundle_installer::macos_swap_recovery_stops_start(&macos_journal, recovered)
     }
     #[cfg(target_os = "linux")]
     {
