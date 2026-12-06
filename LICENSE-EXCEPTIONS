@@ -1,0 +1,89 @@
+LocalSR: additional permissions and section 7 terms
+===================================================
+
+DRAFT FOR REVIEW. This wording has not been checked by a lawyer. A lawyer
+should review it before the release that first carries it.
+
+LocalSR is licensed under the GNU Affero General Public License, version 3 only
+(AGPL-3.0-only). The full licence text is in the file LICENSE. Under section 7
+of that licence, the licensors of LocalSR grant the additional permission below
+and supplement the licence with the attribution, origin, and trademark terms
+that follow. Together they apply to the whole Program: all files of this
+repository outside mobile/ (MIT, see mobile/LICENSE) and integrations/ (MIT,
+see integrations/LICENSE), except files that state another licence in their
+header or in a NOTICE or LICENSE file next to them (vendored third-party code
+keeps its own terms).
+
+The SPDX identifier for LocalSR is "AGPL-3.0-only". Tools that cannot express
+additional permissions should record it as "AGPL-3.0-only" and point to this
+file. Where a tool accepts custom references, use
+"AGPL-3.0-only WITH LicenseRef-LocalSR-additional-permissions".
+
+Under section 7 of the AGPL, you may remove the additional permission below
+from your copy or from any part of it when you convey a modified version (by
+deleting that section of this file and updating your notices), while the
+attribution, origin, and trademark supplements under sections 7(b), 7(c), and
+7(e) remain in force as permitted by section 7. Nothing here changes the
+licence of the Models that LocalSR downloads; those keep their authors'
+licences (see docs/model-licenses.md).
+
+
+Additional permission (section 7): GPU and accelerator runtimes
+---------------------------------------------------------------
+
+An "Accelerator Runtime" is a runtime library, redistributable, driver, or
+user-mode driver component that a hardware or operating-system vendor supplies
+so that software can use a GPU, NPU, or other accelerator, and that is not
+licensed under terms compatible with the GNU AGPL. This includes:
+
+  (a) NVIDIA Corporation's CUDA runtime and math libraries, cuDNN, cuSPARSELt,
+      and the other libraries of the NVIDIA CUDA Toolkit and its supplements
+      (the "NVIDIA Libraries");
+  (b) Microsoft's DirectML (DirectML.dll) and Direct3D 12 runtime components;
+  (c) Intel's oneAPI runtimes, including Intel MKL, and those parts of Intel's
+      OpenVINO and related runtime packages that are licensed under Intel's
+      proprietary end-user terms;
+  (d) any other vendor GPU or accelerator driver, runtime, or compiler runtime
+      that LocalSR loads, calls, or ships to run on that vendor's hardware.
+
+If you modify this Program, or any covered work, by linking or combining it
+with an Accelerator Runtime (or with a modified version of one), containing
+parts covered by the terms of that Accelerator Runtime's licence, the licensors
+of this Program grant you additional permission to convey the resulting work.
+The Accelerator Runtime remains under its own licence. It is not part of the
+covered work and not part of the Corresponding Source, and nothing in the GNU
+AGPL requires you to license it under the GNU AGPL, to publish its source, or
+to permit its modification. You may convey it in the same package as the
+Program, provided that:
+
+  1. you have the right to redistribute it, and you comply with its licence;
+  2. you convey the Corresponding Source of the Program (including every file
+     that calls the Accelerator Runtime, and any header, stub, or interface
+     definition needed to build the Program, to the extent these are not
+     themselves part of the Accelerator Runtime) under the GNU AGPL version 3
+     as required by section 6; and
+  3. you do not claim that the Accelerator Runtime is licensed under the GNU
+     AGPL.
+
+This permission covers only the Accelerator Runtimes. It does not extend to any
+other library, program, or distribution store.
+
+
+Section 7(b), 7(c), and 7(e) terms: attribution, origin, and marks
+------------------------------------------------------------------
+
+Under section 7(b), section 7(c), and section 7(e) of the GNU AGPL version 3:
+
+  1. Attribution and legal notices (section 7(b) and section 5(d)): Every
+     copy or modified version of the Program that you convey, or make available
+     to users over a computer network, must preserve all copyright notices and
+     display in its Appropriate Legal Notices (including any interactive
+     "About" or licence view) the credit:
+     "Based on LocalSR, Copyright (C) 2026 Hermes Reisner (https://localsr.com)".
+  2. Origin and marking of changes (section 7(c)): You may not misrepresent the
+     origin of the Program. Modified versions must be clearly marked in a
+     reasonable way as different from the official LocalSR release.
+  3. Trademarks and logos (section 7(e)): The licensors decline to grant any
+     rights under trademark law for use of the trade names, trademarks, or
+     service marks "LocalSR" or the LocalSR mark and icon; see
+     docs/legal/TRADEMARK.md.

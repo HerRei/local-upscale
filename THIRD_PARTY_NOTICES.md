@@ -1,6 +1,8 @@
 # Third-party notices
 
-LocalSR application source is MIT licensed. Dependencies and optional model downloads retain their
+LocalSR application source (outside `mobile/` and `integrations/`, which carry their own MIT
+licences) is licensed under `AGPL-3.0-only` with the additional permission and section 7 terms in
+`LICENSE-EXCEPTIONS`. Dependencies and optional model downloads retain their
 own terms; this file is a distribution notice, not a replacement for their license texts.
 
 - **Mobile app** — the iPhone and Android app in `mobile/` keeps its own notices: `mobile/Models/NOTICE.txt`

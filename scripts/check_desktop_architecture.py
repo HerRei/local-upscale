@@ -266,8 +266,8 @@ def collect_violations(root: Path = ROOT) -> list[str]:
         }
         if len(versions) != 1:
             violations.append("Python, npm, Cargo, and Tauri versions must remain synchronized")
-        if cargo_package.get("license") != "MIT":
-            violations.append("the Rust application control plane must remain MIT licensed")
+        if cargo_package.get("license") != "AGPL-3.0-only":
+            violations.append("the Rust application control plane must stay AGPL-3.0-only")
 
     if package.get("private") is not True:
         violations.append("the desktop npm package must remain private and unpublished")

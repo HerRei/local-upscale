@@ -2,6 +2,13 @@
 
 LocalSR is an on-device 4x photo upscaler for iPhone and Android. It bundles two models: Best (PULSE-48 v1) and Fast (SPAN-28 v1). A per-device check prefers the NPU, with GPU or CPU fallback. The app does not use the network.
 
+## Licence
+
+The mobile app in this folder is MIT licensed (see [LICENSE](LICENSE)). The desktop
+app in the rest of the repository is `AGPL-3.0-only`. The mobile app shares no runtime
+code with it; only the model-export scripts in `tools/` import the desktop engine's
+helpers at export time.
+
 ## Layout
 
 - `Sources/LocalSRCore/`: shared logic.

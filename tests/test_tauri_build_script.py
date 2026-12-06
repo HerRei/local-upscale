@@ -387,8 +387,10 @@ def _isolated_bundle_paths(monkeypatch, tmp_path: Path, *, torch_version: str = 
     engine = tmp_path / "engine"
     engine.mkdir()
     license_path = tmp_path / "LICENSE"
+    exceptions_path = tmp_path / "LICENSE-EXCEPTIONS"
     notices = tmp_path / "THIRD_PARTY_NOTICES.md"
-    license_path.write_text("MIT", encoding="utf-8")
+    license_path.write_text("AGPL-3.0-only", encoding="utf-8")
+    exceptions_path.write_text("exceptions", encoding="utf-8")
     notices.write_text("notices", encoding="utf-8")
     config = tmp_path / "bundle.json"
     monkeypatch.setattr(build, "ROOT", tmp_path)

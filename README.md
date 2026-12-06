@@ -226,7 +226,8 @@ runs. Once your models are downloaded, LocalSR works offline.
 ## FAQ
 
 **Why is it free?** It's my own project, made alongside uni. There is no paid
-version, no account and no advertising, and the code is MIT licensed.
+version, no account and no advertising, and the code is open source under the
+GNU AGPL v3.
 
 **Can I use my own models?** Yes, compatible `.safetensors` files work as a
 custom checkpoint for upscaling and restoration. `.pth`, `.pt` and `.ckpt`
@@ -273,7 +274,21 @@ see [SECURITY.md](SECURITY.md). For anything else:
 
 ## Licence
 
-LocalSR is [MIT licensed](LICENSE). Models keep their authors' licences, shown
-in the app before download. Bundled libraries are listed in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), and each release includes the
-source of its LGPL components.
+From version 0.7.0, LocalSR is licensed under the
+[GNU Affero General Public License, version 3](LICENSE) (`AGPL-3.0-only`), with
+an additional permission for GPU and accelerator runtimes (NVIDIA CUDA,
+Microsoft DirectML, Intel oneAPI/MKL, and similar) and section 7 attribution,
+origin, and trademark terms in [LICENSE-EXCEPTIONS](LICENSE-EXCEPTIONS). Using
+LocalSR, including for paid client work, costs nothing and needs no permission.
+If you distribute a modified version or run a modified version for others over
+a network, you must publish its source under the same licence. Versions up to
+0.6.x were released under the MIT licence and stay available under it.
+
+The iPhone and Android app in [`mobile/`](mobile/) and the host plugins in
+[`integrations/`](integrations/) keep their own MIT licences
+([`mobile/LICENSE`](mobile/LICENSE), [`integrations/LICENSE`](integrations/LICENSE)).
+Models keep their authors' licences, shown in the app before download; see
+[docs/model-licenses.md](docs/model-licenses.md). Bundled libraries are listed
+in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), and each release includes
+the source of its LGPL components. The name "LocalSR" and its logo are not
+granted by the licence; see [docs/legal/TRADEMARK.md](docs/legal/TRADEMARK.md).

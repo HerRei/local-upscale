@@ -193,7 +193,7 @@ shipped on a guess. Updated on 18 September 2026 for the GPU packages.
    United States in 2017 and 2018, the last other countries shortly after);
    Fedora, whose legal review is conservative, has shipped both since. Settled.
 4. **NVIDIA's reverse-engineering terms next to LGPL FFmpeg.** The LGPL limits
-   the terms on the work that uses FFmpeg, which is LocalSR (MIT) and PyAV (BSD);
+   the terms on the work that uses FFmpeg, which is LocalSR (`AGPL-3.0-only` with the GPU-runtime permission in `LICENSE-EXCEPTIONS`) and PyAV (BSD);
    NVIDIA's terms bind only NVIDIA's separately licensed libraries. The same
    reasoning covers Intel's MKL, which PyTorch links into its x86 CPU builds under
    a licence that also forbids reverse engineering, and which the published CPU

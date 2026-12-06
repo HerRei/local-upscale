@@ -1,6 +1,9 @@
 # Model licenses and provenance
 
-LocalSR is an MIT application harness. It does not bundle or relicense model weights. The catalog
+LocalSR is an `AGPL-3.0-only` application harness (with the GPU-runtime permission and section 7
+terms in `LICENSE-EXCEPTIONS`; `mobile/` and `integrations/` are MIT). The application licence does
+not apply to model weights: it does not bundle or relicense them, and each model keeps its authors'
+terms. The catalog
 offers pinned upstream downloads only where the repository records a defensible checkpoint path;
 otherwise it accepts an exact user-supplied file after size and SHA-256 verification.
 

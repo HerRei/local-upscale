@@ -30,6 +30,7 @@ target_arch = os.environ.get("LOCALSR_TARGET_ARCH") or CONF.get("target_arch")
 spandrel_datas, spandrel_binaries, spandrel_hidden = collect_all("spandrel")
 datas = spandrel_datas + [
     (str(ROOT / "LICENSE"), "."),
+    (str(ROOT / "LICENSE-EXCEPTIONS"), "."),
     (str(ROOT / "THIRD_PARTY_NOTICES.md"), "."),
     (str(ROOT / "protocol" / "worker-protocol.schema.json"), "protocol"),
     (

@@ -425,7 +425,7 @@ def build(arguments: argparse.Namespace) -> dict:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(notice, target)
         report["components"]["openvino-plugin-notices"] = str(target.relative_to(output))
-    for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+    for name in ("LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(ROOT / name, output / name)
     shutil.copy2(ROOT / "packaging" / "ffmpeg" / "codec-policy.json", output / "codec-policy.json")
     (output / "README.md").write_text(

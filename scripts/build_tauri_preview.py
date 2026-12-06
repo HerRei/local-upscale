@@ -953,6 +953,7 @@ def write_bundle_overlay(*, require_signing: bool = False, payload: Path | None 
         "resources": {
             f"{ENGINE_DIR.as_posix()}/": "engine/",
             (ROOT / "LICENSE").as_posix(): "LICENSE",
+            (ROOT / "LICENSE-EXCEPTIONS").as_posix(): "LICENSE-EXCEPTIONS",
             (ROOT / "THIRD_PARTY_NOTICES.md").as_posix(): "THIRD_PARTY_NOTICES.md",
         },
     }

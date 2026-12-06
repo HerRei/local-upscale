@@ -147,6 +147,8 @@ def test_source_bundle_collects_sources_licenses_and_manifest(tmp_path: Path):
     assert (output / "media-runtime/ffmpeg-configure.txt").read_text() == "--disable-everything"
     assert (output / "opencv/build_macos_face_runtime.py").exists()
     assert (output / "licenses/av-18.1.0.dist-info/licenses/LICENSE.txt").read_text() == "BSD"
+    assert (output / "LICENSE").exists()
+    assert (output / "LICENSE-EXCEPTIONS").exists()
     assert (output / "THIRD_PARTY_NOTICES.md").exists()
     assert "FFmpeg project under the LGPLv2.1" in (output / "README.md").read_text()
     manifest = json.loads((output / "manifest.json").read_text())

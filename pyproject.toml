@@ -4,8 +4,8 @@ version = "0.7.0-beta"
 description = "A local-first desktop application for image and video restoration using Tauri, PyTorch, and Spandrel."
 authors = [{name = "Hermes Reisner"}]
 readme = "README.md"
-license = "MIT"
-license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+license = "AGPL-3.0-only"
+license-files = ["LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md"]
 keywords = ["super-resolution", "upscaling", "Tauri", "PyTorch", "Spandrel"]
 classifiers = [
     "Development Status :: 3 - Alpha",

@@ -19,6 +19,18 @@ check that works on a development machine. [Development](docs/development.md)
 lists the individual steps. Model downloads, GPU runs and installed-package
 checks are separate; see [Testing](docs/testing.md).
 
+## Licence and CLA
+
+LocalSR (outside `mobile/` and `integrations/`) is `AGPL-3.0-only` with the
+additional permission and section 7 terms in [LICENSE-EXCEPTIONS](LICENSE-EXCEPTIONS);
+`mobile/` and `integrations/` are MIT. Before your first pull request can be
+merged, you need to accept the [Contributor Licence Agreement](docs/legal/CLA.md).
+You keep your copyright; the agreement lets the maintainer relicense the project
+(for example to add GPU-runtime permissions, store builds, or a commercial licence)
+so that no single contributor can block that. If an AI tool wrote part of your
+change, say so in the pull request. Code you did not write yourself needs a
+compatible licence, named in the pull request.
+
 ## Making a change
 
 Keep a change small enough to review. In the pull request, describe the problem,

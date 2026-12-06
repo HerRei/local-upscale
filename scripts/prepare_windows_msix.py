@@ -229,7 +229,7 @@ def prepare(
             ):
                 raise ValueError(f"Invalid Store logo: {name}")
             shutil.copy2(source, assets / name)
-        for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+        for name in ("LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md"):
             shutil.copy2(ROOT / name, layout / name)
         if app is not None and engine is not None:
             shutil.copy2(app, layout / "localsr-next.exe")
