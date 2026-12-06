@@ -114,7 +114,7 @@ export function chooseFixModel(
   const candidates = snapshot.catalog.models.filter(
     (model) => fitsFix(model, fix) && presetMayPick(model),
   );
-  return (device
-    ? rankFixesForHardware(candidates, quality, device)
-    : rankForQuality(candidates, quality))[0];
+  return (
+    device ? rankFixesForHardware(candidates, quality, device) : rankForQuality(candidates, quality)
+  )[0];
 }

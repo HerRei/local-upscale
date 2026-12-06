@@ -28,11 +28,7 @@
       text="Faithful stays closest to the photo, Balanced is the default, and Creative invents the most hair, skin, and fabric texture. At 4× faces are redrawn at every level so they do not match the real people. Clear lettering stays exact, and damaged lettering can change at Creative."
     />
   </div>
-  <div
-    class="seg-inline creativity-switch"
-    role="radiogroup"
-    aria-labelledby="creativity-label"
-  >
+  <div class="seg-inline creativity-switch" role="radiogroup" aria-labelledby="creativity-label">
     {#each CREATIVITY_STOPS as stop (stop.value)}
       <button
         type="button"

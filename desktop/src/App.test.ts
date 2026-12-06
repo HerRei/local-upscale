@@ -11235,12 +11235,12 @@ describe('Clearing the model cache', () => {
     await user.click(within(mediaPane).getByRole('tab', { name: /Outputs/i }));
     await waitFor(() => {
       const imgs = [...mediaPane.querySelectorAll<HTMLImageElement>('.thumb img')];
-      expect(imgs.some((el) => el.getAttribute('src') === 'data:image/jpeg;base64,rebuilt-first')).toBe(
-        true,
-      );
-      expect(imgs.some((el) => el.getAttribute('src') === 'data:image/jpeg;base64,rebuilt-second')).toBe(
-        true,
-      );
+      expect(
+        imgs.some((el) => el.getAttribute('src') === 'data:image/jpeg;base64,rebuilt-first'),
+      ).toBe(true);
+      expect(
+        imgs.some((el) => el.getAttribute('src') === 'data:image/jpeg;base64,rebuilt-second'),
+      ).toBe(true);
     });
   });
 });
@@ -13682,7 +13682,11 @@ describe('Download status bar, Start, and failures', () => {
       state.runtime.downloads = [];
       listener({
         type: 'download-cancelled',
-        data: { model_id: 'localsr_quick_x4_v1', downloaded_bytes: 5_000_000, total_bytes: 25_000_000 },
+        data: {
+          model_id: 'localsr_quick_x4_v1',
+          downloaded_bytes: 5_000_000,
+          total_bytes: 25_000_000,
+        },
       });
     });
     await user.click(within(library).getByRole('button', { name: /Cancel .* download/i }));
@@ -13704,9 +13708,7 @@ describe('Download status bar, Start, and failures', () => {
     });
     const footer = document.querySelector('footer.status-bar') as HTMLElement;
     await waitFor(() =>
-      expect(
-        within(footer).getByRole('button', { name: 'Upscale when downloaded' }),
-      ).toBeTruthy(),
+      expect(within(footer).getByRole('button', { name: 'Upscale when downloaded' })).toBeTruthy(),
     );
 
     const refreshesBefore = api.refreshSnapshot.mock.calls.length;

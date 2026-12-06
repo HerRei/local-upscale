@@ -50,7 +50,10 @@ function makeNaturalPhotoRgba(w = 32, h = 32): Uint8ClampedArray {
       const gy = y / h;
       buf[i] = Math.min(255, Math.max(0, Math.round(60 + gx * 140 + (rand() - 0.5) * 28)));
       buf[i + 1] = Math.min(255, Math.max(0, Math.round(50 + gy * 150 + (rand() - 0.5) * 28)));
-      buf[i + 2] = Math.min(255, Math.max(0, Math.round(45 + (1 - gx) * 130 + (rand() - 0.5) * 28)));
+      buf[i + 2] = Math.min(
+        255,
+        Math.max(0, Math.round(45 + (1 - gx) * 130 + (rand() - 0.5) * 28)),
+      );
       buf[i + 3] = 255;
     }
   }
@@ -187,7 +190,15 @@ describe('contentFromAutopilot', () => {
   it('extracts confirmed content from Autopilot findings or change for the matching media', () => {
     const plan = {
       media_id: 'm1',
-      findings: [{ defect: 'content', level: 'clear', severity: 0.9, sure: true, evidence: { kind: 'film' } }],
+      findings: [
+        {
+          defect: 'content',
+          level: 'clear',
+          severity: 0.9,
+          sure: true,
+          evidence: { kind: 'film' },
+        },
+      ],
     } as unknown as AutopilotPlan;
     expect(contentFromAutopilot(plan, 'm1')).toBe('film');
     expect(contentFromAutopilot(plan, 'm2')).toBeNull();

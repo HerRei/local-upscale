@@ -345,12 +345,12 @@
   $: refused = problem?.where === 'use' && problem.message === CHANGED_SENTENCE;
   $: hasMultiChange = Boolean(
     change &&
-      (change.content !== undefined ||
-        change.output_scale !== undefined ||
-        change.upscaler_model_id !== undefined ||
-        (change.fixes !== undefined && change.fixes.length > 1) ||
-        (change.steps !== undefined && change.steps.length > 0) ||
-        change.video_deflicker !== undefined),
+    (change.content !== undefined ||
+      change.output_scale !== undefined ||
+      change.upscaler_model_id !== undefined ||
+      (change.fixes !== undefined && change.fixes.length > 1) ||
+      (change.steps !== undefined && change.steps.length > 0) ||
+      change.video_deflicker !== undefined),
   );
   $: singleFixChange =
     change && !hasMultiChange
@@ -428,7 +428,7 @@
   })();
   $: cardLooksClean = Boolean(
     plan?.check === 'checked' &&
-      (view?.found.text === 'No confident finding' || plan?.reason.code === 'no_confident_finding'),
+    (view?.found.text === 'No confident finding' || plan?.reason.code === 'no_confident_finding'),
   );
   $: cardFallbackTitle =
     plan?.check === 'checking' || checkDownload || pendingCheckMediaId
@@ -440,14 +440,14 @@
           : 'Suggest';
   $: cardActive = Boolean(
     card &&
-      (revealed ||
-        (view &&
-          (view.other ||
-            Boolean(checkDownload) ||
-            plan?.check === 'checking' ||
-            (plan?.state === 'suggest' && dismissedPlanId !== (plan?.plan_id ?? '')) ||
-            (suggested && 'undo' in suggested && suggested.undo) ||
-            Boolean(problem)))),
+    (revealed ||
+      (view &&
+        (view.other ||
+          Boolean(checkDownload) ||
+          plan?.check === 'checking' ||
+          (plan?.state === 'suggest' && dismissedPlanId !== (plan?.plan_id ?? '')) ||
+          (suggested && 'undo' in suggested && suggested.undo) ||
+          Boolean(problem)))),
   );
 
   async function doUse(planId: string): Promise<void> {
@@ -493,174 +493,169 @@
           <span class="suggestion-text">Starting {isVideo ? 'video' : 'photo'} check…</span>
         </div>
       {:else}
-      {#if view.other}
-        <div class="recipe-draft-other">
-          <span class="suggestion-text">{view.other.text}</span>
-          <button
-            type="button"
-            class="link-button"
-            disabled={locked}
-            title={locked ? lockedTitle : undefined}
-            on:click={() => void run('undo', undo)}>Undo</button
-          >
-        </div>
-      {/if}
-      {#if suggested && 'change' in suggested}
-        <div class="recipe-draft-head">
-          <span class="recipe-draft-title">Custom recipe</span>
-          <button
-            type="button"
-            class="link-button muted"
-            on:click={() => {
-              dismissedPlanId = plan?.plan_id ?? '';
-              revealed = false;
-            }}>Dismiss</button
-          >
-        </div>
-        <div class="recipe-draft-finding">
-          <span>Found: {view.found.text}</span>{#if view.found.tip}<HelpTip
-              label="Found"
-              text={view.found.tip}
-            />{/if}
-        </div>
-        {#if stepRow}
-          <ul class="recipe-draft-steps">
-            <li>
-              <span class="recipe-step-name">+ {stepRow.name}</span>
-              <span class="recipe-step-detail">{stepRow.detail}</span>
-            </li>
-          </ul>
-        {:else}
-          <span class="suggestion-text">{suggested.change}</span>
-        {/if}
-        {#if suggested.cost}<span class="suggestion-cost">{suggested.cost}</span>{/if}
-        <div class="suggestion-buttons">
-          {#if previewOffered}<button
-              type="button"
-              class="button compact"
-              disabled={locked}
-              aria-pressed={previewing}
-              title={locked
-                ? 'Available when the job finishes.'
-                : 'Shows one square of the photo with and without the custom recipe'}
-              on:click={() => plan && preview(plan)}>Preview</button
-            >{/if}
-          <button
-            type="button"
-            class="button compact accent-outline"
-            disabled={locked}
-            title={locked ? lockedTitle : undefined}
-            on:click={() => void doUse(plan?.plan_id ?? '')}>Apply recipe</button
-          >
-        </div>
-      {:else if suggested && suggested.undo}
-        <div class="recipe-draft-head">
-          <span class="recipe-draft-title">Custom recipe active</span>
-          <div class="recipe-draft-links">
-            {#if onSaveRecipe}<button
-                type="button"
-                class="link-button"
-                disabled={locked}
-                on:click|stopPropagation={onSaveRecipe}>Save…</button
-              >{/if}
+        {#if view.other}
+          <div class="recipe-draft-other">
+            <span class="suggestion-text">{view.other.text}</span>
             <button
               type="button"
-              class="link-button muted"
+              class="link-button"
               disabled={locked}
               title={locked ? lockedTitle : undefined}
               on:click={() => void run('undo', undo)}>Undo</button
             >
           </div>
-        </div>
-        <div class="recipe-draft-finding">
-          <span>{view.found.text}</span>{#if view.found.tip}<HelpTip
-              label="Found"
-              text={view.found.tip}
-            />{/if}
-        </div>
-      {:else}
-        <div class="recipe-draft-head">
-          <span class="recipe-draft-title-group">
-            <span class="recipe-draft-title">{cardFallbackTitle}</span>{#if view.found.tip}<HelpTip
-                label={cardFallbackTitle}
-                text={view.found.tip}
-              />{/if}
-          </span>
-          {#if plan?.check !== 'checking' && !checkDownload && !pendingCheckMediaId}
+        {/if}
+        {#if suggested && 'change' in suggested}
+          <div class="recipe-draft-head">
+            <span class="recipe-draft-title">Custom recipe</span>
             <button
               type="button"
               class="link-button muted"
-              on:click={() => (revealed = false)}>Close</button
+              on:click={() => {
+                dismissedPlanId = plan?.plan_id ?? '';
+                revealed = false;
+              }}>Dismiss</button
             >
+          </div>
+          <div class="recipe-draft-finding">
+            <span>Found: {view.found.text}</span>{#if view.found.tip}<HelpTip
+                label="Found"
+                text={view.found.tip}
+              />{/if}
+          </div>
+          {#if stepRow}
+            <ul class="recipe-draft-steps">
+              <li>
+                <span class="recipe-step-name">+ {stepRow.name}</span>
+                <span class="recipe-step-detail">{stepRow.detail}</span>
+              </li>
+            </ul>
+          {:else}
+            <span class="suggestion-text">{suggested.change}</span>
           {/if}
-        </div>
-        {#if pendingCheckMediaId && (plan?.check === 'not_checked' || plan?.check === 'not_offered')}
-          <div class="suggestion-line" role="status">
-            <span class="suggestion-text"
-              >Checking {isVideo ? 'video' : 'photo'} for issues…</span
+          {#if suggested.cost}<span class="suggestion-cost">{suggested.cost}</span>{/if}
+          <div class="suggestion-buttons">
+            {#if previewOffered}<button
+                type="button"
+                class="button compact"
+                disabled={locked}
+                aria-pressed={previewing}
+                title={locked
+                  ? 'Available when the job finishes.'
+                  : 'Shows one square of the photo with and without the custom recipe'}
+                on:click={() => plan && preview(plan)}>Preview</button
+              >{/if}
+            <button
+              type="button"
+              class="button compact accent-outline"
+              disabled={locked}
+              title={locked ? lockedTitle : undefined}
+              on:click={() => void doUse(plan?.plan_id ?? '')}>Apply recipe</button
             >
           </div>
-        {:else if plan?.check === 'not_offered'}
-          <div class="suggestion-line" role="status">
-            <span class="suggestion-text">{cardNotOfferedBody}</span>
-          </div>
-          {#if cardScopeFix && onMakePhotoPreset}
-            <div class="suggestion-buttons">
+        {:else if suggested && suggested.undo}
+          <div class="recipe-draft-head">
+            <span class="recipe-draft-title">Custom recipe active</span>
+            <div class="recipe-draft-links">
+              {#if onSaveRecipe}<button
+                  type="button"
+                  class="link-button"
+                  disabled={locked}
+                  on:click|stopPropagation={onSaveRecipe}>Save…</button
+                >{/if}
               <button
                 type="button"
-                class="button compact accent-outline"
+                class="link-button muted"
                 disabled={locked}
-                on:click={async () => {
-                  const targetId = selectedMedia?.id ?? '';
-                  await onMakePhotoPreset?.();
-                  if (targetId) pendingCheckMediaId = targetId;
-                  triggerAutoRecipe(targetId);
-                }}>{cardScopeFix.actionLabel}</button
+                title={locked ? lockedTitle : undefined}
+                on:click={() => void run('undo', undo)}>Undo</button
               >
             </div>
-          {/if}
-        {:else if cardLooksClean}
-          {#if view.found.text && view.found.text !== 'No confident finding'}
-            <div class="recipe-draft-finding"><span>Found: {view.found.text}</span></div>
-          {/if}
-          <div class="suggestion-line" role="status">
-            <span class="suggestion-text"
-              >{suggested && 'text' in suggested
-                ? suggested.text
-                : `No noise, blur${isVideo ? ', shake' : ''} or compression issues detected. Ready to upscale as-is.`}</span
-            >
+          </div>
+          <div class="recipe-draft-finding">
+            <span>{view.found.text}</span>{#if view.found.tip}<HelpTip
+                label="Found"
+                text={view.found.tip}
+              />{/if}
           </div>
         {:else}
-          {#if plan?.check === 'checked' && view.found.text}
-            <div class="recipe-draft-finding"><span>Found: {view.found.text}</span></div>
-          {/if}
-          {#if !(plan?.check === 'checked' && suggested && 'text' in suggested)}
+          <div class="recipe-draft-head">
+            <span class="recipe-draft-title-group">
+              <span class="recipe-draft-title">{cardFallbackTitle}</span
+              >{#if view.found.tip}<HelpTip label={cardFallbackTitle} text={view.found.tip} />{/if}
+            </span>
+            {#if plan?.check !== 'checking' && !checkDownload && !pendingCheckMediaId}
+              <button type="button" class="link-button muted" on:click={() => (revealed = false)}
+                >Close</button
+              >
+            {/if}
+          </div>
+          {#if pendingCheckMediaId && (plan?.check === 'not_checked' || plan?.check === 'not_offered')}
             <div class="suggestion-line" role="status">
-              {#if view.found.text && plan?.check !== 'checked'}<span
-                  class="suggestion-text"
-                  title={view.found.title}>{view.found.text}</span
-                >{/if}
-              {#if view.found.action}
-                <button
-                  type="button"
-                  class="link-button suggestion-action"
-                  on:click={() => foundAction(view?.found.action?.kind ?? 'check')}
-                  >{view.found.action.label}</button
-                >
-              {/if}
-            </div>
-          {/if}
-          {#if suggested && 'text' in suggested}
-            <div class="suggestion-line" role="status">
-              <span class="suggestion-text"
-                >{plan?.state === 'matches'
-                  ? 'Your current settings already match the recommended setup.'
-                  : suggested.text.replace(/^Not suggested:\s*/i, 'Skipped: ')}</span
+              <span class="suggestion-text">Checking {isVideo ? 'video' : 'photo'} for issues…</span
               >
             </div>
+          {:else if plan?.check === 'not_offered'}
+            <div class="suggestion-line" role="status">
+              <span class="suggestion-text">{cardNotOfferedBody}</span>
+            </div>
+            {#if cardScopeFix && onMakePhotoPreset}
+              <div class="suggestion-buttons">
+                <button
+                  type="button"
+                  class="button compact accent-outline"
+                  disabled={locked}
+                  on:click={async () => {
+                    const targetId = selectedMedia?.id ?? '';
+                    await onMakePhotoPreset?.();
+                    if (targetId) pendingCheckMediaId = targetId;
+                    triggerAutoRecipe(targetId);
+                  }}>{cardScopeFix.actionLabel}</button
+                >
+              </div>
+            {/if}
+          {:else if cardLooksClean}
+            {#if view.found.text && view.found.text !== 'No confident finding'}
+              <div class="recipe-draft-finding"><span>Found: {view.found.text}</span></div>
+            {/if}
+            <div class="suggestion-line" role="status">
+              <span class="suggestion-text"
+                >{suggested && 'text' in suggested
+                  ? suggested.text
+                  : `No noise, blur${isVideo ? ', shake' : ''} or compression issues detected. Ready to upscale as-is.`}</span
+              >
+            </div>
+          {:else}
+            {#if plan?.check === 'checked' && view.found.text}
+              <div class="recipe-draft-finding"><span>Found: {view.found.text}</span></div>
+            {/if}
+            {#if !(plan?.check === 'checked' && suggested && 'text' in suggested)}
+              <div class="suggestion-line" role="status">
+                {#if view.found.text && plan?.check !== 'checked'}<span
+                    class="suggestion-text"
+                    title={view.found.title}>{view.found.text}</span
+                  >{/if}
+                {#if view.found.action}
+                  <button
+                    type="button"
+                    class="link-button suggestion-action"
+                    on:click={() => foundAction(view?.found.action?.kind ?? 'check')}
+                    >{view.found.action.label}</button
+                  >
+                {/if}
+              </div>
+            {/if}
+            {#if suggested && 'text' in suggested}
+              <div class="suggestion-line" role="status">
+                <span class="suggestion-text"
+                  >{plan?.state === 'matches'
+                    ? 'Your current settings already match the recommended setup.'
+                    : suggested.text.replace(/^Not suggested:\s*/i, 'Skipped: ')}</span
+                >
+              </div>
+            {/if}
           {/if}
         {/if}
-      {/if}
       {/if}
       {#if problem}
         <div class="suggestion-line" role="status">
@@ -672,9 +667,7 @@
             >
           {:else}
             <span class="suggestion-text" title={problem.message}
-              >{problem.where === 'use'
-                ? 'Could not apply the recipe.'
-                : 'Could not undo.'}</span
+              >{problem.where === 'use' ? 'Could not apply the recipe.' : 'Could not undo.'}</span
             >
             <button type="button" class="link-button" on:click={() => void problem?.retry()}
               >Try again</button

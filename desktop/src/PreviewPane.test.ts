@@ -2216,9 +2216,13 @@ describe('Viewer between steps', () => {
         component.queueProgressiveTile(tile(1, 'completed', 256), 'job-2step');
         await vi.advanceTimersByTimeAsync(300);
         expect(container.querySelector('.progressive-image.visible')).toBeTruthy();
-        expect(calls.filter((call) => call.startsWith('drawImage')).length).toBeGreaterThanOrEqual(2);
+        expect(calls.filter((call) => call.startsWith('drawImage')).length).toBeGreaterThanOrEqual(
+          2,
+        );
         // The grid of the step's pending tiles (4 x 3 of 256 px) is painted over the picture.
-        expect(calls.filter((call) => call.startsWith('fillRect')).length).toBeGreaterThanOrEqual(12);
+        expect(calls.filter((call) => call.startsWith('fillRect')).length).toBeGreaterThanOrEqual(
+          12,
+        );
       } finally {
         vi.useRealTimers();
       }

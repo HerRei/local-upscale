@@ -66,7 +66,8 @@ export function rowRun(
     activeJobId,
     (createdAt) =>
       jobs.some(
-        (job) => INFLIGHT.includes(job.status) && Math.abs(job.created_at - createdAt) <= SAME_RUN_MS,
+        (job) =>
+          INFLIGHT.includes(job.status) && Math.abs(job.created_at - createdAt) <= SAME_RUN_MS,
       ),
     live,
   );
@@ -94,13 +95,11 @@ function rowRunFor(
     const isActive = Boolean(activeJobId && running.id === activeJobId);
     const steps = isActive ? (live?.steps ?? []) : [];
     const stepIndex = steps.length >= 2 ? activeStepIndex(steps) : -1;
-    const liveTitle =
-      stepIndex >= 0 ? stepLabel(steps, live?.stepNameSettings, isVideo) : '';
+    const liveTitle = stepIndex >= 0 ? stepLabel(steps, live?.stepNameSettings, isVideo) : '';
     const title = liveTitle || baseTitle;
     if (running.status === 'cancelling')
       return { kind: 'running', progress: null, text: 'Stopping…', title };
-    const rawProgress =
-      isActive && live?.progress !== undefined ? live.progress : running.progress;
+    const rawProgress = isActive && live?.progress !== undefined ? live.progress : running.progress;
     const known =
       (running.status === 'running' || (isActive && live?.progress !== undefined)) &&
       rawProgress > 0;

@@ -268,7 +268,9 @@ describe('the limit of an output format', () => {
         'webp',
         [3000, 1500],
       ),
-    ).toBe('10000 px high makes this photo 20000 px wide. A WebP image holds at most 16383 pixels on a side.');
+    ).toBe(
+      '10000 px high makes this photo 20000 px wide. A WebP image holds at most 16383 pixels on a side.',
+    );
   });
 });
 

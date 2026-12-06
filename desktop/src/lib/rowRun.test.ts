@@ -114,12 +114,60 @@ describe('rowRun', () => {
 
   it('shows live multi-step progress and step title, and indeterminate at 0%', () => {
     const sixSteps = [
-      { kind: 'stabilise', fix: '', model_id: '', state: 'done' as const, note: '', preview_url: '', kept: false },
-      { kind: 'restore', fix: 'noise', model_id: 'denoise_realplksr_1x', state: 'done' as const, note: '', preview_url: '', kept: false },
-      { kind: 'video', fix: '', model_id: 'span_photo_x4', state: 'running' as const, note: '', preview_url: '', kept: false },
-      { kind: 'deflicker', fix: '', model_id: '', state: 'waiting' as const, note: '', preview_url: '', kept: false },
-      { kind: 'interpolate', fix: '', model_id: 'rife_4_26', state: 'waiting' as const, note: '', preview_url: '', kept: false },
-      { kind: 'audio_denoise', fix: '', model_id: 'deepfilternet3', state: 'waiting' as const, note: '', preview_url: '', kept: false },
+      {
+        kind: 'stabilise',
+        fix: '',
+        model_id: '',
+        state: 'done' as const,
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+      {
+        kind: 'restore',
+        fix: 'noise',
+        model_id: 'denoise_realplksr_1x',
+        state: 'done' as const,
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+      {
+        kind: 'video',
+        fix: '',
+        model_id: 'span_photo_x4',
+        state: 'running' as const,
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+      {
+        kind: 'deflicker',
+        fix: '',
+        model_id: '',
+        state: 'waiting' as const,
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+      {
+        kind: 'interpolate',
+        fix: '',
+        model_id: 'rife_4_26',
+        state: 'waiting' as const,
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+      {
+        kind: 'audio_denoise',
+        fix: '',
+        model_id: 'deepfilternet3',
+        state: 'waiting' as const,
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
     ];
     const videoJob = job('v1', 'v1', { media_kind: 'video', status: 'running', progress: 12 });
     const stepNameSettings = { output_scale: 4, task: 'video' as const };
@@ -148,9 +196,7 @@ describe('rowRun', () => {
     const step4Started = sixSteps.map((step, index) => ({
       ...step,
       state: (index < 3 ? 'done' : index === 3 ? 'running' : 'waiting') as
-        | 'done'
-        | 'running'
-        | 'waiting',
+        'done' | 'running' | 'waiting',
     }));
     expect(
       rowRun([videoJob], 'v1', 'v1', { progress: 0, steps: step4Started, stepNameSettings }),

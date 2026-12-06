@@ -40,7 +40,10 @@
 
   function leave(event: MouseEvent): void {
     const next = event.relatedTarget as Node | null;
-    if (next && (next === tip || tip?.contains(next) || next === trigger || trigger?.contains(next))) {
+    if (
+      next &&
+      (next === tip || tip?.contains(next) || next === trigger || trigger?.contains(next))
+    ) {
       return;
     }
     open = false;

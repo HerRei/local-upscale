@@ -1,9 +1,5 @@
 import { detectPlatform } from './platform';
-import type {
-  BenchmarkDeviceResult,
-  BenchmarkResult,
-  CapabilityInfo,
-} from './types';
+import type { BenchmarkDeviceResult, BenchmarkResult, CapabilityInfo } from './types';
 
 export type BenchmarkSuiteTier = 'standard' | 'quick' | 'cpu_only';
 
@@ -439,8 +435,7 @@ export function extractHardwareCombo(
       : null;
 
   const cpuName = (
-    cpuDev?.name ||
-    (unifiedMemory && gpuDev?.name ? gpuDev.name.replace(/\s*GPU\b/i, '') : 'CPU')
+    cpuDev?.name || (unifiedMemory && gpuDev?.name ? gpuDev.name.replace(/\s*GPU\b/i, '') : 'CPU')
   ).trim();
   const cpuCores = result?.cpu_threads?.physical_cores ?? 0;
   const cpuLogicalCores = result?.cpu_threads?.logical_cores ?? cpuCores;
@@ -490,7 +485,9 @@ export function extractHardwareCombo(
   };
 }
 
-export function weightedGeometricMean(pairs: Array<{ score: number; weight: number }>): number | null {
+export function weightedGeometricMean(
+  pairs: Array<{ score: number; weight: number }>,
+): number | null {
   const valid = pairs.filter((p) => Number.isFinite(p.score) && p.score > 0 && p.weight > 0);
   if (valid.length === 0) return null;
   const totalWeight = valid.reduce((sum, p) => sum + p.weight, 0);
@@ -499,7 +496,10 @@ export function weightedGeometricMean(pairs: Array<{ score: number; weight: numb
   return Math.round(Math.exp(logSum));
 }
 
-export function scoreForTask(preset: string, secondsPerInputMp: number | null | undefined): number | null {
+export function scoreForTask(
+  preset: string,
+  secondsPerInputMp: number | null | undefined,
+): number | null {
   if (!secondsPerInputMp || !Number.isFinite(secondsPerInputMp) || secondsPerInputMp <= 0) {
     return null;
   }
@@ -638,7 +638,10 @@ export function summarizeBenchmark(
   );
 
   const verifiedPsnrs = tasks
-    .filter((t) => t.verified && t.psnrDb !== null && classifyDeviceBucket(t.deviceType, t.device) !== 'cpu')
+    .filter(
+      (t) =>
+        t.verified && t.psnrDb !== null && classifyDeviceBucket(t.deviceType, t.device) !== 'cpu',
+    )
     .map((t) => t.psnrDb!);
   const minPsnrDb = verifiedPsnrs.length > 0 ? Math.min(...verifiedPsnrs) : null;
   const maxCvPercent = Math.max(
@@ -772,9 +775,7 @@ function medianOf(values: number[]): number | null {
   if (values.length === 0) return null;
   const sorted = [...values].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1
-    ? sorted[mid]
-    : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
 }
 
 function normalizeHardwareKey(entry: {
@@ -882,9 +883,7 @@ export function parseCommunityEntries(raw: unknown): LeaderboardEntry[] {
         ? (rec.hardware as Record<string, unknown>)
         : null;
     const scores =
-      rec.scores && typeof rec.scores === 'object'
-        ? (rec.scores as Record<string, unknown>)
-        : null;
+      rec.scores && typeof rec.scores === 'object' ? (rec.scores as Record<string, unknown>) : null;
     const overall = validScore(scores?.overall ?? rec.overall);
     if (overall === null) continue;
 
@@ -895,8 +894,7 @@ export function parseCommunityEntries(raw: unknown): LeaderboardEntry[] {
     const hwNpu =
       hw?.npu && typeof hw.npu === 'object' ? (hw.npu as Record<string, unknown>) : null;
 
-    const cpu =
-      cleanLabel(hwCpu?.name ?? hw?.cpu ?? rec.cpu, 80) || 'CPU';
+    const cpu = cleanLabel(hwCpu?.name ?? hw?.cpu ?? rec.cpu, 80) || 'CPU';
     const gpu = cleanLabel(hwGpu?.name ?? hw?.gpu ?? rec.gpu, 80) || null;
     const gpuBackend = cleanLabel(hwGpu?.backend ?? rec.gpuBackend ?? rec.gpu_backend, 24) || null;
     const gpuVramRaw = Number(hwGpu?.vram_gb ?? rec.gpuVramGb ?? rec.gpu_vram_gb ?? 0);
@@ -906,8 +904,7 @@ export function parseCommunityEntries(raw: unknown): LeaderboardEntry[] {
         : null;
     const npu = cleanLabel(hwNpu?.name ?? hw?.npu ?? rec.npu, 80) || null;
     const ramRaw = Number(hw?.ram_gb ?? rec.ramGb ?? rec.ram_gb ?? 0);
-    const ramGb =
-      Number.isFinite(ramRaw) && ramRaw > 0 && ramRaw <= 4096 ? Math.round(ramRaw) : 0;
+    const ramGb = Number.isFinite(ramRaw) && ramRaw > 0 && ramRaw <= 4096 ? Math.round(ramRaw) : 0;
     const unifiedMemory = Boolean(
       hw?.unified_memory ?? hwGpu?.unified_memory ?? rec.unifiedMemory ?? rec.unified_memory,
     );
@@ -968,10 +965,12 @@ export function formatEntryHardware(entry: LeaderboardEntry): {
     const cpuLower = entry.cpu.toLowerCase();
     const gpuLower = entry.gpu.toLowerCase();
     if (gpuLower !== cpuLower && !gpuLower.startsWith(`${cpuLower} gpu`)) {
-      const vram =
-        !entry.unifiedMemory && entry.gpuVramGb ? ` (${entry.gpuVramGb} GB)` : '';
+      const vram = !entry.unifiedMemory && entry.gpuVramGb ? ` (${entry.gpuVramGb} GB)` : '';
       chips.push(`${entry.gpu}${vram}`);
-    } else if (entry.gpuBackend && !entry.gpu.toLowerCase().includes(entry.gpuBackend.toLowerCase())) {
+    } else if (
+      entry.gpuBackend &&
+      !entry.gpu.toLowerCase().includes(entry.gpuBackend.toLowerCase())
+    ) {
       chips[0] = `${entry.cpu} (${entry.gpuBackend})`;
     }
   }
@@ -1151,10 +1150,7 @@ export function computePlacement(
     effectiveRank !== null && effectiveTotal > 1
       ? Math.max(
           1,
-          Math.min(
-            99,
-            Math.round(((effectiveTotal - effectiveRank) / (effectiveTotal - 1)) * 100),
-          ),
+          Math.min(99, Math.round(((effectiveTotal - effectiveRank) / (effectiveTotal - 1)) * 100)),
         )
       : effectiveRank === 1
         ? 99
@@ -1211,11 +1207,7 @@ export function windowLeaderboardEntries(
   query: string,
   limit = 12,
 ): WindowedLeaderboardResult {
-  const tokens = query
-    .toLowerCase()
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
+  const tokens = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
 
   const matched =
     tokens.length === 0

@@ -449,7 +449,9 @@ describe('a sequence result', () => {
     const requestThumbnail = vi.fn();
     render(OutputsList, {
       ...props([]),
-      groups: outputGroups([clip], [{ media_id: 'v', results: [result('v1', { kind: 'video' })] }] as MediaResults[]),
+      groups: outputGroups([clip], [
+        { media_id: 'v', results: [result('v1', { kind: 'video' })] },
+      ] as MediaResults[]),
       thumbnailsActive: true,
       requestThumbnail,
     });

@@ -149,9 +149,12 @@ describe('benchmarkScore', () => {
   it('computes reference-invariant geometric mean scores', () => {
     expect(scoreForTask('quick', 0.48)).toBe(1000);
     expect(scoreForTask('quick', 0.24)).toBe(2000);
-    expect(weightedGeometricMean([{ score: 1000, weight: 0.5 }, { score: 4000, weight: 0.5 }])).toBe(
-      2000,
-    );
+    expect(
+      weightedGeometricMean([
+        { score: 1000, weight: 0.5 },
+        { score: 4000, weight: 0.5 },
+      ]),
+    ).toBe(2000);
   });
 
   it('does not double-count unified memory on Apple Silicon', () => {
@@ -206,10 +209,7 @@ describe('benchmarkScore', () => {
   it('avoids duplicate backend parentheses in hardware combo and ignores legacy v2.1 reports', () => {
     const capsWithParen = {
       ...MAC_CAPS,
-      devices: [
-        { ...MAC_CAPS.devices[0], name: 'Apple M1 Pro (Metal)' },
-        MAC_CAPS.devices[1],
-      ],
+      devices: [{ ...MAC_CAPS.devices[0], name: 'Apple M1 Pro (Metal)' }, MAC_CAPS.devices[1]],
     };
     const hw = extractHardwareCombo(capsWithParen);
     expect(hw.display).toContain('Apple M1 Pro (Metal)');
@@ -259,9 +259,7 @@ describe('benchmarkScore', () => {
 
     const win = windowLeaderboardEntries(place.entries, '', 10);
     expect(win.items.some((i) => i.type === 'gap')).toBe(true);
-    expect(
-      win.items.some((i) => i.type === 'entry' && i.entry.isCurrent === true),
-    ).toBe(true);
+    expect(win.items.some((i) => i.type === 'entry' && i.entry.isCurrent === true)).toBe(true);
 
     // Search preserves true rank rather than resetting to #1
     const filtered = windowLeaderboardEntries(place.entries, 'this machine', 10);

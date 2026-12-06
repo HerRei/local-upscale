@@ -104,7 +104,9 @@
           <label for="edit-steps">Steps</label><HelpTip
             label="Steps"
             text={`How many passes the model makes, from 1 to 60. More steps take longer, and switching models resets to that model's default.${
-              addon ? ` Lightning always runs ${quickSteps} steps, so turn Lightning off to use this number.` : ''
+              addon
+                ? ` Lightning always runs ${quickSteps} steps, so turn Lightning off to use this number.`
+                : ''
             }`}
           /><input
             id="edit-steps"

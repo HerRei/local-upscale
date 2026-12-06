@@ -178,10 +178,7 @@ const FALLBACK_RELATIVE_TIME: Record<string, number> = {
  * Duration multiplier relative to Apple M1 Pro 16 GB (`1.0` = M1 Pro speed, `< 1` = faster,
  * `> 1` = slower). Used only as a cold-start fallback until a real run is saved.
  */
-export function hardwareDurationMultiplier(
-  deviceId: string,
-  hardware?: HardwareContext,
-): number {
+export function hardwareDurationMultiplier(deviceId: string, hardware?: HardwareContext): number {
   const dev = hardware?.device;
   const type = (dev?.type ?? deviceId).toLowerCase();
   const name = (dev?.name ?? '').toLowerCase();
@@ -189,7 +186,13 @@ export function hardwareDurationMultiplier(
     return 6.5;
   }
   if (type === 'mps' || deviceId === 'mps') {
-    const genBoost = /\bm4\b/.test(name) ? 0.72 : /\bm3\b/.test(name) ? 0.84 : /\bm2\b/.test(name) ? 0.92 : 1.0;
+    const genBoost = /\bm4\b/.test(name)
+      ? 0.72
+      : /\bm3\b/.test(name)
+        ? 0.84
+        : /\bm2\b/.test(name)
+          ? 0.92
+          : 1.0;
     if (/\bultra\b/.test(name)) return 0.36 * genBoost;
     if (/\bmax\b/.test(name)) return 0.56 * genBoost;
     if (/\bpro\b/.test(name)) return 1.0 * genBoost;

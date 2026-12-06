@@ -52,9 +52,7 @@ export function createThemeController(
       render();
       if (appearance !== lastNative) {
         lastNative = appearance;
-        nativeTheme?.(
-          appearance === 'system' ? null : appearance === 'light' ? 'light' : 'dark',
-        );
+        nativeTheme?.(appearance === 'system' ? null : appearance === 'light' ? 'light' : 'dark');
       }
     },
     dispose: () => {

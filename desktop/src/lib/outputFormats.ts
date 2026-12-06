@@ -319,9 +319,7 @@ function turnOffReason(blocks: readonly string[]): string {
 }
 
 /** Whether the selected video output is a 16-bit image sequence (PNG16 or TIFF16). */
-function isSequenceOutput(
-  settings: Pick<UiSettings, 'video_container' | 'video_codec'>,
-): boolean {
+function isSequenceOutput(settings: Pick<UiSettings, 'video_container' | 'video_codec'>): boolean {
   return (
     settings.video_container === 'sequence' ||
     settings.video_codec === 'png16' ||

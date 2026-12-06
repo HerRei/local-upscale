@@ -248,11 +248,13 @@
         {disabled}
         value={codec}
         on:change={(event) => chooseCodec(event.currentTarget.value as VideoCodec)}
-        >{#each codecs as value}{@const sdrOnly = hdrOn && sdrOnlyFormat(value, undefined)}{@const depthBlocked =
+        >{#each codecs as value}{@const sdrOnly =
+            hdrOn && sdrOnlyFormat(value, undefined)}{@const depthBlocked =
             value === 'prores_hq' && codec !== 'prores_hq' && Boolean(depthBlock)}<option
             {value}
             title={depthBlocked ? (depthBlock ?? undefined) : undefined}
-            disabled={sdrOnly || depthBlocked}>{codecLabel(value)}{sdrOnly ? sdrOnlyNote : ''}</option
+            disabled={sdrOnly || depthBlocked}
+            >{codecLabel(value)}{sdrOnly ? sdrOnlyNote : ''}</option
           >{/each}</select
       >
     </div>

@@ -21,9 +21,7 @@
     examples.some((ex) => ex.category === cat.id),
   );
   $: filtered =
-    activeCategory === 'all'
-      ? examples
-      : examples.filter((ex) => ex.category === activeCategory);
+    activeCategory === 'all' ? examples : examples.filter((ex) => ex.category === activeCategory);
   $: replacesText = value.trim() !== '' && !isExampleText(value);
 
   function promptParts(raw: string): { text: string; slot: boolean }[] {

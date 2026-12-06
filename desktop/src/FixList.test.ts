@@ -585,16 +585,30 @@ describe('FixList', () => {
 
     it('shows disabled states for no audio track and slow motion without clearing the setting', () => {
       const start = props('video', { task: 'video', video_clean_audio: true }, []);
-      render(FixList, { ...start, showAll: true, inlineExpand: true, audioDisabled: true, audioModels });
+      render(FixList, {
+        ...start,
+        showAll: true,
+        inlineExpand: true,
+        audioDisabled: true,
+        audioModels,
+      });
       const row = document.querySelector('[data-step="audio_denoise"]') as HTMLElement;
-      const checkbox = within(row).getByRole('checkbox', { name: 'Audio noise' }) as HTMLInputElement;
+      const checkbox = within(row).getByRole('checkbox', {
+        name: 'Audio noise',
+      }) as HTMLInputElement;
       expect(checkbox.disabled).toBe(true);
       expect(checkbox.checked).toBe(false);
       expect(within(row).getByText('No audio track')).toBeTruthy();
 
       cleanup();
       const slowStart = props('video', { task: 'video', video_clean_audio: true }, []);
-      render(FixList, { ...slowStart, showAll: true, inlineExpand: true, slowMotion: true, audioModels });
+      render(FixList, {
+        ...slowStart,
+        showAll: true,
+        inlineExpand: true,
+        slowMotion: true,
+        audioModels,
+      });
       const slowRow = document.querySelector('[data-step="audio_denoise"]') as HTMLElement;
       const slowCheckbox = within(slowRow).getByRole('checkbox', {
         name: 'Audio noise',

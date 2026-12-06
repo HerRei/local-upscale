@@ -1135,7 +1135,8 @@
                   >Send an anonymous count with each update check</label
                 >
                 <p class="setting-desc" id="settings-anonymous-count-desc">
-                  Sends app version, platform and channel, at most once a day. No ID, files or settings.
+                  Sends app version, platform and channel, at most once a day. No ID, files or
+                  settings.
                 </p>
               </div>
               <input

@@ -134,9 +134,9 @@
       </p>
     {:else if context === 'export'}
       <p>
-        LocalSR only includes royalty-free video encoders (AV1, VP9 and FFV1). To export H.264 or HEVC,
-        install FFmpeg (for example <code>{command}</code>); LocalSR uses it as soon as it is installed.
-        Or choose AV1, VP9 or FFV1 under Output.
+        LocalSR only includes royalty-free video encoders (AV1, VP9 and FFV1). To export H.264 or
+        HEVC, install FFmpeg (for example <code>{command}</code>); LocalSR uses it as soon as it is
+        installed. Or choose AV1, VP9 or FFV1 under Output.
       </p>
     {:else}
       <p>

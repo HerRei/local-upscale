@@ -458,9 +458,9 @@ describe('Bit depth', () => {
 
   it('image sequence (PNG16/TIFF16) engages highDepthLock and reports 16-bit sequence reasons', () => {
     for (const video_codec of ['png16', 'tiff16'] as const) {
-      expect(
-        highDepthLock(settings({ video_container: 'sequence', video_codec }), context()),
-      ).toBe(true);
+      expect(highDepthLock(settings({ video_container: 'sequence', video_codec }), context())).toBe(
+        true,
+      );
       expect(
         highDepthLock(settings({ video_container: 'sequence', video_codec }), {
           ...context(),

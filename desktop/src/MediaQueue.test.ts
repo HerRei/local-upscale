@@ -258,9 +258,33 @@ describe('row styles', () => {
   it('updates the active row from live activeProgress and activeJobSteps without changing jobs', async () => {
     const staleJobs = [job(1, { status: 'running', progress: 12 }), job(2)];
     const steps = [
-      { kind: 'stabilise', fix: '', model_id: '', state: 'done' as const, note: '', preview_url: '', kept: false },
-      { kind: 'upscale', fix: '', model_id: 'span_photo_x4', state: 'running' as const, note: '', preview_url: '', kept: false },
-      { kind: 'sharpen', fix: '', model_id: '', state: 'waiting' as const, note: '', preview_url: '', kept: false },
+      {
+        kind: 'stabilise',
+        fix: '',
+        model_id: '',
+        state: 'done' as const,
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+      {
+        kind: 'upscale',
+        fix: '',
+        model_id: 'span_photo_x4',
+        state: 'running' as const,
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+      {
+        kind: 'sharpen',
+        fix: '',
+        model_id: '',
+        state: 'waiting' as const,
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
     ];
     const view = render(MediaQueue, {
       ...props(staleJobs, 2),
@@ -268,20 +292,24 @@ describe('row styles', () => {
       activeJobSteps: steps,
       stepNameSettings: { output_scale: 4, task: 'upscale' },
     });
-    expect(row(view.container, 1).querySelector('.queue-state')?.textContent).toBe('Step 2 of 3 · 40%');
+    expect(row(view.container, 1).querySelector('.queue-state')?.textContent).toBe(
+      'Step 2 of 3 · 40%',
+    );
     expect(row(view.container, 1).querySelector('.queue-state')?.getAttribute('title')).toBe(
       'Step 2 of 3 · Upscale 4×',
     );
-    expect(row(view.container, 1).querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe(
-      '40',
-    );
+    expect(
+      row(view.container, 1).querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow'),
+    ).toBe('40');
     await view.rerender({
       ...props(staleJobs, 2),
       activeProgress: 75,
       activeJobSteps: steps,
       stepNameSettings: { output_scale: 4, task: 'upscale' },
     });
-    expect(row(view.container, 1).querySelector('.queue-state')?.textContent).toBe('Step 2 of 3 · 75%');
+    expect(row(view.container, 1).querySelector('.queue-state')?.textContent).toBe(
+      'Step 2 of 3 · 75%',
+    );
   });
 
   it('shows Interrupted with a plain reason on a row whose job stopped when LocalSR closed', () => {

@@ -2408,9 +2408,8 @@
         const resumedCount =
           snapshot.runtime.resumed_queued_jobs ||
           (snapshot.jobs.some((job) => job.status === 'interrupted')
-            ? snapshot.jobs.filter((job) =>
-                ['queued', 'starting', 'running'].includes(job.status),
-              ).length
+            ? snapshot.jobs.filter((job) => ['queued', 'starting', 'running'].includes(job.status))
+                .length
             : 0);
         if (resumedCount > 0) {
           resumedQueueNote = `Continuing ${resumedCount} queued from before LocalSR closed.`;
@@ -5672,9 +5671,9 @@
   let previewVideoWaiting = false;
   $: squareOffered = Boolean(
     settings.task !== 'edit' &&
-      !shownView.singleFrame &&
-      patchAvailable &&
-      (patchMedia || patchSequence),
+    !shownView.singleFrame &&
+    patchAvailable &&
+    (patchMedia || patchSequence),
   );
   $: sectionOffer = Boolean(
     sectionOffered && settings.task !== 'edit' && selectedMedia?.kind === 'video',
@@ -5688,8 +5687,8 @@
     : patchSequence
       ? 'Not available for an image sequence.'
       : patchPlan.length === 0 && !suggestionPick
-      ? 'Tick a tool or choose a larger size first.'
-      : '';
+        ? 'Tick a tool or choose a larger size first.'
+        : '';
   $: sectionDisabled = otherJobBusy || previewVideoWaiting || !previewVideoReady || hasNothingToRun;
   $: sectionDisabledReason =
     otherJobBusy || previewVideoWaiting
@@ -8685,9 +8684,7 @@
             class="button start"
             class:primary={!offerEditRest}
             disabled={!canStartAll && !canPrepareAll}
-            title={allTitle ||
-              (!canStartAll && !canPrepareAll ? allBlockReason : '') ||
-              undefined}
+            title={allTitle || (!canStartAll && !canPrepareAll ? allBlockReason : '') || undefined}
             on:click={() => void startScope(true)}
             >{canPrepareAll
               ? `Download ${formatBytes(downloads.bytes)}, then ${allPhrase}`

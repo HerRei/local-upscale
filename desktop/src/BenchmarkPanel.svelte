@@ -118,10 +118,7 @@
   onMount(() => {
     persistedUpload = readPersistedUpload();
     try {
-      if (
-        communityEntries.length === 0 &&
-        localStorage.getItem(LIVE_BOARD_OPT_IN_KEY) === '1'
-      ) {
+      if (communityEntries.length === 0 && localStorage.getItem(LIVE_BOARD_OPT_IN_KEY) === '1') {
         void refreshLeaderboard(true);
       }
     } catch {
@@ -136,9 +133,9 @@
   $: currentCompletedAt = snapshot.latest_benchmark?.completed_at_unix ?? 0;
   $: isCurrentRunUploaded = Boolean(
     submitResult?.status === 'uploaded' ||
-      (persistedUpload &&
-        currentCompletedAt > 0 &&
-        persistedUpload.completedAtUnix === currentCompletedAt),
+    (persistedUpload &&
+      currentCompletedAt > 0 &&
+      persistedUpload.completedAtUnix === currentCompletedAt),
   );
   $: activeServerRank =
     submitResult?.status === 'uploaded'
@@ -187,14 +184,8 @@
     0,
   );
   $: windowed = windowLeaderboardEntries(placement.entries, searchQuery, visibleLimit);
-  $: maxAccelScore = Math.max(
-    1,
-    ...(summary?.accelerators.map((a) => a.score ?? 0) ?? [1]),
-  );
-  $: maxLeaderboardScore = Math.max(
-    1,
-    ...placement.entries.map((entry) => entryScore(entry)),
-  );
+  $: maxAccelScore = Math.max(1, ...(summary?.accelerators.map((a) => a.score ?? 0) ?? [1]));
+  $: maxLeaderboardScore = Math.max(1, ...placement.entries.map((entry) => entryScore(entry)));
   $: progressPercent = Math.max(0, Math.min(100, Math.round(snapshot.runtime.progress ?? 0)));
   $: stageLabel =
     snapshot.runtime.status_detail ||
@@ -384,8 +375,7 @@
             class="button primary compact"
             disabled={busy || Boolean(blockReason)}
             title={blockReason || undefined}
-            on:click={() => void onRun()}
-            >{summary ? 'Run again' : 'Run benchmark'}</button
+            on:click={() => void onRun()}>{summary ? 'Run again' : 'Run benchmark'}</button
           >
         {/if}
       </div>
@@ -706,10 +696,8 @@
             Showing {windowed.items.filter((i) => i.type === 'entry').length} of {windowed.totalMatched.toLocaleString()}
             hardware configurations
           </span>
-          <button
-            type="button"
-            class="button compact"
-            on:click={() => (visibleLimit += 50)}>Show more</button
+          <button type="button" class="button compact" on:click={() => (visibleLimit += 50)}
+            >Show more</button
           >
         </div>
       {/if}

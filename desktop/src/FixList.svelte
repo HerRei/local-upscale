@@ -177,15 +177,15 @@
   $: audioShortName = resolvedAudioModel ? resolvedAudioModel.name.split(' — ')[0] : '';
   $: audioNeedsFile = Boolean(
     resolvedAudioModel &&
-      !resolvedAudioModel.installed &&
-      !resolvedAudioModel.automated_download_allowed &&
-      !downloadMap.has(resolvedAudioModel.model_id),
+    !resolvedAudioModel.installed &&
+    !resolvedAudioModel.automated_download_allowed &&
+    !downloadMap.has(resolvedAudioModel.model_id),
   );
   $: audioMissingDownload = Boolean(
     resolvedAudioModel &&
-      !resolvedAudioModel.installed &&
-      resolvedAudioModel.automated_download_allowed &&
-      !downloadMap.has(resolvedAudioModel.model_id),
+    !resolvedAudioModel.installed &&
+    resolvedAudioModel.automated_download_allowed &&
+    !downloadMap.has(resolvedAudioModel.model_id),
   );
 
   function formatModelOption(option: ReturnType<typeof pickerOptions>[number]): string {
@@ -704,80 +704,56 @@
       : []}
     {@const expanded = inlineExpand && expandedRow === row.id}
     <div class="fix-item" class:expanded>
-    <div
-      class="fix-row"
-      class:disabled={rowDisabled && !settingsLocked}
-      data-step={row.id}
-      title={title || undefined}
-    >
-      <label class="fix-check" class:disabled={rowDisabled && !settingsLocked}>
-        <input
-          type="checkbox"
-          checked={ticked}
-          disabled={rowDisabled}
-          on:change={(event) => toggleRow(row, event.currentTarget.checked)}
-        />
-        <span class="fix-name">{row.label}</span>
-      </label>
-      {#if row.tag}
-        <span class="fix-tag">{row.tag}</span>
-      {/if}
-      {#if (inlineExpand || row.id === AUDIO_STEP) && (row.tip || row.title)}
-        {@const isAudioWarn = row.id === AUDIO_STEP && Boolean(audioWarning)}
-        <HelpTip
-          label={row.label}
-          tone={isAudioWarn ? 'warning' : 'help'}
-          text={isAudioWarn ? `${audioWarning}\n\n${row.tip || row.title}` : row.tip || row.title}
-        />
-      {/if}
-      {#if row.id === AUDIO_STEP}
-        {#if audioDisabled}
-          <span class="fix-value muted"><span class="fix-value-text">No audio track</span></span>
-        {:else if slowMotion}
-          <span class="fix-value muted"
-            ><span class="fix-value-text">No sound in slow motion</span></span
-          >
-        {:else if ticked && (audioNeedsFile || audioShortName)}
-          {@const audioValue = audioNeedsFile ? 'Needs your file' : audioShortName}
-          {#if audioModels.length > 1}
-            {#if inlineExpand}
-              <button
-                type="button"
-                class={`fix-value${audioNeedsFile ? ' warn' : ''}`}
-                class:expanded
-                aria-expanded={expanded}
-                aria-label={`${row.label} options, ${audioValue}`}
-                title={resolvedAudioModel?.name ?? audioValue}
-                disabled={settingsLocked}
-                on:click={() => toggleExpanded(row.id)}
-              >
-                <span class="fix-value-text">{audioValue}</span><svg
-                  class="pop-chevron tray-chevron"
-                  class:open={expanded}
-                  aria-hidden="true"
-                  xmlns="http://www.w3.org/2000/svg"
-                  width="12"
-                  height="12"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2.25"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"><path d="m9 6 6 6-6 6" /></svg
+      <div
+        class="fix-row"
+        class:disabled={rowDisabled && !settingsLocked}
+        data-step={row.id}
+        title={title || undefined}
+      >
+        <label class="fix-check" class:disabled={rowDisabled && !settingsLocked}>
+          <input
+            type="checkbox"
+            checked={ticked}
+            disabled={rowDisabled}
+            on:change={(event) => toggleRow(row, event.currentTarget.checked)}
+          />
+          <span class="fix-name">{row.label}</span>
+        </label>
+        {#if row.tag}
+          <span class="fix-tag">{row.tag}</span>
+        {/if}
+        {#if (inlineExpand || row.id === AUDIO_STEP) && (row.tip || row.title)}
+          {@const isAudioWarn = row.id === AUDIO_STEP && Boolean(audioWarning)}
+          <HelpTip
+            label={row.label}
+            tone={isAudioWarn ? 'warning' : 'help'}
+            text={isAudioWarn ? `${audioWarning}\n\n${row.tip || row.title}` : row.tip || row.title}
+          />
+        {/if}
+        {#if row.id === AUDIO_STEP}
+          {#if audioDisabled}
+            <span class="fix-value muted"><span class="fix-value-text">No audio track</span></span>
+          {:else if slowMotion}
+            <span class="fix-value muted"
+              ><span class="fix-value-text">No sound in slow motion</span></span
+            >
+          {:else if ticked && (audioNeedsFile || audioShortName)}
+            {@const audioValue = audioNeedsFile ? 'Needs your file' : audioShortName}
+            {#if audioModels.length > 1}
+              {#if inlineExpand}
+                <button
+                  type="button"
+                  class={`fix-value${audioNeedsFile ? ' warn' : ''}`}
+                  class:expanded
+                  aria-expanded={expanded}
+                  aria-label={`${row.label} options, ${audioValue}`}
+                  title={resolvedAudioModel?.name ?? audioValue}
+                  disabled={settingsLocked}
+                  on:click={() => toggleExpanded(row.id)}
                 >
-              </button>
-            {:else}
-              <Popover
-                label={`${row.label} options`}
-                triggerLabel={`${row.label} options, ${audioValue}`}
-                triggerClass={`fix-value${audioNeedsFile ? ' warn' : ''}`}
-                triggerTitle={resolvedAudioModel?.name ?? audioValue}
-                disabled={settingsLocked}
-                width={260}
-              >
-                <svelte:fragment slot="trigger">
                   <span class="fix-value-text">{audioValue}</span><svg
-                    class="pop-chevron"
+                    class="pop-chevron tray-chevron"
+                    class:open={expanded}
                     aria-hidden="true"
                     xmlns="http://www.w3.org/2000/svg"
                     width="12"
@@ -787,100 +763,101 @@
                     stroke="currentColor"
                     stroke-width="2.25"
                     stroke-linecap="round"
-                    stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                    stroke-linejoin="round"><path d="m9 6 6 6-6 6" /></svg
                   >
-                </svelte:fragment>
-                <div class="fix-pop-head">{row.label}</div>
-                <div class="tray-radio-list" role="radiogroup" aria-label="Audio model">
-                  {#each audioModels as model (model.model_id)}
-                    {@const chosen = model.model_id === resolvedAudioModel?.model_id}
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={chosen}
-                      class="tray-radio-option"
-                      class:active={chosen}
-                      on:keydown={radioGroupKeydown}
-                      on:click={() => updateSettings({ video_audio_model: model.model_id })}
+                </button>
+              {:else}
+                <Popover
+                  label={`${row.label} options`}
+                  triggerLabel={`${row.label} options, ${audioValue}`}
+                  triggerClass={`fix-value${audioNeedsFile ? ' warn' : ''}`}
+                  triggerTitle={resolvedAudioModel?.name ?? audioValue}
+                  disabled={settingsLocked}
+                  width={260}
+                >
+                  <svelte:fragment slot="trigger">
+                    <span class="fix-value-text">{audioValue}</span><svg
+                      class="pop-chevron"
+                      aria-hidden="true"
+                      xmlns="http://www.w3.org/2000/svg"
+                      width="12"
+                      height="12"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2.25"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
                     >
-                      <span class="tray-radio-dot" aria-hidden="true"></span>
-                      <span class="tray-radio-copy">
-                        <span class="tray-radio-name">{model.name}</span>
-                        {#if model.summary}<span class="tray-radio-summary">{model.summary}</span
-                          >{/if}
-                      </span>
-                    </button>
-                  {/each}
-                </div>
-              </Popover>
+                  </svelte:fragment>
+                  <div class="fix-pop-head">{row.label}</div>
+                  <div class="tray-radio-list" role="radiogroup" aria-label="Audio model">
+                    {#each audioModels as model (model.model_id)}
+                      {@const chosen = model.model_id === resolvedAudioModel?.model_id}
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={chosen}
+                        class="tray-radio-option"
+                        class:active={chosen}
+                        on:keydown={radioGroupKeydown}
+                        on:click={() => updateSettings({ video_audio_model: model.model_id })}
+                      >
+                        <span class="tray-radio-dot" aria-hidden="true"></span>
+                        <span class="tray-radio-copy">
+                          <span class="tray-radio-name">{model.name}</span>
+                          {#if model.summary}<span class="tray-radio-summary">{model.summary}</span
+                            >{/if}
+                        </span>
+                      </button>
+                    {/each}
+                  </div>
+                </Popover>
+              {/if}
+            {:else}
+              <span class={`fix-value${audioNeedsFile ? ' warn' : ''}`}
+                ><span class="fix-value-text">{audioValue}</span></span
+              >
             {/if}
-          {:else}
-            <span class={`fix-value${audioNeedsFile ? ' warn' : ''}`}
-              ><span class="fix-value-text">{audioValue}</span></span
-            >
           {/if}
         {/if}
-      {/if}
-      {#if ticked && row.paints}
-        {@const objects = row.id === REMOVE_STEP}
-        {@const facts = objects ? removeFacts : mediaFacts}
-        <button
-          type="button"
-          class="fix-value"
-          data-paints={row.id}
-          disabled={settingsLocked ||
-            !features.includes(objects ? REMOVE_FEATURE : REPAIR_FEATURE) ||
-            !facts.open}
-          title={paintTitle(facts, settingsLocked, objects)}
-          on:click={objects ? paintRemove : paintRepair}
-          ><span class="fix-value-text"
-            >{facts.open
-              ? objects
-                ? areasValue(facts.marks)
-                : marksValue(facts.marks)
-              : 'Paint…'}</span
-          ></button
-        >
-      {/if}
-      {#if ticked && row.source === 'step_stage' && row.choice}
-        {@const listed = features.includes(STABILISE_FEATURE)}
-        {@const current = smoothingOf(stabiliseEntry)}
-        {#if inlineExpand}
+        {#if ticked && row.paints}
+          {@const objects = row.id === REMOVE_STEP}
+          {@const facts = objects ? removeFacts : mediaFacts}
           <button
             type="button"
             class="fix-value"
-            class:expanded
-            aria-expanded={expanded}
-            disabled={settingsLocked || !listed}
-            title={smoothingStop(current).title}
-            on:click={() => toggleExpanded(row.id)}
+            data-paints={row.id}
+            disabled={settingsLocked ||
+              !features.includes(objects ? REMOVE_FEATURE : REPAIR_FEATURE) ||
+              !facts.open}
+            title={paintTitle(facts, settingsLocked, objects)}
+            on:click={objects ? paintRemove : paintRepair}
+            ><span class="fix-value-text"
+              >{facts.open
+                ? objects
+                  ? areasValue(facts.marks)
+                  : marksValue(facts.marks)
+                : 'Paint…'}</span
+            ></button
           >
-            <span class="fix-value-text">{smoothingStop(current).label}</span><svg
-              class="pop-chevron tray-chevron"
-              class:open={expanded}
-              aria-hidden="true"
-              xmlns="http://www.w3.org/2000/svg"
-              width="12"
-              height="12"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2.25"
-              stroke-linecap="round"
-              stroke-linejoin="round"><path d="m9 6 6 6-6 6" /></svg
+        {/if}
+        {#if ticked && row.source === 'step_stage' && row.choice}
+          {@const listed = features.includes(STABILISE_FEATURE)}
+          {@const current = smoothingOf(stabiliseEntry)}
+          {#if inlineExpand}
+            <button
+              type="button"
+              class="fix-value"
+              class:expanded
+              aria-expanded={expanded}
+              disabled={settingsLocked || !listed}
+              title={smoothingStop(current).title}
+              on:click={() => toggleExpanded(row.id)}
             >
-          </button>
-        {:else}
-          <Popover
-            label={`${row.label} options`}
-            triggerClass="fix-value"
-            triggerTitle={smoothingStop(current).title}
-            disabled={settingsLocked || !listed}
-            bind:open={stabiliseOpen}
-          >
-            <svelte:fragment slot="trigger">
               <span class="fix-value-text">{smoothingStop(current).label}</span><svg
-                class="pop-chevron"
+                class="pop-chevron tray-chevron"
+                class:open={expanded}
                 aria-hidden="true"
                 xmlns="http://www.w3.org/2000/svg"
                 width="12"
@@ -890,450 +867,762 @@
                 stroke="currentColor"
                 stroke-width="2.25"
                 stroke-linecap="round"
-                stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                stroke-linejoin="round"><path d="m9 6 6 6-6 6" /></svg
               >
-            </svelte:fragment>
-            <div class="fix-pop-head">{row.label}</div>
-            <div class="seg-inline strength-switch" role="radiogroup" aria-label={row.choice.name}>
-              {#each row.choice.options as option (option.value)}
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={option.value === current}
-                  class:active={option.value === current}
-                  title={option.title}
-                  on:keydown={radioGroupKeydown}
-                  on:click={() => setSmoothing(row, option.value)}>{option.label}</button
-                >
-              {/each}
-            </div>
-          </Popover>
-        {/if}
-      {/if}
-      {#if ticked && row.source === 'step_stage' && row.id === LOWLIGHT_STEP && row.amount}
-        {@const lowSize = lowMissing && lowModel ? ` · ${formatBytes(lowModel.size_bytes)}` : ''}
-        {@const lowValue = `${lowLightPercent(lowPercent / 100)}${lowSize}`}
-        {#if inlineExpand}
-          <button
-            type="button"
-            class="fix-value"
-            class:expanded
-            aria-expanded={expanded}
-            aria-label={`${row.label} options, ${lowValue}${areaPainted(row.id) ? ', on a painted area' : ''}`}
-            title={`${lowLightPercent(lowPercent / 100)}${lowModel ? ` · ${displayName(lowModel)}` : ''}${lowSize}`}
-            disabled={settingsLocked || !lowListed || !lowFits || !lowModel}
-            on:click={() => toggleExpanded(row.id)}
-          >
-            {#if areaPainted(row.id)}<span class="area-mark" aria-hidden="true"></span>{/if}<span
-              class="fix-value-text">{lowValue}</span
-            ><svg
-              class="pop-chevron tray-chevron"
-              class:open={expanded}
-              aria-hidden="true"
-              xmlns="http://www.w3.org/2000/svg"
-              width="12"
-              height="12"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2.25"
-              stroke-linecap="round"
-              stroke-linejoin="round"><path d="m9 6 6 6-6 6" /></svg
+            </button>
+          {:else}
+            <Popover
+              label={`${row.label} options`}
+              triggerClass="fix-value"
+              triggerTitle={smoothingStop(current).title}
+              disabled={settingsLocked || !listed}
+              bind:open={stabiliseOpen}
             >
-          </button>
-        {:else}
-          <Popover
-            label={`${row.label} options`}
-            triggerLabel={`${row.label} options, ${lowValue}${areaPainted(row.id) ? ', on a painted area' : ''}`}
-            triggerClass="fix-value"
-            triggerTitle={`${lowLightPercent(lowPercent / 100)}${lowModel ? ` · ${displayName(lowModel)}` : ''}${lowSize}`}
-            disabled={settingsLocked || !lowListed || !lowFits || !lowModel}
-            bind:open={lowOpen}
-          >
-            <svelte:fragment slot="trigger">
-              {#if areaPainted(row.id)}<span class="area-mark" aria-hidden="true"></span>{/if}<span
-                class="fix-value-text">{lowValue}</span
-              ><svg
-                class="pop-chevron"
-                aria-hidden="true"
-                xmlns="http://www.w3.org/2000/svg"
-                width="12"
-                height="12"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2.25"
-                stroke-linecap="round"
-                stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
-              >
-            </svelte:fragment>
-            <div class="fix-pop-head">{row.label}</div>
-            <div class="range-row">
-              <div class="range-head">
-                <label for="lowlight-strength">{row.amount.name}</label><b>{lowPercent}%</b>
-              </div>
-              <input
-                id="lowlight-strength"
-                type="range"
-                min={row.amount.min}
-                max={row.amount.max}
-                step={row.amount.step}
-                value={lowPercent}
-                aria-valuetext={`${lowPercent} %`}
-                on:pointerdown={keepPopoverThroughDrag}
-                on:input={(event) => dragLowLight(Number(event.currentTarget.value))}
-                on:change={(event) => setLowLight(Number(event.currentTarget.value))}
-              />
-            </div>
-            <div class="fix-pop-model">
-              <span>Model</span><strong>{lowModel ? displayName(lowModel) : ''}</strong>
-            </div>
-            {#if lowModel?.support_tier === 'labs'}<p class="fix-pop-note">Labs</p>{/if}
-            <p class="fix-pop-note">
-              At 100 % a night scene looks lit by day. Grain in the dark parts gets a little stronger:
-              tick Noise if it shows.
-            </p>
-            {#if areasShown && takesArea(row.id)}
-              <StepArea
-                painted={areaPainted(row.id)}
-                photoOpen={areas.open}
-                paint={() => {
-                  lowOpen = false;
-                  paintArea(row.id, row.label);
-                }}
-                whole={() => clearArea(row.id)}
-              />
-            {/if}
-            {#if patchLink === 'photo'}
-              <div class="fix-pop-change">
-                <button
-                  class="link-button"
-                  type="button"
-                  on:click={() => seeFixOnPhoto(LOWLIGHT_STEP)}>See it on this photo</button
+              <svelte:fragment slot="trigger">
+                <span class="fix-value-text">{smoothingStop(current).label}</span><svg
+                  class="pop-chevron"
+                  aria-hidden="true"
+                  xmlns="http://www.w3.org/2000/svg"
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.25"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
                 >
-              </div>
-            {/if}
-          </Popover>
-        {/if}
-      {/if}
-      {#if ticked && row.id === TEMPORAL_STEP && row.amount}
-        {@const temporalValue = `${temporalPercent}%`}
-        {#if inlineExpand}
-          <button
-            type="button"
-            class="fix-value"
-            class:expanded
-            aria-expanded={expanded}
-            aria-label={`${row.label} options, ${temporalValue}`}
-            title={temporalValue}
-            disabled={settingsLocked || !temporalListed}
-            on:click={() => toggleExpanded(row.id)}
-          >
-            <span class="fix-value-text">{temporalValue}</span><svg
-              class="pop-chevron tray-chevron"
-              class:open={expanded}
-              aria-hidden="true"
-              xmlns="http://www.w3.org/2000/svg"
-              width="12"
-              height="12"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2.25"
-              stroke-linecap="round"
-              stroke-linejoin="round"><path d="m9 6 6 6-6 6" /></svg
-            >
-          </button>
-        {:else}
-          <Popover
-            label={`${row.label} options`}
-            triggerLabel={`${row.label} options, ${temporalValue}`}
-            triggerClass="fix-value"
-            triggerTitle={temporalValue}
-            disabled={settingsLocked || !temporalListed}
-            bind:open={temporalOpen}
-          >
-            <svelte:fragment slot="trigger">
-              <span class="fix-value-text">{temporalValue}</span><svg
-                class="pop-chevron"
-                aria-hidden="true"
-                xmlns="http://www.w3.org/2000/svg"
-                width="12"
-                height="12"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2.25"
-                stroke-linecap="round"
-                stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
-              >
-            </svelte:fragment>
-            <div class="fix-pop-head">{row.label}</div>
-            <AmountSlider
-              id="temporal-strength"
-              label={row.amount.name}
-              value={temporalPercent}
-              min={row.amount.min}
-              max={row.amount.max}
-              step={row.amount.step}
-              text={temporalValue}
-              valueText={`${temporalPercent} %`}
-              drag={(value) => (temporalDraft = value)}
-              commit={setTemporal}
-              end={() => (temporalDraft = null)}
-            />
-          </Popover>
-        {/if}
-      {/if}
-      {#if ticked && row.source === 'step_stage' && row.sizes}
-        {@const reflectionSize =
-          reflectionMissing && reflectionChosen ? ` · ${dereflectDownload(reflectionChosen)}` : ''}
-        {@const reflectionValue = `${DEREFLECT_FAMILY.label}${reflectionSize}`}
-        {#if inlineExpand}
-          <button
-            type="button"
-            class="fix-value"
-            class:expanded
-            aria-expanded={expanded}
-            aria-label={`${row.label} options, ${reflectionValue}`}
-            title={`${DEREFLECT_FAMILY.label}${reflectionChosen ? ` · ${dereflectSizeName(reflectionChosen, reflectionSizes)}` : ''}${reflectionSize}`}
-            disabled={settingsLocked || !reflectionListed || !reflectionFits}
-            on:click={() => toggleExpanded(row.id)}
-          >
-            <span class="fix-value-text"
-              >{reflectionChosen
-                ? `${dereflectSizeName(reflectionChosen, reflectionSizes)}${reflectionSize}`
-                : reflectionValue}</span
-            ><svg
-              class="pop-chevron tray-chevron"
-              class:open={expanded}
-              aria-hidden="true"
-              xmlns="http://www.w3.org/2000/svg"
-              width="12"
-              height="12"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2.25"
-              stroke-linecap="round"
-              stroke-linejoin="round"><path d="m9 6 6 6-6 6" /></svg
-            >
-          </button>
-        {:else}
-          <Popover
-            label={`${row.label} options`}
-            triggerLabel={`${row.label} options, ${reflectionValue}`}
-            triggerClass="fix-value"
-            triggerTitle={`${DEREFLECT_FAMILY.label}${reflectionChosen ? ` · ${dereflectSizeName(reflectionChosen, reflectionSizes)}` : ''}${reflectionSize}`}
-            disabled={settingsLocked || !reflectionListed || !reflectionFits}
-          >
-            <svelte:fragment slot="trigger">
-              <span class="fix-value-text">{reflectionValue}</span><svg
-                class="pop-chevron"
-                aria-hidden="true"
-                xmlns="http://www.w3.org/2000/svg"
-                width="12"
-                height="12"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2.25"
-                stroke-linecap="round"
-                stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
-              >
-            </svelte:fragment>
-            <div class="fix-pop-head">{row.label}</div>
-            <div class="fix-pop-model">
-              <span>Model</span><strong>{DEREFLECT_FAMILY.label}</strong>
-            </div>
-            <div class="seg-inline strength-switch" role="radiogroup" aria-label="Model size">
-              {#each reflectionSizes as size (size.model_id)}
-                {@const chosen = size.model_id === reflectionChosen?.model_id}
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={chosen}
-                  class:active={chosen}
-                  disabled={!chosen &&
-                    dereflectSizeFit(size, capabilities, reflectionDevice) === 'too_heavy'}
-                  title={sizeTitle(size)}
-                  on:keydown={radioGroupKeydown}
-                  on:click={() => setReflectionSize(size)}
-                  >{dereflectSizeName(size, reflectionSizes)}</button
-                >
-              {/each}
-            </div>
-            {#if reflectionChosen}<p class="fix-pop-note">
-                {sizeFacts(reflectionChosen, reflectionMissing)}
-              </p>{/if}
-            <p class="fix-pop-note">
-              Removes what the glass reflects: you, the room, buildings behind you. The brightness of
-              the photo can change a little.{reflectionChosen &&
-              dereflectSizeName(reflectionChosen, reflectionSizes) === 'Small'
-                ? ' Small may remove strong reflections only partly.'
-                : ''}
-            </p>
-            {#if patchLink === 'photo'}
-              <div class="fix-pop-change">
-                <button
-                  class="link-button"
-                  type="button"
-                  on:click={() => seeFixOnPhoto(DEREFLECT_STEP)}>See it on this photo</button
-                >
-              </div>
-            {/if}
-          </Popover>
-        {/if}
-      {/if}
-      {#if ticked && row.source === 'fix_stage' && value}
-        {#if inlineExpand}
-          <button
-            type="button"
-            class={`fix-value${value === 'Needs your file' || value === 'No model for this fix' ? ' warn' : ''}`}
-            class:expanded
-            aria-expanded={expanded}
-            title={valueTitle}
-            disabled={settingsLocked}
-            on:click={() => toggleExpanded(row.id)}
-          >
-            {#if pick}<span class="pick-mark" aria-hidden="true"
-              ></span>{/if}{#if areaPainted(row.id)}<span class="area-mark" aria-hidden="true"
-              ></span>{/if}<span class="fix-value-text"
-              >{inlineFixSummary(parts, showStrength, entry, row)}{#if pick}<span
-                  class="visually-hidden">, chosen by you</span
-                >{/if}{#if areaPainted(row.id)}<span class="visually-hidden"
-                  >, on a painted area</span
-                >{/if}</span
-            ><svg
-              class="pop-chevron tray-chevron"
-              class:open={expanded}
-              aria-hidden="true"
-              xmlns="http://www.w3.org/2000/svg"
-              width="12"
-              height="12"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2.25"
-              stroke-linecap="round"
-              stroke-linejoin="round"><path d="m9 6 6 6-6 6" /></svg
-            >
-          </button>
-        {:else}
-          <Popover
-            label={`${row.label} options`}
-            triggerClass={`fix-value${value === 'Needs your file' || value === 'No model for this fix' ? ' warn' : ''}`}
-            triggerTitle={valueTitle}
-            disabled={settingsLocked}
-            width={listed ? 308 : 230}
-            let:close
-          >
-            <svelte:fragment slot="trigger">
-              {#if pick}<span class="pick-mark" aria-hidden="true"
-                ></span>{/if}{#if areaPainted(row.id)}<span class="area-mark" aria-hidden="true"
-                ></span>{/if}<span class="fix-value-text fix-value-split"
-                ><span class="fix-value-name">{parts?.name}</span>{#if parts?.strength}<span
-                    class="fix-value-strength">{` · ${parts.strength}`}</span
-                  >{/if}{#if pick}<span class="visually-hidden">, chosen by you</span
-                  >{/if}{#if areaPainted(row.id)}<span class="visually-hidden"
-                    >, on a painted area</span
-                  >{/if}</span
-              ><svg
-                class="pop-chevron"
-                aria-hidden="true"
-                xmlns="http://www.w3.org/2000/svg"
-                width="12"
-                height="12"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2.25"
-                stroke-linecap="round"
-                stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
-              >
-            </svelte:fragment>
-            <div class="fix-pop-head">{row.label}</div>
-            {#if showStrength && row.choice}
-              {@const current = strengthOf(entry)}
+              </svelte:fragment>
+              <div class="fix-pop-head">{row.label}</div>
               <div
                 class="seg-inline strength-switch"
                 role="radiogroup"
                 aria-label={row.choice.name}
-                title={strengthListed
-                  ? undefined
-                  : "This engine cannot change a fix's strength. Update LocalSR."}
               >
                 {#each row.choice.options as option (option.value)}
                   <button
                     type="button"
                     role="radio"
-                    aria-checked={Math.abs(Number(option.value) - current) <= 0.005}
-                    class:active={Math.abs(Number(option.value) - current) <= 0.005}
-                    data-autofocus={Math.abs(Number(option.value) - current) <= 0.005
-                      ? ''
-                      : undefined}
-                    disabled={!strengthListed &&
-                      Number(option.value) < 1 &&
-                      Math.abs(Number(option.value) - current) > 0.005}
+                    aria-checked={option.value === current}
+                    class:active={option.value === current}
                     title={option.title}
                     on:keydown={radioGroupKeydown}
-                    on:click={() => setStrength(row, Number(option.value))}>{option.label}</button
+                    on:click={() => setSmoothing(row, option.value)}>{option.label}</button
                   >
                 {/each}
               </div>
-            {/if}
-            {#if listed}
-              <ModelPicker
-                {options}
-                menuName={`Model for ${row.label}`}
-                choose={(modelId) => {
-                  const chosen = models.find((candidate) => candidate.model_id === modelId);
-                  if (chosen) pickFixModel(chosen, row.id as Exclude<FixKind, 'faces'>);
-                }}
-              />
-            {:else}
-              <div class="fix-pop-model">
-                <span>Model</span><strong>{model ? displayName(model) : value}</strong>
+            </Popover>
+          {/if}
+        {/if}
+        {#if ticked && row.source === 'step_stage' && row.id === LOWLIGHT_STEP && row.amount}
+          {@const lowSize = lowMissing && lowModel ? ` · ${formatBytes(lowModel.size_bytes)}` : ''}
+          {@const lowValue = `${lowLightPercent(lowPercent / 100)}${lowSize}`}
+          {#if inlineExpand}
+            <button
+              type="button"
+              class="fix-value"
+              class:expanded
+              aria-expanded={expanded}
+              aria-label={`${row.label} options, ${lowValue}${areaPainted(row.id) ? ', on a painted area' : ''}`}
+              title={`${lowLightPercent(lowPercent / 100)}${lowModel ? ` · ${displayName(lowModel)}` : ''}${lowSize}`}
+              disabled={settingsLocked || !lowListed || !lowFits || !lowModel}
+              on:click={() => toggleExpanded(row.id)}
+            >
+              {#if areaPainted(row.id)}<span class="area-mark" aria-hidden="true"></span>{/if}<span
+                class="fix-value-text">{lowValue}</span
+              ><svg
+                class="pop-chevron tray-chevron"
+                class:open={expanded}
+                aria-hidden="true"
+                xmlns="http://www.w3.org/2000/svg"
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.25"
+                stroke-linecap="round"
+                stroke-linejoin="round"><path d="m9 6 6 6-6 6" /></svg
+              >
+            </button>
+          {:else}
+            <Popover
+              label={`${row.label} options`}
+              triggerLabel={`${row.label} options, ${lowValue}${areaPainted(row.id) ? ', on a painted area' : ''}`}
+              triggerClass="fix-value"
+              triggerTitle={`${lowLightPercent(lowPercent / 100)}${lowModel ? ` · ${displayName(lowModel)}` : ''}${lowSize}`}
+              disabled={settingsLocked || !lowListed || !lowFits || !lowModel}
+              bind:open={lowOpen}
+            >
+              <svelte:fragment slot="trigger">
+                {#if areaPainted(row.id)}<span class="area-mark" aria-hidden="true"
+                  ></span>{/if}<span class="fix-value-text">{lowValue}</span><svg
+                  class="pop-chevron"
+                  aria-hidden="true"
+                  xmlns="http://www.w3.org/2000/svg"
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.25"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                >
+              </svelte:fragment>
+              <div class="fix-pop-head">{row.label}</div>
+              <div class="range-row">
+                <div class="range-head">
+                  <label for="lowlight-strength">{row.amount.name}</label><b>{lowPercent}%</b>
+                </div>
+                <input
+                  id="lowlight-strength"
+                  type="range"
+                  min={row.amount.min}
+                  max={row.amount.max}
+                  step={row.amount.step}
+                  value={lowPercent}
+                  aria-valuetext={`${lowPercent} %`}
+                  on:pointerdown={keepPopoverThroughDrag}
+                  on:input={(event) => dragLowLight(Number(event.currentTarget.value))}
+                  on:change={(event) => setLowLight(Number(event.currentTarget.value))}
+                />
               </div>
-              {#if model?.role}<p class="fix-pop-note">{model.role}</p>{/if}
-              {#if meta}<p class="fix-pop-note">{meta}</p>{/if}
-            {/if}
-            {#if model && mayBeUnstable(model)}<p class="fix-pop-note">
-                Can add artifacts to sharp pictures and line art. Skipped if the result is unstable.
-              </p>{/if}
-            {#if row.id === 'colour'}<p class="fix-pop-note">
-                {mediaKind === 'video'
-                  ? "Adds colour to black-and-white videos. Colours are the model's guess and are carried between frames so they stay steady."
-                  : "Adds colour to black-and-white photos. The colours are the model's guess. A photo that already has colour is recoloured too."}
-              </p>{/if}
-            {#if areasShown && takesArea(row.id)}
-              <StepArea
-                painted={areaPainted(row.id)}
-                photoOpen={areas.open}
-                paint={() => {
-                  close(true);
-                  paintArea(row.id, row.label);
-                }}
-                whole={() => clearArea(row.id)}
+              <div class="fix-pop-model">
+                <span>Model</span><strong>{lowModel ? displayName(lowModel) : ''}</strong>
+              </div>
+              {#if lowModel?.support_tier === 'labs'}<p class="fix-pop-note">Labs</p>{/if}
+              <p class="fix-pop-note">
+                At 100 % a night scene looks lit by day. Grain in the dark parts gets a little
+                stronger: tick Noise if it shows.
+              </p>
+              {#if areasShown && takesArea(row.id)}
+                <StepArea
+                  painted={areaPainted(row.id)}
+                  photoOpen={areas.open}
+                  paint={() => {
+                    lowOpen = false;
+                    paintArea(row.id, row.label);
+                  }}
+                  whole={() => clearArea(row.id)}
+                />
+              {/if}
+              {#if patchLink === 'photo'}
+                <div class="fix-pop-change">
+                  <button
+                    class="link-button"
+                    type="button"
+                    on:click={() => seeFixOnPhoto(LOWLIGHT_STEP)}>See it on this photo</button
+                  >
+                </div>
+              {/if}
+            </Popover>
+          {/if}
+        {/if}
+        {#if ticked && row.id === TEMPORAL_STEP && row.amount}
+          {@const temporalValue = `${temporalPercent}%`}
+          {#if inlineExpand}
+            <button
+              type="button"
+              class="fix-value"
+              class:expanded
+              aria-expanded={expanded}
+              aria-label={`${row.label} options, ${temporalValue}`}
+              title={temporalValue}
+              disabled={settingsLocked || !temporalListed}
+              on:click={() => toggleExpanded(row.id)}
+            >
+              <span class="fix-value-text">{temporalValue}</span><svg
+                class="pop-chevron tray-chevron"
+                class:open={expanded}
+                aria-hidden="true"
+                xmlns="http://www.w3.org/2000/svg"
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.25"
+                stroke-linecap="round"
+                stroke-linejoin="round"><path d="m9 6 6 6-6 6" /></svg
+              >
+            </button>
+          {:else}
+            <Popover
+              label={`${row.label} options`}
+              triggerLabel={`${row.label} options, ${temporalValue}`}
+              triggerClass="fix-value"
+              triggerTitle={temporalValue}
+              disabled={settingsLocked || !temporalListed}
+              bind:open={temporalOpen}
+            >
+              <svelte:fragment slot="trigger">
+                <span class="fix-value-text">{temporalValue}</span><svg
+                  class="pop-chevron"
+                  aria-hidden="true"
+                  xmlns="http://www.w3.org/2000/svg"
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.25"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                >
+              </svelte:fragment>
+              <div class="fix-pop-head">{row.label}</div>
+              <AmountSlider
+                id="temporal-strength"
+                label={row.amount.name}
+                value={temporalPercent}
+                min={row.amount.min}
+                max={row.amount.max}
+                step={row.amount.step}
+                text={temporalValue}
+                valueText={`${temporalPercent} %`}
+                drag={(value) => (temporalDraft = value)}
+                commit={setTemporal}
+                end={() => (temporalDraft = null)}
               />
+            </Popover>
+          {/if}
+        {/if}
+        {#if ticked && row.source === 'step_stage' && row.sizes}
+          {@const reflectionSize =
+            reflectionMissing && reflectionChosen
+              ? ` · ${dereflectDownload(reflectionChosen)}`
+              : ''}
+          {@const reflectionValue = `${DEREFLECT_FAMILY.label}${reflectionSize}`}
+          {#if inlineExpand}
+            <button
+              type="button"
+              class="fix-value"
+              class:expanded
+              aria-expanded={expanded}
+              aria-label={`${row.label} options, ${reflectionValue}`}
+              title={`${DEREFLECT_FAMILY.label}${reflectionChosen ? ` · ${dereflectSizeName(reflectionChosen, reflectionSizes)}` : ''}${reflectionSize}`}
+              disabled={settingsLocked || !reflectionListed || !reflectionFits}
+              on:click={() => toggleExpanded(row.id)}
+            >
+              <span class="fix-value-text"
+                >{reflectionChosen
+                  ? `${dereflectSizeName(reflectionChosen, reflectionSizes)}${reflectionSize}`
+                  : reflectionValue}</span
+              ><svg
+                class="pop-chevron tray-chevron"
+                class:open={expanded}
+                aria-hidden="true"
+                xmlns="http://www.w3.org/2000/svg"
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.25"
+                stroke-linecap="round"
+                stroke-linejoin="round"><path d="m9 6 6 6-6 6" /></svg
+              >
+            </button>
+          {:else}
+            <Popover
+              label={`${row.label} options`}
+              triggerLabel={`${row.label} options, ${reflectionValue}`}
+              triggerClass="fix-value"
+              triggerTitle={`${DEREFLECT_FAMILY.label}${reflectionChosen ? ` · ${dereflectSizeName(reflectionChosen, reflectionSizes)}` : ''}${reflectionSize}`}
+              disabled={settingsLocked || !reflectionListed || !reflectionFits}
+            >
+              <svelte:fragment slot="trigger">
+                <span class="fix-value-text">{reflectionValue}</span><svg
+                  class="pop-chevron"
+                  aria-hidden="true"
+                  xmlns="http://www.w3.org/2000/svg"
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.25"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                >
+              </svelte:fragment>
+              <div class="fix-pop-head">{row.label}</div>
+              <div class="fix-pop-model">
+                <span>Model</span><strong>{DEREFLECT_FAMILY.label}</strong>
+              </div>
+              <div class="seg-inline strength-switch" role="radiogroup" aria-label="Model size">
+                {#each reflectionSizes as size (size.model_id)}
+                  {@const chosen = size.model_id === reflectionChosen?.model_id}
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={chosen}
+                    class:active={chosen}
+                    disabled={!chosen &&
+                      dereflectSizeFit(size, capabilities, reflectionDevice) === 'too_heavy'}
+                    title={sizeTitle(size)}
+                    on:keydown={radioGroupKeydown}
+                    on:click={() => setReflectionSize(size)}
+                    >{dereflectSizeName(size, reflectionSizes)}</button
+                  >
+                {/each}
+              </div>
+              {#if reflectionChosen}<p class="fix-pop-note">
+                  {sizeFacts(reflectionChosen, reflectionMissing)}
+                </p>{/if}
+              <p class="fix-pop-note">
+                Removes what the glass reflects: you, the room, buildings behind you. The brightness
+                of the photo can change a little.{reflectionChosen &&
+                dereflectSizeName(reflectionChosen, reflectionSizes) === 'Small'
+                  ? ' Small may remove strong reflections only partly.'
+                  : ''}
+              </p>
+              {#if patchLink === 'photo'}
+                <div class="fix-pop-change">
+                  <button
+                    class="link-button"
+                    type="button"
+                    on:click={() => seeFixOnPhoto(DEREFLECT_STEP)}>See it on this photo</button
+                  >
+                </div>
+              {/if}
+            </Popover>
+          {/if}
+        {/if}
+        {#if ticked && row.source === 'fix_stage' && value}
+          {#if inlineExpand}
+            <button
+              type="button"
+              class={`fix-value${value === 'Needs your file' || value === 'No model for this fix' ? ' warn' : ''}`}
+              class:expanded
+              aria-expanded={expanded}
+              title={valueTitle}
+              disabled={settingsLocked}
+              on:click={() => toggleExpanded(row.id)}
+            >
+              {#if pick}<span class="pick-mark" aria-hidden="true"
+                ></span>{/if}{#if areaPainted(row.id)}<span class="area-mark" aria-hidden="true"
+                ></span>{/if}<span class="fix-value-text"
+                >{inlineFixSummary(parts, showStrength, entry, row)}{#if pick}<span
+                    class="visually-hidden">, chosen by you</span
+                  >{/if}{#if areaPainted(row.id)}<span class="visually-hidden"
+                    >, on a painted area</span
+                  >{/if}</span
+              ><svg
+                class="pop-chevron tray-chevron"
+                class:open={expanded}
+                aria-hidden="true"
+                xmlns="http://www.w3.org/2000/svg"
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.25"
+                stroke-linecap="round"
+                stroke-linejoin="round"><path d="m9 6 6 6-6 6" /></svg
+              >
+            </button>
+          {:else}
+            <Popover
+              label={`${row.label} options`}
+              triggerClass={`fix-value${value === 'Needs your file' || value === 'No model for this fix' ? ' warn' : ''}`}
+              triggerTitle={valueTitle}
+              disabled={settingsLocked}
+              width={listed ? 308 : 230}
+              let:close
+            >
+              <svelte:fragment slot="trigger">
+                {#if pick}<span class="pick-mark" aria-hidden="true"
+                  ></span>{/if}{#if areaPainted(row.id)}<span class="area-mark" aria-hidden="true"
+                  ></span>{/if}<span class="fix-value-text fix-value-split"
+                  ><span class="fix-value-name">{parts?.name}</span>{#if parts?.strength}<span
+                      class="fix-value-strength">{` · ${parts.strength}`}</span
+                    >{/if}{#if pick}<span class="visually-hidden">, chosen by you</span
+                    >{/if}{#if areaPainted(row.id)}<span class="visually-hidden"
+                      >, on a painted area</span
+                    >{/if}</span
+                ><svg
+                  class="pop-chevron"
+                  aria-hidden="true"
+                  xmlns="http://www.w3.org/2000/svg"
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.25"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                >
+              </svelte:fragment>
+              <div class="fix-pop-head">{row.label}</div>
+              {#if showStrength && row.choice}
+                {@const current = strengthOf(entry)}
+                <div
+                  class="seg-inline strength-switch"
+                  role="radiogroup"
+                  aria-label={row.choice.name}
+                  title={strengthListed
+                    ? undefined
+                    : "This engine cannot change a fix's strength. Update LocalSR."}
+                >
+                  {#each row.choice.options as option (option.value)}
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={Math.abs(Number(option.value) - current) <= 0.005}
+                      class:active={Math.abs(Number(option.value) - current) <= 0.005}
+                      data-autofocus={Math.abs(Number(option.value) - current) <= 0.005
+                        ? ''
+                        : undefined}
+                      disabled={!strengthListed &&
+                        Number(option.value) < 1 &&
+                        Math.abs(Number(option.value) - current) > 0.005}
+                      title={option.title}
+                      on:keydown={radioGroupKeydown}
+                      on:click={() => setStrength(row, Number(option.value))}>{option.label}</button
+                    >
+                  {/each}
+                </div>
+              {/if}
+              {#if listed}
+                <ModelPicker
+                  {options}
+                  menuName={`Model for ${row.label}`}
+                  choose={(modelId) => {
+                    const chosen = models.find((candidate) => candidate.model_id === modelId);
+                    if (chosen) pickFixModel(chosen, row.id as Exclude<FixKind, 'faces'>);
+                  }}
+                />
+              {:else}
+                <div class="fix-pop-model">
+                  <span>Model</span><strong>{model ? displayName(model) : value}</strong>
+                </div>
+                {#if model?.role}<p class="fix-pop-note">{model.role}</p>{/if}
+                {#if meta}<p class="fix-pop-note">{meta}</p>{/if}
+              {/if}
+              {#if model && mayBeUnstable(model)}<p class="fix-pop-note">
+                  Can add artifacts to sharp pictures and line art. Skipped if the result is
+                  unstable.
+                </p>{/if}
+              {#if row.id === 'colour'}<p class="fix-pop-note">
+                  {mediaKind === 'video'
+                    ? "Adds colour to black-and-white videos. Colours are the model's guess and are carried between frames so they stay steady."
+                    : "Adds colour to black-and-white photos. The colours are the model's guess. A photo that already has colour is recoloured too."}
+                </p>{/if}
+              {#if areasShown && takesArea(row.id)}
+                <StepArea
+                  painted={areaPainted(row.id)}
+                  photoOpen={areas.open}
+                  paint={() => {
+                    close(true);
+                    paintArea(row.id, row.label);
+                  }}
+                  whole={() => clearArea(row.id)}
+                />
+              {/if}
+              <div class="fix-pop-foot">
+                {#if patchLink}
+                  {#if model && stage?.installed && patchLink === 'photo'}
+                    <button
+                      class="link-button"
+                      type="button"
+                      on:click={() => {
+                        close(true);
+                        seeFixOnPhoto(row.id as FixKind);
+                      }}>See it on this {mediaKind === 'video' ? 'frame' : 'photo'}</button
+                    >
+                  {:else}
+                    <button
+                      class="link-button"
+                      type="button"
+                      on:click={() => {
+                        close(true);
+                        if (row.id === 'colour') openLibrary('browse', undefined, model?.model_id);
+                        else
+                          openLibrary(
+                            stage?.role === 'primary' ? 'primary' : 'fix',
+                            row.id as FixStageKind,
+                            model?.model_id,
+                          );
+                      }}>See an example</button
+                    >
+                  {/if}
+                {:else}<span></span>{/if}
+                <button
+                  class="link-button"
+                  type="button"
+                  on:click={() => {
+                    close(true);
+                    if (row.id === 'colour') openLibrary('browse', undefined, model?.model_id);
+                    else
+                      openLibrary(
+                        stage?.role === 'primary' ? 'primary' : 'fix',
+                        row.id as FixStageKind,
+                      );
+                  }}>{listed ? `All ${libraryList.length} models…` : 'Open in the library…'}</button
+                >
+              </div>
+            </Popover>
+          {/if}
+        {/if}
+      </div>
+      {#if expanded && ticked}
+        <div class="inline-tray" role="group" aria-label={`${row.label} options`}>
+          {#if row.source === 'step_stage' && row.choice}
+            {@const current = smoothingOf(stabiliseEntry)}
+            <div class="tray-grid-row">
+              <span class="tray-key">{row.choice.name}</span>
+              <div class="seg-inline" role="radiogroup" aria-label={row.choice.name}>
+                {#each row.choice.options as option (option.value)}
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={option.value === current}
+                    class:active={option.value === current}
+                    title={option.title}
+                    on:keydown={radioGroupKeydown}
+                    on:click={() => setSmoothing(row, option.value)}>{option.label}</button
+                  >
+                {/each}
+              </div>
+            </div>
+          {:else if row.source === 'step_stage' && row.id === LOWLIGHT_STEP && row.amount}
+            <div class="tray-grid-row">
+              <label class="tray-key" for="lowlight-strength-inline">Lift</label>
+              <div class="tray-slider">
+                <input
+                  id="lowlight-strength-inline"
+                  type="range"
+                  min={row.amount.min}
+                  max={row.amount.max}
+                  step={row.amount.step}
+                  value={lowPercent}
+                  aria-valuetext={`${lowPercent} %`}
+                  on:input={(event) => dragLowLight(Number(event.currentTarget.value))}
+                  on:change={(event) => setLowLight(Number(event.currentTarget.value))}
+                  on:pointerup={endLowDraft}
+                  on:pointercancel={endLowDraft}
+                />
+                <span class="tray-slider-num">{lowPercent}%</span>
+              </div>
+            </div>
+            {#if lowModel}
+              <div class="tray-grid-row">
+                <span class="tray-key">Model</span>
+                <span class="tray-static">{displayName(lowModel)}</span>
+              </div>
             {/if}
-            <div class="fix-pop-foot">
+            {#if areasShown && takesArea(row.id)}
+              <div class="tray-grid-row">
+                <span class="tray-key">Area</span>
+                <div class="tray-area">
+                  <span class:painted={areaPainted(row.id)}
+                    >{areaPainted(row.id) ? 'Painted area' : 'Whole photo'}</span
+                  >
+                  <div class="tray-area-btns">
+                    <button
+                      type="button"
+                      class="button tray-btn"
+                      disabled={!areas.open}
+                      title={areas.open
+                        ? 'Paint where this step should work'
+                        : 'Open a photo first.'}
+                      on:click={() => paintArea(row.id, row.label)}
+                      >{areaPainted(row.id) ? 'Edit…' : 'Paint mask…'}</button
+                    >
+                    {#if areaPainted(row.id)}
+                      <button
+                        type="button"
+                        class="link-button muted"
+                        disabled={!areas.open}
+                        on:click={() => clearArea(row.id)}>Clear</button
+                      >
+                    {/if}
+                  </div>
+                </div>
+              </div>
+            {/if}
+            <p class="tray-note">
+              At 100 % a night scene looks lit by day. Tick Noise if dark grain shows.
+            </p>
+            {#if patchLink === 'photo'}
+              <div class="tray-foot">
+                <button
+                  class="link-button muted"
+                  type="button"
+                  on:click={() => seeFixOnPhoto(LOWLIGHT_STEP)}>See on photo</button
+                >
+              </div>
+            {/if}
+          {:else if row.id === TEMPORAL_STEP && row.amount}
+            <div class="tray-grid-row">
+              <label class="tray-key" for="temporal-strength-inline">Strength</label>
+              <div class="tray-slider">
+                <input
+                  id="temporal-strength-inline"
+                  type="range"
+                  min={row.amount.min}
+                  max={row.amount.max}
+                  step={row.amount.step}
+                  value={temporalPercent}
+                  aria-valuetext={`${temporalPercent} %`}
+                  on:input={(event) => (temporalDraft = Number(event.currentTarget.value))}
+                  on:change={(event) => setTemporal(Number(event.currentTarget.value))}
+                  on:pointerup={() => (temporalDraft = null)}
+                  on:pointercancel={() => (temporalDraft = null)}
+                />
+                <span class="tray-slider-num">{temporalPercent}%</span>
+              </div>
+            </div>
+          {:else if row.source === 'step_stage' && row.sizes}
+            <div class="tray-grid-row">
+              <span class="tray-key">Size</span>
+              <div class="seg-inline" role="radiogroup" aria-label="Model size">
+                {#each reflectionSizes as size (size.model_id)}
+                  {@const chosen = size.model_id === reflectionChosen?.model_id}
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={chosen}
+                    class:active={chosen}
+                    disabled={!chosen &&
+                      dereflectSizeFit(size, capabilities, reflectionDevice) === 'too_heavy'}
+                    title={sizeTitle(size)}
+                    on:keydown={radioGroupKeydown}
+                    on:click={() => setReflectionSize(size)}
+                    >{dereflectSizeName(size, reflectionSizes)}</button
+                  >
+                {/each}
+              </div>
+            </div>
+            {#if reflectionChosen}
+              <p class="tray-note">{sizeFacts(reflectionChosen, reflectionMissing)}</p>
+            {/if}
+            {#if patchLink === 'photo'}
+              <div class="tray-foot">
+                <button
+                  class="link-button muted"
+                  type="button"
+                  on:click={() => seeFixOnPhoto(DEREFLECT_STEP)}>See on photo</button
+                >
+              </div>
+            {/if}
+          {:else if row.source === 'fix_stage' && value}
+            {#if showStrength && row.choice}
+              {@const current = strengthOf(entry)}
+              <div class="tray-grid-row">
+                <span class="tray-key">Strength</span>
+                <div
+                  class="seg-inline"
+                  role="radiogroup"
+                  aria-label={row.choice.name}
+                  title={strengthListed
+                    ? undefined
+                    : "This engine cannot change a fix's strength. Update LocalSR."}
+                >
+                  {#each row.choice.options as option (option.value)}
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={Math.abs(Number(option.value) - current) <= 0.005}
+                      class:active={Math.abs(Number(option.value) - current) <= 0.005}
+                      disabled={!strengthListed &&
+                        Number(option.value) < 1 &&
+                        Math.abs(Number(option.value) - current) > 0.005}
+                      title={option.title}
+                      on:keydown={radioGroupKeydown}
+                      on:click={() => setStrength(row, Number(option.value))}>{option.label}</button
+                    >
+                  {/each}
+                </div>
+              </div>
+            {/if}
+            <div class="tray-grid-row">
+              <label class="tray-key" for={`model-select-${row.id}`}>Model</label>
+              {#if listed}
+                <select
+                  id={`model-select-${row.id}`}
+                  class="tray-select"
+                  aria-label={`Model for ${row.label}`}
+                  value={model?.model_id ?? (stage?.custom !== undefined ? '__custom__' : '')}
+                  on:change={(event) => {
+                    const chosen = models.find(
+                      (candidate) => candidate.model_id === event.currentTarget.value,
+                    );
+                    if (chosen) pickFixModel(chosen, row.id as Exclude<FixKind, 'faces'>);
+                  }}
+                >
+                  {#each options as option (option.modelId)}
+                    <option value={option.modelId} disabled={option.disabled}
+                      >{formatModelOption(option)}</option
+                    >
+                  {/each}
+                </select>
+              {:else}
+                <span class="tray-static">{model ? displayName(model) : value}</span>
+              {/if}
+            </div>
+            {#if areasShown && takesArea(row.id)}
+              <div class="tray-grid-row">
+                <span class="tray-key">Area</span>
+                <div class="tray-area">
+                  <span class:painted={areaPainted(row.id)}
+                    >{areaPainted(row.id) ? 'Painted area' : 'Whole photo'}</span
+                  >
+                  <div class="tray-area-btns">
+                    <button
+                      type="button"
+                      class="button tray-btn"
+                      disabled={!areas.open}
+                      title={areas.open
+                        ? 'Paint where this step should work'
+                        : 'Open a photo first.'}
+                      on:click={() => paintArea(row.id, row.label)}
+                      >{areaPainted(row.id) ? 'Edit…' : 'Paint mask…'}</button
+                    >
+                    {#if areaPainted(row.id)}
+                      <button
+                        type="button"
+                        class="link-button muted"
+                        disabled={!areas.open}
+                        on:click={() => clearArea(row.id)}>Clear</button
+                      >
+                    {/if}
+                  </div>
+                </div>
+              </div>
+            {/if}
+            {#if model && mayBeUnstable(model)}
+              <p class="tray-note warn">
+                <span class="tray-note-dot" aria-hidden="true">!</span>Can add artifacts to sharp
+                pictures and line art; skipped if unstable.
+              </p>
+            {:else if row.id === 'colour'}
+              <p class="tray-note">
+                {mediaKind === 'video'
+                  ? 'Adds colour to black-and-white videos, carried steady between frames.'
+                  : 'Adds colour to black-and-white photos. Colour photos are recoloured too.'}
+              </p>
+            {:else if !listed && meta}
+              <p class="tray-note">{meta}</p>
+            {/if}
+            <div class="tray-foot">
               {#if patchLink}
                 {#if model && stage?.installed && patchLink === 'photo'}
                   <button
-                    class="link-button"
+                    class="link-button muted"
                     type="button"
-                    on:click={() => {
-                      close(true);
-                      seeFixOnPhoto(row.id as FixKind);
-                    }}>See it on this {mediaKind === 'video' ? 'frame' : 'photo'}</button
+                    on:click={() => seeFixOnPhoto(row.id as FixKind)}
+                    >See on {mediaKind === 'video' ? 'frame' : 'photo'}</button
                   >
                 {:else}
                   <button
-                    class="link-button"
+                    class="link-button muted"
                     type="button"
                     on:click={() => {
-                      close(true);
                       if (row.id === 'colour') openLibrary('browse', undefined, model?.model_id);
                       else
                         openLibrary(
@@ -1341,7 +1630,7 @@
                           row.id as FixStageKind,
                           model?.model_id,
                         );
-                    }}>See an example</button
+                    }}>See example</button
                   >
                 {/if}
               {:else}<span></span>{/if}
@@ -1349,325 +1638,46 @@
                 class="link-button"
                 type="button"
                 on:click={() => {
-                  close(true);
                   if (row.id === 'colour') openLibrary('browse', undefined, model?.model_id);
                   else
                     openLibrary(
                       stage?.role === 'primary' ? 'primary' : 'fix',
                       row.id as FixStageKind,
                     );
-                }}>{listed ? `All ${libraryList.length} models…` : 'Open in the library…'}</button
+                }}>{listed ? `All ${libraryList.length} models…` : 'Open in library…'}</button
               >
             </div>
-          </Popover>
-        {/if}
-      {/if}
-    </div>
-    {#if expanded && ticked}
-      <div class="inline-tray" role="group" aria-label={`${row.label} options`}>
-        {#if row.source === 'step_stage' && row.choice}
-          {@const current = smoothingOf(stabiliseEntry)}
-          <div class="tray-grid-row">
-            <span class="tray-key">{row.choice.name}</span>
-            <div class="seg-inline" role="radiogroup" aria-label={row.choice.name}>
-              {#each row.choice.options as option (option.value)}
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={option.value === current}
-                  class:active={option.value === current}
-                  title={option.title}
-                  on:keydown={radioGroupKeydown}
-                  on:click={() => setSmoothing(row, option.value)}>{option.label}</button
-                >
-              {/each}
-            </div>
-          </div>
-        {:else if row.source === 'step_stage' && row.id === LOWLIGHT_STEP && row.amount}
-          <div class="tray-grid-row">
-            <label class="tray-key" for="lowlight-strength-inline">Lift</label>
-            <div class="tray-slider">
-              <input
-                id="lowlight-strength-inline"
-                type="range"
-                min={row.amount.min}
-                max={row.amount.max}
-                step={row.amount.step}
-                value={lowPercent}
-                aria-valuetext={`${lowPercent} %`}
-                on:input={(event) => dragLowLight(Number(event.currentTarget.value))}
-                on:change={(event) => setLowLight(Number(event.currentTarget.value))}
-                on:pointerup={endLowDraft}
-                on:pointercancel={endLowDraft}
-              />
-              <span class="tray-slider-num">{lowPercent}%</span>
-            </div>
-          </div>
-          {#if lowModel}
-            <div class="tray-grid-row">
-              <span class="tray-key">Model</span>
-              <span class="tray-static">{displayName(lowModel)}</span>
-            </div>
-          {/if}
-          {#if areasShown && takesArea(row.id)}
-            <div class="tray-grid-row">
-              <span class="tray-key">Area</span>
-              <div class="tray-area">
-                <span class:painted={areaPainted(row.id)}
-                  >{areaPainted(row.id) ? 'Painted area' : 'Whole photo'}</span
-                >
-                <div class="tray-area-btns">
-                  <button
-                    type="button"
-                    class="button tray-btn"
-                    disabled={!areas.open}
-                    title={areas.open ? 'Paint where this step should work' : 'Open a photo first.'}
-                    on:click={() => paintArea(row.id, row.label)}
-                    >{areaPainted(row.id) ? 'Edit…' : 'Paint mask…'}</button
-                  >
-                  {#if areaPainted(row.id)}
-                    <button
-                      type="button"
-                      class="link-button muted"
-                      disabled={!areas.open}
-                      on:click={() => clearArea(row.id)}>Clear</button
-                    >
-                  {/if}
-                </div>
-              </div>
-            </div>
-          {/if}
-          <p class="tray-note">
-            At 100 % a night scene looks lit by day. Tick Noise if dark grain shows.
-          </p>
-          {#if patchLink === 'photo'}
-            <div class="tray-foot">
-              <button
-                class="link-button muted"
-                type="button"
-                on:click={() => seeFixOnPhoto(LOWLIGHT_STEP)}>See on photo</button
-              >
-            </div>
-          {/if}
-        {:else if row.id === TEMPORAL_STEP && row.amount}
-          <div class="tray-grid-row">
-            <label class="tray-key" for="temporal-strength-inline">Strength</label>
-            <div class="tray-slider">
-              <input
-                id="temporal-strength-inline"
-                type="range"
-                min={row.amount.min}
-                max={row.amount.max}
-                step={row.amount.step}
-                value={temporalPercent}
-                aria-valuetext={`${temporalPercent} %`}
-                on:input={(event) => (temporalDraft = Number(event.currentTarget.value))}
-                on:change={(event) => setTemporal(Number(event.currentTarget.value))}
-                on:pointerup={() => (temporalDraft = null)}
-                on:pointercancel={() => (temporalDraft = null)}
-              />
-              <span class="tray-slider-num">{temporalPercent}%</span>
-            </div>
-          </div>
-        {:else if row.source === 'step_stage' && row.sizes}
-          <div class="tray-grid-row">
-            <span class="tray-key">Size</span>
-            <div class="seg-inline" role="radiogroup" aria-label="Model size">
-              {#each reflectionSizes as size (size.model_id)}
-                {@const chosen = size.model_id === reflectionChosen?.model_id}
+          {:else if row.id === AUDIO_STEP && audioModels.length > 1}
+            <div class="tray-radio-list" role="radiogroup" aria-label="Audio model">
+              {#each audioModels as model (model.model_id)}
+                {@const chosen = model.model_id === resolvedAudioModel?.model_id}
                 <button
                   type="button"
                   role="radio"
                   aria-checked={chosen}
+                  class="tray-radio-option"
                   class:active={chosen}
-                  disabled={!chosen &&
-                    dereflectSizeFit(size, capabilities, reflectionDevice) === 'too_heavy'}
-                  title={sizeTitle(size)}
                   on:keydown={radioGroupKeydown}
-                  on:click={() => setReflectionSize(size)}
-                  >{dereflectSizeName(size, reflectionSizes)}</button
+                  on:click={() => updateSettings({ video_audio_model: model.model_id })}
                 >
+                  <span class="tray-radio-dot" aria-hidden="true"></span>
+                  <span class="tray-radio-copy">
+                    <span class="tray-radio-name">{model.name}</span>
+                    {#if model.summary}<span class="tray-radio-summary">{model.summary}</span>{/if}
+                  </span>
+                </button>
               {/each}
             </div>
-          </div>
-          {#if reflectionChosen}
-            <p class="tray-note">{sizeFacts(reflectionChosen, reflectionMissing)}</p>
-          {/if}
-          {#if patchLink === 'photo'}
-            <div class="tray-foot">
-              <button
-                class="link-button muted"
-                type="button"
-                on:click={() => seeFixOnPhoto(DEREFLECT_STEP)}>See on photo</button
-              >
-            </div>
-          {/if}
-        {:else if row.source === 'fix_stage' && value}
-          {#if showStrength && row.choice}
-            {@const current = strengthOf(entry)}
-            <div class="tray-grid-row">
-              <span class="tray-key">Strength</span>
-              <div
-                class="seg-inline"
-                role="radiogroup"
-                aria-label={row.choice.name}
-                title={strengthListed
-                  ? undefined
-                  : "This engine cannot change a fix's strength. Update LocalSR."}
-              >
-                {#each row.choice.options as option (option.value)}
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={Math.abs(Number(option.value) - current) <= 0.005}
-                    class:active={Math.abs(Number(option.value) - current) <= 0.005}
-                    disabled={!strengthListed &&
-                      Number(option.value) < 1 &&
-                      Math.abs(Number(option.value) - current) > 0.005}
-                    title={option.title}
-                    on:keydown={radioGroupKeydown}
-                    on:click={() => setStrength(row, Number(option.value))}>{option.label}</button
-                  >
-                {/each}
-              </div>
-            </div>
-          {/if}
-          <div class="tray-grid-row">
-            <label class="tray-key" for={`model-select-${row.id}`}>Model</label>
-            {#if listed}
-              <select
-                id={`model-select-${row.id}`}
-                class="tray-select"
-                aria-label={`Model for ${row.label}`}
-                value={model?.model_id ?? (stage?.custom !== undefined ? '__custom__' : '')}
-                on:change={(event) => {
-                  const chosen = models.find(
-                    (candidate) => candidate.model_id === event.currentTarget.value,
-                  );
-                  if (chosen) pickFixModel(chosen, row.id as Exclude<FixKind, 'faces'>);
-                }}
-              >
-                {#each options as option (option.modelId)}
-                  <option value={option.modelId} disabled={option.disabled}
-                    >{formatModelOption(option)}</option
-                  >
-                {/each}
-              </select>
-            {:else}
-              <span class="tray-static">{model ? displayName(model) : value}</span>
+            {#if resolvedAudioModel && !resolvedAudioModel.installed && !downloadMap.has(resolvedAudioModel.model_id)}
+              <p class="tray-note">
+                {resolvedAudioModel.automated_download_allowed
+                  ? `${formatBytes(resolvedAudioModel.total_size_bytes)} download`
+                  : 'Needs your file'}
+              </p>
             {/if}
-          </div>
-          {#if areasShown && takesArea(row.id)}
-            <div class="tray-grid-row">
-              <span class="tray-key">Area</span>
-              <div class="tray-area">
-                <span class:painted={areaPainted(row.id)}
-                  >{areaPainted(row.id) ? 'Painted area' : 'Whole photo'}</span
-                >
-                <div class="tray-area-btns">
-                  <button
-                    type="button"
-                    class="button tray-btn"
-                    disabled={!areas.open}
-                    title={areas.open ? 'Paint where this step should work' : 'Open a photo first.'}
-                    on:click={() => paintArea(row.id, row.label)}
-                    >{areaPainted(row.id) ? 'Edit…' : 'Paint mask…'}</button
-                  >
-                  {#if areaPainted(row.id)}
-                    <button
-                      type="button"
-                      class="link-button muted"
-                      disabled={!areas.open}
-                      on:click={() => clearArea(row.id)}>Clear</button
-                    >
-                  {/if}
-                </div>
-              </div>
-            </div>
           {/if}
-          {#if model && mayBeUnstable(model)}
-            <p class="tray-note warn">
-              <span class="tray-note-dot" aria-hidden="true">!</span>Can add artifacts to sharp
-              pictures and line art; skipped if unstable.
-            </p>
-          {:else if row.id === 'colour'}
-            <p class="tray-note">
-              {mediaKind === 'video'
-                ? "Adds colour to black-and-white videos, carried steady between frames."
-                : "Adds colour to black-and-white photos. Colour photos are recoloured too."}
-            </p>
-          {:else if !listed && meta}
-            <p class="tray-note">{meta}</p>
-          {/if}
-          <div class="tray-foot">
-            {#if patchLink}
-              {#if model && stage?.installed && patchLink === 'photo'}
-                <button
-                  class="link-button muted"
-                  type="button"
-                  on:click={() => seeFixOnPhoto(row.id as FixKind)}
-                  >See on {mediaKind === 'video' ? 'frame' : 'photo'}</button
-                >
-              {:else}
-                <button
-                  class="link-button muted"
-                  type="button"
-                  on:click={() => {
-                    if (row.id === 'colour') openLibrary('browse', undefined, model?.model_id);
-                    else
-                      openLibrary(
-                        stage?.role === 'primary' ? 'primary' : 'fix',
-                        row.id as FixStageKind,
-                        model?.model_id,
-                      );
-                  }}>See example</button
-                >
-              {/if}
-            {:else}<span></span>{/if}
-            <button
-              class="link-button"
-              type="button"
-              on:click={() => {
-                if (row.id === 'colour') openLibrary('browse', undefined, model?.model_id);
-                else
-                  openLibrary(
-                    stage?.role === 'primary' ? 'primary' : 'fix',
-                    row.id as FixStageKind,
-                  );
-              }}>{listed ? `All ${libraryList.length} models…` : 'Open in library…'}</button
-            >
-          </div>
-        {:else if row.id === AUDIO_STEP && audioModels.length > 1}
-          <div class="tray-radio-list" role="radiogroup" aria-label="Audio model">
-            {#each audioModels as model (model.model_id)}
-              {@const chosen = model.model_id === resolvedAudioModel?.model_id}
-              <button
-                type="button"
-                role="radio"
-                aria-checked={chosen}
-                class="tray-radio-option"
-                class:active={chosen}
-                on:keydown={radioGroupKeydown}
-                on:click={() => updateSettings({ video_audio_model: model.model_id })}
-              >
-                <span class="tray-radio-dot" aria-hidden="true"></span>
-                <span class="tray-radio-copy">
-                  <span class="tray-radio-name">{model.name}</span>
-                  {#if model.summary}<span class="tray-radio-summary">{model.summary}</span>{/if}
-                </span>
-              </button>
-            {/each}
-          </div>
-          {#if resolvedAudioModel && !resolvedAudioModel.installed && !downloadMap.has(resolvedAudioModel.model_id)}
-            <p class="tray-note">
-              {resolvedAudioModel.automated_download_allowed
-                ? `${formatBytes(resolvedAudioModel.total_size_bytes)} download`
-                : 'Needs your file'}
-            </p>
-          {/if}
-        {/if}
-      </div>
-    {/if}
+        </div>
+      {/if}
     </div>
   {/each}
   {#if hiddenCount > 0}

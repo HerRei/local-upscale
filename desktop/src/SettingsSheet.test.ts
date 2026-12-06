@@ -877,7 +877,9 @@ describe('SettingsSheet', () => {
         expect(focusSpy).toHaveBeenCalledWith({ focusVisible: true });
         expect(document.activeElement).toBe(activeTab);
 
-        const suggestionsSwitch = document.getElementById('settings-suggestions') as HTMLInputElement;
+        const suggestionsSwitch = document.getElementById(
+          'settings-suggestions',
+        ) as HTMLInputElement;
         const autoOpenSwitch = document.getElementById(
           'settings-auto-recipe-open',
         ) as HTMLInputElement;

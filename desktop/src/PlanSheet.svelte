@@ -121,11 +121,8 @@
   <div class="sheet-model-head">
     <span class="eyebrow">Upscale model</span>
     {#if hasCustomModels && onResetModels}
-      <button
-        type="button"
-        class="link-button"
-        disabled={settingsLocked}
-        on:click={onResetModels}>Reset to Auto</button
+      <button type="button" class="link-button" disabled={settingsLocked} on:click={onResetModels}
+        >Reset to Auto</button
       >
     {/if}
   </div>
