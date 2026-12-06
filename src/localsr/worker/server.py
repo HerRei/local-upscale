@@ -458,12 +458,12 @@ class WorkerServer:
             lambda message: send_message(LivePreviewWarning(job_id=job_id, message=message)),
             enabled=bool(data.get("preview_enabled", True)),
             max_fps=float(data.get("preview_max_fps", 2.0)),
-            max_dimension=int(data.get("preview_max_dimension", 320)),
+            max_dimension=int(data.get("preview_max_dimension", 1280)),
         )
         source_encoder = encoder_cls(
             self._emit_live_preview,
             enabled=bool(data.get("preview_enabled", True)),
-            max_dimension=640,
+            max_dimension=1280,
         )
         return preview_encoder, source_encoder
 

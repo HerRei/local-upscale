@@ -8283,7 +8283,7 @@ fn build_job_request(
             neural_engine: input.neural_engine,
             preview_enabled: input.enable_live_preview,
             preview_max_fps: 2.0,
-            preview_max_dimension: 320,
+            preview_max_dimension: 1280,
             // The engine that runs the job is known only when it is sent (`dispatch_once`).
             stage_picture_max_dimension: None,
             stage_results_directory: None,
@@ -8410,7 +8410,7 @@ fn build_job_request(
                 approved_checkpoint_sha256: approved_checkpoint_sha256.clone(),
                 preview_enabled: input.enable_live_preview,
                 preview_max_fps: 2.0,
-                preview_max_dimension: 320,
+                preview_max_dimension: 1280,
                 interpolation: if interpolation.is_some() {
                     input.video_interpolation.parse::<InterpolationMode>()?
                 } else {
@@ -8494,7 +8494,7 @@ fn build_job_request(
                 approved_checkpoint_sha256: None,
                 preview_enabled: input.enable_live_preview,
                 preview_max_fps: 2.0,
-                preview_max_dimension: 320,
+                preview_max_dimension: 1280,
                 interpolation: InterpolationMode::Off,
                 interpolation_order: None,
                 slow_motion: false,

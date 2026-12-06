@@ -1,4 +1,14 @@
-import type { CatalogModel, CatalogVideoModel, DeviceInfo } from './types';
+import { editFamilyLabel } from './editing';
+import { NEURAL_ENGINE_ID, runsOnAccelerator, selectedHardware } from './neuralEngine';
+import { displayName, type PlanStage } from './plan';
+import type {
+  CapabilityInfo,
+  CatalogModel,
+  CatalogVideoModel,
+  DeviceInfo,
+  UiSettings,
+} from './types';
+import { videoModelShortName } from './videoEngines';
 
 /**
  * Hardware tier used by Quick and Best presets to match model weight and
@@ -37,36 +47,138 @@ export function classifyHardware(device?: DeviceInfo): HardwareTier | null {
   return 'dgpu';
 }
 
-/**
- * Compact hardware tag for the Preset summary line (short enough to fit on a
- * single narrow inspector row without wrapping or clipping).
- */
-export function shortHardwareTag(
-  device?: DeviceInfo,
-  options: { preferNeuralEngine?: boolean } = {},
-): string {
+// Architectures the engine routes to the CPU on DirectML/OpenVINO/QNN (inference.py).
+const CPU_ONLY_ON_OTHER_BACKENDS = new Set(['DDColor', 'BiRefNet', 'HVI-CIDNet']);
+
+function shortDeviceTag(device?: DeviceInfo): string {
   if (!device) return '';
   const kind = device.type.toLowerCase();
   if (kind === 'cpu') return 'CPU';
   if (kind === 'npu') return 'NPU';
-  if (kind === 'mps') {
-    if (device.neural_engine && options.preferNeuralEngine) return 'Neural Engine';
-    const trimmed = device.name
-      .replace(/^Apple\s+/i, '')
-      .replace(/\s*\([^)]*\)\s*/g, '')
-      .trim();
-    if (trimmed && trimmed.length <= 14) return `${trimmed} · GPU`;
-    return 'Apple GPU';
-  }
+  if (kind === 'mps') return 'GPU';
   const compact = device.name
     .replace(/^NVIDIA\s+GeForce\s+/i, '')
     .replace(/^NVIDIA\s+/i, '')
-    .replace(/^AMD\s+Radeon(?:\(TM\))?\s+/i, '')
-    .replace(/^Intel(?:\(R\))?\s+(?:Arc(?:\(TM\))?\s+)?/i, '')
+    .replace(/^AMD\s+Radeon(?:\(TM\)|™)?\s+/i, '')
+    .replace(/^Intel(?:\(R\)|®)?\s+/i, '')
+    .replace(/\((?:R|TM|C)\)|[®™©]/gi, '')
     .replace(/\s*\([^)]*\)\s*/g, '')
+    .replace(/\s{2,}/g, ' ')
     .trim();
   if (compact && compact.length <= 16) return compact;
-  return device.is_integrated ? 'iGPU' : 'GPU';
+  return device.is_integrated ? 'Integrated GPU' : 'GPU';
+}
+
+function stageUnitAndStep(
+  stage: PlanStage,
+  settings: Pick<UiSettings, 'device_id' | 'neural_engine'>,
+  capabilities: CapabilityInfo,
+  device?: DeviceInfo,
+): { unit: string; step: string } | null {
+  if (stage.model) {
+    const step = stage.role === 'primary' && !stage.fix ? displayName(stage.model) : stage.label;
+    const arch = stage.model.architecture;
+    const accel = runsOnAccelerator(settings, capabilities, arch);
+    if (accel) return { unit: accel, step };
+    if (device?.type.toLowerCase() === 'npu') return { unit: 'CPU', step };
+    if (
+      device &&
+      /^(directml|openvino|qnn)(:|$)/.test(device.id) &&
+      CPU_ONLY_ON_OTHER_BACKENDS.has(arch)
+    ) {
+      return { unit: 'CPU', step };
+    }
+    return { unit: shortDeviceTag(device), step };
+  }
+  if (stage.custom !== undefined) {
+    const unit =
+      device?.type.toLowerCase() === 'mps' &&
+      selectedHardware(settings, capabilities, undefined) === NEURAL_ENGINE_ID
+        ? 'Neural Engine or GPU'
+        : shortDeviceTag(device);
+    return { unit, step: stage.label };
+  }
+  if (stage.videoModel) {
+    const unit = device?.type.toLowerCase() === 'npu' ? 'CPU' : shortDeviceTag(device);
+    return { unit, step: videoModelShortName(stage.videoModel) };
+  }
+  if (stage.photoModel) {
+    const unit = device?.type.toLowerCase() === 'npu' ? 'CPU' : shortDeviceTag(device);
+    return { unit, step: videoModelShortName(stage.photoModel) };
+  }
+  if (stage.editModel) {
+    const unit = stage.editModel.cpu_only ? 'CPU' : shortDeviceTag(device);
+    const step = stage.kind === 'edit' ? editFamilyLabel(stage.editModel.family) : stage.label;
+    return { unit, step };
+  }
+  if (stage.interpolationModel) {
+    const kind = device?.id.split(':', 1)[0] ?? '';
+    const unit =
+      device?.type.toLowerCase() === 'npu' || ['directml', 'openvino', 'qnn'].includes(kind)
+        ? 'CPU'
+        : shortDeviceTag(device);
+    return { unit, step: stage.label };
+  }
+  if (stage.audioModel) {
+    return { unit: 'CPU', step: stage.label };
+  }
+  return null;
+}
+
+/**
+ * Compact hardware tag and tooltip breakdown for the Preset line and idle status bar.
+ * Collects distinct execution units across planned model stages (primary stage first).
+ */
+export function planHardwareDetails(
+  stages: readonly PlanStage[],
+  settings: Pick<UiSettings, 'device_id' | 'neural_engine'>,
+  capabilities: CapabilityInfo,
+  device?: DeviceInfo,
+): { tag: string; title: string } {
+  const ordered = [
+    ...stages.filter((stage) => stage.role === 'primary'),
+    ...stages.filter((stage) => stage.role !== 'primary'),
+  ];
+  const unitOrder: string[] = [];
+  const stepsByUnit = new Map<string, string[]>();
+  for (const stage of ordered) {
+    const entry = stageUnitAndStep(stage, settings, capabilities, device);
+    if (!entry || !entry.unit) continue;
+    if (!stepsByUnit.has(entry.unit)) {
+      unitOrder.push(entry.unit);
+      stepsByUnit.set(entry.unit, []);
+    }
+    const list = stepsByUnit.get(entry.unit)!;
+    if (entry.step && !list.includes(entry.step)) list.push(entry.step);
+  }
+  if (unitOrder.length === 0) {
+    const tag = shortDeviceTag(device);
+    return {
+      tag,
+      title: device ? `${device.name} (${device.type.toUpperCase()})` : tag,
+    };
+  }
+  if (unitOrder.length === 1) {
+    const tag = unitOrder[0];
+    return {
+      tag,
+      title: device ? `${device.name} (${device.type.toUpperCase()})` : tag,
+    };
+  }
+  return {
+    tag: unitOrder.join(' + '),
+    title: unitOrder.map((unit) => `${unit}: ${stepsByUnit.get(unit)!.join(', ')}`).join('\n'),
+  };
+}
+
+/** Compact hardware tag for the Preset summary line and idle status bar. */
+export function planHardwareTag(
+  stages: readonly PlanStage[],
+  settings: Pick<UiSettings, 'device_id' | 'neural_engine'>,
+  capabilities: CapabilityInfo,
+  device?: DeviceInfo,
+): string {
+  return planHardwareDetails(stages, settings, capabilities, device).tag;
 }
 
 /**

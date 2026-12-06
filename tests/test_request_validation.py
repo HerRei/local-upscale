@@ -229,7 +229,7 @@ def test_the_table_agrees_with_the_published_schema():
     published = {
         "tile_size": (32, 2048),
         "halo": (0, 256),
-        "preview_max_dimension": (64, 640),
+        "preview_max_dimension": (64, 1600),
         "face_fidelity": (0, 1),
     }
     fields = {field.name: field for field in IMAGE_JOB_FIELDS}

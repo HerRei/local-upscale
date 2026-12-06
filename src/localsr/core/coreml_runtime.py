@@ -1017,7 +1017,10 @@ class _CoreMLImage(torch.nn.Module):
             return output[..., : height * self.scale, : width * self.scale]
         if self.active_unit is not None:
             self.active_unit = None
-            self._status(f"{self.architecture} runs on the GPU (PyTorch).")
+            if NEURAL_ENGINE in self.units:
+                self._status(f"{self.architecture} runs on the GPU, not the Neural Engine.")
+            else:
+                self._status(f"{self.architecture} runs on the GPU.")
         return self._run_fallback(image)
 
 

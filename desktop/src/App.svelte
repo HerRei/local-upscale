@@ -192,7 +192,11 @@
     toggleFixStage,
   } from './lib/fixStages';
   import { DEFAULT_FIX_ORDER, FIX_NAMES, MULTI_FIX_FEATURE, stepFeature } from './lib/steps';
-  import { applyWorkerEnvelope, resultPreviewForSelectedMedia } from './lib/workerEvents';
+  import {
+    applyWorkerEnvelope,
+    formatEngineStatus,
+    resultPreviewForSelectedMedia,
+  } from './lib/workerEvents';
   import {
     parseStepTarget,
     resultStepChips,
@@ -204,7 +208,11 @@
   } from './lib/jobSteps';
   import { formatBytes, formatDuration, formatVideoClock } from './lib/format';
   import { plainEngineError, recommendedEngineOffer } from './lib/engines';
-  import { choosePhotoBundleForPreset, chooseVideoBundleForPreset } from './lib/hardwarePreset';
+  import {
+    choosePhotoBundleForPreset,
+    chooseVideoBundleForPreset,
+    planHardwareTag,
+  } from './lib/hardwarePreset';
   import {
     contentFromAutopilot,
     guessContentFromMetadata,
@@ -223,14 +231,7 @@
   } from './lib/autopilot';
   import { demoSnapshot } from './lib/demo';
   import { modal } from './lib/modal';
-  import {
-    colourHardwareLabel,
-    engineLabel,
-    hardwareChoices,
-    hardwarePatch,
-    interpolationHardwareLabel,
-    withListedDevice,
-  } from './lib/neuralEngine';
+  import { hardwareChoices, hardwarePatch, withListedDevice } from './lib/neuralEngine';
   import { cpuHint, deviceLabel, groupedHardware } from './lib/hardwareRoutes';
   import type {
     AppSnapshot,
@@ -1976,6 +1977,15 @@
     snapshot.runtime.status_title === 'Complete' &&
     !selectedOutputPath &&
     (!selectedMedia || selectedMedia.id !== lastCompletedMediaId);
+  $: idleHardwareTag =
+    settings.task === 'edit' && !editingDevice
+      ? 'no supported GPU'
+      : planHardwareTag(
+          plan,
+          settings,
+          snapshot.capabilities,
+          settings.task === 'edit' ? editingDevice : activeDevice,
+        ) || 'detecting hardware';
   // A finished job keeps its own message while its result is selected.
   $: idleSummary =
     selectedMedia &&
@@ -1987,31 +1997,7 @@
     !preparing &&
     !booting &&
     (canStart || canPrepare)
-      ? `${selectedMedia.width} × ${selectedMedia.height} → ${outputDimensions} · ${
-          settings.task === 'edit'
-            ? editingDevice
-              ? deviceLabel(editingDevice)
-              : 'no supported GPU'
-            : usingTemporalVideo
-              ? activeDevice
-                ? deviceLabel(activeDevice)
-                : 'detecting hardware'
-              : colourHardwareLabel(
-                  interpolationHardwareLabel(
-                    engineLabel(
-                      settings,
-                      snapshot.capabilities,
-                      selectedModel?.architecture,
-                      activeDevice ? deviceLabel(activeDevice) : 'detecting hardware',
-                    ),
-                    settings.device_id,
-                    settings.task === 'video' && (settings.video_interpolation ?? 'off') !== 'off',
-                  ),
-                  settings.device_id,
-                  selectedModel?.architecture !== 'DDColor' &&
-                    imageFixes.some((selection) => selection.fix === 'colour'),
-                )
-        }`
+      ? `${selectedMedia.width} × ${selectedMedia.height} → ${outputDimensions} · ${idleHardwareTag}`
       : '';
   // The last failure also stands above Advanced, next to the setting that can fix it. It stays
   // until the next job starts, also while the engine restarts after it (a driver reset) and
@@ -2036,11 +2022,13 @@
     /\b[GN]PU\b|graphics driver/.test(lastFailure);
   // What the engine said about the route (a check, a slow GPU, a partial CPU fallback): progress
   // ticks replace the detail line, so the note keeps its own line until the job ends.
+  $: formattedHardwareNote =
+    snapshot.runtime.active_job_id && snapshot.runtime.hardware_note
+      ? (formatEngineStatus(snapshot.runtime.hardware_note, snapshot) ?? '')
+      : '';
   $: hardwareNote =
-    snapshot.runtime.active_job_id &&
-    snapshot.runtime.hardware_note &&
-    snapshot.runtime.hardware_note !== snapshot.runtime.status_detail
-      ? snapshot.runtime.hardware_note
+    formattedHardwareNote && formattedHardwareNote !== snapshot.runtime.status_detail
+      ? formattedHardwareNote
       : '';
   // The idle status line can explain an incompatible CUDA engine or a CPU-only run.
   $: cudaUnavailableReason = snapshot.engines?.recommendation.cuda_unavailable_reason;
