@@ -1836,6 +1836,10 @@
     min-width: 0;
     max-width: calc(100% - 44px);
   }
+  /* The result's name gives way first; its scale and time stay whole and clear of the ×. */
+  .compare-slots.two-up .slot-meta {
+    flex: none;
+  }
   .compare-slots.two-up .compare-swap {
     position: absolute;
     left: 50%;

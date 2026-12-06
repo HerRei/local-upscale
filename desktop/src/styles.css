@@ -1025,6 +1025,7 @@ select:focus-visible {
 }
 
 .app-shell {
+  --inspector-width: 340px;
   height: 100%;
   min-width: 820px;
   min-height: 620px;
@@ -1184,7 +1185,7 @@ select:focus-visible {
   min-height: 0;
   overflow: hidden;
   display: grid;
-  grid-template-columns: 276px minmax(380px, 1fr) 340px;
+  grid-template-columns: 276px minmax(380px, 1fr) var(--inspector-width);
 }
 .pane {
   min-width: 0;
@@ -3728,9 +3729,11 @@ select {
   flex: none;
   gap: 6px;
 }
+/* From 1280 px Preview and the main button span the Enhance panel's content width above them
+   (the panel column minus its two 16 px insets and its 1 px border). */
 @media (min-width: 1280px) {
   .status-actions:not(:empty) {
-    min-width: 307px;
+    min-width: calc(var(--inspector-width) - 33px);
   }
   .status-actions .button.primary {
     flex: 1 0 auto;
