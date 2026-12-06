@@ -121,8 +121,9 @@
         </p>{/if}
       <p class="detail">
         This software uses libraries from the FFmpeg project under the LGPLv2.1. LocalSR does not
-        own FFmpeg. Corresponding source, build instructions and third-party notices are published
-        with each download.
+        own FFmpeg. LocalSR is free software under the GNU AGPL v3 with the additional terms in
+        LICENSE-EXCEPTIONS, and comes with no warranty. Corresponding source, build instructions and
+        third-party notices are published with each download.
       </p>
       <p role="status">{status.message}</p>
       {#if status.version}<h3>{sizeText ? `${status.version} · ${sizeText}` : status.version}</h3>

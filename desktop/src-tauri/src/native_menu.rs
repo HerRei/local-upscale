@@ -327,8 +327,10 @@ fn menu_layout(recipes: &[Recipe], pins: &[String]) -> Vec<SubmenuLayout> {
 /// The About panel's credits (macOS), with the portable copy's line first in one.
 fn about_credits(portable_copy: bool) -> String {
     let notice = "This software uses libraries from the FFmpeg project under the LGPLv2.1. \
-                  LocalSR does not own FFmpeg. Corresponding source and third-party notices \
-                  are published with each download.";
+                  LocalSR does not own FFmpeg. LocalSR is free software under the GNU AGPL v3 \
+                  with the additional terms in LICENSE-EXCEPTIONS, and comes with no warranty. \
+                  Corresponding source and third-party notices are published with each \
+                  download.";
     if portable_copy {
         format!("{}\n\n{notice}", crate::portable_copy::about_line())
     } else {
@@ -430,6 +432,15 @@ mod tests {
                 "Portable copy. Its data is in the folder LocalSR-Data beside the app.\n\n{installed}"
             )
         );
+    }
+
+    #[test]
+    fn the_about_panel_names_the_app_licence_and_says_it_has_no_warranty() {
+        let credits = super::about_credits(false);
+        assert!(credits.contains(
+            "LocalSR is free software under the GNU AGPL v3 with the additional terms in \
+             LICENSE-EXCEPTIONS, and comes with no warranty."
+        ));
     }
 
     use super::*;

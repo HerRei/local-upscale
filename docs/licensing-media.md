@@ -165,8 +165,10 @@ packages are labelled untested wherever they are offered (see
 ## What each download must publish
 
 `scripts/build_source_bundle.py` assembles, from the binary's actual file
-inventory: LocalSR's source at the built commit, the media runtime's exact
-source archives, configure line and relinking instructions, the OpenCV source
+inventory: LocalSR's source at the built commit (with its build scripts and
+lock files; the Mac bundle also records the Python environment the worker was
+frozen from), LocalSR's `LICENSE` and `LICENSE-EXCEPTIONS`, the media runtime's
+exact source archives, configure line and relinking instructions, the OpenCV source
 and recipe, the LibRaw and GCC runtime sources that wheels bundle
 (`packaging/extra-sources.json`), Ubuntu source packages for every library an
 AppImage bundles from the build host (`--apt-sources`), bundled license texts,
@@ -174,7 +176,9 @@ AppImage bundles from the build host (`--apt-sources`), bundled license texts,
 same server as the binary.
 
 The About window and the Update dialog state: “This software uses libraries from
-the FFmpeg project under the LGPLv2.1.”
+the FFmpeg project under the LGPLv2.1.” Both also say that LocalSR is free
+software under the GNU AGPL v3 with the additional terms in `LICENSE-EXCEPTIONS`,
+and comes with no warranty.
 
 ## Legal assessment
 
@@ -192,14 +196,24 @@ shipped on a guess. Updated on 18 September 2026 for the GPU packages.
 3. **MPEG-2 video and AC-3 audio.** The patents have expired worldwide (the
    United States in 2017 and 2018, the last other countries shortly after);
    Fedora, whose legal review is conservative, has shipped both since. Settled.
-4. **NVIDIA's reverse-engineering terms next to LGPL FFmpeg.** The LGPL limits
-   the terms on the work that uses FFmpeg, which is LocalSR (MIT) and PyAV (BSD);
-   NVIDIA's terms bind only NVIDIA's separately licensed libraries. The same
-   reasoning covers Intel's MKL, which PyTorch links into its x86 CPU builds under
-   a licence that also forbids reverse engineering, and which the published CPU
-   packages already contain. Assessed as low risk and applied consistently: the CUDA
-   packages are published on the same basis, labelled untested because they have
-   not run on NVIDIA hardware.
+4. **Proprietary GPU runtimes next to AGPL LocalSR and LGPL FFmpeg.** Since 0.7.0
+   LocalSR's own code is under the GNU AGPL v3. The NVIDIA CUDA and cuDNN
+   libraries, Intel's MKL (which PyTorch links into its x86 CPU builds), DirectML
+   and parts of ROCm are not System Libraries in the AGPL's sense when a package
+   carries them, so the AGPL alone would not allow conveying them with LocalSR.
+   The section 7 additional permission in `LICENSE-EXCEPTIONS` allows it for the
+   GPU and accelerator runtimes of NVIDIA, Intel, Microsoft and AMD, and keeps
+   their source out of LocalSR's Corresponding Source; they stay under their
+   vendors' terms. Only the copyright holder can grant that permission, so code
+   under the GPL or AGPL from others must not be linked into the worker (it
+   already leaves out GNU readline for this reason). Up to 0.6.4 LocalSR was MIT
+   and needed no permission.
+   The LGPL limits the terms on the work that uses FFmpeg, which is LocalSR and
+   PyAV (BSD); NVIDIA's and Intel's reverse-engineering terms bind only their
+   separately licensed libraries, and the permission changes nothing about what
+   the LGPL asks for FFmpeg. Assessed as low risk and applied consistently: the
+   CUDA packages are published on the same basis, labelled untested because they
+   have not run on NVIDIA hardware.
 5. **cuDNN 9 Windows DLLs.** The license text inside the pinned wheels named only
    `cudnn64_7.dll`, but NVIDIA's current cuDNN supplement (updated 2 September 2026)
    makes "the runtime files .so and .dll" distributable without naming files.

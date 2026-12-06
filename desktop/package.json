@@ -2,6 +2,7 @@
   "name": "localsr-desktop",
   "private": true,
   "version": "0.7.0-beta",
+  "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
     "dev": "npm run build:frontend && vite preview --host localhost --port 1420 --strictPort",

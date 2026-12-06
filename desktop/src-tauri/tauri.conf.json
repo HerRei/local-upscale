@@ -151,7 +151,8 @@
     ],
     "shortDescription": "Private local image and video restoration",
     "longDescription": "LocalSR enhances images and video locally with externally downloaded AI models.",
-    "copyright": "Copyright 2026 Hermes Reisner"
+    "copyright": "Copyright 2026 Hermes Reisner",
+    "license": "AGPL-3.0-only"
   },
   "plugins": {
     "updater": {

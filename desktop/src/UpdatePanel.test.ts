@@ -86,6 +86,14 @@ it('uses Store updates and waits for the active queue to finish', async () => {
   expect(api.installUpdate).not.toHaveBeenCalled();
 });
 
+it('names the app licence and its missing warranty beside the FFmpeg notice', async () => {
+  render(UpdatePanel);
+  const notice = await screen.findByText(/FFmpeg project under the LGPLv2.1/);
+  expect(notice.textContent).toMatch(
+    /LocalSR is free software under the GNU AGPL v3 with the additional terms in\s+LICENSE-EXCEPTIONS, and comes with no warranty\./,
+  );
+});
+
 it('keeps the release channel select without update or sound switches', async () => {
   render(UpdatePanel);
   await screen.findByText('Software update');

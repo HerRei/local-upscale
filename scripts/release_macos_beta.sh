@@ -22,7 +22,8 @@ APP_NAME="LocalSR.app"
 HOST_BASE="https://github.com/HerRei/local-upscale/releases/download/v$VERSION"
 step() { printf '\n==> %s (%s)\n' "$1" "$(date +%H:%M:%S)"; }
 
-test -z "$(git status --porcelain -- src desktop packaging scripts pyproject.toml)" || { echo "uncommitted source changes"; exit 1; }
+# The source bundle archives $COMMIT, so everything the app is built from or ships must be committed.
+test -z "$(git status --porcelain -- src desktop packaging scripts protocol pyproject.toml LICENSE LICENSE-EXCEPTIONS THIRD_PARTY_NOTICES.md)" || { echo "uncommitted source changes"; exit 1; }
 # The source bundle is the last step but its inputs are built much earlier, so check
 # them now rather than after half an hour of building, signing and notarizing.
 for required in build/lgpl-media/dist/corresponding-source build/lgpl-media/opencv/corresponding-source \
@@ -175,6 +176,7 @@ rm -rf "$OUT/upgrade-check"
 step "corresponding source and notices"
 rm -rf "$OUT/source"
 python scripts/build_source_bundle.py --inventory "$APP" --output "$OUT/source" --commit "$COMMIT" \
+  --environment "$OUT/mac-environment.txt" \
   --media-source build/lgpl-media/dist/corresponding-source \
   --opencv-source build/lgpl-media/opencv/corresponding-source \
   --extra-source libraw=build/extra-sources/rawpy-0.27.0.tar.gz \

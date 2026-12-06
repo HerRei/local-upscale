@@ -386,10 +386,12 @@ def test_worker_target_arch_matches_pyinstaller_names() -> None:
 def _isolated_bundle_paths(monkeypatch, tmp_path: Path, *, torch_version: str = "2.13.0") -> Path:
     engine = tmp_path / "engine"
     engine.mkdir()
-    license_path = tmp_path / "LICENSE"
-    notices = tmp_path / "THIRD_PARTY_NOTICES.md"
-    license_path.write_text("MIT", encoding="utf-8")
-    notices.write_text("notices", encoding="utf-8")
+    for name, text in (
+        ("LICENSE", "GNU AFFERO GENERAL PUBLIC LICENSE"),
+        ("LICENSE-EXCEPTIONS", "section 7 terms"),
+        ("THIRD_PARTY_NOTICES.md", "notices"),
+    ):
+        (tmp_path / name).write_text(text, encoding="utf-8")
     config = tmp_path / "bundle.json"
     monkeypatch.setattr(build, "ROOT", tmp_path)
     monkeypatch.setattr(build, "ENGINE_DIR", engine)
@@ -700,6 +702,19 @@ def test_nsis_update_preserves_custom_install_dir_and_uninstall_cleans_appdata_c
     assert "legacyUpdateArgsTruncated" in payload
     assert "un.RemoveDirNoReparse" in payload
     assert "RMDir /r" not in payload
+
+
+def test_every_package_carries_the_licence_its_exceptions_and_the_notices(
+    monkeypatch, tmp_path: Path
+) -> None:
+    config = _isolated_bundle_paths(monkeypatch, tmp_path)
+    monkeypatch.setattr(build.sys, "platform", "linux")
+
+    build.write_bundle_overlay()
+
+    resources = json.loads(config.read_text(encoding="utf-8"))["bundle"]["resources"]
+    for name in ("LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md"):
+        assert resources[(tmp_path / name).as_posix()] == name
 
 
 def test_cuda_overlay_keeps_payload_hook(monkeypatch, tmp_path: Path) -> None:

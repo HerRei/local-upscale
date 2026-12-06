@@ -1,7 +1,9 @@
 # Third-party notices
 
-LocalSR application source is MIT licensed. Dependencies and optional model downloads retain their
-own terms; this file is a distribution notice, not a replacement for their license texts.
+LocalSR's own source is licensed under the GNU AGPL v3 only (`LICENSE`), with the section 7 terms in
+`LICENSE-EXCEPTIONS`; `mobile/` and `integrations/` are MIT, and so are versions up to 0.6.4.
+Dependencies and optional model downloads retain their own terms; this file is a distribution
+notice, not a replacement for their license texts.
 
 - **Mobile app** — the iPhone and Android app in `mobile/` keeps its own notices: `mobile/Models/NOTICE.txt`
   for its two bundled models and `mobile/tools/NOTICE-third-party.txt` for its dependencies.
