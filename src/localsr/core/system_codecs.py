@@ -22,11 +22,12 @@ import tempfile
 import threading
 import time
 import wave
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
+from types import SimpleNamespace
 
 import av
 import numpy as np
@@ -35,6 +36,7 @@ from .child_processes import start as start_child
 from .external_ffmpeg import ExternalFFmpegError
 from .media_codecs import MOV_CODECS, encode_spec, stream_decodable
 from .pixel_budget import require_pixel_budget
+from .video_normalization import square_pixel_width
 
 ENVIRONMENT_VARIABLE = "LOCALSR_MEDIA_HELPER"
 HELPER_NAME = "localsr-media"
@@ -253,6 +255,15 @@ def _color_names(context) -> dict:
     }
 
 
+def _aspect_ratio(info: dict) -> Fraction:
+    sar = info.get("sar")
+    if isinstance(sar, (list, tuple)) and len(sar) == 2:
+        num, den = int(sar[0]), int(sar[1])
+        if num > 0 and den > 0:
+            return Fraction(num, den)
+    return Fraction(1)
+
+
 class _Pictures:
     """The helper's frames as the lossless intermediate stores them: planar, in display
     orientation, with the source's colour tags and timestamps."""
@@ -261,19 +272,33 @@ class _Pictures:
         from .video_io import display_turns
 
         self.width, self.height = int(header["width"]), int(header["height"])
+        self.aspect = _aspect_ratio(header)
+        self.scaled_width = square_pixel_width(
+            SimpleNamespace(sample_aspect_ratio=self.aspect), self.width
+        )
         self.timescale = int(header["timescale"])
         self.source_format = str(header["format"])
         transform = header.get("transform")
         basis = np.array(transform, dtype=float).reshape(2, 2) if transform else np.eye(2)
         self.turns, self.flipped = display_turns(basis)
-        self.size = (self.height, self.width) if self.turns % 2 else (self.width, self.height)
+        self.size = (
+            (self.height, self.scaled_width) if self.turns % 2 else (self.scaled_width, self.height)
+        )
         self.spec = encode_spec("ffv1", hdr=self.source_format == "p010le")
         self.tags = _color_values(header)
 
     def picture(self, pts: int, payload: bytes) -> av.VideoFrame:
         frame = frame_from_payload(payload, self.width, self.height, self.source_format)
         frame.color_primaries, frame.color_trc, frame.colorspace, frame.color_range = self.tags
-        planar = frame.reformat(format=self.spec.pixel_format)
+        if self.scaled_width != self.width:
+            planar = frame.reformat(
+                width=self.scaled_width,
+                height=self.height,
+                format=self.spec.pixel_format,
+                interpolation="BICUBIC",
+            )
+        else:
+            planar = frame.reformat(format=self.spec.pixel_format)
         planar = rotate_planar(planar, self.turns, self.flipped)
         planar.pts = pts
         planar.time_base = Fraction(1, self.timescale)
@@ -330,6 +355,8 @@ class _IntermediateAudio:
         self.rate = int(audio.get("sample_rate") or source_stream.rate)
         self.stream = container.add_stream("flac", rate=self.rate)
         self.stream.codec_context.layout = source_stream.layout
+        if audio.get("language"):
+            self.stream.metadata["language"] = str(audio["language"])
         self.offset = int(round(float(audio.get("start") or 0) * self.rate))
         self.frames = self.source.decode(source_stream)
         self.pending: av.AudioFrame | None = None
@@ -479,6 +506,10 @@ class SystemCodecs:
             return False
         if not info.get("readable"):
             return False
+        if audio_only:
+            tracks = info.get("audio_tracks")
+            if tracks is not None:
+                return any(bool(item and item.get("decodable")) for item in tracks)
         track = info.get("audio" if audio_only else "video")
         return bool(track and track.get("decodable"))
 
@@ -632,7 +663,12 @@ class SystemCodecs:
         """
         if video:
             track = self.probe(path).get("video") or {}
-            require_pixel_budget(int(track.get("width") or 0), int(track.get("height") or 0))
+            raw_w, raw_h = int(track.get("width") or 0), int(track.get("height") or 0)
+            require_pixel_budget(raw_w, raw_h)
+            shown_w = square_pixel_width(
+                SimpleNamespace(sample_aspect_ratio=_aspect_ratio(track)), raw_w
+            )
+            require_pixel_budget(shown_w, raw_h)
         destination = Path(destination)
         with_audio = not frames if audio is None else audio
         with tempfile.TemporaryDirectory(
@@ -649,27 +685,34 @@ class SystemCodecs:
                 arguments.append("--no-video")
             with self._process(arguments, cancel_event=cancel_event) as process:
                 header = self._stream_header(process, cancel_event, "source conversion")
-                soundtrack = header.get("audio") or None
+                raw_tracks = header.get("audio_tracks")
+                if raw_tracks is None:
+                    first_audio = header.get("audio")
+                    soundtracks = [first_audio] if first_audio else []
+                else:
+                    soundtracks = [item for item in raw_tracks if item]
                 count = 0
                 with av.open(str(destination), "w", format="matroska") as container:
                     video_writer = (
                         _IntermediateVideo(container, header) if header.get("video") else None
                     )
-                    audio_writer = _IntermediateAudio(container, soundtrack) if soundtrack else None
+                    audio_writers: list[_IntermediateAudio] = []
                     try:
+                        for item in soundtracks:
+                            audio_writers.append(_IntermediateAudio(container, item))
                         if video_writer is not None:
                             for pts, _duration, payload in self._frames(process, cancel_event):
-                                if audio_writer is not None:
+                                for audio_writer in audio_writers:
                                     audio_writer.mux_until(pts / video_writer.timescale)
                                 video_writer.write(pts, payload)
                                 count += 1
                                 if progress is not None:
                                     progress(count)
                             video_writer.flush()
-                        if audio_writer is not None:
+                        for audio_writer in audio_writers:
                             audio_writer.flush()
                     finally:
-                        if audio_writer is not None:
+                        for audio_writer in audio_writers:
                             audio_writer.close()
                 self._wait(process, cancel_event, "source conversion")
                 if process.returncode != 0:
@@ -769,7 +812,7 @@ class SystemCodecs:
         with tempfile.TemporaryDirectory(
             prefix="localsr-media-", dir=Path(destination).parent
         ) as scratch:
-            wav = self._master_audio(source, Path(scratch) / "audio.wav", cancel_event)
+            wavs = self._master_audios(source, Path(scratch) / "audio.wav", cancel_event)
             arguments = [
                 "encode",
                 "--output",
@@ -789,7 +832,7 @@ class SystemCodecs:
                     arguments += ["--mastering-display", mastering.hex()]
                 if light is not None:
                     arguments += ["--content-light", light.hex()]
-            if wav is not None:
+            for wav in wavs:
                 arguments += ["--audio", str(wav)]
             process_kwargs = {"cancel_event": cancel_event} if cancel_event is not None else {}
             with (
@@ -801,6 +844,7 @@ class SystemCodecs:
                 stream = master.streams.video[0]
                 stream.thread_type = "AUTO"
                 time_base = stream.time_base or Fraction(1, 1000)
+                origin = int(stream.start_time or 0)
                 header = {
                     "stream": STREAM_TAG,
                     "width": stream.width,
@@ -811,6 +855,9 @@ class SystemCodecs:
                     "color": _color_names(stream.codec_context),
                     "fps": float(fps) if fps and fps > 0 else 0.0,
                 }
+                sar = stream.sample_aspect_ratio or stream.codec_context.sample_aspect_ratio
+                if sar and sar != 1:
+                    header["sar"] = [int(sar.numerator), int(sar.denominator)]
                 count = 0
                 try:
                     stdin.write(json.dumps(header).encode("utf-8") + b"\n")
@@ -818,7 +865,8 @@ class SystemCodecs:
                         if cancel_event is not None and cancel_event.is_set():
                             raise InterruptedError("video job cancelled")
                         pts = (
-                            int(frame.pts if frame.pts is not None else count) * time_base.numerator
+                            int((frame.pts - origin) if frame.pts is not None else count)
+                            * time_base.numerator
                         )
                         payload = payload_from_frame(frame, pixel_format)
                         duration = int(frame.duration or 0) * time_base.numerator
@@ -846,9 +894,10 @@ class SystemCodecs:
         container: str,
         crf: int,
         fps: float,
-        audio: Path | None = None,
+        audio: Path | Sequence[Path] | None = None,
         color: dict[str, str] | None = None,
         full_range: bool | None = None,
+        sar: tuple[int, int] | None = None,
         cancel_event: threading.Event | None = None,
     ) -> int:
         """Stream timed RGB frames straight into the system's hardware encoder.
@@ -873,7 +922,9 @@ class SystemCodecs:
         if video_codec != "prores":
             arguments.append("--no-reordering")
         if audio is not None:
-            arguments += ["--audio", str(audio)]
+            audio_paths = [audio] if isinstance(audio, (str, os.PathLike)) else list(audio)
+            for item in audio_paths:
+                arguments += ["--audio", str(item)]
         process_kwargs = {"cancel_event": cancel_event} if cancel_event is not None else {}
         with self._process(arguments, stdin=True, **process_kwargs) as process:
             stdin = process.stdin
@@ -911,6 +962,13 @@ class SystemCodecs:
                             "color": active_color,
                             "fps": float(fps) if fps and fps > 0 else 0.0,
                         }
+                        if (
+                            sar is not None
+                            and int(sar[0]) > 0
+                            and int(sar[1]) > 0
+                            and int(sar[0]) != int(sar[1])
+                        ):
+                            header["sar"] = [int(sar[0]), int(sar[1])]
                         stdin.write(json.dumps(header).encode("utf-8") + b"\n")
                     pts = int(round((frame.timestamp - origin) * timescale))
                     picture = av.VideoFrame.from_ndarray(frame.rgb, format="rgb24")
@@ -961,38 +1019,93 @@ class SystemCodecs:
 
     def source_audio(
         self, source: Path, wav: Path, cancel_event: threading.Event | None
+    ) -> Path | list[Path] | None:
+        """Decode a source's audio tracks to PCM WAV aligned to its video, for ``encode_frames``."""
+        paths = self._master_audios(source, wav, cancel_event)
+        if not paths:
+            return None
+        return paths[0] if len(paths) == 1 else paths
+
+    @classmethod
+    def _master_audio(
+        cls, source: Path, wav: Path, cancel_event: threading.Event | None
     ) -> Path | None:
-        """Decode a source's audio to PCM WAV aligned to its video, for ``encode_frames``."""
-        return self._master_audio(source, wav, cancel_event)
+        """Decode the master's first decodable audio track to 16-bit PCM WAV, aligned to
+        the video's start."""
+        paths = cls._master_audios(source, wav, cancel_event, limit=1)
+        return paths[0] if paths else None
 
-    @staticmethod
-    def _master_audio(source: Path, wav: Path, cancel_event: threading.Event | None) -> Path | None:
-        """Decode the master's audio to 16-bit PCM WAV, aligned to the video's start.
-
-        Its first decodable track is used; a track LocalSR's runtime has no decoder for
-        has no codec context to read (the export converts it first when it can)."""
+    @classmethod
+    def _master_audios(
+        cls,
+        source: Path,
+        wav: Path,
+        cancel_event: threading.Event | None,
+        *,
+        limit: int = 0,
+    ) -> list[Path]:
+        """Decode the master's decodable audio tracks to 16-bit PCM WAV files, aligned to
+        the video's start."""
         with av.open(str(source), options={"protocol_whitelist": "file"}) as master:
-            audio = next(
-                (
-                    stream
-                    for stream in master.streams
-                    if stream.type == "audio" and stream_decodable(stream)
-                ),
-                None,
-            )
-            if audio is None:
-                return None
+            indices = [
+                stream.index
+                for stream in master.streams
+                if stream.type == "audio" and stream_decodable(stream)
+            ]
+            if limit > 0:
+                indices = indices[:limit]
+            if not indices:
+                return []
             video = next((stream for stream in master.streams if stream.type == "video"), None)
             video_start = (
-                float((video.start_time or 0) * (video.time_base or Fraction(1, 1000)))
+                (video.start_time or 0) * (video.time_base or Fraction(1, 1000))
                 if video is not None
-                else 0.0
+                else Fraction(0)
             )
+        written_paths: list[Path] = []
+        for index in indices:
+            target = (
+                wav
+                if not written_paths
+                else wav.with_name(f"{wav.stem}.{len(written_paths)}{wav.suffix}")
+            )
+            out = cls._decode_audio_stream(source, index, target, video_start, cancel_event)
+            if out is not None:
+                written_paths.append(out)
+        return written_paths
+
+    @staticmethod
+    def _decode_audio_stream(
+        source: Path,
+        stream_index: int,
+        wav: Path,
+        video_start: Fraction,
+        cancel_event: threading.Event | None,
+    ) -> Path | None:
+        with av.open(str(source), options={"protocol_whitelist": "file"}) as master:
+            audio = master.streams[stream_index]
             channels = 1 if audio.codec_context.layout.nb_channels == 1 else 2
             rate = int(audio.rate or 48000)
+            sample_bytes = channels * 2
             resampler = av.AudioResampler(
                 format="s16", layout="mono" if channels == 1 else "stereo", rate=rate
             )
+            skip = 0
+            written = 0
+
+            def write_converted(converted: av.AudioFrame, output: wave.Wave_write) -> None:
+                nonlocal skip, written
+                if skip >= converted.samples:
+                    skip -= converted.samples
+                    return
+                raw = bytes(converted.planes[0])[: converted.samples * sample_bytes]
+                if skip > 0:
+                    raw = raw[skip * sample_bytes :]
+                    skip = 0
+                if raw:
+                    output.writeframes(raw)
+                    written += len(raw)
+
             with wave.open(str(wav), "wb") as output:
                 output.setnchannels(channels)
                 output.setsampwidth(2)
@@ -1003,17 +1116,25 @@ class SystemCodecs:
                         raise InterruptedError("video job cancelled")
                     if first:
                         first = False
-                        gap = float(frame.time or 0) - video_start
-                        if gap > 0.001:
-                            output.writeframes(bytes(int(gap * rate) * channels * 2))
-                    for converted in resampler.resample(frame):
-                        output.writeframes(
-                            bytes(converted.planes[0])[: converted.samples * channels * 2]
+                        audio_start = (
+                            frame.pts * frame.time_base
+                            if frame.pts is not None and frame.time_base is not None
+                            else Fraction(str(frame.time or 0))
                         )
+                        gap = audio_start - video_start
+                        if gap > Fraction(1, 1000):
+                            pad = bytes(round(gap * rate) * sample_bytes)
+                            output.writeframes(pad)
+                            written += len(pad)
+                        elif gap < 0:
+                            skip = round(-gap * rate)
+                    for converted in resampler.resample(frame):
+                        write_converted(converted, output)
                 for converted in resampler.resample(None):
-                    output.writeframes(
-                        bytes(converted.planes[0])[: converted.samples * channels * 2]
-                    )
+                    write_converted(converted, output)
+        if written == 0:
+            wav.unlink(missing_ok=True)
+            return None
         return wav
 
 

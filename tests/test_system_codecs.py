@@ -1769,8 +1769,7 @@ def test_track_order_preserved(request, tmp_path, runtime, route):
     warnings: list[str] = []
     output = route_export(request, tmp_path, route, "mp4", source, warnings)
     rates = [rate for _, rate in audio_tracks(output)]
-    # The system encoder writes one soundtrack: the first.
-    assert rates == ([44100] if route == "master-system" else [44100, 48000])
+    assert rates == [44100, 48000]
 
 
 @pytest.mark.parametrize("container", ["mkv", "mp4"])
@@ -1810,3 +1809,296 @@ def test_kept_seconds_is_video_length(tmp_path, runtime, container):
     # Each frame lasts until the next one starts.
     assert result.kept_seconds == pytest.approx(VFR_TIMES_MS[result.kept_frames] / 1000, abs=0.002)
     assert audio_tracks(result.output_path)
+
+
+def _offset_av_clip(
+    path: Path,
+    *,
+    video_start_ms: int,
+    video_frames: int,
+    audio_start_samples: int,
+    tone_window_samples: tuple[int, int],
+    total_audio_samples: int,
+    rate: int = 48000,
+) -> Path:
+    """Lossless Matroska clip whose video and PCM audio start at chosen timestamps."""
+    with av.open(str(path), "w", format="matroska") as container:
+        video = container.add_stream("ffv1", rate=25)
+        video.width, video.height, video.pix_fmt = 32, 32, "yuv420p"
+        video.options = {"level": "3", "g": "1"}
+        video.codec_context.time_base = Fraction(1, 1000)
+        audio = container.add_stream("pcm_s16le", rate=rate)
+        audio.layout = "mono"
+        audio.time_base = Fraction(1, rate)
+
+        samples = np.zeros(total_audio_samples, dtype=np.int16)
+        tone_lo, tone_hi = tone_window_samples
+        t = np.arange(tone_hi - tone_lo)
+        samples[tone_lo:tone_hi] = (np.sin(t * 2 * np.pi * 440 / rate) * 12000).astype(np.int16)
+
+        for start in range(0, total_audio_samples, 4096):
+            chunk = samples[None, start : start + 4096]
+            aframe = av.AudioFrame.from_ndarray(chunk, format="s16", layout="mono")
+            aframe.sample_rate = rate
+            aframe.pts = audio_start_samples + start
+            aframe.time_base = Fraction(1, rate)
+            for packet in audio.encode(aframe):
+                container.mux(packet)
+        for packet in audio.encode():
+            container.mux(packet)
+
+        for idx in range(video_frames):
+            vframe = av.VideoFrame(32, 32, "yuv420p")
+            vframe.pts = video_start_ms + idx * 40
+            vframe.time_base = Fraction(1, 1000)
+            for packet in video.encode(vframe):
+                container.mux(packet)
+        for packet in video.encode():
+            container.mux(packet)
+    return path
+
+
+def test_master_audio_trims_samples_before_video_start(tmp_path):
+    """Audio starting before the video is trimmed at the video's start instead of
+    playing late and padding the WAV length."""
+    import wave
+
+    rate = 48000
+    # Video runs 1.0 s .. 4.0 s (3.0 s); audio runs 0.0 s .. 4.0 s with tone in 1.0 s .. 2.0 s.
+    early = _offset_av_clip(
+        tmp_path / "early.mkv",
+        video_start_ms=1000,
+        video_frames=75,
+        audio_start_samples=0,
+        tone_window_samples=(rate, 2 * rate),
+        total_audio_samples=4 * rate,
+        rate=rate,
+    )
+    wav = SystemCodecs._master_audio(early, tmp_path / "early.wav", None)
+    assert wav is not None
+    with wave.open(str(wav), "rb") as reader:
+        assert reader.getframerate() == rate
+        pcm = np.frombuffer(reader.readframes(reader.getnframes()), dtype=np.int16)
+    assert len(pcm) == 3 * rate
+    active = np.flatnonzero(np.abs(pcm) > 1000)
+    assert int(active[0]) < 48
+    assert int(active[-1]) == pytest.approx(rate - 1, abs=48)
+    assert int(np.abs(pcm[rate + 48 :]).max()) == 0
+
+    # Audio that finishes completely before the video starts leaves no empty WAV.
+    finished_before = _offset_av_clip(
+        tmp_path / "before.mkv",
+        video_start_ms=1000,
+        video_frames=25,
+        audio_start_samples=0,
+        tone_window_samples=(0, rate // 4),
+        total_audio_samples=rate // 2,
+        rate=rate,
+    )
+    empty_wav = tmp_path / "before.wav"
+    assert SystemCodecs._master_audio(finished_before, empty_wav, None) is None
+    assert not empty_wav.exists()
+
+
+def test_anamorphic_sar_is_preserved_across_system_probe_decode_and_export(
+    tmp_path, bridge, runtime
+):
+    """Anamorphic 120x90 SAR 4:3 expands to 160x90 square pixels through the macOS
+    probe/decode/pipeline route, matching PyAV/FFmpeg, and the system encoder also
+    carries explicit non-square SAR when transcoding an anamorphic master."""
+    import threading
+    from types import SimpleNamespace
+
+    from test_video_timing import IdentityEngine, ffmpeg
+
+    from localsr.core.video_pipeline import VideoJobConfig, run_video_job
+
+    source = tmp_path / "anamorphic_sar43.mp4"
+    ffmpeg(
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=120x90:rate=25:duration=0.24",
+        "-vf",
+        "setsar=4/3",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        source,
+    )
+
+    info = bridge.system.probe(str(source))
+    assert (info["video"]["width"], info["video"]["height"]) == (120, 90)
+    assert info["video"]["sar"] == [4, 3]
+
+    probe, preview = probe_video_preview(
+        str(source), external_ffmpeg=bridge, temporary_directory=str(tmp_path)
+    )
+    assert (probe.width, probe.height) == (160, 90)
+    from io import BytesIO
+
+    from PIL import Image
+
+    with Image.open(BytesIO(preview)) as thumb:
+        assert thumb.size == (160, 90)
+
+    for stream_video in (False, True):
+        with decodable_source(
+            str(source),
+            ffmpeg=bridge,
+            temporary_directory=str(tmp_path),
+            stream_video=stream_video,
+        ) as (frame_src, _):
+            decoded = list(decode_timed_frames(frame_src))
+            assert len(decoded) == 6
+            assert decoded[0].rgb.shape == (90, 160, 3)
+
+    job_out = tmp_path / "enhanced.mp4"
+    result = run_video_job(
+        VideoJobConfig(
+            str(source),
+            "test",
+            str(job_out),
+            SimpleNamespace(scale=1),
+            "cpu",
+            "fp32",
+            64,
+            4,
+            False,
+            container="mp4",
+            video_codec="hevc",
+            external_ffmpeg=bridge,
+            temporary_directory=str(tmp_path),
+        ),
+        IdentityEngine(),
+        threading.Event(),
+    )
+    out_info = bridge.system.probe(result.output_path)
+    assert (out_info["video"]["width"], out_info["video"]["height"]) == (160, 90)
+    assert out_info["video"]["sar"] == [1, 1]
+
+    # Direct master transcode also carries non-square SAR from an FFV1 master, matching FFmpeg.
+    anamorphic_master = tmp_path / "anamorphic_master.mkv"
+    ffmpeg("-i", source, "-c:v", "ffv1", "-level", "3", "-g", "1", anamorphic_master)
+    transcoded = tmp_path / "transcoded_sar43.mp4"
+    bridge.system.transcode_output(
+        anamorphic_master,
+        transcoded,
+        video_codec="hevc",
+        container="mp4",
+        crf=18,
+    )
+    tr_info = bridge.system.probe(str(transcoded))
+    assert (tr_info["video"]["width"], tr_info["video"]["height"]) == (120, 90)
+    assert tr_info["video"]["sar"] == [4, 3]
+    with av.open(str(transcoded)) as check:
+        assert check.streams.video[0].sample_aspect_ratio == Fraction(4, 3)
+
+
+def test_system_route_keeps_multiple_audio_tracks(tmp_path, bridge, runtime):
+    """Multi-audio MP4/MOV sources keep all decodable audio tracks in order across
+    macOS decode intermediates, streamed exports, CLI exports, and master exports."""
+    import threading
+    from types import SimpleNamespace
+
+    from test_video_timing import IdentityEngine, ffmpeg
+
+    from localsr.core.video_pipeline import VideoJobConfig, run_video_job
+
+    source = tmp_path / "dual_aac.mp4"
+    ffmpeg(
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=64x48:rate=25:duration=0.4",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=800:duration=0.4:sample_rate=44100",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=300:duration=0.4:sample_rate=48000",
+        "-map",
+        "0:v",
+        "-map",
+        "1:a",
+        "-map",
+        "2:a",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a:0",
+        "aac",
+        "-c:a:1",
+        "aac",
+        source,
+    )
+
+    info = bridge.system.probe(str(source))
+    assert info["audio"]["sample_rate"] == 44100
+    assert [int(t["sample_rate"]) for t in info["audio_tracks"]] == [44100, 48000]
+
+    for stream_video in (False, True):
+        with decodable_source(
+            str(source),
+            ffmpeg=bridge,
+            temporary_directory=str(tmp_path),
+            stream_video=stream_video,
+        ) as (frame_src, audio_src):
+            assert [rate for _, rate in audio_tracks(audio_src)] == [44100, 48000]
+            frames = list(decode_timed_frames(frame_src))
+
+    for container, keep in (("mp4", True), ("mp4", False), ("mov", False)):
+        out = tmp_path / f"stream_{container}_{int(keep)}.{container}"
+        encode_video(
+            iter(frames),
+            str(out),
+            fps=25,
+            width=64,
+            height=48,
+            video_codec="hevc",
+            container_format=container,
+            external_ffmpeg=bridge,
+            stream_to_system=True,
+            audio_source=str(source),
+            keep_partial=(lambda: False) if keep else False,
+        )
+        assert [rate for _, rate in audio_tracks(out)] == [44100, 48000]
+
+    trimmed_out = tmp_path / "trimmed_dual.mp4"
+    run_video_job(
+        VideoJobConfig(
+            str(source),
+            "test",
+            str(trimmed_out),
+            SimpleNamespace(scale=1),
+            "cpu",
+            "fp32",
+            64,
+            4,
+            False,
+            container="mp4",
+            video_codec="hevc",
+            external_ffmpeg=bridge,
+            temporary_directory=str(tmp_path),
+            start_frame=1,
+            end_frame=8,
+        ),
+        IdentityEngine(),
+        threading.Event(),
+    )
+    assert [rate for _, rate in audio_tracks(trimmed_out)] == [44100, 48000]
+    if runtime == "installed":
+        peaks = []
+        for audio_index in range(2):
+            with av.open(str(trimmed_out)) as check:
+                stream = check.streams.audio[audio_index]
+                chunks = [f.to_ndarray().ravel() for f in check.decode(stream)]
+                signal = np.concatenate(chunks)
+                freqs = np.fft.rfftfreq(len(signal), d=1.0 / int(stream.rate))
+                peaks.append(float(freqs[int(np.argmax(np.abs(np.fft.rfft(signal))))]))
+        assert peaks[0] == pytest.approx(800.0, abs=25.0)
+        assert peaks[1] == pytest.approx(300.0, abs=25.0)
