@@ -140,18 +140,17 @@ Finds and aligns the faces that Faces restores: a BlazeFace short-range detector
 ### LocalSR Faces (`localsr_faces_x1`)
 
 Restores the faces of a photo for the Faces step: each face is aligned to a 512 px square, restored
-and pasted back as the change only. The release check (`scripts/check_beta_readiness.py`, item
-`hosted-faces-model`) blocks until `FACES_MODEL_REVISION` in `src/localsr/core/model_catalog.py` is
-set to the upload commit on release day.
+and pasted back as the change only.
 
-- File: `faces_a_nafnet32_s1.safetensors` (NAFNet width 32, 17,111,907 parameters, 40,000 training
-  steps, pretrained from pilot A), `68,510,420` bytes, SHA-256
-  `bd27f3bc34bd04a9b8b15435e4530947aa201ac8481cd131f0696ec71b689527`. The catalog names it
-  `localsr_faces_x1.safetensors`, hosted in the folder `faces/` of
-  [`HerRei/localsr-models`](https://huggingface.co/HerRei/localsr-models) at
-  `FACES_MODEL_REVISION`.
-- Weights and licence: Apache-2.0, following the training data's rights (the NAFNet architecture
-  code is MIT; commercial use is allowed with attribution).
+- File: `localsr_faces_x1.safetensors` (`faces_a_nafnet32_s1.safetensors`, NAFNet width 32,
+  17,111,907 parameters, 40,000 training steps, pretrained from pilot A), `68,510,420` bytes,
+  SHA-256 `bd27f3bc34bd04a9b8b15435e4530947aa201ac8481cd131f0696ec71b689527`, published in
+  [`HerRei/localsr-app-models` `v1`](https://github.com/HerRei/localsr-app-models/releases/tag/v1).
+- Weights and licence: [PolyForm Shield License 1.0.0](https://github.com/HerRei/localsr-app-models/blob/main/LICENSE)
+  with the media output clarifications and required notice in
+  [`NOTICE.md`](https://github.com/HerRei/localsr-app-models/blob/main/NOTICE.md) (commercial rights
+  in user photos and videos processed through LocalSR are unrestricted; competing apps, plugins,
+  hosted APIs, and model distillation are not permitted). The NAFNet architecture code is MIT.
 - Training data: public-domain photographs of long-dead sitters (`pd-v1`, 50 % weight) and synthetic
   faces generated with Z-Image-Turbo (Apache-2.0, `synth-v1`, 50 % weight); no FFHQ, CelebA or
   other face dataset with research-only terms, and no face-recognition model. DINOv2 ViT-S/14
@@ -212,9 +211,10 @@ checkpoint rights.
 
 ### LocalSR Anime S, Illustration S, Film S/M, and Old Video S/M by Hermes Reisner (`localsr_anime_x4_v1`, `localsr_illustration_x4_v1`, `localsr_film_x4_v1`, `localsr_film_m_x4_v1`, `localsr_old_video_x4_v1`, `localsr_old_video_m_x4_v1`)
 
-- Exact upstream assets from LocalSR's own [`HerRei/localsr-models`](https://github.com/HerRei/localsr-models) `v2` release (gated by `hosted-own-sr-v2-models` in `scripts/check_beta_readiness.py` until `LOCALSR_MODELS_V2_RELEASE` is set):
+- Published assets in [`HerRei/localsr-models` `v2`](https://github.com/HerRei/localsr-models/releases/tag/v2):
   - `4xLocalSRAnime_PULSE-64x8.safetensors`: `2,480,144` bytes, SHA-256 `ed1e2362b26ac17daa45fcf38b4dbe6681140692eace712e0a0e32debc62212a`.
   - `4xLocalSRIllustration_PULSE-64x8.safetensors`: `2,480,120` bytes, SHA-256 `841e1355950dee94b32d2bd1eb1d43e424f95f14ab4ce368987a6114b2d3630a`.
+- Staged candidates held behind `LOCALSR_VINTAGE_MODELS_RELEASE` (`hosted-vintage-models` in `scripts/check_beta_readiness.py`) pending blind-test evaluation:
   - `4xLocalSRFilm_PULSE-64x8.safetensors`: `2,479,984` bytes, SHA-256 `6a0a4145cf8fc4019f00b66fa5d652cec2183cdaf025ea4172375167b944308b`.
   - `4xLocalSRFilm_PULSE-96x12.safetensors`: `8,142,824` bytes, SHA-256 `787244c8102a71bfd7100b3f0a3273cdcccdabb73a8f97ffd6ea5264775c12ec`.
   - `4xLocalSROldVideo_PULSE-64x8.safetensors`: `2,480,016` bytes, SHA-256 `decd03429f6993dc746f7ab1a4db0089f6642de14482ba59739742ae10fa0ea1`.
@@ -222,19 +222,19 @@ checkpoint rights.
 - Weights: [CC BY 4.0](https://github.com/HerRei/localsr-models/blob/main/LICENSE-WEIGHTS); commercial use allowed with attribution: *LocalSR models by Hermes Reisner (https://github.com/HerRei/localsr-models), CC BY 4.0*.
 - Training data: Film S/M and Old Video S/M were trained exclusively on CC0 `lucid-cc0-v2-hc-512` photographs with domain-specific film and analog/SD video degradations (`cc0_only: true`). Illustration S was trained only on CC0/PD art (`illus-v1`, 28,141 tiles: Openclipart, Cleveland Museum of Art, Met Museum Open Access, PD12M art, Nina Paley, OpenGameArt). Anime S was trained on CC0/PD art plus CC BY animation frames (`anime-v1`, 19,179 tiles: Blender Open Movies CC BY 3.0/4.0 and Morevna Project CC BY 3.0).
 
-### LocalSR Photo Check (`localsr_diagnosis_v1`, `localsr_diagnosis_v2`)
+### LocalSR Photo Check v2 (`localsr_diagnosis_v2`)
 
-- Exact asset: `localsr_diagnosis_v1.onnx` (v7, 1,415,777 parameters, opset 17, fp32), `5,686,948`
-  bytes, SHA-256 `bb12a54f75a5f38cae825986e0d310f1b082be8dc47cf77decd10e96f5a8f2d8`, hosted in
-  [`HerRei/localsr-models`](https://github.com/HerRei/localsr-models) on release day
-  (`scripts/check_beta_readiness.py`, item `hosted-diagnosis-model`, blocks until `download_url`
-  is filled).
-- Weights: [CC BY 4.0](https://github.com/HerRei/localsr-models/blob/main/LICENSE-WEIGHTS);
-  commercial use allowed with attribution.
-- Training data (`licence_note` from the model card): `trained only on CC0 lucid-cc0-v2-hc-512`
-  (`cc0_only: true`, no pretrained weights, no upstream checkpoints, no loss networks).
-- Use in LocalSR: runs on CPU via ONNX Runtime (`CPUExecutionProvider`) in hybrid mode for
-  Suggestions (the network reads noise; pixel/table rules read JPEG damage).
+- Exact asset: `localsr_diagnosis_v2.onnx` (1,713,541 parameters, opset 17, fp32), `6,958,397`
+  bytes, SHA-256 `6dc4be40432b1f9f165e893b3f3981bdd5571f092225330e9e983ac3663f4d69`, published in
+  [`HerRei/localsr-app-models` `v1`](https://github.com/HerRei/localsr-app-models/releases/tag/v1).
+- Weights: [PolyForm Shield License 1.0.0](https://github.com/HerRei/localsr-app-models/blob/main/LICENSE)
+  with the media output clarifications and required notice in
+  [`NOTICE.md`](https://github.com/HerRei/localsr-app-models/blob/main/NOTICE.md).
+- Training data: `Phips/lucid-cc0-v2-hc` CC0 photographs with simulated ISP noise and
+  JPEG/WebP/HEIC/AVIF compression (`cc0_only: true`, no pretrained weights, no upstream checkpoints,
+  no loss networks), calibrated in `src/localsr/core/diagnosis_calibration.json`.
+- Use in LocalSR: runs on CPU via ONNX Runtime (`CPUExecutionProvider`) across nine native-pixel
+  crops alongside pixel/table rules for Suggestions.
 
 ### SPAN NomosUni and RealPLKSR Denoise (`span_photo_x4`, `denoise_realplksr_1x`)
 

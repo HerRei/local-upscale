@@ -61,9 +61,12 @@ def _encode_catalog_model(model: CatalogModel) -> dict:
     # labs); `rights_status` is what the checkpoint's terms allow. Presets
     # may use Labs models whose rights are verified, never the reverse.
     entry["support_tier"] = "labs" if model.commercial_use_status != "allowed" else "supported"
-    if ModelPurpose.LOWLIGHT in model.purposes or ModelPurpose.FACE_RECOVERY in model.purposes:
-        # Low light is a Labs step: measured on one machine, and the most memory of a fix.
-        # Faces starts as Labs too, until its model has been through the owner's blind test.
+    if (
+        ModelPurpose.LOWLIGHT in model.purposes
+        or ModelPurpose.FACE_RECOVERY in model.purposes
+        or ModelPurpose.DIAGNOSIS in model.purposes
+    ):
+        # Low light, Faces, and Photo Check (Suggestions) are Labs step models.
         entry["support_tier"] = "labs"
     entry["rights_status"] = model.rights_status
     entry["display_name"] = model.display_name

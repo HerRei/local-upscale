@@ -33,6 +33,7 @@ LICENSE_URLS: dict[str, str] = {
         "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0/blob/"
         "7b97cf49816622f60b1b5282dab0e1d24b553171/README.md#license"
     ),
+    "PolyForm-Shield-1.0.0": "https://github.com/HerRei/localsr-app-models/blob/main/NOTICE.md",
 }
 
 
@@ -279,16 +280,14 @@ STEP_DOWNLOADS: dict[str, CatalogModel] = {
     TEXT_DETECTOR_MODEL.model_id: TEXT_DETECTOR_MODEL,
 }
 
-# LocalSR's own face model (Faces, task `face_recovery`) is hosted in the folder `faces/` of
-# the Hugging Face repository HerRei/localsr-models, at the revision of the commit that added
-# the file. Until that is set the catalog's URL names UNSET_REVISION and
-# scripts/check_beta_readiness.py reports a BLOCKING item, so no release ships until the file
-# is hosted (model card and measurements: Notes/070-work/faces/s1).
+# Release tag on HerRei/localsr-app-models holding LocalSR Faces and Photo Check v2 (`v1`).
 UNSET_REVISION = "revision-not-set"
-FACES_MODEL_REVISION = UNSET_REVISION
-# Release tag on HerRei/localsr-models holding Anime S, Illustration S, Film S/M, and Old Video S/M (release v2).
-# Keeps UNSET_REVISION until v2 is published on release day (`hosted-own-sr-v2-models`).
-LOCALSR_MODELS_V2_RELEASE = UNSET_REVISION
+FACES_MODEL_REVISION = "v1"
+# Release tag on HerRei/localsr-models holding Anime S and Illustration S (`v2`).
+LOCALSR_MODELS_V2_RELEASE = "v2"
+# Release tag on HerRei/localsr-models for Film S/M and Old Video S/M; stays UNSET_REVISION
+# (`hosted-vintage-models` in check_beta_readiness.py) while blind-test gates are pending.
+LOCALSR_VINTAGE_MODELS_RELEASE = UNSET_REVISION
 
 
 MODEL_CATALOG = (
@@ -563,7 +562,7 @@ MODEL_CATALOG = (
         relative_time=0.075,
         vram_estimate_mb=500,
         commercial_use_status="allowed",
-        preset_eligible=LOCALSR_MODELS_V2_RELEASE != UNSET_REVISION,
+        preset_eligible=False,
     ),
     CatalogModel(
         model_id="localsr_illustration_x4_v1",
@@ -598,7 +597,7 @@ MODEL_CATALOG = (
         relative_time=0.075,
         vram_estimate_mb=500,
         commercial_use_status="allowed",
-        preset_eligible=LOCALSR_MODELS_V2_RELEASE != UNSET_REVISION,
+        preset_eligible=False,
     ),
     CatalogModel(
         model_id="localsr_film_x4_v1",
@@ -616,7 +615,7 @@ MODEL_CATALOG = (
         sha256="6a0a4145cf8fc4019f00b66fa5d652cec2183cdaf025ea4172375167b944308b",
         download_url=(
             f"https://github.com/HerRei/localsr-models/releases/download/"
-            f"{LOCALSR_MODELS_V2_RELEASE}/4xLocalSRFilm_PULSE-64x8.safetensors"
+            f"{LOCALSR_VINTAGE_MODELS_RELEASE}/4xLocalSRFilm_PULSE-64x8.safetensors"
         ),
         architecture="PULSE",
         native_scale=4,
@@ -650,7 +649,7 @@ MODEL_CATALOG = (
         sha256="787244c8102a71bfd7100b3f0a3273cdcccdabb73a8f97ffd6ea5264775c12ec",
         download_url=(
             f"https://github.com/HerRei/localsr-models/releases/download/"
-            f"{LOCALSR_MODELS_V2_RELEASE}/4xLocalSRFilm_PULSE-96x12.safetensors"
+            f"{LOCALSR_VINTAGE_MODELS_RELEASE}/4xLocalSRFilm_PULSE-96x12.safetensors"
         ),
         architecture="PULSE",
         native_scale=4,
@@ -685,7 +684,7 @@ MODEL_CATALOG = (
         sha256="decd03429f6993dc746f7ab1a4db0089f6642de14482ba59739742ae10fa0ea1",
         download_url=(
             f"https://github.com/HerRei/localsr-models/releases/download/"
-            f"{LOCALSR_MODELS_V2_RELEASE}/4xLocalSROldVideo_PULSE-64x8.safetensors"
+            f"{LOCALSR_VINTAGE_MODELS_RELEASE}/4xLocalSROldVideo_PULSE-64x8.safetensors"
         ),
         architecture="PULSE",
         native_scale=4,
@@ -719,7 +718,7 @@ MODEL_CATALOG = (
         sha256="f3a6c907a5db96b94a91f0135efa8885b104e4ddc708e0d18a5c87e79a0f8250",
         download_url=(
             f"https://github.com/HerRei/localsr-models/releases/download/"
-            f"{LOCALSR_MODELS_V2_RELEASE}/4xLocalSROldVideo_PULSE-96x12.safetensors"
+            f"{LOCALSR_VINTAGE_MODELS_RELEASE}/4xLocalSROldVideo_PULSE-96x12.safetensors"
         ),
         architecture="PULSE",
         native_scale=4,
@@ -1228,8 +1227,8 @@ MODEL_CATALOG = (
     ),
     # LocalSR's own face model (faces_a_nafnet32_s1: NAFNet width 32, 17,111,907 parameters,
     # 40,000 training steps on public-domain portraits of long-dead sitters and Z-Image-Turbo
-    # Apache-2.0 synthetic faces). It is not hosted yet: FACES_MODEL_REVISION stays unset until
-    # upload on release day, so the download URL keeps UNSET_REVISION and the release check blocks.
+    # Apache-2.0 synthetic faces), published in HerRei/localsr-app-models release v1 under
+    # PolyForm-Shield-1.0.0.
     CatalogModel(
         model_id="localsr_faces_x1",
         name="LocalSR Faces",
@@ -1243,8 +1242,8 @@ MODEL_CATALOG = (
         size_bytes=68_510_420,
         sha256="bd27f3bc34bd04a9b8b15435e4530947aa201ac8481cd131f0696ec71b689527",
         download_url=(
-            "https://huggingface.co/HerRei/localsr-models/resolve/"
-            f"{FACES_MODEL_REVISION}/faces/localsr_faces_x1.safetensors"
+            "https://github.com/HerRei/localsr-app-models/releases/download/"
+            f"{FACES_MODEL_REVISION}/localsr_faces_x1.safetensors"
         ),
         architecture="NAFNet",
         native_scale=1,
@@ -1253,8 +1252,8 @@ MODEL_CATALOG = (
         role="Restores faces in the Faces step",
         speed_tier=SpeedTier.MEDIUM,
         recommended_halo=0,
-        source_url="https://huggingface.co/HerRei/localsr-models",
-        license_name="Apache-2.0",
+        source_url="https://github.com/HerRei/localsr-app-models",
+        license_name="PolyForm-Shield-1.0.0",
         author="Hermes Reisner",
         # Peak driver memory on an Apple M1 Pro GPU, fp32, 512 px crops in batches of 4
         # (the engine's batch off Core ML): 3,171 MiB (3.33 GB); one crop at a time 1,123 MiB
@@ -1267,11 +1266,8 @@ MODEL_CATALOG = (
 
 # Candidate N of the photo check (docs/design/autopilot.md, 5.3 and 5.4): LocalSR's Diagnosis v2
 # network (1.71M parameters, 6,958,397 bytes, NoisePhysicsBranch + PhaseBranch + 2-layer cross-crop
-# attention), trained on CC0 native-resolution photos with ISP noise and JPEG/WebP/HEIC/AVIF codecs.
-# Currently pinned to v2_seed1 while v2_seed2 finishes on ddp; both v1 (v7) and v2_seed1 are
-# calibrated in diagnosis_calibration.json. Its file is not uploaded yet, so `download_url` stays
-# empty and `released_diagnosis_models` keeps it out of MODEL_CATALOG while
-# `scripts/check_beta_readiness.py` blocks release (`hosted-diagnosis-model`).
+# attention), trained on CC0 native-resolution photos with ISP noise and JPEG/WebP/HEIC/AVIF codecs,
+# calibrated in diagnosis_calibration.json and published in HerRei/localsr-app-models release v1.
 PENDING_DIAGNOSIS_MODEL = CatalogModel(
     model_id="localsr_diagnosis_v2",
     name="LocalSR Photo Check v2",
@@ -1285,14 +1281,17 @@ PENDING_DIAGNOSIS_MODEL = CatalogModel(
     ),
     size_bytes=6_958_397,
     sha256="6dc4be40432b1f9f165e893b3f3981bdd5571f092225330e9e983ac3663f4d69",
-    download_url="",
+    download_url=(
+        "https://github.com/HerRei/localsr-app-models/releases/download/v1/"
+        "localsr_diagnosis_v2.onnx"
+    ),
     architecture="LocalSR Diagnosis v2",
     native_scale=1,
     purposes=(ModelPurpose.DIAGNOSIS,),
     speed_tier=SpeedTier.FAST,
     recommended_halo=0,
-    source_url="https://github.com/HerRei/localsr-models",
-    license_name="CC BY 4.0",
+    source_url="https://github.com/HerRei/localsr-app-models",
+    license_name="PolyForm-Shield-1.0.0",
     author="Hermes Reisner",
     preset_eligible=False,
 )

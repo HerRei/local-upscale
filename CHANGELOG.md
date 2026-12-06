@@ -2,6 +2,15 @@
 
 ## [0.7.0-beta] - Unreleased
 
+- **Licence: AGPL-3.0-only and new LocalSR models.** From 0.7.0, the LocalSR desktop app, CLI, and
+  Python engine are licensed under GNU AGPL v3.0 only (`LICENSE`), with an additional permission in
+  `LICENSE-EXCEPTIONS` for closed-source GPU and NPU runtime libraries (CUDA, DirectML, ROCm,
+  OpenVINO, Metal, Core ML) and section 7 attribution, origin, and trademark supplements;
+  `mobile/` and `integrations/` remain MIT. The model library now downloads `LocalSR Anime S` and
+  `LocalSR Illustration S` (`HerRei/localsr-models` `v2`, CC BY 4.0) alongside `LocalSR Faces`
+  (`localsr_faces_x1`) and `LocalSR Photo Check v2` (`localsr_diagnosis_v2`) (`HerRei/localsr-app-models`
+  `v1`, PolyForm Shield 1.0.0; commercial rights in your own processed photos and videos stay
+  unrestricted).
 - **Adobe Photoshop & Lightroom Classic plugins.** Two MIT-licensed plugins under `integrations/`
   send photos to LocalSR and bring the finished results back on macOS and Windows. In Lightroom
   Classic (**Edit in LocalSR…**), selected originals or 16-bit TIFF copies with edits are sent
@@ -98,11 +107,11 @@
 - **RAW photos keep their date and author.** A CR3, ARW, RAF, ORF or RW2 photo now keeps its
   date, author and copyright in every output format, as a DNG always did; they were lost before.
 - **Trained LocalSR Faces model (`localsr_faces_x1`).** Replaces the pilot face stand-in with
-  the trained 17.1 M NAFNet width-32 checkpoint (68.5 MB, Apache-2.0, trained on public-domain
-  portraits of long-dead sitters and Z-Image-Turbo Apache-2.0 synthetic faces, measured at 3.33 GB
-  driver memory in batches of four 512 px crops on an Apple M1 Pro GPU), keeping the 70 % default
-  strength after a sweep across 0.5–1.0 and adding its library example picture. `FACES_MODEL_REVISION`
-  stays unset until the release upload.
+  the trained 17.1 M NAFNet width-32 checkpoint (68.5 MB, PolyForm Shield 1.0.0 on
+  `HerRei/localsr-app-models` `v1`, trained on public-domain portraits of long-dead sitters and
+  Z-Image-Turbo Apache-2.0 synthetic faces, measured at 3.33 GB driver memory in batches of four
+  512 px crops on an Apple M1 Pro GPU), keeping the 70 % default strength after a sweep across
+  0.5–1.0 and adding its library example picture.
 - **A clearly licensed face detector and a new Faces step.** The face detector earlier builds
   downloaded on first use (YuNet) was trained on a dataset with non-commercial terms. It is
   replaced by Google's BlazeFace detector and 478-point face mesh (Apache-2.0, trained on consented
@@ -113,8 +122,7 @@
   without it. In its place, **Faces** is now a row of the **Finish** list (after Text, with a
   strength slider, a Labs tag and the face model named in its popover; 3.8 MB face detector
   downloaded on first use, not for HDR video) and runs with LocalSR's own face model
-  (`localsr_faces_x1`); `FACES_MODEL_REVISION` stays unset until release upload so the release
-  check keeps blocking.
+  (`localsr_faces_x1`).
 - **Preview on your photo.** Under the viewer's header (or with `P` and `Esc`), **Preview on photo**
   shows what the ticked fixes and the upscale will do on a square of the open photo, before you
   start. A bar at the top of the viewer holds chips for **Original** and each step, **Show square**,

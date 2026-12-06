@@ -1931,7 +1931,10 @@ mod tests {
                 || model.model_id == "birefnet_general"
                 || model.model_id == "migan"
                 || model.model_id == "cidnet_lowlight"
-                || model.model_id == "localsr_faces_x1";
+                || model.model_id == "localsr_faces_x1"
+                || model.model_id == "localsr_diagnosis_v2"
+                || model.model_id == "localsr_anime_x4_v1"
+                || model.model_id == "localsr_illustration_x4_v1";
             assert_eq!(model.preset_eligible, !excluded, "{}", model.model_id);
             let mut older = entry.clone();
             older.as_object_mut().unwrap().remove("preset_eligible");

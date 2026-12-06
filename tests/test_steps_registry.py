@@ -80,6 +80,9 @@ def test_step_registry_matches_current_pipeline_and_catalog() -> None:
         elif model.stage_kind == "face_recovery":
             # Faces' own model, named by the step stage.
             assert model.model_id == "localsr_faces_x1" and STEPS_BY_ID["faces"].needs_model
+        elif model.stage_kind == "diagnosis":
+            # Suggestions' own photo-check model, never an image-pipeline stage.
+            assert model.model_id == "localsr_diagnosis_v2" and not model.preset_eligible
         else:
             assert model.stage_kind in IMAGE_PIPELINE_STAGE_KINDS, model.model_id
         assert set(model.fixes) <= FIX_KINDS, model.model_id

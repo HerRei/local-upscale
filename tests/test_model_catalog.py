@@ -90,14 +90,15 @@ def test_catalog_has_all_curated_models():
         "migan",
         "cidnet_lowlight",
         "localsr_faces_x1",
+        "localsr_diagnosis_v2",
     ]
     catalog_ids = [model.model_id for model in MODEL_CATALOG]
     assert catalog_ids == expected_ids
-    assert len(MODEL_CATALOG) == 31
+    assert len(MODEL_CATALOG) == 32
 
     # Verify uniqueness of IDs and filenames
-    assert len({model.model_id for model in MODEL_CATALOG}) == 31
-    assert len({model.filename for model in MODEL_CATALOG}) == 31
+    assert len({model.model_id for model in MODEL_CATALOG}) == 32
+    assert len({model.filename for model in MODEL_CATALOG}) == 32
 
 
 def test_recent_same_size_rewrite_cannot_reuse_a_checksum_verdict(tmp_path, monkeypatch):
@@ -170,9 +171,9 @@ def test_catalog_attributes_and_integrity():
     for model in MODEL_CATALOG:
         assert isinstance(model.model_id, str) and len(model.model_id) > 0
         assert isinstance(model.name, str) and len(model.name) > 0
-        # Checkpoints load through Spandrel; the Dust & scratches model is an ONNX graph.
+        # Checkpoints load through Spandrel; Dust & scratches and Photo Check are ONNX graphs.
         assert isinstance(model.filename, str) and model.filename.endswith(
-            (".onnx",) if model.stage_kind == "inpaint" else (".pth", ".safetensors")
+            (".onnx",) if model.stage_kind in {"inpaint", "diagnosis"} else (".pth", ".safetensors")
         )
         assert isinstance(model.description, str) and len(model.description) > 0
         assert model.size_bytes > 0
@@ -189,6 +190,7 @@ def test_catalog_attributes_and_integrity():
             "CC BY-NC-SA 4.0",
             "BSD-3-Clause",
             "MIT",
+            "PolyForm-Shield-1.0.0",
         }
         assert len(model.author) > 0
         assert 0.0 < model.memory_factor <= 2.0
@@ -785,8 +787,6 @@ def test_default_model_directory(monkeypatch, tmp_path):
 
 
 def test_specialist_models_stay_out_of_the_presets():
-    from localsr.core.model_catalog import LOCALSR_MODELS_V2_RELEASE, UNSET_REVISION
-
     expected = {
         "bhi_dat2_real_x4",
         "realwebphoto_v4_dat2_x4",
@@ -794,9 +794,10 @@ def test_specialist_models_stay_out_of_the_presets():
         "migan",
         "cidnet_lowlight",
         "localsr_faces_x1",
+        "localsr_diagnosis_v2",
+        "localsr_anime_x4_v1",
+        "localsr_illustration_x4_v1",
     }
-    if LOCALSR_MODELS_V2_RELEASE == UNSET_REVISION:
-        expected |= {"localsr_anime_x4_v1", "localsr_illustration_x4_v1"}
     assert {model.model_id for model in MODEL_CATALOG if not model.preset_eligible} == expected
 
 

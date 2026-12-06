@@ -93,7 +93,9 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
 
     const detail = screen.getByLabelText('Model details');
     const quantisations = within(detail).getByRole('list', { name: 'Quantisations' });
-    await user.click(within(quantisations).getByRole('button', { name: /^Compact, SeedVR2-3B FP8/ }));
+    await user.click(
+      within(quantisations).getByRole('button', { name: /^Compact, SeedVR2-3B FP8/ }),
+    );
     expect(within(detail).getByRole('heading', { name: 'SeedVR2-3B FP8 — Labs' })).toBeTruthy();
     expect(within(detail).getByText('License')).toBeTruthy();
     expect(within(detail).getByText('Source')).toBeTruthy();
@@ -200,9 +202,7 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
       within(detail).getByRole('heading', { name: 'FLUX.3 Image Klein · Q4_K_M' }),
     ).toBeTruthy();
     expect(
-      within(detail).getByText(
-        /IN NO EVENT SHALL BLACK FOREST LABS INC\. BE LIABLE FOR ANY CLAIM/,
-      ),
+      within(detail).getByText(/IN NO EVENT SHALL BLACK FOREST LABS INC\. BE LIABLE FOR ANY CLAIM/),
     ).toBeTruthy();
     expect(
       within(detail).getByText(
@@ -525,7 +525,9 @@ describe('WindowSeat', () => {
     await open(user, FIX);
     const entries = [...document.querySelectorAll('.list-head, .row')].map(text);
     const head = entries.findIndex((entry) => entry.startsWith('Reflections · Labs'));
-    const nextHead = entries.findIndex((entry, index) => index > head && entry.startsWith('Legacy'));
+    const nextHead = entries.findIndex(
+      (entry, index) => index > head && entry.startsWith('Legacy'),
+    );
     expect(entries[head]).toBe(
       'Reflections · LabsRemoves reflections from photos taken through glass',
     );
@@ -986,6 +988,7 @@ describe('Examples', () => {
       'flux3_image_klein_q8_0',
       'kandinsky_imagesr_2_bf16', // borrows Q8's picture
       'localsr_anime_x4_v1', // new 0.7.0 domain model: no own picture yet
+      'localsr_diagnosis_v2', // photo check: scores nine crops, makes no picture
       'localsr_film_m_x4_v1',
       'localsr_film_x4_v1',
       'localsr_illustration_x4_v1',
@@ -1013,6 +1016,7 @@ describe('Examples', () => {
       'flux3_image_klein_q4_k_m',
       'flux3_image_klein_q8_0',
       'localsr_anime_x4_v1',
+      'localsr_diagnosis_v2',
       'localsr_film_m_x4_v1',
       'localsr_film_x4_v1',
       'localsr_illustration_x4_v1',
@@ -1315,7 +1319,7 @@ describe('Step models', () => {
         model.native_scale === 1 &&
         !model.purposes.includes('face') &&
         !model.purposes.some((purpose) =>
-          ['background', 'inpaint', 'lowlight', 'face_recovery'].includes(purpose),
+          ['background', 'inpaint', 'lowlight', 'face_recovery', 'diagnosis'].includes(purpose),
         ),
     );
     // The fix group counts the fix models only; Installed counts the two step models too.
@@ -1386,7 +1390,7 @@ describe('Step models', () => {
         model.native_scale === 1 &&
         !model.purposes.includes('face') &&
         !model.purposes.some((purpose) =>
-          ['background', 'inpaint', 'lowlight', 'face_recovery'].includes(purpose),
+          ['background', 'inpaint', 'lowlight', 'face_recovery', 'diagnosis'].includes(purpose),
         ),
     );
     expect(rail(/^Fix noise, blur, JPEG, colour/)).toBe(
@@ -1671,7 +1675,9 @@ describe('Library rows', () => {
     const qwen = rowOf(/^Qwen Image Edit 2511/);
     await waitFor(() => expect(qwen.textContent).toContain('≈ 4 min'));
     expect(qwen.textContent).toContain('per edit');
-    expect(within(screen.getByLabelText('Models')).queryByRole('button', { name: /^Lightning 4-step/ })).toBeNull();
+    expect(
+      within(screen.getByLabelText('Models')).queryByRole('button', { name: /^Lightning 4-step/ }),
+    ).toBeNull();
   });
 });
 

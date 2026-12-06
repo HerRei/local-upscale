@@ -39,13 +39,12 @@ def test_the_catalog_lists_one_face_recovery_model():
     assert FACES.size_bytes == 68_510_420
     assert FACES.sha256 == "bd27f3bc34bd04a9b8b15435e4530947aa201ac8481cd131f0696ec71b689527"
     assert FACES.filename == "localsr_faces_x1.safetensors"
-    assert FACES.license_name == "Apache-2.0"
-    assert FACES.source_url == "https://huggingface.co/HerRei/localsr-models"
-    # Not hosted yet: the URL names the unset revision, which the release check refuses.
-    assert FACES_MODEL_REVISION == "revision-not-set"
+    assert FACES.license_name == "PolyForm-Shield-1.0.0"
+    assert FACES.source_url == "https://github.com/HerRei/localsr-app-models"
+    assert FACES_MODEL_REVISION == "v1"
     assert FACES.download_url == (
-        "https://huggingface.co/HerRei/localsr-models/resolve/revision-not-set/"
-        "faces/localsr_faces_x1.safetensors"
+        "https://github.com/HerRei/localsr-app-models/releases/download/v1/"
+        "localsr_faces_x1.safetensors"
     )
 
 

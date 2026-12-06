@@ -9179,6 +9179,16 @@ mod lowlight {
                 "{task}: {refusal}"
             );
         }
+        model.purposes = vec!["diagnosis".into()];
+        for task in ["denoise", "upscale", "video"] {
+            let refusal = validate_model_for_task(&model, task)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                refusal.contains("the Photo Check model cannot be used as the primary model"),
+                "{task}: {refusal}"
+            );
+        }
     }
 
     #[test]
