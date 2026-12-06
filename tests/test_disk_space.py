@@ -378,6 +378,96 @@ def test_a_batch_of_unreadable_photos_is_left_to_fail_on_its_own(tmp_path):
     assert runner._encoders_that_fit(jobs, info) == DEFAULT_ENCODERS
 
 
+def test_photo_batch_disk_check_inspects_every_jobs_volumes(tmp_path, monkeypatch):
+    """A tight volume on jobs[1] (output or scratch) must throttle or refuse the batch."""
+    info = NormalizedModelInfo("Test", 4, 3, 3, True, False, 1, 1, "m.pth", [])
+    vol_big = tmp_path / "big"
+    vol_tight = tmp_path / "tight"
+    vol_big.mkdir()
+    vol_tight.mkdir()
+    jobs = _batch_jobs(tmp_path, count=2, size=(1000, 1000))
+    jobs[0]["scratch_directory"] = str(vol_big / "scratch0")
+    jobs[0]["output_temporary_directory"] = str(vol_big)
+    jobs[0]["output_path"] = str(vol_big / "out0.png")
+    jobs[1]["scratch_directory"] = str(vol_big / "scratch1")
+    jobs[1]["output_temporary_directory"] = str(vol_tight)
+    jobs[1]["output_path"] = str(vol_tight / "out1.png")
+
+    need = image_need(1000, 1000, 4, None, "png", False)
+    # Tight volume fits 1 encoded file above reserve, not 2.
+    tight_free = need.encoded + 1 * GB + 1024
+
+    def fake_volume(folder):
+        if Path(folder).is_relative_to(vol_tight):
+            return Volume(device=2, free=tight_free, total=50 * GB, system=False)
+        return Volume(device=1, free=500 * GB, total=500 * GB, system=False)
+
+    monkeypatch.setattr(disk_space, "volume_of", fake_volume)
+    runner, _ = _batch_runner(tmp_path)
+    assert runner._encoders_that_fit(jobs, info) == 1
+
+    # Now make jobs[1]'s scratch volume too small for even 1 encoder while jobs[0] stays big.
+    jobs[1]["output_temporary_directory"] = str(vol_big)
+    jobs[1]["output_path"] = str(vol_big / "out1.png")
+    jobs[1]["scratch_directory"] = str(vol_tight / "scratch1")
+    monkeypatch.setattr(
+        disk_space,
+        "volume_of",
+        lambda folder: (
+            Volume(device=2, free=1 * GB + 1024, total=50 * GB, system=False)
+            if Path(folder).is_relative_to(vol_tight)
+            else Volume(device=1, free=500 * GB, total=500 * GB, system=False)
+        ),
+    )
+    assert runner._encoders_that_fit(jobs, info) is None
+
+
+def test_photo_batch_disk_check_measures_raw_and_heic_batches(tmp_path, monkeypatch):
+    """RAW and macOS HEIC batches are measured instead of skipping require_room."""
+    import os
+    import subprocess
+    import sys
+
+    from tests.test_dng_output import make_bayer_dng
+
+    info = NormalizedModelInfo("Test", 4, 3, 3, True, False, 1, 1, "m.pth", [])
+    runner, _ = _batch_runner(tmp_path)
+    tiny_volume = lambda _folder: Volume(device=1, free=1 * GB + 1024, total=50 * GB, system=False)
+    monkeypatch.setattr(disk_space, "volume_of", tiny_volume)
+
+    raw_path = make_bayer_dng(tmp_path / "shot.dng", width=256, height=256)
+    raw_jobs = [
+        {
+            **_job(tmp_path, tmp_path / "scratch"),
+            "job_id": f"raw-{i}",
+            "image_path": str(raw_path),
+            "output_path": str(tmp_path / f"raw-{i}.png"),
+        }
+        for i in range(2)
+    ]
+    assert runner._encoders_that_fit(raw_jobs, info) is None
+
+    if sys.platform == "darwin" and os.access("/usr/bin/sips", os.X_OK):
+        seed = tmp_path / "seed.png"
+        Image.new("RGB", (256, 256), (20, 40, 60)).save(seed)
+        heic_path = tmp_path / "shot.heic"
+        subprocess.run(
+            ["/usr/bin/sips", "-s", "format", "heic", str(seed), "--out", str(heic_path)],
+            check=True,
+            capture_output=True,
+        )
+        heic_jobs = [
+            {
+                **_job(tmp_path, tmp_path / "scratch"),
+                "job_id": f"heic-{i}",
+                "image_path": str(heic_path),
+                "output_path": str(tmp_path / f"heic-{i}.png"),
+            }
+            for i in range(2)
+        ]
+        assert runner._encoders_that_fit(heic_jobs, info) is None
+
+
 def test_a_failure_of_one_photo_of_a_batch_is_the_clear_sentence_and_flagged(tmp_path):
     runner, emitted = _batch_runner(tmp_path)
     fields = disk_space.failure_fields(

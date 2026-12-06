@@ -16,10 +16,13 @@ runs them through the normal per-photo runner.
 
 from __future__ import annotations
 
+import io
 import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -27,24 +30,29 @@ import psutil
 import torch
 from PIL import Image
 
-from localsr.core.batch_scheduler import PhotoFallback, run_photo_batch
+from localsr.core import disk_space
+from localsr.core.batch_scheduler import PhotoFallback, max_open_photos, run_photo_batch
 from localsr.core.coreml_runtime import CORE_ML_GPU
 from localsr.core.disk_space import (
     DiskFullError,
     failure_fields,
-    image_claims,
     image_need,
     require_room,
 )
 from localsr.core.dng_output import prepare_dng_source
 from localsr.core.eta import RemainingTime
-from localsr.core.image_formats import PILLOW_INPUT_FORMATS, require_dng_source
+from localsr.core.image_formats import (
+    PILLOW_INPUT_FORMATS,
+    is_raw_input,
+    is_system_decoded,
+    require_dng_source,
+)
 from localsr.core.image_io import ImageManager, require_output_format
 from localsr.core.inference import InferenceEngine, _fixed_window, _span_output_is_unstable
 from localsr.core.kandinsky_sr import photo_model
 from localsr.core.live_preview import LatestPreviewEncoder, PreviewPacket
 from localsr.core.model_adapter import ModelAdapter, NormalizedModelInfo
-from localsr.core.output_publish import open_verified_source_file
+from localsr.core.output_publish import open_verified_source_bytes, open_verified_source_file
 from localsr.core.output_writer import OutputWriter
 from localsr.core.partial_image import fill_unfinished, partial_output_path, saved_tiles
 from localsr.core.pipeline import PipelineStageError, resolve_image_pipeline
@@ -130,6 +138,90 @@ def _check_output_format(
         else:
             require_dng_source(item["image_path"])
     return final_scale
+
+
+def _probe_macos_header(
+    path: str, verified_id: dict[str, int] | None
+) -> tuple[tuple[int, int], bool]:
+    """Read pixel size and alpha of a macOS-decoded image (HEIC/HEIF/JXL) without decoding."""
+    if verified_id is not None:
+        with tempfile.TemporaryDirectory(prefix="localsr-probe-") as work:
+            staged = Path(work) / f"input{Path(path).suffix or '.heic'}"
+            staged.write_bytes(open_verified_source_bytes(path, verified_id))
+            result = subprocess.run(
+                [
+                    "/usr/bin/sips",
+                    "-g",
+                    "pixelWidth",
+                    "-g",
+                    "pixelHeight",
+                    "-g",
+                    "hasAlpha",
+                    str(staged),
+                ],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+    else:
+        result = subprocess.run(
+            [
+                "/usr/bin/sips",
+                "-g",
+                "pixelWidth",
+                "-g",
+                "pixelHeight",
+                "-g",
+                "hasAlpha",
+                str(Path(path).resolve()),
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    if result.returncode != 0:
+        raise OSError(f"sips could not inspect {Path(path).name}")
+    values: dict[str, str] = {}
+    for line in (result.stdout or "").splitlines():
+        if ":" in line:
+            key, value = line.split(":", 1)
+            values[key.strip()] = value.strip()
+    width, height = int(values["pixelWidth"]), int(values["pixelHeight"])
+    if width <= 0 or height <= 0:
+        raise ValueError(f"Invalid dimensions for {Path(path).name}")
+    return (width, height), values.get("hasAlpha", "").lower() == "yes"
+
+
+def _probe_photo_header(data: Mapping[str, Any]) -> tuple[tuple[int, int], bool]:
+    """Read ``((width, height), has_alpha)`` from a photo header, honoring file identity."""
+    path = str(data["image_path"])
+    expected_id = data.get("expected_source_file_identity")
+    verified_id = expected_id if isinstance(expected_id, dict) else None
+    if is_raw_input(path):
+        import rawpy
+
+        raw_input: str | io.BytesIO = (
+            io.BytesIO(open_verified_source_bytes(path, verified_id))
+            if verified_id is not None
+            else path
+        )
+        with rawpy.imread(raw_input) as raw:
+            width, height = int(raw.sizes.width), int(raw.sizes.height)
+            if raw.sizes.flip in (5, 6):
+                width, height = height, width
+            return (width, height), False
+    if is_system_decoded(path):
+        return _probe_macos_header(path, verified_id)
+    if verified_id is not None:
+        with open_verified_source_file(path, verified_id) as handle:
+            with Image.open(handle, formats=PILLOW_INPUT_FORMATS) as header:
+                return header.size, "A" in header.mode
+    with Image.open(path, formats=PILLOW_INPUT_FORMATS) as header:
+        return header.size, "A" in header.mode
 
 
 def _format_possible(item: Mapping[str, Any], info: NormalizedModelInfo) -> bool:
@@ -263,7 +355,7 @@ class _Lane:
 class _Photo:
     """One photo of a batch: its input, output writer, progress and save."""
 
-    def __init__(self, batch: ImageBatchRunner, data, manager, image, info, shape, preview):
+    def __init__(self, batch: ImageBatchRunner, data, manager, image, info, shape):
         self.batch, self.data, self.manager, self.info = batch, data, manager, info
         self.bit_depth = int(data.get("output_bit_depth") or 8)
         self.tensor = image["tensor"]
@@ -278,12 +370,20 @@ class _Photo:
             model_path=str(data["model_path"]),
             output_scale=data.get("output_scale"),
         )
+        job_id = str(data["job_id"])
+        self.preview = batch.preview_factory(
+            batch.emit_preview,
+            lambda message, jid=job_id: batch.emit(LivePreviewWarning(job_id=jid, message=message)),
+            enabled=bool(data.get("preview_enabled", True)),
+            max_fps=float(data.get("preview_max_fps", 2.0)),
+            max_dimension=int(data.get("preview_max_dimension", 1280)),
+        )
         self.progress = ImageJobProgress(
             data["job_id"],
             self.pipeline,
             data["device"],
             batch.emit,
-            preview,
+            self.preview,
             clock=batch.clock,
             rate=batch.rate,
         )
@@ -376,6 +476,7 @@ class _Photo:
         return str(data["output_path"]), not complete
 
     def close(self) -> None:
+        self.preview.close()
         self.tensor = None
         self.writer.cleanup()
 
@@ -546,14 +647,7 @@ class ImageBatchRunner:
         largest = None
         for data in jobs:
             try:
-                expected_id = data.get("expected_source_file_identity")
-                if isinstance(expected_id, dict):
-                    with open_verified_source_file(data["image_path"], expected_id) as handle:
-                        with Image.open(handle, formats=PILLOW_INPUT_FORMATS) as header:
-                            size, alpha = header.size, "A" in header.mode
-                else:
-                    with Image.open(data["image_path"], formats=PILLOW_INPUT_FORMATS) as header:
-                        size, alpha = header.size, "A" in header.mode
+                size, alpha = _probe_photo_header(data)
             except Exception:  # noqa: BLE001 - that photo fails on its own when it is decoded
                 continue
             if largest is None or size[0] * size[1] > largest[0][0] * largest[0][1]:
@@ -571,9 +665,22 @@ class ImageBatchRunner:
             alpha,
             bit_depth=int(data.get("output_bit_depth") or 8),
         )
+        memmap_folders: dict[int, Path] = {}
+        temp_folders: dict[int, Path] = {}
+        for item in jobs:
+            memmap_folder, temp_folder = disk_space.job_folders(item)
+            memmap_folders.setdefault(disk_space.volume_of(memmap_folder).device, memmap_folder)
+            temp_folders.setdefault(disk_space.volume_of(temp_folder).device, temp_folder)
         for encoders in range(usual, 0, -1):
+            claims = [
+                *(
+                    (folder, max_open_photos(encoders) * need.scratch)
+                    for folder in memmap_folders.values()
+                ),
+                *((folder, encoders * need.encoded) for folder in temp_folders.values()),
+            ]
             try:
-                require_room(image_claims(data, need, encoders))
+                require_room(claims)
             except DiskFullError as error:
                 refusal = error
                 continue
@@ -644,14 +751,6 @@ class ImageBatchRunner:
     def _run_lanes(
         self, remaining, handed, model, runners, info, shape, encoders
     ) -> list[dict[str, Any]]:
-        data = remaining[0]
-        preview = self.preview_factory(
-            self.emit_preview,
-            lambda message: self.emit(LivePreviewWarning(job_id=self._focus, message=message)),
-            enabled=bool(data.get("preview_enabled", True)),
-            max_fps=float(data.get("preview_max_fps", 2.0)),
-            max_dimension=int(data.get("preview_max_dimension", 1280)),
-        )
         lanes = [
             _Lane(runner, shape, info, self.power if runner.unit == CORE_ML_GPU else None)
             for runner in runners
@@ -668,7 +767,7 @@ class ImageBatchRunner:
                 _, image, manager = decoded
             else:
                 image, manager = self._open_decoded(item, info)
-            return _Photo(self, item, manager, image, info, shape, preview)
+            return _Photo(self, item, manager, image, info, shape)
 
         last = [self.clock()]
 
@@ -738,7 +837,6 @@ class ImageBatchRunner:
                 stopped=self._stops,
             )
         finally:
-            preview.close()
             handed.clear()
             for lane in lanes:
                 self.lane_tile_counts[lane.unit] = (

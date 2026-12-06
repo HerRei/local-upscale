@@ -459,3 +459,70 @@ def test_h264_and_hevc_refuse_odd_dimensions_before_loading_models(tmp_path, cod
             height=71,
             external_ffmpeg=ext_ff,
         )
+
+
+def test_transcode_output_falls_back_to_fallback_audio_without_subtitles(
+    tmp_path, monkeypatch, user_ffmpeg
+):
+    """When both preferred audio and subtitle muxing fail, try fallback audio with -sn."""
+    import subprocess
+
+    srt = tmp_path / "subs.srt"
+    srt.write_text("1\n00:00:00,000 --> 00:00:00,400\nHello\n", encoding="utf-8")
+    source = tmp_path / "master.mkv"
+    subprocess.run(
+        [
+            user_ffmpeg.path,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=64x64:rate=12:duration=0.4",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=0.4",
+            "-i",
+            str(srt),
+            "-c:v",
+            "ffv1",
+            "-c:a",
+            "flac",
+            "-c:s",
+            "subrip",
+            str(source),
+        ],
+        check=True,
+    )
+
+    attempts: list[list[str]] = []
+
+    def fail_preferred_audio_and_subtitles(_ffmpeg, arguments, **_options):
+        attempts.append(list(arguments))
+        uses_preferred_aac = "-c:a" in arguments and arguments[arguments.index("-c:a") + 1] == "aac"
+        uses_subtitles = "-sn" not in arguments
+        if uses_preferred_aac or uses_subtitles:
+            raise ExternalFFmpegError("simulated preferred audio + subtitle failure")
+
+    monkeypatch.setattr(external_ffmpeg, "_run", fail_preferred_audio_and_subtitles)
+    notes: list[str] = []
+    warnings: list[str] = []
+    transcode_output(
+        ExternalFFmpeg("ffmpeg", "7.0", frozenset({"libx264"})),
+        source,
+        tmp_path / "out.mp4",
+        video_codec="h264",
+        container="mp4",
+        crf=20,
+        note_callback=notes.append,
+        warning_callback=warnings.append,
+    )
+
+    assert len(attempts) == 4
+    assert "-sn" in attempts[3]
+    assert attempts[3][attempts[3].index("-c:a") + 1] == "copy"
+    assert notes and "subtitle" in notes[0].lower()
+    assert warnings == notes

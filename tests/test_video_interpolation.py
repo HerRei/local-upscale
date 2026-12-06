@@ -667,3 +667,56 @@ def test_interpolation_may_park_the_jobs_models(tmp_path):
         source, tmp_path / "x2.mp4", synthesizer=synthesizer, engine=engine, interpolation="x2"
     )
     assert synthesizer.memory_relief == engine.park_models
+
+
+def test_interpolation_validates_output_fps_and_estimates_disk_for_interpolated_frames(
+    tmp_path, monkeypatch
+):
+    import localsr.core.media_bridge as media_bridge
+    import localsr.core.video_pipeline as video_pipeline
+
+    source = make_cfr(tmp_path / "cfr.mp4", frames=12, fps=24)
+
+    def run_and_capture(name, **options):
+        validated: list[dict] = []
+        rooms: list[tuple[int, int, int]] = []
+        orig_validate = media_bridge.validate_export
+        orig_room = video_pipeline.require_video_room
+
+        def record_validate(*args, **kwargs):
+            if kwargs.get("size") is not None:
+                validated.append(kwargs)
+            return orig_validate(*args, **kwargs)
+
+        def record_room(data, width, height, frames, master=False):
+            rooms.append((width, height, frames))
+            return orig_room(data, width, height, frames, master=master)
+
+        monkeypatch.setattr(media_bridge, "validate_export", record_validate)
+        monkeypatch.setattr(video_pipeline, "require_video_room", record_room)
+        _, _, started, _ = interpolated_job(source, tmp_path / name, **options)
+        return validated[-1]["fps"], rooms[-1][2], {total for _, total in started}
+
+    # after_upscale x4: export is 96 fps and writes 48 frames, while upscale still processes 12.
+    fps_after, frames_after, totals_after = run_and_capture(
+        "after.mp4", interpolation="x4", interpolation_order="after_upscale"
+    )
+    assert fps_after == pytest.approx(96.0)
+    assert frames_after == 48
+    assert totals_after == {12}
+
+    # after_upscale slow_motion x2: export stays at 24 fps, still writes 24 frames.
+    fps_slow, frames_slow, totals_slow = run_and_capture(
+        "slow.mp4", interpolation="x2", interpolation_order="after_upscale", slow_motion=True
+    )
+    assert fps_slow == pytest.approx(24.0)
+    assert frames_slow == 24
+    assert totals_slow == {12}
+
+    # before_upscale x2: export is 48 fps and writes 24 frames (not double-counted).
+    fps_before, frames_before, totals_before = run_and_capture(
+        "before.mp4", interpolation="x2", interpolation_order="before_upscale"
+    )
+    assert fps_before == pytest.approx(48.0)
+    assert frames_before == 24
+    assert totals_before == {24}

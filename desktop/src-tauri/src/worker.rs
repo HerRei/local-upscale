@@ -477,34 +477,13 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
         reader_drained.store(true, Ordering::SeqCst);
     });
 
-    let last_engine_error = Arc::new(std::sync::Mutex::new(String::new()));
-    let stderr_error = last_engine_error.clone();
+    let engine_stderr = Arc::new(std::sync::Mutex::new(StderrTail::default()));
+    let stderr_tail = engine_stderr.clone();
+    let stderr_drained = Arc::new(AtomicBool::new(false));
+    let stderr_reader_drained = stderr_drained.clone();
     thread::spawn(move || {
-        let mut reader = BufReader::new(stderr);
-        let mut line = Vec::new();
-        loop {
-            match read_frame(&mut reader, MAX_ENGINE_STDERR_LINE_BYTES, &mut line) {
-                Ok(Frame::Line) => {}
-                Ok(Frame::End) | Err(_) => break,
-                // Only the start of a long line is kept; the rest is read and dropped
-                // so the engine never blocks on a full pipe.
-                Ok(Frame::TooLong) => {
-                    if skip_line(&mut reader).is_err() {
-                        break;
-                    }
-                }
-            }
-            let text = String::from_utf8_lossy(&line);
-            let trimmed = text.trim();
-            if !trimmed.is_empty() {
-                if let Ok(mut last) = stderr_error.lock() {
-                    *last = trimmed.chars().take(500).collect();
-                }
-            }
-            if cfg!(debug_assertions) {
-                eprintln!("LocalSR engine: {text}");
-            }
-        }
+        drain_engine_stderr(stderr, &stderr_tail);
+        stderr_reader_drained.store(true, Ordering::SeqCst);
     });
 
     thread::spawn(move || {
@@ -590,16 +569,18 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
             // for this restart, before its messages stop counting. Bounded: a helper
             // process that still holds the pipe must not hold up recovery.
             let deadline = Instant::now() + OUTPUT_DRAIN_LIMIT;
-            while !drained.load(Ordering::SeqCst) && Instant::now() < deadline {
+            while (!drained.load(Ordering::SeqCst) || !stderr_drained.load(Ordering::SeqCst))
+                && Instant::now() < deadline
+            {
                 thread::sleep(Duration::from_millis(20));
             }
         }
-        let last_error = last_engine_error
+        let stderr_text = engine_stderr
             .lock()
             .ok()
-            .map(|s| s.clone())
+            .map(|tail| tail.text())
             .unwrap_or_default();
-        record_engine_exit_report(&state, &status, stopped_by_app, &last_error);
+        record_engine_exit_report(&state, &status, stopped_by_app, &stderr_text);
         // A search for dust or text that waits for this engine will never be answered.
         state
             .found_marks
@@ -1756,6 +1737,89 @@ pub(crate) const MAX_ENGINE_LINE_BYTES: usize = 32 * 1024 * 1024;
 /// The longest engine stderr line kept. Stderr is a diagnostic stream: the start of a
 /// line is enough, and the rest is dropped as it arrives.
 const MAX_ENGINE_STDERR_LINE_BYTES: usize = 64 * 1024;
+/// Bounded tail of worker stderr kept for crash reports.
+const MAX_STDERR_TAIL_LINES: usize = 40;
+const MAX_STDERR_TAIL_BYTES: usize = 8 * 1024;
+const MAX_STDERR_TAIL_LINE_CHARS: usize = 500;
+
+#[derive(Default)]
+struct StderrTail {
+    lines: std::collections::VecDeque<String>,
+    bytes: usize,
+}
+
+impl StderrTail {
+    fn push(&mut self, raw: &str) {
+        if raw.trim().is_empty() {
+            return;
+        }
+        let line: String = raw
+            .trim_end()
+            .chars()
+            .take(MAX_STDERR_TAIL_LINE_CHARS)
+            .collect();
+        if !self.lines.is_empty() {
+            self.bytes += 1;
+        }
+        self.bytes += line.len();
+        self.lines.push_back(line);
+        while self.lines.len() > 1
+            && (self.lines.len() > MAX_STDERR_TAIL_LINES || self.bytes > MAX_STDERR_TAIL_BYTES)
+        {
+            if let Some(removed) = self.lines.pop_front() {
+                self.bytes = self.bytes.saturating_sub(removed.len() + 1);
+            }
+        }
+    }
+
+    fn from_text(text: &str) -> Self {
+        let mut tail = Self::default();
+        for line in text.lines() {
+            tail.push(line);
+        }
+        tail
+    }
+
+    fn last_line(&self) -> Option<&str> {
+        self.lines.back().map(|line| line.trim())
+    }
+
+    fn text(&self) -> String {
+        self.lines
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+fn drain_engine_stderr<R: std::io::Read>(stderr: R, tail: &std::sync::Mutex<StderrTail>) {
+    let mut reader = BufReader::new(stderr);
+    let mut line = Vec::new();
+    loop {
+        match read_frame(&mut reader, MAX_ENGINE_STDERR_LINE_BYTES, &mut line) {
+            Ok(Frame::Line) => {}
+            Ok(Frame::End) | Err(_) => break,
+            // Only the start of a long line is kept; the rest is read and dropped
+            // so the engine never blocks on a full pipe.
+            Ok(Frame::TooLong) => {
+                if skip_line(&mut reader).is_err() {
+                    break;
+                }
+            }
+        }
+        let text = String::from_utf8_lossy(&line);
+        if !text.trim().is_empty() {
+            if let Ok(mut guard) = tail.lock() {
+                guard.push(&text);
+            }
+        }
+        if cfg!(debug_assertions) {
+            eprintln!("LocalSR engine: {text}");
+        }
+        line.shrink_to(MAX_STDERR_TAIL_BYTES);
+    }
+}
 
 /// What the line buffer keeps between messages; a larger one is released.
 const READ_BUFFER_KEEP_BYTES: usize = 1024 * 1024;
@@ -3496,7 +3560,7 @@ fn record_engine_exit_report(
     state: &AppState,
     status: &std::io::Result<std::process::ExitStatus>,
     stopped_by_app: bool,
-    last_error: &str,
+    stderr_text: &str,
 ) {
     if stopped_by_app || state.worker.shutting_down.load(Ordering::SeqCst) {
         return;
@@ -3537,8 +3601,13 @@ fn record_engine_exit_report(
         Ok(exit) => format!("{exit}"),
         Err(_) => "Exit status unavailable".into(),
     });
-    if !last_error.is_empty() {
-        report.last_error = Some(last_error.to_owned());
+    let tail = StderrTail::from_text(stderr_text);
+    if let Some(last) = tail.last_line() {
+        report.last_error = Some(last.to_owned());
+    }
+    let full_tail = tail.text();
+    if !full_tail.is_empty() {
+        report.stderr_tail = Some(full_tail);
     }
     crate::crash_reports::record(state, report);
 }

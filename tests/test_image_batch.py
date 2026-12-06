@@ -737,3 +737,64 @@ def test_a_stop_for_one_photo_of_a_batch_that_cannot_run_hands_the_others_back(t
     assert setup.run(jobs) == [jobs[2]]
     assert setup.calls == []
     assert setup.terminal() == [("0", "job_failed"), ("1", "job_cancelled")]
+
+
+def test_overlapping_photo_preview_warning_keeps_its_own_job_id(tmp_path, monkeypatch):
+    """A live-preview failure on photo 0 after photo 1 has announced still warns for photo 0."""
+    import localsr.core.live_preview as live_preview
+
+    job1_started = threading.Event()
+    warning_emitted = threading.Event()
+    photo0_tile_started = threading.Event()
+
+    # Photo 0 has 2 tiles (width > core=352); hold its second tile until photo 1 starts,
+    # and make live preview encoding fail on photo 0 after photo 1 has taken focus.
+    tile_index = itertools.count()
+
+    def slow_for_overlap(output, _image):
+        if next(tile_index) == 0:
+            photo0_tile_started.set()
+            job1_started.wait(timeout=5)
+        return output
+
+    setup = Setup(tmp_path, behaviour=slow_for_overlap)
+    orig_emit = setup.runner.emit
+
+    def watch_emit(message):
+        orig_emit(message)
+        if message.__class__.__name__ == "JobStarted" and message.job_id == "1":
+            job1_started.set()
+        elif message.__class__.__name__ == "LivePreviewWarning":
+            warning_emitted.set()
+
+    setup.runner.emit = watch_emit
+
+    orig_encode = live_preview.encode_preview_jpeg
+
+    def failing_encode(pixels, max_dimension, quality):
+        # Photo 0 has height 100 -> 2x tile height 200; photo 1 has height 17 -> 34.
+        if pixels.shape[1] == 200:
+            job1_started.wait(timeout=5)
+            raise ValueError("broken preview frame")
+        return orig_encode(pixels, max_dimension, quality)
+
+    monkeypatch.setattr(live_preview, "encode_preview_jpeg", failing_encode)
+
+    orig_save = image_batch.save_output
+
+    def wait_for_warning_then_save(manager, writer, image, info, data, cancel):
+        if str(data["job_id"]) == "0":
+            warning_emitted.wait(timeout=5)
+        return orig_save(manager, writer, image, info, data, cancel)
+
+    monkeypatch.setattr(image_batch, "save_output", wait_for_warning_then_save)
+
+    jobs = [
+        {**job(tmp_path, 0, size=(700, 100)), "preview_enabled": True},
+        {**job(tmp_path, 1, size=(19, 17)), "preview_enabled": True},
+    ]
+    assert setup.run(jobs) == []
+    assert setup.terminal() == [("0", "job_completed"), ("1", "job_completed")]
+    warnings = [m["data"] for m in setup.messages if m["type"] == "live_preview_warning"]
+    assert warnings, "expected a live_preview_warning from photo 0"
+    assert all(w["job_id"] == "0" and "broken preview frame" in w["message"] for w in warnings), warnings

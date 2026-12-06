@@ -675,6 +675,7 @@ def transcode_output(
         [*head, *audio, *preferred, *subtitles_copy, *muxer, _file(destination)],
         [*head, *audio, *fallback, *subtitles_copy, *muxer, _file(destination)],
         [*head, *audio, *preferred, "-sn", *muxer, _file(destination)],
+        [*head, *audio, *fallback, "-sn", *muxer, _file(destination)],
     ]
     chosen = _run_with_fallbacks(
         ffmpeg,
@@ -684,7 +685,7 @@ def transcode_output(
         stage=f"{video_codec.upper()} export",
         output=destination,
     )
-    if chosen == 2 and has_mapped_subtitles:
+    if chosen >= 2 and has_mapped_subtitles:
         note = subtitle_omitted_note(container)
         if note_callback is not None:
             note_callback(note)
