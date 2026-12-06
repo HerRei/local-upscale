@@ -4925,8 +4925,11 @@
       );
     const active = snapshot.runtime.active_job_id;
     const activeJob = active ? snapshot.jobs.find((job) => job.id === active) : undefined;
+    // The host reports the running job before the list of jobs has its row: while the preview is
+    // still being started, that job is its own.
+    const startingOwn = Boolean(sectionRun && !sectionRun.jobId);
     return Boolean(
-      (active && !(activeJob && own(activeJob))) ||
+      (active && !(activeJob ? own(activeJob) : startingOwn)) ||
       snapshot.jobs.some(
         (job) => (job.status === 'queued' || job.status === 'starting') && !own(job),
       ) ||

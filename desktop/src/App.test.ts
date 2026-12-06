@@ -20359,4 +20359,44 @@ describe('Square request answers', () => {
     (api.listenForLaunchIntent.mock.calls.at(-1)![0] as () => void)();
     await waitFor(() => expect(api.selectMedia).toHaveBeenCalledWith('second'));
   });
+  it('the preview of a few seconds does not stop itself when the host reports the running job before its row', async () => {
+    const snapshot = readySnapshot([video('clip', true)]);
+    snapshot.engine!.features.push('patch_preview');
+    Object.assign(snapshot.settings, { task: 'video', video_task: 'upscale', quality: 'best' });
+    const current = structuredClone(snapshot);
+    const user = await mountWith(snapshot);
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    api.startJobs.mockImplementationOnce(async () => {
+      // The host starts the job: its state change reports the running job, and only later does the
+      // list of jobs carry its row.
+      current.runtime.active_job_id = 'job-1';
+      current.runtime.status = 'running';
+      stateChanged();
+      await pause(300);
+      current.jobs = [
+        {
+          id: 'job-1',
+          media_id: 'clip',
+          media_name: 'clip.mp4',
+          media_kind: 'video',
+          status: 'running',
+          progress: 0,
+          output_path: '',
+          error: '',
+          created_at: 1,
+        },
+      ];
+    });
+    await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
+    await user.click(screen.getByRole('menuitem', { name: /A few seconds of video/ }));
+    await user.click(
+      within(screen.getByRole('group', { name: 'Preview section' })).getByRole('button', {
+        name: 'Preview',
+      }),
+    );
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+    await pause(700);
+    expect(api.cancelJobsForMedia).not.toHaveBeenCalled();
+    expect(screen.queryByRole('group', { name: 'Preview section' })).not.toBeNull();
+  });
 });
