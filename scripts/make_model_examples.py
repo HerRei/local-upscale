@@ -292,13 +292,20 @@ def picture_files(entry: dict[str, Any]) -> list[tuple[str, int, int]]:
             (whole["before"], whole["width"], whole["height"]),
             (whole["after"], whole["width"], whole["height"]),
         ]
+    for variant in entry.get("variants") or ():
+        if isinstance(variant, dict) and variant.get("after"):
+            files.append((str(variant["after"]), entry["width"], entry["height"]))
     return files
 
 
 def entry_names(entry: dict[str, Any]) -> set[str]:
     """The files an entry names, whatever else it lacks."""
     pairs = [entry, entry.get("whole") or {}]
-    return {str(pair[key]) for pair in pairs for key in ("before", "after") if key in pair}
+    names = {str(pair[key]) for pair in pairs for key in ("before", "after") if key in pair}
+    for variant in entry.get("variants") or ():
+        if isinstance(variant, dict) and variant.get("after"):
+            names.add(str(variant["after"]))
+    return names
 
 
 # ---------------------------------------------------------------------------------------------
@@ -376,6 +383,21 @@ def check(examples_dir: Path = EXAMPLES_DIR) -> list[str]:
             problems.append(f"{label}: made.settings holds a bracket; notes go in made.notes")
         if not isinstance(made.get("notes"), list):
             problems.append(f"{label}: made.notes must be a list")
+        variants = entry.get("variants")
+        if variants is not None:
+            if not isinstance(variants, list) or not variants:
+                problems.append(f"{label}: variants must be a non-empty list")
+            else:
+                for variant in variants:
+                    if not isinstance(variant, dict) or not (
+                        str(variant.get("label", "")).strip()
+                        and str(variant.get("after", "")).strip()
+                    ):
+                        problems.append(f"{label}: each variant needs label and after")
+                    elif "(" in str(variant.get("settings", "")):
+                        problems.append(
+                            f"{label}: variant settings holds a bracket; notes go in made.notes"
+                        )
         if entry["kind"] == "edit":
             for key in ("prompt_title", "prompt", "base_model_id"):
                 if not str(made.get(key, "")).strip():
