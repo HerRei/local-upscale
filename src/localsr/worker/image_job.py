@@ -1143,7 +1143,14 @@ def _run_lowlight_stage(runner, image, stage, _index, data, progress, _notes, mo
     # The lighter analysis is the fallback on a device that ran out of memory at the full one; a
     # device without room for it ends the job with the engine's memory message.
     analysis = lowlight.analyse_fitting(picture, network, model.device, pixels, step, retrying)
-    result, _ = lowlight.render(picture, analysis, model.device, strength=strength, step=step)
+    result, _ = lowlight.render(
+        picture,
+        analysis,
+        model.device,
+        strength=strength,
+        step=step,
+        on_region=_region_reporter(progress, int(picture.shape[-1]), height, channels_last=False),
+    )
     analysed = lowlight.analysis_size(analysis.height, analysis.width, analysis.pixels)
     runner._log(
         f"Low light analysed the photo at {analysed[1]} x {analysed[0]} px (noise "

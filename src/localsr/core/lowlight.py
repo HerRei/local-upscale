@@ -38,6 +38,8 @@ from dataclasses import dataclass, replace
 import torch
 import torch.nn.functional as F
 
+from localsr.core.live_preview import RegionReport
+
 # The pixels the model sees at most: 1600 x 1200 for a 4:3 photo, 1386 x 1386 for a square one.
 ANALYSIS_PIXELS = 1600 * 1200
 # The lighter analysis: 1333 x 1000 for a 4:3 photo, 1155 x 1155 for a square one.
@@ -490,12 +492,18 @@ def render(
     *,
     strength: float = 1.0,
     step: Step = _nothing,
+    on_region: RegionReport | None = None,
 ) -> tuple[torch.Tensor, Analysis]:
     """The whole photo at ``strength``: a new 3xHxW CPU picture, and the analysis with its gain
     map when the strength needed one.
 
     A strength below 1 takes a second pass: the first writes the colour result and collects the
     quarter-size pictures the gain map is fitted on, the second applies the gain to each strip.
+
+    ``on_region`` shows the strips as they are rendered: "started" with the strip's box
+    (0, top, width, bottom) and "completed" with a function that returns its finished rows
+    (3 x rows x width, float 0..1). A strength below 1 finishes a strip in the second pass, so
+    the first only outlines them. The result does not depend on it.
     """
     height, width = int(picture.shape[-2]), int(picture.shape[-1])
     if (height, width) != (analysis.height, analysis.width):
@@ -509,10 +517,31 @@ def render(
     # down once at the end, so no full-size linear copy is kept.
     across_photo = torch.empty((1, 3, height, grid[1])) if blend else None
     across_result = torch.empty((1, 3, height, grid[1])) if blend else None
+    parts = strips(height)
+
+    def outline(index: int) -> None:
+        if on_region is not None:
+            top, bottom = parts[index]
+            on_region("started", (0, top, width, bottom), None, index, len(parts))
+
+    def finished(index: int) -> None:
+        if on_region is not None:
+            top, bottom = parts[index]
+            on_region(
+                "completed",
+                (0, top, width, bottom),
+                lambda: output[:, top:bottom],
+                index + 1,
+                len(parts),
+            )
+
     with torch.inference_mode():
-        for rows in strips(height):
+        for index, rows in enumerate(parts):
+            outline(index)
             result = _colour_window(picture, analysis, rows, 0, 0, device)
             output[:, rows[0] : rows[1]] = result[0].cpu()
+            if not blend:
+                finished(index)
             if across_photo is not None and across_result is not None:
                 photo, _ = _rows(picture[:3], rows[0], rows[1], 0, device)
                 across_photo[:, :, rows[0] : rows[1]] = _shrink(
@@ -530,10 +559,12 @@ def render(
             analysis = replace(analysis, gain=_fit_gain(photo_small, result_small))
         del across_photo, across_result
         step()
-        for rows in strips(height):
+        for index, rows in enumerate(parts):
+            outline(index)
             result = output[:, rows[0] : rows[1]].to(device)[None]
             gain = _gain_window(picture, analysis, rows, 0, 0, device)
             output[:, rows[0] : rows[1]] = _with_strength(result, gain, strength)[0].cpu()
+            finished(index)
             step()
     return output, analysis
 
