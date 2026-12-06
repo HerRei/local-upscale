@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 
 import av
 from av.bitstream import BitStreamFilterContext
+from av.codec.codec import Properties
 
 BUNDLED_OUTPUT_CODECS = ("av1", "vp9", "ffv1")
 EXTERNAL_OUTPUT_CODECS = ("h264", "hevc")
@@ -287,3 +288,40 @@ def audio_stream_usable(stream, copy_container: str | None) -> bool:
     return stream_decodable(stream) or (
         copy_container is not None and stream_copy_supported(stream, copy_container)
     )
+
+
+def subtitle_is_text(stream) -> bool:
+    """Whether ``stream`` is a text subtitle stream that can be converted to ``mov_text``."""
+    if not stream_decodable(stream):
+        return False
+    return bool(stream.codec_context.codec.properties & Properties.TEXT_SUB.value)
+
+
+def subtitle_is_bitmap(stream) -> bool:
+    """Whether ``stream`` is a bitmap subtitle stream (such as PGS, VobSub or DVB)."""
+    codec = (
+        stream.codec_context.codec
+        if stream_decodable(stream)
+        else getattr(stream, "codec", None)
+    )
+    if codec is None:
+        return False
+    return bool(codec.properties & Properties.BITMAP_SUB.value)
+
+
+def needs_subtitle_transcode(stream, container: str) -> bool:
+    """Whether a text subtitle track must be encoded as ``mov_text`` for ``container``."""
+    return (
+        normalize_container(container) in {"mp4", "mov"}
+        and subtitle_is_text(stream)
+        and stream.codec_context.name != "mov_text"
+        and encoder_available("mov_text")
+    )
+
+
+def subtitle_omitted_note(container: str, *, bitmap: bool = False) -> str:
+    """User-facing note when subtitles cannot be stored in ``container``."""
+    label = normalize_container(container).upper()
+    if bitmap:
+        return f"Bitmap subtitles cannot be stored in {label} and were omitted."
+    return f"Subtitles incompatible with {label} were omitted."

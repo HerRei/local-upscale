@@ -477,6 +477,8 @@ def transcode_output(
     progress: Callable[[int], None] | None = None,
     hdr_metadata=None,
     video_bit_depth: int = 8,
+    note_callback: Callable[[str], None] | None = None,
+    warning_callback: Callable[[str], None] | None = None,
 ) -> None:
     """Encode a LocalSR FFV1 master into H.264/HEVC with whichever program can."""
     bridge = as_bridge(ffmpeg)
@@ -505,6 +507,8 @@ def transcode_output(
             cancel_event=cancel_event,
             progress=progress,
             hdr_metadata=hdr_metadata,
+            note_callback=note_callback,
+            warning_callback=warning_callback,
             **({"video_bit_depth": video_bit_depth} if video_bit_depth != 8 else {}),
         )
         return

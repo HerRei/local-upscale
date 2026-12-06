@@ -795,6 +795,7 @@ class VideoJobCompleted:
     partial: bool = False
     kept_seconds: float = 0.0
     kept_frames: int = 0
+    output_duration_seconds: float = 0.0
 
     def to_json(self) -> str:
         return json.dumps({"type": "video_job_completed", "data": asdict(self)})

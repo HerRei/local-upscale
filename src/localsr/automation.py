@@ -333,7 +333,11 @@ class AutomationRunner:
                 ),
             )
             elapsed = result.elapsed_seconds
+            video_notes = " ".join(self.engine.take_notes())
+            video_duration = float(getattr(result, "output_duration_seconds", 0.0) or 0.0)
         else:
+            video_notes = ""
+            video_duration = 0.0
             import numpy as np
             import torch
 
@@ -421,6 +425,10 @@ class AutomationRunner:
             "scale": output_scale,
             "elapsed_seconds": round(elapsed, 4),
         }
+        if video_duration > 0.0:
+            result_data["output_duration_seconds"] = round(video_duration, 4)
+        if video_notes:
+            result_data["notes"] = video_notes
         self.reporter.emit("job_completed", **result_data)
         return result_data
 

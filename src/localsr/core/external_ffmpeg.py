@@ -31,6 +31,9 @@ from .media_codecs import (
     UNDECODABLE_VIDEO_MESSAGE,
     UndecodableVideoError,
     audio_stream_usable,
+    subtitle_is_bitmap,
+    subtitle_is_text,
+    subtitle_omitted_note,
     video_stream_decodable,
 )
 from .pixel_budget import MAX_INPUT_PIXELS
@@ -327,6 +330,8 @@ def _intermediate_arguments(source: str, destination: Path, *, video: bool, fram
             "1",
             "-fps_mode",
             "passthrough",
+            "-enc_time_base:v",
+            "demux",
         ]
     else:
         base += ["-vn"]
@@ -514,6 +519,8 @@ def transcode_output(
     progress: Callable[[int], None] | None = None,
     hdr_metadata=None,
     video_bit_depth: int = 8,
+    note_callback: Callable[[str], None] | None = None,
+    warning_callback: Callable[[str], None] | None = None,
 ) -> None:
     """Encode a LocalSR FFV1 master into H.264/HEVC with the user's FFmpeg.
 
@@ -578,8 +585,44 @@ def transcode_output(
     quicktime = container in {"mp4", "mov"}
     muxer = ["-f", container, "-movflags", "+faststart"] if quicktime else ["-f", "matroska"]
     subtitles_copy = ["-map", "0:s?", "-c:s", "mov_text" if quicktime else "copy"]
+    has_mapped_subtitles = False
+    if quicktime and source.is_file():
+        try:
+            with av.open(str(source), options={"protocol_whitelist": "file"}) as probed:
+                sub_streams = [stream for stream in probed.streams if stream.type == "subtitle"]
+                if sub_streams:
+                    text_subs = [stream for stream in sub_streams if subtitle_is_text(stream)]
+                    other_subs = [stream for stream in sub_streams if not subtitle_is_text(stream)]
+                    if other_subs:
+                        note = subtitle_omitted_note(
+                            container,
+                            bitmap=any(subtitle_is_bitmap(stream) for stream in other_subs),
+                        )
+                        if note_callback is not None:
+                            note_callback(note)
+                        if warning_callback is not None:
+                            warning_callback(note)
+                    if text_subs:
+                        subtitles_copy = [
+                            arg
+                            for stream in text_subs
+                            for arg in ("-map", f"0:{stream.index}")
+                        ] + ["-c:s", "mov_text"]
+                        has_mapped_subtitles = True
+                    else:
+                        subtitles_copy = ["-sn"]
+        except av.FFmpegError:
+            pass
     audio = ["-map", "0:a?"]
-    head = ["-i", _file(source), *video, "-fps_mode", "passthrough"]
+    head = [
+        "-i",
+        _file(source),
+        *video,
+        "-fps_mode",
+        "passthrough",
+        "-enc_time_base:v",
+        "demux",
+    ]
     # The master carries lossless FLAC or copied audio. MP4 players expect AAC,
     # which the user's FFmpeg (not LocalSR) encodes; MKV keeps the audio as is.
     aac = ["-c:a", "aac", "-b:a", "192k"]
@@ -592,7 +635,7 @@ def transcode_output(
         [*head, *audio, *fallback, *subtitles_copy, *muxer, _file(destination)],
         [*head, *audio, *preferred, "-sn", *muxer, _file(destination)],
     ]
-    _run_with_fallbacks(
+    chosen = _run_with_fallbacks(
         ffmpeg,
         attempts,
         cancel_event=cancel_event,
@@ -600,6 +643,12 @@ def transcode_output(
         stage=f"{video_codec.upper()} export",
         output=destination,
     )
+    if chosen == 2 and has_mapped_subtitles:
+        note = subtitle_omitted_note(container)
+        if note_callback is not None:
+            note_callback(note)
+        if warning_callback is not None:
+            warning_callback(note)
 
 
 __all__ = [

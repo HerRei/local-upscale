@@ -566,3 +566,68 @@ def test_non_monotonic_source_pts_partial_result_and_compare_pairing(tmp_path, c
     assert len(trimmed) == 2
     assert trimmed[1].duration > 0
     assert not [r for r in caplog.records if "Retimed" in r.message]
+
+
+@pytest.mark.parametrize("video_codec", ["h264", "hevc"])
+def test_external_ffmpeg_preserves_vfr_timestamps(tmp_path, video_codec):
+    from localsr.core.external_ffmpeg import _intermediate_arguments, _run, load_external_ffmpeg
+    from localsr.core.media_bridge import MediaBridge
+
+    binary = shutil.which("ffmpeg")
+    if not binary:
+        pytest.skip("FFmpeg needed for external FFmpeg VFR test")
+    # Average rate (~23.8 fps) is lower than the 30 fps bursts (33 ms gaps), which
+    # causes FFmpeg's default 1/framerate encoder time base to collapse adjacent frames.
+    vfr_ms = (
+        0,
+        33,
+        100,
+        133,
+        200,
+        233,
+        267,
+        333,
+        367,
+        400,
+        433,
+        467,
+        500,
+        567,
+        600,
+        633,
+        700,
+        733,
+        800,
+        833,
+    )
+    source = make_vfr(tmp_path / f"vfr_{video_codec}.mp4", times=vfr_ms)
+    source_times = timestamps(source)
+    output = tmp_path / f"out_{video_codec}.mp4"
+    ffmpeg = load_external_ffmpeg(binary)
+    assert ffmpeg is not None
+    run_standard(
+        source,
+        output,
+        video_codec=video_codec,
+        container="mp4",
+        external_ffmpeg=MediaBridge(user=ffmpeg),
+        temporary_directory=str(tmp_path),
+    )
+    with av.open(str(output)) as container:
+        out_times = [float(frame.pts * frame.time_base) for frame in container.decode(video=0)]
+    assert len(out_times) == len(source_times)
+    assert all(left < right for left, right in zip(out_times, out_times[1:], strict=False))
+    assert out_times == pytest.approx(source_times, abs=0.001)
+
+    # Converting a VFR source into the lossless FFV1 intermediate must keep its timestamps too.
+    intermediate = tmp_path / f"inter_{video_codec}.mkv"
+    _run(
+        ffmpeg,
+        _intermediate_arguments(str(output), intermediate, video=True)[0],
+        cancel_event=None,
+        stage="test",
+    )
+    inter_times = timestamps(intermediate)
+    assert len(inter_times) == len(source_times)
+    assert all(left < right for left, right in zip(inter_times, inter_times[1:], strict=False))
+    assert inter_times == pytest.approx(source_times, abs=0.001)

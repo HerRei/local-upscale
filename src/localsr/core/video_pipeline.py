@@ -253,6 +253,7 @@ class VideoJobResult:
     partial: bool = False
     kept_seconds: float = 0.0
     kept_frames: int = 0
+    output_duration_seconds: float = 0.0
 
 
 def run_video_job(
@@ -474,11 +475,27 @@ def _run_video_job(
         interpolation = None
     before_upscale = interpolation is not None and config.interpolation_order == "before_upscale"
 
-    total_frames = selected_frame_count(probe.frame_count, config.start_frame, config.end_frame)
+    selected_source_frames = selected_frame_count(
+        probe.frame_count, config.start_frame, config.end_frame
+    )
+    total_frames = selected_source_frames
     if scan is not None:
         total_frames = round(total_frames * scan.frames_per_source_frame)
     if before_upscale and interpolation is not None:
         total_frames = interpolation.expected_frames(total_frames, fps)
+    base_fps = config.fps_override if config.fps_override else (probe.fps if probe.fps > 0 else 25.0)
+    expected_seconds = (
+        probe.duration_seconds
+        if (
+            config.start_frame is None
+            and config.end_frame is None
+            and config.fps_override is None
+            and probe.duration_seconds > 0
+        )
+        else (selected_source_frames / base_fps if base_fps > 0 else 0.0)
+    )
+    if config.slow_motion and interpolation is not None and interpolation.multiplier:
+        expected_seconds *= interpolation.multiplier
     # One estimate for the tile and the frame reports. Model loading and the first tile,
     # which compiles and warms up, are not part of the speed it measures.
     remaining_time = RemainingTime(total_frames) if total_frames > 0 else None
@@ -562,6 +579,7 @@ def _run_video_job(
             interpolation=interpolation,
             before_upscale=before_upscale,
             total_frames=total_frames,
+            expected_seconds=expected_seconds,
             remaining_time=remaining_time,
             model_info=model_info,
             native_scale=native_scale,
@@ -804,6 +822,7 @@ def _run_video_frames(
     interpolation,
     before_upscale: bool,
     total_frames: int,
+    expected_seconds: float,
     remaining_time,
     model_info,
     native_scale: int,
@@ -1048,18 +1067,62 @@ def _run_video_frames(
         output_frames.close()
 
     completed_at = time.perf_counter()
+    partial = output_path != config.output_video_path
+    if config.container == "sequence":
+        actual_seconds = probe_video(
+            output_path, image_sequence=True, sequence_fps=fps
+        ).duration_seconds
+    else:
+        actual_seconds = written_seconds(output_path)
+    missing_frames = total_frames - ctx.frames_processed
+    if (
+        not partial
+        and total_frames > 0
+        and 0 < ctx.frames_processed < total_frames
+        and missing_frames >= 5
+        and (
+            missing_frames / total_frames >= 0.05
+            or (expected_seconds > 0 and expected_seconds - actual_seconds >= 2.0)
+        )
+    ):
+        note = _truncated_source_note(
+            actual_seconds, expected_seconds, ctx.frames_processed, total_frames
+        )
+        if warning_callback is not None:
+            warning_callback(note)
+        add_note = getattr(engine, "add_note", None)
+        if callable(add_note):
+            add_note(note)
     return VideoJobResult(
         output_path=output_path,
         frames_processed=ctx.frames_processed,
-        partial=output_path != config.output_video_path,
-        kept_seconds=written_seconds(output_path)
-        if output_path != config.output_video_path
-        else 0.0,
-        kept_frames=count_video_frames(output_path)
-        if output_path != config.output_video_path
-        else 0,
+        partial=partial,
+        kept_seconds=actual_seconds if partial else 0.0,
+        kept_frames=count_video_frames(output_path) if partial else 0,
+        output_duration_seconds=actual_seconds,
         elapsed_seconds=completed_at - job_started_at,
         inference_seconds=(completed_at - (ctx.inference_started_at or completed_at)),
+    )
+
+
+def _format_note_seconds(seconds: float) -> str:
+    if seconds >= 60.0:
+        whole = round(seconds)
+        return f"{whole // 60}:{whole % 60:02d}"
+    return f"{seconds:.1f}".rstrip("0").rstrip(".") + " s"
+
+
+def _truncated_source_note(
+    actual_seconds: float, expected_seconds: float, actual_frames: int, expected_frames: int
+) -> str:
+    if actual_seconds > 0 and expected_seconds > 0:
+        return (
+            f"Source video ended early after {_format_note_seconds(actual_seconds)} of "
+            f"{_format_note_seconds(expected_seconds)}; the file may be damaged."
+        )
+    return (
+        f"Source video ended early after {actual_frames} of {expected_frames} frames; "
+        "the file may be damaged."
     )
 
 
