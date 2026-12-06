@@ -20290,4 +20290,73 @@ describe('Square request answers', () => {
     });
     expect(api.requestPatchPreview.mock.calls[1][0]).toMatchObject({ slot: 'a', force: true });
   });
+  it('adding a photo from the dialog keeps the square open on the photo it shows', async () => {
+    const snapshot = squareSnapshot([image('photo', true)]);
+    const user = await mountWith(snapshot);
+    const toggle = () => document.querySelector('.foot-preview-btn') as HTMLButtonElement;
+    await user.click(toggle());
+    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalled());
+    await waitFor(() => expect(toggle().getAttribute('aria-pressed')).toBe('true'));
+    api.chooseMediaFiles.mockResolvedValueOnce(['/private/second.png']);
+    const added = structuredClone(snapshot);
+    added.media = [image('photo', true), image('second', false)];
+    api.addMedia.mockImplementationOnce(async () => {
+      api.refreshSnapshot.mockResolvedValue(structuredClone(added));
+      return ['second'];
+    });
+    await user.click(screen.getByRole('button', { name: 'Add Media…' }));
+    await waitFor(() => expect(api.addMedia).toHaveBeenCalled());
+    await pause(700);
+    expect(screen.getAllByText('second.png').length).toBeGreaterThan(0);
+    expect(toggle().getAttribute('aria-pressed')).toBe('true');
+    expect(api.setPreference).not.toHaveBeenCalledWith('preview_patch_shown', false);
+  });
+  it('a photo opened from outside while the square is open does not take the selection from it', async () => {
+    const snapshot = squareSnapshot([image('photo', true)]);
+    const current = structuredClone(snapshot);
+    const user = await mountWith(snapshot);
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    api.addMedia.mockImplementationOnce(async () => {
+      current.media.push(image('second', false));
+      return ['second'];
+    });
+    api.selectMedia.mockImplementation(async (id: string) => {
+      current.media.forEach((item) => (item.selected = item.id === id));
+    });
+    const toggle = () => document.querySelector('.foot-preview-btn') as HTMLButtonElement;
+    await user.click(toggle());
+    await waitFor(() => expect(toggle().getAttribute('aria-pressed')).toBe('true'));
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        { files: ['/private/second.png'], preset: null, recipe: null, auto_start: false },
+      ])
+      .mockResolvedValue([]);
+    (api.listenForLaunchIntent.mock.calls.at(-1)![0] as () => void)();
+    await waitFor(() => expect(api.addMedia).toHaveBeenCalledWith(['/private/second.png'], false));
+    await pause(700);
+    expect(api.selectMedia).not.toHaveBeenCalled();
+    expect(toggle().getAttribute('aria-pressed')).toBe('true');
+    expect(api.setPreference).not.toHaveBeenCalledWith('preview_patch_shown', false);
+  });
+
+  it('a photo opened from outside is selected as before when no square is open', async () => {
+    const snapshot = squareSnapshot([image('photo', true)]);
+    const current = structuredClone(snapshot);
+    await mountWith(snapshot);
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    api.addMedia.mockImplementationOnce(async () => {
+      current.media.push(image('second', false));
+      return ['second'];
+    });
+    api.selectMedia.mockImplementation(async (id: string) => {
+      current.media.forEach((item) => (item.selected = item.id === id));
+    });
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        { files: ['/private/second.png'], preset: null, recipe: null, auto_start: false },
+      ])
+      .mockResolvedValue([]);
+    (api.listenForLaunchIntent.mock.calls.at(-1)![0] as () => void)();
+    await waitFor(() => expect(api.selectMedia).toHaveBeenCalledWith('second'));
+  });
 });

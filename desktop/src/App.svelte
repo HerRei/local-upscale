@@ -6897,8 +6897,11 @@
             await refresh();
             if (approvedIds.length) {
               try {
-                await api.selectMedia(approvedIds[0]);
-                await refresh();
+                // The square keeps the photo it shows.
+                if (!patchOn) {
+                  await api.selectMedia(approvedIds[0]);
+                  await refresh();
+                }
               } catch {
                 // The photos were added; the list shows them.
               }
@@ -6933,7 +6936,9 @@
     const requested = intent.files.length
       ? snapshot.media.filter((media) => addedIds.includes(media.id))
       : added;
-    if (requested.length) {
+    // A photo that is only opened stays in the list while a square is open: the square keeps the
+    // photo it shows. A launch that starts its files has them run, which ends the square anyway.
+    if (requested.length && !(patchOn && !intent.auto_start)) {
       await api.selectMedia(requested[0].id);
       await refresh();
     }
