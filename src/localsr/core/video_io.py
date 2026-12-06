@@ -861,7 +861,7 @@ def _system_stream_export(
     muxed = _owned_output_temporary(destination, "mux", temporary_directory)
     try:
         with tempfile.TemporaryDirectory(
-            prefix="localsr-media-", dir=destination.parent
+            prefix="localsr-media-", dir=temporary_directory or destination.parent
         ) as scratch:
             wav = (
                 system.source_audio(Path(audio_source), Path(scratch) / "audio.wav", cancel_event)
@@ -1340,6 +1340,7 @@ def _encode_video(
                 source_start_seconds=source_start_seconds,
                 cancel_event=cancel_event,
                 warning_callback=warning_callback,
+                temporary_directory=temporary_directory,
             )
     high_depth = video_bit_depth == 10 or video_codec == "prores_hq"
     sdr_bt709 = sdr_bt709 or (high_depth and not hdr_format)

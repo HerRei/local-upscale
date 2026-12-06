@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import tempfile
 import wave
@@ -239,6 +240,7 @@ def export_sequence(
     source_start_seconds,
     cancel_event,
     warning_callback,
+    temporary_directory: str | os.PathLike[str] | None = None,
 ):
     from .video_io import TimedVideoFrame
 
@@ -250,7 +252,8 @@ def export_sequence(
     write = write_png_16 if extension == "png" else write_tiff_16
     durations: list[Fraction] = []
     origin = previous = None
-    with tempfile.TemporaryDirectory(prefix=".localsr-frames-", dir=destination.parent) as scratch:
+    stage_dir = Path(temporary_directory) if temporary_directory is not None else destination.parent
+    with tempfile.TemporaryDirectory(prefix=".localsr-frames-", dir=stage_dir) as scratch:
         folder = Path(scratch)
         for number, item in enumerate(frames, 1):
             if cancel_event is not None and cancel_event.is_set():

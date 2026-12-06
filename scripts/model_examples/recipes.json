@@ -57,6 +57,19 @@
       "alt": "Example: a photo enlarged {scale} times by {name}, before and after"
     },
     {
+      "id": "localsr-v2-art",
+      "match": {"model_id": ["localsr_anime_x4_v1", "localsr_illustration_x4_v1"]},
+      "kind": "upscale",
+      "status": "no-download",
+      "before_name": "art-upscale",
+      "reason": "LOCALSR_MODELS_V2_RELEASE in model_catalog.py is unset until HerRei/localsr-models release v2 is published (check_beta_readiness.py blocks release until then).",
+      "source": "cartoon-elephant",
+      "prepare": [{"op": "flatten", "colour": [255, 255, 255]}, {"op": "resize", "width": 300}],
+      "focus": [0.5, 0.5],
+      "job": {"type": "upscale"},
+      "alt": "Example: line art enlarged {scale} times by {name}, before and after"
+    },
+    {
       "id": "art-upscale",
       "match": {"catalog": "models", "stage": "upscale", "content": "illustration"},
       "kind": "upscale",
@@ -65,6 +78,52 @@
       "focus": [0.5, 0.5],
       "job": {"type": "upscale"},
       "alt": "Example: line art enlarged {scale} times by {name}, before and after"
+    },
+    {
+      "id": "localsr-v2-film",
+      "match": {"model_id": ["localsr_film_x4_v1", "localsr_film_m_x4_v1"]},
+      "kind": "upscale",
+      "status": "no-download",
+      "before_name": "film-upscale",
+      "reason": "LOCALSR_MODELS_V2_RELEASE in model_catalog.py is unset until HerRei/localsr-models release v2 is published (check_beta_readiness.py blocks release until then).",
+      "source": "michigan-avenue-1940",
+      "prepare": [{"op": "crop", "box": [80, 230, 4140, 2740]}, {"op": "resize", "width": 1000}],
+      "focus": [0.45, 0.42],
+      "job": {"type": "upscale"},
+      "alt": "Example: a film scan enlarged {scale} times by {name}, before and after"
+    },
+    {
+      "id": "film-upscale",
+      "match": {"catalog": "models", "stage": "upscale", "content": "film"},
+      "kind": "upscale",
+      "source": "michigan-avenue-1940",
+      "prepare": [{"op": "crop", "box": [80, 230, 4140, 2740]}, {"op": "resize", "width": 1000}],
+      "focus": [0.45, 0.42],
+      "job": {"type": "upscale"},
+      "alt": "Example: a film scan enlarged {scale} times by {name}, before and after"
+    },
+    {
+      "id": "localsr-v2-old-video",
+      "match": {"model_id": ["localsr_old_video_x4_v1", "localsr_old_video_m_x4_v1"]},
+      "kind": "upscale",
+      "status": "no-download",
+      "before_name": "old-video-upscale",
+      "reason": "LOCALSR_MODELS_V2_RELEASE in model_catalog.py is unset until HerRei/localsr-models release v2 is published (check_beta_readiness.py blocks release until then).",
+      "source": "clothes-line",
+      "prepare": [{"op": "resize", "width": 640}, {"op": "jpeg", "quality": 35}],
+      "focus": [0.43, 0.585],
+      "job": {"type": "upscale"},
+      "alt": "Example: a compressed low-resolution frame enlarged {scale} times by {name}, before and after"
+    },
+    {
+      "id": "old-video-upscale",
+      "match": {"catalog": "models", "stage": "upscale", "content": "old_video"},
+      "kind": "upscale",
+      "source": "clothes-line",
+      "prepare": [{"op": "resize", "width": 640}, {"op": "jpeg", "quality": 35}],
+      "focus": [0.43, 0.585],
+      "job": {"type": "upscale"},
+      "alt": "Example: a compressed low-resolution frame enlarged {scale} times by {name}, before and after"
     },
     {
       "id": "face",

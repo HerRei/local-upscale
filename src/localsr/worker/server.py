@@ -436,6 +436,14 @@ def _device_lost(error: BaseException) -> bool:
     return False
 
 
+def _video_scratch_directory(data: dict[str, Any]) -> str | None:
+    return (
+        data.get("temporary_directory")
+        or data.get("output_temporary_directory")
+        or data.get("scratch_directory")
+    )
+
+
 class WorkerServer:
     def _verify_benchmark_model(self, model_id, data):
         model = CATALOG_BY_ID[model_id]
@@ -1938,7 +1946,7 @@ class WorkerServer:
                 with decodable_source(
                     source,
                     ffmpeg=external,
-                    temporary_directory=data.get("temporary_directory"),
+                    temporary_directory=_video_scratch_directory(data),
                     cancel_event=self.cancel_event,
                     output_container=container,
                     on_convert=lambda: send_message(
@@ -2055,7 +2063,7 @@ class WorkerServer:
             enabled=clean_audio,
             bundle_dir=data.get("audio_denoise_bundle_dir"),
             denoiser=audio_denoiser,
-            temporary_directory=data.get("temporary_directory"),
+            temporary_directory=_video_scratch_directory(data),
             output_video_path=output_path,
             cancel_event=self.cancel_event,
             stage_cb=lambda stage, *counts: report(stage, *counts),
@@ -2150,7 +2158,7 @@ class WorkerServer:
         )
         window = min(window, max(1, int(getattr(engine, "max_temporal_window", window))))
         overlap = min(overlap, window - 1)
-        scratch_dir = data.get("temporary_directory") or data.get("scratch_directory")
+        scratch_dir = _video_scratch_directory(data)
         if scratch_dir is not None and hasattr(engine, "temporary_directory"):
             engine.temporary_directory = scratch_dir
         memory.configure(memory.latest.output_width, memory.latest.output_height, window)
@@ -2346,7 +2354,7 @@ class WorkerServer:
                     LogMessage(level="warning", message=message)
                 ),
                 sdr_bt709=bool(probe.hdr_format and data.get("hdr_mode") == "tone_map"),
-                temporary_directory=data.get("temporary_directory"),
+                temporary_directory=_video_scratch_directory(data),
                 keep_partial=lambda: self._keep_partial_for_job(job_id),
             )
             published = True
@@ -2801,7 +2809,7 @@ class WorkerServer:
             tile_size=int(data["tile_size"]),
             halo=int(data["halo"]),
             safe_memory=bool(data.get("safe_memory", True)),
-            temporary_directory=data.get("temporary_directory"),
+            temporary_directory=_video_scratch_directory(data),
             container=str(data.get("container", "mp4")),
             video_codec=str(data.get("video_codec", "av1")),
             automatic_codec=bool(data.get("_automatic_codec", False)),

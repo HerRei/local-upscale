@@ -66,6 +66,12 @@ def test_sources_are_pinned_with_author_licence_and_digest() -> None:
     [
         # A photo upscaler or a fix model that lands later gets its kind's recipe.
         ("models", {"stage": "upscale", "content": ["photo"], "native_scale": 4}, "photo-upscale"),
+        ("models", {"stage": "upscale", "content": ["film"], "native_scale": 4}, "film-upscale"),
+        (
+            "models",
+            {"stage": "upscale", "content": ["old_video"], "native_scale": 4},
+            "old-video-upscale",
+        ),
         ("models", {"stage": "restore", "fixes": ["noise"], "native_scale": 1}, "noise"),
         # The step bundles of the editing catalog (WindowSeat) and the editing models.
         ("edit", {"kind": "step_model", "task": "dereflect", "family": "w"}, "reflections"),
@@ -163,6 +169,23 @@ def test_the_check_wants_the_prompt_of_an_edit_example(tmp_path) -> None:
     problems = "\n".join(_copy_with(tmp_path, change))
     assert "'flux2_klein_4b_q4_0': an edit example needs made.prompt" in problems
     assert "made.prompt_title" not in problems
+
+
+def test_the_check_validates_variant_after_pictures_and_settings(tmp_path: Path) -> None:
+    folder = tmp_path / "examples"
+    shutil.copytree(examples.EXAMPLES_DIR, folder)
+    manifest_path = folder / examples.MANIFEST_NAME
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    kandinsky = next(entry for entry in manifest if entry["id"] == "kandinsky_imagesr_2_q8")
+    assert "kandinsky-imagesr-2-q8-faithful-after.webp" in examples.entry_names(kandinsky)
+    assert "kandinsky-imagesr-2-q8-creative-after.webp" in examples.entry_names(kandinsky)
+
+    (folder / "kandinsky-imagesr-2-q8-creative-after.webp").unlink()
+    kandinsky["variants"][0]["settings"] += " (bad note)"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    problems = "\n".join(examples.check(folder))
+    assert "kandinsky-imagesr-2-q8-creative-after.webp is missing" in problems
+    assert "variant settings holds a bracket" in problems
 
 
 def _entry(model_id: str, before: str, **made) -> dict:
