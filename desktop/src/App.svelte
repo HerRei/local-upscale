@@ -5187,12 +5187,30 @@
   $: patchBModel = patchBPick
     ? snapshot.catalog.models.find((model) => model.model_id === patchBPick?.model_id)
     : undefined;
+  // A photo bundle (Kandinsky ImageSR) can be B for the size step too.
+  $: patchBBundle =
+    patchBPick && patchBPick.fix === 'upscale'
+      ? (snapshot.catalog.photo_models ?? []).find(
+          (model) => model.model_id === patchBPick?.model_id,
+        )
+      : undefined;
+  $: patchBName = patchBModel
+    ? displayName(patchBModel)
+    : patchBBundle
+      ? patchBBundle.name.split(' — ')[0]
+      : '';
   // The candidate ends with the plan slot it replaces, its download, or the patch being off.
   $: if (
     patchBPick &&
     (!patchAvailable ||
-      !snapshot.catalog.models.some(
-        (model) => model.model_id === patchBPick?.model_id && model.installed,
+      !(
+        snapshot.catalog.models.some(
+          (model) => model.model_id === patchBPick?.model_id && model.installed,
+        ) ||
+        (patchBPick.fix === 'upscale' &&
+          (snapshot.catalog.photo_models ?? []).some(
+            (model) => model.model_id === patchBPick?.model_id && model.installed,
+          ))
       ) ||
       ($planState.status !== 'loading' && !patchSlotStage(patchBPick.fix)))
   ) {
@@ -5236,7 +5254,7 @@
       })()
     : '';
   $: patchCompare =
-    patchBPick && patchBModel
+    patchBPick && (patchBModel || patchBBundle)
       ? {
           kind: 'model' as const,
           label:
@@ -5245,8 +5263,10 @@
               : `${FIX_LABELS[patchBPick.fix as FixKind]} model`,
           aName: patchSlotStage(patchBPick.fix)?.model
             ? displayName(patchSlotStage(patchBPick.fix)!.model!)
-            : 'Current',
-          bName: displayName(patchBModel),
+            : patchSlotStage(patchBPick.fix)?.photoModel
+              ? patchSlotStage(patchBPick.fix)!.photoModel!.name.split(' — ')[0]
+              : 'Current',
+          bName: patchBName,
           fix: patchBPick.fix,
           modelId: patchBPick.model_id,
         }
@@ -5509,7 +5529,7 @@
   }
 
   /** The library's `Try on this photo`: the candidate for the slot the library was opened for. */
-  async function tryOnPhoto(model: CatalogModel, fix: string): Promise<void> {
+  async function tryOnPhoto(model: { model_id: string }, fix: string): Promise<void> {
     if (!patchMedia || !patchAvailable) return;
     suggestionPick = null;
     patchBPick = { slot: 'b', fix, model_id: model.model_id };
@@ -5552,8 +5572,13 @@
   function useCandidate(): void {
     const pick = patchBPick;
     const model = patchBModel;
+    const bundle = patchBBundle;
     patchBPick = null;
     void focusShowSquare();
+    if (pick?.fix === 'upscale' && bundle) {
+      usePhotoModelForJob(bundle);
+      return;
+    }
     if (!pick || !model) return;
     if (pick.fix === 'upscale') useModelForJob(model);
     else rememberFixModel(model, pick.fix as Exclude<FixKind, 'faces'>);

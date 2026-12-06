@@ -156,7 +156,7 @@
   export let close: () => void;
   export let useForJob: (model: CatalogModel) => void;
   /** The preview patch's two-model comparison; null hides the button (setting Off, no engine). */
-  export let tryOnPhoto: ((model: CatalogModel, fix: string) => void) | null = null;
+  export let tryOnPhoto: ((model: { model_id: string }, fix: string) => void) | null = null;
   export let tryOnLabel = 'Try on this photo';
   export let tryOnPhotoOpen = true;
   export let useVideoForJob: (model: CatalogVideoModel) => void = () => {};
@@ -800,9 +800,7 @@
   $: classicForVideo = group === 'job' && context.task === 'video';
   /** A classic model's time for the job its list is for, with the job. */
   $: timeOf = (model: CatalogModel) => {
-    const videoFrameRef = classicForVideo
-      ? (jobPhoto ?? { width: 1920, height: 1080 })
-      : undefined;
+    const videoFrameRef = classicForVideo ? (jobPhoto ?? { width: 1920, height: 1080 }) : undefined;
     const reference = referenceFor(
       model,
       classicForVideo ? videoFrameRef : group === 'job' ? jobPhoto : undefined,
@@ -910,9 +908,7 @@
     if (model.model_id === '__custom__' || editFit(model) === 'too_heavy') return undefined;
     const unitName = editHardwareLabel(snapshot.capabilities, editGpu, model);
     const run =
-      model.kind === 'speed_addon'
-        ? addonRun(model)
-        : runOf(editRuns, model.model_id, speedMode);
+      model.kind === 'speed_addon' ? addonRun(model) : runOf(editRuns, model.model_id, speedMode);
     if (run) {
       const without = editRuns.find(
         (candidate) =>
@@ -1411,10 +1407,9 @@
             {@const unavailMap = bundle ? photoUnavailable : videoUnavailable}
             {@const isSelected = Boolean(
               selectedVideo &&
-                family.members.some((model) => model.model_id === selectedVideo?.model_id),
+              family.members.some((model) => model.model_id === selectedVideo?.model_id),
             )}
-            {@const activeMember =
-              isSelected && selectedVideo ? selectedVideo : rep}
+            {@const activeMember = isSelected && selectedVideo ? selectedVideo : rep}
             {@const isChosen = bundle
               ? family.members.some((model) => model.model_id === chosenPhotoId)
               : context.task === 'video' &&
@@ -1464,9 +1459,8 @@
                 <div class="pills">
                   <span class="pill labs">Labs</span><span class="pill"
                     >{bundle ? photoModelLicences(rep) : rep.license_name}</span
-                  >{#if isChosen}<span class="pill quick">Chosen</span>{/if}{#if unavailableTag}<span
-                      class="pill bad">{unavailableTag}</span
-                    >{/if}
+                  >{#if isChosen}<span class="pill quick">Chosen</span
+                    >{/if}{#if unavailableTag}<span class="pill bad">{unavailableTag}</span>{/if}
                 </div>
               </div>
               {@render timeCellView(bundleOrVideoEstimate(activeMember)?.cell)}
@@ -1676,7 +1670,8 @@
           {/each}
         {:else if group === 'edit'}
           {#each editFamilies as family (family.id)}
-            {@const visible = family.fitting.length > 0 || (showHeavyEdit && family.heavy.length > 0)}
+            {@const visible =
+              family.fitting.length > 0 || (showHeavyEdit && family.heavy.length > 0)}
             {@const rep = familyRepresentative(family)}
             {#if visible && rep}
               {@const pool = family.fitting.length > 0 ? family.fitting : family.heavy}
@@ -1685,8 +1680,8 @@
               )}
               {@const isSelected = Boolean(
                 selectedEdit &&
-                  selectedEdit.model_id !== '__custom__' &&
-                  selectedEdit.family === family.id,
+                selectedEdit.model_id !== '__custom__' &&
+                selectedEdit.family === family.id,
               )}
               {@const activeEdit =
                 isSelected && selectedEdit && selectedEdit.model_id !== '__custom__'
@@ -1924,7 +1919,7 @@
             )}
             {@const isReflSelected = Boolean(
               selectedEdit &&
-                reflectionShown.some((model) => model.model_id === selectedEdit?.model_id),
+              reflectionShown.some((model) => model.model_id === selectedEdit?.model_id),
             )}
             {@const repRefl =
               (isReflSelected && selectedEdit ? selectedEdit : undefined) ??
@@ -2409,6 +2404,22 @@
                   disabled={busy || Boolean(photoUnavailable[selectedVideo.model_id])}
                   on:click={() => usePhotoForJob(selectedVideo)}>Use for this job</button
                 >
+                {#if tryOnPhoto && tryOnFix === 'upscale'}
+                  {@const bundleTryTitle = !tryOnPhotoOpen
+                    ? 'Open a photo first.'
+                    : !selectedVideo.installed
+                      ? 'Download the model first.'
+                      : undefined}
+                  <button
+                    class="button"
+                    type="button"
+                    disabled={busy ||
+                      Boolean(bundleTryTitle) ||
+                      Boolean(photoUnavailable[selectedVideo.model_id])}
+                    title={bundleTryTitle}
+                    on:click={() => tryOnPhoto?.(selectedVideo, tryOnFix)}>{tryOnLabel}</button
+                  >
+                {/if}
               {/if}
             {:else if context.slot === 'primary' && context.task === 'video' && !restoring}
               <button
@@ -2594,8 +2605,7 @@
               strong reflections only partly.
             {:else if isAddon}
               Lets {editFamilyLabel(selectedEdit.family)} finish an edit in {selectedEdit.default_steps}
-              steps in place of 40 when Lightning is on. One file serves every size of
-              the model.
+              steps in place of 40 when Lightning is on. One file serves every size of the model.
             {:else if isCustomEdit}
               {editFamilySummary(selectedEdit.family)}. Local files stay where they are, and the
               memory check uses their real sizes.
@@ -2695,7 +2705,9 @@
                       on:click={() => void cancelDownload(familyAddon.model_id)}>Cancel</button
                     >
                   {:else}
-                    <span class="addon-toggle-note">Downloads automatically on first Lightning edit</span>
+                    <span class="addon-toggle-note"
+                      >Downloads automatically on first Lightning edit</span
+                    >
                     <button
                       type="button"
                       class="button compact"

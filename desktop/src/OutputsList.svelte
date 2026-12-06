@@ -194,7 +194,7 @@
       {/if}
     {/each}
   </div>
-  <div class="media-actions compare-bar">
+  <div class="media-actions compare-bar" class:comparing={picks.length >= 2 && !compareActive}>
     {#if picks.length >= 2 && !compareActive}<button class="button" on:click={openCompare}
         >Compare these {picks.length}</button
       >{/if}<button class="button" on:click={clearOutputs}>Clear</button>
@@ -293,11 +293,18 @@
     opacity: 0.45;
     cursor: default;
   }
-  .compare-bar {
-    flex-wrap: wrap;
+  /* With Compare offered it takes the free width and Clear only its own; the count line spans
+     both columns. Labels stay on one line. */
+  .compare-bar.comparing {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .compare-bar .button {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .compare-bar span {
-    flex-basis: 100%;
+    grid-column: 1 / -1;
     color: var(--secondary);
     font-size: calc(12px * var(--ui-scale));
   }

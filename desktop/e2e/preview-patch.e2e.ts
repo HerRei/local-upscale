@@ -1287,6 +1287,28 @@ const kandinskyPatch = {
 };
 
 test.describe('preview patch, Kandinsky ImageSR', () => {
+  test('Try on this photo puts Kandinsky ImageSR in the square as B', async ({ page }) => {
+    await openApp(page, {
+      ...kandinskyPatch,
+      installed: [...kandinskyPatch.installed, QUICK],
+      settings: { ...kandinskyPatch.settings, selected_model_id: QUICK },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Choose others…' }).click();
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library
+      .getByRole('button', { name: /^Kandinsky ImageSR/ })
+      .first()
+      .click();
+    await library.getByRole('button', { name: 'Try on this photo' }).click();
+    await expect(library).toHaveCount(0);
+    await expect
+      .poll(async () => (await requests(page, 'b')).at(-1)?.replace)
+      .toEqual({ slot: 'b', fix: 'upscale', model_id: KANDINSKY });
+    const sides = patchBar(page).getByRole('group', { name: 'Compare models' }).getByRole('button');
+    await expect(sides.nth(1)).toHaveText(/^B\s*Kandinsky ImageSR/);
+  });
+
   test('an untimed model waits for Update preview, then runs and shows a picture', async ({
     page,
   }) => {
