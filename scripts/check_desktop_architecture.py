@@ -16,6 +16,8 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+APP_LICENCE = "AGPL-3.0-only"
+APP_LICENCE_FILES = ("LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md")
 
 RELEASE_PACKAGE_GATES = {
     "installed package smoke": "smoke_tauri_installer.py",
@@ -241,6 +243,30 @@ def hosted_runner_violations(root: Path) -> list[str]:
     ]
 
 
+def licence_violations(
+    cargo_package: dict, python_project: dict, npm_package: dict, tauri_bundle: dict
+) -> list[str]:
+    """The app's own licence, named the same way in every manifest (LICENSE-EXCEPTIONS
+    holds its section 7 terms; mobile/ and integrations/ have their own MIT files)."""
+
+    violations = [
+        f"the {name} manifest must name the app licence {APP_LICENCE}"
+        for name, metadata in (
+            ("Cargo", cargo_package),
+            ("Python", python_project),
+            ("npm", npm_package),
+            ("Tauri bundle", tauri_bundle),
+        )
+        if metadata.get("license") != APP_LICENCE
+    ]
+    missing = [
+        name for name in APP_LICENCE_FILES if name not in python_project.get("license-files", [])
+    ]
+    if missing:
+        violations.append("the Python package must carry " + ", ".join(missing))
+    return violations
+
+
 def collect_violations(root: Path = ROOT) -> list[str]:
     """Validate the complete checked-in migration boundary."""
 
@@ -266,8 +292,9 @@ def collect_violations(root: Path = ROOT) -> list[str]:
         }
         if len(versions) != 1:
             violations.append("Python, npm, Cargo, and Tauri versions must remain synchronized")
-        if cargo_package.get("license") != "MIT":
-            violations.append("the Rust application control plane must remain MIT licensed")
+        violations.extend(
+            licence_violations(cargo_package, python_project, package, tauri.get("bundle") or {})
+        )
 
     if package.get("private") is not True:
         violations.append("the desktop npm package must remain private and unpublished")

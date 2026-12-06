@@ -1,0 +1,68 @@
+"""LocalSR's own licence from 0.7.0 on: the GNU AGPL v3 text, its section 7 terms in
+LICENSE-EXCEPTIONS, the package metadata that names it, and the files that ship it.
+`mobile/` and `integrations/` stay MIT."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SPDX = "AGPL-3.0-only"
+# https://www.gnu.org/licenses/agpl-3.0.txt, downloaded 2026-12-06 and kept byte for byte.
+AGPL_SHA256 = "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0"
+COPYRIGHT = "Copyright (c) 2026 Hermes Reisner and LocalSR contributors"
+
+
+def test_licence_is_the_unmodified_gnu_agpl_text() -> None:
+    text = (ROOT / "LICENSE").read_bytes()
+    assert hashlib.sha256(text).hexdigest() == AGPL_SHA256
+    assert text.startswith(b"                    GNU AFFERO GENERAL PUBLIC LICENSE\n")
+
+
+def test_package_metadata_names_the_same_licence() -> None:
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    cargo = tomllib.loads((ROOT / "desktop/src-tauri/Cargo.toml").read_text(encoding="utf-8"))
+    npm = json.loads((ROOT / "desktop/package.json").read_text(encoding="utf-8"))
+    lock = json.loads((ROOT / "desktop/package-lock.json").read_text(encoding="utf-8"))
+    tauri = json.loads((ROOT / "desktop/src-tauri/tauri.conf.json").read_text(encoding="utf-8"))
+
+    assert pyproject["license"] == SPDX
+    assert cargo["package"]["license"] == SPDX
+    assert npm["license"] == SPDX
+    assert lock["packages"][""]["license"] == SPDX
+    assert tauri["bundle"]["license"] == SPDX
+    assert {"LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md"} <= set(
+        pyproject["license-files"]
+    )
+
+
+def test_mobile_app_and_plugins_keep_their_mit_licence() -> None:
+    for folder in ("mobile", "integrations"):
+        text = (ROOT / folder / "LICENSE").read_text(encoding="utf-8")
+        assert text.startswith(f"MIT License\n\n{COPYRIGHT}\n"), folder
+        assert "WITHOUT WARRANTY OF ANY KIND" in text
+
+
+def test_exceptions_state_the_section_7_terms() -> None:
+    text = " ".join((ROOT / "LICENSE-EXCEPTIONS").read_text(encoding="utf-8").split())
+
+    assert COPYRIGHT.replace("(c)", "(C)") in text
+    assert "GNU Affero General Public License, version 3 only" in text
+    # The one additional permission: GPU and accelerator runtimes of exactly these vendors.
+    permission = text.split("Additional permission under section 7", 1)[1].split("No other")[0]
+    vendors = set(re.findall(r"\b(NVIDIA|Intel|Microsoft|AMD|Apple|Qualcomm|Google)\b", permission))
+    assert vendors == {"NVIDIA", "Intel", "Microsoft", "AMD"}
+    for runtime in ("CUDA", "cuDNN", "MKL", "oneAPI", "DirectML", "ROCm", "HIP", "OpenVINO"):
+        assert runtime in permission
+    assert "not part of the Corresponding Source" in permission
+    # No permission for third-party store copies.
+    assert "App Store" in text and "Microsoft Store" in text
+    for term in ("Section 7(b):", "Section 7(c):", "Section 7(e):"):
+        assert term in text
+    # Copies published under MIT stay MIT.
+    assert "0.6.4" in text and "MIT licence" in text
+    assert "mobile/" in text and "integrations/" in text

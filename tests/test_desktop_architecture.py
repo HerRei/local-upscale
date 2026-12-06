@@ -20,6 +20,19 @@ def test_repository_preserves_the_additive_desktop_boundary() -> None:
     assert architecture.collect_violations(ROOT) == []
 
 
+def test_package_metadata_must_name_the_app_licence() -> None:
+    agpl = {"license": "AGPL-3.0-only"}
+    files = {"license-files": ["LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md"]}
+    assert architecture.licence_violations(agpl, agpl | files, agpl, agpl) == []
+
+    violations = architecture.licence_violations(
+        {"license": "MIT"}, {"license": "AGPL-3.0-only", "license-files": ["LICENSE"]}, {}, agpl
+    )
+    assert any("Cargo" in violation for violation in violations)
+    assert any("npm" in violation for violation in violations)
+    assert any("LICENSE-EXCEPTIONS" in violation for violation in violations)
+
+
 def test_rejects_native_authority_inside_the_webview() -> None:
     violations = architecture.webview_authority_violations(
         {
