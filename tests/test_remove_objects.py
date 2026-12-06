@@ -523,6 +523,42 @@ def test_a_classic_job_removes_the_object_and_keeps_the_rest(tmp_path, monkeypat
     assert not red[painted].any()
 
 
+def test_a_job_shows_each_object_as_a_square_and_the_picture_is_unchanged(tmp_path, monkeypatch):
+    from localsr.worker.job_progress import ImageJobProgress
+
+    picture, mask = _scene()
+    stage = {"params": {"remove_method": "classic"}}
+    with monkeypatch.context() as before:
+        before.setattr(ImageJobProgress, "region", lambda *_a, **_k: None)
+        (tmp_path / "old").mkdir()
+        old_out, old_messages = _job(
+            tmp_path / "old", monkeypatch, picture, mask, stage, preview_enabled=True
+        )
+    out, messages = _job(tmp_path, monkeypatch, picture, mask, stage, preview_enabled=True)
+    assert out.read_bytes() == old_out.read_bytes()
+    assert not [m for m in old_messages if m["data"].get("regions")]
+    tiles = [m["data"] for m in messages if m["type"] == "tile_update"]
+    assert [t["phase"] for t in tiles] == ["started", "completed"]
+    started, done = tiles
+    assert (started["output_x"], started["output_y"]) == (done["output_x"], done["output_y"])
+    assert (started["output_width"], started["output_height"]) == (
+        done["output_width"],
+        done["output_height"],
+    )
+    assert all(
+        t["regions"] is True and (t["image_width"], t["image_height"]) == (160, 120) for t in tiles
+    )
+    # The object lies inside the box the fill covers.
+    assert started["output_x"] <= 57 and started["output_x"] + started["output_width"] >= 98
+    assert started["output_y"] <= 37 and started["output_y"] + started["output_height"] >= 73
+    frames = [
+        m["data"]
+        for m in messages
+        if m["type"] == "live_preview_frame" and m["data"].get("regions")
+    ]
+    assert len(frames) == 1 and frames[0]["jpeg_base64"]
+
+
 def test_a_gan_job_without_the_model_fails_with_the_reason(tmp_path, monkeypatch):
     from localsr.core.pipeline import PipelineStageError
 
@@ -653,3 +689,39 @@ def test_auto_does_not_open_generative_for_thin_paint(tmp_path, monkeypatch):
         {"model_id": "bundle", "model_path": str(tmp_path / "bundle")},
     )
     assert not [m for m in messages if m["type"] == "job_failed"], messages
+
+
+# ----- the squares the viewer shows ----------------------------------------------------------
+
+
+def test_each_object_is_a_square_painted_once_its_fill_is_pasted():
+    picture = _picture(1000, 1000)
+    mask = _mask(1000, 1000, (100, 100, 110, 300), (500, 500, 800, 800))
+    fills = {"classic": _constant_fill(0.3), "gan": _constant_fill(0.7)}
+    plain = remove_objects.remove_objects(picture, mask, method="auto", fills=fills)
+    seen = []
+
+    def region(phase, box, pixels, done, total):
+        seen.append((phase, box, None if pixels is None else pixels().copy(), done, total))
+
+    shown = remove_objects.remove_objects(
+        picture, mask, method="auto", fills=fills, on_region=region
+    )
+    np.testing.assert_array_equal(shown.picture, plain.picture)
+    groups = remove_objects.plan_objects(mask, method="auto", available=("classic", "gan"))
+    assert [(phase, box, done, total) for phase, box, _p, done, total in seen] == [
+        item
+        for number, group in enumerate(groups)
+        for item in (
+            ("started", group.paste_box, number, 2),
+            ("completed", group.paste_box, number + 1, 2),
+        )
+    ]
+    for phase, (left, top, right, bottom), pixels, _done, _total in seen:
+        if phase == "completed":
+            # What is shown is the result's own pixels there; nothing is read after it changes.
+            assert pixels.shape == (bottom - top, right - left, 3)
+    # Objects do not overlap here, so each box holds the final picture.
+    for phase, (left, top, right, bottom), pixels, _done, _total in seen:
+        if phase == "completed":
+            np.testing.assert_array_equal(pixels, shown.picture[top:bottom, left:right])

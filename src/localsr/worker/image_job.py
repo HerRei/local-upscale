@@ -971,6 +971,7 @@ def _run_remove_stage(
             variations=variations,
             check_cancelled=runner._check_cancelled,
             report=report,
+            on_region=_region_reporter(progress, width, height),
         )
     runner._log(
         f"Removed objects with {result.method} in {result.windows} windows "
