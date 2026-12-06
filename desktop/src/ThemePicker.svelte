@@ -37,7 +37,7 @@
     const nextIndex =
       ((current < 0 ? 0 : current) + step + APPEARANCES.length) % APPEARANCES.length;
     choose(APPEARANCES[nextIndex].id);
-    tileButtons[nextIndex]?.focus();
+    tileButtons[nextIndex]?.focus({ focusVisible: true } as FocusOptions);
   }
 </script>
 

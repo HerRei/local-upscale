@@ -957,6 +957,7 @@ describe('Edit task', () => {
     await user.click(heavy);
     expect(within(dialog).getByText('48 GB memory')).toBeTruthy();
     await user.click(within(dialog).getByRole('button', { name: 'Remove from this computer' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Remove' }));
     expect(api.removeModel).toHaveBeenCalledWith('qwen_edit_2511_q8_0');
   });
 
@@ -4363,6 +4364,27 @@ describe('LocalSR desktop interface', () => {
         );
       });
 
+      it('gives the real block reason on the batch button when editing is unavailable and a video is listed', async () => {
+        const snapshot = batch([image('photo', true), video('clip'), image('other')]);
+        snapshot.capabilities.devices = snapshot.capabilities.devices.filter(
+          (device) => device.id === 'cpu',
+        );
+        snapshot.settings.device_id = 'cpu';
+        const user = await mountWith(snapshot);
+        await typeInstruction(user);
+        const [one, all] = startButtons();
+        expect([one.textContent?.trim(), all.textContent?.trim()]).toEqual([
+          'Only this one',
+          'Edit all 2',
+        ]);
+        for (const button of [one, all]) {
+          expect(button.disabled).toBe(true);
+          expect(button.getAttribute('title')).toBe(
+            'Editing needs Apple Silicon or a CUDA/ROCm GPU; none was detected.',
+          );
+        }
+      });
+
       it('puts the count on the cost line for a batch, and not after Only this one', async () => {
         api.estimateEdit.mockImplementation(
           async (input: StartEditInput) => 140 * (input.media_ids?.length ?? 1),
@@ -5196,6 +5218,51 @@ describe('LocalSR desktop interface', () => {
     expect(api.startJobs).toHaveBeenCalledWith(
       expect.objectContaining({ media_ids: ['a'], launch_ids: ['L1'] }),
     );
+  });
+
+  it('selects an already-listed file opened from outside while a job runs without showing an error modal', async () => {
+    const current = readySnapshot([image('first', true), image('second')]);
+    current.settings.task = 'upscale';
+    current.runtime.active_job_id = 'job-1';
+    current.jobs = [
+      {
+        id: 'job-1',
+        media_id: 'first',
+        media_name: 'first.png',
+        media_kind: 'image',
+        status: 'running',
+        progress: 25,
+        output_path: '',
+        error: '',
+        created_at: 1,
+      },
+    ];
+    api.bootstrap.mockResolvedValue(structuredClone(current));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    api.addMedia.mockImplementation(async () => ['second']);
+    api.selectMedia.mockImplementation(async (id: string) => {
+      current.media.forEach((item) => (item.selected = item.id === id));
+    });
+    api.saveSettings.mockRejectedValue(
+      new Error('Finish or cancel the current queue before changing settings.'),
+    );
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        {
+          files: ['/tmp/second.png'],
+          preset: null,
+          recipe: null,
+          auto_start: false,
+        },
+      ])
+      .mockResolvedValueOnce([]);
+
+    render(App);
+
+    await waitFor(() => expect(api.takeLaunchIntents).toHaveBeenCalledTimes(2));
+    expect(api.selectMedia).toHaveBeenCalledWith('second');
+    expect(api.saveSettings).not.toHaveBeenCalled();
+    expect(screen.queryByText('Could not open requested media')).toBeNull();
   });
 
   it('a launch whose files could not be added starts nothing, not what is selected', async () => {
@@ -17965,6 +18032,21 @@ describe('Dust & scratches', () => {
     expect(one.disabled).toBe(true);
     expect(one.title).toBe('Nothing to run. Paint over the marks first, or pick another fix.');
     expect(value()!.title).toBe('Paint over the marks on this photo. 1 of 3 photos has marks.');
+  });
+
+  it('disables the batch button when no photo has marks for the ticked step, even if another step was painted', async () => {
+    const snapshot = same(ticked(scratchedSnapshot([0, 0])));
+    snapshot.media[1] = { ...snapshot.media[1], remove_marks: 1, remove_rev: 1 };
+    await mountWith(snapshot);
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>('.status-actions .start')];
+    expect(buttons.map((button) => button.textContent?.trim())).toEqual([
+      'Only this one',
+      'Restore all 0',
+    ]);
+    for (const button of buttons) {
+      expect(button.disabled).toBe(true);
+      expect(button.title).toBe('Nothing to run. Paint over the marks first, or pick another fix.');
+    }
   });
 
   it('while a job runs the value is disabled with its title', async () => {

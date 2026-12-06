@@ -16,7 +16,9 @@ export function modal(node: HTMLElement, close?: () => void) {
   let onEscape = close;
   const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   open.push(node);
-  (node.querySelector<HTMLElement>('[data-autofocus]') ?? node).focus();
+  const initial = node.querySelector<HTMLElement>('[data-autofocus]');
+  if (initial) initial.focus({ focusVisible: true } as FocusOptions);
+  else node.focus();
 
   function onKeydown(event: KeyboardEvent): void {
     if (open[open.length - 1] !== node) return;
@@ -32,7 +34,7 @@ export function modal(node: HTMLElement, close?: () => void) {
     if (!items.length) return node.focus();
     const at = items.indexOf(document.activeElement as HTMLElement);
     const next = event.shiftKey ? (at <= 0 ? items.length - 1 : at - 1) : (at + 1) % items.length;
-    items[next].focus();
+    items[next].focus({ focusVisible: true } as FocusOptions);
   }
   document.addEventListener('keydown', onKeydown);
 

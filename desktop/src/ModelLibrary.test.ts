@@ -2025,3 +2025,41 @@ describe('Strict faithful and Legacy sections', () => {
     expect(within(row).getByText('2× native')).toBeTruthy();
   });
 });
+
+describe('Model removal confirmation', () => {
+  it('confirms before removing a model, warns when a preset uses it, cancels on Escape without closing, and removes on confirm', async () => {
+    const user = userEvent.setup();
+    const remove = vi.fn(async (_model: { model_id: string }) => {});
+    const close = vi.fn();
+    const { snapshot } = renderLibrary(
+      (value) => {
+        for (const model of value.catalog.models) {
+          model.installed = true;
+        }
+      },
+      { slot: 'primary', task: 'upscale', quality: 'quick', content: 'photo' },
+      { remove, close },
+    );
+
+    const detail = screen.getByLabelText('Model details');
+    const trigger = within(detail).getByRole('button', { name: 'Remove from this computer' });
+    await user.click(trigger);
+
+    expect(remove).not.toHaveBeenCalled();
+    expect(within(detail).getByText(/Best uses this model\./)).toBeTruthy();
+    const cancel = within(detail).getByRole('button', { name: 'Cancel' });
+    expect(document.activeElement).toBe(cancel);
+
+    await user.keyboard('{Escape}');
+    expect(close).not.toHaveBeenCalled();
+    expect(within(detail).queryByRole('button', { name: 'Cancel' })).toBeNull();
+    expect(within(detail).getByRole('button', { name: 'Remove from this computer' })).toBeTruthy();
+
+    await user.click(within(detail).getByRole('button', { name: 'Remove from this computer' }));
+    await user.click(within(detail).getByRole('button', { name: 'Remove' }));
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(
+      snapshot.catalog.models.some((m) => m.model_id === remove.mock.calls[0][0].model_id),
+    ).toBe(true);
+  });
+});

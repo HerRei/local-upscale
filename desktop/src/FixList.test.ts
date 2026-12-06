@@ -675,4 +675,12 @@ describe('FixList', () => {
       });
     });
   });
+
+  it('clips select option overflow and anchors visually-hidden badges inside inspector rows', async () => {
+    const { readFileSync } = await import('node:fs');
+    const css = readFileSync('src/styles.css', 'utf8');
+    expect(css).toMatch(/\nselect \{[^}]*overflow:\s*hidden;/);
+    expect(css).toMatch(/\.tray-select \{[^}]*padding:\s*0 24px 0 7px;/);
+    expect(css).toMatch(/\.fix-value-text \{[^}]*position:\s*relative;/);
+  });
 });

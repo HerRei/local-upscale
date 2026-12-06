@@ -1194,8 +1194,14 @@
     !hasVideoOnlyWork &&
     activeStepStages(settings, usingTemporalVideo, undefined, []).length === 0 &&
     activeStepStages(settings, usingTemporalVideo).length > 0;
-  const photoRuns = (media: MediaItem, paintOnly: boolean): boolean =>
-    !paintOnly || paintedSteps(media).length > 0;
+  const photoRuns = (
+    media: MediaItem,
+    paintOnly: boolean,
+    currentSettings: Pick<UiSettings, 'task' | 'step_stages'>,
+    temporalVideo: boolean,
+  ): boolean =>
+    !paintOnly ||
+    activeStepStages(currentSettings, temporalVideo, undefined, paintedSteps(media)).length > 0;
   $: hasNothingToRun = noRestoreModel && !hasVideoOnlyWork && !hasStepWork;
   // A painted photo elsewhere in the queue can still run when the open one has nothing.
   $: queueHasNothingToRun = hasNothingToRun && !(paintOnlyWork && runnableMedia.length > 0);
@@ -1285,7 +1291,9 @@
   $: taskMedia = settings.task
     ? snapshot.media.filter((media) => (settings.task === 'video') === (media.kind === 'video'))
     : [];
-  $: runnableMedia = taskMedia.filter((media) => photoRuns(media, paintOnlyWork));
+  $: runnableMedia = taskMedia.filter((media) =>
+    photoRuns(media, paintOnlyWork, settings, usingTemporalVideo),
+  );
   $: queueableMedia = runnableMedia.filter((media) => !inflightMediaIds.has(media.id));
   // While a queue runs only new input can be added: a picture with any job in this run
   // (waiting, running, finished, failed or cancelled) is not offered again.
@@ -1332,7 +1340,7 @@
         : queueableMedia
       : selectedMedia &&
           mediaMatchesTask &&
-          photoRuns(selectedMedia, paintOnlyWork) &&
+          photoRuns(selectedMedia, paintOnlyWork, settings, usingTemporalVideo) &&
           !(snapshot.runtime.active_job_id ? runMedia : inflightMediaIds).has(selectedMedia.id)
         ? [selectedMedia]
         : [];
@@ -1362,7 +1370,7 @@
   $: selectedOnly =
     selectedMedia &&
     mediaMatchesTask &&
-    photoRuns(selectedMedia, paintOnlyWork) &&
+    photoRuns(selectedMedia, paintOnlyWork, settings, usingTemporalVideo) &&
     !inflightMediaIds.has(selectedMedia.id)
       ? [selectedMedia]
       : [];
@@ -2161,7 +2169,9 @@
               : mismatchNote ||
                 (queueableMedia.length === 0 && runnableMedia.length > 0
                   ? `All ${runnableMedia.length} compatible item${runnableMedia.length === 1 ? ' is' : 's are'} already running or queued.`
-                  : incompatibleNote);
+                  : canStart || canPrepare
+                    ? incompatibleNote
+                    : '');
   $: oneUnready = selectedOnly.find((media) => media.probe_status !== 'ready');
   $: allUnready = queueableMedia.find((media) => media.probe_status !== 'ready');
   $: oneTitle =
@@ -2184,10 +2194,14 @@
           ? preparingNote(allUnready)
           : queueHasNothingToRun
             ? nothingToRunReason
-            : incompatibleNote ||
-              (settings.task === 'edit' && (canStartAll || canPrepareAll)
-                ? `Edits ${queueableMedia.length} photos one after another, each with this instruction and seed ${settings.edit_seed}.`
-                : '');
+            : canStartAll || canPrepareAll
+              ? incompatibleNote ||
+                (settings.task === 'edit'
+                  ? `Edits ${queueableMedia.length} photos one after another, each with this instruction and seed ${settings.edit_seed}.`
+                  : '')
+              : queueableMedia.length === 0 && runnableMedia.length > 0
+                ? `All ${runnableMedia.length} compatible item${runnableMedia.length === 1 ? ' is' : 's are'} already running or queued.`
+                : '';
   // What the primary button says it does to all: "Upscale all 52", "Start all 5 videos".
   $: allPhrase = `${
     startVerb === 'start video' ? 'start' : startVerb
@@ -2195,7 +2209,7 @@
   $: lockReason = cancelling
     ? 'Stopping your queue… Controls unlock when processing has stopped and temporary output is removed.'
     : 'Finish or cancel the run to change settings.';
-  $: startBlockReason = snapshot.runtime.active_job_id
+  $: headBlockReason = snapshot.runtime.active_job_id
     ? 'Wait for the current job to finish.'
     : movingModels
       ? 'Wait for models to finish moving.'
@@ -2209,19 +2223,33 @@
               ? 'The processing engine is not ready yet.'
               : !settings.task
                 ? 'Choose a task before starting.'
-                : !queueSelection.length
-                  ? 'Select a compatible item before starting.'
-                  : unreadyMedia
-                    ? scopeHint
-                    : hasNothingToRun
-                      ? nothingToRunReason
-                      : editBlockReason ||
-                        videoFormatBlockReason ||
-                        (settings.task === 'edit' && !editInstructionReady
-                          ? 'Write what to change first.'
-                          : !modelReady || !fixesReady || !interpolationReady || !stepsReady
-                            ? 'Choose or download the required models before starting.'
-                            : 'The current settings are not ready to start.');
+                : '';
+  $: tailBlockReason =
+    editBlockReason ||
+    videoFormatBlockReason ||
+    (settings.task === 'edit' && !editInstructionReady
+      ? 'Write what to change first.'
+      : !modelReady || !fixesReady || !interpolationReady || !stepsReady
+        ? 'Choose or download the required models before starting.'
+        : 'The current settings are not ready to start.');
+  $: startBlockReason =
+    headBlockReason ||
+    (!queueSelection.length
+      ? 'Select a compatible item before starting.'
+      : unreadyMedia
+        ? scopeHint
+        : hasNothingToRun
+          ? nothingToRunReason
+          : tailBlockReason);
+  $: allBlockReason =
+    headBlockReason ||
+    (!queueableMedia.length
+      ? 'Select a compatible item before starting.'
+      : allUnready
+        ? preparingNote(allUnready)
+        : queueHasNothingToRun
+          ? nothingToRunReason
+          : tailBlockReason);
 
   let themeForRefresh: (
     settings: Pick<
@@ -6791,7 +6819,7 @@
     const target = updatableRecipe;
     if (!target) return;
     const recipe = buildRecipe(target.id, target.name);
-    if (!recipe) return;
+    if (!recipe || (target.task === 'video') !== (recipe.task === 'video')) return;
     try {
       await api.saveRecipe(recipe);
     } catch (error) {
@@ -6982,7 +7010,7 @@
               } catch {
                 // The photos were added; the list shows them.
               }
-              ensureTaskMatchesSelection();
+              if (!settingsLocked) ensureTaskMatchesSelection();
             } else {
               showModal(
                 'No photos were added',
@@ -7023,22 +7051,24 @@
     // Native/file-manager launches must reconcile persisted task state even
     // when the caller did not provide a preset. Otherwise a newly opened
     // photo could leave the disabled Video card selected (and vice versa).
-    ensureTaskMatchesSelection();
-    await tick();
-    if (intent.preset) applyPreset(intent.preset);
-    if (intent.recipe) {
-      const requested = snapshot.recipes.find(
-        (recipe) => recipe.name.toLocaleLowerCase() === intent.recipe?.toLocaleLowerCase(),
-      );
-      if (!requested) {
-        showModal('Recipe not found', `No saved recipe named “${intent.recipe}” exists.`);
-        // A request file's own start is dropped; other requests keep theirs.
-        if (!intent.launch_id) continueWithoutAutoStart();
-        return;
+    if (!settingsLocked || intent.preset || intent.recipe) {
+      ensureTaskMatchesSelection();
+      await tick();
+      if (intent.preset) applyPreset(intent.preset);
+      if (intent.recipe) {
+        const requested = snapshot.recipes.find(
+          (recipe) => recipe.name.toLocaleLowerCase() === intent.recipe?.toLocaleLowerCase(),
+        );
+        if (!requested) {
+          showModal('Recipe not found', `No saved recipe named “${intent.recipe}” exists.`);
+          // A request file's own start is dropped; other requests keep theirs.
+          if (!intent.launch_id) continueWithoutAutoStart();
+          return;
+        }
+        applyRecipe(requested);
       }
-      applyRecipe(requested);
+      await api.saveSettings(snapshot.settings);
     }
-    await api.saveSettings(snapshot.settings);
 
     if (!intent.auto_start) return;
     // A request whose files could not be added starts nothing, never what is selected now.
@@ -7060,7 +7090,7 @@
       );
       return;
     }
-    if (candidates.length > 1) {
+    if (candidates.length > 1 && !settingsLocked) {
       updateSettings({ batch_mode: true });
       await tick();
       await api.saveSettings(snapshot.settings);
@@ -8495,7 +8525,7 @@
             class:primary={!offerEditRest}
             disabled={!canStartAll && !canPrepareAll}
             title={allTitle ||
-              (!canStartAll && !canPrepareAll ? startBlockReason : '') ||
+              (!canStartAll && !canPrepareAll ? allBlockReason : '') ||
               undefined}
             on:click={() => void startScope(true)}
             >{canPrepareAll

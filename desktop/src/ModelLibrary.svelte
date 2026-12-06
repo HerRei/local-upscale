@@ -1038,12 +1038,16 @@
   function selectRow(model: { model_id: string }): void {
     selectedId = model.model_id;
     termsAccepted = false;
+    confirmingRemoveId = '';
+    removeTriggerEl = null;
   }
 
   function pickGroup(next: GroupId): void {
     group = next;
     selectedId = '';
     termsAccepted = false;
+    confirmingRemoveId = '';
+    removeTriggerEl = null;
   }
 
   function modelLabel(modelId: string): string {
@@ -1052,6 +1056,8 @@
   }
 
   function selectByModelId(modelId: string): void {
+    confirmingRemoveId = '';
+    removeTriggerEl = null;
     if (photoBundles.some((item) => item.model_id === modelId)) {
       group = jobBundles.some((item) => item.model_id === modelId)
         ? 'job'
@@ -1156,6 +1162,69 @@
   function ownFileName(path: string): string {
     return path.split(/[\\/]/).pop() || path;
   }
+
+  type RemovableModel = CatalogModel | CatalogVideoModel | EditModel;
+  let confirmingRemoveId = '';
+  let removing = false;
+  let cancelRemoveBtn: HTMLButtonElement | undefined;
+  let removeTriggerEl: HTMLElement | null = null;
+
+  function modelSizeBytes(model: RemovableModel): number {
+    return 'total_size_bytes' in model ? model.total_size_bytes : model.size_bytes;
+  }
+
+  function removeHeadingName(model: RemovableModel): string {
+    if ('kind' in model && model.kind === 'speed_addon') return editAddonName(model);
+    if ('native_scale' in model) return displayName(model);
+    return model.name;
+  }
+
+  async function askRemove(model: RemovableModel, event?: MouseEvent): Promise<void> {
+    if (busy || removing) return;
+    removeTriggerEl = (event?.currentTarget as HTMLElement | null) ?? null;
+    if (selectedId !== model.model_id) {
+      selectedId = model.model_id;
+      termsAccepted = false;
+    }
+    confirmingRemoveId = model.model_id;
+    await tick();
+    cancelRemoveBtn?.focus({ focusVisible: true } as FocusOptions);
+  }
+
+  function cancelRemove(): void {
+    confirmingRemoveId = '';
+    const trigger = removeTriggerEl;
+    removeTriggerEl = null;
+    void tick().then(() => {
+      if (trigger?.isConnected) {
+        trigger.focus({ focusVisible: true } as FocusOptions);
+        return;
+      }
+      document
+        .querySelector<HTMLButtonElement>('.detail .actions .danger.ghost')
+        ?.focus({ focusVisible: true } as FocusOptions);
+    });
+  }
+
+  async function confirmRemove(model: RemovableModel): Promise<void> {
+    if (removing) return;
+    removing = true;
+    try {
+      await remove(model);
+      confirmingRemoveId = '';
+      removeTriggerEl = null;
+    } finally {
+      removing = false;
+    }
+  }
+
+  function handleEscape(): void {
+    if (confirmingRemoveId) {
+      cancelRemove();
+      return;
+    }
+    close();
+  }
 </script>
 
 <div class="modal-backdrop library-backdrop" role="presentation">
@@ -1165,7 +1234,7 @@
     aria-modal="true"
     aria-labelledby="library-title"
     tabindex="-1"
-    use:modal={close}
+    use:modal={handleEscape}
   >
     <div class="sheet-head">
       <h2 id="library-title">Model library</h2>
@@ -1896,9 +1965,9 @@
                 <button
                   class="button compact ghost danger"
                   type="button"
-                  disabled={busy}
+                  disabled={busy || removing}
                   aria-label={`Remove ${displayName(model)}`}
-                  on:click={() => void remove(model)}>Remove</button
+                  on:click={(event) => void askRemove(model, event)}>Remove</button
                 >
               </div>
             {:else}
@@ -2036,9 +2105,9 @@
                 <button
                   class="button compact ghost danger"
                   type="button"
-                  disabled={busy}
+                  disabled={busy || removing}
                   aria-label={`Remove ${model.name}`}
-                  on:click={() => void remove(model)}>Remove</button
+                  on:click={(event) => void askRemove(model, event)}>Remove</button
                 >
               </div>
             {/each}
@@ -2057,9 +2126,9 @@
                 <button
                   class="button compact ghost danger"
                   type="button"
-                  disabled={busy}
+                  disabled={busy || removing}
                   aria-label={`Remove ${model.name}`}
-                  on:click={() => void remove(model)}>Remove</button
+                  on:click={(event) => void askRemove(model, event)}>Remove</button
                 >
               </div>
             {/each}
@@ -2078,9 +2147,9 @@
                 <button
                   class="button compact ghost danger"
                   type="button"
-                  disabled={busy}
+                  disabled={busy || removing}
                   aria-label={`Remove ${model.name}`}
-                  on:click={() => void remove(model)}>Remove</button
+                  on:click={(event) => void askRemove(model, event)}>Remove</button
                 >
               </div>
             {/each}
@@ -2099,9 +2168,9 @@
                 <button
                   class="button compact ghost danger"
                   type="button"
-                  disabled={busy}
+                  disabled={busy || removing}
                   aria-label={`Remove ${model.name}`}
-                  on:click={() => void remove(model)}>Remove</button
+                  on:click={(event) => void askRemove(model, event)}>Remove</button
                 >
               </div>
             {/each}
@@ -2128,9 +2197,9 @@
                 <button
                   class="button compact ghost danger"
                   type="button"
-                  disabled={busy}
+                  disabled={busy || removing}
                   aria-label={`Remove ${model.name}`}
-                  on:click={() => void remove(model)}>Remove</button
+                  on:click={(event) => void askRemove(model, event)}>Remove</button
                 >
               </div>
             {/each}
@@ -2221,6 +2290,43 @@
             <dt>Commercial use</dt>
             <dd>{commercialText}</dd>
           </div>
+        {/snippet}
+        {#snippet removeAction(model: RemovableModel, warning: string, confirmNote = '')}
+          {#if confirmingRemoveId === model.model_id}
+            <p class="recipe-question">
+              <b>Remove {removeHeadingName(model)}?</b>
+              <span
+                >{warning ||
+                  confirmNote ||
+                  `You can download it again later (${formatBytes(modelSizeBytes(model))}).`}</span
+              >
+            </p>
+            <div class="pair">
+              <button
+                class="button danger"
+                type="button"
+                disabled={busy || removing}
+                on:click={() => void confirmRemove(model)}>Remove</button
+              >
+              <button
+                bind:this={cancelRemoveBtn}
+                class="button"
+                type="button"
+                disabled={busy || removing}
+                on:click={cancelRemove}>Cancel</button
+              >
+            </div>
+          {:else}
+            <button
+              class="button danger ghost"
+              type="button"
+              disabled={busy || removing}
+              on:click={(event) => void askRemove(model, event)}>Remove from this computer</button
+            >
+            {#if warning}
+              <p class="inline-warning">{warning}</p>
+            {/if}
+          {/if}
         {/snippet}
         {#if context.slot === 'try'}
           <div class="trial-summary" aria-live="polite">
@@ -2429,6 +2535,17 @@
                 on:click={() => useVideoForJob(selectedVideo)}>Use for this job</button
               >
             {/if}
+            {#if selectedVideo.installed}
+              {@render removeAction(
+                selectedVideo,
+                '',
+                selectedVideo.model_id === chosenPhotoId ||
+                  (settings.task === 'video' &&
+                    selectedVideo.model_id === settings.selected_video_model_id)
+                  ? `The current setup uses this model. Removing it means downloading ${formatBytes(selectedVideo.total_size_bytes)} again.`
+                  : '',
+              )}
+            {/if}
           </div>
         {:else if selectedInterpolation && group !== 'own'}
           <div>
@@ -2493,13 +2610,7 @@
               >
             {:else}
               <div class="installed-badge">✓ Installed · integrity checked before use</div>
-              <button
-                class="button danger ghost"
-                type="button"
-                disabled={busy}
-                on:click={() => void remove(selectedInterpolation)}
-                >Remove from this computer</button
-              >
+              {@render removeAction(selectedInterpolation, '')}
             {/if}
           </div>
         {:else if selectedAudio && group !== 'own'}
@@ -2558,12 +2669,7 @@
               >
             {:else}
               <div class="installed-badge">✓ Installed · integrity checked before use</div>
-              <button
-                class="button danger ghost"
-                type="button"
-                disabled={busy}
-                on:click={() => void remove(selectedAudio)}>Remove from this computer</button
-              >
+              {@render removeAction(selectedAudio, '')}
             {/if}
           </div>
         {:else if selectedEdit && group !== 'own'}
@@ -2690,8 +2796,8 @@
                     <button
                       type="button"
                       class="link-button"
-                      disabled={busy}
-                      on:click={() => void remove(familyAddon)}>Remove add-on</button
+                      disabled={busy || removing}
+                      on:click={(event) => void askRemove(familyAddon, event)}>Remove add-on</button
                     >
                   {:else if addonDl}
                     <span class="downloading"
@@ -2839,26 +2945,23 @@
                 >
               {/if}
               {#if selectedEdit.installed}
-                <button
-                  class="button danger ghost"
-                  type="button"
-                  disabled={busy}
-                  on:click={() => void remove(selectedEdit)}>Remove from this computer</button
-                >
-                {#if isAddon && quickApplies && chosenAddon?.model_id === selectedEdit.model_id}
-                  <p class="inline-warning">
-                    Lightning uses this file. Removing it means downloading {formatBytes(
-                      selectedEdit.total_size_bytes,
-                    )} again.
-                  </p>
-                {/if}
-                {#if isReflection && reflectionChosen?.model_id === selectedEdit.model_id}
-                  <p class="inline-warning">
-                    Reflections uses this model. Removing it means downloading {dereflectDownload(
-                      selectedEdit,
-                    )} again.
-                  </p>
-                {/if}
+                {@const editWarning =
+                  isAddon && quickApplies && chosenAddon?.model_id === selectedEdit.model_id
+                    ? `Lightning uses this file. Removing it means downloading ${formatBytes(
+                        selectedEdit.total_size_bytes,
+                      )} again.`
+                    : isReflection && reflectionChosen?.model_id === selectedEdit.model_id
+                      ? `Reflections uses this model. Removing it means downloading ${dereflectDownload(
+                          selectedEdit,
+                        )} again.`
+                      : ''}
+                {@render removeAction(
+                  selectedEdit,
+                  editWarning,
+                  !isAddon && !isReflection && settings.edit_model_id === selectedEdit.model_id
+                    ? `Edit uses this model. Removing it means downloading ${formatBytes(selectedEdit.total_size_bytes)} again.`
+                    : '',
+                )}
               {/if}
             {/if}
           </div>
@@ -3066,24 +3169,19 @@
               </div>
             {/if}
             {#if selected.installed}
-              <button
-                class="button danger ghost"
-                type="button"
-                disabled={busy}
-                on:click={() => void remove(selected)}>Remove from this computer</button
-              >
-              {#if selected.model_id === quickId || selected.model_id === bestId}
-                <p class="inline-warning">
-                  {selected.model_id === bestId ? 'Best' : 'Quick'} uses this model. Removing it means
-                  the preset needs a {formatBytes(selected.size_bytes)} download again.
-                </p>
-              {:else if selectedStep && selectedStepTicked}
-                <p class="inline-warning">
-                  {selectedStep.label} uses this model. Removing it means downloading {formatBytes(
-                    selected.size_bytes,
-                  )} again.
-                </p>
-              {/if}
+              {@const catalogWarning =
+                selected.model_id === quickId || selected.model_id === bestId
+                  ? `${selected.model_id === bestId ? 'Best' : 'Quick'} uses this model. Removing it means the preset needs a ${formatBytes(selected.size_bytes)} download again.`
+                  : selectedStep && selectedStepTicked
+                    ? `${selectedStep.label} uses this model. Removing it means downloading ${formatBytes(selected.size_bytes)} again.`
+                    : ''}
+              {@render removeAction(
+                selected,
+                catalogWarning,
+                selected.model_id === settings.selected_model_id
+                  ? `The current setup uses this model. Removing it means downloading ${formatBytes(selected.size_bytes)} again.`
+                  : '',
+              )}
             {/if}
           </div>
         {:else if selectedOwn}

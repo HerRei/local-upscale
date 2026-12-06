@@ -10972,6 +10972,71 @@ fn adding_media_returns_the_ids_of_new_and_listed_items_whatever_the_spelling() 
 }
 
 #[test]
+fn adding_already_listed_media_during_an_inflight_job_returns_its_id_without_error() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(AppPaths::under(&directory.path().join("app"))).unwrap();
+    let listed = directory.path().join("a.png");
+    let newcomer = directory.path().join("b.png");
+    fs::write(&listed, b"x").unwrap();
+    fs::write(&newcomer, b"x").unwrap();
+    state.grants.grant_media_files(&[&listed, &newcomer]);
+    let (_, ids) = add_media_with_ids(
+        &state,
+        vec![listed.to_string_lossy().into_owned()],
+        false,
+        false,
+    )
+    .unwrap();
+    lock(&state.database)
+        .unwrap()
+        .insert_job("job-1", &ids[0], "{}")
+        .unwrap();
+
+    let (to_probe, same_ids) = add_media_with_ids(
+        &state,
+        vec![listed.to_string_lossy().into_owned()],
+        false,
+        false,
+    )
+    .unwrap();
+    assert!(to_probe.is_empty());
+    assert_eq!(same_ids, ids);
+
+    let parent_dir = crate::verified_dir::VerifiedDirHandle::open_existing(directory.path()).unwrap();
+    let (file, file_id, _) = parent_dir.open_regular_file_ro("a.png", false).unwrap();
+    let canonical = parent_dir.canonical_path_of_open_file("a.png", &file).unwrap();
+    let (req_probe, req_ids) =
+        insert_verified_request_media(&state, vec![(canonical, file_id)]).unwrap();
+    assert!(req_probe.is_empty());
+    assert_eq!(req_ids, ids);
+
+    let replace_err = add_media_with_ids(
+        &state,
+        vec![listed.to_string_lossy().into_owned()],
+        true,
+        false,
+    )
+    .unwrap_err();
+    assert!(replace_err
+        .to_string()
+        .contains("wait for the current queue to finish or cancel it before changing media"));
+
+    let new_err = add_media_with_ids(
+        &state,
+        vec![
+            listed.to_string_lossy().into_owned(),
+            newcomer.to_string_lossy().into_owned(),
+        ],
+        false,
+        false,
+    )
+    .unwrap_err();
+    assert!(new_err
+        .to_string()
+        .contains("wait for the current queue to finish or cancel it before changing media"));
+}
+
+#[test]
 fn a_launch_start_whose_photos_all_have_their_folder_never_touches_the_saved_output_folder() {
     let (directory, state) = estimate_state();
     let photo = directory

@@ -111,4 +111,56 @@ describe('Recipes menu', () => {
     await user.click(screen.getByRole('button', { name: 'Update “R 0”' }));
     expect(updateRecipe).toHaveBeenCalledTimes(1);
   });
+
+  it('disables Update with a media-type hint when the updatable recipe belongs to another media kind', async () => {
+    const { catalog } = demoSnapshot();
+    const photoRecipe = makeRecipe('r-photo', 'Phone photos', { task: 'upscale' });
+    const videoRecipe = makeRecipe('r-video', 'VHS tape', { task: 'video' });
+
+    const { rerender } = render(RecipesMenu, {
+      props: {
+        recipes: [photoRecipe, videoRecipe],
+        catalog,
+        activeRecipeIds: new Set<string>(),
+        selectedMediaKind: 'video',
+        canSave: true,
+        recipeName: '',
+        recipeEditorOpen: false,
+        openRecipeEditor: vi.fn(async () => {}),
+        openRecipesLibrary: vi.fn(),
+        applyRecipe: vi.fn(),
+        addRecipe: vi.fn(async () => {}),
+        updatableRecipe: photoRecipe,
+        updateRecipe: vi.fn(async () => {}),
+        onClose: vi.fn(),
+      },
+    });
+    const updatePhoto = screen.getByRole('button', {
+      name: 'Update “Phone photos”',
+    }) as HTMLButtonElement;
+    expect(updatePhoto.disabled).toBe(true);
+    expect(updatePhoto.title).toBe('Select a photo first.');
+
+    await rerender({
+      recipes: [photoRecipe, videoRecipe],
+      catalog,
+      activeRecipeIds: new Set<string>(),
+      selectedMediaKind: 'image',
+      canSave: true,
+      recipeName: '',
+      recipeEditorOpen: false,
+      openRecipeEditor: vi.fn(async () => {}),
+      openRecipesLibrary: vi.fn(),
+      applyRecipe: vi.fn(),
+      addRecipe: vi.fn(async () => {}),
+      updatableRecipe: videoRecipe,
+      updateRecipe: vi.fn(async () => {}),
+      onClose: vi.fn(),
+    });
+    const updateVideo = screen.getByRole('button', {
+      name: 'Update “VHS tape”',
+    }) as HTMLButtonElement;
+    expect(updateVideo.disabled).toBe(true);
+    expect(updateVideo.title).toBe('Select a video first.');
+  });
 });

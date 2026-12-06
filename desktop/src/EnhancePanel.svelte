@@ -865,10 +865,19 @@
   const VIDEO_CLEANUP_EXCLUDE = ['stabilise', 'deflicker', 'audio_denoise'] as const;
 
   function scrollCues(node: HTMLElement): { destroy(): void } {
+    const keepInline = (): void => {
+      if (node.scrollLeft !== 0) node.scrollLeft = 0;
+    };
     if (typeof CSS !== 'undefined' && CSS.supports?.('container-type', 'scroll-state')) {
-      return { destroy() {} };
+      node.addEventListener('scroll', keepInline, { passive: true });
+      return {
+        destroy() {
+          node.removeEventListener('scroll', keepInline);
+        },
+      };
     }
     const update = (): void => {
+      keepInline();
       node.classList.toggle('more-start', node.scrollTop > 1);
       node.classList.toggle('more-end', node.scrollTop + node.clientHeight < node.scrollHeight - 1);
     };
@@ -2566,6 +2575,7 @@
     white-space: nowrap;
   }
   .upscale-model-name {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 6px;
