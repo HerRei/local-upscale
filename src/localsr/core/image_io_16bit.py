@@ -196,8 +196,15 @@ def write_tiff_16(
             elif tag in (306, 315, 33432):
                 ascii_text = str(value).encode("ascii", "replace").decode("ascii")
                 extratags.append((tag, "s", 0, ascii_text, False))
+    # os.fdopen() handles from open_owned_temporary_verified have an int .name, which
+    # tifffile's unnamed FileHandle passes to os.path.split().
+    target: Path | str | tifffile.FileHandle = (
+        tifffile.FileHandle(destination, mode="wb", name="image.tif")
+        if hasattr(destination, "write") and not isinstance(destination, tifffile.FileHandle)
+        else destination
+    )
     tifffile.imwrite(
-        destination,
+        target,
         arr,
         photometric="rgb",
         extrasamples=(["unassalpha"] if has_alpha else None),

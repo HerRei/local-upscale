@@ -851,3 +851,329 @@ def test_a_grey_16bit_scans_profile_is_not_embedded_in_the_rgb_output(tmp_path, 
 
     done = next(message for message in emitted if isinstance(message, JobCompleted))
     assert "grey colour profile" in done.notes
+
+
+def _dir_identity(path: Path) -> dict[str, int]:
+    import os
+
+    if os.name == "posix":
+        st = os.stat(path)
+        return {"dev": int(st.st_dev), "ino": int(st.st_ino)}
+    from localsr.core.output_publish import _open_verified_windows_dir, _win_nt_helpers
+
+    _, kernel32, *_ = _win_nt_helpers()
+    handle, identity = _open_verified_windows_dir(path)
+    kernel32.CloseHandle(handle)
+    return identity
+
+
+def _run_verified_job(
+    root: Path,
+    source_path: Path,
+    output_path: Path,
+    fmt: str,
+    bit_depth: int,
+    *,
+    use_scratch: bool = True,
+):
+    engine, adapter, _ = _identity_engine_and_adapter()
+    out_dir = output_path.parent
+    out_dir.mkdir(parents=True, exist_ok=True)
+    scratch = root / f"scratch-{output_path.stem}-{fmt}-{bit_depth}"
+    if use_scratch:
+        scratch.mkdir(parents=True, exist_ok=True)
+    emitted = []
+    runner = ImageJobRunner(
+        engine=engine,
+        model_adapter=adapter,
+        cancel_event=threading.Event(),
+        emit=emitted.append,
+        emit_preview=lambda _pkt: None,
+        preview_factory=lambda *a, **k: SimpleNamespace(
+            close=lambda: None, submit=lambda **_: False
+        ),
+    )
+    data: dict[str, object] = {
+        "job_id": f"verified-{output_path.name}",
+        "image_path": str(source_path),
+        "model_path": "identity.pth",
+        "output_path": str(output_path),
+        "output_format": fmt,
+        "output_bit_depth": bit_depth,
+        "expected_output_dir_identity": _dir_identity(out_dir),
+        "device": "cpu",
+        "tile_size": 64,
+        "halo": 8,
+        "precision": "fp32",
+        "jpeg_quality": 95,
+        "preserve_metadata": True,
+        "safe_memory": False,
+        "preview_enabled": False,
+        "output_scale": 1,
+    }
+    if use_scratch:
+        data["scratch_directory"] = str(scratch)
+        data["output_temporary_directory"] = str(scratch)
+        data["expected_scratch_dir_identity"] = _dir_identity(scratch)
+    validate_image_job(data)
+    runner.run(str(data["job_id"]), data)
+    return emitted
+
+
+def test_16bit_tiff_saves_and_reads_back_through_verified_handle(tmp_path):
+    """App exports always set expected directory identities, staging through os.fdopen()."""
+    from localsr.core.image_io_16bit import read_tiff_16
+    from localsr.protocol.messages import JobCompleted
+
+    root = tmp_path.resolve()
+    rgb16 = _sample_rgb16(15, 19)
+    wide_icc = _wide_rgb_profile(1.0)
+    src_rgb = root / "in_rgb16.png"
+    src_rgb.write_bytes(_encode_png(rgb16, color_type=2, bit_depth=16, icc_profile=wide_icc))
+
+    for use_scratch in (True, False):
+        out = root / "out" / f"saved_{use_scratch}.tif"
+        emitted = _run_verified_job(root, src_rgb, out, "tif", 16, use_scratch=use_scratch)
+        done = [m for m in emitted if isinstance(m, JobCompleted)]
+        assert len(done) == 1, emitted
+        assert done[0].output_sha256
+        assert np.array_equal(read_tiff_16(out), rgb16)
+        with tifffile.TiffFile(out) as tf:
+            assert tf.pages[0].tags[34675].value == wide_icc
+
+    # Also check RGBA + PPI + "tiff" directly through ImageManager.save with verified identities.
+    alpha16 = np.linspace(100, 65000, 15 * 19, dtype=np.uint16).reshape(15, 19)
+    rgba16 = np.dstack((rgb16, alpha16))
+    out_dir = root / "direct"
+    scratch_dir = root / "direct_scratch"
+    out_dir.mkdir()
+    scratch_dir.mkdir()
+    manager = ImageManager()
+    manager.alpha_channel = Image.fromarray(alpha16)
+    planes = np.ascontiguousarray(rgb16.transpose(2, 0, 1))
+    with OutputWriter(
+        planes.shape,
+        dtype=np.uint16,
+        temporary_directory=scratch_dir,
+        expected_dir_identity=_dir_identity(scratch_dir),
+    ) as writer:
+        writer.get_array()[:] = planes
+        out_rgba = out_dir / "saved_rgba.tiff"
+        manager.save(
+            writer,
+            str(out_rgba),
+            format="tiff",
+            quality=95,
+            preserve_metadata=True,
+            icc_profile=wide_icc,
+            safe_exif={315: "Hermes"},
+            scale=1,
+            temporary_directory=scratch_dir,
+            output_bit_depth=16,
+            ppi=300,
+            expected_dir_identity=_dir_identity(out_dir),
+            expected_scratch_dir_identity=_dir_identity(scratch_dir),
+        )
+    assert np.array_equal(read_tiff_16(out_rgba), rgba16)
+    with tifffile.TiffFile(out_rgba) as tf:
+        assert tf.pages[0].tags[282].value == (300, 1)
+
+
+def test_every_output_format_saves_through_verified_handle_app_path(tmp_path):
+    """Every 8-bit and 16-bit output format works through the verified temporary handle path."""
+    import hashlib
+
+    from localsr.core.image_io_16bit import read_png_16, read_tiff_16
+
+    root = tmp_path.resolve()
+    out_dir = root / "exports"
+    scratch_dir = root / "exports_scratch"
+    out_dir.mkdir()
+    scratch_dir.mkdir()
+    out_id = _dir_identity(out_dir)
+    scratch_id = _dir_identity(scratch_dir)
+
+    rgb8 = np.zeros((16, 20, 3), dtype=np.uint8)
+    rgb8[:, :, 0] = 180
+    rgb8[:, :, 1] = 90
+    rgb8[:, :, 2] = 40
+    planes8 = np.ascontiguousarray(rgb8.transpose(2, 0, 1))
+
+    formats_8bit = ["jpg", "jpeg", "png", "tif", "tiff", "webp", "bmp"]
+    if sys.platform == "darwin":
+        formats_8bit.append("heic")
+
+    with OutputWriter(
+        planes8.shape,
+        dtype=np.uint8,
+        temporary_directory=scratch_dir,
+        expected_dir_identity=scratch_id,
+    ) as writer8:
+        writer8.get_array()[:] = planes8
+        for fmt in formats_8bit:
+            dest = out_dir / f"eight.{fmt}"
+            mgr = ImageManager()
+            mgr.save(
+                writer8,
+                str(dest),
+                format=fmt,
+                quality=95,
+                preserve_metadata=True,
+                icc_profile=_srgb_bytes(),
+                safe_exif={},
+                scale=1,
+                temporary_directory=scratch_dir,
+                output_bit_depth=8,
+                expected_dir_identity=out_id,
+                expected_scratch_dir_identity=scratch_id,
+            )
+            assert dest.is_file() and dest.stat().st_size > 0, fmt
+            assert mgr.last_published_sha256 == hashlib.sha256(dest.read_bytes()).hexdigest()
+
+    rgb16 = _sample_rgb16(384, 512)
+    planes16 = np.ascontiguousarray(rgb16.transpose(2, 0, 1))
+    with OutputWriter(
+        planes16.shape,
+        dtype=np.uint16,
+        temporary_directory=scratch_dir,
+        expected_dir_identity=scratch_id,
+    ) as writer16:
+        writer16.get_array()[:] = planes16
+
+        dest_png16 = out_dir / "sixteen.png"
+        ImageManager().save(
+            writer16,
+            str(dest_png16),
+            format="png",
+            quality=95,
+            preserve_metadata=True,
+            icc_profile=_srgb_bytes(),
+            safe_exif={},
+            scale=1,
+            temporary_directory=scratch_dir,
+            output_bit_depth=16,
+            expected_dir_identity=out_id,
+            expected_scratch_dir_identity=scratch_id,
+        )
+        decoded_png16 = read_png_16(dest_png16)
+        assert decoded_png16 is not None and np.array_equal(decoded_png16[0], rgb16)
+
+        pytest.importorskip("rawpy")
+        import rawpy
+        from test_dng_output import make_bayer_dng
+
+        raw_src = make_bayer_dng(root / "camera.dng")
+        dest_dng = out_dir / "camera_out.dng"
+        ImageManager().save(
+            writer16,
+            str(dest_dng),
+            format="dng",
+            quality=95,
+            preserve_metadata=True,
+            icc_profile=None,
+            safe_exif={},
+            scale=1,
+            temporary_directory=scratch_dir,
+            output_bit_depth=16,
+            raw_source=raw_src,
+            expected_dir_identity=out_id,
+            expected_scratch_dir_identity=scratch_id,
+        )
+        with rawpy.imread(str(dest_dng)) as raw_out:
+            assert (raw_out.sizes.width, raw_out.sizes.height) == (512, 384)
+
+        # Placed last so every other format above proves it already succeeds before the fix.
+        for fmt in ("tif", "tiff"):
+            dest_tif16 = out_dir / f"sixteen.{fmt}"
+            ImageManager().save(
+                writer16,
+                str(dest_tif16),
+                format=fmt,
+                quality=95,
+                preserve_metadata=True,
+                icc_profile=_srgb_bytes(),
+                safe_exif={},
+                scale=1,
+                temporary_directory=scratch_dir,
+                output_bit_depth=16,
+                expected_dir_identity=out_id,
+                expected_scratch_dir_identity=scratch_id,
+            )
+            assert np.array_equal(read_tiff_16(dest_tif16), rgb16)
+
+
+def test_dng_batch_non_raw_photos_export_as_16bit_tiff_through_verified_handles(
+    tmp_path, monkeypatch
+):
+    """commands.rs rewrites non-RAW members of a DNG batch to output_format='tif' at 16-bit."""
+    pytest.importorskip("rawpy")
+    import rawpy
+    from test_dng_output import make_bayer_dng
+
+    from localsr.core.image_io_16bit import read_tiff_16
+    from localsr.protocol.messages import JobCompleted
+    from localsr.worker import server as server_mod
+
+    root = tmp_path.resolve()
+    out_dir = root / "batch_out"
+    out_dir.mkdir()
+    out_id = _dir_identity(out_dir)
+
+    raw_src = make_bayer_dng(root / "shot1.dng")
+    png_pixels = _sample_rgb16(18, 22)
+    png_src = root / "shot2.png"
+    png_src.write_bytes(_encode_png(png_pixels, color_type=2, bit_depth=16))
+    png_src2 = root / "shot3.png"
+    png_src2.write_bytes(_encode_png(png_pixels[::-1], color_type=2, bit_depth=16))
+
+    def _batch_job(job_id: str, image_path: Path, output_path: Path, fmt: str) -> dict[str, object]:
+        scratch = out_dir / f".localsr-job-{job_id}"
+        scratch.mkdir()
+        return {
+            "job_id": job_id,
+            "image_path": str(image_path),
+            "model_path": "identity.pth",
+            "output_path": str(output_path),
+            "scratch_directory": str(scratch),
+            "output_temporary_directory": str(scratch),
+            "expected_output_dir_identity": out_id,
+            "expected_scratch_dir_identity": _dir_identity(scratch),
+            "output_format": fmt,
+            "output_bit_depth": 16,
+            "device": "cpu",
+            "tile_size": 64,
+            "halo": 8,
+            "precision": "fp32",
+            "jpeg_quality": 95,
+            "preserve_metadata": True,
+            "safe_memory": False,
+            "preview_enabled": False,
+            "output_scale": 1,
+        }
+
+    engine, adapter, _ = _identity_engine_and_adapter()
+    sent = []
+    monkeypatch.setattr(server_mod, "send_message", sent.append)
+    worker = server_mod.WorkerServer()
+    worker.engine = engine
+    worker.model_adapter = adapter
+    monkeypatch.setattr(worker, "_check_approved_checkpoint", lambda _data: None)
+    monkeypatch.setattr(worker, "_restart_if_required", lambda: None)
+
+    dng_out = out_dir / "shot1_out.dng"
+    tif_out_1 = out_dir / "shot2_out.tif"
+    tif_out_2 = out_dir / "shot3_out.tif"
+    worker._run_image_batch(
+        [
+            _batch_job("raw-1", raw_src, dng_out, "dng"),
+            _batch_job("nonraw-2", png_src, tif_out_1, "tif"),
+            _batch_job("nonraw-3", png_src2, tif_out_2, "tif"),
+        ]
+    )
+
+    completed = {m.job_id: m for m in sent if isinstance(m, JobCompleted)}
+    assert set(completed) == {"raw-1", "nonraw-2", "nonraw-3"}, sent
+    with rawpy.imread(str(dng_out)) as raw_res:
+        assert (raw_res.sizes.width, raw_res.sizes.height) == (512, 384)
+    assert np.array_equal(read_tiff_16(tif_out_1), png_pixels)
+    assert np.array_equal(read_tiff_16(tif_out_2), png_pixels[::-1])
