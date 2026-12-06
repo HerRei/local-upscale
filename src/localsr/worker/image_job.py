@@ -1389,6 +1389,7 @@ def _run_faces_stage(runner, image, stage, _index, data, progress, notes, model)
         faces.FaceSettings(),
         check_cancelled=runner._check_cancelled,
         progress=step,
+        on_region=_region_reporter(progress, photo.shape[1], photo.shape[0]),
     )
     runner._log(f"Faces: {report.note()} {time.monotonic() - started_at:.1f} s.")
     notes.append(report.note())
