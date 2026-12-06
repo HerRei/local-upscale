@@ -1546,6 +1546,16 @@
                       >{:else}{upscaleModelNote}{/if}
                   </p>
                 {/if}
+                {#if patchLink === 'photo' && !usingTemporalVideo && !upscalerPick && primaryStage?.custom === undefined}
+                  <p class="plan-note try-others">
+                    Every photo is different. <button
+                      class="link-button"
+                      type="button"
+                      disabled={settingsLocked}
+                      on:click={openUpscaleLibrary}>Try others on this one</button
+                    >
+                  </p>
+                {/if}
               </div>
             {/if}
             {#if creativityShown && primaryStage?.photoModel}<CreativityRow
@@ -2561,6 +2571,13 @@
   .upscale-model-row .plan-note {
     margin: -6px 0 0;
     padding-left: 11px;
+  }
+  .upscale-model-row .try-others {
+    margin-top: 2px;
+  }
+  .upscale-model-row .try-others .link-button {
+    padding-block: 0;
+    margin-block: 0;
   }
   .upscale-model-name-text {
     min-width: 0;

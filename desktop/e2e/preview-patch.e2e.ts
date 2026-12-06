@@ -378,6 +378,15 @@ test.describe('preview patch', () => {
     await expect.poll(async () => (await requests(page)).length).toBe(1);
   });
 
+  test('the Model row hints at trying other models and opens the library', async ({ page }) => {
+    await openApp(page, patchScenario);
+    await showPane(page, 'enhance');
+    const hint = page.locator('.try-others');
+    await expect(hint).toHaveText(/Every photo is different\.\s*Try others on this one/);
+    await hint.getByRole('button', { name: 'Try others on this one' }).click();
+    await expect(page.getByRole('dialog', { name: 'Model library' })).toBeVisible();
+  });
+
   test('Try on this photo shows A and B; X flips; Use B applies it; Keep A drops B', async ({
     page,
   }) => {
