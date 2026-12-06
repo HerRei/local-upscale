@@ -1409,16 +1409,16 @@ fn stop_queue_locked(state: &Arc<AppState>, reason: &str) -> AppResult<()> {
     {
         let mut runtime = lock(&state.runtime)?;
         runtime.status_title = "Could not finish".into();
-        runtime.status_detail = format!("The queue stopped: the disk is full. {reason}");
+        runtime.status_detail = format!("The queue stopped. {reason}");
     }
     crate::stay_awake::sync(state);
     Ok(())
 }
 
-/// What a job ended by a full-disk stop says in its row.
+/// What a job ended by a low-disk stop says in its row.
 fn cancelled_reason(state: &AppState) -> &'static str {
     if state.worker.disk_stop.load(Ordering::SeqCst) {
-        "Stopped because the disk is full."
+        "Stopped because there was not enough free disk space."
     } else {
         "Cancelled by the user."
     }
@@ -2761,13 +2761,21 @@ fn apply_job_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppRe
             }
         }
         "video_frame_started" => {
+            let frame = integer(data, "frame_index");
+            let total = integer(data, "total_frames");
             let mut runtime = lock(&state.runtime)?;
-            runtime.total_frames = integer(data, "total_frames");
+            runtime.total_frames = total;
+            runtime.frames_processed = runtime.frames_processed.max(frame);
+            if total > 0 {
+                let floor =
+                    (runtime.frames_processed as f64 / total as f64 * 100.0).clamp(0.0, 99.0);
+                runtime.progress = runtime.progress.max(floor);
+            }
             runtime.status_title = VIDEO_FRAMES_TITLE.into();
             runtime.status_detail = format!(
                 "Frame {} of {}{}",
-                integer(data, "frame_index").saturating_add(1),
-                integer(data, "total_frames"),
+                frame.saturating_add(1),
+                total,
                 if runtime.estimated_remaining_seconds > 0.0 {
                     eta_suffix(runtime.estimated_remaining_seconds)
                 } else {

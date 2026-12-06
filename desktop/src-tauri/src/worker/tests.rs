@@ -2297,6 +2297,28 @@ fn frame_messages_of_a_video_share_one_status_title() {
 }
 
 #[test]
+fn video_frame_started_advances_progress_with_frames() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    lock(&state.runtime).unwrap().active_job_id = "a".into();
+    apply_worker_envelope(
+        &state,
+        &envelope(
+            "video_frame_started",
+            json!({"job_id": "a", "frame_index": 57, "total_frames": 90}),
+        ),
+    )
+    .unwrap();
+    let runtime = lock(&state.runtime).unwrap();
+    assert_eq!(runtime.frames_processed, 57);
+    assert!(
+        (runtime.progress - (57.0 / 90.0 * 100.0)).abs() < 0.01,
+        "expected progress to follow frame_index, got {}",
+        runtime.progress
+    );
+}
+
+#[test]
 fn finished_notice_names_the_completed_file_and_respects_the_notification_setting() {
     let directory = tempfile::tempdir().unwrap();
     let state = batch_state(directory.path());
@@ -3068,7 +3090,8 @@ fn a_job_that_does_not_fit_fails_before_it_is_sent_and_stops_the_queue_once() {
     assert_eq!(runtime.status_title, "Could not finish");
     assert!(runtime
         .status_detail
-        .starts_with("The queue stopped: the disk is full. Not enough free disk space in "));
+        .starts_with("The queue stopped. Not enough free disk space in "));
+    assert!(!runtime.status_detail.contains("the disk is full"));
     assert!(runtime.active_job_id.is_empty());
 }
 
@@ -3143,8 +3166,9 @@ fn a_disk_that_fills_during_a_batch_stops_the_queue_once_and_keeps_finished_phot
         assert_eq!(runtime.status_title, "Could not finish");
         assert_eq!(
             runtime.status_detail,
-            format!("The queue stopped: the disk is full. {reason}")
+            format!("The queue stopped. {reason}")
         );
+        assert!(!runtime.status_detail.contains("the disk is full"));
     }
     // The photo the stop ended says why, and the status line keeps the reason.
     apply("job_cancelled", json!({"job_id": "c"})).unwrap();
@@ -3152,7 +3176,10 @@ fn a_disk_that_fills_during_a_batch_stops_the_queue_once_and_keeps_finished_phot
     let ended = jobs.iter().find(|job| job.id == "c").unwrap();
     assert_eq!(
         (ended.status.as_str(), ended.error.as_str()),
-        ("cancelled", "Stopped because the disk is full.")
+        (
+            "cancelled",
+            "Stopped because there was not enough free disk space."
+        )
     );
     let runtime = lock(&state.runtime).unwrap();
     assert_eq!(runtime.status_title, "Could not finish");

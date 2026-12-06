@@ -746,6 +746,10 @@
     audioChoice = items[0]?.key ?? '';
   $: audioKey = audioChoice === 'off' ? '' : audioChoice;
   $: audioSlotIndex = audioKey ? items.findIndex((item) => item.key === audioKey) : -1;
+  $: hasAudioTrack =
+    videoState.slots.length > 0
+      ? videoState.slots.some((slot) => Boolean(slot.audio_url))
+      : items.some((item) => item.has_audio !== false);
   $: activeAudioUrl =
     audioSlotIndex >= 0 ? (videoState.slots[audioSlotIndex]?.audio_url ?? '') : '';
   $: if (sync) {
@@ -1522,29 +1526,31 @@
           {frame}
           {seekFrame}
         >
-          <div class="transport-audio" role="radiogroup" aria-label="Audio">
-            <span aria-hidden="true">Audio</span>
-            {#each boxes as item, index (item.key)}
+          {#if hasAudioTrack}
+            <div class="transport-audio" role="radiogroup" aria-label="Audio">
+              <span aria-hidden="true">Audio</span>
+              {#each boxes as item, index (item.key)}
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={audioKey === item.key}
+                  class:active={audioKey === item.key}
+                  aria-label={`Audio of slot ${index + 1}: ${item.label}`}
+                  title={`Play the audio of slot ${index + 1}: ${item.label}`}
+                  on:click={() => chooseAudio(item.key)}>{index + 1}</button
+                >
+              {/each}
               <button
                 type="button"
                 role="radio"
-                aria-checked={audioKey === item.key}
-                class:active={audioKey === item.key}
-                aria-label={`Audio of slot ${index + 1}: ${item.label}`}
-                title={`Play the audio of slot ${index + 1}: ${item.label}`}
-                on:click={() => chooseAudio(item.key)}>{index + 1}</button
+                aria-checked={!audioKey}
+                class:active={!audioKey}
+                aria-label="No audio"
+                title="No audio"
+                on:click={() => chooseAudio('off')}>Off</button
               >
-            {/each}
-            <button
-              type="button"
-              role="radio"
-              aria-checked={!audioKey}
-              class:active={!audioKey}
-              aria-label="No audio"
-              title="No audio"
-              on:click={() => chooseAudio('off')}>Off</button
-            >
-          </div>
+            </div>
+          {/if}
         </VideoTransport>
         <div class="zoom-hud" role="group" aria-label="Compare zoom">
           <button

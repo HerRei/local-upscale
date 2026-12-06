@@ -204,21 +204,64 @@ def _is_yuv_format(frame: av.VideoFrame) -> bool:
     )
 
 
-def frame_sdr_color(stream, frame: av.VideoFrame) -> VideoColor:
+def _capture_stream_color(stream) -> tuple[int, int, int, int]:
+    """Read container/stream colour tags before decoding can overwrite them with unspecified."""
+    ctx = getattr(stream, "codec_context", None)
+    return (
+        int(getattr(ctx, "color_primaries", 0) or 0),
+        int(getattr(ctx, "color_trc", 0) or 0),
+        int(getattr(ctx, "colorspace", 0) or 0),
+        int(getattr(ctx, "color_range", 0) or 0),
+    )
+
+
+def _pick_tag(frame_val: int, stream_val: int, container_val: int, *, unspecified=(0, 2)) -> int:
+    for value in (frame_val, stream_val, container_val):
+        if value not in unspecified:
+            return value
+    return 0
+
+
+def _effective_color_tags(
+    stream,
+    frame: av.VideoFrame | None,
+    stream_tags: tuple[int, int, int, int] | None = None,
+) -> tuple[int, int, int, int]:
+    """Resolve primaries, transfer, matrix and range from frame, stream, and pre-decode container."""
+    ctx = getattr(stream, "codec_context", None)
+    c_pri, c_trc, c_mat, c_rng = stream_tags or (0, 0, 0, 0)
+    primaries = _pick_tag(
+        int(getattr(frame, "color_primaries", 0) or 0),
+        int(getattr(ctx, "color_primaries", 0) or 0),
+        c_pri,
+    )
+    transfer = _pick_tag(
+        int(getattr(frame, "color_trc", 0) or 0),
+        int(getattr(ctx, "color_trc", 0) or 0),
+        c_trc,
+    )
+    matrix = _pick_tag(
+        int(getattr(frame, "colorspace", 0) or 0),
+        int(getattr(ctx, "colorspace", 0) or 0),
+        c_mat,
+    )
+    color_range = _pick_tag(
+        int(getattr(frame, "color_range", 0) or 0),
+        int(getattr(ctx, "color_range", 0) or 0),
+        c_rng,
+        unspecified=(0,),
+    )
+    return primaries, transfer, matrix, color_range
+
+
+def frame_sdr_color(
+    stream,
+    frame: av.VideoFrame,
+    stream_tags: tuple[int, int, int, int] | None = None,
+) -> VideoColor:
     """Resolve the effective SDR colour space of a decoded PyAV frame and its stream."""
     ctx = stream.codec_context
-    primaries = int(getattr(frame, "color_primaries", 0) or 0)
-    if primaries in (0, 2):
-        primaries = int(getattr(ctx, "color_primaries", 0) or 0)
-    transfer = int(getattr(frame, "color_trc", 0) or 0)
-    if transfer in (0, 2):
-        transfer = int(getattr(ctx, "color_trc", 0) or 0)
-    matrix = int(getattr(frame, "colorspace", 0) or 0)
-    if matrix in (0, 2):
-        matrix = int(getattr(ctx, "colorspace", 0) or 0)
-    color_range = int(getattr(frame, "color_range", 0) or 0)
-    if color_range == 0:
-        color_range = int(getattr(ctx, "color_range", 0) or 0)
+    primaries, transfer, matrix, color_range = _effective_color_tags(stream, frame, stream_tags)
     pix_fmt = str(getattr(frame.format, "name", "") or getattr(ctx, "pix_fmt", "") or "")
     width = square_pixel_width(stream, frame.width)
     return resolve_sdr_color(
@@ -341,8 +384,8 @@ def display_turns(basis: np.ndarray) -> tuple[int, bool]:
     raise ValueError("Video display transform must use a right-angle rotation or mirror.")
 
 
-def _check_sdr(stream, frame) -> None:
-    transfer = int(getattr(frame, "color_trc", stream.codec_context.color_trc))
+def _check_sdr(stream, frame, stream_tags: tuple[int, int, int, int] | None = None) -> None:
+    _, transfer, _, _ = _effective_color_tags(stream, frame, stream_tags)
     if transfer in (16, 18):
         raise ValueError(
             "Choose HDR preservation with HAT (Labs), or explicit HDR-to-SDR conversion "
@@ -401,7 +444,12 @@ def _video_decoder(path: str, *, frame_threads: bool = False, thread_count: int 
 
 
 def _video_probe(
-    container, stream, first: av.VideoFrame | None, converter: str = "", flagged: str = ""
+    container,
+    stream,
+    first: av.VideoFrame | None,
+    converter: str = "",
+    flagged: str = "",
+    stream_tags: tuple[int, int, int, int] | None = None,
 ) -> VideoProbe:
     """``flagged`` is the order the first decoded frame is flagged with, "" for none. It
     outweighs the stream's value: the ffmpeg tool stores top-first frames as ``tb``,
@@ -412,7 +460,7 @@ def _video_probe(
     turns, _ = _display_transform(first) if first is not None else (0, False)
     width, height = int(stream.width or 0), int(stream.height or 0)
     width = square_pixel_width(stream, width)
-    transfer = int(getattr(first, "color_trc", stream.codec_context.color_trc))
+    _, transfer, _, _ = _effective_color_tags(stream, first, stream_tags)
     if turns % 2:
         width, height = height, width
     hdr_format = {16: "PQ", 18: "HLG"}.get(transfer, "")
@@ -421,7 +469,11 @@ def _video_probe(
         from .sdr_to_hdr import hdr_metadata_from_frame
 
         hdr_metadata = hdr_metadata_from_frame(first)
-    color = frame_sdr_color(stream, first) if not hdr_format and first is not None else None
+    color = (
+        frame_sdr_color(stream, first, stream_tags)
+        if not hdr_format and first is not None
+        else None
+    )
     return VideoProbe(
         width,
         height,
@@ -518,23 +570,29 @@ def probe_video(
     if external_ffmpeg is not None and not _source_decodable(path):
         return probe_video_preview(path, 64, None, external_ffmpeg, temporary_directory)[0]
     with _video_decoder(path) as (container, stream):
+        stream_tags = _capture_stream_color(stream)
         first, flagged = _first_display_frame(container, stream)
-        return _video_probe(container, stream, first, flagged=flagged)
+        return _video_probe(container, stream, first, flagged=flagged, stream_tags=stream_tags)
 
 
-def _frame_rgb(stream, frame: av.VideoFrame, hdr_mode: str, high_depth: bool = False) -> np.ndarray:
+def _frame_rgb(
+    stream,
+    frame: av.VideoFrame,
+    hdr_mode: str,
+    high_depth: bool = False,
+    stream_tags: tuple[int, int, int, int] | None = None,
+) -> np.ndarray:
     turns, flipped = _display_transform(frame)
     width = square_pixel_width(stream, frame.width)
     require_pixel_budget(frame.width, frame.height)
     require_pixel_budget(width, frame.height)
     if width != frame.width:
         frame = frame.reformat(width=width, height=frame.height, interpolation="BICUBIC")
-    transfer = int(getattr(frame, "color_trc", stream.codec_context.color_trc))
+    primaries, transfer, matrix, color_range = _effective_color_tags(stream, frame, stream_tags)
     if transfer in (16, 18) and hdr_mode in {"tone_map", "preserve"}:
         # Swscale expands the source's YUV matrix/range without dropping the
         # 10-bit signal to 8-bit before the transfer/gamut conversion.
-        primaries = int(getattr(frame, "color_primaries", stream.codec_context.color_primaries))
-        if primaries != 9 or frame.colorspace != 9:
+        if primaries != 9 or matrix != 9:
             raise ValueError(
                 "HDR import requires BT.2020 HLG/PQ with a BT.2020 non-constant luminance matrix."
             )
@@ -542,15 +600,15 @@ def _frame_rgb(stream, frame: av.VideoFrame, hdr_mode: str, high_depth: bool = F
             format="gbrpf32le",
             src_colorspace="BT2020",
             dst_colorspace="BT2020",
-            src_color_range=frame.color_range,
+            src_color_range=color_range or frame.color_range,
             dst_color_range=2,
         )
         if hdr_mode == "tone_map":
             rgb = tone_map_to_sdr(rgb, transfer, primaries, float_output=high_depth)
     else:
-        _check_sdr(stream, frame)
+        _check_sdr(stream, frame, stream_tags)
         if _is_yuv_format(frame):
-            color = frame_sdr_color(stream, frame)
+            color = frame_sdr_color(stream, frame, stream_tags)
             matrix = _SWSCALE_MATRIX[color.matrix]
             rgb = frame.to_ndarray(
                 format="gbrpf32le" if high_depth else "rgb24",
@@ -709,6 +767,7 @@ def probe_video_preview(
         )
     with _video_decoder(path) as (container, stream):
         report("decoding_video")
+        stream_tags = _capture_stream_color(stream)
         first, flagged = _first_display_frame(container, stream)
         if first is None:
             raise ValueError("This video contains no decodable picture frames.")
@@ -718,10 +777,11 @@ def probe_video_preview(
             first,
             _converter_label(external_ffmpeg, path, audio_only=True),
             flagged,
+            stream_tags=stream_tags,
         )
         if probe.hdr_format:
             report("converting_hdr")
-        rgb = _frame_rgb(stream, first, "tone_map")
+        rgb = _frame_rgb(stream, first, "tone_map", stream_tags=stream_tags)
         report("preparing_preview")
         return probe, thumbnail_jpeg(
             rgb, max_dimension=max(64, min(2048, max_dimension)), quality=82
@@ -754,6 +814,7 @@ def decode_timed_frames(
     if isinstance(path, StreamedVideo):
         with av.open(path.reference, options={"protocol_whitelist": "file"}) as container:
             stream = container.streams.video[0]
+            stream_tags = _capture_stream_color(stream)
             template = next(container.decode(stream), None)
             if template is None:
                 raise ValueError("This video contains no decodable picture frames.")
@@ -776,6 +837,7 @@ def decode_timed_frames(
                     hdr_mode,
                     deinterlace,
                     high_depth,
+                    stream_tags=stream_tags,
                 )
         return
     if isinstance(path, ImageSequence) or image_sequence or Path(path).is_dir():
@@ -786,6 +848,7 @@ def decode_timed_frames(
         container,
         stream,
     ):
+        stream_tags = _capture_stream_color(stream)
         yield from _timed_frames(
             display_frames(container, stream, cancel_event, deinterlace),
             stream,
@@ -795,6 +858,7 @@ def decode_timed_frames(
             hdr_mode,
             deinterlace,
             high_depth,
+            stream_tags=stream_tags,
         )
 
 
@@ -852,6 +916,7 @@ def _timed_frames(
     hdr_mode: str,
     deinterlace: Deinterlace | None,
     high_depth: bool = False,
+    stream_tags: tuple[int, int, int, int] | None = None,
 ):
     """Timed RGB frames of displayed ``frames`` from ``stream``; see decode_timed_frames."""
     pending: TimedVideoFrame | None = None
@@ -892,12 +957,12 @@ def _timed_frames(
                 interval = timestamp - pending.timestamp
                 yield replace(pending, duration=interval)
                 pending = None
-            rgb = _frame_rgb(stream, frame, hdr_mode, high_depth)
-            transfer = int(getattr(frame, "color_trc", stream.codec_context.color_trc))
+            rgb = _frame_rgb(stream, frame, hdr_mode, high_depth, stream_tags=stream_tags)
+            _, transfer, _, _ = _effective_color_tags(stream, frame, stream_tags)
             if transfer in (16, 18):
                 frame_color = SDR_BT709 if hdr_mode == "tone_map" else None
             else:
-                frame_color = frame_sdr_color(stream, frame)
+                frame_color = frame_sdr_color(stream, frame, stream_tags)
             duration = getattr(frame, "duration", 0) or 0
             interval = (
                 duration * frame.time_base

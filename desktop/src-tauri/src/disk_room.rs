@@ -22,7 +22,8 @@ const MEMMAP_CHANNELS: u64 = 3;
 const VIDEO_BYTES_PER_PIXEL_FRAME: u64 = 20;
 
 /// What a job the stopped queue did not start says; the status line says the rest.
-pub const NOT_STARTED: &str = "Not started: the queue stopped because the disk is full.";
+pub const NOT_STARTED: &str =
+    "Not started: the queue stopped because there was not enough free disk space.";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Volume {

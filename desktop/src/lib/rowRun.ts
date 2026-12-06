@@ -33,6 +33,13 @@ export function formatTook(seconds: number | undefined): string {
   return total >= 60 ? `${Math.floor(total / 60)} min ${total % 60} s` : `${total} s`;
 }
 
+/** Extract the short "Stopped, kept …" summary stored on a kept-partial job, or empty. */
+export function keptPartialLabel(error: string | undefined): string {
+  if (!error || !error.startsWith('Stopped, kept ')) return '';
+  const dot = error.indexOf('. ');
+  return dot >= 0 ? error.slice(0, dot) : error;
+}
+
 export interface ActiveJobLive {
   /** Live step percent (`runtime.progress`) of the active job, 0 to 100. */
   progress?: number;
@@ -128,6 +135,10 @@ function rowRunFor(
   const batchActive = hasRecentWork(latest.created_at);
   if (!batchActive) return idle;
   const took = formatTook(latest.elapsed_seconds);
+  const kept = keptPartialLabel(latest.error);
+  if (kept) {
+    return { kind: 'done', progress: null, text: kept, title: took ? `${kept} · ${took}` : '' };
+  }
   return { kind: 'done', progress: null, text: took ? `Done · ${took}` : 'Done', title: '' };
 }
 

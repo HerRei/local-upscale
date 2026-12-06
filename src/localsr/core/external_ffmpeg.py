@@ -316,12 +316,40 @@ def plan_source(path: str, container: str = "mkv", *, decode_audio: bool = False
         return SourcePlan(video_stream_decodable(video), audio_help)
 
 
+def _container_hdr_setparams(source: str) -> str:
+    """Return a setparams filter expression when the container carries HDR tags that a decoder
+    (such as ProRes in QuickTime MOV) can overwrite with unspecified during FFV1 transcoding."""
+    try:
+        with av.open(
+            source, options={"protocol_whitelist": "file", "max_pixels": str(MAX_INPUT_PIXELS)}
+        ) as container:
+            video = next((stream for stream in container.streams if stream.type == "video"), None)
+            ctx = getattr(video, "codec_context", None) if video is not None else None
+            if ctx is None:
+                return ""
+            transfer = int(getattr(ctx, "color_trc", 0) or 0)
+            if transfer not in (16, 18):
+                return ""
+            primaries = int(getattr(ctx, "color_primaries", 0) or 0)
+            matrix = int(getattr(ctx, "colorspace", 0) or 0)
+            parts = [f"color_trc={'smpte2084' if transfer == 16 else 'arib-std-b67'}"]
+            if primaries == 9:
+                parts.append("color_primaries=bt2020")
+            if matrix == 9:
+                parts.append("colorspace=bt2020nc")
+            return "setparams=" + ":".join(parts)
+    except (av.FFmpegError, OSError):
+        return ""
+
+
 def _intermediate_arguments(source: str, destination: Path, *, video: bool, frames: int = 0):
     base = ["-i", _file(source), "-map_metadata", "0", "-map_chapters", "-1", "-dn"]
     if video:
+        hdr_filter = _container_hdr_setparams(source)
         base += [
             "-map",
             "0:v:0",
+            *(["-vf", hdr_filter] if hdr_filter else []),
             "-c:v",
             "ffv1",
             "-level",

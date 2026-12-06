@@ -128,6 +128,7 @@ export interface CompareItem {
   key: string;
   media_kind?: string;
   fps?: number;
+  has_audio?: boolean;
   pick: ComparePick;
   media_name: string;
   label: string;

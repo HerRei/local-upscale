@@ -261,3 +261,86 @@ def test_unknown_mov_audio_keeps_standard_track_or_warns_actionably(tmp_path, ha
         with av.open(str(output)) as container:
             assert not container.streams.audio
             assert len(list(container.decode(video=0))) == 3
+
+
+def _make_container_tagged_hlg_mov(path):
+    """Create a ProRes HLG .mov whose container colr atom carries HLG (18/9/9) while the
+    bitstream frames carry unspecified (2/2/2) tags — as real QuickTime HLG exports do."""
+    with av.open(str(path), "w") as out:
+        stream = out.add_stream("prores_ks", rate=24)
+        stream.width, stream.height = 160, 90
+        stream.pix_fmt = "yuv422p10le"
+        stream.codec_context.color_primaries = 9
+        stream.codec_context.color_trc = 18
+        stream.codec_context.colorspace = 9
+        rgb = np.full((90, 160, 3), 180, dtype=np.uint8)
+        frame = av.VideoFrame.from_ndarray(rgb, format="rgb24").reformat(format="yuv422p10le")
+        for pts in range(4):
+            frame.pts = pts
+            for packet in stream.encode(frame):
+                out.mux(packet)
+        for packet in stream.encode(None):
+            out.mux(packet)
+    return path
+
+
+def test_container_tagged_hlg_mov_is_detected_and_preserved_through_external_intermediate(tmp_path):
+    import shutil
+
+    from localsr.core.external_ffmpeg import ExternalFFmpeg, first_frame_source
+
+    hlg_mov = _make_container_tagged_hlg_mov(tmp_path / "hlg.mov")
+    assert probe_video(str(hlg_mov)).hdr_format == "HLG"
+    preview_probe, _ = probe_video_preview(str(hlg_mov))
+    assert preview_probe.hdr_format == "HLG"
+    with pytest.raises(ValueError, match="HDR"):
+        list(decode_timed_frames(str(hlg_mov), hdr_mode="reject"))
+    frames = list(decode_timed_frames(str(hlg_mov), end_frame=1, hdr_mode="tone_map"))
+    assert len(frames) == 2
+    assert frames[0].rgb.dtype == np.uint8
+
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if ffmpeg_bin is not None:
+        ext = ExternalFFmpeg(path=ffmpeg_bin, version="test", encoders=frozenset({"h264", "hevc"}))
+        with first_frame_source(
+            str(hlg_mov), ffmpeg=ext, temporary_directory=str(tmp_path)
+        ) as frame_mkv:
+            ext_probe, _ = probe_video_preview(frame_mkv)
+            assert ext_probe.hdr_format == "HLG"
+
+
+def test_odd_127x71_yuv444_video_keeps_exact_source_and_av1_output_dimensions(tmp_path):
+    from localsr.core.video_io import encode_video
+
+    source = tmp_path / "odd_127x71_yuv444.mp4"
+    with av.open(str(source), "w") as out:
+        stream = out.add_stream("libx264", rate=30)
+        stream.width, stream.height = 127, 71
+        stream.pix_fmt = "yuv444p"
+        rgb = np.full((71, 127, 3), 120, dtype=np.uint8)
+        frame = av.VideoFrame.from_ndarray(rgb, format="rgb24").reformat(format="yuv444p")
+        for pts in range(4):
+            frame.pts = pts
+            for packet in stream.encode(frame):
+                out.mux(packet)
+        for packet in stream.encode(None):
+            out.mux(packet)
+
+    probe = probe_video(str(source))
+    assert (probe.width, probe.height) == (127, 71)
+    preview_probe, _ = probe_video_preview(str(source))
+    assert (preview_probe.width, preview_probe.height) == (127, 71)
+
+    output = tmp_path / "odd_127x71_out.mp4"
+    frames = [np.full((71, 127, 3), 120, dtype=np.uint8) for _ in range(4)]
+    encode_video(
+        iter(frames),
+        str(output),
+        fps=30.0,
+        container_format="mp4",
+        video_codec="av1",
+        width=127,
+        height=71,
+    )
+    out_probe = probe_video(str(output))
+    assert (out_probe.width, out_probe.height) == (127, 71)

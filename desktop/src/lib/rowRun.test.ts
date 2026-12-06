@@ -94,6 +94,24 @@ describe('rowRun', () => {
     expect(rowRun(jobs, 'p1', 'b')).toMatchObject({ kind: 'done', text: 'Done · 31 s' });
   });
 
+  it('shows the kept unfinished summary instead of Done for a stopped partial in an active queue', () => {
+    const jobs = [
+      job('a', 'v1', {
+        media_kind: 'video',
+        status: 'completed',
+        progress: 100,
+        elapsed_seconds: 54,
+        error: 'Stopped, kept 0:04',
+      }),
+      job('b', 'v2', { media_kind: 'video', status: 'running', progress: 10, created_at: 1001 }),
+    ];
+    expect(rowRun(jobs, 'v1', 'b')).toMatchObject({
+      kind: 'done',
+      text: 'Stopped, kept 0:04',
+      title: 'Stopped, kept 0:04 · 54 s',
+    });
+  });
+
   it('shows no Done once nothing runs or for an older finished job', () => {
     const done = job('a', 'p1', { status: 'completed', elapsed_seconds: 5 });
     expect(rowRun([done], 'p1', '').kind).toBe('idle');

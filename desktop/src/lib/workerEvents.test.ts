@@ -1079,6 +1079,12 @@ describe('stopping a video', () => {
       data: { job_id: 'v1', frame_index: 4, total_frames: 10 },
     });
     expect(snapshot.runtime.frames_processed).toBe(4);
+    expect(snapshot.runtime.progress).toBeCloseTo(40);
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'video_frame_started',
+      data: { job_id: 'v1', frame_index: 8, total_frames: 10 },
+    });
+    expect(snapshot.runtime.progress).toBeCloseTo(80);
     snapshot = applyWorkerEnvelope(snapshot, {
       type: 'job_started',
       data: { job_id: 'v2', can_keep_partial: true },

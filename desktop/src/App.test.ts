@@ -1404,6 +1404,7 @@ it.each(['realplksr_nomoswebphoto_x4', 'realplksr_hfa2k_anime_x4'])(
 );
 
 beforeEach(() => {
+  window.localStorage?.removeItem('localsr.manualContentByMedia.v1');
   vi.clearAllMocks();
   api.bootstrap.mockReset();
   api.refreshSnapshot.mockReset();
@@ -21297,5 +21298,228 @@ describe('ui3 fixes', () => {
       'Cannot remove while it is running. Cancel the run instead.',
     );
     expect(api.removeMedia).not.toHaveBeenCalled();
+  });
+});
+
+describe('video3 regressions', () => {
+  it('F1: keeps video progress percent and ETA when video_frame_started follows video_tile_progress in the same pulse window', async () => {
+    const snap = readySnapshot([video('clip', true)]);
+    snap.settings.task = 'video';
+    snap.runtime.active_job_id = 'video-job-1';
+    snap.jobs = [
+      {
+        id: 'video-job-1',
+        media_id: 'clip',
+        media_name: 'clip.mp4',
+        media_kind: 'video',
+        status: 'running',
+        progress: 0,
+        output_path: '',
+        error: '',
+        created_at: 1,
+      },
+    ];
+    await mountWith(snap);
+    const deliver = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
+    // Tile 1/1 finishes for frame 28 (with a real ETA), then frame 29 starts 2 ms later
+    // inside the 100 ms pulse window. Neither progress nor ETA may be dropped.
+    deliver({
+      type: 'video_tile_progress',
+      data: {
+        job_id: 'video-job-1',
+        frame_index: 28,
+        total_frames: 300,
+        completed_tiles: 1,
+        total_tiles: 1,
+        elapsed_seconds: 12,
+        estimated_remaining_seconds: 110,
+        active_tile_size: 256,
+      },
+    });
+    deliver({
+      type: 'video_frame_started',
+      data: {
+        job_id: 'video-job-1',
+        frame_index: 29,
+        total_frames: 300,
+      },
+    });
+    await waitFor(() => {
+      const strong = document.querySelector('.status-copy strong')?.textContent ?? '';
+      const detail = document.querySelector('.status-detail')?.textContent ?? '';
+      expect(strong).toContain('10%');
+      expect(detail).toContain('Frame 30 of 300');
+      expect(detail).toContain('ETA');
+      expect(detail).not.toContain('measuring first tile');
+    });
+  });
+
+  it('F4: names a queued selection as such while a different file is running', async () => {
+    const snap = readySnapshot([
+      { ...video('running-clip', false), name: 'running.mp4' },
+      { ...video('queued-clip', true), name: 'queued.mp4' },
+    ]);
+    snap.settings.task = 'video';
+    snap.runtime.active_job_id = 'job-running';
+    snap.jobs = [
+      {
+        id: 'job-running',
+        media_id: 'running-clip',
+        media_name: 'running.mp4',
+        media_kind: 'video',
+        status: 'running',
+        progress: 25,
+        output_path: '',
+        error: '',
+        created_at: 1,
+      },
+      {
+        id: 'job-queued',
+        media_id: 'queued-clip',
+        media_name: 'queued.mp4',
+        media_kind: 'video',
+        status: 'queued',
+        progress: 0,
+        output_path: '',
+        error: '',
+        created_at: 2,
+      },
+    ];
+    await mountWith(snap);
+    expect(screen.queryByRole('button', { name: 'Cancel runs for this file' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Take selected out of queue' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Cancel queue' })).toBeTruthy();
+  });
+
+  it('F3: shows Stopped, kept in the status bar when returning to a kept partial video after another job ran', async () => {
+    const snap = readySnapshot([
+      { ...video('kept-clip', true), name: 'real_25_audio.mp4', duration_seconds: 12, fps: 25 },
+      { ...video('other-clip', false), name: 'other.mp4', duration_seconds: 2, fps: 30 },
+    ]);
+    snap.settings.task = 'video';
+    snap.engine!.features.push('result_history');
+    snap.runtime.status_title = 'Complete';
+    snap.runtime.last_output_path = '/out/other_2x.mp4';
+    snap.jobs = [
+      {
+        id: 'kept-1',
+        media_id: 'kept-clip',
+        media_name: 'real_25_audio.mp4',
+        media_kind: 'video',
+        status: 'completed',
+        progress: 100,
+        output_path: '/out/real_25_audio_partial_0m04s.mp4',
+        error: 'Stopped, kept 0:04',
+        created_at: 1,
+        elapsed_seconds: 54,
+      },
+      {
+        id: 'other-1',
+        media_id: 'other-clip',
+        media_name: 'other.mp4',
+        media_kind: 'video',
+        status: 'completed',
+        progress: 100,
+        output_path: '/out/other_2x.mp4',
+        error: '',
+        created_at: 2,
+        elapsed_seconds: 10,
+      },
+    ];
+    api.bootstrap.mockResolvedValue(structuredClone(snap));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(snap));
+    api.listAllMediaResults.mockResolvedValue([
+      {
+        media_id: 'kept-clip',
+        total_count: 1,
+        completed_count: 1,
+        available_count: 1,
+        default_result_id: 'kept-1',
+        next_before: null,
+        results: [
+          {
+            job_id: 'kept-1',
+            completed_at: 1,
+            available: true,
+            status: 'completed',
+            kind: 'video',
+            output_path: '/out/real_25_audio_partial_0m04s.mp4',
+            output_name: 'real_25_audio_partial_0m04s.mp4',
+            size_bytes: 1024,
+            model_id: 'span_photo_x4',
+            model_label: 'LocalSR Photo S',
+            output_duration_seconds: 4,
+            output_fps: 25,
+            partial: true,
+            kept_seconds: 4,
+            kept_frames: 100,
+            finished_tiles: [],
+            total_tiles: 0,
+            scale: 2,
+            prompt: '',
+            max_dimension: 0,
+            stages: [],
+            notes: 'Stopped, kept 0:04',
+            elapsed_seconds: 54,
+            device: 'cpu',
+            neural_engine: false,
+            ui: { quality: 'quick', content: 'photo', recipe_name: '', fixes: [] },
+            section: false,
+          },
+        ],
+      },
+    ]);
+    render(App);
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toBe('Stopped, kept 0:04'),
+    );
+  });
+
+  it('F9: preserves a manual Content selection across restart instead of reverting to Auto-detected content', async () => {
+    window.localStorage?.removeItem('localsr.manualContentByMedia.v1');
+    onTestFinished(() => {
+      window.localStorage?.removeItem('localsr.manualContentByMedia.v1');
+    });
+    const oldClip = {
+      ...video('old-clip', true),
+      name: 'interlaced_tff.mp4',
+      width: 720,
+      height: 576,
+      fps: 25,
+      field_order: 'tff' as const,
+    };
+    const makeSnap = (content: UiSettings['content']) => {
+      const snap = readySnapshot([oldClip]);
+      snap.settings.task = 'video';
+      snap.settings.content = content;
+      snap.settings.auto_detect_content = true;
+      return snap;
+    };
+
+    // First session: interlaced SD video auto-detects as Old video, user manually picks Video (photo).
+    const firstSnap = makeSnap('old_video');
+    const user = await mountWith(firstSnap);
+    keepSavedSettings(firstSnap);
+    const select = (await screen.findByLabelText('Content')) as HTMLSelectElement;
+    await user.selectOptions(select, 'photo');
+    await waitFor(() => expect(select.value).toBe('photo'));
+    cleanup();
+
+    // Restart: persisted settings have content='photo'. Auto-detect must NOT overwrite it back to Old video (Auto).
+    api.saveSettings.mockClear();
+    const secondSnap = makeSnap('photo');
+    api.bootstrap.mockResolvedValue(structuredClone(secondSnap));
+    keepSavedSettings(secondSnap);
+    render(App);
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent ?? '').toMatch(/^Ready/),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const selectAfter = (await screen.findByLabelText('Content')) as HTMLSelectElement;
+    expect(selectAfter.value).toBe('photo');
+    expect(selectAfter.options[selectAfter.selectedIndex]?.textContent).not.toContain('(Auto)');
+    expect(
+      api.saveSettings.mock.calls.some(([saved]) => (saved as UiSettings).content === 'old_video'),
+    ).toBe(false);
   });
 });

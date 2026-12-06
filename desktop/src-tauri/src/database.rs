@@ -1199,6 +1199,12 @@ impl Database {
                 };
                 let replaced = std::fs::symlink_metadata(&path).is_err()
                     || crate::results::ensure_not_linked(Path::new(&path)).is_err();
+                if !replaced && crate::results::is_sequence_result(Path::new(&path)) {
+                    return Err(AppError::Validation(
+                        "Image sequence results are saved as frame folders and cannot be played as a video comparison."
+                            .into(),
+                    ));
+                }
                 if replaced || !Path::new(&path).is_file() {
                     return Err(AppError::Validation(
                         "this result's file is no longer available".into(),
