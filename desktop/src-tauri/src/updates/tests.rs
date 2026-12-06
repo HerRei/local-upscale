@@ -5231,3 +5231,41 @@ mod engine_from_app_archive {
         }
     }
 }
+
+/// An install switches `active-engine.txt` to the new engine, recording the previous one,
+/// before it replaces the app. Refreshing the engine catalog in that time (or any other engine
+/// lookup, for the window or a worker start) must not undo the switch as if a crash had cut the
+/// install short: that recovery belongs to the next start, when the version that runs shows
+/// whether the install finished.
+#[test]
+fn an_engine_lookup_during_an_install_keeps_its_engine_switch() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(root.path());
+    let state = AppState::from_paths(paths.clone()).unwrap();
+    let active = paths.next_root.join("active-engine.txt");
+    let journal = paths.next_root.join(PREVIOUS_ACTIVE_ENGINE_JOURNAL);
+    fs::write(&active, "engine-old").unwrap();
+    // What `install_checked` writes for an update to another version and engine.
+    record_previous_active_engine(
+        &paths.next_root,
+        "99.0.0",
+        "engine-new",
+        PreviousEngineState::Selected("engine-old".into()),
+    )
+    .unwrap();
+    update_storage::write_atomic(&active, b"engine-new").unwrap();
+
+    // `refresh_engine_catalog_in` ends with this snapshot.
+    let _ = crate::engine_manager::snapshot_for(
+        &state,
+        &configured("KEY", "cpu"),
+        crate::types::EngineRecommendation::default(),
+    );
+    assert_eq!(fs::read_to_string(&active).unwrap(), "engine-new");
+    assert!(journal.exists());
+
+    // Had the install not finished, the next start of this version undoes the switch.
+    recover_previous_active_engine(&paths.next_root, env!("CARGO_PKG_VERSION"));
+    assert_eq!(fs::read_to_string(&active).unwrap(), "engine-old");
+    assert!(!journal.exists());
+}

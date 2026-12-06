@@ -3162,7 +3162,10 @@ fn configured_engine_ids(
     if host.store {
         return (Vec::new(), None);
     }
-    recover_previous_active_engine(&paths.next_root, env!("CARGO_PKG_VERSION"));
+    // An engine switch that a crash cut short was undone at start
+    // (`recover_engine_switch_at_start`). Not here: this lookup also runs while this process
+    // installs an update, between its switch and the app swap, and in that update's own startup
+    // check of the new executable.
     let active = fs::read_to_string(paths.next_root.join("active-engine.txt"))
         .ok()
         .map(|raw| raw.trim().to_owned());
@@ -5593,6 +5596,17 @@ fn record_previous_active_engine(
         &next_root.join(PREVIOUS_ACTIVE_ENGINE_JOURNAL),
         &serde_json::to_vec(&journal)?,
     )
+}
+
+/// At start, after `recover_interrupted_update`: undo an engine switch that a crash cut short,
+/// for the version that runs now. Only at start, never during an install of this process.
+pub fn recover_engine_switch_at_start() {
+    if crate::distribution::managed_by_store() {
+        return;
+    }
+    if let Ok(paths) = crate::paths::AppPaths::discover() {
+        recover_previous_active_engine(&paths.next_root, env!("CARGO_PKG_VERSION"));
+    }
 }
 
 /// If a crash occurred after `active-engine.txt` switched to a new engine and before the app

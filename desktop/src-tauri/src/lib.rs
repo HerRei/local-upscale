@@ -229,6 +229,8 @@ pub fn run() {
     if updates::recover_interrupted_update() {
         return;
     }
+    // Then an engine switch that a crash cut short, for the version that runs now.
+    updates::recover_engine_switch_at_start();
     // And an engine installation that a crash killed between its two renames, beside it.
     if let Ok(executable) = env::current_exe() {
         engine_payload::recover_beside(&executable);
