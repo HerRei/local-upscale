@@ -37,6 +37,7 @@ import numpy as np
 from PIL import Image
 
 from localsr.core.edit_memory import GIB, MAC_TIERS, EditMemory, EditPlan, reserve_for
+from localsr.core.live_preview import RegionReport
 from localsr.core.memory_errors import Refusal
 
 STEP_ID = "dereflect"
@@ -603,12 +604,15 @@ def run_tiles(
     on_wait: Callable[[], None] = lambda: None,
     sampler=None,
     log: Callable[[str], None] | None = None,
+    on_start: Callable[[int], None] = lambda _index: None,
+    on_output: Callable[[int, np.ndarray], None] = lambda _index, _output: None,
 ) -> tuple[dict[int, np.ndarray], list[float]]:
     """The model's results for ``tiles`` ((index, 8-bit 768 px tile) pairs), one at a time.
 
     Memory is checked before anything is read, the bundle's files against the catalog's
     SHA-256 (once per file while it is unchanged), then memory again; each tile runs under the
-    edit guard. ``on_tile(index)`` follows each finished tile; ``log`` gets the runtime's last
+    edit guard. ``on_start(index)`` comes before each tile, ``on_output(index, output)`` gives
+    each result as it is made and ``on_tile(index)`` follows it; ``log`` gets the runtime's last
     lines when a tile fails. Returns the results by index and the seconds each tile took.
     """
     from localsr.core.edit_memory import read_edit_memory
@@ -636,7 +640,9 @@ def run_tiles(
             runtime, files, plan, memory, gpu, Path(work), cancel, on_wait, seconds=seconds, log=log
         )
         for index, tile in tiles:
+            on_start(index)
             outputs[index] = runner(index, tile)
+            on_output(index, outputs[index])
             on_tile(index)
     return outputs, seconds
 
@@ -653,9 +659,15 @@ def run_stage(
     on_wait: Callable[[], None] = lambda: None,
     log: Callable[[str], None] = lambda _message: None,
     sampler=None,
+    on_region: RegionReport | None = None,
 ) -> np.ndarray:
     """Remove the reflections of one photo (height x width x 3, float 0..1), same size.
-    ``on_tile(done, total)`` follows the tiles, from (0, total) on."""
+    ``on_tile(done, total)`` follows the tiles, from (0, total) on.
+
+    ``on_region`` shows the tiles as they are made: "started" with the tile's box in the photo
+    (left, top, right, bottom) and "completed" with a function that returns the tile's own
+    result (``tile_carry``: height x width x 3, float 0..1, at the working picture's scale,
+    before the tiles are blended). The result of the step does not depend on it."""
     height, width = picture.shape[:2]
     grid = tile_grid(width, height)
     work = working_picture(picture, grid)
@@ -667,6 +679,29 @@ def run_stage(
         on_tile(done[0], total)
 
     inputs = [(index, tile_input(work, tile)) for index, tile in enumerate(grid.tiles)]
+    given = dict(inputs)
+
+    def photo_box(index: int) -> tuple[int, int, int, int]:
+        """The tile's box on the photo (the grid may be the photo enlarged)."""
+        x0, y0, x1, y1 = grid.tiles[index]
+        left, top = x0 * width // grid.width, y0 * height // grid.height
+        right = max(left + 1, min(width, -(-x1 * width // grid.width)))
+        bottom = max(top + 1, min(height, -(-y1 * height // grid.height)))
+        return left, top, right, bottom
+
+    def started(index: int) -> None:
+        if on_region is not None:
+            on_region("started", photo_box(index), None, done[0], total)
+
+    def made(index: int, output: np.ndarray) -> None:
+        if on_region is not None:
+            x0, y0, x1, y1 = grid.tiles[index]
+
+            def pixels() -> np.ndarray:
+                return np.clip(tile_carry(work[y0:y1, x0:x1], given[index], output), 0.0, 1.0)
+
+            on_region("completed", photo_box(index), pixels, done[0] + 1, total)
+
     on_tile(0, total)
     outputs, seconds = run_tiles(
         model_id,
@@ -679,8 +714,9 @@ def run_stage(
         on_wait=on_wait,
         sampler=sampler,
         log=log,
+        **({"on_start": started, "on_output": made} if on_region is not None else {}),
     )
-    result = compose(grid, work, dict(inputs), outputs, width, height)
+    result = compose(grid, work, given, outputs, width, height)
     log(
         f"Reflections: {bundle_entry(model_id)['name']}, {total} tiles of {grid.side} px at "
         f"{PROCESSING_RESOLUTION} px, {sum(seconds):.1f} s ("

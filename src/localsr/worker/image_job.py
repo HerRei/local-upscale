@@ -1237,6 +1237,7 @@ def _run_dereflect_stage(runner, image, stage, _index, data, progress, _notes):
         scratch=data.get("scratch_directory") or None,
         on_tile=tiles,
         log=runner._log,
+        on_region=_region_reporter(progress, picture.shape[1], picture.shape[0]),
     )
     return {**image, "tensor": torch.from_numpy(np.ascontiguousarray(result.transpose(2, 0, 1)))}
 
