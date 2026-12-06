@@ -5348,3 +5348,31 @@ fn an_install_that_took_the_delta_build_offers_the_update_for_download_again() {
         "{retry:?}"
     );
 }
+
+#[test]
+fn update_count_is_sent_once_per_utc_day_and_retried_after_a_failure() {
+    use std::time::{Duration as Span, SystemTime, UNIX_EPOCH};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("update-count-day");
+    // 2026-12-06 23:59:59 UTC and 2026-12-07 00:00:01 UTC.
+    let late = UNIX_EPOCH + Span::from_secs(1_796_601_599);
+    let next_day = UNIX_EPOCH + Span::from_secs(1_796_601_601);
+    assert_eq!(super::utc_day(late), "2026-12-06");
+    assert_eq!(super::utc_day(next_day), "2026-12-07");
+    assert_eq!(super::utc_day(SystemTime::UNIX_EPOCH), "1970-01-01");
+    let sent = std::cell::Cell::new(0);
+    let run = |now: SystemTime, ok: bool| {
+        tauri::async_runtime::block_on(super::count_once_a_day(&file, now, || async {
+            sent.set(sent.get() + 1);
+            ok
+        }))
+    };
+    assert!(!run(late, false), "a failed send is not counted");
+    assert_eq!(fs::read_to_string(&file).unwrap_or_default(), "");
+    assert!(run(late, true), "retried at the next check");
+    assert!(!run(late, true), "same UTC day: no second count");
+    assert!(!run(late - Span::from_secs(3_600), true));
+    assert_eq!(sent.get(), 2);
+    assert!(run(next_day, true), "next UTC day: sent again");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "2026-12-07");
+}
