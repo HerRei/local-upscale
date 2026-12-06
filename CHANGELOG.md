@@ -50,6 +50,12 @@
   (once where the package keeps them and once at the top of the engine folder), so every
   installed copy took about 500 MB more disk and every download about 150 MB more. Each
   library is now one file. Nothing else about the engine changes.
+- **Intel NPUs in every Windows and Linux download.** The NVIDIA (CUDA), AMD (ROCm) and Windows
+  CPU downloads now carry the OpenVINO plugin as well, so a computer with a graphics card and a
+  Core Ultra processor can pick its NPU under **Advanced > Hardware** too. The graphics card stays
+  the default. These downloads now use ONNX Runtime 1.31.1 (before: 1.32.0), the version the Linux
+  CPU download already ships with the plugin. Linux still needs Intel's NPU compiler beside the
+  driver.
 - **DirectML fallback for older NVIDIA cards.** When LocalSR detects only older NVIDIA
   cards, such as the GTX 10 series, it skips the CUDA engine and recommends DirectML
   on Windows, ROCm beside an AMD card on Linux, or the CPU on Linux. The answer is kept,

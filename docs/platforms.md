@@ -9,12 +9,12 @@ fetched on demand.
 | macOS · Apple Silicon | MPS | Published (v0.6.4-beta) | MacBook Pro M1 Pro, 16 GB |
 | Windows · x86-64 | CPU | Published (v0.6.4-beta) · not code-signed | Windows 11 virtual machine, 4 cores (v0.2.0-beta); earlier builds: Core i7-8550U |
 | Windows · x86-64 | DirectML (AMD, Intel, NVIDIA GPUs, integrated ones included) | Published (v0.6.4-beta) · **untested** · not code-signed | Earlier test builds: Intel UHD 620, driver 24.20.100.6286 |
-| Windows · x86-64 | OpenVINO (Intel GPUs), in the DirectML download | From v0.3.2-beta · **untested** · not code-signed | Not yet run on Windows |
+| Windows · x86-64 | OpenVINO (Intel GPUs and NPUs), in every Windows download (CPU, CUDA and DirectML from v0.7.0-beta; DirectML only before) | From v0.3.2-beta · **untested** · not code-signed | Not yet run on Windows |
 | Windows · x86-64 | NVIDIA CUDA | Published (v0.6.4-beta) · **untested** · not code-signed | Not yet run on an NVIDIA GPU |
 | Linux · x86-64 | CPU | Published (v0.6.4-beta) | Earlier builds: Fedora 44 |
 | Linux · x86-64 | AMD ROCm | Published (v0.6.4-beta) | Earlier builds: Radeon RX 9060 XT 16 GB, ROCm 7.2 |
 | Linux · x86-64 | NVIDIA CUDA | Published (v0.6.4-beta) · **untested** | Not yet run on an NVIDIA GPU |
-| Linux · x86-64 | OpenVINO (Intel GPUs), in the CPU download | From v0.3.2-beta | Intel Arc Graphics (Arrow Lake, Core Ultra 7 270K Plus), Fedora 44, see below |
+| Linux · x86-64 | OpenVINO (Intel GPUs and NPUs), in every Linux download (CPU, CUDA and ROCm from v0.7.0-beta; CPU only before) | From v0.3.2-beta | Intel Arc Graphics (Arrow Lake, Core Ultra 7 270K Plus), Fedora 44, see below |
 | Linux · x86-64 | Intel XPU | Withheld | — |
 
 "Tested" means the recorded checks in [Testing](testing.md) passed on that
