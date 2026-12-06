@@ -450,6 +450,43 @@ describe('Image sequence and ProRes 422 HQ output', () => {
     });
     expect(update).toHaveBeenLastCalledWith({ video_codec: 'prores_hq', video_container: 'mov' });
   });
+
+  it('disables Image sequence in Container while De-flicker, added frames, slow motion or Colour is on', () => {
+    const cases: [Partial<UiSettings>, string][] = [
+      [{ deflicker: true }, 'Turn off De-flicker first: it works on 8-bit pictures.'],
+      [{ video_interpolation: 'x2' }, 'Turn off added frames first: they work on 8-bit pictures.'],
+      [
+        { video_interpolation: 'x2', video_slow_motion: true },
+        'Turn off added frames first: they work on 8-bit pictures.',
+      ],
+      [
+        { fix_stages: [{ fix: 'colour', model_id: 'ddcolor_modelscope' }] },
+        'Turn off Colour first: it works on 8-bit pictures.',
+      ],
+      [
+        { deflicker: true, video_interpolation: 'fps60' },
+        'Turn off De-flicker and added frames first: they work on 8-bit pictures.',
+      ],
+    ];
+    for (const [patch, expected] of cases) {
+      cleanup();
+      renderSheet(video(patch), base, { features: FEATURES });
+      const select = screen.getByLabelText('Container') as HTMLSelectElement;
+      const option = Array.from(select.options).find((o) => o.value === 'sequence')!;
+      expect(option.disabled).toBe(true);
+      expect(option.getAttribute('title')).toBe(expected);
+    }
+    // When Image sequence is already chosen, it stays selectable so the user can see it and switch away.
+    cleanup();
+    renderSheet(
+      video({ video_container: 'sequence', video_codec: 'png16', deflicker: true }),
+      base,
+      { features: FEATURES },
+    );
+    const select = screen.getByLabelText('Container') as HTMLSelectElement;
+    const option = Array.from(select.options).find((o) => o.value === 'sequence')!;
+    expect(option.disabled).toBe(false);
+  });
 });
 
 describe('SDR to HDR in Colour output', () => {

@@ -1770,3 +1770,233 @@ def test_deflicker_hands_on_its_held_back_frame_when_a_stop_keeps_the_finished_p
         for frame in _deflicker_frames(upstream(), 3, cancel, keep=lambda: False):
             discarded.append(frame)
     assert len(discarded) == 2  # the 3 held-back look-ahead frames go with the discarded job
+
+
+def test_truncated_video_reports_note_and_real_duration(tmp_path):
+    from localsr.core.video_io import written_seconds
+
+    full = tmp_path / "full.mp4"
+    with av.open(str(full), mode="w", format="mp4", options={"movflags": "faststart"}) as container:
+        stream = container.add_stream("libvpx-vp9", rate=25)
+        stream.width, stream.height, stream.pix_fmt = 64, 64, "yuv420p"
+        rng = np.random.default_rng(42)
+        for index in range(50):
+            rgb = rng.integers(0, 255, (64, 64, 3), dtype=np.uint8)
+            frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+            frame.pts = index
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+
+    truncated = tmp_path / "truncated.mp4"
+    raw = full.read_bytes()
+    truncated.write_bytes(raw[: int(len(raw) * 0.55)])
+
+    adapter = DummyAdapter(1)
+    engine = InferenceEngine(adapter)
+    out = tmp_path / "out.mp4"
+    result = run_video_job(
+        VideoJobConfig(
+            video_path=str(truncated),
+            model_path="dummy",
+            output_video_path=str(out),
+            model_info=adapter.model_info,
+            device_str="cpu",
+            precision_str="fp32",
+            tile_size=64,
+            halo=4,
+            safe_memory=False,
+            output_scale=1,
+        ),
+        engine,
+        threading.Event(),
+    )
+    notes = engine.take_notes()
+    assert result.partial is False
+    assert 0 < result.frames_processed < 50
+    actual = written_seconds(result.output_path)
+    assert result.output_duration_seconds == pytest.approx(actual, abs=0.05)
+    assert result.output_duration_seconds < 1.5
+    assert any("ended early" in note and "2 s" in note for note in notes), notes
+
+    # Untruncated source emits no early-end note and reports its full written length.
+    full_engine = InferenceEngine(adapter)
+    full_out = tmp_path / "full_out.mp4"
+    full_result = run_video_job(
+        VideoJobConfig(
+            video_path=str(full),
+            model_path="dummy",
+            output_video_path=str(full_out),
+            model_info=adapter.model_info,
+            device_str="cpu",
+            precision_str="fp32",
+            tile_size=64,
+            halo=4,
+            safe_memory=False,
+            output_scale=1,
+        ),
+        full_engine,
+        threading.Event(),
+    )
+    assert full_result.frames_processed == 50
+    assert full_result.output_duration_seconds == pytest.approx(2.0, abs=0.1)
+    assert not any("ended early" in note for note in full_engine.take_notes())
+
+
+def test_mp4_output_keeps_text_subtitles_as_mov_text(tmp_path):
+    import shutil
+    import subprocess
+
+    binary = shutil.which("ffmpeg")
+    if not binary:
+        pytest.skip("FFmpeg needed to mux synthetic SRT subtitle fixture")
+    srt = tmp_path / "captions.srt"
+    srt.write_text(
+        "1\n00:00:00,000 --> 00:00:00,500\nHello MP4\n\n"
+        "2\n00:00:00,600 --> 00:00:01,000\nSecond line\n",
+        encoding="utf-8",
+    )
+    source = tmp_path / "with_srt.mkv"
+    subprocess.run(
+        [
+            binary,
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=64x64:d=1.2:r=10",
+            "-i",
+            str(srt),
+            "-c:v",
+            "libvpx-vp9",
+            "-c:s",
+            "srt",
+            "-metadata:s:s:0",
+            "language=eng",
+            str(source),
+        ],
+        check=True,
+    )
+
+    adapter = DummyAdapter(1)
+    engine = InferenceEngine(adapter)
+    out = tmp_path / "out.mp4"
+    run_video_job(
+        VideoJobConfig(
+            video_path=str(source),
+            model_path="dummy",
+            output_video_path=str(out),
+            model_info=adapter.model_info,
+            device_str="cpu",
+            precision_str="fp32",
+            tile_size=64,
+            halo=4,
+            safe_memory=False,
+            output_scale=1,
+            container="mp4",
+            video_codec="av1",
+        ),
+        engine,
+        threading.Event(),
+    )
+    assert engine.take_notes() == []
+    with av.open(str(out)) as container:
+        subs = list(container.streams.subtitles)
+        assert len(subs) == 1
+        assert subs[0].codec_context.name == "mov_text"
+        assert subs[0].metadata.get("language") == "eng"
+        texts = [
+            item.dialogue.decode("utf-8", errors="ignore")
+            for packet in container.demux(subs[0])
+            if packet.pts is not None or packet.dts is not None
+            for item in packet.decode()
+            if getattr(item, "dialogue", b"")
+        ]
+    assert texts == ["Hello MP4", "Second line"]
+
+
+def test_mp4_output_notes_omitted_bitmap_subtitles(tmp_path):
+    import shutil
+
+    from localsr.core.external_ffmpeg import load_external_ffmpeg
+    from localsr.core.media_bridge import MediaBridge
+
+    source = tmp_path / "with_bitmap.mkv"
+    with av.open(str(source), mode="w", format="matroska") as container:
+        video = container.add_stream("libvpx-vp9", rate=10)
+        video.width, video.height, video.pix_fmt = 64, 64, "yuv420p"
+        sub = container.add_stream("dvbsub")
+        sub.time_base = Fraction(1, 1000)
+        sub.codec_context.time_base = Fraction(1, 1000)
+        sub.codec_context.open()
+        frame = av.VideoFrame.from_ndarray(np.zeros((64, 64, 3), dtype=np.uint8), format="rgb24")
+        for index in range(10):
+            frame.pts = index
+            for packet in video.encode(frame):
+                container.mux(packet)
+        for packet in video.encode():
+            container.mux(packet)
+        packet = av.Packet(b"\x20\x00\x0f\x80\x00\x01\x00\x00\xff")
+        packet.stream = sub
+        packet.pts = packet.dts = 100
+        packet.duration = 500
+        packet.time_base = Fraction(1, 1000)
+        container.mux(packet)
+
+    adapter = DummyAdapter(1)
+    engine = InferenceEngine(adapter)
+    out = tmp_path / "out_av1.mp4"
+    run_video_job(
+        VideoJobConfig(
+            video_path=str(source),
+            model_path="dummy",
+            output_video_path=str(out),
+            model_info=adapter.model_info,
+            device_str="cpu",
+            precision_str="fp32",
+            tile_size=64,
+            halo=4,
+            safe_memory=False,
+            output_scale=1,
+            container="mp4",
+            video_codec="av1",
+        ),
+        engine,
+        threading.Event(),
+    )
+    notes = engine.take_notes()
+    assert any("bitmap" in note.lower() and "mp4" in note.lower() for note in notes), notes
+    with av.open(str(out)) as container:
+        assert len(container.streams.subtitles) == 0
+
+    binary = shutil.which("ffmpeg")
+    if binary:
+        ext_engine = InferenceEngine(adapter)
+        ext_out = tmp_path / "out_h264.mp4"
+        run_video_job(
+            VideoJobConfig(
+                video_path=str(source),
+                model_path="dummy",
+                output_video_path=str(ext_out),
+                model_info=adapter.model_info,
+                device_str="cpu",
+                precision_str="fp32",
+                tile_size=64,
+                halo=4,
+                safe_memory=False,
+                output_scale=1,
+                container="mp4",
+                video_codec="h264",
+                external_ffmpeg=MediaBridge(user=load_external_ffmpeg(binary)),
+                temporary_directory=str(tmp_path),
+            ),
+            ext_engine,
+            threading.Event(),
+        )
+        ext_notes = ext_engine.take_notes()
+        assert any("bitmap" in note.lower() and "mp4" in note.lower() for note in ext_notes), ext_notes
+        with av.open(str(ext_out)) as container:
+            assert len(container.streams.subtitles) == 0

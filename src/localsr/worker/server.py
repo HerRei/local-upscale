@@ -2388,18 +2388,23 @@ class WorkerServer:
         partial = bool(written_path) and str(written_path) != str(output_path)
         kept_seconds = 0.0
         kept_frames = 0
-        if partial:
+        final_path = str(written_path) if partial else output_path
+        output_duration_seconds = 0.0
+        if final_path and Path(final_path).is_file():
             from localsr.core.video_io import count_video_frames, written_seconds
 
-            kept_seconds = written_seconds(str(written_path))
-            kept_frames = count_video_frames(str(written_path))
+            output_duration_seconds = written_seconds(final_path)
+            if partial:
+                kept_seconds = output_duration_seconds
+                kept_frames = count_video_frames(final_path)
         send_message(
             VideoJobCompleted(
                 job_id=job_id,
-                output_path=str(written_path) if partial else output_path,
+                output_path=final_path,
                 partial=partial,
                 kept_seconds=kept_seconds,
                 kept_frames=kept_frames,
+                output_duration_seconds=output_duration_seconds,
                 frames_processed=state["done"],
                 elapsed_seconds=float(elapsed),
                 inference_seconds=float(elapsed),
@@ -3016,6 +3021,7 @@ class WorkerServer:
                 partial=result.partial,
                 kept_seconds=result.kept_seconds,
                 kept_frames=result.kept_frames,
+                output_duration_seconds=getattr(result, "output_duration_seconds", 0.0),
                 frames_processed=result.frames_processed,
                 elapsed_seconds=result.elapsed_seconds,
                 inference_seconds=result.inference_seconds,

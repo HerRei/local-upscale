@@ -22,9 +22,11 @@ import {
   resultActionLabels,
   containerPatch,
   codecPatch,
+  highDepthBlockReason,
   highDepthBlocks,
   HIGH_DEPTH_FEATURE,
   highDepthLock,
+  highDepthLockReason,
   imageFormatChoices,
   isRawName,
   imageQualityName,
@@ -446,6 +448,45 @@ describe('Bit depth', () => {
     expect(highDepthLock(settings({ video_bit_depth: 10 }), context({ preservingHdr: true }))).toBe(
       false,
     );
+  });
+
+  it('image sequence (PNG16/TIFF16) engages highDepthLock and reports 16-bit sequence reasons', () => {
+    for (const video_codec of ['png16', 'tiff16'] as const) {
+      expect(
+        highDepthLock(settings({ video_container: 'sequence', video_codec }), context()),
+      ).toBe(true);
+      expect(
+        highDepthLock(settings({ video_container: 'sequence', video_codec }), {
+          ...context(),
+          features: [],
+        }),
+      ).toBe(true);
+      expect(highDepthLockReason(settings({ video_container: 'sequence', video_codec }))).toBe(
+        'Not available with 16-bit image sequence.',
+      );
+    }
+    expect(highDepthLockReason(settings({ video_bit_depth: 10 }))).toBe(
+      'Not available with 10-bit output.',
+    );
+    expect(highDepthBlockReason(settings())).toBeNull();
+    expect(highDepthBlockReason(settings({ deflicker: true }))).toBe(
+      'Turn off De-flicker first: it works on 8-bit pictures.',
+    );
+    expect(
+      highDepthBlockReason(settings({ video_interpolation: 'x2', video_slow_motion: true })),
+    ).toBe('Turn off added frames first: they work on 8-bit pictures.');
+    expect(
+      highDepthLock(
+        settings({ video_container: 'sequence', video_codec: 'png16' }),
+        context({ usingTemporalVideo: true }),
+      ),
+    ).toBe(false);
+    expect(
+      highDepthLock(
+        settings({ video_container: 'sequence', video_codec: 'png16' }),
+        context({ preservingHdr: true }),
+      ),
+    ).toBe(false);
   });
 
   it('choosing H.264 or ProRes 422 afterwards writes 8 in the same update', () => {

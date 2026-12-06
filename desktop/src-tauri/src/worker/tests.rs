@@ -3689,6 +3689,215 @@ fn videos_and_photos_can_keep_their_finished_part() {
 }
 
 #[test]
+fn auto_video_codec_keep_partial_follows_resolved_platform_route() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_media("even", "/even.mp4", "even.mp4", "video").unwrap();
+        db.update_media_probe(
+            "/even.mp4",
+            "video",
+            320,
+            180,
+            300,
+            25.0,
+            12.0,
+            "",
+            "",
+            "",
+            true,
+            "progressive",
+        )
+        .unwrap();
+        db.insert_media("odd", "/odd.mp4", "odd.mp4", "video").unwrap();
+        db.update_media_probe(
+            "/odd.mp4",
+            "video",
+            321,
+            180,
+            300,
+            25.0,
+            12.0,
+            "",
+            "",
+            "",
+            true,
+            "progressive",
+        )
+        .unwrap();
+    }
+    let request = |extra: Value| {
+        let mut data = json!({
+            "model_kind": "spandrel_image",
+            "video_codec": "auto",
+            "container": "mp4",
+            "video_path": "/even.mp4",
+            "hdr_mode": "tone_map",
+            "output_scale": 1,
+            "video_bit_depth": 8
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            data[k] = v.clone();
+        }
+        json!({"type": "video_job_request", "data": data})
+    };
+
+    // macOS with system codecs: "auto" into SDR MP4 resolves to system HEVC, which can only
+    // keep a finished part when streamed (8-bit, untrimmed, even output dimensions).
+    lock(&state.capabilities).unwrap().media = json!({
+        "system_codecs": {
+            "label": "macOS",
+            "encode": ["h264", "hevc", "prores", "prores_hq", "aac"],
+            "containers": ["mp4", "mov"]
+        }
+    });
+    assert!(job_can_keep_partial(&state, &request(json!({}))));
+    // A Video AI engine writes through a lossless master before the system encoder, and that
+    // route keeps nothing when stopped; its AV1 export still keeps the finished part.
+    for codec in ["auto", "h264", "hevc", "prores"] {
+        assert!(!job_can_keep_partial(
+            &state,
+            &request(json!({"model_kind": "flashvsr", "video_codec": codec}))
+        ));
+    }
+    assert!(job_can_keep_partial(
+        &state,
+        &request(json!({"model_kind": "flashvsr", "video_codec": "av1"}))
+    ));
+    assert!(!job_can_keep_partial(
+        &state,
+        &request(json!({"video_bit_depth": 10}))
+    ));
+    assert!(!job_can_keep_partial(
+        &state,
+        &request(json!({"start_frame": 10}))
+    ));
+    assert!(!job_can_keep_partial(
+        &state,
+        &request(json!({"end_frame": 100}))
+    ));
+    assert!(!job_can_keep_partial(
+        &state,
+        &request(json!({"video_path": "/odd.mp4", "output_scale": 1}))
+    ));
+    assert!(job_can_keep_partial(
+        &state,
+        &request(json!({"video_path": "/odd.mp4", "output_scale": 2}))
+    ));
+    // MKV and HDR-preserving exports resolve "auto" to bundled AV1, which keeps partial even
+    // when trimmed or 10-bit.
+    assert!(job_can_keep_partial(
+        &state,
+        &request(json!({"container": "mkv", "video_bit_depth": 10, "start_frame": 10}))
+    ));
+    assert!(job_can_keep_partial(
+        &state,
+        &request(json!({"hdr_mode": "preserve", "video_bit_depth": 10, "start_frame": 10}))
+    ));
+    assert!(job_can_keep_partial(
+        &state,
+        &request(json!({
+            "stages": [{"step": "sdr_to_hdr", "params": {"format": "pq", "strength": 0.5}}],
+            "video_bit_depth": 10,
+            "start_frame": 10
+        }))
+    ));
+
+    // Without system codecs (Windows/Linux): "auto" resolves to bundled AV1 for MP4/MKV,
+    // and to HEVC (unavailable without system codecs) for MOV.
+    lock(&state.capabilities).unwrap().media = json!({});
+    assert!(job_can_keep_partial(
+        &state,
+        &request(json!({
+            "video_bit_depth": 10,
+            "start_frame": 10,
+            "video_path": "/odd.mp4",
+            "output_scale": 1
+        }))
+    ));
+    assert!(!job_can_keep_partial(
+        &state,
+        &request(json!({"container": "mov"}))
+    ));
+}
+
+#[test]
+fn truncated_video_completion_records_real_duration_and_notes() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    let output = directory.path().join("truncated_out.mp4");
+    std::fs::write(&output, b"video").unwrap();
+    let request = json!({
+        "type": "video_job_request",
+        "data": {
+            "video_path": "/truncated.mp4",
+            "output_video_path": output.to_string_lossy(),
+            "video_codec": "h264",
+            "container": "mp4",
+            "output_scale": 1
+        }
+    });
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_media("trunc", "/truncated.mp4", "truncated.mp4", "video")
+            .unwrap();
+        db.update_media_probe(
+            "/truncated.mp4",
+            "video",
+            320,
+            180,
+            300,
+            25.0,
+            12.0,
+            "",
+            "",
+            "",
+            true,
+            "progressive",
+        )
+        .unwrap();
+        db.insert_job("j-trunc", "trunc", &request.to_string())
+            .unwrap();
+    }
+    let note = "Source video ended early after 6.4 s of 12 s; the file may be damaged.";
+    apply_worker_envelope(
+        &state,
+        &envelope(
+            "video_job_completed",
+            json!({
+                "job_id": "j-trunc",
+                "output_path": output.to_string_lossy(),
+                "frames_processed": 155,
+                "elapsed_seconds": 1.2,
+                "inference_seconds": 1.0,
+                "partial": false,
+                "kept_seconds": 0.0,
+                "kept_frames": 0,
+                "output_duration_seconds": 6.4,
+                "notes": note
+            }),
+        ),
+    )
+    .unwrap();
+
+    let runtime = lock(&state.runtime).unwrap();
+    assert_eq!(runtime.status_title, "Complete");
+    assert_eq!(runtime.status_detail, note);
+    drop(runtime);
+
+    let results = lock(&state.database)
+        .unwrap()
+        .list_media_results("trunc", 10, None)
+        .unwrap();
+    assert_eq!(results.results.len(), 1);
+    let item = &results.results[0];
+    assert!(!item.partial);
+    assert!((item.output_duration_seconds - 6.4).abs() < 1e-6);
+    assert_eq!(item.notes, note);
+}
+
+#[test]
 fn a_kept_part_is_named_in_frames_below_a_second_and_in_tiles_for_a_photo() {
     assert_eq!(
         stopped_title(&json!({"kept_seconds": 0.074, "kept_frames": 2})),

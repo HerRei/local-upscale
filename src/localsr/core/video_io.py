@@ -40,9 +40,12 @@ from .media_codecs import (
     audio_stream_usable,
     encode_spec,
     muxer_format,
+    needs_subtitle_transcode,
     normalize_container,
     require_bundled_encoder,
     stream_decodable,
+    subtitle_is_bitmap,
+    subtitle_omitted_note,
     validate_output,
 )
 from .output_publish import DiscardOnStop, OutputExistsError, owned_temporary, publish_output
@@ -816,6 +819,7 @@ def _system_stream_export(
     subtitle_source: str | None = None,
     reencode_audio: bool = False,
     warning_callback=None,
+    note_callback=None,
 ) -> str:
     """Pipe restored frames to the system encoder while the next ones are restored."""
     final = _owned_output_temporary(destination, "external", temporary_directory)
@@ -895,6 +899,7 @@ def _system_stream_export(
                 subtitle_source=subtitles if subtitles != source else None,
                 reencode_audio=reencode_audio,
                 warning_callback=warning_callback,
+                note_callback=note_callback,
                 source_start_seconds=float(origin or 0),
                 force_audio_transcode=stopped,
                 cut_packet_durations=stopped,
@@ -1013,6 +1018,7 @@ def _external_export(
                 subtitle_source=master_options.get("subtitle_source"),
                 reencode_audio=master_options.get("reencode_audio", False),
                 warning_callback=master_options.get("warning_callback"),
+                note_callback=master_options.get("note_callback"),
             )
         return _master_export(
             frames,
@@ -1132,6 +1138,8 @@ def _master_export(
     """The lossless FFV1 master, encoded by the system codecs or the user's FFmpeg."""
     # Measured while the master is written, so the encoder that reads it gets MaxCLL too.
     hdr_metadata = master_options.pop("hdr_metadata", None)
+    note_callback = master_options.pop("note_callback", None)
+    warning_callback = master_options.get("warning_callback")
     video_bit_depth = master_options.get("video_bit_depth", 8)
     if video_bit_depth == 10:
         master_options["ffv1_pixel_format"] = (
@@ -1174,6 +1182,8 @@ def _master_export(
                 fps=fps,
                 cancel_event=cancel_event,
                 hdr_metadata=hdr_metadata,
+                note_callback=note_callback,
+                warning_callback=warning_callback,
                 **({"video_bit_depth": video_bit_depth} if video_bit_depth != 8 else {}),
             )
         except ExternalFFmpegError as error:
@@ -1219,7 +1229,7 @@ def encode_video(
             frames,
             destination_path,
             export=lambda replay, codec: _encode_video(
-                replay, destination_path, video_codec=codec, **options
+                replay, destination_path, video_codec=codec, note_callback=note_callback, **options
             ),
             cancel_event=options.get("cancel_event"),
             temporary_directory=options.get("temporary_directory"),
@@ -1227,7 +1237,9 @@ def encode_video(
             warning_callback=options.get("warning_callback"),
         )
     try:
-        return _encode_video(frames, destination_path, video_codec=video_codec, **options)
+        return _encode_video(
+            frames, destination_path, video_codec=video_codec, note_callback=note_callback, **options
+        )
     except Exception as error:
         if video_codec in {"h264", "hevc"} and system_export_failure(error):
             from .system_codecs import SystemCodecsError
@@ -1266,6 +1278,7 @@ def _encode_video(
     preserve_timing: bool = True,
     cancel_event: threading.Event | None = None,
     warning_callback=None,
+    note_callback: Callable[[str], None] | None = None,
     sdr_bt709: bool = False,
     hdr_format: str = "",
     temporary_directory: str | None = None,
@@ -1350,6 +1363,7 @@ def _encode_video(
             source_start_seconds=source_start_seconds,
             preserve_timing=preserve_timing,
             warning_callback=warning_callback,
+            note_callback=note_callback,
             sdr_bt709=sdr_bt709,
             encoder_threads=encoder_threads,
             stream_to_system=stream_to_system and preserve_timing,
@@ -1548,6 +1562,7 @@ def _encode_video(
                 source_start_seconds=float(source_start_seconds),
                 cancel_event=final_cancel_event,
                 warning_callback=warning_callback,
+                note_callback=note_callback,
                 copy_audio=copy_audio,
             )
             publish(mux_temporary if copied else encoded_temporary)
@@ -1637,6 +1652,7 @@ def _remux_source_streams(
     source_start_seconds: float = 0.0,
     cancel_event: threading.Event | None = None,
     warning_callback=None,
+    note_callback=None,
     copy_audio: bool = True,
 ) -> bool:
     """Interleave encoded video and compatible source audio/subtitles.
@@ -1691,6 +1707,7 @@ def _remux_source_streams(
         video_out = add_parameter_copy(output_container, video_in)
         auxiliary_outputs: dict[int, object] = {}
         subtitle_outputs: dict[int, object] = {}
+        converted_subtitles: dict[int, tuple[object, object]] = {}
         converted_audio: dict[int, object] = {}
         for stream in audio_inputs:
             # A track without a decoder is copied; a stop cuts it in the packet the video
@@ -1712,31 +1729,66 @@ def _remux_source_streams(
                     f"{getattr(stream.codec_context, 'name', 'audio')} is incompatible with {container_format}: {error}",
                 ) from error
 
+        quicktime = normalize_container(container_format) in {"mp4", "mov"}
+        omitted_bitmap = False
+        omitted_other = False
         for stream in subtitle_inputs:
+            if needs_subtitle_transcode(stream, container_format):
+                try:
+                    if not stream.codec_context.is_open:
+                        stream.codec_context.open()
+                    out = output_container.add_stream("mov_text")
+                    sub_time_base = stream.time_base or Fraction(1, 1000)
+                    out.time_base = sub_time_base
+                    out.codec_context.time_base = sub_time_base
+                    if stream.codec_context.subtitle_header is not None:
+                        out.codec_context.subtitle_header = stream.codec_context.subtitle_header
+                    for key in ("language", "title", "handler_name"):
+                        if key in stream.metadata:
+                            out.metadata[key] = stream.metadata[key]
+                    out.codec_context.open()
+                    converted_subtitles[stream.index] = (stream, out)
+                    continue
+                except (av.FFmpegError, ValueError, OSError):
+                    omitted_other = True
+                    continue
+            if quicktime and subtitle_is_bitmap(stream):
+                omitted_bitmap = True
+                continue
             try:
                 target_map = (
                     subtitle_outputs if subtitle_container is not None else auxiliary_outputs
                 )
                 target_map[stream.index] = output_container.add_stream_from_template(stream)
             except (av.FFmpegError, ValueError, OSError):
-                # The requested container does not support this subtitle
-                # codec. The enhanced video remains valid and the stream is
-                # not falsely advertised as copied.
-                message = f"Subtitle stream {stream.index} was omitted: incompatible with {container_format}."
-                if warning_callback:
-                    warning_callback(message)
+                if subtitle_is_bitmap(stream):
+                    omitted_bitmap = True
                 else:
-                    warnings.warn(message, stacklevel=2)
+                    omitted_other = True
+        for is_bitmap, occurred in ((True, omitted_bitmap), (False, omitted_other)):
+            if not occurred:
+                continue
+            message = subtitle_omitted_note(container_format, bitmap=is_bitmap)
+            if note_callback:
+                note_callback(message)
+            if warning_callback:
+                warning_callback(message)
+            elif not note_callback:
+                warnings.warn(message, stacklevel=2)
 
         selected_aux = [
             stream
             for stream in (
                 audio_inputs + ([] if subtitle_container is not None else subtitle_inputs)
             )
-            if stream.index in auxiliary_outputs
+            if stream.index in auxiliary_outputs or stream.index in converted_subtitles
         ]
         selected_subs = (
-            [stream for stream in subtitle_inputs if stream.index in subtitle_outputs]
+            [
+                stream
+                for stream in subtitle_inputs
+                if stream.index in subtitle_outputs or stream.index in converted_subtitles
+            ]
             if subtitle_container is not None
             else []
         )
@@ -1788,6 +1840,19 @@ def _remux_source_streams(
                     cut_packet_durations,
                 )
             ) is not None:
+                if packet.stream.index in converted_subtitles:
+                    in_stream, out_stream = converted_subtitles[packet.stream.index]
+                    sub_set = in_stream.codec_context.decode2(packet)
+                    if sub_set is None:
+                        continue
+                    encoded = out_stream.codec_context.encode_subtitle(sub_set)
+                    encoded.stream = out_stream
+                    encoded.pts = packet.pts
+                    encoded.dts = packet.dts
+                    encoded.duration = packet.duration
+                    encoded.time_base = packet.time_base
+                    yield encoded
+                    continue
                 packet.stream = outputs[packet.stream.index]
                 yield packet
 

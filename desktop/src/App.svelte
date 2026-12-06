@@ -1,6 +1,11 @@
 <script lang="ts">
   import { detectPlatform, fileManagerName, systemPlatform } from './lib/platform';
-  import { isSequenceName, resultActionLabels } from './lib/outputFormats';
+  import {
+    highDepthBlockReason,
+    highDepthLock,
+    isSequenceName,
+    resultActionLabels,
+  } from './lib/outputFormats';
   import { downloadFailureText, type DownloadFailure } from './lib/downloadProgress';
   import { DownloadRun } from './lib/downloadSummary';
   import { modelDisplayName, modelDownloadSize } from './lib/modelNames';
@@ -1053,6 +1058,24 @@
     Boolean(selectedMedia?.hdr_format);
   $: hdrPreservationAvailable = supportsHdrPreservation(settings);
   $: hdrModelCompatible = !preservingHdr || hdrPreservationAvailable;
+  $: videoHighDepthConflict =
+    settings.task === 'video' &&
+    highDepthLock(settings, {
+      features: snapshot.engine?.features ?? [],
+      usingTemporalVideo,
+      preservingHdr,
+      sourceHdr: Boolean(selectedMedia?.hdr_format),
+    })
+      ? highDepthBlockReason(settings)
+      : null;
+  $: videoSequenceHdrConflict =
+    preservingHdr &&
+    (settings.video_container === 'sequence' ||
+      settings.video_codec === 'png16' ||
+      settings.video_codec === 'tiff16')
+      ? 'Image sequence export supports SDR only.'
+      : null;
+  $: videoFormatBlockReason = videoSequenceHdrConflict || videoHighDepthConflict || '';
   $: licenseReviewModel =
     !usingTemporalVideo &&
     selectedModel &&
@@ -1324,6 +1347,7 @@
     Boolean(settings.task) &&
     modelReady &&
     hdrModelCompatible &&
+    !videoFormatBlockReason &&
     fixesReady &&
     interpolationReady &&
     audioReady &&
@@ -2192,6 +2216,7 @@
                     : hasNothingToRun
                       ? nothingToRunReason
                       : editBlockReason ||
+                        videoFormatBlockReason ||
                         (settings.task === 'edit' && !editInstructionReady
                           ? 'Write what to change first.'
                           : !modelReady || !fixesReady || !interpolationReady || !stepsReady

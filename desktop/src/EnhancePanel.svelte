@@ -48,6 +48,7 @@
     bitDepthState,
     colourOutputValue,
     highDepthLock,
+    highDepthLockReason,
     isRawName,
     sdrToHdrOffered,
   } from './lib/outputFormats';
@@ -281,6 +282,7 @@
     ? colourOutputValue(settings)
     : 'sdr';
   $: highDepth = highDepthLock(settings, bitContext);
+  $: highDepthReason = highDepthLockReason(settings);
   $: tenBit = (() => {
     const state = bitDepthState(settings, bitContext);
     return state.shown && state.value === 10;
@@ -1666,7 +1668,7 @@
                       : !interpolationSupported
                         ? 'This engine cannot add frames.'
                         : highDepth
-                          ? 'Not available with 10-bit output.'
+                          ? highDepthReason
                           : undefined}
                     value={(settings.video_interpolation ?? 'off') === 'off'
                       ? 'off'
@@ -1724,6 +1726,7 @@
                   mediaKind="video"
                   features={snapshot.engine?.features ?? []}
                   {highDepth}
+                  {highDepthReason}
                   {plan}
                   models={snapshot.catalog.models}
                   {downloadMap}
@@ -1766,6 +1769,7 @@
                   mediaKind="video"
                   features={snapshot.engine?.features ?? []}
                   {highDepth}
+                  {highDepthReason}
                   {plan}
                   models={snapshot.catalog.models}
                   {downloadMap}
@@ -1835,6 +1839,7 @@
                   mediaKind="video"
                   features={snapshot.engine?.features ?? []}
                   {highDepth}
+                  {highDepthReason}
                   {plan}
                   models={snapshot.catalog.models}
                   {downloadMap}
@@ -1871,6 +1876,7 @@
                   mediaKind="image"
                   features={snapshot.engine?.features ?? []}
                   {highDepth}
+                  {highDepthReason}
                   {plan}
                   models={snapshot.catalog.models}
                   {downloadMap}
@@ -1974,6 +1980,7 @@
                   mediaKind="video"
                   features={snapshot.engine?.features ?? []}
                   {highDepth}
+                  {highDepthReason}
                   {plan}
                   models={snapshot.catalog.models}
                   {downloadMap}
