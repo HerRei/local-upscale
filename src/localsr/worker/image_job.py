@@ -101,6 +101,33 @@ def overlap_pixel_threshold(bit_depth: int = 8) -> int:
     return max(1, (available // 4) // bytes_per_pixel)
 
 
+class StepsStopped(InterruptedError):
+    """A stop that keeps the finished part, after the main model: ``writer`` holds the picture
+    with the steps that finished, at ``scale`` times the photo; ``skipped`` are the steps it
+    lacks, and ``unfinished`` the one the stop cut short (its work so far is in the picture)."""
+
+    def __init__(self, writer, scale: int, skipped: list[PipelineStage], unfinished: bool):
+        super().__init__("Stopped; the picture is kept without the steps still to run.")
+        self.writer = writer
+        self.scale = scale
+        self.skipped = list(skipped)
+        self.unfinished = unfinished
+
+
+def _steps_left_note(stopped: StepsStopped) -> str:
+    """The note naming the steps a kept picture lacks: "Film grain was not applied.", "Dehalo
+    and Film grain were not applied." A Text step works on the picture itself, window by window,
+    so a stop inside it leaves it part done."""
+    labels = [step_registry.STEPS_BY_ID[stage.step_id].label for stage in stopped.skipped]
+    notes = []
+    if stopped.unfinished and stopped.skipped[0].step_id == "text":
+        notes.append(f"{labels.pop(0)} was not finished.")
+    if labels:
+        names = labels[0] if len(labels) == 1 else f"{', '.join(labels[:-1])} and {labels[-1]}"
+        notes.append(f"{names} {'was' if len(labels) == 1 else 'were'} not applied.")
+    return " ".join(notes)
+
+
 @dataclass(slots=True)
 class _SaveTask:
     job_id: str
@@ -1625,19 +1652,27 @@ class ImageJobRunner:
                         )
                         else info.scale
                     )
-                    writer = self._run_postprocess(
-                        writer,
-                        working_image,
-                        pipeline,
-                        data,
-                        progress,
-                        notes,
-                        resources,
-                        manager,
-                        native_scale=info.scale,
-                        finish_scale=finish_scale,
-                        kept_writer=kept_writer,
-                    )
+                    try:
+                        writer = self._run_postprocess(
+                            writer,
+                            working_image,
+                            pipeline,
+                            data,
+                            progress,
+                            notes,
+                            resources,
+                            manager,
+                            native_scale=info.scale,
+                            finish_scale=finish_scale,
+                            kept_writer=kept_writer,
+                        )
+                    except StepsStopped as stopped:
+                        if self.save_pipeline is not None:
+                            self.save_pipeline.drain()
+                        self._save_without_steps(
+                            job_id, data, manager, image, info, stopped, notes, started_at
+                        )
+                        return
                     if finish_scale != info.scale:
                         info = replace(info, scale=finish_scale)
                 # Every step is done: a stop that keeps the finished part saves it whole, and
@@ -2035,12 +2070,13 @@ class ImageJobRunner:
         finish_scale: int,
         kept_writer: list[OutputWriter | None] | None = None,
     ) -> OutputWriter:
-        import torch
-
         assert pipeline.primary_index is not None
         start_index = pipeline.primary_index + 1
         native_pixels = np.asarray(writer.get_array())
         stages = list(pipeline.postprocess_stages)
+        if self._stop_keeps():
+            # The stop came with the last tile: the main model's result is all there is.
+            raise StepsStopped(writer, native_scale, stages, False)
         if (
             stages
             and stages[0].step_id == "text"
@@ -2050,7 +2086,14 @@ class ImageJobRunner:
             # Text only needs its windows: they are mixed straight into the output's memmap, and
             # the whole picture never becomes a float tensor (4.6 GB for 24 MP at x4). It runs
             # at the model's own scale; any final resize for the steps after it follows.
-            self._run_text_in_place(native_pixels, stages[0], start_index, data, progress, notes)
+            try:
+                self._run_text_in_place(
+                    native_pixels, stages[0], start_index, data, progress, notes
+                )
+            except InterruptedError as stop:
+                if self._stop_keeps():
+                    raise StepsStopped(writer, native_scale, stages, True) from stop
+                raise
             stages, start_index = stages[1:], start_index + 1
             if not stages:
                 return writer
@@ -2058,13 +2101,31 @@ class ImageJobRunner:
         post_image = writer_image(working_image, pixels)
         data = {**data, "output_scale": finish_scale}
         for offset, stage in enumerate(stages):
-            post_image = self._run_stage(
-                post_image, stage, start_index + offset, data, progress, notes
-            )
+            try:
+                post_image = self._run_stage(
+                    post_image, stage, start_index + offset, data, progress, notes
+                )
+            except InterruptedError as stop:
+                if self._stop_keeps():
+                    picture = self._tensor_writer(post_image, data, resources, kept_writer)
+                    raise StepsStopped(picture, finish_scale, stages[offset:], True) from stop
+                raise
             if not post_image.get("grayscale", True):
                 manager.grayscale = False
             if "alpha_image" in post_image:
                 manager.alpha_channel = post_image["alpha_image"]
+        return self._tensor_writer(post_image, data, resources, kept_writer)
+
+    def _tensor_writer(
+        self,
+        post_image: dict[str, Any],
+        data: Mapping[str, Any],
+        resources: ExitStack,
+        kept_writer: list[OutputWriter | None] | None,
+    ) -> OutputWriter:
+        """The picture of the steps after the main model, as an output file's pixels."""
+        import torch
+
         bit_depth = int(data.get("output_bit_depth") or 8)
         if bit_depth == 16:
             final_pixels = (
@@ -2438,6 +2499,39 @@ class ImageJobRunner:
             )
         )
 
+    def _save_without_steps(
+        self,
+        job_id: str,
+        data: Mapping[str, Any],
+        manager: ImageManager,
+        image: dict[str, Any],
+        info: NormalizedModelInfo,
+        stopped: StepsStopped,
+        notes: list[str],
+        started_at: float,
+    ) -> None:
+        """Save a photo stopped after its main model: the picture as the stop found it, under
+        `<name>_partial`, with a note naming the steps it lacks."""
+        if stopped.scale != info.scale:
+            info = replace(info, scale=stopped.scale)
+        self._log("Saving the finished part...")
+        partial = {**data, "output_path": partial_output_path(str(data["output_path"]))}
+        # The stop is what ends this job; the save itself must not be refused for it.
+        emit_save_status(self.emit, job_id, stopped.writer, info, partial)
+        save_notes = save_output(manager, stopped.writer, image, info, partial, threading.Event())
+        self.emit(
+            JobCompleted(
+                job_id=job_id,
+                elapsed_seconds=time.monotonic() - started_at,
+                output_path=partial["output_path"],
+                notes=" ".join(
+                    [*notes, *save_notes, *self._take_engine_notes(), _steps_left_note(stopped)]
+                ),
+                partial=True,
+                output_sha256=getattr(manager, "last_published_sha256", None) or "",
+            )
+        )
+
     def _passthrough_1x(
         self,
         image: dict[str, Any],
@@ -2489,6 +2583,10 @@ class ImageJobRunner:
     ) -> list[str]:
         # The image is finished; a stop during the write does not throw it away.
         return save_output(manager, writer, image, info, data, threading.Event())
+
+    def _stop_keeps(self) -> bool:
+        """Whether a stop came that keeps the finished part."""
+        return self.cancel_event.is_set() and not self._discard_signal().is_set()
 
     def _discard_signal(self) -> DiscardOnStop:
         """Set when a stop discards; a stop that keeps lets a finished image be saved."""

@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -94,3 +95,20 @@ def test_background_save_reports_once_before_writing(monkeypatch):
     assert len(statuses) == 1
     assert events.index(statuses[0]) < events.index("write")
     assert statuses[0].message == "Writing a 15,104 \N{MULTIPLICATION SIGN} 10,080 PNG (152 MP)."
+
+
+def test_only_the_main_model_stage_starts_as_primary():
+    from localsr.protocol.messages import StageStarted
+
+    stages = (
+        PipelineStage("restore", "fix.pth"),
+        PipelineStage("upscale", "upscaler.pth"),
+        PipelineStage("grain", ""),
+    )
+    messages = []
+    progress = ImageJobProgress("job", ImagePipeline(stages, 1), "cpu", messages.append, Mock())
+    for index, stage in enumerate(stages):
+        progress.start(index, stage)
+    started = [m for m in messages if isinstance(m, StageStarted)]
+    assert [m.primary for m in started] == [False, True, False]
+    assert json.loads(started[1].to_json())["data"]["primary"] is True

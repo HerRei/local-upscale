@@ -299,6 +299,9 @@ class StageStarted:
     # The step's registry id and the problem a fix stage fixes ("" for none).
     step: str = ""
     fix: str = ""
+    # The main model's stage: only its finished tiles can be kept by a stop; after it, the
+    # whole result can, without the steps still to run.
+    primary: bool = False
 
     def to_json(self) -> str:
         return json.dumps({"type": "stage_started", "data": asdict(self)})
