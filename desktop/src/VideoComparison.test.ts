@@ -30,7 +30,7 @@ describe('video comparison player', () => {
     await fireEvent.error(videos[1]);
     expect(screen.getByRole('alert').textContent).toContain('could not be loaded in this player');
     expect(screen.getByRole('alert').textContent).not.toContain('codec');
-    await fireEvent.click(screen.getByRole('button', { name: 'Retry comparison' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(HTMLMediaElement.prototype.load).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole('alert')).toBeNull();
     await fireEvent.loadedData(videos[0]);
@@ -379,8 +379,26 @@ describe('video comparison player', () => {
         height: 720,
         duration: 2,
         slots: [
-          { x: 0, y: 0, width: 640, height: 720, fps: 30, duration: 2, frames: 60, audio_url: 'http://127.0.0.1:9999/a0' },
-          { x: 644, y: 0, width: 640, height: 720, fps: 30, duration: 2, frames: 60, audio_url: '' },
+          {
+            x: 0,
+            y: 0,
+            width: 640,
+            height: 720,
+            fps: 30,
+            duration: 2,
+            frames: 60,
+            audio_url: 'http://127.0.0.1:9999/a0',
+          },
+          {
+            x: 644,
+            y: 0,
+            width: 640,
+            height: 720,
+            fps: 30,
+            duration: 2,
+            frames: 60,
+            audio_url: '',
+          },
         ],
       },
       sourceWidth: 640,

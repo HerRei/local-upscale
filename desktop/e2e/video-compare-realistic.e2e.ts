@@ -275,7 +275,7 @@ test.describe('realistic video comparison (1080p, 4K, mixed fps/lengths, VFR)', 
     await showPane(page, 'preview');
     await expect(page.locator('.video-loading')).toHaveCount(0, { timeout: 15_000 });
 
-    await page.getByRole('button', { name: 'Preview section' }).click();
+    await page.locator('.status-bar .foot-preview-btn').click();
     await page.getByRole('slider', { name: 'Video position' }).fill('8');
     await page.keyboard.press('i');
     await page.getByRole('slider', { name: 'Video position' }).fill('10');

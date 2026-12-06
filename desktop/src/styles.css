@@ -1750,8 +1750,12 @@ select:focus-visible {
   color: var(--secondary);
   font-size: calc(12px * var(--ui-scale));
 }
-.view-switch button:hover {
+.view-switch button:hover:not(:disabled) {
   color: var(--text);
+}
+.view-switch button:disabled {
+  color: var(--tertiary);
+  cursor: default;
 }
 .view-switch button.active {
   color: var(--text);
@@ -1907,7 +1911,7 @@ select:focus-visible {
   align-items: center;
   gap: 6px 10px;
   width: max-content;
-  max-width: calc(100% - 16px);
+  max-width: calc(100% - 32px);
   box-sizing: border-box;
   padding: 4px 6px;
   border: 1px solid var(--border);
@@ -2154,10 +2158,10 @@ select:focus-visible {
 .divider-labels {
   position: absolute;
   z-index: 5;
-  left: 12px;
-  right: 12px;
+  left: 16px;
+  right: 16px;
   /* Above the docked update notice while it shows (--notice-room). */
-  bottom: max(12px, var(--notice-room, 0px));
+  bottom: max(16px, var(--notice-room, 0px));
   display: flex;
   justify-content: space-between;
   gap: 16px;
@@ -2247,9 +2251,9 @@ select:focus-visible {
 .zoom-hud {
   position: absolute;
   z-index: 5;
-  right: 14px;
+  right: 16px;
   /* --notice-room: the update notice's height plus its margins while it shows. */
-  bottom: max(14px, var(--notice-room, 0px));
+  bottom: max(16px, var(--notice-room, 0px));
   display: flex;
   min-height: 34px;
   padding: 3px;
@@ -2260,7 +2264,7 @@ select:focus-visible {
 }
 /* With label chips along the bottom, the zoom control sits above them. */
 .canvas-well:has(.divider-labels) .zoom-hud {
-  bottom: calc(max(12px, var(--notice-room, 0px)) + 11px * var(--ui-scale) * 1.3 + 10px + 8px);
+  bottom: calc(max(16px, var(--notice-room, 0px)) + 11px * var(--ui-scale) * 1.3 + 10px + 8px);
 }
 .zoom-hud.shown,
 .zoom-hud:focus-within {
@@ -2319,8 +2323,8 @@ select:focus-visible {
 .original-chip {
   position: absolute;
   z-index: 5;
-  left: 14px;
-  top: 14px;
+  left: 16px;
+  top: 16px;
   pointer-events: none;
 }
 /* The preview's bar sits where this label is and names what shows with its own chips. */
@@ -2330,12 +2334,12 @@ select:focus-visible {
 .step-label {
   position: absolute;
   z-index: 6;
-  left: 14px;
-  top: 14px;
+  left: 16px;
+  top: 16px;
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  max-width: calc(100% - 28px);
+  max-width: calc(100% - 32px);
   padding: 4px 8px;
   overflow: hidden;
   border: 1px solid var(--chip-border);
@@ -2346,6 +2350,9 @@ select:focus-visible {
   line-height: 1.3;
   white-space: nowrap;
   pointer-events: none;
+}
+.canvas-well:has(.patch-bar) .step-label {
+  top: 52px;
 }
 .step-label span:last-child {
   overflow: hidden;
@@ -3737,6 +3744,41 @@ select {
 .status-actions .start:not(.scope-one) {
   min-width: 150px;
 }
+.pop.preview-menu {
+  padding: 4px;
+  border-radius: var(--radius);
+  box-shadow: none;
+  min-width: max-content;
+}
+.preview-menu [role='menuitem'] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  font-size: calc(12px * var(--ui-scale));
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.preview-menu [role='menuitem']:hover:not(:disabled),
+.preview-menu [role='menuitem']:focus-visible {
+  background: var(--hover);
+}
+.preview-menu [role='menuitem']:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.preview-menu kbd {
+  color: var(--tertiary);
+  font-family: inherit;
+  font-size: inherit;
+}
 .status-actions .foot-preview-btn {
   display: inline-flex;
   align-items: center;
@@ -4625,21 +4667,84 @@ select {
   min-width: 26px;
   font-weight: 600;
 }
-.video-error,
-.video-comparison-load-error {
+.viewer-note,
+.comparison-note,
+.playback-note {
   position: absolute;
   z-index: 8;
-  left: 50%;
-  bottom: 62px;
-  width: min(560px, calc(100% - 32px));
+  left: 16px;
+  bottom: max(16px, var(--notice-room, 0px));
+  max-width: calc(100% - 32px);
   margin: 0;
-  padding: 9px 12px;
-  transform: translateX(-50%);
-  border: 1px solid var(--danger-overlay-border);
+  padding: 6px 10px;
+  border: 1px solid var(--border);
   border-radius: var(--radius);
+  background: var(--preview-hud-bg);
+  color: var(--secondary);
+  font-size: calc(11px * var(--ui-scale));
+  line-height: 1.3;
+  pointer-events: none;
+}
+.viewer-banner,
+.playback-preparation,
+.comparison-error,
+.video-comparison-load-error,
+.video-error {
+  position: absolute;
+  z-index: 9;
+  left: 16px;
+  right: 16px;
+  bottom: max(16px, var(--notice-room, 0px));
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  padding: 8px 8px 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--preview-hud-bg);
+  color: var(--text);
+  font-size: calc(12px * var(--ui-scale));
+}
+.viewer-banner > p,
+.viewer-banner > span:not(.playback-spinner),
+.playback-preparation > span:nth-child(2),
+.video-error > p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.viewer-banner .button,
+.playback-preparation .button,
+.video-error .button {
+  flex: none;
+}
+.viewer-banner.error,
+.comparison-error,
+.video-comparison-load-error,
+.video-error {
+  border-color: var(--danger-overlay-border);
   background: var(--danger-overlay-bg);
   color: var(--danger-text-soft);
-  font-size: calc(12px * var(--ui-scale));
+}
+.canvas-well:has(.divider-labels)
+  :is(.viewer-note, .comparison-note, .viewer-banner, .comparison-error) {
+  bottom: calc(max(16px, var(--notice-room, 0px)) + 11px * var(--ui-scale) * 1.3 + 10px + 8px);
+}
+.canvas-well:has(.video-hud)
+  :is(
+    .viewer-note,
+    .comparison-note,
+    .playback-note,
+    .viewer-banner,
+    .playback-preparation,
+    .comparison-error,
+    .video-comparison-load-error,
+    .video-error
+  ),
+.video-comparison:has(.video-hud) :is(.viewer-banner, .video-error) {
+  bottom: 58px;
 }
 
 @media (max-width: 700px) {
@@ -6575,7 +6680,13 @@ label.setting-label {
 [data-contrast='high'] .video-transport {
   box-shadow: 0 0 0 1px var(--border);
 }
-[data-contrast='high'] .comparison-error {
+[data-contrast='high'] .viewer-banner {
+  border-color: var(--border);
+}
+[data-contrast='high'] .viewer-banner.error,
+[data-contrast='high'] .comparison-error,
+[data-contrast='high'] .video-comparison-load-error,
+[data-contrast='high'] .video-error {
   border: 1px solid var(--danger-border);
 }
 /* Tracks drawn in a border colour would be too close to their fill. */
@@ -6616,8 +6727,14 @@ label.setting-label {
       .original-chip,
       .unfinished-chip,
       .divider-labels,
+      .viewer-note,
+      .viewer-banner,
       .comparison-note,
       .comparison-error,
+      .playback-note,
+      .playback-preparation,
+      .video-comparison-load-error,
+      .video-error,
       .slot-state,
       .canvas-empty,
       .box-bar
@@ -6735,26 +6852,38 @@ label.setting-label {
   align-items: center;
   gap: 6px;
   flex: none;
-  min-height: 28px;
+  min-height: 0;
   margin-left: auto;
-  padding: 2px 10px;
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius);
-  background: var(--recess);
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   color: var(--secondary);
   font-size: calc(12px * var(--ui-scale));
 }
 .view-switch + .patch-toggle {
+  position: relative;
+  margin-left: 1px;
+}
+.view-switch + .patch-toggle::before {
+  content: '';
+  position: absolute;
+  left: -5px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 1px;
+  height: 12px;
+  background: var(--hairline);
+}
+.patch-toggle + .patch-toggle {
   margin-left: 0;
 }
 .patch-toggle:hover:not(:disabled) {
-  background: var(--hover);
   color: var(--text);
 }
 .patch-toggle[aria-pressed='true'] {
-  border-color: var(--accent);
-  background: var(--raised);
   color: var(--text);
+  box-shadow: inset 0 -1px 0 var(--text);
 }
 .patch-toggle:disabled {
   cursor: default;
@@ -6839,9 +6968,8 @@ label.setting-label {
   gap: 2px;
   padding: 2px;
   border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--preview-hud-bg, rgba(24, 24, 26, 0.88));
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+  border-radius: var(--radius);
+  background: var(--hud-bg);
   pointer-events: auto;
   z-index: 6;
   user-select: none;
@@ -6857,7 +6985,7 @@ label.setting-label {
   min-height: 22px;
   padding: 0 8px;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--text);
   font-size: calc(11px * var(--ui-scale));
@@ -6886,7 +7014,7 @@ label.setting-label {
   min-height: 22px;
   padding: 0 7px;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--secondary);
   font-size: calc(11px * var(--ui-scale));
@@ -6907,29 +7035,33 @@ label.setting-label {
 }
 .patch-switch-track {
   position: relative;
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   width: 22px;
   height: 12px;
-  padding: 2px;
+  padding: 1px;
+  border: 1px solid var(--accent-line);
   border-radius: 999px;
-  background: color-mix(in srgb, var(--secondary) 38%, transparent);
-  transition: background 0.14s ease;
+  background: var(--recess);
+  transition:
+    background 0.14s ease,
+    border-color 0.14s ease;
 }
 .patch-toggle-btn.on .patch-switch-track {
-  background: var(--accent);
+  border-color: var(--text);
+  background: var(--text);
 }
 .patch-switch-thumb {
   width: 8px;
   height: 8px;
-  border-radius: 999px;
-  background: #fff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+  border-radius: 50%;
+  background: var(--text);
   transform: translateX(0);
   transition: transform 0.14s ease;
 }
 .patch-toggle-btn.on .patch-switch-thumb {
-  background: var(--on-accent, #fff);
+  background: var(--base);
   transform: translateX(10px);
 }
 .patch-switch-label {
@@ -6945,7 +7077,7 @@ label.setting-label {
   height: 22px;
   padding: 0;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--secondary);
   cursor: pointer;
@@ -6963,9 +7095,8 @@ label.setting-label {
   max-width: 260px;
   padding: 5px 10px;
   border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--preview-hud-bg, rgba(24, 24, 26, 0.9));
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+  border-radius: var(--radius);
+  background: var(--hud-bg);
   color: var(--text);
   font-size: calc(11px * var(--ui-scale));
   pointer-events: auto;
@@ -6978,7 +7109,7 @@ label.setting-label {
   display: flex;
   width: 148px;
   padding: 6px 8px;
-  border-radius: 999px;
+  border-radius: var(--radius);
 }
 .patch-status-pill.loading.with-eta {
   flex-direction: column;
@@ -6986,7 +7117,7 @@ label.setting-label {
   gap: 5px;
   width: 204px;
   padding: 7px 11px 6px;
-  border-radius: 10px;
+  border-radius: var(--radius);
 }
 .patch-progress-meta {
   display: flex;
@@ -7171,19 +7302,19 @@ label.setting-label {
 .patch-bar {
   position: absolute;
   z-index: 8;
-  top: 8px;
-  left: 50%;
-  transform: translateX(-50%);
+  top: 0;
+  left: 0;
+  transform: none;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  /* One width in every state, so the close control stays where it is. */
-  width: calc(100% - 16px);
+  width: 100%;
   box-sizing: border-box;
-  padding: 4px 6px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--hud-bg);
+  padding: 3px 16px;
+  border: 0;
+  border-bottom: 1px solid var(--hairline-faint);
+  border-radius: 0;
+  background: var(--header-bg);
   color: var(--hud-text);
   font-size: calc(12px * var(--ui-scale));
   cursor: default;
@@ -7568,7 +7699,6 @@ label.setting-label {
     background: CanvasText;
   }
 }
-
 
 /* Settings gear button in the top-right header (Enhance pane heading on desktop, toolbar on narrow windows) */
 .pane-heading-end {

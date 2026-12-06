@@ -1,7 +1,18 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { contrastOnPage, openApp, showPane } from './app';
-import { emit, hostCalls, type Scenario } from './fake-host';
-import { photoTimes, qwenMac16, ready, upscale, video, windows, withOutputs } from './fixtures';
+import { emit, hostCalls, refuse, type Scenario } from './fake-host';
+import {
+  grainy,
+  photoTimes,
+  qwenMac16,
+  ready,
+  sectionClip,
+  upscale,
+  video,
+  windows,
+  withEdit,
+  withOutputs,
+} from './fixtures';
 
 // Geometry the pixel baselines only show indirectly: the pane headers form one line, and the
 // centre header keeps its tabs, file name and view options in a single row.
@@ -12,6 +23,15 @@ const textBottom = (locator: Locator) =>
     const range = document.createRange();
     range.selectNodeContents(element);
     return range.getBoundingClientRect().bottom;
+  });
+
+/** Left and right edges of the rendered text inside an element. */
+const textEdges = (locator: Locator) =>
+  locator.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const rect = range.getBoundingClientRect();
+    return { left: rect.left, right: rect.right, bottom: rect.bottom };
   });
 
 const box = async (locator: Locator) => (await locator.boundingBox())!;
@@ -99,17 +119,33 @@ test.describe('pane headers', () => {
     expect(add.y + add.height).toBeLessThanOrEqual(row.y + 52);
   });
 
-  test('keep the centre name and view options on one row, with no tabs and no gap before the name', async ({
+  test('keeps the centre header on one row with pane tabs and 16 px text edges in Preview and Compare', async ({
     page,
   }) => {
-    await openApp(page, withOutputs);
+    await openApp(page, {
+      ...withEdit,
+      outputs: {
+        1: [
+          { id: 'span', label: 'SPAN ×4' },
+          { id: 'hat', label: 'HAT-S ×4' },
+        ],
+      },
+    });
+    await showPane(page, 'preview');
     const { header, tabs, name } = await centreHeader(page);
-    await expect(tabs).toHaveCount(0);
+    await expect(tabs).toBeVisible();
+    const compareTab = tabs.getByRole('tab', { name: 'Compare' });
+    await expect(compareTab).toBeDisabled();
+    await expect(compareTab).toHaveAttribute('title', 'Tick two outputs to compare');
     const row = await box(header);
     expect(row.height).toBe(52);
-    // The name starts at the header's own left padding.
-    expect(Math.round((await box(name)).x - row.x)).toBe(8);
+    const previewTabLeft = (await textEdges(tabs.getByRole('tab', { name: 'Preview' }))).left;
+    expect(Math.round(previewTabLeft - row.x)).toBe(16);
+    const previewLastWordRight = (await textEdges(header.getByRole('radio', { name: 'Enhanced' })))
+      .right;
+    expect(Math.round(row.x + row.width - previewLastWordRight)).toBe(16);
 
+    await showPane(page, 'media');
     await page
       .getByRole('tablist', { name: 'Media' })
       .getByRole('tab', { name: /^Outputs/ })
@@ -117,19 +153,33 @@ test.describe('pane headers', () => {
     for (const label of ['Original', 'HAT-S ×4'])
       await page.getByRole('checkbox', { name: `${label}, Alpine lake 1.jpg` }).check();
     await page.getByRole('button', { name: 'Compare these 2' }).click();
-    const views = header.getByRole('radiogroup', { name: 'Compare layout' });
+    const compareHeader = page.locator('.compare-header');
+    const compareRow = await box(compareHeader);
+    const compareTabs = compareHeader.getByRole('tablist', { name: 'Main pane' });
+    const views = compareHeader.getByRole('radiogroup', { name: 'Compare layout' });
     await expect(views).toBeVisible();
+    const compareTabLeft = (await textEdges(compareTabs.getByRole('tab', { name: 'Preview' })))
+      .left;
+    expect(Math.round(compareTabLeft - compareRow.x)).toBe(16);
+    const firstSlotBox = await box(page.locator('.compare-slots .compare-slot').first());
+    expect(Math.round(firstSlotBox.x - compareRow.x)).toBe(16);
+    const compareLastWordRight = (
+      await textEdges(compareHeader.getByRole('radio', { name: 'Boxes' }))
+    ).right;
+    expect(Math.round(compareRow.x + compareRow.width - compareLastWordRight)).toBe(16);
+
     const inRow = async (parts: Locator[]) => {
-      let left = row.x;
+      let left = compareRow.x;
       for (const part of parts) {
         const { x, y, height } = await box(part);
-        expect(y).toBeGreaterThanOrEqual(row.y);
-        expect(y + height).toBeLessThanOrEqual(row.y + row.height);
+        expect(y).toBeGreaterThanOrEqual(compareRow.y);
+        expect(y + height).toBeLessThanOrEqual(compareRow.y + compareRow.height);
         expect(x).toBeGreaterThanOrEqual(left);
         left = x;
       }
     };
-    await inRow([tabs, header.locator('.compare-names'), views]);
+    await inRow([compareTabs, compareHeader.locator('.compare-names'), views]);
+    expect(name).toBeTruthy();
   });
 });
 
@@ -707,5 +757,105 @@ test.describe('contrast and targets', () => {
       const { width, height } = await box(target);
       expect(Math.min(width, height)).toBeGreaterThanOrEqual(24);
     }
+  });
+});
+
+test.describe('preview controls and playback banner (spec B & D)', () => {
+  test('square controls have 2 px radius and no drop shadow', async ({ page }) => {
+    await openApp(page, grainy);
+    await showPane(page, 'preview');
+    await page.locator('.status-bar .foot-preview-btn').click();
+    await expect(page.locator('.patch-handle-bar')).toBeVisible();
+    for (const selector of ['.patch-handle-bar', '.patch-status-pill', '.patch-toggle-btn']) {
+      const style = await page
+        .locator(selector)
+        .first()
+        .evaluate((el) => {
+          const cs = getComputedStyle(el);
+          return { radius: cs.borderRadius, shadow: cs.boxShadow };
+        });
+      expect(style.radius, selector).toBe('2px');
+      expect(style.shadow, selector).toBe('none');
+    }
+  });
+
+  test('patch-bar spans the full canvas width as a 36 px + 1 px band', async ({ page }) => {
+    await openApp(page, {
+      ...sectionClip,
+      features: [...(sectionClip.features ?? []), 'patch_preview'],
+    });
+    await showPane(page, 'preview');
+    await expect(page.locator('.video-loading')).toHaveCount(0);
+    await page.keyboard.press('Shift+P');
+    const bar = page.locator('.patch-bar');
+    await expect(bar).toBeVisible();
+    const well = await box(page.locator('.canvas-well'));
+    const barBox = await box(bar);
+    expect(Math.round(barBox.x - well.x)).toBe(0);
+    expect(Math.round(barBox.width)).toBe(Math.round(well.width));
+    expect(Math.round(barBox.height)).toBe(37);
+  });
+
+  test('per-frame video offers two-item Preview menu on desktop and header words at 1024 px', async ({
+    page,
+  }, info) => {
+    await openApp(page, {
+      ...sectionClip,
+      features: [...(sectionClip.features ?? []), 'patch_preview'],
+    });
+    await showPane(page, 'preview');
+    await expect(page.locator('.video-loading')).toHaveCount(0);
+    const width = info.project.use.viewport!.width;
+    if (width >= 1280) {
+      await expect(page.locator('.preview-header .patch-toggle')).toHaveCount(0);
+      const footBtn = page.locator('.status-bar .foot-preview-btn');
+      await footBtn.click();
+      const menu = page.getByRole('menu', { name: 'Preview options' });
+      await expect(menu).toBeVisible();
+      await expect(menu.getByRole('menuitem')).toHaveCount(2);
+      await menu.getByRole('menuitem', { name: /A few seconds of video/ }).click();
+      await expect(page.locator('.section-bar')).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.locator('.section-bar')).toHaveCount(0);
+      await page.keyboard.press('Shift+P');
+      await expect(page.locator('.section-bar')).toBeVisible();
+    } else {
+      await expect(page.locator('.preview-header .patch-toggle')).toHaveCount(2);
+      await page
+        .locator('.preview-header')
+        .getByRole('button', { name: 'Preview section' })
+        .click();
+      await expect(page.getByRole('menu', { name: 'Preview options' })).toHaveCount(0);
+      await expect(page.locator('.section-bar')).toBeVisible();
+    }
+  });
+
+  test('photo with no output hides the view switch, divider and divider labels', async ({
+    page,
+  }) => {
+    await openApp(page, ready);
+    await showPane(page, 'preview');
+    await expect(page.getByRole('radiogroup', { name: 'Comparison view' })).toHaveCount(0);
+    await expect(page.locator('.divider-labels')).toHaveCount(0);
+    await expect(page.locator('.compare-line')).toHaveCount(0);
+  });
+
+  test('long video playback error banner keeps Try again button at 16 + 8 px from pane edge at 900 px', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 900, height: 700 });
+    await openApp(page, video);
+    await showPane(page, 'preview');
+    const longError = 'E'.repeat(300);
+    await refuse(page, 'prepare_video_comparison', longError);
+    await page.getByRole('button', { name: 'Try again' }).click();
+    const banner = page.locator('.viewer-banner.error');
+    await expect(banner).toContainText(longError);
+    const pane = await box(page.locator('.preview-pane'));
+    const pBox = await box(banner.locator('p'));
+    const btnBox = await box(banner.getByRole('button', { name: 'Try again' }));
+    // 16 px right inset + 1 px banner border + 8 px right padding = 25 px.
+    expect(Math.round(pane.x + pane.width - (btnBox.x + btnBox.width))).toBe(25);
+    expect(pBox.x + pBox.width).toBeLessThanOrEqual(btnBox.x);
   });
 });

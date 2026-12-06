@@ -57,20 +57,24 @@ test.describe('keyboard navigation', () => {
     await expect(page.getByRole('group', { name: 'Outputs' })).toBeVisible();
   });
 
-  test('the Main pane tabs exist only in Compare, where an arrow key returns to the preview', async ({
+  test('the Compare tab is disabled until two outputs are ticked, and an arrow key returns to the preview', async ({
     page,
   }) => {
-    await expect(tabsNamed(page, 'Main pane')).toHaveCount(0);
+    const list = tabsNamed(page, 'Main pane');
+    await expect(list).toBeVisible();
+    await expect(list.getByRole('tab', { name: 'Compare' })).toBeDisabled();
     await tabsNamed(page, 'Media').getByRole('tab', { name: 'Inputs' }).focus();
     await page.keyboard.press('ArrowRight');
     for (const label of ['Original, Alpine lake 1.jpg', 'HAT-S ×4, Alpine lake 1.jpg'])
       await page.getByRole('checkbox', { name: label }).check();
-    await expect(tabsNamed(page, 'Main pane')).toHaveCount(0);
+    await expect(list.getByRole('tab', { name: 'Compare' })).toBeEnabled();
     await page.getByRole('button', { name: 'Compare these 2' }).click();
-    const list = tabsNamed(page, 'Main pane');
     await list.getByRole('tab', { name: 'Compare' }).focus();
     await page.keyboard.press('ArrowLeft');
-    await expect(list).toHaveCount(0);
+    await expect(list.getByRole('tab', { name: 'Preview' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
   });
 
   test('Tab reaches the checkboxes and buttons of Outputs with a visible focus ring', async ({

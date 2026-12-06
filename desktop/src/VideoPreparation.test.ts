@@ -72,13 +72,19 @@ it('defers playback conversion during a video run and starts it after the run', 
     videoEngineBusy: true,
   });
   await waitFor(() =>
-    expect(screen.getByRole('alert').textContent).toContain('current video is done'),
+    expect(screen.getByRole('status').textContent?.trim()).toBe(
+      'Playback loads when the current video is done.',
+    ),
   );
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.queryByRole('button', { name: /Retry|Try again/ })).toBeNull();
   expect(vi.mocked(api.prepareVideoComparison).mock.calls[0][4]).toBe(true);
   await view.rerender({ videoEngineBusy: false });
   await waitFor(() =>
     expect(view.container.querySelector('video')?.getAttribute('src')).toBe('converted'),
   );
+  expect(screen.queryByText('Playback loads when the current video is done.')).toBeNull();
+  expect(api.prepareVideoComparison).toHaveBeenCalledTimes(2);
 });
 
 it('shows real conversion progress and ignores the previous selection when switching back', async () => {
@@ -148,7 +154,7 @@ it('cancels preparation without replacing the selection with its late completion
     original_url: 'retry-source',
     enhanced_url: 'retry-export',
   });
-  await fireEvent.click(screen.getByRole('button', { name: 'Retry comparison' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
   await waitFor(() =>
     expect(view.container.querySelector('video')?.getAttribute('src')).toBe('retry-source'),
   );
@@ -211,4 +217,20 @@ it('requests the chosen video result and the original by job id', async () => {
   await waitFor(() =>
     expect(api.prepareVideoComparison).toHaveBeenCalledWith('a', expect.any(String), false, ''),
   );
+});
+
+it('shows real playback errors in a .viewer-banner.error with a sibling Try again button', async () => {
+  vi.mocked(api.prepareVideoComparison).mockRejectedValueOnce(new Error('ffmpeg exited 1'));
+  const view = show();
+  const banner = await waitFor(() => {
+    const el = view.container.querySelector('.viewer-banner.error');
+    if (!el) throw new Error('waiting for banner');
+    return el as HTMLElement;
+  });
+  expect(banner.getAttribute('role')).toBe('alert');
+  const p = banner.querySelector('p');
+  const btn = screen.getByRole('button', { name: 'Try again' });
+  expect(p?.textContent).toContain('Completed video comparison is unavailable:');
+  expect(p?.contains(btn)).toBe(false);
+  expect(btn.parentElement).toBe(banner);
 });

@@ -8,10 +8,7 @@
   import VideoTransport from './VideoTransport.svelte';
   import { commonDuration, synchronizationDecision } from './lib/video-sync';
   import { moveHandle, setIn, setOut, type SectionRange } from './lib/videoSection';
-  import {
-    createCompareWebglRenderer,
-    type CompareWebglRenderer,
-  } from './lib/compareVideoWebgl';
+  import { createCompareWebglRenderer, type CompareWebglRenderer } from './lib/compareVideoWebgl';
   import type { CompareVideoSources } from './lib/types';
   import {
     clampPan,
@@ -133,9 +130,7 @@
         ? 'enhanced'
         : 'original'
       : view;
-  $: useCombined = Boolean(
-    !single && combined && combined.video_url && combined.slots.length >= 2,
-  );
+  $: useCombined = Boolean(!single && combined && combined.video_url && combined.slots.length >= 2);
   $: if ((combined?.video_url ?? '') !== lastCombinedUrl) {
     lastCombinedUrl = combined?.video_url ?? '';
     combinedGlFailed = false;
@@ -147,7 +142,7 @@
   }
   let combinedAudioFallback = false;
   let lastAudioSyncAt = 0;
-  $: primaryCombinedAudioUrl = useCombined ? (combined?.slots[1]?.audio_url || '') : '';
+  $: primaryCombinedAudioUrl = useCombined ? combined?.slots[1]?.audio_url || '' : '';
   $: combinedAudioUrl =
     useCombined && primaryCombinedAudioUrl
       ? combinedAudioFallback && enhancedSrc
@@ -411,7 +406,13 @@
       if (drew) combinedPainted = true;
       return drew;
     }
-    if (combinedGlFailed && combinedCanvasIs2d && combinedCanvasEl && enhanced && enhanced.readyState >= 2) {
+    if (
+      combinedGlFailed &&
+      combinedCanvasIs2d &&
+      combinedCanvasEl &&
+      enhanced &&
+      enhanced.readyState >= 2
+    ) {
       if (!combined2dCtx) combined2dCtx = combinedCanvasEl.getContext('2d', { alpha: false });
       if (!combined2dCtx) return false;
       if (combinedCanvasEl.width !== targetW) combinedCanvasEl.width = targetW;
@@ -945,7 +946,12 @@
 
   /** A clip starts by itself; a browser that refuses leaves it paused, without an error. */
   async function startLoop(): Promise<void> {
-    if (!single && !useCombined && effectiveOriginalOffset > 0 && (!originalMeta || original?.seeking)) {
+    if (
+      !single &&
+      !useCombined &&
+      effectiveOriginalOffset > 0 &&
+      (!originalMeta || original?.seeking)
+    ) {
       wantedPlay = true;
       wantedPlaySilent = true;
       return;
@@ -1162,9 +1168,7 @@
     >
       {#if useCombined && combined}
         {#key combinedGlFailed}
-          <canvas
-            use:combinedCanvasAction
-            aria-label="Original and enhanced video comparison"
+          <canvas use:combinedCanvasAction aria-label="Original and enhanced video comparison"
           ></canvas>
         {/key}
       {:else}
@@ -1262,7 +1266,8 @@
       >
         <span aria-hidden="true">↔</span>
       </div>{/if}
-    {#if displayView === 'original' && !single}<span class="original-chip" role="status">Original</span
+    {#if displayView === 'original' && !single}<span class="original-chip" role="status"
+        >Original</span
       >{/if}
   </div>
   <div class="video-hud">
@@ -1312,11 +1317,9 @@
     </div>
   </div>
   {#if playbackError}
-    <div class="video-error" role="alert">
+    <div class="viewer-banner error video-error" role="alert">
       <p>{playbackError}</p>
-      <button class="button" type="button" on:click={retryPlayback}
-        >{single ? 'Retry' : 'Retry comparison'}</button
-      >
+      <button class="button" type="button" on:click={retryPlayback}>Try again</button>
     </div>
   {:else if (!single && !originalLoaded) || !enhancedLoaded || (useCombined && !combinedPainted)}
     <div class="video-loading" role="status">
@@ -1326,9 +1329,6 @@
 </div>
 
 <style>
-  .video-error p {
-    margin: 0 0 8px;
-  }
   .video-loading {
     position: absolute;
     z-index: 7;

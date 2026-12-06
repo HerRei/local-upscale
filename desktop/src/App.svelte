@@ -52,11 +52,7 @@
   import { mediaInRun, queueRunSince } from './lib/queueRun';
   import { isSaving } from './lib/rowRun';
   import EnhancePanel from './EnhancePanel.svelte';
-  import type {
-    EnhancePanelActions,
-    EnhancePanelView,
-    PatchStepId,
-  } from './lib/enhancePanel';
+  import type { EnhancePanelActions, EnhancePanelView, PatchStepId } from './lib/enhancePanel';
   import FileName from './FileName.svelte';
   import FFmpegNotice from './FFmpegNotice.svelte';
   import { exportNeedsExternalFFmpeg, probeNeedsExternalFFmpeg, systemCodecs } from './lib/ffmpeg';
@@ -208,10 +204,7 @@
   } from './lib/jobSteps';
   import { formatBytes, formatDuration, formatVideoClock } from './lib/format';
   import { plainEngineError, recommendedEngineOffer } from './lib/engines';
-  import {
-    choosePhotoBundleForPreset,
-    chooseVideoBundleForPreset,
-  } from './lib/hardwarePreset';
+  import { choosePhotoBundleForPreset, chooseVideoBundleForPreset } from './lib/hardwarePreset';
   import {
     contentFromAutopilot,
     guessContentFromMetadata,
@@ -375,6 +368,7 @@
   async function mainTabKey(event: KeyboardEvent): Promise<void> {
     const next = tabFromKey(event.key, mainTab === 'preview' ? 0 : 1, 2);
     if (next === null) return;
+    if (next === 1 && comparePicks.length < 2) return;
     event.preventDefault();
     mainTab = next === 0 ? 'preview' : 'compare';
     // The tabs sit in the header of the pane they show, so they are drawn anew.
@@ -1228,7 +1222,13 @@
   $: mediaMatchesTask = selectedMedia
     ? (settings.task === 'video') === (selectedMedia.kind === 'video')
     : false;
-  $: if (!booting && !handlingLaunchIntents && !settingsLocked && selectedMedia && !mediaMatchesTask) {
+  $: if (
+    !booting &&
+    !handlingLaunchIntents &&
+    !settingsLocked &&
+    selectedMedia &&
+    !mediaMatchesTask
+  ) {
     ensureTaskMatchesSelection();
   }
   $: inflightMediaIds = new Set(
@@ -1757,8 +1757,8 @@
       : '';
   $: stabilisedVideoResult = Boolean(
     completedVideoOutput &&
-      (videoResult?.stages?.some((stage) => stage.kind === 'stabilise') ||
-        videoResult?.ui?.fixes?.includes('stabilise')),
+    (videoResult?.stages?.some((stage) => stage.kind === 'stabilise') ||
+      videoResult?.ui?.fixes?.includes('stabilise')),
   );
   $: videoPatchMotionNote =
     selectedMedia?.kind === 'video' &&
@@ -1971,6 +1971,11 @@
     (device) => device.id === settings.device_id,
   );
   $: presetDevice = (settings.hardware_aware_presets ?? true) ? activeDevice : undefined;
+  let lastCompletedMediaId = '';
+  $: completeBelongsElsewhere =
+    snapshot.runtime.status_title === 'Complete' &&
+    !selectedOutputPath &&
+    (!selectedMedia || selectedMedia.id !== lastCompletedMediaId);
   // A finished job keeps its own message while its result is selected.
   $: idleSummary =
     selectedMedia &&
@@ -2506,6 +2511,7 @@
     // A pinned pair keeps its zoom, pan and divider while other runs start and finish.
     const pinned = Boolean(selectedMedia && pairChoices[selectedMedia.id]?.pinned);
     if (message.type === 'job_started') {
+      lastCompletedMediaId = '';
       rememberedFailureIds = [];
       livePreviewWarning = '';
       if (!pinned) resetView();
@@ -2514,10 +2520,12 @@
       !offScreen &&
       (message.type === 'job_completed' || message.type === 'video_job_completed')
     ) {
+      lastCompletedMediaId = snapshot.jobs.find((job) => job.id === messageJob)?.media_id ?? '';
       livePreviewWarning = '';
       resetProgressivePreview();
       if (!pinned) resetView();
     } else if (!offScreen && (message.type === 'job_cancelled' || message.type === 'job_failed')) {
+      lastCompletedMediaId = '';
       livePreviewWarning = '';
       resetProgressivePreview();
       if (message.type === 'job_failed') lastFailureJobId = messageJob;
@@ -2872,7 +2880,8 @@
       chosen.add(selection.fix);
       return {
         ...selection,
-        model_id: chooseFixModel(snapshot, selection.fix, quality, pins, presetDevice)?.model_id ?? '',
+        model_id:
+          chooseFixModel(snapshot, selection.fix, quality, pins, presetDevice)?.model_id ?? '',
       };
     });
     const patchSettings: Partial<UiSettings> = {
@@ -2944,11 +2953,7 @@
   let lastAutoContentKey = '';
   let lastPixelContentKey = '';
 
-  function applyAutoContent(
-    mediaId: string,
-    guessed: UiSettings['content'],
-    reason: string,
-  ): void {
+  function applyAutoContent(mediaId: string, guessed: UiSettings['content'], reason: string): void {
     if (manualContentByMediaId.has(mediaId)) return;
     if (selectedMedia?.id !== mediaId) return;
     if (settingsLocked || !settings.task || settings.task === 'edit') return;
@@ -2967,10 +2972,10 @@
   $: contentAutoEntry = selectedMedia ? contentAutoByMediaId.get(selectedMedia.id) : undefined;
   $: contentAuto = Boolean(
     (settings.auto_detect_content ?? true) &&
-      selectedMedia &&
-      !manualContentByMediaId.has(selectedMedia.id) &&
-      contentAutoEntry &&
-      contentAutoEntry.content === settings.content,
+    selectedMedia &&
+    !manualContentByMediaId.has(selectedMedia.id) &&
+    contentAutoEntry &&
+    contentAutoEntry.content === settings.content,
   );
   $: contentAutoReason = contentAuto ? (contentAutoEntry?.reason ?? '') : '';
 
@@ -3200,7 +3205,13 @@
     }
     let picks = NO_PICKS;
     for (const stage of applied.fix_stages) {
-      const preset = chooseFixModel(snapshot, stage.fix, quality, applied.preset_pins, presetDevice);
+      const preset = chooseFixModel(
+        snapshot,
+        stage.fix,
+        quality,
+        applied.preset_pins,
+        presetDevice,
+      );
       if (stage.model_id && preset?.model_id !== stage.model_id) {
         picks = withPick(picks, stage.fix, stage.model_id);
       }
@@ -4798,7 +4809,7 @@
   $: patchMedia =
     patchAvailable &&
     (selectedMedia?.kind === 'image' ||
-      (selectedMedia?.kind === 'video' && settings.task === 'video'))
+      (selectedMedia?.kind === 'video' && settings.task === 'video' && !usingTemporalVideo))
       ? selectedMedia
       : undefined;
   $: patchJobBusy =
@@ -5338,21 +5349,120 @@
     void queuePatchShown(true);
   }
 
-  async function togglePatchPreview(): Promise<void> {
-    if (!patchAvailable || !patchMedia || patchJobBusy) return;
-    if (patchOn) {
-      closePatch();
-      return;
-    }
+  let previewMenuOpen = false;
+  let previewMenuAnchor: HTMLElement | undefined;
+  let previewMenuBtn: HTMLButtonElement | undefined;
+  let previewVideoReady = false;
+  let previewVideoWaiting = false;
+  $: squareOffered = Boolean(
+    settings.task !== 'edit' && !shownView.singleFrame && patchAvailable && patchMedia,
+  );
+  $: sectionOffer = Boolean(
+    sectionOffered && settings.task !== 'edit' && selectedMedia?.kind === 'video',
+  );
+  $: sectionOfferInMenu = sectionOffer && !previewVideoWaiting;
+  $: anyPreviewOn = patchOn || sectionOn;
+  $: bothPreviewsOffered = squareOffered && sectionOfferInMenu;
+  $: squareDisabled = patchJobBusy || (patchPlan.length === 0 && !suggestionPick);
+  $: squareDisabledReason = patchJobBusy
+    ? 'Available when the job finishes.'
+    : patchPlan.length === 0 && !suggestionPick
+      ? 'Tick a tool or choose a larger size first.'
+      : '';
+  $: sectionDisabled = otherJobBusy || previewVideoWaiting || !previewVideoReady || hasNothingToRun;
+  $: sectionDisabledReason =
+    otherJobBusy || previewVideoWaiting
+      ? 'Available when the job finishes.'
+      : !previewVideoReady
+        ? 'Available once video playback loads.'
+        : hasNothingToRun
+          ? 'Tick a fix or choose a larger size first.'
+          : '';
+  $: footPreviewDisabled = anyPreviewOn
+    ? false
+    : bothPreviewsOffered
+      ? patchJobBusy && otherJobBusy
+      : squareOffered
+        ? squareDisabled
+        : sectionDisabled;
+  $: footPreviewTitle = anyPreviewOn
+    ? patchOn
+      ? 'Close the one-square preview (P or Esc)'
+      : 'Close the preview (P or Esc)'
+    : bothPreviewsOffered
+      ? patchJobBusy && otherJobBusy
+        ? 'Available when the job finishes.'
+        : 'Preview a square or a few seconds (P, ⇧P)'
+      : squareOffered
+        ? squareDisabled
+          ? patchJobBusy
+            ? 'Available when the job finishes.'
+            : 'Choose a larger size or tick a tool first.'
+          : selectedMedia?.kind === 'video'
+            ? 'Drag or place one square on this video frame to preview the final output (P)'
+            : 'Drag or place one square on this photo to preview the final output (P)'
+        : sectionOffer
+          ? sectionDisabled
+            ? sectionDisabledReason
+            : 'Runs the plan on a few seconds of this video (P)'
+          : '';
+  $: if (previewMenuOpen && (!bothPreviewsOffered || anyPreviewOn)) previewMenuOpen = false;
+
+  async function ensurePreviewVisible(): Promise<void> {
     if (compactLayout || mainTab === 'compare') {
       mainTab = 'preview';
       page = 'preview';
       await tick();
     }
+  }
+
+  async function openSquarePreview(): Promise<void> {
+    if (!squareOffered || squareDisabled) return;
+    await ensurePreviewVisible();
     previewPane?.showPatch();
   }
 
-  /** Ends the preview: both slots and their timers stop, a comparison and any error end. */
+  async function openSectionPreview(): Promise<void> {
+    if (!sectionOffer || sectionDisabled) return;
+    await ensurePreviewVisible();
+    previewPane?.showSection();
+  }
+
+  async function clickFootPreview(): Promise<void> {
+    if (anyPreviewOn) {
+      if (patchOn) closePatch();
+      if (sectionOn) sectionOn = false;
+      previewMenuOpen = false;
+      return;
+    }
+    if (bothPreviewsOffered) {
+      previewMenuOpen = !previewMenuOpen;
+      return;
+    }
+    if (squareOffered) {
+      await openSquarePreview();
+      return;
+    }
+    if (sectionOffer) {
+      await openSectionPreview();
+    }
+  }
+
+  function previewMenuPointerDown(event: PointerEvent): void {
+    if (!previewMenuOpen) return;
+    const target = event.target instanceof Node ? event.target : null;
+    if (!target || !previewMenuAnchor?.contains(target)) previewMenuOpen = false;
+  }
+
+  function previewMenuKeyDown(event: KeyboardEvent): void {
+    if (!previewMenuOpen) return;
+    if (event.key === 'Escape') {
+      previewMenuOpen = false;
+      event.preventDefault();
+      previewMenuBtn?.focus();
+    }
+  }
+
   function closePatch(): void {
     const wasOn = patchOn;
     patchOn = false;
@@ -7546,6 +7656,8 @@
   };
 </script>
 
+<svelte:window on:pointerdown={previewMenuPointerDown} on:keydown={previewMenuKeyDown} />
+
 <svelte:head
   ><title>{selectedMedia ? `${selectedMedia.name} — LocalSR` : 'LocalSR'}</title></svelte:head
 >
@@ -7713,6 +7825,10 @@
             aria-selected={mainTab === 'compare'}
             tabindex={mainTab === 'compare' ? 0 : -1}
             class:active={mainTab === 'compare'}
+            disabled={mainTab === 'preview' && comparePicks.length < 2}
+            title={mainTab === 'preview' && comparePicks.length < 2
+              ? 'Tick two outputs to compare'
+              : undefined}
             on:click={() => (mainTab = 'compare')}>Compare</button
           >
         </div>
@@ -7866,10 +7982,13 @@
             sectionOn = shown;
           }}
           sectionMoved={(id, range) => (sectionRanges = { ...sectionRanges, [id]: range })}
-          {patchAvailable}
+          patchAvailable={patchAvailable &&
+            (!usingTemporalVideo || selectedMedia?.kind !== 'video')}
           {patchShown}
           setPatchShown={(shown) => (shown ? openPatch() : closePatch())}
           {patchJobBusy}
+          bind:videoPlayerReady={previewVideoReady}
+          bind:videoWaiting={previewVideoWaiting}
           patch={patchAnswerA}
           patchB={patchCompare ? patchAnswerB : null}
           {patchPending}
@@ -7897,7 +8016,8 @@
           {updatePatch}
           downloadPatchModel={() => void downloadPatchModel()}
           hidePatchToggle={!compactLayout}
-          hideSectionToggle={!compactLayout && usingTemporalVideo}
+          hideSectionToggle={!compactLayout}
+          tabs={paneTabs}
         />
       {/if}
     </div>
@@ -7931,7 +8051,9 @@
                     ? `${downloadStatus.title} · ${Math.round(downloadStatus.percent)}%`
                     : !preparing && downloadFailureLine
                       ? downloadFailureLine.title
-                      : snapshot.runtime.status_title}{snapshot.runtime.active_job_id &&
+                      : completeBelongsElsewhere
+                        ? 'Ready'
+                        : snapshot.runtime.status_title}{snapshot.runtime.active_job_id &&
           snapshot.runtime.progress > 0 &&
           !saving &&
           !cancelling
@@ -8107,43 +8229,85 @@
                 ? 'Cancel downloads'
                 : 'Cancel download'}</button
           >{/if}
-        {#if settings.task !== 'edit' && !shownView.singleFrame && patchAvailable && patchMedia}
-          <button
-            type="button"
-            class="button foot-preview-btn"
-            class:active={patchOn}
-            aria-pressed={patchOn}
-            disabled={patchJobBusy || (patchPlan.length === 0 && !suggestionPick && !patchOn)}
-            title={patchJobBusy
-              ? 'Available when the job finishes.'
-              : patchOn
-                ? 'Close the one-square preview (P or Esc)'
-                : patchPlan.length === 0 && !suggestionPick
-                  ? 'Choose a larger size or tick a tool first.'
-                  : selectedMedia?.kind === 'video'
-                    ? 'Drag or place one square on this video frame to preview the final output (P)'
-                    : 'Drag or place one square on this photo to preview the final output (P)'}
-            on:click={() => void togglePatchPreview()}
-          >
-            <svg
-              aria-hidden="true"
-              xmlns="http://www.w3.org/2000/svg"
-              width="13"
-              height="13"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              ><rect x="4" y="4" width="16" height="16" rx="1" /><circle
-                cx="12"
-                cy="12"
-                r="3"
-              /></svg
+        {#if squareOffered || sectionOffer || anyPreviewOn}
+          <span class="pop-anchor" bind:this={previewMenuAnchor}>
+            <button
+              bind:this={previewMenuBtn}
+              type="button"
+              class="button foot-preview-btn"
+              class:active={anyPreviewOn}
+              aria-pressed={bothPreviewsOffered && !anyPreviewOn ? undefined : anyPreviewOn}
+              aria-haspopup={bothPreviewsOffered && !anyPreviewOn ? 'menu' : undefined}
+              aria-expanded={bothPreviewsOffered && !anyPreviewOn ? previewMenuOpen : undefined}
+              disabled={footPreviewDisabled}
+              title={footPreviewTitle}
+              on:click={() => void clickFootPreview()}
             >
-            <span>{patchOn ? 'Preview on' : 'Preview'}</span>
-          </button>
+              <svg
+                aria-hidden="true"
+                xmlns="http://www.w3.org/2000/svg"
+                width="13"
+                height="13"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                ><rect x="4" y="4" width="16" height="16" rx="1" /><circle
+                  cx="12"
+                  cy="12"
+                  r="3"
+                /></svg
+              >
+              <span>{anyPreviewOn ? 'Preview on' : 'Preview'}</span>
+              {#if bothPreviewsOffered && !anyPreviewOn}
+                <svg
+                  class="pop-chevron"
+                  aria-hidden="true"
+                  xmlns="http://www.w3.org/2000/svg"
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.25"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"><path d="m18 15-6-6-6 6" /></svg
+                >
+              {/if}
+            </button>
+            {#if previewMenuOpen && bothPreviewsOffered && !anyPreviewOn}
+              <div class="pop above preview-menu" role="menu" aria-label="Preview options">
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={squareDisabled}
+                  title={squareDisabledReason || undefined}
+                  on:click={() => {
+                    previewMenuOpen = false;
+                    void openSquarePreview();
+                  }}
+                >
+                  <span>Square on this frame</span>
+                  <kbd>P</kbd>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={sectionDisabled}
+                  title={sectionDisabledReason || undefined}
+                  on:click={() => {
+                    previewMenuOpen = false;
+                    void openSectionPreview();
+                  }}
+                >
+                  <span>A few seconds of video</span>
+                  <kbd>⇧P</kbd>
+                </button>
+              </div>
+            {/if}
+          </span>
         {/if}
         {#if scopeChoice}
           <button
@@ -8298,7 +8462,7 @@
     section={settingsSection}
     focusTarget={settingsFocusTarget}
     {settingsLocked}
-    benchmarkRunning={benchmarkRunning}
+    {benchmarkRunning}
     benchmarkBusy={benchmarkSetup !== 'idle' || Boolean(snapshot.runtime.active_job_id)}
     benchmarkBlockReason={benchmarkStartBlockReason}
     {benchmarkError}

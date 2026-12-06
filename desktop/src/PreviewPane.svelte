@@ -1,6 +1,6 @@
 <script lang="ts">
   import { themeColor } from './lib/themeColor';
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, type Snippet } from 'svelte';
   import VideoComparison from './VideoComparison.svelte';
   import VideoTransport from './VideoTransport.svelte';
   import EmptyStage from './EmptyStage.svelte';
@@ -91,6 +91,7 @@
     WorkerEnvelope,
   } from './lib/types';
 
+  export let tabs: Snippet | undefined = undefined;
   export let selectedMedia: MediaItem | undefined;
   /** The Showing side: a saved result's preview, '' while there is none to compare. */
   export let resultPreview: string;
@@ -263,6 +264,8 @@
   export let onTextSensitivity: (value: number) => void = () => {};
   export let onRetryTextFind: () => void = () => {};
   export let videoEngineBusy = false;
+  export let videoWaiting = false;
+  export let videoPlayerReady = false;
   /** The section preview of a video: the host can run a range of this one (a frame count and rate are known). */
   export let sectionOffered = false;
   /** A job runs or waits. */
@@ -362,7 +365,11 @@
   $: hasLiveTiles = progressiveVisible && !resultPreview && showLiveTiles && !pairShown;
   $: canCompare =
     !loading &&
-    Boolean((resultPreview && !singleFrame) || pairShown || videoComparison?.enhanced_url);
+    Boolean(
+      (resultPreview && !singleFrame && (referenceIsResult || showingLabel !== 'Original')) ||
+      pairShown ||
+      (selectedMedia?.kind === 'video' && videoComparison?.enhanced_url),
+    );
   $: canPeek =
     painting ||
     canCompare ||
@@ -555,8 +562,11 @@
   let activeTileHeight = 0;
   let videoComparison: VideoComparisonSources | null = null;
   let videoPlayer: VideoComparison | undefined;
+  $: videoPlayerReady = Boolean(videoPlayer);
   let videoComparisonKey = '';
   let videoComparisonError = '';
+  const isDeferredPlayback = (error: unknown): boolean =>
+    String(error).includes('current video is done');
   let disposed = false;
 
   $: sourcePreview = selectedMedia?.preview_data_url ?? '';
@@ -576,10 +586,16 @@
   const PATCH_RATES = [0.5, 1, 1.5, 2];
   let patchScrubFrame = 0;
   let patchScrubbing = false;
-  $: patchVideoFps = selectedMedia?.kind === 'video' && selectedMedia.fps > 0 ? selectedMedia.fps : 24;
+  $: patchVideoFps =
+    selectedMedia?.kind === 'video' && selectedMedia.fps > 0 ? selectedMedia.fps : 24;
   $: patchMaxFrame =
     selectedMedia?.kind === 'video' ? Math.max(0, (selectedMedia.frame_count ?? 1) - 1) : 0;
-  $: if (!patchScrubbing && !patchVideoPlaying && patchFrame >= 0 && selectedMedia?.kind === 'video') {
+  $: if (
+    !patchScrubbing &&
+    !patchVideoPlaying &&
+    patchFrame >= 0 &&
+    selectedMedia?.kind === 'video'
+  ) {
     patchScrubFrame = Math.max(0, Math.min(patchMaxFrame, patchFrame));
   }
   function seekPatchVideo(frame: number): void {
@@ -627,7 +643,8 @@
     }
   }
   function nextPatchPlaybackRate(): void {
-    patchPlaybackRate = PATCH_RATES[(PATCH_RATES.indexOf(patchPlaybackRate) + 1) % PATCH_RATES.length];
+    patchPlaybackRate =
+      PATCH_RATES[(PATCH_RATES.indexOf(patchPlaybackRate) + 1) % PATCH_RATES.length];
     if (patchVideoEl) patchVideoEl.playbackRate = patchPlaybackRate;
   }
   // Offered for a photo or frame-by-frame video (the still first frame takes the player's place
@@ -1089,7 +1106,10 @@
       (target.closest('textarea, select, [contenteditable], [aria-modal="true"]') ||
         target.closest('input:not([type="range"])') ||
         // P and Esc work where the viewer has the focus; I and O wherever the bar is on.
-        (!marking && target.closest('.preview-pane, nav[aria-label="Workspace"]') === null))
+        (!marking &&
+          target.closest(
+            '.preview-pane, nav[aria-label="Workspace"], .foot-preview-btn, .preview-menu',
+          ) === null))
     ) {
       return false;
     }
@@ -1152,17 +1172,14 @@
   $: if (videoWasBusy !== videoEngineBusy) {
     videoWasBusy = videoEngineBusy;
     if (videoEngineBusy) previewRetryMediaId = '';
-    if (
-      !videoEngineBusy &&
-      videoComparisonKey &&
-      videoComparisonError.includes('current video is done')
-    )
+    if (!videoEngineBusy && videoComparisonKey && videoWaiting)
       void loadVideoComparison(videoComparisonKey, playbackFallbackUsed);
   }
 
   $: if ((selectedMedia?.id ?? '') !== viewedMediaId) {
     // Another file ends the preview; opening on a video also keeps the normal video player until Preview is pressed.
-    if ((viewedMediaId !== '' || selectedMedia?.kind === 'video') && patchShown) setPatchShown(false);
+    if ((viewedMediaId !== '' || selectedMedia?.kind === 'video') && patchShown)
+      setPatchShown(false);
     viewedMediaId = selectedMedia?.id ?? '';
     patchVideoPlaying = false;
     previewNaturalWidth = Math.max(1, selectedMedia?.width ?? 1);
@@ -2033,7 +2050,11 @@
       return false;
     }
     // The Workspace buttons that show the viewer at 1024 px keep focus after a press.
-    return target.closest('.preview-pane, nav[aria-label="Workspace"]') !== null;
+    return (
+      target.closest(
+        '.preview-pane, nav[aria-label="Workspace"], .foot-preview-btn, .preview-menu',
+      ) !== null
+    );
   }
 
   /**
@@ -2043,7 +2064,7 @@
    */
   function patchKey(event: KeyboardEvent): boolean {
     if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return false;
-    const isP = event.key.toLowerCase() === 'p';
+    const isP = !event.shiftKey && event.key.toLowerCase() === 'p';
     if (!isP && event.key !== 'Escape') return false;
     if (event.defaultPrevented || !focusInViewer(event)) return false;
     if (event.key === 'Escape') {
@@ -2097,6 +2118,7 @@
       if (completedVideoOutput && !wasSection) returnTo = null;
     }
     videoComparison = null;
+    videoWaiting = false;
     videoComparisonError = '';
     videoPreparationProgress = null;
     videoPreparation = false;
@@ -2135,9 +2157,13 @@
       videoComparison = sources;
     } catch (error) {
       if (disposed || requestId !== videoRequestId) return;
-      videoComparisonError = `${
-        key.endsWith(':source') ? 'Video playback' : 'Completed video comparison'
-      } is unavailable: ${String(error)}`;
+      if (isDeferredPlayback(error)) {
+        videoWaiting = true;
+      } else {
+        videoComparisonError = `${
+          key.endsWith(':source') ? 'Video playback' : 'Completed video comparison'
+        } is unavailable: ${String(error)}`;
+      }
     } finally {
       if (requestId === videoRequestId) videoPreparation = false;
     }
@@ -2153,6 +2179,7 @@
     const request = videoRequestId;
     videoRequestId = '';
     videoPreparation = false;
+    videoWaiting = false;
     videoComparisonError = videoComparisonKey.endsWith(':source')
       ? 'Playback conversion cancelled.'
       : 'Playback conversion cancelled. Your saved export is still available.';
@@ -2379,6 +2406,7 @@
     class:has-steps={stepChips.length > 0 && !patchPressed && !sectionPressed}
     data-tauri-drag-region
   >
+    {@render tabs?.()}
     <div class="header-file" data-tauri-drag-region>
       {#if selectedMedia}<span class="header-name"><FileName name={selectedMedia.name} /></span
         >{/if}<span class="header-size" data-tauri-drag-region
@@ -2434,9 +2462,9 @@
     on:pointercancel={pointerUp}
   >
     {#if selectedMedia}
-      {#if comparisonError}<p class="comparison-error" role="alert">
-          Comparison unavailable: {comparisonError}
-        </p>{:else if comparisonNote}<p class="comparison-note" role="status">
+      {#if comparisonError}<div class="viewer-banner error comparison-error" role="alert">
+          <p>Comparison unavailable: {comparisonError}</p>
+        </div>{:else if comparisonNote}<p class="viewer-note comparison-note" role="status">
           {comparisonNote}
         </p>{/if}
       <!-- Always mounted: showing and hiding it must never restart its animation. -->
@@ -2663,7 +2691,9 @@
               toggle={togglePatchVideoPlay}
               seek={(seconds) => commitPatchFrame(Math.round(seconds * patchVideoFps))}
               nextRate={nextPatchPlaybackRate}
-              step={patchMaxFrame > 0 ? (dir) => commitPatchFrame(patchScrubFrame + dir) : undefined}
+              step={patchMaxFrame > 0
+                ? (dir) => commitPatchFrame(patchScrubFrame + dir)
+                : undefined}
               frames={patchMaxFrame + 1}
               frame={patchScrubFrame}
               seekFrame={(index) => commitPatchFrame(index)}
@@ -2836,7 +2866,11 @@
         </div>
       {/if}
       {#if videoPreparation}
-        <div class="playback-preparation" role="status" on:pointerdown|stopPropagation>
+        <div
+          class="viewer-banner playback-preparation"
+          role="status"
+          on:pointerdown|stopPropagation
+        >
           <span class="playback-spinner" aria-hidden="true"></span>
           <span
             >{videoPreparationProgress?.stage ?? 'Preparing video comparison…'} · {videoPreparationElapsed}
@@ -2851,16 +2885,23 @@
         </div>
       {/if}
       {#if videoComparison?.playback_note}
-        <p class="playback-note">{videoComparison.playback_note}</p>
+        <p class="viewer-note playback-note" role="status">{videoComparison.playback_note}</p>
       {/if}
-      {#if videoComparisonError}<p class="video-comparison-load-error" role="alert">
-          {videoComparisonError}
+      {#if videoWaiting}
+        <p class="viewer-note playback-note" role="status">
+          Playback loads when the current video is done.
+        </p>
+      {:else if videoComparisonError}
+        <div class="viewer-banner error video-comparison-load-error" role="alert">
+          <p>{videoComparisonError}</p>
           <button
+            type="button"
             class="button"
             on:pointerdown|stopPropagation
-            on:click={() => void loadVideoComparison(videoComparisonKey)}>Retry comparison</button
+            on:click={() => void loadVideoComparison(videoComparisonKey)}>Try again</button
           >
-        </p>{/if}
+        </div>
+      {/if}
     {:else}
       <EmptyStage {addFiles} {dropping} {openWorkflows} />
     {/if}
@@ -2880,12 +2921,12 @@
   .unfinished-chip {
     position: absolute;
     z-index: 6;
-    left: 14px;
-    top: 14px;
+    left: 16px;
+    top: 16px;
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    max-width: calc(100% - 28px);
+    max-width: calc(100% - 32px);
     padding: 4px 8px;
     overflow: hidden;
     border: 1px solid var(--chip-border);
@@ -2897,12 +2938,15 @@
     white-space: nowrap;
     text-overflow: ellipsis;
   }
+  .canvas-well:has(:global(.patch-bar)) .unfinished-chip {
+    top: 52px;
+  }
   .unfinished-chip.right {
     left: auto;
-    right: 14px;
+    right: 16px;
   }
   .unfinished-chip.paired {
-    max-width: calc(50% - 20px);
+    max-width: calc(50% - 24px);
   }
   button.unfinished-chip {
     cursor: pointer;
@@ -2923,23 +2967,6 @@
   .unfinished-chip svg .open {
     fill: none;
   }
-  .playback-preparation {
-    position: absolute;
-    left: 16px;
-    right: 16px;
-    bottom: 16px;
-    z-index: 9;
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 12px;
-    border-radius: var(--radius);
-    background: var(--overlay-pill-bg);
-    color: var(--overlay-text);
-  }
-  .playback-preparation > span:nth-child(2) {
-    flex: 1;
-  }
   .playback-spinner {
     width: 16px;
     height: 16px;
@@ -2948,21 +2975,6 @@
     border-top-color: var(--spinner-head);
     border-radius: 50%;
     animation: playback-spin 1s linear infinite;
-  }
-  .playback-note {
-    position: absolute;
-    z-index: 8;
-    left: 16px;
-    bottom: 58px;
-    max-width: calc(100% - 32px);
-    margin: 0;
-    padding: 6px 10px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--preview-hud-bg);
-    color: var(--secondary);
-    font-size: calc(11px * var(--ui-scale));
-    pointer-events: none;
   }
   @keyframes playback-spin {
     to {
@@ -2982,18 +2994,6 @@
     max-width: 520px;
     padding: 0 24px;
     overflow-wrap: anywhere;
-  }
-  /* The notes sit above the update notice while it shows (--notice-room). */
-  .comparison-error {
-    position: absolute;
-    z-index: 5;
-    left: 16px;
-    right: 16px;
-    bottom: max(16px, var(--notice-room, 0px));
-    padding: 12px;
-    border-radius: var(--radius);
-    background: var(--danger-banner-bg);
-    color: var(--danger-text-warm);
   }
   /* The band is a layer as wide as the picture, moved by transform on the compositor. */
   .edit-sweep {
@@ -3041,28 +3041,6 @@
   /* A result in its own framing sets the stage; the peeked Original keeps its shape. */
   .source-image.contained {
     object-fit: contain;
-  }
-  .comparison-note {
-    position: absolute;
-    z-index: 5;
-    left: 16px;
-    bottom: max(16px, var(--notice-room, 0px));
-    max-width: calc(100% - 32px);
-    margin: 0;
-    padding: 6px 10px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--preview-hud-bg);
-    color: var(--secondary);
-    font-size: calc(11px * var(--ui-scale));
-    pointer-events: none;
-  }
-  /* Above the Original's label chip or the video transport bar at the bottom. */
-  .canvas-well:has(:global(.divider-labels)) .comparison-note {
-    bottom: calc(max(12px, var(--notice-room, 0px)) + 11px * var(--ui-scale) * 1.3 + 10px + 8px);
-  }
-  .canvas-well:has(:global(.video-hud)) .comparison-note {
-    bottom: 58px;
   }
   @keyframes tile-pulse {
     50% {

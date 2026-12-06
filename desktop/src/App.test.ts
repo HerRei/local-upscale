@@ -1097,7 +1097,8 @@ function qualitySnapshot(
 }
 
 describe('Edit Lightning toggle', () => {
-  const lightningSwitch = () => screen.getByRole('switch', { name: 'Lightning' }) as HTMLInputElement;
+  const lightningSwitch = () =>
+    screen.getByRole('switch', { name: 'Lightning' }) as HTMLInputElement;
   const footCost = () => document.querySelector('.foot-cost')?.textContent?.replace(/\s+/g, ' ');
 
   it('puts the Lightning switch directly under the prompt box with no Quality row, checked by default, and the measured sentence in its tip', async () => {
@@ -1204,9 +1205,7 @@ describe('Edit Lightning toggle', () => {
       expect.objectContaining({ edit_speed: 'full' }),
     );
     expect(lightningSwitch().checked).toBe(false);
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Edit selected' })).toBeTruthy(),
-    );
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Edit selected' })).toBeTruthy());
   });
 
   /** Mounts a live snapshot; `change()` edits it and tells the app the host's state moved. */
@@ -7595,6 +7594,15 @@ describe('Several fixes in one pass', () => {
 });
 
 describe('Comparing saved results', () => {
+  // The Preview and Compare panes share one tab row; these read which one is shown.
+  const compareTab = (): HTMLButtonElement =>
+    within(screen.getByRole('tablist', { name: 'Main pane' })).getByRole<HTMLButtonElement>('tab', {
+      name: 'Compare',
+    });
+  const previewTabSelected = (): boolean =>
+    within(screen.getByRole('tablist', { name: 'Main pane' }))
+      .getByRole('tab', { name: 'Preview' })
+      .getAttribute('aria-selected') === 'true';
   /** A host with pair slots, answering every pair request with decoded previews. */
   function pairHost(
     snapshot: AppSnapshot,
@@ -8220,8 +8228,8 @@ describe('Comparing saved results', () => {
     expect(
       screen.getByRole('checkbox', { name: 'new, photo.png' }).querySelector('.slot-number'),
     ).toBeNull();
-    // Picking never changes the centre: no tabs, no Compare, until the button is pressed.
-    expect(screen.queryByRole('tablist', { name: 'Main pane' })).toBeNull();
+    // Picking never changes the centre: the Preview stays shown until the button is pressed.
+    expect(previewTabSelected()).toBe(true);
     expect(screen.queryByRole('slider', { name: /Divider between slot 1 and slot 2/ })).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Compare these 2' }));
     expect(screen.queryByRole('button', { name: /^Compare these|^Comparing/ })).toBeNull();
@@ -8233,15 +8241,15 @@ describe('Comparing saved results', () => {
         .map((tab) => tab.textContent),
     ).toEqual(['Preview', 'Compare']);
     await user.click(screen.getByRole('tab', { name: 'Preview' }));
-    // Back in the preview the tabs are gone, the picks stay and the button is offered again.
-    expect(screen.queryByRole('tablist', { name: 'Main pane' })).toBeNull();
+    // Back in the preview the tabs stay, the picks stay and the button is offered again.
+    expect(previewTabSelected()).toBe(true);
     expect(screen.getByText(/^2 of 4 chosen/)).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Compare these 2' }));
     expect(screen.getByRole('button', { name: 'Swap slots 1 and 2' })).toBeTruthy();
     await fireEvent.keyDown(screen.getByRole('tablist', { name: 'Main pane' }), {
       key: 'ArrowLeft',
     });
-    expect(screen.queryByRole('tablist', { name: 'Main pane' })).toBeNull();
+    expect(previewTabSelected()).toBe(true);
   });
 
   async function openCompareOfTwo() {
@@ -8268,7 +8276,7 @@ describe('Comparing saved results', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.getByRole('tablist', { name: 'Main pane' })).toBeTruthy();
     await user.keyboard('{Escape}');
-    expect(screen.queryByRole('tablist', { name: 'Main pane' })).toBeNull();
+    expect(previewTabSelected()).toBe(true);
   });
 
   it('asks the host to compare once per change of picks, however often the state refreshes', async () => {
@@ -8291,22 +8299,29 @@ describe('Comparing saved results', () => {
     const { user, output } = await openCompareOfTwo();
     await user.click(screen.getByRole('tab', { name: /Outputs/ }));
     await user.click(output);
-    expect(screen.queryByRole('tablist', { name: 'Main pane' })).toBeNull();
+    expect(previewTabSelected()).toBe(true);
+    expect(compareTab().disabled).toBe(true);
     expect(screen.queryByRole('button', { name: /^Compare these/ })).toBeNull();
     await user.click(output);
     await user.click(screen.getByRole('button', { name: 'Compare these 2' }));
     await user.click(screen.getByRole('button', { name: 'Remove old from the compare' }));
-    expect(screen.queryByRole('tablist', { name: 'Main pane' })).toBeNull();
+    expect(previewTabSelected()).toBe(true);
   });
 
-  it('shows the file name with its size and the view options in one row, with no tabs', async () => {
+  it('shows the pane tabs, then the file name with its size and the view options in one row', async () => {
     const snapshot = pairHost(readySnapshot([image('photo', true)]));
     snapshot.jobs = [completedJob('saved')];
     api.listMediaResults.mockResolvedValue(historyOf('photo', [row('saved')]));
     await mountWith(snapshot);
     const header = document.querySelector<HTMLElement>('.preview-header')!;
-    expect(within(header).queryByRole('tablist')).toBeNull();
-    expect(header.firstElementChild?.classList.contains('header-file')).toBe(true);
+    // The same tabs as Compare start the row; Compare waits for two ticked outputs.
+    expect(header.firstElementChild?.getAttribute('aria-label')).toBe('Main pane');
+    expect(previewTabSelected()).toBe(true);
+    expect(compareTab().disabled).toBe(true);
+    expect(compareTab().title).toBe('Tick two outputs to compare');
+    expect(header.firstElementChild?.nextElementSibling?.classList.contains('header-file')).toBe(
+      true,
+    );
     expect(header.querySelector('.file-name')?.getAttribute('title')).toBe('photo.png');
     expect(within(header).getByText('640 × 480')).toBeTruthy();
     expect(await within(header).findByRole('radiogroup', { name: 'Comparison view' })).toBeTruthy();
@@ -8359,7 +8374,7 @@ describe('Comparing saved results', () => {
     await waitFor(() =>
       expect(document.querySelector('.result-image')?.getAttribute('src')).toContain('b1'),
     );
-    expect(screen.queryByRole('tablist', { name: 'Main pane' })).toBeNull();
+    expect(previewTabSelected()).toBe(true);
     // The shown row is marked, and no pick changed.
     expect(
       screen.getByRole('button', { name: 'Show Qwen Edit, second.png' }).closest('.media-row')
@@ -8675,9 +8690,7 @@ describe('Dialogs and refused host calls', () => {
 
     await user.click(screen.getByRole('button', { name: 'Remove IMG_4120.mp4' }));
     await waitFor(() =>
-      expect(api.saveSettings).toHaveBeenCalledWith(
-        expect.objectContaining({ task: 'upscale' }),
-      ),
+      expect(api.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ task: 'upscale' })),
     );
     expect(screen.queryByText(/does not match video/i)).toBeNull();
   });
@@ -8962,7 +8975,7 @@ describe('automatic starts and comparison labels', () => {
     snapshot.settings.task = 'video';
     api.listenVideoComparisonProgress.mockRejectedValueOnce(new Error('ipc glitch'));
     await mountWith(snapshot);
-    const retry = await screen.findByRole('button', { name: 'Retry comparison' });
+    const retry = await screen.findByRole('button', { name: 'Try again' });
     api.prepareVideoComparison.mockClear();
     retry.click();
     await waitFor(() => expect(api.prepareVideoComparison).toHaveBeenCalled(), { timeout: 2_000 });
@@ -19304,9 +19317,9 @@ describe('The section preview of a video', () => {
     return snapshot;
   }
   const stateChanged = () => (api.listenForStateChange.mock.calls.at(-1)![0] as () => void)();
-  const head = () => screen.getByRole('button', { name: 'Preview section' });
+  const head = () => document.querySelector<HTMLButtonElement>('.foot-preview-btn')!;
   const bar = () => screen.queryByRole('group', { name: 'Preview section' });
-  const sectionJob = (status: 'running' | 'completed' | 'failed', error = '') => ({
+  const sectionJob = (status: 'queued' | 'running' | 'completed' | 'failed', error = '') => ({
     id: 'section-1',
     media_id: 'clip',
     media_name: 'clip.mp4',
@@ -19341,6 +19354,8 @@ describe('The section preview of a video', () => {
     runtime: Partial<AppSnapshot['runtime']> = {},
   ) {
     const next = structuredClone(snapshot);
+    const saved = api.saveSettings.mock.calls.at(-1)?.[0];
+    if (saved) next.settings = structuredClone(saved);
     next.jobs = job ? [job] : [];
     Object.assign(
       next.runtime,
@@ -19460,8 +19475,73 @@ describe('The section preview of a video', () => {
     hostSays(snapshot, { ...sectionJob('running'), id: 'other', media_id: 'elsewhere' });
     stateChanged();
     await waitFor(() => expect(bar()).toBeNull());
-    expect((head() as HTMLButtonElement).disabled).toBe(true);
+    expect(head()).toBeNull();
+    hostSays(snapshot, {
+      ...sectionJob('running'),
+      id: 'other',
+      media_id: 'elsewhere',
+      status: 'queued',
+    });
+    api.refreshSnapshot.mockImplementationOnce(async () => {
+      const next = structuredClone(snapshot);
+      const saved = api.saveSettings.mock.calls.at(-1)?.[0];
+      if (saved) next.settings = structuredClone(saved);
+      next.jobs = [
+        { ...sectionJob('running'), id: 'other', media_id: 'elsewhere', status: 'queued' },
+      ];
+      next.runtime.active_job_id = '';
+      return next;
+    });
+    stateChanged();
+    await waitFor(() => expect(head()).not.toBeNull());
+    expect(head().disabled).toBe(true);
     expect(head().getAttribute('title')).toBe('Available when the job finishes.');
+  });
+
+  it('offers only section (no menu) for Video AI even when patch_preview is supported', async () => {
+    const snapshot = clipSnapshot();
+    snapshot.engine!.features.push('patch_preview');
+    const videoModel = snapshot.catalog.video_models[0];
+    snapshot.engine!.video_engines = [videoModel.engine_kind];
+    snapshot.settings.selected_video_model_id = videoModel.model_id;
+    const user = await mountWith(snapshot);
+    await waitFor(() => expect(head().disabled).toBe(false));
+    expect(head().hasAttribute('aria-haspopup')).toBe(false);
+    await user.click(head());
+    await waitFor(() => expect(bar()).not.toBeNull());
+  });
+
+  it('disables the Compare tab in Preview with its hint while fewer than two outputs are ticked', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    await mountWith(snapshot);
+    const header = document.querySelector('.preview-header')!;
+    const tabs = within(header as HTMLElement).getByRole('tablist', { name: 'Main pane' });
+    const compareTab = within(tabs).getByRole('tab', { name: 'Compare' }) as HTMLButtonElement;
+    expect(compareTab.disabled).toBe(true);
+    expect(compareTab.getAttribute('title')).toBe('Tick two outputs to compare');
+  });
+
+  it('offers the two-item menu when both square and section are available on a video and opens section on Shift+P', async () => {
+    const snapshot = clipSnapshot();
+    snapshot.engine!.features.push('patch_preview');
+    const user = await mountWith(snapshot);
+    await waitFor(() => expect(head().disabled).toBe(false));
+    expect(head().getAttribute('aria-haspopup')).toBe('menu');
+    expect(head().getAttribute('title')).toBe('Preview a square or a few seconds (P, ⇧P)');
+    await user.click(head());
+    const menu = screen.getByRole('menu', { name: 'Preview options' });
+    const items = within(menu).getAllByRole('menuitem');
+    expect(items.map((item) => item.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
+      'Square on this frame P',
+      'A few seconds of video ⇧P',
+    ]);
+    await user.click(items[1]);
+    await waitFor(() => expect(bar()).not.toBeNull());
+    expect(head().textContent?.trim()).toBe('Preview on');
+    await user.click(head());
+    await waitFor(() => expect(bar()).toBeNull());
+    await fireEvent.keyDown(window, { key: 'P', shiftKey: true });
+    await waitFor(() => expect(bar()).not.toBeNull());
   });
 });
 
@@ -19863,5 +19943,112 @@ describe('Text lines and sensitivity', () => {
     );
     await videoUser.click(within(videoRow).getByRole('button', { name: 'Choose others…' }));
     expect(screen.getByRole('dialog', { name: 'Model library' })).toBeTruthy();
+  });
+
+  it('does not show Split view or Complete over a photo without jobs right after a video run finished', async () => {
+    const clip = video('clip', true);
+    const photo = image('photo', false);
+    const emptyPair = {
+      media_id: '',
+      generation: 0,
+      showing: { target_id: '', preview_data_url: '' },
+      against: { target_id: '', preview_data_url: '' },
+    };
+    const initial = readySnapshot([clip, photo]);
+    initial.runtime.comparison_pair = structuredClone(emptyPair);
+    initial.settings.task = 'video';
+
+    const running = readySnapshot([clip, photo]);
+    running.runtime.comparison_pair = structuredClone(emptyPair);
+    running.settings.task = 'video';
+    running.runtime.active_job_id = 'job-v1';
+    running.runtime.status_title = 'Enhancing video';
+    running.jobs = [
+      {
+        id: 'job-v1',
+        media_id: 'clip',
+        media_name: 'clip.mp4',
+        media_kind: 'video',
+        status: 'running',
+        progress: 90,
+        output_path: '',
+        error: '',
+        created_at: 1,
+      },
+    ];
+
+    const finished = readySnapshot([clip, photo]);
+    finished.runtime.comparison_pair = structuredClone(emptyPair);
+    finished.settings.task = 'video';
+    finished.runtime.status_title = 'Complete';
+    finished.runtime.last_output_path = '/out/clip_up.mp4';
+    finished.jobs = [
+      {
+        id: 'job-v1',
+        media_id: 'clip',
+        media_name: 'clip.mp4',
+        media_kind: 'video',
+        status: 'completed',
+        progress: 100,
+        output_path: '/out/clip_up.mp4',
+        error: '',
+        created_at: 1,
+      },
+    ];
+
+    const onPhoto = readySnapshot([
+      { ...clip, selected: false },
+      { ...photo, selected: true },
+    ]);
+    onPhoto.runtime.comparison_pair = structuredClone(emptyPair);
+    onPhoto.settings.task = 'upscale';
+    onPhoto.runtime.status_title = 'Complete';
+    onPhoto.runtime.last_output_path = '/out/clip_up.mp4';
+    onPhoto.jobs = finished.jobs;
+
+    api.listAllMediaResults.mockResolvedValue([historyOf('clip', [row('job-v1')])]);
+    api.listMediaResults.mockImplementation(async (mediaId: string) =>
+      mediaId === 'clip' ? historyOf('clip', [row('job-v1')]) : historyOf(mediaId, []),
+    );
+    api.refreshSnapshot.mockResolvedValue(running);
+
+    const user = await mountWith(initial);
+    const listener = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
+    listener({
+      type: 'job_started',
+      data: { job_id: 'job-v1', media_id: 'clip', media_kind: 'video' },
+    });
+    listener({
+      type: 'video_frame_completed',
+      data: {
+        job_id: 'job-v1',
+        frames_processed: 10,
+        total_frames: 10,
+        preview_data_url: 'data:image/jpeg;base64,frame',
+      },
+    });
+    api.refreshSnapshot.mockResolvedValue(finished);
+    listener({
+      type: 'video_job_completed',
+      data: { job_id: 'job-v1', output_path: '/out/clip_up.mp4' },
+    });
+
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toBe('Complete'),
+    );
+    await waitFor(() => expect(api.prepareVideoComparison).toHaveBeenCalled());
+
+    api.refreshSnapshot.mockResolvedValue(onPhoto);
+    await user.click(screen.getAllByRole('button', { name: /photo\.png/i })[0]);
+
+    await waitFor(() =>
+      expect(document.querySelector('.preview-header')?.textContent).toContain('photo.png'),
+    );
+    await waitFor(() => expect(api.listMediaResults).toHaveBeenCalledWith('photo'));
+
+    expect(screen.queryByRole('radiogroup', { name: 'Comparison view' })).toBeNull();
+    expect(screen.queryByRole('slider', { name: 'Before and after comparison' })).toBeNull();
+    expect(document.querySelector('.divider-labels')).toBeNull();
+    expect(document.querySelector('.status-copy strong')?.textContent).not.toBe('Complete');
   });
 });

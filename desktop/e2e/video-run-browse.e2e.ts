@@ -44,7 +44,7 @@ async function openSection(page: Page, scenario: Scenario = noisyClip) {
   await page.getByRole('button', { name: /^More fixes/ }).click();
   await page.getByRole('checkbox', { name: 'Temporal denoise', exact: true }).check();
   await showPane(page, 'preview');
-  const button = page.getByRole('button', { name: 'Preview section' });
+  const button = page.locator('.status-bar .foot-preview-btn');
   await expect(button).toBeEnabled();
   await expect(page.locator('.video-loading')).toHaveCount(0);
   await button.click();
@@ -204,7 +204,7 @@ test('closing returns the player to the time and rate it had, and the range stay
     (node as HTMLVideoElement).currentTime = 1.5;
   });
   await page.getByRole('button', { name: 'Playback speed' }).click();
-  await page.getByRole('button', { name: 'Preview section', exact: true }).click();
+  await page.locator('.status-bar .foot-preview-btn').click();
   await expect(bar).toBeVisible();
   await previewButton(page).click();
   await expect(bar.getByRole('group', { name: 'Showing' })).toBeVisible();
