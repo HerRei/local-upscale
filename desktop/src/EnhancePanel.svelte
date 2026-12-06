@@ -859,7 +859,8 @@
   })();
 
   const MOTION_FIX_IDS = ['stabilise', 'deflicker'] as const;
-  const VIDEO_CLEANUP_EXCLUDE = ['stabilise', 'deflicker'] as const;
+  const AUDIO_FIX_IDS = ['audio_denoise'] as const;
+  const VIDEO_CLEANUP_EXCLUDE = ['stabilise', 'deflicker', 'audio_denoise'] as const;
 
   function scrollCues(node: HTMLElement): { destroy(): void } {
     if (typeof CSS !== 'undefined' && CSS.supports?.('container-type', 'scroll-state')) {
@@ -1814,6 +1815,41 @@
                   {activeDevice}
                   bind:moreOpen={moreFinishOpen}
                 />
+                <FixList
+                  onlyIds={AUDIO_FIX_IDS}
+                  hideHead={true}
+                  showAll={true}
+                  inlineExpand={true}
+                  heading="Audio"
+                  {settings}
+                  mediaKind="video"
+                  features={snapshot.engine?.features ?? []}
+                  {highDepth}
+                  {plan}
+                  models={snapshot.catalog.models}
+                  {downloadMap}
+                  {settingsLocked}
+                  {activeDevice}
+                  devices={snapshot.capabilities.devices}
+                  capabilities={snapshot.capabilities}
+                  stepModels={snapshot.edit.step_models ?? []}
+                  {audioDisabled}
+                  {slowMotion}
+                  {audioModels}
+                  {selectedAudioModel}
+                  audioWarning={selectedMedia?.audio_warning ?? ''}
+                  {openLibrary}
+                  {toggleFix}
+                  {seeFixOnPhoto}
+                  {previewStepParams}
+                  {showCropGuide}
+                  {radioGroupKeydown}
+                  {patchLink}
+                  {updateSettings}
+                  {changedPicks}
+                  {qualityName}
+                  {pickFixModel}
+                />
               </section>
             {:else}
               <section class="control-section" aria-label="Clean up">
@@ -1917,6 +1953,41 @@
                   {downloadMap}
                   {activeDevice}
                   bind:moreOpen={moreFinishOpen}
+                />
+                <FixList
+                  onlyIds={AUDIO_FIX_IDS}
+                  hideHead={true}
+                  showAll={true}
+                  inlineExpand={true}
+                  heading="Audio"
+                  {settings}
+                  mediaKind="video"
+                  features={snapshot.engine?.features ?? []}
+                  {highDepth}
+                  {plan}
+                  models={snapshot.catalog.models}
+                  {downloadMap}
+                  {settingsLocked}
+                  {activeDevice}
+                  devices={snapshot.capabilities.devices}
+                  capabilities={snapshot.capabilities}
+                  stepModels={snapshot.edit.step_models ?? []}
+                  {audioDisabled}
+                  {slowMotion}
+                  {audioModels}
+                  {selectedAudioModel}
+                  audioWarning={selectedMedia?.audio_warning ?? ''}
+                  {openLibrary}
+                  {toggleFix}
+                  {seeFixOnPhoto}
+                  {previewStepParams}
+                  {showCropGuide}
+                  {radioGroupKeydown}
+                  {patchLink}
+                  {updateSettings}
+                  {changedPicks}
+                  {qualityName}
+                  {pickFixModel}
                 />
               </section>
             {/if}
@@ -2259,10 +2330,6 @@
             {usingTemporalVideo}
             {preservingHdr}
             {hdrPreservationAvailable}
-            {audioDisabled}
-            {slowMotion}
-            {audioModels}
-            {selectedAudioModel}
             disabled={settingsLocked}
             {updateSettings}
             {chooseOutput}

@@ -28,11 +28,13 @@
     fitFor,
     FIT_LABELS,
     libraryModelsForTask,
+    resolveAudioModel,
     rightsAllowPreset,
   } from './lib/plan';
   import type { FixStageKind } from './lib/steps';
   import type { EnhancePanelActions } from './lib/enhancePanel';
   import {
+    AUDIO_STEP,
     choiceShown,
     fixRows,
     fixRowValueParts,
@@ -77,6 +79,7 @@
   import type {
     CapabilityInfo,
     CatalogModel,
+    CatalogVideoModel,
     DeviceInfo,
     EditModel,
     FixKind,
@@ -144,6 +147,11 @@
   export let inlineExpand = false;
   /** The pressed preset's name (`Quick`, `Best`) for the marked rows' titles. */
   export let qualityName = '';
+  export let audioDisabled = false;
+  export let slowMotion = false;
+  export let audioModels: readonly CatalogVideoModel[] = [];
+  export let selectedAudioModel: CatalogVideoModel | undefined = undefined;
+  export let audioWarning = '';
 
   let expandedRow: string | null = null;
   function toggleExpanded(id: string): void {
@@ -154,7 +162,7 @@
       expandedRow = null;
     } else if (expandedRow) {
       const active = rows.find((candidate) => candidate.id === expandedRow);
-      if (!active || !isRowTicked(active, settings, preservingHdr)) {
+      if (!active || !isRowTicked(active, settings, preservingHdr, audioDisabled, slowMotion)) {
         expandedRow = null;
       }
     }
@@ -162,6 +170,22 @@
     stabiliseOpen = expandedRow === STABILISE_STEP;
     temporalOpen = expandedRow === TEMPORAL_STEP;
   }
+
+  $: resolvedAudioModel =
+    selectedAudioModel ?? resolveAudioModel([...audioModels], settings.video_audio_model);
+  $: audioShortName = resolvedAudioModel ? resolvedAudioModel.name.split(' — ')[0] : '';
+  $: audioNeedsFile = Boolean(
+    resolvedAudioModel &&
+      !resolvedAudioModel.installed &&
+      !resolvedAudioModel.automated_download_allowed &&
+      !downloadMap.has(resolvedAudioModel.model_id),
+  );
+  $: audioMissingDownload = Boolean(
+    resolvedAudioModel &&
+      !resolvedAudioModel.installed &&
+      resolvedAudioModel.automated_download_allowed &&
+      !downloadMap.has(resolvedAudioModel.model_id),
+  );
 
   function formatModelOption(option: ReturnType<typeof pickerOptions>[number]): string {
     const tags = [
@@ -331,7 +355,16 @@
   $: areasShown = areas.offered && mediaKind === 'image';
   $: areaPainted = (step: string): boolean => areasShown && (areas.painted[step] ?? 0) > 0;
 
-  function isRowTicked(row: FixRow, currentSettings: UiSettings, hdrPreserved: boolean): boolean {
+  function isRowTicked(
+    row: FixRow,
+    currentSettings: UiSettings,
+    hdrPreserved: boolean,
+    audioOff = audioDisabled,
+    slow = slowMotion,
+  ): boolean {
+    if (row.id === AUDIO_STEP) {
+      return !audioOff && !slow && Boolean(currentSettings.video_clean_audio);
+    }
     if (row.source === 'fix_stage') {
       return currentSettings.fix_stages.some((selection) => selection.fix === row.id);
     }
@@ -358,6 +391,7 @@
   }
 
   function isRowDisabled(row: FixRow, hdrPreserved: boolean, ticked: boolean): boolean {
+    if (row.id === AUDIO_STEP) return audioDisabled || slowMotion;
     if (lockedByDepth(row, ticked)) return true;
     // A stored step stays tickable off, so it can still be removed.
     if (row.id === LOWLIGHT_STEP) return !ticked && !lowFits;
@@ -369,6 +403,14 @@
   }
 
   function rowTitle(row: FixRow, hdrPreserved: boolean, ticked: boolean): string {
+    if (row.id === AUDIO_STEP) {
+      if (audioDisabled) return 'This video has no audio track.';
+      if (slowMotion) return 'Slow motion has no sound.';
+      if (ticked && audioMissingDownload && resolvedAudioModel) {
+        return `${row.title.replace(/\.$/, '')} · ${formatBytes(resolvedAudioModel.total_size_bytes)} download`;
+      }
+      return row.title;
+    }
     if (lockedByDepth(row, ticked)) return 'Not available with 10-bit output.';
     if (row.id === DEREFLECT_STEP) {
       if (!reflectionFits) {
@@ -421,7 +463,12 @@
 
   function toggleRow(row: FixRow, checked: boolean): void {
     if (inlineExpand) {
-      if (checked && !row.paints && row.id !== 'deflicker') {
+      if (
+        checked &&
+        !row.paints &&
+        row.id !== 'deflicker' &&
+        (row.id !== AUDIO_STEP || audioModels.length > 1)
+      ) {
         expandedRow = row.id;
       } else if (!checked && expandedRow === row.id) {
         expandedRow = null;
@@ -517,7 +564,11 @@
 
   $: ({ shown, hiddenCount } = showAll
     ? { shown: [...rows], hiddenCount: 0 }
-    : splitFixRows(rows, (row) => isRowTicked(row, settings, preservingHdr), moreOpen));
+    : splitFixRows(
+        rows,
+        (row) => isRowTicked(row, settings, preservingHdr, audioDisabled, slowMotion),
+        moreOpen,
+      ));
 
   function setStrength(row: FixRow, value: number): void {
     updateSettings({
@@ -590,7 +641,7 @@
 {/if}
 <div class="fix-list" role="group" aria-label={heading} bind:this={listEl}>
   {#each shown as row (row.id)}
-    {@const ticked = isRowTicked(row, settings, preservingHdr)}
+    {@const ticked = isRowTicked(row, settings, preservingHdr, audioDisabled, slowMotion)}
     {@const rowDisabled = isRowDisabled(row, preservingHdr, ticked)}
     {@const title = rowTitle(row, preservingHdr, ticked)}
     {@const entry = settings.fix_stages.find((selection) => selection.fix === row.id)}
@@ -670,8 +721,104 @@
       {#if row.tag}
         <span class="fix-tag">{row.tag}</span>
       {/if}
-      {#if inlineExpand && (row.tip || row.title)}
-        <HelpTip label={row.label} text={row.tip || row.title} />
+      {#if (inlineExpand || row.id === AUDIO_STEP) && (row.tip || row.title)}
+        {@const isAudioWarn = row.id === AUDIO_STEP && Boolean(audioWarning)}
+        <HelpTip
+          label={row.label}
+          tone={isAudioWarn ? 'warning' : 'help'}
+          text={isAudioWarn ? `${audioWarning}\n\n${row.tip || row.title}` : row.tip || row.title}
+        />
+      {/if}
+      {#if row.id === AUDIO_STEP}
+        {#if audioDisabled}
+          <span class="fix-value muted"><span class="fix-value-text">No audio track</span></span>
+        {:else if slowMotion}
+          <span class="fix-value muted"
+            ><span class="fix-value-text">No sound in slow motion</span></span
+          >
+        {:else if ticked && (audioNeedsFile || audioShortName)}
+          {@const audioValue = audioNeedsFile ? 'Needs your file' : audioShortName}
+          {#if audioModels.length > 1}
+            {#if inlineExpand}
+              <button
+                type="button"
+                class={`fix-value${audioNeedsFile ? ' warn' : ''}`}
+                class:expanded
+                aria-expanded={expanded}
+                aria-label={`${row.label} options, ${audioValue}`}
+                title={resolvedAudioModel?.name ?? audioValue}
+                disabled={settingsLocked}
+                on:click={() => toggleExpanded(row.id)}
+              >
+                <span class="fix-value-text">{audioValue}</span><svg
+                  class="pop-chevron tray-chevron"
+                  class:open={expanded}
+                  aria-hidden="true"
+                  xmlns="http://www.w3.org/2000/svg"
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.25"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"><path d="m9 6 6 6-6 6" /></svg
+                >
+              </button>
+            {:else}
+              <Popover
+                label={`${row.label} options`}
+                triggerLabel={`${row.label} options, ${audioValue}`}
+                triggerClass={`fix-value${audioNeedsFile ? ' warn' : ''}`}
+                triggerTitle={resolvedAudioModel?.name ?? audioValue}
+                disabled={settingsLocked}
+                width={260}
+              >
+                <svelte:fragment slot="trigger">
+                  <span class="fix-value-text">{audioValue}</span><svg
+                    class="pop-chevron"
+                    aria-hidden="true"
+                    xmlns="http://www.w3.org/2000/svg"
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2.25"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                  >
+                </svelte:fragment>
+                <div class="fix-pop-head">{row.label}</div>
+                <div class="tray-radio-list" role="radiogroup" aria-label="Audio model">
+                  {#each audioModels as model (model.model_id)}
+                    {@const chosen = model.model_id === resolvedAudioModel?.model_id}
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={chosen}
+                      class="tray-radio-option"
+                      class:active={chosen}
+                      on:keydown={radioGroupKeydown}
+                      on:click={() => updateSettings({ video_audio_model: model.model_id })}
+                    >
+                      <span class="tray-radio-dot" aria-hidden="true"></span>
+                      <span class="tray-radio-copy">
+                        <span class="tray-radio-name">{model.name}</span>
+                        {#if model.summary}<span class="tray-radio-summary">{model.summary}</span
+                          >{/if}
+                      </span>
+                    </button>
+                  {/each}
+                </div>
+              </Popover>
+            {/if}
+          {:else}
+            <span class={`fix-value${audioNeedsFile ? ' warn' : ''}`}
+              ><span class="fix-value-text">{audioValue}</span></span
+            >
+          {/if}
+        {/if}
       {/if}
       {#if ticked && row.paints}
         {@const objects = row.id === REMOVE_STEP}
@@ -1489,6 +1636,34 @@
               }}>{listed ? `All ${libraryList.length} models…` : 'Open in library…'}</button
             >
           </div>
+        {:else if row.id === AUDIO_STEP && audioModels.length > 1}
+          <div class="tray-radio-list" role="radiogroup" aria-label="Audio model">
+            {#each audioModels as model (model.model_id)}
+              {@const chosen = model.model_id === resolvedAudioModel?.model_id}
+              <button
+                type="button"
+                role="radio"
+                aria-checked={chosen}
+                class="tray-radio-option"
+                class:active={chosen}
+                on:keydown={radioGroupKeydown}
+                on:click={() => updateSettings({ video_audio_model: model.model_id })}
+              >
+                <span class="tray-radio-dot" aria-hidden="true"></span>
+                <span class="tray-radio-copy">
+                  <span class="tray-radio-name">{model.name}</span>
+                  {#if model.summary}<span class="tray-radio-summary">{model.summary}</span>{/if}
+                </span>
+              </button>
+            {/each}
+          </div>
+          {#if resolvedAudioModel && !resolvedAudioModel.installed && !downloadMap.has(resolvedAudioModel.model_id)}
+            <p class="tray-note">
+              {resolvedAudioModel.automated_download_allowed
+                ? `${formatBytes(resolvedAudioModel.total_size_bytes)} download`
+                : 'Needs your file'}
+            </p>
+          {/if}
         {/if}
       </div>
     {/if}

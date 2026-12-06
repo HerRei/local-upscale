@@ -1,5 +1,6 @@
+import { stepLabel, type StepNameSettings } from './jobSteps';
 import { queueModelState } from './queue-timing';
-import type { JobRecord } from './types';
+import type { JobRecord, JobStep } from './types';
 
 /** How long after the user last used the list it keeps its scroll position. */
 export const FOLLOW_IDLE_MS = 10_000;
@@ -32,13 +33,42 @@ export function formatTook(seconds: number | undefined): string {
   return total >= 60 ? `${Math.floor(total / 60)} min ${total % 60} s` : `${total} s`;
 }
 
-/** The state of one picture's row in the Inputs list, from the snapshot's jobs. */
-export function rowRun(jobs: JobRecord[], mediaId: string, activeJobId: string): RowRun {
+export interface ActiveJobLive {
+  /** Live step percent (`runtime.progress`) of the active job, 0 to 100. */
+  progress?: number;
+  /** Live steps (`runtime.job_steps`) of the active job. */
+  steps?: readonly JobStep[];
+  /** Settings used to format the active step name in the row tooltip. */
+  stepNameSettings?: StepNameSettings;
+}
+
+function activeStepIndex(steps: readonly JobStep[]): number {
+  const runningIndex = steps.findIndex((step) => step.state === 'running');
+  if (runningIndex >= 0) return runningIndex;
+  for (let index = steps.length - 1; index >= 0; index -= 1) {
+    const state = steps[index].state;
+    if (state === 'done' || state === 'skipped') return index;
+  }
+  return -1;
+}
+
+/** The state of one picture's row in the Inputs list, from the snapshot's jobs and live active state. */
+export function rowRun(
+  jobs: JobRecord[],
+  mediaId: string,
+  activeJobId: string,
+  live?: ActiveJobLive,
+): RowRun {
   const own = jobs.filter((job) => job.media_id === mediaId);
-  return rowRunFor(own, mediaId, activeJobId, (createdAt) =>
-    jobs.some(
-      (job) => INFLIGHT.includes(job.status) && Math.abs(job.created_at - createdAt) <= SAME_RUN_MS,
-    ),
+  return rowRunFor(
+    own,
+    mediaId,
+    activeJobId,
+    (createdAt) =>
+      jobs.some(
+        (job) => INFLIGHT.includes(job.status) && Math.abs(job.created_at - createdAt) <= SAME_RUN_MS,
+      ),
+    live,
   );
 }
 
@@ -47,25 +77,45 @@ function rowRunFor(
   mediaId: string,
   activeJobId: string,
   hasRecentWork: (createdAt: number) => boolean,
+  live?: ActiveJobLive,
 ): RowRun {
   const inflight = own.filter((job) => INFLIGHT.includes(job.status));
   if (inflight.length) {
     const first = own[0];
-    const detail =
-      first?.media_kind === 'video'
-        ? (inflight.find((job) => job.id === activeJobId) ?? inflight[0]).status
-        : queueModelState(own, mediaId, activeJobId);
-    const title = detail.charAt(0).toUpperCase() + detail.slice(1);
+    const isVideo = first?.media_kind === 'video';
+    const detail = isVideo
+      ? (inflight.find((job) => job.id === activeJobId) ?? inflight[0]).status
+      : queueModelState(own, mediaId, activeJobId);
+    const baseTitle = detail.charAt(0).toUpperCase() + detail.slice(1);
     const running =
       inflight.find((job) => job.id === activeJobId) ??
       inflight.find((job) => job.status !== 'queued');
-    if (!running) return { kind: 'queued', progress: null, text: 'Queued', title };
+    if (!running) return { kind: 'queued', progress: null, text: 'Queued', title: baseTitle };
+    const isActive = Boolean(activeJobId && running.id === activeJobId);
+    const steps = isActive ? (live?.steps ?? []) : [];
+    const stepIndex = steps.length >= 2 ? activeStepIndex(steps) : -1;
+    const liveTitle =
+      stepIndex >= 0 ? stepLabel(steps, live?.stepNameSettings, isVideo) : '';
+    const title = liveTitle || baseTitle;
     if (running.status === 'cancelling')
       return { kind: 'running', progress: null, text: 'Stopping…', title };
-    const known = running.status === 'running' && running.progress > 0;
-    const progress = known ? Math.min(100, Math.max(0, running.progress)) : null;
+    const rawProgress =
+      isActive && live?.progress !== undefined ? live.progress : running.progress;
+    const known =
+      (running.status === 'running' || (isActive && live?.progress !== undefined)) &&
+      rawProgress > 0;
+    const progress = known ? Math.min(100, Math.max(0, rawProgress)) : null;
     if (progress !== null && isSaving(progress))
       return { kind: 'running', progress: 100, text: 'Saving…', title };
+    if (stepIndex >= 0) {
+      const prefix = `Step ${stepIndex + 1} of ${steps.length}`;
+      return {
+        kind: 'running',
+        progress,
+        text: progress === null ? prefix : `${prefix} · ${Math.round(progress)}%`,
+        title,
+      };
+    }
     return {
       kind: 'running',
       progress,
@@ -95,6 +145,7 @@ export function queueRowStates(
   jobs: JobRecord[],
   activeJobId: string,
   engineJobIds: string[],
+  live?: ActiveJobLive,
 ): Map<string, QueueRowState> {
   const groups = new Map<string, JobRecord[]>();
   const times: number[] = [];
@@ -126,7 +177,7 @@ export function queueRowStates(
     let latest: JobRecord | undefined;
     for (const job of own) if (!latest || job.created_at > latest.created_at) latest = job;
     rows.set(id, {
-      run: rowRunFor(own, id, activeJobId, hasRecentWork),
+      run: rowRunFor(own, id, activeJobId, hasRecentWork, live),
       worked: own.some(
         (job) =>
           ['starting', 'running', 'cancelling'].includes(job.status) ||

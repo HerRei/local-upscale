@@ -1443,3 +1443,61 @@ test('expanding Finish scrolls all its rows into view and shows an overflow cue'
     expect(cueOpacity).toBeGreaterThan(0);
   }
 });
+
+test('panel chrome text is not selectable while messages and text fields stay selectable', async ({
+  page,
+}) => {
+  await openApp(page, {
+    ...ready,
+    settings: { ...ready.settings, output_scale: 1, fixes: [] },
+  });
+  await showPane(page, 'enhance');
+
+  const chromeChecks = await page.evaluate(() => {
+    const selectors = [
+      '.foot-advanced-key',
+      '.foot-output-key',
+      '.panel-head-title',
+      '.panel-label',
+      '.fix-name',
+    ];
+    return selectors.map((selector) => {
+      const el = document.querySelector<HTMLElement>(selector);
+      const style = el ? getComputedStyle(el) : null;
+      return {
+        selector,
+        found: Boolean(el),
+        userSelect: style?.userSelect ?? '',
+        webkitUserSelect: style?.webkitUserSelect ?? '',
+      };
+    });
+  });
+  for (const item of chromeChecks) {
+    expect(item.found, item.selector).toBe(true);
+    expect(item.userSelect === 'none' || item.webkitUserSelect === 'none', item.selector).toBe(
+      true,
+    );
+  }
+
+  // Dragging across the Advanced settings row must not select "Advanced".
+  const adv = page.locator('.foot-advanced-key');
+  const box = (await adv.boundingBox())!;
+  await page.mouse.move(box.x + 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width - 2, box.y + box.height / 2);
+  await page.mouse.up();
+  expect(await page.evaluate(() => window.getSelection()?.toString() ?? '')).toBe('');
+
+  // Copyable warning message in the foot stays selectable.
+  const warning = page.locator('.panel-foot .inline-warning').first();
+  await expect(warning).toBeVisible();
+  const warnSelect = await warning.evaluate((el) => getComputedStyle(el).userSelect);
+  expect(warnSelect).not.toBe('none');
+
+  // Edit prompt textarea stays selectable.
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  const prompt = page.locator('textarea');
+  await expect(prompt).toBeVisible();
+  const promptSelect = await prompt.evaluate((el) => getComputedStyle(el).userSelect);
+  expect(promptSelect).not.toBe('none');
+});

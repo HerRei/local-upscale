@@ -254,4 +254,33 @@ describe('row styles', () => {
     const img = container.querySelector('.thumb img');
     expect(img?.getAttribute('src')).toBe(url);
   });
+
+  it('updates the active row from live activeProgress and activeJobSteps without changing jobs', async () => {
+    const staleJobs = [job(1, { status: 'running', progress: 12 }), job(2)];
+    const steps = [
+      { kind: 'stabilise', fix: '', model_id: '', state: 'done' as const, note: '', preview_url: '', kept: false },
+      { kind: 'upscale', fix: '', model_id: 'span_photo_x4', state: 'running' as const, note: '', preview_url: '', kept: false },
+      { kind: 'sharpen', fix: '', model_id: '', state: 'waiting' as const, note: '', preview_url: '', kept: false },
+    ];
+    const view = render(MediaQueue, {
+      ...props(staleJobs, 2),
+      activeProgress: 40,
+      activeJobSteps: steps,
+      stepNameSettings: { output_scale: 4, task: 'upscale' },
+    });
+    expect(row(view.container, 1).querySelector('.queue-state')?.textContent).toBe('Step 2 of 3 · 40%');
+    expect(row(view.container, 1).querySelector('.queue-state')?.getAttribute('title')).toBe(
+      'Step 2 of 3 · Upscale 4×',
+    );
+    expect(row(view.container, 1).querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe(
+      '40',
+    );
+    await view.rerender({
+      ...props(staleJobs, 2),
+      activeProgress: 75,
+      activeJobSteps: steps,
+      stepNameSettings: { output_scale: 4, task: 'upscale' },
+    });
+    expect(row(view.container, 1).querySelector('.queue-state')?.textContent).toBe('Step 2 of 3 · 75%');
+  });
 });

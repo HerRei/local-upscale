@@ -175,10 +175,9 @@ describe('fixRows', () => {
       'noise',
       'colour',
       'deflicker',
+      'audio_denoise',
     ]);
-    expect(
-      rows.some((row) => ['face_restore', 'interpolate', 'audio_denoise'].includes(row.id)),
-    ).toBe(false);
+    expect(rows.some((row) => ['face_restore', 'interpolate'].includes(row.id))).toBe(false);
   });
 
   describe('Temporal denoise', () => {
@@ -231,21 +230,28 @@ describe('fixRows', () => {
     });
   });
 
-  it('returns video rows with Compression and De-flicker (Labs) last', () => {
+  it('returns video rows with Compression, De-flicker (Labs) and Audio noise last', () => {
     const rows = fixRows('video', []);
-    expect(rows.map((row) => row.id)).toEqual(['blur', 'jpeg', 'noise', 'colour', 'deflicker']);
+    expect(rows.map((row) => row.id)).toEqual([
+      'blur',
+      'jpeg',
+      'noise',
+      'colour',
+      'deflicker',
+      'audio_denoise',
+    ]);
     expect(rows.map((row) => row.label)).toEqual([
       'Blur',
       'Compression',
       'Noise',
       'Colour',
       'De-flicker',
+      'Audio noise',
     ]);
     expect(rows.find((row) => row.id === 'deflicker')?.tag).toBe('Labs');
     expect(rows.find((row) => row.id === 'deflicker')?.source).toBe('setting');
-    expect(
-      rows.some((row) => ['face_restore', 'interpolate', 'audio_denoise'].includes(row.id)),
-    ).toBe(false);
+    expect(rows.find((row) => row.id === 'audio_denoise')?.source).toBe('setting');
+    expect(rows.some((row) => ['face_restore', 'interpolate'].includes(row.id))).toBe(false);
   });
 
   it('gates rows by required_feature', () => {
@@ -542,6 +548,7 @@ describe('fixRows, stabilise', () => {
       'noise',
       'colour',
       'deflicker',
+      'audio_denoise',
     ]);
     const row = rows[0];
     expect(row).toMatchObject({

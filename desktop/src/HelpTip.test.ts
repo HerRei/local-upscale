@@ -66,4 +66,21 @@ describe('setting hints', () => {
       expect(screen.getByRole('button', { name: `About ${name}` })).toBeTruthy();
     }
   });
+
+  it('supports a warning tone with ! glyph, Warning accessible name, and two paragraphs', async () => {
+    render(HelpTip, {
+      label: 'Audio noise',
+      tone: 'warning',
+      text: 'Extra audio track will be omitted.\n\nRemoves background hum, wind, and hiss from speech.',
+    });
+    const trigger = screen.getByRole('button', { name: 'Warning: Audio noise' });
+    expect(trigger.classList.contains('warning')).toBe(true);
+    expect(trigger.textContent).toBe('!');
+    await fireEvent.click(trigger);
+    const tip = screen.getByRole('tooltip');
+    const paras = tip.querySelectorAll('.help-tip-para');
+    expect(paras).toHaveLength(2);
+    expect(paras[0].textContent).toBe('Extra audio track will be omitted.');
+    expect(paras[1].textContent).toBe('Removes background hum, wind, and hiss from speech.');
+  });
 });

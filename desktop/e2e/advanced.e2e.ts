@@ -281,7 +281,7 @@ test('Run at low priority stays clickable while a job runs and uses set_preferen
 });
 
 test.describe('Video audio cleanup', () => {
-  test('toggles Clean up audio, shows its help tip, and starts the job with it enabled', async ({
+  test('toggles Audio noise, shows its help tip, and starts the job with it enabled', async ({
     page,
   }) => {
     await openApp(page, {
@@ -290,15 +290,15 @@ test.describe('Video audio cleanup', () => {
       installed: [...(video.installed ?? []), 'deepfilternet3', 'dpdfnet8_48khz_hr'],
       settings: { ...video.settings, video_interpolation: 'off' },
     });
-    await openOutputSheet(page);
-    const output = page.getByRole('group', { name: 'Output' });
-    const checkbox = output.getByRole('checkbox', { name: 'Clean up audio' });
+    await showPane(page, 'enhance');
+    const row = page.locator('[data-step="audio_denoise"]');
+    const checkbox = row.getByRole('checkbox', { name: 'Audio noise' });
     await expect(checkbox).not.toBeChecked();
     await expect(checkbox).toBeEnabled();
 
-    await output.getByRole('button', { name: 'About Clean up audio' }).click();
+    await row.getByRole('button', { name: 'About Audio noise' }).click();
     await expect(
-      page.getByText(/Removes background noise such as hum, wind and hiss from speech/i),
+      page.getByText(/Removes background hum, wind, and hiss from speech\. Music can sound worse\./i),
     ).toBeVisible();
 
     await checkbox.check();
@@ -307,16 +307,13 @@ test.describe('Video audio cleanup', () => {
     await expect(page.getByRole('list', { name: 'Stages' })).toContainText('DeepFilterNet3');
     await page.keyboard.press('Escape');
 
-    await openOutputSheet(page);
-    const picker = output.getByLabel('Audio model');
-    await expect(picker).toHaveValue('deepfilternet3');
-    await expect(output).toContainText('Speech noise removal');
-
-    await picker.selectOption('dpdfnet8_48khz_hr');
+    const group = page.getByRole('radiogroup', { name: 'Audio model' });
+    await expect(group).toContainText('Speech noise removal');
+    await group.getByRole('radio', { name: /DPDFNet/ }).click();
     await expect
       .poll(async () => (await lastSaved(page)).video_audio_model)
       .toBe('dpdfnet8_48khz_hr');
-    await expect(output).toContainText('Stronger speech noise removal');
+    await expect(group).toContainText('Stronger speech noise removal');
     await openPlanSheet(page);
     await expect(page.getByRole('list', { name: 'Stages' })).toContainText('DPDFNet');
     await page.keyboard.press('Escape');
@@ -341,10 +338,9 @@ test.describe('Video audio cleanup', () => {
       installed: [...(video.installed ?? []), 'deepfilternet3'],
       settings: { ...video.settings, video_interpolation: 'off' },
     });
-    await openOutputSheet(page);
-    const output = page.getByRole('group', { name: 'Output' });
-    await output.getByRole('checkbox', { name: 'Clean up audio' }).check();
-    await output.getByLabel('Audio model').selectOption('dpdfnet8_48khz_hr');
+    await showPane(page, 'enhance');
+    await page.locator('[data-step="audio_denoise"]').getByRole('checkbox', { name: 'Audio noise' }).check();
+    await page.getByRole('radiogroup', { name: 'Audio model' }).getByRole('radio', { name: /DPDFNet/ }).click();
 
     await page.getByRole('button', { name: /Download .* start video/i }).click();
     await expect
@@ -359,12 +355,12 @@ test.describe('Video audio cleanup', () => {
       .toBe('dpdfnet8_48khz_hr');
   });
 
-  test('disables Clean up audio with a note when a video has no audio track', async ({ page }) => {
+  test('disables Audio noise with value text when a video has no audio track', async ({ page }) => {
     await openApp(page, { ...video, videoHasAudio: false });
-    await openOutputSheet(page);
-    const output = page.getByRole('group', { name: 'Output' });
-    const checkbox = output.getByRole('checkbox', { name: 'Clean up audio' });
+    await showPane(page, 'enhance');
+    const row = page.locator('[data-step="audio_denoise"]');
+    const checkbox = row.getByRole('checkbox', { name: 'Audio noise' });
     await expect(checkbox).toBeDisabled();
-    await expect(output).toContainText('This video has no audio track.');
+    await expect(row).toContainText('No audio track');
   });
 });

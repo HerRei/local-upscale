@@ -89,7 +89,7 @@ describe('outputSummary and slow motion', () => {
     expect(outputSummary(settings, { slowMotion: true })).toBe(
       'MP4 · AV1 · CRF 18 · no sound · Desktop',
     );
-    expect(outputSummary(settings, {})).toBe('MP4 · AV1 · CRF 18 · sound cleaned · Desktop');
+    expect(outputSummary(settings, {})).toBe('MP4 · AV1 · CRF 18 · Desktop');
   });
 
   it('says nothing about sound for a file without any', () => {

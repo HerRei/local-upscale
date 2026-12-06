@@ -398,8 +398,11 @@ export function fillBlock(
   return '';
 }
 
+export const AUDIO_STEP = 'audio_denoise';
+
 export const SETTING_ROWS: Record<string, keyof UiSettings> = {
   deflicker: 'deflicker',
+  [AUDIO_STEP]: 'video_clean_audio',
 };
 
 export const LABS_ROWS = new Set<string>(['deflicker', 'stabilise', 'dereflect', 'lowlight']);
@@ -409,6 +412,7 @@ const COMMON_ROWS = new Set<string>([
   'jpeg',
   'noise',
   'deflicker',
+  'audio_denoise',
   'stabilise',
   'repair',
   'dereflect',
@@ -509,6 +513,12 @@ function copyForRow(step: StepDefinition, media: 'image' | 'video', modelled: bo
           'Evens out brightness flicker in the original video and the shimmer that frame-by-frame upscaling adds in still areas. It decides from the original, so motion, cuts and real light changes pass through. Adds about 40 ms per frame. Off by default.',
         tip: 'Evens out brightness flicker and frame-by-frame shimmer in still areas after upscaling, where motion, scene cuts, and real light changes pass through.',
       };
+    case 'audio_denoise':
+      return {
+        label: 'Audio noise',
+        title: 'Removes background hum, wind, and hiss from speech. Music can sound worse.',
+        tip: 'Removes background hum, wind, and hiss from speech. Music can sound worse.',
+      };
     default:
       return { label: step.label, title: '', tip: '' };
   }
@@ -518,20 +528,21 @@ function isFixListStep(step: StepDefinition): boolean {
   return step.is_fix_stage || Object.hasOwn(SETTING_ROWS, step.id) || STEP_ROWS.has(step.id);
 }
 
-/** Order of Fix rows in the panel, by registry phase and order. */
+/** Order of Fix rows in the panel, by registry phase and order (sound comes after the picture rows). */
 export function fixRowOrder(
   steps: readonly StepDefinition[] = STEPS,
   phases: readonly string[] = PHASES,
 ): string[] {
-  const phaseIndex = (phase: string) => {
-    const index = phases.indexOf(phase);
+  const phaseIndex = (step: StepDefinition) => {
+    if (step.id === AUDIO_STEP) return Number.MAX_SAFE_INTEGER;
+    const index = phases.indexOf(step.phase);
     return index === -1 ? Number.MAX_SAFE_INTEGER : index;
   };
   return [...steps]
     .filter(isFixListStep)
     .sort(
       (left, right) =>
-        phaseIndex(left.phase) - phaseIndex(right.phase) ||
+        phaseIndex(left) - phaseIndex(right) ||
         left.order - right.order ||
         left.id.localeCompare(right.id),
     )
@@ -559,6 +570,7 @@ export function fixRows(
         isFixListStep(step) &&
         step.media.includes(media) &&
         (!step.required_feature ||
+          Object.hasOwn(SETTING_ROWS, step.id) ||
           (features.includes(step.required_feature) &&
             // A step that needs a model is offered only when the catalog has one.
             (!step.needs_model || !STEP_ROWS.has(step.id) || modelled.includes(step.id))) ||

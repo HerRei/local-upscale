@@ -8,6 +8,9 @@
 
   export let label: string;
   export let text: string;
+  export let tone: 'help' | 'warning' = 'help';
+
+  $: paragraphs = text.split('\n\n').filter(Boolean);
 
   let open = false;
   let above = false;
@@ -51,7 +54,8 @@
   role="button"
   tabindex="0"
   class="help-tip"
-  aria-label={`About ${label}`}
+  class:warning={tone === 'warning'}
+  aria-label={tone === 'warning' ? `Warning: ${label}` : `About ${label}`}
   aria-describedby={id}
   on:mouseenter={show}
   on:mouseleave={leave}
@@ -68,7 +72,7 @@
       event.preventDefault();
       void show();
     }
-  }}>?</span
+  }}>{tone === 'warning' ? '!' : '?'}</span
 ><span
   bind:this={tip}
   class="help-tip-text"
@@ -76,5 +80,8 @@
   role="tooltip"
   {id}
   hidden={!open}
-  on:mouseleave={leave}>{text}</span
+  on:mouseleave={leave}
+  >{#if paragraphs.length > 1}{#each paragraphs as part, index (index)}<span class="help-tip-para"
+        >{part}</span
+      >{/each}{:else}{text}{/if}</span
 >

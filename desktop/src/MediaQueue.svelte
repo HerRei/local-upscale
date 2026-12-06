@@ -7,7 +7,8 @@
   import { type OutputGroup } from './lib/compareOutputs';
   import type { ComparePick } from './lib/types';
   import { formatDuration } from './lib/format';
-  import type { JobRecord, MediaItem } from './lib/types';
+  import type { StepNameSettings } from './lib/jobSteps';
+  import type { JobRecord, JobStep, MediaItem } from './lib/types';
 
   export let groups: OutputGroup[];
   export let picks: ComparePick[];
@@ -35,6 +36,10 @@
   export let items: MediaItem[];
   export let jobs: JobRecord[];
   export let activeJobId: string;
+  /** Live progress and step list of the active job, passed without remapping `jobs`. */
+  export let activeProgress: number | undefined = undefined;
+  export let activeJobSteps: readonly JobStep[] = [];
+  export let stepNameSettings: StepNameSettings | undefined = undefined;
   /** The jobs of the batch the engine was sent; they cannot be removed from under it. */
   export let engineJobIds: string[] = [];
   export let compactHidden = false;
@@ -64,7 +69,11 @@
   const listUsed = () => (listUsedAt = Date.now());
   let listEl: HTMLElement | undefined;
   let runningIds = new Set<string>();
-  $: rowStates = queueRowStates(jobs, activeJobId, engineJobIds);
+  $: rowStates = queueRowStates(jobs, activeJobId, engineJobIds, {
+    progress: activeProgress,
+    steps: activeJobSteps,
+    stepNameSettings,
+  });
   $: followWork(
     new Set(
       items
