@@ -4782,6 +4782,10 @@
   // A request the host refused: shown as that slot's failed state until the next request.
   let patchErrors: Record<PatchSlot, string> = { a: '', b: '' };
   const patchSentCount: Record<PatchSlot, number> = { a: 0, b: 0 };
+  // The request of a slot that the host has not answered yet, and the force flag a request has to
+  // go out with again once its answer was dropped (the plan was worked out again meanwhile).
+  const patchInFlight: Record<PatchSlot, { force: boolean } | null> = { a: null, b: null };
+  const patchRedo: Record<PatchSlot, { force: boolean } | null> = { a: null, b: null };
   // The picture on a slot is of earlier settings from the moment the wanted request differs from
   // the last one the host answered, until the host has had time to report the new run.
   const patchWantedKey: Record<PatchSlot, string> = { a: '', b: '' };
@@ -4844,11 +4848,23 @@
     Boolean(snapshot.engine?.features.includes('patch_preview')) &&
     (settings.task === 'upscale' || settings.task === 'denoise' || settings.task === 'video') &&
     !patchSettling;
+  // The host cuts a square from one file; an image sequence is a folder of frames it cannot
+  // cut from, so no square is offered for it.
+  $: patchSequence = Boolean(
+    patchAvailable &&
+    selectedMedia?.kind === 'video' &&
+    selectedMedia.image_sequence &&
+    settings.task === 'video' &&
+    !usingTemporalVideo,
+  );
   // The file the patch is cut from.
   $: patchMedia =
     patchAvailable &&
     (selectedMedia?.kind === 'image' ||
-      (selectedMedia?.kind === 'video' && settings.task === 'video' && !usingTemporalVideo))
+      (selectedMedia?.kind === 'video' &&
+        settings.task === 'video' &&
+        !usingTemporalVideo &&
+        !patchSequence))
       ? selectedMedia
       : undefined;
   $: patchJobBusy =
@@ -4880,6 +4896,8 @@
     frames: FrameRange;
     key: string;
     failure: string;
+    /** The ids of the jobs there were before it started: its own is the first new one of its video. */
+    before: string[];
     /** Stop was pressed: the job winds down and nothing of it shows. */
     stopped?: boolean;
   };
@@ -4921,14 +4939,25 @@
       );
     const active = snapshot.runtime.active_job_id;
     const activeJob = active ? snapshot.jobs.find((job) => job.id === active) : undefined;
+    // The host reports the running job before the list of jobs has its row: while the preview is
+    // still being started, that job is its own.
+    const startingOwn = Boolean(sectionRun && !sectionRun.jobId);
     return Boolean(
-      (active && !(activeJob && own(activeJob))) ||
+      (active && !(activeJob ? own(activeJob) : startingOwn)) ||
       snapshot.jobs.some(
         (job) => (job.status === 'queued' || job.status === 'starting') && !own(job),
       ) ||
       (startingJob && !sectionRun),
     );
   })();
+  // The row of the preview's own job may reach the list after the start has answered.
+  $: if (sectionRun && !sectionRun.jobId && !startingJob) {
+    const run = sectionRun;
+    const own = snapshot.jobs.find(
+      (job) => job.media_id === run.mediaId && !run.before.includes(job.id),
+    );
+    if (own) sectionRun = { ...run, jobId: own.id };
+  }
   $: if (sectionRun && sectionClipRow && sectionClip?.jobId !== sectionClipRow.job_id) {
     sectionClip = {
       mediaId: sectionRun.mediaId,
@@ -4978,6 +5007,7 @@
     failure: sectionFailure,
     clip: Boolean(sectionOpenClip),
     stale: Boolean(sectionOpenClip && sectionKeyNow && sectionKeyNow !== sectionOpenClip.key),
+    download: canPrepare && downloads.bytes > 0 ? formatBytes(downloads.bytes) : '',
     estimate:
       sectionRangeNow && selectedMedia
         ? sectionEstimate($startSeconds, sectionRangeNow, selectedMedia.duration_seconds)
@@ -4986,11 +5016,29 @@
 
   async function startSection(): Promise<void> {
     const media = selectedMedia;
-    if (!media || media.kind !== 'video' || !settings.task || startingJob || sectionRunning) return;
+    if (
+      !media ||
+      media.kind !== 'video' ||
+      !settings.task ||
+      startingJob ||
+      sectionRunning ||
+      preparing
+    )
+      return;
     const range = sectionRanges[media.id];
     const frames = range ? frameRange(range, media.fps, media.frame_count) : null;
     if (!range || !frames) return;
     const task = settings.task;
+    // Models that are not downloaded yet come first, as they do for Start.
+    if (canPrepare) {
+      const targets = downloads.stages.flatMap((stage) => stageTargets(stage));
+      if (!(await downloadModels(targets, 'preview'))) return;
+      await tick();
+      await planClient.settled();
+      await tick();
+      // Another file, task or job meanwhile: the click is not for this any more.
+      if (!sectionOn || selectedMedia?.id !== media.id || settings.task !== task) return;
+    }
     const before = new Set(snapshot.jobs.map((job) => job.id));
     sectionRun = {
       mediaId: media.id,
@@ -4998,6 +5046,7 @@
       frames,
       key: sectionKeyFor(media, range, settings),
       failure: '',
+      before: [...before],
     };
     startingJob = true;
     try {
@@ -5221,6 +5270,13 @@
   function holdPatch(slot: PatchSlot): void {
     patchLatest[slot] = null;
     patchSentCount[slot]++;
+    // The answer of a request still on its way is dropped now: the plan that follows asks again.
+    const flying = patchInFlight[slot];
+    if (flying) {
+      patchInFlight[slot] = null;
+      patchRedo[slot] = flying;
+      patchKeys[slot] = '';
+    }
     // What is on the square is about to be of earlier settings.
     if (patchWantedKey[slot]) setPatchPending(slot, true);
     if (patchTimers[slot]) {
@@ -5414,7 +5470,10 @@
   let previewVideoReady = false;
   let previewVideoWaiting = false;
   $: squareOffered = Boolean(
-    settings.task !== 'edit' && !shownView.singleFrame && patchAvailable && patchMedia,
+    settings.task !== 'edit' &&
+      !shownView.singleFrame &&
+      patchAvailable &&
+      (patchMedia || patchSequence),
   );
   $: sectionOffer = Boolean(
     sectionOffered && settings.task !== 'edit' && selectedMedia?.kind === 'video',
@@ -5422,10 +5481,12 @@
   $: sectionOfferInMenu = sectionOffer && !previewVideoWaiting;
   $: anyPreviewOn = patchOn || sectionOn;
   $: bothPreviewsOffered = squareOffered && sectionOfferInMenu;
-  $: squareDisabled = patchJobBusy || (patchPlan.length === 0 && !suggestionPick);
+  $: squareDisabled = patchJobBusy || patchSequence || (patchPlan.length === 0 && !suggestionPick);
   $: squareDisabledReason = patchJobBusy
     ? 'Available when the job finishes.'
-    : patchPlan.length === 0 && !suggestionPick
+    : patchSequence
+      ? 'Not available for an image sequence.'
+      : patchPlan.length === 0 && !suggestionPick
       ? 'Tick a tool or choose a larger size first.'
       : '';
   $: sectionDisabled = otherJobBusy || previewVideoWaiting || !previewVideoReady || hasNothingToRun;
@@ -5456,7 +5517,9 @@
         ? squareDisabled
           ? patchJobBusy
             ? 'Available when the job finishes.'
-            : 'Choose a larger size or tick a tool first.'
+            : patchSequence
+              ? 'Not available for an image sequence.'
+              : 'Choose a larger size or tick a tool first.'
           : selectedMedia?.kind === 'video'
             ? 'Drag or place one square on this video frame to preview the final output (P)'
             : 'Drag or place one square on this photo to preview the final output (P)'
@@ -5703,6 +5766,8 @@
     const forced = force || patchForceNext;
     patchForceNext = false;
     const sentAt = ++patchSentCount[slot];
+    patchInFlight[slot] = { force: forced };
+    patchRedo[slot] = null;
     const sentKey = patchRequestKey(request);
     if (patchErrors[slot]) patchErrors = { ...patchErrors, [slot]: '' };
     const before = snapshot.runtime.patches?.[slot];
@@ -5727,6 +5792,7 @@
       })
       .then(() => {
         if (sentAt !== patchSentCount[slot]) return;
+        patchInFlight[slot] = null;
         patchAnsweredKey[slot] = sentKey;
         // The host reports the run a moment after it has answered; only an older picture at this
         // place needs to stay marked while waiting for that report.
@@ -5744,6 +5810,7 @@
       .catch((error) => {
         console.error('Could not ask for the preview patch', error);
         // Only the newest request of a slot says what is on screen.
+        if (sentAt === patchSentCount[slot]) patchInFlight[slot] = null;
         if (patchOn && sentAt === patchSentCount[slot]) {
           patchErrors = { ...patchErrors, [slot]: String(error) };
         }
@@ -5774,6 +5841,8 @@
   ): void {
     patchLatest[slot] = request;
     if (!request) {
+      patchInFlight[slot] = null;
+      patchRedo[slot] = null;
       patchWantedKey[slot] = '';
       patchAnsweredKey[slot] = '';
       clearTimeout(patchSettleTimers[slot]);
@@ -5815,10 +5884,14 @@
     patchKeys[slot] = key;
     const place = `${request.mediaId}|${request.frameIndex ?? -1}|${request.region.x}|${request.region.y}`;
     if (patchTimers[slot]) clearTimeout(patchTimers[slot]);
+    const redo = patchRedo[slot];
     if (place !== patchPlaces[slot] || renewed) {
       // Opening, deliberately moving the square, or seeking to a new video frame auto-updates immediately.
       patchPlaces[slot] = place;
       sendPatch(request, true);
+    } else if (redo) {
+      // The answer of the request before was dropped: it goes out again as it was.
+      sendPatch(request, redo.force);
     } else {
       patchTimers[slot] = setTimeout(() => sendPatch(request, false), 400);
     }
@@ -6876,8 +6949,11 @@
             await refresh();
             if (approvedIds.length) {
               try {
-                await api.selectMedia(approvedIds[0]);
-                await refresh();
+                // The square keeps the photo it shows.
+                if (!patchOn) {
+                  await api.selectMedia(approvedIds[0]);
+                  await refresh();
+                }
               } catch {
                 // The photos were added; the list shows them.
               }
@@ -6912,7 +6988,9 @@
     const requested = intent.files.length
       ? snapshot.media.filter((media) => addedIds.includes(media.id))
       : added;
-    if (requested.length) {
+    // A photo that is only opened stays in the list while a square is open: the square keeps the
+    // photo it shows. A launch that starts its files has them run, which ends the square anyway.
+    if (requested.length && !(patchOn && !intent.auto_start)) {
       await api.selectMedia(requested[0].id);
       await refresh();
     }
@@ -8049,6 +8127,7 @@
           }}
           sectionMoved={(id, range) => (sectionRanges = { ...sectionRanges, [id]: range })}
           patchAvailable={patchAvailable &&
+            !patchSequence &&
             (!usingTemporalVideo || selectedMedia?.kind !== 'video')}
           {patchShown}
           setPatchShown={(shown) => (shown ? openPatch() : closePatch())}

@@ -531,8 +531,15 @@
         ? `~${approxPercent}%`
         : 'Working…';
   $: timerText = formatClock(patchElapsed);
+  // The estimate has run out: only the last step of the plan is the end of the work.
   $: etaText =
-    etaRemaining !== null ? `ETA ~${formatClock(etaRemaining)}` : etaOverran ? 'Finishing…' : '';
+    etaRemaining !== null
+      ? `ETA ~${formatClock(etaRemaining)}`
+      : etaOverran
+        ? activeStepOrdinal >= totalSteps
+          ? 'Finishing…'
+          : 'Still working…'
+        : '';
   $: barDeterminate =
     (showLongRunHud && approxPercent !== null && approxPercent > 0) || progressDeterminate;
   $: barMax = showLongRunHud && approxPercent !== null && approxPercent > 0 ? 100 : progressMax;

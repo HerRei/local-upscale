@@ -20240,3 +20240,306 @@ describe('Text lines and sensitivity', () => {
     });
   });
 });
+
+describe('Square request answers', () => {
+  function squareSnapshot(media: MediaItem[]): AppSnapshot {
+    const snapshot = readySnapshot(media);
+    snapshot.engine!.features.push('patch_preview');
+    snapshot.settings = { ...snapshot.settings, task: 'upscale' };
+    return snapshot;
+  }
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const stateChanged = () => (api.listenForStateChange.mock.calls.at(-1)![0] as () => void)();
+
+  it('asks again for an answer that was dropped while the plan was worked out again', async () => {
+    const snapshot = squareSnapshot([image('photo', true)]);
+    const user = await mountWith(snapshot);
+    // The first request stays unanswered until the plan has gone to loading.
+    let answer: () => void = () => undefined;
+    api.requestPatchPreview.mockClear();
+    api.requestPatchPreview.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
+    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalled());
+    expect(api.requestPatchPreview.mock.calls[0][0]).toMatchObject({ slot: 'a', force: true });
+
+    // The plan is worked out again (a setting the square does not use changed) ...
+    const baseImpl = planFetch.defaultImpl!;
+    let release: () => void = () => undefined;
+    planFetch.mock.mockImplementationOnce(
+      (snap, nextSettings, options) =>
+        new Promise((resolve) => {
+          release = () => resolve(baseImpl(snap, nextSettings, options));
+        }),
+    );
+    const changed = structuredClone(snapshot);
+    changed.settings.preview_patch_shown = !changed.settings.preview_patch_shown;
+    api.refreshSnapshot.mockResolvedValue(changed);
+    stateChanged();
+    await pause(50);
+    // ... the host answers the first request meanwhile, and the plan is ready again.
+    answer();
+    await pause(50);
+    release();
+    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(2), {
+      timeout: 2000,
+    });
+    expect(api.requestPatchPreview.mock.calls[1][0]).toMatchObject({ slot: 'a', force: true });
+  });
+  it('adding a photo from the dialog keeps the square open on the photo it shows', async () => {
+    const snapshot = squareSnapshot([image('photo', true)]);
+    const user = await mountWith(snapshot);
+    const toggle = () => document.querySelector('.foot-preview-btn') as HTMLButtonElement;
+    await user.click(toggle());
+    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalled());
+    await waitFor(() => expect(toggle().getAttribute('aria-pressed')).toBe('true'));
+    api.chooseMediaFiles.mockResolvedValueOnce(['/private/second.png']);
+    const added = structuredClone(snapshot);
+    added.media = [image('photo', true), image('second', false)];
+    api.addMedia.mockImplementationOnce(async () => {
+      api.refreshSnapshot.mockResolvedValue(structuredClone(added));
+      return ['second'];
+    });
+    await user.click(screen.getByRole('button', { name: 'Add Media…' }));
+    await waitFor(() => expect(api.addMedia).toHaveBeenCalled());
+    await pause(700);
+    expect(screen.getAllByText('second.png').length).toBeGreaterThan(0);
+    expect(toggle().getAttribute('aria-pressed')).toBe('true');
+    expect(api.setPreference).not.toHaveBeenCalledWith('preview_patch_shown', false);
+  });
+  it('a photo opened from outside while the square is open does not take the selection from it', async () => {
+    const snapshot = squareSnapshot([image('photo', true)]);
+    const current = structuredClone(snapshot);
+    const user = await mountWith(snapshot);
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    api.addMedia.mockImplementationOnce(async () => {
+      current.media.push(image('second', false));
+      return ['second'];
+    });
+    api.selectMedia.mockImplementation(async (id: string) => {
+      current.media.forEach((item) => (item.selected = item.id === id));
+    });
+    const toggle = () => document.querySelector('.foot-preview-btn') as HTMLButtonElement;
+    await user.click(toggle());
+    await waitFor(() => expect(toggle().getAttribute('aria-pressed')).toBe('true'));
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        { files: ['/private/second.png'], preset: null, recipe: null, auto_start: false },
+      ])
+      .mockResolvedValue([]);
+    (api.listenForLaunchIntent.mock.calls.at(-1)![0] as () => void)();
+    await waitFor(() => expect(api.addMedia).toHaveBeenCalledWith(['/private/second.png'], false));
+    await pause(700);
+    expect(api.selectMedia).not.toHaveBeenCalled();
+    expect(toggle().getAttribute('aria-pressed')).toBe('true');
+    expect(api.setPreference).not.toHaveBeenCalledWith('preview_patch_shown', false);
+  });
+
+  it('a photo opened from outside is selected as before when no square is open', async () => {
+    const snapshot = squareSnapshot([image('photo', true)]);
+    const current = structuredClone(snapshot);
+    await mountWith(snapshot);
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    api.addMedia.mockImplementationOnce(async () => {
+      current.media.push(image('second', false));
+      return ['second'];
+    });
+    api.selectMedia.mockImplementation(async (id: string) => {
+      current.media.forEach((item) => (item.selected = item.id === id));
+    });
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        { files: ['/private/second.png'], preset: null, recipe: null, auto_start: false },
+      ])
+      .mockResolvedValue([]);
+    (api.listenForLaunchIntent.mock.calls.at(-1)![0] as () => void)();
+    await waitFor(() => expect(api.selectMedia).toHaveBeenCalledWith('second'));
+  });
+  it('the preview of a few seconds does not stop itself when the host reports the running job before its row', async () => {
+    const snapshot = readySnapshot([video('clip', true)]);
+    snapshot.engine!.features.push('patch_preview');
+    Object.assign(snapshot.settings, { task: 'video', video_task: 'upscale', quality: 'best' });
+    const current = structuredClone(snapshot);
+    const user = await mountWith(snapshot);
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    api.startJobs.mockImplementationOnce(async () => {
+      // The host starts the job: its state change reports the running job, and only later does the
+      // list of jobs carry its row.
+      current.runtime.active_job_id = 'job-1';
+      stateChanged();
+      await pause(300);
+      current.jobs = [
+        {
+          id: 'job-1',
+          media_id: 'clip',
+          media_name: 'clip.mp4',
+          media_kind: 'video',
+          status: 'running',
+          progress: 0,
+          output_path: '',
+          error: '',
+          created_at: 1,
+        },
+      ];
+    });
+    await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
+    await user.click(screen.getByRole('menuitem', { name: /A few seconds of video/ }));
+    await user.click(
+      within(screen.getByRole('group', { name: 'Preview section' })).getByRole('button', {
+        name: 'Preview',
+      }),
+    );
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+    await pause(700);
+    expect(api.cancelJobsForMedia).not.toHaveBeenCalled();
+    expect(screen.queryByRole('group', { name: 'Preview section' })).not.toBeNull();
+  });
+  it('an image sequence offers no square: its menu row is off and says why', async () => {
+    const snapshot = readySnapshot([{ ...video('clip', true), image_sequence: true }]);
+    snapshot.engine!.features.push('patch_preview');
+    Object.assign(snapshot.settings, { task: 'video', video_task: 'upscale', quality: 'best' });
+    const user = await mountWith(snapshot);
+    await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
+    const row = screen.getByRole('menuitem', { name: /Square on this frame/ }) as HTMLButtonElement;
+    expect(row.disabled).toBe(true);
+    expect(row.getAttribute('title')).toBe('Not available for an image sequence.');
+    // The few seconds of video stay on offer.
+    expect(
+      (screen.getByRole('menuitem', { name: /A few seconds of video/ }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+  });
+
+  it('P on an image sequence does not open a square', async () => {
+    const snapshot = readySnapshot([{ ...video('clip', true), image_sequence: true }]);
+    snapshot.engine!.features.push('patch_preview');
+    Object.assign(snapshot.settings, { task: 'video', video_task: 'upscale', quality: 'best' });
+    const user = await mountWith(snapshot);
+    await user.keyboard('p');
+    await pause(300);
+    expect(api.requestPatchPreview).not.toHaveBeenCalled();
+    expect(document.querySelector('.patch-bar:not(.section-bar)')).toBeNull();
+  });
+  it('the preview of a few seconds downloads a missing model first, then runs, like Start', async () => {
+    const snapshot = readySnapshot([video('clip', true)]);
+    snapshot.engine!.features.push('patch_preview');
+    Object.assign(snapshot.settings, { task: 'video', video_task: 'upscale', quality: 'best' });
+    snapshot.settings.video_interpolation = 'x2';
+    snapshot.catalog.interpolation_models.forEach((model) => (model.installed = false));
+    const user = await mountWith(snapshot);
+    await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
+    await user.click(screen.getByRole('menuitem', { name: /A few seconds of video/ }));
+    const bar = screen.getByRole('group', { name: 'Preview section' });
+    await user.click(within(bar).getByRole('button', { name: 'Download 25 MB, then preview' }));
+    await waitFor(() => expect(api.downloadModel).toHaveBeenCalledWith('rife_4_26', false));
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+  });
+
+  it('a section preview the host refuses says why in the bar, not only in a tooltip', async () => {
+    const snapshot = readySnapshot([video('clip', true)]);
+    snapshot.engine!.features.push('patch_preview');
+    Object.assign(snapshot.settings, { task: 'video', video_task: 'upscale', quality: 'best' });
+    const user = await mountWith(snapshot);
+    api.startJobs.mockRejectedValueOnce(new Error('download and verify the selected model first'));
+    await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
+    await user.click(screen.getByRole('menuitem', { name: /A few seconds of video/ }));
+    const bar = screen.getByRole('group', { name: 'Preview section' });
+    await user.click(within(bar).getByRole('button', { name: 'Preview' }));
+    await within(bar).findByText('download and verify the selected model first');
+  });
+  it('the preview of a few seconds keeps its job when the row only reaches the list after the start answered', async () => {
+    const snapshot = readySnapshot([video('clip', true)]);
+    snapshot.engine!.features.push('patch_preview');
+    Object.assign(snapshot.settings, { task: 'video', video_task: 'upscale', quality: 'best' });
+    const current = structuredClone(snapshot);
+    const user = await mountWith(snapshot);
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    const row = (status: string, error = '') => ({
+      id: 'job-1',
+      media_id: 'clip',
+      media_name: 'clip.mp4',
+      media_kind: 'video' as const,
+      status: status as 'running',
+      progress: 0,
+      output_path: '',
+      error,
+      created_at: 1,
+    });
+    api.startJobs.mockImplementationOnce(async () => {
+      // The worker reports the job as running; the answers to the refreshes lack its row.
+      current.runtime.active_job_id = 'job-1';
+      stateChanged();
+    });
+    await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
+    await user.click(screen.getByRole('menuitem', { name: /A few seconds of video/ }));
+    const bar = () => screen.getByRole('group', { name: 'Preview section' });
+    await user.click(within(bar()).getByRole('button', { name: 'Preview' }));
+    await pause(400);
+    expect(api.cancelJobsForMedia).not.toHaveBeenCalled();
+    // The row arrives, and later the job fails: the bar, still there, says so.
+    current.jobs = [row('running')];
+    stateChanged();
+    await pause(300);
+    current.runtime.active_job_id = '';
+    current.jobs = [row('failed', 'Out of memory')];
+    stateChanged();
+    await within(bar()).findByText('Preview failed.');
+    expect(api.cancelJobsForMedia).not.toHaveBeenCalled();
+  });
+  it('a square on a video frame asks for that frame, and asks again for an answer dropped while the plan was worked out again', async () => {
+    const snapshot = readySnapshot([video('clip', true)]);
+    snapshot.engine!.features.push('patch_preview');
+    Object.assign(snapshot.settings, {
+      task: 'video',
+      video_task: 'upscale',
+      quality: 'best',
+      selected_video_model_id: 'frame_by_frame',
+    });
+    const user = await mountWith(snapshot);
+    let answer: () => void = () => undefined;
+    api.requestPatchPreview.mockClear();
+    api.requestPatchPreview.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
+    await user.click(screen.getByRole('menuitem', { name: /Square on this frame/ }));
+    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalled());
+    expect(api.requestPatchPreview.mock.calls[0][0]).toMatchObject({
+      mediaId: 'clip',
+      slot: 'a',
+      frameIndex: 0,
+      force: true,
+    });
+    const baseImpl = planFetch.defaultImpl!;
+    let release: () => void = () => undefined;
+    planFetch.mock.mockImplementationOnce(
+      (snap, nextSettings, options) =>
+        new Promise((resolve) => {
+          release = () => resolve(baseImpl(snap, nextSettings, options));
+        }),
+    );
+    const changed = structuredClone(snapshot);
+    changed.settings.preview_patch_shown = !changed.settings.preview_patch_shown;
+    api.refreshSnapshot.mockResolvedValue(changed);
+    stateChanged();
+    await pause(50);
+    answer();
+    await pause(50);
+    release();
+    await waitFor(() => expect(api.requestPatchPreview.mock.calls.length).toBeGreaterThan(1), {
+      timeout: 2000,
+    });
+    expect(api.requestPatchPreview.mock.calls.at(-1)![0]).toMatchObject({
+      mediaId: 'clip',
+      frameIndex: 0,
+      force: true,
+    });
+  });
+});

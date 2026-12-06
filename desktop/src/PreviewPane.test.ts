@@ -3197,6 +3197,20 @@ describe('Patch', () => {
     select.remove();
   });
 
+  it('P opens the preview from a file in the list, where focus stays after choosing it', async () => {
+    const view = await open({ patchShown: false });
+    const list = document.createElement('div');
+    list.className = 'media-list';
+    const row = document.createElement('button');
+    row.className = 'media-select';
+    list.append(row);
+    document.body.append(list);
+    row.focus();
+    await fireEvent.keyDown(row, { key: 'p' });
+    expect(view.setPatchShown).toHaveBeenLastCalledWith(true);
+    list.remove();
+  });
+
   it('P does not open the preview with nothing to run, while a job runs or on a video', async () => {
     const view = await open({ patchShown: false, patchPlan: [] });
     await fireEvent.keyDown(document.body, { key: 'p' });

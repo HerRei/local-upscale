@@ -1145,7 +1145,7 @@
         // P and Esc work where the viewer has the focus; I and O wherever the bar is on.
         (!marking &&
           target.closest(
-            '.preview-pane, nav[aria-label="Workspace"], .foot-preview-btn, .preview-menu',
+            '.preview-pane, nav[aria-label="Workspace"], .foot-preview-btn, .preview-menu, .media-list',
           ) === null))
     ) {
       return false;
@@ -2074,10 +2074,10 @@
     if (target.closest('input, textarea, select, [contenteditable], [aria-modal="true"]')) {
       return false;
     }
-    // The Workspace buttons that show the viewer at 1024 px keep focus after a press.
+    // The Workspace buttons that show the viewer at 1024 px, and the file list, keep focus after a press.
     return (
       target.closest(
-        '.preview-pane, nav[aria-label="Workspace"], .foot-preview-btn, .preview-menu',
+        '.preview-pane, nav[aria-label="Workspace"], .foot-preview-btn, .preview-menu, .media-list',
       ) !== null
     );
   }

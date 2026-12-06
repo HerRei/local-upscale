@@ -54,6 +54,7 @@
         <button type="button" class="patch-action" on:click={onStop}>Stop</button>
       {:else if phase.kind === 'failed'}
         <span title={phase.error || undefined}>Preview failed.</span>
+        {#if phase.error}<span class="section-failure">{phase.error}</span>{/if}
         <button type="button" class="patch-link" on:click={onRun}>Try again</button>
       {:else if phase.kind === 'done'}
         <StepChips
@@ -70,7 +71,9 @@
         {/if}
       {:else}
         <button type="button" class="patch-action" on:click={onRun}
-          >Preview{eta ? ` · about ${eta}` : ''}</button
+          >{phase.kind === 'ready' && phase.download
+            ? `Download ${phase.download}, then preview`
+            : `Preview${eta ? ` · about ${eta}` : ''}`}</button
         >
       {/if}
     </span>
