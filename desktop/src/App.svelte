@@ -1907,6 +1907,55 @@
     keptDownloadBytes,
   );
   $: anyDownloadBlockingStart = Boolean(activeDownload) && downloads.stages.length > 0;
+  // Every model the plan still needs is already downloading (started from the library, say):
+  // Start can wait for it instead of refusing.
+  $: planNeeds = downloads.stages
+    .flatMap((stage) => stageTargets(stage))
+    .filter((t) => !t.installed);
+  $: planTargetsDownloading =
+    planNeeds.length > 0 && planNeeds.every((target) => downloadMap.has(target.model_id));
+  // `Edit when downloaded`: the start the click asked for, as `startIntent()`, and the models
+  // it waits for. It runs once they are installed, only for the same task, scope and pictures.
+  let startAfterDownload = '';
+  let startAfterIds: string[] = [];
+  $: startAfterOffer =
+    anyDownloadBlockingStart &&
+    planTargetsDownloading &&
+    !preparing &&
+    !snapshot.runtime.active_job_id &&
+    queueSelection.length > 0 &&
+    !(settings.task === 'edit' && (!editInstructionReady || editBlockReason));
+  $: if (startAfterDownload && startAfterIds.some((id) => downloadErrors[id])) {
+    startAfterDownload = '';
+    startAfterIds = [];
+  }
+  $: if (
+    startAfterDownload &&
+    startAfterIds.every((id) => !downloadMap.has(id)) &&
+    downloads.stages.length === 0 &&
+    $planState.status === 'ready'
+  ) {
+    void runStartAfterDownload();
+  }
+  function armStartAfterDownload(): void {
+    if (startAfterDownload) {
+      startAfterDownload = '';
+      startAfterIds = [];
+      return;
+    }
+    startAfterIds = planNeeds.map((target) => target.model_id);
+    startAfterDownload = startIntent();
+  }
+  async function runStartAfterDownload(): Promise<void> {
+    const wanted = startAfterDownload;
+    startAfterDownload = '';
+    startAfterIds = [];
+    await tick();
+    await planClient.settled();
+    await tick();
+    if (startIntent() === wanted && canStart) await start();
+    else downloadedNote = 'Downloaded. Press Start.';
+  }
   $: downloadFailureLine = (() => {
     const failures = rememberedFailureIds
       .map((id) => downloadFailures[id])
@@ -4624,6 +4673,8 @@
   async function cancelAllDownloads(): Promise<void> {
     const ids = activeDownloads.map((item) => item.model_id);
     if (!ids.length) return;
+    startAfterDownload = '';
+    startAfterIds = [];
     cancellingDownloads = true;
     for (const id of ids) cancelledDownloads.add(id);
     await Promise.allSettled(ids.map((id) => api.cancelDownload(id)));
@@ -8117,7 +8168,9 @@
             title={downloadStatus.detail || undefined}
             >{downloadStatus.count === 1
               ? `Also downloading ${downloadStatus.title.slice('Downloading '.length)}`
-              : `Also downloading ${downloadStatus.count} models`}</span
+              : `Also downloading ${downloadStatus.count} models`} · {Math.round(
+              downloadStatus.percent,
+            )}%</span
           >{/if}
         {#if settings.low_priority}<span class="status-note">Low priority</span>{/if}
         {#if hardwareNote}<span class="status-note" title={hardwareNote}>{hardwareNote}</span>{/if}
@@ -8361,6 +8414,18 @@
             title={singleHint || undefined}
             on:click={() => void prepareAndStart()}
             >{`Download ${formatBytes(downloads.bytes)}, then ${startVerb}`}</button
+          >
+        {:else if startAfterOffer && (!batchLabel || queueSelection.length)}
+          <button
+            class="button primary start"
+            aria-pressed={Boolean(startAfterDownload)}
+            title={startAfterDownload
+              ? 'Starts by itself when the download is done. Press again to not start.'
+              : 'The model is downloading. Press to start by itself when it is done.'}
+            on:click={armStartAfterDownload}
+            >{startAfterDownload
+              ? 'Starts when downloaded'
+              : `${startVerb === 'start video' ? 'Start video' : startVerb.charAt(0).toUpperCase() + startVerb.slice(1)} when downloaded`}</button
           >
         {:else if !batchLabel || queueSelection.length}
           <button

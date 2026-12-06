@@ -9473,8 +9473,7 @@ describe('crash reports', () => {
     if (upscaler) upscaler.installed = true;
 
     const user = await mountWith(snap);
-    const audioRow = () =>
-      document.querySelector('[data-step="audio_denoise"]') as HTMLElement;
+    const audioRow = () => document.querySelector('[data-step="audio_denoise"]') as HTMLElement;
     const toggle = within(audioRow()).getByRole('checkbox', {
       name: 'Audio noise',
     }) as HTMLInputElement;
@@ -9500,7 +9499,9 @@ describe('crash reports', () => {
     expect(within(audioGroup).getByText('Speech noise removal')).toBeTruthy();
     await user.click(document.querySelector('.foot-plan') as HTMLButtonElement);
     const planGroup = screen.getByRole('group', { name: 'Advanced settings' });
-    expect(within(within(planGroup).getByRole('list', { name: 'Stages' })).getByText('DeepFilterNet3')).toBeTruthy();
+    expect(
+      within(within(planGroup).getByRole('list', { name: 'Stages' })).getByText('DeepFilterNet3'),
+    ).toBeTruthy();
     await user.keyboard('{Escape}');
 
     // Switching the radio to DPDFNet saves video_audio_model, updates summary & stages.
@@ -9513,7 +9514,9 @@ describe('crash reports', () => {
     expect(within(audioGroup).getByText('Stronger speech noise removal')).toBeTruthy();
     await user.click(document.querySelector('.foot-plan') as HTMLButtonElement);
     const planGroup2 = screen.getByRole('group', { name: 'Advanced settings' });
-    expect(within(within(planGroup2).getByRole('list', { name: 'Stages' })).getByText('DPDFNet')).toBeTruthy();
+    expect(
+      within(within(planGroup2).getByRole('list', { name: 'Stages' })).getByText('DPDFNet'),
+    ).toBeTruthy();
 
     // Save as recipe preserves video_clean_audio and video_audio_model.
     const toggledSnap = structuredClone(snap);
@@ -13407,7 +13410,7 @@ describe('Download status bar, Start, and failures', () => {
     expect(document.querySelector('.status-detail')?.textContent).toContain('Verifying…');
   });
 
-  it('shows Cancel download beside a disabled Start when a plan model downloads externally, and ignores cancel errors', async () => {
+  it('shows Cancel download beside Upscale when downloaded when a plan model downloads externally, and ignores cancel errors', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
     snapshot.settings.task = 'upscale';
     snapshot.settings.quality = 'quick';
@@ -13426,9 +13429,12 @@ describe('Download status bar, Start, and failures', () => {
     const user = await mountWith(snapshot);
 
     const cancelBtn = screen.getByRole('button', { name: 'Cancel download' });
-    const startBtn = screen.getByRole('button', { name: 'Upscale selected' }) as HTMLButtonElement;
-    expect(startBtn.disabled).toBe(true);
-    expect(startBtn.getAttribute('title')).toBe('Wait for the download to finish.');
+    // The plan's model is already downloading: Start waits for it instead of refusing.
+    const startBtn = screen.getByRole('button', {
+      name: 'Upscale when downloaded',
+    }) as HTMLButtonElement;
+    expect(startBtn.disabled).toBe(false);
+    expect(startBtn.getAttribute('aria-pressed')).toBe('false');
 
     await user.click(cancelBtn);
     await waitFor(() => expect(api.cancelDownload).toHaveBeenCalledWith('localsr_quick_x4_v1'));
@@ -13469,7 +13475,7 @@ describe('Download status bar, Start, and failures', () => {
     await waitFor(() =>
       expect(document.querySelector('.status-copy strong')?.textContent).toBe('Processing · 31%'),
     );
-    expect(screen.getByText('Also downloading RealPLKSR Denoise')).toBeTruthy();
+    expect(screen.getByText(/^Also downloading RealPLKSR Denoise · \d+%$/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Cancel download/ })).toBeNull();
   });
 
@@ -13951,12 +13957,60 @@ describe('Job progress while a model downloads', () => {
     snapshot.runtime.progress = 10;
     snapshot.runtime.status_title = 'Enhancing video';
     snapshot.runtime.job_steps = [
-      { kind: 'stabilise', fix: '', model_id: '', state: 'done', note: '', preview_url: '', kept: false },
-      { kind: 'restore', fix: 'noise', model_id: 'denoise_realplksr_1x', state: 'done', note: '', preview_url: '', kept: false },
-      { kind: 'video', fix: '', model_id: 'span_photo_x4', state: 'running', note: '', preview_url: '', kept: false },
-      { kind: 'deflicker', fix: '', model_id: '', state: 'waiting', note: '', preview_url: '', kept: false },
-      { kind: 'interpolate', fix: '', model_id: 'rife_4_26', state: 'waiting', note: '', preview_url: '', kept: false },
-      { kind: 'audio_denoise', fix: '', model_id: 'deepfilternet3', state: 'waiting', note: '', preview_url: '', kept: false },
+      {
+        kind: 'stabilise',
+        fix: '',
+        model_id: '',
+        state: 'done',
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+      {
+        kind: 'restore',
+        fix: 'noise',
+        model_id: 'denoise_realplksr_1x',
+        state: 'done',
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+      {
+        kind: 'video',
+        fix: '',
+        model_id: 'span_photo_x4',
+        state: 'running',
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+      {
+        kind: 'deflicker',
+        fix: '',
+        model_id: '',
+        state: 'waiting',
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+      {
+        kind: 'interpolate',
+        fix: '',
+        model_id: 'rife_4_26',
+        state: 'waiting',
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+      {
+        kind: 'audio_denoise',
+        fix: '',
+        model_id: 'deepfilternet3',
+        state: 'waiting',
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
     ];
     snapshot.jobs = [
       {
@@ -13999,7 +14053,12 @@ describe('Job progress while a model downloads', () => {
       data: { job_id: 'job-clip', stage_index: 3, stage_count: 6, step: 'deflicker' },
     });
     await waitFor(() => expect(queueState()).toBe('Step 4 of 6'));
-    expect(document.querySelectorAll('.media-row')[1]?.querySelector('[role="progressbar"]')?.hasAttribute('aria-valuenow')).toBe(false);
+    expect(
+      document
+        .querySelectorAll('.media-row')[1]
+        ?.querySelector('[role="progressbar"]')
+        ?.hasAttribute('aria-valuenow'),
+    ).toBe(false);
 
     emitWorker({
       type: 'progress',
