@@ -797,3 +797,239 @@ def test_a_stop_for_one_photo_ends_it_and_hands_the_unfinished_others_back(keep)
     assert all(status == "done" for key, status in statuses.items() if key != 1)
     assert set(statuses) | set(deferred) | set(kept) == set(range(4))
     assert all(photo.closed for photo in photos.values())
+
+
+@pytest.mark.parametrize("mode", ["stitch_error", "fallback"])
+def test_a_stop_that_keeps_never_saves_a_broken_or_deferred_photo(mode):
+    cancel = threading.Event()
+    tile0_stitched = threading.Event()
+    tile2_in_lane = threading.Event()
+    broken_seen = threading.Event()
+    kept = []
+    photos = []
+
+    def open_photo(key):
+        photo = Photo(key, tiles=3)
+        photos.append(photo)
+        original_stitch = photo.stitch
+
+        def stitch(tile, value):
+            if mode == "stitch_error" and tile == 1:
+                broken_seen.set()
+                raise OSError("disk full")
+            original_stitch(tile, value)
+            if tile == 0:
+                tile0_stitched.set()
+
+        photo.stitch = stitch
+        return photo
+
+    def lane(photo, tile):
+        if tile == 0:
+            return photo.key, tile
+        if tile == 1:
+            assert tile0_stitched.wait(5) and tile2_in_lane.wait(5)
+            if mode == "fallback":
+                broken_seen.set()
+                raise PhotoFallback("SPAN produced extreme pixel values.")
+            return photo.key, tile
+        tile2_in_lane.set()
+        assert cancel.wait(5)
+        time.sleep(0.03)
+        return photo.key, tile
+
+    def stop_once_broken():
+        assert broken_seen.wait(5)
+        time.sleep(0.02)
+        cancel.set()
+
+    stopper = threading.Thread(target=stop_once_broken)
+    stopper.start()
+    try:
+        outcomes, deferred = run(
+            [0],
+            open_photo,
+            [lane] * 3,
+            cancel=cancel,
+            poll=0.005,
+            keep=lambda _key: True,
+            kept=lambda key, _photo: kept.append(key),
+        )
+    finally:
+        stopper.join(5)
+
+    assert kept == []
+    if mode == "stitch_error":
+        assert deferred == []
+        assert outcomes == [(0, "failed", "disk full")]
+    else:
+        assert outcomes == []
+        assert deferred == [0]
+    assert all(photo.closed for photo in photos)
+
+
+def test_on_cancel_waiting_saves_still_respect_the_memory_budget():
+    cancel = threading.Event()
+    first_saving = threading.Event()
+    second_tiled = threading.Event()
+    release_saves = threading.Event()
+    lock, counts = threading.Lock(), Counter()
+
+    def open_photo(key):
+        photo = Photo(key, tiles=1)
+        photo.nbytes = 900
+        original_stitch = photo.stitch
+
+        def stitch(tile, value):
+            original_stitch(tile, value)
+            if key == 1:
+                second_tiled.set()
+
+        def encode():
+            with lock:
+                counts["saving"] += photo.nbytes
+                counts["peak_saving"] = max(counts["peak_saving"], counts["saving"])
+                counts["savers"] += 1
+                counts["peak_savers"] = max(counts["peak_savers"], counts["savers"])
+                if key == 0:
+                    first_saving.set()
+            assert release_saves.wait(10)
+            time.sleep(0.02)
+            with lock:
+                counts["saving"] -= photo.nbytes
+                counts["savers"] -= 1
+            return key
+
+        photo.stitch = stitch
+        photo.encode = encode
+        return photo
+
+    def lane(photo, tile):
+        if photo.key == 1:
+            assert first_saving.wait(5)
+        return photo.key, tile
+
+    def stop_while_waiting():
+        assert second_tiled.wait(5)
+        time.sleep(0.03)
+        cancel.set()
+        time.sleep(0.05)
+        release_saves.set()
+
+    stopper = threading.Thread(target=stop_while_waiting)
+    stopper.start()
+    try:
+        outcomes, deferred = run(
+            range(3),
+            open_photo,
+            [lane],
+            cancel=cancel,
+            encoders=4,
+            memory_budget=1000,
+            poll=0.005,
+        )
+    finally:
+        release_saves.set()
+        stopper.join(5)
+
+    assert deferred == []
+    assert sorted(outcomes) == [(0, "done", 0), (1, "done", 1), (2, "cancelled", None)]
+    assert counts["peak_saving"] <= 1000
+    assert counts["peak_savers"] == 1
+
+
+def test_tiles_that_finish_while_lanes_stop_are_kept():
+    # A one-tile photo finishing in thread.join() under Keep completes instead of cancelling.
+    cancel = threading.Event()
+    in_lane = threading.Event()
+    kept = []
+
+    def slow_lane(photo, tile):
+        in_lane.set()
+        assert cancel.wait(5)
+        time.sleep(0.02)
+        return photo.key, tile
+
+    stopper = threading.Thread(target=lambda: (in_lane.wait(5), cancel.set()))
+    stopper.start()
+    try:
+        outcomes, deferred = run(
+            [0],
+            lambda key: Photo(key, tiles=1),
+            [slow_lane],
+            cancel=cancel,
+            poll=0.005,
+            keep=lambda _key: True,
+            kept=lambda key, photo: kept.append((key, set(photo.stitched))),
+        )
+    finally:
+        stopper.join(5)
+    assert deferred == []
+    assert outcomes == [(0, "done", 0)]
+    assert kept == []
+
+    # A multi-tile photo keeps the tile that finished in thread.join() alongside earlier ones.
+    cancel_partial = threading.Event()
+    second_tile_running = threading.Event()
+    kept_partial = []
+
+    def partial_lane(photo, tile):
+        if tile == 0:
+            return photo.key, tile
+        second_tile_running.set()
+        assert cancel_partial.wait(5)
+        time.sleep(0.02)
+        return photo.key, tile
+
+    stopper_partial = threading.Thread(
+        target=lambda: (second_tile_running.wait(5), cancel_partial.set())
+    )
+    stopper_partial.start()
+    try:
+        outcomes_partial, _ = run(
+            [0],
+            lambda key: Photo(key, tiles=3),
+            [partial_lane],
+            cancel=cancel_partial,
+            poll=0.005,
+            keep=lambda _key: True,
+            kept=lambda key, photo: kept_partial.append((key, set(photo.stitched))),
+        )
+    finally:
+        stopper_partial.join(5)
+    assert outcomes_partial == []
+    assert kept_partial == [(0, {0, 1})]
+
+
+def test_a_tile_that_finishes_while_lanes_stop_for_another_photo_is_stitched():
+    """The stop is for photo 1 and discards it. Photo 0's last tile was still running at the
+    stop; it was not stopped, so it is saved whole instead of being run again."""
+    cancel = threading.Event()
+    in_lane = threading.Event()
+    kept = []
+
+    def slow_lane(photo, tile):
+        if photo.key == 0:
+            in_lane.set()
+            assert cancel.wait(5)
+            time.sleep(0.02)
+        return photo.key, tile
+
+    stopper = threading.Thread(target=lambda: (in_lane.wait(5), cancel.set()))
+    stopper.start()
+    try:
+        outcomes, deferred = run(
+            [0, 1],
+            lambda key: Photo(key, tiles=1),
+            [slow_lane],
+            cancel=cancel,
+            poll=0.005,
+            stopped=lambda key: key == 1,
+            keep=lambda _key: False,
+            kept=lambda key, photo: kept.append(key),
+        )
+    finally:
+        stopper.join(5)
+    assert deferred == []
+    assert sorted(outcomes) == [(0, "done", 0), (1, "cancelled", None)]
+    assert kept == []

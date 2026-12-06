@@ -36,9 +36,10 @@ from localsr.core.disk_space import (
     image_need,
     require_room,
 )
+from localsr.core.dng_output import prepare_dng_source
 from localsr.core.eta import RemainingTime
-from localsr.core.image_formats import PILLOW_INPUT_FORMATS
-from localsr.core.image_io import ImageManager
+from localsr.core.image_formats import PILLOW_INPUT_FORMATS, require_dng_source
+from localsr.core.image_io import ImageManager, require_output_format
 from localsr.core.inference import InferenceEngine, _fixed_window, _span_output_is_unstable
 from localsr.core.kandinsky_sr import photo_model
 from localsr.core.live_preview import LatestPreviewEncoder, PreviewPacket
@@ -47,6 +48,7 @@ from localsr.core.output_publish import open_verified_source_file
 from localsr.core.output_writer import OutputWriter
 from localsr.core.partial_image import fill_unfinished, partial_output_path, saved_tiles
 from localsr.core.pipeline import PipelineStageError, resolve_image_pipeline
+from localsr.core.target_size import require_format_edges
 from localsr.core.tiling import generate_tiles
 from localsr.protocol.messages import (
     EngineStatus,
@@ -107,6 +109,35 @@ def batch_settings(data: Mapping[str, Any]) -> dict[str, Any] | None:
     if photo_model(pipeline.primary.model_id) is not None:
         return None  # Kandinsky ImageSR runs its own tiles, one photo at a time.
     return {key: value for key, value in data.items() if key not in _PHOTO_FIELDS}
+
+
+def _check_output_format(
+    item: Mapping[str, Any], info: NormalizedModelInfo, *, measure_dng: bool = True
+) -> int:
+    bit_depth = int(item.get("output_bit_depth") or 8)
+    require_output_format(
+        str(item["output_format"]),
+        **({"output_bit_depth": bit_depth} if bit_depth != 8 else {}),
+    )
+    final_scale = info.scale if item.get("output_scale") is None else int(item["output_scale"])
+    if final_scale < 1 or final_scale > info.scale:
+        raise ValueError(
+            f"Output scale must be between 1 and the model's native {info.scale}\N{MULTIPLICATION SIGN} scale."
+        )
+    if str(item["output_format"]).lower() == "dng":
+        if measure_dng:
+            prepare_dng_source(item["image_path"])
+        else:
+            require_dng_source(item["image_path"])
+    return final_scale
+
+
+def _format_possible(item: Mapping[str, Any], info: NormalizedModelInfo) -> bool:
+    try:
+        _check_output_format(item, info, measure_dng=False)
+    except ValueError:
+        return False
+    return True
 
 
 def save_bytes(
@@ -418,6 +449,13 @@ class ImageBatchRunner:
         info = self._plan(jobs)
         if info is None:
             return list(jobs)
+        if not any(_format_possible(item, info) for item in jobs):
+            remaining = list(jobs)
+            try:
+                self._decode_first(remaining, info)
+            except InterruptedError:
+                return self._end_stopped(remaining)
+            return []
         encoders = self._encoders_that_fit(jobs, info)
         if encoders is None:
             return list(jobs)
@@ -444,7 +482,7 @@ class ImageBatchRunner:
             if not callable(getattr(model, "batch_lanes", None)):
                 return remaining
             model.set_cancel_event(self.cancel_event)
-            handed = self._decode_first(remaining)
+            handed = self._decode_first(remaining, info)
             if not handed:
                 return []
             tensor = handed["first"][1]["tensor"]
@@ -545,34 +583,53 @@ class ImageBatchRunner:
         self._log(f"Photo batch lanes are off; the photos run one at a time. {refusal}")
         return None
 
-    def _decode_first(self, remaining: list[dict[str, Any]]) -> dict[str, tuple]:
+    def _open_decoded(
+        self, item: Mapping[str, Any], info: NormalizedModelInfo
+    ) -> tuple[dict[str, Any], ImageManager]:
+        self._check_cancelled()
+        final_scale = _check_output_format(item, info)
+        manager = ImageManager()
+        bit_depth = int(item.get("output_bit_depth") or 8)
+        load_kw: dict[str, Any] = {}
+        if bit_depth == 16:
+            load_kw["bit_depth"] = 16
+        if item.get("expected_source_file_identity") is not None:
+            load_kw["expected_source_file_identity"] = item["expected_source_file_identity"]
+        image = manager.load(item["image_path"], **load_kw)
+        height, width = image["tensor"].shape[-2:]
+        out_width, out_height = width * final_scale, height * final_scale
+        if str(item["output_format"]).lower() == "dng":
+            from localsr.core.dng_writer import MAX_PIXELS, TOO_LARGE_MESSAGE
+
+            if out_width * out_height > MAX_PIXELS:
+                raise ValueError(TOO_LARGE_MESSAGE)
+        require_format_edges(item["output_format"], out_width, out_height)
+        return image, manager
+
+    def _decode_first(
+        self, remaining: list[dict[str, Any]], info: NormalizedModelInfo
+    ) -> dict[str, tuple]:
         """Decode the first photo that opens; it supplies the gate's sample tile.
 
         It comes in a dict that the batch empties when it opens that photo, so no
         other reference keeps the decoded input alive for the whole batch.
         """
         while remaining:
-            self._check_cancelled()
             data = remaining[0]
-            manager = ImageManager()
-            bit_depth = int(data.get("output_bit_depth") or 8)
-            load_kw: dict[str, Any] = {}
-            if bit_depth == 16:
-                load_kw["bit_depth"] = 16
-            if data.get("expected_source_file_identity") is not None:
-                load_kw["expected_source_file_identity"] = data["expected_source_file_identity"]
             try:
-                return {
-                    "first": (
-                        data,
-                        manager.load(data["image_path"], **load_kw),
-                        manager,
-                    )
-                }
+                image, manager = self._open_decoded(data, info)
+                return {"first": (data, image, manager)}
+            except InterruptedError:
+                raise
             except Exception as error:  # noqa: BLE001 - this photo only, as in the normal runner
                 remaining.pop(0)
                 self.announce(data)
-                self.emit(JobFailed(job_id=str(data["job_id"]), error_message=str(error)))
+                self.emit(
+                    JobFailed(
+                        job_id=str(data["job_id"]),
+                        **failure_fields(error, data.get("output_path")),
+                    )
+                )
         return {}
 
     @staticmethod
@@ -605,19 +662,12 @@ class ImageBatchRunner:
         self._photo_count = len(remaining)
 
         def open_photo(item):
-            self._check_cancelled()
             decoded = handed.pop("first", None)
             if decoded is not None and decoded[0] is item:
+                self._check_cancelled()
                 _, image, manager = decoded
             else:
-                manager = ImageManager()
-                bit_depth = int(item.get("output_bit_depth") or 8)
-                load_kw: dict[str, Any] = {}
-                if bit_depth == 16:
-                    load_kw["bit_depth"] = 16
-                if item.get("expected_source_file_identity") is not None:
-                    load_kw["expected_source_file_identity"] = item["expected_source_file_identity"]
-                image = manager.load(item["image_path"], **load_kw)
+                image, manager = self._open_decoded(item, info)
             return _Photo(self, item, manager, image, info, shape, preview)
 
         last = [self.clock()]
