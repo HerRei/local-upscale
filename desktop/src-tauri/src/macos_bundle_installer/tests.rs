@@ -1025,7 +1025,12 @@ fn swap_fixture(dir: &Path) -> (PathBuf, PathBuf, AppBundleChunkIndex, PathBuf) 
     .unwrap();
     let data = dir.join("data");
     fs::create_dir_all(&data).unwrap();
-    (current, built_bundle, built.index, data.join(MACOS_SWAP_JOURNAL))
+    (
+        current,
+        built_bundle,
+        built.index,
+        data.join(MACOS_SWAP_JOURNAL),
+    )
 }
 
 /// An update is committed, but its old bundle holds a folder this user cannot change (copied
@@ -1070,7 +1075,10 @@ fn committed_update_starts_when_the_old_bundle_cannot_be_deleted() {
     let old_file_kept = old_locked.join("file").exists();
     fs::set_permissions(&old_locked, fs::Permissions::from_mode(0o755)).unwrap();
 
-    assert!(!first_stops, "the first start after the update stopped: {first_text}");
+    assert!(
+        !first_stops,
+        "the first start after the update stopped: {first_text}"
+    );
     assert_eq!(first_text, "Ok(CleanedCommitted)");
     assert!(!journal_after_first, "the journal must be settled");
     assert!(!second_stops, "a later start stopped: {second_text}");
@@ -1080,6 +1088,169 @@ fn committed_update_starts_when_the_old_bundle_cannot_be_deleted() {
         updates::read_executable_update_version(&current.join(&index.executable_relpath)).unwrap(),
         "0.7.1"
     );
+}
+
+/// Swap the fixture's new bundle in and end as a force-quit during the post-swap check would:
+/// the new bundle is live, the old one beside it, and the journal says Swapping.
+#[cfg(target_os = "macos")]
+fn quit_during_post_swap_check(
+    current: &Path,
+    built_bundle: &Path,
+    index: &AppBundleChunkIndex,
+    journal: &Path,
+) -> MacosSwapJournal {
+    let crashed = update_storage::fault::crashed(|| {
+        let _ = swap_macos_app_bundle_with(
+            current,
+            built_bundle,
+            index,
+            journal,
+            updates::require_newer_executable,
+            |_cur, staged, idx| default_post_swap_check(staged, idx),
+            |_, _| -> AppResult<()> {
+                std::panic::resume_unwind(Box::new(update_storage::fault::SimulatedCrash))
+            },
+        );
+    });
+    assert!(crashed.is_err());
+    let record: MacosSwapJournal = serde_json::from_slice(&fs::read(journal).unwrap()).unwrap();
+    assert_eq!(record.phase, MacosSwapPhase::Swapping);
+    assert_eq!(
+        updates::read_executable_update_version(&current.join(&index.executable_relpath)).unwrap(),
+        "0.7.1"
+    );
+    record
+}
+
+/// After such a force-quit the user renamed the app or moved it to another folder and opens
+/// it there. The journal's bundle is gone from its path, so nothing can be rolled back: the
+/// copy the user opened starts, and the old bundle stays beside the old path.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_interrupted_update_of_an_app_the_user_moved_lets_the_moved_copy_start() {
+    for moved_to in ["Applications/LocalSR 2.app", "Elsewhere/LocalSR.app"] {
+        let dir = TempDir::new().unwrap();
+        let (current, built_bundle, index, journal) = swap_fixture(dir.path());
+        let record = quit_during_post_swap_check(&current, &built_bundle, &index, &journal);
+        let moved = dir.path().join(moved_to);
+        fs::create_dir_all(moved.parent().unwrap()).unwrap();
+        fs::rename(&current, &moved).unwrap();
+
+        let recovered = recover_interrupted_macos_swap_with(&journal, &moved, |_, _| Ok(()));
+        let text = format!("{recovered:?}");
+        assert!(
+            !macos_swap_recovery_stops_start(&journal, recovered),
+            "{moved_to}: the start stopped: {text}"
+        );
+        assert!(!journal.exists(), "{moved_to}");
+        assert_eq!(
+            updates::read_executable_update_version(&moved.join(&index.executable_relpath))
+                .unwrap(),
+            "0.7.1",
+            "{moved_to}"
+        );
+        assert!(record.staged.is_dir(), "{moved_to}");
+    }
+}
+
+/// After such a force-quit the user dragged a fresh download over the app. Rolling back would
+/// put the old bundle over the user's copy: that copy starts instead, and the old bundle the
+/// update left beside it is deleted.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_interrupted_update_of_an_app_the_user_replaced_lets_the_replacement_start() {
+    let dir = TempDir::new().unwrap();
+    let (current, built_bundle, index, journal) = swap_fixture(dir.path());
+    let record = quit_during_post_swap_check(&current, &built_bundle, &index, &journal);
+    let downloads = dir.path().join("Downloads");
+    fs::create_dir_all(&downloads).unwrap();
+    let (fresh, _, _) = create_sample_app_bundle(
+        &downloads,
+        "0.7.2",
+        &make_deterministic_bytes(41, 4096),
+        &make_deterministic_bytes(42, 4096),
+        true,
+    );
+    fs::remove_dir_all(&current).unwrap();
+    fs::rename(&fresh, &current).unwrap();
+
+    let recovered = recover_interrupted_macos_swap_with(&journal, &current, |_, _| {
+        panic!("the user's copy must not be rolled back")
+    });
+    let text = format!("{recovered:?}");
+    assert!(
+        !macos_swap_recovery_stops_start(&journal, recovered),
+        "the start stopped: {text}"
+    );
+    assert!(!journal.exists());
+    assert_eq!(
+        updates::read_executable_update_version(&current.join(&index.executable_relpath)).unwrap(),
+        "0.7.2"
+    );
+    assert!(!record.staged.exists());
+}
+
+/// Any other recovery error stops one start, so a passing problem can clear, but not every
+/// later one. When the same journal fails again at the next start it is settled: the bundle
+/// at the app's path starts as it is, and only then is the engine reconciled, with the version
+/// that runs. A journal written anew counts from the start again.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_recovery_that_fails_at_two_starts_in_a_row_lets_the_second_start() {
+    let dir = TempDir::new().unwrap();
+    let (current, built_bundle, index, journal) = swap_fixture(dir.path());
+    let record = quit_during_post_swap_check(&current, &built_bundle, &index, &journal);
+    // Without the old bundle there is nothing to roll back to: recovery fails closed, each time.
+    fs::remove_dir_all(&record.staged).unwrap();
+    let next_root = journal.parent().unwrap();
+    // The update had switched the engine as well.
+    let active = next_root.join("active-engine.txt");
+    let previous = next_root.join("previous-active-engine.json");
+    fs::write(&active, "engine-new").unwrap();
+    fs::write(
+        &previous,
+        r#"{"target_version":"0.7.1","target_engine_id":"engine-new","previous":{"state":"selected","engine_id":"engine-old"}}"#,
+    )
+    .unwrap();
+    // One start, as `run` does it: recovery, then the engine for the version that runs.
+    let start = || {
+        let recovered = recover_interrupted_macos_swap_with(&journal, &current, |_, _| Ok(()));
+        let stops = macos_swap_recovery_stops_start(&journal, recovered);
+        if !stops {
+            updates::recover_previous_active_engine(next_root, "0.7.1");
+        }
+        stops
+    };
+
+    assert!(start(), "the first failed start stops");
+    assert!(journal.exists());
+    // A new update attempt writes a new journal: its first failure stops again.
+    let bytes = fs::read(&journal).unwrap();
+    fs::remove_file(&journal).unwrap();
+    update_storage::write_atomic(&journal, &bytes).unwrap();
+    assert!(start(), "the first failure of a new journal stops");
+    assert!(journal.exists());
+    assert_eq!(fs::read_to_string(&active).unwrap(), "engine-new");
+    assert!(
+        previous.exists(),
+        "no engine state is touched while the journal stands"
+    );
+
+    assert!(
+        !start(),
+        "the second failed start of the same journal goes on"
+    );
+    assert!(!journal.exists());
+    assert_eq!(
+        updates::read_executable_update_version(&current.join(&index.executable_relpath)).unwrap(),
+        "0.7.1"
+    );
+    assert_eq!(fs::read_to_string(&active).unwrap(), "engine-new");
+    assert!(
+        !previous.exists(),
+        "the engine of the version that runs is kept"
+    );
+    assert!(!start(), "later starts are plain");
 }
 
 #[test]
