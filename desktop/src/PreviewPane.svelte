@@ -415,6 +415,14 @@
         : shownView === 'enhanced'
           ? 0
           : comparison.imagePercent;
+  // Where a result is drawn, the layers under it are not: a cut-out (a picture with
+  // transparency) shows the viewer's background there, not the picture below it.
+  $: sourceClip =
+    showingSide?.src && resultClip < 100
+      ? referenceSide?.src && !(holdingOriginal && !painting)
+        ? 'clip-path: inset(0 100% 0 0)'
+        : `clip-path: inset(0 ${100 - resultClip}% 0 0)`
+      : '';
   $: splitActive = canCompare && !videoComparison;
   $: canRequestRegions = Boolean(
     selectedMedia?.kind === 'image' &&
@@ -2596,6 +2604,7 @@
             class:waiting-frame={waitingForVideoFrame}
             class:contained={Boolean(singleFrame)}
             class:covered={Boolean(singleFrame) && !holdingOriginal}
+            style={sourceClip}
             src={displayedSourcePreview}
             alt={processing && videoSourcePreview
               ? `Source frame ${videoSourceFrame + 1} of ${selectedMedia.name}`

@@ -591,6 +591,28 @@ describe('image comparison', () => {
     expect(container.querySelector('.reference-image')).toBeTruthy();
   });
 
+  it('hides the layers under the result where the result is drawn, so a cut-out shows the background', async () => {
+    const { container, rerender, clip } = await renderComparison();
+    const rightEdge = (selector: string) =>
+      Number(
+        /inset\(0 ([\d.]+)% 0 0\)/.exec(
+          container.querySelector(selector)?.getAttribute('style') ?? '',
+        )?.[1],
+      );
+    // The Original under the result: only the part left of the divider is drawn.
+    expect(rightEdge('.source-image')).toBeCloseTo(100 - clip(), 1);
+    await rerender(pair);
+    // A result under the result: the Original is covered; the reference ends at the divider.
+    expect(rightEdge('.source-image')).toBe(100);
+    expect(rightEdge('.reference-image')).toBeCloseTo(100 - clip(), 1);
+    // Holding M uncovers the whole Original.
+    await fireEvent.keyDown(window, { key: 'm' });
+    expect(container.querySelector('.source-image')?.getAttribute('style') ?? '').not.toContain(
+      'clip-path',
+    );
+    await fireEvent.keyUp(window, { key: 'm' });
+  });
+
   it('shows the reference result in the Reference view without the Original chip', async () => {
     const { container, rerender } = await renderComparison();
     await rerender(pair);
