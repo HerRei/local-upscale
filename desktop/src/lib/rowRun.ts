@@ -136,9 +136,22 @@ export interface QueueRowState {
   run: RowRun;
   worked: boolean;
   failed: JobRecord | undefined;
+  interrupted: JobRecord | undefined;
 }
 
-export const EMPTY_QUEUE_ROW: QueueRowState = { run: idle, worked: false, failed: undefined };
+export const EMPTY_QUEUE_ROW: QueueRowState = {
+  run: idle,
+  worked: false,
+  failed: undefined,
+  interrupted: undefined,
+};
+
+export function interruptedReason(error?: string): string {
+  if (!error || error === 'The desktop host stopped before the job finished.') {
+    return 'LocalSR closed before this job finished.';
+  }
+  return error;
+}
 
 /** Calculate each row once, sharing the index of jobs and the current batch's times. */
 export function queueRowStates(
@@ -184,6 +197,7 @@ export function queueRowStates(
           (engineIds.has(job.id) && INFLIGHT.includes(job.status)),
       ),
       failed: latest?.status === 'failed' ? latest : undefined,
+      interrupted: latest?.status === 'interrupted' ? latest : undefined,
     });
   }
   return rows;

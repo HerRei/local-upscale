@@ -435,4 +435,24 @@ describe('a sequence result', () => {
     mount([result('plain')]);
     expect(screen.queryByText(/plain\.png/)).toBeNull();
   });
+
+  it('requests cleared thumbnails on demand and shows VID placeholder for videos', () => {
+    const clip = {
+      ...media,
+      id: 'v',
+      name: 'clip.mp4',
+      kind: 'video',
+      preview_data_url: '',
+      probe_status: 'ready',
+    } as MediaItem;
+    const requestThumbnail = vi.fn();
+    render(OutputsList, {
+      ...props([]),
+      groups: outputGroups([clip], [{ media_id: 'v', results: [result('v1', { kind: 'video' })] }] as MediaResults[]),
+      thumbnailsActive: true,
+      requestThumbnail,
+    });
+    expect(screen.getAllByText('VID').length).toBeGreaterThan(0);
+    expect(requestThumbnail).toHaveBeenCalledWith(clip);
+  });
 });

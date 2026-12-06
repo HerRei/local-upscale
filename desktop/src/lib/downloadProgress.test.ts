@@ -221,5 +221,32 @@ describe('downloadFailureText', () => {
       title: 'Download failed',
       detail: 'Unexpected error.',
     });
+
+    expect(
+      downloadFailureText(
+        {
+          ...base,
+          reason: 'other',
+          message: 'FLUX.2 klein 4B: model server returned HTTP 404 Not Found',
+        },
+        true,
+      ),
+    ).toEqual({
+      title: 'Download failed',
+      detail: 'FLUX.2 klein 4B: model server returned HTTP 404 Not Found.',
+    });
+    expect(
+      downloadFailureText(
+        {
+          ...base,
+          reason: 'other',
+          message: 'FLUX.2 klein 4B: model server returned HTTP 404 Not Found',
+        },
+        false,
+      ),
+    ).toEqual({
+      title: 'Download failed',
+      detail: 'Model server returned HTTP 404 Not Found.',
+    });
   });
 });

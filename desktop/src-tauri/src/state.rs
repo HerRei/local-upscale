@@ -228,6 +228,7 @@ impl AppState {
         let programs = crate::programs::GrantedPrograms::default();
         programs.grant(&settings.external_ffmpeg_path);
         let media = database.list_media()?;
+        let resumed_queued_jobs = u32::try_from(database.queued_job_count()?).unwrap_or(u32::MAX);
         let grants = crate::grants::GrantRegistry::new(&paths, &media, &settings, &recipes);
         Ok(Self {
             video_preview: crate::video_preview::VideoPreviewControl::default(),
@@ -243,7 +244,10 @@ impl AppState {
             recipes: Mutex::new(recipes),
             capabilities: Mutex::new(CapabilityInfo::detecting()),
             engine: Mutex::new(None),
-            runtime: Mutex::new(RuntimeStatus::default()),
+            runtime: Mutex::new(RuntimeStatus {
+                resumed_queued_jobs,
+                ..RuntimeStatus::default()
+            }),
             latest_benchmark: Mutex::new(latest_benchmark),
             edit_runtime: Mutex::new(String::new()),
             bundled_engine_path: Mutex::new(None),
@@ -1360,6 +1364,39 @@ mod tests {
         let (tm, tmin, tmax) = median_ms(&async_total_ms);
         println!(
             "o1b_async: sync_caller_block={sm:.2} ms ({smin:.2}-{smax:.2}), async_caller_dispatch={am:.3} ms ({amin:.3}-{amax:.3}), async_total={tm:.2} ms ({tmin:.2}-{tmax:.2})"
+        );
+    }
+
+    #[test]
+    fn reopening_with_queued_jobs_records_resumed_queued_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(dir.path());
+        {
+            let state = AppState::from_paths(paths.clone()).unwrap();
+            let db = lock(&state.database).unwrap();
+            for id in ["m1", "m2", "m3"] {
+                db.insert_media(id, &format!("/in/{id}.png"), &format!("{id}.png"), "image")
+                    .unwrap();
+            }
+            db.insert_job("j1", "m1", r#"{"type":"job_request","data":{}}"#)
+                .unwrap();
+            db.set_job_status("j1", "running").unwrap();
+            db.insert_job("j2", "m2", r#"{"type":"job_request","data":{}}"#)
+                .unwrap();
+            db.insert_job("j3", "m3", r#"{"type":"job_request","data":{}}"#)
+                .unwrap();
+        }
+        let reopened = AppState::from_paths(paths).unwrap();
+        let snapshot = reopened.snapshot().unwrap();
+        assert_eq!(snapshot.runtime.resumed_queued_jobs, 2);
+        assert_eq!(
+            snapshot
+                .jobs
+                .iter()
+                .find(|job| job.id == "j1")
+                .unwrap()
+                .status,
+            "interrupted"
         );
     }
 }

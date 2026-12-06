@@ -7,8 +7,11 @@
   import { editDimensions } from './lib/editing';
   import { followAllowed } from './lib/rowRun';
   import { formatBytes, formatDuration, formatVideoClock } from './lib/format';
+  import { needThumbnail } from './lib/needThumbnail';
   import type { ComparePick, MediaItem, ResultSummary } from './lib/types';
   export let groups: OutputGroup[];
+  export let thumbnailsActive = false;
+  export let requestThumbnail: ((media: MediaItem) => void) | undefined = undefined;
   export let picks: ComparePick[];
   export let togglePick: (pick: ComparePick) => void;
   export let clearPicks: () => void;
@@ -161,11 +164,19 @@
                 rowKey(event, entry.pick, !n && entry.result?.available === false)}
               on:keyup={(event) => event.key === ' ' && event.preventDefault()}
             >
-              <div class="thumb">
+              <div
+                class="thumb"
+                use:needThumbnail={{
+                  media: group.media,
+                  active: thumbnailsActive,
+                  request: requestThumbnail,
+                }}
+              >
                 {#if group.media.preview_data_url}<img
                     src={group.media.preview_data_url}
                     alt=""
-                  />{:else}<span>IMG</span>{/if}
+                    on:error={() => requestThumbnail?.(group.media)}
+                  />{:else}<span>{group.media.kind === 'video' ? 'VID' : 'IMG'}</span>{/if}
               </div>
               <div class="media-copy">
                 <strong>{entry.result?.model_label || 'Original'}</strong>

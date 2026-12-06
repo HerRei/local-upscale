@@ -998,6 +998,7 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
         return Ok(Dispatch::Idle);
     }
     let Some(pending) = lock(&state.database)?.next_queued_job()? else {
+        lock(&state.runtime)?.resumed_queued_jobs = 0;
         return Ok(Dispatch::Idle);
     };
     if lock(&state.runtime)?.worker != "ready" {

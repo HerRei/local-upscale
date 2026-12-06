@@ -283,4 +283,23 @@ describe('row styles', () => {
     });
     expect(row(view.container, 1).querySelector('.queue-state')?.textContent).toBe('Step 2 of 3 · 75%');
   });
+
+  it('shows Interrupted with a plain reason on a row whose job stopped when LocalSR closed', () => {
+    const { container } = render(
+      MediaQueue,
+      props(
+        [
+          job(1, {
+            status: 'interrupted',
+            error: 'The desktop host stopped before the job finished.',
+          }),
+        ],
+        1,
+      ),
+    );
+    const state = row(container, 1).querySelector('.queue-state');
+    expect(state?.textContent).toBe('Interrupted');
+    expect(state?.classList.contains('failed')).toBe(false);
+    expect(state?.getAttribute('title')).toBe('LocalSR closed before this job finished.');
+  });
 });

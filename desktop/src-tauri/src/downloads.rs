@@ -181,8 +181,13 @@ async fn download_model_with_env<R: tauri::Runtime>(
         ));
     }
     let target = resolve_target(&state, &model_id)?;
-    target.validate_policy(accepted_terms)?;
-    let planned_files = target.planned_files(&state, env)?;
+    let model_name = target.display_name();
+    target
+        .validate_policy(accepted_terms)
+        .map_err(|error| with_model_name(error, &model_name))?;
+    let planned_files = target
+        .planned_files(&state, env)
+        .map_err(|error| with_model_name(error, &model_name))?;
     let total_bytes: u64 = planned_files.iter().map(|file| file.expected_size).sum();
 
     let cancellation = Arc::new(AtomicBool::new(false));
@@ -193,8 +198,9 @@ async fn download_model_with_env<R: tauri::Runtime>(
         crate::updates::ensure_not_installing(&state)?;
         let mut downloads = lock(&state.downloads)?;
         if downloads.contains_key(&model_id) {
-            return Err(AppError::Download(
-                "this model is already downloading".into(),
+            return Err(with_model_name(
+                AppError::Download("this model is already downloading".into()),
+                &model_name,
             ));
         }
         let order = state.download_sequence.fetch_add(1, Ordering::Relaxed);
@@ -259,6 +265,20 @@ async fn download_model_with_env<R: tauri::Runtime>(
         }
         Err(error) => Err(error),
     };
+    let result = if result.is_err() && cancellation.load(Ordering::SeqCst) {
+        Err(AppError::Download("download cancelled".into()))
+    } else {
+        result
+    };
+    let reason = result
+        .as_ref()
+        .err()
+        .filter(|error| !is_cancelled(error))
+        .map(failure_reason);
+    let result = match result {
+        Err(error) if !is_cancelled(&error) => Err(with_model_name(error, &model_name)),
+        other => other,
+    };
 
     let kept_bytes = planned_files
         .iter()
@@ -296,7 +316,7 @@ async fn download_model_with_env<R: tauri::Runtime>(
         emit_download_event(
             &app,
             "download-failed",
-            json!({"model_id": model_id, "error_message": error.to_string(), "reason": failure_reason(error), "downloaded_bytes": kept_bytes, "total_bytes": total_bytes}),
+            json!({"model_id": model_id, "error_message": error.to_string(), "reason": reason.unwrap_or("other"), "downloaded_bytes": kept_bytes, "total_bytes": total_bytes}),
         );
     }
     emit_state_changed(&app);
@@ -326,6 +346,22 @@ fn resolve_target(state: &AppState, model_id: &str) -> AppResult<DownloadTarget>
 
 fn is_cancelled(error: &AppError) -> bool {
     matches!(error, AppError::Download(message) if message == "download cancelled")
+}
+
+fn with_model_name(error: AppError, model_name: &str) -> AppError {
+    if model_name.is_empty() || is_cancelled(&error) {
+        return error;
+    }
+    let text = error.to_string();
+    if text.contains(model_name) {
+        return error;
+    }
+    let prefixed = format!("{model_name}: {text}");
+    match error {
+        AppError::Validation(_) => AppError::Validation(prefixed),
+        AppError::Config(_) => AppError::Config(prefixed),
+        _ => AppError::Download(prefixed),
+    }
 }
 
 fn failure_reason(error: &AppError) -> &'static str {
@@ -639,6 +675,30 @@ enum DownloadTarget {
 }
 
 impl DownloadTarget {
+    fn display_name(&self) -> String {
+        match self {
+            Self::Image(model) => {
+                if !model.display_name.is_empty() {
+                    model.display_name.clone()
+                } else {
+                    let name = model.name.split(" — ").next().unwrap_or(&model.name);
+                    name.replace(" 4x ", " ×4 ")
+                        .replace(" 2x ", " ×2 ")
+                        .replace(" 1x ", " ×1 ")
+                }
+            }
+            Self::Video(model) => model
+                .name
+                .split(" — ")
+                .next()
+                .unwrap_or(&model.name)
+                .to_owned(),
+            Self::Edit(model) => {
+                crate::editing::model_name(&model.model_id).unwrap_or_else(|| model.name.clone())
+            }
+        }
+    }
+
     fn validate_policy(&self, accepted_terms: bool) -> AppResult<()> {
         let (allowed, terms_required) = match self {
             Self::Image(model) => (
@@ -1110,6 +1170,7 @@ async fn download_one<R: tauri::Runtime>(
             "download checksum mismatch; the untrusted partial file was removed".into(),
         ));
     }
+    check_cancel(cancellation)?;
 
     install_atomically(&partial, destination).await?;
     Ok(())
@@ -1510,6 +1571,7 @@ async fn until_data<T>(
         }
         let wait = CANCEL_POLL.min(stall_limit - silent);
         if let Ok(value) = tokio::time::timeout(wait, data.as_mut()).await {
+            check_cancel(cancellation)?;
             return Ok(value);
         }
     }
@@ -3330,5 +3392,163 @@ mod tests {
 
     fn bytes_chunk(bytes: Vec<u8>) -> Vec<u8> {
         bytes
+    }
+
+    #[test]
+    fn download_failure_names_the_model_and_user_cancellation_never_reports_failure() {
+        use tauri::Listener;
+
+        multi_thread_runtime().block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let state =
+                Arc::new(AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap());
+            let app = tauri::test::mock_app();
+            let events = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+            let captured = events.clone();
+            app.handle().listen("worker-message", move |event| {
+                captured
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_str(event.payload()).unwrap());
+            });
+
+            let arrived = Arc::new(Notify::new());
+            let proceed = Arc::new(Notify::new());
+            let arrived_srv = arrived.clone();
+            let proceed_srv = proceed.clone();
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let router = Router::new()
+                .route(
+                    "/missing.bin",
+                    get(|| async {
+                        Response::builder()
+                            .status(AxumStatus::NOT_FOUND)
+                            .body(Body::empty())
+                            .unwrap()
+                    }),
+                )
+                .route(
+                    "/cancelled-404.bin",
+                    get(move || {
+                        let arrived = arrived_srv.clone();
+                        let proceed = proceed_srv.clone();
+                        async move {
+                            arrived.notify_waiters();
+                            proceed.notified().await;
+                            Response::builder()
+                                .status(AxumStatus::NOT_FOUND)
+                                .body(Body::empty())
+                                .unwrap()
+                        }
+                    }),
+                );
+            let server = tokio::spawn(async move {
+                axum::serve(listener, router).await.unwrap();
+            });
+
+            let payload = b"0123456789abcdef".to_vec();
+            let mut missing_model = test_image_model(
+                "span_photo_x4",
+                "span.bin",
+                &payload,
+                format!("http://{addr}/missing.bin"),
+            );
+            missing_model.display_name = "SPAN ×4 NomosUni".into();
+            let mut cancel_model = test_image_model(
+                "span_cancel",
+                "span_cancel.bin",
+                &payload,
+                format!("http://{addr}/cancelled-404.bin"),
+            );
+            cancel_model.display_name = "SPAN ×4 Cancel".into();
+            state.catalog.lock().unwrap().models = vec![missing_model, cancel_model];
+
+            let env = DownloadEnv {
+                allow_local_http: true,
+                available_space_override: Some(10_000_000),
+                retry_clock: None,
+            };
+
+            let err = download_model_with_env(
+                state.clone(),
+                app.handle().clone(),
+                "span_photo_x4".into(),
+                false,
+                env,
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                err.to_string().contains("SPAN ×4 NomosUni")
+                    && err.to_string().contains("HTTP 404"),
+                "expected model name and HTTP 404 in error, got: {err}"
+            );
+            {
+                let runtime = state.runtime.lock().unwrap();
+                assert_eq!(runtime.status_title, "Download failed");
+                assert!(
+                    runtime.status_detail.contains("SPAN ×4 NomosUni"),
+                    "expected model name in status_detail, got: {}",
+                    runtime.status_detail
+                );
+            }
+            {
+                let recorded = events.lock().unwrap();
+                let failed = recorded
+                    .iter()
+                    .find(|e| {
+                        e["type"] == "download-failed" && e["data"]["model_id"] == "span_photo_x4"
+                    })
+                    .expect("expected download-failed event");
+                let msg = failed["data"]["error_message"].as_str().unwrap_or("");
+                assert!(
+                    msg.contains("SPAN ×4 NomosUni") && msg.contains("HTTP 404"),
+                    "expected model name in download-failed error_message, got: {msg}"
+                );
+            }
+
+            // Now start a download and cancel it right as the server answers with 404.
+            let state_run = state.clone();
+            let handle_run = app.handle().clone();
+            let task = tokio::spawn(async move {
+                download_model_with_env(state_run, handle_run, "span_cancel".into(), false, env)
+                    .await
+            });
+            tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+                .await
+                .unwrap();
+            cancel_download(&state, "span_cancel").unwrap();
+            proceed.notify_waiters();
+
+            let cancel_err = task.await.unwrap().unwrap_err();
+            assert!(
+                is_cancelled(&cancel_err),
+                "cancelled download must report cancellation, got: {cancel_err}"
+            );
+            {
+                let runtime = state.runtime.lock().unwrap();
+                assert_eq!(runtime.status_title, "Download stopped");
+                assert!(!runtime.status_detail.contains("404"));
+            }
+            {
+                let recorded = events.lock().unwrap();
+                assert!(
+                    recorded.iter().any(|e| {
+                        e["type"] == "download-cancelled" && e["data"]["model_id"] == "span_cancel"
+                    }),
+                    "expected download-cancelled event for span_cancel"
+                );
+                assert!(
+                    !recorded.iter().any(|e| {
+                        e["type"] == "download-failed" && e["data"]["model_id"] == "span_cancel"
+                    }),
+                    "cancelled download must never emit download-failed"
+                );
+            }
+
+            server.abort();
+        });
     }
 }
