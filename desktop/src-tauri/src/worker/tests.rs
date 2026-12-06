@@ -3371,14 +3371,27 @@ fn engine_exit_report_keeps_bounded_stderr_tail_and_short_last_error() {
         .and_then(|v| v.as_str())
         .expect("crash report should contain stderr_tail");
     let tail_lines: Vec<&str> = tail.lines().collect();
-    assert!(tail_lines.len() <= 40, "tail had {} lines", tail_lines.len());
+    assert!(
+        tail_lines.len() <= 40,
+        "tail had {} lines",
+        tail_lines.len()
+    );
     assert!(tail.len() <= 8 * 1024, "tail had {} bytes", tail.len());
-    assert!(tail.contains("Traceback (most recent call last):"), "{tail}");
+    assert!(
+        tail.contains("Traceback (most recent call last):"),
+        "{tail}"
+    );
     assert!(tail.contains("_check_overload_body(func)"), "{tail}");
     assert!(tail.contains("Fatal Python error: Aborted"), "{tail}");
     assert!(!tail.contains("frame 1:"), "oldest lines must be evicted");
-    assert!(!tail.contains("alice"), "paths in stderr_tail must be redacted");
-    assert!(!tail.contains("holiday"), "media names in stderr_tail must be redacted");
+    assert!(
+        !tail.contains("alice"),
+        "paths in stderr_tail must be redacted"
+    );
+    assert!(
+        !tail.contains("holiday"),
+        "media names in stderr_tail must be redacted"
+    );
     assert!(tail.contains("~/<path>"), "{tail}");
 }
 
@@ -3408,7 +3421,9 @@ fn drain_engine_stderr_keeps_bounded_tail_under_flood_and_long_lines() {
     assert!(kept_lines.len() <= MAX_STDERR_TAIL_LINES);
     assert!(text.len() <= MAX_STDERR_TAIL_BYTES);
     assert_eq!(guard.bytes, text.len());
-    assert!(kept_lines.iter().all(|l| l.chars().count() <= MAX_STDERR_TAIL_LINE_CHARS));
+    assert!(kept_lines
+        .iter()
+        .all(|l| l.chars().count() <= MAX_STDERR_TAIL_LINE_CHARS));
     assert_eq!(guard.last_line(), Some("Fatal Python error: Aborted"));
     assert!(text.contains("Traceback (most recent call last):"));
     assert!(text.contains("_check_overload_body(func)"));
@@ -3784,7 +3799,8 @@ fn auto_video_codec_keep_partial_follows_resolved_platform_route() {
     let state = batch_state(directory.path());
     {
         let db = lock(&state.database).unwrap();
-        db.insert_media("even", "/even.mp4", "even.mp4", "video").unwrap();
+        db.insert_media("even", "/even.mp4", "even.mp4", "video")
+            .unwrap();
         db.update_media_probe(
             "/even.mp4",
             "video",
@@ -3800,7 +3816,8 @@ fn auto_video_codec_keep_partial_follows_resolved_platform_route() {
             "progressive",
         )
         .unwrap();
-        db.insert_media("odd", "/odd.mp4", "odd.mp4", "video").unwrap();
+        db.insert_media("odd", "/odd.mp4", "odd.mp4", "video")
+            .unwrap();
         db.update_media_probe(
             "/odd.mp4",
             "video",
@@ -6371,6 +6388,17 @@ fn the_engines_photo_check_answers_reach_suggestions() {
                 "",
             )
             .unwrap();
+    }
+    {
+        // The photo check runs only with its downloaded model (Diagnosis v2 in the catalog).
+        let mut catalog = lock(&state.catalog).unwrap();
+        let model = catalog
+            .models
+            .iter_mut()
+            .find(|m| m.model_id == "localsr_diagnosis_v2")
+            .unwrap();
+        model.installed = true;
+        model.installed_path = Some("/models/localsr_diagnosis_v2.onnx".into());
     }
     {
         let mut settings = lock(&state.settings).unwrap();
