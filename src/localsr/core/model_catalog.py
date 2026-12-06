@@ -474,10 +474,7 @@ MODEL_CATALOG = (
         stage="upscale",
         name="LocalSR Photo S",
         filename="4xLocalSRPhoto_PULSE-64x8.safetensors",
-        description=(
-            "Compact ×4 photo upscaler (PULSE, 0.62M parameters) trained on CC0 photos. "
-            "Runs entirely on Apple's Neural Engine."
-        ),
+        description="Compact ×4 photo upscaler (PULSE, 0.62M parameters) trained on CC0 photos.",
         size_bytes=2_479_984,
         sha256="73e4b540753cbe8ba2897cef2c6c3e8e51436835fa6c67217a997c3e1b13ea17",
         download_url=(
@@ -510,7 +507,7 @@ MODEL_CATALOG = (
         filename="4xLocalSRPhoto_PULSE-96x12.safetensors",
         description=(
             "×4 photo upscaler (PULSE, 2.03M parameters) trained on CC0 photos including a "
-            "camera lens-blur regime. Runs entirely on Apple's Neural Engine."
+            "camera lens-blur regime."
         ),
         size_bytes=8_142_848,
         sha256="5446207377284658a3c306dd5eac0aa2662f4f9344ee10f59ea3ab4ec67c18c1",
@@ -544,8 +541,7 @@ MODEL_CATALOG = (
         filename="4xLocalSRAnime_PULSE-64x8.safetensors",
         description=(
             "Compact ×4 anime upscaler (PULSE, 0.62M parameters) trained on licence-clean "
-            "CC0, public domain, and CC BY animation frames and line art. Runs entirely on "
-            "Apple's Neural Engine."
+            "CC0, public domain, and CC BY animation frames and line art."
         ),
         size_bytes=2_480_144,
         sha256="ed1e2362b26ac17daa45fcf38b4dbe6681140692eace712e0a0e32debc62212a",
@@ -581,7 +577,7 @@ MODEL_CATALOG = (
         description=(
             "Compact ×4 illustration upscaler (PULSE, 0.62M parameters) trained only on CC0 "
             "and public-domain illustrations, prints, and vector art. Keeps flat colours and "
-            "crisp linework and runs entirely on Apple's Neural Engine."
+            "crisp linework."
         ),
         size_bytes=2_480_120,
         sha256="841e1355950dee94b32d2bd1eb1d43e424f95f14ab4ce368987a6114b2d3630a",
@@ -616,8 +612,7 @@ MODEL_CATALOG = (
         filename="4xLocalSRFilm_PULSE-64x8.safetensors",
         description=(
             "Compact ×4 film upscaler (PULSE, 0.62M parameters) trained only on CC0 photographs "
-            "with analog film grain, gate weave, halation, and scan degradations. Runs entirely "
-            "on Apple's Neural Engine."
+            "with analog film grain, gate weave, halation, and scan degradations."
         ),
         size_bytes=2_479_984,
         sha256="6a0a4145cf8fc4019f00b66fa5d652cec2183cdaf025ea4172375167b944308b",
@@ -651,8 +646,7 @@ MODEL_CATALOG = (
         filename="4xLocalSRFilm_PULSE-96x12.safetensors",
         description=(
             "×4 film upscaler (PULSE, 2.03M parameters) trained only on CC0 photographs with "
-            "soft lens, emulsion grain, and low-resolution scan regimes. Runs entirely on "
-            "Apple's Neural Engine."
+            "soft lens, emulsion grain, and low-resolution scan regimes."
         ),
         size_bytes=8_142_824,
         sha256="787244c8102a71bfd7100b3f0a3273cdcccdabb73a8f97ffd6ea5264775c12ec",
@@ -687,7 +681,7 @@ MODEL_CATALOG = (
         description=(
             "Compact ×4 old-video upscaler (PULSE, 0.62M parameters) trained only on CC0 "
             "photographs with DVD/DV/camcorder ringing, chroma subsampling, and block "
-            "degradations. Runs entirely on Apple's Neural Engine."
+            "degradations."
         ),
         size_bytes=2_480_016,
         sha256="decd03429f6993dc746f7ab1a4db0089f6642de14482ba59739742ae10fa0ea1",
@@ -721,8 +715,7 @@ MODEL_CATALOG = (
         filename="4xLocalSROldVideo_PULSE-96x12.safetensors",
         description=(
             "×4 old-video upscaler (PULSE, 2.03M parameters) trained only on CC0 photographs "
-            "with standard-definition broadcast, DV, and camcorder compression regimes. Runs "
-            "entirely on Apple's Neural Engine."
+            "with standard-definition broadcast, DV, and camcorder compression regimes."
         ),
         size_bytes=8_142_856,
         sha256="f3a6c907a5db96b94a91f0135efa8885b104e4ddc708e0d18a5c87e79a0f8250",

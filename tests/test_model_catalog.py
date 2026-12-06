@@ -817,3 +817,82 @@ def test_complete_partial_is_verified_before_request(tmp_path, corrupt):
 
     assert download_model(model, destination, opener=opener).read_bytes() == content
     assert len(requests) == int(corrupt)
+
+
+def test_no_catalog_text_promises_apple_hardware_unconditionally():
+    import json
+    import re
+
+    from localsr.core.model_catalog import (
+        AUDIO_MODEL_CATALOG,
+        INTERPOLATION_MODEL_CATALOG,
+        MODEL_CATALOG,
+        PENDING_DIAGNOSIS_MODEL,
+        PHOTO_MODEL_CATALOG,
+        STEP_DOWNLOADS,
+        VIDEO_MODEL_CATALOG,
+    )
+
+    apple_re = re.compile(
+        r"\b(?:Apple|Neural Engine|Core\s*ML|Metal|Mac|macOS|M[1-4]|MLX)\b",
+        re.IGNORECASE,
+    )
+    qualified_re = re.compile(
+        r"\b(?:CUDA|ROCm|NVIDIA|AMD|CPU|Vulkan|DirectML|OpenVINO|"
+        r"graphics\s+(?:card|memory)|on\s+a\s+Mac|Measured\s+on)\b",
+        re.IGNORECASE,
+    )
+
+    root = Path(__file__).resolve().parents[1]
+    edit_entries = json.loads(
+        (root / "src" / "localsr" / "core" / "edit_catalog.json").read_text(encoding="utf-8")
+    )
+    desktop_manifest = json.loads(
+        (root / "desktop" / "src-tauri" / "resources" / "model-catalog.json").read_text(
+            encoding="utf-8"
+        )
+    )
+
+    items: list[tuple[str, str, str]] = []
+    for entry in (
+        *MODEL_CATALOG,
+        *STEP_DOWNLOADS.values(),
+        PENDING_DIAGNOSIS_MODEL,
+        *VIDEO_MODEL_CATALOG,
+        *INTERPOLATION_MODEL_CATALOG,
+        *AUDIO_MODEL_CATALOG,
+        *PHOTO_MODEL_CATALOG,
+    ):
+        for field in ("name", "role", "summary", "description", "variant"):
+            value = getattr(entry, field, "")
+            if isinstance(value, str) and value:
+                items.append((f"python:{entry.model_id}", field, value))
+
+    for source_name, group in (
+        ("edit_catalog.json", edit_entries),
+        *(
+            (f"model-catalog.json:{section}", desktop_manifest.get(section, ()))
+            for section in (
+                "models",
+                "step_downloads",
+                "video_models",
+                "interpolation_models",
+                "audio_models",
+                "photo_models",
+            )
+        ),
+    ):
+        for entry in group:
+            model_id = entry.get("model_id", "<unknown>")
+            for field in ("name", "role", "summary", "description", "variant"):
+                value = entry.get(field, "")
+                if isinstance(value, str) and value:
+                    items.append((f"{source_name}:{model_id}", field, value))
+
+    unconditional: list[str] = []
+    for where, field, text in items:
+        for sentence in re.split(r"(?<=[.!?])\s+", text.strip()):
+            if apple_re.search(sentence) and not qualified_re.search(sentence):
+                unconditional.append(f"{where}.{field}: {sentence}")
+
+    assert not unconditional, "\n".join(unconditional)
