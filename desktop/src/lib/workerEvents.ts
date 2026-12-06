@@ -334,6 +334,7 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       const name = stepName({ kind, fix }, stepSettings(snapshot), isVideo);
       const modelId = String(step?.model_id || data.model_id || '');
       // A new stage starts its tiles again: none of them is finished yet.
+      next.runtime.progress = 0;
       next.runtime.tiles_completed = 0;
       next.runtime.tiles_total = 0;
       next.runtime.status_title =

@@ -20,13 +20,7 @@
     imageFormatChoices,
     imageQualityName,
   } from './lib/outputFormats';
-  import type {
-    CapabilityInfo,
-    CatalogVideoModel,
-    MediaItem,
-    UiSettings,
-    VideoCodec,
-  } from './lib/types';
+  import type { CapabilityInfo, MediaItem, UiSettings, VideoCodec } from './lib/types';
 
   export let settings: UiSettings;
   export let selectedMedia: MediaItem | undefined = undefined;
@@ -40,11 +34,6 @@
   export let usingTemporalVideo = false;
   export let preservingHdr = false;
   export let hdrPreservationAvailable = false;
-  export let audioDisabled = false;
-  /** Slow motion saves no sound; the setting stays so leaving slow motion brings it back. */
-  export let slowMotion = false;
-  export let audioModels: CatalogVideoModel[] = [];
-  export let selectedAudioModel: CatalogVideoModel | undefined = undefined;
   export let disabled = false;
   export let updateSettings: (patch: Partial<UiSettings>) => void;
   export let chooseOutput: () => Promise<void>;
@@ -419,42 +408,6 @@
             }}
           />
         </div>
-      {/if}
-    {/if}
-    <div class="check-line">
-      <label class="check-row"
-        ><input
-          type="checkbox"
-          disabled={disabled || audioDisabled || slowMotion}
-          title={slowMotion ? 'Slow motion has no sound.' : undefined}
-          checked={!audioDisabled && !slowMotion && Boolean(settings.video_clean_audio)}
-          on:change={(event) => updateSettings({ video_clean_audio: event.currentTarget.checked })}
-        /> Clean up audio</label
-      ><HelpTip
-        label="Clean up audio"
-        text="Removes background hum, wind, and hiss from speech. Music can sound worse."
-      />{#if selectedMedia?.audio_warning}<HelpTip
-          label="this video's audio"
-          text={selectedMedia.audio_warning}
-        />{/if}
-    </div>
-    {#if audioDisabled}
-      <p class="model-description">This video has no audio track.</p>
-    {:else if settings.video_clean_audio && !slowMotion && audioModels.length > 0}
-      <div class="field-row">
-        <label for="audio-model">Audio model</label><select
-          id="audio-model"
-          {disabled}
-          value={selectedAudioModel?.model_id ?? ''}
-          on:change={(event) => updateSettings({ video_audio_model: event.currentTarget.value })}
-        >
-          {#each audioModels as model (model.model_id)}
-            <option value={model.model_id}>{model.name}</option>
-          {/each}
-        </select>
-      </div>
-      {#if selectedAudioModel?.summary}
-        <p class="model-description">{selectedAudioModel.summary}</p>
       {/if}
     {/if}
   {/if}

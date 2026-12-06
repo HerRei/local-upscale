@@ -137,13 +137,7 @@ export function outputSummary(
         : options.sdrToHdr === 'hlg'
           ? 'HLG'
           : '';
-    const audio = options.audioDisabled
-      ? ''
-      : options.slowMotion
-        ? 'no sound'
-        : settings.video_clean_audio
-          ? 'sound cleaned'
-          : '';
+    const audio = options.audioDisabled ? '' : options.slowMotion ? 'no sound' : '';
     const depth = options.highDepth && !options.preservingHdr ? '10-bit' : '';
     return [container, codecName, depth, hdr, crf, audio, folder].filter(Boolean).join(' · ');
   }

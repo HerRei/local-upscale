@@ -542,4 +542,123 @@ describe('FixList', () => {
       expect(start.paintArea).toHaveBeenCalledWith('lowlight', 'Low light');
     });
   });
+
+  describe('Audio noise row', () => {
+    const audioModels = demoSnapshot().catalog.audio_models ?? [];
+
+    it('is the last row for videos, ticks video_clean_audio, and is absent for images', async () => {
+      const user = userEvent.setup();
+      const videoProps = props('video', { task: 'video', video_clean_audio: false }, []);
+      render(FixList, { ...videoProps, showAll: true, inlineExpand: true, audioModels });
+      const rows = [...document.querySelectorAll('.fix-row')];
+      expect(rows.at(-1)?.getAttribute('data-step')).toBe('audio_denoise');
+      const checkbox = within(rows.at(-1) as HTMLElement).getByRole('checkbox', {
+        name: 'Audio noise',
+      }) as HTMLInputElement;
+      expect(checkbox.checked).toBe(false);
+      await user.click(checkbox);
+      expect(videoProps.updateSettings).toHaveBeenCalledWith({ video_clean_audio: true });
+
+      cleanup();
+      render(FixList, props('image', {}, []));
+      expect(screen.queryByRole('checkbox', { name: 'Audio noise' })).toBeNull();
+    });
+
+    it('shows disabled states for no audio track and slow motion without clearing the setting', () => {
+      const start = props('video', { task: 'video', video_clean_audio: true }, []);
+      render(FixList, { ...start, showAll: true, inlineExpand: true, audioDisabled: true, audioModels });
+      const row = document.querySelector('[data-step="audio_denoise"]') as HTMLElement;
+      const checkbox = within(row).getByRole('checkbox', { name: 'Audio noise' }) as HTMLInputElement;
+      expect(checkbox.disabled).toBe(true);
+      expect(checkbox.checked).toBe(false);
+      expect(within(row).getByText('No audio track')).toBeTruthy();
+
+      cleanup();
+      const slowStart = props('video', { task: 'video', video_clean_audio: true }, []);
+      render(FixList, { ...slowStart, showAll: true, inlineExpand: true, slowMotion: true, audioModels });
+      const slowRow = document.querySelector('[data-step="audio_denoise"]') as HTMLElement;
+      const slowCheckbox = within(slowRow).getByRole('checkbox', {
+        name: 'Audio noise',
+      }) as HTMLInputElement;
+      expect(slowCheckbox.disabled).toBe(true);
+      expect(slowCheckbox.checked).toBe(false);
+      expect(within(slowRow).getByText('No sound in slow motion')).toBeTruthy();
+      expect(slowStart.updateSettings).not.toHaveBeenCalled();
+    });
+
+    it('replaces the ? mark with one warning mark when audioWarning is set', async () => {
+      const user = userEvent.setup();
+      render(FixList, {
+        ...props('video', { task: 'video', video_clean_audio: false }, []),
+        showAll: true,
+        inlineExpand: true,
+        audioModels,
+        audioWarning: 'Standard audio will be kept. The extra track will be omitted.',
+      });
+      const row = document.querySelector('[data-step="audio_denoise"]') as HTMLElement;
+      const tips = row.querySelectorAll('.help-tip');
+      expect(tips).toHaveLength(1);
+      expect(tips[0].classList.contains('warning')).toBe(true);
+      expect(tips[0].textContent).toBe('!');
+      await user.click(within(row).getByRole('button', { name: 'Warning: Audio noise' }));
+      const tooltip = screen.getByRole('tooltip');
+      expect(tooltip.textContent).toContain(
+        'Standard audio will be kept. The extra track will be omitted.',
+      );
+      expect(tooltip.textContent).toContain(
+        'Removes background hum, wind, and hiss from speech. Music can sound worse.',
+      );
+
+      cleanup();
+      render(FixList, {
+        ...props('video', { task: 'video', video_clean_audio: false }, []),
+        showAll: true,
+        inlineExpand: true,
+        audioModels,
+      });
+      const plainRow = document.querySelector('[data-step="audio_denoise"]') as HTMLElement;
+      const plainTips = plainRow.querySelectorAll('.help-tip');
+      expect(plainTips).toHaveLength(1);
+      expect(plainTips[0].classList.contains('warning')).toBe(false);
+      expect(plainTips[0].textContent).toBe('?');
+    });
+
+    it('shows short name without chevron for one model, and inline radio tray for several', async () => {
+      const user = userEvent.setup();
+      const single = props('video', { task: 'video', video_clean_audio: true }, []);
+      render(FixList, {
+        ...single,
+        showAll: true,
+        inlineExpand: true,
+        audioModels: [audioModels[0]],
+        selectedAudioModel: audioModels[0],
+      });
+      const singleRow = document.querySelector('[data-step="audio_denoise"]') as HTMLElement;
+      expect(within(singleRow).getByText('DeepFilterNet3')).toBeTruthy();
+      expect(singleRow.querySelector('.pop-chevron')).toBeNull();
+
+      cleanup();
+      const multi = props('video', { task: 'video', video_clean_audio: true }, []);
+      render(FixList, {
+        ...multi,
+        showAll: true,
+        inlineExpand: true,
+        audioModels,
+        selectedAudioModel: audioModels[0],
+      });
+      const multiRow = document.querySelector('[data-step="audio_denoise"]') as HTMLElement;
+      const trigger = within(multiRow).getByRole('button', { name: /^Audio noise options/ });
+      expect(trigger.querySelector('.pop-chevron')).not.toBeNull();
+      await user.click(trigger);
+      const group = screen.getByRole('radiogroup', { name: 'Audio model' });
+      const radios = within(group).getAllByRole('radio');
+      expect(radios).toHaveLength(audioModels.length);
+      expect(radios[0].textContent).toContain('DeepFilterNet3');
+      expect(radios[0].textContent).toContain('Speech noise removal');
+      await user.click(radios[1]);
+      expect(multi.updateSettings).toHaveBeenCalledWith({
+        video_audio_model: audioModels[1].model_id,
+      });
+    });
+  });
 });

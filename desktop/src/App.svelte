@@ -7771,6 +7771,9 @@
       items={snapshot.media}
       jobs={snapshot.jobs}
       activeJobId={snapshot.runtime.active_job_id}
+      activeProgress={snapshot.runtime.progress}
+      {activeJobSteps}
+      {stepNameSettings}
       engineJobIds={snapshot.runtime.active_batch_job_ids ?? emptyBatchJobIds}
       compactHidden={page !== 'media'}
       scopeWarning={Boolean(selectedMedia) && !mediaMatchesTask}

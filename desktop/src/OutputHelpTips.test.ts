@@ -56,7 +56,7 @@ interface Variant {
 
 const IMAGE = ['Format', 'Preserve safe metadata and colour profile'];
 const TAIL = ['Save to'];
-const VIDEO = ['Container', 'Video format', 'Video quality · CRF', 'Clean up audio'];
+const VIDEO = ['Container', 'Video format', 'Video quality · CRF'];
 
 const variants: Variant[] = [
   {
@@ -92,12 +92,6 @@ const variants: Variant[] = [
     expected: [...VIDEO],
   },
   {
-    name: 'video on a Mac with audio cleanup',
-    settings: { task: 'video', video_clean_audio: true },
-    capabilities: mac,
-    expected: [...VIDEO, 'Audio model', ...TAIL],
-  },
-  {
     name: 'HDR video with Colour output',
     settings: { task: 'video', video_hdr_mode: 'preserve' },
     capabilities: mac,
@@ -119,13 +113,10 @@ const variants: Variant[] = [
 ];
 
 /** A control that needs no tip, keyed by its label, with the reason. */
-const withoutTip: Record<string, string> = {
-  'Audio model': 'Summary text below the select describes the selected model.',
-};
+const withoutTip: Record<string, string> = {};
 
 function mountVariant(variant: Variant, disabled = false): HTMLElement {
   const snapshot = demoSnapshot();
-  const audioModels = snapshot.catalog.audio_models ?? [];
   render(OutputSheet, {
     settings: { ...snapshot.settings, ...variant.settings },
     selectedMedia: variant.selectedMedia,
@@ -135,9 +126,6 @@ function mountVariant(variant: Variant, disabled = false): HTMLElement {
     usingTemporalVideo: false,
     preservingHdr: variant.preservingHdr ?? false,
     hdrPreservationAvailable: true,
-    audioDisabled: false,
-    audioModels,
-    selectedAudioModel: audioModels[0],
     disabled,
     updateSettings: () => undefined,
     chooseOutput: async () => undefined,

@@ -40,16 +40,12 @@ function renderSheet(
     usingTemporalVideo: boolean;
     preservingHdr: boolean;
     hdrPreservationAvailable: boolean;
-    audioDisabled: boolean;
     disabled: boolean;
   }> = {},
 ) {
   const snapshot = demoSnapshot();
   const fullSettings = { ...snapshot.settings, ...settings };
   const updateSettings = extra.updateSettings ?? vi.fn();
-  const audioModels = snapshot.catalog.audio_models ?? [];
-  const selectedAudioModel =
-    audioModels.find((m) => m.model_id === fullSettings.video_audio_model) ?? audioModels[0];
   render(OutputSheet, {
     settings: fullSettings,
     selectedMedia: extra.selectedMedia,
@@ -59,9 +55,6 @@ function renderSheet(
     usingTemporalVideo: extra.usingTemporalVideo ?? false,
     preservingHdr: extra.preservingHdr ?? false,
     hdrPreservationAvailable: extra.hdrPreservationAvailable ?? false,
-    audioDisabled: extra.audioDisabled ?? false,
-    audioModels,
-    selectedAudioModel,
     disabled: extra.disabled ?? false,
     updateSettings,
     chooseOutput: extra.chooseOutput ?? (async () => undefined),
@@ -127,7 +120,7 @@ describe('outputSummary', () => {
         },
         { preservingHdr: true, audioDisabled: false },
       ),
-    ).toBe('MP4 · HEVC · HDR · CRF 18 · sound cleaned · Desktop');
+    ).toBe('MP4 · HEVC · HDR · CRF 18 · Desktop');
 
     expect(
       outputSummary(
@@ -872,12 +865,10 @@ describe('HDR colour output and audio cleanup', () => {
     });
   });
 
-  it('disables Clean up audio when a video has no audio track', () => {
-    renderSheet({ task: 'video', video_clean_audio: true }, mac, { audioDisabled: true });
-    const checkbox = screen.getByRole('checkbox', { name: 'Clean up audio' }) as HTMLInputElement;
-    expect(checkbox.disabled).toBe(true);
-    expect(checkbox.checked).toBe(false);
-    expect(screen.getByText('This video has no audio track.')).toBeTruthy();
+  it('does not render Clean up audio or #audio-model for a video', () => {
+    renderSheet({ task: 'video', video_clean_audio: true }, mac);
+    expect(screen.queryByText(/Clean up audio/i)).toBeNull();
+    expect(document.getElementById('audio-model')).toBeNull();
   });
 });
 

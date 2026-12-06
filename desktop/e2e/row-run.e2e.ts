@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openApp } from './app';
-import { hostCalls, refuse } from './fake-host';
-import { ready } from './fixtures';
+import { emit, hostCalls, refuse } from './fake-host';
+import { ready, video } from './fixtures';
 
 // A running picture is marked in the Inputs list: a progress line inside its row (the row keeps
 // its height), the text "Running · 38%", and a lighter background.
@@ -185,4 +185,39 @@ test('after Cancel queue the window says Stopping until the engine is idle', asy
   await expect(rows(page).nth(1)).toContainText('Stopping…');
   await expect(rows(page).nth(2)).toContainText('Stopping…');
   await expect(rows(page).nth(3)).not.toContainText(/Stopping|Queued|Running/);
+});
+
+test('updates a multi-step running row live with no snapshot refresh while another file is selected', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1380, height: 860 });
+  await openApp(page, {
+    ...video,
+    photos: 2,
+    worker: 'ready',
+    runningVideo: true,
+    jobSteps: [
+      { kind: 'stabilise', state: 'done' },
+      { kind: 'restore', fix: 'noise', state: 'done' },
+      { kind: 'video', state: 'running' },
+      { kind: 'deflicker', state: 'waiting' },
+      { kind: 'interpolate', state: 'waiting' },
+      { kind: 'audio_denoise', state: 'waiting' },
+    ],
+  });
+  await rows(page).first().locator('.media-select').click();
+  await expect(rows(page).first()).toHaveClass(/selected/);
+
+  const videoRow = rows(page).nth(2);
+  await expect(videoRow.locator('.queue-state')).toHaveText('Step 3 of 6 · 40%');
+
+  const refreshesBefore = (await hostCalls(page, 'refresh_snapshot')).length;
+  await emit(page, 'worker-message', {
+    type: 'progress',
+    data: { job_id: 'job-video-1', percentage: 75, completed_tiles: 3, total_tiles: 4 },
+  });
+  await expect(videoRow.locator('.queue-state')).toHaveText('Step 3 of 6 · 75%');
+  await expect(page.locator('.status-bar strong')).toContainText('75%');
+  const refreshesAfter = (await hostCalls(page, 'refresh_snapshot')).length;
+  expect(refreshesAfter).toBe(refreshesBefore);
 });

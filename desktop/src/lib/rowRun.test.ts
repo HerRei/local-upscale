@@ -111,6 +111,71 @@ describe('rowRun', () => {
     expect(formatTook(65)).toBe('1 min 5 s');
     expect(formatTook(undefined)).toBe('');
   });
+
+  it('shows live multi-step progress and step title, and indeterminate at 0%', () => {
+    const sixSteps = [
+      { kind: 'stabilise', fix: '', model_id: '', state: 'done' as const, note: '', preview_url: '', kept: false },
+      { kind: 'restore', fix: 'noise', model_id: 'denoise_realplksr_1x', state: 'done' as const, note: '', preview_url: '', kept: false },
+      { kind: 'video', fix: '', model_id: 'span_photo_x4', state: 'running' as const, note: '', preview_url: '', kept: false },
+      { kind: 'deflicker', fix: '', model_id: '', state: 'waiting' as const, note: '', preview_url: '', kept: false },
+      { kind: 'interpolate', fix: '', model_id: 'rife_4_26', state: 'waiting' as const, note: '', preview_url: '', kept: false },
+      { kind: 'audio_denoise', fix: '', model_id: 'deepfilternet3', state: 'waiting' as const, note: '', preview_url: '', kept: false },
+    ];
+    const videoJob = job('v1', 'v1', { media_kind: 'video', status: 'running', progress: 12 });
+    const stepNameSettings = { output_scale: 4, task: 'video' as const };
+
+    expect(
+      rowRun([videoJob], 'v1', 'v1', { progress: 40, steps: sixSteps, stepNameSettings }),
+    ).toEqual({
+      kind: 'running',
+      progress: 40,
+      text: 'Step 3 of 6 · 40%',
+      title: 'Step 3 of 6 · Upscale 4×',
+    });
+
+    expect(
+      rowRun([videoJob], 'v1', 'v1', {
+        progress: 75,
+        steps: [{ ...sixSteps[2], state: 'running' }],
+        stepNameSettings,
+      }),
+    ).toMatchObject({
+      kind: 'running',
+      progress: 75,
+      text: 'Running · 75%',
+    });
+
+    const step4Started = sixSteps.map((step, index) => ({
+      ...step,
+      state: (index < 3 ? 'done' : index === 3 ? 'running' : 'waiting') as
+        | 'done'
+        | 'running'
+        | 'waiting',
+    }));
+    expect(
+      rowRun([videoJob], 'v1', 'v1', { progress: 0, steps: step4Started, stepNameSettings }),
+    ).toEqual({
+      kind: 'running',
+      progress: null,
+      text: 'Step 4 of 6',
+      title: 'Step 4 of 6 · De-flicker',
+    });
+  });
+
+  it('uses live progress only for the active job, keeping another lane on its own progress', () => {
+    const jobs = [
+      job('a', 'p1', { status: 'running', progress: 15 }),
+      job('b', 'p2', { status: 'running', progress: 71 }),
+    ];
+    expect(rowRun(jobs, 'p1', 'a', { progress: 82 })).toMatchObject({
+      progress: 82,
+      text: 'Running · 82%',
+    });
+    expect(rowRun(jobs, 'p2', 'a', { progress: 82 })).toMatchObject({
+      progress: 71,
+      text: 'Running · 71%',
+    });
+  });
 });
 
 describe('queueRowStates', () => {

@@ -2434,14 +2434,14 @@ describe('LocalSR desktop interface', () => {
     expect(
       document.getElementById(hdrTip.getAttribute('aria-describedby') ?? '')?.textContent,
     ).toMatch(/exported as 8-bit SDR/);
-    // The note about this video's audio is a tip on Clean up audio in the Output sheet.
+    // The note about this video's audio is a warning mark on Audio noise in Clean up & detail.
     expect(screen.queryByRole('region', { name: 'Audio compatibility' })).toBeNull();
-    const audioTip = within(output).getByRole('button', {
-      name: "About this video's audio",
+    const audioTip = screen.getByRole('button', {
+      name: 'Warning: Audio noise',
     });
     expect(
       document.getElementById(audioTip.getAttribute('aria-describedby') ?? '')?.textContent,
-    ).toBe('Standard audio will be kept. The extra track will be omitted.');
+    ).toContain('Standard audio will be kept. The extra track will be omitted.');
   });
 
   async function pickUpscalerInLibrary(
@@ -9460,7 +9460,7 @@ describe('crash reports', () => {
     ).toBe('true');
   });
 
-  it('toggles Clean up audio with help tip, downloads DeepFilterNet3 on start, disables when silent, and saves in recipes', async () => {
+  it('toggles Audio noise with help tip, downloads DeepFilterNet3 on start, disables when silent, and saves in recipes', async () => {
     const media = { ...video('clip', true), has_audio: true };
     const snap = readySnapshot([media]);
     snap.settings.task = 'video';
@@ -9473,17 +9473,18 @@ describe('crash reports', () => {
     if (upscaler) upscaler.installed = true;
 
     const user = await mountWith(snap);
-    let output = await openOutputSheet(user);
-    const toggle = within(output).getByRole('checkbox', {
-      name: 'Clean up audio',
+    const audioRow = () =>
+      document.querySelector('[data-step="audio_denoise"]') as HTMLElement;
+    const toggle = within(audioRow()).getByRole('checkbox', {
+      name: 'Audio noise',
     }) as HTMLInputElement;
     expect(toggle.checked).toBe(false);
     expect(toggle.disabled).toBe(false);
-    expect(within(output).queryByLabelText('Audio model')).toBeNull();
+    expect(within(audioRow()).queryByRole('button', { name: /^Audio noise options/ })).toBeNull();
 
-    await user.click(within(output).getByRole('button', { name: 'About Clean up audio' }));
+    await user.click(within(audioRow()).getByRole('button', { name: 'About Audio noise' }));
     expect(
-      await screen.findByText(/Removes background noise such as hum, wind and hiss from speech/i),
+      await screen.findByText(/Removes background hum, wind, and hiss from speech/i),
     ).toBeTruthy();
 
     await user.click(toggle);
@@ -9492,25 +9493,27 @@ describe('crash reports', () => {
         expect.objectContaining({ video_clean_audio: true }),
       ),
     );
-    const picker = within(output).getByLabelText('Audio model') as HTMLSelectElement;
-    expect(picker.value).toBe('deepfilternet3');
-    expect(within(output).getByText('Speech noise removal')).toBeTruthy();
-    await openPlanSheet(user);
-    const stages = screen.getByRole('list', { name: 'Stages' });
-    expect(within(stages).getByText('DeepFilterNet3')).toBeTruthy();
+    expect(
+      within(audioRow()).getByRole('button', { name: /^Audio noise options/ }).textContent,
+    ).toContain('DeepFilterNet3');
+    const audioGroup = screen.getByRole('radiogroup', { name: 'Audio model' });
+    expect(within(audioGroup).getByText('Speech noise removal')).toBeTruthy();
+    await user.click(document.querySelector('.foot-plan') as HTMLButtonElement);
+    const planGroup = screen.getByRole('group', { name: 'Advanced settings' });
+    expect(within(within(planGroup).getByRole('list', { name: 'Stages' })).getByText('DeepFilterNet3')).toBeTruthy();
     await user.keyboard('{Escape}');
 
-    // Switching the picker to DPDFNet saves video_audio_model, updates summary & stages.
-    output = await openOutputSheet(user);
-    await user.selectOptions(within(output).getByLabelText('Audio model'), 'dpdfnet8_48khz_hr');
+    // Switching the radio to DPDFNet saves video_audio_model, updates summary & stages.
+    await user.click(within(audioGroup).getByRole('radio', { name: /DPDFNet/ }));
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({ video_audio_model: 'dpdfnet8_48khz_hr' }),
       ),
     );
-    expect(within(output).getByText('Stronger speech noise removal')).toBeTruthy();
-    await openPlanSheet(user);
-    expect(within(screen.getByRole('list', { name: 'Stages' })).getByText('DPDFNet')).toBeTruthy();
+    expect(within(audioGroup).getByText('Stronger speech noise removal')).toBeTruthy();
+    await user.click(document.querySelector('.foot-plan') as HTMLButtonElement);
+    const planGroup2 = screen.getByRole('group', { name: 'Advanced settings' });
+    expect(within(within(planGroup2).getByRole('list', { name: 'Stages' })).getByText('DPDFNet')).toBeTruthy();
 
     // Save as recipe preserves video_clean_audio and video_audio_model.
     const toggledSnap = structuredClone(snap);
@@ -9564,19 +9567,19 @@ describe('crash reports', () => {
     expect(api.openModelLicense).toHaveBeenCalledWith('dpdfnet8_48khz_hr');
     await user.click(within(dialog).getByRole('button', { name: 'Close model library' }));
 
-    // Video without audio disables Clean up audio with a note.
+    // Video without audio disables Audio noise with its value text.
     const silentSnap = readySnapshot([{ ...video('silent', true), has_audio: false }]);
     silentSnap.settings.task = 'video';
     silentSnap.settings.video_clean_audio = true;
     cleanup();
-    const silentUser = await mountWith(silentSnap);
-    const silentOutput = await openOutputSheet(silentUser);
-    const silentToggle = within(silentOutput).getByRole('checkbox', {
-      name: 'Clean up audio',
+    await mountWith(silentSnap);
+    const silentRow = document.querySelector('[data-step="audio_denoise"]') as HTMLElement;
+    const silentToggle = within(silentRow).getByRole('checkbox', {
+      name: 'Audio noise',
     }) as HTMLInputElement;
     expect(silentToggle.disabled).toBe(true);
     expect(silentToggle.checked).toBe(false);
-    expect(within(silentOutput).getByText('This video has no audio track.')).toBeTruthy();
+    expect(within(silentRow).getByText('No audio track')).toBeTruthy();
   });
 });
 
@@ -12916,22 +12919,22 @@ describe('Slow motion', () => {
     expect(head()).toMatch(/ · 48 fps$/);
   });
 
-  it('shows no sound instead of sound cleaned, disables the tick and keeps the setting', async () => {
+  it('shows no sound in Output and disables Audio noise in slow motion while keeping the setting', async () => {
     const snapshot = slowSnapshot();
     snapshot.settings.video_clean_audio = true;
     snapshot.settings.video_interpolation = 'x2';
     snapshot.settings.video_slow_motion = true;
-    const user = await mountWith(snapshot);
+    await mountWith(snapshot);
     const trigger = document.querySelector('.foot-output') as HTMLButtonElement;
     expect(trigger.textContent).toContain('no sound');
     expect(trigger.textContent).not.toContain('sound cleaned');
-    const sheet = await openOutputSheet(user);
-    const tick = within(sheet).getByRole('checkbox', {
-      name: 'Clean up audio',
+    const audioRow = document.querySelector('[data-step="audio_denoise"]') as HTMLElement;
+    const tick = within(audioRow).getByRole('checkbox', {
+      name: 'Audio noise',
     }) as HTMLInputElement;
     expect(tick.disabled).toBe(true);
     expect(tick.checked).toBe(false);
-    expect(tick.title).toBe('Slow motion has no sound.');
+    expect(within(audioRow).getByText('No sound in slow motion')).toBeTruthy();
     expect(api.saveSettings).not.toHaveBeenCalledWith(
       expect.objectContaining({ video_clean_audio: false }),
     );
@@ -13093,7 +13096,7 @@ describe('Output sheet and line', () => {
     expect(document.activeElement).toBe(trigger);
   });
 
-  it('shows MP4 · AV1 · CRF 18 · Desktop for video and adds sound cleaned when Clean up audio is ticked', async () => {
+  it('shows MP4 · AV1 · CRF 18 · Desktop for video and omits sound cleaned when Audio noise is ticked', async () => {
     const snapshot = readySnapshot([{ ...video('clip', true), has_audio: true }]);
     snapshot.settings.task = 'video';
     snapshot.settings.video_container = 'mp4';
@@ -13110,10 +13113,13 @@ describe('Output sheet and line', () => {
     expect(within(sheet).getByLabelText('Video format')).toBeTruthy();
     expect(within(sheet).getByText('External FFmpeg')).toBeTruthy();
     expect(within(sheet).getByLabelText(/Video quality · CRF/)).toBeTruthy();
-    const cleanAudio = within(sheet).getByRole('checkbox', { name: 'Clean up audio' });
-    await user.click(cleanAudio);
-    expect(within(sheet).getByLabelText('Audio model')).toBeTruthy();
-    expect(trigger.textContent).toContain('MP4 · AV1 · CRF 18 · sound cleaned · Desktop');
+    expect(within(sheet).queryByRole('checkbox', { name: 'Clean up audio' })).toBeNull();
+    expect(document.getElementById('audio-model')).toBeNull();
+
+    const audioRow = document.querySelector('[data-step="audio_denoise"]') as HTMLElement;
+    await user.click(within(audioRow).getByRole('checkbox', { name: 'Audio noise' }));
+    expect(trigger.textContent).toContain('MP4 · AV1 · CRF 18 · Desktop');
+    expect(trigger.textContent).not.toContain('sound cleaned');
   });
 
   it('offers Colour output in the Output sheet for HDR video and saves Preserve with FP32 and deflicker off', async () => {
@@ -13934,6 +13940,74 @@ describe('Job progress while a model downloads', () => {
     await new Promise((resolve) => setTimeout(resolve, 150));
     await tick();
     expect(bar()).toBe('40');
+  });
+
+  it('updates the sidebar running row live from progress events with no refresh while another file is selected', async () => {
+    const first = image('first', true);
+    const clip = video('clip', false);
+    const snapshot = readySnapshot([first, clip]);
+    snapshot.settings.task = 'upscale';
+    snapshot.runtime.active_job_id = 'job-clip';
+    snapshot.runtime.progress = 10;
+    snapshot.runtime.status_title = 'Enhancing video';
+    snapshot.runtime.job_steps = [
+      { kind: 'stabilise', fix: '', model_id: '', state: 'done', note: '', preview_url: '', kept: false },
+      { kind: 'restore', fix: 'noise', model_id: 'denoise_realplksr_1x', state: 'done', note: '', preview_url: '', kept: false },
+      { kind: 'video', fix: '', model_id: 'span_photo_x4', state: 'running', note: '', preview_url: '', kept: false },
+      { kind: 'deflicker', fix: '', model_id: '', state: 'waiting', note: '', preview_url: '', kept: false },
+      { kind: 'interpolate', fix: '', model_id: 'rife_4_26', state: 'waiting', note: '', preview_url: '', kept: false },
+      { kind: 'audio_denoise', fix: '', model_id: 'deepfilternet3', state: 'waiting', note: '', preview_url: '', kept: false },
+    ];
+    snapshot.jobs = [
+      {
+        id: 'job-clip',
+        media_id: clip.id,
+        media_name: clip.name,
+        media_kind: 'video',
+        status: 'running',
+        progress: 10,
+        output_path: '',
+        error: '',
+        created_at: 1,
+        model_label: 'SPAN ×4',
+      } as unknown as JobRecord,
+    ];
+    api.bootstrap.mockResolvedValue(structuredClone(snapshot));
+    api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
+    render(App);
+    await screen.findByText('Step 3 of 6 · 10%');
+    api.refreshSnapshot.mockClear();
+
+    const emitWorker = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
+    const queueState = () =>
+      document.querySelectorAll('.media-row')[1]?.querySelector('.queue-state')?.textContent;
+    const statusText = () => document.querySelector('.status-copy strong')?.textContent ?? '';
+
+    expect(queueState()).toBe('Step 3 of 6 · 10%');
+    expect(statusText()).toContain('10%');
+
+    emitWorker({
+      type: 'progress',
+      data: { job_id: 'job-clip', percentage: 40, completed_tiles: 4, total_tiles: 10 },
+    });
+    await waitFor(() => expect(queueState()).toBe('Step 3 of 6 · 40%'));
+    expect(statusText()).toContain('40%');
+    expect(api.refreshSnapshot).not.toHaveBeenCalled();
+
+    emitWorker({
+      type: 'stage_started',
+      data: { job_id: 'job-clip', stage_index: 3, stage_count: 6, step: 'deflicker' },
+    });
+    await waitFor(() => expect(queueState()).toBe('Step 4 of 6'));
+    expect(document.querySelectorAll('.media-row')[1]?.querySelector('[role="progressbar"]')?.hasAttribute('aria-valuenow')).toBe(false);
+
+    emitWorker({
+      type: 'progress',
+      data: { job_id: 'job-clip', percentage: 75, completed_tiles: 3, total_tiles: 4 },
+    });
+    await waitFor(() => expect(queueState()).toBe('Step 4 of 6 · 75%'));
+    expect(statusText()).toContain('75%');
+    expect(api.refreshSnapshot).not.toHaveBeenCalled();
   });
 });
 
