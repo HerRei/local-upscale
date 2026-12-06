@@ -3180,7 +3180,15 @@ pub(crate) fn recover_interrupted_macos_swap_with(
             if matches!(cur_id, BundleIdProbe::Present(id) if Some(id) == record.new_bundle_id)
                 && staged_id == BundleIdProbe::Present(record.old_bundle_id)
             {
-                remove_staged_bundle_safely(&record.staged, running_bundle)?;
+                // The update is committed. An old bundle this user cannot delete (files of
+                // another account, a locked folder) stays where it is: retrying at every start
+                // would stop LocalSR from starting at all.
+                if let Err(error) = remove_staged_bundle_safely(&record.staged, running_bundle) {
+                    eprintln!(
+                        "LocalSR: could not delete the previous version at {} after the update; it stays there: {error}",
+                        record.staged.display()
+                    );
+                }
             }
             fs::remove_file(journal)?;
             update_storage::sync_dir(journal_parent)?;

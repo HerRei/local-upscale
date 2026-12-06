@@ -989,6 +989,99 @@ fn real_macos_atomic_bundle_swap_rollback_and_crash_recovery_matrix() {
     }
 }
 
+/// The new bundle and its update journal, swapped in over an old bundle at `Applications/LocalSR.app`.
+#[cfg(target_os = "macos")]
+fn swap_fixture(dir: &Path) -> (PathBuf, PathBuf, AppBundleChunkIndex, PathBuf) {
+    let shared = make_deterministic_bytes(31, 16 * 1024);
+    let apps = dir.join("Applications");
+    let build_src = dir.join("build-src");
+    fs::create_dir_all(&apps).unwrap();
+    fs::create_dir_all(&build_src).unwrap();
+    let (current, _, _) = create_sample_app_bundle(
+        &apps,
+        "0.7.0",
+        &shared,
+        &make_deterministic_bytes(32, 4096),
+        true,
+    );
+    let (built_bundle, archive, engine_files) = create_sample_app_bundle(
+        &build_src,
+        "0.7.1",
+        &shared,
+        &make_deterministic_bytes(33, 4096),
+        true,
+    );
+    let built = build_app_bundle_chunk_store(
+        &built_bundle,
+        &archive,
+        Some(&engine_files),
+        &dir.join("store"),
+        "LocalSR-v0.7.1-macOS-arm64",
+        sample_meta("0.7.1"),
+        ChunkingParams::default(),
+        3,
+        DEFAULT_PACK_TARGET_BYTES,
+    )
+    .unwrap();
+    let data = dir.join("data");
+    fs::create_dir_all(&data).unwrap();
+    (current, built_bundle, built.index, data.join(MACOS_SWAP_JOURNAL))
+}
+
+/// An update is committed, but its old bundle holds a folder this user cannot change (copied
+/// by another administrator, or locked). The swap still succeeds; deleting the old bundle does
+/// not. The next start must keep the new version, leave the old bundle where it is and settle
+/// the journal, so LocalSR starts then and at every later launch.
+#[cfg(target_os = "macos")]
+#[test]
+fn committed_update_starts_when_the_old_bundle_cannot_be_deleted() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new().unwrap();
+    let (current, built_bundle, index, journal) = swap_fixture(dir.path());
+    let locked = current.join("Contents/Locked");
+    fs::create_dir_all(&locked).unwrap();
+    fs::write(locked.join("file"), b"old").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+
+    let outcome = swap_macos_app_bundle_with(
+        &current,
+        &built_bundle,
+        &index,
+        &journal,
+        updates::require_newer_executable,
+        |_cur, staged, idx| default_post_swap_check(staged, idx),
+        default_post_swap_check,
+    )
+    .unwrap();
+    assert_eq!(outcome, MacosSwapOutcome::CommittedNeedsCleanup);
+    let record: MacosSwapJournal = serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+    assert_eq!(record.phase, MacosSwapPhase::Cleaning);
+    let old_locked = record.staged.join("Contents/Locked");
+    assert!(old_locked.join("file").exists());
+
+    // The restart into the new version, and the launch after it.
+    let first = recover_interrupted_macos_swap_with(&journal, &current, |_, _| Ok(()));
+    let first_text = format!("{first:?}");
+    let first_stops = macos_swap_recovery_stops_start(&journal, first);
+    let journal_after_first = journal.exists();
+    let second = recover_interrupted_macos_swap_with(&journal, &current, |_, _| Ok(()));
+    let second_text = format!("{second:?}");
+    let second_stops = macos_swap_recovery_stops_start(&journal, second);
+    let old_file_kept = old_locked.join("file").exists();
+    fs::set_permissions(&old_locked, fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(!first_stops, "the first start after the update stopped: {first_text}");
+    assert_eq!(first_text, "Ok(CleanedCommitted)");
+    assert!(!journal_after_first, "the journal must be settled");
+    assert!(!second_stops, "a later start stopped: {second_text}");
+    assert_eq!(second_text, "Ok(None)");
+    assert!(old_file_kept, "what could not be deleted stays where it is");
+    assert_eq!(
+        updates::read_executable_update_version(&current.join(&index.executable_relpath)).unwrap(),
+        "0.7.1"
+    );
+}
+
 #[test]
 fn symlink_graph_validation_rejects_chained_escape_and_cycles() {
     // Intermediate symlink `Up` maps `Contents/Frameworks/A/Up` -> `Contents`, so
