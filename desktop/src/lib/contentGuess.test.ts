@@ -3,6 +3,9 @@ import {
   contentFromAutopilot,
   guessContentFromMetadata,
   guessContentFromPixels,
+  loadManualContent,
+  MANUAL_CONTENT_STORAGE_KEY,
+  saveManualContent,
 } from './contentGuess';
 import type { AutopilotPlan } from './types';
 
@@ -202,5 +205,36 @@ describe('contentFromAutopilot', () => {
     } as unknown as AutopilotPlan;
     expect(contentFromAutopilot(plan, 'm1')).toBe('film');
     expect(contentFromAutopilot(plan, 'm2')).toBeNull();
+  });
+});
+
+describe('manual content persistence', () => {
+  it('saves and reloads valid per-media manual content picks across restarts', () => {
+    const store = new Map<string, string>();
+    const prevWindow = globalThis.window;
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        localStorage: {
+          getItem: (key: string) => store.get(key) ?? null,
+          setItem: (key: string, value: string) => store.set(key, value),
+          removeItem: (key: string) => store.delete(key),
+        },
+      },
+    });
+    try {
+      saveManualContent(
+        new Map([
+          ['clip-1', 'photo'],
+          ['clip-2', 'film'],
+        ]),
+      );
+      expect(store.has(MANUAL_CONTENT_STORAGE_KEY)).toBe(true);
+      const loaded = loadManualContent();
+      expect(loaded.get('clip-1')).toBe('photo');
+      expect(loaded.get('clip-2')).toBe('film');
+    } finally {
+      Object.defineProperty(globalThis, 'window', { configurable: true, value: prevWindow });
+    }
   });
 });

@@ -526,15 +526,19 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       next.runtime.elapsed_seconds = Number(data.elapsed_seconds ?? 0);
       break;
     }
-    case 'video_frame_started':
-      next.runtime.total_frames = Number(data.total_frames ?? 0);
-      next.runtime.frames_processed = Math.max(
-        next.runtime.frames_processed ?? 0,
-        Number(data.frame_index ?? 0),
-      );
+    case 'video_frame_started': {
+      const frame = Number(data.frame_index ?? 0);
+      const total = Number(data.total_frames ?? 0);
+      next.runtime.total_frames = total;
+      next.runtime.frames_processed = Math.max(next.runtime.frames_processed ?? 0, frame);
+      if (total > 0) {
+        const floor = Math.min(99, (next.runtime.frames_processed / total) * 100);
+        next.runtime.progress = Math.max(next.runtime.progress, floor);
+      }
       next.runtime.status_title = 'Enhancing video';
-      next.runtime.status_detail = `Frame ${Number(data.frame_index ?? 0) + 1} of ${Number(data.total_frames ?? 0) || '?'} · ${next.runtime.estimated_remaining_seconds > 0 ? `ETA ≈ ${formatDuration(next.runtime.estimated_remaining_seconds)}` : 'ETA: measuring first tile…'}`;
+      next.runtime.status_detail = `Frame ${frame + 1} of ${total || '?'} · ${next.runtime.estimated_remaining_seconds > 0 ? `ETA ≈ ${formatDuration(next.runtime.estimated_remaining_seconds)}` : 'ETA: measuring first tile…'}`;
       break;
+    }
     case 'video_frame_completed': {
       const done = Number(data.frames_processed ?? 0);
       const total = Number(data.total_frames ?? 0);

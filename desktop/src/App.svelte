@@ -55,7 +55,7 @@
   import { EtaDisplay, etaView, withEta } from './lib/eta-display';
   import MediaQueue from './MediaQueue.svelte';
   import { mediaInRun, queueRunSince } from './lib/queueRun';
-  import { interruptedReason, isSaving } from './lib/rowRun';
+  import { beingWorkedOn, interruptedReason, isSaving, keptPartialLabel } from './lib/rowRun';
   import EnhancePanel from './EnhancePanel.svelte';
   import type { EnhancePanelActions, EnhancePanelView, PatchStepId } from './lib/enhancePanel';
   import FileName from './FileName.svelte';
@@ -222,6 +222,8 @@
     contentFromAutopilot,
     guessContentFromMetadata,
     guessContentFromPreviewUrl,
+    loadManualContent,
+    saveManualContent,
   } from './lib/contentGuess';
   import { videoAvailability, videoModelsForJob } from './lib/videoEngines';
   import { buildStartInput } from './lib/startInput';
@@ -335,6 +337,7 @@
       key: pickKey(pick),
       media_kind: media?.kind,
       fps: result?.output_fps || media?.fps || 30,
+      has_audio: media?.has_audio,
       pick,
       media_name: media?.name ?? 'Image',
       label: pick.kind === 'original' ? 'Original' : result?.model_label || 'Earlier result',
@@ -771,7 +774,7 @@
   let ffmpegNotice: { context: 'open' | 'export'; paths: string[] } | null = null;
   let stateRefresh: ReturnType<typeof setTimeout> | undefined;
   let runtimePulseTimer: ReturnType<typeof setTimeout> | undefined;
-  let pendingRuntimePulse: WorkerEnvelope | undefined;
+  let pendingRuntimePulses: WorkerEnvelope[] = [];
   let autoStartTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingAutoStartIds: string[] = [];
   let stagedAutoStartIds: string[] = [];
@@ -2156,13 +2159,24 @@
   $: statusOutcomeElsewhere =
     completeBelongsElsewhere ||
     (snapshot.runtime.status_title === 'Could not finish' && failureBelongsElsewhere);
+  $: selectedKeptTitle = selectedOutputPath
+    ? keptPartialLabel(videoResult?.notes) ||
+      keptPartialLabel(showingRow?.notes) ||
+      keptPartialLabel(selectedLatestJob?.error)
+    : '';
   $: effectiveStatusTitle = selectedInterrupted
     ? 'Interrupted'
-    : statusOutcomeElsewhere
-      ? selectedOutputPath
-        ? 'Complete'
-        : 'Ready'
-      : snapshot.runtime.status_title;
+    : selectedKeptTitle &&
+        (statusOutcomeElsewhere ||
+          (snapshot.runtime.last_output_path &&
+            selectedOutputPath !== snapshot.runtime.last_output_path) ||
+          snapshot.runtime.status_title === 'Complete')
+      ? selectedKeptTitle
+      : statusOutcomeElsewhere
+        ? selectedOutputPath
+          ? 'Complete'
+          : 'Ready'
+        : snapshot.runtime.status_title;
   $: effectiveStatusDetail = selectedInterrupted
     ? interruptedReason(selectedLatestJob?.error)
     : statusOutcomeElsewhere
@@ -2834,7 +2848,11 @@
   }
 
   function queueRuntimePulse(message: WorkerEnvelope): void {
-    pendingRuntimePulse = message;
+    // Coalesce repeated pulses of the same kind, but keep distinct kinds in arrival
+    // order so video_frame_started never drops the preceding tile/frame progress and ETA.
+    const next = pendingRuntimePulses.filter((entry) => entry.type !== message.type);
+    next.push(message);
+    pendingRuntimePulses = next;
     if (runtimePulseTimer) return;
     runtimePulseTimer = setTimeout(flushRuntimePulse, 100);
   }
@@ -2842,18 +2860,24 @@
   function flushRuntimePulse(): void {
     if (runtimePulseTimer) clearTimeout(runtimePulseTimer);
     runtimePulseTimer = undefined;
-    const latest = pendingRuntimePulse;
-    pendingRuntimePulse = undefined;
-    if (!latest) return;
-    const jobId = String(latest.data.job_id ?? '');
-    if (jobId && jobId !== snapshot.runtime.active_job_id) return;
-    snapshot = applyWorkerEnvelope(snapshot, latest);
+    const batch = pendingRuntimePulses;
+    pendingRuntimePulses = [];
+    if (!batch.length) return;
+    let next = snapshot;
+    let changed = false;
+    for (const pulse of batch) {
+      const jobId = String(pulse.data.job_id ?? '');
+      if (jobId && jobId !== next.runtime.active_job_id) continue;
+      next = applyWorkerEnvelope(next, pulse);
+      changed = true;
+    }
+    if (changed) snapshot = next;
   }
 
   function discardRuntimePulse(): void {
     if (runtimePulseTimer) clearTimeout(runtimePulseTimer);
     runtimePulseTimer = undefined;
-    pendingRuntimePulse = undefined;
+    pendingRuntimePulses = [];
   }
 
   /** Keep a valid bundle chosen: the saved one, or the largest that fits this computer. */
@@ -3180,7 +3204,7 @@
     termsAccepted = {};
   }
 
-  let manualContentByMediaId = new Set<string>();
+  let manualContentByMediaId = loadManualContent();
   let contentAutoByMediaId = new Map<string, { content: UiSettings['content']; reason: string }>();
   let lastAutoContentKey = '';
   let lastPixelContentKey = '';
@@ -3303,9 +3327,10 @@
 
   function setContent(content: UiSettings['content']): void {
     if (selectedMedia) {
-      const nextManual = new Set(manualContentByMediaId);
-      nextManual.add(selectedMedia.id);
+      const nextManual = new Map(manualContentByMediaId);
+      nextManual.set(selectedMedia.id, content);
       manualContentByMediaId = nextManual;
+      saveManualContent(nextManual);
     }
     if (settings.content === content) return;
     // The upscaler pick was for the other content's slot.
@@ -6688,6 +6713,11 @@
           ['queued', 'starting', 'running', 'cancelling'].includes(job.status),
       ).length
     : 0;
+  $: selectedIsRunning = Boolean(
+    selectedMedia &&
+    (selectedMedia.id === activeJobMediaId ||
+      beingWorkedOn(snapshot.jobs, selectedMedia.id, snapshot.runtime.active_batch_job_ids ?? [])),
+  );
   $: canCancelSelectedImage =
     !cancelling && selectedInflight > 0 && (selectedInflight > 1 || inflightMediaIds.size > 1);
   // One job is just cancelled; "queue" is for several running or waiting.
@@ -8559,11 +8589,15 @@
           <button
             class="button"
             disabled={cancelling || cancellingImage}
-            title="Cancel this file's queued runs and stop its running one. Other files stay queued; finished results stay."
+            title={selectedIsRunning
+              ? "Cancel this file's queued runs and stop its running one. Other files stay queued; finished results stay."
+              : 'Cancel the queued runs of the selected file. The running file and the rest of the queue go on.'}
             on:click={() => void cancelSelectedImage()}
-            >{selectedMedia?.kind === 'video'
-              ? 'Cancel runs for this file'
-              : 'Cancel runs for this photo'}</button
+            >{!selectedIsRunning
+              ? 'Take selected out of queue'
+              : selectedMedia?.kind === 'video'
+                ? 'Cancel runs for this file'
+                : 'Cancel runs for this photo'}</button
           >
         {/if}
         <button class="button danger" disabled={cancelling} on:click={cancelWork}

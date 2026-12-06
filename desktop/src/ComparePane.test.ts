@@ -992,3 +992,37 @@ it('shows Pause and starts the playback clock before video.play settles, stoppin
     load.mockRestore();
   }
 });
+
+it('hides the Audio 1 2 Off controls when none of the compared videos have an audio track', async () => {
+  const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+  const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+  try {
+    const descriptor = makeCombinedDescriptor(2);
+    descriptor.slots = descriptor.slots.map((slot) => ({ ...slot, audio_url: '' }));
+    const prepare = vi.fn().mockResolvedValue(descriptor);
+    const silent = (id: string): CompareItem => ({
+      ...item(id, 'vp9_alpha.webm'),
+      media_kind: 'video',
+      fps: 30,
+      has_audio: false,
+    });
+    const view = render(ComparePane, {
+      items: [silent('mp4'), silent('mov')],
+      generation: 1,
+      prepareVideo: prepare,
+      cancelVideo: vi.fn().mockResolvedValue(undefined),
+      layout: 'slider',
+      setLayout: vi.fn(),
+      swapItems: vi.fn(),
+      removeItem: vi.fn(),
+      close: vi.fn(),
+    });
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalled());
+    await svelteTick();
+    expect(screen.queryByRole('radiogroup', { name: 'Audio' })).toBeNull();
+    view.unmount();
+  } finally {
+    pause.mockRestore();
+    load.mockRestore();
+  }
+});

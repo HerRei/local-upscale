@@ -20,6 +20,7 @@
   import HelpTip from './HelpTip.svelte';
   import PreviewPatch from './PreviewPatch.svelte';
   import { claimHoldMHint } from './lib/holdMHint';
+  import { isSequenceName } from './lib/outputFormats';
   import {
     centreRegion,
     clampPatchPan,
@@ -1209,7 +1210,9 @@
       : sectionClipShown && sectionClip && !processing
         ? `${selectedMedia.id}:section:${sectionClip.jobId}`
         : completedVideoOutput
-          ? `${selectedMedia.id}:${completedVideoOutput}`
+          ? isSequenceName(completedVideoOutput)
+            ? ''
+            : `${selectedMedia.id}:${completedVideoOutput}`
           : processing || selectedMedia.probe_status !== 'ready'
             ? ''
             : `${selectedMedia.id}:source`;

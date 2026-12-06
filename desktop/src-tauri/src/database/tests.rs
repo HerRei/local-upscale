@@ -1808,3 +1808,28 @@ fn a_whole_video_with_its_written_length_is_not_reported_as_kept_part() {
     assert!(!jobs["whole"].partial);
     assert!(jobs["kept"].partial);
 }
+
+#[test]
+fn image_sequence_result_does_not_claim_file_is_no_longer_available() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(&directory.path().join("queue.db")).unwrap();
+    let seq_dir = directory.path().join("clip_x2.frames");
+    std::fs::create_dir(&seq_dir).unwrap();
+    let seq_str = std::fs::canonicalize(&seq_dir)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    db.insert_media("v", "/p/v.mkv", "v.mkv", "video").unwrap();
+    db.insert_job("seq", "v", "{}").unwrap();
+    db.finish_job("seq", "completed", &seq_str, "").unwrap();
+    let err = db.media_video_result("v", Some("seq")).unwrap_err();
+    let message = err.to_string();
+    assert!(
+        !message.contains("no longer available"),
+        "sequence folder exists and must not be reported as missing: {message}"
+    );
+    assert!(
+        message.contains("frame folder") || message.contains("Image sequence"),
+        "expected sequence folder explanation, got: {message}"
+    );
+}

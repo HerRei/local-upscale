@@ -257,6 +257,45 @@ export async function guessContentFromPreviewUrl(
 
 const VALID_CONTENTS = new Set<AutoContentKind>(['photo', 'illustration', 'film', 'old_video']);
 
+export const MANUAL_CONTENT_STORAGE_KEY = 'localsr.manualContentByMedia.v1';
+const MAX_SAVED_MANUAL_CONTENT = 200;
+
+/** Load per-media manual Content choices remembered across restarts. */
+export function loadManualContent(): Map<string, AutoContentKind> {
+  const result = new Map<string, AutoContentKind>();
+  try {
+    const raw =
+      typeof window !== 'undefined'
+        ? window.localStorage?.getItem(MANUAL_CONTENT_STORAGE_KEY)
+        : null;
+    if (!raw) return result;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return result;
+    for (const [id, content] of Object.entries(parsed as Record<string, unknown>)) {
+      if (id && typeof content === 'string' && VALID_CONTENTS.has(content as AutoContentKind)) {
+        result.set(id, content as AutoContentKind);
+      }
+    }
+  } catch {
+    // Ignore storage unavailability or malformed JSON.
+  }
+  return result;
+}
+
+/** Save per-media manual Content choices so restarts keep what the user picked. */
+export function saveManualContent(entries: ReadonlyMap<string, AutoContentKind>): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const pairs = [...entries.entries()].slice(-MAX_SAVED_MANUAL_CONTENT);
+    window.localStorage.setItem(
+      MANUAL_CONTENT_STORAGE_KEY,
+      JSON.stringify(Object.fromEntries(pairs)),
+    );
+  } catch {
+    // Ignore storage quota or private-mode failures.
+  }
+}
+
 /** Extract a confirmed Content domain from an Autopilot diagnosis plan when available. */
 export function contentFromAutopilot(
   plan: AutopilotPlan | null | undefined,

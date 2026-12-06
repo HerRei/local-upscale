@@ -234,3 +234,23 @@ it('shows real playback errors in a .viewer-banner.error with a sibling Try agai
   expect(p?.contains(btn)).toBe(false);
   expect(btn.parentElement).toBe(banner);
 });
+
+it('does not request video comparison or show a missing-file error for an image sequence folder', async () => {
+  vi.mocked(api.prepareVideoComparison).mockRejectedValue(
+    new Error("this result's file is no longer available"),
+  );
+  const view = render(PreviewPane, {
+    selectedMedia: video('a'),
+    resultPreview: '',
+    completedVideoOutput: '/out/clip_x2.frames',
+    videoResultId: 'seq-1',
+    comparisonNote: 'An image sequence is shown by its first frame.',
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(api.prepareVideoComparison).not.toHaveBeenCalled();
+  expect(view.container.querySelector('.viewer-banner.error')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  expect(view.container.querySelector('.comparison-note')?.textContent?.trim()).toBe(
+    'An image sequence is shown by its first frame.',
+  );
+});
