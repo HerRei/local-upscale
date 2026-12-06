@@ -13,3 +13,7 @@ Include installed GUI or worker shutdown checks when those behaviors are affecte
 ## Risk
 
 Call out changes involving model loading, memory limits, file replacement, metadata, or IPC.
+
+## Licence
+
+- [ ] I agree to the LocalSR contributor licence agreement (`docs/legal/CLA.md`).
