@@ -853,6 +853,12 @@ export interface RuntimeStatus {
   /** Tiles of the running photo stage that are finished, counted here from its progress. */
   tiles_completed?: number;
   tiles_total?: number;
+  /**
+   * Where the running photo job is with its main model: 'waiting' (a step before it runs),
+   * 'running' or 'done' (a step after it runs); '' or absent when the engine does not say.
+   * Only the main model's tiles can be kept, and once it is done, all of it.
+   */
+  main_model?: string;
   can_keep_partial?: boolean;
   /** The running photo job's steps; empty outside a job of two or more steps. */
   job_steps?: JobStep[];

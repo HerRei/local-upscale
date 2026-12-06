@@ -736,6 +736,8 @@
       ? snapshot.media.find((item) => item.id === activeJob.media_id)
       : undefined;
     if (activeJob?.media_kind === 'image') {
+      if (snapshot.runtime.main_model === 'done')
+        return 'The main model is done. If you keep it, the photo is saved without the steps still to run.';
       const finished = snapshot.runtime.tiles_completed ?? 0;
       const tiles = keptTilesText(finished, snapshot.runtime.tiles_total ?? 0);
       return `${tiles ? `${tiles} ${finished === 1 ? 'is' : 'are'} finished.` : 'Part of the photo is finished.'} If you keep it, the photo is saved at full size with the rest left as in the original.`;
@@ -2393,6 +2395,7 @@
       ) {
         latest.runtime.tiles_completed ??= snapshot.runtime.tiles_completed;
         latest.runtime.tiles_total ??= snapshot.runtime.tiles_total;
+        latest.runtime.main_model ??= snapshot.runtime.main_model;
         latest.runtime.job_steps ??= snapshot.runtime.job_steps;
       }
       snapshot = latest;
@@ -6458,9 +6461,13 @@
   function activeJobCanKeepPartial(): boolean {
     if (!activeJobSupportsPartial()) return false;
     const activeJob = snapshot.jobs.find((job) => job.id === snapshot.runtime.active_job_id);
-    return activeJob?.media_kind === 'video'
-      ? (snapshot.runtime.frames_processed ?? 0) > 0
-      : (snapshot.runtime.tiles_completed ?? 0) > 0;
+    if (activeJob?.media_kind === 'video') return (snapshot.runtime.frames_processed ?? 0) > 0;
+    // Only the main model's tiles can be kept, and once it is done, the whole photo.
+    const mainModel = snapshot.runtime.main_model;
+    return (
+      mainModel === 'done' ||
+      (mainModel !== 'waiting' && (snapshot.runtime.tiles_completed ?? 0) > 0)
+    );
   }
 
   async function performCancelSelectedImage(mediaId: string, keepPartial: boolean): Promise<void> {

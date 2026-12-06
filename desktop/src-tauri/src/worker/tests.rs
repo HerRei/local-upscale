@@ -3706,6 +3706,13 @@ fn a_kept_part_is_named_in_frames_below_a_second_and_in_tiles_for_a_photo() {
         partial_record(&json!({"kept_seconds": 0.074, "kept_frames": 2})),
         json!({"kept_seconds": 0.074, "kept_frames": 2})
     );
+    // A photo stopped after its main model keeps all of it, without the steps after it.
+    let whole = json!({"partial": true, "finished_tiles": [], "total_tiles": 0});
+    assert_eq!(stopped_title(&whole), "Stopped, kept the finished part");
+    assert_eq!(
+        partial_record(&whole),
+        json!({"finished_tiles": [], "total_tiles": 0, "steps_left": true})
+    );
 }
 
 #[test]
@@ -5217,6 +5224,88 @@ fn stage_messages_move_the_steps_and_name_the_running_one() {
     );
     // Outside a job there are no steps.
     assert!(lock(&state.runtime).unwrap().job_steps.is_empty());
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+#[test]
+fn only_the_main_models_tiles_count_toward_a_kept_part() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, _) = dispatch_to_engine(
+        directory.path(),
+        |output| three_step_job("p", output),
+        &["image", "stage_results"],
+    );
+    let apply = |kind: &str, data: Value| {
+        assert!(
+            accept_envelope(&state, &envelope(kind, data)).unwrap(),
+            "{kind}"
+        );
+    };
+    let stage = |index: u32, kind: &str, primary: bool| {
+        json!({"job_id": "p", "stage_index": index, "stage_count": 3, "stage_kind": kind,
+               "model_id": "", "step": "", "fix": "", "primary": primary})
+    };
+    let tiles = |done: u64, total: u64| json!({"job_id": "p", "percentage": 10.0, "completed_tiles": done, "total_tiles": total});
+    let seen = |state: &AppState| {
+        let runtime = lock(&state.runtime).unwrap();
+        let snapshot = serde_json::to_value(&*runtime).unwrap();
+        (
+            runtime.tiles_completed,
+            runtime.tiles_total,
+            snapshot["main_model"].as_str().unwrap_or("?").to_owned(),
+        )
+    };
+    apply("job_started", json!({"job_id": "p"}));
+    // A fix before the main model: nothing of it can be kept.
+    apply("stage_started", stage(0, "deblock", false));
+    apply("progress", tiles(1, 2));
+    assert_eq!(seen(&state), (0, 0, "waiting".into()));
+    apply("stage_started", stage(1, "upscale", true));
+    apply("progress", tiles(144, 144));
+    assert_eq!(seen(&state), (144, 144, "running".into()));
+    // A step after it: the whole result can be kept, whatever the step counts.
+    apply("stage_started", stage(2, "grain", false));
+    apply("progress", tiles(3, 10));
+    assert_eq!(seen(&state), (144, 144, "done".into()));
+    apply(
+        "job_completed",
+        json!({"job_id": "p", "partial": true, "finished_tiles": [], "total_tiles": 0,
+               "notes": "Film grain was not applied.",
+               "output_path": directory.path().join("out").join("p_partial.png")}),
+    );
+    assert_eq!(
+        lock(&state.runtime).unwrap().status_title,
+        "Stopped, kept the finished part"
+    );
+    assert_eq!(seen(&state), (0, 0, "".into()));
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+#[test]
+fn an_engine_that_does_not_name_the_main_model_counts_every_stages_tiles() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, _) = dispatch_to_engine(
+        directory.path(),
+        |output| three_step_job("p", output),
+        &["image", "stage_results"],
+    );
+    for (kind, data) in [
+        ("job_started", json!({"job_id": "p"})),
+        (
+            "stage_started",
+            json!({"job_id": "p", "stage_index": 0, "stage_count": 3, "stage_kind": "deblock",
+                   "model_id": "", "step": "", "fix": ""}),
+        ),
+        (
+            "progress",
+            json!({"job_id": "p", "percentage": 10.0, "completed_tiles": 1, "total_tiles": 2}),
+        ),
+    ] {
+        assert!(accept_envelope(&state, &envelope(kind, data)).unwrap());
+    }
+    let snapshot = serde_json::to_value(&*lock(&state.runtime).unwrap()).unwrap();
+    assert_eq!(snapshot["tiles_completed"], 1);
+    assert_eq!(snapshot["main_model"], "");
     lock(&state.worker.cancellation).unwrap().finish().unwrap();
 }
 

@@ -579,7 +579,10 @@ pub fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResultSumma
             .to_owned(),
         output_duration_seconds,
         output_fps,
-        partial: partial_seconds.is_some() || recorded_seconds.is_some() || total_tiles > 0,
+        partial: partial_seconds.is_some()
+            || recorded_seconds.is_some()
+            || total_tiles > 0
+            || kept["steps_left"] == true,
         kept_seconds: recorded_seconds
             .or(partial_seconds.map(|s| s as f64))
             .unwrap_or(0.0),
@@ -714,6 +717,15 @@ mod tests {
         );
         // A finished photo without a record is not partial.
         assert!(!read(photo, "/o/p_upscaled_4x.png", "").partial);
+        // A photo stopped after its main model: all of it, without the steps after it.
+        let whole = read(
+            photo,
+            "/o/p_upscaled_4x_partial.png",
+            r#"{"finished_tiles":[],"total_tiles":0,"steps_left":true}"#,
+        );
+        assert!(whole.partial);
+        assert_eq!(whole.total_tiles, 0);
+        assert!(whole.finished_tiles.is_empty());
     }
 
     #[test]
