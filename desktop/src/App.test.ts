@@ -11168,12 +11168,12 @@ describe('Clearing the model cache', () => {
     await user.click(within(mediaPane).getByRole('tab', { name: /Outputs/i }));
     await waitFor(() => {
       const imgs = [...mediaPane.querySelectorAll<HTMLImageElement>('.thumb img')];
-      expect(imgs.some((el) => el.getAttribute('src') === 'data:image/jpeg;base64,rebuilt-first')).toBe(
-        true,
-      );
-      expect(imgs.some((el) => el.getAttribute('src') === 'data:image/jpeg;base64,rebuilt-second')).toBe(
-        true,
-      );
+      expect(
+        imgs.some((el) => el.getAttribute('src') === 'data:image/jpeg;base64,rebuilt-first'),
+      ).toBe(true);
+      expect(
+        imgs.some((el) => el.getAttribute('src') === 'data:image/jpeg;base64,rebuilt-second'),
+      ).toBe(true);
     });
   });
 });
@@ -13615,7 +13615,11 @@ describe('Download status bar, Start, and failures', () => {
       state.runtime.downloads = [];
       listener({
         type: 'download-cancelled',
-        data: { model_id: 'localsr_quick_x4_v1', downloaded_bytes: 5_000_000, total_bytes: 25_000_000 },
+        data: {
+          model_id: 'localsr_quick_x4_v1',
+          downloaded_bytes: 5_000_000,
+          total_bytes: 25_000_000,
+        },
       });
     });
     await user.click(within(library).getByRole('button', { name: /Cancel .* download/i }));
@@ -13637,9 +13641,7 @@ describe('Download status bar, Start, and failures', () => {
     });
     const footer = document.querySelector('footer.status-bar') as HTMLElement;
     await waitFor(() =>
-      expect(
-        within(footer).getByRole('button', { name: 'Upscale when downloaded' }),
-      ).toBeTruthy(),
+      expect(within(footer).getByRole('button', { name: 'Upscale when downloaded' })).toBeTruthy(),
     );
 
     const refreshesBefore = api.refreshSnapshot.mock.calls.length;
@@ -21010,5 +21012,182 @@ describe('Square request answers', () => {
       frameIndex: 0,
       force: true,
     });
+  });
+});
+
+describe('ui3 fixes', () => {
+  it('disables Start while Custom size is invalid and never runs a stale size', async () => {
+    const snapshot = readySnapshot([
+      { ...image('cmyk', true), name: 'cmyk.jpg', width: 480, height: 360 },
+      { ...image('other'), name: 'other.jpg', width: 480, height: 360 },
+    ]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.target_size = { kind: 'long_edge', pixels: 17 };
+    keepSavedSettings(snapshot);
+    const user = await mountWith(snapshot);
+
+    await user.click(screen.getByRole('radio', { name: 'Custom' }));
+    const edgeField = await screen.findByRole('textbox', { name: 'Long edge' });
+    const onlyOne = () =>
+      screen.getByRole('button', { name: 'Only this one' }) as HTMLButtonElement;
+    const upscaleAll = () =>
+      screen.getByRole('button', { name: 'Upscale all 2' }) as HTMLButtonElement;
+    const reason = 'The size must be from 1 to 65535 pixels.';
+
+    for (const bad of ['-5', '99999999', 'abc']) {
+      await user.clear(edgeField);
+      await user.type(edgeField, bad);
+      expect(onlyOne().disabled).toBe(true);
+      expect(upscaleAll().disabled).toBe(true);
+      expect(onlyOne().title).toBe(reason);
+      expect(upscaleAll().title).toBe(reason);
+      await user.click(onlyOne());
+      expect(api.startJobs).not.toHaveBeenCalled();
+      edgeField.focus();
+      await user.keyboard('{Enter}');
+      expect(onlyOne().disabled).toBe(true);
+      expect(upscaleAll().disabled).toBe(true);
+      expect(onlyOne().title).toBe(reason);
+      expect(upscaleAll().title).toBe(reason);
+    }
+
+    await user.clear(edgeField);
+    await user.type(edgeField, '2500');
+    expect(onlyOne().disabled).toBe(false);
+    await fireEvent.click(onlyOne());
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+    expect(api.startJobs.mock.calls[0][0].target_size).toEqual({
+      kind: 'long_edge',
+      pixels: 2500,
+    });
+  });
+
+  it('does not trigger global shortcuts when Format select or other form controls have focus', async () => {
+    const snapshot = readySnapshot([image('first', true), image('second')]);
+    snapshot.engine!.features.push('patch_preview');
+    keepSavedSettings(snapshot);
+    const user = await mountWith(snapshot);
+
+    const outputTrigger = document.querySelector('.enhance-pane .foot-output') as HTMLButtonElement;
+    if (outputTrigger) await user.click(outputTrigger);
+    const formatSelect = screen.getByRole('combobox', { name: 'Format' }) as HTMLSelectElement;
+    const metaCheck = screen.getByRole('checkbox', {
+      name: /Preserve safe metadata/,
+    }) as HTMLInputElement;
+
+    formatSelect.focus();
+    for (const key of ['Enter', 'p', ' ', 'Delete', 'Backspace', 'm', 'ArrowDown']) {
+      await fireEvent.keyDown(formatSelect, { key });
+    }
+    metaCheck.focus();
+    for (const key of ['Enter', 'p', 'Delete', 'Backspace', 'm']) {
+      await fireEvent.keyDown(metaCheck, { key });
+    }
+    expect(api.startJobs).not.toHaveBeenCalled();
+    expect(api.requestPatchPreview).not.toHaveBeenCalled();
+    expect(api.removeMedia).not.toHaveBeenCalled();
+    expect(document.querySelector('.patch-bar')).toBeNull();
+  });
+
+  it('hides the Audio noise row for photos while keeping it for videos', async () => {
+    const photoSnap = readySnapshot([image('photo', true)]);
+    photoSnap.settings.task = 'upscale';
+    photoSnap.settings.video_clean_audio = true;
+    await mountWith(photoSnap);
+    expect(screen.queryByRole('checkbox', { name: 'Audio noise' })).toBeNull();
+    expect(document.querySelector('[data-step="audio_denoise"]')).toBeNull();
+
+    cleanup();
+    const videoSnap = readySnapshot([video('clip', true)]);
+    videoSnap.settings.task = 'video';
+    videoSnap.settings.video_clean_audio = true;
+    await mountWith(videoSnap);
+    expect(screen.getByRole('checkbox', { name: 'Audio noise' })).toBeTruthy();
+  });
+
+  it('disables Preview with the file’s reason on a damaged input, matching Start, and ignores key p', async () => {
+    const broken: MediaItem = {
+      ...image('truncated', true),
+      name: 'truncated.jpg',
+      width: 0,
+      height: 0,
+      preview_data_url: '',
+      probe_status: 'failed',
+      error: 'truncated.jpg is damaged or is not a picture format LocalSR can read.',
+    };
+    const snapshot = readySnapshot([broken, image('good')]);
+    snapshot.engine!.features.push('patch_preview');
+    const user = await mountWith(snapshot);
+
+    const expectedReason =
+      '“truncated.jpg” cannot be processed: truncated.jpg is damaged or is not a picture format LocalSR can read.';
+    const onlyOne = screen.getByRole('button', { name: 'Only this one' }) as HTMLButtonElement;
+    const previewBtn = document.querySelector('.foot-preview-btn') as HTMLButtonElement;
+    expect(onlyOne.disabled).toBe(true);
+    expect(onlyOne.title).toBe(expectedReason);
+    expect(previewBtn).toBeTruthy();
+    expect(previewBtn.disabled).toBe(true);
+    expect(previewBtn.title).toBe(expectedReason);
+
+    await user.keyboard('p');
+    expect(api.requestPatchPreview).not.toHaveBeenCalled();
+    expect(document.querySelector('.patch-bar')).toBeNull();
+
+    cleanup();
+    const brokenVideo: MediaItem = {
+      ...video('broken_clip', true),
+      name: 'broken_clip.mp4',
+      width: 0,
+      height: 0,
+      frame_count: 0,
+      fps: 0,
+      duration_seconds: 0,
+      preview_data_url: '',
+      probe_status: 'failed',
+      error: 'broken_clip.mp4 could not be decoded.',
+    };
+    const videoSnap = readySnapshot([brokenVideo]);
+    videoSnap.engine!.features.push('patch_preview');
+    videoSnap.settings.task = 'video';
+    await mountWith(videoSnap);
+    const videoPreviewBtn = document.querySelector('.foot-preview-btn') as HTMLButtonElement;
+    expect(videoPreviewBtn).toBeTruthy();
+    expect(videoPreviewBtn.disabled).toBe(true);
+    expect(videoPreviewBtn.title).toBe(
+      '“broken_clip.mp4” cannot be processed: broken_clip.mp4 could not be decoded.',
+    );
+  });
+
+  it('explains why a running item cannot be removed when Remove is clicked', async () => {
+    const snapshot = readySnapshot([
+      { ...image('two_faces', true), name: 'two_faces.jpg' },
+      image('other'),
+    ]);
+    snapshot.jobs = [
+      {
+        id: 'job-running',
+        media_id: 'two_faces',
+        media_name: 'two_faces.jpg',
+        media_kind: 'image',
+        status: 'running',
+        progress: 42,
+        output_path: '',
+        error: '',
+        created_at: 1,
+      },
+    ];
+    snapshot.runtime.active_job_id = 'job-running';
+    snapshot.runtime.progress = 42;
+    const user = await mountWith(snapshot);
+
+    const removeBtn = screen.getByRole('button', { name: 'Remove two_faces.jpg' });
+    expect(removeBtn.getAttribute('aria-disabled')).toBe('true');
+    await user.click(removeBtn);
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('Could not remove the item');
+    expect(dialog.textContent).toContain(
+      'Cannot remove while it is running. Cancel the run instead.',
+    );
+    expect(api.removeMedia).not.toHaveBeenCalled();
   });
 });

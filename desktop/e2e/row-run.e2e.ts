@@ -113,8 +113,11 @@ test.describe('removing while a queue runs', () => {
   }) => {
     await openApp(page, queue);
     const running = page.getByRole('button', { name: 'Remove Alpine lake 2.jpg' });
-    await expect(running).toBeDisabled();
+    await expect(running).toHaveAttribute('aria-disabled', 'true');
     await expect(running).toHaveAttribute('title', sentence);
+    await running.click();
+    await expect(page.getByRole('dialog')).toContainText(sentence);
+    await page.getByRole('button', { name: 'OK' }).click();
     await expect(page.getByRole('button', { name: 'Remove Alpine lake 1.jpg' })).toBeEnabled();
     await expect(page.getByRole('button', { name: 'Remove Alpine lake 5.jpg' })).toBeEnabled();
     const clear = page.getByRole('button', { name: 'Clear' });

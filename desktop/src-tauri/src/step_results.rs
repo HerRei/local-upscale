@@ -125,7 +125,7 @@ pub fn release_locked(
         // A comparison that shows a step has nothing to show any more.
         let pair = &runtime.comparison_pair;
         if is_step_target(&pair.showing.target_id) || is_step_target(&pair.against.target_id) {
-            let pair = std::mem::take(&mut runtime.comparison_pair);
+            let pair = runtime.comparison_pair.clear();
             stale.push(pair.showing.preview_data_url);
             stale.push(pair.against.preview_data_url);
             if let Some(region) = pair.showing.region {

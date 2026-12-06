@@ -364,11 +364,7 @@ pub fn saved_runs(finished: &[FinishedRun], device: &str) -> Vec<ModelRun> {
     collect_model_runs(finished, device, true)
 }
 
-fn collect_model_runs(
-    finished: &[FinishedRun],
-    device: &str,
-    allow_single: bool,
-) -> Vec<ModelRun> {
+fn collect_model_runs(finished: &[FinishedRun], device: &str, allow_single: bool) -> Vec<ModelRun> {
     struct Group {
         workload: Workload,
         runs: Vec<(f64, f64)>,
@@ -423,9 +419,11 @@ fn collect_model_runs(
             }) {
                 continue;
             }
-            if let Some(&(units, seconds)) = group.runs.first().filter(|&&(u, s)| {
-                u.is_finite() && s.is_finite() && u > 0.0 && s > 0.0
-            }) {
+            if let Some(&(units, seconds)) = group
+                .runs
+                .first()
+                .filter(|&&(u, s)| u.is_finite() && s.is_finite() && u > 0.0 && s > 0.0)
+            {
                 chosen.push(ModelRun {
                     model_id: work.model_id.clone(),
                     unit: work.unit.into(),

@@ -6,6 +6,7 @@
  * halves up, so they agree to the pixel. The engine resolves the real size from the photo's own
  * pixels; this resolves it for the plan and the viewer.
  */
+import { writable } from 'svelte/store';
 import type { TargetSizeSetting } from './types';
 
 export const MAX_EDGE = 65_535;
@@ -345,4 +346,18 @@ export function targetResult(
     if (typeof plan !== 'string') return `${plan.width} × ${plan.height}`;
   }
   return describeTarget(setting);
+}
+
+/** Validation reason of the open Custom size fields while invalid, or '' when valid/closed. */
+export const targetSizeDraftProblem = writable('');
+
+let activeTargetSizeFlush: (() => boolean) | null = null;
+
+export function registerTargetSizeFlush(fn: (() => boolean) | null): void {
+  activeTargetSizeFlush = fn;
+}
+
+/** Commits any valid unblurred Custom size draft before starting; returns false if invalid. */
+export function flushTargetSizeDraft(): boolean {
+  return activeTargetSizeFlush ? activeTargetSizeFlush() : true;
 }

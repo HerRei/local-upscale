@@ -660,17 +660,15 @@
     const nextItemSet =
       entries.length >= 2 && readyCount > 0
         ? JSON.stringify(
-            entries
-              .map((item) => [item.key, item.status])
-              .sort(([a], [b]) => a.localeCompare(b)),
+            entries.map((item) => [item.key, item.status]).sort(([a], [b]) => a.localeCompare(b)),
           )
         : '';
     const sameSet = Boolean(
       nextItemSet &&
-        nextItemSet === preparedItemSet &&
-        videoState.status === 'ready' &&
-        videoState.loaded &&
-        videoState.url,
+      nextItemSet === preparedItemSet &&
+      videoState.status === 'ready' &&
+      videoState.loaded &&
+      videoState.url,
     );
     preparedItemSet = nextItemSet;
     if (sameSet) {
@@ -1109,9 +1107,11 @@
       if (
         target &&
         (target === document.body || target.closest('.compare-pane')) &&
-        !target.closest('input, textarea, select, [contenteditable]')
+        !target.closest(
+          'button, input, textarea, select, [contenteditable], [role="slider"], [role="radiogroup"], [role="tablist"], [role="switch"], [role="checkbox"]',
+        )
       ) {
-        if (event.key === ' ' && !target.closest('button')) {
+        if (event.key === ' ') {
           event.preventDefault();
           togglePlayback();
           return;
@@ -1308,13 +1308,17 @@
               ></canvas>
             {:else}
               {@const hasSlot0 = Boolean(
-                videoState.slots[0] && videoState.slots[0].width > 0 && videoState.slots[0].height > 0,
+                videoState.slots[0] &&
+                videoState.slots[0].width > 0 &&
+                videoState.slots[0].height > 0,
               )}
               {#each items.slice(0, 2) as item, index (item.key)}
                 <canvas
                   use:videoCanvas={index}
                   aria-label={`${index + 1}: ${item.label}`}
-                  style={index && hasSlot0 ? `clip-path: inset(0 0 0 ${geometry.imagePercent}%)` : ''}
+                  style={index && hasSlot0
+                    ? `clip-path: inset(0 0 0 ${geometry.imagePercent}%)`
+                    : ''}
                 ></canvas>
               {/each}
             {/if}

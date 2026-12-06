@@ -179,7 +179,11 @@ impl VideoPreviewControl {
             .tempdir_in(directory)?;
         // macOS WKWebView hardware-decodes H.264/AAC MP4 natively via AVFoundation, whereas
         // VP9/Opus WebM stalls or drops frames in WebKit's software media queue.
-        let ext = if cfg!(target_os = "macos") { "mp4" } else { "webm" };
+        let ext = if cfg!(target_os = "macos") {
+            "mp4"
+        } else {
+            "webm"
+        };
         let output = work.path().join(format!("preview.{ext}"));
         command
             .arg("--video-playback-preview")
@@ -832,7 +836,11 @@ fn cache_key(source: &Path) -> AppResult<String> {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    let ext = if cfg!(target_os = "macos") { "mp4" } else { "webm" };
+    let ext = if cfg!(target_os = "macos") {
+        "mp4"
+    } else {
+        "webm"
+    };
     Ok(format!("{hex}.{ext}"))
 }
 
@@ -1004,7 +1012,11 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let source = directory.path().join("clip.mkv");
         fs::write(&source, b"video").unwrap();
-        let expected = if cfg!(target_os = "macos") { ".mp4" } else { ".webm" };
+        let expected = if cfg!(target_os = "macos") {
+            ".mp4"
+        } else {
+            ".webm"
+        };
         assert!(cache_key(&source).unwrap().ends_with(expected));
     }
 
@@ -1368,8 +1380,12 @@ EOF
         assert!(prepared.video_path.is_file());
 
         let next_session = VideoPreviewControl::default();
-        assert!(next_session.is_compare_cached(&inputs, &work, false).unwrap());
-        assert!(!next_session.is_compare_cached(&inputs, &work, true).unwrap());
+        assert!(next_session
+            .is_compare_cached(&inputs, &work, false)
+            .unwrap());
+        assert!(!next_session
+            .is_compare_cached(&inputs, &work, true)
+            .unwrap());
         // Swapped order hits the same cached combined video and remaps slot rects without even building a command.
         let swapped = vec![inputs[1].clone(), inputs[0].clone()];
         let cached = next_session
@@ -1377,7 +1393,11 @@ EOF
                 &swapped,
                 &work,
                 false,
-                || Err(AppError::Worker("helper should not be needed on cache hit".into())),
+                || {
+                    Err(AppError::Worker(
+                        "helper should not be needed on cache hit".into(),
+                    ))
+                },
                 next_session.begin("hit").unwrap(),
                 |_| {},
             )
@@ -1448,7 +1468,10 @@ EOF
             b"moov",
             &bmff_box(
                 b"trak",
-                &bmff_box(b"mdia", &bmff_box(b"minf", &bmff_box(b"stbl", &bmff_box(b"stsd", &plain_stsd)))),
+                &bmff_box(
+                    b"mdia",
+                    &bmff_box(b"minf", &bmff_box(b"stbl", &bmff_box(b"stsd", &plain_stsd))),
+                ),
             ),
         );
         let plain_mp4 = directory.path().join("plain.mp4");

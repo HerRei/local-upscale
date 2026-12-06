@@ -154,7 +154,8 @@ async fn read_linux_accent() -> Option<SystemAccent> {
             .output()
         {
             if out.status.success() {
-                if let Some((light, dark)) = gnome_accent_pair(&String::from_utf8_lossy(&out.stdout))
+                if let Some((light, dark)) =
+                    gnome_accent_pair(&String::from_utf8_lossy(&out.stdout))
                 {
                     return Some(SystemAccent {
                         light: light.into(),
@@ -217,7 +218,8 @@ mod tests {
 
     #[test]
     fn parses_windows_and_linux_accents() {
-        let win = parse_windows_dwm_dword("    AccentColor    REG_DWORD    0xffd47800\r\n").unwrap();
+        let win =
+            parse_windows_dwm_dword("    AccentColor    REG_DWORD    0xffd47800\r\n").unwrap();
         assert_eq!(win.dark, "#0078d4");
         assert_eq!(gnome_accent_pair("'teal'\n"), Some(("#16828d", "#2190a4")));
         let kde = parse_kde_accent("[General]\nAccentColor=233,84,32\n").unwrap();

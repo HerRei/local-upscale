@@ -2116,13 +2116,12 @@ pub(crate) fn status_for(
         selected,
         busy,
     };
-    let local_sha = if diagnosis_model(catalog).is_none()
-        && local_diagnosis_path(state, settings).is_some()
-    {
-        Some(LOCAL_DIAGNOSIS_SHA256)
-    } else {
-        None
-    };
+    let local_sha =
+        if diagnosis_model(catalog).is_none() && local_diagnosis_path(state, settings).is_some() {
+            Some(LOCAL_DIAGNOSIS_SHA256)
+        } else {
+            None
+        };
     let mut book = lock(&state.autopilot).ok()?;
     plan_for_with_model(&inputs, &mut book, identity.as_ref(), local_sha)
 }

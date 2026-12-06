@@ -1101,12 +1101,8 @@ async fn download_one<R: tauri::Runtime>(
                 4 => 25,
                 _ => 45,
             };
-            env.retry_sleep(
-                Duration::from_secs(backoff),
-                cancellation,
-                cancel_notify,
-            )
-            .await?;
+            env.retry_sleep(Duration::from_secs(backoff), cancellation, cancel_notify)
+                .await?;
             continue;
         }
         let after = fs::metadata(&partial).await.map(|m| m.len()).unwrap_or(0);
@@ -3400,8 +3396,9 @@ mod tests {
 
         multi_thread_runtime().block_on(async {
             let directory = tempfile::tempdir().unwrap();
-            let state =
-                Arc::new(AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap());
+            let state = Arc::new(
+                AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap(),
+            );
             let app = tauri::test::mock_app();
             let events = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
             let captured = events.clone();

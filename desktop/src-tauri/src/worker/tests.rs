@@ -3694,7 +3694,8 @@ fn auto_video_codec_keep_partial_follows_resolved_platform_route() {
     let state = batch_state(directory.path());
     {
         let db = lock(&state.database).unwrap();
-        db.insert_media("even", "/even.mp4", "even.mp4", "video").unwrap();
+        db.insert_media("even", "/even.mp4", "even.mp4", "video")
+            .unwrap();
         db.update_media_probe(
             "/even.mp4",
             "video",
@@ -3710,7 +3711,8 @@ fn auto_video_codec_keep_partial_follows_resolved_platform_route() {
             "progressive",
         )
         .unwrap();
-        db.insert_media("odd", "/odd.mp4", "odd.mp4", "video").unwrap();
+        db.insert_media("odd", "/odd.mp4", "odd.mp4", "video")
+            .unwrap();
         db.update_media_probe(
             "/odd.mp4",
             "video",

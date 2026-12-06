@@ -706,17 +706,25 @@
     !singleFrame;
   $: patchEmpty = patchPlan.length === 0 && !patchCompare?.bEntries?.length;
   $: patchBlocked = processing || patchJobBusy;
+  $: patchUnreadyReason =
+    selectedMedia && selectedMedia.probe_status !== 'ready'
+      ? selectedMedia.probe_status === 'failed'
+        ? `“${selectedMedia.name}” cannot be processed: ${selectedMedia.error}`
+        : `Preparing preview… Wait for “${selectedMedia.name}” before starting.`
+      : '';
   // Pressed exactly while the bar is on screen.
   $: patchPressed = patchBar;
   $: patchButtonTitle = patchBlocked
     ? 'Available when the job finishes.'
     : patchPressed
       ? 'Close the preview (P or Esc)'
-      : patchEmpty
-        ? 'Tick a tool or choose a larger size first.'
-        : selectedMedia?.kind === 'video'
-          ? 'Place one square on the video frame to inspect the final output (P)'
-          : 'Place one square on this photo to inspect the final output (P)';
+      : patchUnreadyReason
+        ? patchUnreadyReason
+        : patchEmpty
+          ? 'Tick a tool or choose a larger size first.'
+          : selectedMedia?.kind === 'video'
+            ? 'Place one square on the video frame to inspect the final output (P)'
+            : 'Place one square on this photo to inspect the final output (P)';
   $: patchRegion = selectedMedia ? (patchPositions[selectedMedia.id] ?? null) : null;
   $: patchState = patch && selectedMedia && patch.media_id === selectedMedia.id ? patch : null;
   $: patchStateB = patchB && selectedMedia && patchB.media_id === selectedMedia.id ? patchB : null;
@@ -891,7 +899,15 @@
 
   /** Turning it on shows the Original, with the whole square in view, and focus on its chip. */
   export function showPatch(point?: { x: number; y: number } | null, focusSquare = false): void {
-    if (!patchOffered || patchBlocked || patchEmpty || painting || !selectedMedia) return;
+    if (
+      !patchOffered ||
+      patchBlocked ||
+      patchEmpty ||
+      painting ||
+      !selectedMedia ||
+      selectedMedia.probe_status !== 'ready'
+    )
+      return;
     let region: PatchRegion | null = patchPositions[selectedMedia.id] ?? null;
     if (!patchPressed && point) {
       region = placeRegion(point, { width: selectedMedia.width, height: selectedMedia.height });
@@ -1151,8 +1167,10 @@
       target &&
       target !== document.body &&
       target !== document.documentElement &&
-      (target.closest('textarea, select, [contenteditable], [aria-modal="true"]') ||
-        target.closest('input:not([type="range"])') ||
+      (target.closest(
+        'textarea, select, [contenteditable], [aria-modal="true"], [role="listbox"], [role="combobox"], [role="menu"]',
+      ) ||
+        target.closest('input:not(.transport-scrubber)') ||
         // P and Esc work where the viewer has the focus; I and O wherever the bar is on.
         (!marking &&
           target.closest(
@@ -1879,7 +1897,7 @@
     const target = event.target instanceof Element ? event.target : null;
     if (
       target?.closest(
-        'input:not([type="range"]):not([type="checkbox"]):not([type="radio"]), textarea, select, [contenteditable], [aria-modal="true"]',
+        'input:not([type="range"]), textarea, select, [contenteditable], [aria-modal="true"], [role="listbox"], [role="combobox"], [role="menu"]',
       )
     ) {
       return false;
@@ -1887,6 +1905,13 @@
     const key = event.key.toLowerCase();
     const command = event.metaKey || event.ctrlKey;
     if (event.key === ' ' && !command) {
+      if (
+        target?.closest(
+          'button, input, [role="slider"], [role="switch"], [role="checkbox"], [role="radio"]',
+        )
+      ) {
+        return false;
+      }
       spaceHeld = true;
       paintRing = null;
     } else if (command && key === 'z') {
@@ -2106,7 +2131,11 @@
     if (paneRoot && getComputedStyle(paneRoot).display === 'none') return false;
     const target = event.target instanceof Element ? event.target : null;
     if (!target || target === document.body || target === document.documentElement) return true;
-    if (target.closest('input, textarea, select, [contenteditable], [aria-modal="true"]')) {
+    if (
+      target.closest(
+        'input, textarea, select, [contenteditable], [aria-modal="true"], [role="listbox"], [role="combobox"], [role="menu"]',
+      )
+    ) {
       return false;
     }
     // The Workspace buttons that show the viewer at 1024 px, and the file list, keep focus after a press.
@@ -2149,7 +2178,12 @@
     if (!canPeek || slowResult || !holdsOriginalKey(event)) return;
     if (compactHidden || (paneRoot && getComputedStyle(paneRoot).display === 'none')) return;
     const target = event.target instanceof Element ? event.target : null;
-    if (target?.closest('input, textarea, select, [contenteditable], [aria-modal="true"]')) return;
+    if (
+      target?.closest(
+        'input, textarea, select, [contenteditable], [aria-modal="true"], [role="listbox"], [role="combobox"], [role="menu"]',
+      )
+    )
+      return;
     dismissHoldMHint();
     patchLayer?.dismissHint();
     holdingOriginal = true;
@@ -2441,7 +2475,9 @@
         type="button"
         class="patch-toggle"
         aria-pressed={patchPressed}
-        disabled={patchBlocked || (patchEmpty && !patchPressed)}
+        disabled={patchBlocked ||
+          (Boolean(patchUnreadyReason) && !patchPressed) ||
+          (patchEmpty && !patchPressed)}
         title={patchButtonTitle}
         on:click={togglePatch}
         >{selectedMedia?.kind === 'video' ? 'Preview square' : 'Preview on photo'}</button

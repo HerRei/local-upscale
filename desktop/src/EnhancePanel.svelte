@@ -1970,42 +1970,6 @@
                   {activeDevice}
                   bind:moreOpen={moreFinishOpen}
                 />
-                <FixList
-                  onlyIds={AUDIO_FIX_IDS}
-                  hideHead={true}
-                  showAll={true}
-                  inlineExpand={true}
-                  heading="Audio"
-                  {settings}
-                  mediaKind="video"
-                  features={snapshot.engine?.features ?? []}
-                  {highDepth}
-                  {highDepthReason}
-                  {plan}
-                  models={snapshot.catalog.models}
-                  {downloadMap}
-                  {settingsLocked}
-                  {activeDevice}
-                  devices={snapshot.capabilities.devices}
-                  capabilities={snapshot.capabilities}
-                  stepModels={snapshot.edit.step_models ?? []}
-                  {audioDisabled}
-                  {slowMotion}
-                  {audioModels}
-                  {selectedAudioModel}
-                  audioWarning={selectedMedia?.audio_warning ?? ''}
-                  {openLibrary}
-                  {toggleFix}
-                  {seeFixOnPhoto}
-                  {previewStepParams}
-                  {showCropGuide}
-                  {radioGroupKeydown}
-                  {patchLink}
-                  {updateSettings}
-                  {changedPicks}
-                  {qualityName}
-                  {pickFixModel}
-                />
               </section>
             {/if}
           {/if}

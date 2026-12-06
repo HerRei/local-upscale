@@ -1026,7 +1026,7 @@ pub(crate) fn remove_media_checked(state: &AppState, id: &str) -> AppResult<()> 
             stale.push(std::mem::take(&mut runtime.comparison_preview_data_url));
         }
         if runtime.comparison_pair.media_id == id {
-            let pair = std::mem::take(&mut runtime.comparison_pair);
+            let pair = runtime.comparison_pair.clear();
             stale.push(pair.showing.preview_data_url);
             stale.push(pair.against.preview_data_url);
             if let Some(region) = pair.showing.region {
@@ -1037,7 +1037,7 @@ pub(crate) fn remove_media_checked(state: &AppState, id: &str) -> AppResult<()> 
             }
         }
         if runtime.preview_original.media_id == id {
-            let previous = std::mem::take(&mut runtime.preview_original);
+            let previous = runtime.preview_original.clear();
             if let Some(region) = previous.region {
                 stale.push(region.data_url);
             }
@@ -1103,7 +1103,7 @@ pub(crate) fn clear_results_checked(state: &AppState) -> AppResult<()> {
     runtime.comparison_output_path.clear();
     runtime.comparison_preview_data_url.clear();
     runtime.comparison_error.clear();
-    runtime.comparison_pair = Default::default();
+    runtime.comparison_pair.clear();
     crate::step_results::release_locked(&mut runtime, None, false);
     if runtime.active_job_id.is_empty() {
         runtime.last_output_path.clear();
@@ -1391,8 +1391,8 @@ fn clear_all_media_and_previews(state: &AppState) -> AppResult<()> {
     runtime.comparison_output_path.clear();
     runtime.comparison_preview_data_url.clear();
     runtime.comparison_error.clear();
-    runtime.comparison_pair = Default::default();
-    runtime.preview_original = Default::default();
+    runtime.comparison_pair.clear();
+    runtime.preview_original.clear();
     runtime.compare.slots.clear();
     crate::step_results::release_locked(&mut runtime, None, false);
     clear_completed_result_locked(&mut runtime);
@@ -4395,10 +4395,15 @@ pub async fn fetch_benchmark_leaderboard() -> AppResult<LeaderboardFetchResponse
     let response = client
         .get(endpoint)
         .header("Accept", "application/json")
-        .header("User-Agent", format!("LocalSR/{}", env!("CARGO_PKG_VERSION")))
+        .header(
+            "User-Agent",
+            format!("LocalSR/{}", env!("CARGO_PKG_VERSION")),
+        )
         .send()
         .await
-        .map_err(|error| AppError::Config(format!("Could not reach leaderboard server: {error}")))?;
+        .map_err(|error| {
+            AppError::Config(format!("Could not reach leaderboard server: {error}"))
+        })?;
     if !response.status().is_success() {
         return Err(AppError::Config(format!(
             "Leaderboard server returned HTTP {}.",
@@ -4452,14 +4457,21 @@ pub async fn submit_benchmark_leaderboard(
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(8))
         .build()
-        .map_err(|error| AppError::Config(format!("Could not prepare leaderboard upload: {error}")))?;
+        .map_err(|error| {
+            AppError::Config(format!("Could not prepare leaderboard upload: {error}"))
+        })?;
     let response = client
         .post(endpoint)
-        .header("User-Agent", format!("LocalSR/{}", env!("CARGO_PKG_VERSION")))
+        .header(
+            "User-Agent",
+            format!("LocalSR/{}", env!("CARGO_PKG_VERSION")),
+        )
         .json(&payload)
         .send()
         .await
-        .map_err(|error| AppError::Config(format!("Could not reach leaderboard server: {error}")))?;
+        .map_err(|error| {
+            AppError::Config(format!("Could not reach leaderboard server: {error}"))
+        })?;
     if !response.status().is_success() {
         return Err(AppError::Config(format!(
             "Leaderboard server returned HTTP {}.",
@@ -8766,8 +8778,8 @@ pub(crate) fn patch_plan(
         } else {
             shortest.saturating_mul(input.output_scale.max(1))
         };
-        let scale = ((f64::from(target_resolution) / f64::from(shortest)).round() as u32)
-            .clamp(1, 4);
+        let scale =
+            ((f64::from(target_resolution) / f64::from(shortest)).round() as u32).clamp(1, 4);
         let mut params = serde_json::Map::new();
         params.insert("engine_kind".into(), json!(engine_kind));
         params.insert("target_resolution".into(), json!(target_resolution));

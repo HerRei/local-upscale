@@ -1,14 +1,16 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
   import {
     formatMaxEdge,
     parseTargetField,
     planTarget,
     recalledPixels,
+    registerTargetSizeFlush,
     rememberPixels,
     sizeNumber,
     targetBox,
     targetProblem,
+    targetSizeDraftProblem,
   } from './lib/targetSize';
   import type { TargetSizeSetting } from './lib/types';
 
@@ -50,13 +52,84 @@
   }
   load(setting);
 
+  function draftCandidate(
+    current: TargetSizeSetting,
+    pText: string,
+    wText: string,
+    hText: string,
+    ppiRaw: string,
+    print: boolean,
+  ): TargetSizeSetting {
+    const ppiParsed = parseTargetField(ppiRaw);
+    const ppiPatch =
+      ppiRaw.trim() === '' && !print
+        ? { ppi: undefined }
+        : { ppi: ppiParsed != null && Number.isInteger(ppiParsed) ? ppiParsed : 0 };
+    if (print) {
+      const next: TargetSizeSetting = {
+        ...current,
+        width: parseTargetField(wText) ?? 0,
+        height: parseTargetField(hText) ?? 0,
+        ...ppiPatch,
+      };
+      if (next.ppi == null) delete next.ppi;
+      return next;
+    }
+    const next: TargetSizeSetting = {
+      ...current,
+      pixels: parseTargetField(pText) ?? 0,
+      ...ppiPatch,
+    };
+    if (next.ppi == null) delete next.ppi;
+    return next;
+  }
+
+  function flush(): boolean {
+    const next = draftCandidate(setting, pixelsText, widthText, heightText, ppiText, isPrint);
+    const check = targetProblem(next, format, one);
+    if (check) {
+      const ppiBad =
+        setting.ppi !== next.ppi &&
+        typeof targetBox({ ...setting, ...(next.ppi == null ? {} : { ppi: next.ppi }) }) ===
+          'string';
+      const badField: 'pixels' | 'width' | 'height' | 'ppi' = ppiBad
+        ? 'ppi'
+        : isPrint
+          ? parseTargetField(widthText) == null
+            ? 'width'
+            : 'height'
+          : 'pixels';
+      invalid = { field: badField, message: check };
+      return false;
+    }
+    const unchanged =
+      next.kind === setting.kind &&
+      next.pixels === setting.pixels &&
+      next.width === setting.width &&
+      next.height === setting.height &&
+      next.unit === setting.unit &&
+      (next.ppi ?? null) === (setting.ppi ?? null);
+    if (!unchanged) {
+      commit(next);
+      if (next.pixels != null && next.kind !== 'print') rememberPixels(next.pixels);
+      load(next);
+    }
+    return true;
+  }
+
   // The popover binds its surface after this mounts: focus only once it has, or it reads the
   // focus as leaving the surface and closes.
   onMount(() => {
+    registerTargetSizeFlush(flush);
     void tick().then(() => {
       first?.focus();
       first?.select();
     });
+  });
+
+  onDestroy(() => {
+    registerTargetSizeFlush(null);
+    targetSizeDraftProblem.set('');
   });
 
   $: isPrint = setting.kind === 'print';
@@ -176,8 +249,12 @@
     return '';
   }
 
+  $: draft = draftCandidate(setting, pixelsText, widthText, heightText, ppiText, isPrint);
+  $: draftProblem = targetProblem(draft, format, one);
+  $: if (invalid && !draftProblem) invalid = null;
   $: problem = targetProblem(setting, format, one);
   $: shownStatus = invalid?.message ?? problem ?? statusFor(setting, one);
+  $: targetSizeDraftProblem.set(invalid?.message ?? draftProblem ?? problem ?? '');
 </script>
 
 <div class="fix-pop-head">Size</div>

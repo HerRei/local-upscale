@@ -1299,12 +1299,14 @@ fn job_can_keep_partial(state: &AppState, message: &Value) -> bool {
         let Some(system) = system else {
             return false;
         };
-        let has_codec = system["encode"]
-            .as_array()
-            .is_some_and(|list| list.iter().any(|entry| entry.as_str() == Some(target_codec)));
-        let has_container = system["containers"]
-            .as_array()
-            .is_some_and(|list| list.iter().any(|entry| entry.as_str() == Some(target_container)));
+        let has_codec = system["encode"].as_array().is_some_and(|list| {
+            list.iter()
+                .any(|entry| entry.as_str() == Some(target_codec))
+        });
+        let has_container = system["containers"].as_array().is_some_and(|list| {
+            list.iter()
+                .any(|entry| entry.as_str() == Some(target_container))
+        });
         has_codec && has_container
     };
     let requested_codec = data["video_codec"].as_str().unwrap_or("av1");
@@ -3009,7 +3011,8 @@ fn apply_job_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppRe
                     .as_f64()
                     .filter(|s| s.is_finite() && *s > 0.0)
                 {
-                    database.record_partial(&id, &json!({ "output_duration_seconds": duration }))?;
+                    database
+                        .record_partial(&id, &json!({ "output_duration_seconds": duration }))?;
                 }
             }
             let (stale, unkept) = {
@@ -3099,7 +3102,10 @@ fn apply_pair_preview(
     preview_url: Option<&str>,
 ) -> Vec<String> {
     let pair = &mut runtime.comparison_pair;
-    if data["generation"].as_u64() != Some(pair.generation) || pair.generation == 0 {
+    if pair.media_id.is_empty()
+        || data["generation"].as_u64() != Some(pair.generation)
+        || pair.generation == 0
+    {
         return Vec::new();
     }
     let slot = match data["slot"].as_str() {
