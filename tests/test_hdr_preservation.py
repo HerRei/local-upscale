@@ -165,3 +165,72 @@ def test_prores_hdr_names_the_sdr_rule_not_the_container():
 
     with pytest.raises(VideoStageError, match="ProRes export is SDR"):
         validate_hdr_encoder("prores", None, "mov")
+
+
+def test_hdr10_preservation_carries_mastering_display_and_light_levels(tmp_path):
+    import shutil
+    import struct
+    import subprocess
+
+    from dataclasses import replace
+
+    from localsr.core.external_ffmpeg import load_external_ffmpeg
+
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        pytest.skip("ffmpeg CLI is unavailable for HDR10 metadata fixture generation")
+    ext_ff = load_external_ffmpeg(ffmpeg)
+
+    src = tmp_path / "src_hdr10_meta.mp4"
+    subprocess.run(
+        [
+            ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=24:duration=0.15",
+            "-c:v", "libx265", "-pix_fmt", "yuv420p10le",
+            "-color_primaries", "bt2020", "-color_trc", "smpte2084",
+            "-colorspace", "bt2020nc", "-color_range", "tv",
+            "-x265-params",
+            "log-level=error:hdr10=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc"
+            ":master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)"
+            "L(40000000,50):max-cll=1200,450",
+            str(src),
+        ],
+        check=True,
+    )
+
+    adapter = DummyAdapter(scale=1)
+    adapter.model_info = replace(adapter.model_info, architecture="HAT")
+
+    for codec, eff in [("av1", None), ("hevc", ext_ff)]:
+        dst = tmp_path / f"preserved_{codec}.mp4"
+        run_video_job(
+            VideoJobConfig(
+                video_path=str(src),
+                model_path="hat.pth",
+                output_video_path=str(dst),
+                model_info=adapter.model_info,
+                device_str="cpu",
+                precision_str="fp32",
+                tile_size=64,
+                halo=4,
+                safe_memory=False,
+                container="mp4",
+                video_codec=codec,
+                hdr_mode="preserve",
+                external_ffmpeg=eff,
+            ),
+            InferenceEngine(adapter),
+            threading.Event(),
+        )
+        with av.open(str(dst)) as container:
+            frame = next(container.decode(video=0))
+            found = {}
+            for item in frame.side_data:
+                entry = item if hasattr(item, "type") else frame.side_data[item]
+                found[entry.type.name] = bytes(entry)
+        assert "MASTERING_DISPLAY_METADATA" in found, f"{codec} dropped mastering display"
+        assert "CONTENT_LIGHT_LEVEL" in found, f"{codec} dropped content light level"
+        md = struct.unpack("<22i", found["MASTERING_DISPLAY_METADATA"][:88])
+        assert md[18] / md[19] == pytest.approx(4000.0, rel=1e-4)
+        assert md[16] / md[17] == pytest.approx(0.005, rel=1e-3)
+        assert struct.unpack("<II", found["CONTENT_LIGHT_LEVEL"][:8]) == (1200, 450)

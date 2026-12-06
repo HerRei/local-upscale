@@ -411,6 +411,8 @@ def _run_video_job(
             stage.step_id == "colour" or stage.fix == "colour" for stage in config.preprocess_stages
         ):
             raise ValueError("High-bit-depth video export requires Colour to be off.")
+        if any(stage.step_id == "temporal_denoise" for stage in config.preprocess_stages):
+            raise ValueError("High-bit-depth video export requires Temporal denoise to be off.")
     preserve_hdr = bool(probe.hdr_format and config.hdr_mode == "preserve")
     transfer = 18 if probe.hdr_format == "HLG" else 16
     precision_str = "fp32" if preserve_hdr or high_depth else config.precision_str
@@ -523,6 +525,13 @@ def _run_video_job(
                 raise ValueError("HDR preservation currently supports HAT models only (Labs).")
     output_width = probe.width * output_scale
     output_height = probe.height * output_scale
+    if (
+        config.automatic_codec
+        and config.video_codec == "hevc"
+        and config.container == "mp4"
+        and (output_width % 2 != 0 or output_height % 2 != 0)
+    ):
+        config = replace(config, video_codec="av1", automatic_codec=False)
     from .media_bridge import validate_export
 
     validate_export(
@@ -901,6 +910,11 @@ def _run_video_frames(
         and config.face_model_info is not None
     )
 
+    if config.faces is not None and preserve_hdr:
+        if warning_callback is not None:
+            warning_callback("Faces was skipped: it does not run on HDR video that keeps its HDR.")
+        config = replace(config, faces=None)
+
     ctx = VideoChainContext(
         config=config,
         engine=engine,
@@ -955,8 +969,6 @@ def _run_video_frames(
         field_order=probe.field_order,
         sdr_to_hdr=sdr_to_hdr,
     )
-    if config.faces is not None and preserve_hdr and warning_callback is not None:
-        warning_callback("Faces was skipped: it does not run on HDR video that keeps its HDR.")
     # Build and validate the stage chain before loading any models.
     stages = build_video_stages(ctx)
 
@@ -1047,12 +1059,19 @@ def _run_video_frames(
             cancel_event=cancel_event,
             warning_callback=warning_callback,
             sdr_bt709=bool(probe.hdr_format and config.hdr_mode == "tone_map"),
+            sdr_color=probe.color if not preserve_hdr and sdr_to_hdr is None else None,
             hdr_format=sdr_to_hdr.hdr_format
             if sdr_to_hdr is not None
             else probe.hdr_format
             if preserve_hdr
             else "",
-            hdr_metadata=sdr_to_hdr.metadata() if sdr_to_hdr is not None else None,
+            hdr_metadata=(
+                sdr_to_hdr.metadata()
+                if sdr_to_hdr is not None
+                else probe.hdr_metadata
+                if preserve_hdr and probe.hdr_format == "PQ"
+                else None
+            ),
             temporary_directory=config.temporary_directory,
             external_ffmpeg=config.external_ffmpeg,
             stage_callback=stage_cb,

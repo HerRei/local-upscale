@@ -36,6 +36,7 @@ from .media_codecs import (
     UNDECODABLE_VIDEO_MESSAGE,
     UndecodableVideoError,
     normalize_container,
+    require_even_dimensions,
 )
 from .system_codecs import SystemCodecs, SystemCodecsError, detect_system_codecs
 
@@ -248,6 +249,8 @@ def validate_export(
     system_only = container == "mov" or video_codec in SYSTEM_OUTPUT_CODECS
     if not system_only and video_codec not in EXTERNAL_OUTPUT_CODECS:
         return
+    if size is not None:
+        require_even_dimensions(video_codec, size[0], size[1])
     bridge = as_bridge(ffmpeg)
     if (
         system_only

@@ -43,6 +43,7 @@ from .media_codecs import (
     needs_subtitle_transcode,
     normalize_container,
     require_bundled_encoder,
+    require_even_dimensions,
     stream_decodable,
     subtitle_is_bitmap,
     subtitle_omitted_note,
@@ -69,6 +70,179 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+_SWSCALE_MATRIX = {
+    1: "ITU709",
+    4: "FCC",
+    5: "ITU601",
+    6: "SMPTE170M",
+    7: "SMPTE240M",
+    9: "BT2020",
+}
+_PRIMARIES_NAMES = {
+    1: "bt709",
+    4: "bt470m",
+    5: "bt470bg",
+    6: "smpte170m",
+    7: "smpte240m",
+    9: "bt2020",
+    12: "smpte432",
+}
+_TRANSFER_NAMES = {
+    1: "bt709",
+    4: "gamma22",
+    5: "gamma28",
+    6: "smpte170m",
+    7: "smpte240m",
+    8: "linear",
+    11: "iec61966-2-4",
+    13: "iec61966-2-1",
+}
+_MATRIX_NAMES = {
+    1: "bt709",
+    4: "fcc",
+    5: "bt470bg",
+    6: "smpte170m",
+    7: "smpte240m",
+    9: "bt2020nc",
+}
+_RANGE_NAMES = {1: "tv", 2: "pc"}
+
+
+@dataclass(frozen=True)
+class VideoColor:
+    """Resolved SDR colour metadata (AVCOL_* integers) carried from decode to encode."""
+
+    primaries: int
+    transfer: int
+    matrix: int
+    range: int
+
+    def color_names(self) -> dict[str, str]:
+        return {
+            "primaries": _PRIMARIES_NAMES.get(self.primaries, "bt709"),
+            "transfer": _TRANSFER_NAMES.get(self.transfer, "bt709"),
+            "matrix": _MATRIX_NAMES.get(self.matrix, "bt709"),
+        }
+
+    def ffmpeg_names(self) -> tuple[str, str, str, str]:
+        names = self.color_names()
+        return (
+            names["primaries"],
+            names["transfer"],
+            names["matrix"],
+            _RANGE_NAMES.get(self.range, "tv"),
+        )
+
+
+SDR_BT709 = VideoColor(1, 1, 1, 1)
+
+
+def resolve_sdr_color(
+    primaries: int,
+    transfer: int,
+    matrix: int,
+    color_range: int,
+    *,
+    width: int,
+    height: int,
+    pix_fmt: str = "",
+) -> VideoColor:
+    """Resolve an SDR stream's colour tags, defaulting untagged HD to BT.709 and SD to BT.601."""
+    is_hd = width >= 1280 or height >= 720
+    default_code = 1 if is_hd else 6
+    known_pri = primaries if primaries in _PRIMARIES_NAMES else 0
+    known_trc = transfer if transfer in _TRANSFER_NAMES else 0
+    known_mat = matrix if matrix in _SWSCALE_MATRIX else 0
+
+    if known_mat:
+        mat = known_mat
+    elif known_pri in _SWSCALE_MATRIX:
+        mat = known_pri
+    else:
+        mat = default_code
+
+    if known_pri:
+        pri = known_pri
+    elif mat in _PRIMARIES_NAMES:
+        pri = mat
+    else:
+        pri = default_code
+
+    if known_trc:
+        trc = known_trc
+    elif mat == 1:
+        trc = 1
+    elif mat in (5, 6):
+        trc = 6
+    elif mat == 7:
+        trc = 7
+    else:
+        trc = default_code
+
+    if color_range in (1, 2):
+        rng = color_range
+    elif pix_fmt.startswith("yuvj"):
+        rng = 2
+    else:
+        rng = 1
+    return VideoColor(pri, trc, mat, rng)
+
+
+def _is_yuv_format(frame: av.VideoFrame) -> bool:
+    fmt = frame.format
+    if getattr(fmt, "is_rgb", False):
+        return False
+    name = str(getattr(fmt, "name", "") or "")
+    return name.startswith(
+        ("yuv", "nv12", "nv21", "p010", "p016", "p210", "p216", "p410", "p416", "uyvy", "yuyv")
+    )
+
+
+def frame_sdr_color(stream, frame: av.VideoFrame) -> VideoColor:
+    """Resolve the effective SDR colour space of a decoded PyAV frame and its stream."""
+    ctx = stream.codec_context
+    primaries = int(getattr(frame, "color_primaries", 0) or 0)
+    if primaries in (0, 2):
+        primaries = int(getattr(ctx, "color_primaries", 0) or 0)
+    transfer = int(getattr(frame, "color_trc", 0) or 0)
+    if transfer in (0, 2):
+        transfer = int(getattr(ctx, "color_trc", 0) or 0)
+    matrix = int(getattr(frame, "colorspace", 0) or 0)
+    if matrix in (0, 2):
+        matrix = int(getattr(ctx, "colorspace", 0) or 0)
+    color_range = int(getattr(frame, "color_range", 0) or 0)
+    if color_range == 0:
+        color_range = int(getattr(ctx, "color_range", 0) or 0)
+    pix_fmt = str(getattr(frame.format, "name", "") or getattr(ctx, "pix_fmt", "") or "")
+    width = square_pixel_width(stream, frame.width)
+    return resolve_sdr_color(
+        primaries,
+        transfer,
+        matrix,
+        color_range,
+        width=width,
+        height=frame.height,
+        pix_fmt=pix_fmt,
+    )
+
+
+def _resolve_encode_sdr_color(
+    *,
+    sdr_bt709: bool,
+    sdr_color: VideoColor | None,
+    first,
+    width: int,
+    height: int,
+) -> VideoColor:
+    if sdr_bt709:
+        return SDR_BT709
+    if sdr_color is not None:
+        return sdr_color
+    if isinstance(first, TimedVideoFrame) and first.color is not None:
+        return first.color
+    return resolve_sdr_color(2, 2, 2, 0, width=int(width), height=int(height))
+
+
 @dataclass(frozen=True)
 class VideoProbe:
     width: int
@@ -81,6 +255,8 @@ class VideoProbe:
     audio_warning: str = ""
     has_audio: bool = True
     field_order: str = "unknown"
+    hdr_metadata: HdrMetadata | None = None
+    color: VideoColor | None = None
 
 
 @dataclass(frozen=True)
@@ -94,6 +270,7 @@ class TimedVideoFrame:
     time_base: Fraction
     # Decoding already ran the job's deinterlace step on this frame.
     deinterlaced_by_step: bool = False
+    color: VideoColor | None = None
 
     def with_pixels(self, rgb: np.ndarray) -> TimedVideoFrame:
         return replace(self, rgb=rgb)
@@ -232,6 +409,13 @@ def _video_probe(
     transfer = int(getattr(first, "color_trc", stream.codec_context.color_trc))
     if turns % 2:
         width, height = height, width
+    hdr_format = {16: "PQ", 18: "HLG"}.get(transfer, "")
+    hdr_metadata = None
+    if hdr_format == "PQ" and first is not None:
+        from .sdr_to_hdr import hdr_metadata_from_frame
+
+        hdr_metadata = hdr_metadata_from_frame(first)
+    color = frame_sdr_color(stream, first) if not hdr_format and first is not None else None
     return VideoProbe(
         width,
         height,
@@ -239,10 +423,12 @@ def _video_probe(
         count,
         str(stream.codec_context.name or "unknown"),
         duration,
-        {16: "PQ", 18: "HLG"}.get(transfer, ""),
+        hdr_format,
         _audio_compatibility_warning(container, converter=converter),
         any(item.type == "audio" for item in container.streams),
         flagged or stream_field_order(stream),
+        hdr_metadata=hdr_metadata,
+        color=color,
     )
 
 
@@ -357,23 +543,17 @@ def _frame_rgb(stream, frame: av.VideoFrame, hdr_mode: str, high_depth: bool = F
             rgb = tone_map_to_sdr(rgb, transfer, primaries, float_output=high_depth)
     else:
         _check_sdr(stream, frame)
-        if high_depth:
-            matrix = {
-                1: "ITU709",
-                4: "FCC",
-                5: "ITU601",
-                6: "SMPTE170M",
-                7: "SMPTE240M",
-                9: "BT2020",
-            }.get(frame.colorspace)
+        if _is_yuv_format(frame):
+            color = frame_sdr_color(stream, frame)
+            matrix = _SWSCALE_MATRIX[color.matrix]
             rgb = frame.to_ndarray(
-                format="gbrpf32le",
+                format="gbrpf32le" if high_depth else "rgb24",
                 src_colorspace=matrix,
-                src_color_range=frame.color_range,
+                src_color_range=color.range,
                 dst_color_range=2,
             )
         else:
-            rgb = frame.to_ndarray(format="rgb24")
+            rgb = frame.to_ndarray(format="gbrpf32le" if high_depth else "rgb24")
     rgb = np.rot90(rgb, turns)
     if flipped:
         rgb = np.fliplr(rgb)
@@ -707,6 +887,11 @@ def _timed_frames(
                 yield replace(pending, duration=interval)
                 pending = None
             rgb = _frame_rgb(stream, frame, hdr_mode, high_depth)
+            transfer = int(getattr(frame, "color_trc", stream.codec_context.color_trc))
+            if transfer in (16, 18):
+                frame_color = SDR_BT709 if hdr_mode == "tone_map" else None
+            else:
+                frame_color = frame_sdr_color(stream, frame)
             duration = getattr(frame, "duration", 0) or 0
             interval = (
                 duration * frame.time_base
@@ -720,6 +905,7 @@ def _timed_frames(
                 Fraction(interval),
                 frame.time_base,
                 deinterlaced_by_step=deinterlace is not None,
+                color=frame_color,
             )
         if pending is not None:
             yield pending
@@ -820,6 +1006,8 @@ def _system_stream_export(
     reencode_audio: bool = False,
     warning_callback=None,
     note_callback=None,
+    sdr_bt709: bool = False,
+    sdr_color: VideoColor | None = None,
 ) -> str:
     """Pipe restored frames to the system encoder while the next ones are restored."""
     final = _owned_output_temporary(destination, "external", temporary_directory)
@@ -868,6 +1056,12 @@ def _system_stream_export(
                 if audio_source and not can_keep_partial
                 else None
             )
+            forced_color = SDR_BT709 if sdr_bt709 else sdr_color
+            color_kwargs = (
+                {"color": forced_color.color_names(), "full_range": forced_color.range == 2}
+                if forced_color is not None
+                else {}
+            )
             system.encode_frames(
                 available_frames() if can_keep_partial else frames,
                 final,
@@ -877,6 +1071,7 @@ def _system_stream_export(
                 fps=fps,
                 audio=wav,
                 cancel_event=None if can_keep_partial else cancel_event,
+                **color_kwargs,
             )
         if stopped:
             destination = partial_destination(destination, float(last_end))
@@ -957,6 +1152,7 @@ def _external_export(
     stream_to_system = master_options.pop("stream_to_system", False)
     keep_partial = master_options.pop("keep_partial", False)
     video_bit_depth = master_options.get("video_bit_depth", 8)
+    require_even_dimensions(video_codec, width, height)
     if external_ffmpeg is None:
         raise VideoStageError(
             "encode",
@@ -1019,6 +1215,8 @@ def _external_export(
                 reencode_audio=master_options.get("reencode_audio", False),
                 warning_callback=master_options.get("warning_callback"),
                 note_callback=master_options.get("note_callback"),
+                sdr_bt709=master_options.get("sdr_bt709", False),
+                sdr_color=master_options.get("sdr_color"),
             )
         return _master_export(
             frames,
@@ -1220,6 +1418,13 @@ def encode_video(
             "preserve" if options.get("hdr_format") else "reject",
             options.get("video_bit_depth", 8),
         )
+        if (
+            video_codec == "hevc"
+            and options.get("container_format", "mp4") == "mp4"
+            and (int(options.get("width", 0)) % 2 != 0 or int(options.get("height", 0)) % 2 != 0)
+        ):
+            video_codec = "av1"
+            automatic_codec = False
     if (
         automatic_codec
         and video_codec == "hevc"
@@ -1280,6 +1485,7 @@ def _encode_video(
     warning_callback=None,
     note_callback: Callable[[str], None] | None = None,
     sdr_bt709: bool = False,
+    sdr_color: VideoColor | None = None,
     hdr_format: str = "",
     temporary_directory: str | None = None,
     encoder_threads: int = 0,
@@ -1366,6 +1572,7 @@ def _encode_video(
             warning_callback=warning_callback,
             note_callback=note_callback,
             sdr_bt709=sdr_bt709,
+            sdr_color=sdr_color,
             encoder_threads=encoder_threads,
             stream_to_system=stream_to_system and preserve_timing,
             keep_partial=keep_partial,
@@ -1419,20 +1626,30 @@ def _encode_video(
         stream.width = int(width)
         stream.height = int(height)
         stream.pix_fmt = pixel_format
-        if sdr_bt709:
-            stream.codec_context.color_primaries = 1
-            stream.codec_context.color_trc = 1
-            stream.codec_context.colorspace = 1
-            stream.codec_context.color_range = 1
+        resolved_sdr_color: VideoColor | None = None
+        if not hdr_format:
+            resolved_sdr_color = _resolve_encode_sdr_color(
+                sdr_bt709=sdr_bt709,
+                sdr_color=sdr_color,
+                first=first,
+                width=int(width),
+                height=int(height),
+            )
+            stream.codec_context.color_primaries = resolved_sdr_color.primaries
+            stream.codec_context.color_trc = resolved_sdr_color.transfer
+            stream.codec_context.colorspace = resolved_sdr_color.matrix
+            stream.codec_context.color_range = resolved_sdr_color.range
         stream.options = dict(spec.options)
         if hdr_metadata is not None and spec.encoder == "libsvtav1":
             # SVT-AV1 writes it as a metadata OBU with every key frame.
-            stream.options = {
-                **stream.options,
-                "svtav1-params": ":".join(
-                    filter(None, (spec.options.get("svtav1-params"), hdr_metadata.svtav1_params()))
-                ),
-            }
+            svt_hdr = hdr_metadata.svtav1_params()
+            if svt_hdr:
+                stream.options = {
+                    **stream.options,
+                    "svtav1-params": ":".join(
+                        filter(None, (spec.options.get("svtav1-params"), svt_hdr))
+                    ),
+                }
         if hdr_format:
             transfer = 18 if hdr_format == "HLG" else 16
             stream.codec_context.color_primaries = 9
@@ -1501,15 +1718,19 @@ def _encode_video(
                 frame = av.VideoFrame.from_ndarray(rgb16(rgb), format="rgb48le")
             else:
                 frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
-            if sdr_bt709:
+            if resolved_sdr_color is not None:
+                sws_matrix = _SWSCALE_MATRIX[resolved_sdr_color.matrix]
                 frame = frame.reformat(
                     format=pixel_format,
-                    src_colorspace="ITU709",
-                    dst_colorspace="ITU709",
+                    src_colorspace=sws_matrix,
+                    dst_colorspace=sws_matrix,
                     src_color_range=2,
-                    dst_color_range=1,
+                    dst_color_range=resolved_sdr_color.range,
                 )
-                frame.color_primaries = frame.color_trc = frame.colorspace = frame.color_range = 1
+                frame.color_primaries = resolved_sdr_color.primaries
+                frame.color_trc = resolved_sdr_color.transfer
+                frame.colorspace = resolved_sdr_color.matrix
+                frame.color_range = resolved_sdr_color.range
             frame.pts = round((item.timestamp - origin) / time_base) if timed else frame_count
             frame.time_base = time_base
             if previous_pts is not None and frame.pts <= previous_pts:
@@ -1632,9 +1853,11 @@ def _next_trimmed_packet(
             continue
         if packet_start >= end_seconds:
             continue
-        if cut_durations and packet.time_base and packet.duration:
-            clipped = min(packet_end, end_seconds) - max(packet_start, start_seconds)
-            packet.duration = max(0, round(clipped / float(packet.time_base)))
+        is_subtitle = packet.stream is not None and packet.stream.type == "subtitle"
+        if (cut_durations or is_subtitle) and packet.time_base and packet.duration:
+            if packet_start < start_seconds or packet_end > end_seconds:
+                clipped = min(packet_end, end_seconds) - max(packet_start, start_seconds)
+                packet.duration = max(0, round(clipped / float(packet.time_base)))
         _shift_packet_to_trimmed_timeline(packet, start_seconds)
         return packet
     return None

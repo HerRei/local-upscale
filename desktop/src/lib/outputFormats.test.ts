@@ -416,6 +416,9 @@ describe('Bit depth', () => {
     expect(
       reason({ fix_stages: [{ fix: 'colour', model_id: 'ddcolor_modelscope' }] })?.reason,
     ).toBe('Turn off Colour first: it works on 8-bit pictures.');
+    expect(
+      reason({ step_stages: [{ step: 'temporal_denoise', params: { strength: 75 } }] })?.reason,
+    ).toBe('Turn off Temporal denoise first: it works on 8-bit pictures.');
     expect(reason({ deflicker: true, video_interpolation: 'fps60' })?.reason).toBe(
       'Turn off De-flicker and added frames first: they work on 8-bit pictures.',
     );
@@ -440,6 +443,9 @@ describe('Bit depth', () => {
     expect(highDepthLock(settings(), context())).toBe(false);
     expect(
       highDepthLock(settings({ video_container: 'mov', video_codec: 'prores_hq' }), context()),
+    ).toBe(true);
+    expect(
+      highDepthLock(settings({ video_container: 'sequence', video_codec: 'png16' }), context()),
     ).toBe(true);
     // A stored 10-bit the engine cannot show is not a lock: nothing could unlock it.
     expect(highDepthLock(settings({ video_bit_depth: 10 }), { ...context(), features: [] })).toBe(

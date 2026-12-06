@@ -728,12 +728,21 @@ def _faces_stage(ctx: VideoChainContext) -> VideoStreamStage:
                     detect_every=faces.detect_every,
                 )
             ctx.engine.switch_model(faces.model_path)
-            source = rgb.astype(np.float32) / 255.0
+            is_float = np.issubdtype(rgb.dtype, np.floating)
+            source = (
+                rgb.astype(np.float32, copy=False)
+                if is_float
+                else rgb.astype(np.float32) / 255.0
+            )
             restored = restorer.process(source)
             touched = np.any(restored != source, axis=2)
             if touched.any():
                 rgb = rgb.copy()
-                rgb[touched] = np.rint(restored[touched] * 255.0).astype(np.uint8)
+                rgb[touched] = (
+                    restored[touched].astype(rgb.dtype, copy=False)
+                    if is_float
+                    else np.rint(restored[touched] * 255.0).astype(np.uint8)
+                )
             yield item.with_pixels(rgb) if touched.any() else item
 
     return _stage

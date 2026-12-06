@@ -549,6 +549,49 @@ def test_encode_frames_sends_scheduled_durations(monkeypatch, tmp_path):
     assert (pts, duration) == (1, 4)
 
 
+def test_encode_frames_writes_color_tags_and_full_range_header(tmp_path, monkeypatch):
+    import io
+    import json
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from localsr.core.video_io import TimedVideoFrame
+
+    class Capture(io.BytesIO):
+        def close(self):
+            pass
+
+    output = Capture()
+    process = SimpleNamespace(stdin=output, returncode=0)
+
+    @contextmanager
+    def fake_process(self, arguments, *, stdin=False):
+        yield process
+
+    monkeypatch.setattr(SystemCodecs, "_process", fake_process)
+    monkeypatch.setattr(SystemCodecs, "_wait", lambda *args: None)
+    rgb = np.full((16, 16, 3), [0, 255, 0], dtype=np.uint8)
+    frames = [TimedVideoFrame(0, rgb, Fraction(0), Fraction(1, 30), Fraction(1, 30))]
+    SystemCodecs("helper", 1).encode_frames(
+        frames,
+        tmp_path / "out.mp4",
+        fps=30,
+        video_codec="h264",
+        container="mp4",
+        crf=18,
+        color={"primaries": "bt709", "transfer": "bt709", "matrix": "bt709"},
+        full_range=True,
+    )
+    header_line, payload_bytes = output.getvalue().split(b"\n", 1)
+    header = json.loads(header_line.decode("utf-8"))
+    assert header["full_range"] is True
+    assert header["color"] == {"primaries": "bt709", "transfer": "bt709", "matrix": "bt709"}
+    _, _, length = FRAME_HEADER.unpack_from(payload_bytes)
+    y_plane = np.frombuffer(payload_bytes[FRAME_HEADER.size : FRAME_HEADER.size + 16 * 16], dtype=np.uint8)
+    # Full-range BT.709 pure green (0,255,0) has Y ≈ 0.7152 * 255 ≈ 182 (vs BT.601 limited Y ≈ 145).
+    assert int(y_plane.mean()) > 175
+
+
 def test_mov_codec_validation():
     from localsr.core.media_codecs import validate_output
 

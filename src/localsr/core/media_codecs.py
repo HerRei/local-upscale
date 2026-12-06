@@ -126,6 +126,17 @@ def validate_output(
         )
 
 
+def require_even_dimensions(video_codec: str, width: int, height: int) -> None:
+    """H.264 and HEVC 4:2:0 require even dimensions; fail before inference or encoding."""
+    if video_codec in EXTERNAL_OUTPUT_CODECS and (int(width) % 2 != 0 or int(height) % 2 != 0):
+        label = "H.264" if video_codec == "h264" else video_codec.upper()
+        raise ValueError(
+            f"{label} export needs an even width and height "
+            f"(output would be {int(width)}×{int(height)}). "
+            "Choose AV1, VP9 or FFV1, or use an even scale."
+        )
+
+
 def encoder_available(name: str) -> bool:
     try:
         av.Codec(name, "w")
