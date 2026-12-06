@@ -1641,11 +1641,13 @@
       activeTileVisible = false;
       return;
     }
+    // Video VAE regions and the regions of photo steps (the windows of Dust & scratches, a face, a
+    // strip of Low light) differ in size and may overlap: no regular grid stands for them.
     const ready = await ensureProgressiveCanvas(
       tile,
       jobId,
       generation,
-      Boolean(data.processing_stage),
+      Boolean(data.processing_stage) || data.regions === true,
     );
     if (!ready || generation !== progressiveGeneration || jobId !== progressiveJobId) return;
 
