@@ -20399,4 +20399,30 @@ describe('Square request answers', () => {
     expect(api.cancelJobsForMedia).not.toHaveBeenCalled();
     expect(screen.queryByRole('group', { name: 'Preview section' })).not.toBeNull();
   });
+  it('an image sequence offers no square: its menu row is off and says why', async () => {
+    const snapshot = readySnapshot([{ ...video('clip', true), image_sequence: true }]);
+    snapshot.engine!.features.push('patch_preview');
+    Object.assign(snapshot.settings, { task: 'video', video_task: 'upscale', quality: 'best' });
+    const user = await mountWith(snapshot);
+    await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
+    const row = screen.getByRole('menuitem', { name: /Square on this frame/ }) as HTMLButtonElement;
+    expect(row.disabled).toBe(true);
+    expect(row.getAttribute('title')).toBe('Not available for an image sequence.');
+    // The few seconds of video stay on offer.
+    expect(
+      (screen.getByRole('menuitem', { name: /A few seconds of video/ }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+  });
+
+  it('P on an image sequence does not open a square', async () => {
+    const snapshot = readySnapshot([{ ...video('clip', true), image_sequence: true }]);
+    snapshot.engine!.features.push('patch_preview');
+    Object.assign(snapshot.settings, { task: 'video', video_task: 'upscale', quality: 'best' });
+    const user = await mountWith(snapshot);
+    await user.keyboard('p');
+    await pause(300);
+    expect(api.requestPatchPreview).not.toHaveBeenCalled();
+    expect(document.querySelector('.patch-bar:not(.section-bar)')).toBeNull();
+  });
 });

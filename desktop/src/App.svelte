@@ -4848,11 +4848,23 @@
     Boolean(snapshot.engine?.features.includes('patch_preview')) &&
     (settings.task === 'upscale' || settings.task === 'denoise' || settings.task === 'video') &&
     !patchSettling;
+  // The host cuts a square from one file; an image sequence is a folder of frames it cannot
+  // cut from, so no square is offered for it.
+  $: patchSequence = Boolean(
+    patchAvailable &&
+    selectedMedia?.kind === 'video' &&
+    selectedMedia.image_sequence &&
+    settings.task === 'video' &&
+    !usingTemporalVideo,
+  );
   // The file the patch is cut from.
   $: patchMedia =
     patchAvailable &&
     (selectedMedia?.kind === 'image' ||
-      (selectedMedia?.kind === 'video' && settings.task === 'video' && !usingTemporalVideo))
+      (selectedMedia?.kind === 'video' &&
+        settings.task === 'video' &&
+        !usingTemporalVideo &&
+        !patchSequence))
       ? selectedMedia
       : undefined;
   $: patchJobBusy =
@@ -5428,7 +5440,10 @@
   let previewVideoReady = false;
   let previewVideoWaiting = false;
   $: squareOffered = Boolean(
-    settings.task !== 'edit' && !shownView.singleFrame && patchAvailable && patchMedia,
+    settings.task !== 'edit' &&
+      !shownView.singleFrame &&
+      patchAvailable &&
+      (patchMedia || patchSequence),
   );
   $: sectionOffer = Boolean(
     sectionOffered && settings.task !== 'edit' && selectedMedia?.kind === 'video',
@@ -5436,10 +5451,12 @@
   $: sectionOfferInMenu = sectionOffer && !previewVideoWaiting;
   $: anyPreviewOn = patchOn || sectionOn;
   $: bothPreviewsOffered = squareOffered && sectionOfferInMenu;
-  $: squareDisabled = patchJobBusy || (patchPlan.length === 0 && !suggestionPick);
+  $: squareDisabled = patchJobBusy || patchSequence || (patchPlan.length === 0 && !suggestionPick);
   $: squareDisabledReason = patchJobBusy
     ? 'Available when the job finishes.'
-    : patchPlan.length === 0 && !suggestionPick
+    : patchSequence
+      ? 'Not available for an image sequence.'
+      : patchPlan.length === 0 && !suggestionPick
       ? 'Tick a tool or choose a larger size first.'
       : '';
   $: sectionDisabled = otherJobBusy || previewVideoWaiting || !previewVideoReady || hasNothingToRun;
@@ -5470,7 +5487,9 @@
         ? squareDisabled
           ? patchJobBusy
             ? 'Available when the job finishes.'
-            : 'Choose a larger size or tick a tool first.'
+            : patchSequence
+              ? 'Not available for an image sequence.'
+              : 'Choose a larger size or tick a tool first.'
           : selectedMedia?.kind === 'video'
             ? 'Drag or place one square on this video frame to preview the final output (P)'
             : 'Drag or place one square on this photo to preview the final output (P)'
@@ -8078,6 +8097,7 @@
           }}
           sectionMoved={(id, range) => (sectionRanges = { ...sectionRanges, [id]: range })}
           patchAvailable={patchAvailable &&
+            !patchSequence &&
             (!usingTemporalVideo || selectedMedia?.kind !== 'video')}
           {patchShown}
           setPatchShown={(shown) => (shown ? openPatch() : closePatch())}
