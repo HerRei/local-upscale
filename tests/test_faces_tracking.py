@@ -497,3 +497,57 @@ def test_hdr_preserve_with_faces_warns_and_skips_instead_of_failing(tmp_path):
     assert result.frames_processed == 2
     assert any("Faces was skipped" in w for w in warnings)
     assert "face.pth" not in loaded_paths
+
+
+def test_video_face_restorer_scales_min_face_for_4k_and_8k_frames():
+    """VideoFaceRestorer downscales frames to track_long_side (1280) before tracking; it must
+    scale min_face by the same factor (matching photo find_faces) so 80-115 px faces in 4K/8K
+    frames are not filtered out before eye-distance checking."""
+    seen_min_faces: list[tuple[tuple[int, int], float]] = []
+
+    class _SizeFilteringLandmarker(FaceLandmarker):
+        def __init__(self) -> None:  # noqa: D107
+            pass
+
+        def detect(self, rgb, *, min_face=32.0, threshold=0.5, refine=True):
+            seen_min_faces.append((rgb.shape[:2], float(min_face)))
+            # A face that is 90 px wide in 4K (30 px in 1280 px downscaled coordinates).
+            face_w_small = 30.0
+            if face_w_small < min_face:
+                return []
+            # Eye distance is ~half the face width (~15 px in small -> 45 px in 4K >= 20 px).
+            cx, cy, half_iod = 640.0, 360.0, 7.5
+            five = np.array(
+                [
+                    [cx - half_iod, cy - 3.0],
+                    [cx + half_iod, cy - 3.0],
+                    [cx, cy + 2.0],
+                    [cx - 5.0, cy + 8.0],
+                    [cx + 5.0, cy + 8.0],
+                ],
+                dtype=np.float32,
+            )
+            return [
+                DetectedFace(
+                    box=(cx - 15.0, cy - 15.0, face_w_small, face_w_small),
+                    score=0.95,
+                    five=five,
+                    mesh=_mesh_for(five),
+                )
+            ]
+
+        def mesh_at(self, rgb, crop_to_photo):
+            return None
+
+    frame_4k = np.full((2160, 3840, 3), 0.5, dtype=np.float32)
+    restorer = VideoFaceRestorer(
+        _SizeFilteringLandmarker(),
+        restore=lambda crops: crops,
+        settings=FaceSettings(min_eye_distance=20.0),
+    )
+    restorer.process(frame_4k)
+    assert len(seen_min_faces) == 1
+    small_shape, passed_min_face = seen_min_faces[0]
+    assert small_shape == (720, 1280)
+    assert passed_min_face == pytest.approx(20.0 * 2.0 * (1280.0 / 3840.0), rel=1e-4)
+    assert restorer.faces_restored == 1

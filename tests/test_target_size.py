@@ -711,3 +711,81 @@ def test_a_job_whose_save_cannot_fit_is_refused_before_its_model_runs(tmp_path, 
     failed = [m for m in emitted if isinstance(m, JobFailed)]
     assert failed and "of memory" in failed[0].error_message, emitted
     assert not (tmp_path / "out.png").exists()
+
+
+def test_postprocess_steps_run_at_final_output_size_for_target_size_and_output_scale(
+    tmp_path, monkeypatch
+):
+    """Sharpen, dehalo and grain run after resizing to the final output size, whether
+    enlarging/shrinking via target_size or downscaling a 4x model to output_scale=2."""
+    from localsr.worker import image_job
+
+    source = _photo(tmp_path / "sq.png", 64, 64)
+    seen: list[tuple[str, tuple[int, int], float | None]] = []
+
+    orig_sharpen = image_job.run_sharpening_step
+    orig_grain = image_job.add_grain
+
+    def record_sharpen(step_id, tensor, scale=1.0, **kw):
+        seen.append((step_id, (int(tensor.shape[-1]), int(tensor.shape[-2])), float(scale)))
+        return orig_sharpen(step_id, tensor, scale, **kw)
+
+    def record_grain(tensor, **kw):
+        seen.append(("grain", (int(tensor.shape[-1]), int(tensor.shape[-2])), None))
+        return orig_grain(tensor, **kw)
+
+    monkeypatch.setattr(image_job, "run_sharpening_step", record_sharpen)
+    monkeypatch.setattr(image_job, "add_grain", record_grain)
+
+    upscale = {
+        "kind": "upscale",
+        "role": "primary",
+        "model_id": "repeat",
+        "model_path": "model.pth",
+    }
+    sharpen = {"kind": "sharpen", "step": "sharpen", "params": {"strength": 0.5}}
+    grain = {"kind": "grain", "step": "grain", "params": {"strength": 35, "seed": 7}}
+
+    # 1. Target size enlargement (64x64 -> 80x80 via 4x model): postprocess runs at 80x80, scale 1.25.
+    seen.clear()
+    _run(
+        tmp_path,
+        source,
+        "png",
+        name="enlarge",
+        target_size={"max_width": 80, "max_height": 80},
+        stages=[upscale, sharpen, grain],
+    )
+    assert seen == [("sharpen", (80, 80), 1.25), ("grain", (80, 80), None)]
+
+    # 2. Target size shrink (64x64 -> 32x32, resample_only): postprocess runs at 32x32, not 64x64.
+    seen.clear()
+    _run(
+        tmp_path,
+        source,
+        "png",
+        name="shrink",
+        target_size={"max_width": 32, "max_height": 32},
+        stages=[upscale, sharpen, grain],
+    )
+    assert seen == [("sharpen", (32, 32), 0.5), ("grain", (32, 32), None)]
+
+    # 3. output_scale=2 on a 4x model: grain alone runs at 2x (128x128), identical to sharpen+grain.
+    seen.clear()
+    _run(tmp_path, source, "png", name="grain_only", output_scale=2, stages=[upscale, grain])
+    assert seen == [("grain", (128, 128), None)]
+
+    seen.clear()
+    sharpen_zero = {"kind": "sharpen", "step": "sharpen", "params": {"strength": 0.0}}
+    _run(
+        tmp_path,
+        source,
+        "png",
+        name="grain_and_zero_sharpen",
+        output_scale=2,
+        stages=[upscale, sharpen_zero, grain],
+    )
+    assert seen == [("grain", (128, 128), None)]
+    assert (tmp_path / "grain_only.png").read_bytes() == (
+        tmp_path / "grain_and_zero_sharpen.png"
+    ).read_bytes()

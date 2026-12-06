@@ -196,13 +196,19 @@ def _unique_output_path(
     video_container: str,
     image_sequence: bool = False,
 ) -> Path:
+    from localsr.core.output_publish import fit_output_stem
+
     extension = "frames" if video_container == "sequence" else video_container
     suffix = f".{extension}" if image_sequence or is_video_input(source) else f".{output_format}"
-    base = f"{source.stem}_localsr_{scale}x"
-    candidate = output_directory / f"{base}{suffix}"
+    tag = f"_localsr_{scale}x"
+    ending = f"{tag}{suffix}"
+    stem = fit_output_stem(output_directory, source.stem, ending)
+    candidate = output_directory / f"{stem}{ending}"
     index = 1
     while candidate.exists() or candidate.resolve(strict=False) == source.resolve(strict=False):
-        candidate = output_directory / f"{base}_{index}{suffix}"
+        ending = f"{tag}_{index}{suffix}"
+        stem = fit_output_stem(output_directory, source.stem, ending)
+        candidate = output_directory / f"{stem}{ending}"
         index += 1
     return candidate
 

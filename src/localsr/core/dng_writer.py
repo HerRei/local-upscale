@@ -298,8 +298,9 @@ def _photo_entries(
     offsets: list[int],
     counts: list[int],
     crop: tuple[int, int, int, int],
+    ppi: int | None = None,
 ) -> list[_Entry]:
-    return [
+    entries = [
         _Entry(254, _LONG, [0]),
         _Entry(256, _LONG, [width]),
         _Entry(257, _LONG, [height]),
@@ -320,6 +321,15 @@ def _photo_entries(
         _Entry(50720, _LONG, [crop[2], crop[3]]),
         _Entry(50829, _LONG, [0, 0, height, width]),
     ]
+    if ppi is not None and ppi > 0:
+        entries.extend(
+            [
+                _Entry(282, _RATIONAL, [ppi]),
+                _Entry(283, _RATIONAL, [ppi]),
+                _Entry(296, _SHORT, [2]),
+            ]
+        )
+    return entries
 
 
 def _ifd0_entries(
@@ -328,6 +338,7 @@ def _ifd0_entries(
     preview_shape: tuple[int, ...],
     preview_offset: int,
     preview_bytes: int,
+    ppi: int | None = None,
 ) -> list[_Entry]:
     entries = [
         _Entry(254, _LONG, [1]),
@@ -352,6 +363,14 @@ def _ifd0_entries(
         _Entry(50730, _SRATIONAL, [math.log2(colour.exposure_scale)]),
         _Entry(50778, _SHORT, [_D65]),
     ]
+    if ppi is not None and ppi > 0:
+        entries.extend(
+            [
+                _Entry(282, _RATIONAL, [ppi]),
+                _Entry(283, _RATIONAL, [ppi]),
+                _Entry(296, _SHORT, [2]),
+            ]
+        )
     for tag, text in (
         (271, metadata.make),
         (272, metadata.model),
@@ -393,6 +412,7 @@ def write_linear_dng(
     *,
     cancel_event: threading.Event | None = None,
     progress: Callable[[float], None] | None = None,
+    ppi: int | None = None,
 ) -> None:
     """Write ``picture`` as a Linear DNG at ``destination``.
 
@@ -437,9 +457,17 @@ def write_linear_dng(
             if progress is not None:
                 progress((strip + 1) / strips)
 
-        ifd0 = _ifd0_entries(colour, metadata, preview.shape, preview_offset, preview.nbytes)
+        ifd0 = _ifd0_entries(
+            colour, metadata, preview.shape, preview_offset, preview.nbytes, ppi=ppi
+        )
         photo = _photo_entries(
-            width, height, rows_per_strip, offsets, counts, default_crop(colour, width, height)
+            width,
+            height,
+            rows_per_strip,
+            offsets,
+            counts,
+            default_crop(colour, width, height),
+            ppi=ppi,
         )
         exif = _exif_entries(metadata)
         position = out.tell()

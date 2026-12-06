@@ -57,7 +57,13 @@ from localsr.core.pipeline import (
 )
 from localsr.core.sharpen_steps import SHARPENING_STEPS, photo_luma_weights
 from localsr.core.sharpen_steps import run_on_tensor as run_sharpening_step
-from localsr.core.steps import FIX_SHORT_NAMES, is_model_step_stage, resolved_step_params
+from localsr.core.steps import (
+    FIX_SHORT_NAMES,
+    PHASES,
+    STEPS_BY_ID,
+    is_model_step_stage,
+    resolved_step_params,
+)
 from localsr.core.target_size import (
     TargetSize,
     TargetSizeError,
@@ -534,7 +540,21 @@ def finish_weights(image: Mapping[str, Any], bit_depth: int) -> tuple[float, flo
     return photo_luma_weights(image.get("icc_profile") if bit_depth == 16 else None)
 
 
-def final_scale_pixels(pixels: np.ndarray, native: int, target: int) -> np.ndarray:
+_POST_PRIMARY_PHASES: frozenset[str] = frozenset(PHASES[PHASES.index("primary") + 1 :])
+
+
+def final_scale_pixels(
+    pixels: np.ndarray,
+    native: int,
+    target: int,
+    *,
+    target_pixels: tuple[int, int] | None = None,
+) -> np.ndarray:
+    if target_pixels is not None:
+        _, height, width = pixels.shape
+        if (width, height) == tuple(target_pixels):
+            return pixels
+        return resize_rgb_planes(pixels, tuple(target_pixels))
     if not 1 <= target <= native:
         raise ValueError(f"Output scale must be between 1 and the model's native {native}× scale.")
     if native == target:
@@ -543,6 +563,32 @@ def final_scale_pixels(pixels: np.ndarray, native: int, target: int) -> np.ndarr
     return resize_rgb_planes(
         pixels, (round(width * target / native), round(height * target / native))
     )
+
+
+def _resize_working_image(
+    image: dict[str, Any], target_pixels: tuple[int, int], bit_depth: int
+) -> dict[str, Any]:
+    """Resize a working image tensor to ``target_pixels`` using the export resampler."""
+    import torch
+
+    tensor = image["tensor"]
+    height, width = int(tensor.shape[-2]), int(tensor.shape[-1])
+    if (width, height) == tuple(target_pixels):
+        return image
+    if bit_depth == 16:
+        planes = (
+            tensor.detach()
+            .cpu()
+            .clamp(0, 1)
+            .mul(65535.0)
+            .round()
+            .to(torch.int32)
+            .numpy()
+            .astype(np.uint16, copy=False)
+        )
+    else:
+        planes = tensor.detach().cpu().clamp(0, 1).mul(255).round().byte().numpy()
+    return writer_image(image, resize_rgb_planes(planes, tuple(target_pixels)))
 
 
 def writer_image(image: dict[str, Any], pixels: np.ndarray) -> dict[str, Any]:
@@ -813,7 +859,7 @@ def _run_sharpening_stage(
     mask) so lettering keeps its clarity."""
     if stage_strength(stage) <= 0:
         return image
-    scale = float(data.get("output_scale") or 1)
+    scale = float(data.get("target_factor") or data.get("output_scale") or 1)
     tensor = image["tensor"]
     dimensions = image.get("finish_dimensions")
     radius = sharpen_radius(*dimensions) if dimensions is not None else None
@@ -1636,7 +1682,24 @@ class ImageJobRunner:
                         self._log,
                         bit_depth=bit_depth,
                     )
+                target_pixels = (
+                    (int(data["target_pixels"][0]), int(data["target_pixels"][1]))
+                    if data.get("target_pixels")
+                    else None
+                )
+                resized_before_finish = False
                 for index, stage in enumerate(pipeline.preprocess_stages):
+                    if (
+                        pipeline.primary is None
+                        and target_pixels is not None
+                        and not resized_before_finish
+                        and stage.step_id in STEPS_BY_ID
+                        and STEPS_BY_ID[stage.step_id].phase in _POST_PRIMARY_PHASES
+                    ):
+                        working_image = _resize_working_image(
+                            working_image, target_pixels, bit_depth
+                        )
+                        resized_before_finish = True
                     working_image = self._run_stage(
                         working_image,
                         stage,
@@ -1682,15 +1745,12 @@ class ImageJobRunner:
                     manager.grayscale = False
                 if pipeline.postprocess_stages:
                     finish_scale = (
-                        int(data.get("output_scale") or info.scale)
-                        if any(
-                            stage.step_id in SHARPENING_STEPS
-                            for stage in pipeline.postprocess_stages
-                        )
-                        else info.scale
+                        info.scale
+                        if target_pixels is not None
+                        else int(data.get("output_scale") or info.scale)
                     )
                     try:
-                        writer = self._run_postprocess(
+                        writer, resized = self._run_postprocess(
                             writer,
                             working_image,
                             pipeline,
@@ -1701,6 +1761,7 @@ class ImageJobRunner:
                             manager,
                             native_scale=info.scale,
                             finish_scale=finish_scale,
+                            target_pixels=target_pixels,
                             kept_writer=kept_writer,
                         )
                     except StepsStopped as stopped:
@@ -1710,7 +1771,7 @@ class ImageJobRunner:
                             job_id, data, manager, image, info, stopped, notes, started_at
                         )
                         return
-                    if finish_scale != info.scale:
+                    if resized and target_pixels is None and finish_scale != info.scale:
                         info = replace(info, scale=finish_scale)
                 # Every step is done: a stop that keeps the finished part saves it whole, and
                 # from here on no stop throws the result away.
@@ -2105,8 +2166,9 @@ class ImageJobRunner:
         *,
         native_scale: int,
         finish_scale: int,
+        target_pixels: tuple[int, int] | None = None,
         kept_writer: list[OutputWriter | None] | None = None,
-    ) -> OutputWriter:
+    ) -> tuple[OutputWriter, bool]:
         assert pipeline.primary_index is not None
         start_index = pipeline.primary_index + 1
         native_pixels = np.asarray(writer.get_array())
@@ -2133,10 +2195,13 @@ class ImageJobRunner:
                 raise
             stages, start_index = stages[1:], start_index + 1
             if not stages:
-                return writer
-        pixels = final_scale_pixels(native_pixels, native_scale, finish_scale)
+                return writer, False
+        pixels = final_scale_pixels(
+            native_pixels, native_scale, finish_scale, target_pixels=target_pixels
+        )
         post_image = writer_image(working_image, pixels)
-        data = {**data, "output_scale": finish_scale}
+        if target_pixels is None:
+            data = {**data, "output_scale": finish_scale}
         for offset, stage in enumerate(stages):
             try:
                 post_image = self._run_stage(
@@ -2145,13 +2210,14 @@ class ImageJobRunner:
             except InterruptedError as stop:
                 if self._stop_keeps():
                     picture = self._tensor_writer(post_image, data, resources, kept_writer)
-                    raise StepsStopped(picture, finish_scale, stages[offset:], True) from stop
+                    stopped_scale = native_scale if target_pixels is not None else finish_scale
+                    raise StepsStopped(picture, stopped_scale, stages[offset:], True) from stop
                 raise
             if not post_image.get("grayscale", True):
                 manager.grayscale = False
             if "alpha_image" in post_image:
                 manager.alpha_channel = post_image["alpha_image"]
-        return self._tensor_writer(post_image, data, resources, kept_writer)
+        return self._tensor_writer(post_image, data, resources, kept_writer), True
 
     def _tensor_writer(
         self,

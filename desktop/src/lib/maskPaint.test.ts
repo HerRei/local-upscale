@@ -264,6 +264,14 @@ describe('the area of a step', () => {
     expect(samples.every(([x, y]) => paints(inverted([], photo)!, x, y))).toBe(true);
   });
 
+  it('inverting twice strips the synthetic cover stroke instead of stacking cover pairs', () => {
+    const fine: RepairStroke[] = [{ mode: 'paint', size: 20, points: [100, 100, 200, 100] }];
+    const once = inverted(fine, photo)!;
+    const twice = inverted(once, photo)!;
+    expect(twice).toEqual(fine);
+    expect(inverted(inverted([], photo)!, photo)).toEqual([]);
+  });
+
   it('keeps every point inside the photo and to one decimal', () => {
     const flipped = inverted([], { width: 333, height: 1777 })!;
     for (const value of flipped[0].points) expect(Math.round(value * 10) / 10).toBe(value);

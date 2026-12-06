@@ -9,6 +9,9 @@
 pub const PROCESSING_RESOLUTION: u32 = 768;
 const MAX_TILES_PER_AXIS: u32 = 4;
 const MIN_OVERLAP: u32 = 64;
+/// Cap on the long edge when enlarging a narrow strip/banner to `PROCESSING_RESOLUTION`
+/// (`MAX_UPSCALED_LONG_EDGE` in the engine).
+const MAX_UPSCALED_LONG_EDGE: u32 = 8192;
 /// The authors' default, tiles of the short edge (`SHORT_EDGE_TILES` in the engine).
 pub const SHORT_EDGE_TILES: bool = true;
 
@@ -53,8 +56,9 @@ pub fn dereflect_grid_with(width: u32, height: u32, short_edge: bool) -> Option<
     if width < target || height < target {
         // Python's round(), half to even, as the engine computes it.
         let scale = f64::from(target) / f64::from(width.min(height));
-        width = (scale * f64::from(width)).round_ties_even() as u32;
-        height = (scale * f64::from(height)).round_ties_even() as u32;
+        let cap = f64::from(MAX_UPSCALED_LONG_EDGE);
+        width = (scale * f64::from(width)).round_ties_even().min(cap) as u32;
+        height = (scale * f64::from(height)).round_ties_even().min(cap) as u32;
     }
     let low = required_side(width)
         .max(required_side(height))
@@ -178,5 +182,15 @@ mod tests {
         // A small photo is enlarged first: 500 x 300 is worked on at 1280 x 768.
         assert_eq!(tiles_touching(500, 300, (0, 0, 100, 100)), vec![0]);
         assert_eq!(tiles_touching(500, 300, (400, 0, 500, 100)), vec![1]);
+    }
+
+    #[test]
+    fn narrow_banner_images_are_bounded_like_the_engine() {
+        let wide = dereflect_grid(5000, 1).unwrap();
+        assert_eq!((wide.width, wide.height, wide.side), (8192, 768, 768));
+        assert!(wide.tiles.len() <= 16);
+        let tall = dereflect_grid(1, 5000).unwrap();
+        assert_eq!((tall.width, tall.height, tall.side), (768, 8192, 768));
+        assert!(tall.tiles.len() <= 16);
     }
 }

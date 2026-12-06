@@ -14,6 +14,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from localsr.core.output_publish import fit_output_stem
+
 
 class TilesStopped(InterruptedError):
     """A stop that keeps the finished part, after at least one tile was finished.
@@ -96,9 +98,14 @@ def saved_tiles(
 def partial_output_path(requested: str) -> str:
     """`<name>_partial.<ext>` beside the requested output, numbered if that name is taken."""
     path = Path(requested)
-    candidate = path.with_name(f"{path.stem}_partial{path.suffix}")
+    suffix = path.suffix
+    ending = f"_partial{suffix}"
+    stem = fit_output_stem(path.parent, path.stem, ending)
+    candidate = path.with_name(f"{stem}{ending}")
     number = 2
     while os.path.lexists(candidate):
-        candidate = path.with_name(f"{path.stem}_partial-{number}{path.suffix}")
+        ending = f"_partial-{number}{suffix}"
+        stem = fit_output_stem(path.parent, path.stem, ending)
+        candidate = path.with_name(f"{stem}{ending}")
         number += 1
     return str(candidate)

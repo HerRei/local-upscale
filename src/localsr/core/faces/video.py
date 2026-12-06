@@ -63,7 +63,9 @@ class VideoFaceRestorer:
             if factor < 1.0
             else frame
         )
-        tracks = self.tracker.update(small)
+        tracks = self.tracker.update(
+            small, min_face=self.settings.min_eye_distance * 2.0 * factor
+        )
         self.frames += 1
         out = frame.astype(np.float32, copy=True)
         live = [

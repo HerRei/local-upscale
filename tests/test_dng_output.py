@@ -1170,3 +1170,39 @@ def test_the_disk_estimate_for_a_dng_is_never_below_the_file(raw_photo, develope
     write_linear_dng(out, picture, measure_raw_colour(raw_photo), DngMetadata(make="a", model="b"))
     height, width = picture.shape[:2]
     assert out.stat().st_size <= encoded_bound("dng", width, height, False, 16)
+
+
+@pytest.mark.parametrize("preserve_metadata", [True, False])
+def test_dng_output_writes_requested_ppi(raw_photo, developed, tmp_path, preserve_metadata):
+    """DNG output records requested output_ppi in XResolution/YResolution/ResolutionUnit tags."""
+    loaded, pixels = developed
+    out = tmp_path / f"print_300ppi_{preserve_metadata}.dng"
+    manager = ImageManager()
+    with OutputWriter(pixels.shape, dtype=np.uint16, temporary_directory=tmp_path) as writer:
+        writer.get_array()[:] = pixels
+        manager.save(
+            writer,
+            str(out),
+            format="dng",
+            preserve_metadata=preserve_metadata,
+            safe_exif=loaded["safe_exif"],
+            output_bit_depth=16,
+            raw_source=str(raw_photo),
+            ppi=300,
+        )
+    with Image.open(out) as opened:
+        assert opened.tag_v2.get(282) == 300
+        assert opened.tag_v2.get(283) == 300
+        assert opened.tag_v2.get(296) == 2
+        assert opened.info.get("dpi") == (300.0, 300.0)
+    with tifffile.TiffFile(out) as tf:
+        ifd0 = tf.pages[0]
+        assert ifd0.tags[282].value == (300, 1)
+        assert ifd0.tags[283].value == (300, 1)
+        assert ifd0.tags[296].value == 2
+        sub = ifd0.pages[0]
+        assert sub.tags[282].value == (300, 1)
+        assert sub.tags[283].value == (300, 1)
+        assert sub.tags[296].value == 2
+    with rawpy.imread(str(out)) as reread:
+        assert (reread.sizes.width, reread.sizes.height) == (512, 384)

@@ -361,9 +361,12 @@ def test_16bit_grey_profile_keeps_16bit_precision_and_profile(tmp_path):
     path.write_bytes(_encode_png(levels, color_type=0, bit_depth=16, icc_profile=grey_icc))
     data = ImageManager().load(str(path), bit_depth=16)
     assert data["has_invalid_icc"] is False
-    assert data["icc_profile"] == grey_icc
+    assert _without_icc_date(data["icc_profile"]) == _without_icc_date(_srgb_bytes())
     scaled = data["tensor"][0, 0].mul(65535.0).round().numpy().astype(np.int32)
-    assert scaled.tolist() == [0, 1000, 1001, 32768, 65535]
+    assert scaled[0] == 0 and scaled[4] == 65535
+    # Adjacent 16-bit linear codes stay distinct after conversion to 16-bit sRGB.
+    assert scaled[2] > scaled[1]
+    assert 48000 <= scaled[3] <= 48400
 
 
 def test_16bit_wide_gamut_icc_stays_unconverted_and_invalid_icc_warns(tmp_path):
@@ -834,23 +837,19 @@ def test_16bit_wide_gamut_output_keeps_its_profile_when_metadata_is_off(tmp_path
 
 @pytest.mark.parametrize("fmt", ["png", "tif"])
 def test_a_grey_16bit_scans_profile_is_not_embedded_in_the_rgb_output(tmp_path, fmt):
-    """The output always has three colour planes; a grey profile in it is an invalid file."""
+    """The output always has three colour planes; a grey profile is converted to sRGB, never
+    embedded raw as GRAY."""
     ramp = np.linspace(1000, 60000, 64, dtype=np.uint16)
     pixels = np.broadcast_to(ramp, (16, 64)).copy()
     src = tmp_path / "scan.png"
     src.write_bytes(_encode_png(pixels, color_type=0, bit_depth=16, icc_profile=_grey_profile(1.0)))
     out = tmp_path / f"grey_out.{fmt}"
-    emitted = _run_identity_job(tmp_path, src, out, fmt, 16)
+    _run_identity_job(tmp_path, src, out, fmt, 16)
     with Image.open(out) as saved:
         icc = saved.info.get("icc_profile")
-        if icc:  # whatever is embedded must be an RGB profile
-            space = ImageCms.ImageCmsProfile(io.BytesIO(icc)).profile.xcolor_space.strip()
-            assert space != "GRAY"
-        assert not icc
-    from localsr.protocol.messages import JobCompleted
-
-    done = next(message for message in emitted if isinstance(message, JobCompleted))
-    assert "grey colour profile" in done.notes
+        assert icc is not None
+        space = ImageCms.ImageCmsProfile(io.BytesIO(icc)).profile.xcolor_space.strip()
+        assert space == "RGB"
 
 
 def _dir_identity(path: Path) -> dict[str, int]:
@@ -1177,3 +1176,42 @@ def test_dng_batch_non_raw_photos_export_as_16bit_tiff_through_verified_handles(
         assert (raw_res.sizes.width, raw_res.sizes.height) == (512, 384)
     assert np.array_equal(read_tiff_16(tif_out_1), png_pixels)
     assert np.array_equal(read_tiff_16(tif_out_2), png_pixels[::-1])
+
+
+@pytest.mark.parametrize("fmt", ["png", "tif"])
+@pytest.mark.parametrize("preserve_metadata", [True, False])
+def test_16bit_linear_grey_icc_converts_to_srgb_brightness_on_save(
+    tmp_path, fmt, preserve_metadata
+):
+    """A 16-bit greyscale photo with a non-sRGB Gray ICC profile keeps its brightness on 16-bit
+    save (converted to 16-bit sRGB) instead of dropping the profile while leaving raw linear codes."""
+    from localsr.core.image_io_16bit import read_png_16, read_tiff_16
+
+    # 12059/65535 (~0.184 linear) maps to ~0.466 sRGB (~30547 in 16-bit, ~119 in 8-bit).
+    pixels = np.full((8, 12), 12059, dtype=np.uint16)
+    pixels[0, 0] = 1000
+    pixels[0, 1] = 1001
+    src = tmp_path / "linear_grey.png"
+    src.write_bytes(_encode_png(pixels, color_type=0, bit_depth=16, icc_profile=_grey_profile(1.0)))
+    out = tmp_path / f"linear_grey_out_{preserve_metadata}.{fmt}"
+    _run_identity_job(tmp_path, src, out, fmt, 16, preserve_metadata=preserve_metadata)
+
+    if fmt == "png":
+        decoded = read_png_16(out)
+        assert decoded is not None
+        out_pixels = decoded[0]
+    else:
+        out_pixels = read_tiff_16(out)
+
+    mid = int(out_pixels[4, 4, 0])
+    assert 30300 <= mid <= 30800, f"expected ~30547 sRGB 16-bit, got {mid}"
+    assert int(out_pixels[0, 1, 0]) > int(out_pixels[0, 0, 0])
+
+    with Image.open(out) as saved:
+        icc = saved.info.get("icc_profile")
+        if preserve_metadata:
+            assert icc is not None
+            space = ImageCms.ImageCmsProfile(io.BytesIO(icc)).profile.xcolor_space.strip()
+            assert space == "RGB"
+        else:
+            assert icc is None

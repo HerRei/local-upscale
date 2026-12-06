@@ -168,3 +168,66 @@ def test_finished_tiles_follow_a_target_size_that_is_not_a_whole_scale():
     # The model's x4 picture saved at x3.2 (a target size): every box shrinks by 0.8.
     assert saved_tiles([(0, 0, 100, 50)], 4, 3.2) == [[0, 0, 80, 40]]
     assert saved_tiles([(100, 200, 400, 400)], 4, 3) == [[75, 150, 300, 300]]
+
+
+@pytest.mark.parametrize(
+    "stem",
+    [
+        "a" * 251,
+        "ü" * 125 + "x",  # 251 UTF-8 bytes across multi-byte characters
+    ],
+)
+def test_partial_output_path_fits_long_and_multibyte_filenames(tmp_path, stem):
+    from pathlib import Path
+
+    from localsr.core.output_publish import owned_temporary, publish_output
+
+    requested = tmp_path / f"{stem}.png"
+    first = Path(partial_output_path(str(requested)))
+    assert first.suffix == ".png"
+    assert first.stem.endswith("_partial")
+    assert len(first.name.encode("utf-8")) <= 255
+    tmp = owned_temporary(tmp_path, "image")
+    tmp.write_bytes(b"first")
+    publish_output(tmp, first)
+    assert first.is_file()
+
+    second = Path(partial_output_path(str(requested)))
+    assert second.suffix == ".png"
+    assert second.stem.endswith("_partial-2")
+    assert len(second.name.encode("utf-8")) <= 255
+    tmp2 = owned_temporary(tmp_path, "image")
+    tmp2.write_bytes(b"second")
+    publish_output(tmp2, second)
+    assert second.is_file()
+
+
+@pytest.mark.parametrize(
+    "stem",
+    [
+        "v" * 251,
+        "é" * 125 + "z",  # 251 UTF-8 bytes
+    ],
+)
+def test_partial_video_destination_fits_long_and_multibyte_filenames(tmp_path, stem):
+    from localsr.core.output_publish import owned_temporary, publish_output
+    from localsr.core.video_io import partial_destination
+
+    requested = tmp_path / f"{stem}.mp4"
+    first = partial_destination(requested, 12.0)
+    assert first.suffix == ".mp4"
+    assert first.stem.endswith("_partial_0m12s")
+    assert len(first.name.encode("utf-8")) <= 255
+    tmp = owned_temporary(tmp_path, "video")
+    tmp.write_bytes(b"first")
+    publish_output(tmp, first)
+    assert first.is_file()
+
+    second = partial_destination(requested, 12.0)
+    assert second.suffix == ".mp4"
+    assert second.stem.endswith("_partial_0m12s-2")
+    assert len(second.name.encode("utf-8")) <= 255
+    tmp2 = owned_temporary(tmp_path, "video")
+    tmp2.write_bytes(b"second")
+    publish_output(tmp2, second)
+    assert second.is_file()

@@ -1295,6 +1295,53 @@ def output_name_limit(directory: str | os.PathLike) -> int:
         return DEFAULT_NAME_LIMIT
 
 
+def fit_stem_bytes(stem: str, limit: int) -> str:
+    """``stem`` cut to at most ``limit`` UTF-8 bytes, without splitting a character."""
+    if limit <= 0:
+        return ""
+    encoded = stem.encode("utf-8")
+    if len(encoded) <= limit:
+        return stem
+    end = limit
+    while end > 0 and (encoded[end] & 0xC0) == 0x80:
+        end -= 1
+    return encoded[:end].decode("utf-8")
+
+
+def _fit_stem_utf16_units(stem: str, limit: int) -> str:
+    """``stem`` cut to at most ``limit`` UTF-16 code units, without splitting a character."""
+    if limit <= 0:
+        return ""
+    units = 0
+    for index, ch in enumerate(stem):
+        units += 2 if ord(ch) > 0xFFFF else 1
+        if units > limit:
+            return stem[:index]
+    return stem
+
+
+def fit_output_stem(directory: str | os.PathLike, stem: str, ending: str) -> str:
+    """Shorten ``stem`` so ``f"{stem}{ending}"`` fits the filesystem name (and Windows path) limit.
+
+    Counts UTF-8 bytes so the result fits ext4, APFS, NTFS and exFAT alike (a UTF-8 byte count
+    never undercounts UTF-16 code units).
+    """
+    byte_limit = min(DEFAULT_NAME_LIMIT, output_name_limit(directory))
+    trimmed = fit_stem_bytes(stem, max(0, byte_limit - len(ending.encode("utf-8"))))
+    if sys.platform == "win32":
+        folder_text = os.path.abspath(directory)
+        if not folder_text.startswith("\\\\?\\"):
+            folder = str(PureWindowsPath(folder_text)).rstrip("\\")
+            room = (
+                windows_path_limit()
+                - 1
+                - (len(folder.encode("utf-16-le")) // 2 + 1)
+                - (len(ending.encode("utf-16-le")) // 2)
+            )
+            trimmed = _fit_stem_utf16_units(trimmed, max(0, room))
+    return trimmed
+
+
 # Windows counts the whole path, with its terminating NUL, against this unless long paths work.
 WINDOWS_PATH_LIMIT = 260
 WINDOWS_LONG_PATH_LIMIT = 32767
