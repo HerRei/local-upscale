@@ -534,12 +534,22 @@ def _run_video_job(
         config = replace(config, video_codec="av1", automatic_codec=False)
     from .media_bridge import validate_export
 
+    export_fps = (
+        interpolation.output_fps(fps)
+        if interpolation is not None and not config.slow_motion
+        else fps
+    )
+    export_frames = (
+        interpolation.expected_frames(total_frames, fps)
+        if interpolation is not None and not before_upscale
+        else total_frames
+    )
     validate_export(
         config.external_ffmpeg,
         config.video_codec,
         config.container,
         size=(output_width, output_height),
-        fps=float(fps),
+        fps=float(export_fps),
         video_bit_depth=config.video_bit_depth,
     )
     require_video_room(
@@ -550,7 +560,7 @@ def _run_video_job(
         },
         output_width,
         output_height,
-        total_frames,
+        export_frames,
         master=config.video_codec in EXTERNAL_OUTPUT_CODECS or config.video_codec == "prores_hq",
     )
 

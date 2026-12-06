@@ -3326,6 +3326,96 @@ fn engine_crash_writes_a_redacted_report_but_cancel_and_device_loss_do_not() {
 }
 
 #[test]
+fn engine_exit_report_keeps_bounded_stderr_tail_and_short_last_error() {
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
+    let directory = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap();
+    crate::commands::test_crash_switch(&state, true).unwrap();
+    lock(&state.runtime).unwrap().active_job_id = "job-1".into();
+
+    #[cfg(unix)]
+    let crash_status = ExitStatus::from_raw(6); // SIGABRT
+    #[cfg(windows)]
+    let crash_status = ExitStatus::from_raw(1);
+
+    let mut lines: Vec<String> = (1..=50)
+        .map(|i| format!("frame {i}: working on /Users/alice/Pictures/holiday.jpg"))
+        .collect();
+    lines.push("Traceback (most recent call last):".into());
+    lines.push("  File \"/Users/alice/app/torch/overrides.py\", line 123, in handle".into());
+    lines.push("    _check_overload_body(func)".into());
+    lines.push("Fatal Python error: Aborted".into());
+    let stderr_dump = lines.join("\n");
+
+    record_engine_exit_report(&state, &Ok(crash_status), false, &stderr_dump);
+    let reports = crate::crash_reports::list(&state.paths);
+    assert_eq!(reports.len(), 1);
+    let report = &reports[0].report;
+
+    // User-facing message and last_error stay short (single line).
+    assert_eq!(report.message, "The inference engine ended unexpectedly");
+    assert_eq!(
+        report.last_error.as_deref(),
+        Some("Fatal Python error: Aborted")
+    );
+
+    // Crash report includes a bounded, redacted tail with the newest lines (not the oldest).
+    let serialized = serde_json::to_value(report).unwrap();
+    let tail = serialized
+        .get("stderr_tail")
+        .and_then(|v| v.as_str())
+        .expect("crash report should contain stderr_tail");
+    let tail_lines: Vec<&str> = tail.lines().collect();
+    assert!(tail_lines.len() <= 40, "tail had {} lines", tail_lines.len());
+    assert!(tail.len() <= 8 * 1024, "tail had {} bytes", tail.len());
+    assert!(tail.contains("Traceback (most recent call last):"), "{tail}");
+    assert!(tail.contains("_check_overload_body(func)"), "{tail}");
+    assert!(tail.contains("Fatal Python error: Aborted"), "{tail}");
+    assert!(!tail.contains("frame 1:"), "oldest lines must be evicted");
+    assert!(!tail.contains("alice"), "paths in stderr_tail must be redacted");
+    assert!(!tail.contains("holiday"), "media names in stderr_tail must be redacted");
+    assert!(tail.contains("~/<path>"), "{tail}");
+}
+
+#[test]
+fn drain_engine_stderr_keeps_bounded_tail_under_flood_and_long_lines() {
+    use std::io::Cursor;
+
+    let mut input = String::new();
+    for i in 1..=100 {
+        input.push_str(&format!("noise-{i:03} {}\n", "x".repeat(300)));
+    }
+    // An oversized (>64 KiB) line triggers Frame::TooLong and must not block or exceed bounds.
+    input.push_str(&"L".repeat(MAX_ENGINE_STDERR_LINE_BYTES + 2048));
+    input.push('\n');
+    input.push_str("\n   \n");
+    input.push_str("Traceback (most recent call last):\n");
+    input.push_str("  File \"worker.py\", line 10, in run\n");
+    input.push_str("    _check_overload_body(func)\n");
+    input.push_str("Fatal Python error: Aborted\n");
+
+    let tail = std::sync::Mutex::new(StderrTail::default());
+    drain_engine_stderr(Cursor::new(input.as_bytes()), &tail);
+
+    let guard = tail.lock().unwrap();
+    let text = guard.text();
+    let kept_lines: Vec<&str> = text.lines().collect();
+    assert!(kept_lines.len() <= MAX_STDERR_TAIL_LINES);
+    assert!(text.len() <= MAX_STDERR_TAIL_BYTES);
+    assert_eq!(guard.bytes, text.len());
+    assert!(kept_lines.iter().all(|l| l.chars().count() <= MAX_STDERR_TAIL_LINE_CHARS));
+    assert_eq!(guard.last_line(), Some("Fatal Python error: Aborted"));
+    assert!(text.contains("Traceback (most recent call last):"));
+    assert!(text.contains("_check_overload_body(func)"));
+    assert!(!text.contains("noise-001"));
+}
+
+#[test]
 fn partial_video_output_must_match_requested_name_and_directory() {
     let requested = Path::new("/output/video.mp4");
     assert!(partial_output(
