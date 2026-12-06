@@ -77,7 +77,7 @@ def test_rejects_bots_bad_input_and_uncounted_requests(tmp_path):
     assert daily(store) == {}
 
 
-def test_downloads_and_update_checks_deduplicate_per_day(tmp_path):
+def test_downloads_deduplicate_per_day_and_update_checks_count_each_request(tmp_path):
     store = stats.Store(tmp_path / "s.db")
     dmg = "/releases/v0.1.1-beta/LocalSR-v0.1.1-beta-macOS-arm64.dmg"
     store.record(entry(dmg, 200), NOW)
@@ -89,9 +89,22 @@ def test_downloads_and_update_checks_deduplicate_per_day(tmp_path):
     rows = store.db.execute("SELECT day, kind, uniques, requests FROM daily ORDER BY day, kind")
     assert rows.fetchall() == [
         ("2026-09-15", "download", 1, 2),
-        ("2026-09-15", "install", 1, 2),
-        ("2026-09-15", "update_check", 1, 2),
+        ("2026-09-15", "install", 2, 2),
+        ("2026-09-15", "update_check", 2, 2),
         ("2026-09-16", "download", 1, 1),
+    ]
+
+
+def test_update_check_leaves_no_hash_or_salt(tmp_path):
+    store = stats.Store(tmp_path / "s.db")
+    ping = "/ping/update-check?v=0.7.0-beta&t=darwin-aarch64-mps-native&c=beta"
+    assert store.record(entry(ping, agent="LocalSR/0.7.0-beta"), NOW)
+    assert store.db.execute("SELECT COUNT(*) FROM seen").fetchone() == (0,)
+    assert store.db.execute("SELECT COUNT(*) FROM salts").fetchone() == (0,)
+    rows = store.db.execute("SELECT kind, key, uniques, requests FROM daily ORDER BY kind")
+    assert rows.fetchall() == [
+        ("install", "", 1, 1),
+        ("update_check", "0.7.0-beta darwin-aarch64-mps-native beta", 1, 1),
     ]
 
 

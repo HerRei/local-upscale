@@ -4,6 +4,8 @@
 Caddy streams its JSON access log to `serve` over loopback TCP. Nothing but
 daily totals is kept: repeat requests are recognised with a salted hash whose
 salt and hashes are deleted after two days, and IP addresses never reach disk.
+The app's update-check count is anonymous: each request is added to the day's
+totals without any hash (the app sends it at most once a day since 0.7.0).
 Installers served by GitHub Releases are counted by `github`, which adds the
 growth of GitHub's public per-file download totals to the same daily table.
 """
@@ -62,6 +64,8 @@ MAX_LINE = 65536
 # sends the request, and daily totals are kept forever. Past this many distinct keys per kind
 # and day, new keys are counted under one shared key instead of adding rows.
 MAX_KEYS_PER_DAY = 500
+# Kinds counted per request, without a hash: nothing links one request to another.
+ANONYMOUS = frozenset({"install", "update_check"})
 VISITOR_CHOSEN = ("view", "referrer", "update_check", "event", "campaign")
 OVERFLOW_KEY = "(other)"
 GITHUB_REPOSITORY = "HerRei/local-upscale"
@@ -193,12 +197,13 @@ class Store:
                     self.db.execute("COMMIT")
                     self.pruned_for = today
                     return False
-                visitor = hashlib.sha256(
+                anonymous = all(kind in ANONYMOUS for kind, _ in counts)
+                visitor = None if anonymous else hashlib.sha256(
                     self._salt(day) + ip.encode() + b"\0" + agent.encode()
                 ).hexdigest()[:32]
                 for kind, key in counts:
                     key = self._bounded(day, kind, key)
-                    new = self.db.execute(
+                    new = 1 if visitor is None else self.db.execute(
                         "INSERT OR IGNORE INTO seen VALUES (?, ?, ?, ?)",
                         (day, kind, key, visitor),
                     ).rowcount
