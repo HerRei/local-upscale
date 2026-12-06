@@ -48,7 +48,7 @@
           >{!checkAtLaunch
             ? `LocalSR does not check for updates at launch; Check for Updates in the ${updatesMenu} menu still does.`
             : anonymousUpdateCount
-              ? `At launch LocalSR checks for updates and sends an anonymous count: app version, platform and channel, with no files, names or identifiers. You can turn either off in the ${updatesMenu} menu.`
+              ? `At launch LocalSR checks for updates and sends an anonymous count: app version, platform and channel, at most once a day, with no files, names or identifiers. You can turn either off in the ${updatesMenu} menu.`
               : 'At launch LocalSR checks for updates; the anonymous update-check count is off.'}</span
         >
       {/if}
