@@ -45,7 +45,7 @@ own terms; this file is a distribution notice, not a replacement for their licen
   third-party notices. The DirectML build uses ONNX 1.22.0, ONNX Runtime DirectML 1.24.4 and
   Torch 2.13.0 CPU for loading and conversion; `ml_dtypes` is Apache-2.0. The provider DLLs
   keep their shipped terms, and the license and notice files are included in the frozen worker.
-- **Intel GPUs through OpenVINO** (Windows DirectML and Linux CPU editions) —
+- **Intel GPUs and NPUs through OpenVINO** (every Windows and Linux edition) —
   `onnxruntime-ep-openvino` 1.8.1 is MIT and carries its own OpenVINO runtime (Apache-2.0),
   oneTBB (Apache-2.0) and hwloc 2.9.3 (BSD-3-Clause, reproduced below). Its
   `third-party-programs.txt`, listing ONNX Runtime and nlohmann/json (MIT) and OpenVINO, ONNX,

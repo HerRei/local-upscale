@@ -119,14 +119,12 @@ def test_backend_locks_have_the_named_torch_flavor_and_native_dependencies():
             # DirectML's. The OpenVINO plugin registers into the DirectML build.
             assert "\nonnxruntime==" not in lock
             assert "onnxruntime-ep-openvino==1.8.1" in lock
-        if target["id"] == "linux-x86_64-cpu":
-            # ONNX Runtime lists Intel NPUs on Linux only from 1.28 on (/sys/class/accel).
+        if target["backend"] != "DirectML":
+            # Every other edition, the GPU ones included, reaches Intel NPUs. ONNX Runtime
+            # lists them on Linux only from 1.28 on (/sys/class/accel).
             assert "onnxruntime==1.31.1" in lock
             assert "onnxruntime-ep-openvino==1.8.1" in lock
             assert "onnxruntime-directml" not in lock
-        elif target["backend"] != "DirectML":
-            # The GPU editions keep their own runtimes and size.
-            assert "onnxruntime-ep-openvino" not in lock
         if target["id"] == "linux-x86_64-cuda":
             assert "nvidia-cublas==" in lock
             assert "nvidia-cuda-runtime==13." in lock
