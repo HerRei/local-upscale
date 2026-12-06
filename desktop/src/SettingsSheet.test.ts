@@ -867,5 +867,29 @@ describe('SettingsSheet', () => {
         (screen.getByRole('switch', { name: 'Suggestions' }) as HTMLInputElement).checked,
       ).toBe(true);
     });
+
+    it('gives Labs switches explicit aria-label names and requests focusVisible on tab navigation', async () => {
+      const user = userEvent.setup();
+      const focusSpy = vi.spyOn(HTMLElement.prototype, 'focus');
+      try {
+        renderSheet({ section: 'labs', suggestionsAvailable: true });
+        const activeTab = screen.getByRole('tab', { name: 'Labs' });
+        expect(focusSpy).toHaveBeenCalledWith({ focusVisible: true });
+        expect(document.activeElement).toBe(activeTab);
+
+        const suggestionsSwitch = document.getElementById('settings-suggestions') as HTMLInputElement;
+        const autoOpenSwitch = document.getElementById(
+          'settings-auto-recipe-open',
+        ) as HTMLInputElement;
+        expect(suggestionsSwitch.getAttribute('aria-label')).toBe('Suggestions');
+        expect(autoOpenSwitch.getAttribute('aria-label')).toBe('Run Suggest automatically on open');
+
+        focusSpy.mockClear();
+        await user.keyboard('{ArrowUp}');
+        expect(focusSpy).toHaveBeenCalledWith({ focusVisible: true });
+      } finally {
+        focusSpy.mockRestore();
+      }
+    });
   });
 });

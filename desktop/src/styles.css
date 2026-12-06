@@ -2869,6 +2869,7 @@ select:focus-visible {
   color: var(--tertiary);
 }
 .fix-value-text {
+  position: relative;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2974,6 +2975,8 @@ select {
     calc(100% - 10px) 50%;
   background-size: 5px 5px;
   background-repeat: no-repeat;
+  overflow: hidden;
+  white-space: nowrap;
   text-overflow: ellipsis;
 }
 .model-description {
@@ -3576,7 +3579,7 @@ select {
   width: 100%;
   min-width: 0;
   height: 26px;
-  padding: 0 7px;
+  padding: 0 24px 0 7px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--raised);
@@ -6729,6 +6732,10 @@ label.setting-label {
   background: var(--accent-fill);
   color: var(--text);
 }
+.settings-rail .rail-item:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
 .settings-rail .rail-item[aria-selected='true']::before {
   content: '';
   position: absolute;
@@ -6879,6 +6886,9 @@ label.setting-label {
   .zoom-hud button.active {
     outline: 2px solid Highlight;
     outline-offset: -2px;
+  }
+  :is(.rail-item.active, .setup-theme-tile.active, .seg-inline button.active):focus-visible {
+    outline-offset: 2px;
   }
   .switch {
     forced-color-adjust: none;

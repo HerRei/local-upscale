@@ -177,8 +177,8 @@
     const nextIndex = tabFromKey(event.key, index, sections.length, 'vertical');
     if (nextIndex === null) return;
     event.preventDefault();
+    tabButtons[nextIndex]?.focus({ focusVisible: true } as FocusOptions);
     await selectSection(sections[nextIndex].id);
-    tabButtons[nextIndex]?.focus();
   }
 
   async function refresh(): Promise<void> {
@@ -1217,6 +1217,7 @@
               class="switch"
               type="checkbox"
               role="switch"
+              aria-label="Suggestions"
               aria-describedby="settings-suggestions-desc"
               checked={settings.suggestions ?? false}
               on:change={(event) => setPreference('suggestions', event.currentTarget.checked)}
@@ -1239,6 +1240,7 @@
               class="switch"
               type="checkbox"
               role="switch"
+              aria-label="Run Suggest automatically on open"
               aria-describedby="settings-auto-recipe-open-desc"
               disabled={!settings.suggestions}
               checked={Boolean(settings.suggestions && settings.auto_recipe_on_open)}

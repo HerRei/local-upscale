@@ -101,4 +101,18 @@ describe('modal dialog action', () => {
     expect(before).not.toHaveBeenCalled();
     expect(after).toHaveBeenCalledTimes(1);
   });
+
+  it('requests focusVisible when focusing data-autofocus and when cycling with Tab', () => {
+    const focusSpy = vi.spyOn(HTMLElement.prototype, 'focus');
+    try {
+      const { action } = dialog('<button data-autofocus>Tab 1</button><button>Tab 2</button>');
+      expect(focusSpy).toHaveBeenLastCalledWith({ focusVisible: true });
+      focusSpy.mockClear();
+      press('Tab');
+      expect(focusSpy).toHaveBeenLastCalledWith({ focusVisible: true });
+      action.destroy();
+    } finally {
+      focusSpy.mockRestore();
+    }
+  });
 });

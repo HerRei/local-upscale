@@ -213,6 +213,7 @@ describe('showing a result and picking it for Compare', () => {
     render(OutputsList, { ...options, picks });
     const box = screen.getByRole('checkbox', { name: 'two, Lake.jpg' }) as HTMLButtonElement;
     expect(box.disabled).toBe(true);
+    expect(box.title).toBe('Compare holds 4 at most. Unpick one first.');
     await fireEvent.click(screen.getByRole('button', { name: 'Show two, Lake.jpg' }));
     expect(options.showResult).toHaveBeenCalledWith(output('two'));
   });

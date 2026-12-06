@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { menuRows, recipePlanLine } from './lib/recipeList';
+  import { fitsMediaKind, menuRows, recipePlanLine } from './lib/recipeList';
   import type { AppSnapshot, MediaItem, Recipe } from './lib/types';
   import type { Workflow } from './lib/workflows';
 
@@ -32,6 +32,9 @@
   let saveButton: HTMLButtonElement | undefined;
 
   $: atLimit = recipes.length >= 100;
+  $: updateFits = updatableRecipe
+    ? fitsMediaKind(updatableRecipe.task === 'video', selectedMediaKind)
+    : true;
   $: rows = menuRows(recipes, {
     pins,
     recent,
@@ -178,7 +181,12 @@
     <button
       class="link-button recipes-update"
       type="button"
-      disabled={!canSave}
+      disabled={!canSave || !updateFits}
+      title={!updateFits
+        ? updatableRecipe.task === 'video'
+          ? 'Select a video first.'
+          : 'Select a photo first.'
+        : (!canSave && saveHint) || undefined}
       on:click={() => {
         void updateRecipe();
         onClose();

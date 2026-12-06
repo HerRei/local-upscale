@@ -106,7 +106,14 @@
     ]
       .filter(Boolean)
       .join('\n');
-  const pickTip = (n: number) => (n > 0 ? `Picked for Compare, slot ${n}` : 'Pick for Compare');
+  const pickTip = (n: number, count: number, unavailable: boolean) =>
+    n > 0
+      ? `Picked for Compare, slot ${n}`
+      : unavailable
+        ? 'File missing'
+        : count >= MAX_SLOTS
+          ? 'Compare holds 4 at most. Unpick one first.'
+          : 'Pick for Compare';
   $: media = groups.map((group) => group.media);
   $: kindBlock = (pick: ComparePick) => pickKindBlock(picks, pick, media);
   /** Space on a focused row picks it; Enter and a click show it. */
@@ -194,7 +201,8 @@
               role="checkbox"
               aria-checked={n > 0}
               aria-label={`${entry.result?.model_label ?? 'Original'}, ${group.media.name}`}
-              title={kindBlock(entry.pick) || pickTip(n)}
+              title={kindBlock(entry.pick) ||
+                pickTip(n, picks.length, entry.result?.available === false)}
               disabled={Boolean(kindBlock(entry.pick)) ||
                 (!n && (picks.length >= MAX_SLOTS || entry.result?.available === false))}
               on:click={() => togglePick(entry.pick)}

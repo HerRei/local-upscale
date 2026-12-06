@@ -72,7 +72,7 @@ type CatalogSubset = Pick<AppSnapshot['catalog'], 'models'> &
     >
   >;
 
-function fitsMediaKind(isVideo: boolean, mediaKind?: MediaKind): boolean {
+export function fitsMediaKind(isVideo: boolean, mediaKind?: MediaKind): boolean {
   if (!mediaKind || mediaKind === 'unknown') return true;
   return isVideo === (mediaKind === 'video');
 }

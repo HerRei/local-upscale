@@ -819,9 +819,23 @@ fn insert_verified_request_media(
         ));
     }
     if lock(&state.database)?.has_inflight_jobs()? {
-        return Err(AppError::Validation(
-            "wait for the current queue to finish or cancel it before changing media".into(),
-        ));
+        let database = lock(&state.database)?;
+        let mut seen = HashSet::new();
+        let mut ids = Vec::with_capacity(verified.len());
+        for (canonical_path, _) in &verified {
+            if !seen.insert(canonical_path.clone()) {
+                continue;
+            }
+            let encoded = canonical_path.to_string_lossy();
+            let Some(existing) = database.get_media_by_path(&encoded)? else {
+                return Err(AppError::Validation(
+                    "wait for the current queue to finish or cancel it before changing media"
+                        .into(),
+                ));
+            };
+            ids.push(existing.id);
+        }
+        return Ok((Vec::new(), ids));
     }
     let mut seen = HashSet::new();
     let mut to_probe = Vec::new();
@@ -886,16 +900,31 @@ fn add_media_with_ids(
             "too many media files were selected".into(),
         ));
     }
-    if lock(&state.database)?.has_inflight_jobs()? {
-        return Err(AppError::Validation(
-            "wait for the current queue to finish or cancel it before changing media".into(),
-        ));
-    }
     let normalized = if request {
         normalize_request_paths_checked(paths, &state.grants)?
     } else {
         normalize_media_paths_checked(paths, &state.grants)?
     };
+    if lock(&state.database)?.has_inflight_jobs()? {
+        if replace {
+            return Err(AppError::Validation(
+                "wait for the current queue to finish or cancel it before changing media".into(),
+            ));
+        }
+        let database = lock(&state.database)?;
+        let mut ids = Vec::with_capacity(normalized.len());
+        for (path, _) in &normalized {
+            let encoded = path.to_string_lossy();
+            let Some(existing) = database.get_media_by_path(&encoded)? else {
+                return Err(AppError::Validation(
+                    "wait for the current queue to finish or cancel it before changing media"
+                        .into(),
+                ));
+            };
+            ids.push(existing.id);
+        }
+        return Ok((Vec::new(), ids));
+    }
     if replace {
         clear_all_media_and_previews(state)?;
     }
