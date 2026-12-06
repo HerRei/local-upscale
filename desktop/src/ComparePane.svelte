@@ -1185,7 +1185,12 @@
         >{/if}
     </div>
   </div>
-  <div class="compare-slots" role="list" aria-label="Compared items">
+  <div
+    class="compare-slots"
+    class:two-up={items.length === 2 && !(block && layout === 'slider')}
+    role="list"
+    aria-label="Compared items"
+  >
     {#each items as item, index (item.key)}
       <span
         class="compare-slot"
@@ -1233,7 +1238,7 @@
         >
       </span>
       {#if index === 0 && items.length > 1}<button
-          class="slot-remove"
+          class="slot-remove compare-swap"
           aria-label="Swap slots 1 and 2"
           title="Swap slots 1 and 2"
           on:click={() => swapItems(0, 1)}>⇄</button
@@ -1672,6 +1677,7 @@
      not fit is cut, and the full list opens above the strip. */
   .compare-details {
     display: grid;
+    min-height: 78px;
     border-top: 1px solid var(--hairline-faint);
     background: var(--header-bg);
     font-size: calc(11px * var(--ui-scale));
@@ -1817,6 +1823,25 @@
     background: var(--header-bg);
     font-size: calc(12px * var(--ui-scale));
   }
+  .compare-slots.two-up {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0;
+    padding: 5px 0;
+  }
+  .compare-slots.two-up .compare-slot {
+    justify-self: start;
+    margin-left: 16px;
+    min-width: 0;
+    max-width: calc(100% - 44px);
+  }
+  .compare-slots.two-up .compare-swap {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    margin: -10px 0 0 -10px;
+  }
   .compare-slot {
     display: inline-flex;
     align-items: center;
@@ -1834,6 +1859,7 @@
     background: var(--tertiary);
   }
   .slot-label {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1846,6 +1872,7 @@
     white-space: nowrap;
   }
   .slot-remove {
+    flex: none;
     width: 20px;
     height: 20px;
     padding: 0;

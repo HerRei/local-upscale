@@ -2492,7 +2492,9 @@
   }
   .upscale-model-row {
     grid-template-columns: 76px minmax(0, 1fr) auto;
-    margin-top: 4px;
+    margin-top: 8px;
+    padding: 0;
+    gap: 0;
   }
   .upscale-model-row .link-button {
     padding-block: 5px;
@@ -2503,18 +2505,21 @@
     display: flex;
     align-items: center;
     gap: 6px;
+    min-height: 34px;
+    padding: 0 6px 0 11px;
+  }
+  .upscale-model-row .plan-end {
+    min-height: 34px;
+  }
+  .upscale-model-row .plan-note {
+    margin: -6px 0 0;
+    padding-left: 11px;
   }
   .upscale-model-name-text {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  :global(.foot-advanced) {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 8px;
   }
   .foot-advanced-key {
     color: var(--secondary);

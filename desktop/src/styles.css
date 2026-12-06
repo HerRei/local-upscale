@@ -1068,15 +1068,23 @@ select:focus-visible {
   .mac .media-pane .pane-heading {
     flex: none;
     display: grid;
-    grid-template-rows: 52px auto;
+    grid-template-rows: 52px minmax(37px, auto);
     justify-content: stretch;
     align-items: center;
-    padding-block: 0 4px;
+    padding-block: 0;
   }
   .mac .media-pane .pane-heading::before {
     content: '';
     grid-area: 1 / 1;
     align-self: stretch;
+    margin-inline: -8px -16px;
+    border-bottom: 1px solid var(--hairline-faint);
+    pointer-events: none;
+  }
+  .mac .media-pane .pane-heading::after {
+    content: '';
+    grid-area: 2 / 1;
+    align-self: end;
     margin-inline: -8px -16px;
     border-bottom: 1px solid var(--hairline-faint);
     pointer-events: none;
@@ -1088,8 +1096,11 @@ select:focus-visible {
   .mac .media-pane .pane-heading .pane-tabs {
     grid-area: 2 / 1;
     justify-self: start;
-    margin-top: 8px;
+    margin: 0 0 1px;
   }
+}
+.media-pane .pane-heading .add-media {
+  margin-right: -9px;
 }
 .installed-row {
   grid-template-columns: minmax(0, 1fr) 96px auto;
@@ -1229,8 +1240,8 @@ select:focus-visible {
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 16px 12px;
+  gap: 4px;
+  padding: 9px 16px 8px;
   border-top: 1px solid var(--divider);
   background: var(--panel);
 }
@@ -1267,12 +1278,18 @@ select:focus-visible {
 }
 .foot-trigger {
   width: 100%;
-  min-height: 24px;
-  padding: 2px 0;
+  min-height: 28px;
+  padding: 0;
   border: 0;
   border-radius: var(--radius);
   background: transparent;
   text-align: left;
+}
+.foot-line.foot-trigger {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 12px;
+  column-gap: 4px;
+  align-items: center;
 }
 .foot-trigger:hover {
   background: var(--hover);
@@ -1301,23 +1318,16 @@ select:focus-visible {
 .foot-plan-step.skipped {
   text-decoration: line-through;
 }
-.foot-output {
-  display: grid;
-  grid-template-columns: 76px minmax(0, 1fr) auto;
-  gap: 0;
-}
 .foot-output-key {
-  padding-right: 6px;
   color: var(--secondary);
+  white-space: nowrap;
 }
 .foot-output-value {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.foot-output .pop-chevron {
-  margin-left: 8px;
+  text-align: right;
 }
 .foot-cost {
   position: relative;
@@ -1586,10 +1596,13 @@ select:focus-visible {
   opacity: 0.4;
 }
 .media-actions {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
-  padding: 8px 16px;
+  padding: 0 16px 8px;
+}
+.media-actions .button {
+  min-height: 28px;
 }
 
 .preview-pane {
@@ -2467,6 +2480,7 @@ select:focus-visible {
 }
 .size-switch > .pop-anchor {
   display: flex;
+  min-width: 0;
 }
 .size-switch > .pop-anchor > button {
   flex: 1;
@@ -2595,12 +2609,16 @@ select:focus-visible {
   grid-template-columns: 76px minmax(0, 1fr);
   align-items: center;
 }
+.control-section > .panel-row + .panel-row {
+  margin-top: 8px;
+}
 .model-section .panel-row {
   grid-template-columns: 74px minmax(0, 1fr);
 }
 .panel-key {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   min-width: 0;
   padding-right: 6px;
 }
@@ -2608,7 +2626,7 @@ select:focus-visible {
   color: var(--secondary);
   font-size: calc(12px * var(--ui-scale));
 }
-.panel-row .seg-inline button {
+.panel-row .seg-inline:not(.size-switch) button {
   padding: 0 8px;
   white-space: nowrap;
 }
@@ -2618,7 +2636,7 @@ select:focus-visible {
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 .panel-head-title {
   color: var(--secondary);
@@ -2638,7 +2656,7 @@ select:focus-visible {
 }
 .fix-head {
   position: relative;
-  margin-bottom: 4px;
+  margin-bottom: 8px;
 }
 .fix-list {
   display: flex;
@@ -2781,6 +2799,17 @@ select:focus-visible {
   color: var(--secondary);
   font-size: calc(12px * var(--ui-scale));
   font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.fix-value:not(:has(.pop-chevron)) {
+  padding-right: 20px;
+}
+.fix-row:has(.help-tip) .fix-value {
+  margin-right: 0;
+  padding: 2px 0;
+}
+.fix-row:has(.help-tip) .fix-value:not(:has(.pop-chevron)) {
+  padding-right: 16px;
 }
 .fix-value:hover:not(:disabled) {
   background: var(--hover);
@@ -2852,7 +2881,7 @@ select:focus-visible {
   margin-top: 2px;
 }
 .finish-head {
-  margin-top: 8px;
+  margin-top: 0;
 }
 .finish-head .finish-more {
   align-self: center;
@@ -3481,8 +3510,12 @@ select {
   white-space: nowrap;
 }
 .fix-row .help-tip {
-  margin-left: -2px;
+  order: 9;
+  margin-left: 0;
   flex: none;
+}
+.fix-row:not(:has(.fix-value)) .help-tip {
+  margin-left: auto;
 }
 .tray-key {
   color: var(--secondary);
@@ -3623,7 +3656,7 @@ select {
   display: flex;
   align-items: center;
   gap: 16px;
-  padding: 0 14px;
+  padding: 0 16px;
   border-top: 1px solid var(--divider);
   background: var(--chrome);
 }
@@ -3687,6 +3720,14 @@ select {
   display: flex;
   flex: none;
   gap: 6px;
+}
+@media (min-width: 1280px) {
+  .status-actions:not(:empty) {
+    min-width: 307px;
+  }
+  .status-actions .button.primary {
+    flex: 1 0 auto;
+  }
 }
 /* The buttons keep their size; the status text gives way first. */
 .status-actions .button {
@@ -4405,7 +4446,7 @@ select {
   justify-content: flex-end;
   align-items: center;
   gap: 8px;
-  padding: 0 14px max(14px, var(--notice-room, 0px));
+  padding: 0 16px max(14px, var(--notice-room, 0px));
 }
 /* In the video bar, zoom sits beside the always-visible transport: fading it
    on pointer-out left the bar cut short with an empty gap. */
@@ -4806,13 +4847,13 @@ select {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 2px;
-  padding: 3px;
+  padding: 2px;
   border: 1px solid var(--hairline);
   border-radius: var(--radius);
   background: var(--recess);
 }
 .seg-inline button {
-  min-height: 30px;
+  min-height: 28px;
   border: 0;
   border-radius: var(--radius);
   background: transparent;
@@ -7546,6 +7587,7 @@ label.setting-label {
   height: 28px;
   min-height: 28px;
   padding: 0;
+  margin-right: -7px;
   color: var(--secondary);
   background: transparent;
   border-color: transparent;
@@ -7557,6 +7599,7 @@ label.setting-label {
 }
 .toolbar-settings-btn {
   margin-left: auto;
+  margin-right: -3px;
 }
 
 /* Categorized Edit prompt examples inside Prompts popover */
