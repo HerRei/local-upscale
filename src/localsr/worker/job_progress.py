@@ -9,6 +9,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from localsr.core.eta import RemainingTime
 from localsr.core.hardware import get_memory_snapshot
 from localsr.core.live_preview import LatestPreviewEncoder
@@ -37,6 +39,26 @@ FIXED_PASS_PIXELS = {"DDColor": 512 * 512, "BiRefNet": 1024 * 1024}
 # A stage that took less than this did nothing (a step set to strength 0, say), so it says
 # nothing about its speed.
 MIN_LEARNED_SECONDS = 0.05
+
+
+def region_pixels(values: Any, *, channels_last: bool = False) -> np.ndarray:
+    """A region's finished colour as the live preview takes it: 8-bit, three channels, channels
+    first. ``values`` is 8-bit levels, 16-bit levels, or floats 0..1, channels first or, with
+    ``channels_last``, last; a grey picture is repeated into three channels and an alpha channel
+    or any further plane is left out (only the colour is shown). The result is always a new
+    array, so the picture can go on changing."""
+    array = np.asarray(values)
+    if channels_last:
+        array = array.transpose(2, 0, 1)
+    if array.shape[0] == 1:
+        array = np.repeat(array, 3, axis=0)
+    array = array[:3]
+    if array.dtype == np.uint8:
+        return np.array(array, order="C", copy=True)
+    if array.dtype == np.uint16:
+        return np.ascontiguousarray(array >> 8).astype(np.uint8)
+    levels = np.nan_to_num(array.astype(np.float32), nan=0.0) * 255.0 + 0.5
+    return np.ascontiguousarray(np.clip(levels, 0.0, 255.0).astype(np.uint8))
 
 
 def _fixed_pass(model: Any) -> int | None:
@@ -407,6 +429,73 @@ class ImageJobProgress:
         ):
             return (found[0].split(":", 1)[0], found[1])
         return ("", "")
+
+    def region(
+        self,
+        phase: str,
+        box: tuple[int, int, int, int],
+        pixels: Any,
+        completed: int,
+        total: int,
+        picture_width: int,
+        picture_height: int,
+    ) -> None:
+        """Show a region of a step that works on regions of its own (the windows of Dust &
+        scratches, a face, a strip of Low light): outlined when it ``started``, painted with its
+        finished ``pixels`` when ``completed``. ``box`` is (x, y, width, height) in the step's
+        picture of ``picture_width`` x ``picture_height``.
+
+        ``pixels`` is what `region_pixels` returns, or a function that makes it: it is called
+        only when the viewer would take a picture now, so a step with hundreds of windows crops
+        only the few that are shown. Nothing here counts as work done or as a speed measurement
+        (a step's own `pieces` do that), and no regular grid is drawn for these regions."""
+        x, y, width, height = (int(value) for value in box)
+        right, bottom = min(x + width, int(picture_width)), min(y + height, int(picture_height))
+        left, top = max(x, 0), max(y, 0)
+        if right <= left or bottom <= top:
+            return
+        if (left, top, right, bottom) != (x, y, x + width, y + height):
+            pixels = None  # Pixels cut for the whole box would not fit the part inside.
+        size = max(right - left, bottom - top)
+        if phase == "completed" and pixels is not None:
+            force = bool(total > 0 and completed >= total)
+            accepts = getattr(self.preview, "accepts", None)
+            if accepts is None or accepts(force):
+                values = pixels() if callable(pixels) else pixels
+                if values is not None:
+                    self.preview.submit(
+                        job_id=self.job_id,
+                        preview_kind="tile",
+                        pixels=values,
+                        force=force,
+                        output_x=left,
+                        output_y=top,
+                        output_width=right - left,
+                        output_height=bottom - top,
+                        image_width=int(picture_width),
+                        image_height=int(picture_height),
+                        active_tile_size=size,
+                        stage_index=self.active_index,
+                        regions=1,
+                    )
+        self.emit(
+            TileUpdate(
+                job_id=self.job_id,
+                stage_index=self.active_index,
+                phase=phase,
+                completed_tiles=completed,
+                total_tiles=total,
+                output_x=left,
+                output_y=top,
+                output_width=right - left,
+                output_height=bottom - top,
+                image_width=int(picture_width),
+                image_height=int(picture_height),
+                active_tile_size=size,
+                jpeg_base64="",
+                regions=True,
+            )
+        )
 
     def tile(
         self,

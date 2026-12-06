@@ -76,7 +76,7 @@ from localsr.protocol.messages import (
     WarningMessage,
     WorkerMessage,
 )
-from localsr.worker.job_progress import ImageJobProgress
+from localsr.worker.job_progress import ImageJobProgress, region_pixels
 
 # 8-bit ImageManager.save allocates ~8 B/px (Pillow image + strips) plus encoder
 # buffers; 16 B/px (32 B/px for 16-bit) keeps an overlapped save within a
@@ -706,6 +706,32 @@ def encode_stage_picture(pixels: np.ndarray, max_dimension: int) -> tuple[str, i
     encoded = io.BytesIO()
     picture.save(encoded, format="JPEG", quality=STAGE_PICTURE_JPEG_QUALITY, optimize=True)
     return base64.b64encode(encoded.getvalue()).decode("ascii"), picture.width, picture.height
+
+
+def _region_reporter(
+    progress: ImageJobProgress, width: int, height: int, *, channels_last: bool = True
+) -> Callable[..., None]:
+    """What a step that works on regions of its own (``on_region`` of core/repair.py, lowlight,
+    dereflect, remove_objects, faces) calls: it shows each region in the viewer as an outlined
+    and then painted square of the step's ``width`` x ``height`` picture (`progress.region`).
+    The pixels the step offers are cut only when the viewer would take a picture now. A picture
+    of the work must never stop the work, so a failure here is dropped."""
+
+    def report(phase, box, pixels, done: int, total: int) -> None:
+        try:
+            left, top, right, bottom = box
+            shown = (
+                None
+                if pixels is None
+                else lambda: region_pixels(pixels(), channels_last=channels_last)
+            )
+            progress.region(
+                phase, (left, top, right - left, bottom - top), shown, done, total, width, height
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+    return report
 
 
 def _run_colour_fix_stage(
