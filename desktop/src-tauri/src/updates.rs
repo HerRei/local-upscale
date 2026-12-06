@@ -4090,6 +4090,18 @@ fn fall_back_to_engine_package(
     Ok(())
 }
 
+/// Once the install has taken the changed engine from its delta build, the staged update
+/// cannot be installed again: the build was moved into the engine folder, so an install that
+/// fails after that takes it along, and the engine parts were never downloaded. The update is
+/// then offered for download again, which builds the engine anew from `delta-cache`.
+fn unstage_once_delta_build_taken(state: &AppState, delta_build_dir: &Path) {
+    if !delta_build_dir.is_dir() {
+        if let Ok(mut staged) = state.updates.staged.lock() {
+            *staged = None;
+        }
+    }
+}
+
 /// The files an update downloads for a changed engine: from the app archive only the
 /// manifest and the signed file list; for delta chunks, manifest + list + signed chunk index
 /// (missing pack ranges are streamed separately).
@@ -5160,6 +5172,7 @@ fn install_checked(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
         }
         (None, None) => EngineFrom::Parts,
     };
+    let from_delta_build = matches!(from, EngineFrom::DeltaBuild { .. });
     let engine_files = lock(&state.worker.engine_files)?;
     let mut stopped_for_engine = false;
     let prepared = prepare_update_engine_for(
@@ -5197,6 +5210,9 @@ fn install_checked(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
         Some(&checked.update.version),
         || stop_running_engine_for_publish(state, &checked.engine_id, &mut stopped_for_engine),
     );
+    if from_delta_build {
+        unstage_once_delta_build_taken(state, &delta_build_dir);
+    }
     let (_, engine_swap) = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {

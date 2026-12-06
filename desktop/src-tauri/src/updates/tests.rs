@@ -5269,3 +5269,82 @@ fn an_engine_lookup_during_an_install_keeps_its_engine_switch() {
     assert_eq!(fs::read_to_string(&active).unwrap(), "engine-old");
     assert!(!journal.exists());
 }
+
+/// An engine built from delta chunks is moved into the engine folder when the install takes it
+/// (`adopt_built_engine`), and its parts were never downloaded. An install that fails after
+/// that (a handshake that times out, a declined administrator prompt, a failed AppImage check)
+/// has taken it along: the update must then be offered for download again, which builds the
+/// engine anew from `delta-cache`, instead of staying ready to install from parts that are not
+/// there, which failed every retry until the update was discarded.
+#[test]
+fn an_install_that_took_the_delta_build_offers_the_update_for_download_again() {
+    let root = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(crate::paths::AppPaths::under(root.path())).unwrap();
+    let downloads = root.path().join("downloads");
+    let build = delta_build_engine_dir(&downloads, "engine-new");
+    let worker = b"worker";
+    fs::create_dir_all(&build).unwrap();
+    fs::write(build.join(worker_executable_name()), worker).unwrap();
+    let list = crate::engine_files::EngineFileList::parse_unsigned(
+        serde_json::json!({
+            "schema_version": 1,
+            "engine_id": "engine-new",
+            "version": "0.7.1",
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "backend": "CPU",
+            "protocol_version": PROTOCOL_VERSION,
+            "parts": [{"filename": "engine.tar.gz.part-001", "size": 1, "sha256": "0".repeat(64)}],
+            "files": [{
+                "path": worker_executable_name(),
+                "size": worker.len(),
+                "sha256": crate::engine_chunks::hex_sha256(worker),
+            }],
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+    let staged = || lock(&state.updates.staged).unwrap().is_some();
+    *lock(&state.updates.staged).unwrap() = Some(StagedUpdate {
+        directory: downloads.clone(),
+        version: "0.7.1".into(),
+        target: "test".into(),
+        artifact: StagedArtifact::FullArchive,
+    });
+
+    // An install that stopped before it took the build leaves the update ready to install.
+    unstage_once_delta_build_taken(&state, &build);
+    assert!(staged());
+
+    // One that took it and failed: its cleanup removed the engine it had staged.
+    let staging = root.path().join("engines/.import-1/engine");
+    fs::create_dir_all(staging.parent().unwrap()).unwrap();
+    crate::engine_chunks::adopt_built_engine(&build, &staging, &list, None).unwrap();
+    fs::remove_dir_all(staging.parent().unwrap()).unwrap();
+    unstage_once_delta_build_taken(&state, &build);
+    assert!(
+        !staged(),
+        "the update must be downloaded again, its delta build is gone"
+    );
+
+    // What a retry did instead: install from the engine parts, which a delta update never
+    // downloads (only the manifest, the file list and the chunk index).
+    let (engine, public_key) = engine_fixture(&downloads);
+    for part in &engine.parts {
+        fs::remove_file(downloads.join(&part.name)).unwrap();
+    }
+    let retry = install_engine_package_for(
+        &downloads,
+        &engine,
+        &public_key,
+        &root.path().join("retry/engine"),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )
+    .err();
+    assert!(
+        matches!(&retry, Some(AppError::Io(error)) if error.kind() == io::ErrorKind::NotFound),
+        "{retry:?}"
+    );
+}
