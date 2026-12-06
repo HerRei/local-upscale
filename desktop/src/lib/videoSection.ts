@@ -154,7 +154,7 @@ export function sameRange(a: SectionRange | null, b: SectionRange | null): boole
 /** What the bar of the section preview says between the range and the help. */
 export type SectionPhase =
   /** Nothing run yet: `seconds` is the estimate for this part, or null. */
-  | { kind: 'ready'; seconds: number | null }
+  | { kind: 'ready'; seconds: number | null; download?: string }
   | { kind: 'running'; frame: number; frames: number; seconds: number | null }
   /** A clip is on show; `stale` when the plan or the range changed after it was made. */
   | { kind: 'done'; stale: boolean; seconds: number | null }
@@ -174,6 +174,8 @@ export interface SectionPhaseInput {
   clip: boolean;
   stale: boolean;
   estimate: number | null;
+  /** The size of the models still to download, as text, when the run has to fetch them first. */
+  download?: string;
 }
 
 /** The state of the bar: a run that goes on, nothing to run, a failure, a clip, or ready. */
@@ -189,7 +191,9 @@ export function sectionPhase(input: SectionPhaseInput): SectionPhase {
   if (input.emptyReason) return { kind: 'empty', reason: input.emptyReason };
   if (input.failure) return { kind: 'failed', error: input.failure };
   if (input.clip) return { kind: 'done', stale: input.stale, seconds: input.estimate };
-  return { kind: 'ready', seconds: input.estimate };
+  return input.download
+    ? { kind: 'ready', seconds: input.estimate, download: input.download }
+    : { kind: 'ready', seconds: input.estimate };
 }
 
 /**

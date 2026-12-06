@@ -20370,7 +20370,6 @@ describe('Square request answers', () => {
       // The host starts the job: its state change reports the running job, and only later does the
       // list of jobs carry its row.
       current.runtime.active_job_id = 'job-1';
-      current.runtime.status = 'running';
       stateChanged();
       await pause(300);
       current.jobs = [
@@ -20424,5 +20423,123 @@ describe('Square request answers', () => {
     await pause(300);
     expect(api.requestPatchPreview).not.toHaveBeenCalled();
     expect(document.querySelector('.patch-bar:not(.section-bar)')).toBeNull();
+  });
+  it('the preview of a few seconds downloads a missing model first, then runs, like Start', async () => {
+    const snapshot = readySnapshot([video('clip', true)]);
+    snapshot.engine!.features.push('patch_preview');
+    Object.assign(snapshot.settings, { task: 'video', video_task: 'upscale', quality: 'best' });
+    snapshot.settings.video_interpolation = 'x2';
+    snapshot.catalog.interpolation_models.forEach((model) => (model.installed = false));
+    const user = await mountWith(snapshot);
+    await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
+    await user.click(screen.getByRole('menuitem', { name: /A few seconds of video/ }));
+    const bar = screen.getByRole('group', { name: 'Preview section' });
+    await user.click(within(bar).getByRole('button', { name: 'Download 25 MB, then preview' }));
+    await waitFor(() => expect(api.downloadModel).toHaveBeenCalledWith('rife_4_26', false));
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+  });
+
+  it('a section preview the host refuses says why in the bar, not only in a tooltip', async () => {
+    const snapshot = readySnapshot([video('clip', true)]);
+    snapshot.engine!.features.push('patch_preview');
+    Object.assign(snapshot.settings, { task: 'video', video_task: 'upscale', quality: 'best' });
+    const user = await mountWith(snapshot);
+    api.startJobs.mockRejectedValueOnce(new Error('download and verify the selected model first'));
+    await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
+    await user.click(screen.getByRole('menuitem', { name: /A few seconds of video/ }));
+    const bar = screen.getByRole('group', { name: 'Preview section' });
+    await user.click(within(bar).getByRole('button', { name: 'Preview' }));
+    await within(bar).findByText('download and verify the selected model first');
+  });
+  it('the preview of a few seconds keeps its job when the row only reaches the list after the start answered', async () => {
+    const snapshot = readySnapshot([video('clip', true)]);
+    snapshot.engine!.features.push('patch_preview');
+    Object.assign(snapshot.settings, { task: 'video', video_task: 'upscale', quality: 'best' });
+    const current = structuredClone(snapshot);
+    const user = await mountWith(snapshot);
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    const row = (status: string, error = '') => ({
+      id: 'job-1',
+      media_id: 'clip',
+      media_name: 'clip.mp4',
+      media_kind: 'video' as const,
+      status: status as 'running',
+      progress: 0,
+      output_path: '',
+      error,
+      created_at: 1,
+    });
+    api.startJobs.mockImplementationOnce(async () => {
+      // The worker reports the job as running; the answers to the refreshes lack its row.
+      current.runtime.active_job_id = 'job-1';
+      stateChanged();
+    });
+    await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
+    await user.click(screen.getByRole('menuitem', { name: /A few seconds of video/ }));
+    const bar = () => screen.getByRole('group', { name: 'Preview section' });
+    await user.click(within(bar()).getByRole('button', { name: 'Preview' }));
+    await pause(400);
+    expect(api.cancelJobsForMedia).not.toHaveBeenCalled();
+    // The row arrives, and later the job fails: the bar, still there, says so.
+    current.jobs = [row('running')];
+    stateChanged();
+    await pause(300);
+    current.runtime.active_job_id = '';
+    current.jobs = [row('failed', 'Out of memory')];
+    stateChanged();
+    await within(bar()).findByText('Preview failed.');
+    expect(api.cancelJobsForMedia).not.toHaveBeenCalled();
+  });
+  it('a square on a video frame asks for that frame, and asks again for an answer dropped while the plan was worked out again', async () => {
+    const snapshot = readySnapshot([video('clip', true)]);
+    snapshot.engine!.features.push('patch_preview');
+    Object.assign(snapshot.settings, {
+      task: 'video',
+      video_task: 'upscale',
+      quality: 'best',
+      selected_video_model_id: 'frame_by_frame',
+    });
+    const user = await mountWith(snapshot);
+    let answer: () => void = () => undefined;
+    api.requestPatchPreview.mockClear();
+    api.requestPatchPreview.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
+    await user.click(screen.getByRole('menuitem', { name: /Square on this frame/ }));
+    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalled());
+    expect(api.requestPatchPreview.mock.calls[0][0]).toMatchObject({
+      mediaId: 'clip',
+      slot: 'a',
+      frameIndex: 0,
+      force: true,
+    });
+    const baseImpl = planFetch.defaultImpl!;
+    let release: () => void = () => undefined;
+    planFetch.mock.mockImplementationOnce(
+      (snap, nextSettings, options) =>
+        new Promise((resolve) => {
+          release = () => resolve(baseImpl(snap, nextSettings, options));
+        }),
+    );
+    const changed = structuredClone(snapshot);
+    changed.settings.preview_patch_shown = !changed.settings.preview_patch_shown;
+    api.refreshSnapshot.mockResolvedValue(changed);
+    stateChanged();
+    await pause(50);
+    answer();
+    await pause(50);
+    release();
+    await waitFor(() => expect(api.requestPatchPreview.mock.calls.length).toBeGreaterThan(1), {
+      timeout: 2000,
+    });
+    expect(api.requestPatchPreview.mock.calls.at(-1)![0]).toMatchObject({
+      mediaId: 'clip',
+      frameIndex: 0,
+      force: true,
+    });
   });
 });

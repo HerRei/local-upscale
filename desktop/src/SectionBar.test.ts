@@ -94,6 +94,18 @@ describe('SectionBar', () => {
     expect(onRun).toHaveBeenCalledTimes(1);
   });
 
+  it('failed: the reason is text in the bar, not only a title', () => {
+    bar({ kind: 'failed', error: 'download and verify the selected model first' });
+    expect(screen.getByText('download and verify the selected model first')).toBeTruthy();
+  });
+
+  it('ready with models to download: the button says so', async () => {
+    const user = userEvent.setup();
+    const { onRun } = bar({ kind: 'ready', seconds: 40, download: '2 MB' });
+    await user.click(screen.getByRole('button', { name: 'Download 2 MB, then preview' }));
+    expect(onRun).toHaveBeenCalledTimes(1);
+  });
+
   it('nothing to run: the panel’s own line, and no button to run', () => {
     bar({ kind: 'empty', reason: 'Nothing to run. Pick what to fix.' });
     expect(screen.getByText('Nothing to run. Pick what to fix.')).toBeTruthy();

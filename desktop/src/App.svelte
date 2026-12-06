@@ -4896,6 +4896,8 @@
     frames: FrameRange;
     key: string;
     failure: string;
+    /** The ids of the jobs there were before it started: its own is the first new one of its video. */
+    before: string[];
     /** Stop was pressed: the job winds down and nothing of it shows. */
     stopped?: boolean;
   };
@@ -4948,6 +4950,14 @@
       (startingJob && !sectionRun),
     );
   })();
+  // The row of the preview's own job may reach the list after the start has answered.
+  $: if (sectionRun && !sectionRun.jobId && !startingJob) {
+    const run = sectionRun;
+    const own = snapshot.jobs.find(
+      (job) => job.media_id === run.mediaId && !run.before.includes(job.id),
+    );
+    if (own) sectionRun = { ...run, jobId: own.id };
+  }
   $: if (sectionRun && sectionClipRow && sectionClip?.jobId !== sectionClipRow.job_id) {
     sectionClip = {
       mediaId: sectionRun.mediaId,
@@ -4997,6 +5007,7 @@
     failure: sectionFailure,
     clip: Boolean(sectionOpenClip),
     stale: Boolean(sectionOpenClip && sectionKeyNow && sectionKeyNow !== sectionOpenClip.key),
+    download: canPrepare && downloads.bytes > 0 ? formatBytes(downloads.bytes) : '',
     estimate:
       sectionRangeNow && selectedMedia
         ? sectionEstimate($startSeconds, sectionRangeNow, selectedMedia.duration_seconds)
@@ -5005,11 +5016,29 @@
 
   async function startSection(): Promise<void> {
     const media = selectedMedia;
-    if (!media || media.kind !== 'video' || !settings.task || startingJob || sectionRunning) return;
+    if (
+      !media ||
+      media.kind !== 'video' ||
+      !settings.task ||
+      startingJob ||
+      sectionRunning ||
+      preparing
+    )
+      return;
     const range = sectionRanges[media.id];
     const frames = range ? frameRange(range, media.fps, media.frame_count) : null;
     if (!range || !frames) return;
     const task = settings.task;
+    // Models that are not downloaded yet come first, as they do for Start.
+    if (canPrepare) {
+      const targets = downloads.stages.flatMap((stage) => stageTargets(stage));
+      if (!(await downloadModels(targets, 'preview'))) return;
+      await tick();
+      await planClient.settled();
+      await tick();
+      // Another file, task or job meanwhile: the click is not for this any more.
+      if (!sectionOn || selectedMedia?.id !== media.id || settings.task !== task) return;
+    }
     const before = new Set(snapshot.jobs.map((job) => job.id));
     sectionRun = {
       mediaId: media.id,
@@ -5017,6 +5046,7 @@
       frames,
       key: sectionKeyFor(media, range, settings),
       failure: '',
+      before: [...before],
     };
     startingJob = true;
     try {
