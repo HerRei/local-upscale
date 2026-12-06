@@ -587,7 +587,7 @@ fn default_preview_max_fps() -> f64 {
 }
 
 fn default_preview_max_dimension() -> u32 {
-    320
+    1280
 }
 
 pub(crate) fn default_face_fidelity() -> f64 {

@@ -52,11 +52,7 @@
   import { mediaInRun, queueRunSince } from './lib/queueRun';
   import { isSaving } from './lib/rowRun';
   import EnhancePanel from './EnhancePanel.svelte';
-  import type {
-    EnhancePanelActions,
-    EnhancePanelView,
-    PatchStepId,
-  } from './lib/enhancePanel';
+  import type { EnhancePanelActions, EnhancePanelView, PatchStepId } from './lib/enhancePanel';
   import FileName from './FileName.svelte';
   import FFmpegNotice from './FFmpegNotice.svelte';
   import { exportNeedsExternalFFmpeg, probeNeedsExternalFFmpeg, systemCodecs } from './lib/ffmpeg';
@@ -196,7 +192,11 @@
     toggleFixStage,
   } from './lib/fixStages';
   import { DEFAULT_FIX_ORDER, FIX_NAMES, MULTI_FIX_FEATURE, stepFeature } from './lib/steps';
-  import { applyWorkerEnvelope, resultPreviewForSelectedMedia } from './lib/workerEvents';
+  import {
+    applyWorkerEnvelope,
+    formatEngineStatus,
+    resultPreviewForSelectedMedia,
+  } from './lib/workerEvents';
   import {
     parseStepTarget,
     resultStepChips,
@@ -211,6 +211,7 @@
   import {
     choosePhotoBundleForPreset,
     chooseVideoBundleForPreset,
+    planHardwareTag,
   } from './lib/hardwarePreset';
   import {
     contentFromAutopilot,
@@ -230,14 +231,7 @@
   } from './lib/autopilot';
   import { demoSnapshot } from './lib/demo';
   import { modal } from './lib/modal';
-  import {
-    colourHardwareLabel,
-    engineLabel,
-    hardwareChoices,
-    hardwarePatch,
-    interpolationHardwareLabel,
-    withListedDevice,
-  } from './lib/neuralEngine';
+  import { hardwareChoices, hardwarePatch, withListedDevice } from './lib/neuralEngine';
   import { cpuHint, deviceLabel, groupedHardware } from './lib/hardwareRoutes';
   import type {
     AppSnapshot,
@@ -1228,7 +1222,13 @@
   $: mediaMatchesTask = selectedMedia
     ? (settings.task === 'video') === (selectedMedia.kind === 'video')
     : false;
-  $: if (!booting && !handlingLaunchIntents && !settingsLocked && selectedMedia && !mediaMatchesTask) {
+  $: if (
+    !booting &&
+    !handlingLaunchIntents &&
+    !settingsLocked &&
+    selectedMedia &&
+    !mediaMatchesTask
+  ) {
     ensureTaskMatchesSelection();
   }
   $: inflightMediaIds = new Set(
@@ -1757,8 +1757,8 @@
       : '';
   $: stabilisedVideoResult = Boolean(
     completedVideoOutput &&
-      (videoResult?.stages?.some((stage) => stage.kind === 'stabilise') ||
-        videoResult?.ui?.fixes?.includes('stabilise')),
+    (videoResult?.stages?.some((stage) => stage.kind === 'stabilise') ||
+      videoResult?.ui?.fixes?.includes('stabilise')),
   );
   $: videoPatchMotionNote =
     selectedMedia?.kind === 'video' &&
@@ -1971,6 +1971,15 @@
     (device) => device.id === settings.device_id,
   );
   $: presetDevice = (settings.hardware_aware_presets ?? true) ? activeDevice : undefined;
+  $: idleHardwareTag =
+    settings.task === 'edit' && !editingDevice
+      ? 'no supported GPU'
+      : planHardwareTag(
+          plan,
+          settings,
+          snapshot.capabilities,
+          settings.task === 'edit' ? editingDevice : activeDevice,
+        ) || 'detecting hardware';
   // A finished job keeps its own message while its result is selected.
   $: idleSummary =
     selectedMedia &&
@@ -1982,31 +1991,7 @@
     !preparing &&
     !booting &&
     (canStart || canPrepare)
-      ? `${selectedMedia.width} × ${selectedMedia.height} → ${outputDimensions} · ${
-          settings.task === 'edit'
-            ? editingDevice
-              ? deviceLabel(editingDevice)
-              : 'no supported GPU'
-            : usingTemporalVideo
-              ? activeDevice
-                ? deviceLabel(activeDevice)
-                : 'detecting hardware'
-              : colourHardwareLabel(
-                  interpolationHardwareLabel(
-                    engineLabel(
-                      settings,
-                      snapshot.capabilities,
-                      selectedModel?.architecture,
-                      activeDevice ? deviceLabel(activeDevice) : 'detecting hardware',
-                    ),
-                    settings.device_id,
-                    settings.task === 'video' && (settings.video_interpolation ?? 'off') !== 'off',
-                  ),
-                  settings.device_id,
-                  selectedModel?.architecture !== 'DDColor' &&
-                    imageFixes.some((selection) => selection.fix === 'colour'),
-                )
-        }`
+      ? `${selectedMedia.width} × ${selectedMedia.height} → ${outputDimensions} · ${idleHardwareTag}`
       : '';
   // The last failure also stands above Advanced, next to the setting that can fix it. It stays
   // until the next job starts, also while the engine restarts after it (a driver reset) and
@@ -2031,11 +2016,13 @@
     /\b[GN]PU\b|graphics driver/.test(lastFailure);
   // What the engine said about the route (a check, a slow GPU, a partial CPU fallback): progress
   // ticks replace the detail line, so the note keeps its own line until the job ends.
+  $: formattedHardwareNote =
+    snapshot.runtime.active_job_id && snapshot.runtime.hardware_note
+      ? (formatEngineStatus(snapshot.runtime.hardware_note, snapshot) ?? '')
+      : '';
   $: hardwareNote =
-    snapshot.runtime.active_job_id &&
-    snapshot.runtime.hardware_note &&
-    snapshot.runtime.hardware_note !== snapshot.runtime.status_detail
-      ? snapshot.runtime.hardware_note
+    formattedHardwareNote && formattedHardwareNote !== snapshot.runtime.status_detail
+      ? formattedHardwareNote
       : '';
   // The idle status line can explain an incompatible CUDA engine or a CPU-only run.
   $: cudaUnavailableReason = snapshot.engines?.recommendation.cuda_unavailable_reason;
@@ -2872,7 +2859,8 @@
       chosen.add(selection.fix);
       return {
         ...selection,
-        model_id: chooseFixModel(snapshot, selection.fix, quality, pins, presetDevice)?.model_id ?? '',
+        model_id:
+          chooseFixModel(snapshot, selection.fix, quality, pins, presetDevice)?.model_id ?? '',
       };
     });
     const patchSettings: Partial<UiSettings> = {
@@ -2944,11 +2932,7 @@
   let lastAutoContentKey = '';
   let lastPixelContentKey = '';
 
-  function applyAutoContent(
-    mediaId: string,
-    guessed: UiSettings['content'],
-    reason: string,
-  ): void {
+  function applyAutoContent(mediaId: string, guessed: UiSettings['content'], reason: string): void {
     if (manualContentByMediaId.has(mediaId)) return;
     if (selectedMedia?.id !== mediaId) return;
     if (settingsLocked || !settings.task || settings.task === 'edit') return;
@@ -2967,10 +2951,10 @@
   $: contentAutoEntry = selectedMedia ? contentAutoByMediaId.get(selectedMedia.id) : undefined;
   $: contentAuto = Boolean(
     (settings.auto_detect_content ?? true) &&
-      selectedMedia &&
-      !manualContentByMediaId.has(selectedMedia.id) &&
-      contentAutoEntry &&
-      contentAutoEntry.content === settings.content,
+    selectedMedia &&
+    !manualContentByMediaId.has(selectedMedia.id) &&
+    contentAutoEntry &&
+    contentAutoEntry.content === settings.content,
   );
   $: contentAutoReason = contentAuto ? (contentAutoEntry?.reason ?? '') : '';
 
@@ -3200,7 +3184,13 @@
     }
     let picks = NO_PICKS;
     for (const stage of applied.fix_stages) {
-      const preset = chooseFixModel(snapshot, stage.fix, quality, applied.preset_pins, presetDevice);
+      const preset = chooseFixModel(
+        snapshot,
+        stage.fix,
+        quality,
+        applied.preset_pins,
+        presetDevice,
+      );
       if (stage.model_id && preset?.model_id !== stage.model_id) {
         picks = withPick(picks, stage.fix, stage.model_id);
       }
@@ -8298,7 +8288,7 @@
     section={settingsSection}
     focusTarget={settingsFocusTarget}
     {settingsLocked}
-    benchmarkRunning={benchmarkRunning}
+    {benchmarkRunning}
     benchmarkBusy={benchmarkSetup !== 'idle' || Boolean(snapshot.runtime.active_job_id)}
     benchmarkBlockReason={benchmarkStartBlockReason}
     {benchmarkError}

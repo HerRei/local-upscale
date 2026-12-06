@@ -577,7 +577,7 @@ class ImageBatchRunner:
             lambda message: self.emit(LivePreviewWarning(job_id=self._focus, message=message)),
             enabled=bool(data.get("preview_enabled", True)),
             max_fps=float(data.get("preview_max_fps", 2.0)),
-            max_dimension=int(data.get("preview_max_dimension", 320)),
+            max_dimension=int(data.get("preview_max_dimension", 1280)),
         )
         lanes = [
             _Lane(runner, shape, info, self.power if runner.unit == CORE_ML_GPU else None)

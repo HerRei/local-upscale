@@ -65,7 +65,7 @@ def encode_preview_jpeg(pixels: np.ndarray, max_dimension: int, quality: int) ->
     elif array.dtype != np.uint8:
         array = np.clip(array, 0, 255).astype(np.uint8)
     image = Image.fromarray(np.ascontiguousarray(array), mode="RGB")
-    maximum = max(64, min(640, int(max_dimension)))
+    maximum = max(64, min(1600, int(max_dimension)))
     image.thumbnail((maximum, maximum), Image.Resampling.LANCZOS)
     output = io.BytesIO()
     image.save(output, format="JPEG", quality=max(35, min(85, int(quality))), optimize=False)
@@ -82,8 +82,8 @@ class LatestPreviewEncoder:
         *,
         enabled: bool = True,
         max_fps: float = 2.0,
-        max_dimension: int = 320,
-        quality: int = 68,
+        max_dimension: int = 1280,
+        quality: int = 80,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.enabled = enabled

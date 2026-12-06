@@ -32,7 +32,7 @@
   import {
     choosePhotoBundleForPreset,
     chooseVideoBundleForPreset,
-    shortHardwareTag,
+    planHardwareDetails,
   } from './lib/hardwarePreset';
   import { isLegacyModel } from './lib/legacyModels';
   import {
@@ -96,11 +96,7 @@
   import { detectPlatform } from './lib/platform';
   import { firstTarget, resultFormatWarning, targetOnlyResizes } from './lib/targetSize';
   import type { InterpolationOrder, InterpolationTarget, TaskKind } from './lib/types';
-  import {
-    SEVERAL_FRAMES_TIP,
-    videoModelShortName,
-    videoModelsForJob,
-  } from './lib/videoEngines';
+  import { SEVERAL_FRAMES_TIP, videoModelShortName, videoModelsForJob } from './lib/videoEngines';
   import { WORKFLOWS as workflows, workflowMatches, workflowPlan } from './lib/workflows';
 
   export let view: EnhancePanelView;
@@ -601,25 +597,21 @@
       : '';
   $: methodOffered =
     settings.task === 'video' ? videoBundleList.length > 0 : photoBundleList.length > 0;
-  $: methodIsGenerative = settings.task === 'video' ? usingTemporalVideo : Boolean(chosenPhotoModel);
+  $: methodIsGenerative =
+    settings.task === 'video' ? usingTemporalVideo : Boolean(chosenPhotoModel);
   $: nativeUpscaleScale =
     !usingTemporalVideo && !chosenPhotoModel && sizeMaxScale > 1 ? sizeMaxScale : 0;
-  $: preferNeuralEngine = Boolean(
-    activeDevice?.neural_engine &&
-      !usingTemporalVideo &&
-      !chosenPhotoModel &&
-      activeQuality === 'quick',
-  );
-  $: hardwareTag = shortHardwareTag(activeDevice, { preferNeuralEngine });
+  $: hardwareDevice = settings.task === 'edit' ? editingDevice : activeDevice;
+  $: hardwareInfo = planHardwareDetails(plan, settings, snapshot.capabilities, hardwareDevice);
+  $: hardwareTag = hardwareInfo.tag;
+  $: hardwareTagTitle = hardwareInfo.title;
   $: hasCustomModels = activeQuality === 'custom' || changedPicks.length > 0;
   $: presetSummaryLeft =
     activeQuality === 'custom'
       ? 'Custom model'
       : changedPicks.length > 0
         ? `${changedPicks.length} custom`
-        : activeQuality === 'quick'
-          ? 'Speed priority · all tools'
-          : 'Best detail · all tools';
+        : '';
   $: contentSelectValue = ['illustration', 'film', 'old_video'].includes(settings.content)
     ? settings.content
     : 'photo';
@@ -632,7 +624,9 @@
       ? chosenPhotoModel.model_id
       : (primaryStage?.model?.model_id ??
         (settings.selected_model_id === '__custom__' ? '__custom__' : ''));
-  $: activeUpscalePrimaryOptions = upscalerOptions.filter((option) => !isLegacyModel(option.modelId));
+  $: activeUpscalePrimaryOptions = upscalerOptions.filter(
+    (option) => !isLegacyModel(option.modelId),
+  );
   $: activeUpscaleLegacyOptions = upscalerOptions.filter((option) => isLegacyModel(option.modelId));
   function handleUpscaleModelSelect(event: Event): void {
     const select = event.currentTarget as HTMLSelectElement;
@@ -828,9 +822,7 @@
   }
   $: diagnosisSupported = Boolean(snapshot.engine?.features.includes('diagnosis'));
   $: autoRecipeDisabled =
-    settingsLocked ||
-    !selectedMedia ||
-    (!diagnosisSupported && !settings.suggestions);
+    settingsLocked || !selectedMedia || (!diagnosisSupported && !settings.suggestions);
   $: autoRecipeTitle = settingsLocked
     ? lockedTitle
     : !selectedMedia
@@ -860,13 +852,7 @@
           outputFps !== null && outputFps !== fps ? ` · ${Number(outputFps.toFixed(3))} fps` : ''
         }${slowLength ? ` · ${slowLength}` : ''}`
       : '';
-    if (
-      selectedMedia &&
-      selectedMedia.width > 0 &&
-      selectedMedia.height > 0 &&
-      out &&
-      !restoring
-    ) {
+    if (selectedMedia && selectedMedia.width > 0 && selectedMedia.height > 0 && out && !restoring) {
       return `${selectedMedia.width}×${selectedMedia.height} → ${out}`;
     }
     return out || facts;
@@ -1090,11 +1076,7 @@
                   text={presetTip}
                 />
               </div>
-              <div
-                class="seg-inline preset-switch"
-                role="group"
-                aria-labelledby="preset-label"
-              >
+              <div class="seg-inline preset-switch" role="group" aria-labelledby="preset-label">
                 {#each ['quick', 'best'] as quality}<button
                     type="button"
                     class:active={activeQuality === quality}
@@ -1113,9 +1095,10 @@
                   ? chosenTitle
                   : changedPicks.length > 0
                     ? changedTitle
-                    : presetTip}
+                    : undefined}
               >
-                <span>{presetSummaryLeft}</span>{#if hasCustomModels}<button
+                {#if presetSummaryLeft}<span>{presetSummaryLeft}</span
+                  >{/if}{#if hasCustomModels}<button
                     type="button"
                     class="link-button preset-reset-btn"
                     aria-label="Reset custom models to preset"
@@ -1126,9 +1109,7 @@
                       activeQuality === 'custom' ? applyPreset('best') : resetPicks()}>Reset</button
                   >{/if}
               </span>
-              {#if hardwareTag}<span
-                  class="preset-meta-hw"
-                  title={activeDevice ? `${activeDevice.name} (${activeDevice.type.toUpperCase()})` : hardwareTag}
+              {#if hardwareTag}<span class="preset-meta-hw" title={hardwareTagTitle}
                   >{hardwareTag}</span
                 >{/if}
             </div>
@@ -1305,9 +1286,7 @@
                       : 'Faithful classical upscaling that preserves original structure'}
                     on:keydown={radioGroupKeydown}
                     on:click={() =>
-                      setUpscaleMethod
-                        ? setUpscaleMethod('faithful')
-                        : applyPreset(presetKind)}
+                      setUpscaleMethod ? setUpscaleMethod('faithful') : applyPreset(presetKind)}
                     >{settings.task === 'video' ? 'Per frame' : 'Faithful'}</button
                   ><button
                     type="button"
@@ -1468,7 +1447,8 @@
               {:else}
                 <div class="seg-inline size-switch" role="radiogroup" aria-labelledby="size-label">
                   {#each [1, 2, 3, 4] as const as scale (scale)}{@const active =
-                      !customOn && (restoring ? 1 : settings.output_scale) === scale}{@const isNative =
+                      !customOn &&
+                      (restoring ? 1 : settings.output_scale) === scale}{@const isNative =
                       scale === nativeUpscaleScale}<button
                       type="button"
                       role="radio"
@@ -1528,10 +1508,9 @@
                   />
                 </div>
                 <div class="name upscale-model-name" title={upscalerTitle ?? primaryName}>
-                  {#if upscalerPick}<span class="pick-mark" aria-hidden="true"
-                    ></span>{/if}<span class="upscale-model-name-text">{primaryName}</span>{#if upscalerPick}<span
-                      class="visually-hidden">, chosen by you</span
-                    >{/if}
+                  {#if upscalerPick}<span class="pick-mark" aria-hidden="true"></span>{/if}<span
+                    class="upscale-model-name-text">{primaryName}</span
+                  >{#if upscalerPick}<span class="visually-hidden">, chosen by you</span>{/if}
                 </div>
                 <div class="plan-end">
                   <span
@@ -1651,7 +1630,8 @@
                       on:change={(event) => setScan(event.currentTarget.value as ScanChoice)}
                       >{#each scanChoices.filter((option) => option.group === '') as option}<option
                           value={option.value}
-                          disabled={!scanSupported && option.value !== 'auto'}>{option.label}</option
+                          disabled={!scanSupported && option.value !== 'auto'}
+                          >{option.label}</option
                         >{/each}<optgroup label="Field order by hand"
                         >{#each scanChoices.filter((option) => option.group === 'hand') as option}<option
                             value={option.value}
@@ -2128,7 +2108,8 @@
                 type="checkbox"
                 disabled={settingsLocked}
                 bind:checked={termsAccepted[editModel.model_id]}
-              /> I reviewed the {editModel.license_name} terms and accept them for this edit.</label
+              />
+              I reviewed the {editModel.license_name} terms and accept them for this edit.</label
             >
           {/if}
         </div>
@@ -2239,8 +2220,7 @@
             {upscalerTitle}
             {hasCustomModels}
             onSelectUpscaleModel={handleUpscaleModelSelect}
-            onResetModels={() =>
-              activeQuality === 'custom' ? applyPreset('best') : resetPicks()}
+            onResetModels={() => (activeQuality === 'custom' ? applyPreset('best') : resetPicks())}
           />
         </Popover>
       {/if}{#if settings.task !== 'edit'}
@@ -2412,7 +2392,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding-left: 2px;
+    padding-left: 0;
     min-height: 16px;
     font-size: calc(11px * var(--ui-scale));
     line-height: 1.3;

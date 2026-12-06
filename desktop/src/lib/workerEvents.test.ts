@@ -353,20 +353,55 @@ describe('desktop state', () => {
     expect(snapshot.runtime.tiles_total).toBe(2);
   });
 
-  it('shows which engine runs the active job', () => {
+  it('suppresses plain route confirmations and rewrites architecture names on deviations', () => {
     let snapshot = demoSnapshot();
+    snapshot.settings.selected_model_id = 'localsr_best_x4_v1';
     snapshot = applyWorkerEnvelope(snapshot, { type: 'job_started', data: { job_id: 'job-1' } });
+    snapshot.runtime.status_detail = '1 of 8 tiles';
     snapshot = applyWorkerEnvelope(snapshot, {
       type: 'engine_status',
-      data: { job_id: 'job-1', message: 'SPAN runs on the Neural Engine.' },
+      data: { job_id: 'job-1', message: 'PULSE runs on the Neural Engine.' },
     });
-    expect(snapshot.runtime.status_title).toBe('Processing');
-    expect(snapshot.runtime.status_detail).toBe('SPAN runs on the Neural Engine.');
+    expect(snapshot.runtime.hardware_note).toBe('');
+    expect(snapshot.runtime.status_detail).toBe('1 of 8 tiles');
+
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'engine_status',
+      data: { job_id: 'job-1', message: 'PULSE runs on the GPU (PyTorch).' },
+    });
+    expect(snapshot.runtime.hardware_note).toContain('LocalSR Photo M');
+    expect(snapshot.runtime.hardware_note).not.toContain('PULSE');
+    expect(snapshot.runtime.hardware_note).not.toContain('PyTorch');
+    expect(snapshot.runtime.status_detail).toBe(snapshot.runtime.hardware_note);
+
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'engine_status',
+      data: {
+        job_id: 'job-1',
+        message: 'Part of PULSE runs on the CPU on Intel(R) AI Boost (NPU) (4 of 12 operations).',
+      },
+    });
+    expect(snapshot.runtime.hardware_note).toBe(
+      'Part of LocalSR Photo M runs on the CPU on Intel(R) AI Boost (NPU) (4 of 12 operations).',
+    );
+
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'engine_status',
+      data: {
+        job_id: 'job-1',
+        message: 'HAT does not run on Intel(R) AI Boost (NPU), so it runs on the CPU.',
+      },
+    });
+    expect(snapshot.runtime.hardware_note).toBe(
+      'this model does not run on Intel(R) AI Boost (NPU), so it runs on the CPU.',
+    );
+
+    const beforeStale = snapshot.runtime.hardware_note;
     snapshot = applyWorkerEnvelope(snapshot, {
       type: 'engine_status',
       data: { job_id: 'stale-job', message: 'Preparing HAT for Core ML.' },
     });
-    expect(snapshot.runtime.status_detail).toBe('SPAN runs on the Neural Engine.');
+    expect(snapshot.runtime.status_detail).toBe(beforeStale);
   });
 
   it('keeps the route note after a progress tick replaces the detail line', () => {

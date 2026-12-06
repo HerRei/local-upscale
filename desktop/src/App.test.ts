@@ -1097,7 +1097,8 @@ function qualitySnapshot(
 }
 
 describe('Edit Lightning toggle', () => {
-  const lightningSwitch = () => screen.getByRole('switch', { name: 'Lightning' }) as HTMLInputElement;
+  const lightningSwitch = () =>
+    screen.getByRole('switch', { name: 'Lightning' }) as HTMLInputElement;
   const footCost = () => document.querySelector('.foot-cost')?.textContent?.replace(/\s+/g, ' ');
 
   it('puts the Lightning switch directly under the prompt box with no Quality row, checked by default, and the measured sentence in its tip', async () => {
@@ -1204,9 +1205,7 @@ describe('Edit Lightning toggle', () => {
       expect.objectContaining({ edit_speed: 'full' }),
     );
     expect(lightningSwitch().checked).toBe(false);
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Edit selected' })).toBeTruthy(),
-    );
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Edit selected' })).toBeTruthy());
   });
 
   /** Mounts a live snapshot; `change()` edits it and tells the app the host's state moved. */
@@ -3757,10 +3756,8 @@ describe('LocalSR desktop interface', () => {
     snapshot.settings.selected_model_id = 'span_photo_x4';
     const user = await mountWith(snapshot);
     await chooseTask(user, /^Upscale & restore$/);
-    // The status line names the GPU as the menu and the engine do.
-    expect(document.querySelector('.status-detail')?.textContent).toMatch(
-      /· Intel UHD Graphics 620 \(DirectML\)$/,
-    );
+    // The status line ends in the same short tag as the Preset line.
+    expect(document.querySelector('.status-detail')?.textContent).toMatch(/· UHD Graphics 620$/);
 
     await chooseMenuItem('app.settings');
     const settingsDialog = await screen.findByRole('dialog', { name: 'Settings' });
@@ -3809,10 +3806,12 @@ describe('LocalSR desktop interface', () => {
     const snapshot = readySnapshot([image('photo', true)]);
     await mountWith(snapshot);
     const callback = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
-    const note =
+    const rawNote =
       'RealESRGAN runs on Intel UHD Graphics 620 (DirectML), but slower than on the CPU here (412 ms against 288 ms per tile).';
+    const note =
+      'this model runs on Intel UHD Graphics 620 (DirectML), but slower than on the CPU here (412 ms against 288 ms per tile).';
     callback({ type: 'job_started', data: { job_id: 'job-1' } });
-    callback({ type: 'engine_status', data: { job_id: 'job-1', message: note } });
+    callback({ type: 'engine_status', data: { job_id: 'job-1', message: rawNote } });
     expect(await screen.findByText(note)).toBeTruthy();
     callback({
       type: 'progress',
@@ -3830,7 +3829,7 @@ describe('LocalSR desktop interface', () => {
       status_title: 'Enhancing',
       status_detail: '4 of 25 tiles',
       progress: 16,
-      hardware_note: note,
+      hardware_note: rawNote,
     });
     api.refreshSnapshot.mockResolvedValue(running);
     const refresh = api.listenForStateChange.mock.calls[0][0] as () => void;
@@ -4052,10 +4051,12 @@ describe('LocalSR desktop interface', () => {
     const snapshot = readySnapshot([image('photo', true)]);
     await mountWith(snapshot);
     const callback = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
-    const note =
+    const rawNote =
       'RealESRGAN runs on Intel UHD Graphics 620 (DirectML), but slower than on the CPU here.';
+    const note =
+      'this model runs on Intel UHD Graphics 620 (DirectML), but slower than on the CPU here.';
     callback({ type: 'job_started', data: { job_id: 'job-1' } });
-    callback({ type: 'engine_status', data: { job_id: 'job-1', message: note } });
+    callback({ type: 'engine_status', data: { job_id: 'job-1', message: rawNote } });
     expect(await screen.findByText(note)).toBeTruthy();
     // A forced cancellation kills the engine: the host's snapshot no longer has the job.
     const stopped = structuredClone(snapshot);
@@ -4063,7 +4064,7 @@ describe('LocalSR desktop interface', () => {
     Object.assign(stopped.runtime, {
       status_title: 'Cancelled',
       status_detail: 'Work stopped; temporary output removed. Restarting engine…',
-      hardware_note: note,
+      hardware_note: rawNote,
     });
     api.refreshSnapshot.mockResolvedValue(stopped);
     const refresh = api.listenForStateChange.mock.calls[0][0] as () => void;
@@ -8675,9 +8676,7 @@ describe('Dialogs and refused host calls', () => {
 
     await user.click(screen.getByRole('button', { name: 'Remove IMG_4120.mp4' }));
     await waitFor(() =>
-      expect(api.saveSettings).toHaveBeenCalledWith(
-        expect.objectContaining({ task: 'upscale' }),
-      ),
+      expect(api.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ task: 'upscale' })),
     );
     expect(screen.queryByText(/does not match video/i)).toBeNull();
   });
@@ -13462,7 +13461,7 @@ describe('Download status bar, Start, and failures', () => {
     await waitFor(() =>
       expect(document.querySelector('.status-copy strong')?.textContent).toBe('Download stopped'),
     );
-    expect(document.querySelector('.status-detail')?.textContent).toMatch(/→.*Apple GPU/);
+    expect(document.querySelector('.status-detail')?.textContent).toMatch(/→.*GPU$/);
   });
 
   it('asks for all missing Start models at once, shows then-verb, cancels all, and starts once all resolve', async () => {
@@ -19863,5 +19862,56 @@ describe('Text lines and sensitivity', () => {
     );
     await videoUser.click(within(videoRow).getByRole('button', { name: 'Choose others…' }));
     expect(screen.getByRole('dialog', { name: 'Model library' })).toBeTruthy();
+  });
+
+  it('leaves the preset left copy empty when untouched, shows 1 custom + Reset on a pick, and matches the status line', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.capabilities.devices = [
+      {
+        id: 'mps',
+        type: 'mps',
+        name: 'Apple GPU (Metal)',
+        total_memory: 8 * 1024 ** 3,
+        free_memory: 5 * 1024 ** 3,
+        supports_fp16: true,
+        is_integrated: true,
+        neural_engine: true,
+        recommended_tile_sizes: [256, 512],
+      },
+      snapshot.capabilities.devices[0],
+    ];
+    snapshot.settings.device_id = 'mps';
+    snapshot.settings.neural_engine = true;
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.quality = 'best';
+    snapshot.settings.content = 'photo';
+    snapshot.settings.selected_model_id = 'localsr_best_x4_v1';
+    snapshot.catalog.models.find((m) => m.model_id === 'localsr_best_x4_v1')!.installed = true;
+
+    const user = await mountWith(snapshot);
+    await waitFor(() => {
+      const hw = document.querySelector('.preset-meta-hw')?.textContent ?? '';
+      expect(hw).toBe('Neural Engine');
+    });
+    expect(document.querySelector('.preset-meta-copy')?.textContent ?? '').toBe('');
+    const panelTag = document.querySelector('.preset-meta-hw')?.textContent ?? '';
+    const statusDetail = document.querySelector('.status-detail')?.textContent ?? '';
+    expect(statusDetail.endsWith(` · ${panelTag}`)).toBe(true);
+
+    // Tick Blur (NAFNet, runs on GPU) -> mixed tag Neural Engine + GPU in both panel and status bar.
+    await user.click(screen.getByRole('checkbox', { name: 'Blur' }));
+    await waitFor(() =>
+      expect(document.querySelector('.preset-meta-hw')?.textContent).toBe('Neural Engine + GPU'),
+    );
+
+    // Change a pick -> left copy shows "1 custom" and Reset button.
+    await user.click(screen.getByRole('button', { name: 'Choose others…' }));
+    const library = await screen.findByRole('dialog', { name: 'Model library' });
+    await user.click(within(library).getAllByRole('button', { name: /LocalSR Photo S/ })[0]);
+    await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
+    await waitFor(() => {
+      expect(document.querySelector('.preset-meta-copy')?.textContent).toContain('1 custom');
+      expect(screen.getByRole('button', { name: 'Reset custom models to preset' })).toBeTruthy();
+    });
   });
 });

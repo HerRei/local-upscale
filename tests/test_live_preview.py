@@ -19,6 +19,34 @@ def test_preview_encoding_is_bounded_and_decodable():
         assert image.mode == "RGB"
 
 
+def test_preview_encoding_allows_1280_and_caps_at_1600_with_quality_80_defaults():
+    import base64
+    import io
+
+    from localsr.worker.server import WorkerServer
+
+    pixels = np.zeros((3, 1500, 2000), dtype=np.uint8)
+    pixels[1] = 180
+    encoded_1280 = encode_preview_jpeg(pixels, max_dimension=1280, quality=80)
+    with Image.open(io.BytesIO(base64.b64decode(encoded_1280))) as image:
+        assert max(image.size) == 1280
+
+    encoded_capped = encode_preview_jpeg(pixels, max_dimension=2400, quality=80)
+    with Image.open(io.BytesIO(base64.b64decode(encoded_capped))) as image:
+        assert max(image.size) == 1600
+
+    default_encoder = LatestPreviewEncoder(lambda _packet: None)
+    assert default_encoder._max_dimension == 1280
+    assert default_encoder._quality == 80
+
+    server = WorkerServer.__new__(WorkerServer)
+    preview_encoder, source_encoder = WorkerServer._create_video_preview_encoders(server, "vid", {})
+    assert preview_encoder._max_dimension == 1280
+    assert preview_encoder._quality == 80
+    assert source_encoder._max_dimension == 1280
+    assert source_encoder._quality == 80
+
+
 def test_latest_frame_wins_without_blocking_producer(monkeypatch):
     encoding_started = threading.Event()
     release_encoder = threading.Event()

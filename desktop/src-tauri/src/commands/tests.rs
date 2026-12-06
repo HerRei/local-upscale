@@ -1933,7 +1933,7 @@ fn image_jobs_request_a_bounded_nonblocking_progressive_preview() {
 
     assert_eq!(message["data"]["preview_enabled"], true);
     assert_eq!(message["data"]["preview_max_fps"], 2.0);
-    assert_eq!(message["data"]["preview_max_dimension"], 320);
+    assert_eq!(message["data"]["preview_max_dimension"], 1280);
     assert_eq!(message["data"]["face_fidelity"], 0.7);
     assert_eq!(message["data"]["scratch_directory"], "/app-owned/work");
     assert_eq!(message["data"]["stages"].as_array().unwrap().len(), 1);
@@ -1955,6 +1955,7 @@ fn image_jobs_request_a_bounded_nonblocking_progressive_preview() {
     .unwrap();
     assert_eq!(video_message["type"], "video_job_request");
     assert!(video_message["data"]["fps"].is_null());
+    assert_eq!(video_message["data"]["preview_max_dimension"], 1280);
     assert_eq!(video_message["data"]["neural_engine"], true);
     let mut without_neural_engine = input("video");
     without_neural_engine.neural_engine = false;

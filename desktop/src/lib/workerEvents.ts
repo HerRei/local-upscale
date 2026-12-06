@@ -5,12 +5,84 @@ import { modelDisplayName } from './modelNames';
 import { keptTilesText, keptVideoText } from './unfinished';
 import type {
   AppSnapshot,
+  CatalogModel,
   JobStep,
   MediaItem,
   ModelDownloadStatus,
   RuntimeStatus,
   WorkerEnvelope,
 } from './types';
+
+const PLAIN_ROUTE_CONFIRMATION =
+  /^[^\s,]+ runs on (?:the Neural Engine(?: and the GPU \(Core ML\))?|the GPU(?: \(Core ML\))?|(?:[^,;()]|\((?:R|TM|C)\))+(?:\s*\((?:iGPU|dGPU|DirectML|OpenVINO|NPU|Metal|CUDA|ROCm|XPU)\))*)\.$/;
+
+const ARCH_ALIASES: Record<string, string> = {
+  RealESRGAN: 'ESRGAN',
+  RealPLKSR: 'PLKSR',
+};
+
+function canonicalArchitecture(arch: string): string {
+  return ARCH_ALIASES[arch] ?? arch;
+}
+
+function jobModelsInOrder(snapshot: AppSnapshot): CatalogModel[] {
+  const byId = new Map(snapshot.catalog.models.map((model) => [model.model_id, model]));
+  const seen = new Set<string>();
+  const ordered: CatalogModel[] = [];
+  const pushId = (id?: string) => {
+    if (!id || seen.has(id)) return;
+    const model = byId.get(id);
+    if (!model) return;
+    seen.add(id);
+    ordered.push(model);
+  };
+  const steps = snapshot.runtime.job_steps ?? [];
+  for (const step of steps) if (step.state === 'running') pushId(step.model_id);
+  for (const step of steps) pushId(step.model_id);
+  const activeJob = snapshot.jobs.find((job) => job.id === snapshot.runtime.active_job_id);
+  pushId(activeJob?.model_id);
+  pushId(snapshot.settings.selected_model_id);
+  for (const fix of snapshot.settings.fix_stages ?? []) pushId(fix.model_id);
+  for (const step of snapshot.settings.step_stages ?? []) pushId(step.model_id);
+  return ordered;
+}
+
+/**
+ * Format an `engine_status` message for display:
+ * 1. Plain `<name> runs on <unit>.` confirmations are suppressed (`null`).
+ * 2. Architecture names are replaced with the running job's matching model name (or `this model`).
+ */
+export function formatEngineStatus(message: string, snapshot: AppSnapshot): string | null {
+  const trimmed = message.trim();
+  if (!trimmed) return '';
+  if (PLAIN_ROUTE_CONFIRMATION.test(trimmed)) return null;
+  const archSet = new Set<string>(['PLKSR', 'ESRGAN', 'NERVE', 'HEART']);
+  for (const model of snapshot.catalog.models) {
+    if (
+      model.architecture &&
+      model.architecture !== 'Unknown' &&
+      !model.architecture.includes(' ')
+    ) {
+      archSet.add(model.architecture);
+    }
+  }
+  const ordered = [...archSet].sort((a, b) => b.length - a.length);
+  if (!ordered.length) return trimmed;
+  const escaped = ordered.map((arch) => arch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const pattern = new RegExp(`(?<![A-Za-z0-9_-])(${escaped.join('|')})(?![A-Za-z0-9_-])`, 'g');
+  const jobModels = jobModelsInOrder(snapshot);
+  const replaced = trimmed.replace(pattern, (arch) => {
+    const canonical = canonicalArchitecture(arch);
+    const match = jobModels.find(
+      (model) => canonicalArchitecture(model.architecture) === canonical,
+    );
+    return match ? modelDisplayName(snapshot, match.model_id) : 'this model';
+  });
+  return replaced.replace(
+    / runs on the GPU \(PyTorch\)\.$/,
+    ' runs on the GPU, not the Neural Engine.',
+  );
+}
 /** The settings step names read: Kandinsky ImageSR at the same size is `Enhance`. */
 function stepSettings(snapshot: Pick<AppSnapshot, 'settings' | 'catalog'>): StepNameSettings {
   return {
@@ -635,13 +707,16 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       next.runtime.status_title = 'Could not finish';
       next.runtime.status_detail = String(data.error_message ?? 'Unknown worker error.');
       break;
-    case 'engine_status':
+    case 'engine_status': {
       if (String(data.job_id ?? '') !== next.runtime.active_job_id) break;
-      next.runtime.status_detail = String(data.message ?? '');
+      const formatted = formatEngineStatus(String(data.message ?? ''), next);
+      if (formatted === null) break;
+      next.runtime.status_detail = formatted;
       // The next progress tick replaces the detail line; the route note (a check, a GPU
       // slower than the CPU, part of a model on the CPU) stays until the job ends.
       next.runtime.hardware_note = next.runtime.status_detail;
       break;
+    }
     case 'warning':
       next.runtime.status_title = 'Warning';
       next.runtime.status_detail = String(data.message ?? 'The engine reported a warning.');
