@@ -557,7 +557,11 @@ def test_deb_host_is_the_one_program_besides_the_engine_chunks_tool(tmp_path) ->
         (usr_bin / name).write_bytes(b"")
         (usr_bin / name).chmod(stat.S_IRWXU)
     (apps / "LocalSR.desktop").write_text("[Desktop Entry]\n")
-    listing = [str(usr_bin / "localsr-next"), str(usr_bin / "engine-chunks"), str(apps / "LocalSR.desktop")]
+    listing = [
+        str(usr_bin / "localsr-next"),
+        str(usr_bin / "engine-chunks"),
+        str(apps / "LocalSR.desktop"),
+    ]
     host, _files = smoke.deb_host_and_files(listing)
     assert host.name == "localsr-next"
     (usr_bin / "other").write_bytes(b"")
