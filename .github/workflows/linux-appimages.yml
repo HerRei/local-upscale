@@ -330,7 +330,8 @@ jobs:
         if: matrix.backend == 'CPU'
         run: |
           python scripts/upgrade_check.py --target "${{ matrix.id }}" --payload /mnt/lsr/out \
-            --work /mnt/lsr/upgrade-check --cargo-target /mnt/lsr/cargo-old
+            --work /mnt/lsr/upgrade-check --cargo-target /mnt/lsr/cargo-old \
+            --fetch-delta-seed
 
   attach:
     name: Attach verified AppImages and the .deb to the release

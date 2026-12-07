@@ -3580,31 +3580,88 @@ fn upgrade_check_the_new_host_records_and_starts_the_engine_an_older_updater_ins
     .unwrap_or_else(|error| panic!("PROBE FAILED: the engine file list: {error}"));
     let work = tempfile::tempdir().unwrap();
     let mut handshake = String::from("not run");
-    let recorded = anchor_installed_engine(
-        &paths.next_root,
-        &id,
-        &list,
-        &id,
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-        |executable| {
-            let result = crate::headless_smoke::run_worker_handshake(
-                executable,
-                Duration::from_secs(300),
-                true,
-                work.path(),
-            );
-            handshake = match &result {
-                Ok(info) => format!("passed: {info:?}"),
-                Err(error) => format!("failed: {error}"),
-            };
-            result.is_ok()
-        },
-    );
-    assert!(
-        recorded.is_ok(),
-        "PROBE FAILED: the host did not record the engine ({recorded:?}); handshake {handshake}"
-    );
+    if engine_lacks_file_list(&paths.next_root, &id) {
+        let recorded = anchor_installed_engine(
+            &paths.next_root,
+            &id,
+            &list,
+            &id,
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            |executable| {
+                let result = crate::headless_smoke::run_worker_handshake(
+                    executable,
+                    Duration::from_secs(300),
+                    true,
+                    work.path(),
+                );
+                handshake = match &result {
+                    Ok(info) => format!("passed: {info:?}"),
+                    Err(error) => format!("failed: {error}"),
+                };
+                result.is_ok()
+            },
+        );
+        assert!(
+            recorded.is_ok(),
+            "PROBE FAILED: the host did not record the engine ({recorded:?}); handshake {handshake}"
+        );
+    } else {
+        // 0.7.0+ updaters write `engine-files.signed.json` themselves at publish time.
+        let engine_root = engine_install_root(&paths.next_root, &id).unwrap();
+        let installed = crate::engine_files::installed(
+            &engine_root,
+            &id,
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            &public_key,
+        );
+        match installed {
+            crate::engine_files::Installed::Signed(installed_list) => {
+                assert_eq!(
+                    installed_list.files, list.files,
+                    "PROBE FAILED: installed signed file list differs from candidate feed list"
+                );
+            }
+            _ => panic!("PROBE FAILED: installed engine file list failed verification"),
+        }
+        let engine_dir = engine_root.join("engine");
+        verify_engine_directory(&engine_dir, &list.files, EngineCheck::Full)
+            .unwrap_or_else(|error| panic!("PROBE FAILED: engine file check failed: {error}"));
+        let executable = engine_executable_path(&paths.next_root, &id)
+            .unwrap_or_else(|| panic!("PROBE FAILED: installed engine has no worker"));
+        let result = crate::headless_smoke::run_worker_handshake(
+            &executable,
+            Duration::from_secs(300),
+            true,
+            work.path(),
+        );
+        handshake = match &result {
+            Ok(info) => format!("passed: {info:?}"),
+            Err(error) => format!("failed: {error}"),
+        };
+        assert!(
+            result.is_ok(),
+            "PROBE FAILED: worker handshake failed: {handshake}"
+        );
+        if read_engine_meta(&paths.next_root, &id).is_none() {
+            write_engine_meta(
+                &paths.next_root,
+                &EngineMeta {
+                    id: id.clone(),
+                    backend: list.backend.to_ascii_lowercase(),
+                    os: std::env::consts::OS.into(),
+                    arch: std::env::consts::ARCH.into(),
+                    protocol_version: PROTOCOL_VERSION,
+                    handshake_passed: true,
+                    verified_install: true,
+                    version: list.version.clone(),
+                    files: list.files.clone(),
+                },
+            )
+            .unwrap();
+        }
+    }
     let chosen = active_engine_for_distribution(&paths, false, &id);
     assert_eq!(
         chosen,
