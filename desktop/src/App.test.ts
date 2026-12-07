@@ -15967,7 +15967,7 @@ describe('Patch', () => {
     );
     await waitFor(() => expect(green2PreviewButton().getAttribute('aria-pressed')).toBe('false'));
     await pause(700);
-    expect(screen.queryByRole('group', { name: 'Preview on photo' })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Preview square controls' })).toBeNull();
     expect(document.querySelector('.patch-frame')).toBeNull();
     expect(api.requestPatchPreview).not.toHaveBeenCalled();
   });
@@ -16012,8 +16012,6 @@ describe('Patch lifecycle', () => {
   }
 
   const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-  const previewButton = () =>
-    screen.getByRole('button', { name: 'Preview on photo' }) as HTMLButtonElement;
   const stateChanged = () => (api.listenForStateChange.mock.calls.at(-1)![0] as () => void)();
   const queuedJob = (status: 'queued' | 'running') => ({
     id: 'job-1',
@@ -16241,9 +16239,9 @@ describe('Patch lifecycle', () => {
   it('after a result one click opens the preview on Original; Split from the View menu closes it and requests stop', async () => {
     const user = await mountWith(resultSnapshot());
     expect(await screen.findByRole('slider', { name: 'Before and after comparison' })).toBeTruthy();
-    // Split shows, so the button is not pressed: no bar, no frame, no request.
+    // Split shows, so the button is not pressed: no pill, no frame, no request.
     expect(green2PreviewButton().getAttribute('aria-pressed')).toBe('false');
-    expect(screen.queryByRole('group', { name: 'Preview on photo' })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Preview square controls' })).toBeNull();
     expect(api.requestPatchPreview).not.toHaveBeenCalled();
 
     await openGreen2PatchPreview(user, () => expect(api.refreshSnapshot).toHaveBeenCalled());
@@ -16262,7 +16260,7 @@ describe('Patch lifecycle', () => {
     await waitFor(() => expect(api.cancelPatchPreview).toHaveBeenCalledWith('a'));
     expect(await screen.findByRole('slider', { name: 'Before and after comparison' })).toBeTruthy();
     expect(green2PreviewButton().getAttribute('aria-pressed')).toBe('false');
-    expect(screen.queryByRole('group', { name: 'Preview on photo' })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Preview square controls' })).toBeNull();
     // Hidden means silent: a settings change asks for nothing.
     await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
     await pause(700);
@@ -16359,16 +16357,6 @@ describe('Patch, two models', () => {
 
   const sent = () => api.requestPatchPreview.mock.calls.map(([request]) => request);
 
-  async function tryCandidate(user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> {
-    await openPlanSheet(user);
-    await openFromUpscalerRow(user);
-    const library = screen.getByRole('dialog', { name: 'Model library' });
-    await user.click(within(library).getByRole('button', { name: /^HAT-S ×4/ }));
-    await user.click(within(library).getByRole('button', { name: 'Try on this photo' }));
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull());
-    return await screen.findByRole('group', { name: 'Preview on photo' });
-  }
-
   it('Try on this photo closes the library, asks for slot b with replace, shows both names', async () => {
     const user = await mountWith(pairSnapshot());
     await openGreen2PatchPreview(user, () => expect(api.refreshSnapshot).toHaveBeenCalled());
@@ -16379,7 +16367,6 @@ describe('Patch, two models', () => {
     expect(request.replace).toEqual({ slot: 'b', fix: 'upscale', model_id: 'hat_s_x4' });
     // The first request of a slot goes out at once, forced, like opening the square.
     expect(request).toMatchObject({ mediaId: 'photo', force: true });
-    expect(tab.querySelector('.patch-bar-compare-label')?.textContent).toBe('Upscaler');
     const compare = within(tab).getByRole('group', { name: 'Compare models' });
     const [a, b] = within(compare).getAllByRole('button');
     expect(a.textContent).toMatch(/^\s*A .+/);
@@ -16502,13 +16489,17 @@ describe('Patch, two models', () => {
     expect(screen.queryByRole('group', { name: 'Compare models' })).toBeNull();
   });
 
-  it('Keep A drops B and cancels its request', async () => {
+  it('Close ends the model comparison, cancels both slots, and keeps A', async () => {
     const user = await mountWith(pairSnapshot());
     const tab = await tryUpscalerOnPhoto(user, /^HAT-S ×4/);
-    await user.click(within(tab).getByRole('button', { name: 'Keep A' }));
+    expect(within(tab).queryByRole('button', { name: 'Keep A' })).toBeNull();
+    api.saveSettings.mockClear();
+    await user.click(within(tab).getByRole('button', { name: 'Close preview' }));
     await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare models' })).toBeNull());
+    expect(screen.queryByRole('group', { name: 'Preview square controls' })).toBeNull();
+    expect(api.cancelPatchPreview).toHaveBeenCalledWith('a');
     expect(api.cancelPatchPreview).toHaveBeenCalledWith('b');
-    expect(sent().filter((request) => request.slot === 'b')).toHaveLength(1);
+    expect(api.saveSettings).not.toHaveBeenCalled();
   });
 });
 
@@ -16651,21 +16642,15 @@ describe('Suggestion preview (W3.9 - W3.12)', () => {
     expect(reqB.region).toEqual({ x: 256, y: 96, width: 384, height: 384 });
     expect(previewButton.getAttribute('aria-pressed')).toBe('true');
 
-    // Plan row and chips.
-    const bar = screen.getByRole('group', { name: 'Preview on photo' });
-    expect(bar.querySelector('.patch-bar-compare-label')?.textContent).toBe('Plan');
-    const compare = within(bar).getByRole('group', { name: 'Compare plans' });
+    // Same square pill with Compare plans (A/B) and no Use B or Keep A.
+    const pill = screen.getByRole('group', { name: 'Preview square controls' });
+    const compare = within(pill).getByRole('group', { name: 'Compare plans' });
     const [a, b] = within(compare).getAllByRole('button');
     expect(a.textContent?.replace(/\s+/g, ' ').trim()).toBe('A As set');
     expect(b.textContent?.replace(/\s+/g, ' ').trim()).toBe('B Suggested');
     expect(b.getAttribute('aria-pressed')).toBe('true');
-    const chips = within(bar).getByRole('group', { name: 'Step the preview shows' });
-    expect(
-      within(chips)
-        .getAllByRole('button')
-        .map((c) => c.textContent?.trim()),
-    ).toEqual(['Original', 'Noise', '4×']);
-    expect(bar.textContent).toContain('Plan flips between your settings and the suggested ones');
+    expect(within(pill).queryByRole('button', { name: 'Use B' })).toBeNull();
+    expect(within(pill).queryByRole('button', { name: 'Keep A' })).toBeNull();
     cleanup();
     api.requestPatchPreview.mockClear();
 
@@ -16726,29 +16711,33 @@ describe('Suggestion preview (W3.9 - W3.12)', () => {
     expect(lastB.alternative ?? null).toBeNull();
   });
 
-  it('Use B calls useSuggestion with planId, ends comparison, keeps preview open and focuses Show square', async () => {
+  it('Apply recipe on the card calls useSuggestion with planId, ends comparison, and keeps preview open', async () => {
     const snapshot = suggestSnapshot();
     const user = await mountWith(snapshot);
-    await user.click(
-      within(screen.getByRole('group', { name: 'Custom recipe' })).getByRole('button', {
-        name: 'Preview',
-      }),
-    );
+    const card = screen.getByRole('group', { name: 'Custom recipe' });
+    await user.click(within(card).getByRole('button', { name: 'Preview' }));
     await waitFor(() => expect(sent().some((r) => r.slot === 'b')).toBe(true));
     const region = sent().find((r) => r.slot === 'b')!.region as import('./lib/types').PatchRegion;
     const ready = readyPatches(snapshot, region);
     api.refreshSnapshot.mockResolvedValue(ready);
     stateChanged();
-    const bar = screen.getByRole('group', { name: 'Preview on photo' });
-    const useB = within(bar).getByRole('button', { name: 'Use B' }) as HTMLButtonElement;
-    await waitFor(() => expect(useB.disabled).toBe(false), { timeout: 2000 });
+    const pill = screen.getByRole('group', { name: 'Preview square controls' });
+    expect(within(pill).getByRole('group', { name: 'Compare plans' })).toBeTruthy();
+    expect(within(pill).queryByRole('button', { name: 'Use B' })).toBeNull();
+    expect(within(pill).queryByRole('button', { name: 'Keep A' })).toBeNull();
 
     api.saveSettings.mockClear();
-    await user.click(useB);
+    const applied = structuredClone(ready);
+    applied.runtime.autopilot = suggestPlan({ state: 'matches', change: undefined });
+    api.useSuggestion.mockImplementationOnce(async () => {
+      api.refreshSnapshot.mockResolvedValue(applied);
+      stateChanged();
+    });
+    await user.click(within(card).getByRole('button', { name: 'Apply recipe' }));
     expect(api.useSuggestion).toHaveBeenCalledExactlyOnceWith('ap-1');
     expect(api.saveSettings).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull());
-    // Normal single-square preview hides PatchBar and shows the floating square controls instead.
+    // Single-square preview stays open after the card applies the suggestion.
     expect(screen.getByRole('group', { name: 'Preview square controls' })).toBeTruthy();
     expect(
       (document.querySelector('.foot-preview-btn') as HTMLButtonElement).getAttribute(
@@ -16756,82 +16745,37 @@ describe('Suggestion preview (W3.9 - W3.12)', () => {
       ),
     ).toBe('true');
     expect(api.cancelPatchPreview).toHaveBeenCalledWith('b');
-    expect(document.activeElement).toBe(
-      screen.getByRole('button', { name: 'Drag handle to move preview square' }),
-    );
   });
 
-  it('Use B refused with CHANGED ends comparison, shows Not used in panel and focuses Show square', async () => {
+  it('Close in the pill ends the plan comparison without changing settings', async () => {
     const snapshot = suggestSnapshot();
-    api.useSuggestion.mockRejectedValueOnce(new Error('The photo or the settings changed.'));
     const user = await mountWith(snapshot);
-    await user.click(
-      within(screen.getByRole('group', { name: 'Custom recipe' })).getByRole('button', {
-        name: 'Preview',
-      }),
-    );
-    await waitFor(() => expect(sent().some((r) => r.slot === 'b')).toBe(true));
-    const region = sent().find((r) => r.slot === 'b')!.region as import('./lib/types').PatchRegion;
-    api.refreshSnapshot.mockResolvedValue(readyPatches(snapshot, region));
-    stateChanged();
-    const bar = screen.getByRole('group', { name: 'Preview on photo' });
-    const useB = within(bar).getByRole('button', { name: 'Use B' }) as HTMLButtonElement;
-    await waitFor(() => expect(useB.disabled).toBe(false), { timeout: 2000 });
-
-    await user.click(useB);
-    await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull());
-    expect(
-      await within(screen.getByRole('group', { name: 'Custom recipe' })).findByText(
-        'Not applied: the photo or the settings changed.',
-      ),
-    ).toBeTruthy();
-    expect(document.activeElement).toBe(
-      screen.getByRole('button', { name: 'Drag handle to move preview square' }),
-    );
-  });
-
-  it('Use B other failure stays in row with Try again; Keep A writes nothing and focuses Show square', async () => {
-    const snapshot = suggestSnapshot();
-    api.useSuggestion.mockRejectedValueOnce(new Error('The settings file is locked.'));
-    const user = await mountWith(snapshot);
-    await user.click(
-      within(screen.getByRole('group', { name: 'Custom recipe' })).getByRole('button', {
-        name: 'Preview',
-      }),
-    );
-    await waitFor(() => expect(sent().some((r) => r.slot === 'b')).toBe(true));
-    const region = sent().find((r) => r.slot === 'b')!.region as import('./lib/types').PatchRegion;
-    api.refreshSnapshot.mockResolvedValue(readyPatches(snapshot, region));
-    stateChanged();
-    const bar = screen.getByRole('group', { name: 'Preview on photo' });
-    const useB = within(bar).getByRole('button', { name: 'Use B' }) as HTMLButtonElement;
-    await waitFor(() => expect(useB.disabled).toBe(false), { timeout: 2000 });
-
-    await user.click(useB);
-    const row = bar.querySelector('.patch-bar-compare') as HTMLElement;
-    const err = await within(row).findByText('Could not use the suggestion.');
-    expect(err.getAttribute('title')).toBe('The settings file is locked.');
-    await user.click(within(row).getByRole('button', { name: 'Try again' }));
-    expect(api.useSuggestion).toHaveBeenCalledTimes(2);
-    await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull());
-
-    // Keep A writes nothing and focuses the square's move handle.
     await user.click(
       within(screen.getByRole('group', { name: 'Custom recipe' })).getByRole('button', {
         name: 'Preview',
       }),
     );
     await screen.findByRole('group', { name: 'Compare plans' });
-    const barAgain = screen.getByRole('group', { name: 'Preview on photo' });
+    const pill = screen.getByRole('group', { name: 'Preview square controls' });
     api.useSuggestion.mockClear();
     api.saveSettings.mockClear();
-    await user.click(within(barAgain).getByRole('button', { name: 'Keep A' }));
+    await user.click(within(pill).getByRole('button', { name: 'Close preview' }));
     await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull());
+    expect(screen.queryByRole('group', { name: 'Preview square controls' })).toBeNull();
     expect(api.useSuggestion).not.toHaveBeenCalled();
     expect(api.saveSettings).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(
-      screen.getByRole('button', { name: 'Drag handle to move preview square' }),
-    );
+    expect(api.cancelPatchPreview).toHaveBeenCalledWith('b');
+  });
+
+  it('Dismiss on the Custom recipe card ends the plan comparison', async () => {
+    const snapshot = suggestSnapshot();
+    const user = await mountWith(snapshot);
+    const card = screen.getByRole('group', { name: 'Custom recipe' });
+    await user.click(within(card).getByRole('button', { name: 'Preview' }));
+    await screen.findByRole('group', { name: 'Compare plans' });
+    await user.click(within(card).getByRole('button', { name: 'Dismiss' }));
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull());
+    expect(api.cancelPatchPreview).toHaveBeenCalledWith('b');
   });
 });
 
@@ -21935,6 +21879,7 @@ describe('Square request answers', () => {
     await pause(300);
     expect(api.requestPatchPreview).not.toHaveBeenCalled();
     expect(document.querySelector('.patch-bar:not(.section-bar)')).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Preview square controls' })).toBeNull();
   });
   it('the preview of a few seconds downloads a missing model first, then runs, like Start', async () => {
     const snapshot = readySnapshot([video('clip', true)]);
@@ -22163,6 +22108,7 @@ describe('ui3 fixes', () => {
     expect(api.requestPatchPreview).not.toHaveBeenCalled();
     expect(api.removeMedia).not.toHaveBeenCalled();
     expect(document.querySelector('.patch-bar')).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Preview square controls' })).toBeNull();
   });
 
   it('hides the Audio noise row for photos while keeping it for videos', async () => {
@@ -22208,6 +22154,7 @@ describe('ui3 fixes', () => {
     await user.keyboard('p');
     expect(api.requestPatchPreview).not.toHaveBeenCalled();
     expect(document.querySelector('.patch-bar')).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Preview square controls' })).toBeNull();
 
     cleanup();
     const brokenVideo: MediaItem = {

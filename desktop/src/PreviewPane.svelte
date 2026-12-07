@@ -168,18 +168,11 @@
     fix?: string;
     modelId?: string;
     bEntries?: PatchPlanEntry[];
-    useTitle?: string;
-    keepTitle?: string;
-    error?: string;
-    tip?: string;
   } | null = null;
   export let patchSide: 'a' | 'b' = 'a';
   /** The picture on a slot is of settings that have since changed; its new run is not reported yet. */
   export let patchPending: { a: boolean; b: boolean } = { a: false, b: false };
   export let useCandidate: () => void = () => {};
-  export let endCandidate: () => void = () => {};
-  export let useSuggestedB: () => void = () => {};
-  export let keepA: () => void = () => {};
   /** The plan line's names, one per step; empty when nothing would run. */
   export let patchPlan: PatchPlanEntry[] = [];
   export let patchDownloadSize = '';
@@ -818,10 +811,15 @@
     patchMoved(selectedMedia.id, region);
   }
 
+  // Room above the square for its pill (Move, On/Off, A/B, Close): the pill sits 32 px above
+  // the square and keeps 10 px from the canvas edge, so a square at the photo's top edge does
+  // not get its pill drawn over its picture.
+  const PILL_ROOM = 42;
+
   function patchTopInset(): number {
     if (!patchBar) return 0;
     const bar = paneRoot?.querySelector<HTMLElement>('.patch-bar');
-    if (!bar || bar.offsetHeight <= 0) return 0;
+    if (!bar || bar.offsetHeight <= 0) return PILL_ROOM;
     return bar.offsetTop + bar.offsetHeight + 8;
   }
 
@@ -870,20 +868,7 @@
     if (patchTopInset() > 0) openingView(region);
   }
 
-  /** `Zoom to N%`: the result's own pixels, centred on the square. */
-  function zoomToResult(next: number): void {
-    patchLayer?.flushMove();
-    const region = selectedMedia ? patchPositions[selectedMedia.id] : null;
-    if (region) centreSquare(region, Math.max(minZoom, Math.min(maxZoom, next)));
-  }
-
-  /** The bar's Show square: the square as it is on screen, also while a move is still settling. */
-  function showSquare(): void {
-    const region = selectedMedia ? patchPositions[selectedMedia.id] : null;
-    if (region) openingView(region);
-  }
-
-  /** Moves focus to `Show square` after `Use B` or `Keep A` closes the comparison row. */
+  /** Moves focus to the square's Move handle after `Use B` ends a comparison. */
   export function focusPatchSquare(): void {
     patchLayer?.focusSquare();
   }
@@ -919,7 +904,7 @@
   }
 
   /** Turning it on shows the Original, with the whole square in view, and focus on its chip. */
-  export function showPatch(point?: { x: number; y: number } | null, focusSquare = false): void {
+  export function showPatch(point?: { x: number; y: number } | null): void {
     if (
       !patchOffered ||
       patchBlocked ||
@@ -979,13 +964,8 @@
     if (shouldCentre && (selectedMedia.kind !== 'video' || point !== undefined)) {
       void settleOpeningView(region, expectedSession);
     }
-    void focusPatchTarget(
-      patchCompare
-        ? focusSquare
-          ? '.patch-bar .patch-bar-square'
-          : '.patch-bar .step-chip[aria-pressed="true"]'
-        : '.patch-move-handle',
-    );
+    // Every preview, a comparison too, opens with the focus on the square's Move handle.
+    void focusPatchTarget('.patch-move-handle');
   }
 
   async function focusPatchTarget(selector: string): Promise<void> {
@@ -1047,7 +1027,7 @@
       patchMoved(selectedMedia.id, region);
     }
     patchPicked = patchCompare ? key : null;
-    showPatch(point, Boolean(point));
+    showPatch(point);
   }
 
   function togglePatch(): void {
@@ -2468,7 +2448,6 @@
         canvas={{ width: canvasWidth, height: canvasHeight }}
         stage={{ width: stageWidth, height: stageHeight }}
         pan={{ x: panX, y: panY }}
-        onZoomTo={zoomToResult}
         region={patchRegion}
         frameIndex={selectedMedia.kind === 'video' ? patchFrame : -1}
         showFrame={patchVisible}
@@ -2478,8 +2457,7 @@
         pending={patchPending}
         compare={patchCompare}
         bind:side={patchSide}
-        onUseB={patchCompare?.kind === 'plan' ? useSuggestedB : useCandidate}
-        onKeepA={patchCompare?.kind === 'plan' ? keepA : endCandidate}
+        onUseB={useCandidate}
         plan={patchPlan}
         bind:picked={patchPicked}
         {holdingOriginal}
@@ -2495,7 +2473,6 @@
         onUpdate={updatePatch}
         onDownload={downloadPatchModel}
         onRetry={updatePatch}
-        onShowSquare={showSquare}
         onClose={closeByUser}
       />
     {/if}

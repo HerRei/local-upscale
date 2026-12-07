@@ -176,6 +176,7 @@
     useSuggestion,
     undoSuggestion,
     previewSuggestion,
+    dismissSuggestion,
     loadSpeeds,
     enableSuggestions,
   } = actions;
@@ -1206,6 +1207,7 @@
               )}
             previewing={suggestionPreviewing}
             preview={previewSuggestion}
+            dismiss={dismissSuggestion}
             useRefused={suggestionUseRefused}
             {loadSpeeds}
           />

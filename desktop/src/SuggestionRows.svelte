@@ -49,6 +49,8 @@
   /** Whether this suggestion's comparison is open in the preview. */
   export let previewing = false;
   export let preview: (plan: AutopilotPlan) => void = () => {};
+  /** Dismiss also ends a comparison of this plan on the photo. */
+  export let dismiss: (() => void) | undefined = undefined;
   /** Incremented by the parent when `Use B` is refused with `CHANGED`. */
   export let useRefused = 0;
   /** Render as the Custom Recipe card under the Recipe bar. */
@@ -63,6 +65,8 @@
   let dismissedPlanId = '';
   let revealed = false;
   let pendingCheckMediaId = '';
+  /** The plan a `Switch … & suggest` click answered; a new plan that is still not offered ends the wait. */
+  let pendingFromPlanId = '';
   let seenMediaId = '';
   $: if ((selectedMedia?.id ?? '') !== seenMediaId) {
     seenMediaId = selectedMedia?.id ?? '';
@@ -76,10 +80,22 @@
     !locked &&
     (plan.check === 'not_checked' || plan.check === 'model_missing' || plan.check === 'failed')
   ) {
+    pendingFromPlanId = '';
     const mediaId = pendingCheckMediaId;
     pendingCheckMediaId = '';
     if (plan.check === 'model_missing') void startDownload(checkModelId);
     else void run('check', () => check(mediaId));
+  }
+
+  $: if (
+    pendingCheckMediaId &&
+    pendingFromPlanId &&
+    plan?.media_id === pendingCheckMediaId &&
+    plan.check === 'not_offered' &&
+    plan.plan_id !== pendingFromPlanId
+  ) {
+    pendingCheckMediaId = '';
+    pendingFromPlanId = '';
   }
 
   /** Triggered by the `Auto recipe` button in the Recipe bar. */
@@ -514,6 +530,7 @@
               on:click={() => {
                 dismissedPlanId = plan?.plan_id ?? '';
                 revealed = false;
+                dismiss?.();
               }}>Dismiss</button
             >
           </div>
@@ -584,9 +601,14 @@
               <span class="recipe-draft-title">{cardFallbackTitle}</span
               >{#if view.found.tip}<HelpTip label={cardFallbackTitle} text={view.found.tip} />{/if}
             </span>
-            {#if plan?.check !== 'checking' && !checkDownload && !pendingCheckMediaId}
-              <button type="button" class="link-button muted" on:click={() => (revealed = false)}
-                >Close</button
+            {#if plan?.check !== 'checking' && !checkDownload}
+              <button
+                type="button"
+                class="link-button muted"
+                on:click={() => {
+                  revealed = false;
+                  pendingCheckMediaId = '';
+                }}>Close</button
               >
             {/if}
           </div>
@@ -607,6 +629,7 @@
                   disabled={locked}
                   on:click={async () => {
                     const targetId = selectedMedia?.id ?? '';
+                    pendingFromPlanId = plan?.plan_id ?? '';
                     await onMakePhotoPreset?.();
                     if (targetId) pendingCheckMediaId = targetId;
                     triggerAutoRecipe(targetId);

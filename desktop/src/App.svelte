@@ -249,13 +249,7 @@
   import { buildStartInput } from './lib/startInput';
   import { createEditEstimate, createStartEstimate } from './lib/startEstimate';
   import { patchPlanEntries, patchRequestKey } from './lib/previewPatch';
-  import {
-    carriesOn,
-    describeChange,
-    runUse,
-    strongestPlace,
-    suggestedEntries,
-  } from './lib/autopilot';
+  import { carriesOn, strongestPlace, suggestedEntries } from './lib/autopilot';
   import { demoSnapshot } from './lib/demo';
   import { modal } from './lib/modal';
   import { hardwareChoices, hardwarePatch, withListedDevice } from './lib/neuralEngine';
@@ -5577,7 +5571,6 @@
   let patchBPick: PatchReplace | null = null;
   type SuggestionPick = { planId: string; mediaId: string; change: AutopilotChange };
   let suggestionPick: SuggestionPick | null = null;
-  let patchCompareError = '';
   let suggestionUseRefused = 0;
   let patchSide: PatchSlot = 'a';
   const patchSeen = { pick: '', shown: false };
@@ -6092,7 +6085,6 @@
       change: { ...snapshot.runtime.autopilot.change },
     };
   }
-  $: if (!suggestionPick) patchCompareError = '';
   $: if (!patchBPick && !suggestionPick) patchSide = 'a';
   $: suggestionModelName = suggestionPick
     ? (() => {
@@ -6136,23 +6128,6 @@
                 return found ? displayName(found) : id;
               },
             ),
-            useTitle: `Uses the suggestion: ${describeChange(suggestionPick.change, {
-              ticked: new Map(
-                settings.fix_stages.map((stage) => [
-                  stage.fix as string,
-                  { model_id: stage.model_id, strength: 1 },
-                ]),
-              ),
-              tickedSteps: new Set((settings.step_stages ?? []).map((stage) => stage.step)),
-              isVideo: selectedMedia?.kind === 'video' || settings.task === 'video',
-              modelName: (id) => {
-                const found = snapshot.catalog.models.find((entry) => entry.model_id === id);
-                return found ? displayName(found) : id;
-              },
-            })}`,
-            keepTitle: 'Closes the comparison and changes nothing',
-            error: patchCompareError,
-            tip: 'Plan flips between your settings and the suggested ones; X flips too.',
           }
         : null;
 
@@ -6465,31 +6440,6 @@
     if (!pick || !model) return;
     if (pick.fix === 'upscale') useModelForJob(model);
     else rememberFixModel(model, pick.fix as Exclude<FixKind, 'faces'>);
-  }
-
-  function keepA(): void {
-    suggestionPick = null;
-    patchCompareError = '';
-    void focusShowSquare();
-  }
-
-  async function useSuggestedB(): Promise<void> {
-    const pick = suggestionPick;
-    if (!pick) return;
-    patchCompareError = '';
-    const outcome = await runUse(api.useSuggestion, pick.planId);
-    if (outcome.ok) {
-      suggestionPick = null;
-      void focusShowSquare();
-      return;
-    }
-    if (outcome.refused) {
-      suggestionPick = null;
-      suggestionUseRefused += 1;
-      void focusShowSquare();
-      return;
-    }
-    patchCompareError = outcome.message;
   }
 
   let patchLinkOffer: 'photo' | 'example' | '';
@@ -8492,6 +8442,9 @@
     useSuggestion: api.useSuggestion,
     undoSuggestion: api.undoSuggestion,
     previewSuggestion: (plan) => void previewSuggestion(plan),
+    dismissSuggestion: () => {
+      suggestionPick = null;
+    },
     loadSpeeds: api.modelSpeeds,
     enableSuggestions: async () => {
       await setPreference('suggestions', true);
@@ -8989,12 +8942,6 @@
           {patchCompare}
           bind:patchSide
           {useCandidate}
-          endCandidate={() => {
-            patchBPick = null;
-            void focusShowSquare();
-          }}
-          useSuggestedB={() => void useSuggestedB()}
-          {keepA}
           {patchPlan}
           {patchDownloadSize}
           {patchEstimateSeconds}

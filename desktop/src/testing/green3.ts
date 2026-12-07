@@ -1,6 +1,6 @@
 import { fireEvent, screen } from '@testing-library/svelte';
 
-/** Comparison props that render the docked PatchBar inside PreviewPane (`PreviewPatch.svelte:895`). */
+/** Comparison props that render two-model comparison controls inside PreviewPane. */
 export const COMPARE_PATCH = {
   patchCompare: {
     aName: 'RealPLKSR Denoise',

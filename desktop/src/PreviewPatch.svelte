@@ -1,28 +1,23 @@
 <script lang="ts">
   /*
-   * The preview patch: a framed square drawn in place over the photo, and the bar at the top of
-   * the viewer with the step chips and the state. The frame lives in a stage of its own that
-   * follows the viewer's zoom and pan, so the picture and the 1 px line sit exactly on the
-   * source pixels. The bar shows whenever the preview is on; the frame only when its picture
-   * can be placed.
+   * The preview patch: a framed square drawn in place over the photo, with one small pill of
+   * controls above it (Move, the On/Off switch, A/B while comparing, Close) and one status pill
+   * below it. The frame lives in a stage of its own that follows the viewer's zoom and pan, so
+   * the picture and the 1 px line sit exactly on the source pixels. A comparison uses the same
+   * pill as the single square (the owner's pick 2026-12-07: one look for every preview).
    */
   import { afterUpdate, onDestroy } from 'svelte';
-  import PatchBar, { type PatchBarState } from './PatchBar.svelte';
   import { claimHoldMHint } from './lib/holdMHint';
-  import type { StepChip } from './lib/jobSteps';
   import { cropStyle } from './lib/compareRegions';
   import {
     matchedSteps,
     frameOnScreen,
     movePatch,
-    patchChips,
-    resultZoom,
     runningText as formatRunningText,
     shownStep,
     sideComplete,
     sideMark,
     snapRegion,
-    viewInsideFrame,
     type PatchArrow,
     type PatchPlanEntry,
   } from './lib/previewPatch';
@@ -36,8 +31,6 @@
   export let canvas = { width: 0, height: 0 };
   export let stage = { width: 0, height: 0 };
   export let pan = { x: 0, y: 0 };
-  /** The viewer zooms to this (relative to Fit) and centres on the square. */
-  export let onZoomTo: (zoom: number) => void = () => {};
   /** Where the patch is, in source pixels. */
   export let region: PatchRegion;
   /** Video frame index being previewed (`-1` for photos). */
@@ -61,15 +54,10 @@
     fix?: string;
     modelId?: string;
     bEntries?: PatchPlanEntry[];
-    useTitle?: string;
-    keepTitle?: string;
-    error?: string;
-    tip?: string;
   } | null = null;
   /** The side the frame shows. */
   export let side: 'a' | 'b' = 'a';
   export let onUseB: () => void = () => {};
-  export let onKeepA: () => void = () => {};
   /** The plan line's names, one per step. */
   export let plan: PatchPlanEntry[] = [];
   /** A chip the user pressed (`original` or a step key); null follows the newest step. */
@@ -95,7 +83,6 @@
   export let onUpdate: () => void = () => {};
   export let onDownload: () => void = () => {};
   export let onRetry: () => void = () => {};
-  export let onShowSquare: () => void = () => {};
   export let onClose: () => void = () => {};
 
   const MOVE_DELAY = 250;
@@ -127,27 +114,16 @@
   let holdMHintTimer: ReturnType<typeof setTimeout> | undefined;
   let wasEndResultReady = false;
   let clock: ReturnType<typeof setInterval> | undefined;
-  let bar: PatchBar | undefined;
-  let layerEl: HTMLDivElement | undefined;
-  // How far down the bar over the photo reaches (one row, or two while plans are compared): the
-  // square's Move handle stays below it.
-  let topClear = 10;
+  /** The pill's width, so it stays inside the canvas when the square is near an edge. */
+  let pillWidth = 184;
+  let pillEl: HTMLDivElement | undefined;
   afterUpdate(() => {
-    const barEl = layerEl?.parentElement?.querySelector<HTMLElement>('.patch-bar');
-    const next =
-      layerEl && barEl && barEl.offsetHeight > 0
-        ? Math.max(
-            10,
-            Math.ceil(barEl.getBoundingClientRect().bottom - layerEl.getBoundingClientRect().top) +
-              6,
-          )
-        : 10;
-    if (next !== topClear) topClear = next;
+    const width = pillEl?.offsetWidth ?? 0;
+    if (width > 0 && width !== pillWidth) pillWidth = width;
   });
 
   export function focusSquare(): void {
-    if (compare) bar?.focusSquare();
-    else handleEl?.focus();
+    handleEl?.focus();
   }
 
   /** Dismiss the one-time hold-M hint at once (e.g. on canvas press or M keydown). */
@@ -185,7 +161,6 @@
   );
   $: failed = current?.state === 'failed';
   $: steps = failed ? [] : matchedSteps(current, slotPlan);
-  $: chips = failed ? patchChips(null, []) : patchChips(current, slotPlan);
   $: slotPending = compare && side === 'b' ? pending.b : pending.a;
   $: missingIndex = steps.findIndex((step) => step.state === 'missing');
   $: missingEntry = missingIndex >= 0 ? slotPlan[missingIndex] : undefined;
@@ -220,7 +195,7 @@
     finalDoneIndex >= 0;
   $: if (endResultReady && !wasEndResultReady) {
     wasEndResultReady = true;
-    if (!compare && claimHoldMHint()) {
+    if (claimHoldMHint()) {
       holdMHintVisible = true;
       clearTimeout(holdMHintTimer);
       holdMHintTimer = setTimeout(() => {
@@ -249,26 +224,20 @@
     : (steps[holdingOriginal && pickedOriginal ? peekResultIndex : shownIndex] ?? null);
   // The square is dashed while its picture is not of the current settings: while it waits for a
   // click, or while it runs and the picture on it is the last one of earlier settings.
-  // `Zoom to N%`: the pressed step is an upscale, and the viewer is below its own pixels.
-  $: pictureScale = picture && picture.kind === 'upscale' ? picture.width / shown.width : 0;
-  $: resultTarget = stage.width > 0 ? resultZoom(image, stage, pictureScale) : null;
-  $: zoomToPercent =
-    resultTarget !== null && zoom < resultTarget - 0.005 ? Math.round(resultTarget * 100) : null;
-  // `Inside the square`: the view lies wholly inside it, so no edge of its frame can be seen.
   $: screenRect =
     canvas.width > 0 && stage.width > 0
       ? frameOnScreen(shown, image, stage, zoom, pan, canvas)
       : null;
-  $: insideSquare = Boolean(screenRect && viewInsideFrame(screenRect, canvas));
   $: handlePos = (() => {
     if (!screenRect || canvas.width <= 0 || canvas.height <= 0) return null;
     const centerX = (screenRect.left + screenRect.right) / 2;
-    const clampedX = Math.max(92, Math.min(canvas.width - 92, centerX));
+    const half = Math.min(canvas.width / 2, pillWidth / 2 + 8);
+    const clampedX = Math.max(half, Math.min(canvas.width - half, centerX));
     const preferredTop = screenRect.top - 32;
     const top =
-      preferredTop >= topClear
+      preferredTop >= 10
         ? Math.min(canvas.height - 40, preferredTop)
-        : Math.max(topClear, Math.min(canvas.height - 40, screenRect.top + 8));
+        : Math.max(10, Math.min(canvas.height - 40, screenRect.top + 8));
     return { x: clampedX, y: top };
   })();
   $: statusPos = (() => {
@@ -295,23 +264,6 @@
   $: runningIndex = steps.findIndex((step) => step.state === 'running');
   $: nextIndex =
     runningIndex >= 0 ? runningIndex : steps.findIndex((step) => step.state === 'waiting');
-
-  $: stepChips = chips.map((chip): StepChip => {
-    const missing = chip.state === 'missing';
-    return {
-      id: chip.id,
-      label: missing ? chip.label.replace(/^↓ /, '') : chip.label,
-      pressed: chip.index === shownIndex,
-      disabled: chip.disabled,
-      skipped: chip.state === 'skipped',
-      running: chip.state === 'running',
-      missing,
-      title: chip.title,
-    };
-  });
-  // Loading, a failed request and an empty plan have nothing to show but the original.
-  $: onlyOriginal = loadingPhoto || failed || slotPlan.length === 0;
-  $: barChips = onlyOriginal ? stepChips.slice(0, 1) : stepChips;
 
   // Whole seconds of the running step, counted here because the host reports a time only at
   // the step's end.
@@ -653,8 +605,16 @@
     }
   }
 
-  /** What the bar says between the chips and Show square. */
-  $: barState = ((): PatchBarState => {
+  /** What the status pill under the square says. */
+  type SquareState =
+    | { kind: 'idle' }
+    | { kind: 'running'; text: string }
+    | { kind: 'waiting'; seconds: number }
+    | { kind: 'missing'; size: string }
+    | { kind: 'needsFile'; name: string; openEnhance: boolean }
+    | { kind: 'failed'; error: string }
+    | { kind: 'empty'; reason: string };
+  $: barState = ((): SquareState => {
     if (loadingPhoto) return { kind: 'idle' };
     if (failed) return { kind: 'failed', error: current?.error ?? '' };
     if (slotPlan.length === 0) return { kind: 'empty', reason: emptyReason };
@@ -679,22 +639,11 @@
     sideComplete(patch, media.id ?? patch?.media_id ?? '', region, pending.a);
   $: bComplete =
     !compare || sideComplete(patchB, media.id ?? patchB?.media_id ?? '', region, pending.b);
-  $: barCompare = compare
-    ? {
-        label: compare.label ?? 'Compare models',
-        groupLabel: compare.groupLabel,
-        aName: compare.aName,
-        bName: compare.bName,
-        side,
-        bReady: aComplete && bComplete,
-        aMark,
-        bMark,
-        useTitle: compare.useTitle,
-        keepTitle: compare.keepTitle,
-        error: compare.error,
-        tip: compare.tip,
-      }
-    : null;
+  // `Use B` waits until both sides show their last step for this place.
+  $: bReady = aComplete && bComplete;
+  // The switch shows what the square shows: holding M flips it for as long as M is down.
+  $: originalNow = holdingOriginal ? !pickedOriginal : pickedOriginal;
+  $: switchOn = endResultReady && !originalNow;
 
   function flipKey(event: KeyboardEvent): void {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -716,10 +665,6 @@
     }
   }
 
-  function pick(id: string): void {
-    picked = id;
-  }
-
   onDestroy(() => {
     clearTimeout(moveTimer);
     clearTimeout(holdMHintTimer);
@@ -729,43 +674,8 @@
 
 <svelte:window on:keydown={flipKey} />
 
-<!-- The bar comes first: it is above the square on screen, so Tab reaches it first. -->
-{#if compare}
-  <PatchBar
-    bind:this={bar}
-    chips={barChips}
-    state={barState}
-    {outOfDate}
-    {insideSquare}
-    zoomTo={zoomToPercent}
-    onZoomTo={() => resultTarget !== null && onZoomTo(resultTarget)}
-    {backTo}
-    compare={barCompare}
-    onPick={pick}
-    onShowSquare={() => {
-      flushMove();
-      onShowSquare();
-    }}
-    onMove={moveKey}
-    onUpdate={() => {
-      flushMove();
-      onUpdate();
-    }}
-    {onDownload}
-    onRetry={() => {
-      flushMove();
-      onRetry();
-    }}
-    {onClose}
-    {onBack}
-    {onOpenEnhance}
-    onSide={(next) => (side = next)}
-    {onUseB}
-    {onKeepA}
-  />
-{/if}
 {#if showFrame && !loadingPhoto}
-  <div class="patch-layer" bind:this={layerEl}>
+  <div class="patch-layer">
     <div class="patch-stage" style={stageStyle}>
       <div
         class="patch-frame"
@@ -792,7 +702,7 @@
         style={`left:${screenRect.left}px;top:${screenRect.top}px;width:${Math.max(0, screenRect.right - screenRect.left)}px;height:${Math.max(0, screenRect.bottom - screenRect.top)}px`}
       ></div>
     {/if}
-    <!-- In a comparison only Move stays: the bar above shows either side and closes it. -->
+    <!-- One pill for every preview: Move, On/Off, A/B while comparing, Close. -->
     {#if handlePos}
       <div
         class="patch-handle-bar"
@@ -800,6 +710,7 @@
         role="group"
         aria-label="Preview square controls"
         style={`left:${handlePos.x}px;top:${handlePos.y}px`}
+        bind:this={pillEl}
         on:pointerdown|stopPropagation
       >
         <button
@@ -824,61 +735,99 @@
           </svg>
           <span>{frameDrag?.active ? 'Drop to place' : 'Move'}</span>
         </button>
-        {#if !compare}
-          <span class="patch-handle-sep" aria-hidden="true"></span>
-          <button
-            type="button"
-            role="switch"
-            class="patch-toggle-btn"
-            class:on={!pickedOriginal && endResultReady}
-            aria-checked={!pickedOriginal && endResultReady}
-            disabled={!endResultReady}
-            aria-label="Toggle enhanced preview"
-            title={!endResultReady
-              ? patchComputing
-                ? 'Generating preview…'
-                : 'Preview not ready yet'
-              : pickedOriginal
-                ? 'Show the result · hold M to peek'
-                : 'Show the original · hold M to peek'}
-            on:click={togglePreviewResult}
+        <span class="patch-handle-sep" aria-hidden="true"></span>
+        <button
+          type="button"
+          role="switch"
+          class="patch-toggle-btn"
+          class:on={switchOn}
+          aria-checked={switchOn}
+          disabled={!endResultReady}
+          aria-label="Toggle enhanced preview"
+          title={!endResultReady
+            ? patchComputing
+              ? 'Generating preview…'
+              : 'Preview not ready yet'
+            : pickedOriginal
+              ? 'Show the result · hold M to peek'
+              : 'Show the original · hold M to peek'}
+          on:click={togglePreviewResult}
+        >
+          <span class="patch-switch-track" aria-hidden="true"
+            ><span class="patch-switch-thumb"></span></span
           >
-            <span class="patch-switch-track" aria-hidden="true"
-              ><span class="patch-switch-thumb"></span></span
+          <span class="patch-switch-label">{originalNow ? 'Off' : 'On'}</span>
+        </button>
+        {#if compare}
+          <span class="patch-handle-sep" aria-hidden="true"></span>
+          <div
+            class="patch-side-group"
+            role="group"
+            aria-label={compare.groupLabel ?? 'Compare models'}
+            title="Press X to flip"
+          >
+            <button
+              type="button"
+              class="patch-side-btn"
+              class:incomplete={Boolean(aMark)}
+              aria-pressed={side === 'a'}
+              title={aMark || `A: ${compare.aName}`}
+              on:click={() => (side = 'a')}><b>A</b> {compare.aName}</button
             >
-            <span class="patch-switch-label">{pickedOriginal ? 'Off' : 'On'}</span>
-          </button>
-          {#if backTo}
+            <button
+              type="button"
+              class="patch-side-btn"
+              class:incomplete={Boolean(bMark)}
+              aria-pressed={side === 'b'}
+              title={bMark || `B: ${compare.bName}`}
+              on:click={() => (side = 'b')}><b>B</b> {compare.bName}</button
+            >
+          </div>
+          {#if compare.kind !== 'plan'}
+            <!-- A plan is used or dismissed on its card; a model tried from the library has no
+                   card, so its pill says Use B. Close keeps A. -->
             <span class="patch-handle-sep" aria-hidden="true"></span>
-            <button type="button" class="patch-status-btn patch-back-btn" on:click={onBack}
-              >Back to {backTo}</button
+            <button
+              type="button"
+              class="patch-status-btn patch-back-btn"
+              disabled={!bReady}
+              title={bReady
+                ? `Uses ${compare.bName} for the job`
+                : 'Available when both sides show their last step.'}
+              on:click={onUseB}>Use B</button
             >
           {/if}
-          <span class="patch-handle-sep" aria-hidden="true"></span>
-          <button
-            type="button"
-            class="patch-close-btn"
-            aria-label="Close preview"
-            title="Close preview (P or Esc)"
-            on:click={onClose}
-          >
-            <svg
-              aria-hidden="true"
-              width="10"
-              height="10"
-              viewBox="0 0 12 12"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.8"
-              stroke-linecap="round"
-            >
-              <path d="M2.5 2.5 9.5 9.5M9.5 2.5 2.5 9.5" />
-            </svg>
-          </button>
         {/if}
+        {#if backTo}
+          <span class="patch-handle-sep" aria-hidden="true"></span>
+          <button type="button" class="patch-status-btn patch-back-btn" on:click={onBack}
+            >Back to {backTo}</button
+          >
+        {/if}
+        <span class="patch-handle-sep" aria-hidden="true"></span>
+        <button
+          type="button"
+          class="patch-close-btn"
+          aria-label="Close preview"
+          title="Close preview (P or Esc)"
+          on:click={onClose}
+        >
+          <svg
+            aria-hidden="true"
+            width="10"
+            height="10"
+            viewBox="0 0 12 12"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+          >
+            <path d="M2.5 2.5 9.5 9.5M9.5 2.5 2.5 9.5" />
+          </svg>
+        </button>
       </div>
     {/if}
-    {#if statusPos && !compare && !frameDrag?.active}
+    {#if statusPos && !frameDrag?.active}
       {#if patchComputing}
         <div
           class="patch-status-pill loading"

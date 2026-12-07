@@ -883,7 +883,8 @@ fn not_offered(inputs: &Inputs) -> Option<AutopilotReason> {
         return Some(reason("quality", &[("quality", json!(settings.quality))]));
     }
     let main = settings.selected_model_id.as_str();
-    if !settings.custom_model_path.trim().is_empty() || main == "__custom__" {
+    // `custom_model_path` alone is the remembered file: jobs use it only while it is picked.
+    if main == "__custom__" {
         return Some(reason("main_model", &[("model_id", json!("custom"))]));
     }
     if inputs
