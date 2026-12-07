@@ -5,11 +5,11 @@ Pick a photo, or share it to LocalSR from Photos or any other app. LocalSR enlar
 EVERYTHING STAYS ON YOUR PHONE
 • No account, no sign-up, no uploads. LocalSR works offline.
 • The models run on the Neural Engine. On first use, LocalSR checks which chip of your iPhone gives correct results fastest and uses it.
-• A 12 MP photo takes about 2 seconds on an iPhone 17 Pro and about 6 seconds on an iPhone 11 Pro.
+• A 12 MP photo at default 2× takes about 7 to 9 seconds on an iPhone 11 Pro and is several times faster on newer iPhones.
 
 WHAT YOU GET
 • Up to 3 MP: 4×. Up to 12 MP: 2×, or 4× with Full 4× in Settings. Larger photos are reduced to 12 MP first.
-• Two models: Best for the most detail, Fast for many photos at once.
+• Three modes: Best for the most photo detail (automatically picks the larger Photo M model on fast chips or Photo S on slower ones), Fast for quick batches, and Anime for anime and cartoons.
 • Compare before and after with a slider and zoom in to check the details.
 • "Upscale with LocalSR" in the share sheet, for one photo or many.
 • Keeps the date and location of the original.

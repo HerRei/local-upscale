@@ -9,10 +9,11 @@ import com.google.ai.edge.litert.Environment
 import com.google.ai.edge.litert.TensorBuffer
 import local.srcore.ComputeUnit
 import local.srcore.ModelKey
+import local.srcore.ModelVariant
 
 /** A model compiled for exactly one accelerator (no silent fallback: NPU-only, GPU-only or CPU-only). */
 class LiteRtEngine private constructor(
-    val model: ModelKey,
+    val variant: ModelVariant,
     val unit: ComputeUnit,
     val loadMs: Double,
     private val env: Environment?,
@@ -54,10 +55,14 @@ class LiteRtEngine private constructor(
         private const val TAG = "LocalSR"
 
         /** Asset name of a model inside the APK. */
-        fun assetName(model: ModelKey): String = model.fileName + ".tflite"
+        fun assetName(variant: ModelVariant): String = variant.fileName + ".tflite"
+        fun assetName(model: ModelKey): String = assetName(model.defaultVariant)
 
         /** Throws when the accelerator is missing, fails to compile or has no matching vendor runtime. */
-        fun load(context: Context, model: ModelKey, unit: ComputeUnit): LiteRtEngine {
+        fun load(context: Context, model: ModelKey, unit: ComputeUnit): LiteRtEngine =
+            load(context, model.defaultVariant, unit)
+
+        fun load(context: Context, variant: ModelVariant, unit: ComputeUnit): LiteRtEngine {
             val start = System.nanoTime()
             var env: Environment? = null
             try {
@@ -80,16 +85,16 @@ class LiteRtEngine private constructor(
                     env = Environment.create(context, provider)
                 }
                 val compiled = if (env != null) {
-                    CompiledModel.create(context.assets, assetName(model), options, env)
+                    CompiledModel.create(context.assets, assetName(variant), options, env)
                 } else {
-                    CompiledModel.create(context.assets, assetName(model), options)
+                    CompiledModel.create(context.assets, assetName(variant), options)
                 }
                 try {
                     val inputs = compiled.createInputBuffers()
                     val outputs = compiled.createOutputBuffers()
                     val ms = (System.nanoTime() - start) / 1e6
-                    Log.i(TAG, "loaded ${model.rawValue} on ${unit.rawValue} in ${"%.0f".format(ms)} ms")
-                    return LiteRtEngine(model, unit, ms, env, compiled, inputs, outputs)
+                    Log.i(TAG, "loaded ${variant.rawValue} on ${unit.rawValue} in ${"%.0f".format(ms)} ms")
+                    return LiteRtEngine(variant, unit, ms, env, compiled, inputs, outputs)
                 } catch (t: Throwable) {
                     runCatching { compiled.close() }
                     throw t

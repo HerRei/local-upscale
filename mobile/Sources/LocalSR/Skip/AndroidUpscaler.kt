@@ -21,8 +21,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import local.srcore.ComputeUnit
+import local.srcore.DevicePerformanceTier
 import local.srcore.DeviceVerdict
 import local.srcore.ModelKey
+import local.srcore.ModelVariant
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -58,7 +60,7 @@ class AndroidUpscaler(context: Context) {
      * Verdicts that must not be cached: the NPU load timed out ("use the GPU for this session"), or an accelerator
      * failed during a job, which can be transient (GPU busy, a driver hiccup), so it only holds for this process.
      */
-    private val sessionVerdicts = HashMap<ModelKey, DeviceVerdict>()
+    private val sessionVerdicts = HashMap<ModelVariant, DeviceVerdict>()
 
     /** Last device check report per model (human readable), for the About screen and logs. */
     val reports = HashMap<ModelKey, String>()
@@ -67,44 +69,66 @@ class AndroidUpscaler(context: Context) {
 
     suspend fun prepare(model: ModelKey): DeviceVerdict = lock.withLock { prepareLocked(model) }
 
+    private suspend fun resolveBestVerdict(): DeviceVerdict {
+        val preferPhotoM = skip.foundation.UserDefaults.standard.bool(forKey = "preferPhotoMForBest")
+        if (preferPhotoM) {
+            return cachedOrRun(ModelVariant.photoM, ModelKey.best)
+        }
+        val sVerdict = cachedOrRun(ModelVariant.photoS, ModelKey.best)
+        val sMs = sVerdict.tileMs
+        if (sMs != null && DevicePerformanceTier.classify(unit = sVerdict.unit, tileMs = sMs, variant = ModelVariant.photoS) == DevicePerformanceTier.high) {
+            val mVerdict = cachedOrRun(ModelVariant.photoM, ModelKey.best)
+            val mMs = mVerdict.tileMs
+            if (mVerdict.unit != ComputeUnit.cpu && mMs != null && DevicePerformanceTier.classify(unit = mVerdict.unit, tileMs = mMs, variant = ModelVariant.photoM) == DevicePerformanceTier.high) {
+                return mVerdict
+            }
+        }
+        return sVerdict
+    }
+
+    private suspend fun cachedOrRun(variant: ModelVariant, owner: ModelKey): DeviceVerdict {
+        return sessionVerdicts[variant] ?: checker.cached(variant) ?: runCheck(variant, owner)
+    }
+
     private suspend fun prepareLocked(model: ModelKey): DeviceVerdict {
-        var verdict = sessionVerdicts[model] ?: checker.cached(model) ?: runCheck(model)
+        var verdict = if (model == ModelKey.best) resolveBestVerdict() else cachedOrRun(model.defaultVariant, model)
+        val variant = verdict.variant ?: model.defaultVariant
         val current = engine
-        if (current != null && current.model == model && current.unit == verdict.unit) return verdict
+        if (current != null && current.variant == variant && current.unit == verdict.unit) return verdict
         closeEngine()
         try {
-            loadEngine(model, verdict.unit)
+            loadEngine(variant, verdict.unit)
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
-            if (verdict.unit == ComputeUnit.cpu) throw UpscaleException("Cannot load the ${model.rawValue} model on the CPU: ${t.message}", t)
+            if (verdict.unit == ComputeUnit.cpu) throw UpscaleException("Cannot load the ${variant.rawValue} model on the CPU: ${t.message}", t)
             // The cached unit no longer works (driver update, ...): forget it and measure again. A load that hangs
             // is recorded, so the new check skips that unit.
-            Log.w(TAG, "cached ${verdict.unit.rawValue} verdict for ${model.rawValue} failed to load: ${t.message}")
-            if (t is UnitHangException) checker.markFailed(model, verdict.unit, "took more than ${LOAD_TIMEOUT_MS / 1000} s to load")
-            checker.forget(model)
-            sessionVerdicts.remove(model)
-            verdict = runCheck(model)
-            loadEngine(model, verdict.unit)
+            Log.w(TAG, "cached ${verdict.unit.rawValue} verdict for ${variant.rawValue} failed to load: ${t.message}")
+            if (t is UnitHangException) checker.markFailed(variant, verdict.unit, "took more than ${LOAD_TIMEOUT_MS / 1000} s to load")
+            checker.forget(variant)
+            sessionVerdicts.remove(variant)
+            verdict = runCheck(variant, model)
+            loadEngine(variant, verdict.unit)
         }
         return verdict
     }
 
-    private suspend fun runCheck(model: ModelKey): DeviceVerdict {
-        val report = checker.run(model)
-        reports[model] = report.toString()
-        if (report.cacheable) checker.store(model, report.verdict) else sessionVerdicts[model] = report.verdict
+    private suspend fun runCheck(variant: ModelVariant, owner: ModelKey): DeviceVerdict {
+        val report = checker.run(variant)
+        reports[owner] = report.toString()
+        if (report.cacheable) checker.store(variant, report.verdict) else sessionVerdicts[variant] = report.verdict
         return report.verdict
     }
 
     /** Loads [unit] into [engine]. An NPU/GPU engine gets its own thread, and its load a time limit. */
-    private suspend fun loadEngine(model: ModelKey, unit: ComputeUnit) {
+    private suspend fun loadEngine(variant: ModelVariant, unit: ComputeUnit) {
         if (unit == ComputeUnit.cpu) {
-            engine = withContext(Dispatchers.Default) { LiteRtEngine.load(context, model, unit) }
+            engine = withContext(Dispatchers.Default) { LiteRtEngine.load(context, variant, unit) }
             return
         }
         val thread = EngineThread("localsr-${unit.rawValue}")
-        val key = checker.cacheKey(model)
+        val key = checker.cacheKey(variant)
         // Kept outside the cancellable withContext: if Cancel wins after the load finished but before withContext
         // returns, the loaded engine would otherwise be dropped without being closed.
         var loaded: LiteRtEngine? = null
@@ -112,7 +136,7 @@ class AndroidUpscaler(context: Context) {
             withContext(Dispatchers.Default) {
                 val job = coroutineContext[Job]
                 loaded = thread.call(LOAD_TIMEOUT_MS, isCancelled = { job?.isActive == false }, onDiscard = { late: LiteRtEngine -> late.close() }) {
-                    checker.guard.inUse(key, unit.rawValue) { LiteRtEngine.load(context, model, unit) }
+                    checker.guard.inUse(key, unit.rawValue) { LiteRtEngine.load(context, variant, unit) }
                 }
             }
             engine = loaded
@@ -178,6 +202,7 @@ class AndroidUpscaler(context: Context) {
         val started = System.nanoTime()
         val uri = Uri.parse(inputUri)
         val verdict = prepareLocked(model)
+        val variant = verdict.variant ?: model.defaultVariant
         val id = UUID.randomUUID().toString()
         val dir = File(context.cacheDir, "LocalSR/$id")
         var finished = false
@@ -207,7 +232,7 @@ class AndroidUpscaler(context: Context) {
                     progress(0.0)
                     UpscaleForegroundService.updateProgress(context, 0.0)
                     val job = coroutineContext[Job]
-                    val guardKey = checker.cacheKey(model)
+                    val guardKey = checker.cacheKey(variant)
                     // The unit marked "in use" for the whole job; cleared as soon as the job falls back to the CPU,
                     // so a later stop during CPU work does not blame the accelerator.
                     var guardedUnit: ComputeUnit? = null
@@ -231,12 +256,12 @@ class AndroidUpscaler(context: Context) {
                             // The accelerator failed mid-job: finish on the CPU. A failed tile can be transient, so the
                             // CPU only holds for this session; a hang is recorded, so later checks skip the unit.
                             Log.w(TAG, "${e.unit.rawValue} failed during upscale (${t.message}); continuing on the CPU for this session")
-                            if (t is UnitHangException) checker.markFailed(model, e.unit, "did not finish a tile within ${TILE_TIMEOUT_MS / 1000} s")
-                            sessionVerdicts[model] = DeviceVerdict(unit = ComputeUnit.cpu, reason = "${e.unit.rawValue.uppercase()} failed while upscaling; using the CPU for now.")
+                            if (t is UnitHangException) checker.markFailed(variant, e.unit, "did not finish a tile within ${TILE_TIMEOUT_MS / 1000} s")
+                            sessionVerdicts[variant] = DeviceVerdict(unit = ComputeUnit.cpu, reason = "${e.unit.rawValue.uppercase()} failed while upscaling; using the CPU for now.", variant = variant)
                             guardedUnit?.let { checker.guard.end(guardKey, it.rawValue) }
                             guardedUnit = null
                             closeEngine()
-                            val cpu = LiteRtEngine.load(context, model, ComputeUnit.cpu)
+                            val cpu = LiteRtEngine.load(context, variant, ComputeUnit.cpu)
                             engine = cpu
                             usedUnit = ComputeUnit.cpu
                             cpu.run(tile)
@@ -247,7 +272,7 @@ class AndroidUpscaler(context: Context) {
                     guardedUnit = engine?.unit?.takeIf { it != ComputeUnit.cpu && engineThread != null }
                     guardedUnit?.let { checker.guard.begin(guardKey, it.rawValue) }
                     try {
-                        TilePipeline.process(BitmapSource(input), BitmapSink(output), runner, outputScale = scale) { done, total ->
+                        TilePipeline.process(BitmapSource(input), BitmapSink(output), runner, outputScale = scale, halo = variant.halo) { done, total ->
                             val f = done.toDouble() / total * 0.97
                             progress(f)
                             UpscaleForegroundService.updateProgress(context, f)

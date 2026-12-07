@@ -40,20 +40,23 @@ public final class AppleUpscaleService: UpscaleService, @unchecked Sendable {
         let scale: Int
     }
 
+    private let defaults: UserDefaults
     private let deviceCheck: AppleDeviceCheck
     private let cacheRoot: URL
     private let mutex = AsyncMutex()
     private let state = NSLock()
     private var engine = CoreMLEngine()
     private var verdicts: [ModelKey: DeviceVerdict] = [:]
+    private var resolvedVariants: [ModelKey: ModelVariant] = [:]
     private var reports: [ModelKey: AppleDeviceCheck.Report] = [:]
     private var stats: JobStats?
-    private var cpuFallbackModels: Set<ModelKey> = []
+    private var cpuFallbackVariants: Set<ModelVariant> = []
 
     /// - Parameters:
     ///   - defaults: where the device-check verdict is cached.
     ///   - cachesDirectory: parent of `LocalSR/<id>/` (the app's Caches directory by default).
     public init(defaults: UserDefaults = .standard, cachesDirectory: URL? = nil) {
+        self.defaults = defaults
         deviceCheck = AppleDeviceCheck(defaults: defaults)
         cacheRoot = (cachesDirectory ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]).appendingPathComponent("LocalSR", isDirectory: true)
         AppleBenchmark.startIfRequested()
@@ -96,18 +99,19 @@ public final class AppleUpscaleService: UpscaleService, @unchecked Sendable {
         await mutex.lock()
         do {
             let verdict = try await prepareLocked(model: model)
+            let variant = verdict.variant ?? model.defaultVariant
             let id = UUID().uuidString
             let directory = cacheRoot.appendingPathComponent(id, isDirectory: true)
             let engine = self.engine
             let cancel = CancelFlag()
             let progress = SendableProgress(progress)
-            let job = Box((model: model, unit: verdict.unit, forceFull: forceFull, gate: gate))
+            let job = Box((model: model, variant: variant, unit: verdict.unit, forceFull: forceFull, gate: gate))
             let started = Date()
             let boxed: Box<(UpscaleResult, JobStats)> = try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Box<(UpscaleResult, JobStats)>, Error>) in
                     DispatchQueue.global(qos: .userInitiated).async {
                         do {
-                            let r = try Self.runPipeline(input: input, fullScale: fullScale, model: job.value.model, unit: job.value.unit, engine: engine, directory: directory, id: id, started: started, cancel: cancel, progress: progress, forceFull: job.value.forceFull, gate: job.value.gate)
+                            let r = try Self.runPipeline(input: input, fullScale: fullScale, model: job.value.model, variant: job.value.variant, unit: job.value.unit, engine: engine, directory: directory, id: id, started: started, cancel: cancel, progress: progress, forceFull: job.value.forceFull, gate: job.value.gate)
                             continuation.resume(returning: Box(r))
                         } catch {
                             try? FileManager.default.removeItem(at: directory)
@@ -125,7 +129,7 @@ public final class AppleUpscaleService: UpscaleService, @unchecked Sendable {
             let outcome = boxed.value
             state.withLock {
                 stats = outcome.1
-                if verdict.unit == .gpu && outcome.0.unit == .cpu { cpuFallbackModels.insert(model) }
+                if verdict.unit == .gpu && outcome.0.unit == .cpu { cpuFallbackVariants.insert(variant) }
             }
             await mutex.unlock()
             return outcome.0
@@ -170,31 +174,96 @@ public final class AppleUpscaleService: UpscaleService, @unchecked Sendable {
 
     // MARK: Preparation
 
-    private func prepareLocked(model: ModelKey) async throws -> DeviceVerdict {
-        if state.withLock({ cpuFallbackModels.contains(model) }) {
-            if engine.loadedModel != model || engine.loadedUnit != .cpu { try await engine.loadAsync(model: model, unit: .cpu) }
-            return DeviceVerdict(unit: .cpu, reason: "GPU unavailable during this session; using CPU.")
+    private func resolveBestVariantAndReport() async throws -> (ModelVariant, AppleDeviceCheck.Report) {
+        let preferPhotoM = defaults.bool(forKey: "preferPhotoMForBest")
+        if preferPhotoM {
+            let report = try await deviceCheck.verdict(for: .photoM)
+            return (.photoM, report)
         }
-        if let current = engine.loadedModel, current == model, let unit = engine.loadedUnit, let verdict = verdict(for: model), verdict.unit == unit {
+        #if DEBUG && targetEnvironment(simulator)
+        if let rawTier = defaults.string(forKey: "debugSimulatedTier"),
+           let simulated = DevicePerformanceTier(rawValue: rawTier) {
+            let v: ModelVariant = simulated == .high ? .photoM : .photoS
+            let report = try await deviceCheck.verdict(for: v)
+            return (v, report)
+        }
+        #endif
+        let cachedM = deviceCheck.cachedVerdict(variant: .photoM)
+        let cachedS = deviceCheck.cachedVerdict(variant: .photoS)
+        if cachedM != nil || cachedS != nil {
+            let chosen = DevicePerformanceTier.chooseBestVariant(photoS: cachedS, photoM: cachedM, preferPhotoM: false)
+            let report = try await deviceCheck.verdict(for: chosen)
+            if chosen == .photoM,
+               let ms = report.verdict.tileMs,
+               DevicePerformanceTier.classify(unit: report.verdict.unit, tileMs: ms, variant: .photoM) != .high {
+                let sReport = try await deviceCheck.verdict(for: .photoS)
+                return (.photoS, sReport)
+            }
+            return (chosen, report)
+        }
+        let estimated = DevicePerformanceTier.estimateFromAppleModel(
+            AppleDeviceCheck.deviceModel(),
+            physicalMemoryBytes: Int64(min(ProcessInfo.processInfo.physicalMemory, UInt64(Int64.max)))
+        )
+        if estimated == .high {
+            let mReport = try await deviceCheck.verdict(for: .photoM)
+            if let ms = mReport.verdict.tileMs,
+               DevicePerformanceTier.classify(unit: mReport.verdict.unit, tileMs: ms, variant: .photoM) == .high {
+                return (.photoM, mReport)
+            }
+            let sReport = try await deviceCheck.verdict(for: .photoS)
+            return (.photoS, sReport)
+        } else {
+            let sReport = try await deviceCheck.verdict(for: .photoS)
+            if let ms = sReport.verdict.tileMs,
+               DevicePerformanceTier.classify(unit: sReport.verdict.unit, tileMs: ms, variant: .photoS) == .high {
+                let mReport = try await deviceCheck.verdict(for: .photoM)
+                if mReport.verdict.unit != .cpu {
+                    return (.photoM, mReport)
+                }
+            }
+            return (.photoS, sReport)
+        }
+    }
+
+    private func prepareLocked(model: ModelKey) async throws -> DeviceVerdict {
+        let variant: ModelVariant
+        let report: AppleDeviceCheck.Report
+        if model == .best {
+            let resolved = try await resolveBestVariantAndReport()
+            variant = resolved.0
+            report = resolved.1
+        } else {
+            variant = model.defaultVariant
+            report = try await deviceCheck.verdict(for: variant)
+        }
+        state.withLock {
+            reports[model] = report
+            resolvedVariants[model] = variant
+        }
+
+        if state.withLock({ cpuFallbackVariants.contains(variant) }) {
+            if engine.loadedVariant != variant || engine.loadedUnit != .cpu {
+                try await engine.loadAsync(variant: variant, model: model, unit: .cpu)
+            }
+            let fallback = DeviceVerdict(unit: .cpu, reason: "GPU unavailable during this session; using CPU.", variant: variant)
+            state.withLock { verdicts[model] = fallback }
+            return fallback
+        }
+        var verdict = report.verdict.withVariant(variant)
+        if engine.loadedVariant == variant, let unit = engine.loadedUnit, verdict.unit == unit {
+            state.withLock { verdicts[model] = verdict }
             return verdict
         }
-        var verdict: DeviceVerdict
-        if let known = self.verdict(for: model) {
-            verdict = known
-        } else {
-            let report = try await deviceCheck.verdict(for: model)
-            verdict = report.verdict
-            state.withLock { reports[model] = report }
-        }
         do {
-            try await engine.loadAsync(model: model, unit: verdict.unit)
+            try await engine.loadAsync(variant: variant, model: model, unit: verdict.unit)
         } catch {
             // The cached unit no longer loads (OS update, driver): forget the cache and use the CPU this session.
             if verdict.unit == .cpu { throw error }
-            deviceCheck.clearCache(model: model)
-            NSLog("LocalSR: loading \(model.rawValue) on \(verdict.unit.rawValue) failed: \(error)")
-            verdict = DeviceVerdict(unit: .cpu, reason: "The \(verdict.unit.platformDisplayName) couldn't load the model this time; using the CPU.")
-            try await engine.loadAsync(model: model, unit: .cpu)
+            deviceCheck.clearCache(variant: variant)
+            NSLog("LocalSR: loading \(variant.rawValue) on \(verdict.unit.rawValue) failed: \(error)")
+            verdict = DeviceVerdict(unit: .cpu, reason: "The \(verdict.unit.platformDisplayName) couldn't load the model this time; using the CPU.", variant: variant)
+            try await engine.loadAsync(variant: variant, model: model, unit: .cpu)
         }
         let chosen = verdict
         state.withLock { verdicts[model] = chosen }
@@ -203,7 +272,7 @@ public final class AppleUpscaleService: UpscaleService, @unchecked Sendable {
 
     // MARK: Pipeline (runs on a background queue)
 
-    private static func runPipeline(input: URL, fullScale: Bool, model: ModelKey, unit: ComputeUnit, engine: CoreMLEngine, directory: URL, id: String, started: Date, cancel: CancelFlag, progress: SendableProgress, forceFull: Bool, gate: ((GateDecision) -> Void)?) throws -> (UpscaleResult, JobStats) {
+    private static func runPipeline(input: URL, fullScale: Bool, model: ModelKey, variant: ModelVariant, unit: ComputeUnit, engine: CoreMLEngine, directory: URL, id: String, started: Date, cancel: CancelFlag, progress: SendableProgress, forceFull: Bool, gate: ((GateDecision) -> Void)?) throws -> (UpscaleResult, JobStats) {
         let t0 = Date()
         progress.report(0)
         let decoded = try ImageIOCodec.decode(input: input)
@@ -220,7 +289,7 @@ public final class AppleUpscaleService: UpscaleService, @unchecked Sendable {
         if cancel.isCancelled { throw ServiceError.cancelled }
 
         let output = PixelBuffer(width: outWidth, height: outHeight)
-        let tiles = TilePlanner.plan(width: source.width, height: source.height, scale: scale)
+        let tiles = TilePlanner.plan(width: source.width, height: source.height, halo: variant.halo, scale: scale)
         let window = CoreMLEngine.window
         // Stitching tile n (CPU) overlaps with predicting tile n + 1 (NPU/GPU). The engine alternates two output
         // buffers; at most one stitch is in flight, which is what keeps tile n's buffer intact until it is done.
@@ -246,7 +315,7 @@ public final class AppleUpscaleService: UpscaleService, @unchecked Sendable {
             } catch {
                 guard usedUnit == .gpu else { throw error }
                 inFlight.wait()
-                try engine.load(model: model, unit: .cpu)
+                try engine.load(variant: variant, model: model, unit: .cpu)
                 usedUnit = .cpu
                 view = try predict()
             }
