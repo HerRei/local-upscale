@@ -115,9 +115,9 @@ test.describe('removing while a queue runs', () => {
     const running = page.getByRole('button', { name: 'Remove Alpine lake 2.jpg' });
     await expect(running).toHaveAttribute('aria-disabled', 'true');
     await expect(running).toHaveAttribute('title', sentence);
-    await running.click();
+    await running.click({ force: true });
     await expect(page.getByRole('dialog')).toContainText(sentence);
-    await page.getByRole('button', { name: 'OK' }).click();
+    await page.getByRole('button', { name: 'OK', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Remove Alpine lake 1.jpg' })).toBeEnabled();
     await expect(page.getByRole('button', { name: 'Remove Alpine lake 5.jpg' })).toBeEnabled();
     const clear = page.getByRole('button', { name: 'Clear' });
@@ -177,7 +177,7 @@ test('after Cancel queue the window says Stopping until the engine is idle', asy
   const bar = page.locator('.status-bar');
   await expect(bar.locator('strong')).toHaveText('Stopping…');
   await expect(bar.locator('.status-detail')).toHaveText(
-    'Stopping 2 photos; waiting for the engine (up to 8 s).',
+    'Stopping 2 photos; waiting for the engine.',
   );
   await expect(bar).not.toContainText(/ETA|≈|%/);
   await expect(bar.getByRole('button', { name: 'Stopping…' })).toBeDisabled();

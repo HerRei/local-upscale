@@ -24,7 +24,7 @@ const EDIT_SCENARIO = {
 };
 
 const fix = (page: Page, name: string) =>
-  page.getByRole('group', { name: 'Fix' }).getByRole('checkbox', { name, exact: true });
+  page.getByRole('group', { name: 'Clean up' }).getByRole('checkbox', { name, exact: true });
 
 const box = async (locator: Locator) => (await locator.boundingBox())!;
 
@@ -137,7 +137,10 @@ test.describe('downloads', () => {
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
     await fix(page, 'Dust & scratches').check();
-    await expect(page.locator('.foot-cost')).toContainText('28 MB to download');
+    await expect(fix(page, 'Dust & scratches').locator('../..')).toHaveAttribute(
+      'title',
+      /28 MB download/,
+    );
     await page.getByRole('button', { name: 'Download 28 MB, then upscale' }).click();
     await expect(page.locator('.status-copy strong')).toContainText('Downloading MI-GAN');
     expect(await hostCalls(page, 'start_jobs')).toHaveLength(0);
@@ -158,7 +161,9 @@ test.describe('downloads', () => {
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
     await fix(page, 'Low light').check();
-    await expect(page.locator('.foot-cost')).toContainText('8 MB to download');
+    await expect(fix(page, 'Low light').locator('../..').locator('.fix-value')).toContainText(
+      '8 MB',
+    );
     await page.getByRole('button', { name: 'Download 8 MB, then upscale' }).click();
     await expect(page.locator('.status-copy strong')).toContainText('Downloading HVI-CIDNet');
     expect(await hostCalls(page, 'start_jobs')).toHaveLength(0);
@@ -179,7 +184,9 @@ test.describe('downloads', () => {
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
     await fix(page, 'Reflections').check();
-    await expect(page.locator('.foot-cost')).toContainText('10.2 GB to download');
+    await expect(fix(page, 'Reflections').locator('../..').locator('.fix-value')).toContainText(
+      '10.2 GB',
+    );
     await page.getByRole('button', { name: 'Download 10.2 GB, then upscale' }).click();
     await expect(page.locator('.status-copy strong')).toContainText('Downloading WindowSeat');
     // One download for the three files of the size, one percentage.
@@ -203,7 +210,9 @@ test.describe('downloads', () => {
     await openApp(page, { ...kandinsky, concurrentDownloads: true });
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
-    await expect(page.locator('.foot-cost')).toContainText('4.4 GB to download');
+    await expect(page.locator('.upscale-model-row .plan-note:not(.try-others)')).toContainText(
+      '4.4 GB download',
+    );
     await page.getByRole('button', { name: 'Download 4.4 GB, then upscale' }).click();
     await expect(page.locator('.status-copy strong')).toContainText('Downloading Kandinsky');
     // One download for the two files (the transformer and the shared VAE), one percentage.
@@ -264,7 +273,7 @@ test.describe('downloads', () => {
     const retry = page.getByRole('button', { name: 'Download 4.0 GB, then edit' });
     await expect(retry).toBeVisible();
     await expect(retry).toBeEnabled();
-    await expect(page.locator('.foot-cost')).toContainText('4.0 GB to download');
+    await expect(page.locator('.foot-cost')).toHaveCount(0);
   });
 
   test('the upscaler can be changed while Start waits for a download, and the job uses it', async ({
@@ -307,7 +316,7 @@ test.describe('downloads', () => {
     await expect(page.locator('.status-copy strong')).toHaveText('Download stopped');
 
     await expect(page.getByRole('button', { name: 'Download 3.2 GB, then edit' })).toBeEnabled();
-    await expect(page.locator('.foot-cost')).toContainText('3.2 GB to download');
+    await expect(page.locator('.foot-cost')).toHaveCount(0);
   });
 
   test('a finished download leaves nothing to fetch', async ({ page }) => {
