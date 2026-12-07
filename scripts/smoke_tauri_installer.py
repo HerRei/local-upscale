@@ -240,7 +240,14 @@ def _run_windows_normal_user(
     env: dict[str, str],
     timeout: float,
 ) -> subprocess.CompletedProcess[bytes]:
-    """Run `command` under a de-elevated SAFER_LEVELID_NORMALUSER token on elevated Windows CI."""
+    """Run `command` as the same account without elevation, on elevated Windows CI.
+
+    The token is the one UAC gives an administrator who did not elevate: a LUA-filtered copy
+    of this process's token (administrators deny-only, privileges removed) at medium
+    integrity, so TokenElevation is 0. A SAFER_LEVELID_NORMALUSER token is not enough: it
+    drops the administrators group but still reports TokenElevation 1, and the installer
+    refuses a CurrentUser install from it.
+    """
     import ctypes
     from ctypes import wintypes
 
@@ -248,17 +255,65 @@ def _run_windows_normal_user(
     print("+ [normal-user]", cmdline, flush=True)
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    advapi32.OpenProcessToken.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.HANDLE),
+    ]
+    advapi32.CreateRestrictedToken.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.HANDLE),
+    ]
+    advapi32.SetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+    advapi32.GetLengthSid.argtypes = [ctypes.c_void_p]
 
-    # SAFER_SCOPEID_USER=2, SAFER_LEVELID_NORMALUSER=0x20000, SAFER_LEVEL_OPEN=1
-    level = wintypes.HANDLE()
-    if not advapi32.SaferCreateLevel(2, 0x20000, 1, ctypes.byref(level), None):
+    # TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT
+    # | TOKEN_ADJUST_SESSIONID
+    own = wintypes.HANDLE()
+    if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x18B, ctypes.byref(own)):
         raise ctypes.WinError(ctypes.get_last_error())
     restricted = wintypes.HANDLE()
     try:
-        if not advapi32.SaferComputeTokenFromLevel(level, None, ctypes.byref(restricted), 0, None):
+        # DISABLE_MAX_PRIVILEGE = 0x1, LUA_TOKEN = 0x4
+        if not advapi32.CreateRestrictedToken(
+            own, 0x1 | 0x4, 0, None, 0, None, 0, None, ctypes.byref(restricted)
+        ):
             raise ctypes.WinError(ctypes.get_last_error())
     finally:
-        advapi32.SaferCloseLevel(level)
+        kernel32.CloseHandle(own)
+
+    class TOKEN_MANDATORY_LABEL(ctypes.Structure):
+        _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", wintypes.DWORD)]
+
+    # Medium mandatory level S-1-16-8192; SE_GROUP_INTEGRITY = 0x20; TokenIntegrityLevel = 25.
+    medium = ctypes.c_void_p()
+    authority = (ctypes.c_ubyte * 6)(0, 0, 0, 0, 0, 16)
+    if not advapi32.AllocateAndInitializeSid(
+        ctypes.byref(authority), 1, 8192, 0, 0, 0, 0, 0, 0, 0, ctypes.byref(medium)
+    ):
+        kernel32.CloseHandle(restricted)
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        label = TOKEN_MANDATORY_LABEL(medium, 0x20)
+        size = ctypes.sizeof(label) + advapi32.GetLengthSid(medium)
+        if not advapi32.SetTokenInformation(restricted, 25, ctypes.byref(label), size):
+            kernel32.CloseHandle(restricted)
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        advapi32.FreeSid(medium)
 
     class STARTUPINFOW(ctypes.Structure):
         _fields_ = [
