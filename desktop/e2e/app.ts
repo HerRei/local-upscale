@@ -3,11 +3,25 @@ import { installFakeHost, type Scenario } from './fake-host';
 
 export type Pane = 'media' | 'preview' | 'enhance';
 
+/**
+ * Give the page scrollbars that take 15 px of width, as on Windows and Linux (macOS overlays
+ * them). Set CLASSIC_SCROLLBARS=1 to run any suite this way on a Mac.
+ */
+export async function classicScrollbars(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const style = document.createElement('style');
+    style.textContent =
+      '::-webkit-scrollbar{width:15px;height:15px}::-webkit-scrollbar-thumb{background:#888}';
+    document.addEventListener('DOMContentLoaded', () => document.head.append(style));
+  });
+}
+
 /** Open the app against the fake host and wait until it has booted. */
 export async function openApp(page: Page, scenario: Scenario): Promise<void> {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   await installFakeHost(page, scenario);
+  if (process.env.CLASSIC_SCROLLBARS) await classicScrollbars(page);
   await page.goto('/');
   await expect(page.locator('.app-shell')).not.toHaveClass(/booting/);
   await expect(page.getByRole('dialog')).toHaveCount(0);
