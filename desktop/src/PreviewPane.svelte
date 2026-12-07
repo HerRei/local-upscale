@@ -85,6 +85,7 @@
     fitSize,
     panBounds,
     pointerCenteredPan,
+    unscroll,
     zoomLimits,
   } from './lib/viewport';
   import type {
@@ -2579,6 +2580,7 @@
     class:moving={paintsHere && spaceHeld}
     role="application"
     aria-label="Media comparison canvas"
+    on:scroll={unscroll}
     on:wheel={onWheel}
     on:pointerenter={() => (pointerOverCanvas = true)}
     on:pointerleave={() => {
