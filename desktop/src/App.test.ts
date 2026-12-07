@@ -20689,7 +20689,14 @@ describe('The section preview of a video', () => {
       { active_job_id: job?.status === 'running' ? job.id : '' },
       runtime,
     );
-    api.refreshSnapshot.mockResolvedValue(next);
+    // Reflect later saveSettings calls on every refresh so a scheduled state-change refresh
+    // cannot revert a setting toggled after hostSays ran.
+    api.refreshSnapshot.mockImplementation(async () => {
+      const current = structuredClone(next);
+      const latestSaved = api.saveSettings.mock.calls.at(-1)?.[0];
+      if (latestSaved) current.settings = structuredClone(latestSaved);
+      return current;
+    });
     return next;
   }
 
