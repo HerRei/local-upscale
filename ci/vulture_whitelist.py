@@ -245,3 +245,10 @@ regions
 # Text line search (engine feature text_detect): the request message the Rust host sends,
 # parsed through the schema by request_validation.validate_text_detect_request.
 TextDetectRequest
+# The defect keys of a photo and a video check answer; the diagnosis tests compare against them.
+PHOTO_DEFECT_KEYS
+VIDEO_DEFECT_KEYS
+# HardwareTier values are looked up by their string in presets.rank_models_for_preset.
+IGPU_LARGE
+# Called by the system codec tests (the one-track form of _master_audios).
+_master_audio

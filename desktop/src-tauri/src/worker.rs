@@ -1292,9 +1292,9 @@ fn job_can_keep_partial(state: &AppState, message: &Value) -> bool {
     };
     let requested_codec = data["video_codec"].as_str().unwrap_or("av1");
     let codec = if requested_codec == "auto" {
-        if effective_hdr_mode != "preserve" && system_supports("hevc", container) {
-            "hevc"
-        } else if container == "mov" {
+        if (effective_hdr_mode != "preserve" && system_supports("hevc", container))
+            || container == "mov"
+        {
             "hevc"
         } else {
             "av1"

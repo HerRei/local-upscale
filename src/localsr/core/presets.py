@@ -94,27 +94,6 @@ class HardwareTier(StrEnum):
     DGPU = "dgpu"
 
 
-def classify_hardware_tier(
-    device_type: str | None,
-    *,
-    is_integrated: bool = False,
-    total_memory_bytes: int = 0,
-) -> HardwareTier | None:
-    if not device_type:
-        return None
-    kind = device_type.lower()
-    mem_gb = total_memory_bytes / (1024**3) if total_memory_bytes > 0 else 0.0
-    if kind == "cpu":
-        return HardwareTier.CPU
-    if kind == "npu":
-        return HardwareTier.NPU
-    if kind == "mps" or is_integrated:
-        if 0 < mem_gb < 15:
-            return HardwareTier.IGPU_SMALL
-        return HardwareTier.IGPU_LARGE
-    return HardwareTier.DGPU
-
-
 def rank_models_for_preset(
     models: Sequence[CatalogModel],
     mode: Preset | PresetMode | str,

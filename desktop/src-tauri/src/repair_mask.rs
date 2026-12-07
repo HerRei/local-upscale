@@ -357,7 +357,7 @@ pub fn has_painted_pixels(strokes: &[RepairStroke], width: u32, height: u32) -> 
                 .collect();
             for pair in points
                 .windows(2)
-                .chain((points.len() == 1).then_some(points.as_slice()).into_iter())
+                .chain((points.len() == 1).then_some(points.as_slice()))
             {
                 let a = pair[0];
                 let b = pair.last().copied().unwrap_or(a);
