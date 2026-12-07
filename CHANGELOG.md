@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.7.1-beta] - Unreleased
+
+- **Smaller updates, for the first time.** 0.7.1 is the first release that an updater with chunk
+  support (0.7.0) updates to, so engines and the Mac app now download only changed chunks.
+  `scripts/upgrade_check.py` proves it before a release: v0.7.0-beta joins `OLDER_RELEASES`, and a
+  delta probe seeds the older release's own installed engine (and Mac app), runs its updater over
+  a local HTTP range server, counts the bytes and fails if the full archive is fetched again or the
+  result does not verify against the signed file list.
+- **Windows uninstall after an update from 0.6.x (#212).** In-app updates overwrite the engine but
+  leave files that the new release no longer ships, which made the per-user uninstall exit 2. The
+  uninstaller now removes, through a pinned handle of the install folder and never through a
+  junction, only paths that a published Windows release placed in `engine\` and this build does
+  not ship (`packaging/windows/previous-engine-files.txt`, kept by
+  `scripts/previous_engine_files.py`); a folder holding user files stays and no longer fails the
+  uninstall. CI now uninstalls CPU and DirectML copies updated 0.6.4 → new and 0.6.4 → 0.7.0 → new.
+- **FlashVSR memory on large Macs (#216).** On large tiles the MLX TCDecoder built its 27-layer
+  graph before evaluating it, the DiT key/value and LQ caches lived through decoding, and MLX's
+  buffer cache could grow to about 95 % of RAM. The decoder now evaluates layer by layer and clears
+  the cache per frame, the caches are released before decoding, and the MLX cache is capped at
+  2 GiB per tile. Output is bit-identical.
+- **Image editing on 4 and 6 GB cards (#219).** The GPU sizes start at 4 GB: FLUX.2 klein 4B Q4_0
+  and FLUX.3 Image Klein Q4_K_M need 4 GB, FLUX.2 klein 4B Q8_0 needs 6 GB. Below 8 GB the text
+  encoder and VAE run on the CPU with offload. The new setting `edit_allow_over_minimum` (Advanced
+  settings, off by default) plans a model above the card's minimum with everything possible on the
+  CPU and the smallest edit size.
+- **Usage counter.** The repository now holds the hash-free collector that has run on the server
+  since the 0.7.0 release (`packaging/hosting/stats`).
+
 ## [0.7.0-beta] - 2026-12-07
 
 - **Licence: GNU AGPL v3 for the desktop app.** From 0.7.0 on, LocalSR's own code is under the
