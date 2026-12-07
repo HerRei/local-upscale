@@ -4,7 +4,9 @@ import { hostCalls, type Scenario } from './fake-host';
 import { ready } from './fixtures';
 
 const fix = (page: Page, name: string) =>
-  page.getByRole('group', { name: 'Fix' }).getByRole('checkbox', { name, exact: true });
+  page
+    .getByRole('group', { name: /^(Clean up|Detail & look|Clean up & detail)$/ })
+    .getByRole('checkbox', { name, exact: true });
 
 const scenario: Scenario = {
   ...ready,
@@ -22,10 +24,11 @@ test.describe('Size decides', () => {
     await fix(page, 'Blur').click();
     await page.getByRole('radio', { name: 'Same size' }).click();
 
-    const content = page.getByRole('radiogroup', { name: 'Content' });
+    const content = page.getByRole('combobox', { name: 'Content' });
     await expect(content).toBeVisible();
+    await expect(content).toBeDisabled();
     for (const label of ['Photo', 'Illustration']) {
-      await expect(content.getByRole('radio', { name: label })).toBeDisabled();
+      await expect(content.getByRole('option', { name: new RegExp(`^${label}`) })).toHaveCount(1);
     }
     await expect(page.locator('.field-value')).toHaveText('1600 × 1067');
     await page.locator('.foot-plan').click();
@@ -62,12 +65,14 @@ test.describe('Size decides', () => {
     expect(input.fix_stages.map((s) => s.fix)).toEqual(['blur', 'noise']);
 
     // Click 4×: Upscale row and enabled Content come back, result is 6400 × 4268, both fixes stay on.
+    await showPane(page, 'enhance');
     await page.getByRole('radio', { name: '4×' }).click();
     await expect(content).toBeVisible();
+    await expect(content).toBeEnabled();
     for (const label of ['Photo', 'Illustration']) {
-      await expect(content.getByRole('radio', { name: label })).toBeEnabled();
+      await expect(content.getByRole('option', { name: new RegExp(`^${label}`) })).toHaveCount(1);
     }
-    await expect(page.locator('.field-value')).toHaveText('6400 × 4268');
+    await expect(page.locator('.field-value')).toHaveText('1600×1067 → 6400 × 4268');
     await expect(fix(page, 'Noise')).toBeChecked();
     await expect(fix(page, 'Blur')).toBeChecked();
     await page.locator('.foot-plan').click();
