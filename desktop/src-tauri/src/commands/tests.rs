@@ -12233,6 +12233,7 @@ mod step_areas {
                     target_height: 20,
                 },
                 data_url: crop_url,
+                has_alpha: false,
             });
 
         clear_preview_regions_checked(&state).unwrap();

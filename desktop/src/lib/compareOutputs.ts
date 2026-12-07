@@ -139,7 +139,7 @@ export interface CompareItem {
   preview_data_url: string;
   preview_width?: number;
   preview_height?: number;
-  region?: { bounds: import('./compareRegions').Region; data_url: string } | null;
+  region?: import('./compareRegions').RegionResult | null;
   width: number;
   height: number;
   status: 'loading' | 'ready' | 'error' | 'missing';

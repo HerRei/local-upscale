@@ -10,7 +10,7 @@
    * Another layout (side by side, flip, grid) can replace this component and
    * keep PreviewPane's viewport and the same side descriptions.
    */
-  import { clipUnderCrop, cropStyle } from './lib/compareRegions';
+  import { clipUnderCrop, cropStyle, regionHasAlpha } from './lib/compareRegions';
   import type { ComparisonSide } from './lib/results';
 
   export let stageStyle: string;
@@ -60,7 +60,7 @@
       ? {
           bounds: side.region.bounds,
           image: { width: side.width, height: side.height },
-          dataUrl: side.region.data_url,
+          alpha: regionHasAlpha(side.region),
         }
       : null;
   }

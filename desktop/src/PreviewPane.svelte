@@ -64,6 +64,7 @@
   import {
     clipUnderCrop,
     cropStyle,
+    regionHasAlpha,
     previewRegionsFor,
     sameRegion,
     type PreviewRegions,
@@ -508,7 +509,7 @@
       ? {
           bounds: currentOriginalRegion.bounds,
           image: { width: selectedMedia.width, height: selectedMedia.height },
-          dataUrl: currentOriginalRegion.data_url,
+          alpha: regionHasAlpha(currentOriginalRegion),
         }
       : null,
   );

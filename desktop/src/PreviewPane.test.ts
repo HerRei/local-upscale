@@ -1622,7 +1622,8 @@ it('debounces region requests on zoom for both sides, aligns crops, and clears o
     await view.rerender({
       originalRegion: {
         bounds: asked.original,
-        data_url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABy',
+        data_url: 'http://asset.localhost/previews/cut-out.png',
+        has_alpha: true,
       },
     });
     expect(sourceImg.getAttribute('style')).toContain('polygon(evenodd');
