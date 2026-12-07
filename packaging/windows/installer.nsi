@@ -3631,25 +3631,21 @@ Section Uninstall
           Abort
         ${EndIf}
       ${Else}
-        System::Call 'kernel32::GetCurrentProcessId() i .r0'
-        System::Call 'kernel32::GetTickCount() i .r1'
-        StrCpy $2 "$INSTDIR\uninstall.exe"
-        StrCpy $3 "$INSTDIR\.uninstall-old-$0-$1.exe"
-        System::Call 'kernel32::MoveFileExW(w r2, w r3, i 0) i .r4'
-        ${If} $4 <> 0
-          System::Call 'kernel32::MoveFileExW(w r3, p 0, i 4) i .r4'
+        ; NSIS keeps its own running image open without FILE_SHARE_DELETE, so an uninstaller
+        ; running in place (`_?=`) can neither delete nor rename itself. A caller that ran it
+        ; in place (the installer's update and reinstall path, a script) deletes uninstall.exe
+        ; and the folder once it has exited. The elevated worker started by this uninstaller's
+        ; own non-elevated copy (/ELEVATED) has no such caller, so it queues both for deletion
+        ; at the next restart (MOVEFILE_DELAY_UNTIL_REBOOT = 4 needs no handle to the file).
+        ${If} $ElevatedRelaunch = 1
+          StrCpy $2 "$INSTDIR\uninstall.exe"
+          System::Call 'kernel32::MoveFileExW(w r2, p 0, i 4) i .r4'
           ${If} $4 <> 0
             System::Call 'kernel32::MoveFileExW(w "$INSTDIR", p 0, i 4) i .r5'
             ${IfNot} ${Silent}
               SetRebootFlag true
             ${EndIf}
           ${Else}
-            System::Call 'kernel32::MoveFileExW(w r3, w r2, i 0) i .r5'
-            ${If} $5 = 0
-              ; Restore rename also failed: point UninstallString at the surviving renamed
-              ; executable so Add/Remove Programs retry remains valid instead of dangling.
-              WriteRegStr SHCTX "${UNINSTKEY}" "UninstallString" "$\"$3$\""
-            ${EndIf}
             DetailPrint "$(uninstallFilesIncomplete)"
             SetErrorLevel 2
             ${IfNot} ${Silent}
@@ -3657,13 +3653,6 @@ Section Uninstall
             ${EndIf}
             Abort
           ${EndIf}
-        ${Else}
-          DetailPrint "$(uninstallFilesIncomplete)"
-          SetErrorLevel 2
-          ${IfNot} ${Silent}
-            MessageBox MB_OK|MB_ICONSTOP "$(uninstallFilesIncomplete)" /SD IDOK
-          ${EndIf}
-          Abort
         ${EndIf}
       ${EndIf}
     ${EndIf}
