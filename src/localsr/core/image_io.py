@@ -788,6 +788,10 @@ class ImageManager:
         # What loading and saving left out or changed that the user should know about.
         self.notes: list[str] = []
         self.alpha_channel = None
+        # Fully transparent pixels take the nearest visible colour on load, so a model or a
+        # resize cannot mix their hidden colour into the edges. A job that only replaces the
+        # alpha keeps every colour as it was.
+        self.fill_transparent = True
         # A grey source has no colour, so save() keeps only the luma a model returns.
         self.grayscale = False
 
@@ -1125,7 +1129,7 @@ class ImageManager:
             if metadata_img is not None and metadata_img is not img:
                 metadata_img.close()
             return {"pixels": pixels}
-        if self.alpha_channel is not None:
+        if self.alpha_channel is not None and self.fill_transparent:
             pixels = _extend_transparent_colours(pixels, self.alpha_channel)
         # Grey modes, grey palettes and RGB files whose channels are all equal.
         self.grayscale = grey_source or bool(
@@ -1278,7 +1282,7 @@ class ImageManager:
 
         if arr_float.ndim == 2:
             arr_float = np.repeat(arr_float[..., None], 3, axis=-1)
-        if self.alpha_channel is not None:
+        if self.alpha_channel is not None and self.fill_transparent:
             arr_float = _extend_transparent_colours(arr_float, self.alpha_channel)
         arr_float = np.ascontiguousarray(arr_float, dtype=np.float32)
         self.grayscale = grey_source or bool(

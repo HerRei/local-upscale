@@ -1078,6 +1078,22 @@ class StepModel:
     precision: Any
 
 
+def _mixes_colours(pipeline: ImagePipeline, data: dict) -> bool:
+    """Whether a stage of this job can mix a pixel's colour with its neighbours': any model
+    or resize. A job of steps that only replace the alpha keeps every colour exactly."""
+    if (
+        pipeline.primary is not None
+        or data.get("target_pixels")
+        or float(data.get("output_scale") or 1) != 1
+    ):
+        return True
+    for stage in pipeline.stages:
+        step = step_registry.STEPS_BY_ID.get(stage.step_id)
+        if step is None or not step.output_alpha:
+            return True
+    return False
+
+
 # A step's handler returns the updated image; a step with `output_alpha` returns a matte
 # (height x width, values 0..1) that the stage multiplies into the image's alpha.
 StageImpl = Callable[
@@ -1661,6 +1677,7 @@ class ImageJobRunner:
                 self._check_cancelled()
                 self._log("Loading image...")
                 manager = ImageManager()
+                manager.fill_transparent = _mixes_colours(pipeline, data)
                 load_kw: dict[str, Any] = {}
                 if bit_depth == 16:
                     load_kw["bit_depth"] = 16
