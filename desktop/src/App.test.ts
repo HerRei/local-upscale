@@ -22166,4 +22166,102 @@ describe('Status line and row state after stops and damaged batches', () => {
     expect(screen.queryByText(/Loading SPAN/)).toBeNull();
     expect(screen.queryByText('Creating preview')).toBeNull();
   });
+
+  it('hipc: cancelling a non-active batch photo does not freeze active photo progress or disable Cancel queue', async () => {
+    const a = { ...image('a', true), name: 'a.jpg' };
+    const b = { ...image('b', false), name: 'b.jpg' };
+    const state = readySnapshot([a, b]);
+    state.settings.task = 'upscale';
+    state.runtime.active_job_id = 'job-a';
+    state.runtime.active_batch_job_ids = ['job-a', 'job-b'];
+    state.runtime.status_title = 'Enhancing';
+    state.runtime.status_detail = '1 of 10 tiles';
+    state.runtime.progress = 10;
+    state.jobs = [
+      {
+        id: 'job-a',
+        media_id: 'a',
+        media_name: 'a.jpg',
+        media_kind: 'image',
+        status: 'running',
+        progress: 10,
+        output_path: '',
+        error: '',
+        created_at: 10,
+      },
+      {
+        id: 'job-b',
+        media_id: 'b',
+        media_name: 'b.jpg',
+        media_kind: 'image',
+        status: 'cancelling',
+        progress: 0,
+        output_path: '',
+        error: '',
+        created_at: 11,
+      },
+    ];
+    api.bootstrap.mockResolvedValue(structuredClone(state));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+    render(App);
+
+    await waitFor(() => expect(api.listenForWorker).toHaveBeenCalled());
+    const cancelBtn = screen.getByRole('button', { name: 'Cancel queue' }) as HTMLButtonElement;
+    expect(cancelBtn.disabled).toBe(false);
+
+    const onWorker = api.listenForWorker.mock.calls.at(-1)![0] as (msg: WorkerEnvelope) => void;
+    onWorker({
+      type: 'progress',
+      data: {
+        job_id: 'job-a',
+        completed_tiles: 5,
+        total_tiles: 10,
+        percentage: 50,
+        elapsed_seconds: 2,
+        estimated_remaining_seconds: 2,
+      },
+    });
+    await waitFor(() => {
+      expect(document.querySelector('.status-detail')?.textContent).toContain('5 of 10 tiles');
+    });
+  });
+
+  it('hipc: shows Cancel queue when jobs are queued without an active job', async () => {
+    const a = { ...image('a', true), name: 'a.jpg' };
+    const b = { ...image('b', false), name: 'b.jpg' };
+    const state = readySnapshot([a, b]);
+    state.settings.task = 'upscale';
+    state.runtime.active_job_id = '';
+    state.runtime.queue_paused = true;
+    state.jobs = [
+      {
+        id: 'job-a',
+        media_id: 'a',
+        media_name: 'a.jpg',
+        media_kind: 'image',
+        status: 'queued',
+        progress: 0,
+        output_path: '',
+        error: '',
+        created_at: 10,
+      },
+      {
+        id: 'job-b',
+        media_id: 'b',
+        media_name: 'b.jpg',
+        media_kind: 'image',
+        status: 'queued',
+        progress: 0,
+        output_path: '',
+        error: '',
+        created_at: 11,
+      },
+    ];
+    api.bootstrap.mockResolvedValue(structuredClone(state));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+    render(App);
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel queue' })).toBeTruthy());
+    expect(screen.queryByRole('button', { name: /Only this one/i })).toBeNull();
+  });
 });

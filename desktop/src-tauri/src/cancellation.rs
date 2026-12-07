@@ -319,6 +319,11 @@ impl Cancellation {
         self.requested.iter().any(|member| member == id)
     }
 
+    /// The jobs whose cancellation was explicitly requested and has not finished yet.
+    pub fn requested_ids(&self) -> Vec<String> {
+        self.requested.clone()
+    }
+
     pub fn partial_finalizing(&mut self, id: &str, now: Instant) {
         if self.is_cancelling(id) {
             self.partial_finalizing_at.get_or_insert(now);

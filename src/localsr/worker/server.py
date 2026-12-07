@@ -1374,6 +1374,8 @@ class WorkerServer:
                         send_message(JobStarted(job_id=job_id))
                         self._check_approved_checkpoint(data)
                         self._run_video_job(job_id, data)
+                    except InterruptedError:
+                        send_message(JobCancelled(job_id=job_id))
                     except Exception as e:  # noqa: BLE001
                         traceback.print_exc(file=sys.stderr)
                         self.restart_after_job = _device_lost(e)
@@ -2838,6 +2840,8 @@ class WorkerServer:
         if face_model_path:
             try:
                 face_info = self.model_adapter.inspect(face_model_path)
+            except InterruptedError:
+                raise
             except Exception as error:  # noqa: BLE001
                 send_message(
                     WarningMessage(
@@ -3080,6 +3084,7 @@ class WorkerServer:
             )
         except InterruptedError:
             preview_encoder.close()
+            source_encoder.close()
             send_message(JobCancelled(job_id=job_id))
             return
         finally:

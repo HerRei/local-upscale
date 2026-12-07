@@ -259,6 +259,9 @@ pub(crate) fn start_edit_checked(
         .consume_for_media(&input.launch_ids, &launch_media_paths);
     // A launch's report covers the jobs its own start admitted.
     state.run_jobs.record(&input.launch_ids, &admitted);
+    if lock(&state.runtime)?.active_job_id.is_empty() {
+        worker::set_queue_paused_locked(state, false);
+    }
     lock(&state.runtime)?.resumed_queued_jobs = 0;
     crate::stay_awake::sync(state);
     Ok(())
@@ -1100,16 +1103,16 @@ pub(crate) fn remove_media_checked(state: &AppState, id: &str) -> AppResult<()> 
         if let Ok(mut identities) = state.verified_media_identities.lock() {
             identities.remove(&media.path);
         }
+        crate::repair_mask::remove_masks_of(
+            &crate::repair_mask::masks_root(&state.paths.next_root),
+            &media.id,
+            None,
+        );
+        crate::found_marks::remove_found_of(
+            &crate::found_marks::found_root(&state.paths.next_root),
+            &media.id,
+        );
     }
-    crate::repair_mask::remove_masks_of(
-        &crate::repair_mask::masks_root(&state.paths.next_root),
-        id,
-        None,
-    );
-    crate::found_marks::remove_found_of(
-        &crate::found_marks::found_root(&state.paths.next_root),
-        id,
-    );
     Ok(())
 }
 
@@ -1640,6 +1643,10 @@ pub fn set_preference(
     value: Value,
 ) -> AppResult<()> {
     apply_preference(&state, &name, &value)?;
+    if name == "show_in_menu_bar" && value.as_bool() == Some(false) {
+        let _scheduler = lock(&state.scheduler)?;
+        worker::dispatch_next_locked(&state, &app)?;
+    }
     emit_state_changed(&app);
     Ok(())
 }
@@ -1714,6 +1721,7 @@ fn apply_privacy_choice(state: &AppState, choices: SetupChoices) -> AppResult<()
 /// changes apply in order and no older copy of the settings lands after this one.
 pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> AppResult<()> {
     let _io = lock(&state.settings_io)?;
+    let mut unpaused_for_hidden_tray = false;
     let previous = {
         let mut settings = lock(&state.settings)?;
         let previous = settings.clone();
@@ -1727,7 +1735,13 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
             "anonymous_update_count" => settings.anonymous_update_count = bool_value()?,
             "crash_reports" => settings.crash_reports = bool_value()?,
             "low_priority" => settings.low_priority = bool_value()?,
-            "show_in_menu_bar" => settings.show_in_menu_bar = bool_value()?,
+            "show_in_menu_bar" => {
+                let shown = bool_value()?;
+                settings.show_in_menu_bar = shown;
+                if !shown {
+                    unpaused_for_hidden_tray = true;
+                }
+            }
             "notify_on_finish" => settings.notify_on_finish = bool_value()?,
             "completion_sound" => settings.completion_sound = bool_value()?,
             "menu_bar_icon_monochrome" => settings.menu_bar_icon_monochrome = bool_value()?,
@@ -1831,6 +1845,9 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
         }
     } else if name == "suggestions" && !lock(&state.settings)?.suggestions {
         crate::autopilot::switched_off(state);
+    } else if unpaused_for_hidden_tray {
+        crate::worker::set_queue_paused_locked(state, false);
+        crate::stay_awake::sync(state);
     }
     Ok(())
 }
@@ -2574,6 +2591,9 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
         .consume_for_media(&input.launch_ids, &launch_media_paths);
     // A launch's report covers the jobs its own start admitted.
     state.run_jobs.record(&input.launch_ids, &admitted);
+    if lock(&state.runtime)?.active_job_id.is_empty() {
+        worker::set_queue_paused_locked(state, false);
+    }
     lock(&state.runtime)?.resumed_queued_jobs = 0;
     crate::stay_awake::sync(state);
     Ok(())
@@ -3367,8 +3387,19 @@ pub(crate) fn cancel_jobs_checked(state: &AppState, keep_partial: bool) -> AppRe
     let batch_ids = cancellation.job_ids.clone();
     lock(&state.database)?.cancel_queued_jobs_except(&batch_ids)?;
     let active = lock(&state.runtime)?.active_job_id.clone();
-    // A second request while the first is still being carried out changes nothing.
-    if !active.is_empty() && !cancellation.is_cancelling(&active) {
+    let has_uncancelled_batch_member = {
+        let db = lock(&state.database)?;
+        batch_ids
+            .iter()
+            .try_fold(false, |acc, id| -> AppResult<bool> {
+                Ok(acc || (!cancellation.is_cancelling(id) && db.job_is_queued(id)?))
+            })?
+    };
+    // A second whole-queue cancel while every member is already cancelling changes nothing,
+    // but if only the active photo was being cancelled, "Cancel queue" must still stop the
+    // rest of the batch.
+    if !active.is_empty() && (!cancellation.is_cancelling(&active) || has_uncancelled_batch_member)
+    {
         let now = std::time::Instant::now();
         cancellation.request(&active, now);
         {
@@ -3818,6 +3849,10 @@ fn admit_model_trials(
             })
             .collect()
     })?;
+    drop(database);
+    if lock(&state.runtime)?.active_job_id.is_empty() {
+        worker::set_queue_paused_locked(state, false);
+    }
     Ok(ids)
 }
 

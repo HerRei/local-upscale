@@ -895,10 +895,15 @@
     movingModels ||
     Boolean(snapshot.runtime.active_job_id) ||
     snapshot.jobs.some((job) => job.status === 'queued' || job.status === 'starting');
+  $: activeJobRow = snapshot.runtime.active_job_id
+    ? snapshot.jobs.find((job) => job.id === snapshot.runtime.active_job_id)
+    : undefined;
   $: cancelling =
     requestingCancel ||
     snapshot.runtime.status_title === 'Cancelling' ||
-    snapshot.jobs.some((job) => job.status === 'cancelling');
+    (activeJobRow
+      ? activeJobRow.status === 'cancelling'
+      : snapshot.jobs.some((job) => job.status === 'cancelling'));
   // A cancel asked for, the engine not yet idle: what the window says until it is.
   $: stoppingJobs = snapshot.jobs.filter((job) => job.status === 'cancelling').length;
   let keepingStoppedPart = false;
@@ -1473,6 +1478,7 @@
   // The choice stays for a queue of photos without paint, so the all-button can say how few run.
   $: scopeChoice =
     !cancelling &&
+    inflightJobCount === 0 &&
     snapshot.media.length > 1 &&
     taskMedia.filter((media) => !inflightMediaIds.has(media.id)).length > 1 &&
     !snapshot.runtime.active_job_id;
@@ -8739,7 +8745,7 @@
           title="Add this result to Inputs so it can be processed again"
           on:click={() => void useResultAsInput()}>Use as input</button
         >{/if}
-      {#if snapshot.runtime.active_job_id}
+      {#if snapshot.runtime.active_job_id || inflightJobCount > 0}
         <!-- A count of 0 means there is nothing to add or start: no button, and no room kept. -->
         {#if queueSelection.length}<button
             type="button"
