@@ -28,7 +28,7 @@ describe('RemoveFill', () => {
       'Thin objects from the photo itself, thicker ones with a model',
       'From the photo itself, at full resolution. Best for cables and small things on even ground.',
       'A small model continues the surroundings into the gap.',
-      'A large model redraws the place. Slow; the result can differ each time.',
+      'A large model redraws the place. Slow, and the result can differ each time.',
     ]);
   });
 

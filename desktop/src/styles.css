@@ -7322,6 +7322,15 @@ label.setting-label {
 .patch-status-btn:hover {
   color: var(--accent-text);
 }
+.patch-back-btn {
+  min-height: 22px;
+  padding: 0 7px;
+  border-radius: var(--radius);
+  font-size: calc(11px * var(--ui-scale));
+}
+.patch-back-btn:hover {
+  background: var(--hover);
+}
 .patch-video-source {
   position: absolute;
   inset: 0;
