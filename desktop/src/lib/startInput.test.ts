@@ -41,3 +41,34 @@ describe('the frame range of a start', () => {
     expect(section.batch_mode).toBe(false);
   });
 });
+
+describe('the bit depth of a video start', () => {
+  const start = (patch: Partial<UiSettings>) =>
+    buildStartInput(
+      { ...settings(), selected_video_model_id: 'frame_by_frame', ...patch },
+      { mediaIds: ['clip'], task: 'video', batchMode: false },
+    );
+
+  it('sends the 10-bit chosen under Output', () => {
+    expect(start({ video_codec: 'hevc', video_bit_depth: 10 }).video_bit_depth).toBe(10);
+    expect(start({ video_codec: 'av1', video_bit_depth: 10 }).video_bit_depth).toBe(10);
+    expect(start({ video_codec: 'hevc', video_bit_depth: 8 }).video_bit_depth).toBe(8);
+  });
+
+  it('sends 8 where 10-bit does not apply', () => {
+    expect(start({ video_codec: 'h264', video_bit_depth: 10 }).video_bit_depth).toBe(8);
+    expect(start({ video_codec: 'prores', video_bit_depth: 10 }).video_bit_depth).toBe(8);
+    const frameByFrame = start({ video_codec: 'hevc', video_bit_depth: 10 });
+    const flash = buildStartInput(
+      {
+        ...settings(),
+        selected_video_model_id: 'flashvsr',
+        video_codec: 'hevc',
+        video_bit_depth: 10,
+      },
+      { mediaIds: ['clip'], task: 'video', batchMode: false },
+    );
+    expect(frameByFrame.video_bit_depth).toBe(10);
+    expect(flash.video_bit_depth).toBe(8);
+  });
+});
