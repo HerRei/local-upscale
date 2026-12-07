@@ -544,3 +544,23 @@ def test_deb_smoke_fails_when_the_host_runs_an_engine_apt_did_not_install(
     with pytest.raises(RuntimeError, match="not the engine apt installed"):
         smoke.smoke(artifact, tmp_path / "report.json")
     assert calls[-1] == ["sudo", "apt-get", "remove", "-y", "localsr"]
+
+
+def test_deb_host_is_the_one_program_besides_the_engine_chunks_tool(tmp_path) -> None:
+    import stat
+
+    usr_bin = tmp_path / "usr/bin"
+    apps = tmp_path / "usr/share/applications"
+    usr_bin.mkdir(parents=True)
+    apps.mkdir(parents=True)
+    for name in ("localsr-next", "engine-chunks"):
+        (usr_bin / name).write_bytes(b"")
+        (usr_bin / name).chmod(stat.S_IRWXU)
+    (apps / "LocalSR.desktop").write_text("[Desktop Entry]\n")
+    listing = [str(usr_bin / "localsr-next"), str(usr_bin / "engine-chunks"), str(apps / "LocalSR.desktop")]
+    host, _files = smoke.deb_host_and_files(listing)
+    assert host.name == "localsr-next"
+    (usr_bin / "other").write_bytes(b"")
+    (usr_bin / "other").chmod(stat.S_IRWXU)
+    with pytest.raises(RuntimeError, match="one program"):
+        smoke.deb_host_and_files(listing + [str(usr_bin / "other")])
