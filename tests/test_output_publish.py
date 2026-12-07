@@ -975,8 +975,11 @@ def test_patch_preview_and_batch_preflight_enforce_source_identity(tmp_path):
     real_root = tmp_path.resolve()
     src = real_root / "photo.png"
     Image.new("RGB", (16, 16), (10, 20, 30)).save(src)
-    st = os.stat(src)
-    expected_id = {"dev": st.st_dev, "ino": st.st_ino}
+    from localsr.core.output_publish import file_identity_of_open_file
+
+    # The identity the host sends: device and inode, or volume serial and file index.
+    with open(src, "rb") as handle:
+        expected_id = file_identity_of_open_file(handle)
 
     # Matching identity succeeds.
     loaded = load_source(str(src), -1, threading.Event(), expected_source_file_identity=expected_id)
