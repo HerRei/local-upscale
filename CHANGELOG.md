@@ -130,18 +130,17 @@
   (`localsr_faces_x1`).
 - **Preview on your photo.** Under the viewer's header (or with `P` and `Esc`), **Preview on photo**
   shows what the ticked fixes and the upscale will do on a square of the open photo, before you
-  start. A bar at the top of the viewer holds chips for **Original** and each step, **Show square**,
-  **Zoom to N%** (one result pixel per screen pixel), **Inside the square** when zoomed past the
-  frame, and **Back to …** on narrow screens. Click anywhere on the photo to place the square
-  (drag to pan), or move it with the arrow keys while **Show square** is focused. The preview
-  follows your ticks, models and size, runs by itself when it is quick (about 5 seconds or less),
-  and otherwise waits for **Update preview** (with the time it expects). In **Settings > General**,
-  **Preview on photo** can be **Automatic** or **When I click**. A fix's or upscaler's popover has
-  **See it on this photo**. It downloads a model only when you click **Download … and preview**,
-  and pauses while a job runs or waits. In the Model library, **Try on this photo** puts a second
-  model on the same square: the bar shows **A** and **B**, `X` flips between them, and **Use B**
-  takes the second one over. For a video with a frame-by-frame engine, the same preview works on
-  the first frame (**This frame**), without de-flicker, added frames or audio.
+  start. A small pill on the square holds a handle to move it (drag it, or use the arrow keys
+  while the handle is focused), an **On**/**Off** switch between the original and the result
+  (hold `M` to peek) and **Close**; progress, time left, downloads and errors show under the
+  square. The preview follows your ticks, models and size, runs by itself when it is quick (about
+  5 seconds or less), and otherwise waits for **Update preview** (with the time it expects). In
+  **Settings > General**, **Preview on photo** can be **Automatic** or **When I click**. A fix's or
+  upscaler's popover has **See it on this photo**. It downloads a model only when you click
+  **Download … and preview**, and pauses while a job runs or waits. In the Model library, **Try
+  on this photo** puts a second model on the same square: the pill shows **A** and **B**, `X`
+  flips between them, and **Use B** takes the second one over. For a video with a frame-by-frame
+  engine, the same preview works on the frame on screen, without de-flicker, added frames or audio.
 - **Remove a photo's background.** Under Result, the new Backgr. row has Keep and
   Remove. Remove makes everything behind the main subject transparent, using BiRefNet,
   which downloads (444 MB) the first time you start. The subject is found after Dust &
