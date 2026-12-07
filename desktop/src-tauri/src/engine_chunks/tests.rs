@@ -188,6 +188,74 @@ fn build_and_verify_chunk_store_round_trip_with_dedup_and_multi_pack() {
     .is_err());
 }
 
+#[cfg(unix)]
+#[test]
+fn build_chunks_a_link_inside_the_engine_as_its_target_and_refuses_one_leaving_it() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    // PyInstaller on Linux links `_internal/libfoo.so` to `_internal/foo.libs/libfoo.so`;
+    // the engine payload archives the link as that file, so the chunk store must too.
+    let tmp = tempfile::tempdir().unwrap();
+    let library = make_deterministic_bytes(7, 96 * 1024);
+    let worker = b"worker\n".to_vec();
+    let (engine_dir, list_path, list) = write_engine_fixture(
+        tmp.path(),
+        "engine-070-linux-x86_64-cpu",
+        "0.7.0-beta",
+        &[
+            (updates::worker_executable_name(), &worker, true),
+            ("_internal/av.libs/libSvtAv1Enc.so.4", &library, true),
+            ("_internal/libSvtAv1Enc.so.4", &library, true),
+        ],
+    );
+    let link = engine_dir.join("_internal/libSvtAv1Enc.so.4");
+    fs::remove_file(&link).unwrap();
+    symlink("av.libs/libSvtAv1Enc.so.4", &link).unwrap();
+    let out_dir = tmp.path().join("out");
+    let built = build_chunk_store(
+        &engine_dir,
+        &list_path,
+        &out_dir,
+        "LocalSR-test",
+        ChunkingParams::default(),
+        3,
+        120 * 1024,
+    )
+    .unwrap();
+    let entry = |path: &str| built.index.files.iter().find(|f| f.path == path).unwrap();
+    let linked = entry("_internal/libSvtAv1Enc.so.4");
+    let real = entry("_internal/av.libs/libSvtAv1Enc.so.4");
+    assert_eq!(linked.chunks, real.chunks);
+    assert_eq!(linked.mode, 0o755);
+    let compressed = fs::read(&built.index_path).unwrap();
+    assert_eq!(
+        parse_and_verify_index(&compressed, &list).unwrap(),
+        built.index
+    );
+    verify_chunk_store_files(&built.index_path, &list_path, &out_dir).unwrap();
+
+    // A link to a file outside the engine is still refused, even with matching bytes.
+    let outside = tmp.path().join("outside.so");
+    fs::write(&outside, &library).unwrap();
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::remove_file(&link).unwrap();
+    symlink(&outside, &link).unwrap();
+    let error = build_chunk_store(
+        &engine_dir,
+        &list_path,
+        &tmp.path().join("out2"),
+        "LocalSR-test",
+        ChunkingParams::default(),
+        3,
+        120 * 1024,
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("not a plain regular file"),
+        "{error}"
+    );
+}
+
 #[test]
 fn index_validation_enforces_every_schema_binding_and_bounds_rule() {
     let tmp = tempfile::tempdir().unwrap();

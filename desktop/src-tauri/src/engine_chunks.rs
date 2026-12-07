@@ -573,6 +573,19 @@ pub(crate) fn file_mode_of(path: &Path) -> AppResult<u32> {
     }
 }
 
+/// The file whose bytes and mode stand for `path` in the chunk store. A link counts as the
+/// file it points to when that is a regular file inside the engine, as in
+/// `prepare_engine_payload.py`, which archives such a link as its target: PyInstaller links
+/// `_internal/libfoo.so` to a package's copy on Linux. Any other link is refused.
+fn chunk_source_path(engine_root: &Path, path: &Path) -> Option<PathBuf> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_symlink() {
+        return Some(path.to_path_buf());
+    }
+    let target = fs::canonicalize(path).ok()?;
+    target.starts_with(engine_root).then_some(target)
+}
+
 /// Build `<stem>.engine-chunks.json.zst` and `<stem>.engine-chunks.pack-0001..` from an
 /// unpacked `engine_dir` and its `<stem>.engine-files.json` document.
 pub fn build_chunk_store(
@@ -637,8 +650,15 @@ pub fn build_chunk_store(
         })
     };
 
+    let engine_root = fs::canonicalize(engine_dir)?;
     for listed in &doc.files {
-        let full_path = engine_dir.join(&listed.path);
+        let full_path = chunk_source_path(&engine_root, &engine_dir.join(&listed.path))
+            .ok_or_else(|| {
+                invalid(format!(
+                    "Engine entry is not a plain regular file: {}",
+                    listed.path
+                ))
+            })?;
         let meta = fs::symlink_metadata(&full_path)?;
         if !meta.file_type().is_file() || is_reparse_or_symlink(&full_path) {
             return Err(invalid(format!(
