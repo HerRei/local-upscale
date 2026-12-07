@@ -214,7 +214,11 @@ impl AppState {
         if settings::is_future_schema(&paths) {
             notices.push("Your settings come from a newer LocalSR. This version uses defaults and will not save settings changes.".into());
         }
-        let (mut settings, recipes) = settings::load(&paths);
+        let (mut settings, recipes, faces_notice) = settings::load_at_start(&paths);
+        if let Some(notice) = faces_notice {
+            let _ = settings::save(&paths, &settings, &recipes);
+            notices.push(notice);
+        }
         let output_fallback = crate::portable_copy::OutputFallback::apply(
             paths.portable_copy.as_ref(),
             &mut settings,
@@ -1398,5 +1402,177 @@ mod tests {
                 .status,
             "interrupted"
         );
+    }
+
+    #[test]
+    fn interrupted_v064_scratch_without_identity_column_is_swept_safely() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(dir.path());
+        std::fs::create_dir_all(&paths.next_root).unwrap();
+        std::fs::create_dir_all(&paths.default_output).unwrap();
+
+        let running_scratch = paths
+            .default_output
+            .join(format!(".localsr-job-{}", uuid::Uuid::new_v4()));
+        let starting_scratch = paths
+            .default_output
+            .join(format!(".localsr-job-{}", uuid::Uuid::new_v4()));
+        let bystander = paths.default_output.join("keep_folder");
+        for folder in [&running_scratch, &starting_scratch, &bystander] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("frame_0001.png"), b"frame").unwrap();
+        }
+
+        {
+            let conn = rusqlite::Connection::open(&paths.database).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE media (
+                    id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, name TEXT NOT NULL, kind TEXT NOT NULL,
+                    width INTEGER NOT NULL DEFAULT 64, height INTEGER NOT NULL DEFAULT 48,
+                    frame_count INTEGER NOT NULL DEFAULT 12, fps REAL NOT NULL DEFAULT 24.0,
+                    duration_seconds REAL NOT NULL DEFAULT 0.5, preview_data_url TEXT NOT NULL DEFAULT '',
+                    probe_status TEXT NOT NULL DEFAULT 'ready', error TEXT NOT NULL DEFAULT '',
+                    selected INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL DEFAULT 1,
+                    hdr_format TEXT NOT NULL DEFAULT '', audio_warning TEXT NOT NULL DEFAULT '',
+                    has_audio INTEGER NOT NULL DEFAULT 1
+                );
+                CREATE TABLE jobs (
+                    id TEXT PRIMARY KEY, media_id TEXT NOT NULL, status TEXT NOT NULL,
+                    request_json TEXT NOT NULL, progress REAL NOT NULL DEFAULT 0,
+                    output_path TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL DEFAULT 1,
+                    elapsed_seconds REAL NOT NULL DEFAULT 0, ui_json TEXT NOT NULL DEFAULT '',
+                    hidden INTEGER NOT NULL DEFAULT 0, scratch_path TEXT NOT NULL DEFAULT '',
+                    partial_json TEXT NOT NULL DEFAULT ''
+                );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO media (id, path, name, kind) VALUES ('m1', '/tmp/clip.mp4', 'clip.mp4', 'video')",
+                [],
+            )
+            .unwrap();
+            let vid_req = serde_json::json!({
+                "type": "video_job_request",
+                "data": {"output_video_path": paths.default_output.join("clip_out.mp4").to_string_lossy()}
+            });
+            let img_req = serde_json::json!({
+                "type": "job_request",
+                "data": {"output_path": paths.default_output.join("photo_out.png").to_string_lossy()}
+            });
+            conn.execute(
+                "INSERT INTO jobs (id, media_id, status, request_json, scratch_path) VALUES ('j_run', 'm1', 'running', ?1, ?2)",
+                rusqlite::params![vid_req.to_string(), running_scratch.to_string_lossy().as_ref()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO jobs (id, media_id, status, request_json, scratch_path) VALUES ('j_start', 'm1', 'starting', ?1, ?2)",
+                rusqlite::params![img_req.to_string(), starting_scratch.to_string_lossy().as_ref()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO jobs (id, media_id, status, request_json, scratch_path) VALUES ('j_bad', 'm1', 'running', ?1, ?2)",
+                rusqlite::params![img_req.to_string(), bystander.to_string_lossy().as_ref()],
+            )
+            .unwrap();
+        }
+
+        let _state = AppState::from_paths(paths.clone()).unwrap();
+        assert!(!running_scratch.exists());
+        assert!(!starting_scratch.exists());
+        assert!(bystander.join("frame_0001.png").is_file());
+
+        let conn = rusqlite::Connection::open(&paths.database).unwrap();
+        let remaining: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM jobs WHERE id IN ('j_run', 'j_start') AND scratch_path != ''",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, 0);
+    }
+
+    #[test]
+    fn saved_v064_faces_presets_and_settings_report_a_one_time_startup_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(dir.path());
+        std::fs::create_dir_all(&paths.next_root).unwrap();
+        std::fs::write(
+            &paths.settings,
+            serde_json::json!({
+                "schema_version": 2,
+                "ui": {
+                    "task": "upscale",
+                    "selected_model_id": "hat_s_x4",
+                    "enable_face_model": true,
+                    "face_fidelity": 70,
+                    "fixes": ["faces"]
+                },
+                "recipes": [
+                    {
+                        "id": "r-plain",
+                        "name": "Quick Photo 4x",
+                        "task": "upscale",
+                        "model_id": "span_photo_x4",
+                        "output_scale": 4,
+                        "tile_size": 256,
+                        "halo": 32,
+                        "precision": "fp32",
+                        "safe_memory": false,
+                        "enable_face_model": false,
+                        "face_fidelity": 70,
+                        "fixes": [],
+                        "stages": [{"kind": "upscale", "model_id": "span_photo_x4"}]
+                    },
+                    {
+                        "id": "r-faces",
+                        "name": "Portrait Faces 4x",
+                        "task": "upscale",
+                        "model_id": "hat_s_x4",
+                        "output_scale": 4,
+                        "tile_size": 256,
+                        "halo": 32,
+                        "precision": "fp32",
+                        "safe_memory": false,
+                        "enable_face_model": true,
+                        "face_fidelity": 70,
+                        "fixes": ["faces"],
+                        "stages": [
+                            {"kind": "upscale", "model_id": "hat_s_x4"},
+                            {"kind": "face_restore", "model_id": "hat_s_x4_face", "fidelity": 0.7}
+                        ]
+                    }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let first = AppState::from_paths(paths.clone()).unwrap();
+        let notices = first.take_startup_notices();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].contains("Portrait Faces 4x"), "{notices:?}");
+        assert!(!notices[0].contains("Quick Photo 4x"), "{notices:?}");
+        drop(first);
+
+        let second = AppState::from_paths(paths).unwrap();
+        assert!(second.take_startup_notices().is_empty());
+
+        let clean_dir = tempfile::tempdir().unwrap();
+        let clean_paths = AppPaths::under(clean_dir.path());
+        std::fs::create_dir_all(&clean_paths.next_root).unwrap();
+        std::fs::write(
+            &clean_paths.settings,
+            serde_json::json!({
+                "schema_version": 2,
+                "ui": { "enable_face_model": false, "face_fidelity": 70, "fixes": [] },
+                "recipes": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let clean_state = AppState::from_paths(clean_paths).unwrap();
+        assert!(clean_state.take_startup_notices().is_empty());
     }
 }

@@ -2738,7 +2738,7 @@ pub(crate) fn checkpoint_approved(state: &AppState, digest: &str) -> AppResult<b
 /// LocalSR may use now (`queued_paths_allowed`), and one that names an approved own
 /// checkpoint is sent only while the user's approval holds.
 pub(crate) fn queued_request_refusal(state: &AppState, request_json: &str) -> Option<&'static str> {
-    let Ok(request) = serde_json::from_str::<Value>(request_json) else {
+    let Ok(mut request) = serde_json::from_str::<Value>(request_json) else {
         return Some(QUEUED_JOB_CANNOT_RUN);
     };
     if !matches!(
@@ -2747,6 +2747,10 @@ pub(crate) fn queued_request_refusal(state: &AppState, request_json: &str) -> Op
     ) {
         return Some(QUEUED_JOB_CANNOT_RUN);
     }
+    if let Some(reason) = retired_faces_refusal(&request) {
+        return Some(reason);
+    }
+    relocate_portable_request_paths(state, &mut request);
     if !queued_paths_allowed(state, &request) {
         return Some(QUEUED_PATH_NOT_ALLOWED);
     }
@@ -2755,6 +2759,82 @@ pub(crate) fn queued_request_refusal(state: &AppState, request_json: &str) -> Op
     }
     (!queued_checkpoint_still_approved(state, &request))
         .then_some("Confirm your own model again in the model library before running this job.")
+}
+
+const RETIRED_PHOTO_FACES: &str = "Faces changed in 0.7.0. Start this photo again.";
+const RETIRED_VIDEO_FACES: &str = "Faces changed in 0.7.0. Start this video again.";
+
+fn retired_faces_refusal(request: &Value) -> Option<&'static str> {
+    let has_retired_stage = request_jobs(request).into_iter().any(|data| {
+        data["stages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|stage| {
+                stage["kind"].as_str() == Some("face_restore")
+                    || stage["step"].as_str() == Some("face_restore")
+            })
+    });
+    if !has_retired_stage {
+        return None;
+    }
+    match request["type"].as_str() {
+        Some("video_job_request") => Some(RETIRED_VIDEO_FACES),
+        _ => Some(RETIRED_PHOTO_FACES),
+    }
+}
+
+fn relocate_portable_request_paths(state: &AppState, request: &mut Value) {
+    let Some(copy) = state.paths.portable_copy.as_ref() else {
+        return;
+    };
+    let relocate = |slot: &mut Value| {
+        if let Some(relocated) = slot
+            .as_str()
+            .and_then(|raw| crate::portable_copy::relocated_in_data(copy, raw))
+        {
+            *slot = Value::String(relocated.to_string_lossy().into_owned());
+        }
+    };
+    let relocate_job = |job: &mut serde_json::Map<String, Value>| {
+        for key in [
+            "model_path",
+            "face_model_path",
+            "bundle_dir",
+            "interpolation_bundle_dir",
+            "audio_denoise_bundle_dir",
+        ] {
+            if let Some(slot) = job.get_mut(key) {
+                relocate(slot);
+            }
+        }
+        if let Some(stages) = job.get_mut("stages").and_then(Value::as_array_mut) {
+            for stage in stages.iter_mut().filter_map(Value::as_object_mut) {
+                for key in ["model_path", "mask_path"] {
+                    if let Some(slot) = stage.get_mut(key) {
+                        relocate(slot);
+                    }
+                }
+            }
+        }
+        if let Some(files) = job.get_mut("custom_files").and_then(Value::as_object_mut) {
+            for slot in files.values_mut() {
+                relocate(slot);
+            }
+        }
+    };
+    if request["type"] == "image_batch_request" {
+        if let Some(jobs) = request["data"]
+            .get_mut("jobs")
+            .and_then(Value::as_array_mut)
+        {
+            for job in jobs.iter_mut().filter_map(Value::as_object_mut) {
+                relocate_job(job);
+            }
+        }
+    } else if let Some(job) = request.get_mut("data").and_then(Value::as_object_mut) {
+        relocate_job(job);
+    }
 }
 
 /// A queued request that asks for something the engine running now does not list: the
@@ -2906,6 +2986,7 @@ fn mask_allowed(state: &AppState, mask: &Path) -> bool {
 /// model runs in Best); a video the FFmpeg the settings name, or none. An error fails the
 /// job.
 pub(crate) fn use_current_programs(state: &AppState, message: &mut Value) -> AppResult<()> {
+    relocate_portable_request_paths(state, message);
     let kind = message["type"].as_str().unwrap_or_default().to_owned();
     let Some(data) = message.get_mut("data").and_then(Value::as_object_mut) else {
         return Err(AppError::Validation(QUEUED_JOB_CANNOT_RUN.into()));
@@ -3152,6 +3233,10 @@ pub(crate) fn retry_job_on_cpu_checked(state: &AppState, job_id: &str) -> AppRes
         ));
     }
     let mut request: Value = serde_json::from_str(&source.request_json)?;
+    if let Some(reason) = retired_faces_refusal(&request) {
+        return Err(AppError::Validation(reason.into()));
+    }
+    relocate_portable_request_paths(state, &mut request);
     // The stored request carries the approval it was started with; an own checkpoint
     // that can run code must still be granted and approved as it is now.
     check_retry_checkpoint_consent(state, &request)?;
@@ -5542,7 +5627,19 @@ fn remove_model_checked(state: &AppState, model_id: &str) -> AppResult<()> {
             Some(model) => {
                 Some(model_root.join(crate::catalog::safe_model_filename(&model.filename)?))
             }
-            None => None,
+            None => match crate::catalog::retired_model(model_id) {
+                Some(retired) => {
+                    let candidate =
+                        model_root.join(crate::catalog::safe_model_filename(retired.filename)?);
+                    if !fs::symlink_metadata(&candidate)
+                        .is_ok_and(|meta| meta.file_type().is_file())
+                    {
+                        return Err(AppError::Validation("the model is not installed".into()));
+                    }
+                    Some(candidate)
+                }
+                None => None,
+            },
         }
     };
     match path {

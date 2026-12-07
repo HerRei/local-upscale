@@ -638,6 +638,13 @@ def test_a_benchmark_request_outside_the_schema_is_refused_with_its_field_named(
     "stage",
     [
         {"kind": "face_restore", "role": "face", "model_id": "m", "model_path": "/models/face.pth"},
+        {
+            "kind": "face_restore",
+            "model_id": "hat_s_x4_face",
+            "model_path": "/models/base_95k_interp_a0p1.pth",
+            "fidelity": 0.7,
+            "execution": "fused-with-upscale",
+        },
         {"step": "face_restore", "role": "step"},
         {"kind": "face_restore", "step": "face_restore"},
     ],

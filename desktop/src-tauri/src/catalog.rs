@@ -32,6 +32,34 @@ pub fn bundled_catalog() -> AppResult<CatalogManifest> {
     Ok(serde_json::from_str(CATALOG_JSON)?)
 }
 
+pub struct RetiredCatalogModel {
+    pub model_id: &'static str,
+    pub display_name: &'static str,
+    pub filename: &'static str,
+}
+
+/// Checkpoints earlier LocalSR catalogs placed in `model_root` that 0.7.0 retired.
+/// Kept as metadata only (for history labels, removal and moving the model folder);
+/// never deserialized or accepted by checkpoint trust checks.
+pub const RETIRED_CATALOG_MODELS: &[RetiredCatalogModel] = &[
+    RetiredCatalogModel {
+        model_id: "hat_s_x4_face",
+        display_name: "HAT-S ×4 Face",
+        filename: "base_95k_interp_a0p1.pth",
+    },
+    RetiredCatalogModel {
+        model_id: "hat_l_x4_face",
+        display_name: "HAT-L ×4 Face",
+        filename: "hat_l_x4_face_task4.pth",
+    },
+];
+
+pub fn retired_model(model_id: &str) -> Option<&'static RetiredCatalogModel> {
+    RETIRED_CATALOG_MODELS
+        .iter()
+        .find(|model| model.model_id == model_id)
+}
+
 /// Every model that installs as a directory of files: video engines, frame interpolation,
 /// audio cleanup and photo bundles (Kandinsky ImageSR).
 pub fn bundles(catalog: &CatalogManifest) -> impl Iterator<Item = &CatalogVideoModel> {
