@@ -6487,3 +6487,118 @@ fn the_engines_photo_check_answers_reach_suggestions() {
     assert_eq!(plan.check, "checked");
     assert_eq!(plan.findings[0].level, "strong");
 }
+
+#[test]
+fn photo_tile_updates_advance_the_runtime_tile_count_between_sampled_progress_ticks() {
+    let state = Arc::new(idle_state());
+    {
+        let mut runtime = lock(&state.runtime).unwrap();
+        runtime.active_job_id = "photo-job".into();
+        runtime.main_model = "running".into();
+    }
+    apply_worker_envelope(
+        &state,
+        &envelope(
+            "tile_update",
+            json!({
+                "job_id": "photo-job",
+                "phase": "completed",
+                "completed_tiles": 28,
+                "total_tiles": 96,
+                "output_x": 0,
+                "output_y": 0,
+                "output_width": 64,
+                "output_height": 256,
+                "image_width": 2560,
+                "image_height": 1920
+            }),
+        ),
+    )
+    .unwrap();
+    let runtime = lock(&state.runtime).unwrap();
+    assert_eq!(runtime.tiles_completed, 28);
+    assert_eq!(runtime.tiles_total, 96);
+}
+
+#[test]
+fn cancelling_one_batch_photo_after_step_release_and_restarting_engine_keeps_pair_previews_live() {
+    let directory = tempfile::tempdir().unwrap();
+    let state =
+        Arc::new(AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap());
+    {
+        let mut runtime = lock(&state.runtime).unwrap();
+        runtime.comparison_pair = crate::types::ComparisonPair {
+            media_id: "four_children".into(),
+            generation: 3,
+            showing: crate::types::ComparisonSlot {
+                target_id: "lone-job#0".into(),
+                output_path: "/steps/0.png".into(),
+                preview_data_url: "preview://step0".into(),
+                ..Default::default()
+            },
+            against: crate::types::ComparisonSlot {
+                target_id: "original".into(),
+                ..Default::default()
+            },
+            region_request_id: 0,
+        };
+        runtime.last_steps = Some(crate::types::LastSteps {
+            job_id: "lone-job".into(),
+            media_id: "four_children".into(),
+            steps: Vec::new(),
+            directory: directory.path().join("steps"),
+        });
+        // Starting the next batch releases step results while keeping generation monotonic.
+        crate::step_results::release_locked(&mut runtime, None, true);
+        assert!(runtime.comparison_pair.media_id.is_empty());
+        assert_eq!(runtime.comparison_pair.generation, 3);
+
+        // After cancelling four_children during step 1, four_children asks for its earlier output
+        // (generation 4), still waiting for preview_ready when the cancelled worker restarts.
+        runtime.comparison_pair = crate::types::ComparisonPair {
+            media_id: "four_children".into(),
+            generation: 4,
+            showing: crate::types::ComparisonSlot {
+                target_id: "job-prev".into(),
+                output_path: "/out/four_prev.png".into(),
+                ..Default::default()
+            },
+            against: crate::types::ComparisonSlot {
+                target_id: "original".into(),
+                ..Default::default()
+            },
+            region_request_id: 0,
+        };
+        runtime.worker = "unavailable".into();
+    }
+
+    let (sender, sent) = std::sync::mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    apply_worker_envelope(
+        &state,
+        &envelope(
+            "engine_info",
+            json!({
+                "protocol_version": 1,
+                "minimum_protocol_version": 1,
+                "engine_id": "e",
+                "engine_version": "1",
+                "features": [],
+                "model_formats": [],
+                "video_engines": []
+            }),
+        ),
+    )
+    .unwrap();
+    let messages: Vec<Value> = sent
+        .try_iter()
+        .map(|line| serde_json::from_str::<Value>(&line).unwrap())
+        .collect();
+    let resent = messages
+        .iter()
+        .find(|msg| msg["type"] == "preview_request" && msg["data"]["slot"] == "showing")
+        .expect("replacement engine must receive pending pair preview_request");
+    assert_eq!(resent["data"]["generation"], 4);
+    assert_eq!(resent["data"]["target_id"], "job-prev");
+    assert_eq!(resent["data"]["image_path"], "/out/four_prev.png");
+}

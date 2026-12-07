@@ -901,26 +901,33 @@
     snapshot.jobs.some((job) => job.status === 'cancelling');
   // A cancel asked for, the engine not yet idle: what the window says until it is.
   $: stoppingJobs = snapshot.jobs.filter((job) => job.status === 'cancelling').length;
-  $: stoppingDetail = `${
-    stoppingJobs > 1
-      ? `Stopping ${stoppingJobs} photos; waiting for the engine`
-      : 'Waiting for the engine to stop'
-  } (up to ${snapshot.runtime.cancel_grace_seconds || 8} s).`;
+  let keepingStoppedPart = false;
+  let stopCannotKeepNote = '';
+  $: stoppingDetail =
+    stopCannotKeepNote ||
+    (keepingStoppedPart
+      ? 'Finishing the current step and saving the finished part…'
+      : stoppingJobs > 1
+        ? `Stopping ${stoppingJobs} photos; waiting for the engine.`
+        : 'Waiting for the engine to stop.');
   let stopWasOn = false;
   /** Jobs that ended as a kept, unfinished result in this session. */
   const keptJobIds = new Set<string>();
   let stopRunSince: number | null = null;
   let stoppedNote = '';
+  let stoppedJobIds = new Set<string>();
   $: trackStop(cancelling, runSince);
   /** The count of finished pictures of the run, shown once when the engine is idle again. */
   function trackStop(now: boolean, since: number | null): void {
     if (now && !stopWasOn) {
       stopRunSince = since;
       stoppedNote = '';
+      stoppedJobIds = new Set();
     } else if (!now && stopWasOn && !snapshot.runtime.active_job_id) {
       const own = snapshot.jobs.filter(
         (job) => stopRunSince !== null && job.created_at >= stopRunSince,
       );
+      stoppedJobIds = new Set(own.map((job) => job.id));
       // A kept part is saved as a completed job; it is not a finished one.
       const kept = own.filter((job) => keptJobIds.has(job.id)).length;
       const finished = own.filter(
@@ -930,7 +937,16 @@
     }
     stopWasOn = now;
   }
-  $: if (snapshot.runtime.active_job_id && !cancelling) stoppedNote = '';
+  $: if (snapshot.runtime.active_job_id && !cancelling) {
+    stoppedNote = '';
+    stopCannotKeepNote = '';
+  }
+  $: visibleStoppedNote =
+    selectedLatestJob &&
+    stoppedJobIds.has(selectedLatestJob.id) &&
+    !pairChoices[selectedLatestJob.media_id]?.pinned
+      ? stopCannotKeepNote || stoppedNote
+      : '';
   $: if (snapshot.runtime.active_job_id || preparing) downloadedNote = '';
 
   /** Hardware and low priority chosen in Advanced for this session; Settings saves the
@@ -1663,7 +1679,7 @@
   // A pair waits for both of its sides: until then the pane keeps the view it had (the held
   // one, when it belongs to this picture) and says what is loading, instead of a half-empty split.
   $: loadingTarget =
-    pairShown && !singleFrame
+    pairShown && !singleFrame && !pairError
       ? showingSide?.state === 'loading'
         ? choice.showing
         : referenceIsResult && againstSide?.state === 'loading'
@@ -1787,7 +1803,7 @@
     selectedImage &&
     snapshot.runtime.worker === 'ready' &&
     (choice.showing !== ORIGINAL || choice.against !== ORIGINAL)
-      ? `${selectedImage.id}|${choice.showing}|${choice.against}`
+      ? `${selectedImage.id}|${choice.showing}|${choice.against}|${snapshot.runtime.active_job_id}`
       : '';
   $: if (desiredPairKey !== pairKey) void requestPair(desiredPairKey);
   // Open and Reveal follow Showing. Without a history they follow the selected
@@ -2206,6 +2222,11 @@
   ) {
     resumedQueueNote = '';
   }
+  $: selectedCancelled = Boolean(
+    !snapshot.runtime.active_job_id &&
+    selectedLatestJob?.status === 'cancelled' &&
+    !pairChoices[selectedLatestJob.media_id]?.pinned,
+  );
   $: selectedInterrupted = Boolean(
     !selectedOutputPath &&
     selectedLatestJob?.status === 'interrupted' &&
@@ -2214,38 +2235,43 @@
   );
   $: statusOutcomeElsewhere =
     completeBelongsElsewhere ||
-    (snapshot.runtime.status_title === 'Could not finish' && failureBelongsElsewhere);
+    (snapshot.runtime.status_title === 'Could not finish' && failureBelongsElsewhere) ||
+    (snapshot.runtime.status_title === 'Cancelled' && !selectedCancelled);
   $: selectedKeptTitle = selectedOutputPath
     ? keptPartialLabel(videoResult?.notes) ||
       keptPartialLabel(showingRow?.notes) ||
       keptPartialLabel(selectedLatestJob?.error)
     : '';
-  $: effectiveStatusTitle = selectedInterrupted
-    ? 'Interrupted'
-    : selectedKeptTitle &&
-        (statusOutcomeElsewhere ||
-          (snapshot.runtime.last_output_path &&
-            selectedOutputPath !== snapshot.runtime.last_output_path) ||
-          snapshot.runtime.status_title === 'Complete')
-      ? selectedKeptTitle
+  $: effectiveStatusTitle = selectedCancelled
+    ? 'Cancelled'
+    : selectedInterrupted
+      ? 'Interrupted'
+      : selectedKeptTitle &&
+          (statusOutcomeElsewhere ||
+            (snapshot.runtime.last_output_path &&
+              selectedOutputPath !== snapshot.runtime.last_output_path) ||
+            snapshot.runtime.status_title === 'Complete')
+        ? selectedKeptTitle
+        : statusOutcomeElsewhere
+          ? selectedOutputPath
+            ? 'Complete'
+            : 'Ready'
+          : snapshot.runtime.status_title;
+  $: effectiveStatusDetail = selectedCancelled
+    ? selectedLatestJob?.error || 'Cancelled.'
+    : selectedInterrupted
+      ? interruptedReason(selectedLatestJob?.error)
       : statusOutcomeElsewhere
         ? selectedOutputPath
-          ? 'Complete'
-          : 'Ready'
-        : snapshot.runtime.status_title;
-  $: effectiveStatusDetail = selectedInterrupted
-    ? interruptedReason(selectedLatestJob?.error)
-    : statusOutcomeElsewhere
-      ? selectedOutputPath
-        ? showingRow?.notes || videoResult?.notes || 'The output was written successfully.'
-        : snapshot.runtime.worker === 'ready'
-          ? 'The isolated inference engine is ready.'
-          : ''
-      : selectedOutputPath &&
-          snapshot.runtime.last_output_path &&
-          selectedOutputPath !== snapshot.runtime.last_output_path
-        ? showingRow?.notes || videoResult?.notes || 'The output was written successfully.'
-        : runningStatusDetail;
+          ? showingRow?.notes || videoResult?.notes || 'The output was written successfully.'
+          : snapshot.runtime.worker === 'ready'
+            ? 'The isolated inference engine is ready.'
+            : ''
+        : selectedOutputPath &&
+            snapshot.runtime.last_output_path &&
+            selectedOutputPath !== snapshot.runtime.last_output_path
+          ? showingRow?.notes || videoResult?.notes || 'The output was written successfully.'
+          : runningStatusDetail;
   // A finished job keeps its own message while its result is selected.
   $: idleSummary =
     selectedMedia &&
@@ -2257,7 +2283,9 @@
     !preparing &&
     !booting &&
     (canStart || canPrepare)
-      ? `${selectedMedia.width} × ${selectedMedia.height} → ${outputDimensions} · ${idleHardwareTag}`
+      ? selectedMedia.probe_status === 'failed'
+        ? selectedMedia.error
+        : `${selectedMedia.width} × ${selectedMedia.height} → ${outputDimensions} · ${idleHardwareTag}`
       : '';
   let failureNote: HTMLElement | undefined;
   $: failedJobIdForRetry =
@@ -2712,9 +2740,29 @@
       }
       return;
     }
-    // Tile traffic is display-only and can arrive thousands of times. Do not
-    // invalidate the full Svelte snapshot for it; only update the live canvas.
+    // Tile pixels go to the live canvas; completed counts also keep the stop question current.
     if (message.type === 'tile_update') {
+      if (
+        message.data.job_id === snapshot.runtime.active_job_id &&
+        message.data.phase === 'completed' &&
+        typeof message.data.completed_tiles === 'number' &&
+        (!snapshot.runtime.main_model || snapshot.runtime.main_model === 'running')
+      ) {
+        snapshot = {
+          ...snapshot,
+          runtime: {
+            ...snapshot.runtime,
+            tiles_completed: Math.max(
+              snapshot.runtime.tiles_completed ?? 0,
+              message.data.completed_tiles,
+            ),
+            tiles_total:
+              typeof message.data.total_tiles === 'number'
+                ? message.data.total_tiles
+                : snapshot.runtime.tiles_total,
+          },
+        };
+      }
       if (activeJobMediaId && selectedMedia?.id !== activeJobMediaId) return;
       if (selectedMedia?.kind === 'video' && videoChoice.pinned) return;
       queueProgressiveTile(message);
@@ -6859,6 +6907,7 @@
 
   async function performCancelSelectedImage(mediaId: string, keepPartial: boolean): Promise<void> {
     cancellingImage = true;
+    keepingStoppedPart = keepPartial;
     try {
       await api.cancelJobsForMedia(mediaId, keepPartial);
       await refresh();
@@ -6884,6 +6933,8 @@
       };
       return;
     }
+    if (stopsActive && choice === 'ask' && snapshot.runtime.main_model === 'waiting')
+      stopCannotKeepNote = 'Nothing can be kept before the main model starts.';
     const keepPartial = stopsActive && activeJobSupportsPartial() && choice === 'keep';
     await performCancelSelectedImage(selectedMedia.id, keepPartial);
   }
@@ -6891,6 +6942,7 @@
   async function performCancelWork(keepPartial: boolean): Promise<void> {
     if (cancelling) return;
     requestingCancel = true;
+    keepingStoppedPart = keepPartial;
     discardRuntimePulse();
     try {
       await api.cancelJobs(keepPartial);
@@ -6923,6 +6975,8 @@
       };
       return;
     }
+    if (activeId && choice === 'ask' && snapshot.runtime.main_model === 'waiting')
+      stopCannotKeepNote = 'Nothing can be kept before the main model starts.';
     const keepPartial = activeJobSupportsPartial() && choice === 'keep';
     await performCancelWork(keepPartial);
   }
@@ -8568,18 +8622,22 @@
           title={booting
             ? undefined
             : snapshot.runtime.active_job_id
-              ? activityDetail || stoppedNote || idleSummary || runningStatusDetail || undefined
+              ? activityDetail ||
+                visibleStoppedNote ||
+                idleSummary ||
+                runningStatusDetail ||
+                undefined
               : downloadStatus || preparing
                 ? downloadStatus?.names || undefined
                 : downloadFailureLine
                   ? downloadFailureLine.tooltip || undefined
                   : downloadedNote ||
-                    stoppedNote ||
+                    visibleStoppedNote ||
                     idleSummary ||
                     effectiveStatusDetail ||
                     undefined}
           >{#if booting}Starting the engine…{:else if snapshot.runtime.active_job_id}{activityDetail ||
-              stoppedNote ||
+              visibleStoppedNote ||
               idleSummary ||
               runningStatusDetail}{:else if downloadStatus || preparing}{downloadDetailText}{:else if downloadFailureLine}{downloadFailureLine.detail}{#if !downloadFailureLine.inPlan}{' '}<button
                 class="link-button"
@@ -8587,7 +8645,7 @@
                 on:click={() => openLibrary('browse', undefined, downloadFailureLine.modelId)}
                 >Open library</button
               >{/if}{:else}{downloadedNote ||
-              stoppedNote ||
+              visibleStoppedNote ||
               idleSummary ||
               effectiveStatusDetail}{/if}</span
         >
@@ -8664,7 +8722,7 @@
           title="Start the inference engine again"
           on:click={() => void retryEngine()}>Try again</button
         >{/if}
-      {#if selectedOutputPath}<button
+      {#if selectedOutputPath && !selectedCancelled && !(snapshot.runtime.active_job_id && selectedMedia?.id === activeJobMediaId && !pairChoices[selectedMedia.id]?.pinned)}<button
           class="button"
           title={`Show ${selectedOutputName} in its folder`}
           on:click={() =>
