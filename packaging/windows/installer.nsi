@@ -1708,10 +1708,11 @@ Function un.DeleteRelativeInRoot
         StrCpy $4 $9
       ${Else}
         ; Final target component under verified parent handle `$4`.
+        ; FILE_WRITE_ATTRIBUTES (0x100) lets a read-only leaf be cleared through this handle.
         ${If} $2 == "1"
-          System::Call 'ntdll::NtOpenFile(*p .r9, i 0x00110081, p R6, p R7, i 3, i 0x00200021) i .R0'
+          System::Call 'ntdll::NtOpenFile(*p .r9, i 0x00110181, p R6, p R7, i 3, i 0x00200021) i .R0'
         ${Else}
-          System::Call 'ntdll::NtOpenFile(*p .r9, i 0x00110080, p R6, p R7, i 3, i 0x00200060) i .R0'
+          System::Call 'ntdll::NtOpenFile(*p .r9, i 0x00110180, p R6, p R7, i 3, i 0x00200060) i .R0'
         ${EndIf}
         System::Free $R7
         System::Free $R6
@@ -1740,6 +1741,7 @@ Function un.DeleteRelativeInRoot
           System::Call '*$R4(i .R2)'
         ${EndIf}
         System::Free $R4
+        StrCpy $R6 $R2
         IntOp $R2 $R2 & 0x0410
         StrCpy $R3 0
         ${If} $2 == "1"
@@ -1756,6 +1758,19 @@ Function un.DeleteRelativeInRoot
         ${If} $R3 = 0
           StrCpy $R8 "0"
         ${Else}
+          ; A read-only leaf refuses FileDispositionInfo: clear the flag through the same
+          ; handle first (FileBasicInfo, zero times keep the timestamps; NORMAL if nothing
+          ; else is left). If that fails, the delete below fails closed as before.
+          IntOp $R5 $R6 & 0x0001
+          ${If} $R5 <> 0
+            IntOp $R5 $R6 ^ 0x0001
+            ${If} $R5 = 0
+              StrCpy $R5 0x0080
+            ${EndIf}
+            System::Call '*(l 0, l 0, l 0, l 0, i R5, i 0) p .R4'
+            System::Call 'kernel32::SetFileInformationByHandle(p r9, i 0, p R4, i 40) i .R0'
+            System::Free $R4
+          ${EndIf}
           System::Call '*(&i1 1) p .R4'
           System::Call 'kernel32::SetFileInformationByHandle(p r9, i 4, p R4, i 1) i .R0 ?e'
           Pop $R2
