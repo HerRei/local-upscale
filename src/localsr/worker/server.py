@@ -2112,6 +2112,10 @@ class WorkerServer:
         started_at = _time.monotonic()
         state = {"done": 0, "remaining": 0.0}
         export_notes: list[str] = []
+        from localsr.core.video_io import VIDEO_ALPHA_NOTE, source_has_alpha
+
+        if source_has_alpha(video_path, image_sequence=bool(data.get("image_sequence"))):
+            export_notes.append(VIDEO_ALPHA_NOTE)
         # Whole chunks are the unit of work. The first one carries the model's loading and
         # warm-up, so the speed comes from the chunks after it; one measured chunk is
         # enough because a chunk is many frames.
@@ -2951,7 +2955,10 @@ class WorkerServer:
         )
 
         from localsr.core.hdr import tone_map_to_sdr
-        from localsr.core.video_io import probe_video, rgb8
+        from localsr.core.video_io import VIDEO_ALPHA_NOTE, probe_video, rgb8, source_has_alpha
+
+        if source_has_alpha(config.video_path, image_sequence=config.image_sequence):
+            self.engine.add_note(VIDEO_ALPHA_NOTE)
 
         hdr_format = (
             probe_video(
