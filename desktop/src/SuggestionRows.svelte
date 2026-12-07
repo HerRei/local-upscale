@@ -49,6 +49,8 @@
   /** Whether this suggestion's comparison is open in the preview. */
   export let previewing = false;
   export let preview: (plan: AutopilotPlan) => void = () => {};
+  /** Dismiss also ends a comparison of this plan on the photo. */
+  export let dismiss: (() => void) | undefined = undefined;
   /** Incremented by the parent when `Use B` is refused with `CHANGED`. */
   export let useRefused = 0;
   /** Render as the Custom Recipe card under the Recipe bar. */
@@ -514,6 +516,7 @@
               on:click={() => {
                 dismissedPlanId = plan?.plan_id ?? '';
                 revealed = false;
+                dismiss?.();
               }}>Dismiss</button
             >
           </div>

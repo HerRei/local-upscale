@@ -635,4 +635,98 @@ describe('PreviewPatch', () => {
       vi.useRealTimers();
     }
   });
+
+  it('flips the switch label and aria-checked while M is held and restores them on release', async () => {
+    const { rerender } = renderPatch();
+    const toggle = screen.getByRole('switch', { name: 'Toggle enhanced preview' });
+    const frame = screen.getByTestId('patch-frame');
+
+    // Starting On: holding M flips to Off / aria-checked=false, releasing restores On / true.
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(toggle.textContent?.trim()).toBe('On');
+    expect(frame.querySelector('img')).toBeTruthy();
+
+    await rerender({ holdingOriginal: true });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(toggle.textContent?.trim()).toBe('Off');
+    expect(frame.querySelector('img')).toBeNull();
+
+    await rerender({ holdingOriginal: false });
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(toggle.textContent?.trim()).toBe('On');
+    expect(frame.querySelector('img')).toBeTruthy();
+
+    // Starting Off: holding M flips to On / aria-checked=true, releasing restores Off / false.
+    await fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(toggle.textContent?.trim()).toBe('Off');
+
+    await rerender({ holdingOriginal: true });
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(toggle.textContent?.trim()).toBe('On');
+    expect(frame.querySelector('img')).toBeTruthy();
+
+    await rerender({ holdingOriginal: false });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(toggle.textContent?.trim()).toBe('Off');
+    expect(frame.querySelector('img')).toBeNull();
+  });
+
+  it('uses the same pill in model and plan comparisons and shows the status pill under the square', async () => {
+    const onUseB = vi.fn();
+    const { container, rerender } = renderPatch({
+      patch: donePatch(),
+      patchB: runningPatch(),
+      compare: {
+        kind: 'model',
+        aName: 'Quick ×4',
+        bName: 'HAT-S ×4',
+        fix: 'upscale',
+        modelId: 'hat_s_x4',
+      },
+      side: 'b',
+      onUseB,
+    });
+
+    expect(container.querySelector('.patch-bar')).toBeNull();
+    const controls = screen.getByRole('group', { name: 'Preview square controls' });
+    expect(controls).toBeTruthy();
+    const compareGroup = screen.getByRole('group', { name: 'Compare models' });
+    const [aBtn, bBtn] = [...compareGroup.querySelectorAll('button')];
+    expect(aBtn.textContent?.replace(/\s+/g, ' ').trim()).toBe('A Quick ×4');
+    expect(bBtn.textContent?.replace(/\s+/g, ' ').trim()).toBe('B HAT-S ×4');
+    expect(aBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(bBtn.getAttribute('aria-pressed')).toBe('true');
+
+    // Status pill shows under the square while B is computing, and Use B is disabled.
+    expect(screen.getByRole('status', { name: 'Previewing' })).toBeTruthy();
+    const useB = screen.getByRole('button', { name: 'Use B' }) as HTMLButtonElement;
+    expect(useB.disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Keep A' })).toBeNull();
+
+    // Once B completes, status pill clears and Use B is enabled.
+    const doneB = donePatch();
+    doneB.steps[0].model_id = 'hat_s_x4';
+    doneB.steps[0].url = 'data:image/png;base64,BBBB';
+    await rerender({ patchB: doneB });
+    expect(screen.queryByRole('status', { name: 'Previewing' })).toBeNull();
+    expect(useB.disabled).toBe(false);
+    await fireEvent.click(useB);
+    expect(onUseB).toHaveBeenCalledTimes(1);
+
+    // Plan comparison has Compare plans and omits Use B.
+    await rerender({
+      compare: {
+        kind: 'plan',
+        groupLabel: 'Compare plans',
+        aName: 'As set',
+        bName: 'Suggested',
+        bEntries: PLAN,
+      },
+      patchB: donePatch(),
+    });
+    expect(screen.getByRole('group', { name: 'Compare plans' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Use B' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Keep A' })).toBeNull();
+  });
 });

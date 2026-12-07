@@ -8442,6 +8442,9 @@
     useSuggestion: api.useSuggestion,
     undoSuggestion: api.undoSuggestion,
     previewSuggestion: (plan) => void previewSuggestion(plan),
+    dismissSuggestion: () => {
+      suggestionPick = null;
+    },
     loadSpeeds: api.modelSpeeds,
     enableSuggestions: async () => {
       await setPreference('suggestions', true);

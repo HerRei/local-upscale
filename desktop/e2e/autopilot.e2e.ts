@@ -278,9 +278,7 @@ const patchScenario = (suggestions: NonNullable<Scenario['suggestions']> = {}): 
   ],
 });
 
-const patchBar = (page: Page) => page.getByRole('group', { name: 'Preview on photo' });
-const patchChips = (page: Page) =>
-  patchBar(page).getByRole('group', { name: 'Step the preview shows' });
+const squareControls = (page: Page) => page.getByRole('group', { name: 'Preview square controls' });
 const patchFrame = (page: Page) => page.getByTestId('patch-frame');
 
 test('Preview opens the square with side B shown, and at 1024 switches to Viewer', async ({
@@ -300,8 +298,9 @@ test('Preview opens the square with side B shown, and at 1024 switches to Viewer
   await expect(previewButton).toBeVisible();
   await previewButton.click();
 
-  await expect(patchBar(page)).toBeVisible();
-  const compare = patchBar(page).getByRole('group', { name: 'Compare plans' });
+  await expect(page.locator('.patch-bar')).toHaveCount(0);
+  await expect(squareControls(page)).toBeVisible();
+  const compare = squareControls(page).getByRole('group', { name: 'Compare plans' });
   await expect(compare).toBeVisible();
   await expect(compare.getByRole('button', { name: 'A As set' })).toHaveAttribute(
     'aria-pressed',
@@ -311,6 +310,8 @@ test('Preview opens the square with side B shown, and at 1024 switches to Viewer
     'aria-pressed',
     'true',
   );
+  await expect(squareControls(page).getByRole('button', { name: 'Use B' })).toHaveCount(0);
+  await expect(squareControls(page).getByRole('button', { name: 'Keep A' })).toHaveCount(0);
   await expect
     .poll(async () =>
       (await hostCalls(page, 'request_patch_preview'))
@@ -341,20 +342,30 @@ test('the square can be moved while plans are compared, and both sides follow it
   await open(page, patchScenario());
   await suggestButton(page).click();
   await card(page).getByRole('button', { name: 'Preview' }).click();
-  await expect(patchBar(page).getByRole('group', { name: 'Compare plans' })).toBeVisible();
-  const controls = page.getByRole('group', { name: 'Preview square controls' });
+  const controls = squareControls(page);
+  await expect(controls.getByRole('group', { name: 'Compare plans' })).toBeVisible();
   const move = controls.getByRole('button', { name: 'Drag handle to move preview square' });
   await expect(move).toBeVisible();
-  // Below both rows of the bar, not under them.
-  const handleTop = async () => (await controls.boundingBox())!.y;
-  const barBottom = async () => {
-    const bar = (await patchBar(page).boundingBox())!;
-    return bar.y + bar.height;
+  await expect(controls.getByRole('switch', { name: 'Toggle enhanced preview' })).toBeVisible();
+  await expect(controls.getByRole('button', { name: 'Close preview' })).toBeVisible();
+  await expect(controls.getByRole('button', { name: 'Use B' })).toHaveCount(0);
+  await expect(controls.getByRole('button', { name: 'Keep A' })).toHaveCount(0);
+  await expect(page.locator('.patch-bar')).toHaveCount(0);
+
+  // Pill stays fully below anything above the photo and fully inside the canvas.
+  const expectPillClear = async () => {
+    const pill = (await controls.boundingBox())!;
+    const well = (await page.locator('.canvas-well').boundingBox())!;
+    const header = (await page.locator('.preview-header').boundingBox())!;
+    expect(pill && well && header).toBeTruthy();
+    expect(pill.y).toBeGreaterThanOrEqual(header.y + header.height - 1);
+    expect(pill.x).toBeGreaterThanOrEqual(well.x - 1);
+    expect(pill.y).toBeGreaterThanOrEqual(well.y - 1);
+    expect(pill.x + pill.width).toBeLessThanOrEqual(well.x + well.width + 1);
+    expect(pill.y + pill.height).toBeLessThanOrEqual(well.y + well.height + 1);
   };
-  await expect.poll(async () => (await handleTop()) >= (await barBottom())).toBe(true);
-  // The comparison row shows either side and closes it; the square keeps only Move.
-  await expect(controls.getByRole('switch')).toHaveCount(0);
-  await expect(controls.getByRole('button', { name: 'Close preview' })).toHaveCount(0);
+  await expectPillClear();
+
   const regions = async (slot: string) =>
     (await hostCalls(page, 'request_patch_preview'))
       .map((c) => c.args as { slot: string; region: { x: number; y: number } })
@@ -367,45 +378,124 @@ test('the square can be moved while plans are compared, and both sides follow it
   await expect.poll(async () => (await regions('b')).at(-1)).not.toBe(before.b);
   await expect.poll(async () => (await regions('a')).at(-1)).not.toBe(before.a);
   await expect.poll(async () => (await regions('a')).at(-1)).toBe((await regions('b')).at(-1));
-  await expect.poll(async () => (await handleTop()) >= (await barBottom())).toBe(true);
+  await expectPillClear();
   if (SHOTS)
     await page.screenshot({ path: `${SHOTS}/autopilot-compare-move-${testInfo.project.name}.png` });
 });
 
-test('flipping shows the two pictures of the same square, and the row does not cover the first row at 1024', async ({
+test('plan comparison uses the same square pill plus A/B and shows the progress pill under the square while B runs', async ({
+  page,
+}, testInfo) => {
+  await open(page, {
+    ...patchScenario(),
+    installed: [QUICK, NAFNET, 'fbcnn_color', 'hat_s_x4'],
+    patch: { delayMs: 600 },
+  });
+  await suggestButton(page).click();
+  await card(page).getByRole('button', { name: 'Preview' }).click();
+
+  const controls = squareControls(page);
+  await expect(page.locator('.patch-bar')).toHaveCount(0);
+  await expect(controls).toBeVisible();
+  await expect(
+    controls.getByRole('button', { name: 'Drag handle to move preview square' }),
+  ).toBeVisible();
+  const toggle = controls.getByRole('switch', { name: 'Toggle enhanced preview' });
+  await expect(toggle).toBeVisible();
+  const compare = controls.getByRole('group', { name: 'Compare plans' });
+  await expect(compare.getByRole('button', { name: 'A As set' })).toHaveAttribute(
+    'aria-pressed',
+    'false',
+  );
+  await expect(compare.getByRole('button', { name: 'B Suggested' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(controls.getByRole('button', { name: 'Close preview' })).toBeVisible();
+  await expect(controls.getByRole('button', { name: 'Use B' })).toHaveCount(0);
+  await expect(controls.getByRole('button', { name: 'Keep A' })).toHaveCount(0);
+
+  // Progress/status pill appears under the square while B runs.
+  const loading = page.getByRole('status', { name: 'Previewing' });
+  await expect(loading).toBeVisible();
+  await expect(loading.locator('progress.patch-progress')).toHaveCount(1);
+  const pillBox = (await controls.boundingBox())!;
+  const statusBox = (await loading.boundingBox())!;
+  const frameBox = (await patchFrame(page).boundingBox())!;
+  expect(statusBox.y).toBeGreaterThan(pillBox.y + pillBox.height);
+  expect(statusBox.y).toBeGreaterThanOrEqual(frameBox.y + frameBox.height - 40);
+
+  // Wait for B to settle and capture plan-comparison screenshot.
+  await expect(loading).toHaveCount(0);
+  await expect(toggle).toBeEnabled();
+  await expect(toggle).toHaveAttribute('aria-checked', 'true');
+  await expect(patchFrame(page).locator('img')).toHaveCount(1);
+  await page.mouse.move(0, 0);
+  if (SHOTS)
+    await page.screenshot({ path: `${SHOTS}/pt-plan-compare-${testInfo.project.name}.png` });
+
+  // Model comparison from the library uses the same pill with Compare models + Use B.
+  await showPane(page, 'enhance');
+  await page
+    .getByRole('region', { name: 'Upscale' })
+    .getByRole('button', { name: 'Choose others…' })
+    .click();
+  const library = page.getByRole('dialog', { name: 'Model library' });
+  await library.getByRole('button', { name: /^HAT-S ×4/ }).click();
+  await library.getByRole('button', { name: 'Try on this photo' }).click();
+  await expect(library).toHaveCount(0);
+  await showPane(page, 'preview');
+  await expect(controls.getByRole('group', { name: 'Compare models' })).toBeVisible();
+  await expect(controls.getByRole('button', { name: 'Use B' })).toBeEnabled();
+  await expect(controls.getByRole('button', { name: 'Keep A' })).toHaveCount(0);
+  await expect(loading).toHaveCount(0);
+  await expect(patchFrame(page).locator('img')).toHaveCount(1);
+  await page.mouse.move(0, 0);
+  if (SHOTS)
+    await page.screenshot({ path: `${SHOTS}/pt-model-compare-${testInfo.project.name}.png` });
+});
+
+test('flipping shows the two pictures of the same square, and the pill stays inside the canvas', async ({
   page,
 }) => {
   await open(page, patchScenario());
   await suggestButton(page).click();
   await card(page).getByRole('button', { name: 'Preview' }).click();
-  await expect(patchBar(page)).toBeVisible();
-  await expect(patchChips(page).getByRole('button')).toHaveText(['Original', 'Noise', '4×']);
+  const controls = squareControls(page);
+  const compare = controls.getByRole('group', { name: 'Compare plans' });
+  await expect(compare).toBeVisible();
+  await expect(compare.getByRole('button', { name: 'B Suggested' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   await expect(patchFrame(page).locator('img')).toHaveCount(1);
   const srcB = await patchFrame(page).locator('img').getAttribute('src');
 
-  const firstRow = await patchBar(page).locator('.patch-bar-line').boundingBox();
-  const compareRow = await patchBar(page).locator('.patch-bar-compare').boundingBox();
-  const barBox = await patchBar(page).boundingBox();
-  const frameBox = await patchFrame(page).boundingBox();
-  expect(firstRow).toBeTruthy();
-  expect(compareRow).toBeTruthy();
-  expect(barBox).toBeTruthy();
-  expect(frameBox).toBeTruthy();
-  expect(compareRow!.y).toBeGreaterThanOrEqual(firstRow!.y + firstRow!.height - 1);
-  expect(frameBox!.y).toBeGreaterThanOrEqual(barBox!.y + barBox!.height);
+  const pillBox = (await controls.boundingBox())!;
+  const wellBox = (await page.locator('.canvas-well').boundingBox())!;
+  const headerBox = (await page.locator('.preview-header').boundingBox())!;
+  expect(pillBox.x).toBeGreaterThanOrEqual(wellBox.x - 1);
+  expect(pillBox.x + pillBox.width).toBeLessThanOrEqual(wellBox.x + wellBox.width + 1);
+  expect(pillBox.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height - 1);
 
   await page.keyboard.press('x');
-  await expect(patchChips(page).getByRole('button')).toHaveText(['Original', '4×']);
+  await expect(compare.getByRole('button', { name: 'A As set' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   const srcA = await patchFrame(page).locator('img').getAttribute('src');
   expect(srcA).toBeTruthy();
   expect(srcA).not.toBe(srcB);
 
   await page.keyboard.press('x');
-  await expect(patchChips(page).getByRole('button')).toHaveText(['Original', 'Noise', '4×']);
+  await expect(compare.getByRole('button', { name: 'B Suggested' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   await expect(patchFrame(page).locator('img')).toHaveAttribute('src', srcB!);
 });
 
-test('a suggestion whose model is missing marks B, offers download, and enables Use B once done', async ({
+test('a suggestion whose model is missing marks B incomplete, offers download under the square, and completes B once done', async ({
   page,
 }) => {
   await open(page, {
@@ -416,54 +506,49 @@ test('a suggestion whose model is missing marks B, offers download, and enables 
   await suggestButton(page).click();
   await card(page).getByRole('button', { name: 'Preview' }).click();
 
-  const compare = patchBar(page).getByRole('group', { name: 'Compare plans' });
-  await expect(compare.getByRole('button', { name: 'A As set' })).toHaveText('A As set');
-  const segB = compare.getByRole('button', { name: /B Suggested/ });
-  await expect(segB).toHaveText(/B Suggested\s*· not complete/);
+  const compare = squareControls(page).getByRole('group', { name: 'Compare plans' });
+  const segA = compare.getByRole('button', { name: 'A As set' });
+  const segB = compare.getByRole('button', { name: 'B Suggested' });
+  await expect(segA).not.toHaveClass(/incomplete/);
+  await expect(segB).toHaveClass(/incomplete/);
   await expect(segB).toHaveAttribute('title', 'NAFNet SIDD Width64 is not downloaded.');
-  const useB = patchBar(page).getByRole('button', { name: 'Use B' });
-  await expect(useB).toBeDisabled();
-  await expect(useB).toHaveAttribute('title', 'Available when both sides show their last step.');
-  await expect(patchBar(page).getByRole('button', { name: 'Keep A' })).toBeEnabled();
+  await expect(squareControls(page).getByRole('button', { name: 'Use B' })).toHaveCount(0);
+  await expect(squareControls(page).getByRole('button', { name: 'Keep A' })).toHaveCount(0);
 
-  const dl = patchBar(page).getByRole('button', { name: 'Download 464 MB and preview' });
+  const dl = page
+    .getByRole('group', { name: 'Model download' })
+    .getByRole('button', { name: 'Download 464 MB' });
   await expect(dl).toBeVisible();
   await dl.click();
   await finishDownload(page, NAFNET);
 
-  await expect(segB).toHaveText('B Suggested');
-  await expect(useB).toBeEnabled();
+  await expect(segB).not.toHaveClass(/incomplete/);
+  await expect(dl).toHaveCount(0);
+  await expect(patchFrame(page).locator('img')).toHaveCount(1);
 });
 
-test('Keep A leaves the Fix list as it was; Use B ticks Noise and shows Custom recipe active', async ({
+test('Close ends a plan comparison without changing fixes; Apply recipe on the card ticks Noise and ends the comparison', async ({
   page,
 }) => {
   await open(page, patchScenario());
   await suggestButton(page).click();
   await card(page).getByRole('button', { name: 'Preview' }).click();
-  const useB = patchBar(page).getByRole('button', { name: 'Use B' });
-  await expect(useB).toBeEnabled();
+  const controls = squareControls(page);
+  await expect(controls.getByRole('group', { name: 'Compare plans' })).toBeVisible();
 
-  const squareControls = page.getByRole('group', { name: 'Preview square controls' });
-  await patchBar(page).getByRole('button', { name: 'Keep A' }).click();
-  await expect(patchBar(page)).toHaveCount(0);
-  await expect(squareControls).toBeVisible();
-  await expect(
-    squareControls.getByRole('button', { name: 'Drag handle to move preview square' }),
-  ).toBeFocused();
+  await controls.getByRole('button', { name: 'Close preview' }).click();
+  await expect(controls).toHaveCount(0);
   await showPane(page, 'enhance');
   await expect(fix(page, 'Noise')).not.toBeChecked();
   await expect(card(page).getByRole('button', { name: 'Apply recipe' })).toBeVisible();
 
   await card(page).getByRole('button', { name: 'Preview' }).click();
-  await expect(useB).toBeEnabled();
-  await useB.click();
-  await expect(patchBar(page)).toHaveCount(0);
-  await expect(squareControls).toBeVisible();
-  await expect(
-    squareControls.getByRole('button', { name: 'Drag handle to move preview square' }),
-  ).toBeFocused();
+  await expect(controls.getByRole('group', { name: 'Compare plans' })).toBeVisible();
   await showPane(page, 'enhance');
+  await card(page).getByRole('button', { name: 'Apply recipe' }).click();
   await expect(fix(page, 'Noise')).toBeChecked();
   await expect(card(page).getByText('Custom recipe active')).toBeVisible();
+  await showPane(page, 'preview');
+  await expect(controls).toBeVisible();
+  await expect(controls.getByRole('group', { name: 'Compare plans' })).toHaveCount(0);
 });

@@ -82,13 +82,14 @@ export async function useGreen2Upscaler(user: User, rowName: RegExp): Promise<vo
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull());
 }
 
-/** Tries HAT-S ×4 on the open square from the library and returns the comparison bar. */
+/** Tries HAT-S ×4 on the open square from the library and returns the preview square controls pill. */
 export async function tryGreen2Candidate(user: User): Promise<HTMLElement> {
   const library = await openGreen2UpscalerLibrary(user);
   await user.click(within(library).getByRole('button', { name: /^HAT-S ×4/ }));
   await user.click(within(library).getByRole('button', { name: 'Try on this photo' }));
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull());
-  return await screen.findByRole('group', { name: 'Preview on photo' });
+  await screen.findByRole('group', { name: 'Compare models' });
+  return screen.getByRole('group', { name: 'Preview square controls' });
 }
 
 /** Opens the Advanced settings sheet from the panel foot and returns it. */

@@ -384,6 +384,8 @@ export interface EnhancePanelActions {
   useSuggestion: (planId: string) => Promise<void>;
   undoSuggestion: () => Promise<void>;
   previewSuggestion: (plan: AutopilotPlan) => void;
+  /** The card's Dismiss: also ends a plan comparison on the photo. */
+  dismissSuggestion?: () => void;
   /** This computer's measured speeds, for the time a suggestion adds. */
   loadSpeeds: (device: string) => Promise<import('./modelTime').ModelSpeedsAnswer>;
   /** Enables Suggestions when the user clicks Auto recipe before flipping the Labs switch. */

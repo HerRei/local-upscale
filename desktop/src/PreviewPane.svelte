@@ -899,7 +899,7 @@
   }
 
   /** Turning it on shows the Original, with the whole square in view, and focus on its chip. */
-  export function showPatch(point?: { x: number; y: number } | null, focusSquare = false): void {
+  export function showPatch(point?: { x: number; y: number } | null): void {
     if (
       !patchOffered ||
       patchBlocked ||
@@ -959,13 +959,8 @@
     if (shouldCentre && (selectedMedia.kind !== 'video' || point !== undefined)) {
       void settleOpeningView(region, expectedSession);
     }
-    void focusPatchTarget(
-      patchCompare
-        ? focusSquare
-          ? '.patch-bar .patch-bar-square'
-          : '.patch-bar .step-chip[aria-pressed="true"]'
-        : '.patch-move-handle',
-    );
+    // Every preview, a comparison too, opens with the focus on the square's Move handle.
+    void focusPatchTarget('.patch-move-handle');
   }
 
   async function focusPatchTarget(selector: string): Promise<void> {
@@ -1027,7 +1022,7 @@
       patchMoved(selectedMedia.id, region);
     }
     patchPicked = patchCompare ? key : null;
-    showPatch(point, Boolean(point));
+    showPatch(point);
   }
 
   function togglePatch(): void {

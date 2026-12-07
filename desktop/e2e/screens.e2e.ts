@@ -21,7 +21,6 @@ import {
   noisyClip,
   sectionClip,
   objects,
-  patchNine,
   photoTimes,
   qwenMac16,
   qwenMac36,
@@ -1220,25 +1219,24 @@ test.describe('screens @visual', () => {
       fixes: ['noise'],
     },
   };
+  const openPatchButton = (page: Page) =>
+    (page.viewportSize()?.width ?? 1024) < 1280
+      ? page.getByRole('button', { name: 'Preview on photo', exact: true })
+      : page.locator('.foot-preview-btn');
   const finishedPatch = async (page: Page) => {
     await page.getByRole('button', { name: 'Not now' }).click();
     await showPane(page, 'preview');
-    await page.getByRole('button', { name: 'Preview on photo', exact: true }).click();
-    await expect(
-      page.getByRole('group', { name: 'Preview on photo' }).getByRole('button', { name: '4×' }),
-    ).toHaveAttribute('aria-pressed', 'true');
+    await openPatchButton(page).click();
+    await expect(page.getByRole('group', { name: 'Preview square controls' })).toBeVisible();
     await patchSettled(page);
     await page.mouse.move(0, 0);
   };
-  // The chips can show the last step while the host has not yet marked the patch ready: the
-  // frame is still dashed and the tab still counts the running step's seconds. A picture
-  // taken then differs by a few pixels from one taken a moment later.
   const patchSettled = async (page: Page) => {
     await expect(page.locator('.patch-frame')).not.toHaveClass(/dashed/);
-    await expect(page.locator('.patch-bar .patch-bar-state[role="status"]')).toHaveText(/^\s*$/);
+    await expect(page.getByRole('status', { name: 'Previewing' })).toHaveCount(0);
   };
 
-  test('the preview patch with its bar, finished', async ({ page }) => {
+  test('the preview patch with its pill, finished', async ({ page }) => {
     await openApp(page, patchScenario);
     await finishedPatch(page);
     await shoot(page, 'patch-ready');
@@ -1261,7 +1259,7 @@ test.describe('screens @visual', () => {
     await page.getByRole('button', { name: 'Not now' }).click();
     await showPane(page, 'preview');
     await expect(page.getByRole('group', { name: 'Result after each step' })).toBeVisible();
-    await page.getByRole('button', { name: 'Preview on photo', exact: true }).click();
+    await openPatchButton(page).click();
     await expect(page.getByTestId('patch-frame').locator('img')).toHaveCount(1);
     await expect(page.getByRole('group', { name: 'Result after each step' })).toHaveCount(0);
     await page.mouse.move(0, 0);
@@ -1275,28 +1273,10 @@ test.describe('screens @visual', () => {
     });
     await page.getByRole('button', { name: 'Not now' }).click();
     await showPane(page, 'preview');
-    await page.getByRole('button', { name: 'Preview on photo', exact: true }).click();
+    await openPatchButton(page).click();
     await expect(page.getByRole('button', { name: /^Update preview/ })).toBeVisible();
     await page.mouse.move(0, 0);
     await shoot(page, 'patch-update');
-  });
-
-  test('the preview bar wrapped onto rows, nine chips waiting for a click', async ({ page }) => {
-    test.skip(!test.info().project.name.endsWith('-1024'), 'the wrapped bar is a 1024 px picture');
-    await openApp(page, {
-      ...patchNine,
-      settings: { ...patchNine.settings, preview_patch: 'manual' },
-    });
-    await page.getByRole('button', { name: 'Not now' }).click();
-    await showPane(page, 'preview');
-    await page.getByRole('button', { name: 'Preview on photo', exact: true }).click();
-    const bar = page.getByRole('group', { name: 'Preview on photo' });
-    await expect(bar.getByRole('button', { name: /^Update preview/ })).toBeVisible();
-    await expect(
-      bar.getByRole('group', { name: 'Step the preview shows' }).getByRole('button'),
-    ).toHaveCount(9);
-    await page.mouse.move(0, 0);
-    await shoot(page, 'patch-bar-wrapped');
   });
 
   test('the preview patch comparing two models', async ({ page }) => {
@@ -1310,7 +1290,7 @@ test.describe('screens @visual', () => {
       .click();
     await page
       .getByRole('group', { name: 'Noise options' })
-      .getByRole('button', { name: /^(All \d+ models|Open in the library)…$/ })
+      .getByRole('button', { name: /^(All \d+ models|Open in library)…$/ })
       .click();
     const library = page.getByRole('dialog', { name: 'Model library' });
     await library.getByRole('button', { name: /^SCUNet Color/ }).click();
@@ -1318,9 +1298,7 @@ test.describe('screens @visual', () => {
     await expect(library).toHaveCount(0);
     await showPane(page, 'preview');
     await expect(page.getByRole('group', { name: 'Compare models' })).toBeVisible();
-    await expect(
-      page.getByRole('group', { name: 'Preview on photo' }).getByRole('button', { name: '4×' }),
-    ).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('button', { name: 'Use B' })).toBeEnabled();
     await patchSettled(page);
     await page.mouse.move(0, 0);
     await shoot(page, 'patch-two-models');
@@ -1344,11 +1322,6 @@ test.describe('screens @visual', () => {
       },
     });
     await finishedPatch(page);
-    const removeChip = page
-      .getByRole('group', { name: 'Preview on photo' })
-      .getByRole('button', { name: 'Remove objects' });
-    await removeChip.click();
-    await expect(removeChip).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByTestId('patch-frame').locator('img')).toHaveCount(1);
     await page.mouse.move(0, 0);
     await shoot(page, 'patch-remove');
@@ -1364,11 +1337,11 @@ test.describe('screens @visual', () => {
     });
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
-    await page.getByRole('button', { name: 'Check this photo' }).click();
+    await page.getByRole('button', { name: 'Suggest', exact: true }).click();
     await page.getByRole('button', { name: 'Preview', exact: true }).click();
     await showPane(page, 'preview');
     await expect(page.getByRole('group', { name: 'Compare plans' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Use B' })).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Use B' })).toHaveCount(0);
     await patchSettled(page);
     await page.mouse.move(0, 0);
     await shoot(page, 'patch-suggestion');
@@ -1384,17 +1357,18 @@ test.describe('screens @visual', () => {
     });
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
-    await page.getByRole('button', { name: 'Check this photo' }).click();
+    await page.getByRole('button', { name: 'Suggest', exact: true }).click();
     await page.getByRole('button', { name: 'Preview', exact: true }).click();
     await showPane(page, 'preview');
     await expect(page.getByRole('group', { name: 'Compare plans' })).toBeVisible();
     await page.getByRole('button', { name: /A As set/ }).click();
     await expect(page.getByTestId('patch-frame').locator('img')).toHaveCount(1);
     await patchSettled(page);
-    await expect(page.getByRole('button', { name: 'A As set' })).toHaveText('A As set');
+    await expect(page.getByRole('button', { name: 'A As set' })).not.toHaveClass(/incomplete/);
     await page.getByRole('button', { name: /B Suggested/ }).click();
-    await expect(page.getByRole('button', { name: 'Download 464 MB and preview' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Use B' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Download 464 MB' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'B Suggested' })).toHaveClass(/incomplete/);
+    await expect(page.getByRole('button', { name: 'Use B' })).toHaveCount(0);
     await page.mouse.move(0, 0);
     await shoot(page, 'patch-suggestion-incomplete');
   });

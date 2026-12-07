@@ -30,13 +30,14 @@ export async function pickUpscaler(user: User, rowName: RegExp): Promise<void> {
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull());
 }
 
-/** Tries an upscaler from the library on the photo; returns the preview's bar. */
+/** Tries an upscaler from the library on the photo; returns the preview square controls pill. */
 export async function tryUpscalerOnPhoto(user: User, rowName: RegExp): Promise<HTMLElement> {
   const library = await openUpscalerLibrary(user);
   await user.click(within(library).getByRole('button', { name: rowName }));
   await user.click(within(library).getByRole('button', { name: 'Try on this photo' }));
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull());
-  return await screen.findByRole('group', { name: 'Preview on photo' });
+  await screen.findByRole('group', { name: 'Compare models' });
+  return screen.getByRole('group', { name: 'Preview square controls' });
 }
 
 /**

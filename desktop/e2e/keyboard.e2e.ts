@@ -170,8 +170,11 @@ test.describe('keyboard navigation, the preview on the photo', () => {
       await expect(stop).toBeFocused();
       expect(await hasFocusRing(stop)).toBe(true);
     }
+    // Settle slot A so both sides complete when trying candidate B below.
+    await updatePill.click();
+    await expect(updatePill).toHaveCount(0);
 
-    // Two-model comparison: the docked PatchBar in reading order.
+    // Two-model comparison: the unified pill in reading order (Move, switch, A, B, Use B, [Back to], Close).
     await showPane(page, 'enhance');
     const noise = page
       .getByRole('group', { name: 'Clean up' })
@@ -186,34 +189,36 @@ test.describe('keyboard navigation, the preview on the photo', () => {
     await library.getByRole('button', { name: /^SCUNet Color/ }).click();
     await library.getByRole('button', { name: 'Try on this photo' }).click();
     await expect(library).toHaveCount(0);
-    await showPane(page, 'enhance');
-    await page.getByRole('radio', { name: '4×' }).click();
     await showPane(page, 'preview');
 
-    const bar = page.getByRole('group', { name: 'Preview on photo' });
-    await expect(bar.getByRole('button', { name: /^Update preview/ })).toBeVisible();
+    await expect(controls.getByRole('group', { name: 'Compare models' })).toBeVisible();
+    await expect(controls.getByRole('button', { name: 'Use B' })).toBeEnabled();
+    await expect(controls.getByRole('switch', { name: 'Toggle enhanced preview' })).toBeEnabled();
     await headLead.focus();
     const order = [
-      bar.getByRole('button', { name: 'Original' }),
-      bar.getByRole('button', { name: 'Noise', exact: true }),
-      bar.getByRole('button', { name: '4×' }),
-      bar.getByRole('button', { name: /^Update preview/ }),
-      bar.getByRole('button', { name: 'Show square' }),
-      bar.getByRole('button', { name: /^Zoom to \d+%$/ }),
-      ...(compact ? [bar.getByRole('button', { name: 'Back to Noise' })] : []),
-      bar.getByRole('button', { name: 'About Preview on photo' }),
-      bar.getByRole('button', { name: 'Close preview' }),
-      bar.getByRole('button', { name: /^A\s*RealPLKSR Denoise/ }),
-      bar.getByRole('button', { name: /^B\s*SCUNet Color/ }),
-      bar.getByRole('button', { name: 'Keep A' }),
-      // Below the bar on screen: the square's Move handle, also while two models are compared.
       controls.getByRole('button', { name: 'Drag handle to move preview square' }),
+      controls.getByRole('switch', { name: 'Toggle enhanced preview' }),
+      controls.getByRole('button', { name: /^A\s*RealPLKSR Denoise/ }),
+      controls.getByRole('button', { name: /^B\s*SCUNet Color/ }),
+      controls.getByRole('button', { name: 'Use B' }),
+      ...(compact ? [controls.getByRole('button', { name: 'Back to Noise' })] : []),
+      controls.getByRole('button', { name: 'Close preview' }),
     ];
     for (const stop of order) {
       await page.keyboard.press(tabKey(browserName));
       await expect(stop).toBeFocused();
       expect(await hasFocusRing(stop)).toBe(true);
     }
+
+    // After a settings change under manual, the status pill under the square follows Close in Tab order.
+    await showPane(page, 'enhance');
+    await page.getByRole('radio', { name: '4×' }).click();
+    await showPane(page, 'preview');
+    await expect(updatePill).toBeVisible();
+    await controls.getByRole('button', { name: 'Close preview' }).focus();
+    await page.keyboard.press(tabKey(browserName));
+    await expect(updatePill).toBeFocused();
+    expect(await hasFocusRing(updatePill)).toBe(true);
   });
 });
 
