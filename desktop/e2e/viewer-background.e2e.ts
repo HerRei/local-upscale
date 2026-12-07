@@ -160,7 +160,7 @@ test('viewer background white compare boxes @visual', async ({ page }) => {
   await expect(page).toHaveScreenshot('viewer-bg-white-compare-boxes.png');
 });
 
-test('colour plus upscale live preview keeps an opaque colourised base without a checkerboard', async ({
+test('colour plus upscale live preview keeps an opaque colourised base with the pending tile grid', async ({
   page,
 }) => {
   await openApp(page, {
@@ -271,13 +271,18 @@ test('colour plus upscale live preview keeps an opaque colourised base without a
   expect(pixels.finishedTile[1]).toBeGreaterThan(pixels.finishedTile[0] + 80);
   expect(pixels.finishedTile[1]).toBeGreaterThan(pixels.finishedTile[2] + 50);
 
-  // Unfinished cells are opaque blue (stage 0 colourised base) and match each other (no checkerboard).
+  // Unfinished cells stay opaque blue (stage 0 colourised base, no transparency checkerboard)
+  // with the pending tile grid tinted over neighbouring cells.
   for (const cell of [pixels.unfinishedCellA, pixels.unfinishedCellB]) {
     expect(cell[3]).toBe(255);
     expect(cell[2]).toBeGreaterThan(cell[0] + 80);
     expect(cell[2]).toBeGreaterThan(cell[1] + 40);
   }
-  expect(Math.abs(pixels.unfinishedCellA[0] - pixels.unfinishedCellB[0])).toBeLessThanOrEqual(4);
-  expect(Math.abs(pixels.unfinishedCellA[1] - pixels.unfinishedCellB[1])).toBeLessThanOrEqual(4);
-  expect(Math.abs(pixels.unfinishedCellA[2] - pixels.unfinishedCellB[2])).toBeLessThanOrEqual(4);
+  expect(Math.abs(pixels.unfinishedCellA[0] - pixels.unfinishedCellB[0])).toBeGreaterThanOrEqual(
+    20,
+  );
+  expect(Math.abs(pixels.unfinishedCellA[0] - pixels.unfinishedCellB[0])).toBeLessThanOrEqual(40);
+  expect(Math.abs(pixels.unfinishedCellA[1] - pixels.unfinishedCellB[1])).toBeGreaterThanOrEqual(
+    16,
+  );
 });

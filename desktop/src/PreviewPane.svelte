@@ -1027,7 +1027,10 @@
     if (opener instanceof HTMLElement && opener !== document.body && opener.isConnected) {
       opener.focus();
     } else if (!document.activeElement || document.activeElement === document.body) {
-      paneRoot?.querySelector<HTMLElement>('.patch-toggle')?.focus();
+      (
+        paneRoot?.querySelector<HTMLElement>('.patch-toggle') ??
+        document.querySelector<HTMLElement>('.foot-preview-btn')
+      )?.focus();
     }
   }
 
@@ -1159,7 +1162,10 @@
     if (opener instanceof HTMLElement && opener !== document.body && opener.isConnected) {
       opener.focus();
     } else if (!document.activeElement || document.activeElement === document.body) {
-      paneRoot?.querySelector<HTMLElement>('.patch-toggle')?.focus();
+      (
+        paneRoot?.querySelector<HTMLElement>('.patch-toggle') ??
+        document.querySelector<HTMLElement>('.foot-preview-btn')
+      )?.focus();
     }
   }
 

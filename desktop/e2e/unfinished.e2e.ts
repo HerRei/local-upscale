@@ -309,6 +309,7 @@ test.describe('an unfinished video', () => {
     await expect.poll(() => framesShown(videos)).toEqual([1]);
     await expect(transport).toContainText('Frame 2');
     await expect(next).toHaveAttribute('aria-disabled', 'true');
+    await compare.getByRole('region', { name: 'Compare canvas' }).focus();
     await page.keyboard.press('ArrowLeft');
     await expect.poll(() => framesShown(videos)).toEqual([0]);
     await expect(transport).toContainText('Frame 1');
