@@ -18054,7 +18054,9 @@ describe('Reflections', () => {
     await waitFor(() => expect(lastSteps()).toEqual([stored('windowseat_q3')]));
     expect(value()!.textContent?.trim()).toBe('Medium · 10.2 GB');
     expect(value()!.getAttribute('title')).toBe('WindowSeat · Medium · 10.2 GB');
-    expect(value()!.getAttribute('aria-label')).toBe('Reflections options, WindowSeat · 10.2 GB');
+    expect(value()!.getAttribute('aria-label')).toBe(
+      'Reflections options, WindowSeat · Medium · 10.2 GB',
+    );
     await waitFor(() => expect(green2PlanLine()).toBe('Reflections → Upscale 4×'));
   });
 
