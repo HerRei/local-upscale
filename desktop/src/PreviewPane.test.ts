@@ -1617,6 +1617,19 @@ it('debounces region requests on zoom for both sides, aligns crops, and clears o
       );
     }
 
+    // A crop with transparency: the Original is not drawn under it (or it shows twice),
+    // while the crop keeps the Original's plain clip.
+    await view.rerender({
+      originalRegion: {
+        bounds: asked.original,
+        data_url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABy',
+      },
+    });
+    expect(sourceImg.getAttribute('style')).toContain('polygon(evenodd');
+    expect(view.container.querySelector('.region-overlay')?.getAttribute('style')).not.toContain(
+      'polygon',
+    );
+
     // Further zoom hides stale crops immediately until the new answer arrives.
     await fireEvent.wheel(canvas, { deltaY: -100, clientX: 300, clientY: 300 });
     expect(view.container.querySelectorAll('.region-image')).toHaveLength(0);
