@@ -442,7 +442,13 @@ def _smoke_windows_install(
             )
         _run_windows_normal_user(uninstall_cmd, env=env, timeout=timeout)
     else:
-        run(uninstall_cmd, env=env, timeout=timeout)
+        try:
+            run(uninstall_cmd, env=env, timeout=timeout)
+        except subprocess.CalledProcessError:
+            for path in sorted(install_dir.rglob("*")):
+                st = os.lstat(path)
+                print("LEFT", path.relative_to(install_dir), oct(getattr(st, "st_file_attributes", 0)), st.st_size, flush=True)
+            raise
     if executable.exists():
         raise RuntimeError(f"uninstaller left the installed executable behind: {executable}")
     shutil.rmtree(install_dir, ignore_errors=True)

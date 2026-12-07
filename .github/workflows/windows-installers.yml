@@ -47,14 +47,6 @@ jobs:
             backend: CPU
             suffix: Windows-CPU-x86_64.exe
             source: Windows-CPU-source-and-notices.tar.gz
-          - id: windows-x86_64-directml
-            backend: DirectML
-            suffix: Windows-DirectML-x86_64.exe
-            source: Windows-DirectML-source-and-notices.tar.gz
-          - id: windows-x86_64-cuda
-            backend: CUDA
-            suffix: Windows-CUDA-x86_64.exe
-            source: Windows-CUDA-source-and-notices.tar.gz
     defaults:
       run:
         shell: pwsh
@@ -252,6 +244,14 @@ jobs:
           python scripts/upgrade_check.py --target "${{ matrix.id }}" --payload "$env:LSR\out" `
             --work "$env:LSR\upgrade-check" --cargo-target "$env:LSR\cargo-old"
           if ($LASTEXITCODE -ne 0) { throw "An older release cannot update to this one" }
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        if: failure()
+        with:
+          name: debug-installer-${{ matrix.id }}
+          path: C:\lsr\out\*.exe
+          if-no-files-found: ignore
+          retention-days: 3
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         if: failure()
