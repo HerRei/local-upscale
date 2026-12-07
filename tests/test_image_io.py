@@ -953,3 +953,111 @@ def test_the_png_rows_check_accepts_every_png_pillow_writes(tmp_path, mode, size
     path = tmp_path / "ok.png"
     image.save(path)
     assert ImageManager().load(str(path))["tensor"].shape == (3, size[1], size[0])
+
+
+@pytest.mark.parametrize("orientation", [5, 6, 7, 8])
+def test_rotated_tiff_source_size_and_preview_are_not_double_swapped(tmp_path, orientation):
+    import tifffile
+
+    from localsr.core.image_io import load_preview, source_size
+    from localsr.core.image_io_16bit import apply_exif_orientation
+
+    upright = np.zeros((40, 60, 3), dtype=np.uint8)
+    upright[:20, :30] = (230, 20, 20)
+    upright[:20, 30:] = (20, 230, 20)
+    upright[20:, :30] = (20, 20, 230)
+    upright[20:, 30:] = (230, 230, 20)
+    inv_map = {5: 5, 6: 8, 7: 7, 8: 6}
+    raw = apply_exif_orientation(upright, inv_map[orientation])
+    path = tmp_path / f"rot_{orientation}.tif"
+    tifffile.imwrite(path, raw, photometric="rgb", extratags=[(274, "H", 1, orientation, False)])
+
+    assert source_size(str(path)) == (60, 40)
+    pixels, width, height = load_preview(str(path), 256)
+    assert (width, height) == (60, 40)
+    assert pixels.shape == (40, 60, 3)
+    assert np.abs(pixels.astype(np.float32) - upright.astype(np.float32)).mean() < 2.0
+
+
+def test_16bit_miniswhite_tiff_is_not_inverted_in_8bit_or_16bit_load(tmp_path):
+    import tifffile
+
+    ramp = np.tile(np.linspace(0, 65535, 32, dtype=np.uint16), (16, 1))
+    path = tmp_path / "miniswhite_16.tif"
+    tifffile.imwrite(path, ramp, photometric="miniswhite")
+
+    for bit_depth in (8, 16):
+        tensor = ImageManager().load(str(path), bit_depth=bit_depth)["tensor"].numpy()
+        # In miniswhite, stored 0 is white (1.0) and stored 65535 is black (0.0).
+        assert tensor[0, 0, 0] > 0.98
+        assert tensor[0, 0, -1] < 0.02
+
+
+def test_save_8bit_converts_16bit_alpha_channel_without_failing(tmp_path):
+    manager = ImageManager()
+    alpha16 = np.full((12, 16), 32768, dtype=np.uint16)
+    alpha16[:, :8] = 0
+    manager.alpha_channel = Image.fromarray(alpha16)
+    out = tmp_path / "out_8bit_from_16alpha.png"
+    manager.save_from_writer(
+        np.full((3, 12, 16), 200, dtype=np.uint8),
+        str(out),
+        "png",
+        95,
+        False,
+        None,
+        {},
+        1,
+    )
+    with Image.open(out) as saved:
+        assert saved.mode == "RGBA"
+        a = np.asarray(saved)[..., 3]
+        assert a[:, :8].max() == 0
+        assert 126 <= int(a[:, 8:].mean()) <= 129
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="HEIC is decoded by macOS")
+def test_macos_heic_16bit_applies_orientation_and_extracts_alpha(tmp_path):
+    import subprocess
+
+    import tifffile
+
+    from localsr.core.image_io_16bit import apply_exif_orientation, write_png_16
+
+    upright = np.zeros((40, 60, 3), dtype=np.uint16)
+    upright[:20, :30] = (60000, 5000, 5000)
+    upright[:20, 30:] = (5000, 60000, 5000)
+    upright[20:, :30] = (5000, 5000, 60000)
+    upright[20:, 30:] = (60000, 60000, 5000)
+    raw = apply_exif_orientation(upright, 8)
+    tif_rot = tmp_path / "rot16.tif"
+    tifffile.imwrite(tif_rot, raw, photometric="rgb", extratags=[(274, "H", 1, 6, False)])
+    heic_rot = tmp_path / "rot16.heic"
+    subprocess.run(
+        ["/usr/bin/sips", "-s", "format", "heic", str(tif_rot), "--out", str(heic_rot)],
+        check=True,
+        capture_output=True,
+    )
+
+    loaded_rot = ImageManager().load(str(heic_rot), bit_depth=16)
+    got_rot = loaded_rot["tensor"].numpy().transpose(1, 2, 0) * 65535.0
+    assert got_rot.shape == (40, 60, 3)
+    assert np.abs(got_rot - upright.astype(np.float32)).mean() < 3000.0
+
+    rgba16 = np.zeros((32, 32, 4), dtype=np.uint16)
+    rgba16[..., :3] = (50000, 10000, 10000)
+    rgba16[:, 16:, 3] = 65535
+    png_alpha = tmp_path / "alpha16.png"
+    write_png_16(png_alpha, rgba16)
+    heic_alpha = tmp_path / "alpha16.heic"
+    subprocess.run(
+        ["/usr/bin/sips", "-s", "format", "heic", str(png_alpha), "--out", str(heic_alpha)],
+        check=True,
+        capture_output=True,
+    )
+
+    loaded_alpha = ImageManager().load(str(heic_alpha), bit_depth=16)
+    assert loaded_alpha["tensor"].shape == (3, 32, 32)
+    assert loaded_alpha["alpha_image"] is not None
+    a = np.asarray(loaded_alpha["alpha_image"])
+    assert a[:, :12].max() < 2000 and a[:, 20:].min() > 63000
