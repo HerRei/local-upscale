@@ -155,7 +155,17 @@ export function clipUnderCrop(
   const y1 = Math.max(0, (100 * bounds.y) / image.height);
   const y2 = Math.min(100, (100 * (bounds.y + bounds.height)) / image.height);
   if (x2 <= x1 || y2 <= y1) return clip;
-  const point = (x: number, y: number) => `${x}% ${y}%`;
+  const point = (x: number | string, y: number | string) =>
+    `${typeof x === 'number' ? `${x}%` : x} ${typeof y === 'number' ? `${y}%` : y}`;
+  // The browser places the crop on whole pixels and a clip in percent where it falls, so
+  // the hole keeps 1 px inside the crop's own edges: the picture runs under the crop's
+  // rim instead of leaving a line of background. Band and picture edges stay exact.
+  const inward = (at: number, edge: boolean, sign: '+' | '-') =>
+    edge ? at : `calc(${at}% ${sign} 1px)`;
+  const left = inward(x1, x1 === band.left || x1 === 0, '+');
+  const right = inward(x2, x2 === band.right || x2 === 100, '-');
+  const top = inward(y1, y1 === 0, '+');
+  const bottom = inward(y2, y2 === 100, '-');
   // One path: the band, then the hole; evenodd leaves the hole out.
   const path = [
     point(band.left, 0),
@@ -163,11 +173,11 @@ export function clipUnderCrop(
     point(band.right, 100),
     point(band.left, 100),
     point(band.left, 0),
-    point(x1, y1),
-    point(x2, y1),
-    point(x2, y2),
-    point(x1, y2),
-    point(x1, y1),
+    point(left, top),
+    point(right, top),
+    point(right, bottom),
+    point(left, bottom),
+    point(left, top),
   ];
   return `clip-path: polygon(evenodd, ${path.join(', ')})`;
 }

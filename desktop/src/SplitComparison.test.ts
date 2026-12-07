@@ -80,9 +80,13 @@ describe('SplitComparison', () => {
     const result = cutOut.container.querySelector('.result-image')?.getAttribute('style');
     // The crop covers 10–50 % across: left of the divider 10–40 %, right of it 40–50 %.
     expect(reference).toContain('polygon(evenodd, 0% 0%, 40% 0%');
-    expect(reference).toContain('10% 10%, 40% 10%, 40% 50%, 10% 50%');
+    expect(reference).toContain(
+      'calc(10% + 1px) calc(10% + 1px), 40% calc(10% + 1px), 40% calc(50% - 1px), calc(10% + 1px) calc(50% - 1px)',
+    );
     expect(result).toContain('polygon(evenodd, 40% 0%, 100% 0%');
-    expect(result).toContain('40% 10%, 50% 10%, 50% 50%, 40% 50%');
+    expect(result).toContain(
+      '40% calc(10% + 1px), calc(50% - 1px) calc(10% + 1px), calc(50% - 1px) calc(50% - 1px), 40% calc(50% - 1px)',
+    );
     // The crops themselves keep the plain clip of their side.
     const overlays = [...cutOut.container.querySelectorAll('.region-overlay')].map((overlay) =>
       overlay.getAttribute('style')?.replace(/;$/, ''),
