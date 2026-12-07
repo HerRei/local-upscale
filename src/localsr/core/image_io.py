@@ -1,3 +1,4 @@
+import errno
 import io
 import math
 import os
@@ -552,6 +553,45 @@ def _encode_with_macos(
         except (OSError, subprocess.TimeoutExpired) as error:
             raise OSError(f"macOS could not write the HEIC image: {error}") from error
         if result.returncode != 0 or not sips_out.is_file() or sips_out.stat().st_size == 0:
+            if not streaming:
+                sips_out.unlink(missing_ok=True)
+            raw_output = (result.stderr or "") + "\n" + (result.stdout or "")
+            lowered = raw_output.lower()
+            if "no space left on device" in lowered or "out of space" in lowered:
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(sips_out))
+            out_dir = Path(work) if streaming else Path(destination).parent
+            probe_bytes = max(262_144, source.stat().st_size)
+            try:
+                should_probe = shutil.disk_usage(out_dir).free < max(16 * 1024 * 1024, probe_bytes)
+            except OSError:
+                should_probe = False
+            if should_probe:
+                probe_fd: int | None = None
+                probe_path: Path | None = None
+                try:
+                    probe_fd, raw_probe = tempfile.mkstemp(
+                        prefix=".localsr-heic-probe-", suffix=".tmp", dir=out_dir
+                    )
+                    probe_path = Path(raw_probe)
+                    chunk = b"\0" * min(262_144, probe_bytes)
+                    remaining = probe_bytes
+                    while remaining > 0:
+                        step = min(len(chunk), remaining)
+                        os.write(probe_fd, chunk[:step])
+                        remaining -= step
+                except OSError as probe_err:
+                    if probe_err.errno in {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}:
+                        raise OSError(
+                            probe_err.errno, os.strerror(probe_err.errno), str(sips_out)
+                        ) from None
+                finally:
+                    if probe_fd is not None:
+                        try:
+                            os.close(probe_fd)
+                        except OSError:
+                            pass
+                    if probe_path is not None:
+                        probe_path.unlink(missing_ok=True)
             detail = (result.stderr or result.stdout).strip().splitlines()
             raise OSError(
                 "macOS could not write the HEIC image"

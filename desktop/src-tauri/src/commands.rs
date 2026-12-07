@@ -930,8 +930,7 @@ fn add_media_with_ids(
     }
 
     let mut granted = Vec::with_capacity(normalized.len());
-    let mut to_probe = Vec::new();
-    let mut ids = Vec::with_capacity(normalized.len());
+    let mut batch = Vec::with_capacity(normalized.len());
     for (path, kind) in normalized {
         let encoded = path.to_string_lossy().into_owned();
         let name = path
@@ -939,17 +938,10 @@ fn add_media_with_ids(
             .and_then(|value| value.to_str())
             .unwrap_or("Media")
             .to_owned();
-        let id = Uuid::new_v4().to_string();
-        let database = lock(&state.database)?;
-        if database.insert_media(&id, &encoded, &name, kind)? {
-            to_probe.push(encoded);
-            ids.push(id);
-        } else if let Some(existing) = database.get_media_by_path(&encoded)? {
-            ids.push(existing.id);
-        }
-        drop(database);
+        batch.push((Uuid::new_v4().to_string(), encoded, name, kind));
         granted.push(path);
     }
+    let (to_probe, ids) = lock(&state.database)?.insert_media_batch(&batch)?;
     if replace {
         state.grants.replace_media_files(&granted);
     } else {
@@ -1047,6 +1039,13 @@ pub(crate) fn remove_media_checked(state: &AppState, id: &str) -> AppResult<()> 
         let mut stale = Vec::new();
         if let Some(media) = &existing {
             stale.push(media.preview_data_url.clone());
+        }
+        if runtime.active_job_id.is_empty()
+            && !runtime.last_output_path.is_empty()
+            && !database.is_completed_output(&runtime.last_output_path)?
+        {
+            stale.push(std::mem::take(&mut runtime.result_preview_data_url));
+            clear_completed_result_locked(&mut runtime);
         }
         if runtime.comparison_media_id == id {
             runtime.comparison_media_id.clear();
@@ -2405,7 +2404,7 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
                 item.name
             )));
         }
-        if !Path::new(&item.path).is_file() {
+        if !media_source_available(item) {
             return Err(AppError::Validation(format!(
                 "{} is no longer available",
                 item.name
@@ -3274,7 +3273,7 @@ pub(crate) fn retry_job_on_cpu_checked(state: &AppState, job_id: &str) -> AppRes
         .get_media(&source.media_id)?
         .ok_or_else(|| AppError::Validation("The source media item no longer exists.".into()))?;
     state.grants.check_media_input(Path::new(&media.path))?;
-    if media.probe_status != "ready" || !Path::new(&media.path).is_file() {
+    if media.probe_status != "ready" || !media_source_available(&media) {
         return Err(AppError::Validation(format!(
             "{} is no longer available",
             media.name
@@ -3330,7 +3329,7 @@ pub(crate) fn retry_job_on_cpu_checked(state: &AppState, job_id: &str) -> AppRes
 }
 
 fn reserve_retry_output(original: &Path, reserved: &mut ReservedOutputs) -> PathBuf {
-    if !original.exists() && reserved.insert(original) {
+    if !path_occupied(original) && reserved.insert(original) {
         return original.to_path_buf();
     }
     let parent = original.parent().unwrap_or_else(|| Path::new(""));
@@ -3342,15 +3341,23 @@ fn reserve_retry_output(original: &Path, reserved: &mut ReservedOutputs) -> Path
         .extension()
         .and_then(|value| value.to_str())
         .unwrap_or("");
+    let room = platform_path_limit().map(|limit| path_room(parent, limit));
     let mut counter = 1_u32;
     loop {
-        let filename = if ext.is_empty() {
-            format!("{stem}_{counter}")
+        let ending = if ext.is_empty() {
+            format!("_{counter}")
         } else {
-            format!("{stem}_{counter}.{ext}")
+            format!("_{counter}.{ext}")
         };
-        let candidate = parent.join(filename);
-        if !candidate.exists() && reserved.insert(&candidate) {
+        let fitted = fit_stem(stem, MAX_FILE_NAME_BYTES.saturating_sub(ending.len()));
+        let fitted = match room {
+            Some(room) => {
+                fit_stem_units(fitted, room.saturating_sub(ending.encode_utf16().count()))
+            }
+            None => fitted,
+        };
+        let candidate = parent.join(format!("{fitted}{ending}"));
+        if !path_occupied(&candidate) && reserved.insert(&candidate) {
             return candidate;
         }
         counter = counter.saturating_add(1);
@@ -9245,7 +9252,8 @@ fn prepare_output_directory(state: &AppState, requested: &str) -> AppResult<Path
         ));
     }
     state.grants.check_output_folder(&path)?;
-    fs::create_dir_all(&path)?;
+    fs::create_dir_all(&path)
+        .map_err(|error| crate::cancellation::output_dir_error(&path, error))?;
     let canonical = fs::canonicalize(path)?;
     state.grants.check_output_folder(&canonical)?;
     if !canonical.is_dir() {
@@ -9445,11 +9453,20 @@ fn unique_output_path_tagged(
             None => stem,
         };
         let candidate = directory.join(format!("{stem}{ending}"));
-        if !candidate.exists() && reserved.insert(&candidate) {
+        if !path_occupied(&candidate) && reserved.insert(&candidate) {
             return candidate;
         }
         counter = counter.saturating_add(1);
     }
+}
+
+fn path_occupied(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+fn media_source_available(item: &crate::types::MediaItem) -> bool {
+    let path = Path::new(&item.path);
+    path.is_file() || (item.image_sequence && path.is_dir())
 }
 
 /// What an Edit result's name has after the source's stem, before the job id's first
@@ -9482,13 +9499,24 @@ fn edit_output_path(
 /// bytes or characters). A name in UTF-8 that fits is short enough for each.
 const MAX_FILE_NAME_BYTES: usize = 255;
 
-/// `stem` cut to at most `limit` bytes, on a character boundary.
+/// `stem` cut to at most `limit` UTF-8 bytes and `limit` NFD UTF-16 units (HFS+), on a
+/// character boundary.
 fn fit_stem(stem: &str, limit: usize) -> &str {
+    use unicode_normalization::UnicodeNormalization;
+
     let mut end = limit.min(stem.len());
     while !stem.is_char_boundary(end) {
         end -= 1;
     }
-    &stem[..end]
+    let byte_trimmed = &stem[..end];
+    let mut nfd_units = 0usize;
+    for (index, ch) in byte_trimmed.char_indices() {
+        nfd_units += ch.nfd().map(char::len_utf16).sum::<usize>();
+        if nfd_units > limit {
+            return &byte_trimmed[..index];
+        }
+    }
+    byte_trimmed
 }
 
 /// `stem` cut to at most `limit` UTF-16 units, on a character boundary.
@@ -9636,7 +9664,9 @@ fn normalize_media_paths_checked(
             .collect::<Vec<_>>();
         children.sort_by_key(|path| path.to_string_lossy().to_lowercase());
         for child in children {
-            let child = fs::canonicalize(child)?;
+            let Ok(child) = fs::canonicalize(child) else {
+                continue;
+            };
             if grants.check_media_input(&child).is_ok() {
                 if let Some(kind) = media_kind(&child) {
                     push_normalized_media(&mut normalized, &mut seen, child, kind)?;

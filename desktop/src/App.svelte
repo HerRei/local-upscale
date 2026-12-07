@@ -2829,11 +2829,21 @@
       if (order < refreshShown) return;
       refreshShown = order;
       if (settingsWrites !== writesBefore) latest.settings = snapshot.settings;
-      for (const media of latest.media) {
-        const previous = snapshot.media.find((item) => item.id === media.id);
-        if (media.probe_status === 'pending' && previous?.probe_status === 'pending') {
-          media.probe_stage = previous.probe_stage;
-          media.probe_started_at = previous.probe_started_at;
+      if (snapshot.media.length > 0 && latest.media.length > 0) {
+        const pendingById = new Map<string, MediaItem>();
+        for (const item of snapshot.media) {
+          if (item.probe_status === 'pending') pendingById.set(item.id, item);
+        }
+        if (pendingById.size > 0) {
+          for (const media of latest.media) {
+            if (media.probe_status === 'pending') {
+              const previous = pendingById.get(media.id);
+              if (previous) {
+                media.probe_stage = previous.probe_stage;
+                media.probe_started_at = previous.probe_started_at;
+              }
+            }
+          }
         }
       }
       // Preserve a progressive worker preview only while the same active job

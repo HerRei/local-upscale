@@ -1033,3 +1033,73 @@ def test_win_object_attributes_pointer_construction():
     uname_ptr = ctypes.pointer(uname)
     oa = _ObjectAttributes(ctypes.sizeof(_ObjectAttributes), None, uname_ptr, 0x40, None, None)
     assert oa.ObjectName.contents.Length == len(encoded)
+
+
+def test_fit_output_stem_stays_within_hfs_nfd_utf16_limit(tmp_path):
+    import unicodedata
+
+    ending = "_partial_12m34s-2.png"
+    # U+0390 (Greek small letter iota with dialytika and tonos): 2 UTF-8 bytes, 3 NFD UTF-16 units.
+    stem = "\u0390" * 120
+    fitted = output_publish.fit_output_stem(tmp_path, stem, ending)
+    candidate = f"{fitted}{ending}"
+    assert len(candidate.encode("utf-8")) <= 255
+    assert len(unicodedata.normalize("NFD", candidate).encode("utf-16-le")) // 2 <= 255
+    assert fitted and all(ch == "\u0390" for ch in fitted)
+
+
+def test_require_output_name_refuses_filesystem_enametoolong_before_work(tmp_path, monkeypatch):
+    real_lstat = os.lstat
+
+    def fake_lstat(path, *args, **kwargs):
+        if Path(path).name.startswith("\u0390" * 90):
+            raise OSError(errno.ENAMETOOLONG, "File name too long", str(path))
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(output_publish.os, "lstat", fake_lstat)
+    with pytest.raises(ValueError, match="too long"):
+        output_publish.require_output_name(tmp_path / ("\u0390" * 90 + ".png"))
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS HFS+ volume check")
+def test_hfs_plus_nfd_expansion_is_refused_or_shortened_cleanly(tmp_path):
+    import subprocess
+
+    dmg = tmp_path / "hfs.dmg"
+    mnt = tmp_path / "mnt_hfs"
+    mnt.mkdir()
+    subprocess.run(
+        [
+            "hdiutil",
+            "create",
+            "-size",
+            "10m",
+            "-fs",
+            "HFS+",
+            "-volname",
+            "LSR_HFS_T",
+            "-ov",
+            str(dmg),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["hdiutil", "attach", "-nobrowse", "-mountpoint", str(mnt), str(dmg)],
+        check=True,
+        capture_output=True,
+    )
+    try:
+        # 110 * U+0390 + ".png" is 224 UTF-8 bytes and 114 NFC UTF-16 units, but 334 NFD units on HFS+.
+        overflow = mnt / ("\u0390" * 110 + ".png")
+        with pytest.raises(ValueError, match="too long"):
+            output_publish.require_output_name(overflow)
+
+        ending = "_upscaled_4x.png"
+        stem = output_publish.fit_output_stem(mnt, "\u0390" * 120, ending)
+        valid = mnt / f"{stem}{ending}"
+        output_publish.require_output_name(valid)
+        _save_image(valid)
+        assert valid.is_file()
+    finally:
+        subprocess.run(["hdiutil", "detach", "-force", str(mnt)], capture_output=True)
