@@ -338,6 +338,7 @@ def _decode_with_macos(
             )
         try:
             image = Image.open(io.BytesIO(target.read_bytes()), formats=("TIFF",))
+            raw_orientation = int(image.getexif().get(274, 1) or 1)
             image.load()
             if bit_depth == 16:
                 bits = getattr(image, "tag_v2", {}).get(258)
@@ -346,7 +347,9 @@ def _decode_with_macos(
                     and bits > 8
                     or (isinstance(bits, tuple) and any(b > 8 for b in bits))
                 ):
-                    image.info["_decoded_tiff16"] = read_tiff_16(target)
+                    image.info["_decoded_tiff16"] = apply_exif_orientation(
+                        read_tiff_16(target), raw_orientation
+                    )
         except (OSError, SyntaxError, EOFError, ValueError) as error:
             # sips reports success for some truncated files and writes a broken TIFF.
             raise UnreadableImageError(
@@ -433,6 +436,25 @@ def load_preview_alpha(
     return result["pixels"], alpha, result["width"], result["height"]
 
 
+def _oriented_pillow_size(image: Image.Image, orientation: int) -> tuple[int, int]:
+    """Oriented ``(width, height)`` of an opened Pillow image without double-swapping TIFFs.
+
+    Pillow's ``TiffImageFile._setup`` already swaps ``image.size`` when TIFF IFD0 tag 274
+    is in ``(5, 6, 7, 8)``; other formats keep stored dimensions until ``exif_transpose``.
+    """
+    width, height = image.size
+    if orientation in (5, 6, 7, 8):
+        already_swapped = image.format == "TIFF" and getattr(image, "tag_v2", {}).get(274) in (
+            5,
+            6,
+            7,
+            8,
+        )
+        if not already_swapped:
+            width, height = height, width
+    return width, height
+
+
 def source_size(path: str) -> tuple[int, int]:
     """The oriented pixel size of a photo, from its header where the format allows."""
     if not (is_raw_input(path) or is_system_decoded(path)):
@@ -441,9 +463,8 @@ def source_size(path: str) -> tuple[int, int]:
                 # Up to LocalSR's own limit (twice Pillow's warning size) a big photo opens.
                 warnings.simplefilter("ignore", Image.DecompressionBombWarning)
                 with Image.open(path, formats=PILLOW_INPUT_FORMATS) as image:
-                    width, height = image.size
-                    if image.getexif().get(274) in (5, 6, 7, 8):
-                        width, height = height, width
+                    orientation = int(image.getexif().get(274, 1) or 1)
+                    width, height = _oriented_pillow_size(image, orientation)
             return width, height
         except Image.DecompressionBombError as error:
             raise ValueError(TOO_LARGE_MESSAGE) from error
@@ -893,9 +914,10 @@ class ImageManager:
         else:
             if metadata_img is None:  # pragma: no cover - guarded by the exception above
                 raise OSError(f"Could not open image: {path}")
-            full_width, full_height = metadata_img.size
-            if orientation in (5, 6, 7, 8):
-                full_width, full_height = full_height, full_width
+            is_miniswhite_tiff = (
+                metadata_img.format == "TIFF" and getattr(metadata_img, "tag_v2", {}).get(262) == 0
+            )
+            full_width, full_height = _oriented_pillow_size(metadata_img, orientation)
             if preview_dimension is not None and metadata_img.format == "JPEG":
                 scale = min(1.0, preview_dimension / max(full_width, full_height))
                 target = (
@@ -904,6 +926,17 @@ class ImageManager:
                 )
                 metadata_img.draft("RGB", target)
             img = ImageOps.exif_transpose(metadata_img)
+            if is_miniswhite_tiff and img.mode in WIDE_GREY_MODES:
+                source = np.asarray(img)
+                maximum = (1 << sample_bits) - 1
+                if img.mode == "I" and source.max() <= 255:
+                    maximum = 255
+                inverted = np.clip(maximum - source.astype(np.int64), 0, maximum).astype(
+                    source.dtype
+                )
+                inv_img = Image.fromarray(inverted)
+                inv_img.info.update(img.info)
+                img = inv_img
             if img.mode == "F":
                 img, float_range = _float_grey_to_16_bit(
                     img, in_strips=preview_dimension is not None or as_pixels
@@ -1048,7 +1081,14 @@ class ImageManager:
 
         if "_decoded_tiff16" in metadata_img.info:
             pixels16 = metadata_img.info.pop("_decoded_tiff16")
+            channels = 1 if pixels16.ndim == 2 else pixels16.shape[2]
             self.original_mode = metadata_img.mode
+            grey_source = channels in (1, 2)
+            if channels in (2, 4):
+                self.alpha_channel = Image.fromarray(np.ascontiguousarray(pixels16[..., -1]))
+                pixels16 = np.ascontiguousarray(
+                    pixels16[..., 0] if channels == 2 else pixels16[..., :3]
+                )
             arr_float = pixels16.astype(np.float32) / 65535.0
         elif metadata_img.format == "PNG":
             png16 = read_png_16(verified_bytes if verified_bytes is not None else path)
@@ -1064,10 +1104,11 @@ class ImageManager:
                     )
                 arr_float = pixels16.astype(np.float32) / 65535.0
         elif metadata_img.format == "TIFF" and metadata_img.mode != "F":
+            photometric = getattr(metadata_img, "tag_v2", {}).get(262)
             has_wide_samples = (isinstance(raw_bits, int) and raw_bits > 8) or (
                 isinstance(raw_bits, tuple) and any(b > 8 for b in raw_bits)
             )
-            if has_wide_samples:
+            if has_wide_samples and metadata_img.mode != "CMYK" and photometric in (None, 0, 1, 2):
                 pixels16 = apply_exif_orientation(
                     read_tiff_16(
                         verified_bytes if verified_bytes is not None else path,
@@ -1297,6 +1338,17 @@ class ImageManager:
             # The source's alpha is at the input size; a step after the upscaler sets one
             # at the model's output size. Either follows the picture.
             scaled_alpha = self.alpha_channel
+            if scaled_alpha.mode != "L":
+                alpha_arr = np.asarray(scaled_alpha)
+                if alpha_arr.dtype == np.uint16:
+                    scaled_alpha = Image.fromarray(
+                        np.clip(np.rint(alpha_arr.astype(np.float32) / 257.0), 0, 255).astype(
+                            np.uint8
+                        ),
+                        mode="L",
+                    )
+                else:
+                    scaled_alpha = scaled_alpha.convert("L")
             if scaled_alpha.size != out_img.size:
                 scaled_alpha = scaled_alpha.resize(out_img.size, Image.Resampling.LANCZOS)
             out_img.putalpha(scaled_alpha)
@@ -1403,6 +1455,20 @@ class ImageManager:
             )
             raise
 
+    @staticmethod
+    def _is_standard_srgb_profile(profile: ImageCms.ImageCmsProfile) -> bool:
+        """Whether an RGB ICC profile transforms identically to standard gamma-encoded sRGB."""
+        if str(profile.profile.xcolor_space).strip() != "RGB":
+            return False
+        levels = np.array([0, 32, 64, 128, 192, 255], dtype=np.uint8)
+        r, g, b = np.meshgrid(levels, levels, levels, indexing="ij")
+        grid = np.stack([r, g, b], axis=-1).reshape(len(levels), -1, 3)
+        probe = Image.fromarray(grid, mode="RGB")
+        converted = ImageCms.profileToProfile(
+            probe, profile, ImageCms.createProfile("sRGB"), outputMode="RGB"
+        )
+        return int(np.abs(np.asarray(converted, dtype=np.int16) - grid.astype(np.int16)).max()) <= 1
+
     def _profile_for_16bit_output(
         self, icc_profile: bytes | None, preserve_metadata: bool
     ) -> bytes | None:
@@ -1419,7 +1485,7 @@ class ImageManager:
         try:
             profile = ImageCms.ImageCmsProfile(io.BytesIO(icc_profile))
             space = str(profile.profile.xcolor_space).strip()
-            description = str(ImageCms.getProfileDescription(profile))
+            is_srgb = self._is_standard_srgb_profile(profile)
         except (ImageCms.PyCMSError, OSError, ValueError):
             return icc_profile if preserve_metadata else None
         if space == "GRAY":
@@ -1428,7 +1494,7 @@ class ImageManager:
                 "the 16-bit output has none."
             )
             return None
-        if preserve_metadata or "srgb" not in description.lower():
+        if preserve_metadata or not is_srgb:
             return icc_profile
         return None
 

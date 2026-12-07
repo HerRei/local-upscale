@@ -1215,3 +1215,95 @@ def test_16bit_linear_grey_icc_converts_to_srgb_brightness_on_save(
             assert space == "RGB"
         else:
             assert icc is None
+
+
+def _linear_srgb_icc() -> bytes:
+    """Minimal ICC v2 Linear sRGB (gamma 1.0) profile whose description contains 'sRGB'."""
+
+    def xyz_tag(x: float, y: float, z: float) -> bytes:
+        return b"XYZ \0\0\0\0" + struct.pack(
+            ">3i", round(x * 65536), round(y * 65536), round(z * 65536)
+        )
+
+    d50 = (0.9642, 1.0, 0.8249)
+    trc = b"curv\0\0\0\0" + struct.pack(">I", 0)
+    desc = b"desc\0\0\0\0" + struct.pack(">I", 12) + b"Linear sRGB\0" + b"\0" * 67
+    tags = [
+        (b"desc", desc),
+        (b"wtpt", xyz_tag(*d50)),
+        (b"rXYZ", xyz_tag(0.4360657, 0.2224884, 0.0139160)),
+        (b"gXYZ", xyz_tag(0.3851471, 0.7168732, 0.0970764)),
+        (b"bXYZ", xyz_tag(0.1430664, 0.0606079, 0.7140961)),
+        (b"rTRC", trc),
+        (b"gTRC", trc),
+        (b"bTRC", trc),
+    ]
+    offset = 128 + 4 + 12 * len(tags)
+    table, body = struct.pack(">I", len(tags)), b""
+    for sig, payload in tags:
+        payload += b"\0" * (-len(payload) % 4)
+        table += sig + struct.pack(">II", offset + len(body), len(payload))
+        body += payload
+    header = struct.pack(">I", offset + len(body)) + b"lcms" + bytes([2, 0x10, 0, 0])
+    header += b"mntrRGB XYZ " + struct.pack(">6H", 2026, 1, 1, 0, 0, 0) + b"acspAPPL"
+    header += (
+        b"\0" * 24 + struct.pack(">3i", *(round(v * 65536) for v in d50)) + b"lcms" + b"\0" * 44
+    )
+    return header + table + body
+
+
+@pytest.mark.parametrize("fmt", ["png", "tif"])
+def test_16bit_linear_srgb_keeps_icc_profile_when_metadata_is_stripped(tmp_path, fmt):
+    """A 16-bit Linear sRGB image keeps its ICC profile even with preserve_metadata=False
+    because its gamma 1.0 pixels would display far too dark if left untagged."""
+    lin_icc = _linear_srgb_icc()
+    pixels = np.full((12, 16, 3), 12059, dtype=np.uint16)
+    src = tmp_path / "linear_srgb.tif"
+    tifffile.imwrite(src, pixels, photometric="rgb", iccprofile=lin_icc)
+    out = tmp_path / f"linear_srgb_out.{fmt}"
+    _run_identity_job(tmp_path, src, out, fmt, 16, preserve_metadata=False)
+
+    with Image.open(out) as saved:
+        icc = saved.info.get("icc_profile")
+        assert icc is not None
+        desc = ImageCms.getProfileDescription(ImageCms.ImageCmsProfile(io.BytesIO(icc))).strip()
+        assert desc == "Linear sRGB"
+
+
+def test_16bit_cmyk_tiff_converts_to_rgb_instead_of_rgba(tmp_path):
+    """A 16-bit CMYK TIFF loaded at bit_depth=16 must not treat K as alpha."""
+    cmyk8 = np.zeros((16, 16, 4), dtype=np.uint8)
+    # Pure cyan ink (C=200, M=0, Y=0, K=0) -> RGB should have low R, high G/B, and no alpha.
+    cmyk8[..., 0] = 200
+    src = tmp_path / "cmyk16.tif"
+    tifffile.imwrite(src, cmyk8.astype(np.uint16) * 257, photometric="separated")
+
+    loaded = ImageManager().load(str(src), bit_depth=16)
+    assert loaded["alpha_image"] is None
+    assert loaded["original_mode"] == "CMYK"
+    rgb = loaded["tensor"].numpy()
+    assert rgb.shape == (3, 16, 16)
+    assert rgb[0].mean() < 0.35 and rgb[1].mean() > 0.85 and rgb[2].mean() > 0.85
+
+
+def test_16bit_tiff_with_associated_alpha_unpremultiplies_edge_pixels(tmp_path):
+    """A 16-bit TIFF with associated (premultiplied) alpha must be unpremultiplied on load
+    so writing it as unassociated alpha does not darken semi-transparent edges."""
+    from localsr.core.image_io_16bit import read_tiff_16
+
+    alpha = np.full((16, 16), 32768, dtype=np.uint16)
+    alpha[:, :8] = 65535
+    fg = (56000.0, 10000.0, 10000.0)
+    af = alpha.astype(np.float64) / 65535.0
+    premult = np.dstack(
+        [np.rint(fg[0] * af), np.rint(fg[1] * af), np.rint(fg[2] * af), alpha]
+    ).astype(np.uint16)
+    src = tmp_path / "assoc16.tif"
+    tifffile.imwrite(src, premult, photometric="rgb", extrasamples=["assocalpha"])
+    out = tmp_path / "out_assoc16.tif"
+    _run_identity_job(tmp_path, src, out, "tif", 16)
+
+    dec = read_tiff_16(out)
+    # Semi-transparent right half should keep unpremultiplied foreground colour (~56000, 10000, 10000).
+    edge_r = float(dec[:, 8:, 0].mean())
+    assert 55000.0 <= edge_r <= 57000.0, f"expected ~56000 unpremultiplied R, got {edge_r}"

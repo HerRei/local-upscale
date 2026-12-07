@@ -62,7 +62,11 @@ def render_result_preview(data):
             return _render_dng_preview(path, maximum)
         with open_result_image(path) as opened:
             width, height = opened.size
-            if opened.getexif().get(274, 1) in (5, 6, 7, 8):
+            orientation = int(opened.getexif().get(274, 1) or 1)
+            already_swapped = opened.format == "TIFF" and getattr(opened, "tag_v2", {}).get(
+                274
+            ) in (5, 6, 7, 8)
+            if orientation in (5, 6, 7, 8) and not already_swapped:
                 width, height = height, width
             # JPEG can downsample during decode. Other formats keep a single
             # byte image, without allocating a full-resolution float tensor or
@@ -76,12 +80,14 @@ def render_result_preview(data):
             )
             alpha = None
             if transparent:
-                image = image.convert("RGBA")
-                alpha = image.getchannel("A")
+                with_alpha = image.convert("LA" if image.mode == "LA" else "RGBA")
+                alpha = with_alpha.getchannel("A")
+                image = with_alpha.convert("L" if image.mode == "LA" else "RGB")
             if profile:
                 try:
+                    source_img = image.convert("RGB") if image.mode == "P" else image
                     image = ImageCms.profileToProfile(
-                        image.convert("RGB"),
+                        source_img,
                         ImageCms.ImageCmsProfile(io.BytesIO(profile)),
                         ImageCms.createProfile("sRGB"),
                         outputMode="RGB",

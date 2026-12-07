@@ -161,7 +161,10 @@ def read_tiff_16(source: str | Path | bytes, sample_bits: int = 16) -> np.ndarra
     """Read the first page of a high-bit-depth integer TIFF via tifffile as uint16."""
     tiff_input = io.BytesIO(source) if isinstance(source, bytes) else source
     with tifffile.TiffFile(tiff_input) as tf:
-        arr = tf.pages[0].asarray()
+        page = tf.pages[0]
+        arr = page.asarray()
+        photometric = int(page.photometric)
+        extrasamples = tuple(int(v) for v in (page.extrasamples or ()))
     if arr.ndim == 3 and arr.shape[2] == 1:
         arr = arr[:, :, 0]
     if arr.ndim not in (2, 3) or (arr.ndim == 3 and arr.shape[2] not in (2, 3, 4)):
@@ -171,7 +174,26 @@ def read_tiff_16(source: str | Path | bytes, sample_bits: int = 16) -> np.ndarra
     if arr.dtype != np.uint16 or sample_bits < 16:
         max_val = float((1 << max(1, min(16, sample_bits))) - 1)
         scaled = np.clip(np.rint(arr.astype(np.float64) * (65535.0 / max_val)), 0, 65535)
-        return scaled.astype(np.uint16)
+        arr = scaled.astype(np.uint16)
+    if photometric == 0:
+        # MINISWHITE stores 0 as white and 65535 as black; invert luma only, not alpha.
+        if arr.ndim == 2:
+            arr = np.uint16(65535) - arr
+        else:
+            arr = arr.copy()
+            arr[..., 0] = np.uint16(65535) - arr[..., 0]
+    if 1 in extrasamples and arr.ndim == 3 and arr.shape[2] in (2, 4):
+        # Associated (premultiplied) alpha: unpremultiply so colour matches straight-alpha export.
+        alpha = arr[..., -1]
+        nonzero = alpha > 0
+        if nonzero.any():
+            arr = arr.copy()
+            inv_alpha = 65535.0 / alpha[nonzero].astype(np.float64)
+            for ch in range(arr.shape[2] - 1):
+                plane = arr[..., ch]
+                plane[nonzero] = np.clip(
+                    np.rint(plane[nonzero].astype(np.float64) * inv_alpha), 0, 65535
+                ).astype(np.uint16)
     return arr
 
 

@@ -495,3 +495,43 @@ def test_result_preview_without_transparency_stays_a_small_jpeg(tmp_path):
         data, preview = _decoded(result.jpeg_base64)
         assert data.startswith(b"\xff\xd8"), name
         assert preview.mode == "RGB"
+
+
+def test_result_preview_of_rotated_tiff_reports_oriented_dimensions(tmp_path):
+    import tifffile
+
+    raw = np.full((60, 40, 3), (200, 40, 40), dtype=np.uint8)
+    path = tmp_path / "rotated.tif"
+    tifffile.imwrite(path, raw, photometric="rgb", extratags=[(274, "H", 1, 6, False)])
+    result = render_result_preview({"image_path": str(path), "max_dimension": 256})
+    assert isinstance(result, PreviewReady)
+    assert (result.width, result.height) == (60, 40)
+    assert (result.preview_width, result.preview_height) == (60, 40)
+
+
+def test_result_preview_converts_cmyk_with_icc_profile(tmp_path):
+    from pathlib import Path
+
+    from PIL import ImageCms
+
+    cmyk_icc_path = Path("/System/Library/ColorSync/Profiles/Generic CMYK Profile.icc")
+    if not cmyk_icc_path.is_file():
+        pytest.skip("Generic CMYK Profile.icc not available")
+    cmyk_bytes = cmyk_icc_path.read_bytes()
+    srgb_prof = ImageCms.createProfile("sRGB")
+    cmyk_prof = ImageCms.ImageCmsProfile(io.BytesIO(cmyk_bytes))
+    # Build a rich CMYK colour whose ICC conversion differs strongly from naive Pillow RGB conversion.
+    cmyk_arr = np.full((32, 32, 4), (200, 180, 20, 40), dtype=np.uint8)
+    cmyk_img = Image.fromarray(cmyk_arr, "CMYK")
+    expected = np.asarray(
+        ImageCms.profileToProfile(cmyk_img, cmyk_prof, srgb_prof, outputMode="RGB"),
+        dtype=np.float32,
+    )
+    path = tmp_path / "cmyk_icc.jpg"
+    cmyk_img.save(path, format="JPEG", quality=98, icc_profile=cmyk_bytes)
+
+    result = render_result_preview({"image_path": str(path), "max_dimension": 64})
+    assert isinstance(result, PreviewReady)
+    _, preview = _decoded(result.jpeg_base64)
+    got = np.asarray(preview.convert("RGB"), dtype=np.float32)
+    assert np.abs(got - expected).mean() < 6.0
