@@ -48,6 +48,25 @@ test('a running row keeps its height and carries a line as wide as the row, fill
   await look(page, 'selected-running-first-other');
 });
 
+for (const scale of [100, 125] as const) {
+  test(`the running row progress line sits below the status text at ${scale}% scale`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1380, height: 860 });
+    await openApp(page, {
+      ...batch(2),
+      settings: { ...ready.settings, interface_scale: scale },
+    });
+    const running = rows(page).nth(1);
+    const state = running.locator('.queue-state');
+    const bar = running.getByRole('progressbar', { name: 'Progress of Alpine lake 2.jpg' });
+    await expect(state).toHaveText('Running · 38%');
+    const stateBox = (await state.boundingBox())!;
+    const barBox = (await bar.boundingBox())!;
+    expect(stateBox.y + stateBox.height).toBeLessThanOrEqual(barBox.y - 2);
+  });
+}
+
 test('the running row differs from a selected row', async ({ page }) => {
   await page.setViewportSize({ width: 1380, height: 860 });
   await openApp(page, batch(2));

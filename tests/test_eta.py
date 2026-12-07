@@ -613,3 +613,81 @@ def test_fixed_shape_edge_tiles_1600x1200_4x_estimate_tracks_true_remaining(tmp_
             f"tile {index + 1}/12 ({updates[index].percentage:.1f}%): "
             f"estimate {estimate:.1f}s vs true {true_remaining:.1f}s"
         )
+
+
+def test_save_estimate_is_included_at_40_percent_and_counts_down_during_save(monkeypatch):
+    """Output save time is included in remaining time during inference (at 40% and beyond)
+    and counts down during the save phase itself, varying by output format and bit depth."""
+    from localsr.worker.job_progress import estimate_save_seconds
+
+    monkeypatch.setattr("localsr.worker.job_progress.get_memory_snapshot", lambda _: {})
+
+    # Format/bit-depth ordering reflects measured encoder speeds on 31 MP output.
+    png8 = estimate_save_seconds(6400, 4800, "png", 8)
+    jpg8 = estimate_save_seconds(6400, 4800, "jpg", 8)
+    webp8 = estimate_save_seconds(6400, 4800, "webp", 8)
+    tif8 = estimate_save_seconds(6400, 4800, "tif", 8)
+    png16 = estimate_save_seconds(6400, 4800, "png", 16)
+    tif16 = estimate_save_seconds(6400, 4800, "tif", 16)
+    dng16 = estimate_save_seconds(6400, 4800, "dng", 16)
+    assert jpg8 > 0
+    assert png8 > tif8 > jpg8
+    assert webp8 > png8
+    assert png16 > tif16 > 0
+    assert dng16 > 0
+
+    now = [1000.0]
+    messages: list = []
+    pipeline = _pipeline(1)
+    progress = ImageJobProgress(
+        "job",
+        pipeline,
+        "cpu",
+        messages.append,
+        Mock(),
+        clock=lambda: now[0],
+    )
+    progress.configure_work(1600, 1200, 4, output_format="png", output_bit_depth=8)
+    progress.start(0, pipeline.stages[0])
+
+    # 12 uniform tiles at 0.5 s each -> 6.0 s total inference; at tile 5 (~42%), 3.5 s inference
+    # remains plus the ~2 s PNG save estimate.
+    tile = SimpleNamespace(out_x=0, out_y=0, out_w=1600, out_h=1600)
+    for n in range(1, 13):
+        progress.tile("started", tile, None, n - 1, 12, 6400, 4800, 512)
+        now[0] += 0.5
+        progress.tile("completed", tile, b"", n, 12, 6400, 4800, 512)
+        progress.update(n, 12, 512)
+
+    updates = [m for m in messages if type(m).__name__ == "ProgressUpdate"]
+    assert len(updates) == 12
+    at_40_pct = updates[4]  # 5 of 12 tiles (~41.7%)
+    inference_left_at_5 = 7 * 0.5
+    assert at_40_pct.estimated_remaining_seconds >= inference_left_at_5 + png8 * 0.9
+    assert at_40_pct.estimated_remaining_seconds <= inference_left_at_5 + png8 * 1.1 + 0.5
+
+    # After the last tile, the save estimate remains rather than dropping to 0.
+    assert updates[-1].percentage == 100.0
+    assert math.isclose(updates[-1].estimated_remaining_seconds, png8, rel_tol=1e-3)
+
+    # During the save itself, the ETA counts down the save estimate to 0.
+    save_detail = "Writing a 6,400 \N{MULTIPLICATION SIGN} 4,800 PNG (31 MP)."
+    progress.begin_save()
+    now[0] += 0.5
+    progress.save_progress(detail=save_detail)
+    now[0] += 1.0
+    progress.save_progress(detail=save_detail)
+    now[0] += png8 + 2.0
+    progress.save_progress(detail=save_detail)
+
+    save_updates = [m for m in messages if type(m).__name__ == "ProgressUpdate"][12:]
+    # Starting the save sends nothing: a quick save adds no update.
+    assert len(save_updates) == 3
+    assert all(u.percentage == 100.0 and u.detail == save_detail for u in save_updates)
+    assert math.isclose(
+        save_updates[0].estimated_remaining_seconds, max(0.0, png8 - 0.5), rel_tol=1e-3
+    )
+    assert math.isclose(
+        save_updates[1].estimated_remaining_seconds, max(0.0, png8 - 1.5), rel_tol=1e-3
+    )
+    assert save_updates[2].estimated_remaining_seconds == 0.0

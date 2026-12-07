@@ -4716,3 +4716,57 @@ describe('section clip with prior unfinished video result', () => {
     expect(view.container.querySelector('.original-chip')?.textContent).toBe('Original');
   });
 });
+
+describe('Unreadable media empty state and header', () => {
+  it('omits the video play badge and — × — size header for an unreadable picture', () => {
+    const view = render(PreviewPane, {
+      selectedMedia: {
+        id: 'bad-pic',
+        path: '/fixture/not_an_image.jpg',
+        name: 'not_an_image.jpg',
+        kind: 'image',
+        width: 0,
+        height: 0,
+        frame_count: 1,
+        fps: 0,
+        duration_seconds: 0,
+        preview_data_url: '',
+        probe_status: 'failed',
+        error: 'not_an_image.jpg is damaged or is not a picture format LocalSR can read.',
+        selected: true,
+      },
+      resultPreview: '',
+      completedVideoOutput: '',
+    });
+    expect(view.container.querySelector('.header-file')?.textContent).toContain('not_an_image.jpg');
+    expect(view.container.querySelector('.header-file')?.textContent).not.toContain('— × —');
+    expect(view.container.querySelector('.header-size')).toBeNull();
+    expect(view.container.querySelector('.preview-error svg')).not.toBeNull();
+    expect(view.container.querySelector('.preview-error .play')).toBeNull();
+  });
+
+  it('keeps the play badge for an unreadable video and omits — × —', () => {
+    const view = render(PreviewPane, {
+      selectedMedia: {
+        id: 'bad-vid',
+        path: '/fixture/bad.mp4',
+        name: 'bad.mp4',
+        kind: 'video',
+        width: 0,
+        height: 0,
+        frame_count: 0,
+        fps: 0,
+        duration_seconds: 0,
+        preview_data_url: '',
+        probe_status: 'failed',
+        error: 'bad.mp4 could not be opened.',
+        selected: true,
+      },
+      resultPreview: '',
+      completedVideoOutput: '',
+    });
+    expect(view.container.querySelector('.header-file')?.textContent).not.toContain('— × —');
+    expect(view.container.querySelector('.header-size')?.textContent).toBe('Video');
+    expect(view.container.querySelector('.preview-error .play')).not.toBeNull();
+  });
+});

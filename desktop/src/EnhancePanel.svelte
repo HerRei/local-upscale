@@ -17,7 +17,7 @@
   import { customModels } from './lib/customModels';
   import { DEREFLECT_FAMILY } from './lib/dereflect';
   import { FIX_ROW_LABELS } from './lib/steps';
-  import { shownFit } from './lib/fixRows';
+  import { paintedSteps, shownFit } from './lib/fixRows';
   import { chooseFixModel, mayBeUnstable } from './lib/fixStages';
   import { pickerOptions } from './lib/modelPicker';
   import {
@@ -77,7 +77,7 @@
     photoModelUnavailable,
   } from './lib/photoBundles';
   import { planMarks } from './lib/jobSteps';
-  import { planLine } from './lib/planLine';
+  import { planLine, unpaintedStepsNote } from './lib/planLine';
   import {
     BACKGROUND_STEP,
     backgroundModel,
@@ -521,6 +521,14 @@
             : label,
         )
       : planLine(plan, settings, selectedMedia);
+  $: unpaintedNote =
+    settings.task !== 'edit'
+      ? unpaintedStepsNote(
+          settings,
+          usingTemporalVideo,
+          selectedMedia?.kind === 'image' ? paintedSteps(selectedMedia) : [],
+        )
+      : '';
   $: activeJobMediaId = snapshot.runtime.active_job_id
     ? (snapshot.jobs.find((job) => job.id === snapshot.runtime.active_job_id)?.media_id ?? '')
     : '';
@@ -2193,6 +2201,8 @@
         </div>
       {/each}{#if hasNothingToRun}
         <p class="inline-warning" role="status">{nothingToRunReason}</p>
+      {:else if unpaintedNote}
+        <p class="inline-warning" role="status">{unpaintedNote}</p>
       {/if}{#if formatWarning}
         <p class="inline-warning" role="status">{formatWarning}</p>
       {/if}{#if usingTemporalVideo && temporalUnavailableReason}
