@@ -766,6 +766,21 @@ fn settings_that_were_not_measured_get_no_suggestion() {
 }
 
 #[test]
+fn a_remembered_checkpoint_file_is_the_main_model_only_while_it_is_picked() {
+    let harness = Harness::new();
+    harness.checked(noise("strong"));
+    harness.settings(|s| s.custom_model_path = "/models/own.pth".into());
+    assert_ne!(harness.plan().reason.code, "main_model");
+    harness.settings(|s| s.selected_model_id = "__custom__".into());
+    let plan = harness.plan();
+    assert_eq!(
+        (plan.state.as_str(), plan.reason.code.as_str()),
+        ("none", "main_model")
+    );
+    assert_eq!(plan.reason.args["model_id"], "custom");
+}
+
+#[test]
 fn several_photos_or_a_job_get_no_suggestion() {
     let harness = Harness::new();
     harness.checked(noise("strong"));

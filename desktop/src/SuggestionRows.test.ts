@@ -465,6 +465,43 @@ describe('Suggestions in YOUR PHOTO', () => {
       await waitFor(() => expect(start.check).toHaveBeenCalledExactlyOnceWith('a'));
     });
 
+    it('shows the new reason, not an endless check, when the switch leaves it not offered', async () => {
+      const user = userEvent.setup();
+      const onMakePhotoPreset = vi.fn();
+      const start = props(
+        plan({
+          check: 'not_offered',
+          reason: { code: 'main_model', args: { model_id: 'custom' } },
+        }),
+      );
+      const view = render(SuggestionRows, { ...start, card: true, onMakePhotoPreset });
+      (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
+        'a',
+      );
+      await user.click(await screen.findByRole('button', { name: 'Switch to Best & suggest' }));
+      expect(onMakePhotoPreset).toHaveBeenCalledOnce();
+      expect(screen.getByText(/Checking photo for issues/)).toBeTruthy();
+      // A wait can always be closed.
+      expect(screen.getByRole('button', { name: 'Close' })).toBeTruthy();
+
+      await view.rerender({
+        snapshot: {
+          ...start.snapshot,
+          runtime: {
+            ...start.snapshot.runtime,
+            autopilot: plan({
+              plan_id: 'p2',
+              check: 'not_offered',
+              reason: { code: 'size', args: { scale: 3 } },
+            }),
+          },
+        },
+      });
+      expect(await screen.findByText(/Size is 3×/)).toBeTruthy();
+      expect(screen.queryByText(/Checking photo for issues/)).toBeNull();
+      expect(start.check).not.toHaveBeenCalled();
+    });
+
     it('renders Looks clean when the check finds no issues', async () => {
       const start = props(
         plan({
