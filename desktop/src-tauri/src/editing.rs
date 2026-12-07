@@ -1002,6 +1002,7 @@ pub fn remove_bundle(paths: &AppPaths, model_id: &str) -> AppResult<bool> {
     remove_bundle_in(&paths.model_root, model_id)
 }
 
+#[cfg(test)]
 pub fn remove_bundle_in(model_root: &Path, model_id: &str) -> AppResult<bool> {
     let models = entries_in(model_root)?;
     let Some(model) = models.iter().find(|model| model.model_id == model_id) else {
