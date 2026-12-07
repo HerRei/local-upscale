@@ -1247,13 +1247,16 @@
       ? ''
       : sectionClipShown && sectionClip && !processing
         ? `${selectedMedia.id}:section:${sectionClip.jobId}`
-        : completedVideoOutput
-          ? isSequenceName(completedVideoOutput)
-            ? ''
-            : `${selectedMedia.id}:${completedVideoOutput}`
-          : processing || selectedMedia.probe_status !== 'ready'
-            ? ''
-            : `${selectedMedia.id}:source`;
+        : // A folder of frames is no file the player can open: its first frame stands in.
+          selectedMedia.image_sequence
+          ? ''
+          : completedVideoOutput
+            ? isSequenceName(completedVideoOutput)
+              ? ''
+              : `${selectedMedia.id}:${completedVideoOutput}`
+            : processing || selectedMedia.probe_status !== 'ready'
+              ? ''
+              : `${selectedMedia.id}:source`;
   $: if (desiredVideoComparisonKey !== videoComparisonKey) {
     void loadVideoComparison(desiredVideoComparisonKey);
   }

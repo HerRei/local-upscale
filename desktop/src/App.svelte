@@ -1891,12 +1891,12 @@
   $: videoResult = videoHistory?.results.find(
     (row) => row.job_id === videoChoice.showing && row.available,
   );
-  // A video result written as an image sequence is shown by its first frame.
+  // An image sequence, as the source or as a video's result, is shown by its first frame.
   $: sequenceNote =
     selectedMedia?.kind === 'video' &&
-    videoChoice.showing !== ORIGINAL &&
-    videoResult &&
-    isSequenceName(videoResult.output_name)
+    // While its frames are being worked on, the live frames show instead.
+    ((selectedMedia.image_sequence && !inflightMediaIds.has(selectedMedia.id)) ||
+      (videoChoice.showing !== ORIGINAL && videoResult && isSequenceName(videoResult.output_name)))
       ? 'An image sequence is shown by its first frame.'
       : '';
   $: resultActions = resultActionLabels(selectedOutputPath, fileManagerName(systemPlatform()));
@@ -6100,9 +6100,12 @@
         : patchPlan.length === 0 && !suggestionPick
           ? 'Tick a tool or choose a larger size first.'
           : '';
+  // A section is chosen in the player, and a folder of frames does not play (yet).
+  $: sectionSequence = Boolean(selectedMedia?.kind === 'video' && selectedMedia.image_sequence);
   $: sectionDisabled =
     otherJobBusy ||
     Boolean(previewMediaReason) ||
+    sectionSequence ||
     previewVideoWaiting ||
     !previewVideoReady ||
     hasNothingToRun;
@@ -6111,11 +6114,13 @@
       ? 'Available when the job finishes.'
       : previewMediaReason
         ? previewMediaReason
-        : !previewVideoReady
-          ? 'Available once video playback loads.'
-          : hasNothingToRun
-            ? 'Tick a fix or choose a larger size first.'
-            : '';
+        : sectionSequence
+          ? 'Not available for an image sequence.'
+          : !previewVideoReady
+            ? 'Available once video playback loads.'
+            : hasNothingToRun
+              ? 'Tick a fix or choose a larger size first.'
+              : '';
   $: footPreviewDisabled = anyPreviewOn
     ? false
     : bothPreviewsOffered

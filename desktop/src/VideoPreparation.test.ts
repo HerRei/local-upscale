@@ -254,3 +254,21 @@ it('does not request video comparison or show a missing-file error for an image 
     'An image sequence is shown by its first frame.',
   );
 });
+
+it.each(['', '/out/frames_x2.mp4'])(
+  'does not ask to play an image sequence source (finished output %j)',
+  async (output) => {
+    vi.mocked(api.prepareVideoComparison).mockRejectedValue(
+      new Error('the original or enhanced video is no longer available'),
+    );
+    const view = render(PreviewPane, {
+      selectedMedia: { ...video('s'), path: '/shots/frames', name: 'frames', image_sequence: true },
+      resultPreview: '',
+      completedVideoOutput: output,
+      videoResultId: output ? 'job-s' : '',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(api.prepareVideoComparison).not.toHaveBeenCalled();
+    expect(view.container.querySelector('.viewer-banner.error')).toBeNull();
+  },
+);
