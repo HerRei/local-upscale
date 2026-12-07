@@ -42,7 +42,7 @@ DEFAULT_TEMPORAL_WINDOW = 37
 DEFAULT_TEMPORAL_OVERLAP = 8
 MAX_TEMPORAL_WINDOW = 61
 
-# Memory model: budget = 0.85 * mps_recommended_working_set - host_buffers;
+# Memory model: budget = min(0.85 * mps_recommended_working_set, free now - 2 GiB) - host_buffers;
 # max_tile_area = (effective_budget - FIXED_MEMORY_BYTES) / scaled_per_pixel.
 # Fitted from two bfloat16 measurements on Apple M1 Pro (16 GB, 37-frame window / n_pad = 41,
 # mx.get_peak_memory) after freeing lq_np and tile_frames upon conversion:
@@ -51,6 +51,13 @@ MAX_TEMPORAL_WINDOW = 61
 MPS_CALIBRATED_PAD_FRAMES = 41
 FIXED_MEMORY_BYTES = 5_470_412_928
 PER_PIXEL_MEMORY_BYTES = 13_942.7
+# The fit above is measured up to 393,216 px. Larger single tiles were planned from it on big
+# Macs (1408x1024 on 64 GB) and a 480p -> 960p DVD pushed the worker to about 50 GB and the
+# GPU into a reset (issue #216), so an MPS tile stays within twice the measured size until
+# larger tiles are measured.
+MPS_MAX_TILE_AREA = 2 * 393_216
+# Left to macOS and other apps when the budget follows the memory that is free right now.
+MPS_SYSTEM_RESERVE_BYTES = 2 * 1024**3
 
 # CUDA / ROCm PyTorch bfloat16 memory model (gather attention, the packaged path): host buffers
 # (lq_padded, canvas) live in system RAM, so only VRAM scales with n_pad.
@@ -135,6 +142,32 @@ def mps_recommended_working_set_bytes() -> int:
     total_ram, available_ram = _system_memory()
     recommended, _free = _mps_memory(total_ram, available_ram)
     return int(recommended)
+
+
+def mps_available_bytes() -> int:
+    """Memory FlashVSR can use on a Mac now: what macOS can hand out at once (free, inactive,
+    speculative and purgeable pages) plus what MLX already holds for it (weights, caches)."""
+    _total_ram, available_ram = _system_memory()
+    held = 0
+    try:
+        import mlx.core as mx
+
+        active = getattr(mx, "get_active_memory", None) or getattr(
+            getattr(mx, "metal", None), "get_active_memory", None
+        )
+        if active is not None:
+            held = int(active())
+    except Exception:  # noqa: BLE001 - no MLX means nothing is held
+        held = 0
+    return int(available_ram) + held
+
+
+def mps_budget_bytes() -> int:
+    """The MPS planning budget: a share of the GPU working set, but never more than the memory
+    free right now less a reserve for the system, so other apps keep room (issue #216)."""
+    ceiling = int(mps_recommended_working_set_bytes() * BUDGET_FRACTION)
+    free_now = mps_available_bytes() - MPS_SYSTEM_RESERVE_BYTES
+    return max(0, min(ceiling, free_now))
 
 
 def rocm_free_memory_bytes(device: str = "cuda") -> int:
@@ -291,6 +324,7 @@ def _plan_tile_dims(
     unified_memory: bool,
     budget_bytes: int,
     max_tile_side: int,
+    max_tile_area: int | None = None,
 ) -> tuple[tuple[int, int, int, int, int] | None, str]:
     pad_w = ceil_multiple(out_width, SPATIAL_MULTIPLE)
     pad_h = ceil_multiple(out_height, SPATIAL_MULTIPLE)
@@ -308,6 +342,8 @@ def _plan_tile_dims(
         else 0
     )
     single_max_area = int((budget_bytes - single_host - fixed_bytes) / scaled_per_pixel)
+    if max_tile_area is not None:
+        single_max_area = min(single_max_area, max_tile_area)
     if pad_w <= max_tile_side and pad_h <= max_tile_side and pad_w * pad_h <= single_max_area:
         return (pad_w, pad_h, pad_w, pad_h, single_max_area), ""
 
@@ -320,6 +356,8 @@ def _plan_tile_dims(
     max_area = int(
         (budget_bytes - canvas_host - fixed_bytes) / (scaled_per_pixel + tile_host_per_pixel)
     )
+    if max_tile_area is not None:
+        max_area = min(max_area, max_tile_area)
     if max_area < MIN_TILE_SIDE * MIN_TILE_SIDE:
         return None, "the memory budget leaves less than a 512x512 output tile"
     dims = _choose_tile_dimensions(pad_w, pad_h, max_area, max_tile_side)
@@ -345,6 +383,7 @@ def _max_fitting_resolution(
     unified_memory: bool,
     budget_bytes: int,
     max_tile_side: int,
+    max_tile_area: int | None = None,
 ) -> int | None:
     shorter = min(out_width, out_height)
     max_even = ((shorter - 1) // 2) * 2
@@ -362,6 +401,7 @@ def _max_fitting_resolution(
             unified_memory=unified_memory,
             budget_bytes=budget_bytes,
             max_tile_side=max_tile_side,
+            max_tile_area=max_tile_area,
         )
         return planned is not None
 
@@ -402,13 +442,11 @@ def plan_tiles(
     pad_h = ceil_multiple(out_height, SPATIAL_MULTIPLE)
 
     if budget_bytes is None:
-        raw_budget = (
-            rocm_free_memory_bytes(device)
-            if backend in ("rocm", "cuda")
-            else mps_recommended_working_set_bytes()
-        )
-        fraction = DISCRETE_BUDGET_FRACTION if backend in ("rocm", "cuda") else BUDGET_FRACTION
-        budget_bytes = int(raw_budget * fraction)
+        if backend in ("rocm", "cuda"):
+            budget_bytes = int(rocm_free_memory_bytes(device) * DISCRETE_BUDGET_FRACTION)
+        else:
+            budget_bytes = mps_budget_bytes()
+    max_tile_area = MPS_MAX_TILE_AREA if backend == "mps" else None
 
     if tile_size_override is not None:
         tw, th = tile_size_override
@@ -439,6 +477,7 @@ def plan_tiles(
             unified_memory=unified_memory,
             budget_bytes=budget_bytes,
             max_tile_side=max_tile_side,
+            max_tile_area=max_tile_area,
         )
         if planned is None:
             max_res = _max_fitting_resolution(
@@ -450,6 +489,7 @@ def plan_tiles(
                 unified_memory=unified_memory,
                 budget_bytes=budget_bytes,
                 max_tile_side=max_tile_side,
+                max_tile_area=max_tile_area,
             )
             raise RuntimeError(_low_memory_message(backend, detail, max_resolution=max_res))
         pad_w, pad_h, tw, th, max_area = planned

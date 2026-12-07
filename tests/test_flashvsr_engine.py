@@ -387,6 +387,8 @@ def test_plan_tiles_accounts_for_window_length_and_unified_host_buffers(monkeypa
         "mps_recommended_working_set_bytes",
         lambda: 12_713_115_648,
     )
+    # Plenty free, so the working-set share decides.
+    monkeypatch.setattr(flashvsr_engine, "mps_available_bytes", lambda: 64 * 1024**3)
     for out_w, out_h in ((3840, 2160), (5760, 7680)):
         plan = plan_tiles(out_w, out_h, n_frames=37)
         assert plan.tile_width >= flashvsr_engine.MIN_TILE_SIDE
@@ -418,6 +420,54 @@ def test_plan_tiles_accounts_for_window_length_and_unified_host_buffers(monkeypa
     plan_61 = plan_tiles(3840, 2160, n_frames=61, budget_bytes=20_000_000_000)
     assert plan_61.max_tile_area < plan_37.max_tile_area
     assert plan_61.tile_width * plan_61.tile_height <= plan_61.max_tile_area
+
+
+def test_a_dvd_on_a_64_gb_mac_plans_tiles_within_the_measured_size(monkeypatch):
+    # Issue #216: an M1 Max with 64 GB (recommended working set 55,662,788,608 B) upscaling a
+    # 720x480 DVD to 960 lines planned one 1408x1024 tile, far past the measured fit, and the
+    # worker grew to about 50 GB until the GPU reset.
+    monkeypatch.setattr(
+        flashvsr_engine, "mps_recommended_working_set_bytes", lambda: 55_662_788_608
+    )
+    monkeypatch.setattr(flashvsr_engine, "mps_available_bytes", lambda: 60 * 1024**3)
+    out_w, out_h = flashvsr_engine.output_size(720, 480, 960)
+    plan = plan_tiles(out_w, out_h, n_frames=37)
+    assert plan.tile_width * plan.tile_height <= flashvsr_engine.MPS_MAX_TILE_AREA
+    assert plan.max_tile_area <= flashvsr_engine.MPS_MAX_TILE_AREA
+    weight_canvas = np.zeros((plan.padded_height, plan.padded_width), dtype=np.float32)
+    for tile in plan.tiles:
+        weight_canvas[tile.y : tile.y + tile.height, tile.x : tile.x + tile.width] += tile.weights
+    assert np.allclose(weight_canvas, 1.0, atol=1e-6)
+    # The predicted peak of one tile stays far below the 47 GB the old budget allowed.
+    peak = (
+        flashvsr_engine.FIXED_MEMORY_BYTES
+        + plan.tile_width * plan.tile_height * flashvsr_engine.PER_PIXEL_MEMORY_BYTES
+    )
+    assert peak < 17 * 1024**3
+
+
+def test_the_mac_budget_follows_the_memory_free_now(monkeypatch):
+    monkeypatch.setattr(
+        flashvsr_engine, "mps_recommended_working_set_bytes", lambda: 55_662_788_608
+    )
+    monkeypatch.setattr(flashvsr_engine, "mps_available_bytes", lambda: 12 * 1024**3)
+    budget = flashvsr_engine.mps_budget_bytes()
+    assert budget == 12 * 1024**3 - flashvsr_engine.MPS_SYSTEM_RESERVE_BYTES
+    assert plan_tiles(1440, 960, n_frames=37).budget_bytes == budget
+    # With almost nothing free the job is refused up front with a plain message.
+    monkeypatch.setattr(flashvsr_engine, "mps_available_bytes", lambda: 3 * 1024**3)
+    with pytest.raises(RuntimeError, match="Close other applications"):
+        plan_tiles(1440, 960, n_frames=37)
+    # Plenty free: the usual share of the working set is the ceiling.
+    monkeypatch.setattr(flashvsr_engine, "mps_available_bytes", lambda: 200 * 1024**3)
+    assert flashvsr_engine.mps_budget_bytes() == int(
+        55_662_788_608 * flashvsr_engine.BUDGET_FRACTION
+    )
+
+
+def test_the_tile_cap_is_for_macs_only():
+    plan = plan_tiles(1440, 960, n_frames=37, backend="rocm", budget_bytes=40_000_000_000)
+    assert plan.tile_width * plan.tile_height > flashvsr_engine.MPS_MAX_TILE_AREA
 
 
 def test_engine_rejects_non_mps_and_release_clears_pipeline():
