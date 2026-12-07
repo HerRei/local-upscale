@@ -1825,6 +1825,40 @@ Function un.DeleteRelativeInRoot
   Pop $2
 FunctionEnd
 
+!ifmacrodef LOCALSR_PREVIOUS_ENGINE_ENTRIES
+; Remove one file or folder that an earlier release placed in the engine folder and this
+; release does not ship (an update writes the new engine over the old one and leaves it),
+; relative to the pinned $UninstallRootHandle, never through a junction or symbolic link.
+; A folder that still holds files keeps them: no installer placed those. An entry that cannot
+; be removed safely stays; it is not part of this release, so it never fails the uninstall.
+; Stack: (top) is_folder ("0"|"1"), rel_path.
+Function un.DeletePreviousEngineEntry
+  Exch $1
+  Exch
+  Exch $0
+  Push $2
+  Push $UninstallRootHandle
+  Push $0
+  Push $1
+  Push "0"
+  Call un.DeleteRelativeInRoot
+  Pop $2
+  ${If} $2 != "1"
+    DetailPrint "Kept $INSTDIR\$0, left by an earlier version: it could not be removed safely."
+  ${EndIf}
+  Pop $2
+  Pop $0
+  Pop $1
+FunctionEnd
+
+; Every such entry, files first and then their folders deepest first. The build writes the
+; list into the installer hooks (scripts/build_tauri_preview.py) from
+; packaging/windows/previous-engine-files.txt, so a file no release placed is never named.
+Function un.RemovePreviousEngineEntries
+  !insertmacro LOCALSR_PREVIOUS_ENGINE_ENTRIES
+FunctionEnd
+!endif
+
 Function ApplyCurrentUserMode
   StrCpy $InstallMode "CurrentUser"
   SetShellVarContext current
@@ -3487,6 +3521,12 @@ Section Uninstall
       ${EndIf}
     {{/each}}
 
+    ; What earlier releases placed in the engine folder and this one does not ship (an
+    ; update leaves it), through the same pinned handle, before the folders below.
+    !ifmacrodef LOCALSR_PREVIOUS_ENGINE_ENTRIES
+      Call un.RemovePreviousEngineEntries
+    !endif
+
     {{#each resources_ancestors}}
       StrCpy $R1 "{{this}}"
       ${If} $R1 != ""
@@ -3662,9 +3702,40 @@ Section Uninstall
       ${EndIf}
     {{/each}}
 
+    ; What earlier releases placed in the engine folder and this one does not ship (an
+    ; update leaves it). Each entry goes relative to a pinned handle of $INSTDIR, never
+    ; through a junction or symbolic link; if $INSTDIR is not a plain folder, they stay.
+    !ifmacrodef LOCALSR_PREVIOUS_ENGINE_ENTRIES
+      StrCpy $1 $INSTDIR
+      System::Call 'kernel32::CreateFileW(w r1, i 0x00100081, i 3, p 0, i 3, i 0x02200000, p 0) p .r0'
+      ${If} $0 <> -1
+      ${AndIf} $0 <> 0
+        System::Call '*(i 0, i 0) p .r1'
+        System::Call 'kernel32::GetFileInformationByHandleEx(p r0, i 9, p r1, i 8) i .r2'
+        StrCpy $3 0
+        ${If} $2 <> 0
+          System::Call '*$1(i .r3)'
+        ${EndIf}
+        System::Free $1
+        IntOp $3 $3 & 0x0410
+        ${If} $2 <> 0
+        ${AndIf} $3 = 0x0010
+          StrCpy $UninstallRootHandle $0
+          Call un.RemovePreviousEngineEntries
+          StrCpy $UninstallRootHandle 0
+        ${Else}
+          DetailPrint "Kept what earlier versions left in $INSTDIR\engine: $INSTDIR is not a plain folder."
+        ${EndIf}
+        System::Call 'kernel32::CloseHandle(p r0)'
+      ${EndIf}
+    !endif
+
+    ; A folder that still holds files no installer placed (the user's) stays, as in the
+    ; "Everyone" branch above; only an empty folder that cannot be removed fails.
     {{#each resources_ancestors}}
       RMDir "$INSTDIR\\{{this}}"
-      ${If} ${FileExists} "$INSTDIR\\{{this}}\*.*"
+      ${DirState} "$INSTDIR\\{{this}}" $R0
+      ${If} $R0 = 0
         StrCpy $UninstallCleanupFailed 1
       ${EndIf}
     {{/each}}
