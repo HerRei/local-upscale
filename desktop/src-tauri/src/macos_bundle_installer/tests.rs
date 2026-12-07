@@ -1,10 +1,14 @@
 use super::*;
+use crate::engine_chunks::PackUrl;
+// The chunked install tests run on Unix only.
+#[cfg(unix)]
 use crate::engine_chunks::{
-    ChunkingParams, PackUrl, DEFAULT_AVG_CHUNK, DEFAULT_MAX_CHUNK, DEFAULT_MIN_CHUNK,
+    ChunkingParams, DEFAULT_AVG_CHUNK, DEFAULT_MAX_CHUNK, DEFAULT_MIN_CHUNK,
     DEFAULT_PACK_TARGET_BYTES,
 };
 use crate::engine_files::EngineFileList;
 use crate::updates::DownloadFile;
+#[cfg(unix)]
 use std::sync::atomic::AtomicU64;
 use tempfile::TempDir;
 
@@ -195,6 +199,7 @@ fn create_sample_app_bundle(
     (app, archive, engine_files)
 }
 
+#[cfg(unix)]
 fn sample_meta(version: &str) -> AppBundleBuildMeta {
     AppBundleBuildMeta {
         version: version.to_owned(),
@@ -209,6 +214,7 @@ fn sample_meta(version: &str) -> AppBundleBuildMeta {
     }
 }
 
+#[cfg(unix)]
 fn sample_contract(archive_path: &Path, unpacked_size: u64) -> ReleaseContract {
     let (size, sha256) = engine_payload::sha256_file(archive_path).unwrap();
     ReleaseContract {

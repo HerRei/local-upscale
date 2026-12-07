@@ -1105,6 +1105,7 @@ mod tests {
             data: folder.path().join(DATA_FOLDER),
             read_only: None,
         };
+        #[cfg(not(windows))]
         let desktop = folder.path().join("Desktop");
 
         for win_path in [r"D:\Results", r"D:\", r"D:/Results", r"\\nas\share\Results"] {
