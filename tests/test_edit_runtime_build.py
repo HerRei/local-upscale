@@ -83,15 +83,19 @@ def test_the_source_patch_is_the_reviewed_one():
     assert build.patched_files(patch) == {
         "examples/common/common.cpp",
         "examples/common/common.h",
-        "include/stable-diffusion.h",
-        "src/model_manager.cpp",
-        "src/model_manager.h",
-        "src/pipeline/diffusion_engine.cpp",
-        "src/pipeline/diffusion_engine.h",
-        "src/pipeline/image.cpp",
-        "src/pipeline/request.cpp",
-        "src/pipeline/request.h",
-        "src/stable-diffusion.cpp",
+        "examples/common/options.h",
+        "src/api/generation_image.cpp",
+        "src/api/generation_program.cpp",
+        "src/api/options.cpp",
+        "src/api/templates/image.dgl",
+        "src/api/templates/image_edit.dgl",
+        "src/api/templates/image_inpaint.dgl",
+        "src/config.cpp",
+        "src/config.h",
+        "src/dgl/bindings/arguments.cpp",
+        "src/dgl/bindings/registration.cpp",
+        "src/dgl/ops/sampling.cpp",
+        "src/dgl/ops/sampling.h",
     }
     # It adds the two options and changes nothing without them.
     text = patch.decode("utf-8")

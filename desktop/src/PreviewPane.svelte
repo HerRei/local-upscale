@@ -62,7 +62,9 @@
   import type { PaneUnfinished } from './lib/unfinished';
   import type { ComparisonSide } from './lib/results';
   import {
+    clipUnderCrop,
     cropStyle,
+    regionHasAlpha,
     previewRegionsFor,
     sameRegion,
     type PreviewRegions,
@@ -418,12 +420,13 @@
           : comparison.imagePercent;
   // Where a result is drawn, the layers under it are not: a cut-out (a picture with
   // transparency) shows the viewer's background there, not the picture below it.
-  $: sourceClip =
+  $: sourceRight =
     showingSide?.src && resultClip < 100
       ? referenceSide?.src && !(holdingOriginal && !painting)
-        ? 'clip-path: inset(0 100% 0 0)'
-        : `clip-path: inset(0 ${100 - resultClip}% 0 0)`
-      : '';
+        ? 0
+        : resultClip
+      : 100;
+  $: sourceClip = sourceRight < 100 ? `clip-path: inset(0 ${100 - sourceRight}% 0 0)` : '';
   $: splitActive = canCompare && !videoComparison;
   $: canRequestRegions = Boolean(
     selectedMedia?.kind === 'image' &&
@@ -494,6 +497,22 @@
     showingRegion && sameRegion(showingRegion.bounds, desiredRegions.showing)
       ? showingRegion
       : null;
+  $: originalCropShown = Boolean(
+    currentOriginalRegion && !liveTilesShown && (!singleFrame || holdingOriginal),
+  );
+  // Not drawn under its own crop, or a cut-out's crop shows it twice. A contained
+  // Original (in a result's framing) does not fill the stage, so it keeps its clip.
+  $: sourceImageClip = clipUnderCrop(
+    sourceClip,
+    { left: 0, right: sourceRight },
+    originalCropShown && currentOriginalRegion && selectedMedia && !singleFrame
+      ? {
+          bounds: currentOriginalRegion.bounds,
+          image: { width: selectedMedia.width, height: selectedMedia.height },
+          alpha: regionHasAlpha(currentOriginalRegion),
+        }
+      : null,
+  );
   $: currentReferenceRegion =
     referenceRegion && sameRegion(referenceRegion.bounds, desiredRegions.against)
       ? referenceRegion
@@ -2643,7 +2662,7 @@
             class:waiting-frame={waitingForVideoFrame}
             class:contained={Boolean(singleFrame)}
             class:covered={Boolean(singleFrame) && !holdingOriginal}
-            style={sourceClip}
+            style={sourceImageClip}
             src={displayedSourcePreview}
             alt={processing && videoSourcePreview
               ? `Source frame ${videoSourceFrame + 1} of ${selectedMedia.name}`
@@ -2685,7 +2704,7 @@
               }}
             ></video>
           {/if}
-          {#if currentOriginalRegion && !liveTilesShown && (!singleFrame || holdingOriginal)}
+          {#if originalCropShown && currentOriginalRegion}
             <!-- Clipped like the Original: a cut-out's transparent parts show the background. -->
             <div class="region-overlay" style={sourceClip}>
               <img

@@ -5,7 +5,9 @@
    */
   import { onDestroy, onMount, tick } from 'svelte';
   import {
+    clipUnderCrop,
     cropStyle as formatCropStyle,
+    regionHasAlpha,
     sameRegion,
     visibleRegion,
     type Region,
@@ -828,6 +830,27 @@
     return !!item.region && sameRegion(item.region.bounds, desired[index]);
   }
 
+  /** The item's clip with a hole under its own crop, so a cut-out's crop does not show it twice. */
+  function clipAroundCrop(
+    item: CompareItem,
+    index: number,
+    desired: (Region | null)[],
+    clip: string,
+    band: { left: number; right: number },
+  ): string {
+    return clipUnderCrop(
+      clip,
+      band,
+      currentCrop(item, index, desired) && item.region
+        ? {
+            bounds: item.region.bounds,
+            image: { width: item.width, height: item.height },
+            alpha: regionHasAlpha(item.region),
+          }
+        : null,
+    );
+  }
+
   onDestroy(() => {
     destroyed = true;
     clearTimeout(detailsTimer);
@@ -1332,7 +1355,10 @@
             <!-- Item 1 ends at the divider, its crop too: a cut-out on the right shows the background. -->
             <img
               class="source-image"
-              style={firstClip}
+              style={clipAroundCrop(items[0], 0, desiredRegions, firstClip, {
+                left: 0,
+                right: geometry.imagePercent,
+              })}
               src={items[0].preview_data_url}
               alt={`1: ${items[0].label}`}
               decoding="async"
@@ -1352,7 +1378,13 @@
             {/if}
             <img
               class="result-image"
-              style={`clip-path: inset(0 0 0 ${geometry.imagePercent}%)`}
+              style={clipAroundCrop(
+                items[1],
+                1,
+                desiredRegions,
+                `clip-path: inset(0 0 0 ${geometry.imagePercent}%)`,
+                { left: geometry.imagePercent, right: 100 },
+              )}
               src={items[1].preview_data_url}
               alt={`2: ${items[1].label}`}
               decoding="async"
@@ -1458,6 +1490,10 @@
                     ></canvas>
                   {:else}
                     <img
+                      style={clipAroundCrop(item, index, desiredRegions, '', {
+                        left: 0,
+                        right: 100,
+                      }) || undefined}
                       src={item.preview_data_url}
                       alt={`${index + 1}: ${item.label}`}
                       decoding="async"

@@ -3149,6 +3149,7 @@ DEFERRED_IMPORTS = (
     "localsr.worker.model_speeds",
     "localsr.worker.patch_preview",
     "localsr.worker.text_find",
+    "numpy",
     "torch",
 )
 

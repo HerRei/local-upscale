@@ -84,6 +84,10 @@ pub struct Region {
 pub struct RegionResult {
     pub bounds: Region,
     pub data_url: String,
+    /// The crop has an alpha channel: the viewer then leaves out the picture under it, or a
+    /// half-transparent area would show twice.
+    #[serde(default)]
+    pub has_alpha: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -438,6 +442,7 @@ fn apply_region_answer(
                         *result = Some(RegionResult {
                             bounds,
                             data_url: url,
+                            has_alpha: crate::preview_cache::png_base64_has_alpha(encoded),
                         });
                     }
                 }
@@ -1491,9 +1496,11 @@ mod tests {
         assert!(pair.against.region.is_none());
 
         // Valid answers populate all three sides with file-backed PNG preview URLs.
+        // The showing crop starts like an RGBA PNG (colour type 6 in its IHDR).
+        let rgba_head = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x02\x00\x00\x00\x02\x08\x06\x00\x00\x00\x72";
         let expected_bytes = [
             b"\x89PNG-orig".as_slice(),
-            b"\x89PNG-show",
+            rgba_head.as_slice(),
             b"\x89PNG-against",
         ];
         for (idx, bytes) in expected_bytes.iter().enumerate() {
@@ -1520,6 +1527,10 @@ mod tests {
             let saved = crate::preview_cache::confined_preview_path(&preview_root, url).unwrap();
             assert_eq!(std::fs::read(saved).unwrap(), bytes);
         }
+        // The viewer cannot read a file URL's header: the answer says which crop has alpha.
+        assert!(!original.region.as_ref().unwrap().has_alpha);
+        assert!(pair.showing.region.as_ref().unwrap().has_alpha);
+        assert!(!pair.against.region.as_ref().unwrap().has_alpha);
 
         // Coalescing: a newer plan drops prior answers and falls back cleanly on failure.
         let newer = plan_pair_regions(

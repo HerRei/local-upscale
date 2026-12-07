@@ -227,7 +227,7 @@ describe('DNG in the Format list', () => {
     renderSheet({ task: 'upscale', output_format: 'png' }, dngEngine, { rawQueued: true });
     const tip = document.getElementById('help-format')?.textContent ?? '';
     expect(tip).toContain(
-      'DNG is for camera RAW photos: the result is a Linear DNG that Lightroom, Capture One or darktable keep editing as a RAW file. It is always 16-bit. A photo that is not a RAW is saved as a 16-bit TIFF instead.',
+      'DNG writes a 16-bit Linear DNG from camera RAW photos for Lightroom, Capture One, or darktable, and non-RAW files save as 16-bit TIFF.',
     );
     cleanup();
     renderSheet({ task: 'upscale', output_format: 'png' }, base);
@@ -429,7 +429,7 @@ describe('Image sequence and ProRes 422 HQ output', () => {
   it('the Container tip describes the sequence only where it is listed', () => {
     renderSheet(video(), base, { features: FEATURES });
     expect(document.getElementById('help-container')?.textContent).toContain(
-      ' Image sequence writes one 16-bit picture per frame into a folder, with the sound beside it as WAV, for editing programs.',
+      ' Image sequence writes one 16-bit frame per file into a folder, with WAV audio beside it.',
     );
     cleanup();
     renderSheet(video(), base, { features: [] });
@@ -535,7 +535,7 @@ describe('SDR to HDR in Colour output', () => {
     expect(colour()!.value).toBe('sdr');
     expect(screen.queryByLabelText('HDR strength')).toBeNull();
     expect(document.getElementById('help-colour-output')?.textContent).toBe(
-      'SDR writes the video as it is. HDR10 and HLG stretch the highlights for an HDR screen: shadows, mid-tones and skin keep their brightness. HDR strength sets how bright white becomes, from about 330 to 1000 nits. The video is written in 10-bit.',
+      'SDR keeps the brightness range as it is. HDR10 and HLG lift highlights for HDR screens in 10-bit, and shadows, mid-tones, and skin keep their brightness.',
     );
   });
 
@@ -610,7 +610,7 @@ describe('SDR to HDR in Colour output', () => {
     expect(slider.step).toBe('5');
     expect(slider.value).toBe('50');
     expect(document.getElementById('help-hdr-strength')?.textContent).toBe(
-      'How bright full white becomes on an HDR screen: 0 is about 330 nits, 100 is 1000.',
+      'Sets how bright full white gets on an HDR screen, from about 330 nits at 0 to 1000 nits at 100.',
     );
     await fireEvent.input(slider, { target: { value: '80' } });
     expect(update).not.toHaveBeenCalled();
@@ -738,7 +738,7 @@ describe('Bit depth row', () => {
     ).toBeTruthy();
     expect(row()!.compareDocumentPosition(crf) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(document.getElementById('help-bit-depth')?.textContent).toBe(
-      '10-bit keeps smoother gradients in skies and shadows and is what an editing program expects from an intermediate. The video is worked on in full precision, which takes more memory and time. It needs AV1, VP9, FFV1 or HEVC. De-flicker, added frames and Colour work on 8-bit pictures and are off with it.',
+      '10-bit keeps smoother gradients in skies and shadows for editing, and runs in full precision so it needs more time and memory. Needs AV1, VP9, FFV1, or HEVC. De-flicker, added frames, and Colour work in 8-bit and turn off.',
     );
   });
 

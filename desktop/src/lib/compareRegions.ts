@@ -12,6 +12,8 @@ export interface Region {
 export interface RegionResult {
   bounds: Region;
   data_url: string;
+  /** The crop has an alpha channel (the host reads it from the PNG it saved). */
+  has_alpha?: boolean;
 }
 
 export interface PreviewRegions {
@@ -113,4 +115,69 @@ export function previewRegionsFor(input: {
     showing: wantShowing && input.showing ? visibleRegion({ ...common, ...input.showing }) : null,
     against: wantAgainst && input.against ? visibleRegion({ ...common, ...input.against }) : null,
   };
+}
+
+/**
+ * Whether a crop data URL holds transparency. The engine sends every crop as a PNG in RGB
+ * or RGBA, so the colour type in the IHDR header tells (4 grey + alpha, 6 RGB + alpha).
+ */
+export function cropHasAlpha(dataUrl: string | undefined): boolean {
+  const prefix = 'data:image/png;base64,';
+  if (!dataUrl?.startsWith(prefix)) return false;
+  try {
+    // 36 base64 characters are the first 27 bytes: signature, IHDR length and type,
+    // width, height, bit depth and colour type (byte 25).
+    const header = atob(dataUrl.slice(prefix.length, prefix.length + 36));
+    if (header.slice(12, 16) !== 'IHDR') return false;
+    const colourType = header.charCodeAt(25);
+    return colourType === 4 || colourType === 6;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The clip of a picture drawn between `left` and `right` (percent of its width), with
+ * a hole where its own sharper crop lies over it. A crop with transparency would show
+ * the picture through its transparent parts a second time: a half-transparent area
+ * looks three-quarters opaque inside the crop. Opaque crops need no hole and keep
+ * `clip`, so no seam appears at their edges.
+ */
+export function clipUnderCrop(
+  clip: string,
+  band: { left: number; right: number },
+  crop: { bounds: Region; image: Size; alpha: boolean } | null,
+): string {
+  if (!crop?.alpha || !crop.image.width || !crop.image.height) return clip;
+  const { bounds, image } = crop;
+  const x1 = Math.max(band.left, (100 * bounds.x) / image.width);
+  const x2 = Math.min(band.right, (100 * (bounds.x + bounds.width)) / image.width);
+  const y1 = Math.max(0, (100 * bounds.y) / image.height);
+  const y2 = Math.min(100, (100 * (bounds.y + bounds.height)) / image.height);
+  if (x2 <= x1 || y2 <= y1) return clip;
+  const point = (x: number, y: number) => `${x}% ${y}%`;
+  // One path: the band, then the hole; evenodd leaves the hole out.
+  const path = [
+    point(band.left, 0),
+    point(band.right, 0),
+    point(band.right, 100),
+    point(band.left, 100),
+    point(band.left, 0),
+    point(x1, y1),
+    point(x2, y1),
+    point(x2, y2),
+    point(x1, y2),
+    point(x1, y1),
+  ];
+  return `clip-path: polygon(evenodd, ${path.join(', ')})`;
+}
+
+/**
+ * Whether a crop has transparency. The app's crops are files, whose header the viewer
+ * cannot read, so the host says; a data URL (the browser preview) is read directly.
+ */
+export function regionHasAlpha(
+  region: Pick<RegionResult, 'data_url' | 'has_alpha'> | null | undefined,
+): boolean {
+  return Boolean(region && (region.has_alpha || cropHasAlpha(region.data_url)));
 }

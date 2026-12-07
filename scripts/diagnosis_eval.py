@@ -54,6 +54,7 @@ import subprocess
 import sys
 import time
 import zlib
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -189,9 +190,79 @@ def sha256_of(path: str | Path) -> str:
     return digest.hexdigest()
 
 
+def _signals_record(signals: diagnosis._SceneSignals | None) -> dict[str, Any] | None:
+    if signals is None:
+        return None
+    return {
+        "is_video": signals.is_video,
+        "width": signals.width,
+        "height": signals.height,
+        "blur": asdict(signals.blur),
+        "halos": asdict(signals.halos),
+        "upscale": asdict(signals.upscale),
+        "content": asdict(signals.content),
+        "face_count": signals.face_count,
+        "min_face_px": signals.min_face_px,
+        "max_face_px": signals.max_face_px,
+        "face_detector_ran": signals.face_detector_ran,
+        "lowlight": asdict(signals.lowlight) if signals.lowlight is not None else None,
+        "text": asdict(signals.text) if signals.text is not None else None,
+        "scan": signals.scan,
+        "flicker": (
+            [asdict(signals.flicker[0]), int(signals.flicker[1])]
+            if signals.flicker is not None
+            else None
+        ),
+        "shake": signals.shake,
+    }
+
+
+def _signals_of(raw: dict[str, Any] | None) -> diagnosis._SceneSignals | None:
+    if raw is None:
+        return None
+    flicker_raw = raw.get("flicker")
+    flicker = (
+        (measures.FlickerReading(**flicker_raw[0]), int(flicker_raw[1]))
+        if flicker_raw is not None
+        else None
+    )
+    return diagnosis._SceneSignals(
+        is_video=bool(raw["is_video"]),
+        width=int(raw["width"]),
+        height=int(raw["height"]),
+        blur=measures.BlurReading(**raw["blur"]),
+        halos=measures.HaloReading(**raw["halos"]),
+        upscale=measures.UpscaleReading(**raw["upscale"]),
+        content=measures.ContentReading(**raw["content"]),
+        face_count=int(raw["face_count"]),
+        min_face_px=int(raw["min_face_px"]),
+        max_face_px=int(raw["max_face_px"]),
+        face_detector_ran=bool(raw["face_detector_ran"]),
+        lowlight=measures.LowlightReading(**raw["lowlight"])
+        if raw.get("lowlight") is not None
+        else None,
+        text=measures.TextReading(**raw["text"]) if raw.get("text") is not None else None,
+        scan=raw.get("scan"),
+        flicker=flicker,
+        shake=raw.get("shake"),
+    )
+
+
 def measurement_record(item_id: str, m: diagnosis.Measurement) -> dict[str, Any]:
     r = m.reading
-    return {
+    reading: dict[str, Any] = {
+        "noise": r.noise,
+        "jpeg": r.jpeg,
+        "texture": r.texture,
+        "variance": r.variance,
+    }
+    if r.rules_jpeg is not None:
+        reading["rules_jpeg"] = r.rules_jpeg
+    if r.ext_severity is not None:
+        reading["ext_severity"] = list(r.ext_severity)
+    if r.content_probs is not None:
+        reading["content_probs"] = list(r.content_probs)
+    record: dict[str, Any] = {
         "id": item_id,
         "model_sha256": m.model_sha256,
         "model_id": m.model_id,
@@ -199,17 +270,17 @@ def measurement_record(item_id: str, m: diagnosis.Measurement) -> dict[str, Any]
         "iso": m.iso,
         "quality": m.quality,
         "places": [[p.x, p.y, p.size] for p in m.places],
-        "reading": {
-            "noise": r.noise,
-            "jpeg": r.jpeg,
-            "texture": r.texture,
-            "variance": r.variance,
-        },
+        "reading": reading,
     }
+    if m.signals is not None:
+        record["signals"] = _signals_record(m.signals)
+    return record
 
 
 def measurement_of(record: dict[str, Any], path: str) -> diagnosis.Measurement:
     r = record["reading"]
+    ext = r.get("ext_severity")
+    probs = r.get("content_probs")
     return diagnosis.Measurement(
         media_path=path,
         identity=record["identity"],
@@ -217,10 +288,17 @@ def measurement_of(record: dict[str, Any], path: str) -> diagnosis.Measurement:
         quality=record["quality"],
         places=[measures.Crop(*p) for p in record["places"]],
         reading=diagnosis._Reading(
-            noise=r["noise"], jpeg=r["jpeg"], texture=r["texture"], variance=r["variance"]
+            noise=r["noise"],
+            jpeg=r["jpeg"],
+            texture=r["texture"],
+            variance=r["variance"],
+            rules_jpeg=r.get("rules_jpeg"),
+            ext_severity=tuple(ext) if ext is not None else None,
+            content_probs=tuple(probs) if probs is not None else None,
         ),
         model_sha256=record["model_sha256"],
         model_id=record["model_id"],
+        signals=_signals_of(record.get("signals")),
     )
 
 

@@ -147,6 +147,7 @@ export interface QueueRowState {
   worked: boolean;
   failed: JobRecord | undefined;
   interrupted: JobRecord | undefined;
+  cancelled: JobRecord | undefined;
 }
 
 export const EMPTY_QUEUE_ROW: QueueRowState = {
@@ -154,6 +155,7 @@ export const EMPTY_QUEUE_ROW: QueueRowState = {
   worked: false,
   failed: undefined,
   interrupted: undefined,
+  cancelled: undefined,
 };
 
 export function interruptedReason(error?: string): string {
@@ -208,6 +210,7 @@ export function queueRowStates(
       ),
       failed: latest?.status === 'failed' ? latest : undefined,
       interrupted: latest?.status === 'interrupted' ? latest : undefined,
+      cancelled: latest?.status === 'cancelled' ? latest : undefined,
     });
   }
   return rows;

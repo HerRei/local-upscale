@@ -149,7 +149,7 @@ describe('FindMarks', () => {
     render(FindMarks, props());
     await open(user);
     expect(document.getElementById('help-find-marks')?.textContent).toMatch(
-      /^LocalSR looks for specks, hairs and scratches and marks them in their own colour\./,
+      /^Nothing is filled until you start\. Careful marks clear dust specks, hairs, and scratches/,
     );
   });
 });
