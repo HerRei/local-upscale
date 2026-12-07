@@ -14,7 +14,6 @@ from dataclasses import replace
 from PIL import Image, ImageCms, ImageOps
 
 from localsr.core.image_formats import PILLOW_INPUT_FORMATS, is_system_decoded
-from localsr.core.live_preview import encode_picture
 from localsr.protocol.messages import PreviewFailed, PreviewReady
 
 
@@ -99,6 +98,8 @@ def render_result_preview(data):
             image = image.convert("RGB")
             if alpha is not None:
                 image.putalpha(alpha)
+            from localsr.core.live_preview import encode_picture
+
             return PreviewReady(
                 image_path=path,
                 width=width,
