@@ -530,7 +530,7 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
                     // This lock also protects terminal envelopes: a completion
                     // cannot dispatch another job while its process is killed.
                     cancellation.resetting = true;
-                    forced_jobs = cancellation.job_ids.clone();
+                    forced_jobs = forced_cancel_jobs(&cancellation);
                     if let Ok(mut runtime) = state.runtime.lock() {
                         runtime.status_title = "Cancelling".into();
                         runtime.status_detail =
@@ -581,13 +581,7 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
             .map(|tail| tail.text())
             .unwrap_or_default();
         record_engine_exit_report(&state, &status, stopped_by_app, &stderr_text);
-        // A search for dust or text that waits for this engine will never be answered.
-        state
-            .found_marks
-            .fail_all("The engine stopped before it answered.");
-        state
-            .text_detect
-            .fail_all("The engine stopped before it answered.");
+        clear_pending_on_engine_exit(&state);
         if supervisor_should_return(&state.worker, generation) {
             state.worker.pid.store(0, Ordering::SeqCst);
             return;
@@ -2008,6 +2002,8 @@ fn is_job_scoped(message_type: &str) -> bool {
             | "benchmark_stage_progress"
             | "benchmark_stage_completed"
             | "benchmark_progress"
+            | "benchmark_tile"
+            | "benchmark_preview"
             | "benchmark_completed"
             | "benchmark_cancelled"
             | "benchmark_failed"
@@ -2329,6 +2325,7 @@ fn apply_job_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppRe
             }
             state.worker.engine_ready_seen.store(true, Ordering::SeqCst);
             crate::autopilot::engine_ready(state, &info);
+            let compare_shortfall = crate::compare::engine_shortfall(&info.features);
             *lock(&state.engine)? = Some(info);
             {
                 let mut runtime = lock(&state.runtime)?;
@@ -2340,7 +2337,18 @@ fn apply_job_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppRe
             // engine was starting, before its pid and pipe existed.
             apply_low_priority(state, effective_low_priority(state));
             send(state, &json!({"type": "capabilities_request", "data": {}}))?;
-            let pair = lock(&state.runtime)?.comparison_pair.clone();
+            let (pair, compare_requests) = {
+                let mut runtime = lock(&state.runtime)?;
+                let pair = runtime.comparison_pair.clone();
+                let compare_requests = match compare_shortfall {
+                    Some(reason) => {
+                        crate::compare::fail_loading(&mut runtime.compare, reason);
+                        Vec::new()
+                    }
+                    None => crate::compare::pending_preview_requests(&runtime.compare),
+                };
+                (pair, compare_requests)
+            };
             for (slot_name, slot) in [("showing", &pair.showing), ("against", &pair.against)] {
                 if !slot.target_id.is_empty()
                     && slot.target_id != "original"
@@ -2356,6 +2364,9 @@ fn apply_job_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppRe
                         }}),
                     )?;
                 }
+            }
+            for request in compare_requests {
+                send(state, &request)?;
             }
             let pending = lock(&state.database)?.pending_probe_paths()?;
             for path in pending {
@@ -2419,8 +2430,11 @@ fn apply_job_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppRe
             if lock(&state.database)?.get_media_by_path(&path)?.is_none() && !preview.is_empty() {
                 let mut runtime = lock(&state.runtime)?;
                 if runtime.active_job_id.is_empty() && runtime.last_output_path == path {
-                    let old = std::mem::replace(&mut runtime.result_preview_data_url, preview);
+                    let old =
+                        std::mem::replace(&mut runtime.result_preview_data_url, preview.clone());
                     stale.push(old);
+                } else {
+                    stale.push(preview);
                 }
             }
             cleanup_stale_previews(state, stale)?;
@@ -2496,6 +2510,11 @@ fn apply_job_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppRe
                 crate::preview_cache::save_jpeg_base64(&state.paths.preview_root, &encoded).ok()
             };
             let mut stale = Vec::new();
+            if let Some(url) = &preview_url {
+                // remove_if_unreferenced keeps the file if any slot accepted it below, and
+                // removes it immediately when the preview was stale or unmatched.
+                stale.push(url.clone());
+            }
             {
                 let database = lock(&state.database)?;
                 let mut runtime = lock(&state.runtime)?;
@@ -3940,13 +3959,48 @@ fn backend_name(backend: &str) -> &'static str {
 }
 
 /// The restart limit is reached: the failure stays, and the user may try again.
-fn give_up_on_engine(state: &AppState, app: &AppHandle, detail: String) {
+fn forced_cancel_jobs(cancellation: &crate::cancellation::Cancellation) -> Vec<String> {
+    cancellation.requested_ids()
+}
+
+fn clear_pending_on_engine_exit(state: &AppState) {
+    // Any in-flight synchronous or UI request waiting on this engine will never be answered.
+    state
+        .found_marks
+        .fail_all("The engine stopped before it answered.");
+    state
+        .text_detect
+        .fail_all("The engine stopped before it answered.");
+    state.scan_checks.clear_all();
+    state.model_speeds.clear_all();
+    crate::patch_preview::engine_started(state);
+    crate::autopilot::engine_started(state);
+}
+
+fn mark_engine_unavailable(state: &AppState, detail: String) {
     if let Ok(mut runtime) = state.runtime.lock() {
         runtime.worker = "failed".into();
         runtime.status_title = "Engine unavailable".into();
+        crate::compare::fail_loading(&mut runtime.compare, &detail);
+        let pair = &mut runtime.comparison_pair;
+        for slot in [&mut pair.showing, &mut pair.against] {
+            slot.requested_region = None;
+            if !slot.target_id.is_empty()
+                && slot.target_id != "original"
+                && slot.preview_data_url.is_empty()
+                && slot.error.is_empty()
+            {
+                slot.error = detail.clone();
+            }
+        }
+        runtime.preview_original.requested_region = None;
         runtime.status_detail = detail;
         runtime.engine_retry = true;
     }
+}
+
+fn give_up_on_engine(state: &AppState, app: &AppHandle, detail: String) {
+    mark_engine_unavailable(state, detail);
     crate::stay_awake::sync(state);
     emit_state_changed(app);
 }

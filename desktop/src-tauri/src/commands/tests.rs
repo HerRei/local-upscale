@@ -13565,3 +13565,58 @@ fn hfs_empty_and_partially_dangling_folders_import_cleanly() {
         assert_eq!(ids.len(), 1);
     }
 }
+
+#[test]
+fn hipc_remove_media_cannot_delete_external_files_via_id_traversal() {
+    let directory = tempfile::tempdir().unwrap();
+    let app_dir = directory.path().join("app");
+    let external_dir = directory.path().join("outside");
+    std::fs::create_dir_all(&app_dir).unwrap();
+    std::fs::create_dir_all(&external_dir).unwrap();
+    let state = AppState::from_paths(AppPaths::under(&app_dir)).unwrap();
+
+    let victim_json = external_dir.join("victim.json");
+    let victim_bin = external_dir.join("victim.bin");
+    std::fs::write(&victim_json, b"{\"secret\":true}").unwrap();
+    std::fs::write(&victim_bin, b"binary-data").unwrap();
+    let settings_json = state.paths.next_root.join("settings.json");
+    std::fs::write(&settings_json, b"{\"keep\":true}").unwrap();
+
+    let victim_stem = external_dir.join("victim").to_string_lossy().into_owned();
+    let _ = remove_media_checked(&state, &victim_stem);
+    let _ = remove_media_checked(&state, "../settings");
+
+    assert!(
+        victim_json.exists(),
+        "remove_media deleted external .json file via absolute id"
+    );
+    assert!(
+        victim_bin.exists(),
+        "remove_media deleted external .bin file via absolute id"
+    );
+    assert!(
+        settings_json.exists(),
+        "remove_media deleted settings.json via ../ traversal id"
+    );
+}
+
+#[test]
+fn hipc_hiding_menu_bar_unpauses_queue_so_queued_jobs_are_not_stranded() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(AppPaths::under(directory.path())).unwrap();
+    crate::worker::set_queue_paused_locked(&state, true);
+    assert!(state
+        .worker
+        .queue_paused
+        .load(std::sync::atomic::Ordering::SeqCst));
+
+    apply_preference(&state, "show_in_menu_bar", &json!(false)).unwrap();
+    assert!(
+        !state
+            .worker
+            .queue_paused
+            .load(std::sync::atomic::Ordering::SeqCst),
+        "disabling the menu bar icon must unpause the queue so jobs are not stranded"
+    );
+    assert!(!lock(&state.runtime).unwrap().queue_paused);
+}
