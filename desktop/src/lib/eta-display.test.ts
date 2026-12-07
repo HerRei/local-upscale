@@ -219,6 +219,23 @@ describe('the status bar times', () => {
     expect(view.queue).toBe('1:50');
     expect(view.timing?.itemCount).toBe(4);
   });
+
+  it('does not add app uptime as elapsed time when a new job starts at elapsed 0', () => {
+    const s = demoSnapshot();
+    s.jobs = [job('b', 'queued', 4), job('a', 'running', 4)];
+    Object.assign(s.runtime, {
+      active_job_id: 'a',
+      progress: 10,
+      estimated_remaining_seconds: 240,
+      elapsed_seconds: 0,
+    });
+    const display = new EtaDisplay();
+    // App has been open for an hour before this job starts reporting elapsed time.
+    const view = etaView(s, display, 3600);
+    expect(view.timing?.nextSeconds).toBeCloseTo(240, 5);
+    expect(view.timing?.queueSeconds).toBeCloseTo(480, 5);
+    expect(view.queue).toBe('8:00');
+  });
 });
 
 /** A small seeded random source. */
