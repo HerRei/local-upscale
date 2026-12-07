@@ -82,3 +82,14 @@ test('a file name LocalSR would refuse is refused before LocalSR is asked, with 
   assert.throws(() => buildRunRequest({ ...base, files: ['/tmp/run/AUX.tif'], choice: { kind: 'app' } }), /AUX\.tif/);
   assert.throws(() => buildRunRequest({ ...base, outputDir: '/tmp/run/out.', choice: { kind: 'app' } }), /output folder/);
 });
+
+test('accepts 60 astral Unicode scalar values in recipe names and rejects host-refused output folders or traversal', () => {
+  const astral60 = '\u{1F4F7}'.repeat(60);
+  const astral61 = '\u{1F4F7}'.repeat(61);
+  assert.equal(selectionFor({ kind: 'recipe', value: astral60 }).recipe, astral60);
+  assert.throws(() => selectionFor({ kind: 'recipe', value: astral61 }), /60/);
+  assert.throws(() => buildRunRequest({ ...base, outputDir: '/Users/me', choice: { kind: 'app' } }), /output folder/);
+  assert.throws(() => buildRunRequest({ ...base, outputDir: '/', choice: { kind: 'app' } }), /output folder/);
+  assert.throws(() => buildRunRequest({ ...base, outputDir: 'C:\\Windows\\out', choice: { kind: 'app' } }), /output folder/);
+  assert.throws(() => buildRunRequest({ ...base, files: ['/tmp/run/../etc/a.tif'], choice: { kind: 'app' } }), /\.\./);
+});

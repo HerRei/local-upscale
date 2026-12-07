@@ -391,3 +391,55 @@ test('readText enforces maxBytes during fd reads and writePrivateRequest require
     nodeFs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('verifyOutputFile and openResult accept macOS canonical /private/... output paths when session folder uses /var or /tmp', async () => {
+  const uncanonBase = process.platform === 'darwin' ? '/tmp' : nodeOs.tmpdir();
+  const uncanonRoot = nodeFs.mkdtempSync(nodePath.join(uncanonBase, 'localsr-ps-alias-'));
+  const canonRoot = nodeFs.realpathSync(uncanonRoot);
+  try {
+    const makeEntry = (p) => {
+      const st = nodeFs.statSync(p);
+      return {
+        nativePath: p,
+        isFile: st.isFile(),
+        isFolder: st.isDirectory(),
+        getEntry: async (leaf) => makeEntry(nodePath.join(p, leaf)),
+        createFolder: async (name) => {
+          const child = nodePath.join(p, name);
+          nodeFs.mkdirSync(child);
+          return makeEntry(child);
+        },
+      };
+    };
+    const opened = [];
+    const adapter = createAdapter({
+      photoshop: {
+        app: { activeDocument: null, open: async (e) => opened.push(e.nativePath) },
+        core: { executeAsModal: async (w) => w() },
+        action: { batchPlay: async () => {} },
+      },
+      uxp: {
+        shell: { openPath: async () => '' },
+        storage: {
+          localFileSystem: {
+            getTemporaryFolder: async () => makeEntry(uncanonRoot),
+            getEntryWithUrl: async (url) => makeEntry(fromFileUrl(url)),
+          },
+        },
+      },
+      os: { platform: () => process.platform, homedir: () => canonRoot },
+      fs: realUxpFs(),
+    });
+    const session = await adapter.createSessionFolder();
+    const canonicalOutputDir = nodeFs.realpathSync(session.outputDir);
+    const canonicalResult = nodePath.join(canonicalOutputDir, 'Holiday_localsr_4x.png');
+    nodeFs.writeFileSync(canonicalResult, 'png-bytes');
+    const { sha256Hex } = require('../lib/hmac');
+    const sha = sha256Hex(nodeFs.readFileSync(canonicalResult));
+    assert.equal(await adapter.verifyOutputFile(canonicalResult, session.outputDir, sha), true);
+    await adapter.openResult(canonicalResult);
+    assert.equal(opened.length, 1);
+  } finally {
+    nodeFs.rmSync(canonRoot, { recursive: true, force: true });
+  }
+});

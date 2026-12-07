@@ -1,7 +1,7 @@
 'use strict';
 // The request file LocalSR reads (docs/design/adobe-plugins.md, "Run file").
 
-const { RESULT_FILE_SUFFIX, isAbsolutePath, requestPathProblem } = require('./paths');
+const { RESULT_FILE_SUFFIX, isAbsolutePath, requestPathProblem, outputFolderProblem } = require('./paths');
 
 const PRESETS = ['quick', 'best'];
 const MAX_RECIPE_NAME = 60;
@@ -27,7 +27,7 @@ function selectionFor(choice) {
   if (choice.kind === 'recipe') {
     const name = String(choice.value ?? '').trim();
     if (!name) throw new Error('The recipe name is empty.');
-    if (name.length > MAX_RECIPE_NAME) {
+    if (Array.from(name).length > MAX_RECIPE_NAME) {
       throw new Error(`LocalSR only reads recipe names of up to ${MAX_RECIPE_NAME} characters.`);
     }
     return { preset: null, recipe: name };
@@ -59,11 +59,14 @@ function buildRunRequest({ token, sessionId, files, choice, resultFile, outputDi
   if (!isAbsolutePath(resultFile) || !resultFile.toLowerCase().endsWith(RESULT_FILE_SUFFIX)) {
     throw new Error(`The result file must be an absolute path ending in ${RESULT_FILE_SUFFIX}.`);
   }
-  if (outputDir !== undefined && !isAbsolutePath(outputDir)) {
-    throw new Error('The output folder must be an absolute path.');
-  }
-  if (outputDir !== undefined && requestPathProblem(outputDir)) {
-    throw new Error(`LocalSR would refuse the output folder ${outputDir}: ${requestPathProblem(outputDir)}`);
+  if (outputDir !== undefined) {
+    if (!isAbsolutePath(outputDir)) {
+      throw new Error('The output folder must be an absolute path.');
+    }
+    const folderProblem = outputFolderProblem(outputDir);
+    if (folderProblem) {
+      throw new Error(`LocalSR would refuse the output folder ${outputDir}: ${folderProblem}`);
+    }
   }
   if (requestPathProblem(resultFile)) throw new Error(`The result file: ${requestPathProblem(resultFile)}`);
   const { preset, recipe } = selectionFor(choice);

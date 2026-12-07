@@ -22,10 +22,11 @@ function Launch.commands(platform, runFile, appPath)
   if not run then
     return nil, message
   end
-  local hasApp = appPath ~= nil and appPath ~= ''
+  local trimmedApp = type(appPath) == 'string' and appPath:gsub('^%s+', ''):gsub('%s+$', '') or ''
+  local hasApp = trimmedApp ~= ''
   if platform == 'win' then
     if hasApp then
-      local app, appMessage = Paths.quote(appPath, platform)
+      local app, appMessage = Paths.quote(trimmedApp, platform)
       if not app then
         return nil, appMessage
       end
@@ -34,7 +35,7 @@ function Launch.commands(platform, runFile, appPath)
     return { Launch.wrapWindows('start "" ' .. run) }
   end
   if hasApp then
-    local app, appMessage = Paths.quote(appPath, platform)
+    local app, appMessage = Paths.quote(trimmedApp, platform)
     if not app then
       return nil, appMessage
     end

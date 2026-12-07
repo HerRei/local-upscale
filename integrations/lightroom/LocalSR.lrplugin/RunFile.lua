@@ -11,6 +11,12 @@ RunFile.MAX_RECIPE_NAME = 60
 RunFile.MAX_FILES = 1000
 RunFile.MAX_FOLDERS = 100
 
+--- Count Unicode scalar values in a valid multibyte string (ASCII + leading bytes).
+function RunFile.codePointCount(text)
+  local _, count = tostring(text or ''):gsub('[^\128-\191]', '')
+  return count
+end
+
 --- True for a 32-character lowercase hex identifier (session_id or request_ref).
 function RunFile.isValidId(value)
   if type(value) ~= 'string' or #value ~= 32 then
@@ -46,7 +52,7 @@ function RunFile.selection(choice)
     if name == '' then
       error('The recipe name is empty.', 0)
     end
-    if #name > RunFile.MAX_RECIPE_NAME then
+    if RunFile.codePointCount(name) > RunFile.MAX_RECIPE_NAME then
       error('LocalSR only reads recipe names of up to 60 characters.', 0)
     end
     return nil, name
@@ -101,8 +107,9 @@ function RunFile.build(options)
       if not Paths.isAbsolute(file.outputDir) then
         error('The output folder must be an absolute path.', 0)
       end
-      if Paths.requestPathProblem(file.outputDir) then
-        error('LocalSR would refuse the output folder ' .. file.outputDir .. ': ' .. Paths.requestPathProblem(file.outputDir), 0)
+      local folderProblem = Paths.outputFolderProblem(file.outputDir)
+      if folderProblem then
+        error('LocalSR would refuse the output folder ' .. file.outputDir .. ': ' .. folderProblem, 0)
       end
       result.files[index] = { path = file.path, output_dir = file.outputDir }
     else
@@ -121,8 +128,9 @@ function RunFile.build(options)
     if not Paths.isAbsolute(options.outputDir) then
       error('The output folder must be an absolute path.', 0)
     end
-    if Paths.requestPathProblem(options.outputDir) then
-      error('LocalSR would refuse the output folder ' .. options.outputDir .. ': ' .. Paths.requestPathProblem(options.outputDir), 0)
+    local folderProblem = Paths.outputFolderProblem(options.outputDir)
+    if folderProblem then
+      error('LocalSR would refuse the output folder ' .. options.outputDir .. ': ' .. folderProblem, 0)
     end
     result.output_dir = options.outputDir
   end

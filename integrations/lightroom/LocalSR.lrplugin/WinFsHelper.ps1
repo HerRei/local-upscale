@@ -91,6 +91,9 @@ public static class LocalSrFs {
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr h);
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreateDirectoryW(string path, IntPtr sec);
+
     private const uint GENERIC_READ = 0x80000000;
     private const uint GENERIC_WRITE = 0x40000000;
     private const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
@@ -270,10 +273,26 @@ public static class LocalSrFs {
             return true;
         }
     }
+
+    public static bool CreateExclusiveDir(string dirPath) {
+        if (string.IsNullOrEmpty(dirPath)) return false;
+        string parent = Path.GetDirectoryName(dirPath);
+        string pid, pfin;
+        if (!VerifyCleanChain(parent, out pid, out pfin)) return false;
+        if (!CreateDirectoryW(dirPath, IntPtr.Zero)) return false;
+        string did, dfin;
+        return IsDirNoReparse(dirPath, out did, out dfin);
+    }
 }
 '@
 
 switch ($Action) {
+    'mkdir-exclusive' {
+        if (-not $HexArgs -or $HexArgs.Count -lt 1) { exit 2 }
+        $dir = Decode-HexUtf8 $HexArgs[0]
+        if (-not [LocalSrFs]::CreateExclusiveDir($dir)) { exit 3 }
+        exit 0
+    }
     'write-private' {
         if (-not $HexArgs -or $HexArgs.Count -lt 5) { exit 2 }
         $dir = Decode-HexUtf8 $HexArgs[0]

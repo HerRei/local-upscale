@@ -105,3 +105,30 @@ test('isDirectChild accepts only direct plain children inside the approved folde
   eq(Paths.isDirectChild('/Users/me/out', '/Users/me/out/../other/a.png'), false)
   eq(Paths.isDirectChild('/Users/me/out', '/Users/other/a.png'), false)
 end)
+
+test('Paths.same and isDirectChild accept macOS /var, /tmp, /etc and /private/... aliases', function()
+  eq(Paths.same('/var/folders/ab/cd/T/LocalSR-1/results', '/private/var/folders/ab/cd/T/LocalSR-1/results'), true)
+  eq(Paths.same('/tmp/LocalSR-1', '/private/tmp/LocalSR-1'), true)
+  eq(Paths.same('/etc/hosts', '/private/etc/hosts'), true)
+  eq(Paths.isDirectChild('/var/folders/ab/cd/T/LocalSR-1/results', '/private/var/folders/ab/cd/T/LocalSR-1/results/out.png'), true)
+end)
+
+test('requestPathProblem rejects dot and dot-dot traversal and outputFolderProblem rejects host-refused folders', function()
+  for _, bad in ipairs({ '/Users/me/../etc/passwd', 'C:\\Photos\\..\\Windows\\a.tif', '/Users/me/./a.tif' }) do
+    H.truthy(Paths.requestPathProblem(bad), bad)
+  end
+  for _, bad in ipairs({
+    '/', 'C:\\', '/Users', '/Users/me', 'C:\\Users', 'C:\\Users\\me',
+    '/Applications/out', '/System/out', 'C:\\Windows\\out', 'C:\\Program Files\\out',
+    '/Users/me/.hidden/out', 'D:\\$Recycle.Bin\\out',
+  }) do
+    H.truthy(Paths.outputFolderProblem and Paths.outputFolderProblem(bad), bad)
+  end
+  for _, ok in ipairs({
+    '/Users/me/Pictures/2026', '/tmp/LocalSR-1/results',
+    '/var/folders/a/b/T/LocalSR-1/results', '/private/var/folders/a/b/T/LocalSR-1/results',
+    'C:\\Users\\me\\AppData\\Local\\Temp\\LocalSR-1', 'D:\\Photos\\2026',
+  }) do
+    eq(Paths.outputFolderProblem and Paths.outputFolderProblem(ok), nil, ok)
+  end
+end)

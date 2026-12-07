@@ -5,12 +5,19 @@ local LrPrefs = import 'LrPrefs'
 local LrDialogs = import 'LrDialogs'
 local bind = LrView.bind
 
+local function trimText(value)
+  if type(value) ~= 'string' then
+    return ''
+  end
+  return value:gsub('^%s+', ''):gsub('%s+$', '')
+end
+
 local function sectionsForTopOfDialog(viewFactory, propertyTable)
   local prefs = LrPrefs.prefsForPlugin()
-  propertyTable.appPath = prefs.appPath or ''
-  propertyTable.resultsFolder = prefs.resultsFolder or ''
-  propertyTable:addObserver('appPath', function(_, _, value) prefs.appPath = value end)
-  propertyTable:addObserver('resultsFolder', function(_, _, value) prefs.resultsFolder = value end)
+  propertyTable.appPath = trimText(prefs.appPath)
+  propertyTable.resultsFolder = trimText(prefs.resultsFolder)
+  propertyTable:addObserver('appPath', function(_, _, value) prefs.appPath = trimText(value) end)
+  propertyTable:addObserver('resultsFolder', function(_, _, value) prefs.resultsFolder = trimText(value) end)
 
   return {
     {
@@ -33,7 +40,7 @@ local function sectionsForTopOfDialog(viewFactory, propertyTable)
             local chosen = LrDialogs.runOpenPanel {
               title = 'Choose LocalSR',
               canChooseFiles = true,
-              canChooseDirectories = true, -- LocalSR.app is a folder on a Mac
+              canChooseDirectories = not WIN_ENV, -- LocalSR.app is a bundle on macOS; Windows uses LocalSR.exe
               allowsMultipleSelection = false,
             }
             if chosen and chosen[1] then

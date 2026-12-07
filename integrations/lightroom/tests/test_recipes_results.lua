@@ -60,3 +60,11 @@ test('a result belongs to the input whose path it names with exact case on eithe
   eq(Results.inputFor(inputs, '/tmp/b.tif').id, 2)
   eq(Results.inputFor(inputs, '/tmp/B.tif'), nil)
 end)
+
+test('recipe 60-character limit counts Unicode code points rather than byte length', function()
+  local umlaut60 = string.rep('\195\188', 60)
+  local umlaut61 = string.rep('\195\188', 61)
+  local cjk25 = string.rep('\231\133\167', 25)
+  local text = '{"recipes":[{"name":"' .. umlaut60 .. '"},{"name":"' .. umlaut61 .. '"},{"name":"' .. cjk25 .. '"}]}'
+  eq(Recipes.names(text), { umlaut60, cjk25 })
+end)
