@@ -337,7 +337,7 @@ describe('model library resolution', () => {
       'realesrgan_x4plus_anime_6b',
     );
     // Film S/M and Old Video S/M are held back until their blind tests: both use the photo models.
-    for (const content of ['film', 'old_video']) {
+    for (const content of ['film', 'old_video'] as const) {
       for (const quality of ['quick', 'best'] as const) {
         expect(choosePresetModel(snapshot, 'upscale', quality, content)?.model_id).toBe(
           choosePresetModel(snapshot, 'upscale', quality, 'photo')?.model_id,
