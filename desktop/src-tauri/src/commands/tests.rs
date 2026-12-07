@@ -2025,6 +2025,130 @@ fn launch_path_expansion_deduplicates_and_rejects_explicit_unknown_files() {
 }
 
 #[test]
+fn unsupported_media_errors_name_files_explain_linux_heic_and_summarize_extras() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(AppPaths::under(&directory.path().join("app"))).unwrap();
+    let ok_jpg = directory.path().join("good.jpg");
+    let heic = directory.path().join("photo.heic");
+    let heic_a = directory.path().join("a.heic");
+    let heic_b = directory.path().join("b.heic");
+    let heic_c = directory.path().join("c.heic");
+    let heic_d = directory.path().join("d.heic");
+    let heic_e = directory.path().join("e.heic");
+    let jxl = directory.path().join("scan.jxl");
+    let notes = directory.path().join("notes.txt");
+    let report = directory.path().join("report.pdf");
+    for file in [
+        &ok_jpg, &heic, &heic_a, &heic_b, &heic_c, &heic_d, &heic_e, &jxl, &notes, &report,
+    ] {
+        fs::write(file, b"bytes").unwrap();
+        state.grants.grant_media_file(file);
+    }
+
+    let linux_single = normalize_media_paths_for_os(
+        vec![heic.to_string_lossy().into_owned()],
+        &state.grants,
+        "linux",
+    )
+    .unwrap_err();
+    assert_eq!(
+        linux_single.to_string(),
+        "photo.heic is a HEIC photo, which LocalSR cannot read on Linux."
+    );
+
+    let windows_single = normalize_media_paths_for_os(
+        vec![heic.to_string_lossy().into_owned()],
+        &state.grants,
+        "windows",
+    )
+    .unwrap_err();
+    assert_eq!(
+        windows_single.to_string(),
+        "photo.heic is a HEIC photo, which LocalSR cannot read on Windows."
+    );
+
+    let linux_jxl = normalize_media_paths_for_os(
+        vec![jxl.to_string_lossy().into_owned()],
+        &state.grants,
+        "linux",
+    )
+    .unwrap_err();
+    assert_eq!(
+        linux_jxl.to_string(),
+        "scan.jxl is a JPEG XL photo, which LocalSR cannot read on Linux."
+    );
+
+    let mac_allowed = normalize_media_paths_for_os(
+        vec![
+            heic.to_string_lossy().into_owned(),
+            jxl.to_string_lossy().into_owned(),
+        ],
+        &state.grants,
+        "macos",
+    )
+    .unwrap();
+    assert_eq!(mac_allowed.len(), 2);
+
+    let mixed_one_unsupported = normalize_media_paths_for_os(
+        vec![
+            ok_jpg.to_string_lossy().into_owned(),
+            heic.to_string_lossy().into_owned(),
+        ],
+        &state.grants,
+        "linux",
+    )
+    .unwrap_err();
+    assert_eq!(
+        mixed_one_unsupported.to_string(),
+        "photo.heic is a HEIC photo, which LocalSR cannot read on Linux."
+    );
+
+    let mixed_many_heic = normalize_media_paths_for_os(
+        vec![
+            ok_jpg.to_string_lossy().into_owned(),
+            heic_a.to_string_lossy().into_owned(),
+            heic_b.to_string_lossy().into_owned(),
+            heic_c.to_string_lossy().into_owned(),
+            heic_d.to_string_lossy().into_owned(),
+            heic_e.to_string_lossy().into_owned(),
+        ],
+        &state.grants,
+        "linux",
+    )
+    .unwrap_err();
+    assert_eq!(
+        mixed_many_heic.to_string(),
+        "a.heic, b.heic, c.heic, and 2 more are HEIC photos, which LocalSR cannot read on Linux."
+    );
+
+    let plain_unknown = normalize_media_paths_for_os(
+        vec![notes.to_string_lossy().into_owned()],
+        &state.grants,
+        "macos",
+    )
+    .unwrap_err();
+    assert_eq!(
+        plain_unknown.to_string(),
+        "notes.txt is not a photo or video format LocalSR can read."
+    );
+
+    let mixed_unknown = normalize_media_paths_for_os(
+        vec![
+            ok_jpg.to_string_lossy().into_owned(),
+            notes.to_string_lossy().into_owned(),
+            report.to_string_lossy().into_owned(),
+        ],
+        &state.grants,
+        "macos",
+    )
+    .unwrap_err();
+    assert_eq!(
+        mixed_unknown.to_string(),
+        "notes.txt and report.pdf are not photo or video formats LocalSR can read."
+    );
+}
+
+#[test]
 fn image_jobs_request_a_bounded_nonblocking_progressive_preview() {
     let media = crate::types::MediaItem {
         id: "media".into(),
@@ -5641,6 +5765,129 @@ fn saved_custom_model_names_and_grants_survive_restart() {
         "My model"
     );
     assert!(restarted.grants.check_model_file(&file).is_ok());
+}
+
+fn minimal_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for &(name, data) in entries {
+        let local_offset = out.len() as u32;
+        let name_bytes = name.as_bytes();
+        let size = data.len() as u32;
+        out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
+        out.extend_from_slice(&20_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u32.to_le_bytes());
+        out.extend_from_slice(&0_u32.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+
+        central.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+        central.extend_from_slice(&20_u16.to_le_bytes());
+        central.extend_from_slice(&20_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&[0_u8; 8]);
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        central.extend_from_slice(&[0_u8; 12]);
+        central.extend_from_slice(&local_offset.to_le_bytes());
+        central.extend_from_slice(name_bytes);
+    }
+    let cd_offset = out.len() as u32;
+    let cd_size = central.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0]);
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out
+}
+
+#[test]
+fn custom_checkpoint_picker_refuses_unreadable_files_without_granting_and_accepts_valid_checkpoints(
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(AppPaths::under(&dir.path().join("app"))).unwrap();
+
+    let garbage_pth = dir.path().join("garbage_model.pth");
+    fs::write(&garbage_pth, b"y\x91\x02\xffrandom bytes").unwrap();
+    let pth_err = accept_custom_model_checked(&state, &garbage_pth).unwrap_err();
+    assert_eq!(
+        pth_err.to_string(),
+        "garbage_model.pth is not a model file LocalSR can read."
+    );
+    assert!(state.grants.check_model_file(&garbage_pth).is_err());
+
+    let text_st = dir.path().join("text_as.safetensors");
+    fs::write(&text_st, b"hello world").unwrap();
+    let st_err = accept_custom_model_checked(&state, &text_st).unwrap_err();
+    assert_eq!(
+        st_err.to_string(),
+        "text_as.safetensors is not a model file LocalSR can read."
+    );
+    assert!(state.grants.check_model_file(&text_st).is_err());
+
+    let empty_st = dir.path().join("empty.safetensors");
+    let mut empty_st_bytes = 2_u64.to_le_bytes().to_vec();
+    empty_st_bytes.extend_from_slice(b"{}");
+    fs::write(&empty_st, &empty_st_bytes).unwrap();
+    assert!(accept_custom_model_checked(&state, &empty_st).is_err());
+    assert!(state.grants.check_model_file(&empty_st).is_err());
+
+    let plain_zip_pth = dir.path().join("not_pytorch.pth");
+    fs::write(
+        &plain_zip_pth,
+        minimal_stored_zip(&[("readme.txt", b"not a model")]),
+    )
+    .unwrap();
+    assert!(accept_custom_model_checked(&state, &plain_zip_pth).is_err());
+    assert!(state.grants.check_model_file(&plain_zip_pth).is_err());
+
+    let header = br#"{"weight":{"dtype":"F32","shape":[2,2],"data_offsets":[0,16]}}"#;
+    let mut valid_st_bytes = (header.len() as u64).to_le_bytes().to_vec();
+    valid_st_bytes.extend_from_slice(header);
+    valid_st_bytes.extend_from_slice(&[0_u8; 16]);
+    let valid_st = dir.path().join("tiny_good.safetensors");
+    fs::write(&valid_st, &valid_st_bytes).unwrap();
+    assert_eq!(
+        accept_custom_model_checked(&state, &valid_st).unwrap(),
+        valid_st.to_string_lossy()
+    );
+    assert!(state.grants.check_model_file(&valid_st).is_ok());
+
+    let valid_zip_pth = dir.path().join("tiny_good.pth");
+    fs::write(
+        &valid_zip_pth,
+        minimal_stored_zip(&[
+            ("archive/data.pkl", b"\x80\x02}q\x00."),
+            ("archive/data/0", &[0_u8; 16]),
+        ]),
+    )
+    .unwrap();
+    assert!(accept_custom_model_checked(&state, &valid_zip_pth).is_ok());
+    assert!(state.grants.check_model_file(&valid_zip_pth).is_ok());
+
+    let valid_legacy_pth = dir.path().join("legacy_good.pth");
+    fs::write(
+        &valid_legacy_pth,
+        b"\x80\x02\x8a\nl\xfc\x9cF\xf9 j\xa8P\x19.\x80\x02M\xe9\x03.\x80\x02}q\x00.",
+    )
+    .unwrap();
+    assert!(accept_custom_model_checked(&state, &valid_legacy_pth).is_ok());
+    assert!(state.grants.check_model_file(&valid_legacy_pth).is_ok());
+
+    let repo_fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../src/localsr/video_models/flashvsr/posi_prompt.safetensors");
+    assert!(accept_custom_model_checked(&state, &repo_fixture).is_ok());
 }
 
 #[test]

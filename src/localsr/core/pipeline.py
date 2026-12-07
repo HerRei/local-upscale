@@ -62,14 +62,45 @@ _FIX_LIST_TEXT = (
 class PipelineStageError(RuntimeError):
     def __init__(self, stage: PipelineStage, message: str):
         self.stage = stage
-        label = stage.model_id or stage.step_id or stage.kind
+        label = (
+            Path(stage.model_path).name
+            if stage.model_id == "__custom__" and stage.model_path
+            else (stage.model_id or stage.step_id or stage.kind)
+        )
         super().__init__(f"{stage.kind} stage ({label}) failed: {message}")
 
     def __str__(self) -> str:
         # A refusal is written for the status line: "upscale stage (kandinsky_imagesr_2_q8)
         # failed:" in front of it only hides what to change.
         cause = self.__cause__
-        return str(cause) if isinstance(cause, Refusal) else super().__str__()
+        if isinstance(cause, Refusal):
+            return str(cause)
+        # Only a file that cannot be read gets the plain sentence; an error while the model runs
+        # (device, memory, disk) keeps its own text, with the file's name instead of __custom__.
+        if self.stage.model_id == "__custom__" and self.stage.model_path:
+            from .model_adapter import missing_checkpoint_message, unreadable_checkpoint_message
+
+            if isinstance(cause, FileNotFoundError):
+                return missing_checkpoint_message(self.stage.model_path)
+            if _unreadable_file_error(cause):
+                return unreadable_checkpoint_message(self.stage.model_path)
+        return super().__str__()
+
+
+def _unreadable_file_error(error: BaseException | None) -> bool:
+    """The error, or one it came from, says the checkpoint's bytes could not be read."""
+    import pickle
+    import zipfile
+
+    seen = 0
+    while error is not None and seen < 6:
+        if isinstance(error, (pickle.UnpicklingError, zipfile.BadZipFile, EOFError)):
+            return True
+        if type(error).__name__ == "SafetensorError":
+            return True
+        error = error.__cause__ or error.__context__
+        seen += 1
+    return False
 
 
 @dataclass(frozen=True)
