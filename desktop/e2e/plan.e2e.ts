@@ -157,9 +157,11 @@ test.describe('plan card', () => {
     await page.keyboard.press('Enter');
     const options = page.getByRole('group', { name: 'Noise options' });
     await expect(options).toBeVisible();
-    await expect(options.getByRole('menuitemradio', { checked: true })).toBeFocused();
+    await expect(noise).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(options.getByRole('combobox', { name: 'Model for Noise' })).toBeFocused();
     await expect(options).toContainText('Model');
-    await expect(options.getByRole('menu', { name: 'Model for Noise' })).toBeVisible();
+    await expect(options.getByRole('combobox', { name: 'Model for Noise' })).toBeVisible();
     await expect(
       options.getByRole('button', { name: /^(All \d+ models|Open in (?:the )?library)…$/ }),
     ).toBeVisible();

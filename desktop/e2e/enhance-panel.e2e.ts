@@ -35,7 +35,10 @@ for (const scale of [100, 125]) {
   test(`the Upscaler row is labelled, names its model and opens the library, at interface_scale ${scale}`, async ({
     page,
   }) => {
-    await openApp(page, asPhoto({ ...ready, settings: { ...ready.settings, interface_scale: scale } }));
+    await openApp(
+      page,
+      asPhoto({ ...ready, settings: { ...ready.settings, interface_scale: scale } }),
+    );
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
     const upscale = page.getByRole('region', { name: 'Upscale' });
@@ -66,7 +69,10 @@ for (const scale of [100, 125]) {
 
 for (const scale of [100, 125]) {
   test(`the Upscaler list is inside the window at interface_scale ${scale}`, async ({ page }) => {
-    await openApp(page, asPhoto({ ...ready, settings: { ...ready.settings, interface_scale: scale } }));
+    await openApp(
+      page,
+      asPhoto({ ...ready, settings: { ...ready.settings, interface_scale: scale } }),
+    );
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
     // The list of upscalers is the Upscale model select at the top of Advanced settings.
@@ -74,7 +80,7 @@ for (const scale of [100, 125]) {
     const sheet = page.getByRole('group', { name: 'Advanced settings' });
     const list = sheet.getByRole('combobox', { name: 'Upscale model' });
     await expect(list).toBeVisible();
-    await expect(list.locator('option')).toHaveCount(8);
+    await expect(list.locator('option')).toHaveCount(12);
     await expect(list.locator('option:checked')).toHaveText('LocalSR Photo S · Quick');
     await expect(list.locator('option').last()).toHaveText('Choose others…');
     const view = page.viewportSize()!;
@@ -102,6 +108,10 @@ test('Quality is the second row for a photo, a video and with no file', async ({
     if (await notNow.isVisible()) await notNow.click();
     const task = page.getByRole('group', { name: 'Task' });
     const quality = page.getByRole('group', { name: 'Preset' });
+    if (scenario === empty) {
+      await expect(quality).toHaveCount(0);
+      continue;
+    }
     await expect(quality).toBeVisible();
     const taskBox = (await task.boundingBox())!;
     const qualityBox = (await quality.boundingBox())!;
@@ -140,30 +150,35 @@ test('photo rows stay put as fixes and Same size are chosen', async ({ page }) =
   const body = page.locator('.inspector-scroll');
   const size = page.getByRole('radiogroup', { name: 'Size' });
   const rows = page.locator('.fix-row');
-  const top = async () =>
-    Promise.all((await rows.all()).map(async (row) => (await row.boundingBox())!.y));
+  const contentTop = (element: Locator) =>
+    element.evaluate((el) => {
+      const scroll = el.closest('.inspector-scroll')!;
+      return el.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop;
+    });
+  const top = async () => Promise.all((await rows.all()).map(contentTop));
   const initial = await top();
-  const sizeTop = (await size.boundingBox())!.y;
+  const sizeTop = await contentTop(size);
   const bodyBox = (await body.boundingBox())!;
   const foot = page.locator('.panel-foot');
   let footTop = (await foot.boundingBox())!.y;
   if (page.viewportSize()!.height === 700)
-    expect(sizeTop + (await size.boundingBox())!.height).toBeLessThanOrEqual(
+    expect((await size.boundingBox())!.y + (await size.boundingBox())!.height).toBeLessThanOrEqual(
       bodyBox.y + bodyBox.height,
     );
   for (const name of ['Blur', 'JPEG artifacts', 'Noise', 'Colour']) {
     await fix(page, name).check();
     await expect.poll(() => planText(page)).toContain(name === 'JPEG artifacts' ? 'JPEG' : name);
     const nextFootTop = (await foot.boundingBox())!.y;
-    if (name === 'Blur') expect(nextFootTop).toBeLessThan(footTop);
-    else expect(Math.abs(nextFootTop - footTop)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(nextFootTop - footTop)).toBeLessThanOrEqual(0.5);
     footTop = nextFootTop;
+    // Inline trays deliberately move later rows while open; compare after closing the tray.
+    await value(page, name).click();
     const current = await top();
     current.forEach((y, i) => expect(Math.abs(y - initial[i])).toBeLessThanOrEqual(0.5));
-    expect(Math.abs((await size.boundingBox())!.y - sizeTop)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs((await contentTop(size)) - sizeTop)).toBeLessThanOrEqual(0.5);
   }
   await page.getByRole('radio', { name: 'Same size' }).click();
-  expect(Math.abs((await size.boundingBox())!.y - sizeTop)).toBeLessThanOrEqual(0.5);
+  expect(Math.abs((await contentTop(size)) - sizeTop)).toBeLessThanOrEqual(0.5);
   await expect(page.getByRole('combobox', { name: 'Content' })).toBeDisabled();
   const cut = await body
     .locator('.panel-key, .seg-inline button')
@@ -309,7 +324,9 @@ test('a hand-picked temporal video model has its own controls', async ({ page })
   await flash.click();
   await flash.click();
   await library.getByRole('button', { name: 'Use for this job' }).click();
-  await expect(page.getByLabel('Output resolution')).toBeVisible();
+  await expect(
+    page.getByRole('radiogroup', { name: 'Size' }).getByRole('radio', { name: 'Target ▾' }),
+  ).toBeVisible();
   await expect(page.getByLabel('FlashVSR memory')).toBeVisible();
   await expect(
     page.getByRole('group', {
@@ -414,7 +431,7 @@ test('Backgr.: Remove fills the plan, the Output line and the cost', async ({ pa
   await background(page).check();
   await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Background/);
   await expect(page.locator('.foot-output-value')).toHaveText('PNG · transparent · Desktop');
-  await expect(page.locator('.panel-foot')).toContainText('444 MB to download');
+  await expect(page.locator('.status-actions button.primary.start')).toContainText('444 MB');
   expect(Math.abs((await top(size)) - sizeTop)).toBeLessThanOrEqual(0.5);
   expect(Math.abs((await top(quality)) - qualityTop)).toBeLessThanOrEqual(0.5);
 });
@@ -428,9 +445,9 @@ test('Backgr.: the keyboard ticks and unticks Remove background, with a focus ri
   await page.getByRole('button', { name: 'Not now' }).click();
   // Keep and Remove became one checkbox: Space ticks it, a second Space keeps the background.
   const remove = background(page);
-  await fix(page, 'Colour').focus();
+  await page.getByRole('button', { name: 'About Remove background' }).focus();
   await page.keyboard.press(
-    browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab',
+    browserName === 'webkit' && process.platform === 'darwin' ? 'Shift+Alt+Tab' : 'Shift+Tab',
   );
   await expect(remove).toBeFocused();
   await page.keyboard.press('Space');
@@ -616,9 +633,14 @@ test('Stabilise: ticking moves no other row and changes no number in the head', 
   const before = await names();
   expect(before[0]).toBe('Stabilise');
   const tops = () =>
-    group
-      .locator('.fix-row')
-      .evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().top));
+    group.locator('.fix-row').evaluateAll((rows) =>
+      rows.map((row) => {
+        const scroll = row.closest('.inspector-scroll')!;
+        return (
+          row.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop
+        );
+      }),
+    );
   const topsBefore = await tops();
   await fix(page, 'Stabilise').check();
   await expect(value(page, 'Stabilise')).toHaveText('Medium');
@@ -656,7 +678,7 @@ test('Dust & scratches with its model: the cost line asks for 28 MB and no row m
 }) => {
   /** The panel with the row ticked: where each Fix row and the Detail & look block start. */
   const ticked = async (shown: Page, scenario: typeof scratched) => {
-    await openApp(shown, scenario);
+    await openApp(shown, asPhoto(scenario));
     await showPane(shown, 'enhance');
     await shown.getByRole('button', { name: 'Not now' }).click();
     await fix(shown, 'Dust & scratches').check();
@@ -672,7 +694,7 @@ test('Dust & scratches with its model: the cost line asks for 28 MB and no row m
   const other = await page.context().newPage();
   await other.setViewportSize(page.viewportSize()!);
   const after = await ticked(other, scratchedModel);
-  await expect(other.locator('.foot-cost')).toContainText('28 MB to download');
+  await expect(other.locator('.status-actions button.primary.start')).toContainText('28 MB');
   await expect(other.getByRole('button', { name: 'Download 28 MB, then upscale' })).toBeVisible();
   expect(after.rows).toHaveLength(before.rows.length);
   after.rows.forEach((y, i) => expect(Math.abs(y - before.rows[i])).toBeLessThanOrEqual(0.5));
@@ -933,7 +955,7 @@ test('Low light: ticking fills the plan and the cost and moves no other row', as
   await lowLight(page).check();
   await expect(lowLightValue(page)).toHaveText('50% · 8 MB');
   await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Low light/);
-  await expect(page.locator('.foot-cost')).toContainText('8 MB to download');
+  await expect(page.locator('.status-actions button.primary.start')).toContainText('8 MB');
   await expect(page.getByRole('button', { name: 'Download 8 MB, then upscale' })).toBeVisible();
   // Ticking opens the row's options under it; closed again, every row is back in its place.
   await lowLightValue(page).click();
@@ -1049,9 +1071,7 @@ test('Low light: a device with too little memory has the row disabled with its r
     'Not available on this device: Low light needs about 7.8 GB of graphics memory.',
   );
   await page.getByRole('button', { name: 'About Low light' }).hover();
-  await expect(page.getByRole('tooltip')).toContainText(
-    'needs about 7.8 GB of graphics memory',
-  );
+  await expect(page.getByRole('tooltip')).toContainText('needs about 7.8 GB of graphics memory');
 });
 
 test('Low light: a video has no row', async ({ page }) => {
@@ -1086,10 +1106,10 @@ test('Reflections: ticking fills the plan and the cost and moves no other row', 
   await reflections(page).check();
   await expect(reflectionsValue(page)).toHaveText('Medium · 10.2 GB');
   await expect(reflectionsValue(page)).toHaveAccessibleName(
-    'Reflections options, WindowSeat · 10.2 GB',
+    'Reflections options, WindowSeat · Medium · 10.2 GB',
   );
   await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Reflections/);
-  await expect(page.locator('.foot-cost')).toContainText('10.2 GB to download');
+  await expect(page.locator('.status-actions button.primary.start')).toContainText('10.2 GB');
   await expect(page.getByRole('button', { name: 'Download 10.2 GB, then upscale' })).toBeVisible();
   // Ticking opens the row's options under it; closed again, every row is back in its place.
   await reflectionsValue(page).click();
@@ -1114,14 +1134,14 @@ test('Reflections: the arrow keys choose a size and the cost follows', async ({
   await expect(size(page, 'Small')).toBeFocused();
   await page.keyboard.press('ArrowRight');
   await expect(size(page, 'Medium')).toBeChecked();
-  await expect(page.locator('.foot-cost')).toContainText('10.2 GB to download');
+  await expect(page.locator('.status-actions button.primary.start')).toContainText('10.2 GB');
   await page.keyboard.press('End');
   await expect(size(page, 'Large')).toBeChecked();
-  await expect(page.locator('.foot-cost')).toContainText('13.5 GB to download');
+  await expect(page.locator('.status-actions button.primary.start')).toContainText('13.5 GB');
   await expect(reflectionsValue(page)).toHaveText('Large · 13.5 GB');
   await page.keyboard.press('Home');
   await expect(size(page, 'Small')).toBeChecked();
-  await expect(page.locator('.foot-cost')).toContainText('7.9 GB to download');
+  await expect(page.locator('.status-actions button.primary.start')).toContainText('7.9 GB');
   const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
     settings: { step_stages: unknown[] };
   };
@@ -1158,7 +1178,7 @@ test('Reflections: a popover opened near the foot of the panel scrolls until it 
   await page.getByRole('button', { name: 'Not now' }).click();
   await reflections(page).check();
   // The download state: the footer carries the cost line, which makes it taller.
-  await expect(page.locator('.foot-cost')).toContainText('10.2 GB to download');
+  await expect(page.locator('.status-actions button.primary.start')).toContainText('10.2 GB');
   // Ticking opens the options under the row.
   const link = page
     .getByRole('group', { name: 'Reflections options' })
@@ -1394,7 +1414,7 @@ test('Film grain shows its chip in the preview on the photo', async ({ page }) =
   await showPane(page, 'enhance');
   await page.getByRole('button', { name: 'Not now' }).click();
   await finishRow(page, 'Film grain').getByRole('checkbox').check();
-  await expect(finishRow(page, 'Film grain').locator('.fix-value')).toHaveText('25%');
+  await expect(finishRow(page, 'Film grain').locator('.fix-value')).toHaveText('25% · 1 px');
   await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Upscale 4× → Film grain\s*$/);
   // The preview lists it after the upscale; a drag shows in the row and saves nothing until release.
   await showPane(page, 'preview');
@@ -1414,7 +1434,7 @@ test('Film grain shows its chip in the preview on the photo', async ({ page }) =
   await expect(
     page.getByRole('group', { name: 'Film grain options' }).locator('.tray-slider-num').first(),
   ).toHaveText('70%');
-  await expect(finishRow(page, 'Film grain').locator('.fix-value')).toHaveText('70%');
+  await expect(finishRow(page, 'Film grain').locator('.fix-value')).toHaveText('70% · 1 px');
   // Nothing is saved while it moves.
   expect((await hostCalls(page, 'save_settings')).length).toBe(before);
   await page.getByRole('slider', { name: 'Amount' }).evaluate((input: HTMLInputElement) => {

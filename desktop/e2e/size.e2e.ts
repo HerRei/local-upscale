@@ -162,9 +162,12 @@ test('Custom: the plan line reads Upscale ×3.2 to 5120 × 3414 px', async ({ pa
   await expect(page.getByRole('textbox', { name: 'Long edge' })).toHaveValue('6400');
   await page.getByRole('textbox', { name: 'Long edge' }).fill('5120');
   await page.keyboard.press('Enter');
-  await expect(page.locator('.foot-plan')).toContainText('Upscale ×3.2 to 5120 × 3414 px');
+  await expect(page.locator('.foot-plan')).toHaveAttribute(
+    'title',
+    'Upscale ×3.2 to 5120 × 3414 px',
+  );
   await expect(sizeBox(page).getByRole('status')).toHaveText('5120 × 3414 px · ×3.2');
-  await expect(page.locator('.field-value')).toHaveText('5120 × 3414');
+  await expect(page.locator('.field-value')).toHaveText('1600×1067 → 5120 × 3414');
   await page.keyboard.press('Escape');
   await expect(custom(page)).toHaveAttribute('aria-checked', 'true');
   const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
@@ -173,9 +176,9 @@ test('Custom: the plan line reads Upscale ×3.2 to 5120 × 3414 px', async ({ pa
   expect(saved.settings.target_size).toEqual({ kind: 'long_edge', pixels: 5120 });
   // A factor takes the size off again.
   await page.getByRole('radio', { name: '3×' }).click();
-  await expect(page.locator('.field-value')).toHaveText('4800 × 3201');
+  await expect(page.locator('.field-value')).toHaveText('1600×1067 → 4800 × 3201');
   await expect(custom(page)).toHaveAttribute('aria-checked', 'false');
-  await expect(page.locator('.foot-plan')).toContainText('Upscale 3×');
+  await expect(page.locator('.foot-plan')).toHaveAttribute('title', 'Upscale 3×');
 });
 
 test('Custom: a print size writes the PPI and the Start input carries the box', async ({

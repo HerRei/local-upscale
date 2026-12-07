@@ -68,7 +68,7 @@ test('a recipe brings its creativity back and loses its tick at another stop', a
     'aria-checked',
     'true',
   );
-  await expect(page.locator('.foot-plan')).toHaveText('Upscale 4× (Creative)');
+  await expect(page.locator('.foot-plan')).toHaveAttribute('title', 'Upscale 4× (Creative)');
   await page.getByRole('button', { name: 'Recipes' }).click();
   await expect(page.getByRole('button', { name: /^Lively/ })).toHaveAttribute(
     'aria-pressed',
