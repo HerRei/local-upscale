@@ -764,7 +764,7 @@
                   </div>
                 </div>
                 {#if facesModel}
-                  <div class="tray-grid-row">
+                  <div class="tray-grid-row tray-model-row">
                     <span class="tray-key">Model</span>
                     <span class="tray-static">{displayName(facesModel)}</span>
                   </div>

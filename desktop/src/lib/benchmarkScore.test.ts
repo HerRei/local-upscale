@@ -266,4 +266,18 @@ describe('benchmarkScore', () => {
     expect(filtered.items).toHaveLength(1);
     expect(filtered.items[0].type === 'entry' && filtered.items[0].entry.rank).toBe(place.rank);
   });
+
+  it('keeps header rankSubline equal to the current entry rank including on exact ties', () => {
+    const base = summarizeBenchmark(sampleV3Result(), MAC_CAPS)!;
+    for (const score of [353, 340, 1000, 640]) {
+      const summary = { ...base, overallScore: score, cpuScore: score };
+      for (const bucket of ['overall', 'cpu'] as const) {
+        const place = computePlacement(summary, bucket);
+        const current = place.entries.find((entry) => entry.isCurrent);
+        expect(current).toBeDefined();
+        expect(place.rank).toBe(current!.rank);
+        expect(place.rankSubline).toContain(`#${current!.rank} of ${place.entries.length}`);
+      }
+    }
+  });
 });

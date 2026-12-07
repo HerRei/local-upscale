@@ -208,3 +208,38 @@ def test_a_step_picture_with_transparency_is_a_png_with_its_alpha():
     assert picture[..., 3].min() == 0 and picture[..., 3].max() == 255
     opaque, _, _ = encode_stage_picture(pixels, 30)
     assert base64.b64decode(opaque).startswith(b"\xff\xd8")
+
+
+def test_probe_reports_frame_count_for_animated_images_and_one_for_stills(
+    tmp_path, monkeypatch, capsys
+):
+    import json
+
+    from localsr.protocol.messages import MediaProbeRequest
+    from localsr.worker.server import WorkerServer
+
+    gif_path = tmp_path / "animated.gif"
+    frames = [Image.new("RGB", (32, 24), (i * 40, 80, 120)) for i in range(6)]
+    frames[0].save(gif_path, save_all=True, append_images=frames[1:], duration=100, loop=0)
+
+    webp_path = tmp_path / "animated.webp"
+    frames[0].save(webp_path, save_all=True, append_images=frames[1:4], duration=100, loop=0)
+
+    still_path = tmp_path / "still.png"
+    frames[0].save(still_path)
+
+    worker = WorkerServer()
+    monkeypatch.setattr(worker, "reader_thread_func", lambda: None)
+    for path in (gif_path, webp_path, still_path):
+        worker.message_queue.put(json.loads(MediaProbeRequest(str(path)).to_json()))
+    worker.message_queue.put({"type": "shutdown_request", "data": {}})
+    worker.run()
+    responses = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    by_path = {
+        message["data"]["media_path"]: message["data"]
+        for message in responses
+        if message["type"] == "media_info"
+    }
+    assert by_path[str(gif_path)]["frame_count"] == 6
+    assert by_path[str(webp_path)]["frame_count"] == 4
+    assert by_path[str(still_path)]["frame_count"] == 1

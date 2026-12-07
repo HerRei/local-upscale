@@ -214,4 +214,100 @@ describe('BenchmarkPanel', () => {
     expect(screen.getByText('#2')).toBeTruthy();
     expect(screen.queryByText('14 runs')).toBeNull();
   });
+
+  it('keeps header placement rank aligned with the This machine row across transitions and buckets', async () => {
+    const snap = makeSnapshot(false);
+    snap.capabilities.devices = [
+      {
+        id: 'cpu',
+        type: 'cpu',
+        name: 'CPU',
+        total_memory: 30 * 1024 ** 3,
+        free_memory: 20 * 1024 ** 3,
+        supports_fp16: false,
+        is_integrated: true,
+        recommended_tile_sizes: [256],
+      },
+    ];
+    snap.capabilities.system_ram_total = 30 * 1024 ** 3;
+
+    const finished = makeSnapshot(false);
+    finished.capabilities = snap.capabilities;
+    finished.latest_benchmark = {
+      workload_version: 'localsr-benchmark-v3',
+      completed_at_unix: 1796430500,
+      stable: false,
+      cv_percent: 9.9,
+      thermal_state: 'nominal',
+      total_elapsed_seconds: 120,
+      cpu_threads: {
+        physical_cores: 24,
+        logical_cores: 24,
+        recommended_threads: 16,
+        tested: false,
+      },
+      device_results: [
+        {
+          device: 'cpu',
+          device_type: 'cpu',
+          device_name: 'CPU',
+          preset: 'quick',
+          model_id: 'localsr_quick_x4_v1',
+          model_name: 'LocalSR Photo S',
+          thermal_state: 'nominal',
+          warmup_iterations: 1,
+          stable: false,
+          cv_percent: 9.9,
+          score: 0.29,
+          seconds_per_input_mp: 3.45,
+          matched_cpu: true,
+          psnr_db: null,
+          status: 'ok',
+          status_note: null,
+          recommended: true,
+          scenes: [],
+        },
+        {
+          device: 'cpu',
+          device_type: 'cpu',
+          device_name: 'CPU',
+          preset: 'cleanup',
+          model_id: 'builtin_cleanup',
+          model_name: 'Pipeline & Cleanup',
+          thermal_state: 'nominal',
+          warmup_iterations: 1,
+          stable: true,
+          cv_percent: 1.5,
+          score: 13.7,
+          seconds_per_input_mp: 0.0731,
+          matched_cpu: true,
+          psnr_db: null,
+          status: 'ok',
+          status_note: null,
+          recommended: false,
+          scenes: [],
+        },
+      ],
+    } as unknown as BenchmarkResult;
+
+    const { container, rerender } = render(BenchmarkPanel, { snapshot: snap, running: true });
+    await rerender({ snapshot: finished, running: false });
+
+    const headerRank = container.querySelector('.benchmark-rank-sub')?.textContent?.trim();
+    const currentRow = container.querySelector('.benchmark-board-row.current');
+    const rowRank = currentRow?.querySelector('.benchmark-board-rank')?.textContent?.trim();
+    expect(headerRank).toBe('#9 of 10 (Overall baselines)');
+    expect(rowRank).toBe('#9');
+
+    // Switching to CPU bucket keeps header and list rank aligned too.
+    await fireEvent.click(screen.getByRole('tab', { name: 'CPU' }));
+    expect(container.querySelector('.benchmark-rank-sub')?.textContent?.trim()).toBe(
+      '#9 of 10 (CPU baselines)',
+    );
+    expect(
+      container
+        .querySelector('.benchmark-board-row.current .benchmark-board-rank')
+        ?.textContent?.trim(),
+    ).toBe('#9');
+  });
 });

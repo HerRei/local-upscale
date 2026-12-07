@@ -2,6 +2,7 @@
   import { onDestroy } from 'svelte';
   import AdvancedSettings from './AdvancedSettings.svelte';
   import CreativityRow from './CreativityRow.svelte';
+  import FileName from './FileName.svelte';
   import FinishList from './FinishList.svelte';
   import FixList from './FixList.svelte';
   import HelpTip from './HelpTip.svelte';
@@ -15,6 +16,7 @@
   import RecipesMenu from './RecipesMenu.svelte';
   import VideoMemory from './VideoMemory.svelte';
   import { customModels } from './lib/customModels';
+  import { pathFileName } from './lib/fileName';
   import { DEREFLECT_FAMILY } from './lib/dereflect';
   import { FIX_ROW_LABELS } from './lib/steps';
   import { paintedSteps, shownFit } from './lib/fixRows';
@@ -77,7 +79,7 @@
     photoModelUnavailable,
   } from './lib/photoBundles';
   import { planMarks } from './lib/jobSteps';
-  import { planLine, unpaintedStepsNote } from './lib/planLine';
+  import { multiFramePhotoNote, planLine, unpaintedStepsNote } from './lib/planLine';
   import {
     BACKGROUND_STEP,
     backgroundModel,
@@ -529,6 +531,7 @@
           selectedMedia?.kind === 'image' ? paintedSteps(selectedMedia) : [],
         )
       : '';
+  $: multiFrameNote = multiFramePhotoNote(selectedMedia);
   $: activeJobMediaId = snapshot.runtime.active_job_id
     ? (snapshot.jobs.find((job) => job.id === snapshot.runtime.active_job_id)?.media_id ?? '')
     : '';
@@ -1577,8 +1580,10 @@
                       : upscaleModelNote) || undefined}
                   >
                     {#if primaryStage?.custom !== undefined}<span class="path-text"
-                        >{settings.custom_model_path ||
-                          'Safetensors is strongly recommended.'}</span
+                        >{#if settings.custom_model_path}<FileName
+                            name={pathFileName(settings.custom_model_path)}
+                            title={settings.custom_model_path}
+                          />{:else}Safetensors is strongly recommended.{/if}</span
                       >{:else}{upscaleModelNote}{/if}
                   </p>
                 {/if}
@@ -2067,8 +2072,10 @@
                         : metaTitle) || undefined}
                     >
                       {#if stage.custom !== undefined}<span class="path-text"
-                          >{settings.custom_model_path ||
-                            'Safetensors is strongly recommended.'}</span
+                          >{#if settings.custom_model_path}<FileName
+                              name={pathFileName(settings.custom_model_path)}
+                              title={settings.custom_model_path}
+                            />{:else}Safetensors is strongly recommended.{/if}</span
                         >{:else}{meta}{/if}
                     </p>{/if}
                 </div>
@@ -2203,6 +2210,8 @@
         <p class="inline-warning" role="status">{nothingToRunReason}</p>
       {:else if unpaintedNote}
         <p class="inline-warning" role="status">{unpaintedNote}</p>
+      {/if}{#if multiFrameNote}
+        <p class="inline-warning" role="status">{multiFrameNote}</p>
       {/if}{#if formatWarning}
         <p class="inline-warning" role="status">{formatWarning}</p>
       {/if}{#if usingTemporalVideo && temporalUnavailableReason}

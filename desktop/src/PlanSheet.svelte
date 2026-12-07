@@ -1,7 +1,9 @@
 <script lang="ts">
+  import FileName from './FileName.svelte';
   import HelpTip from './HelpTip.svelte';
   import RunSettings from './RunSettings.svelte';
   import { customModels } from './lib/customModels';
+  import { pathFileName } from './lib/fileName';
   import {
     DEREFLECT_FAMILY,
     dereflectModels,
@@ -396,7 +398,10 @@
             : [meta, warning].filter(Boolean).join(' · ')) || undefined}
         >
           {#if stage.custom !== undefined}<span class="path-text"
-              >{settings.custom_model_path || 'Safetensors is strongly recommended.'}</span
+              >{#if settings.custom_model_path}<FileName
+                  name={pathFileName(settings.custom_model_path)}
+                  title={settings.custom_model_path}
+                />{:else}Safetensors is strongly recommended.{/if}</span
             >{:else}{#if stage.videoModel}<span class="label-with-tip"
                 >{meta}<HelpTip
                   label="Video models"

@@ -10,6 +10,11 @@ function graphemes(text: string): string[] {
   return Array.from(segmenter.segment(text), (part) => part.segment);
 }
 
+/** Returns the final file name segment of a POSIX or Windows path. */
+export function pathFileName(path: string): string {
+  return path.split(/[\\/]/).pop() || path;
+}
+
 /**
  * Splits a name into a head that may shrink behind an ellipsis and a tail that never does.
  * The split falls between user-perceived characters, so an emoji or an accented letter is

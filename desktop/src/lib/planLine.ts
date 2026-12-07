@@ -147,3 +147,21 @@ export function unpaintedStepsNote(
   }
   return `${names.join(' and ')} need a painted area and are skipped without one.`;
 }
+
+/**
+ * Plain notice when the selected photo has several frames or pages (animated GIF/WebP,
+ * multi-page TIFF): LocalSR processes only the first one.
+ */
+export function multiFramePhotoNote(
+  media: Pick<MediaItem, 'kind' | 'name' | 'frame_count' | 'probe_status'> | undefined,
+): string {
+  if (
+    !media ||
+    media.kind !== 'image' ||
+    media.probe_status !== 'ready' ||
+    !(media.frame_count > 1)
+  ) {
+    return '';
+  }
+  return `${media.name} has ${media.frame_count} frames or pages; only the first one is used.`;
+}
