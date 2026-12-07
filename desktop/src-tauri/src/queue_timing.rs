@@ -264,6 +264,7 @@ fn edit_profile(message: &Value, width: u32, height: u32) -> (String, f64) {
         "edit_vae": placement("edit_vae"),
         "edit_vram_limit_mb": if on_cpu { 0 } else { data["edit_vram_limit_mb"].as_u64().unwrap_or(0) },
         "edit_allow_any_size": data["edit_allow_any_size"].as_bool().unwrap_or(false),
+        "edit_allow_over_minimum": if on_cpu { false } else { data["edit_allow_over_minimum"].as_bool().unwrap_or(false) },
     });
     (key.to_string(), 1.0)
 }
@@ -381,6 +382,7 @@ mod tests {
                 ("edit_vae", json!("auto")),
                 ("edit_vram_limit_mb", json!(0)),
                 ("edit_allow_any_size", json!(false)),
+                ("edit_allow_over_minimum", json!(false)),
                 ("runtime_path", json!("/elsewhere/sd-cli")),
             ])
         );
@@ -392,6 +394,7 @@ mod tests {
             key(&[("edit_vram_limit_mb", json!(8192))]),
             key(&[("edit_vram_limit_mb", json!(12288))]),
             key(&[("edit_allow_any_size", json!(true))]),
+            key(&[("edit_allow_over_minimum", json!(true))]),
         ];
         let distinct: std::collections::HashSet<&String> =
             std::iter::once(&automatic).chain(&others).collect();
@@ -433,6 +436,7 @@ mod tests {
                     ("edit_text_encoder", json!("gpu")),
                     ("edit_vae", json!("gpu")),
                     ("edit_vram_limit_mb", json!(8192)),
+                    ("edit_allow_over_minimum", json!(true)),
                 ]
             )
         );

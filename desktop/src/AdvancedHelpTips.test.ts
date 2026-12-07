@@ -90,6 +90,7 @@ const variants: Variant[] = [
       'VAE',
       'GPU memory',
       'Allow any edit size',
+      "Let me try edit models above my GPU's size",
     ],
   },
   {

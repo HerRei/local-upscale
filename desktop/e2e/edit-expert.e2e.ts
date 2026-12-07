@@ -101,7 +101,7 @@ test.describe('Edit Expert settings', () => {
     const column = await box(page.locator('.inspector-scroll'));
     const tips = page.locator('.expert-controls .help-tip');
     const count = await tips.count();
-    expect(count).toBe(4);
+    expect(count).toBe(5);
     for (let index = 0; index < count; index++) {
       const tip = tips.nth(index);
       await tip.scrollIntoViewIfNeeded();
@@ -153,6 +153,7 @@ test.describe('Edit Expert settings', () => {
       edit_vae: 'auto',
       edit_vram_limit_mb: 0,
       edit_allow_any_size: false,
+      edit_allow_over_minimum: false,
     });
   });
 

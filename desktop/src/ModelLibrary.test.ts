@@ -477,6 +477,38 @@ describe('Mage-Flow-Edit-Turbo on a PC', () => {
       'Too heavy for this computer · this computer has 8 GB of memory',
     );
   });
+
+  it('keeps over-minimum edit models selectable in the library when enabled', async () => {
+    const setupCard = (snapshot: AppSnapshot, allowOverMinimum: boolean) => {
+      pc(snapshot, 32);
+      snapshot.capabilities.devices[0].total_memory = 4 * 1024 ** 3;
+      snapshot.capabilities.devices[0].free_memory = Math.round(3.5 * 1024 ** 3);
+      snapshot.settings.edit_model_id = 'flux2_klein_4b_q4_0';
+      snapshot.settings.edit_allow_over_minimum = allowOverMinimum;
+    };
+
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => setupCard(snapshot, false), { slot: 'edit', task: 'edit' });
+    await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
+    await user.click(
+      screen.getByRole('button', { name: /^Show \d+ more models? that needs? more memory/ }),
+    );
+    await user.click(screen.getByRole('button', { name: /^Qwen Image Edit 2511/ }));
+    expect(
+      (screen.getByRole('button', { name: 'Use for this job' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+
+    cleanup();
+    renderLibrary((snapshot) => setupCard(snapshot, true), { slot: 'edit', task: 'edit' });
+    await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
+    await user.click(screen.getByRole('button', { name: /^Qwen Image Edit 2511/ }));
+    const detail = screen.getByLabelText('Model details');
+    expect(text(detail)).toContain('May not fit your GPU');
+    expect(
+      (within(detail).getByRole('button', { name: 'Use for this job' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+  });
 });
 
 describe('WindowSeat', () => {

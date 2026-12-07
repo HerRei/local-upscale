@@ -20,7 +20,7 @@ const EDIT_CATALOG: &str = include_str!("../../../src/localsr/core/edit_catalog.
 pub const CUSTOM_EDIT_MODEL_ID: &str = "__custom__";
 const GIB: u64 = 1024 * 1024 * 1024;
 const MAC_TIERS: &[u64] = &[16, 24, 32, 36, 48, 64, 96, 128];
-const GPU_TIERS: &[u64] = &[8, 12, 16, 20, 24, 32, 48];
+const GPU_TIERS: &[u64] = &[4, 6, 8, 12, 16, 20, 24, 32, 48];
 
 #[derive(Clone, Copy, Debug)]
 pub struct EditFamilySpec {
@@ -251,6 +251,8 @@ pub struct StartEditInput {
     pub edit_vram_limit_mb: Option<u64>,
     #[serde(default)]
     pub edit_allow_any_size: Option<bool>,
+    #[serde(default)]
+    pub edit_allow_over_minimum: Option<bool>,
     /// `full` (the default) or `lightning`.
     #[serde(default = "default_edit_speed")]
     pub speed: String,
@@ -1583,6 +1585,7 @@ mod tests {
             edit_vae: "auto".into(),
             edit_vram_limit_mb: None,
             edit_allow_any_size: None,
+            edit_allow_over_minimum: None,
             speed: "full".into(),
         };
         assert!(validate(&input, model).unwrap_err().contains("license"));
@@ -1695,6 +1698,12 @@ mod tests {
         assert_eq!(mage.files.len(), 4);
         assert_eq!(mage.default_steps, 4);
         assert_eq!(mage.cfg_scale, 1.0);
+
+        // Small cards get 4 GB and 6 GB minimums from the 0.87 diffusion rule.
+        File::create(&diff).unwrap().set_len(3 * GIB).unwrap();
+        assert_eq!(custom_edit_model(&custom).unwrap().min_vram_gb, 4);
+        File::create(&diff).unwrap().set_len(4 * GIB).unwrap();
+        assert_eq!(custom_edit_model(&custom).unwrap().min_vram_gb, 6);
     }
 
     #[test]

@@ -386,6 +386,7 @@ export interface EditExpertState {
   vae: EditPlacement;
   vramLimitMb: number;
   allowAnySize: boolean;
+  allowOverMinimum: boolean;
 }
 
 export interface EditVramOption {
@@ -398,6 +399,7 @@ const DEFAULT_EXPERT: EditExpertState = {
   vae: 'auto',
   vramLimitMb: 0,
   allowAnySize: false,
+  allowOverMinimum: false,
 };
 
 function validPlacement(value: string | undefined): EditPlacement {
@@ -416,11 +418,15 @@ export function editVramOptions(device?: DeviceInfo): EditVramOption[] {
   return options;
 }
 
-/** The four expert values that apply to this engine, device and model. */
+/** The five expert values that apply to this engine, device and model. */
 export function editExpert(
   settings: Pick<
     UiSettings,
-    'edit_text_encoder' | 'edit_vae' | 'edit_vram_limit_mb' | 'edit_allow_any_size'
+    | 'edit_text_encoder'
+    | 'edit_vae'
+    | 'edit_vram_limit_mb'
+    | 'edit_allow_any_size'
+    | 'edit_allow_over_minimum'
   >,
   model: EditModel | undefined,
   device: DeviceInfo | undefined,
@@ -434,7 +440,7 @@ export function editExpert(
   const textEncoder = cpuOnly ? 'auto' : validPlacement(settings.edit_text_encoder);
   const vae = cpuOnly ? 'auto' : validPlacement(settings.edit_vae);
   if (!features.includes('edit_expert') || isMac) {
-    return { textEncoder, vae, vramLimitMb: 0, allowAnySize: false };
+    return { textEncoder, vae, vramLimitMb: 0, allowAnySize: false, allowOverMinimum: false };
   }
   const savedLimit = settings.edit_vram_limit_mb ?? 0;
   let vramLimitMb = 0;
@@ -452,7 +458,23 @@ export function editExpert(
     vae,
     vramLimitMb,
     allowAnySize: Boolean(settings.edit_allow_any_size),
+    allowOverMinimum: Boolean(settings.edit_allow_over_minimum),
   };
+}
+
+/**
+ * Whether `model` is above this discrete GPU's minimum (`too_heavy` by GPU size, not host
+ * or unified memory) while the user has enabled trying edit models above their GPU's size.
+ */
+export function editModelOverMinimum(
+  model: EditModel | undefined,
+  capabilities: CapabilityInfo,
+  device: DeviceInfo | undefined,
+  expert: Pick<EditExpertState, 'allowOverMinimum'>,
+): boolean {
+  if (!model || !device || device.id === 'mps' || !expert.allowOverMinimum) return false;
+  if (editInHostMemory(model, device) || !editCapacity(capabilities, device, model)) return false;
+  return !editModelFits(model, capabilities, device);
 }
 
 /** Human-readable phrases for each active expert override, in display order. */
@@ -469,6 +491,9 @@ export function editExpertChanges(expert: EditExpertState): string[] {
   }
   if (expert.allowAnySize) {
     changes.push('Any edit size');
+  }
+  if (expert.allowOverMinimum) {
+    changes.push('Models above GPU size');
   }
   return changes;
 }

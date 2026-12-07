@@ -17,6 +17,7 @@ import {
   editHardwareLabel,
   editHostMemoryGb,
   editModelFits,
+  editModelOverMinimum,
   editNeededMemory,
   editPeakEstimate,
   editRecommendedSize,
@@ -53,6 +54,7 @@ const autoExpert = {
   vae: 'auto' as const,
   vramLimitMb: 0,
   allowAnySize: false,
+  allowOverMinimum: false,
 };
 
 describe('Qwen memory recommendations', () => {
@@ -172,6 +174,7 @@ describe('Qwen memory recommendations', () => {
       vae: 'gpu',
       vramLimitMb: 0,
       allowAnySize: false,
+      allowOverMinimum: false,
     });
     expect(
       editExpert(
@@ -180,6 +183,7 @@ describe('Qwen memory recommendations', () => {
           edit_vae: 'gpu',
           edit_vram_limit_mb: 8192,
           edit_allow_any_size: true,
+          edit_allow_over_minimum: true,
         },
         fluxQ4,
         gpu('mps', 24),
@@ -190,6 +194,7 @@ describe('Qwen memory recommendations', () => {
       vae: 'gpu',
       vramLimitMb: 0,
       allowAnySize: false,
+      allowOverMinimum: false,
     });
     expect(
       editExpert({ edit_text_encoder: 'gpu', edit_vae: 'gpu' }, mage, gpu('mps', 24), full),
@@ -202,12 +207,14 @@ describe('Qwen memory recommendations', () => {
         vae: 'gpu',
         vramLimitMb: 11264,
         allowAnySize: true,
+        allowOverMinimum: true,
       }),
     ).toEqual([
       'Text encoder on the CPU',
       'VAE on the GPU',
       'GPU memory up to 11 GB',
       'Any edit size',
+      'Models above GPU size',
     ]);
     expect(editSizeFor(1024, 512, { allowAnySize: false })).toBe(512);
     expect(editSizeFor(1024, 512, { allowAnySize: true })).toBe(1024);
@@ -519,10 +526,34 @@ describe('Mage-Flow runs on the CPU on every computer', () => {
     expect(editReserve(16 * EDIT_GIB)).toBe(2 * EDIT_GIB);
   });
 
-  it('starts a PC with the bundle that fits its memory, not its card', () => {
-    // A 4 GB card holds no Qwen or FLUX.2 klein file, but system memory holds Mage.
-    expect(recommendAnyEditModel(models, pc(16), nvidia(4))?.model_id).toBe(mage.model_id);
-    expect(recommendAnyEditModel(models, pc(8), nvidia(4))?.model_id).not.toBe(mage.model_id);
+  it('starts a PC with the bundle that fits its card or system memory', () => {
+    // A 4 GB card fits FLUX.2 klein Q4_0 and FLUX.3 Q4; 6 GB fits FLUX.2 klein Q8_0.
+    const fluxQ4 = models.find((model) => model.model_id === 'flux2_klein_4b_q4_0')!;
+    const fluxQ8 = models.find((model) => model.model_id === 'flux2_klein_4b_q8_0')!;
+    const flux3Q4 = models.find((model) => model.model_id === 'flux3_image_klein_q4_k_m')!;
+    expect(fluxQ4.min_vram_gb).toBe(4);
+    expect(flux3Q4.min_vram_gb).toBe(4);
+    expect(fluxQ8.min_vram_gb).toBe(6);
+    expect(editModelFits(fluxQ4, pc(16), nvidia(4))).toBe(true);
+    expect(editModelFits(flux3Q4, pc(16), nvidia(4))).toBe(true);
+    expect(editModelFits(fluxQ8, pc(16), nvidia(4))).toBe(false);
+    expect(editModelFits(fluxQ8, pc(16), nvidia(6))).toBe(true);
+    expect(recommendAnyEditModel(models, pc(16), nvidia(4))?.model_id).toBe(fluxQ4.model_id);
+    // When no GPU edit model fits the card, system memory decides for Mage.
+    expect(recommendAnyEditModel(models, pc(16), nvidia(2))?.model_id).toBe(mage.model_id);
+    expect(recommendAnyEditModel(models, pc(8), nvidia(2))?.model_id).not.toBe(mage.model_id);
+  });
+
+  it('marks discrete GPU models above the card minimum as over-minimum only when allowed', () => {
+    const fluxQ4 = models.find((model) => model.model_id === 'flux2_klein_4b_q4_0')!;
+    const fluxQ8 = models.find((model) => model.model_id === 'flux2_klein_4b_q8_0')!;
+    const allowed = { ...autoExpert, allowOverMinimum: true };
+    expect(editModelOverMinimum(qwenQ4, pc(16), nvidia(4), autoExpert)).toBe(false);
+    expect(editModelOverMinimum(qwenQ4, pc(16), nvidia(4), allowed)).toBe(true);
+    expect(editModelOverMinimum(fluxQ8, pc(16), nvidia(4), allowed)).toBe(true);
+    expect(editModelOverMinimum(fluxQ4, pc(16), nvidia(4), allowed)).toBe(false);
+    expect(editModelOverMinimum(mage, pc(8), nvidia(4), allowed)).toBe(false);
+    expect(editModelOverMinimum(qwenQ4, pc(16), gpu('mps', 16), allowed)).toBe(false);
   });
 
   it('recommends the edit size from system memory, not the card', () => {

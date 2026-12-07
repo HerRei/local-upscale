@@ -847,6 +847,7 @@ describe('Edit task', () => {
       edit_vae: 'auto',
       edit_vram_limit_mb: 0,
       edit_allow_any_size: false,
+      edit_allow_over_minimum: false,
     });
     expect(api.startJobs).not.toHaveBeenCalled();
   });
@@ -906,6 +907,74 @@ describe('Edit task', () => {
     expect(
       (screen.getByRole('button', { name: 'Edit selected' }) as HTMLButtonElement).disabled,
     ).toBe(true);
+  });
+
+  it('allows small edit models on a 4 GB GPU and lets over-minimum models run with a warning when enabled', async () => {
+    const fourGbCard = (modelId: string, allowOverMinimum: boolean): AppSnapshot => {
+      const snapshot = readySnapshot([image('photo', true)]);
+      snapshot.capabilities.system_ram_total = 32 * 1024 ** 3;
+      snapshot.capabilities.devices = [
+        {
+          id: 'cuda:0',
+          type: 'cuda',
+          name: 'NVIDIA GeForce RTX 3050 Laptop',
+          total_memory: 4 * 1024 ** 3,
+          free_memory: Math.round(3.5 * 1024 ** 3),
+          supports_fp16: true,
+          is_integrated: false,
+          recommended_tile_sizes: [256],
+        },
+        ...snapshot.capabilities.devices.filter((d) => d.id === 'cpu'),
+      ];
+      snapshot.engine!.features.push('image_edit', 'edit_placement', 'edit_expert');
+      snapshot.edit.runtime_path = '/engine/edit/sd-cli';
+      snapshot.edit.models.forEach((model) => (model.installed = true));
+      snapshot.settings.task = 'edit';
+      snapshot.settings.device_id = 'cuda:0';
+      snapshot.settings.edit_model_id = modelId;
+      snapshot.settings.edit_allow_over_minimum = allowOverMinimum;
+      return snapshot;
+    };
+
+    // 4 GB card admits FLUX.2 klein 4B Q4_0 directly without any override.
+    const userSmall = await mountWith(fourGbCard('flux2_klein_4b_q4_0', false));
+    await userSmall.type(screen.getByLabelText('What to change'), 'Add snow');
+    expect(
+      (screen.getByRole('button', { name: 'Edit selected' }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+
+    // Over-minimum model stays selected and runnable with a warning when enabled, then locks if turned off.
+    cleanup();
+    const userAllowed = await mountWith(fourGbCard('qwen_edit_2511_q2_k', true));
+    const stages = screen.getByRole('list', { name: 'Stages' });
+    await waitFor(() => expect(stages.textContent).toContain('May not fit your GPU'));
+    expect(screen.getByRole('status').textContent).toContain('May not fit your GPU.');
+    await userAllowed.type(screen.getByLabelText('What to change'), 'Add snow');
+    const start = screen.getByRole('button', { name: 'Edit selected' }) as HTMLButtonElement;
+    expect(start.disabled).toBe(false);
+    await userAllowed.click(start);
+    expect(api.startEdit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model_id: 'qwen_edit_2511_q2_k',
+        device: 'cuda:0',
+        max_dimension: 512,
+        edit_allow_over_minimum: true,
+      }),
+    );
+
+    await userAllowed.click(screen.getByRole('button', { name: /Advanced/ }));
+    await userAllowed.click(screen.getByRole('button', { name: /Expert/ }));
+    await userAllowed.click(
+      screen.getByRole('checkbox', { name: "Let me try edit models above my GPU's size" }),
+    );
+    const statuses = screen
+      .getAllByRole('status')
+      .map((node) => node.textContent?.replace(/\s+/g, ' ').trim())
+      .join(' ');
+    expect(statuses).toContain(
+      'Qwen Image Edit 2511 · Q2_K needs a GPU with 8 GB and NVIDIA GeForce RTX 3050 Laptop has 4 GB.',
+    );
+    expect(start.disabled).toBe(true);
   });
 
   it('shows Expert settings on the Model line and surfaces the edit out-of-memory error', async () => {

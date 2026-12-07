@@ -92,6 +92,7 @@ export function demoSnapshot(): AppSnapshot {
       edit_vae: 'auto',
       edit_vram_limit_mb: 0,
       edit_allow_any_size: false,
+      edit_allow_over_minimum: false,
       custom_edit_model: {
         family: '',
         diffusion_path: '',

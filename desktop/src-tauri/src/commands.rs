@@ -155,12 +155,19 @@ pub(crate) fn start_edit_checked(
         crate::protocol::EditSpeed::Lightning => Some(lightning_lora_path(state, &model.family)?),
         crate::protocol::EditSpeed::Full => None,
     };
-    let (settings_vram_limit_mb, settings_allow_any_size) = {
+    let (settings_vram_limit_mb, settings_allow_any_size, settings_allow_over_minimum) = {
         let settings = lock(&state.settings)?;
-        (settings.edit_vram_limit_mb, settings.edit_allow_any_size)
+        (
+            settings.edit_vram_limit_mb,
+            settings.edit_allow_any_size,
+            settings.edit_allow_over_minimum,
+        )
     };
     let edit_vram_limit_mb = input.edit_vram_limit_mb.unwrap_or(settings_vram_limit_mb);
     let edit_allow_any_size = input.edit_allow_any_size.unwrap_or(settings_allow_any_size);
+    let edit_allow_over_minimum = input
+        .edit_allow_over_minimum
+        .unwrap_or(settings_allow_over_minimum);
     let device = lock(&state.capabilities)?
         .devices
         .iter()
@@ -171,6 +178,7 @@ pub(crate) fn start_edit_checked(
         &device,
         edit_vram_limit_mb,
         edit_allow_any_size,
+        edit_allow_over_minimum,
         lock(&state.engine)?.as_ref(),
     )?;
     let runtime = edit_runtime(state, &input.runtime_path)?;
@@ -228,6 +236,7 @@ pub(crate) fn start_edit_checked(
                     custom_files.clone(),
                     edit_vram_limit_mb,
                     edit_allow_any_size,
+                    edit_allow_over_minimum,
                     lightning_lora.as_deref(),
                 );
                 if let crate::protocol::WorkerJobRequest::Edit(ref mut edit) = request {
@@ -388,6 +397,7 @@ pub(crate) fn estimate_edit_checked(
         None,
         0,
         false,
+        false,
         None,
     );
     let request = serde_json::to_string(&request)?;
@@ -410,6 +420,7 @@ fn build_edit_request(
     custom_files: Option<std::collections::BTreeMap<String, String>>,
     edit_vram_limit_mb: u64,
     edit_allow_any_size: bool,
+    edit_allow_over_minimum: bool,
     lightning_lora: Option<&Path>,
 ) -> crate::protocol::WorkerJobRequest {
     crate::protocol::WorkerJobRequest::Edit(crate::protocol::EditJobRequest {
@@ -436,6 +447,7 @@ fn build_edit_request(
         edit_vae: input.edit_vae.parse().unwrap_or_default(),
         edit_vram_limit_mb,
         edit_allow_any_size,
+        edit_allow_over_minimum,
         speed: input.speed.parse().unwrap_or_default(),
         lightning_lora_path: lightning_lora.map(|path| path.to_string_lossy().into_owned()),
     })
@@ -495,6 +507,7 @@ fn validate_edit_expert(
     device: &crate::types::DeviceInfo,
     vram_limit_mb: u64,
     allow_any_size: bool,
+    allow_over_minimum: bool,
     engine: Option<&crate::types::EngineInfo>,
 ) -> AppResult<()> {
     if vram_limit_mb != 0 {
@@ -510,7 +523,7 @@ fn validate_edit_expert(
             )));
         }
     }
-    if (vram_limit_mb != 0 || allow_any_size)
+    if (vram_limit_mb != 0 || allow_any_size || allow_over_minimum)
         && !engine.is_some_and(|engine| engine.features.iter().any(|f| f == EDIT_EXPERT_FEATURE))
     {
         return Err(AppError::Validation(EDIT_EXPERT_UNSUPPORTED.into()));
@@ -2928,7 +2941,8 @@ fn queued_engine_refusal(state: &AppState, request: &Value) -> Option<&'static s
             let expert = data["edit_vram_limit_mb"]
                 .as_u64()
                 .is_some_and(|mb| mb != 0)
-                || data["edit_allow_any_size"].as_bool() == Some(true);
+                || data["edit_allow_any_size"].as_bool() == Some(true)
+                || data["edit_allow_over_minimum"].as_bool() == Some(true);
             (expert && !has(EDIT_EXPERT_FEATURE)).then_some(EDIT_EXPERT_UNSUPPORTED)
         }
         Some("job_request") => {

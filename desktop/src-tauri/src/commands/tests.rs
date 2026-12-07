@@ -4168,6 +4168,7 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
                     edit_vae: "auto".into(),
                     edit_vram_limit_mb: None,
                     edit_allow_any_size: None,
+                    edit_allow_over_minimum: None,
                     speed: "full".into(),
                 },
             ),
@@ -4193,6 +4194,7 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
                     edit_vae: "auto".into(),
                     edit_vram_limit_mb: None,
                     edit_allow_any_size: None,
+                    edit_allow_over_minimum: None,
                     speed: "full".into(),
                 },
             ),
@@ -4876,6 +4878,7 @@ fn custom_edit_model_requires_grants_checks_sd_cli_and_persists_paths_in_place()
             edit_vae: "auto".into(),
             edit_vram_limit_mb: None,
             edit_allow_any_size: None,
+            edit_allow_over_minimum: None,
             speed: "full".into(),
         },
     )
@@ -4963,6 +4966,7 @@ fn edit_placement_overrides_are_gated_by_engine_feature() {
         edit_vae: vae.into(),
         edit_vram_limit_mb: None,
         edit_allow_any_size: None,
+        edit_allow_over_minimum: None,
         speed: "full".into(),
     };
 
@@ -5116,6 +5120,7 @@ fn a_quick_edit_queues_only_with_the_engine_feature_and_the_installed_lightning_
         edit_vae: "auto".into(),
         edit_vram_limit_mb: None,
         edit_allow_any_size: None,
+        edit_allow_over_minimum: None,
         speed: speed.into(),
     };
     let queued = || lock(&state.database).unwrap().next_queued_job().unwrap();
@@ -5262,6 +5267,7 @@ fn your_own_edit_model_starts_in_best_and_never_in_quick() {
         edit_vae: "auto".into(),
         edit_vram_limit_mb: None,
         edit_allow_any_size: None,
+        edit_allow_over_minimum: None,
         speed: speed.into(),
     };
     let queued = || lock(&state.database).unwrap().next_queued_job().unwrap();
@@ -5486,6 +5492,7 @@ fn edit_expert_settings_validate_and_flow_from_settings_to_request() {
         edit_vae: "gpu".into(),
         edit_vram_limit_mb: 9830,
         edit_allow_any_size: true,
+        edit_allow_over_minimum: true,
         ..UiSettings::default()
     };
     save_settings_checked(&state, ok_settings).unwrap();
@@ -5507,6 +5514,7 @@ fn edit_expert_settings_validate_and_flow_from_settings_to_request() {
         edit_vae: "auto".into(),
         edit_vram_limit_mb: None,
         edit_allow_any_size: None,
+        edit_allow_over_minimum: None,
         speed: "full".into(),
     };
 
@@ -5524,6 +5532,9 @@ fn edit_expert_settings_validate_and_flow_from_settings_to_request() {
     let default_wire: Value = serde_json::from_str(&queued.request_json).unwrap();
     assert!(default_wire["data"].get("edit_vram_limit_mb").is_none());
     assert!(default_wire["data"].get("edit_allow_any_size").is_none());
+    assert!(default_wire["data"]
+        .get("edit_allow_over_minimum")
+        .is_none());
     lock(&state.database)
         .unwrap()
         .finish_job(&queued.id, "completed", "", "")
@@ -5552,6 +5563,7 @@ fn edit_expert_settings_validate_and_flow_from_settings_to_request() {
         UiSettings {
             edit_vram_limit_mb: 9830,
             edit_allow_any_size: true,
+            edit_allow_over_minimum: true,
             ..UiSettings::default()
         },
     )
@@ -5565,6 +5577,7 @@ fn edit_expert_settings_validate_and_flow_from_settings_to_request() {
     let wire: Value = serde_json::from_str(&next.request_json).unwrap();
     assert_eq!(wire["data"]["edit_vram_limit_mb"], 9830);
     assert_eq!(wire["data"]["edit_allow_any_size"], true);
+    assert_eq!(wire["data"]["edit_allow_over_minimum"], true);
 }
 
 #[test]
@@ -7469,6 +7482,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         edit_vae: "auto".into(),
         edit_vram_limit_mb: None,
         edit_allow_any_size: None,
+        edit_allow_over_minimum: None,
         speed: "full".into(),
     };
     let custom_edit_model = crate::editing::EditModel {
@@ -7493,6 +7507,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         edit_vae: "auto".into(),
         edit_vram_limit_mb: None,
         edit_allow_any_size: None,
+        edit_allow_over_minimum: None,
         speed: "full".into(),
     };
     let custom_files = std::collections::BTreeMap::from([
@@ -7612,6 +7627,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
                 None,
                 0,
                 false,
+                false,
                 None,
             ))
             .unwrap(),
@@ -7632,6 +7648,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
                 None,
                 0,
                 false,
+                false,
                 Some(Path::new(
                     "/models/qwen-image-edit-2511/Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors",
                 )),
@@ -7650,6 +7667,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
                 &custom_edit_input,
                 Some(custom_files),
                 0,
+                false,
                 false,
                 None,
             ))
@@ -8327,6 +8345,7 @@ fn estimate_edit_needs_two_runs() {
         edit_vae: "auto".into(),
         edit_vram_limit_mb: None,
         edit_allow_any_size: None,
+        edit_allow_over_minimum: None,
         speed: speed.into(),
     };
     let ask =
@@ -10101,6 +10120,7 @@ pub(crate) mod edit_batches {
             edit_vae: "auto".into(),
             edit_vram_limit_mb: None,
             edit_allow_any_size: None,
+            edit_allow_over_minimum: None,
             speed: "full".into(),
         }
     }

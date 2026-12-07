@@ -273,6 +273,7 @@ def plan_or_suggest_alternative(
         "vae": str(data.get("edit_vae", "auto")),
         "vram_limit_mb": int(data.get("edit_vram_limit_mb", 0)),
         "allow_any_size": bool(data.get("edit_allow_any_size", False)),
+        "allow_over_minimum": bool(data.get("edit_allow_over_minimum", False)),
     }
     dimension = data.get("max_dimension", 512)
     try:
@@ -407,6 +408,8 @@ def validate_request(data: dict) -> dict:
         raise ValueError("edit_vram_limit_mb must be 0 or at least 1024 MiB.")
     if not isinstance(data.get("edit_allow_any_size", False), bool):
         raise ValueError("edit_allow_any_size must be true or false.")
+    if not isinstance(data.get("edit_allow_over_minimum", False), bool):
+        raise ValueError("edit_allow_over_minimum must be true or false.")
     return model
 
 

@@ -129,6 +129,7 @@ class EditJobRequest:
     edit_vae: str = "auto"
     edit_vram_limit_mb: int = 0
     edit_allow_any_size: bool = False
+    edit_allow_over_minimum: bool = False
     # "lightning" applies the family's 4-step LoRA at lightning_lora_path, a file the host
     # resolves from the installed catalog item when it sends the job.
     speed: str = "full"

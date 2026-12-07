@@ -98,6 +98,7 @@
     editFamilySummary,
     editFitFor,
     editHardwareLabel,
+    editModelOverMinimum,
     editNeededMemory,
     editAddonName,
     editRecommendedSize,
@@ -358,6 +359,13 @@
       editGpu,
       editRunsQuick(settings, model, editAddons, snapshot.engine?.features ?? []),
     );
+  $: editOverMinimum = (model: EditModel) =>
+    editModelOverMinimum(
+      model,
+      snapshot.capabilities,
+      editGpu,
+      editExpert(settings, model, editGpu, snapshot.engine?.features ?? []),
+    );
   // What a bundle needs here: a Mac's memory, system memory for a CPU-only bundle, or a card's.
   $: editNeedsLine = (model: EditModel, tooHeavy: boolean): string => {
     const need = editNeededMemory(model, editGpu);
@@ -385,8 +393,12 @@
   $: onMac = editGpu?.id === 'mps';
   $: editFamilies = EDIT_FAMILIES.map((family) => {
     const members = editModels.filter((model) => model.family === family.id);
-    const fitting = members.filter((model) => editFit(model) !== 'too_heavy');
-    const heavy = members.filter((model) => editFit(model) === 'too_heavy');
+    const fitting = members.filter(
+      (model) => editFit(model) !== 'too_heavy' || editOverMinimum(model),
+    );
+    const heavy = members.filter(
+      (model) => editFit(model) === 'too_heavy' && !editOverMinimum(model),
+    );
     const addons = editAddons.filter((addon) => addon.family === family.id);
     return {
       ...family,
@@ -1118,7 +1130,8 @@
     const edit = [...editModels, ...editAddons].find((item) => item.model_id === modelId);
     if (edit) {
       group = 'edit';
-      if (!edit.kind && editFit(edit) === 'too_heavy') showHeavyEdit = true;
+      if (!edit.kind && editFit(edit) === 'too_heavy' && !editOverMinimum(edit))
+        showHeavyEdit = true;
       selectedId = modelId;
       termsAccepted = false;
       return;
@@ -1813,7 +1826,8 @@
                   {#if family.members.length > 1}
                     <div class="quant-strip" aria-hidden="true">
                       {#each sortedMembers as member (member.model_id)}
-                        {@const heavyMember = editFit(member) === 'too_heavy'}
+                        {@const heavyMember =
+                          editFit(member) === 'too_heavy' && !editOverMinimum(member)}
                         <!-- svelte-ignore a11y_click_events_have_key_events -->
                         <!-- svelte-ignore a11y_no_static_element_interactions -->
                         <span
@@ -2778,8 +2792,11 @@
             {/if}
           </dl>
           {#if fit !== 'unknown' && !isAddon}
+            {@const overMinimum = !isReflection && editOverMinimum(selectedEdit)}
             <div class="fit">
-              <i class:warn={fit !== 'runs'}></i>{EDIT_FIT_LABELS[fit]} · {editHardwareLabel(
+              <i class:warn={fit !== 'runs'}></i>{overMinimum
+                ? 'May not fit your GPU'
+                : EDIT_FIT_LABELS[fit]} · {editHardwareLabel(
                 snapshot.capabilities,
                 editGpu,
                 selectedEdit,
@@ -2938,7 +2955,9 @@
                   <button
                     class="button primary"
                     type="button"
-                    disabled={busy || !selectedEdit.installed || fit === 'too_heavy'}
+                    disabled={busy ||
+                      !selectedEdit.installed ||
+                      (fit === 'too_heavy' && !editOverMinimum(selectedEdit))}
                     on:click={() => useEditModel(selectedEdit)}>Use for this job</button
                   >
                 {/if}
@@ -2977,7 +2996,7 @@
                   <button
                     class="button"
                     type="button"
-                    disabled={busy || fit === 'too_heavy'}
+                    disabled={busy || (fit === 'too_heavy' && !editOverMinimum(selectedEdit))}
                     on:click={() => useEditModel(selectedEdit)}>Use for this job</button
                   >
                 {/if}

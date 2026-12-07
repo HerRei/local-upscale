@@ -900,12 +900,14 @@ mod tests {
         assert_eq!(defaults.edit_vae, "auto");
         assert_eq!(defaults.edit_vram_limit_mb, 0);
         assert!(!defaults.edit_allow_any_size);
+        assert!(!defaults.edit_allow_over_minimum);
 
         let settings = UiSettings {
             edit_text_encoder: "cpu".into(),
             edit_vae: "gpu".into(),
             edit_vram_limit_mb: 8192,
             edit_allow_any_size: true,
+            edit_allow_over_minimum: true,
             ..defaults
         };
         let restored: UiSettings =
@@ -914,6 +916,7 @@ mod tests {
         assert_eq!(restored.edit_vae, "gpu");
         assert_eq!(restored.edit_vram_limit_mb, 8192);
         assert!(restored.edit_allow_any_size);
+        assert!(restored.edit_allow_over_minimum);
     }
 
     #[test]

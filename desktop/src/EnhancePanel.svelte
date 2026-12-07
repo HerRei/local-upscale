@@ -198,6 +198,7 @@
     selectedVideoModel,
     editModel,
     editFit,
+    editOverMinimum,
     editSpeed,
     editAddon,
     editRuntime,
@@ -2044,9 +2045,11 @@
                     : ''}
                 {@const baseMeta = stage.editModel
                   ? `${editVariantName(stage.editModel)}${
-                      editFit !== 'unknown' && editFit !== 'runs'
-                        ? ` · ${EDIT_FIT_LABELS[editFit]}`
-                        : ''
+                      editOverMinimum
+                        ? ' · May not fit your GPU'
+                        : editFit !== 'unknown' && editFit !== 'runs'
+                          ? ` · ${EDIT_FIT_LABELS[editFit]}`
+                          : ''
                     }`
                   : ''}
                 {@const meta = baseMeta
@@ -2240,6 +2243,8 @@
               on:click={chooseEditRuntime}>Choose runtime…</button
             >{/if}
         </p>
+      {:else if settings.task === 'edit' && editOverMinimum}
+        <p class="inline-warning" role="status">May not fit your GPU.</p>
       {/if}{#if planState.status === 'error'}
         <p class="inline-warning" role="status" title={planState.message}>
           Could not work out the plan.

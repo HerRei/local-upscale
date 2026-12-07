@@ -1628,6 +1628,12 @@ fn a_queued_job_is_refused_when_the_engine_it_is_sent_to_lacks_its_feature() {
             "edit_expert",
             "edit memory or size overrides",
         ),
+        (
+            "edit over minimum",
+            edit(json!({"edit_allow_over_minimum": true})),
+            "edit_expert",
+            "edit memory or size overrides",
+        ),
     ];
     for (index, (name, request, feature, text)) in cases.into_iter().enumerate() {
         let prepare = |sub: &str, features: &[&str]| {
