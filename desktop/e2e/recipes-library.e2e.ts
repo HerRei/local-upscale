@@ -246,7 +246,7 @@ test.describe('Workflows', () => {
     await expect(dialog(page)).toHaveCount(0);
     await expect(page.getByRole('checkbox', { name: 'JPEG artifacts' })).toBeChecked();
     await expect(page.getByRole('radio', { name: '2×' })).toBeChecked();
-    await expect(page.locator('.foot-plan')).toContainText('JPEG');
+    await expect(page.locator('.foot-plan')).toHaveAttribute('title', /JPEG/);
     expect((await hostCalls(page, 'start_job')).length).toBe(0);
     expect((await hostCalls(page, 'save_recipe')).length).toBe(0);
   });
@@ -308,7 +308,7 @@ test.describe('Workflows', () => {
     await showPane(page, 'enhance');
     await expect(page.getByRole('radio', { name: '2×' })).toBeChecked();
     await expect(
-      page.getByRole('group', { name: 'Quality' }).getByRole('button', { name: 'Quick' }),
+      page.getByRole('group', { name: 'Preset' }).getByRole('button', { name: 'Quick' }),
     ).toHaveAttribute('aria-pressed', 'true');
     expect((await hostCalls(page, 'start_job')).length).toBe(0);
   });

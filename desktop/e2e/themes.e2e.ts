@@ -68,15 +68,17 @@ for (const [name, appearance, colourBlind, contrast] of [
       .first()
       .click();
     await library.getByRole('button', { name: 'Use for this job' }).click();
-    const line = page.locator('.changed-line');
-    await expect(line).toContainText('1 changed by you');
+    const line = page.locator('.preset-meta-copy');
+    await expect(line).toContainText('1 custom');
     expect(await contrastOnPage(line.locator('span'))).toBeGreaterThanOrEqual(4.5);
     expect(
-      await contrastOnPage(line.getByRole('button', { name: 'Reset the models you changed' })),
+      await contrastOnPage(line.getByRole('button', { name: 'Reset custom models to preset' })),
     ).toBeGreaterThanOrEqual(4.5);
-    expect(await contrastOnPage(page.locator('.result-model-name'))).toBeGreaterThanOrEqual(4.5);
+    expect(await contrastOnPage(page.locator('.upscale-model-name-text'))).toBeGreaterThanOrEqual(
+      4.5,
+    );
     // The dot is drawn in the text colour on the row's own background.
-    const dot = await page.locator('.result-model .pick-mark').evaluate((element) => {
+    const dot = await page.locator('.upscale-model-row .pick-mark').evaluate((element) => {
       const rgb = (value: string) => (value.match(/[\d.]+/g) ?? []).map(Number).slice(0, 3);
       let back = [0, 0, 0];
       for (let node = element.parentElement; node; node = node.parentElement) {
@@ -169,7 +171,7 @@ for (const appearance of ['dark', 'light'] as const) {
   test(`high contrast ${appearance} keeps measured contrast >= 7`, async ({ page }) => {
     await openApp(page, {
       ...ready,
-      settings: { ...ready.settings, appearance, contrast: 'high' },
+      settings: { ...ready.settings, appearance, contrast: 'high', auto_detect_content: false },
     });
 
     await showPane(page, 'media');
@@ -212,6 +214,7 @@ for (const appearance of ['dark', 'light'] as const) {
         contrast: 'high',
         selected_model_id: '__custom__',
         custom_model_path: '',
+        auto_detect_content: false,
       },
     });
     await showPane(page, 'enhance');

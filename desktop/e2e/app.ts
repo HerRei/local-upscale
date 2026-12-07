@@ -23,6 +23,12 @@ export async function showPane(page: Page, pane: Pane): Promise<void> {
   if (await button.isVisible()) await button.click();
 }
 
+/**
+ * The plan line, e.g. `Upscale 4× → Noise`. The foot's Advanced settings row shows only the
+ * number of steps and carries the plan in its title.
+ */
+export const planText = (page: Page) => page.locator('.foot-plan').getAttribute('title');
+
 /** WCAG contrast of an element's text against the backgrounds it is drawn on. */
 export const contrastOnPage = (locator: Locator) =>
   locator.evaluate((element) => {

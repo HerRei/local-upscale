@@ -10,9 +10,9 @@ import {
 } from './fake-host';
 import { ready } from './fixtures';
 
-// Suggestions (Settings › Labs): the check on a click, Found and Suggested, Use and Undo
-// (docs/design/autopilot.md, 4.1 and 4.3). The host is the fake one; its plan follows the
-// scenario. Screenshots for review are written only when LOCALSR_E2E_SHOTS_DIR names a folder.
+// Suggestions (Settings › Labs & Suggest button): the check on a click, Custom recipe card,
+// Apply recipe and Undo. The host is the fake one; its plan follows the scenario.
+// Screenshots for review are written only when LOCALSR_E2E_SHOTS_DIR names a folder.
 const SHOTS = process.env.LOCALSR_E2E_SHOTS_DIR;
 const NAFNET = 'nafnet_sidd_width64';
 
@@ -30,20 +30,23 @@ async function open(page: Page, scene: Scenario): Promise<void> {
   await page.getByRole('button', { name: 'Not now' }).click();
 }
 
-const rows = (page: Page) => page.getByRole('group', { name: 'Suggestions' });
+const card = (page: Page) => page.getByRole('group', { name: 'Custom recipe' });
+const suggestButton = (page: Page) => page.getByRole('button', { name: 'Suggest', exact: true });
 const fix = (page: Page, name: string) =>
-  page.getByRole('group', { name: 'Fix' }).getByRole('checkbox', { name, exact: true });
+  page.getByRole('group', { name: 'Clean up' }).getByRole('checkbox', { name, exact: true });
 const shot = async (page: Page, name: string, testInfo: { project: { name: string } }) => {
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}-${testInfo.project.name}.png` });
 };
 
-test('Suggestions off: neither line is drawn', async ({ page }) => {
+test('Suggestions off: no Custom recipe card is drawn before clicking Suggest', async ({
+  page,
+}) => {
   await open(page, { ...scenario(), settings: { ...ready.settings, suggestions: false } });
-  await expect(rows(page)).toHaveCount(0);
+  await expect(card(page)).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Check this photo' })).toHaveCount(0);
 });
 
-test('the Labs switch turns Suggestions on, and an engine without the check has no Labs', async ({
+test('the Labs switch turns Suggestions on, and Suggest is offered in the panel', async ({
   page,
 }, testInfo) => {
   await open(page, { ...scenario(), settings: { ...ready.settings, suggestions: false } });
@@ -58,7 +61,8 @@ test('the Labs switch turns Suggestions on, and an engine without the check has 
     value: true,
   });
   await page.keyboard.press('Escape');
-  await expect(page.getByRole('button', { name: 'Check this photo' })).toBeVisible();
+  await expect(suggestButton(page)).toBeVisible();
+  await expect(suggestButton(page)).toBeEnabled();
 });
 
 test('without the check in the engine there is no Labs tab', async ({ page }) => {
@@ -69,37 +73,38 @@ test('without the check in the engine there is no Labs tab', async ({ page }) =>
   ).toHaveCount(0);
 });
 
-test('Check this photo, then Found and Suggested; nothing is ticked until Use', async ({
+test('Suggest checks the photo and shows Found and Custom recipe; nothing is ticked until Apply recipe', async ({
   page,
 }, testInfo) => {
   await open(page, scenario({ download: 464_000_000 }));
-  await expect(rows(page).getByText('Found')).toBeVisible();
+  await expect(card(page)).toHaveCount(0);
   await shot(page, '1-not-checked', testInfo);
-  await rows(page).getByRole('button', { name: 'Check this photo' }).click();
-  await expect(rows(page).getByText('Strong noise')).toBeVisible();
-  await expect(rows(page).getByText(/^Tick Noise · .* · Full$/)).toBeVisible();
-  await expect(rows(page).getByText(/464 MB download/)).toBeVisible();
+  await suggestButton(page).click();
+  await expect(card(page).getByText('Found: Strong noise')).toBeVisible();
+  await expect(card(page).locator('.recipe-step-name')).toHaveText('+ Noise');
+  await expect(card(page).locator('.recipe-step-detail')).toHaveText(/· Full$/);
+  await expect(card(page).getByText(/464 MB download/)).toBeVisible();
   await expect(fix(page, 'Noise')).not.toBeChecked();
   await shot(page, '2-found-suggested', testInfo);
   expect(await hostCalls(page, 'request_diagnosis')).toHaveLength(1);
   expect(await hostCalls(page, 'use_suggestion')).toHaveLength(0);
 });
 
-test('Use ticks the fix with its model; Undo puts it back', async ({ page }, testInfo) => {
+test('Apply recipe ticks the fix with its model; Undo puts it back', async ({ page }, testInfo) => {
   await open(page, scenario());
-  await rows(page).getByRole('button', { name: 'Check this photo' }).click();
-  await rows(page).getByRole('button', { name: 'Use' }).click();
-  await expect(rows(page).getByText('In use for this photo')).toBeVisible();
+  await suggestButton(page).click();
+  await card(page).getByRole('button', { name: 'Apply recipe' }).click();
+  await expect(card(page).getByText('Custom recipe active')).toBeVisible();
   await expect(fix(page, 'Noise')).toBeChecked();
-  await expect(rows(page).getByRole('button', { name: 'Use' })).toHaveCount(0);
+  await expect(card(page).getByRole('button', { name: 'Apply recipe' })).toHaveCount(0);
   await shot(page, '3-in-use', testInfo);
   // The suggestion's model stays when another fix is ticked (4.3): a tick chooses models again.
   const noiseRow = fix(page, 'Noise').locator('../..');
   const model = await noiseRow.locator('.fix-value-name, .fix-value').first().textContent();
   await fix(page, 'JPEG artifacts').check();
   await expect(noiseRow.locator('.fix-value-name, .fix-value').first()).toHaveText(model ?? '');
-  await rows(page).getByRole('button', { name: 'Undo' }).click();
-  await expect(rows(page).getByText('In use for this photo')).toHaveCount(0);
+  await card(page).getByRole('button', { name: 'Undo' }).click();
+  await expect(card(page).getByText('Custom recipe active')).toHaveCount(0);
   await expect(fix(page, 'Noise')).not.toBeChecked();
   await expect(fix(page, 'JPEG artifacts')).toBeChecked();
 });
@@ -111,27 +116,26 @@ test('Quick with no plan worth its time says so, and what Best would do', async 
     ...scenario({ quickNothing: true }),
     settings: { ...ready.settings, quality: 'quick', suggestions: true },
   });
-  await rows(page).getByRole('button', { name: 'Check this photo' }).click();
-  await expect(rows(page).getByText('No extra fix at Quick, Best would tick Noise')).toBeVisible();
-  await expect(rows(page).getByRole('button', { name: 'Use' })).toHaveCount(0);
+  await suggestButton(page).click();
+  await expect(card(page).getByText('No extra fix at Quick, Best would tick Noise')).toBeVisible();
+  await expect(card(page).getByRole('button', { name: 'Apply recipe' })).toHaveCount(0);
   await shot(page, '4-nothing-at-quick', testInfo);
 });
 
-test('a clean photo reads No confident finding, with no Suggested', async ({ page }) => {
+test('a clean photo reads Looks clean, with no Apply recipe', async ({ page }) => {
   await open(page, scenario({ finding: 'none' }));
-  await rows(page).getByRole('button', { name: 'Check this photo' }).click();
-  await expect(rows(page).getByText('No confident finding')).toBeVisible();
-  await expect(rows(page).getByText('Suggested')).toHaveCount(0);
+  await suggestButton(page).click();
+  await expect(card(page).getByText('Looks clean')).toBeVisible();
+  await expect(card(page).getByText(/No noise, blur or compression issues detected/)).toBeVisible();
+  await expect(card(page).getByRole('button', { name: 'Apply recipe' })).toHaveCount(0);
 });
 
-test('a failed check offers Try again; a refused one says what the host said', async ({
-  page,
-}, testInfo) => {
+test('a failed check offers Try again', async ({ page }, testInfo) => {
   await open(page, scenario({ fail: true }));
-  await rows(page).getByRole('button', { name: 'Check this photo' }).click();
-  await expect(rows(page).getByText('Could not check this photo.')).toBeVisible();
+  await suggestButton(page).click();
+  await expect(card(page).getByText('Could not check this photo.')).toBeVisible();
   await shot(page, '5-failed', testInfo);
-  await expect(rows(page).getByRole('button', { name: 'Try again' })).toBeVisible();
+  await expect(card(page).getByRole('button', { name: 'Try again' })).toBeVisible();
 });
 
 test('a check the host refuses shows its sentence', async ({ page }) => {
@@ -139,18 +143,27 @@ test('a check the host refuses shows its sentence', async ({ page }) => {
     page,
     scenario({ reject: 'A job is running on the CPU. Check this photo when it has finished.' }),
   );
-  await rows(page).getByRole('button', { name: 'Check this photo' }).click();
-  await expect(rows(page).getByRole('status')).toContainText('A job is running on the CPU');
+  await suggestButton(page).click();
+  await expect(
+    card(page).getByRole('status').filter({ hasText: 'A job is running on the CPU' }),
+  ).toBeVisible();
 });
 
-test('settings the check does not cover read Not offered', async ({ page }, testInfo) => {
+test('settings the check does not cover explain why and offer switching back', async ({
+  page,
+}, testInfo) => {
   await open(page, scenario());
-  await page.getByRole('radio', { name: 'Illustration' }).click();
-  await expect(rows(page).getByText('Not offered: Content is Illustration')).toBeVisible();
-  await expect(rows(page).getByRole('button', { name: 'Check this photo' })).toHaveCount(0);
+  await page.getByLabel('Content', { exact: true }).selectOption('illustration');
+  await suggestButton(page).click();
+  await expect(
+    card(page).getByText('Content is set to Illustration. Suggestions are tuned for photos.'),
+  ).toBeVisible();
+  await expect(card(page).getByRole('button', { name: 'Check this photo' })).toHaveCount(0);
+  await expect(card(page).getByRole('button', { name: 'Switch to Photo & suggest' })).toBeVisible();
   await shot(page, '6-not-offered', testInfo);
-  await page.getByRole('radio', { name: 'Photo' }).click();
-  await expect(rows(page).getByRole('button', { name: 'Check this photo' })).toBeVisible();
+  await card(page).getByRole('button', { name: 'Switch to Photo & suggest' }).click();
+  await expect(page.getByLabel('Content', { exact: true })).toHaveValue('photo');
+  await expect(card(page).getByText('Found: Strong noise')).toBeVisible();
 });
 
 const DIAGNOSIS = 'localsr_diagnosis_v1';
@@ -159,11 +172,14 @@ const missing = (extra: Partial<NonNullable<Scenario['suggestions']>> = {}): Sce
   concurrentDownloads: true,
 });
 
-test('the helper model missing offers its download, not a check', async ({ page }, testInfo) => {
+test('the helper model missing downloads it instead of running a check', async ({
+  page,
+}, testInfo) => {
   await open(page, missing());
-  await expect(
-    rows(page).getByRole('button', { name: 'Check this photo · 9 MB download' }),
-  ).toBeVisible();
+  await suggestButton(page).click();
+  await expect(card(page).getByText('Downloading the check… 0 %')).toBeVisible();
+  expect(await hostCalls(page, 'download_model')).toHaveLength(1);
+  expect(await hostCalls(page, 'request_diagnosis')).toHaveLength(0);
   await shot(page, '7-model-missing', testInfo);
 });
 
@@ -171,29 +187,29 @@ test('the download shows its progress, then the photo is checked without a secon
   page,
 }, testInfo) => {
   await open(page, missing());
-  await rows(page).getByRole('button', { name: 'Check this photo · 9 MB download' }).click();
-  await expect(rows(page).getByText('Downloading the check… 0 %')).toBeVisible();
+  await suggestButton(page).click();
+  await expect(card(page).getByText('Downloading the check… 0 %')).toBeVisible();
   await progressDownload(page, DIAGNOSIS, 42);
-  await expect(rows(page).getByText('Downloading the check… 42 %')).toBeVisible();
-  await expect(rows(page).getByRole('button', { name: 'Cancel' })).toBeVisible();
+  await expect(card(page).getByText('Downloading the check… 42 %')).toBeVisible();
+  await expect(card(page).getByRole('button', { name: 'Cancel' })).toBeVisible();
   await shot(page, '8-downloading', testInfo);
   await progressDownload(page, DIAGNOSIS, 100, { phase: 'verifying' });
-  await expect(rows(page).getByText('Verifying…')).toBeVisible();
-  await expect(rows(page).getByRole('button', { name: 'Cancel' })).toHaveCount(0);
+  await expect(card(page).getByText('Verifying…')).toBeVisible();
+  await expect(card(page).getByRole('button', { name: 'Cancel' })).toHaveCount(0);
   await shot(page, '9-verifying', testInfo);
   await finishDownload(page, DIAGNOSIS);
-  await expect(rows(page).getByText('Strong noise')).toBeVisible();
+  await expect(card(page).getByText('Found: Strong noise')).toBeVisible();
   expect(await hostCalls(page, 'request_diagnosis')).toHaveLength(1);
   expect(await hostCalls(page, 'use_suggestion')).toHaveLength(0);
 });
 
 test('Cancel stops the download and offers it again', async ({ page }) => {
   await open(page, missing());
-  await rows(page).getByRole('button', { name: 'Check this photo · 9 MB download' }).click();
+  await suggestButton(page).click();
   await progressDownload(page, DIAGNOSIS, 10);
-  await rows(page).getByRole('button', { name: 'Cancel' }).click();
+  await card(page).getByRole('button', { name: 'Cancel' }).click();
   await expect(
-    rows(page).getByRole('button', { name: 'Check this photo · 9 MB download' }),
+    card(page).getByRole('button', { name: 'Check this photo · 9 MB download' }),
   ).toBeVisible();
   expect(await hostCalls(page, 'request_diagnosis')).toHaveLength(0);
 });
@@ -202,34 +218,35 @@ test('a failed download says so with Try again, and a second try starts it again
   page,
 }, testInfo) => {
   await open(page, missing());
-  await rows(page).getByRole('button', { name: 'Check this photo · 9 MB download' }).click();
+  await suggestButton(page).click();
   await progressDownload(page, DIAGNOSIS, 10);
   await failDownload(page, DIAGNOSIS, 'HTTP 503', { reason: 'server' });
-  await expect(rows(page).getByText('Could not download the check.')).toBeVisible();
+  await expect(card(page).getByText('Could not download the check.')).toBeVisible();
   await shot(page, '10-download-failed', testInfo);
-  await rows(page).getByRole('button', { name: 'Try again' }).click();
-  await expect(rows(page).getByText(/^Downloading the check… \d+ %$/)).toBeVisible();
+  await card(page).getByRole('button', { name: 'Try again' }).click();
+  await expect(card(page).getByText(/^Downloading the check… \d+ %$/)).toBeVisible();
   await finishDownload(page, DIAGNOSIS);
-  await expect(rows(page).getByText('Strong noise')).toBeVisible();
+  await expect(card(page).getByText('Found: Strong noise')).toBeVisible();
 });
 
-test('a refused Use reads Not used under Suggested, with no instruction', async ({
+test('a refused Apply recipe reads Not applied, with no instruction', async ({
   page,
 }, testInfo) => {
   await open(page, scenario({ refuseUse: true }));
-  await rows(page).getByRole('button', { name: 'Check this photo' }).click();
-  await rows(page).getByRole('button', { name: 'Use' }).click();
-  const line = rows(page).getByText('Not used: the photo or the settings changed.');
+  await suggestButton(page).click();
+  await card(page).getByRole('button', { name: 'Apply recipe' }).click();
+  const line = card(page).getByText('Not applied: the photo or the settings changed.');
   await expect(line).toBeVisible();
-  await expect(rows(page).getByText(/Check again/)).toHaveCount(0);
-  await expect(rows(page).getByRole('button', { name: 'Use' })).toBeVisible();
+  await expect(card(page).getByText(/Check again/)).toHaveCount(0);
+  await expect(card(page).getByRole('button', { name: 'Apply recipe' })).toBeVisible();
   await shot(page, '11-not-used', testInfo);
 });
 
-test('Edit draws no Suggestions rows', async ({ page }) => {
+test('Edit draws no Custom recipe card or Suggest button', async ({ page }) => {
   await open(page, scenario());
   await page.getByRole('group', { name: 'Task' }).getByRole('button', { name: 'Edit' }).click();
-  await expect(rows(page)).toHaveCount(0);
+  await expect(card(page)).toHaveCount(0);
+  await expect(suggestButton(page)).toHaveCount(0);
 });
 
 test('a switch left on by an engine without the check stays in Labs and can be turned off', async ({
@@ -278,8 +295,8 @@ test('Preview opens the square with side B shown, and at 1024 switches to Viewer
       ],
     }),
   );
-  await rows(page).getByRole('button', { name: 'Check this photo' }).click();
-  const previewButton = rows(page).getByRole('button', { name: 'Preview' });
+  await suggestButton(page).click();
+  const previewButton = card(page).getByRole('button', { name: 'Preview' });
   await expect(previewButton).toBeVisible();
   await previewButton.click();
 
@@ -321,8 +338,8 @@ test('flipping shows the two pictures of the same square, and the row does not c
   page,
 }) => {
   await open(page, patchScenario());
-  await rows(page).getByRole('button', { name: 'Check this photo' }).click();
-  await rows(page).getByRole('button', { name: 'Preview' }).click();
+  await suggestButton(page).click();
+  await card(page).getByRole('button', { name: 'Preview' }).click();
   await expect(patchBar(page)).toBeVisible();
   await expect(patchChips(page).getByRole('button')).toHaveText(['Original', 'Noise', '4×']);
   await expect(patchFrame(page).locator('img')).toHaveCount(1);
@@ -358,8 +375,8 @@ test('a suggestion whose model is missing marks B, offers download, and enables 
     installed: [QUICK],
     concurrentDownloads: true,
   });
-  await rows(page).getByRole('button', { name: 'Check this photo' }).click();
-  await rows(page).getByRole('button', { name: 'Preview' }).click();
+  await suggestButton(page).click();
+  await card(page).getByRole('button', { name: 'Preview' }).click();
 
   const compare = patchBar(page).getByRole('group', { name: 'Compare plans' });
   await expect(compare.getByRole('button', { name: 'A As set' })).toHaveText('A As set');
@@ -380,30 +397,35 @@ test('a suggestion whose model is missing marks B, offers download, and enables 
   await expect(useB).toBeEnabled();
 });
 
-test('Keep A leaves the Fix list as it was; Use B ticks Noise and Suggested reads In use for this photo', async ({
+test('Keep A leaves the Fix list as it was; Use B ticks Noise and shows Custom recipe active', async ({
   page,
 }) => {
   await open(page, patchScenario());
-  await rows(page).getByRole('button', { name: 'Check this photo' }).click();
-  await rows(page).getByRole('button', { name: 'Preview' }).click();
+  await suggestButton(page).click();
+  await card(page).getByRole('button', { name: 'Preview' }).click();
   const useB = patchBar(page).getByRole('button', { name: 'Use B' });
   await expect(useB).toBeEnabled();
 
+  const squareControls = page.getByRole('group', { name: 'Preview square controls' });
   await patchBar(page).getByRole('button', { name: 'Keep A' }).click();
-  await expect(patchBar(page).getByRole('group', { name: 'Compare plans' })).toHaveCount(0);
-  await expect(patchBar(page)).toBeVisible();
-  await expect(patchBar(page).getByRole('button', { name: 'Show square' })).toBeFocused();
+  await expect(patchBar(page)).toHaveCount(0);
+  await expect(squareControls).toBeVisible();
+  await expect(
+    squareControls.getByRole('button', { name: 'Drag handle to move preview square' }),
+  ).toBeFocused();
   await showPane(page, 'enhance');
   await expect(fix(page, 'Noise')).not.toBeChecked();
-  await expect(rows(page).getByRole('button', { name: 'Use' })).toBeVisible();
+  await expect(card(page).getByRole('button', { name: 'Apply recipe' })).toBeVisible();
 
-  await rows(page).getByRole('button', { name: 'Preview' }).click();
+  await card(page).getByRole('button', { name: 'Preview' }).click();
   await expect(useB).toBeEnabled();
   await useB.click();
-  await expect(patchBar(page).getByRole('group', { name: 'Compare plans' })).toHaveCount(0);
-  await expect(patchBar(page)).toBeVisible();
-  await expect(patchBar(page).getByRole('button', { name: 'Show square' })).toBeFocused();
+  await expect(patchBar(page)).toHaveCount(0);
+  await expect(squareControls).toBeVisible();
+  await expect(
+    squareControls.getByRole('button', { name: 'Drag handle to move preview square' }),
+  ).toBeFocused();
   await showPane(page, 'enhance');
   await expect(fix(page, 'Noise')).toBeChecked();
-  await expect(rows(page).getByText('In use for this photo')).toBeVisible();
+  await expect(card(page).getByText('Custom recipe active')).toBeVisible();
 });

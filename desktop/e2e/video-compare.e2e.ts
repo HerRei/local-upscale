@@ -13,12 +13,13 @@ test('video Compare shares a clock, seeks, swaps, adds boxes and releases player
   await page.getByRole('button', { name: 'Compare these 2' }).click();
   const compare = page.locator('.compare-pane');
   const video = compare.locator('video');
-  const canvases = compare.locator('.image-stage canvas');
+  const stageCanvas = compare.locator('.image-stage canvas[aria-label]');
   await expect(
     compare.getByRole('slider', { name: 'Divider between slot 1 and slot 2' }),
   ).toBeVisible();
   await expect(video).toHaveCount(1);
-  await expect(canvases).toHaveCount(2);
+  await expect(stageCanvas).toHaveCount(1);
+  await expect(stageCanvas).toHaveAttribute('aria-label', '1: 15 fps result vs 2: 60 fps result');
   await expect(compare.getByRole('group', { name: 'Video playback controls' })).toHaveCount(1);
   await expect
     .poll(() =>
@@ -38,7 +39,7 @@ test('video Compare shares a clock, seeks, swaps, adds boxes and releases player
     .poll(() => video.evaluate((node) => Math.abs((node as HTMLVideoElement).currentTime - 2)))
     .toBeLessThan(1 / 60);
   await compare.getByRole('button', { name: 'Swap slots 1 and 2' }).click();
-  await expect(canvases.first()).toHaveAttribute('aria-label', '1: 60 fps result');
+  await expect(stageCanvas).toHaveAttribute('aria-label', '1: 60 fps result vs 2: 15 fps result');
   await page.getByRole('checkbox', { name: 'Original, Alpine lake.mp4' }).click();
   await expect(compare.locator('video')).toHaveCount(1);
   await expect(compare.locator('.boxes canvas')).toHaveCount(3);

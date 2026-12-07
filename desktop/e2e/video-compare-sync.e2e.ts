@@ -16,19 +16,39 @@ async function sampleFrames(canvases: Locator): Promise<number[]> {
     scratch.width = 128;
     scratch.height = 72;
     const ctx = scratch.getContext('2d')!;
-    return nodes.map((node) => {
-      const source = node as HTMLCanvasElement;
-      if (source.width < 2 || source.height < 2) return -1;
-      ctx.drawImage(source, 0, 0, 128, 72);
-      const data = ctx.getImageData(0, 55, 128, 1).data;
-      let frame = 0;
-      for (let bit = 0; bit < 8; bit += 1) {
+    const decodeBits = (data: Uint8ClampedArray, startBit = 0, endBit = 8) => {
+      let value = 0;
+      for (let bit = startBit; bit < endBit; bit += 1) {
         const px = (bit * 16 + 8) * 4;
         const luma = 0.299 * data[px] + 0.587 * data[px + 1] + 0.114 * data[px + 2];
-        frame = (frame << 1) | (luma > 128 ? 1 : 0);
+        value = (value << 1) | (luma > 128 ? 1 : 0);
       }
-      return frame;
-    });
+      return value;
+    };
+    const readCanvas = (source: HTMLCanvasElement) => {
+      if (source.width < 2 || source.height < 2) return -1;
+      ctx.drawImage(source, 0, 0, 128, 72);
+      return decodeBits(ctx.getImageData(0, 55, 128, 1).data);
+    };
+    if (nodes.length === 1) {
+      const glCanvas = nodes[0] as HTMLCanvasElement;
+      const video = glCanvas
+        .closest('.compare-pane')
+        ?.querySelector('video.compare-video-source') as HTMLVideoElement | null;
+      if (!video || video.readyState < 2 || glCanvas.width < 2 || glCanvas.height < 2) {
+        return [-1, -1];
+      }
+      ctx.drawImage(glCanvas, 0, 0, 128, 72);
+      const glRow = ctx.getImageData(0, 55, 128, 1).data;
+      const glLeft = decodeBits(glRow, 0, 4);
+      const glRight = decodeBits(glRow, 4, 8);
+      ctx.drawImage(video, 0, 0, 128, 72, 0, 0, 128, 72);
+      const f0 = decodeBits(ctx.getImageData(0, 55, 128, 1).data);
+      ctx.drawImage(video, 0, 76, 128, 72, 0, 0, 128, 72);
+      const f1 = decodeBits(ctx.getImageData(0, 55, 128, 1).data);
+      return ((f0 >> 4) & 0x0f) === glLeft && (f1 & 0x0f) === glRight ? [f0, f1] : [-1, -1];
+    }
+    return nodes.map((node) => readCanvas(node as HTMLCanvasElement));
   });
 }
 
@@ -47,7 +67,11 @@ async function openCompare(page: Page, labels: string[], layout: 'slider' | 'box
   const canvases =
     layout === 'boxes' ? compare.locator('.boxes canvas') : compare.locator('.image-stage canvas');
   await expect(video).toHaveCount(1);
-  await expect(canvases).toHaveCount(labels.length);
+  if (layout === 'boxes') {
+    await expect(canvases).toHaveCount(labels.length);
+  } else {
+    await expect(compare.locator('.image-stage canvas[aria-label]')).toHaveCount(1);
+  }
   await expect
     .poll(() =>
       video.evaluateAll(
@@ -83,30 +107,51 @@ test.describe('video Compare sync (real PyAV clips)', () => {
               const v = node as HTMLVideoElement;
               const pane = v.closest('.compare-pane')!;
               const sideCanvases = [
-                ...pane.querySelectorAll('.image-stage canvas'),
+                ...pane.querySelectorAll(
+                  pane.querySelector('.boxes') ? '.boxes canvas' : '.image-stage canvas',
+                ),
               ] as HTMLCanvasElement[];
               const scratch = document.createElement('canvas');
               scratch.width = 128;
               scratch.height = 72;
               const ctx = scratch.getContext('2d')!;
-              const read = (c: HTMLCanvasElement) => {
-                if (c.width < 2 || c.height < 2) return -1;
-                ctx.drawImage(c, 0, 0, 128, 72);
-                const data = ctx.getImageData(0, 55, 128, 1).data;
+              const decode = (data: Uint8ClampedArray, s = 0, e = 8) => {
                 let f = 0;
-                for (let b = 0; b < 8; b++) {
+                for (let b = s; b < e; b++) {
                   const px = (b * 16 + 8) * 4;
                   const luma = 0.299 * data[px] + 0.587 * data[px + 1] + 0.114 * data[px + 2];
                   f = (f << 1) | (luma > 128 ? 1 : 0);
                 }
                 return f;
               };
+              const readPair = (): [number, number] => {
+                if (sideCanvases.length === 1) {
+                  const gl = sideCanvases[0];
+                  if (v.readyState < 2 || gl.width < 2 || gl.height < 2) return [-1, -1];
+                  ctx.drawImage(gl, 0, 0, 128, 72);
+                  const row = ctx.getImageData(0, 55, 128, 1).data;
+                  const glL = decode(row, 0, 4);
+                  const glR = decode(row, 4, 8);
+                  ctx.drawImage(v, 0, 0, 128, 72, 0, 0, 128, 72);
+                  const f0 = decode(ctx.getImageData(0, 55, 128, 1).data);
+                  ctx.drawImage(v, 0, 76, 128, 72, 0, 0, 128, 72);
+                  const f1 = decode(ctx.getImageData(0, 55, 128, 1).data);
+                  return ((f0 >> 4) & 0x0f) === glL && (f1 & 0x0f) === glR ? [f0, f1] : [-1, -1];
+                }
+                const readOne = (c: HTMLCanvasElement) => {
+                  if (!c || c.width < 2 || c.height < 2) return -1;
+                  ctx.drawImage(c, 0, 0, 128, 72);
+                  return decode(ctx.getImageData(0, 55, 128, 1).data);
+                };
+                return [readOne(sideCanvases[0]), readOne(sideCanvases[1])];
+              };
               const out: { t: number; f0: number; f1: number; seeking: boolean }[] = [];
               const step = () => {
+                const [f0, f1] = readPair();
                 out.push({
                   t: Number(v.currentTime.toFixed(3)),
-                  f0: read(sideCanvases[0]),
-                  f1: read(sideCanvases[1]),
+                  f0,
+                  f1,
                   seeking: v.seeking,
                 });
                 if (v.currentTime > stopAt || out.length > 220) {
@@ -198,16 +243,18 @@ test.describe('video Compare sync (real PyAV clips)', () => {
   test('step forward and back moves exactly one frame on both sides and stops at ends', async ({
     page,
   }) => {
-    const { canvases, transport } = await openCompare(page, [
+    const { compare, canvases, transport } = await openCompare(page, [
       'Original',
       'Stopped overhang result',
     ]);
+    const canvasRegion = compare.getByRole('region', { name: 'Compare canvas' });
     const prev = transport.getByRole('button', { name: 'Previous frame' });
     const next = transport.getByRole('button', { name: 'Next frame' });
 
     await expect.poll(() => sampleFrames(canvases)).toEqual([0, 0]);
     await expect(prev).toHaveAttribute('aria-disabled', 'true');
     await prev.click({ force: true });
+    await canvasRegion.focus();
     await page.keyboard.press('ArrowLeft');
     await expect.poll(() => sampleFrames(canvases)).toEqual([0, 0]);
 
@@ -215,6 +262,7 @@ test.describe('video Compare sync (real PyAV clips)', () => {
       await next.click();
       await expect.poll(() => sampleFrames(canvases)).toEqual([expected, expected]);
     }
+    await canvasRegion.focus();
     await page.keyboard.press('ArrowLeft');
     await expect.poll(() => sampleFrames(canvases)).toEqual([2, 2]);
     await page.keyboard.press('ArrowRight');
@@ -227,6 +275,7 @@ test.describe('video Compare sync (real PyAV clips)', () => {
     await expect.poll(() => sampleFrames(canvases)).toEqual([29, 29]);
     await expect(next).toHaveAttribute('aria-disabled', 'true');
     await next.click({ force: true });
+    await canvasRegion.focus();
     await page.keyboard.press('ArrowRight');
     await expect.poll(() => sampleFrames(canvases)).toEqual([29, 29]);
 
@@ -263,17 +312,35 @@ test.describe('video Compare sync (real PyAV clips)', () => {
           scratch.width = 128;
           scratch.height = 72;
           const ctx = scratch.getContext('2d')!;
-          const read = (c: HTMLCanvasElement) => {
-            if (c.width < 2 || c.height < 2) return -1;
-            ctx.drawImage(c, 0, 0, 128, 72);
-            const data = ctx.getImageData(0, 55, 128, 1).data;
+          const decode = (data: Uint8ClampedArray, s = 0, e = 8) => {
             let f = 0;
-            for (let b = 0; b < 8; b++) {
+            for (let b = s; b < e; b++) {
               const px = (b * 16 + 8) * 4;
               const luma = 0.299 * data[px] + 0.587 * data[px + 1] + 0.114 * data[px + 2];
               f = (f << 1) | (luma > 128 ? 1 : 0);
             }
             return f;
+          };
+          const readPair = (): [number, number] => {
+            if (sideCanvases.length === 1) {
+              const gl = sideCanvases[0];
+              if (v.readyState < 2 || gl.width < 2 || gl.height < 2) return [-1, -1];
+              ctx.drawImage(gl, 0, 0, 128, 72);
+              const row = ctx.getImageData(0, 55, 128, 1).data;
+              const glL = decode(row, 0, 4);
+              const glR = decode(row, 4, 8);
+              ctx.drawImage(v, 0, 0, 128, 72, 0, 0, 128, 72);
+              const f0 = decode(ctx.getImageData(0, 55, 128, 1).data);
+              ctx.drawImage(v, 0, 76, 128, 72, 0, 0, 128, 72);
+              const f1 = decode(ctx.getImageData(0, 55, 128, 1).data);
+              return ((f0 >> 4) & 0x0f) === glL && (f1 & 0x0f) === glR ? [f0, f1] : [-1, -1];
+            }
+            const readOne = (c: HTMLCanvasElement) => {
+              if (!c || c.width < 2 || c.height < 2) return -1;
+              ctx.drawImage(c, 0, 0, 128, 72);
+              return decode(ctx.getImageData(0, 55, 128, 1).data);
+            };
+            return [readOne(sideCanvases[0]), readOne(sideCanvases[1])];
           };
           let prev = 0;
           let back = 0;
@@ -283,8 +350,7 @@ test.describe('video Compare sync (real PyAV clips)', () => {
             const t = v.currentTime;
             if (prev > 0.2 && t + 0.05 < prev) back += 1;
             prev = t;
-            const f0 = read(sideCanvases[0]);
-            const f1 = read(sideCanvases[1]);
+            const [f0, f1] = readPair();
             if (!v.seeking && f0 >= 0 && f1 >= 0) {
               maxGap = Math.max(maxGap, Math.abs(f0 / 30 - f1 / targetFps));
             }
@@ -353,7 +419,7 @@ test.describe('video Compare sync (real PyAV clips)', () => {
 
     // Switch Boxes -> Slider.
     await compare.getByRole('radio', { name: 'Slider' }).click();
-    await expect(compare.locator('.image-stage canvas')).toHaveCount(2);
+    await expect(compare.locator('.image-stage canvas[aria-label]')).toHaveCount(1);
     await expect.poll(() => sampleFrames(compare.locator('.image-stage canvas'))).toEqual([15, 15]);
     await expect(
       audioGroup.getByRole('radio', { name: 'Audio of slot 2: 30 fps result' }),

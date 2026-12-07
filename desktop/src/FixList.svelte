@@ -155,8 +155,16 @@
   export let audioWarning = '';
 
   let expandedRow: string | null = null;
+  async function revealExpanded(id: string): Promise<void> {
+    await tick();
+    if (expandedRow !== id) return;
+    const row = listEl?.querySelector<HTMLElement>(`.fix-row[data-step="${id}"]`);
+    const tray = row?.parentElement?.querySelector<HTMLElement>('.inline-tray');
+    if (row && tray) revealInScroller(row, tray);
+  }
   function toggleExpanded(id: string): void {
     expandedRow = expandedRow === id ? null : id;
+    if (expandedRow) void revealExpanded(id);
   }
   function closeInlineOnEscape(event: KeyboardEvent): void {
     if (!inlineExpand || !expandedRow || event.key !== 'Escape') return;
@@ -487,6 +495,7 @@
         (row.id !== AUDIO_STEP || audioModels.length > 1)
       ) {
         expandedRow = row.id;
+        void revealExpanded(row.id);
       } else if (!checked && expandedRow === row.id) {
         expandedRow = null;
       }
@@ -1136,7 +1145,7 @@
               class="fix-value"
               class:expanded
               aria-expanded={expanded}
-              aria-label={`${row.label} options, ${reflectionValue}`}
+              aria-label={`${row.label} options, ${DEREFLECT_FAMILY.label}${reflectionChosen ? ` · ${dereflectSizeName(reflectionChosen, reflectionSizes)}` : ''}${reflectionSize}`}
               title={`${DEREFLECT_FAMILY.label}${reflectionChosen ? ` · ${dereflectSizeName(reflectionChosen, reflectionSizes)}` : ''}${reflectionSize}`}
               disabled={settingsLocked || !reflectionListed || !reflectionFits}
               on:click={() => toggleExpanded(row.id)}
@@ -1439,7 +1448,7 @@
                   aria-valuetext={`${lowPercent} %`}
                   on:input={(event) => dragLowLight(Number(event.currentTarget.value))}
                   on:change={(event) => setLowLight(Number(event.currentTarget.value))}
-                  on:pointerup={endLowDraft}
+                  on:pointerup={() => setTimeout(endLowDraft, 0)}
                   on:pointercancel={endLowDraft}
                 />
                 <span class="tray-slider-num">{lowPercent}%</span>

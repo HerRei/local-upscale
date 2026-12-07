@@ -48,8 +48,50 @@ describe('visibleRegion', () => {
       preview: { width: 2048, height: 1536 },
     });
     expect(small && large).toBeTruthy();
-    expect(large!.x).toBe(small!.x * 4);
-    expect(large!.width).toBe(small!.width * 4);
+    // Both cover the visible quarter to five eighths of the width, plus their few pixels
+    // of edge margin.
+    for (const [region, width] of [
+      [small!, 1000],
+      [large!, 4000],
+    ] as const) {
+      expect(region.x / width).toBeLessThanOrEqual(0.375);
+      expect((region.x + region.width) / width).toBeGreaterThanOrEqual(0.625);
+      expect(0.375 - region.x / width).toBeLessThan(0.005);
+    }
+  });
+
+  it('reaches a few screen pixels past every edge of the view, never past the picture', () => {
+    // WebKit draws the outermost pixel of a scaled image off-colour: that pixel must lie
+    // outside the view.
+    for (const pan of [
+      { x: 0, y: 0 },
+      { x: 333.3, y: -217.7 },
+      { x: -1190, y: 890 },
+    ]) {
+      const view = { ...base, zoom: 4, pan };
+      const image = { width: 1003, height: 751 };
+      const region = visibleRegion({ ...view, image, preview: { width: 500, height: 375 } })!;
+      const scaleX = (base.fit.width * 4) / image.width;
+      const scaleY = (base.fit.height * 4) / image.height;
+      const left = (base.cell.width - base.fit.width * 4) / 2 + pan.x;
+      const top = (base.cell.height - base.fit.height * 4) / 2 + pan.y;
+      const edges = {
+        left: left + region.x * scaleX,
+        right: left + (region.x + region.width) * scaleX,
+        top: top + region.y * scaleY,
+        bottom: top + (region.y + region.height) * scaleY,
+      };
+      if (region.x > 0) expect(edges.left).toBeLessThanOrEqual(-4);
+      if (region.x + region.width < image.width)
+        expect(edges.right).toBeGreaterThanOrEqual(base.cell.width + 4);
+      if (region.y > 0) expect(edges.top).toBeLessThanOrEqual(-4);
+      if (region.y + region.height < image.height)
+        expect(edges.bottom).toBeGreaterThanOrEqual(base.cell.height + 4);
+      expect(region.x).toBeGreaterThanOrEqual(0);
+      expect(region.y).toBeGreaterThanOrEqual(0);
+      expect(region.x + region.width).toBeLessThanOrEqual(image.width);
+      expect(region.y + region.height).toBeLessThanOrEqual(image.height);
+    }
   });
 });
 

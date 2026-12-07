@@ -898,7 +898,13 @@ function hostScript(scenario: Scenario): void {
         ...(scenario.videoSelected !== undefined ? { selected: scenario.videoSelected } : {}),
       });
     }
-    Object.assign(s.settings, { task: scenario.task ?? '' }, scenario.settings ?? {});
+    // Synthetic SVG/canvas fixture previews look like flat vector art to pixel heuristics;
+    // scenarios that exercise auto-detection opt in via `settings: { auto_detect_content: true }`.
+    Object.assign(
+      s.settings,
+      { task: scenario.task ?? '', auto_detect_content: false },
+      scenario.settings ?? {},
+    );
     // A fresh install starts from the host's defaults: count and crash reports on.
     if (scenario.privacyPending)
       Object.assign(s.settings, {
@@ -996,6 +1002,17 @@ function hostScript(scenario: Scenario): void {
       s.runtime.frames_processed = 115;
       s.runtime.total_frames = 288;
       s.runtime.can_keep_partial = true;
+      s.runtime.job_steps = scenario.jobSteps?.length
+        ? scenario.jobSteps.map((step) => ({
+            kind: step.kind,
+            fix: step.fix ?? '',
+            model_id: step.model_id ?? '',
+            state: step.state ?? 'waiting',
+            note: step.note ?? '',
+            preview_url: step.preview_url ?? '',
+            kept: step.kept ?? false,
+          }))
+        : [];
       s.jobs.push({
         id: 'job-video-1',
         media_id: 'video-1',

@@ -173,12 +173,26 @@
   $: slotPending = compare && side === 'b' ? pending.b : pending.a;
   $: missingIndex = steps.findIndex((step) => step.state === 'missing');
   $: missingEntry = missingIndex >= 0 ? slotPlan[missingIndex] : undefined;
+  $: targetCount =
+    !compare && current && current.steps.length > 0 && current.steps.length < slotPlan.length
+      ? current.steps.length
+      : steps.length;
+  $: targetSteps = steps.slice(0, targetCount);
   $: allStepsDone =
-    steps.length > 0 && steps.every((step) => step.state === 'done' || step.state === 'skipped');
+    targetSteps.length > 0 &&
+    targetSteps.every((step) => step.state === 'done' || step.state === 'skipped');
   $: finalDoneIndex = (() => {
     if (!allStepsDone) return -1;
-    for (let index = steps.length - 1; index >= 0; index--) {
-      if (steps[index].state === 'done' && Boolean(steps[index].url)) return index;
+    for (let index = targetSteps.length - 1; index >= 0; index--) {
+      if (targetSteps[index].state === 'done' && Boolean(targetSteps[index].url)) return index;
+    }
+    return -1;
+  })();
+  $: keptFinalIndex = (() => {
+    if (missingIndex >= 0 || failed || loadingPhoto || !pictureHere) return -1;
+    for (let index = targetSteps.length - 1; index >= 0; index--) {
+      if (targetSteps[index].state === 'skipped') continue;
+      return Boolean(targetSteps[index].url) ? index : -1;
     }
     return -1;
   })();
@@ -208,7 +222,7 @@
       ? shownStep(steps, picked)
       : endResultReady
         ? finalDoneIndex
-        : -1;
+        : keptFinalIndex;
   $: peekResultIndex = compare ? shownStep(steps, null) : endResultReady ? finalDoneIndex : -1;
   $: showOriginal =
     moving !== null ||

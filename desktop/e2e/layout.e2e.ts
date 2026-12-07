@@ -668,7 +668,7 @@ test.describe('overflow and alignment', () => {
       await emit(page, 'native-menu-action', 'view.models');
       const library = page.getByRole('dialog', { name: 'Model library' });
       await library.getByRole('button', { name: /^Edit with a prompt/ }).click();
-      const row = library.getByRole('button', { name: /^Lightning 4-step/ });
+      const row = library.getByRole('button', { name: /^Qwen Image Edit 2511/ });
       await row.scrollIntoViewIfNeeded();
       const list = await box(library.locator('section.list'));
       const shown = await box(row);
@@ -677,7 +677,9 @@ test.describe('overflow and alignment', () => {
       await row.click();
       // Nothing in the row or in the details is wider than its box.
       const parts = [
-        ...(await row.locator('.name, .role, .right b, .right span, .tech').all()),
+        ...(await row
+          .locator('.name, .role, .right b, .right span:not(.visually-hidden), .tech')
+          .all()),
         ...(await library.locator('aside.detail').locator('h3, .role, dd, dt, p, button').all()),
       ];
       expect(parts.length).toBeGreaterThan(10);
@@ -737,7 +739,7 @@ test.describe('contrast and targets', () => {
       row.locator('.time b'),
       row.locator('.time span').first(),
       row.locator('.pill.labs'),
-      row.locator('.pill.best'),
+      row.getByTitle('Runs well here · Apple GPU'),
     ];
     for (const label of checks) expect(await contrastOnPage(label)).toBeGreaterThanOrEqual(4.5);
   });
@@ -864,7 +866,10 @@ test.describe('hold M and hint (spec A)', () => {
   test('main preview shows header HelpTip, view titles, one-time hint, and M peeks both ways', async ({
     page,
   }) => {
-    await openApp(page, withOutputs);
+    await openApp(page, { ...withOutputs, worker: 'ready', pairs: true });
+    await showPane(page, 'media');
+    await page.getByRole('tab', { name: /^Outputs/ }).click();
+    await page.getByRole('button', { name: 'Show SPAN ×4, Alpine lake 1.jpg' }).click();
     await showPane(page, 'preview');
     const header = page.locator('.preview-header');
     await expect(header.locator('.help-tip')).toHaveCount(1);

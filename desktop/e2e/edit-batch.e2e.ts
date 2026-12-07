@@ -97,9 +97,14 @@ test('Edit all 12 queues the list, and Cancel queue keeps the finished edit', as
   await expect(starts(page)).toHaveCount(0);
 
   await bar(page).getByRole('button', { name: 'Cancel queue' }).click();
+  // Selected photo 1 finished before the cancel; cancelled rows 2–12 show Cancelled.
+  await expect(bar(page).locator('strong')).toHaveText('Complete');
+  await expect(rows(page).nth(0).locator('.queue-state')).toHaveCount(0);
+  for (let index = 1; index < 12; index += 1) {
+    await expect(rows(page).nth(index).locator('.queue-state')).toHaveText('Cancelled');
+  }
+  await rows(page).nth(1).locator('.media-select').click();
   await expect(bar(page).locator('strong')).toHaveText('Cancelled');
-  // As after a photo batch: once nothing runs no row has a state; the finished edit is an output.
-  await expect(page.locator('.media-list .queue-state')).toHaveCount(0);
   await page
     .getByRole('tablist', { name: 'Media' })
     .getByRole('tab', { name: 'Outputs 1' })

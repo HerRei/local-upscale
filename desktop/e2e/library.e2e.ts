@@ -155,30 +155,36 @@ test.describe('Compare', () => {
     page,
   }) => {
     await openOutputs(page);
-    await expect(mainTabs(page)).toHaveCount(0);
+    const compareTab = mainTabs(page).getByRole('tab', { name: 'Compare' });
+    const previewTab = mainTabs(page).getByRole('tab', { name: 'Preview' });
+    await expect(previewTab).toHaveAttribute('aria-selected', 'true');
+    await expect(compareTab).toBeDisabled();
     await tick(page, span).check();
     await expect(slots(page)).toHaveCount(0);
     await expect(page.getByRole('button', { name: /^Compare these/ })).toHaveCount(0);
+    await expect(compareTab).toBeDisabled();
     await tick(page, hat).check();
     await expect(page.getByText('2 of 4 chosen')).toBeVisible();
-    // Two picks offer the button, and the centre stays on the preview with no tabs.
+    // Two picks offer the button, and the centre stays on the preview until opened.
     await expect(page.getByRole('button', { name: 'Compare these 2' })).toBeVisible();
-    await expect(mainTabs(page)).toHaveCount(0);
+    await expect(previewTab).toHaveAttribute('aria-selected', 'true');
+    await expect(compareTab).toHaveAttribute('aria-selected', 'false');
     await expect(page.getByRole('slider')).toHaveCount(0);
 
     await page.getByRole('button', { name: 'Compare these 2' }).click();
-    await expect(mainTabs(page).getByRole('tab', { name: 'Compare' })).toBeVisible();
+    await expect(compareTab).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByRole('button', { name: /^Compare these/ })).toHaveCount(0);
-    await mainTabs(page).getByRole('tab', { name: 'Preview' }).click();
-    await expect(mainTabs(page)).toHaveCount(0);
+    await previewTab.click();
+    await expect(previewTab).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByRole('button', { name: 'Compare these 2' })).toBeVisible();
 
     await page.getByRole('button', { name: 'Compare these 2' }).click();
     await page.keyboard.press('Escape');
-    await expect(mainTabs(page)).toHaveCount(0);
+    await expect(previewTab).toHaveAttribute('aria-selected', 'true');
     await page.getByRole('button', { name: 'Compare these 2' }).click();
     await tick(page, hat).uncheck();
-    await expect(mainTabs(page)).toHaveCount(0);
+    await expect(previewTab).toHaveAttribute('aria-selected', 'true');
+    await expect(compareTab).toBeDisabled();
     await expect(page.getByText('1 of 4 chosen')).toBeVisible();
   });
 
@@ -249,7 +255,11 @@ test.describe('Compare', () => {
     await page.getByRole('button', { name: 'Remove SPAN ×4 from the compare' }).click();
     await expect(slots(page)).toHaveCount(2);
     await page.getByRole('button', { name: 'Remove HAT-S ×4 from the compare' }).click();
-    await expect(mainTabs(page)).toHaveCount(0);
+    await expect(mainTabs(page).getByRole('tab', { name: 'Preview' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await expect(mainTabs(page).getByRole('tab', { name: 'Compare' })).toBeDisabled();
     await expect(slots(page)).toHaveCount(0);
     await mediaTabs(page)
       .getByRole('tab', { name: /^Outputs/ })
@@ -480,11 +490,15 @@ test.describe('the WindowSeat sizes', () => {
     await emit(page, 'native-menu-action', 'view.models');
     const library = page.getByRole('dialog', { name: 'Model library' });
     await library.getByRole('button', { name: /^Fix noise, blur, JPEG, colour/ }).click();
+    const familyRow = library.getByRole('button', { name: /^WindowSeat\s*3 quantisations/ });
+    await expect(familyRow).toBeVisible();
+    await expect(familyRow).toContainText('Installed');
+    await familyRow.click();
+    const quants = library.getByRole('list', { name: 'Quantisations' });
     const sizes = ['Small', 'Medium', 'Large'].map((name) =>
-      library.getByRole('button', { name: new RegExp(`^${name}\\s*Q\\d`) }),
+      quants.getByRole('button', { name: new RegExp(`^${name}, Q\\d`) }),
     );
     for (const size of sizes) await expect(size).toBeVisible();
-    await expect(sizes[1]).toContainText('Installed');
     const cutIn = (root: ReturnType<typeof library.locator>) =>
       root
         .locator('.name, .role, .right, .pill, h3, dd, dt, p, button')
@@ -615,7 +629,11 @@ test.describe('Model library examples', () => {
   }) => {
     await openApp(page, ready);
     const library = await openLibrary(page, /^Video/);
-    await library.getByRole('button', { name: /^SeedVR2-3B — Labs/ }).click();
+    await library.getByRole('button', { name: /^SeedVR2-3B/ }).click();
+    await library
+      .getByRole('list', { name: 'Quantisations' })
+      .getByRole('button', { name: /^Full detail/ })
+      .click();
     await expect(library.getByRole('heading', { name: 'SeedVR2-3B — Labs' })).toBeVisible();
     await expect(library.locator('.example-frame img')).toHaveAttribute('src', /seedvr2-3b-after/);
     await expect(library.getByRole('button', { name: 'About this picture' })).toBeVisible();
@@ -626,7 +644,7 @@ test.describe('Model library examples', () => {
     );
     // Mage Flow Edit Turbo's picture was made on the CPU, where it runs everywhere; audio has none.
     await library.getByRole('button', { name: /^Edit with a prompt/ }).click();
-    await library.getByRole('button', { name: /^High detail\s*Q6_K/ }).click();
+    await library.getByRole('button', { name: /^Mage-Flow-Edit-Turbo/ }).click();
     await expect(library.getByRole('heading', { name: /^Mage-Flow-Edit-Turbo/ })).toBeVisible();
     await expect(library.locator('.example-frame img')).toHaveAttribute(
       'src',
@@ -680,17 +698,26 @@ test.describe('Model library times and sizes', () => {
     expect(time).toBeLessThan(size);
   });
 
-  test('a library with no speeds has empty cells and an empty head', async ({ page }) => {
-    await openApp(page, ready);
+  test('a library with no weights and no speeds has empty cells and an empty head', async ({
+    page,
+  }) => {
+    await openApp(page, { ...ready, relativeTime: {} });
     const library = await openLibrary(page, /^Upscale photos/);
     await expect(library.locator('.list-head').first()).toHaveText('Upscale photos');
-    for (const cell of await library.locator('.row .time').all()) await expect(cell).toHaveText('');
+    for (const cell of await library
+      .getByLabel('Models')
+      .locator('.row')
+      .filter({ hasNotText: 'Labs' })
+      .locator('.time')
+      .all())
+      await expect(cell).toHaveText('');
     await expect(library.getByLabel('Models')).not.toContainText(/Quality|Speed/);
   });
 
   test('the video row shows the time of its own jobs, per frame', async ({ page }) => {
     await openApp(page, {
       ...ready,
+      videoEngines: ['spandrel_image', 'flashvsr'],
       modelSpeeds: {
         runs: [
           {
@@ -715,7 +742,7 @@ test.describe('Model library times and sizes', () => {
   test('Tab goes from the switch to About this picture, the two size lines, then the license link', async ({
     page,
   }) => {
-    await openApp(page, ready);
+    await openApp(page, { ...ready, relativeTime: {} });
     const library = await openLibrary(page, /^Upscale photos/);
     await library.getByRole('button', { name: /^HAT-S ×4/ }).click();
     const group = library.getByRole('radiogroup', { name: 'Example picture' });
