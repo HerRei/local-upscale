@@ -811,10 +811,15 @@
     patchMoved(selectedMedia.id, region);
   }
 
+  // Room above the square for its pill (Move, On/Off, A/B, Close): the pill sits 32 px above
+  // the square and keeps 10 px from the canvas edge, so a square at the photo's top edge does
+  // not get its pill drawn over its picture.
+  const PILL_ROOM = 42;
+
   function patchTopInset(): number {
     if (!patchBar) return 0;
     const bar = paneRoot?.querySelector<HTMLElement>('.patch-bar');
-    if (!bar || bar.offsetHeight <= 0) return 0;
+    if (!bar || bar.offsetHeight <= 0) return PILL_ROOM;
     return bar.offsetTop + bar.offsetHeight + 8;
   }
 
