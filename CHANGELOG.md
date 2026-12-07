@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.7.0-beta] - Unreleased
+## [0.7.0-beta] - 2026-12-07
 
 - **Licence: GNU AGPL v3 for the desktop app.** From 0.7.0 on, LocalSR's own code is under the
   GNU Affero General Public License, version 3 only (`LICENSE`), with the section 7 terms in
