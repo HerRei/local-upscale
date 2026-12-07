@@ -3339,6 +3339,9 @@ fn an_engine_in_a_moved_portable_folder_is_checked_again_against_its_signed_list
         .join(id)
         .join("engine")
         .join(worker_executable_name());
+    // The start hashes a code file again when its stamp changes; NTFS stamps writes with a
+    // clock that moves only every ~15 ms, and the copy kept the original's write time.
+    std::thread::sleep(std::time::Duration::from_millis(20));
     fs::write(&worker, b"enginf").unwrap();
     assert!(updates::full_verify_engine_files(&moved.next_root, id, &meta).is_err());
     assert_eq!(start(&moved), None);
