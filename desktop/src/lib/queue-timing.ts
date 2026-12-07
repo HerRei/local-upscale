@@ -31,10 +31,17 @@ export function queueTiming(
   const elapsed = Math.max(0, live ? live.elapsed : snapshot.runtime.elapsed_seconds);
   if (active.work_key && positive(active.work_units) && positive(liveRemaining)) {
     // The engine's estimate covers the whole job, so what has run plus what remains is its
-    // length, whatever the stages weigh. A quarter of the job is the least that tells more
-    // about the speed now than earlier runs do.
-    if (!rates.has(active.work_key) || snapshot.runtime.progress >= 25)
-      rates.set(active.work_key, (elapsed + liveRemaining) / active.work_units);
+    // length, whatever the stages weigh. Keep an earlier typical speed through early warm-up
+    // (under 10 %), then blend toward the live speed through 25 % so queued estimates follow
+    // progress instead of staying frozen on a stale historical rate.
+    const liveRate = (elapsed + liveRemaining) / active.work_units;
+    const prior = rates.get(active.work_key);
+    if (prior === undefined || snapshot.runtime.progress >= 25) {
+      rates.set(active.work_key, liveRate);
+    } else if (snapshot.runtime.progress >= 10) {
+      const share = (snapshot.runtime.progress - 10) / 15;
+      rates.set(active.work_key, prior + (liveRate - prior) * share);
+    }
   }
   const estimate = (job: JobRecord): number | null => {
     const rate = job.work_key ? rates.get(job.work_key) : undefined;

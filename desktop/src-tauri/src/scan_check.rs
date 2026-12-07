@@ -48,6 +48,13 @@ impl ScanBook {
         }
     }
 
+    /// Wakes every waiting scan check without an answer when the engine exits.
+    pub fn clear_all(&self) {
+        if let Ok(mut waiting) = self.waiting.lock() {
+            waiting.clear();
+        }
+    }
+
     /// The engine's `scan_check` message: hands the answer to the check that asked.
     pub fn deliver(&self, data: &Value) -> AppResult<()> {
         let Some(id) = data["request_id"].as_u64() else {

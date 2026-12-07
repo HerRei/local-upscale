@@ -154,3 +154,16 @@ export function pointerCenteredPan(
     bounds,
   );
 }
+
+/**
+ * Undo a scroll of a box that clips a zoomed stage. `overflow: clip` stops it where the engine
+ * has it; elsewhere focus on a control inside, or scrollIntoView, scrolls the box, and the
+ * picture would no longer stand where pan (and the sharp crops) say it does.
+ */
+export function unscroll(event: Event): void {
+  const box = event.currentTarget;
+  if (box instanceof HTMLElement && (box.scrollTop || box.scrollLeft)) {
+    box.scrollTop = 0;
+    box.scrollLeft = 0;
+  }
+}

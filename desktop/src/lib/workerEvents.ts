@@ -255,6 +255,17 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       }));
   }
 
+  const eventJobId = String(data.job_id ?? '');
+  if (
+    snapshot.runtime.active_job_id &&
+    eventJobId &&
+    eventJobId !== snapshot.runtime.active_job_id &&
+    envelope.type !== 'job_started' &&
+    envelope.type !== 'benchmark_started'
+  ) {
+    return snapshot;
+  }
+
   // Structural sharing: copy only snapshot and runtime for runtime-mutating events so
   // large media arrays and base64 previews keep their object identities.
   const next: AppSnapshot = { ...snapshot, runtime: { ...snapshot.runtime } };

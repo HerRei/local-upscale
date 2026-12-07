@@ -44,7 +44,7 @@ it('shows privacy defaults without descriptions, then navigates and retains choi
   await next(user);
   expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Look and feel' }));
   expect(screen.getByLabelText('Step 2 of 2')).toBeTruthy();
-  expect(screen.getAllByRole('radio')).toHaveLength(3);
+  expect(screen.getAllByRole('radio')).toHaveLength(4);
   expect(screen.getAllByRole('switch')).toHaveLength(4);
   expect(document.querySelector('.setting-desc')).toBeNull();
   await user.click(screen.getByRole('radio', { name: 'Light' }));
@@ -90,6 +90,7 @@ it.each([
   await user.tab();
   await user.tab();
   await user.tab();
+  await user.tab();
   expect(screen.getByRole('tooltip').textContent).toBe(excerpt);
   expect(
     (screen.getByLabelText('Play a sound when a file finishes') as HTMLInputElement).checked,
@@ -126,7 +127,7 @@ it('explains high contrast and sound', async () => {
   const user = userEvent.setup();
   render(SetupScreen);
   await next(user);
-  for (let i = 0; i < 5; i++) await user.tab();
+  for (let i = 0; i < 6; i++) await user.tab();
   expect(screen.getByRole('tooltip').textContent).toBe(
     'Stronger text, borders, and focus outlines. Turns on automatically when your computer asks for more contrast.',
   );

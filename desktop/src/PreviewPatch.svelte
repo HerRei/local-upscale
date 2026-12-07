@@ -797,7 +797,9 @@
         </button>
         {#if backTo}
           <span class="patch-handle-sep" aria-hidden="true"></span>
-          <button type="button" class="patch-toggle-btn" on:click={onBack}>Back to {backTo}</button>
+          <button type="button" class="patch-status-btn patch-back-btn" on:click={onBack}
+            >Back to {backTo}</button
+          >
         {/if}
         <span class="patch-handle-sep" aria-hidden="true"></span>
         <button
@@ -890,10 +892,19 @@
         >
           <span class="patch-status-text">{barState.name} needs your file</span>
           {#if barState.openEnhance}
-            <button type="button" class="patch-status-btn" on:click={onOpenEnhance}>
-              Open Enhance
-            </button>
+            <button type="button" class="patch-status-btn" on:click={onOpenEnhance}
+              >Open Enhance</button
+            >
           {/if}
+        </div>
+      {:else if barState.kind === 'empty'}
+        <div
+          class="patch-status-pill"
+          role="status"
+          style={`left:${statusPos.x}px;top:${statusPos.y}px`}
+          on:pointerdown|stopPropagation
+        >
+          <span class="patch-status-text">{barState.reason}</span>
         </div>
       {:else if barState.kind === 'failed'}
         <div

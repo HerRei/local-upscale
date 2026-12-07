@@ -1408,4 +1408,89 @@ describe('structural sharing', () => {
     });
     expect(snapshot.runtime.job_steps).toEqual([]);
   });
+
+  it('ignores late progress and terminal envelopes for a previous job_id while another job is active', () => {
+    let snapshot = demoSnapshot();
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'job_started',
+      data: { job_id: 'job-2' },
+    });
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'progress',
+      data: {
+        job_id: 'job-2',
+        completed_tiles: 2,
+        total_tiles: 10,
+        percentage: 20,
+        elapsed_seconds: 2,
+        estimated_remaining_seconds: 8,
+      },
+    });
+    const staleEvents: Array<{ type: string; data: Record<string, unknown> }> = [
+      {
+        type: 'progress',
+        data: { job_id: 'job-1', completed_tiles: 10, total_tiles: 10, percentage: 100 },
+      },
+      {
+        type: 'video_tile_progress',
+        data: {
+          job_id: 'job-1',
+          frame_index: 5,
+          completed_tiles: 4,
+          total_tiles: 4,
+          total_frames: 10,
+        },
+      },
+      {
+        type: 'video_frame_started',
+        data: { job_id: 'job-1', frame_index: 5, total_frames: 10 },
+      },
+      {
+        type: 'video_frame_completed',
+        data: { job_id: 'job-1', frames_processed: 6, total_frames: 10 },
+      },
+      {
+        type: 'benchmark_progress',
+        data: { job_id: 'job-1', percentage: 99, completed_frames: 9, total_frames: 10 },
+      },
+      {
+        type: 'benchmark_stage_progress',
+        data: { job_id: 'job-1', stage: 'gpu', percentage: 99 },
+      },
+      {
+        type: 'job_completed',
+        data: { job_id: 'job-1', output_path: '/out/stale.png' },
+      },
+      {
+        type: 'video_job_completed',
+        data: { job_id: 'job-1', output_path: '/out/stale.mp4' },
+      },
+      {
+        type: 'job_cancelled',
+        data: { job_id: 'job-1' },
+      },
+      {
+        type: 'job_failed',
+        data: { job_id: 'job-1', error_message: 'stale error' },
+      },
+      {
+        type: 'benchmark_completed',
+        data: { job_id: 'job-1' },
+      },
+      {
+        type: 'benchmark_cancelled',
+        data: { job_id: 'job-1' },
+      },
+      {
+        type: 'benchmark_failed',
+        data: { job_id: 'job-1', error_message: 'stale bench error' },
+      },
+    ];
+    for (const stale of staleEvents) {
+      const after = applyWorkerEnvelope(snapshot, stale);
+      expect(after.runtime.active_job_id, `after stale ${stale.type}`).toBe('job-2');
+      expect(after.runtime.progress, `progress after stale ${stale.type}`).toBe(20);
+      expect(after.runtime.status_title, `title after stale ${stale.type}`).toBe('Enhancing');
+    }
+  });
 });

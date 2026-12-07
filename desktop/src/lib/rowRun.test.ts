@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { beingWorkedOn, followAllowed, formatTook, queueRowStates, rowRun } from './rowRun';
+import {
+  beingWorkedOn,
+  followAllowed,
+  formatTook,
+  plainFailureReason,
+  queueRowStates,
+  rowRun,
+} from './rowRun';
 import type { JobRecord } from './types';
 
 const job = (id: string, media: string, extra: Partial<JobRecord> = {}): JobRecord => ({
@@ -291,5 +298,28 @@ describe('followAllowed', () => {
     expect(followAllowed(0, 9_999)).toBe(false);
     expect(followAllowed(0, 10_000)).toBe(true);
     expect(followAllowed(-Infinity, 1)).toBe(true);
+  });
+});
+
+describe('plainFailureReason', () => {
+  it('turns raw FFmpeg stderr into one plain sentence and leaves plain errors intact', () => {
+    expect(
+      plainFailureReason(
+        'External FFmpeg failed during external_encode: [libx265 @ 0x55a] Cannot open encoder\nConversion failed!',
+      ),
+    ).toBe('FFmpeg could not encode the video; try another codec or format.');
+    expect(
+      plainFailureReason(
+        'External FFmpeg failed during external_decode: [mov,mp4 @ 0x7f] Invalid data found',
+      ),
+    ).toBe('FFmpeg could not read the source video.');
+    expect(
+      plainFailureReason(
+        '[avfilter @ 0x1234] Error initializing output stream\nConversion failed!',
+      ),
+    ).toBe('Could not export the video with the chosen codec or format.');
+    expect(plainFailureReason('Out of GPU memory.')).toBe('Out of GPU memory.');
+    expect(plainFailureReason('boom')).toBe('boom');
+    expect(plainFailureReason('')).toBe('');
   });
 });

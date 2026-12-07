@@ -742,6 +742,14 @@ def _faces_stage(ctx: VideoChainContext) -> VideoStreamStage:
                     else np.rint(restored[touched] * 255.0).astype(np.uint8)
                 )
             yield item.with_pixels(rgb) if touched.any() else item
+        # Every frame went through: say so when no face was restored, as a photo does.
+        add_note = getattr(ctx.engine, "add_note", None)
+        if restorer is not None and not restorer.faces_restored and callable(add_note):
+            add_note(
+                "The faces were too small to restore."
+                if restorer.faces_seen
+                else "No faces were found."
+            )
 
     return _stage
 

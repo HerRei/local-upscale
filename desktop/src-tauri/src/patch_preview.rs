@@ -339,6 +339,13 @@ pub(crate) fn engine_started(state: &AppState) {
             if patch.state == "running" {
                 patch.state = "idle".into();
             }
+            for step in &mut patch.steps {
+                if step.state == "running" {
+                    step.state = "waiting".into();
+                    step.done = 0;
+                    step.total = 0;
+                }
+            }
         }
     }
 }

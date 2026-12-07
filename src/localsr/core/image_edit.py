@@ -13,12 +13,13 @@ import sys
 import tempfile
 import threading
 import time
+import warnings
 from collections import deque
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageCms, ImageOps
 
 from localsr.core.child_processes import native_environment, stop_process_tree, track
 from localsr.core.disk_space import edit_bytes, format_size, require_room
@@ -35,8 +36,9 @@ from localsr.core.edit_memory import (
     runs_on_cpu,
     with_addon,
 )
-from localsr.core.image_formats import PILLOW_INPUT_FORMATS
-from localsr.core.image_io import open_photo
+from localsr.core.image_formats import PILLOW_INPUT_FORMATS, is_system_decoded
+from localsr.core.image_io import WIDE_GREY_MODES, _narrow_wide_grey, _to_srgb, open_photo
+from localsr.core.image_io_16bit import apply_exif_orientation, read_tiff_16
 from localsr.core.memory_errors import (
     EDIT_OUT_OF_MEMORY_MESSAGE,
     DeviceOutOfMemoryError,
@@ -47,6 +49,7 @@ from localsr.core.model_catalog import verify_file_checksum
 from localsr.core.output_publish import (
     file_identity_of_open_file,
     open_owned_temporary_verified,
+    open_verified_source_bytes,
     owned_temporary,
     publish_output,
     require_output_name,
@@ -963,7 +966,41 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
         with source_ctx as source:
             if source.width * source.height > 100_000_000:
                 raise ValueError("The source image is too large for a safe edit.")
-            image = ImageOps.exif_transpose(source)
+            bits = getattr(source, "tag_v2", {}).get(258, 16)
+            bits = bits[0] if isinstance(bits, tuple) else bits
+            bits = bits if isinstance(bits, int) and 8 < bits <= 16 else 16
+            orientation = int(source.getexif().get(274, 1) or 1)
+            if (
+                source.format == "TIFF"
+                and source.mode.startswith("I;16")
+                and orientation in (5, 6, 7, 8)
+                and not is_system_decoded(data["image_path"])
+            ):
+                verified = (
+                    open_verified_source_bytes(data["image_path"], expected_source_identity)
+                    if expected_source_identity is not None
+                    else data["image_path"]
+                )
+                pixels = apply_exif_orientation(
+                    read_tiff_16(verified, sample_bits=bits), orientation
+                )
+                image = Image.fromarray(pixels)
+                image.info.update(source.info)
+                bits = 16
+            else:
+                image = ImageOps.exif_transpose(source)
+            profile = image.info.get("icc_profile")
+            if profile:
+                try:
+                    image = _to_srgb(
+                        image,
+                        ImageCms.ImageCmsProfile(io.BytesIO(profile)),
+                        ImageCms.createProfile("sRGB"),
+                    )
+                except (ImageCms.PyCMSError, OSError, ValueError) as error:
+                    warnings.warn(f"Invalid ICC profile: {error}", RuntimeWarning, stacklevel=2)
+            if image.mode in WIDE_GREY_MODES:
+                image = _narrow_wide_grey(image, bits, in_strips=True)
             dimensions = edit_dimensions(image.width, image.height, plan.max_dimension)
             small = image.resize(dimensions, Image.Resampling.LANCZOS).convert("RGB")
             small.save(reference)

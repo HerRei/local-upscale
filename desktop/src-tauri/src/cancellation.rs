@@ -14,6 +14,33 @@ use crate::{database::ScratchRecord, error::AppResult};
 pub const CANCEL_GRACE: Duration = Duration::from_secs(8);
 const PARTIAL_FINALIZE_GRACE: Duration = Duration::from_secs(600);
 
+pub(crate) fn output_dir_error(
+    folder: &std::path::Path,
+    error: std::io::Error,
+) -> crate::error::AppError {
+    use std::io::ErrorKind;
+    let message = match error.kind() {
+        ErrorKind::PermissionDenied => format!(
+            "LocalSR cannot write in \"{}\": permission was denied. Choose another output folder or make this one writable.",
+            folder.display()
+        ),
+        ErrorKind::ReadOnlyFilesystem => format!(
+            "LocalSR cannot write in \"{}\" because that disk is read-only. Choose another output folder.",
+            folder.display()
+        ),
+        ErrorKind::NotFound => format!(
+            "The output folder \"{}\" could not be found (it may have been moved, renamed or ejected).",
+            folder.display()
+        ),
+        _ => format!(
+            "LocalSR could not prepare the output folder \"{}\": {}",
+            folder.display(),
+            error.kind()
+        ),
+    };
+    crate::error::AppError::Validation(message)
+}
+
 /// Remove the scratch folders a killed host recorded for its unfinished jobs: it ended
 /// without cleaning up (a crash, a power loss) and left them with every partial frame.
 /// Only the exact folder recorded for a job goes, and only when it is what the
@@ -227,20 +254,25 @@ impl Cancellation {
                         (created_path, Some(parent_handle), Some(id_val))
                     } else {
                         let scratch = parent.join(&scratch_name);
-                        fs::create_dir(&scratch)?;
+                        fs::create_dir(&scratch)
+                            .map_err(|error| output_dir_error(parent, error))?;
+                        let parent_handle =
+                            crate::verified_dir::VerifiedDirHandle::open_existing(parent).ok();
                         let id_val =
                             crate::verified_dir::VerifiedDirHandle::open_existing(&scratch)
                                 .ok()
                                 .map(|handle| handle.identity());
-                        (scratch, None, id_val)
+                        (scratch, parent_handle, id_val)
                     }
                 } else {
                     let scratch = parent.join(&scratch_name);
-                    fs::create_dir(&scratch)?;
+                    fs::create_dir(&scratch).map_err(|error| output_dir_error(parent, error))?;
+                    let parent_handle =
+                        crate::verified_dir::VerifiedDirHandle::open_existing(parent).ok();
                     let id_val = crate::verified_dir::VerifiedDirHandle::open_existing(&scratch)
                         .ok()
                         .map(|handle| handle.identity());
-                    (scratch, None, id_val)
+                    (scratch, parent_handle, id_val)
                 };
                 if let Some(id_val) = scratch_id {
                     data["expected_scratch_dir_identity"] = serde_json::to_value(id_val)?;
@@ -317,6 +349,11 @@ impl Cancellation {
     /// Whether a cancellation was asked for this job and it has not ended yet.
     pub fn is_cancelling(&self, id: &str) -> bool {
         self.requested.iter().any(|member| member == id)
+    }
+
+    /// The jobs whose cancellation was explicitly requested and has not finished yet.
+    pub fn requested_ids(&self) -> Vec<String> {
+        self.requested.clone()
     }
 
     pub fn partial_finalizing(&mut self, id: &str, now: Instant) {
@@ -759,5 +796,79 @@ mod tests {
         ]}});
         assert!(control.prepare("a", &mut message).is_err());
         assert!(control.job_ids.is_empty());
+    }
+
+    #[test]
+    fn hfs_renaming_output_folder_during_job_still_removes_scratch_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let canonical_root = fs::canonicalize(root.path()).unwrap();
+        let out_dir = canonical_root.join("out_before");
+        let renamed_dir = canonical_root.join("out_renamed");
+        fs::create_dir(&out_dir).unwrap();
+
+        let mut message = json!({
+            "type": "job_request",
+            "data": {"job_id": "job-1", "output_path": out_dir.join("res.png")}
+        });
+        let mut control = Cancellation::default();
+        control.prepare("job-1", &mut message).unwrap();
+        let scratch = PathBuf::from(message["data"]["scratch_directory"].as_str().unwrap());
+        let scratch_name = scratch.file_name().unwrap().to_os_string();
+        fs::write(scratch.join("localsr-output-test.dat"), b"memmap").unwrap();
+
+        fs::rename(&out_dir, &renamed_dir).unwrap();
+        assert!(renamed_dir.join(&scratch_name).is_dir());
+
+        control.finish_member("job-1").unwrap();
+        assert!(
+            !renamed_dir.join(&scratch_name).exists(),
+            "scratch folder stayed in renamed output folder"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hfs_readonly_or_missing_output_folder_reports_plain_error_naming_folder() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let canonical_root = fs::canonicalize(root.path()).unwrap();
+        let ro_dir = canonical_root.join("readonly_exports");
+        fs::create_dir(&ro_dir).unwrap();
+        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).unwrap();
+
+        let mut ro_msg = json!({
+            "type": "job_request",
+            "data": {"job_id": "job-ro", "output_path": ro_dir.join("res.png")}
+        });
+        let mut control = Cancellation::default();
+        let ro_err = control
+            .prepare("job-ro", &mut ro_msg)
+            .unwrap_err()
+            .to_string();
+        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(
+            ro_err.contains(&ro_dir.to_string_lossy().into_owned()),
+            "error did not name folder: {ro_err}"
+        );
+        assert!(!ro_err.contains(".localsr-job-"), "{ro_err}");
+        assert!(!ro_err.contains("os error"), "{ro_err}");
+
+        let gone_dir = canonical_root.join("deleted_exports");
+        let mut gone_msg = json!({
+            "type": "job_request",
+            "data": {"job_id": "job-gone", "output_path": gone_dir.join("res.png")}
+        });
+        let gone_err = control
+            .prepare("job-gone", &mut gone_msg)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            gone_err.contains(&gone_dir.to_string_lossy().into_owned()),
+            "error did not name missing folder: {gone_err}"
+        );
+        assert!(!gone_err.contains(".localsr-job-"), "{gone_err}");
+        assert!(!gone_err.contains("os error"), "{gone_err}");
     }
 }

@@ -738,6 +738,45 @@ impl Database {
         Ok(changed == 1)
     }
 
+    /// Insert or look up many media files in one transaction so large batches avoid thousands of
+    /// individual autocommit syncs.
+    pub fn insert_media_batch(
+        &self,
+        items: &[(String, String, String, &'static str)],
+    ) -> AppResult<(Vec<String>, Vec<String>)> {
+        if items.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let transaction = self.connection.unchecked_transaction()?;
+        let mut any_existing: bool =
+            transaction.query_row("SELECT EXISTS(SELECT 1 FROM media)", [], |row| row.get(0))?;
+        let mut insert_stmt = transaction.prepare(
+            "INSERT OR IGNORE INTO media (id, path, name, kind, selected, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )?;
+        let mut lookup_stmt = transaction.prepare("SELECT id FROM media WHERE path = ?1")?;
+        let now = now_millis();
+        let mut to_probe = Vec::new();
+        let mut ids = Vec::with_capacity(items.len());
+        for (id, path, name, kind) in items {
+            let selected = i64::from(!any_existing);
+            let changed = insert_stmt.execute(params![id, path, name, kind, selected, now])?;
+            if changed == 1 {
+                any_existing = true;
+                to_probe.push(path.clone());
+                ids.push(id.clone());
+            } else if let Some(existing_id) = lookup_stmt
+                .query_row([path], |row| row.get::<_, String>(0))
+                .optional()?
+            {
+                ids.push(existing_id);
+            }
+        }
+        drop(insert_stmt);
+        drop(lookup_stmt);
+        transaction.commit()?;
+        Ok((to_probe, ids))
+    }
+
     pub fn insert_image_sequence(
         &self,
         id: &str,

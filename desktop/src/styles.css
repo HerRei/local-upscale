@@ -1814,6 +1814,8 @@ select:focus-visible {
   /* The photo gets the whole column: no inset frame around the stage. */
   margin: 0;
   overflow: hidden;
+  /* Not even a scroll from code or focus: the stage's place is pan's alone. */
+  overflow: clip;
   display: grid;
   place-items: center;
   user-select: none;
@@ -7321,6 +7323,15 @@ label.setting-label {
 }
 .patch-status-btn:hover {
   color: var(--accent-text);
+}
+.patch-back-btn {
+  min-height: 22px;
+  padding: 0 7px;
+  border-radius: var(--radius);
+  font-size: calc(11px * var(--ui-scale));
+}
+.patch-back-btn:hover {
+  background: var(--hover);
 }
 .patch-video-source {
   position: absolute;

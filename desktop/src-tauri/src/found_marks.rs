@@ -51,6 +51,17 @@ pub fn found_root(next_root: &Path) -> PathBuf {
     next_root.join("found")
 }
 
+fn is_safe_media_id(media_id: &str) -> bool {
+    if media_id.is_empty() || media_id.contains(['/', '\\', '\0']) {
+        return false;
+    }
+    let mut components = Path::new(media_id).components();
+    matches!(
+        (components.next(), components.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    )
+}
+
 fn mask_file(root: &Path, media_id: &str) -> PathBuf {
     root.join(format!("{media_id}.bin"))
 }
@@ -61,6 +72,9 @@ fn marks_file(root: &Path, media_id: &str) -> PathBuf {
 
 /// Deletes a photo's found marks.
 pub fn remove_found_of(root: &Path, media_id: &str) {
+    if !is_safe_media_id(media_id) {
+        return;
+    }
     let _ = fs::remove_file(mask_file(root, media_id));
     let _ = fs::remove_file(marks_file(root, media_id));
     let _ = fs::remove_file(root.join(format!("{media_id}.bin.part")));

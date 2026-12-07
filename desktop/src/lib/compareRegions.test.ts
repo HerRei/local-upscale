@@ -3,6 +3,7 @@ import {
   clipUnderCrop,
   cropHasAlpha,
   cropStyle,
+  regionHasAlpha,
   previewRegionsFor,
   sameRegion,
   visibleRegion,
@@ -160,42 +161,56 @@ describe('crops with transparency', () => {
     expect(cropHasAlpha(undefined)).toBe(false);
   });
 
-  const crop = (dataUrl: string) => ({
+  it('takes the host flag for a crop file and reads a data URL itself', () => {
+    const file = 'http://asset.localhost/previews/ab12.png';
+    expect(regionHasAlpha({ data_url: file, has_alpha: true })).toBe(true);
+    expect(regionHasAlpha({ data_url: file, has_alpha: false })).toBe(false);
+    expect(regionHasAlpha({ data_url: file })).toBe(false);
+    expect(regionHasAlpha({ data_url: RGBA_CROP })).toBe(true);
+    expect(regionHasAlpha(null)).toBe(false);
+  });
+
+  const crop = (alpha: boolean) => ({
     bounds: { x: 250, y: 100, width: 500, height: 600, target_width: 500, target_height: 600 },
     image: { width: 1000, height: 1000 },
-    dataUrl,
+    alpha,
   });
 
   it('cuts the crop out of the picture under a crop with transparency', () => {
-    expect(clipUnderCrop('', { left: 0, right: 100 }, crop(RGBA_CROP))).toBe(
-      'clip-path: polygon(evenodd, 0% 0%, 100% 0%, 100% 100%, 0% 100%, 0% 0%, 25% 10%, 75% 10%, 75% 70%, 25% 70%, 25% 10%)',
+    expect(clipUnderCrop('', { left: 0, right: 100 }, crop(true))).toBe(
+      'clip-path: polygon(evenodd, 0% 0%, 100% 0%, 100% 100%, 0% 100%, 0% 0%, calc(25% + 1px) calc(10% + 1px), calc(75% - 1px) calc(10% + 1px), calc(75% - 1px) calc(70% - 1px), calc(25% + 1px) calc(70% - 1px), calc(25% + 1px) calc(10% + 1px))',
     );
   });
 
   it('keeps the hole inside the drawn band', () => {
-    const left = clipUnderCrop(
-      'clip-path: inset(0 60% 0 0)',
-      { left: 0, right: 40 },
-      crop(RGBA_CROP),
-    );
+    const left = clipUnderCrop('clip-path: inset(0 60% 0 0)', { left: 0, right: 40 }, crop(true));
+    // The crop's own edges move 1 px in (the browser places the crop on whole pixels, a
+    // clip in percent is not: a gap would show the background); the band edge stays.
     expect(left).toContain(
-      '0% 0%, 40% 0%, 40% 100%, 0% 100%, 0% 0%, 25% 10%, 40% 10%, 40% 70%, 25% 70%',
+      '0% 0%, 40% 0%, 40% 100%, 0% 100%, 0% 0%, calc(25% + 1px) calc(10% + 1px), 40% calc(10% + 1px), 40% calc(70% - 1px), calc(25% + 1px) calc(70% - 1px)',
     );
+    // A crop at the picture's edge keeps that edge.
+    const edge = clipUnderCrop(
+      '',
+      { left: 0, right: 100 },
+      { ...crop(true), bounds: { ...crop(true).bounds, x: 0, y: 0, height: 1000 } },
+    );
+    expect(edge).toContain('0% 0%, calc(50% - 1px) 0%, calc(50% - 1px) 100%, 0% 100%, 0% 0%)');
     // The band ends before the crop starts: nothing to cut.
-    expect(
-      clipUnderCrop('clip-path: inset(0 80% 0 0)', { left: 0, right: 20 }, crop(RGBA_CROP)),
-    ).toBe('clip-path: inset(0 80% 0 0)');
+    expect(clipUnderCrop('clip-path: inset(0 80% 0 0)', { left: 0, right: 20 }, crop(true))).toBe(
+      'clip-path: inset(0 80% 0 0)',
+    );
   });
 
   it('leaves an opaque crop, a missing crop and an unknown size alone', () => {
     const clip = 'clip-path: inset(0 0 0 30%)';
-    expect(clipUnderCrop(clip, { left: 30, right: 100 }, crop(RGB_CROP))).toBe(clip);
+    expect(clipUnderCrop(clip, { left: 30, right: 100 }, crop(false))).toBe(clip);
     expect(clipUnderCrop(clip, { left: 30, right: 100 }, null)).toBe(clip);
     expect(
       clipUnderCrop(
         clip,
         { left: 30, right: 100 },
-        { ...crop(RGBA_CROP), image: { width: 0, height: 0 } },
+        { ...crop(true), image: { width: 0, height: 0 } },
       ),
     ).toBe(clip);
   });

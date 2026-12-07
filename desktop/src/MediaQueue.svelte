@@ -5,6 +5,7 @@
     EMPTY_QUEUE_ROW,
     followAllowed,
     interruptedReason,
+    plainFailureReason,
     queueRowStates,
   } from './lib/rowRun';
   import { tick } from 'svelte';
@@ -257,7 +258,8 @@
               {#if media.hdr_format}<small class="queue-state">{media.hdr_format} HDR</small>{/if}
               {#if !inflightMediaIds.has(media.id) && state.failed}<small
                   class="queue-state failed"
-                  title={state.failed.error}>Could not finish</small
+                  title={plainFailureReason(state.failed.error) || undefined}
+                  >Could not finish</small
                 >{:else if !inflightMediaIds.has(media.id) && state.interrupted}<small
                   class="queue-state"
                   title={interruptedReason(state.interrupted.error)}>Interrupted</small

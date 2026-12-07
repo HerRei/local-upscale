@@ -392,7 +392,8 @@
                 >Preserve photo metadata by default</label
               >
               <p class="setting-desc" id="settings-preserve-metadata-desc">
-                Keeps EXIF, camera, GPS and colour profile tags when saving enhanced photos.
+                Keeps date, artist and copyright tags plus the colour profile when saving enhanced
+                photos. GPS coordinates and camera serial numbers are never copied.
               </p>
             </div>
             <input

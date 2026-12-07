@@ -1472,6 +1472,8 @@ pub struct BenchmarkResult {
     pub cpu_memory_format: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing_presets: Vec<MissingPresetModel>,
+    #[serde(default)]
+    pub completed_at_unix: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub benchmarked_models: Vec<BenchmarkedModelSummary>,
 }
@@ -1486,6 +1488,7 @@ impl BenchmarkResult {
     }
 
     pub fn retain_device_scores(&mut self, previous: Option<&Self>, completed_at: u64) {
+        self.completed_at_unix = completed_at;
         if self.is_v3() {
             for device in &mut self.device_results {
                 device.completed_at_unix = completed_at;
@@ -2150,6 +2153,7 @@ mod tests {
         assert_eq!(gpu.device_history[0].completed_at_unix, 1234);
         assert_eq!(gpu.device_history[1].score, 2.0);
         assert_eq!(gpu.device_history[1].completed_at_unix, 2345);
+        assert_eq!(gpu.completed_at_unix, 2345);
         gpu.workload_version = "future-incompatible-workload".into();
         gpu.retain_device_scores(Some(&saved), 3456);
         assert_eq!(gpu.device_history.len(), 1);
@@ -2225,6 +2229,7 @@ mod tests {
         assert_eq!(result.recommended_cpu_threads, Some(4));
         assert_eq!(result.cpu_memory_format.as_deref(), Some("nchw"));
         result.retain_device_scores(None, 5555);
+        assert_eq!(result.completed_at_unix, 5555);
         assert_eq!(result.device_history.len(), 2);
         assert_eq!(result.device_history[0].completed_at_unix, 5555);
     }

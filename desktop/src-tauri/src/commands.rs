@@ -259,6 +259,9 @@ pub(crate) fn start_edit_checked(
         .consume_for_media(&input.launch_ids, &launch_media_paths);
     // A launch's report covers the jobs its own start admitted.
     state.run_jobs.record(&input.launch_ids, &admitted);
+    if lock(&state.runtime)?.active_job_id.is_empty() {
+        worker::set_queue_paused_locked(state, false);
+    }
     lock(&state.runtime)?.resumed_queued_jobs = 0;
     crate::stay_awake::sync(state);
     Ok(())
@@ -930,8 +933,7 @@ fn add_media_with_ids(
     }
 
     let mut granted = Vec::with_capacity(normalized.len());
-    let mut to_probe = Vec::new();
-    let mut ids = Vec::with_capacity(normalized.len());
+    let mut batch = Vec::with_capacity(normalized.len());
     for (path, kind) in normalized {
         let encoded = path.to_string_lossy().into_owned();
         let name = path
@@ -939,17 +941,10 @@ fn add_media_with_ids(
             .and_then(|value| value.to_str())
             .unwrap_or("Media")
             .to_owned();
-        let id = Uuid::new_v4().to_string();
-        let database = lock(&state.database)?;
-        if database.insert_media(&id, &encoded, &name, kind)? {
-            to_probe.push(encoded);
-            ids.push(id);
-        } else if let Some(existing) = database.get_media_by_path(&encoded)? {
-            ids.push(existing.id);
-        }
-        drop(database);
+        batch.push((Uuid::new_v4().to_string(), encoded, name, kind));
         granted.push(path);
     }
+    let (to_probe, ids) = lock(&state.database)?.insert_media_batch(&batch)?;
     if replace {
         state.grants.replace_media_files(&granted);
     } else {
@@ -1048,6 +1043,13 @@ pub(crate) fn remove_media_checked(state: &AppState, id: &str) -> AppResult<()> 
         if let Some(media) = &existing {
             stale.push(media.preview_data_url.clone());
         }
+        if runtime.active_job_id.is_empty()
+            && !runtime.last_output_path.is_empty()
+            && !database.is_completed_output(&runtime.last_output_path)?
+        {
+            stale.push(std::mem::take(&mut runtime.result_preview_data_url));
+            clear_completed_result_locked(&mut runtime);
+        }
         if runtime.comparison_media_id == id {
             runtime.comparison_media_id.clear();
             runtime.comparison_output_path.clear();
@@ -1100,16 +1102,16 @@ pub(crate) fn remove_media_checked(state: &AppState, id: &str) -> AppResult<()> 
         if let Ok(mut identities) = state.verified_media_identities.lock() {
             identities.remove(&media.path);
         }
+        crate::repair_mask::remove_masks_of(
+            &crate::repair_mask::masks_root(&state.paths.next_root),
+            &media.id,
+            None,
+        );
+        crate::found_marks::remove_found_of(
+            &crate::found_marks::found_root(&state.paths.next_root),
+            &media.id,
+        );
     }
-    crate::repair_mask::remove_masks_of(
-        &crate::repair_mask::masks_root(&state.paths.next_root),
-        id,
-        None,
-    );
-    crate::found_marks::remove_found_of(
-        &crate::found_marks::found_root(&state.paths.next_root),
-        id,
-    );
     Ok(())
 }
 
@@ -1640,6 +1642,10 @@ pub fn set_preference(
     value: Value,
 ) -> AppResult<()> {
     apply_preference(&state, &name, &value)?;
+    if name == "show_in_menu_bar" && value.as_bool() == Some(false) {
+        let _scheduler = lock(&state.scheduler)?;
+        worker::dispatch_next_locked(&state, &app)?;
+    }
     emit_state_changed(&app);
     Ok(())
 }
@@ -1714,6 +1720,7 @@ fn apply_privacy_choice(state: &AppState, choices: SetupChoices) -> AppResult<()
 /// changes apply in order and no older copy of the settings lands after this one.
 pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> AppResult<()> {
     let _io = lock(&state.settings_io)?;
+    let mut unpaused_for_hidden_tray = false;
     let previous = {
         let mut settings = lock(&state.settings)?;
         let previous = settings.clone();
@@ -1727,7 +1734,13 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
             "anonymous_update_count" => settings.anonymous_update_count = bool_value()?,
             "crash_reports" => settings.crash_reports = bool_value()?,
             "low_priority" => settings.low_priority = bool_value()?,
-            "show_in_menu_bar" => settings.show_in_menu_bar = bool_value()?,
+            "show_in_menu_bar" => {
+                let shown = bool_value()?;
+                settings.show_in_menu_bar = shown;
+                if !shown {
+                    unpaused_for_hidden_tray = true;
+                }
+            }
             "notify_on_finish" => settings.notify_on_finish = bool_value()?,
             "completion_sound" => settings.completion_sound = bool_value()?,
             "menu_bar_icon_monochrome" => settings.menu_bar_icon_monochrome = bool_value()?,
@@ -1831,6 +1844,9 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
         }
     } else if name == "suggestions" && !lock(&state.settings)?.suggestions {
         crate::autopilot::switched_off(state);
+    } else if unpaused_for_hidden_tray {
+        crate::worker::set_queue_paused_locked(state, false);
+        crate::stay_awake::sync(state);
     }
     Ok(())
 }
@@ -2405,7 +2421,7 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
                 item.name
             )));
         }
-        if !Path::new(&item.path).is_file() {
+        if !media_source_available(item) {
             return Err(AppError::Validation(format!(
                 "{} is no longer available",
                 item.name
@@ -2445,6 +2461,22 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
                 target
                     .validate_for_photo(&photo_input.output_format, item.width, item.height)
                     .map_err(|reason| AppError::Validation(format!("Size: {reason}.")))?;
+            } else if matches!(photo_input.task.as_str(), "upscale" | "denoise")
+                && item.width > 0
+                && item.height > 0
+            {
+                let scale = if photo_input.task == "denoise" {
+                    1
+                } else {
+                    photo_input.output_scale.max(1)
+                };
+                crate::target_size::validate_scale_for_photo(
+                    &photo_input.output_format,
+                    scale,
+                    item.width,
+                    item.height,
+                )
+                .map_err(|reason| AppError::Validation(format!("Size: {reason}.")))?;
             }
             painted_inputs.push((item, photo_input));
         }
@@ -2574,6 +2606,9 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
         .consume_for_media(&input.launch_ids, &launch_media_paths);
     // A launch's report covers the jobs its own start admitted.
     state.run_jobs.record(&input.launch_ids, &admitted);
+    if lock(&state.runtime)?.active_job_id.is_empty() {
+        worker::set_queue_paused_locked(state, false);
+    }
     lock(&state.runtime)?.resumed_queued_jobs = 0;
     crate::stay_awake::sync(state);
     Ok(())
@@ -3258,7 +3293,7 @@ pub(crate) fn retry_job_on_cpu_checked(state: &AppState, job_id: &str) -> AppRes
         .get_media(&source.media_id)?
         .ok_or_else(|| AppError::Validation("The source media item no longer exists.".into()))?;
     state.grants.check_media_input(Path::new(&media.path))?;
-    if media.probe_status != "ready" || !Path::new(&media.path).is_file() {
+    if media.probe_status != "ready" || !media_source_available(&media) {
         return Err(AppError::Validation(format!(
             "{} is no longer available",
             media.name
@@ -3314,7 +3349,7 @@ pub(crate) fn retry_job_on_cpu_checked(state: &AppState, job_id: &str) -> AppRes
 }
 
 fn reserve_retry_output(original: &Path, reserved: &mut ReservedOutputs) -> PathBuf {
-    if !original.exists() && reserved.insert(original) {
+    if !path_occupied(original) && reserved.insert(original) {
         return original.to_path_buf();
     }
     let parent = original.parent().unwrap_or_else(|| Path::new(""));
@@ -3326,15 +3361,23 @@ fn reserve_retry_output(original: &Path, reserved: &mut ReservedOutputs) -> Path
         .extension()
         .and_then(|value| value.to_str())
         .unwrap_or("");
+    let room = platform_path_limit().map(|limit| path_room(parent, limit));
     let mut counter = 1_u32;
     loop {
-        let filename = if ext.is_empty() {
-            format!("{stem}_{counter}")
+        let ending = if ext.is_empty() {
+            format!("_{counter}")
         } else {
-            format!("{stem}_{counter}.{ext}")
+            format!("_{counter}.{ext}")
         };
-        let candidate = parent.join(filename);
-        if !candidate.exists() && reserved.insert(&candidate) {
+        let fitted = fit_stem(stem, MAX_FILE_NAME_BYTES.saturating_sub(ending.len()));
+        let fitted = match room {
+            Some(room) => {
+                fit_stem_units(fitted, room.saturating_sub(ending.encode_utf16().count()))
+            }
+            None => fitted,
+        };
+        let candidate = parent.join(format!("{fitted}{ending}"));
+        if !path_occupied(&candidate) && reserved.insert(&candidate) {
             return candidate;
         }
         counter = counter.saturating_add(1);
@@ -3367,8 +3410,19 @@ pub(crate) fn cancel_jobs_checked(state: &AppState, keep_partial: bool) -> AppRe
     let batch_ids = cancellation.job_ids.clone();
     lock(&state.database)?.cancel_queued_jobs_except(&batch_ids)?;
     let active = lock(&state.runtime)?.active_job_id.clone();
-    // A second request while the first is still being carried out changes nothing.
-    if !active.is_empty() && !cancellation.is_cancelling(&active) {
+    let has_uncancelled_batch_member = {
+        let db = lock(&state.database)?;
+        batch_ids
+            .iter()
+            .try_fold(false, |acc, id| -> AppResult<bool> {
+                Ok(acc || (!cancellation.is_cancelling(id) && db.job_is_queued(id)?))
+            })?
+    };
+    // A second whole-queue cancel while every member is already cancelling changes nothing,
+    // but if only the active photo was being cancelled, "Cancel queue" must still stop the
+    // rest of the batch.
+    if !active.is_empty() && (!cancellation.is_cancelling(&active) || has_uncancelled_batch_member)
+    {
         let now = std::time::Instant::now();
         cancellation.request(&active, now);
         {
@@ -3653,6 +3707,22 @@ fn trial_candidates(
         target
             .validate_for_photo(&photo.output_format, media.width, media.height)
             .map_err(|reason| AppError::Validation(format!("Size: {reason}.")))?;
+    } else if matches!(photo.task.as_str(), "upscale" | "denoise")
+        && media.width > 0
+        && media.height > 0
+    {
+        let scale = if photo.task == "denoise" {
+            1
+        } else {
+            photo.output_scale.max(1)
+        };
+        crate::target_size::validate_scale_for_photo(
+            &photo.output_format,
+            scale,
+            media.width,
+            media.height,
+        )
+        .map_err(|reason| AppError::Validation(format!("Size: {reason}.")))?;
     }
     let step_models = {
         let features = engine_features(state)?;
@@ -3818,6 +3888,10 @@ fn admit_model_trials(
             })
             .collect()
     })?;
+    drop(database);
+    if lock(&state.runtime)?.active_job_id.is_empty() {
+        worker::set_queue_paused_locked(state, false);
+    }
     Ok(ids)
 }
 
@@ -9213,7 +9287,8 @@ fn prepare_output_directory(state: &AppState, requested: &str) -> AppResult<Path
         ));
     }
     state.grants.check_output_folder(&path)?;
-    fs::create_dir_all(&path)?;
+    fs::create_dir_all(&path)
+        .map_err(|error| crate::cancellation::output_dir_error(&path, error))?;
     let canonical = fs::canonicalize(path)?;
     state.grants.check_output_folder(&canonical)?;
     if !canonical.is_dir() {
@@ -9413,11 +9488,20 @@ fn unique_output_path_tagged(
             None => stem,
         };
         let candidate = directory.join(format!("{stem}{ending}"));
-        if !candidate.exists() && reserved.insert(&candidate) {
+        if !path_occupied(&candidate) && reserved.insert(&candidate) {
             return candidate;
         }
         counter = counter.saturating_add(1);
     }
+}
+
+fn path_occupied(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+fn media_source_available(item: &crate::types::MediaItem) -> bool {
+    let path = Path::new(&item.path);
+    path.is_file() || (item.image_sequence && path.is_dir())
 }
 
 /// What an Edit result's name has after the source's stem, before the job id's first
@@ -9450,13 +9534,24 @@ fn edit_output_path(
 /// bytes or characters). A name in UTF-8 that fits is short enough for each.
 const MAX_FILE_NAME_BYTES: usize = 255;
 
-/// `stem` cut to at most `limit` bytes, on a character boundary.
+/// `stem` cut to at most `limit` UTF-8 bytes and `limit` NFD UTF-16 units (HFS+), on a
+/// character boundary.
 fn fit_stem(stem: &str, limit: usize) -> &str {
+    use unicode_normalization::UnicodeNormalization;
+
     let mut end = limit.min(stem.len());
     while !stem.is_char_boundary(end) {
         end -= 1;
     }
-    &stem[..end]
+    let byte_trimmed = &stem[..end];
+    let mut nfd_units = 0usize;
+    for (index, ch) in byte_trimmed.char_indices() {
+        nfd_units += ch.nfd().map(char::len_utf16).sum::<usize>();
+        if nfd_units > limit {
+            return &byte_trimmed[..index];
+        }
+    }
+    byte_trimmed
 }
 
 /// `stem` cut to at most `limit` UTF-16 units, on a character boundary.
@@ -9604,7 +9699,9 @@ fn normalize_media_paths_checked(
             .collect::<Vec<_>>();
         children.sort_by_key(|path| path.to_string_lossy().to_lowercase());
         for child in children {
-            let child = fs::canonicalize(child)?;
+            let Ok(child) = fs::canonicalize(child) else {
+                continue;
+            };
             if grants.check_media_input(&child).is_ok() {
                 if let Some(kind) = media_kind(&child) {
                     push_normalized_media(&mut normalized, &mut seen, child, kind)?;

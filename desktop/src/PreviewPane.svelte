@@ -64,6 +64,7 @@
   import {
     clipUnderCrop,
     cropStyle,
+    regionHasAlpha,
     previewRegionsFor,
     sameRegion,
     type PreviewRegions,
@@ -84,6 +85,7 @@
     fitSize,
     panBounds,
     pointerCenteredPan,
+    unscroll,
     zoomLimits,
   } from './lib/viewport';
   import type {
@@ -508,7 +510,7 @@
       ? {
           bounds: currentOriginalRegion.bounds,
           image: { width: selectedMedia.width, height: selectedMedia.height },
-          dataUrl: currentOriginalRegion.data_url,
+          alpha: regionHasAlpha(currentOriginalRegion),
         }
       : null,
   );
@@ -1251,13 +1253,16 @@
       ? ''
       : sectionClipShown && sectionClip && !processing
         ? `${selectedMedia.id}:section:${sectionClip.jobId}`
-        : completedVideoOutput
-          ? isSequenceName(completedVideoOutput)
-            ? ''
-            : `${selectedMedia.id}:${completedVideoOutput}`
-          : processing || selectedMedia.probe_status !== 'ready'
-            ? ''
-            : `${selectedMedia.id}:source`;
+        : // A folder of frames is no file the player can open: its first frame stands in.
+          selectedMedia.image_sequence
+          ? ''
+          : completedVideoOutput
+            ? isSequenceName(completedVideoOutput)
+              ? ''
+              : `${selectedMedia.id}:${completedVideoOutput}`
+            : processing || selectedMedia.probe_status !== 'ready'
+              ? ''
+              : `${selectedMedia.id}:source`;
   $: if (desiredVideoComparisonKey !== videoComparisonKey) {
     void loadVideoComparison(desiredVideoComparisonKey);
   }
@@ -2584,6 +2589,7 @@
     class:moving={paintsHere && spaceHeld}
     role="application"
     aria-label="Media comparison canvas"
+    on:scroll={unscroll}
     on:wheel={onWheel}
     on:pointerenter={() => (pointerOverCanvas = true)}
     on:pointerleave={() => {

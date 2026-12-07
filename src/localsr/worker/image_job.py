@@ -2535,6 +2535,8 @@ class ImageJobRunner:
     def _inspect(self, path: str, stage: PipelineStage) -> NormalizedModelInfo:
         try:
             return self.model_adapter.inspect(path)
+        except InterruptedError:
+            raise
         except Exception as error:  # noqa: BLE001
             raise PipelineStageError(stage, str(error)) from error
 

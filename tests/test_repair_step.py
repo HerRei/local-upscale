@@ -296,3 +296,39 @@ def test_an_exif_rotated_photo_is_repaired_where_it_was_painted(tmp_path):
     clean = _gradient().astype(np.int16)
     # The speck is filled where it was painted; stored the other way round it would stay black.
     assert np.abs(repaired[20:25, 30:35] - clean[20:25, 30:35]).max() <= 8
+
+
+@pytest.mark.usefixtures("shipped")
+@pytest.mark.parametrize("orientation", range(1, 9))
+@pytest.mark.parametrize("extension", ["png", "tiff"])
+def test_paint_at_the_shown_top_left_of_oriented_grey_photos(tmp_path, orientation, extension):
+    import tifffile
+
+    from localsr.core.image_io_16bit import apply_exif_orientation
+
+    shown = np.full((48, 64), 128, dtype=np.uint8)
+    shown[2:5, 2:5] = 0
+    mask = np.zeros_like(shown)
+    mask[1:7, 1:7] = 255
+    inverse = {1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 8, 7: 7, 8: 6}
+    stored = apply_exif_orientation(shown, inverse[orientation])
+    source = tmp_path / f"source.{extension}"
+    if extension == "tiff":
+        tifffile.imwrite(
+            source,
+            stored.astype(np.uint16) * 257,
+            extratags=[(274, "H", 1, orientation, False)],
+        )
+    else:
+        image = Image.fromarray(stored)
+        exif = image.getexif()
+        exif[274] = orientation
+        image.save(source, exif=exif)
+    output = _read(
+        _run(tmp_path, "repaired", source, [_repair(_write(tmp_path, "mask.png", mask))])
+    )
+    assert output.shape == (48, 64, 3)
+    assert output[2:5, 2:5].min() > 100
+    np.testing.assert_array_equal(
+        output[mask == 0], np.repeat(shown[..., None], 3, axis=2)[mask == 0]
+    )

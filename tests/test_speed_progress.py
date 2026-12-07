@@ -402,3 +402,15 @@ def test_a_job_expected_to_take_under_a_second_still_reaches_100_percent(tmp_pat
             progress.update(done, 4, 256)
         progress.complete(index, stage)
     assert progress.last_percentage == 100.0
+
+
+def test_stage_zero_live_speed_calibrates_future_stages_before_stage_zero_finishes(tmp_path):
+    table = table_at(tmp_path)
+    # Speed table holds speeds 5x slower than the current run.
+    teach(table, real=tuple(seconds * 5 for seconds in REAL_SECONDS))
+    job = Job(table, real=REAL_SECONDS)
+    job.stage(0, STAGES[0], complete=False)
+    # By the final tile of stage 0, the remaining time for future stages must be calibrated down
+    # toward the real remaining ~14.2 s, not stuck at the uncalibrated table sum (~71 s).
+    last_left = job.samples[-1][2]
+    assert last_left < 25.0
