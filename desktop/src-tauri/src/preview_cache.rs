@@ -36,6 +36,20 @@ pub(crate) fn save_jpeg_base64(preview_root: &Path, encoded: &str) -> AppResult<
     save_jpeg_bytes(preview_root, &bytes)
 }
 
+/// Whether a base64 PNG has an alpha channel: colour type 4 (grey + alpha) or 6 (RGB +
+/// alpha) in its IHDR. The engine writes crops in RGB or RGBA, never with a tRNS chunk.
+pub(crate) fn png_base64_has_alpha(encoded: &str) -> bool {
+    // 36 base64 characters are the first 27 bytes: signature, IHDR length and type, width,
+    // height, bit depth and colour type (byte 25).
+    let Some(head) = encoded.get(..36) else {
+        return false;
+    };
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(head) else {
+        return false;
+    };
+    bytes.starts_with(PNG_SIGNATURE) && &bytes[12..16] == b"IHDR" && matches!(bytes[25], 4 | 6)
+}
+
 pub(crate) fn save_png_base64(preview_root: &Path, encoded: &str) -> AppResult<String> {
     if encoded.is_empty() {
         return Ok(String::new());
@@ -439,6 +453,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn png_alpha_is_read_from_the_header() {
+        // PNG headers as Pillow writes them for a 2 x 2 picture in RGBA, RGB and LA.
+        assert!(png_base64_has_alpha(
+            "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABy"
+        ));
+        assert!(png_base64_has_alpha(
+            "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAQAAADY"
+        ));
+        assert!(!png_base64_has_alpha(
+            "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD9"
+        ));
+        assert!(!png_base64_has_alpha(
+            "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgH"
+        ));
+        assert!(!png_base64_has_alpha("iVBORw0KGgo"));
+        assert!(!png_base64_has_alpha(""));
+    }
+
+    #[test]
     fn saves_by_content_hash_and_deduplicates_identical_jpegs() {
         let dir = tempfile::tempdir().unwrap();
         let preview_root = dir.path().join("previews");
@@ -647,10 +680,12 @@ mod tests {
             runtime.preview_original.region = Some(crate::compare::RegionResult {
                 bounds,
                 data_url: orig_url.clone(),
+                has_alpha: false,
             });
             runtime.comparison_pair.showing.region = Some(crate::compare::RegionResult {
                 bounds,
                 data_url: show_url.clone(),
+                has_alpha: false,
             });
             let preview_reqs = crate::compare::plan(
                 &db,

@@ -12,6 +12,8 @@ export interface Region {
 export interface RegionResult {
   bounds: Region;
   data_url: string;
+  /** The crop has an alpha channel (the host reads it from the PNG it saved). */
+  has_alpha?: boolean;
 }
 
 export interface PreviewRegions {
@@ -116,8 +118,8 @@ export function previewRegionsFor(input: {
 }
 
 /**
- * Whether a crop holds transparency. The engine sends every crop as a PNG in RGB or
- * RGBA, so the colour type in the IHDR header tells (4 grey + alpha, 6 RGB + alpha).
+ * Whether a crop data URL holds transparency. The engine sends every crop as a PNG in RGB
+ * or RGBA, so the colour type in the IHDR header tells (4 grey + alpha, 6 RGB + alpha).
  */
 export function cropHasAlpha(dataUrl: string | undefined): boolean {
   const prefix = 'data:image/png;base64,';
@@ -144,9 +146,9 @@ export function cropHasAlpha(dataUrl: string | undefined): boolean {
 export function clipUnderCrop(
   clip: string,
   band: { left: number; right: number },
-  crop: { bounds: Region; image: Size; dataUrl: string | undefined } | null,
+  crop: { bounds: Region; image: Size; alpha: boolean } | null,
 ): string {
-  if (!crop || !crop.image.width || !crop.image.height || !cropHasAlpha(crop.dataUrl)) return clip;
+  if (!crop?.alpha || !crop.image.width || !crop.image.height) return clip;
   const { bounds, image } = crop;
   const x1 = Math.max(band.left, (100 * bounds.x) / image.width);
   const x2 = Math.min(band.right, (100 * (bounds.x + bounds.width)) / image.width);
@@ -168,4 +170,14 @@ export function clipUnderCrop(
     point(x1, y1),
   ];
   return `clip-path: polygon(evenodd, ${path.join(', ')})`;
+}
+
+/**
+ * Whether a crop has transparency. The app's crops are files, whose header the viewer
+ * cannot read, so the host says; a data URL (the browser preview) is read directly.
+ */
+export function regionHasAlpha(
+  region: Pick<RegionResult, 'data_url' | 'has_alpha'> | null | undefined,
+): boolean {
+  return Boolean(region && (region.has_alpha || cropHasAlpha(region.data_url)));
 }

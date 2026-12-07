@@ -7,6 +7,7 @@
   import {
     clipUnderCrop,
     cropStyle as formatCropStyle,
+    regionHasAlpha,
     sameRegion,
     visibleRegion,
     type Region,
@@ -844,7 +845,7 @@
         ? {
             bounds: item.region.bounds,
             image: { width: item.width, height: item.height },
-            dataUrl: item.region.data_url,
+            alpha: regionHasAlpha(item.region),
           }
         : null,
     );
