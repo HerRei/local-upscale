@@ -19448,13 +19448,26 @@ describe('Format limits', () => {
     await waitFor(() => expect(warning().join(' ')).not.toContain('WebP image holds'));
   });
 
-  it('Start stays enabled: other photos of a batch may fit', async () => {
+  it('disables Start when the photo exceeds WebP at 4×, while a fitting photo in a batch keeps Only this one enabled', async () => {
     await mountWith(bigPhoto('webp'));
     expect(warning()).toContain(limit);
     const start = document.querySelector(
       '.status-actions button.primary.start',
     ) as HTMLButtonElement;
-    expect(start.disabled).toBe(false);
+    expect(start.disabled).toBe(true);
+    expect(start.title).toContain('16383');
+    cleanup();
+    const batch = readySnapshot([
+      { ...image('small', true), width: 1000, height: 1000 },
+      { ...image('big', false), width: 6000, height: 4000 },
+    ]);
+    Object.assign(batch.settings, { task: 'upscale', output_scale: 4, output_format: 'webp' });
+    await mountWith(batch);
+    const one = (await screen.findByRole('button', { name: 'Only this one' })) as HTMLButtonElement;
+    const all = (await screen.findByRole('button', { name: 'Upscale all 2' })) as HTMLButtonElement;
+    await waitFor(() => expect(one.disabled).toBe(false));
+    expect(all.disabled).toBe(true);
+    expect(all.title).toContain('16383');
   });
 
   it('WebP is disabled in the Format list of the Output sheet and reads up to 16383 px', async () => {
@@ -22165,5 +22178,257 @@ describe('Status line and row state after stops and damaged batches', () => {
     );
     expect(screen.queryByText(/Loading SPAN/)).toBeNull();
     expect(screen.queryByText('Creating preview')).toBeNull();
+  });
+
+  it('recomputes the status-bar plan line when Custom size replaces 4×', async () => {
+    const state = readySnapshot([{ ...image('photo', true), width: 6000, height: 4000 }]);
+    Object.assign(state.settings, {
+      task: 'upscale',
+      output_scale: 4,
+      output_format: 'png',
+      target_size: null,
+    });
+    const user = await mountWith(state);
+
+    const detail = () => document.querySelector('.status-detail')?.textContent?.trim() ?? '';
+    await waitFor(() => expect(detail()).toContain('6000 × 4000 → 24000 × 16000 · 4×'));
+
+    // Switching to Custom size must update the status-bar plan line instead of staying at 24000 × 16000 · 4×.
+    await user.click(screen.getByRole('radio', { name: 'Custom' }));
+    const pixels = await screen.findByLabelText('Long edge');
+    await user.clear(pixels);
+    await user.type(pixels, '12000');
+    await user.keyboard('{Enter}');
+
+    await waitFor(() => {
+      expect(detail()).toContain('6000 × 4000 → 12000 × 8000 · 2×');
+      expect(detail()).not.toContain('24000 × 16000');
+    });
+
+    // Switching to a downscale custom size shows the resized dimensions.
+    await user.clear(pixels);
+    await user.type(pixels, '3000');
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(detail()).toContain('6000 × 4000 → 3000 × 2000 · resize'));
+  });
+
+  it('blames unpainted marks rather than an unreadable file on Restore all 0 when Dust & scratches has nothing painted', async () => {
+    const unreadable = {
+      ...image('bad', false),
+      probe_status: 'failed' as const,
+      error: 'Could not read bad.png.',
+      width: 0,
+      height: 0,
+    };
+    const state = readySnapshot([image('good1', true), image('good2', false), unreadable]);
+    state.engine!.features.push('image_repair', 'stage_params_and_masks');
+    Object.assign(state.settings, {
+      task: 'denoise',
+      output_scale: 1,
+      selected_model_id: '',
+      fix_stages: [],
+      step_stages: [{ step: 'repair' }],
+    });
+    await mountWith(state);
+
+    const allButton = (await screen.findByRole('button', {
+      name: 'Restore all 0',
+    })) as HTMLButtonElement;
+    expect(allButton.disabled).toBe(true);
+    expect(allButton.title).toBe(
+      'Nothing to run. Paint over the marks first, or pick another fix.',
+    );
+    expect(allButton.title).not.toContain('bad.png');
+  });
+
+  it('failed export shows a plain failure sentence instead of written successfully and hides Reveal, Open, and Use as input', async () => {
+    const rawFfmpegError =
+      'External FFmpeg failed during external_encode: [libx265 @ 0x55a123] Cannot open libx265 encoder [vost#0:0/libx265 @ 0x55a456] Error while opening encoder - maybe incorrect parameters. Conversion failed!';
+    const clip = video('clip', true);
+    const other = image('other', false);
+    const state = readySnapshot([clip, other]);
+    state.settings.task = 'video';
+    state.jobs = [
+      {
+        id: 'job-fail',
+        media_id: 'clip',
+        media_name: 'clip.mp4',
+        media_kind: 'video',
+        status: 'failed',
+        progress: 0,
+        output_path: '',
+        error: rawFfmpegError,
+        created_at: 20,
+      },
+      {
+        id: 'job-old',
+        media_id: 'clip',
+        media_name: 'clip.mp4',
+        media_kind: 'video',
+        status: 'completed',
+        progress: 100,
+        output_path: '/out/clip_old.mp4',
+        error: '',
+        created_at: 10,
+      },
+    ];
+    state.runtime.status_title = 'Could not finish';
+    state.runtime.status_detail = rawFfmpegError;
+    state.runtime.last_output_path = '/out/other.png';
+    api.listAllMediaResults.mockResolvedValue([
+      historyOf('clip', [
+        row('job-old', {
+          output_path: '/out/clip_old.mp4',
+          output_name: 'clip_old.mp4',
+          available: true,
+        }),
+      ]),
+    ]);
+    api.bootstrap.mockResolvedValue(structuredClone(state));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+    render(App);
+
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toBe('Could not finish'),
+    );
+    const detailEl = document.querySelector('.status-detail') as HTMLElement;
+    expect(detailEl.textContent).not.toContain('The output was written successfully.');
+    expect(detailEl.textContent).not.toContain('[libx265');
+    expect(detailEl.textContent).not.toContain('0x55a');
+    expect(detailEl.getAttribute('title')).not.toContain('[libx265');
+    expect(detailEl.textContent?.trim()).toBe(
+      'FFmpeg could not encode the video; try another codec or format.',
+    );
+
+    // Reveal, Open, and Use as input must not be offered for a failed export.
+    expect(screen.queryByRole('button', { name: /Reveal|Show in/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Open$/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Use as input' })).toBeNull();
+
+    // Queue row tooltip must also be the plain sentence, not raw ffmpeg stderr.
+    const rowStatus = document.querySelector('.media-row .queue-state.failed') as HTMLElement;
+    expect(rowStatus?.textContent).toBe('Could not finish');
+    expect(rowStatus?.getAttribute('title')).not.toContain('[libx265');
+    expect(rowStatus?.getAttribute('title')).toBe(
+      'FFmpeg could not encode the video; try another codec or format.',
+    );
+  });
+
+  it('refuses WebP above 16383 px at native 4× scale per scope and counts failures when a batch finishes with a failed item', async () => {
+    const small = { ...image('small', true), width: 1000, height: 1000 };
+    const big = { ...image('big', false), width: 6000, height: 4000 };
+    const state = readySnapshot([small, big]);
+    Object.assign(state.settings, {
+      task: 'upscale',
+      output_scale: 4,
+      output_format: 'webp',
+      target_size: null,
+    });
+    api.selectMedia.mockImplementation(async (id: string) => {
+      state.media = state.media.map((item) => ({ ...item, selected: item.id === id }));
+    });
+    const user = await mountWith(state);
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+
+    // Selected photo is 1000 × 1000 (4000 px at 4× <= 16383): Only this one stays enabled.
+    const oneBtn = (await screen.findByRole('button', {
+      name: 'Only this one',
+    })) as HTMLButtonElement;
+    const allBtn = (await screen.findByRole('button', {
+      name: 'Upscale all 2',
+    })) as HTMLButtonElement;
+    expect(oneBtn.disabled).toBe(false);
+    // Batch includes big.png (24000 × 16000 at 4× > 16383): Upscale all 2 is refused up front.
+    expect(allBtn.disabled).toBe(true);
+    expect(allBtn.title).toContain('16383');
+    expect(allBtn.title).toContain('24000 × 16000');
+
+    // Selecting the 24 MP photo refuses Only this one as well.
+    await user.click(screen.getAllByRole('button', { name: /big\.png/i })[0]);
+    await waitFor(() => expect(oneBtn.disabled).toBe(true));
+    expect(oneBtn.title).toContain('16383');
+
+    // When a batch runs and finishes with 1 failure and 1 completion, the end status must count failures.
+    const listener = api.listenForWorker.mock.calls.at(-1)?.[0] as (env: {
+      type: string;
+      data: Record<string, unknown>;
+    }) => void;
+    state.runtime.active_job_id = 'job-big';
+    state.runtime.active_batch_job_ids = ['job-big', 'job-small'];
+    state.jobs = [
+      {
+        id: 'job-big',
+        media_id: 'big',
+        media_name: 'big.png',
+        media_kind: 'image',
+        status: 'running',
+        progress: 50,
+        output_path: '',
+        error: '',
+        created_at: 10,
+      },
+      {
+        id: 'job-small',
+        media_id: 'small',
+        media_name: 'small.png',
+        media_kind: 'image',
+        status: 'queued',
+        progress: 0,
+        output_path: '',
+        error: '',
+        created_at: 11,
+      },
+    ];
+    (api.listenForStateChange.mock.calls.at(-1)?.[0] as () => void)();
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).not.toBe('Ready'),
+    );
+
+    listener({
+      type: 'job_failed',
+      data: {
+        job_id: 'job-big',
+        media_id: 'big',
+        error_message: 'A WebP image holds at most 16383 pixels on a side.',
+      },
+    });
+    listener({
+      type: 'job_started',
+      data: { job_id: 'job-small', media_id: 'small', media_kind: 'image' },
+    });
+    state.runtime.active_job_id = '';
+    state.runtime.active_batch_job_ids = [];
+    state.runtime.status_title = '1 of 2 could not be saved';
+    state.runtime.status_detail = 'A WebP image holds at most 16383 pixels on a side.';
+    state.runtime.last_output_path = '/out/small.webp';
+    state.jobs = [
+      {
+        ...state.jobs[0],
+        status: 'failed',
+        error: 'A WebP image holds at most 16383 pixels on a side.',
+      },
+      {
+        ...state.jobs[1],
+        status: 'completed',
+        progress: 100,
+        output_path: '/out/small.webp',
+      },
+    ];
+    listener({
+      type: 'job_completed',
+      data: {
+        job_id: 'job-small',
+        media_id: 'small',
+        output_path: '/out/small.webp',
+      },
+    });
+
+    await waitFor(() => {
+      const title = document.querySelector('.status-copy strong')?.textContent ?? '';
+      const detail = document.querySelector('.status-detail')?.textContent ?? '';
+      expect(title).toBe('1 of 2 could not be saved');
+      expect(detail).toContain('16383');
+      expect(detail).not.toContain('The output was written successfully.');
+    });
   });
 });

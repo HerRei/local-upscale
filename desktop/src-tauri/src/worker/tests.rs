@@ -2767,6 +2767,43 @@ fn when_the_shown_photo_ends_first_the_batch_stays_on_screen() {
 }
 
 #[test]
+fn batch_end_status_counts_failures_when_a_later_photo_completes() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = running_batch(directory.path());
+    let reason = "A WebP image holds at most 16383 pixels on a side.";
+    apply_worker_envelope(&state, &envelope("job_started", json!({"job_id": "a"}))).unwrap();
+    apply_worker_envelope(
+        &state,
+        &envelope(
+            "job_failed",
+            json!({"job_id": "a", "error_message": reason}),
+        ),
+    )
+    .unwrap();
+    apply_worker_envelope(&state, &envelope("job_started", json!({"job_id": "b"}))).unwrap();
+    apply_worker_envelope(
+        &state,
+        &envelope(
+            "job_completed",
+            json!({"job_id": "b", "output_path": "/out/b.webp"}),
+        ),
+    )
+    .unwrap();
+    apply_worker_envelope(&state, &envelope("job_started", json!({"job_id": "c"}))).unwrap();
+    apply_worker_envelope(
+        &state,
+        &envelope(
+            "job_completed",
+            json!({"job_id": "c", "output_path": "/out/c.webp"}),
+        ),
+    )
+    .unwrap();
+    let runtime = lock(&state.runtime).unwrap();
+    assert_eq!(runtime.status_title, "1 of 3 could not be saved");
+    assert_eq!(runtime.status_detail, reason);
+}
+
+#[test]
 fn the_last_photo_of_a_batch_gets_its_full_preview() {
     let directory = tempfile::tempdir().unwrap();
     let state = running_batch(directory.path());

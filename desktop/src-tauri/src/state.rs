@@ -62,6 +62,8 @@ pub struct WorkerControl {
     pub awaiting_file_list: AtomicBool,
     pub engine_ready_seen: AtomicBool,
     pub queue_paused: AtomicBool,
+    /// Job IDs that belong to the current queue/batch run, used to summarize failures when the run ends.
+    pub run_job_ids: Mutex<Vec<String>>,
 }
 
 impl Default for WorkerControl {
@@ -85,6 +87,7 @@ impl Default for WorkerControl {
             awaiting_file_list: AtomicBool::new(false),
             engine_ready_seen: AtomicBool::new(false),
             queue_paused: AtomicBool::new(false),
+            run_job_ids: Mutex::new(Vec::new()),
         }
     }
 }

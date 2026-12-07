@@ -14,6 +14,8 @@ import {
   planTarget,
   recalledPixels,
   resultEdge,
+  scaleFormatProblem,
+  targetDimensions,
   targetResult,
   sizeNumber,
   targetBox,
@@ -390,5 +392,21 @@ describe('what a format limit says about the result of a photo', () => {
     expect(formatOptionLimit('webp', 16_383)).toBeNull();
     expect(formatOptionLimit('png', 60_000)).toBeNull();
     expect(formatOptionLimit('webp', 0)).toBeNull();
+  });
+
+  it('checks native scale against format limits and formats target dimensions', () => {
+    expect(scaleFormatProblem(4, 'webp', [6000, 4000])).toBe(
+      'A WebP image holds at most 16383 pixels on a side, and this one would be 24000 × 16000 px. Choose a smaller size or another format.',
+    );
+    expect(scaleFormatProblem(4, 'webp', [6000, 4000], 'big.png')).toBe(
+      'A WebP image holds at most 16383 pixels on a side, and big.png would be 24000 × 16000 px. Choose a smaller size or another format.',
+    );
+    expect(scaleFormatProblem(2, 'webp', [6000, 4000])).toBeNull();
+    expect(scaleFormatProblem(4, 'png', [6000, 4000])).toBeNull();
+
+    expect(targetDimensions(longEdge(12_000), 6000, 4000)).toBe('12000 × 8000 · 2×');
+    expect(targetDimensions(longEdge(3000), 6000, 4000)).toBe('3000 × 2000 · resize');
+    expect(targetDimensions(longEdge(6000), 6000, 4000)).toBe('6000 × 4000 · original size');
+    expect(targetDimensions(print(20, 30, 'cm', 300), 6000, 4000)).toBe('3543 × 2362 · resize');
   });
 });

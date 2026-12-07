@@ -894,4 +894,26 @@ describe('SettingsSheet', () => {
       }
     });
   });
+
+  it('treats the section rail tablist as one Tab stop with roving tabindex', async () => {
+    const user = userEvent.setup();
+    renderSheet({ suggestionsAvailable: true });
+    const tablist = screen.getByRole('tablist', { name: 'Settings sections' });
+    const tabs = within(tablist).getAllByRole('tab');
+    expect(tabs).toHaveLength(7);
+    expect(document.activeElement).toBe(tabs[0]);
+
+    await user.keyboard('{Tab}');
+    expect(tablist.contains(document.activeElement)).toBe(false);
+    expect(screen.getByRole('tabpanel').contains(document.activeElement)).toBe(true);
+
+    await user.keyboard('{Shift>}{Tab}{/Shift}');
+    expect(document.activeElement).toBe(tabs[0]);
+
+    await user.keyboard('{ArrowDown}');
+    expect(document.activeElement).toBe(tabs[1]);
+    await user.keyboard('{Tab}');
+    expect(tablist.contains(document.activeElement)).toBe(false);
+    expect(screen.getByRole('tabpanel').contains(document.activeElement)).toBe(true);
+  });
 });
