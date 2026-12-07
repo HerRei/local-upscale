@@ -455,11 +455,11 @@ class ImageJobProgress:
         current = self.clock() if now is None else now
         return max(0.0, self.save_seconds - max(0.0, current - self.save_started_at))
 
-    def begin_save(self, *, detail: str = "") -> None:
-        """Mark the start of the output save phase and emit the initial save ETA."""
+    def begin_save(self) -> None:
+        """Mark the start of the output save phase. The last tile's update already carries the
+        whole save estimate, so nothing is sent until the save has run for a while."""
         if self.save_started_at is None:
             self.save_started_at = self.clock()
-        self.save_progress(detail=detail)
 
     def save_progress(self, *, detail: str = "") -> None:
         """Emit a progress update counting down the estimated save time."""
@@ -501,7 +501,7 @@ class ImageJobProgress:
         if self.save_seconds <= 0.0:
             yield
             return
-        self.begin_save(detail=detail)
+        self.begin_save()
         stop = threading.Event()
         thread: threading.Thread | None = None
         if interval > 0:

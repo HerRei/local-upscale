@@ -672,7 +672,7 @@ def test_save_estimate_is_included_at_40_percent_and_counts_down_during_save(mon
 
     # During the save itself, the ETA counts down the save estimate to 0.
     save_detail = "Writing a 6,400 \N{MULTIPLICATION SIGN} 4,800 PNG (31 MP)."
-    progress.begin_save(detail=save_detail)
+    progress.begin_save()
     now[0] += 0.5
     progress.save_progress(detail=save_detail)
     now[0] += 1.0
@@ -681,13 +681,13 @@ def test_save_estimate_is_included_at_40_percent_and_counts_down_during_save(mon
     progress.save_progress(detail=save_detail)
 
     save_updates = [m for m in messages if type(m).__name__ == "ProgressUpdate"][12:]
-    assert len(save_updates) == 4
+    # Starting the save sends nothing: a quick save adds no update.
+    assert len(save_updates) == 3
     assert all(u.percentage == 100.0 and u.detail == save_detail for u in save_updates)
-    assert math.isclose(save_updates[0].estimated_remaining_seconds, png8, rel_tol=1e-3)
     assert math.isclose(
-        save_updates[1].estimated_remaining_seconds, max(0.0, png8 - 0.5), rel_tol=1e-3
+        save_updates[0].estimated_remaining_seconds, max(0.0, png8 - 0.5), rel_tol=1e-3
     )
     assert math.isclose(
-        save_updates[2].estimated_remaining_seconds, max(0.0, png8 - 1.5), rel_tol=1e-3
+        save_updates[1].estimated_remaining_seconds, max(0.0, png8 - 1.5), rel_tol=1e-3
     )
-    assert save_updates[3].estimated_remaining_seconds == 0.0
+    assert save_updates[2].estimated_remaining_seconds == 0.0
