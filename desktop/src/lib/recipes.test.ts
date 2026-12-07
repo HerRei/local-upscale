@@ -206,6 +206,7 @@ describe('Edit recipes, rules', () => {
       'edit_vae',
       'edit_vram_limit_mb',
       'edit_allow_any_size',
+      'edit_allow_over_minimum',
       'output_directory',
       'device_id',
     ]) {

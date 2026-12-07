@@ -390,7 +390,7 @@
     "terms_acceptance_required": false,
     "automated_download_allowed": true,
     "min_unified_memory_gb": 16,
-    "min_vram_gb": 8,
+    "min_vram_gb": 4,
     "peak_unified_bytes": 4847922846
   },
   {
@@ -432,7 +432,7 @@
     "terms_acceptance_required": false,
     "automated_download_allowed": true,
     "min_unified_memory_gb": 16,
-    "min_vram_gb": 8,
+    "min_vram_gb": 6,
     "peak_unified_bytes": 6872198814
   },
   {
@@ -482,7 +482,7 @@
     "terms_acceptance_required": false,
     "automated_download_allowed": true,
     "min_unified_memory_gb": 16,
-    "min_vram_gb": 8,
+    "min_vram_gb": 4,
     "peak_unified_bytes": 5877274642
   },
   {
@@ -524,7 +524,7 @@
     "terms_acceptance_required": true,
     "automated_download_allowed": true,
     "min_unified_memory_gb": 16,
-    "min_vram_gb": 8,
+    "min_vram_gb": 4,
     "peak_unified_bytes": 6175105301
   },
   {

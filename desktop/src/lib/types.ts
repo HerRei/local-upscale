@@ -175,6 +175,7 @@ export interface StartEditInput {
   edit_vae?: EditPlacement;
   edit_vram_limit_mb?: number;
   edit_allow_any_size?: boolean;
+  edit_allow_over_minimum?: boolean;
   /** `full` when absent. */
   speed?: EditSpeed;
 }
@@ -594,6 +595,7 @@ export interface UiSettings {
   edit_vae?: EditPlacement;
   edit_vram_limit_mb?: number;
   edit_allow_any_size?: boolean;
+  edit_allow_over_minimum?: boolean;
   /** The quality the user chose for Qwen edits; absent until then (see `editSpeed`). */
   edit_speed?: EditSpeed;
   custom_edit_model?: CustomEditModel;

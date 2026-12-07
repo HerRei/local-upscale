@@ -32,7 +32,7 @@ def model(quant="Q2_K", family="qwen-image-edit-2511"):
 
 
 MAC_TIERS = (16, 24, 32, 36, 48, 64)
-GPU_TIERS = (8, 12, 16, 20, 24, 32)
+GPU_TIERS = (4, 6, 8, 12, 16, 20, 24, 32)
 
 
 @pytest.mark.parametrize("selected", image_edit.edit_catalog(), ids=lambda m: m["model_id"])
@@ -81,7 +81,8 @@ def test_gpu_profiles_allow_driver_overhead_and_keep_vram_reserve(selected):
     )
     plan = plan_edit(selected, memory, 1024)
     gpu_reserve = max(1 * GIB, int(memory.gpu_total * 0.08))
-    assert 4 * GIB <= plan.gpu_budget <= memory.gpu_free - gpu_reserve
+    min_budget = 4 * GIB if capacity >= 8 else int(memory.gpu_total * 0.50)
+    assert min_budget <= plan.gpu_budget <= memory.gpu_free - gpu_reserve
     assert plan.max_dimension in (512, 768, 1024)
     smaller = [tier for tier in GPU_TIERS if tier < capacity]
     if smaller:
@@ -1447,7 +1448,7 @@ def test_custom_edit_memory_estimate_uses_real_file_sizes(tmp_path):
     assert [entry["role"] for entry in klein_cfg["files"]] == ["diffusion", "text_encoder", "vae"]
     assert klein_cfg["default_steps"] == 4 and klein_cfg["cfg_scale"] == 1.0
     assert minimum_unified_memory_gb(klein_cfg) == 16
-    assert minimum_vram_gb(klein_cfg) == 8
+    assert minimum_vram_gb(klein_cfg) == 4
 
 
 def test_custom_edit_command_and_lifecycle_keep_files_in_place_and_omit_filenames(
@@ -2250,6 +2251,181 @@ def test_allow_any_size_does_not_lift_the_mac_limits():
     mac_24 = EditMemory(24 * GIB, 20 * GIB, unified=True)
     assert plan_edit(qwen_q2, mac_24, 1024, allow_any_size=True) == plan_edit(qwen_q2, mac_24, 1024)
     assert plan_edit(qwen_q2, mac_24, 1024, allow_any_size=True).max_dimension == 512
+
+
+def test_4gb_and_6gb_cards_admit_small_models_with_cpu_encoders_and_offload():
+    flux2_q4 = model("Q4_0", "flux2-klein-4b")
+    flux2_q8 = model("Q8_0", "flux2-klein-4b")
+    flux3_q4 = model("Q4_K_M", "flux-3-image-klein")
+
+    assert flux2_q4["min_vram_gb"] == 4
+    assert flux3_q4["min_vram_gb"] == 4
+    assert flux2_q8["min_vram_gb"] == 6
+
+    gpu_4 = EditMemory(32 * GIB, 24 * GIB, gpu_total=4 * GIB, gpu_free=int(3.5 * GIB))
+    for selected in (flux2_q4, flux3_q4):
+        plan = plan_edit(selected, gpu_4, 1024)
+        assert plan.text_encoder == "cpu"
+        assert plan.vae == "cpu"
+        assert plan.offload is True
+        assert plan.max_dimension == 512
+        assert plan.gpu_budget == int(3.5 * GIB) - 1 * GIB
+
+    # Busy 4 GB card still refuses when too little VRAM is free.
+    busy_4 = EditMemory(32 * GIB, 24 * GIB, gpu_total=4 * GIB, gpu_free=2 * GIB)
+    with pytest.raises(MemoryError, match="Too little VRAM is free"):
+        plan_edit(flux2_q4, busy_4, 512)
+
+    # 6 GB card admits FLUX.2 klein Q8_0 (text encoder on CPU, offload on, 512 px) and Q4_0.
+    gpu_6 = EditMemory(32 * GIB, 24 * GIB, gpu_total=6 * GIB, gpu_free=5 * GIB)
+    plan_q8 = plan_edit(flux2_q8, gpu_6, 1024)
+    assert (plan_q8.text_encoder, plan_q8.vae, plan_q8.offload) == ("cpu", "cpu", True)
+    assert plan_q8.max_dimension == 512
+    plan_q4 = plan_edit(flux2_q4, gpu_6, 1024)
+    assert plan_q4.text_encoder == "cpu"
+    assert plan_q4.offload is True
+    assert plan_q4.max_dimension == 512
+
+
+def test_8gb_12gb_16gb_plans_stay_unchanged():
+    qwen_q2 = model("Q2_K", "qwen-image-edit-2511")
+    qwen_q3 = model("Q3_K_S", "qwen-image-edit-2511")
+    qwen_q4 = model("Q4_K_M", "qwen-image-edit-2511")
+    flux2_q4 = model("Q4_0", "flux2-klein-4b")
+    flux2_q8 = model("Q8_0", "flux2-klein-4b")
+
+    gpu_8 = EditMemory(64 * GIB, 60 * GIB, gpu_total=8 * GIB, gpu_free=8 * GIB)
+    assert plan_edit(qwen_q2, gpu_8, 1024) == EditPlan(
+        required_ram=int((3_015_939_072 + 853_119_712) * 1.1),
+        reserve_ram=int(64 * GIB * 0.10),
+        gpu_budget=7 * GIB,
+        max_dimension=512,
+        process_limit=int((7_468_022_368 + 3_015_939_072 + 853_119_712 + 253_806_246) * 1.1 + GIB),
+        text_encoder="cpu",
+        vae="cpu",
+        offload=True,
+    )
+    assert plan_edit(flux2_q4, gpu_8, 1024).max_dimension == 1024
+    assert plan_edit(flux2_q8, gpu_8, 1024).max_dimension == 768
+    # Busy 8 GB card keeps the 4 GiB budget floor.
+    with pytest.raises(MemoryError, match="Too little VRAM is free"):
+        plan_edit(flux2_q4, EditMemory(64 * GIB, 60 * GIB, gpu_total=8 * GIB, gpu_free=4 * GIB))
+
+    gpu_12 = EditMemory(64 * GIB, 60 * GIB, gpu_total=12 * GIB, gpu_free=int(10.66 * GIB))
+    plan_12 = plan_edit(qwen_q3, gpu_12, 1024)
+    assert (plan_12.max_dimension, plan_12.text_encoder, plan_12.vae) == (512, "cpu", "cpu")
+    plan_12_full = plan_edit(
+        qwen_q3, EditMemory(64 * GIB, 60 * GIB, gpu_total=12 * GIB, gpu_free=12 * GIB), 1024
+    )
+    assert (plan_12_full.max_dimension, plan_12_full.text_encoder, plan_12_full.vae) == (
+        512,
+        "cpu",
+        "gpu",
+    )
+    assert plan_edit(flux2_q4, gpu_12, 1024).offload is False
+
+    gpu_16 = EditMemory(64 * GIB, 60 * GIB, gpu_total=16 * GIB, gpu_free=15 * GIB)
+    plan_16 = plan_edit(qwen_q4, gpu_16, 1024)
+    assert (plan_16.max_dimension, plan_16.text_encoder, plan_16.vae, plan_16.offload) == (
+        512,
+        "cpu",
+        "gpu",
+        True,
+    )
+
+
+def test_allow_over_minimum_plans_cpu_offload_512_and_keeps_oom_errors(
+    monkeypatch, tmp_path, caplog
+):
+    qwen_q2 = model("Q2_K", "qwen-image-edit-2511")
+    flux2_q8 = model("Q8_0", "flux2-klein-4b")
+    gpu_4 = EditMemory(32 * GIB, 24 * GIB, gpu_total=4 * GIB, gpu_free=int(3.5 * GIB))
+    gpu_6 = EditMemory(32 * GIB, 24 * GIB, gpu_total=6 * GIB, gpu_free=5 * GIB)
+
+    # Refused by default when model minimum exceeds the card.
+    with pytest.raises(MemoryError, match="Choose a smaller editing model for this GPU"):
+        plan_edit(flux2_q8, gpu_4, 1024)
+    with pytest.raises(MemoryError, match="Choose a smaller editing model for this GPU"):
+        plan_edit(qwen_q2, gpu_4, 1024)
+    with pytest.raises(MemoryError, match="Choose a smaller editing model for this GPU"):
+        plan_edit(qwen_q2, gpu_6, 1024)
+
+    # Planned with CPU encoders, offload on, and smallest edit size when enabled.
+    for selected, mem in ((flux2_q8, gpu_4), (qwen_q2, gpu_4), (qwen_q2, gpu_6)):
+        plan = plan_edit(
+            selected,
+            mem,
+            1024,
+            text_encoder="gpu",
+            vae="gpu",
+            allow_any_size=True,
+            allow_over_minimum=True,
+        )
+        assert (plan.text_encoder, plan.vae, plan.offload, plan.max_dimension) == (
+            "cpu",
+            "cpu",
+            True,
+            512,
+        )
+
+    # Unified memory ignores allow_over_minimum and still enforces Mac tiers.
+    mac_24 = EditMemory(24 * GIB, 20 * GIB, unified=True)
+    with caplog.at_level("INFO"):
+        with pytest.raises(MemoryError, match="Choose a smaller editing model for this Mac"):
+            plan_edit(model("Q8_0", "qwen-image-edit-2511"), mac_24, 512, allow_over_minimum=True)
+    assert "edit_allow_over_minimum" in caplog.text
+
+    # Request validation checks edit_allow_over_minimum boolean and forwards it to planning.
+    bad_req = {
+        "model_id": qwen_q2["model_id"],
+        "prompt": "Brighten",
+        "device": "cuda:0",
+        "edit_allow_over_minimum": "yes",
+    }
+    with pytest.raises(ValueError, match="edit_allow_over_minimum"):
+        image_edit.validate_request(bad_req)
+
+    # Out-of-memory failure during an over-minimum run still surfaces the clear OOM message.
+    from PIL import Image
+
+    from localsr.core.memory_errors import DeviceOutOfMemoryError
+
+    image_path = tmp_path / "source.png"
+    Image.new("RGB", (128, 96)).save(image_path)
+    monkeypatch.setattr(image_edit, "check_runtime", lambda _: tmp_path / "sd-cli")
+    monkeypatch.setattr(
+        image_edit,
+        "verify_bundle",
+        lambda *_: {entry["role"]: Path(entry["filename"]) for entry in qwen_q2["files"]},
+    )
+    monkeypatch.setattr(image_edit, "resolve_edit_gpu", lambda _r, _d, _b: "CUDA0")
+    (tmp_path / "scratch").mkdir()
+
+    class OomProcess:
+        def __init__(self, command, **_kwargs):
+            self.stdin = io.BytesIO()
+            self.stdout = io.BytesIO(b"CUDA error: out of memory\n")
+            self.returncode = 1
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr(image_edit.subprocess, "Popen", OomProcess)
+    req = {
+        "job_id": "oom-over-min",
+        "model_id": qwen_q2["model_id"],
+        "prompt": "Brighten",
+        "device": "cuda:0",
+        "max_dimension": 1024,
+        "edit_allow_over_minimum": True,
+        "runtime_path": str(tmp_path / "sd-cli"),
+        "bundle_dir": str(tmp_path),
+        "image_path": str(image_path),
+        "output_path": str(tmp_path / "out.png"),
+        "scratch_directory": str(tmp_path / "scratch"),
+    }
+    with pytest.raises(DeviceOutOfMemoryError, match="Not enough memory"):
+        image_edit.run_edit_job(req, threading.Event(), lambda _: None, sampler=lambda _: gpu_4)
 
 
 def test_a_runtime_crash_gives_one_plain_line_and_keeps_the_runtime_output_in_the_log(

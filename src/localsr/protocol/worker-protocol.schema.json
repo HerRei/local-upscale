@@ -88,6 +88,7 @@
               "edit_vae": { "enum": ["auto", "gpu", "cpu"], "default": "auto" },
               "edit_vram_limit_mb": { "type": "integer", "minimum": 0, "default": 0 },
               "edit_allow_any_size": { "type": "boolean", "default": false },
+              "edit_allow_over_minimum": { "type": "boolean", "default": false },
               "speed": {
                 "enum": ["full", "lightning"], "default": "full",
                 "description": "lightning applies the model family's 4-step LoRA with its own steps and guidance; sent only to engines that list the edit_lightning feature."

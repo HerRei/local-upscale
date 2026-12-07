@@ -99,6 +99,7 @@
     editHardwareLabel,
     editNeededMemory,
     editModelFits,
+    editModelOverMinimum,
     editRunsQuick,
     editRecommendedSize,
     editSizeFor,
@@ -1021,6 +1022,12 @@
     editingDevice,
     snapshot.engine?.features ?? [],
   );
+  $: editOverMinimum = editModelOverMinimum(
+    editModel,
+    snapshot.capabilities,
+    editingDevice,
+    editExpertState,
+  );
   $: editSizeAllowed = editRecommendedSize(
     editModel,
     snapshot.capabilities,
@@ -1043,7 +1050,7 @@
               ? 'Choose an editing model.'
               : settings.edit_model_id === '__custom__' && !editModel.installed
                 ? 'Choose your custom edit model files again under Change….'
-                : editFit === 'too_heavy'
+                : editFit === 'too_heavy' && !editOverMinimum
                   ? `${editModel.name} needs ${editNeedsText(editModel, editingDevice)} and ${editHardwareLabel(snapshot.capabilities, editingDevice, editModel)}. ${editModels.some((model) => editModelFits(model, snapshot.capabilities, editingDevice)) ? 'Pick a smaller model under Change….' : 'No listed model fits this computer yet.'}`
                   : '';
   // Where a model's memory need is: a Mac's unified memory, system memory (CPU-only), a card's.
@@ -3319,8 +3326,21 @@
     const anyFits = snapshot.edit.models.some((model) =>
       editModelFits(model, snapshot.capabilities, device),
     );
+    const currentExpert = editExpert(
+      snapshot.settings,
+      current,
+      device,
+      snapshot.engine?.features ?? [],
+    );
     // Keep the saved choice unless it cannot start here while another bundle can.
-    if (current && (editModelFits(current, snapshot.capabilities, device) || !anyFits)) return;
+    if (
+      current &&
+      (editModelFits(current, snapshot.capabilities, device) ||
+        editModelOverMinimum(current, snapshot.capabilities, device, currentExpert) ||
+        !anyFits)
+    ) {
+      return;
+    }
     const features = snapshot.engine?.features ?? [];
     const model = recommendAnyEditModel(snapshot.edit.models, snapshot.capabilities, device, (m) =>
       editRunsQuick(snapshot.settings, m, snapshot.edit.addons, features),
@@ -7114,6 +7134,7 @@
       edit_vae: editExpertState.vae,
       edit_vram_limit_mb: editExpertState.vramLimitMb,
       edit_allow_any_size: editExpertState.allowAnySize,
+      edit_allow_over_minimum: editExpertState.allowOverMinimum,
     };
   }
 
@@ -8513,6 +8534,7 @@
     selectedVideoModel,
     editModel,
     editFit,
+    editOverMinimum,
     editSpeed: editSpeedNow,
     editAddon,
     editRuntime,

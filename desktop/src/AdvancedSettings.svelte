@@ -271,6 +271,22 @@
                   text="Unlocks Edit sizes above what LocalSR recommends for this computer, where running short of memory slows the edit down a lot or stops it with an out-of-memory error."
                 />
               </div>
+              <div class="check-line">
+                <label class="check-row"
+                  ><input
+                    id="edit-over-minimum"
+                    type="checkbox"
+                    checked={expert.allowOverMinimum}
+                    on:change={(event) =>
+                      updateSettings({
+                        edit_allow_over_minimum: event.currentTarget.checked,
+                      })}
+                  /> Let me try edit models above my GPU's size</label
+                ><HelpTip
+                  label="Let me try edit models above my GPU's size"
+                  text="Unlocks edit models larger than your GPU's minimum, using the smallest edit size with the text encoder and VAE on the CPU. It may be very slow or fail with an out-of-memory error. On Windows with an NVIDIA card, the driver can borrow system memory."
+                />
+              </div>
             {/if}
             <button
               id="edit-expert-reset"
@@ -283,6 +299,7 @@
                   edit_vae: 'auto',
                   edit_vram_limit_mb: 0,
                   edit_allow_any_size: false,
+                  edit_allow_over_minimum: false,
                 })}>Reset to automatic</button
             >
           </div>

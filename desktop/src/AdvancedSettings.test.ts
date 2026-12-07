@@ -192,6 +192,9 @@ describe('AdvancedSettings for Edit', () => {
     expect(screen.getByLabelText('GPU memory')).toBeTruthy();
     expect(screen.getByRole('checkbox', { name: 'Allow any edit size' })).toBeTruthy();
     expect(
+      screen.getByRole('checkbox', { name: "Let me try edit models above my GPU's size" }),
+    ).toBeTruthy();
+    expect(
       (screen.getByRole('button', { name: 'Reset to automatic' }) as HTMLButtonElement).disabled,
     ).toBe(true);
 
@@ -204,6 +207,9 @@ describe('AdvancedSettings for Edit', () => {
     expect(screen.getByLabelText('VAE')).toBeTruthy();
     expect(screen.queryByLabelText('GPU memory')).toBeNull();
     expect(screen.queryByRole('checkbox', { name: 'Allow any edit size' })).toBeNull();
+    expect(
+      screen.queryByRole('checkbox', { name: "Let me try edit models above my GPU's size" }),
+    ).toBeNull();
   });
 
   it('saves placement, GPU memory limit, allow-any-size and reset updates', async () => {
@@ -261,7 +267,22 @@ describe('AdvancedSettings for Edit', () => {
       edit_vae: 'auto',
       edit_vram_limit_mb: 0,
       edit_allow_any_size: false,
+      edit_allow_over_minimum: false,
     });
+
+    cleanup();
+    const { updateSettings: overMinUpdate } = await open(
+      { device_id: 'cuda:0' },
+      cudaCaps,
+      vi.fn(),
+      vi.fn(),
+      { features: EXPERT_FEATURES },
+    );
+    await fireEvent.click(screen.getByRole('button', { name: /Expert/ }));
+    await fireEvent.click(
+      screen.getByRole('checkbox', { name: "Let me try edit models above my GPU's size" }),
+    );
+    expect(overMinUpdate).toHaveBeenCalledWith({ edit_allow_over_minimum: true });
   });
 
   it('hides Expert without edit_placement and disables Mac Mage-Flow placements', async () => {

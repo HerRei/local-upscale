@@ -527,6 +527,8 @@ pub struct EditJobRequest {
     pub edit_vram_limit_mb: u64,
     #[serde(default, skip_serializing_if = "is_false")]
     pub edit_allow_any_size: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub edit_allow_over_minimum: bool,
     /// Left out when full, so engines without the `edit_lightning` feature take the request.
     #[serde(default, skip_serializing_if = "EditSpeed::is_full")]
     pub speed: EditSpeed,
@@ -852,16 +854,22 @@ mod tests {
         .unwrap();
         assert_eq!(edit.edit_vram_limit_mb, 0);
         assert!(!edit.edit_allow_any_size);
+        assert!(!edit.edit_allow_over_minimum);
         let default_wire = serde_json::to_value(WorkerJobRequest::Edit(edit.clone())).unwrap();
         assert!(default_wire["data"].get("edit_vram_limit_mb").is_none());
         assert!(default_wire["data"].get("edit_allow_any_size").is_none());
+        assert!(default_wire["data"]
+            .get("edit_allow_over_minimum")
+            .is_none());
         assert!(validator.is_valid(&default_wire));
 
         edit.edit_vram_limit_mb = 8192;
         edit.edit_allow_any_size = true;
+        edit.edit_allow_over_minimum = true;
         let override_wire = serde_json::to_value(WorkerJobRequest::Edit(edit)).unwrap();
         assert_eq!(override_wire["data"]["edit_vram_limit_mb"], 8192);
         assert_eq!(override_wire["data"]["edit_allow_any_size"], true);
+        assert_eq!(override_wire["data"]["edit_allow_over_minimum"], true);
         assert!(validator.is_valid(&override_wire));
     }
 

@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 GIB = 1024**3
 MAC_TIERS = (16, 24, 32, 36, 48, 64, 96, 128)
-GPU_TIERS = (8, 12, 16, 20, 24, 32, 48)
+GPU_TIERS = (4, 6, 8, 12, 16, 20, 24, 32, 48)
 ALLOWED_EDIT_DIMENSIONS = (1024, 768, 512)
 
 
@@ -489,6 +489,7 @@ def plan_edit(
     vae: str = "auto",
     vram_limit_mb: int = 0,
     allow_any_size: bool = False,
+    allow_over_minimum: bool = False,
 ) -> EditPlan:
     text_encoder = _validate_placement("edit_text_encoder", text_encoder)
     vae = _validate_placement("edit_vae", vae)
@@ -513,6 +514,8 @@ def plan_edit(
     if memory.unified:
         if vram_limit_mb:
             logger.info("Ignoring edit_vram_limit_mb=%d MiB on unified memory.", vram_limit_mb)
+        if allow_over_minimum:
+            logger.info("Ignoring edit_allow_over_minimum on unified memory.")
         min_unified = model.get("min_unified_memory_gb")
         if min_unified is None:
             min_unified = minimum_unified_memory_gb(model)
@@ -566,7 +569,8 @@ def plan_edit(
     min_vram = model.get("min_vram_gb")
     if min_vram is None:
         min_vram = minimum_vram_gb(model)
-    if capacity < min_vram * GIB:
+    over_minimum = capacity < min_vram * GIB
+    if over_minimum and not allow_over_minimum:
         raise MemoryError("Choose a smaller editing model for this GPU.")
     if vram_limit_mb:
         max_vram_mb = memory.gpu_total // (1024**2)
@@ -576,8 +580,28 @@ def plan_edit(
     else:
         gpu_reserve = max(1 * GIB, int(memory.gpu_total * 0.08))
         budget = min(int(memory.gpu_total * 0.90), memory.gpu_free - gpu_reserve)
-        if budget < 4 * GIB:
+        if over_minimum:
+            min_budget = 1 * GIB
+        elif capacity >= 8 * GIB:
+            min_budget = 4 * GIB
+        else:
+            min_budget = max(1 * GIB, int(memory.gpu_total * 0.50))
+        if budget < min_budget:
             raise MemoryError("Too little VRAM is free. Close GPU apps before editing.")
+
+    if over_minimum:
+        limit = ALLOWED_EDIT_DIMENSIONS[-1]
+        activations = activation_memory(False, limit)
+        process_limit = int(total_bytes * 1.1 + activations)
+        required = estimate_edit_memory(model, False, limit, text_encoder="cpu", vae="cpu")
+        if memory.free_ram - reserve < required:
+            raise MemoryError(
+                f"Editing needs about {required / GIB:.1f} GiB available plus "
+                f"a {reserve / GIB:.1f} GiB reserve for other apps; "
+                f"only {memory.free_ram / GIB:.1f} GiB is currently available. "
+                "Close apps or choose a smaller model or edit size, and retry."
+            )
+        return EditPlan(required, reserve, budget, limit, process_limit, "cpu", "cpu", True)
 
     if allow_any_size:
         return _plan_discrete_for_limit(

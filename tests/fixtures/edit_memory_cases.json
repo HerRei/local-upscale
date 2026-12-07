@@ -1,6 +1,6 @@
 {
   "mac_tiers": [16, 24, 32, 36, 48, 64, 96, 128],
-  "gpu_tiers": [8, 12, 16, 20, 24, 32, 48],
+  "gpu_tiers": [4, 6, 8, 12, 16, 20, 24, 32, 48],
   "reserves": [
     {"total": 8589934592, "unified": true, "reserve": 2147483648},
     {"total": 8589934592, "unified": false, "reserve": 4294967296},
@@ -42,13 +42,13 @@
     {"id": "custom_qwen_edit_2511_q5_k_m", "files": [{"role": "diffusion", "size_bytes": 15027501664}, {"role": "text_encoder", "size_bytes": 4683072512}, {"role": "vision", "size_bytes": 853119712}, {"role": "vae", "size_bytes": 253806246}], "peak_unified_bytes": 18581112710, "min_unified_memory_gb": 32, "min_vram_gb": 20},
     {"id": "custom_qwen_edit_2511_q6_k", "files": [{"role": "diffusion", "size_bytes": 16852417120}, {"role": "text_encoder", "size_bytes": 4683072512}, {"role": "vision", "size_bytes": 853119712}, {"role": "vae", "size_bytes": 253806246}], "peak_unified_bytes": 20588519712, "min_unified_memory_gb": 32, "min_vram_gb": 20},
     {"id": "custom_qwen_edit_2511_q8_0", "files": [{"role": "diffusion", "size_bytes": 21761817184}, {"role": "text_encoder", "size_bytes": 4683072512}, {"role": "vision", "size_bytes": 853119712}, {"role": "vae", "size_bytes": 253806246}], "peak_unified_bytes": 25988859782, "min_unified_memory_gb": 48, "min_vram_gb": 24},
-    {"id": "custom_flux2_klein_4b_q4_0", "files": [{"role": "diffusion", "size_bytes": 2460378560}, {"role": "text_encoder", "size_bytes": 2497281312}, {"role": "vae", "size_bytes": 336211292}], "peak_unified_bytes": 4847922846, "min_unified_memory_gb": 16, "min_vram_gb": 8},
-    {"id": "custom_flux2_klein_4b_q8_0", "files": [{"role": "diffusion", "size_bytes": 4300629440}, {"role": "text_encoder", "size_bytes": 4280405792}, {"role": "vae", "size_bytes": 336211292}], "peak_unified_bytes": 6872198814, "min_unified_memory_gb": 16, "min_vram_gb": 8},
-    {"id": "custom_mage_flow_edit_turbo_q6_k", "files": [{"role": "diffusion", "size_bytes": 3387311156}, {"role": "text_encoder", "size_bytes": 2497281664}, {"role": "vision", "size_bytes": 453974304}, {"role": "vae", "size_bytes": 345053056}], "peak_unified_bytes": 5877274642, "min_unified_memory_gb": 16, "min_vram_gb": 8},
-    {"id": "custom_flux3_image_klein_q4_k_m", "files": [{"role": "diffusion", "size_bytes": 3666908064}, {"role": "text_encoder", "size_bytes": 2497281664}, {"role": "vae", "size_bytes": 336211292}], "peak_unified_bytes": 6175105301, "min_unified_memory_gb": 16, "min_vram_gb": 8},
+    {"id": "custom_flux2_klein_4b_q4_0", "files": [{"role": "diffusion", "size_bytes": 2460378560}, {"role": "text_encoder", "size_bytes": 2497281312}, {"role": "vae", "size_bytes": 336211292}], "peak_unified_bytes": 4847922846, "min_unified_memory_gb": 16, "min_vram_gb": 4},
+    {"id": "custom_flux2_klein_4b_q8_0", "files": [{"role": "diffusion", "size_bytes": 4300629440}, {"role": "text_encoder", "size_bytes": 4280405792}, {"role": "vae", "size_bytes": 336211292}], "peak_unified_bytes": 6872198814, "min_unified_memory_gb": 16, "min_vram_gb": 6},
+    {"id": "custom_mage_flow_edit_turbo_q6_k", "files": [{"role": "diffusion", "size_bytes": 3387311156}, {"role": "text_encoder", "size_bytes": 2497281664}, {"role": "vision", "size_bytes": 453974304}, {"role": "vae", "size_bytes": 345053056}], "peak_unified_bytes": 5877274642, "min_unified_memory_gb": 16, "min_vram_gb": 4},
+    {"id": "custom_flux3_image_klein_q4_k_m", "files": [{"role": "diffusion", "size_bytes": 3666908064}, {"role": "text_encoder", "size_bytes": 2497281664}, {"role": "vae", "size_bytes": 336211292}], "peak_unified_bytes": 6175105301, "min_unified_memory_gb": 16, "min_vram_gb": 4},
     {"id": "custom_flux3_image_klein_q8_0", "files": [{"role": "diffusion", "size_bytes": 6092755872}, {"role": "text_encoder", "size_bytes": 4280406144}, {"role": "vae", "size_bytes": 336211292}], "peak_unified_bytes": 8843537890, "min_unified_memory_gb": 16, "min_vram_gb": 8},
     {"id": "custom_huge", "files": [{"role": "diffusion", "size_bytes": 96636764160}, {"role": "text_encoder", "size_bytes": 9663676416}, {"role": "vae", "size_bytes": 1073741824}], "peak_unified_bytes": 109253230592, "min_unified_memory_gb": 170, "min_vram_gb": 104},
-    {"id": "custom_diffusion_only", "files": [{"role": "diffusion", "size_bytes": 3221225472}], "peak_unified_bytes": 5315022028, "min_unified_memory_gb": 16, "min_vram_gb": 8}
+    {"id": "custom_diffusion_only", "files": [{"role": "diffusion", "size_bytes": 3221225472}], "peak_unified_bytes": 5315022028, "min_unified_memory_gb": 16, "min_vram_gb": 4}
   ],
   "fits": [
     {"model_id": "qwen_edit_2511_q2_k", "ram_gb": 16, "quick": false, "fit": "runs"},

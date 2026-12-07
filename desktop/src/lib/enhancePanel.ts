@@ -219,6 +219,7 @@ export interface EnhancePanelView {
   selectedVideoModel: CatalogVideoModel | undefined;
   editModel: EditModel | undefined;
   editFit: Fit;
+  editOverMinimum: boolean;
   /** The speed an edit runs (Quick is `lightning`, Best is `full`); null when the row is not offered. */
   editSpeed: EditSpeed | null;
   /** The speed add-on of the chosen model, which the Quality row's Quick uses. */
