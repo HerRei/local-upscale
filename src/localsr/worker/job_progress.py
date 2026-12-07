@@ -61,6 +61,61 @@ SAVE_SECONDS_PER_MP: dict[tuple[str, int], float] = {
 }
 DEFAULT_SAVE_SECONDS_PER_MP = 0.05
 
+# The table is one Mac's. Other computers save slower or faster (a 31 MP PNG took 2 s on the M1
+# Pro and 8 s on a Linux CPU), so the first save scales it by a short PNG encode timed once per
+# engine (`machine_save_factor`), and every finished save replaces the estimate for its format
+# with its own measured rate. PROBE_REFERENCE_SECONDS is the probe's fastest of 12 runs on the
+# M1 Pro that measured the table.
+PROBE_REFERENCE_SECONDS = 0.029
+PROBE_SIZE = (816, 612)
+_machine_factor: float | None = None
+_measured_rates: dict[tuple[str, int], float] = {}
+
+
+def _save_key(output_format: str, bit_depth: int) -> tuple[str, int]:
+    return output_format.lower().lstrip("."), 16 if int(bit_depth) == 16 else 8
+
+
+def _probe_image() -> Any:
+    from PIL import Image
+
+    width, height = PROBE_SIZE
+    rng = np.random.default_rng(7)
+    y = np.linspace(0, 1, height, dtype=np.float32)[:, None]
+    x = np.linspace(0, 1, width, dtype=np.float32)[None, :]
+    red = 40 + 160 * (0.5 + 0.5 * np.sin(x * 12.0 + y * 5.0))
+    green = 30 + 170 * (0.5 + 0.5 * np.cos(x * 7.0 - y * 9.0))
+    blue = 60 + 120 * (0.5 + 0.5 * np.sin((x + y) * 6.0))
+    planes = np.stack(np.broadcast_arrays(red, green, blue), -1)
+    noisy = planes + rng.normal(0, 10, (height, width, 3))
+    return Image.fromarray(np.clip(noisy, 0, 255).astype(np.uint8))
+
+
+def machine_save_factor() -> float:
+    """How much slower this computer saves than the Mac that measured the table (once per engine)."""
+    global _machine_factor
+    if _machine_factor is None:
+        import io
+
+        try:
+            image = _probe_image()
+            fastest = math.inf
+            for _ in range(2):
+                started = time.perf_counter()
+                image.save(io.BytesIO(), format="PNG")
+                fastest = min(fastest, time.perf_counter() - started)
+            _machine_factor = min(10.0, max(0.5, fastest / PROBE_REFERENCE_SECONDS))
+        except Exception:
+            _machine_factor = 1.0
+    return _machine_factor
+
+
+def record_save(output_format: str, bit_depth: int, megapixels: float, seconds: float) -> None:
+    """Remember how fast this computer saved this format, for the next estimate."""
+    if not output_format or megapixels < 1.0 or seconds <= 0.0:
+        return
+    _measured_rates[_save_key(output_format, bit_depth)] = seconds / megapixels
+
 
 def estimate_save_seconds(
     output_width: int,
@@ -71,12 +126,15 @@ def estimate_save_seconds(
     """Estimate seconds to encode and write an output image of the given size and format."""
     if output_width <= 0 or output_height <= 0 or not output_format:
         return 0.0
-    fmt = output_format.lower().lstrip(".")
-    depth = 16 if int(bit_depth) == 16 else 8
+    fmt, depth = _save_key(output_format, bit_depth)
+    megapixels = output_width * output_height / 1_000_000.0
+    measured = _measured_rates.get((fmt, depth))
+    if measured is not None:
+        return megapixels * measured
     rate = SAVE_SECONDS_PER_MP.get((fmt, depth))
     if rate is None:
         rate = SAVE_SECONDS_PER_MP.get((fmt, 8), DEFAULT_SAVE_SECONDS_PER_MP)
-    return (output_width * output_height / 1_000_000.0) * rate
+    return megapixels * rate * machine_save_factor()
 
 
 def region_pixels(values: Any, *, channels_last: bool = False) -> np.ndarray:
@@ -181,6 +239,8 @@ class ImageJobProgress:
         # down once saving starts.
         self.save_seconds = 0.0
         self.save_started_at: float | None = None
+        # Format, bit depth and megapixels of the result, to record how fast it was saved.
+        self.save_target: tuple[str, int, float] | None = None
         self.last_completed_tiles = 0
         self.last_total_tiles = 0
         self._reset_measurement()
@@ -231,8 +291,10 @@ class ImageJobProgress:
             else:
                 out_w, out_h = int(width), int(height)
             self.save_seconds = estimate_save_seconds(out_w, out_h, output_format, output_bit_depth)
+            self.save_target = (str(output_format), int(output_bit_depth or 8), out_w * out_h / 1e6)
         else:
             self.save_seconds = 0.0
+            self.save_target = None
         self.save_started_at = None
         self.work_units = units
         self.weights = fallback
@@ -512,12 +574,16 @@ class ImageJobProgress:
 
             thread = threading.Thread(target=_tick, name="localsr-save-eta", daemon=True)
             thread.start()
+        started = self.clock()
         try:
             yield
         finally:
             stop.set()
             if thread is not None:
                 thread.join(timeout=1.0)
+        if self.save_target is not None:
+            output_format, bit_depth, megapixels = self.save_target
+            record_save(output_format, bit_depth, megapixels, self.clock() - started)
 
     def _remaining(self, now: float, completed: int, total: int) -> float:
         """Estimate future stages using the latest measured weighted work rate."""

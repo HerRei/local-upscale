@@ -435,10 +435,17 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
           next.runtime.status_title.endsWith(' 1/1'))
       )
         next.runtime.status_title = 'Enhancing';
-      // Editing names its phase; most of an edit happens outside the steps.
-      next.runtime.status_detail = data.detail
-        ? String(data.detail)
-        : `${Number(data.completed_tiles ?? 0)} of ${Number(data.total_tiles ?? 0)} ${data.unit === 'steps' ? 'steps' : 'tiles'}${Number(data.estimated_remaining_seconds ?? 0) > 0 ? ` · ETA ≈ ${formatDuration(Number(data.estimated_remaining_seconds))}` : ''}`;
+      // Editing names its phase; most of an edit happens outside the steps. A named phase (such
+      // as writing the result) keeps its countdown too.
+      {
+        const remaining = Number(data.estimated_remaining_seconds ?? 0);
+        const eta = remaining > 0 ? ` · ETA ≈ ${formatDuration(remaining)}` : '';
+        next.runtime.status_detail = data.detail
+          ? eta
+            ? `${String(data.detail).replace(/\.$/, '')}${eta}`
+            : String(data.detail)
+          : `${Number(data.completed_tiles ?? 0)} of ${Number(data.total_tiles ?? 0)} ${data.unit === 'steps' ? 'steps' : 'tiles'}${eta}`;
+      }
       next.runtime.elapsed_seconds = Number(data.elapsed_seconds ?? 0);
       next.runtime.estimated_remaining_seconds = Number(data.estimated_remaining_seconds ?? 0);
       next.runtime.throughput =
