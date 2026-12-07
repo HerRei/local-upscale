@@ -25,7 +25,11 @@ async function panel(page: Page): Promise<void> {
   if (await later.isVisible()) await later.click();
 }
 
-const creativity = (page: Page) => page.getByRole('button', { name: /^Creativity options, / });
+const creativityGroup = (page: Page) => page.getByRole('radiogroup', { name: 'Creativity' });
+const creativityStop = (page: Page, name: 'Faithful' | 'Balanced' | 'Creative') =>
+  creativityGroup(page).getByRole('radio', { name });
+const activeCreativity = (page: Page) =>
+  creativityGroup(page).locator('[role="radio"][aria-checked="true"]');
 const plan = (page: Page) => page.locator('.foot-plan');
 const size = (page: Page, name: string) =>
   page.getByRole('radiogroup', { name: 'Size' }).getByRole('radio', { name });
@@ -41,12 +45,18 @@ test.describe('Kandinsky ImageSR', () => {
     await panel(page);
     const library = await openLibrary(page);
     await expect(library.getByText('Generative · Labs')).toBeVisible();
-    await library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0 Q8/ }).click();
+    await library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }).click();
+    await library
+      .getByRole('list', { name: 'Quantisations' })
+      .getByRole('button', { name: /Q8/ })
+      .click();
     await library.getByRole('button', { name: 'Use for this job' }).click();
     await expect(library).toHaveCount(0);
-    await expect(page.getByText('Kandinsky ImageSR 2.0 Q8 · Labs')).toBeVisible();
-    await expect(creativity(page)).toHaveText('Balanced');
-    await expect(page.locator('.foot-cost')).toContainText('4.4 GB to download');
+    await expect(page.locator('.upscale-model-name-text')).toHaveText('Kandinsky ImageSR 2.0 Q8');
+    await expect(activeCreativity(page)).toHaveText('Balanced');
+    await expect(page.locator('.upscale-model-row .plan-note:not(.try-others)')).toContainText(
+      '4.4 GB download',
+    );
     await page.getByRole('button', { name: 'Download 4.4 GB, then upscale' }).click();
     await expect(page.locator('.status-copy strong')).toContainText('Downloading Kandinsky');
     expect(await hostCalls(page, 'start_jobs')).toHaveLength(0);
@@ -55,24 +65,21 @@ test.describe('Kandinsky ImageSR', () => {
   test('the arrow keys change the creativity and the plan line follows', async ({ page }) => {
     await openApp(page, installed);
     await panel(page);
-    await expect(plan(page)).toHaveText('Upscale 4×');
-    await creativity(page).focus();
-    await page.keyboard.press('Enter');
-    const stops = page.getByRole('radiogroup', { name: 'Creativity' });
+    await expect(plan(page)).toHaveAttribute('title', 'Upscale 4×');
+    const stops = creativityGroup(page);
     await expect(stops).toBeVisible();
+    await creativityStop(page, 'Balanced').focus();
     await expect(stops.locator(':focus')).toHaveCount(1);
     await page.keyboard.press('End');
-    await expect(creativity(page)).toHaveText('Creative');
-    await expect(plan(page)).toHaveText('Upscale 4× (Creative)');
+    await expect(activeCreativity(page)).toHaveText('Creative');
+    await expect(plan(page)).toHaveAttribute('title', 'Upscale 4× (Creative)');
     await page.keyboard.press('Home');
-    await expect(creativity(page)).toHaveText('Faithful');
-    await expect(plan(page)).toHaveText('Upscale 4× (Faithful)');
+    await expect(activeCreativity(page)).toHaveText('Faithful');
+    await expect(plan(page)).toHaveAttribute('title', 'Upscale 4× (Faithful)');
     await page.keyboard.press('ArrowRight');
-    await expect(creativity(page)).toHaveText('Balanced');
-    await expect(plan(page)).toHaveText('Upscale 4×');
-    await page.keyboard.press('Escape');
-    await expect(stops).toHaveCount(0);
-    await expect(creativity(page)).toBeFocused();
+    await expect(activeCreativity(page)).toHaveText('Balanced');
+    await expect(plan(page)).toHaveAttribute('title', 'Upscale 4×');
+    await expect(creativityStop(page, 'Balanced')).toBeFocused();
     expect(
       (await hostCalls(page, 'save_settings')).some(
         (call) =>
@@ -82,26 +89,26 @@ test.describe('Kandinsky ImageSR', () => {
     ).toBe(true);
   });
 
-  test('a click outside keeps the saved stop and closes the popover', async ({ page }) => {
+  test('clicking a stop saves it inline and clicking outside keeps the row visible', async ({
+    page,
+  }) => {
     await openApp(page, installed);
     await panel(page);
-    await creativity(page).click();
-    await page.getByRole('radio', { name: 'Creative' }).click();
-    await expect(plan(page)).toHaveText('Upscale 4× (Creative)');
-    // The popover stays open after a stop is taken.
-    await expect(page.getByRole('radiogroup', { name: 'Creativity' })).toBeVisible();
-    await page.getByRole('heading', { name: 'Enhance' }).click();
-    await expect(page.getByRole('radiogroup', { name: 'Creativity' })).toHaveCount(0);
-    await expect(creativity(page)).toHaveText('Creative');
+    await creativityStop(page, 'Creative').click();
+    await expect(plan(page)).toHaveAttribute('title', 'Upscale 4× (Creative)');
+    await expect(creativityGroup(page)).toBeVisible();
+    await page.locator('#preset-label').click();
+    await expect(creativityGroup(page)).toBeVisible();
+    await expect(activeCreativity(page)).toHaveText('Creative');
   });
 
   test('Same size runs the model', async ({ page }) => {
     await openApp(page, installed);
     await panel(page);
     await size(page, 'Same size').click();
-    await expect(plan(page)).toHaveText('Enhance');
+    await expect(plan(page)).toHaveAttribute('title', 'Enhance');
     await expect(page.getByRole('button', { name: 'Restore selected' })).toBeEnabled();
-    await expect(creativity(page)).toBeVisible();
+    await expect(creativityGroup(page)).toBeVisible();
     await page.getByRole('button', { name: 'Restore selected' }).click();
     await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
     const input = (
@@ -112,7 +119,7 @@ test.describe('Kandinsky ImageSR', () => {
     expect(input).toMatchObject({ task: 'upscale', output_scale: 1, model_id: Q8 });
   });
 
-  test('the Creativity line and the Chosen by you line add their rows and move nothing above them', async ({
+  test('the Creativity line and Custom model state keep Preset and Method steady above them', async ({
     page,
   }) => {
     const withCutout = {
@@ -133,32 +140,38 @@ test.describe('Kandinsky ImageSR', () => {
           el.closest('.inspector-scroll')!.scrollTop,
       );
     const tops = async () => ({
-      size: await top(page.locator('#size-label')),
-      quality: await top(page.getByRole('group', { name: 'Quality' })),
-      background: await top(page.getByRole('radiogroup', { name: 'Background' })),
+      preset: await top(page.getByRole('group', { name: 'Preset' })),
+      method: await top(page.getByRole('radiogroup', { name: 'Method' })),
+      background: await top(
+        page
+          .getByRole('region', { name: 'Clean up' })
+          .getByRole('checkbox', { name: 'Remove background' }),
+      ),
     });
     const before = await tops();
     const library = await openLibrary(page);
-    await library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0 Q8/ }).click();
+    await library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }).click();
+    await library
+      .getByRole('list', { name: 'Quantisations' })
+      .getByRole('button', { name: /Q8/ })
+      .click();
     await library.getByRole('button', { name: 'Use for this job' }).click();
-    await expect(creativity(page)).toBeVisible();
+    await expect(creativityGroup(page)).toBeVisible();
     const after = await tops();
-    // Neither segment is pressed now: the line under Quality says `Chosen by you` and adds
-    // its row; nothing above that row moves.
-    const chosen = (await page.locator('.changed-line').locator('..').boundingBox())!;
-    expect(chosen.height).toBeGreaterThan(20);
-    expect(Math.abs(after.quality - before.quality)).toBeLessThanOrEqual(0.5);
-    expect(Math.abs(after.size - before.size - chosen.height)).toBeLessThanOrEqual(0.5);
+    // Preset reserves `.preset-meta` space, so neither Preset nor Method shifts vertically.
+    await expect(
+      page.getByRole('radiogroup', { name: 'Method' }).getByRole('radio', { name: 'Redraw · AI' }),
+    ).toHaveAttribute('aria-checked', 'true');
+    expect(Math.abs(after.preset - before.preset)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(after.method - before.method)).toBeLessThanOrEqual(0.5);
     const row = (await page.locator('.creativity-row').boundingBox())!;
-    expect(
-      Math.abs(after.background - before.background - chosen.height - row.height),
-    ).toBeLessThanOrEqual(0.5);
     expect(row.height).toBeGreaterThan(20);
-    expect(row.height).toBeLessThan(40);
+    expect(row.height).toBeLessThan(70);
+    expect(after.background).toBeGreaterThan(await top(page.locator('.creativity-row')));
   });
 
   for (const scale of [100, 125]) {
-    test(`nothing is cut at interface_scale ${scale} and the popover is inside the window`, async ({
+    test(`nothing is cut at interface_scale ${scale} and the creativity controls fit inside the column`, async ({
       page,
     }) => {
       await openApp(page, {
@@ -168,27 +181,26 @@ test.describe('Kandinsky ImageSR', () => {
       await panel(page);
       const line = page.locator('.creativity-row');
       const cut = await line
-        .locator('.creativity-name, .fix-value-text')
+        .locator('.panel-label, [role="radio"]')
         .evaluateAll((els) =>
           els.filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent),
         );
       expect(cut).toEqual([]);
-      // The model name may end in an ellipsis; its title holds the name.
-      await expect(page.locator('.result-model button')).toHaveAttribute(
+      // The model name may end in an ellipsis; its title holds the custom pick explanation.
+      await expect(page.locator('.upscale-model-name')).toHaveAttribute(
         'title',
         'Chosen by you. Pick Quick or Best to go back.',
       );
-      await creativity(page).click();
-      const pop = (await page.locator('.pop').boundingBox())!;
+      const column = (await page.locator('.inspector-scroll').boundingBox())!;
       const view = page.viewportSize()!;
-      expect(pop.x).toBeGreaterThanOrEqual(0);
-      expect(pop.y).toBeGreaterThanOrEqual(0);
-      expect(pop.x + pop.width).toBeLessThanOrEqual(view.width);
-      expect(pop.y + pop.height).toBeLessThanOrEqual(view.height);
-      const group = (await page.getByRole('radiogroup', { name: 'Creativity' }).boundingBox())!;
-      expect(group.x + group.width).toBeLessThanOrEqual(pop.x + pop.width);
-      const inner = await page
-        .locator('.pop .fix-pop-head, .pop .fix-pop-note, .pop [role="radio"]')
+      const group = (await creativityGroup(page).boundingBox())!;
+      expect(group.x).toBeGreaterThanOrEqual(column.x - 0.5);
+      expect(group.y).toBeGreaterThanOrEqual(0);
+      expect(group.x + group.width).toBeLessThanOrEqual(column.x + column.width + 0.5);
+      expect(group.x + group.width).toBeLessThanOrEqual(view.width);
+      expect(group.y + group.height).toBeLessThanOrEqual(view.height);
+      const inner = await creativityGroup(page)
+        .locator('[role="radio"]')
         .evaluateAll((els) =>
           els
             .filter((el) => el.scrollWidth > el.clientWidth)
@@ -200,16 +212,22 @@ test.describe('Kandinsky ImageSR', () => {
     });
   }
 
-  test('a card with too little memory tags both rows and cannot take either', async ({ page }) => {
+  test('a card with too little memory tags both quantisations and cannot take either', async ({
+    page,
+  }) => {
     await openApp(page, { ...kandinskySmall, settings: { ...ready.settings } });
     await panel(page);
     const library = await openLibrary(page);
-    const rows = library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
-    await expect(rows).toHaveCount(2);
-    await expect(rows.nth(0)).toContainText('Needs 10 GB');
-    await expect(rows.nth(1)).toContainText('Needs 16 GB');
+    const familyRow = library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
+    await expect(familyRow).toHaveCount(1);
+    await expect(familyRow.locator('.pill.bad')).toHaveText('Needs 10 GB');
+    await familyRow.click();
+    const quants = library.getByRole('list', { name: 'Quantisations' }).getByRole('button');
+    await expect(quants).toHaveCount(2);
+    await expect(quants.nth(0)).toContainText('needs 10 GB');
+    await expect(quants.nth(1)).toContainText('needs 16 GB');
     for (const index of [0, 1]) {
-      await rows.nth(index).click();
+      await quants.nth(index).click();
       await expect(library.getByRole('button', { name: 'Use for this job' })).toBeDisabled();
     }
   });
@@ -225,8 +243,10 @@ test.describe('Kandinsky ImageSR', () => {
       'Kandinsky ImageSR 2.0 BF16 needs 16 GB of GPU memory. This GPU has 12 GB.',
     );
     await expect(page.getByRole('button', { name: 'Upscale selected' })).toBeDisabled();
-    await expect(creativity(page)).toBeDisabled();
-    await expect(creativity(page)).toHaveText('Balanced');
+    for (const stop of ['Faithful', 'Balanced', 'Creative'] as const) {
+      await expect(creativityStop(page, stop)).toBeDisabled();
+    }
+    await expect(activeCreativity(page)).toHaveText('Balanced');
   });
 
   test('a video and an engine without the feature have no rows', async ({ page }) => {

@@ -4,7 +4,9 @@ import { hostCalls } from './fake-host';
 import { noisyClip, ntsc, sequence, tape } from './fixtures';
 
 const fix = (page: Page, name: string) =>
-  page.getByRole('group', { name: 'Fix' }).getByRole('checkbox', { name, exact: true });
+  page
+    .getByRole('group', { name: 'Clean up & detail' })
+    .getByRole('checkbox', { name, exact: true });
 
 test('video Same size, Fix rows and video recipes', async ({ page }) => {
   await openApp(page, {
@@ -61,13 +63,16 @@ test('video Same size, Fix rows and video recipes', async ({ page }) => {
   await expect(stages).toContainText('FBCNN');
   await page.keyboard.press('Escape');
 
-  // Advanced is gone for video, and Output scale is not offered.
-  await expect(page.getByRole('button', { name: /^Advanced/ })).toHaveCount(0);
+  // Inline Advanced disclosure is gone for video, and Output scale is not offered.
+  await expect(page.getByRole('button', { name: 'Advanced', exact: true })).toHaveCount(0);
   await expect(page.getByLabel('Output scale', { exact: true })).toHaveCount(0);
 
   // Save a video Same size recipe and check what is sent to the host.
   await page.getByRole('button', { name: 'Recipes' }).click();
-  await page.getByRole('button', { name: 'Save current as recipe…' }).click();
+  await page
+    .getByRole('group', { name: 'Recipes' })
+    .getByRole('button', { name: 'Save current as recipe…' })
+    .click();
   await page.getByRole('textbox', { name: 'Recipe name' }).fill('Video Clean');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect.poll(async () => (await hostCalls(page, 'save_recipe')).length).toBe(1);
@@ -102,6 +107,7 @@ test('video Same size, Fix rows and video recipes', async ({ page }) => {
   expect(restoreCall.fix_stages.map((s) => s.fix).sort()).toEqual(['jpeg', 'noise']);
 
   // Switch back to 4× via Size; add Blur under Fix and start.
+  await showPane(page, 'enhance');
   await page.getByRole('radio', { name: '4×' }).click();
   await fix(page, 'Blur').click();
   await page.locator('.foot-plan').click();
@@ -124,6 +130,7 @@ test('video Same size, Fix rows and video recipes', async ({ page }) => {
   expect(upscaleCall.fix_stages.map((s) => s.fix)).toContain('blur');
 
   // Re-apply saved video Same size recipe and confirm it switches back to Same size.
+  await showPane(page, 'enhance');
   await page.getByRole('button', { name: 'Recipes' }).click();
   await page.getByRole('button', { name: /^Saved Video Clean/ }).click();
   await expect(page.getByRole('radio', { name: 'Same size' })).toHaveAttribute(
@@ -161,44 +168,45 @@ test('video Same size with nothing picked disables Start until a fix or video op
   await expect(page.getByRole('button', { name: 'Start selected video' })).toBeEnabled();
 });
 
-test('Temporal denoise: ticking stores 75, fills the plan and the popover is inside the window', async ({
+test('Temporal denoise: ticking stores 75, fills the plan and the inline tray fits inside the window', async ({
   page,
 }) => {
   await openApp(page, noisyClip);
   await showPane(page, 'enhance');
   await page.getByRole('button', { name: 'Not now' }).click();
-  const group = page.getByRole('group', { name: 'Fix' });
-  // Unticked it waits behind More fixes, ticked it stays.
-  await expect(group.getByRole('checkbox', { name: 'Temporal denoise' })).toHaveCount(0);
-  await group.getByRole('button', { name: /^More fixes/ }).click();
+  const group = page.getByRole('group', { name: 'Clean up & detail' });
+  await expect(group.getByRole('button', { name: /^More fixes/ })).toHaveCount(0);
   const row = group.getByRole('checkbox', { name: 'Temporal denoise' });
+  await expect(row).toBeVisible();
   await row.check();
   const value = row.locator('../..').locator('.fix-value');
   await expect(value).toHaveText('75%');
-  await expect(page.locator('.foot-plan')).toContainText('Temporal denoise');
+  await expect(page.locator('.foot-plan')).toHaveAttribute('title', /Temporal denoise/);
   const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
     settings: { step_stages: unknown[] };
   };
   expect(saved.settings.step_stages).toEqual([
     { step: 'temporal_denoise', params: { strength: 75 } },
   ]);
-  // It can be ticked together with Noise.
+  // It can be ticked together with Noise; re-open Temporal denoise's inline tray.
   await fix(page, 'Noise').check();
   await expect(row).toBeChecked();
   await value.click();
-  const pop = (await page.locator('.pop').boundingBox())!;
+  const tray = group.getByRole('group', { name: 'Temporal denoise options' });
+  await expect(tray).toBeVisible();
+  const pop = (await tray.boundingBox())!;
   const view = page.viewportSize()!;
   expect(pop.x).toBeGreaterThanOrEqual(0);
   expect(pop.y).toBeGreaterThanOrEqual(0);
   expect(pop.x + pop.width).toBeLessThanOrEqual(view.width);
   expect(pop.y + pop.height).toBeLessThanOrEqual(view.height);
   // The arrow keys move the amount by 5, and nothing is asked of a preview.
-  const slider = page.getByRole('slider', { name: 'Strength' });
+  const slider = tray.getByRole('slider', { name: 'Strength' });
   await slider.focus();
   await page.keyboard.press('ArrowLeft');
   await expect(value).toHaveText('70%');
-  await page.keyboard.press('Escape');
-  await expect(value).toBeFocused();
+  await value.click();
+  await expect(tray).toHaveCount(0);
   expect(await hostCalls(page, 'request_patch_preview')).toHaveLength(0);
 });
 
@@ -228,7 +236,7 @@ test('Scan: Film is listed for 29.97 fps and not for 25, and it changes the head
     { step: 'deinterlace', params: { mode: 'film', parity: 'auto' } },
   ]);
   await expect(page.locator('.panel-head-value.field-value')).toContainText('· 23.976 fps');
-  await expect(page.locator('.foot-plan')).toHaveText(/^Inverse telecine/);
+  await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Inverse telecine/);
   await scan(page).selectOption({ label: 'Find out when it starts' });
   const detect = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
     settings: { step_stages: unknown[] };
@@ -251,18 +259,18 @@ test('Scan: a PAL tape at 25 fps has no Film', async ({ page }) => {
   ).toHaveCount(1);
 });
 
-test('Image sequence: Source rate sits in Your video and sets the rate', async ({ page }) => {
+test('Image sequence: Source rate sits in Upscale and sets the rate', async ({ page }) => {
   await openApp(page, sequence);
   await showPane(page, 'enhance');
   await page.getByRole('button', { name: 'Not now' }).click();
-  const section = page.getByRole('region', { name: 'Your video' });
+  const section = page.getByRole('region', { name: 'Upscale' });
   const rate = section.getByRole('combobox', { name: 'Source rate' });
   await expect(rate).toBeVisible();
   await expect(rate.locator('option:checked')).toHaveText('From the sequence · 24 fps');
-  // It sits under the head, above Content.
+  // It sits below Content inside the Upscale section.
   const rateBox = (await rate.boundingBox())!;
-  const contentBox = (await section.getByRole('radiogroup', { name: 'Content' }).boundingBox())!;
-  expect(rateBox.y).toBeLessThan(contentBox.y);
+  const contentBox = (await section.getByRole('combobox', { name: 'Content' }).boundingBox())!;
+  expect(rateBox.y).toBeGreaterThan(contentBox.y);
   await rate.selectOption({ label: '25 fps' });
   await expect
     .poll(async () => (await hostCalls(page, 'set_image_sequence_fps')).at(-1)?.args)

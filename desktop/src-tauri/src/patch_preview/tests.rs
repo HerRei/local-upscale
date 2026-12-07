@@ -1838,3 +1838,44 @@ fn uninstalled_text_and_cutout_steps_do_not_block_downstream_patch_stages() {
     let stages = sent["data"]["stages"].as_array().unwrap();
     assert!(stages.iter().any(|stage| stage["step"] == "sharpen"));
 }
+
+#[test]
+fn hipc_engine_started_resets_running_steps_back_to_waiting() {
+    let harness = Harness::new();
+    measured(&harness, 1.0, 1.0);
+    let mut ask = harness.ask("a", input());
+    ask.force = true;
+    request_checked(&harness.state, ask).unwrap();
+    let patch_id = lock(&harness.state.patch).unwrap().a.patch_id.clone();
+    apply_message(
+        &harness.state,
+        &crate::types::WorkerEnvelope {
+            message_type: "patch_stage".into(),
+            data: json!({
+                "patch_id": patch_id,
+                "stage_index": 0,
+                "state": "running",
+                "done": 1,
+                "total": 4
+            }),
+        },
+    )
+    .unwrap();
+    assert!(harness
+        .patch("a")
+        .steps
+        .iter()
+        .any(|s| s.state == "running"));
+
+    engine_started(&harness.state);
+    let patch = harness.patch("a");
+    assert_eq!(patch.state, "idle");
+    assert!(
+        patch
+            .steps
+            .iter()
+            .all(|s| s.state != "running" && s.done == 0 && s.total == 0),
+        "running steps must be reset on engine restart: {:?}",
+        patch.steps
+    );
+}

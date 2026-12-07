@@ -39,6 +39,9 @@ export function cropStyle(bounds: Region, image: Size): string {
   return `left:${(100 * bounds.x) / image.width}%;top:${(100 * bounds.y) / image.height}%;width:${(100 * bounds.width) / image.width}%;height:${(100 * bounds.height) / image.height}%`;
 }
 
+/** Screen pixels a zoom crop reaches past each edge of the view. */
+const CROP_EDGE_MARGIN = 4;
+
 export function visibleRegion(input: {
   image: Size;
   preview: Size;
@@ -61,10 +64,14 @@ export function visibleRegion(input: {
   const scaleY = (fit.height * zoom) / image.height;
   const left = (cell.width - fit.width * zoom) / 2 + pan.x;
   const top = (cell.height - fit.height * zoom) / 2 + pan.y;
-  const x = Math.max(0, Math.floor(-left / scaleX));
-  const y = Math.max(0, Math.floor(-top / scaleY));
-  const right = Math.min(image.width, Math.ceil((cell.width - left) / scaleX));
-  const bottom = Math.min(image.height, Math.ceil((cell.height - top) / scaleY));
+  // WebKit draws the outermost pixel of a scaled image off-colour (a brighter line on a
+  // red area), so the crop reaches past the view and that pixel stays out of sight.
+  const marginX = CROP_EDGE_MARGIN / scaleX;
+  const marginY = CROP_EDGE_MARGIN / scaleY;
+  const x = Math.max(0, Math.floor(-left / scaleX - marginX));
+  const y = Math.max(0, Math.floor(-top / scaleY - marginY));
+  const right = Math.min(image.width, Math.ceil((cell.width - left) / scaleX + marginX));
+  const bottom = Math.min(image.height, Math.ceil((cell.height - top) / scaleY + marginY));
   if (right <= x || bottom <= y) return null;
   return {
     x,

@@ -21524,7 +21524,7 @@ describe('Square request answers', () => {
     expect(api.cancelJobsForMedia).not.toHaveBeenCalled();
     expect(screen.queryByRole('group', { name: 'Preview section' })).not.toBeNull();
   });
-  it('an image sequence offers no square: its menu row is off and says why', async () => {
+  it('an image sequence offers no square and no section: both rows are off and say why', async () => {
     const snapshot = readySnapshot([{ ...video('clip', true), image_sequence: true }]);
     snapshot.engine!.features.push('patch_preview');
     Object.assign(snapshot.settings, { task: 'video', video_task: 'upscale', quality: 'best' });
@@ -21533,11 +21533,12 @@ describe('Square request answers', () => {
     const row = screen.getByRole('menuitem', { name: /Square on this frame/ }) as HTMLButtonElement;
     expect(row.disabled).toBe(true);
     expect(row.getAttribute('title')).toBe('Not available for an image sequence.');
-    // The few seconds of video stay on offer.
-    expect(
-      (screen.getByRole('menuitem', { name: /A few seconds of video/ }) as HTMLButtonElement)
-        .disabled,
-    ).toBe(false);
+    // A section is chosen in the player, and a folder of frames does not play.
+    const section = screen.getByRole('menuitem', {
+      name: /A few seconds of video/,
+    }) as HTMLButtonElement;
+    expect(section.disabled).toBe(true);
+    expect(section.getAttribute('title')).toBe('Not available for an image sequence.');
   });
 
   it('P on an image sequence does not open a square', async () => {
@@ -22816,5 +22817,142 @@ describe('Status line and row state after stops and damaged batches', () => {
       expect(detail).toContain('16383');
       expect(detail).not.toContain('The output was written successfully.');
     });
+  });
+
+  it('hipc: cancelling a non-active batch photo does not freeze active photo progress or disable Cancel queue', async () => {
+    const a = { ...image('a', true), name: 'a.jpg' };
+    const b = { ...image('b', false), name: 'b.jpg' };
+    const state = readySnapshot([a, b]);
+    state.settings.task = 'upscale';
+    state.runtime.active_job_id = 'job-a';
+    state.runtime.active_batch_job_ids = ['job-a', 'job-b'];
+    state.runtime.status_title = 'Enhancing';
+    state.runtime.status_detail = '1 of 10 tiles';
+    state.runtime.progress = 10;
+    state.jobs = [
+      {
+        id: 'job-a',
+        media_id: 'a',
+        media_name: 'a.jpg',
+        media_kind: 'image',
+        status: 'running',
+        progress: 10,
+        output_path: '',
+        error: '',
+        created_at: 10,
+      },
+      {
+        id: 'job-b',
+        media_id: 'b',
+        media_name: 'b.jpg',
+        media_kind: 'image',
+        status: 'cancelling',
+        progress: 0,
+        output_path: '',
+        error: '',
+        created_at: 11,
+      },
+    ];
+    api.bootstrap.mockResolvedValue(structuredClone(state));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+    render(App);
+
+    await waitFor(() => expect(api.listenForWorker).toHaveBeenCalled());
+    const cancelBtn = screen.getByRole('button', { name: 'Cancel queue' }) as HTMLButtonElement;
+    expect(cancelBtn.disabled).toBe(false);
+
+    const onWorker = api.listenForWorker.mock.calls.at(-1)![0] as (msg: WorkerEnvelope) => void;
+    onWorker({
+      type: 'progress',
+      data: {
+        job_id: 'job-a',
+        completed_tiles: 5,
+        total_tiles: 10,
+        percentage: 50,
+        elapsed_seconds: 2,
+        estimated_remaining_seconds: 2,
+      },
+    });
+    await waitFor(() => {
+      expect(document.querySelector('.status-detail')?.textContent).toContain('5 of 10 tiles');
+    });
+  });
+
+  it('hipc: shows Cancel queue when jobs are queued without an active job', async () => {
+    const a = { ...image('a', true), name: 'a.jpg' };
+    const b = { ...image('b', false), name: 'b.jpg' };
+    const state = readySnapshot([a, b]);
+    state.settings.task = 'upscale';
+    state.runtime.active_job_id = '';
+    state.runtime.queue_paused = true;
+    state.jobs = [
+      {
+        id: 'job-a',
+        media_id: 'a',
+        media_name: 'a.jpg',
+        media_kind: 'image',
+        status: 'queued',
+        progress: 0,
+        output_path: '',
+        error: '',
+        created_at: 10,
+      },
+      {
+        id: 'job-b',
+        media_id: 'b',
+        media_name: 'b.jpg',
+        media_kind: 'image',
+        status: 'queued',
+        progress: 0,
+        output_path: '',
+        error: '',
+        created_at: 11,
+      },
+    ];
+    api.bootstrap.mockResolvedValue(structuredClone(state));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+    render(App);
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel queue' })).toBeTruthy());
+    expect(screen.queryByRole('button', { name: /Only this one/i })).toBeNull();
+  });
+
+  it('shows Cancel queue when the engine gave up with jobs still queued', async () => {
+    const a = { ...image('a', true), name: 'a.jpg' };
+    const b = { ...image('b', false), name: 'b.jpg' };
+    const state = readySnapshot([a, b]);
+    state.settings.task = 'upscale';
+    state.runtime.active_job_id = '';
+    state.runtime.worker = 'failed';
+    state.jobs = [
+      {
+        id: 'job-a',
+        media_id: 'a',
+        media_name: 'a.jpg',
+        media_kind: 'image',
+        status: 'queued',
+        progress: 0,
+        output_path: '',
+        error: '',
+        created_at: 10,
+      },
+      {
+        id: 'job-b',
+        media_id: 'b',
+        media_name: 'b.jpg',
+        media_kind: 'image',
+        status: 'queued',
+        progress: 0,
+        output_path: '',
+        error: '',
+        created_at: 11,
+      },
+    ];
+    api.bootstrap.mockResolvedValue(structuredClone(state));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+    render(App);
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel queue' })).toBeTruthy());
+    expect(screen.queryByRole('button', { name: /Only this one/i })).toBeNull();
   });
 });

@@ -12,6 +12,7 @@ import struct
 import sys
 import tempfile
 import threading
+import unicodedata
 from contextlib import contextmanager
 from pathlib import Path, PureWindowsPath
 
@@ -1320,14 +1321,29 @@ def _fit_stem_utf16_units(stem: str, limit: int) -> str:
     return stem
 
 
+def _fit_stem_nfd_utf16_units(stem: str, limit: int) -> str:
+    """``stem`` cut so its NFD UTF-16 decomposition uses at most ``limit`` units (for HFS+)."""
+    if limit <= 0:
+        return ""
+    units = 0
+    for index, ch in enumerate(stem):
+        decomposed = unicodedata.normalize("NFD", ch)
+        units += len(decomposed.encode("utf-16-le")) // 2
+        if units > limit:
+            return stem[:index]
+    return stem
+
+
 def fit_output_stem(directory: str | os.PathLike, stem: str, ending: str) -> str:
     """Shorten ``stem`` so ``f"{stem}{ending}"`` fits the filesystem name (and Windows path) limit.
 
-    Counts UTF-8 bytes so the result fits ext4, APFS, NTFS and exFAT alike (a UTF-8 byte count
-    never undercounts UTF-16 code units).
+    Counts UTF-8 bytes and HFS+ NFD UTF-16 units so the result fits ext4, APFS, HFS+, NTFS and
+    exFAT alike without splitting a character.
     """
     byte_limit = min(DEFAULT_NAME_LIMIT, output_name_limit(directory))
     trimmed = fit_stem_bytes(stem, max(0, byte_limit - len(ending.encode("utf-8"))))
+    nfd_ending_units = len(unicodedata.normalize("NFD", ending).encode("utf-16-le")) // 2
+    trimmed = _fit_stem_nfd_utf16_units(trimmed, max(0, byte_limit - nfd_ending_units))
     if sys.platform == "win32":
         folder_text = os.path.abspath(directory)
         if not folder_text.startswith("\\\\?\\"):
@@ -1403,3 +1419,15 @@ def require_output_name(path: str | os.PathLike) -> None:
         )
     if sys.platform == "win32":
         require_output_path_fits(os.path.abspath(path), sys.platform, windows_path_limit())
+        return
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        if error.errno == errno.ENAMETOOLONG:
+            shown = name if len(name) <= 40 else name[:37] + "..."
+            raise ValueError(
+                f'The output file name "{shown}" is too long for this folder '
+                f"(at most {limit} characters). Shorten the name and try again."
+            ) from None

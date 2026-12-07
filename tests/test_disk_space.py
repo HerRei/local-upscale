@@ -2,11 +2,14 @@
 
 import errno
 import json
+import os
 import shutil
+import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from PIL import Image
 
@@ -599,3 +602,128 @@ def test_low_step_room_judges_headroom_above_the_volume_reserve(tmp_path, monkey
         raise OSError("unreadable")
 
     assert disk_space.low_step_room(tmp_path, lookup=fail_lookup) is False
+
+
+def test_output_folder_permission_and_missing_errors_name_the_folder_plainly(tmp_path):
+    out_dir = tmp_path / "Pictures" / "Exports"
+    scratch = out_dir / ".localsr-job-0b8b2b39-6c1f-4d54-8f0e-5a5f2e2b8c11"
+    staged = scratch / ".localsr-image-12345678.tmp"
+    output = out_dir / "photo_upscaled_4x.png"
+
+    denied = OSError(errno.EACCES, "Permission denied", str(staged))
+    denied_fields = disk_space.failure_fields(denied, output)
+    assert f'"{out_dir}"' in denied_fields["error_message"]
+    assert "Errno" not in denied_fields["error_message"]
+    assert ".localsr-" not in denied_fields["error_message"]
+    assert "disk_full" not in denied_fields
+
+    rofs_code = getattr(errno, "EROFS", errno.EACCES)
+    rofs = OSError(rofs_code, "Read-only file system", str(staged))
+    rofs_fields = disk_space.failure_fields(rofs, output)
+    assert f'"{out_dir}"' in rofs_fields["error_message"]
+    assert "Errno" not in rofs_fields["error_message"]
+    assert ".localsr-" not in rofs_fields["error_message"]
+
+    missing_dir = OSError(errno.ENOENT, "No such file or directory", str(staged))
+    missing_fields = disk_space.failure_fields(missing_dir, output)
+    assert f'"{out_dir}"' in missing_fields["error_message"]
+    assert "Errno" not in missing_fields["error_message"]
+    assert ".localsr-" not in missing_fields["error_message"]
+
+    gone_source = tmp_path / "Sources" / "gone.png"
+    missing_src = OSError(errno.ENOENT, "No such file or directory", str(gone_source))
+    src_fields = disk_space.failure_fields(missing_src, output)
+    assert str(out_dir) not in src_fields["error_message"]
+    assert "gone.png" in src_fields["error_message"]
+    assert "Errno" not in src_fields["error_message"]
+
+
+def test_subprocess_disk_full_messages_are_flagged_as_disk_full(tmp_path):
+    from localsr.core.external_ffmpeg import ExternalFFmpegError
+    from localsr.core.system_codecs import SystemCodecsError
+    from localsr.core.video_io import VideoStageError
+
+    out_dir = tmp_path / "VideoOut"
+    out_dir.mkdir()
+    output = out_dir / "clip.mp4"
+
+    ff_err = ExternalFFmpegError(
+        "External FFmpeg failed during encode: av_interleaved_write_frame(): No space left on device"
+    )
+    wrapped_ff = VideoStageError("external encode", str(ff_err))
+    wrapped_ff.__cause__ = ff_err
+    ff_fields = disk_space.failure_fields(wrapped_ff, output, video_request={"container": "mp4"})
+    assert ff_fields["disk_full"] is True
+    assert f'"{out_dir}"' in ff_fields["error_message"]
+
+    sys_err = SystemCodecsError(
+        "System codecs failed during HEVC export: Error Domain=NSCocoaErrorDomain Code=640 "
+        '"You can\'t save the file because the volume is out of space."'
+    )
+    wrapped_sys = VideoStageError("encode", str(sys_err))
+    wrapped_sys.__cause__ = sys_err
+    sys_fields = disk_space.failure_fields(wrapped_sys, output, video_request={"container": "mp4"})
+    assert sys_fields["disk_full"] is True
+    assert f'"{out_dir}"' in sys_fields["error_message"]
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin" or not os.access("/usr/bin/sips", os.X_OK),
+    reason="macOS sips required",
+)
+def test_heic_save_to_full_volume_reports_disk_full_and_leaves_no_partial_file(tmp_path):
+    import subprocess
+
+    from localsr.core.image_io import _encode_with_macos
+
+    dmg = tmp_path / "tiny.dmg"
+    mnt = tmp_path / "mnt"
+    mnt.mkdir()
+    subprocess.run(
+        [
+            "hdiutil",
+            "create",
+            "-size",
+            "30m",
+            "-fs",
+            "APFS",
+            "-volname",
+            "LSR_HEIC",
+            "-ov",
+            str(dmg),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["hdiutil", "attach", "-nobrowse", "-mountpoint", str(mnt), str(dmg)],
+        check=True,
+        capture_output=True,
+    )
+    try:
+        out_dir = mnt / "heic_out"
+        out_dir.mkdir()
+        ballast = mnt / "ballast.bin"
+        free = shutil.disk_usage(mnt).free
+        with open(ballast, "wb") as handle:
+            rem = max(0, free - 4096)
+            chunk = b"\0" * (256 * 1024)
+            while rem > 0:
+                step = min(len(chunk), rem)
+                try:
+                    handle.write(chunk[:step])
+                except OSError:
+                    break
+                rem -= step
+
+        rng = np.random.default_rng(11)
+        img = Image.fromarray(rng.integers(0, 256, size=(256, 256, 3), dtype=np.uint8))
+        staged = out_dir / ".localsr-image-test.tmp"
+        with pytest.raises(OSError) as caught:
+            _encode_with_macos(img, staged, 100)
+        fields = disk_space.failure_fields(caught.value, out_dir / "result.heic")
+        assert fields.get("disk_full") is True, fields
+        assert f'"{out_dir}"' in fields["error_message"]
+        assert "sips --help" not in fields["error_message"]
+    finally:
+        subprocess.run(["hdiutil", "detach", "-force", str(mnt)], capture_output=True)

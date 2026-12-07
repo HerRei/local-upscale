@@ -1,3 +1,4 @@
+import errno
 import io
 import math
 import os
@@ -104,6 +105,40 @@ def _narrow_wide_grey(
     narrowed = Image.fromarray(result)
     narrowed.info.update(image.info)
     return narrowed
+
+
+def _extend_transparent_colours(pixels: np.ndarray, alpha: Image.Image) -> np.ndarray:
+    """Fill invisible RGB from nearby visible pixels before a model can mix them into edges."""
+    import cv2
+
+    plane = np.asarray(alpha)
+    if plane.min() != 0:
+        return pixels
+    # Keep the distance transform bounded even for large photos. A halo covers
+    # the model's neighbourhood; the remaining invisible interior is immaterial.
+    tile, halo = 512, 128
+    height, width = plane.shape
+    pixels = pixels.copy()
+    for top in range(0, height, tile):
+        for left in range(0, width, tile):
+            bottom, right = min(top + tile, height), min(left + tile, width)
+            transparent = plane[top:bottom, left:right] == 0
+            if not transparent.any():
+                continue
+            y0, x0 = max(0, top - halo), max(0, left - halo)
+            y1, x1 = min(height, bottom + halo), min(width, right + halo)
+            visible = plane[y0:y1, x0:x1] != 0
+            target = pixels[top:bottom, left:right]
+            if not visible.any():
+                target[transparent] = 0
+                continue
+            _, labels = cv2.distanceTransformWithLabels(
+                (~visible).astype(np.uint8), cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL
+            )
+            colours = pixels[y0:y1, x0:x1][visible]
+            local = labels[top - y0 : bottom - y0, left - x0 : right - x0]
+            target[transparent] = colours[local[transparent] - 1]
+    return pixels
 
 
 _PNG_CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
@@ -552,6 +587,45 @@ def _encode_with_macos(
         except (OSError, subprocess.TimeoutExpired) as error:
             raise OSError(f"macOS could not write the HEIC image: {error}") from error
         if result.returncode != 0 or not sips_out.is_file() or sips_out.stat().st_size == 0:
+            if not streaming:
+                sips_out.unlink(missing_ok=True)
+            raw_output = (result.stderr or "") + "\n" + (result.stdout or "")
+            lowered = raw_output.lower()
+            if "no space left on device" in lowered or "out of space" in lowered:
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(sips_out))
+            out_dir = Path(work) if streaming else Path(destination).parent
+            probe_bytes = max(262_144, source.stat().st_size)
+            try:
+                should_probe = shutil.disk_usage(out_dir).free < max(16 * 1024 * 1024, probe_bytes)
+            except OSError:
+                should_probe = False
+            if should_probe:
+                probe_fd: int | None = None
+                probe_path: Path | None = None
+                try:
+                    probe_fd, raw_probe = tempfile.mkstemp(
+                        prefix=".localsr-heic-probe-", suffix=".tmp", dir=out_dir
+                    )
+                    probe_path = Path(raw_probe)
+                    chunk = b"\0" * min(262_144, probe_bytes)
+                    remaining = probe_bytes
+                    while remaining > 0:
+                        step = min(len(chunk), remaining)
+                        os.write(probe_fd, chunk[:step])
+                        remaining -= step
+                except OSError as probe_err:
+                    if probe_err.errno in {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}:
+                        raise OSError(
+                            probe_err.errno, os.strerror(probe_err.errno), str(sips_out)
+                        ) from None
+                finally:
+                    if probe_fd is not None:
+                        try:
+                            os.close(probe_fd)
+                        except OSError:
+                            pass
+                    if probe_path is not None:
+                        probe_path.unlink(missing_ok=True)
             detail = (result.stderr or result.stdout).strip().splitlines()
             raise OSError(
                 "macOS could not write the HEIC image"
@@ -714,6 +788,10 @@ class ImageManager:
         # What loading and saving left out or changed that the user should know about.
         self.notes: list[str] = []
         self.alpha_channel = None
+        # Fully transparent pixels take the nearest visible colour on load, so a model or a
+        # resize cannot mix their hidden colour into the edges. A job that only replaces the
+        # alpha keeps every colour as it was.
+        self.fill_transparent = True
         # A grey source has no colour, so save() keeps only the luma a model returns.
         self.grayscale = False
 
@@ -925,7 +1003,23 @@ class ImageManager:
                     max(1, round(metadata_img.height * scale)),
                 )
                 metadata_img.draft("RGB", target)
-            img = ImageOps.exif_transpose(metadata_img)
+            if (
+                metadata_img.format == "TIFF"
+                and metadata_img.mode.startswith("I;16")
+                and orientation in (5, 6, 7, 8)
+                and not is_system_decoded(path)
+            ):
+                # Pillow's wide TIFF transpose swaps the already-swapped axes
+                # again; use the stored samples and apply the tag once.
+                wide = read_tiff_16(
+                    verified_bytes if verified_bytes is not None else path, sample_bits=sample_bits
+                )
+                img = Image.fromarray(apply_exif_orientation(wide, orientation))
+                img.info.update(metadata_img.info)
+                sample_bits = 16
+                is_miniswhite_tiff = False  # read_tiff_16 has already inverted it
+            else:
+                img = ImageOps.exif_transpose(metadata_img)
             if is_miniswhite_tiff and img.mode in WIDE_GREY_MODES:
                 source = np.asarray(img)
                 maximum = (1 << sample_bits) - 1
@@ -948,8 +1042,21 @@ class ImageManager:
                     )
             converted_icc = None
 
+        # A 16-bit PNG transparency key must be compared before Pillow narrows
+        # RGB samples (or clips grey samples) to eight bits.
+        key_alpha = None
+        if metadata_img is not None and metadata_img.format == "PNG" and "transparency" in img.info:
+            decoded = read_png_16(verified_bytes if verified_bytes is not None else path)
+            if decoded is not None and decoded[1] in (4, 6):
+                alpha16 = apply_exif_orientation(decoded[0][..., -1], orientation)
+                key_alpha = Image.fromarray((alpha16 >> 8).astype(np.uint8))
+
         self.original_mode = img.mode
         grey_source = img.mode in GREY_MODES
+        # PNG can carry a transparent colour key without an alpha channel. Expand
+        # it before colour conversion changes the values that identify the key.
+        if key_alpha is None and img.mode in ("1", "L", "RGB") and "transparency" in img.info:
+            img = img.convert("LA" if img.mode in ("1", "L") else "RGBA")
         icc_profile_bytes = None if is_raw else img.info.get("icc_profile")
         has_invalid_icc = False
 
@@ -995,6 +1102,8 @@ class ImageManager:
             img = img.convert("RGB")
         elif img.mode != "RGB":
             img = img.convert("RGB")
+        if key_alpha is not None and not as_pixels:
+            self.alpha_channel = key_alpha
 
         if preview_dimension is not None:
             size = _preview_size(full_width, full_height, preview_dimension)
@@ -1020,6 +1129,8 @@ class ImageManager:
             if metadata_img is not None and metadata_img is not img:
                 metadata_img.close()
             return {"pixels": pixels}
+        if self.alpha_channel is not None and self.fill_transparent:
+            pixels = _extend_transparent_colours(pixels, self.alpha_channel)
         # Grey modes, grey palettes and RGB files whose channels are all equal.
         self.grayscale = grey_source or bool(
             (pixels[..., 0] == pixels[..., 1]).all() and (pixels[..., 1] == pixels[..., 2]).all()
@@ -1171,6 +1282,8 @@ class ImageManager:
 
         if arr_float.ndim == 2:
             arr_float = np.repeat(arr_float[..., None], 3, axis=-1)
+        if self.alpha_channel is not None and self.fill_transparent:
+            arr_float = _extend_transparent_colours(arr_float, self.alpha_channel)
         arr_float = np.ascontiguousarray(arr_float, dtype=np.float32)
         self.grayscale = grey_source or bool(
             (arr_float[..., 0] == arr_float[..., 1]).all()

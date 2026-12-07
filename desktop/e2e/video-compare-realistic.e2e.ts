@@ -282,7 +282,6 @@ test.describe('realistic video comparison (1080p, 4K, mixed fps/lengths, VFR)', 
     });
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
-    await page.getByRole('button', { name: /^More fixes/ }).click();
     await page.getByRole('checkbox', { name: 'Temporal denoise', exact: true }).check();
     await showPane(page, 'preview');
     await expect(page.locator('.video-loading')).toHaveCount(0, { timeout: 15_000 });

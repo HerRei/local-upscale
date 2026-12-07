@@ -903,10 +903,15 @@
     movingModels ||
     Boolean(snapshot.runtime.active_job_id) ||
     snapshot.jobs.some((job) => job.status === 'queued' || job.status === 'starting');
+  $: activeJobRow = snapshot.runtime.active_job_id
+    ? snapshot.jobs.find((job) => job.id === snapshot.runtime.active_job_id)
+    : undefined;
   $: cancelling =
     requestingCancel ||
     snapshot.runtime.status_title === 'Cancelling' ||
-    snapshot.jobs.some((job) => job.status === 'cancelling');
+    (activeJobRow
+      ? activeJobRow.status === 'cancelling'
+      : snapshot.jobs.some((job) => job.status === 'cancelling'));
   // A cancel asked for, the engine not yet idle: what the window says until it is.
   $: stoppingJobs = snapshot.jobs.filter((job) => job.status === 'cancelling').length;
   let keepingStoppedPart = false;
@@ -1539,6 +1544,7 @@
   // The choice stays for a queue of photos without paint, so the all-button can say how few run.
   $: scopeChoice =
     !cancelling &&
+    inflightJobCount === 0 &&
     snapshot.media.length > 1 &&
     taskMedia.filter((media) => !inflightMediaIds.has(media.id)).length > 1 &&
     !snapshot.runtime.active_job_id;
@@ -1885,12 +1891,12 @@
   $: videoResult = videoHistory?.results.find(
     (row) => row.job_id === videoChoice.showing && row.available,
   );
-  // A video result written as an image sequence is shown by its first frame.
+  // An image sequence, as the source or as a video's result, is shown by its first frame.
   $: sequenceNote =
     selectedMedia?.kind === 'video' &&
-    videoChoice.showing !== ORIGINAL &&
-    videoResult &&
-    isSequenceName(videoResult.output_name)
+    // While its frames are being worked on, the live frames show instead.
+    ((selectedMedia.image_sequence && !inflightMediaIds.has(selectedMedia.id)) ||
+      (videoChoice.showing !== ORIGINAL && videoResult && isSequenceName(videoResult.output_name)))
       ? 'An image sequence is shown by its first frame.'
       : '';
   $: resultActions = resultActionLabels(selectedOutputPath, fileManagerName(systemPlatform()));
@@ -2829,11 +2835,21 @@
       if (order < refreshShown) return;
       refreshShown = order;
       if (settingsWrites !== writesBefore) latest.settings = snapshot.settings;
-      for (const media of latest.media) {
-        const previous = snapshot.media.find((item) => item.id === media.id);
-        if (media.probe_status === 'pending' && previous?.probe_status === 'pending') {
-          media.probe_stage = previous.probe_stage;
-          media.probe_started_at = previous.probe_started_at;
+      if (snapshot.media.length > 0 && latest.media.length > 0) {
+        const pendingById = new Map<string, MediaItem>();
+        for (const item of snapshot.media) {
+          if (item.probe_status === 'pending') pendingById.set(item.id, item);
+        }
+        if (pendingById.size > 0) {
+          for (const media of latest.media) {
+            if (media.probe_status === 'pending') {
+              const previous = pendingById.get(media.id);
+              if (previous) {
+                media.probe_stage = previous.probe_stage;
+                media.probe_started_at = previous.probe_started_at;
+              }
+            }
+          }
         }
       }
       // Preserve a progressive worker preview only while the same active job
@@ -6084,9 +6100,12 @@
         : patchPlan.length === 0 && !suggestionPick
           ? 'Tick a tool or choose a larger size first.'
           : '';
+  // A section is chosen in the player, and a folder of frames does not play (yet).
+  $: sectionSequence = Boolean(selectedMedia?.kind === 'video' && selectedMedia.image_sequence);
   $: sectionDisabled =
     otherJobBusy ||
     Boolean(previewMediaReason) ||
+    sectionSequence ||
     previewVideoWaiting ||
     !previewVideoReady ||
     hasNothingToRun;
@@ -6095,11 +6114,13 @@
       ? 'Available when the job finishes.'
       : previewMediaReason
         ? previewMediaReason
-        : !previewVideoReady
-          ? 'Available once video playback loads.'
-          : hasNothingToRun
-            ? 'Tick a fix or choose a larger size first.'
-            : '';
+        : sectionSequence
+          ? 'Not available for an image sequence.'
+          : !previewVideoReady
+            ? 'Available once video playback loads.'
+            : hasNothingToRun
+              ? 'Tick a fix or choose a larger size first.'
+              : '';
   $: footPreviewDisabled = anyPreviewOn
     ? false
     : bothPreviewsOffered
@@ -7101,6 +7122,14 @@
   $: canCancelSelectedImage =
     !cancelling && selectedInflight > 0 && (selectedInflight > 1 || inflightMediaIds.size > 1);
   // One job is just cancelled; "queue" is for several running or waiting.
+  // Work waits and nothing will start it on its own: the queue is paused or the engine is
+  // gone. Cancel stays in reach; a job that only waits a moment for its turn keeps Preview.
+  $: queueStuck =
+    !snapshot.runtime.active_job_id &&
+    inflightJobCount > 0 &&
+    (Boolean(snapshot.runtime.queue_paused) ||
+      snapshot.runtime.worker === 'failed' ||
+      snapshot.runtime.worker === 'unavailable');
   $: inflightJobCount = Math.max(
     snapshot.jobs.filter((job) =>
       ['queued', 'starting', 'running', 'cancelling'].includes(job.status),
@@ -9000,7 +9029,7 @@
           title="Add this result to Inputs so it can be processed again"
           on:click={() => void useResultAsInput()}>Use as input</button
         >{/if}
-      {#if snapshot.runtime.active_job_id}
+      {#if snapshot.runtime.active_job_id || queueStuck}
         <!-- A count of 0 means there is nothing to add or start: no button, and no room kept. -->
         {#if queueSelection.length}<button
             type="button"

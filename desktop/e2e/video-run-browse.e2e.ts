@@ -41,7 +41,6 @@ async function openSection(page: Page, scenario: Scenario = noisyClip) {
   await openApp(page, scenario);
   await showPane(page, 'enhance');
   await page.getByRole('button', { name: 'Not now' }).click();
-  await page.getByRole('button', { name: /^More fixes/ }).click();
   await page.getByRole('checkbox', { name: 'Temporal denoise', exact: true }).check();
   await showPane(page, 'preview');
   const button = page.locator('.status-bar .foot-preview-btn');

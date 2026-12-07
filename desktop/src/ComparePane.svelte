@@ -36,6 +36,7 @@
     fitSize,
     panBounds,
     pointerCenteredPan,
+    unscroll,
   } from './lib/viewport';
 
   export let items: CompareItem[];
@@ -1285,6 +1286,7 @@
       role="region"
       aria-label="Compare canvas"
       tabindex="-1"
+      on:scroll={unscroll}
       on:wheel={onWheel}
       on:pointerenter={() => (hovering = true)}
       on:pointerleave={() => (hovering = false)}
@@ -1467,7 +1469,7 @@
                 <strong>{item.label}</strong>
                 <span>{item.meta}{inputs.length > 1 ? ` · ${item.media_name}` : ''}</span>
               </div>
-              <div class="box-well">
+              <div class="box-well" on:scroll={unscroll}>
                 {#if videos}
                   {@const overlay = slotOverlayMessage(item, index, videoState)}
                   {#if overlay}<div class="slot-state" role="status">{overlay}</div>{/if}
@@ -2019,6 +2021,7 @@
   .box-well {
     position: relative;
     overflow: hidden;
+    overflow: clip;
   }
   .box-well .image-stage {
     box-shadow: none;

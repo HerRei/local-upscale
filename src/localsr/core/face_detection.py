@@ -17,7 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .model_catalog import FACE_DETECTOR_MODEL, ModelStore, download_model
+from .model_catalog import FACE_DETECTOR_MODEL, ModelDownloadCancelled, ModelStore, download_model
 
 _download_lock = threading.Lock()
 # The detector is a small file; a job does not wait the download's usual half hour for it.
@@ -87,6 +87,8 @@ def _detector_model_path(
                     cancel_event=cancel_event,
                     max_seconds=DOWNLOAD_SECONDS,
                 )
+            except (ModelDownloadCancelled, InterruptedError) as error:
+                raise InterruptedError("Job cancelled during face detector download.") from error
             except Exception as error:  # noqa: BLE001 - preserve actionable download cause
                 raise FaceDetectionUnavailable(
                     f"Could not install the verified face detector: {error}"

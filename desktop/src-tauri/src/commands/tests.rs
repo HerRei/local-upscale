@@ -13144,12 +13144,479 @@ fn moved_portable_v064_data_folder_keeps_queued_and_retried_catalog_jobs_runnabl
 
     let mut dispatched = queued_photo.clone();
     use_current_programs(&state_070, &mut dispatched).unwrap();
+    // One component at a time: on Windows a "/" inside join stays as written.
     let expected_span = new_070_app
-        .join("LocalSR-Data/models/4xNomosUni_span_multijpg.pth")
+        .join("LocalSR-Data")
+        .join("models")
+        .join("4xNomosUni_span_multijpg.pth")
         .to_string_lossy()
         .into_owned();
     assert_eq!(dispatched["data"]["model_path"], expected_span);
     assert_eq!(dispatched["data"]["stages"][0]["model_path"], expected_span);
 
     retry_job_on_cpu_checked(&state_070, "f-photo").unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn hfs_nfc_result_on_hfs_plus_volume_is_authorized_and_not_missing() {
+    struct MountedDmg(PathBuf);
+    impl Drop for MountedDmg {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("hdiutil")
+                .args(["detach", "-force"])
+                .arg(&self.0)
+                .output();
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let dmg = root.path().join("hfs_test.dmg");
+    let raw_mnt = root.path().join("mnt_hfs");
+    fs::create_dir(&raw_mnt).unwrap();
+
+    let created = std::process::Command::new("hdiutil")
+        .args([
+            "create",
+            "-size",
+            "10m",
+            "-fs",
+            "HFS+",
+            "-volname",
+            "LSR_HFS_RUST",
+            "-ov",
+        ])
+        .arg(&dmg)
+        .output()
+        .unwrap();
+    assert!(created.status.success(), "{created:?}");
+
+    let attached = std::process::Command::new("hdiutil")
+        .args(["attach", "-nobrowse", "-mountpoint"])
+        .arg(&raw_mnt)
+        .arg(&dmg)
+        .output()
+        .unwrap();
+    assert!(attached.status.success(), "{attached:?}");
+    let _guard = MountedDmg(raw_mnt.clone());
+
+    let canonical_mnt = fs::canonicalize(&raw_mnt).unwrap();
+    let nfc_output = canonical_mnt.join("Caf\u{00e9}_upscaled_4x.png");
+    fs::write(&nfc_output, b"\x89PNG\r\n\x1a\nresult").unwrap();
+    // HFS+ stores NFD on disk, so fs::canonicalize returns NFD != NFC Path.
+    assert_ne!(fs::canonicalize(&nfc_output).unwrap(), nfc_output);
+
+    let state = AppState::from_paths(AppPaths::under(&root.path().join("app"))).unwrap();
+    let nfc_str = nfc_output.to_string_lossy().into_owned();
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_media("m1", "/in/Caf\u{00e9}.png", "Caf\u{00e9}.png", "image")
+            .unwrap();
+        db.insert_job("j1", "m1", "{}").unwrap();
+        db.finish_job("j1", "completed", &nfc_str, "").unwrap();
+    }
+    lock(&state.runtime).unwrap().last_output_path = nfc_str.clone();
+
+    crate::results::ensure_not_linked(&nfc_output).unwrap();
+    assert!(authorized_result(&state, &nfc_str).is_ok());
+    assert_eq!(
+        lock(&state.database)
+            .unwrap()
+            .media_result_output("m1", "j1")
+            .unwrap(),
+        nfc_str
+    );
+
+    // Replacing the output on HFS+ with a symlink must still be refused.
+    let secret = canonical_mnt.join("secret.png");
+    fs::write(&secret, b"secret").unwrap();
+    fs::remove_file(&nfc_output).unwrap();
+    std::os::unix::fs::symlink(&secret, &nfc_output).unwrap();
+    assert!(crate::results::ensure_not_linked(&nfc_output).is_err());
+    assert!(authorized_result(&state, &nfc_str).is_err());
+}
+
+#[test]
+fn hfs_output_and_retry_names_fit_255_bytes_and_hfs_nfd_and_skip_dangling_symlinks() {
+    use unicode_normalization::UnicodeNormalization;
+
+    let directory = tempfile::tempdir().unwrap();
+    let options = input("upscale");
+    let mut reserved = ReservedOutputs::default();
+
+    // U+0390 is 2 UTF-8 bytes in NFC, 3 UTF-16 units in NFD (HFS+).
+    let greek_in = format!("/in/{}.png", "\u{0390}".repeat(120));
+    let generated = unique_output_path(directory.path(), &greek_in, &options, &mut reserved);
+    let gen_name = generated.file_name().unwrap().to_str().unwrap();
+    assert!(gen_name.len() <= 255, "utf8 len {}", gen_name.len());
+    let nfd_units: usize = gen_name.nfd().map(char::len_utf16).sum();
+    assert!(nfd_units <= 255, "nfd utf16 units {nfd_units}");
+
+    // Retry on CPU when original output name is already 255 bytes and exists on disk.
+    let max_orig = directory
+        .path()
+        .join(format!("{}.png", "a".repeat(255 - 4)));
+    assert_eq!(max_orig.file_name().unwrap().len(), 255);
+    fs::write(&max_orig, b"existing").unwrap();
+    let retried = reserve_retry_output(&max_orig, &mut ReservedOutputs::default());
+    let retry_name = retried.file_name().unwrap().to_str().unwrap();
+    assert_ne!(retried, max_orig);
+    assert!(
+        retry_name.len() <= 255,
+        "retry name exceeded 255 bytes: {} ({retry_name})",
+        retry_name.len()
+    );
+
+    #[cfg(unix)]
+    {
+        let sym_dir = directory.path().join("sym");
+        fs::create_dir(&sym_dir).unwrap();
+        let dangling = sym_dir.join("photo_upscaled_4x.png");
+        std::os::unix::fs::symlink(sym_dir.join("nonexistent_target"), &dangling).unwrap();
+        assert!(!dangling.exists());
+        assert!(fs::symlink_metadata(&dangling).is_ok());
+
+        let chosen = unique_output_path(
+            &sym_dir,
+            "/in/photo.png",
+            &options,
+            &mut ReservedOutputs::default(),
+        );
+        assert_eq!(
+            chosen.file_name().unwrap().to_str().unwrap(),
+            "photo_upscaled_4x_1.png"
+        );
+
+        let retry_sym = reserve_retry_output(&dangling, &mut ReservedOutputs::default());
+        assert_eq!(
+            retry_sym.file_name().unwrap().to_str().unwrap(),
+            "photo_upscaled_4x_1.png"
+        );
+    }
+}
+
+#[test]
+fn hfs_removing_media_while_result_is_open_clears_last_output_and_sweeps_preview() {
+    use base64::Engine;
+
+    let directory = tempfile::tempdir().unwrap();
+    let canonical_root = fs::canonicalize(directory.path()).unwrap();
+    let state = AppState::from_paths(AppPaths::under(&canonical_root.join("app"))).unwrap();
+    let out_file = canonical_root.join("a_upscaled_4x.png");
+    fs::write(&out_file, b"\x89PNG\r\n\x1a\n").unwrap();
+    let out_str = out_file.to_string_lossy().into_owned();
+
+    let encoded_jpeg = base64::engine::general_purpose::STANDARD.encode(b"\xff\xd8\xff\xd9test");
+    let preview_url =
+        crate::preview_cache::save_jpeg_base64(&state.paths.preview_root, &encoded_jpeg).unwrap();
+
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_media("m1", "/in/a.png", "a.png", "image")
+            .unwrap();
+        db.insert_job("j1", "m1", "{}").unwrap();
+        db.finish_job("j1", "completed", &out_str, "").unwrap();
+    }
+    {
+        let mut runtime = lock(&state.runtime).unwrap();
+        runtime.last_output_path = out_str.clone();
+        runtime.result_preview_data_url = preview_url;
+        runtime.status_title = "Complete".into();
+        runtime.status_detail = "The output was written successfully.".into();
+    }
+    assert!(authorized_result(&state, &out_str).is_ok());
+
+    remove_media_checked(&state, "m1").unwrap();
+
+    let runtime = lock(&state.runtime).unwrap();
+    assert!(
+        runtime.last_output_path.is_empty(),
+        "last_output_path still set: {}",
+        runtime.last_output_path
+    );
+    assert!(
+        runtime.result_preview_data_url.is_empty(),
+        "result_preview_data_url still set: {}",
+        runtime.result_preview_data_url
+    );
+    drop(runtime);
+    assert!(authorized_result(&state, &out_str).is_err());
+
+    let leftover_jpegs: Vec<_> = fs::read_dir(&state.paths.preview_root)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.path().extension().is_some_and(|ext| ext == "jpg"))
+        .collect();
+    assert!(
+        leftover_jpegs.is_empty(),
+        "preview file leaked after removing media: {leftover_jpegs:?}"
+    );
+}
+
+#[test]
+fn hfs_adding_5000_small_files_and_duplicates_scales_cleanly() {
+    let directory = tempfile::tempdir().unwrap();
+    let canonical_root = fs::canonicalize(directory.path()).unwrap();
+    let state = AppState::from_paths(AppPaths::under(&canonical_root.join("app"))).unwrap();
+    let media_dir = canonical_root.join("batch5000");
+    fs::create_dir(&media_dir).unwrap();
+
+    let mut explicit_paths = Vec::with_capacity(5000);
+    for i in 0..5000 {
+        let p = media_dir.join(format!("img_{i:04}.png"));
+        fs::write(&p, b"\x89PNG\r\n\x1a\n").unwrap();
+        explicit_paths.push(p.to_string_lossy().into_owned());
+    }
+    let grant_paths: Vec<PathBuf> = explicit_paths.iter().map(PathBuf::from).collect();
+    state.grants.grant_media_files(&grant_paths);
+
+    let t0 = std::time::Instant::now();
+    let (to_probe, ids) = add_media_with_ids(&state, explicit_paths.clone(), false, false).unwrap();
+    let add_elapsed = t0.elapsed();
+    assert_eq!(to_probe.len(), 5000);
+    assert_eq!(ids.len(), 5000);
+
+    // Adding the same 5,000 files again must add 0 new probes and keep the exact existing IDs.
+    let t1 = std::time::Instant::now();
+    let (dup_probe, dup_ids) = add_media_with_ids(&state, explicit_paths, false, false).unwrap();
+    let dup_elapsed = t1.elapsed();
+    assert!(dup_probe.is_empty());
+    assert_eq!(dup_ids, ids);
+    assert_eq!(
+        lock(&state.database).unwrap().list_media().unwrap().len(),
+        5000
+    );
+
+    let t2 = std::time::Instant::now();
+    let snap = state.snapshot().unwrap();
+    let snap_json = serde_json::to_vec(&snap).unwrap();
+    let snap_elapsed = t2.elapsed();
+
+    #[cfg(unix)]
+    let max_rss_bytes = unsafe {
+        let mut usage: libc::rusage = std::mem::zeroed();
+        libc::getrusage(libc::RUSAGE_SELF, &mut usage);
+        usage.ru_maxrss
+    };
+    #[cfg(not(unix))]
+    let max_rss_bytes = 0i64;
+
+    eprintln!(
+        "[HFS-5000] add_5000={:?}, dup_5000={:?}, snapshot_5000={:?}, snapshot_bytes={}, max_rss={}",
+        add_elapsed,
+        dup_elapsed,
+        snap_elapsed,
+        snap_json.len(),
+        max_rss_bytes
+    );
+    assert!(
+        add_elapsed < std::time::Duration::from_millis(2000),
+        "adding 5000 files took too long ({add_elapsed:?}) due to per-item autocommit transactions"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let ro_parent = canonical_root.join("ro_parent");
+        fs::create_dir(&ro_parent).unwrap();
+        state.grants.grant_output_folder(&ro_parent);
+        fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o555)).unwrap();
+        let target_out = ro_parent.join("sub");
+        let ro_err = prepare_output_directory(&state, &target_out.to_string_lossy())
+            .unwrap_err()
+            .to_string();
+        fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            ro_err.contains(&target_out.to_string_lossy().into_owned()),
+            "{ro_err}"
+        );
+        assert!(!ro_err.contains("os error"), "{ro_err}");
+    }
+}
+
+#[test]
+fn hfs_folder_image_sequence_can_start_and_retry_on_cpu() {
+    let directory = tempfile::tempdir().unwrap();
+    let canonical_root = fs::canonicalize(directory.path()).unwrap();
+    let (state, models) = trial_state(&canonical_root.join("app"), 1, upscaler);
+
+    let seq_dir = canonical_root.join("shot_seq");
+    fs::create_dir(&seq_dir).unwrap();
+    fs::write(seq_dir.join("frame_0001.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    fs::write(seq_dir.join("frame_0002.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    let out_dir = canonical_root.join("seq_out");
+    fs::create_dir(&out_dir).unwrap();
+    state.grants.grant_output_folder(&out_dir);
+
+    let encoded = insert_image_sequence(&state, &seq_dir).unwrap();
+    let media_id = {
+        let db = lock(&state.database).unwrap();
+        db.update_media_probe(
+            &encoded,
+            "video",
+            64,
+            64,
+            2,
+            24.0,
+            2.0 / 24.0,
+            "prev",
+            "",
+            "",
+            false,
+            "progressive",
+        )
+        .unwrap();
+        db.get_media_by_path(&encoded).unwrap().unwrap().id
+    };
+    *lock(&state.engine).unwrap() = Some(crate::types::EngineInfo {
+        protocol_version: 2,
+        minimum_protocol_version: 2,
+        engine_id: "test".into(),
+        engine_version: "0.7.0".into(),
+        features: vec![
+            "video_sequence_input".into(),
+            "video_sequence_output".into(),
+        ],
+        model_formats: vec![".safetensors".into(), ".pth".into()],
+        video_engines: Vec::new(),
+    });
+    lock(&state.capabilities).unwrap().devices = vec![
+        crate::types::DeviceInfo {
+            id: "mps".into(),
+            name: "Apple GPU".into(),
+            device_type: "mps".into(),
+            ..Default::default()
+        },
+        crate::types::DeviceInfo {
+            id: "cpu".into(),
+            name: "CPU".into(),
+            device_type: "cpu".into(),
+            ..Default::default()
+        },
+    ];
+
+    let mut options = input("video");
+    options.media_ids = vec![media_id];
+    options.model_id = models[0].clone();
+    options.video_model_id = "frame_by_frame".into();
+    options.device = "mps".into();
+    options.output_directory = out_dir.to_string_lossy().into_owned();
+
+    start_jobs_checked(&state, options).unwrap();
+    let queued = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    {
+        let db = lock(&state.database).unwrap();
+        db.set_job_status(&queued.id, "running").unwrap();
+        db.finish_job(&queued.id, "failed", "", "MPS out of memory")
+            .unwrap();
+    }
+    retry_job_on_cpu_checked(&state, &queued.id).unwrap();
+    let retried = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&retried.request_json).unwrap();
+    assert_eq!(parsed["data"]["device"], "cpu");
+    assert_eq!(parsed["data"]["image_sequence"], true);
+}
+
+#[test]
+fn hfs_empty_and_partially_dangling_folders_import_cleanly() {
+    let directory = tempfile::tempdir().unwrap();
+    let canonical_root = fs::canonicalize(directory.path()).unwrap();
+    let state = AppState::from_paths(AppPaths::under(&canonical_root.join("app"))).unwrap();
+
+    let empty_dir = canonical_root.join("empty_folder");
+    fs::create_dir(&empty_dir).unwrap();
+    state.grants.grant_media_folder(&empty_dir);
+    let (probes, ids) = add_media_with_ids(
+        &state,
+        vec![empty_dir.to_string_lossy().into_owned()],
+        false,
+        false,
+    )
+    .unwrap();
+    assert!(probes.is_empty() && ids.is_empty());
+
+    #[cfg(unix)]
+    {
+        let mixed_dir = canonical_root.join("mixed_folder");
+        fs::create_dir(&mixed_dir).unwrap();
+        fs::write(mixed_dir.join("valid.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        std::os::unix::fs::symlink(
+            mixed_dir.join("gone_target.png"),
+            mixed_dir.join("broken_link.png"),
+        )
+        .unwrap();
+        state.grants.grant_media_folder(&mixed_dir);
+        let (probes, ids) = add_media_with_ids(
+            &state,
+            vec![mixed_dir.to_string_lossy().into_owned()],
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(probes.len(), 1);
+        assert_eq!(ids.len(), 1);
+    }
+}
+
+#[test]
+fn hipc_remove_media_cannot_delete_external_files_via_id_traversal() {
+    let directory = tempfile::tempdir().unwrap();
+    let app_dir = directory.path().join("app");
+    let external_dir = directory.path().join("outside");
+    std::fs::create_dir_all(&app_dir).unwrap();
+    std::fs::create_dir_all(&external_dir).unwrap();
+    let state = AppState::from_paths(AppPaths::under(&app_dir)).unwrap();
+
+    let victim_json = external_dir.join("victim.json");
+    let victim_bin = external_dir.join("victim.bin");
+    std::fs::write(&victim_json, b"{\"secret\":true}").unwrap();
+    std::fs::write(&victim_bin, b"binary-data").unwrap();
+    let settings_json = state.paths.next_root.join("settings.json");
+    std::fs::write(&settings_json, b"{\"keep\":true}").unwrap();
+
+    let victim_stem = external_dir.join("victim").to_string_lossy().into_owned();
+    let _ = remove_media_checked(&state, &victim_stem);
+    let _ = remove_media_checked(&state, "../settings");
+
+    assert!(
+        victim_json.exists(),
+        "remove_media deleted external .json file via absolute id"
+    );
+    assert!(
+        victim_bin.exists(),
+        "remove_media deleted external .bin file via absolute id"
+    );
+    assert!(
+        settings_json.exists(),
+        "remove_media deleted settings.json via ../ traversal id"
+    );
+}
+
+#[test]
+fn hipc_hiding_menu_bar_unpauses_queue_so_queued_jobs_are_not_stranded() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(AppPaths::under(directory.path())).unwrap();
+    crate::worker::set_queue_paused_locked(&state, true);
+    assert!(state
+        .worker
+        .queue_paused
+        .load(std::sync::atomic::Ordering::SeqCst));
+
+    apply_preference(&state, "show_in_menu_bar", &json!(false)).unwrap();
+    assert!(
+        !state
+            .worker
+            .queue_paused
+            .load(std::sync::atomic::Ordering::SeqCst),
+        "disabling the menu bar icon must unpause the queue so jobs are not stranded"
+    );
+    assert!(!lock(&state.runtime).unwrap().queue_paused);
 }
