@@ -425,3 +425,35 @@ test('associated run file carries only request_ref (never plugin_token) and subs
   eq(resMissingHash.imported, 0)
   eq(#missingHash.imported, 0)
 end)
+
+test('a day-old TIFF copy in one of our session folders may go; nothing else does', function()
+  local ours = 'LocalSR-' .. string.rep('ab', 16)
+  local day = Session.STALE_COPY_SECONDS
+  eq(day, 86400)
+  eq(Session.isStaleCopy(ours, 'Holiday.tif', day + 1), true)
+  eq(Session.isStaleCopy(ours, 'Holiday.TIFF', day + 1), true)
+  -- A slow LocalSR may still open a copy younger than a day.
+  eq(Session.isStaleCopy(ours, 'Holiday.tif', day - 1), false)
+  eq(Session.isStaleCopy(ours, 'Holiday.tif', 11 * 60), false)
+  -- Only TIFF copies: no request, result or other file.
+  eq(Session.isStaleCopy(ours, 'request.localsr-run', day + 1), false)
+  eq(Session.isStaleCopy(ours, 'Holiday_LocalSR.png', day + 1), false)
+  eq(Session.isStaleCopy(ours, 'tif', day + 1), false)
+  -- Only in our own folders: `LocalSR-` and 32 hex digits.
+  eq(Session.isStaleCopy('LocalSR-Exports', 'Holiday.tif', day + 1), false)
+  eq(Session.isStaleCopy('LocalSR-' .. string.rep('ab', 15), 'Holiday.tif', day + 1), false)
+  eq(Session.isStaleCopy('LocalSR-' .. string.rep('zz', 16), 'Holiday.tif', day + 1), false)
+  eq(Session.isStaleCopy('localsr-' .. string.rep('ab', 16), 'Holiday.tif', day + 1), false)
+  eq(Session.isStaleCopy(nil, 'Holiday.tif', day + 1), false)
+  eq(Session.isStaleCopy(ours, nil, day + 1), false)
+  eq(Session.isStaleCopy(ours, 'Holiday.tif', nil), false)
+end)
+
+test('an empty session folder goes only once it is a day old', function()
+  local ours = 'LocalSR-' .. string.rep('0f', 16)
+  eq(Session.isStaleFolder(ours, Session.STALE_COPY_SECONDS + 1), true)
+  -- A run that just made its folder and is still exporting keeps it.
+  eq(Session.isStaleFolder(ours, 5), false)
+  eq(Session.isStaleFolder('LocalSR-Exports', Session.STALE_COPY_SECONDS + 1), false)
+  eq(Session.isStaleFolder(ours, nil), false)
+end)

@@ -307,6 +307,10 @@ delivered, and when writing it failed, waiting for that removal and trying a fai
 more. A request LocalSR has not confirmed (the user stopped waiting, or no answer came) stays
 in the private folder, as LocalSR may still read it, and the plugin says that receipt was not
 confirmed; the next run of the plugin removes such requests once they are ten minutes old.
+The TIFF copies of such a run stay too, and the next run removes those directly in its own
+session folders (Lightroom: `LocalSR-` and 32 hex digits) once they are a day old, then an
+empty Lightroom session folder of the same age. Photoshop's `results/` folder is never swept:
+after "Stopped waiting" LocalSR may still write the only copy of a result there.
 
 **What remains.**
 

@@ -163,14 +163,21 @@ test('a request is removed, and a removal that fails says so', async () => {
   assert.equal(await gone.removeRequest('/tmp/s/request.localsr-run'), true);
 });
 
-test('old requests in earlier session folders are removed, new ones and other folders are left', async () => {
+test('old requests and day-old TIFF copies in earlier session folders are removed; results, new files and other folders are left', async () => {
   const deleted = [];
-  const file = (name, age) => ({ name, isFolder: false, getMetadata: async () => ({ dateModified: new Date(Date.now() - age) }), delete: async () => deleted.push(name) });
-  const folder = (name, entries) => ({ name, isFolder: true, getEntries: async () => entries });
+  const day = 24 * 60 * 60000;
+  const file = (name, age, where = '') => ({ name, isFolder: false, getMetadata: async () => ({ dateModified: new Date(Date.now() - age) }), delete: async () => deleted.push(where + name) });
+  const folder = (name, entries) => ({ name, isFolder: true, getEntries: async () => entries, delete: async () => deleted.push(name + '/') });
   const temp = folder('tmp', [
     folder('localsr-old', [file('request.localsr-run', 11 * 60000), file('Holiday.tif', 11 * 60000)]),
     folder('localsr-new', [file('request.localsr-run', 60000)]),
-    folder('other', [file('request.localsr-run', 60 * 60000)]),
+    folder('localsr-day', [
+      file('Portrait.tif', day + 60000, 'day/'),
+      file('Scan.TIFF', day + 60000, 'day/'),
+      file('notes.txt', 2 * day, 'day/'),
+      folder('results', [file('Portrait_LocalSR.tif', 2 * day, 'day/results/')]),
+    ]),
+    folder('other', [file('request.localsr-run', 60 * 60000), file('Mine.tif', 2 * day)]),
   ]);
   const adapter = createAdapter({
     photoshop: { app: {}, core: {}, action: {} },
@@ -178,7 +185,9 @@ test('old requests in earlier session folders are removed, new ones and other fo
     os: { platform: () => 'darwin', homedir: () => '/Users/me' },
   });
   await adapter.removeStaleRequests(10 * 60000);
-  assert.deepEqual(deleted, ['request.localsr-run']);
+  // An 11-minute-old copy stays (a slow LocalSR may still open it); a day-old one goes. The
+  // result in `results/`, other files and other folders are never touched.
+  assert.deepEqual(deleted, ['request.localsr-run', 'day/Portrait.tif', 'day/Scan.TIFF']);
 });
 
 test('verifyOutputFile rejects symlinks (even without Entry.isSymbolicLink), hardlinks, replaced dirs, folders, and non-images', async () => {
