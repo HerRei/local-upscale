@@ -90,6 +90,46 @@ def test_rgba_processing(tmp_path):
     assert out_img.size == (20, 20)
 
 
+@pytest.mark.parametrize("bit_depth", [8, 16])
+@pytest.mark.parametrize("source_depth", [8, 16])
+def test_fully_transparent_junk_does_not_change_the_pixels_given_to_the_model(
+    tmp_path, bit_depth, source_depth
+):
+    from localsr.core.image_io_16bit import write_png_16
+
+    arrays = []
+    for name, hidden in (("black", 0), ("white", 255)):
+        rgba = np.full((32, 32, 4), hidden, dtype=np.uint8)
+        rgba[..., 3] = 0
+        rgba[8:24, 8:24] = (240, 40, 20, 255)
+        path = tmp_path / f"{name}.png"
+        if source_depth == 16:
+            write_png_16(path, rgba.astype(np.uint16) * 257)
+        else:
+            Image.fromarray(rgba).save(path)
+        arrays.append(ImageManager().load(str(path), bit_depth=bit_depth)["tensor"].numpy())
+    np.testing.assert_array_equal(arrays[0], arrays[1])
+    np.testing.assert_allclose(arrays[0][:, 10, 10], np.array([240, 40, 20]) / 255, atol=1e-6)
+
+
+@pytest.mark.parametrize("sample_depth", [8, 16])
+@pytest.mark.parametrize("bit_depth", [8, 16])
+def test_associated_alpha_tiff_is_read_as_straight_colour(tmp_path, sample_depth, bit_depth):
+    import tifffile
+
+    maximum = 255 if sample_depth == 8 else 65535
+    colour = np.array([200, 40, 20], dtype=float) / 255
+    pixels = np.empty((16, 16, 4), dtype=np.uint8 if sample_depth == 8 else np.uint16)
+    pixels[..., :3] = np.rint(colour * 0.5 * maximum)
+    pixels[..., 3] = round(0.5 * maximum)
+    path = tmp_path / "premultiplied.tiff"
+    tifffile.imwrite(path, pixels, photometric="rgb", extrasamples=["assocalpha"])
+    loaded = ImageManager().load(str(path), bit_depth=bit_depth)
+    actual = loaded["tensor"][:, 0, 0].numpy() * 255
+    np.testing.assert_allclose(actual, [200, 40, 20], atol=3)
+    assert loaded["alpha_image"] is not None
+
+
 def test_native_model_output_can_be_saved_at_a_smaller_selected_scale(tmp_path):
     manager = ImageManager()
     manager.alpha_channel = Image.new("L", (10, 8), color=180)
@@ -242,6 +282,89 @@ def test_gif_transparency_survives_as_alpha(tmp_path):
     assert data["alpha_image"].getextrema() == (0, 255)
 
 
+@pytest.mark.parametrize(
+    "mode,transparent,opaque", [("L", 32, 192), ("RGB", (32, 64, 96), (192, 160, 128))]
+)
+def test_png_transparency_key_survives_loading_and_preview(tmp_path, mode, transparent, opaque):
+    import base64
+
+    from localsr.worker.result_preview import render_result_preview
+
+    path = tmp_path / f"key-{mode}.png"
+    image = Image.new(mode, (32, 16), transparent)
+    image.paste(opaque, (16, 0, 32, 16))
+    image.save(path, transparency=transparent)
+    loaded = ImageManager().load(str(path))
+    assert loaded["alpha_image"] is not None
+    assert loaded["alpha_image"].getpixel((0, 0)) == 0
+    assert loaded["alpha_image"].getpixel((31, 0)) == 255
+    result = render_result_preview({"image_path": str(path), "max_dimension": 64})
+    with Image.open(io.BytesIO(base64.b64decode(result.jpeg_base64))) as preview:
+        assert preview.convert("RGBA").getpixel((0, 0))[3] == 0
+        assert preview.convert("RGBA").getpixel((31, 0))[3] == 255
+
+
+@pytest.mark.parametrize("channels", [1, 3])
+@pytest.mark.parametrize("bit_depth", [8, 16])
+def test_sixteen_bit_png_transparency_key_survives_loading(tmp_path, channels, bit_depth):
+    import zlib
+
+    from localsr.core.image_io_16bit import write_png_16
+
+    path = tmp_path / "key16.png"
+    pixels = np.full((16, 32, channels), 12000, dtype=np.uint16)
+    pixels[:, 16:] = 48000
+    write_png_16(path, pixels[..., 0] if channels == 1 else pixels)
+    key = struct.pack(">" + "H" * channels, *([12000] * channels))
+    chunk = struct.pack(">I", len(key)) + b"tRNS" + key
+    chunk += struct.pack(">I", zlib.crc32(b"tRNS" + key) & 0xFFFFFFFF)
+    data = path.read_bytes()
+    path.write_bytes(data[:33] + chunk + data[33:])
+    loaded = ImageManager().load(str(path), bit_depth=bit_depth)
+    assert loaded["alpha_image"] is not None
+    alpha = np.asarray(loaded["alpha_image"])
+    assert alpha[:, :16].max() == 0
+    assert alpha[:, 16:].min() >= 255
+
+
+@pytest.mark.parametrize("channels", [1, 3])
+def test_sixteen_bit_png_key_preview_and_compare_preserve_pixels(tmp_path, channels):
+    import base64
+    import zlib
+
+    from localsr.core.image_io_16bit import write_png_16
+    from localsr.worker.compare_regions import RegionCache
+    from localsr.worker.result_preview import render_result_preview
+
+    path = tmp_path / "key16.png"
+    pixels = np.full((16, 32, channels), 12000, dtype=np.uint16)
+    pixels[:, 16:] = 48000
+    write_png_16(path, pixels[..., 0] if channels == 1 else pixels)
+    key = struct.pack(">" + "H" * channels, *([12000] * channels))
+    chunk = struct.pack(">I", len(key)) + b"tRNS" + key
+    chunk += struct.pack(">I", zlib.crc32(b"tRNS" + key) & 0xFFFFFFFF)
+    data = path.read_bytes()
+    path.write_bytes(data[:33] + chunk + data[33:])
+    result = render_result_preview({"image_path": str(path), "max_dimension": 64})
+    region = RegionCache().render(
+        {
+            "image_path": str(path),
+            "x": 0,
+            "y": 0,
+            "width": 32,
+            "height": 16,
+            "target_width": 32,
+            "target_height": 16,
+        }
+    )
+    for encoded in (result.jpeg_base64, region.png_base64):
+        with Image.open(io.BytesIO(base64.b64decode(encoded))) as image:
+            rgba = np.asarray(image.convert("RGBA"))
+        assert rgba[0, 0, 3] == 0
+        assert rgba[0, 31, 3] == 255
+        assert np.abs(rgba[0, 31, :3].astype(int) - 187).max() <= 2
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="HEIC is decoded by macOS")
 def test_heic_decodes_through_macos_without_a_spurious_alpha_channel(tmp_path):
     import subprocess
@@ -344,6 +467,131 @@ def test_a_grey_colour_profile_is_applied_and_the_output_tagged(tmp_path):
     assert abs(float(data["tensor"].mean()) * 255 - 188) < 3
 
 
+@pytest.mark.parametrize("profile_name", ["Display P3.icc", "AdobeRGB1998.icc", "ROMM RGB.icc"])
+@pytest.mark.parametrize("output_format", ["png", "jpg", "tiff", "webp"])
+def test_wide_gamut_colour_matches_srgb_in_loader_preview_compare_and_export(
+    tmp_path, profile_name, output_format
+):
+    import base64
+
+    from localsr.worker.compare_regions import RegionCache
+    from localsr.worker.result_preview import render_result_preview
+
+    profile = Path("/System/Library/ColorSync/Profiles") / profile_name
+    if not profile.is_file():
+        pytest.skip("System ICC profile unavailable")
+    source = Image.new("RGB", (32, 32), (170, 80, 45))
+    path = tmp_path / "wide.png"
+    source.save(path, icc_profile=profile.read_bytes())
+    expected = np.asarray(
+        ImageCms.profileToProfile(
+            source,
+            ImageCms.getOpenProfile(str(profile)),
+            ImageCms.createProfile("sRGB"),
+            outputMode="RGB",
+        )
+    ).astype(float)
+    manager = ImageManager()
+    loaded = manager.load(str(path))
+    pixels = loaded["tensor"].permute(1, 2, 0).numpy() * 255
+    assert np.abs(pixels - expected).mean() < 2
+    preview = render_result_preview({"image_path": str(path), "max_dimension": 64})
+    crop = RegionCache().render(
+        {
+            "image_path": str(path),
+            "x": 0,
+            "y": 0,
+            "width": 32,
+            "height": 32,
+            "target_width": 32,
+            "target_height": 32,
+        }
+    )
+    for encoded in (preview.jpeg_base64, crop.png_base64):
+        with Image.open(io.BytesIO(base64.b64decode(encoded))) as image:
+            assert np.abs(np.asarray(image.convert("RGB")).astype(float) - expected).mean() < 5
+    output = tmp_path / f"result.{output_format}"
+    manager.save_from_writer(
+        np.rint(pixels).astype(np.uint8).transpose(2, 0, 1),
+        str(output),
+        output_format,
+        100,
+        True,
+        loaded["icc_profile"],
+        loaded["safe_exif"],
+        1,
+    )
+    with Image.open(output) as image:
+        assert image.info.get("icc_profile")
+        assert np.abs(np.asarray(image.convert("RGB")).astype(float) - expected).mean() < 5
+
+
+def test_broken_icc_profile_falls_back_without_changing_pixel_values(tmp_path):
+    import base64
+
+    from localsr.worker.compare_regions import RegionCache
+    from localsr.worker.result_preview import render_result_preview
+
+    path = tmp_path / "broken-profile.png"
+    Image.new("RGB", (32, 32), (170, 80, 45)).save(path, icc_profile=b"broken")
+    with pytest.warns(RuntimeWarning, match="Invalid ICC"):
+        loaded = ImageManager().load(str(path))
+    assert loaded["has_invalid_icc"]
+    assert loaded["icc_profile"] is None
+    np.testing.assert_allclose(loaded["tensor"][:, 0, 0].numpy() * 255, [170, 80, 45], atol=1)
+    with pytest.warns(RuntimeWarning, match="Invalid preview ICC"):
+        preview = render_result_preview({"image_path": str(path), "max_dimension": 64})
+    crop = RegionCache().render(
+        {
+            "image_path": str(path),
+            "x": 0,
+            "y": 0,
+            "width": 32,
+            "height": 32,
+            "target_width": 32,
+            "target_height": 32,
+        }
+    )
+    for encoded in (preview.jpeg_base64, crop.png_base64):
+        with Image.open(io.BytesIO(base64.b64decode(encoded))) as image:
+            np.testing.assert_allclose(image.convert("RGB").getpixel((0, 0)), [170, 80, 45], atol=4)
+
+
+@pytest.mark.parametrize("profile_name", ["Display P3.icc", "AdobeRGB1998.icc", "ROMM RGB.icc"])
+@pytest.mark.parametrize("output_format", ["png", "tiff"])
+@pytest.mark.parametrize("preserve_metadata", [False, True])
+def test_sixteen_bit_wide_gamut_output_keeps_its_profile_and_samples(
+    tmp_path, profile_name, output_format, preserve_metadata
+):
+    from localsr.core.image_io_16bit import read_png_16, read_tiff_16, write_png_16
+
+    profile = Path("/System/Library/ColorSync/Profiles") / profile_name
+    if not profile.is_file():
+        pytest.skip("System ICC profile unavailable")
+    pixels = np.full((16, 32, 3), (45000, 20000, 10000), dtype=np.uint16)
+    source = tmp_path / "source.png"
+    write_png_16(source, pixels, icc_profile=profile.read_bytes())
+    manager = ImageManager()
+    loaded = manager.load(str(source), bit_depth=16)
+    writer = np.rint(loaded["tensor"].numpy() * 65535).astype(np.uint16)
+    output = tmp_path / f"out.{output_format}"
+    manager.save_from_writer(
+        writer,
+        str(output),
+        output_format,
+        100,
+        preserve_metadata,
+        loaded["icc_profile"],
+        loaded["safe_exif"],
+        1,
+        output_bit_depth=16,
+    )
+    with Image.open(output) as image:
+        assert image.info.get("icc_profile") == profile.read_bytes()
+    decoded = read_png_16(output)[0] if output_format == "png" else read_tiff_16(output)
+    assert np.abs(decoded.astype(int) - pixels.astype(int)).max() <= 1
+
+
 def test_a_grey_profile_keeps_transparency(tmp_path):
     path = tmp_path / "grey-alpha.png"
     image = Image.merge("LA", (Image.new("L", (8, 8), 128), Image.new("L", (8, 8), 77)))
@@ -353,6 +601,108 @@ def test_a_grey_profile_keeps_transparency(tmp_path):
     assert data["has_invalid_icc"] is False
     assert data["alpha_image"].getextrema() == (77, 77)
     assert abs(float(data["tensor"].mean()) * 255 - 188) < 3
+
+
+def test_compare_region_converts_grey_profile_with_transparency(tmp_path):
+    import base64
+
+    from localsr.worker.compare_regions import RegionCache
+
+    path = tmp_path / "linear-grey-alpha.png"
+    image = Image.merge("LA", (Image.new("L", (8, 8), 128), Image.new("L", (8, 8), 77)))
+    image.save(path, icc_profile=_grey_profile(1.0))
+    result = RegionCache().render(
+        {
+            "image_path": str(path),
+            "x": 0,
+            "y": 0,
+            "width": 8,
+            "height": 8,
+            "target_width": 8,
+            "target_height": 8,
+        }
+    )
+    with Image.open(io.BytesIO(base64.b64decode(result.png_base64))) as crop:
+        pixel = crop.getpixel((0, 0))
+    assert pixel[3] == 77
+    assert all(abs(channel - 188) < 3 for channel in pixel[:3])
+
+
+@pytest.mark.parametrize(
+    "kind", ["linear-grey", "wide-grey", "wide-linear-grey", "wide-rotated-tiff"]
+)
+def test_edit_runtime_receives_colour_managed_reference(tmp_path, monkeypatch, kind):
+    import json
+    import threading
+
+    from localsr.core import image_edit
+    from localsr.core.edit_memory import GIB, EditMemory
+
+    selected = next(
+        item
+        for item in image_edit.edit_catalog()
+        if item["family"] == "qwen-image-edit-2511" and item["quantization"] == "Q2_K"
+    )
+    source = tmp_path / "linear-grey.png"
+    if kind == "wide-rotated-tiff":
+        import tifffile
+
+        source = tmp_path / "rotated.tiff"
+        pixels = np.full((64, 128), 12000, dtype=np.uint16)
+        pixels[32:, :] = 40000
+        tifffile.imwrite(source, pixels, extratags=[(274, "H", 1, 6, False)])
+        expected = 156
+    elif kind == "linear-grey":
+        Image.new("L", (128, 96), 128).save(source, icc_profile=_grey_profile(1.0))
+        expected = 188
+    else:
+        image = Image.fromarray(np.full((96, 128), 48000, dtype=np.uint16))
+        image.save(
+            source, **({"icc_profile": _grey_profile(1.0)} if kind == "wide-linear-grey" else {})
+        )
+        expected = 222 if kind == "wide-linear-grey" else 187
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    request = {
+        "job_id": "colour-edit",
+        "model_id": selected["model_id"],
+        "prompt": "Edit.",
+        "device": "mps",
+        "runtime_path": str(tmp_path / "sd-cli"),
+        "bundle_dir": str(tmp_path),
+        "image_path": str(source),
+        "output_path": str(tmp_path / "output.png"),
+        "scratch_directory": str(scratch),
+    }
+    monkeypatch.setattr(image_edit, "check_runtime", lambda _: tmp_path / "sd-cli")
+    monkeypatch.setattr(
+        image_edit,
+        "verify_bundle",
+        lambda *_: {entry["role"]: Path(entry["filename"]) for entry in selected["files"]},
+    )
+    observed = []
+
+    class FixtureProcess:
+        def __init__(self, command, **_kwargs):
+            native = json.loads(Path(command[-1]).read_text())["command"]
+            with Image.open(native[native.index("-r") + 1]) as reference:
+                observed.append((reference.convert("RGB").getpixel((0, 0)), reference.size))
+            Image.new("RGB", (128, 96), "red").save(native[native.index("-o") + 1])
+            self.stdin, self.stdout, self.returncode = io.BytesIO(), io.BytesIO(), 0
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr(image_edit.subprocess, "Popen", FixtureProcess)
+    image_edit.run_edit_job(
+        request,
+        threading.Event(),
+        lambda _: None,
+        sampler=lambda _: EditMemory(26 * GIB, 25 * GIB, unified=True),
+    )
+    assert all(abs(value - expected) < 3 for value in observed[0][0])
+    if kind == "wide-rotated-tiff":
+        assert observed[0][1] == (64, 128)
 
 
 def _tinted(height, width):

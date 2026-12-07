@@ -80,8 +80,26 @@ def read_png_16(source: str | Path | bytes) -> tuple[np.ndarray, int] | None:
             decoded = decoded[:, :, 0]
         if decoded.ndim != 2:
             raise OSError(f"Unexpected shape for 16-bit grey PNG: {decoded.shape}")
+        # OpenCV expands RGB tRNS to BGRA, but leaves a grey tRNS image as
+        # a single plane. Recover its key while samples are still 16-bit.
+        offset = _IHDR_END
+        while offset + 12 <= raw.size:
+            length = struct.unpack_from(">I", raw, offset)[0]
+            end = offset + 12 + length
+            if end > raw.size:
+                break
+            kind = bytes(raw[offset + 4 : offset + 8])
+            if kind == b"tRNS" and length == 2:
+                key = struct.unpack_from(">H", raw, offset + 8)[0]
+                alpha = np.where(decoded == key, 0, 65535).astype(np.uint16)
+                return np.ascontiguousarray(np.stack((decoded, alpha), axis=-1)), 4
+            if kind == b"IDAT":
+                break
+            offset = end
         return np.ascontiguousarray(decoded), 0
     if colour == 2:
+        if decoded.ndim == 3 and decoded.shape[2] == 4:
+            return np.ascontiguousarray(cv2.cvtColor(decoded, cv2.COLOR_BGRA2RGBA)), 6
         if decoded.ndim != 3 or decoded.shape[2] != 3:
             raise OSError(f"Unexpected shape for 16-bit RGB PNG: {decoded.shape}")
         return np.ascontiguousarray(cv2.cvtColor(decoded, cv2.COLOR_BGR2RGB)), 2
