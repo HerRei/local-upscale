@@ -68,7 +68,7 @@
     const unfinished = unfinishedLabel(result, source.duration_seconds, source.fps);
     return [
       unfinished,
-      capitalize(result.ui?.quality ?? ''),
+      result.notes.includes('no model ran.') ? '' : capitalize(result.ui?.quality ?? ''),
       result.scale ? `${result.scale}×` : '',
       width ? `${width} × ${height}` : '',
       !unfinished && result.kind === 'video' && result.output_duration_seconds

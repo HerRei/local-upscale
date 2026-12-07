@@ -409,7 +409,10 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
         typeof data.completed_tiles === 'number' &&
         (!next.runtime.main_model || next.runtime.main_model === 'running')
       ) {
-        next.runtime.tiles_completed = data.completed_tiles;
+        next.runtime.tiles_completed = Math.max(
+          next.runtime.tiles_completed ?? 0,
+          data.completed_tiles,
+        );
         if (typeof data.total_tiles === 'number') next.runtime.tiles_total = data.total_tiles;
       }
       // In a job of several stages the title keeps which one runs (two fixes can both be

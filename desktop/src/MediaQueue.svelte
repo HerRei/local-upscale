@@ -261,6 +261,9 @@
                 >{:else if !inflightMediaIds.has(media.id) && state.interrupted}<small
                   class="queue-state"
                   title={interruptedReason(state.interrupted.error)}>Interrupted</small
+                >{:else if !inflightMediaIds.has(media.id) && state.cancelled}<small
+                  class="queue-state"
+                  title={state.cancelled.error}>Cancelled</small
                 >{/if}
               {#if run.text}<small class="queue-state" title={run.title || undefined}
                   >{run.text}</small

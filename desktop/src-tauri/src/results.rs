@@ -563,7 +563,12 @@ pub fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResultSumma
     let output_path: String = row.get(3)?;
     let notes: String = row.get(4)?;
     let kind = request_kind(&request);
-    let (model_id, model_label) = request_model(&request);
+    let resized_only = kind != "video" && notes.contains("no model ran.");
+    let (model_id, model_label) = if resized_only {
+        (String::new(), "Resized".into())
+    } else {
+        request_model(&request)
+    };
     let ui_json: String = row.get(7)?;
     let (output_duration_seconds, output_fps) = video_timing(
         &request,
@@ -652,15 +657,27 @@ pub fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResultSumma
             value.as_str().map(str::to_owned)
         }),
         max_dimension: edit_field(&request, "max_dimension", Value::as_u64),
-        stages: request_stages(&request),
+        stages: if resized_only {
+            Vec::new()
+        } else {
+            request_stages(&request)
+        },
         notes,
         elapsed_seconds: row.get(5)?,
         device: data["device"].as_str().unwrap_or_default().to_owned(),
         neural_engine: data["neural_engine"].as_bool().unwrap_or(false),
-        ui: if ui_json.is_empty() {
-            edit_quality(&request, kind)
-        } else {
-            serde_json::from_str(&ui_json).ok()
+        ui: {
+            let mut ui: Option<ResultUi> = if ui_json.is_empty() {
+                edit_quality(&request, kind)
+            } else {
+                serde_json::from_str(&ui_json).ok()
+            };
+            if resized_only {
+                if let Some(ui) = &mut ui {
+                    ui.quality.clear();
+                }
+            }
+            ui
         },
         section: is_section_request(&request),
     })
@@ -1073,5 +1090,52 @@ mod tests {
             super::request_model(&video_deflicker),
             (String::new(), "De-flicker".into())
         );
+    }
+
+    #[test]
+    fn resize_only_photo_results_read_resized_and_clear_quality() {
+        let directory = tempfile::tempdir().unwrap();
+        let catalog =
+            crate::catalog::load_catalog(&crate::paths::AppPaths::under(directory.path())).unwrap();
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let read_summary = |request: serde_json::Value, notes: &str| {
+            let ui_json = r#"{"quality":"quick","content":"photo","recipe_name":"","fixes":[]}"#;
+            let mut summary = db
+                .query_row(
+                    "SELECT 'job', 1, 'completed', '/out/p.png', ?1, 0.1, ?2, ?3, NULL, NULL",
+                    rusqlite::params![notes, request.to_string(), ui_json],
+                    super::summary_from_row,
+                )
+                .unwrap();
+            super::label_summary(&catalog, &mut summary);
+            summary
+        };
+
+        let lone_resize = json!({
+            "type": "job_request",
+            "data": {
+                "target_size": {"max_width": 10, "max_height": 5},
+                "stages": []
+            }
+        });
+        let lone = read_summary(lone_resize, "Resized to 10 × 5 px; no model ran.");
+        assert_eq!(lone.model_id, "");
+        assert_eq!(lone.model_label, "Resized");
+        assert!(lone.stages.is_empty());
+        assert_eq!(lone.ui.as_ref().map(|ui| ui.quality.as_str()), Some(""));
+
+        let batch_resize = json!({
+            "type": "job_request",
+            "data": {
+                "model_path": "/models/span.safetensors",
+                "target_size": {"max_width": 10, "max_height": 5},
+                "stages": [{"kind": "upscale", "model_id": "localsr_quick_x4_v1", "model_path": "/models/span.safetensors"}]
+            }
+        });
+        let mixed = read_summary(batch_resize, "Resized to 10 × 5 px; no model ran.");
+        assert_eq!(mixed.model_id, "");
+        assert_eq!(mixed.model_label, "Resized");
+        assert!(mixed.stages.is_empty());
+        assert_eq!(mixed.ui.as_ref().map(|ui| ui.quality.as_str()), Some(""));
     }
 }

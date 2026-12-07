@@ -2266,6 +2266,23 @@ fn apply_job_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppRe
             // engine was starting, before its pid and pipe existed.
             apply_low_priority(state, effective_low_priority(state));
             send(state, &json!({"type": "capabilities_request", "data": {}}))?;
+            let pair = lock(&state.runtime)?.comparison_pair.clone();
+            for (slot_name, slot) in [("showing", &pair.showing), ("against", &pair.against)] {
+                if !slot.target_id.is_empty()
+                    && slot.target_id != "original"
+                    && slot.preview_data_url.is_empty()
+                    && !slot.output_path.is_empty()
+                {
+                    send(
+                        state,
+                        &json!({"type": "preview_request", "data": {
+                            "image_path": slot.output_path, "max_dimension": RESULT_PREVIEW_MAX_DIMENSION,
+                            "comparison": true, "slot": slot_name, "generation": pair.generation,
+                            "target_id": slot.target_id
+                        }}),
+                    )?;
+                }
+            }
             let pending = lock(&state.database)?.pending_probe_paths()?;
             for path in pending {
                 send(state, &media_probe_request(state, &path))?;
@@ -2615,7 +2632,9 @@ fn apply_job_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppRe
             let editing = string(data, "unit") == "steps";
             let main_model = matches!(runtime.main_model.as_str(), "" | "running");
             if !editing && main_model && data.get("completed_tiles").is_some() {
-                runtime.tiles_completed = integer(data, "completed_tiles");
+                runtime.tiles_completed = runtime
+                    .tiles_completed
+                    .max(integer(data, "completed_tiles"));
                 runtime.tiles_total = integer(data, "total_tiles");
             }
             // In a job of several stages the title keeps which one runs (two fixes can
@@ -2661,7 +2680,21 @@ fn apply_job_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppRe
         }
         // Tile JPEGs are coordinates plus pixels, not complete images. The
         // webview composites them into its bounded live canvas.
-        "tile_update" => {}
+        "tile_update" => {
+            let mut runtime = lock(&state.runtime)?;
+            if runtime.active_job_id == string(data, "job_id")
+                && string(data, "phase") == "completed"
+                && matches!(runtime.main_model.as_str(), "" | "running")
+                && data.get("completed_tiles").is_some()
+            {
+                runtime.tiles_completed = runtime
+                    .tiles_completed
+                    .max(integer(data, "completed_tiles"));
+                if data.get("total_tiles").is_some() {
+                    runtime.tiles_total = integer(data, "total_tiles");
+                }
+            }
+        }
         "video_memory" => {
             let mut runtime = lock(&state.runtime)?;
             if runtime.active_job_id == string(data, "job_id") {

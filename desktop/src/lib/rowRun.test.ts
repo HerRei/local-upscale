@@ -248,6 +248,24 @@ describe('queueRowStates', () => {
     expect(states.get('five')?.worked).toBe(true);
     expect(states.get('missing')).toBeUndefined();
   });
+
+  it('records a cancelled latest job on its row until a newer job runs', () => {
+    const jobs = [
+      job('stop', 'stopped', {
+        status: 'cancelled',
+        error: 'Cancelled by the user.',
+        created_at: 2_000,
+      }),
+      job('prev', 'stopped', { status: 'completed', created_at: 1_000 }),
+      job('redo', 'redone', { status: 'completed', created_at: 3_000 }),
+      job('old-stop', 'redone', { status: 'cancelled', created_at: 2_000 }),
+    ];
+    const states = queueRowStates(jobs, '', []);
+    expect((states.get('stopped') as { cancelled?: JobRecord })?.cancelled?.error).toBe(
+      'Cancelled by the user.',
+    );
+    expect((states.get('redone') as { cancelled?: JobRecord })?.cancelled).toBeUndefined();
+  });
 });
 
 describe('followAllowed', () => {

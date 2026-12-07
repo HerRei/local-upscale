@@ -459,3 +459,23 @@ describe('a sequence result', () => {
     expect(requestThumbnail).toHaveBeenCalledWith(clip);
   });
 });
+
+it('labels a resize-only output Resized and omits Quick when no model ran', () => {
+  mount([
+    result('resize-1', {
+      model_id: '',
+      model_label: 'Resized',
+      scale: 0,
+      stages: [],
+      notes: 'Resized to 10 × 5 px; no model ran.',
+      elapsed_seconds: 0.1,
+      ui: { quality: 'quick', content: 'photo', recipe_name: '', fixes: [] },
+    }),
+  ]);
+  const list = screen.getByRole('group', { name: 'Outputs' });
+  const rows = [...list.querySelectorAll<HTMLElement>('.media-copy')];
+  expect(rows.map((row) => [...row.children].map((part) => part.textContent))).toEqual([
+    ['Original', '1600 × 1067'],
+    ['Resized', '0 s'],
+  ]);
+});

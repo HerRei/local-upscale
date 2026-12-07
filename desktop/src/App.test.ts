@@ -4845,7 +4845,7 @@ describe('LocalSR desktop interface', () => {
       await waitFor(() => expect(strong()).toBe('Stopping…'));
       const detail = document.querySelector('.status-detail')!.textContent;
       expect(detail).toContain('Stopping 2 photos');
-      expect(detail).toContain('up to 8 s');
+      expect(detail).not.toContain('up to 8 s');
       expect(document.querySelector('.status-bar')!.textContent).not.toMatch(/ETA|≈|40%/);
       expect(screen.queryByRole('button', { name: 'Cancel queue' })).toBeNull();
       expect(screen.getByRole('button', { name: 'Stopping…' }).matches(':disabled')).toBe(true);
@@ -4866,13 +4866,14 @@ describe('LocalSR desktop interface', () => {
       await mountNow(current);
       await waitFor(() => expect(strong()).toBe('Stopping…'));
       expect(document.querySelector('.status-detail')!.textContent).toContain(
-        'Waiting for the engine to stop (up to 8 s).',
+        'Waiting for the engine to stop.',
       );
       expect(screen.getByRole('button', { name: 'Stopping…' }).matches(':disabled')).toBe(true);
     });
 
     it('returns to idle with one Stopped line and the idle buttons', async () => {
       const current = stopping();
+      current.media = current.media.map((item) => ({ ...item, selected: item.id === 'b' }));
       api.bootstrap.mockResolvedValue(structuredClone(current));
       api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
       render(App);
@@ -11670,6 +11671,123 @@ describe('Stopping a running photo', () => {
       expect(document.querySelector('.status-detail')!.textContent).toBe(
         'Stopped. 0 of 1 finished, 1 kept unfinished.',
       ),
+    );
+  });
+
+  it('updates the open stop dialog live from tile_update and progress and omits the 8 s kill promise while saving kept tiles', async () => {
+    const current = runningPhotoSnapshot();
+    api.bootstrap.mockResolvedValue(structuredClone(current));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    render(App);
+    const user = userEvent.setup();
+    await waitFor(() => expect(api.listenForWorker).toHaveBeenCalled());
+    await reportTiles(26, 96);
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Stop photo.png?' });
+    expect(dialog.textContent).toContain('26 of 96 tiles are finished.');
+
+    const emitWorker = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
+    // Fast edge tiles emit tile_update even when progress is sampled away within 100 ms.
+    emitWorker({
+      type: 'tile_update',
+      data: {
+        job_id: 'img-1',
+        phase: 'completed',
+        completed_tiles: 28,
+        total_tiles: 96,
+        output_x: 0,
+        output_y: 0,
+        output_width: 64,
+        output_height: 256,
+        image_width: 2560,
+        image_height: 1920,
+      },
+    });
+    await waitFor(() => expect(dialog.textContent).toContain('28 of 96 tiles are finished.'));
+    // A sampled progress pulse older than the tile must not move the count backwards.
+    await reportTiles(27, 96);
+    expect(dialog.textContent).toContain('28 of 96 tiles are finished.');
+
+    emitWorker({
+      type: 'progress',
+      data: { job_id: 'img-1', percentage: 30, completed_tiles: 29, total_tiles: 96 },
+    });
+    await waitFor(() => expect(dialog.textContent).toContain('29 of 96 tiles are finished.'));
+
+    api.cancelJobs.mockImplementation(async () => {
+      current.jobs[0].status = 'cancelling';
+      current.runtime.status_title = 'Cancelling';
+      current.runtime.status_detail = 'Finishing the current step and saving the finished part…';
+    });
+    await user.click(within(dialog).getByRole('button', { name: 'Keep finished part' }));
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toBe('Stopping…'),
+    );
+    const stoppingText = document.querySelector('.status-detail')?.textContent ?? '';
+    expect(stoppingText).toContain('saving the finished part');
+    expect(stoppingText).not.toContain('up to 8 s');
+
+    current.runtime.active_job_id = '';
+    current.jobs[0] = {
+      ...current.jobs[0],
+      status: 'completed',
+      output_path: '/out/photo_partial.png',
+    };
+    emitWorker({
+      type: 'job_completed',
+      data: {
+        job_id: 'img-1',
+        output_path: '/out/photo_partial.png',
+        partial: true,
+        finished_tiles: Array.from({ length: 31 }, (_, index) => [index * 256, 0, 256, 256]),
+        total_tiles: 96,
+      },
+    });
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toBe(
+        'Stopped, kept 31 of 96 tiles',
+      ),
+    );
+  });
+
+  it('tells why nothing can be kept in the status bar when a multi-step photo is cancelled during step 1 with Ask', async () => {
+    const current = runningPhotoSnapshot();
+    current.settings.stopped_job_result = 'ask';
+    api.bootstrap.mockResolvedValue(structuredClone(current));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    render(App);
+    const user = userEvent.setup();
+    await waitFor(() => expect(api.listenForWorker).toHaveBeenCalled());
+    await startStage(0, 'jpeg', false);
+    await reportTiles(3, 4);
+
+    api.cancelJobs.mockImplementation(async () => {
+      current.jobs[0].status = 'cancelling';
+      current.runtime.status_title = 'Cancelling';
+    });
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await waitFor(() => expect(api.cancelJobs).toHaveBeenCalledWith(false));
+    await waitFor(() =>
+      expect(document.querySelector('.status-detail')?.textContent).toContain(
+        'Nothing can be kept before the main model starts.',
+      ),
+    );
+
+    current.runtime.active_job_id = '';
+    current.runtime.status_title = 'Cancelled';
+    current.runtime.status_detail = 'Temporary output was cleaned up.';
+    current.jobs = [{ ...current.jobs[0], status: 'cancelled', progress: 0 }];
+    (api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void)({
+      type: 'job_cancelled',
+      data: { job_id: 'img-1' },
+    });
+    (api.listenForStateChange.mock.calls[0][0] as () => void)();
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toBe('Cancelled'),
+    );
+    expect(document.querySelector('.status-detail')?.textContent).toContain(
+      'Nothing can be kept before the main model starts.',
     );
   });
 });
@@ -21297,5 +21415,430 @@ describe('ui3 fixes', () => {
       'Cannot remove while it is running. Cancel the run instead.',
     );
     expect(api.removeMedia).not.toHaveBeenCalled();
+  });
+});
+
+describe('Status line and row state after stops and damaged batches', () => {
+  it('ties Cancelled and Stopped notes to the stopped file and clears Stopped after Clear', async () => {
+    const state = readySnapshot([image('first', true), image('fresh', false)]);
+    state.settings.task = 'upscale';
+    state.settings.batch_mode = false;
+    state.runtime.active_job_id = 'job-1';
+    state.runtime.status_title = 'Cancelling';
+    state.jobs = [
+      {
+        id: 'job-1',
+        media_id: 'first',
+        media_name: 'first.png',
+        media_kind: 'image',
+        status: 'cancelling',
+        progress: 20,
+        output_path: '',
+        error: '',
+        created_at: 100,
+      },
+    ];
+    api.bootstrap.mockResolvedValue(structuredClone(state));
+    api.selectMedia.mockImplementation(async (id: string) => {
+      state.media = state.media.map((item) => ({ ...item, selected: item.id === id }));
+    });
+    api.clearMedia.mockImplementation(async () => {
+      state.media = [];
+      state.jobs = [];
+      state.runtime.status_title = 'Ready';
+      state.runtime.status_detail = 'The isolated inference engine is ready.';
+      state.runtime.last_output_path = '';
+    });
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+    render(App);
+    const user = userEvent.setup();
+    const strong = () => document.querySelector('.status-copy strong')?.textContent ?? '';
+    const detail = () => document.querySelector('.status-detail')?.textContent ?? '';
+
+    await waitFor(() => expect(strong()).toBe('Stopping…'));
+    state.runtime.active_job_id = '';
+    state.runtime.status_title = 'Cancelled';
+    state.runtime.status_detail = 'Temporary output was cleaned up.';
+    state.jobs = [
+      { ...state.jobs[0], status: 'cancelled', progress: 0, error: 'Cancelled by the user.' },
+    ];
+    (api.listenForStateChange.mock.calls[0][0] as () => void)();
+
+    await waitFor(() => expect(strong()).toBe('Cancelled'));
+    expect(detail()).toBe('Stopped. 0 of 1 finished.');
+
+    // Selecting a photo that never ran must not inherit Cancelled or Stopped.
+    await user.click(screen.getAllByRole('button', { name: /fresh\.png/i })[0]);
+    await waitFor(() =>
+      expect(document.querySelector('.preview-header')?.textContent).toContain('fresh.png'),
+    );
+    expect(strong()).toBe('Ready');
+    expect(detail()).toContain('640 × 480 →');
+    expect(detail()).not.toContain('Stopped.');
+    const firstRow = document.querySelectorAll('.media-pane .media-row')[0];
+    expect(firstRow?.querySelector('.queue-state')?.textContent).toBe('Cancelled');
+
+    // Returning to the cancelled photo shows its Cancelled status again.
+    await user.click(screen.getAllByRole('button', { name: /first\.png/i })[0]);
+    await waitFor(() =>
+      expect(document.querySelector('.preview-header')?.textContent).toContain('first.png'),
+    );
+    expect(strong()).toBe('Cancelled');
+    expect(detail()).toBe('Stopped. 0 of 1 finished.');
+
+    // Now stop a run keeping the unfinished part, then Clear + open a new folder.
+    const emitWorker = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
+    state.runtime.active_job_id = 'job-2';
+    state.runtime.status_title = 'Cancelling';
+    state.jobs = [
+      {
+        id: 'job-2',
+        media_id: 'first',
+        media_name: 'first.png',
+        media_kind: 'image',
+        status: 'cancelling',
+        progress: 30,
+        output_path: '',
+        error: '',
+        created_at: 200,
+      },
+    ];
+    (api.listenForStateChange.mock.calls[0][0] as () => void)();
+    await waitFor(() => expect(strong()).toBe('Stopping…'));
+
+    state.runtime.active_job_id = '';
+    state.runtime.status_title = 'Stopped, kept 12 of 40 tiles';
+    state.runtime.last_output_path = '/out/first_partial.png';
+    state.jobs = [
+      {
+        ...state.jobs[0],
+        status: 'completed',
+        progress: 100,
+        output_path: '/out/first_partial.png',
+      },
+    ];
+    emitWorker({
+      type: 'job_completed',
+      data: {
+        job_id: 'job-2',
+        media_id: 'first',
+        output_path: '/out/first_partial.png',
+        partial: true,
+        finished_tiles: Array.from({ length: 12 }, (_, i) => [i * 256, 0, 256, 256]),
+        total_tiles: 40,
+      },
+    });
+    await waitFor(() => expect(detail()).toBe('Stopped. 0 of 1 finished, 1 kept unfinished.'));
+
+    const mediaPane = document.querySelector('aside.media-pane') as HTMLElement;
+    await user.click(within(mediaPane).getByRole('button', { name: 'Clear' }));
+    const confirm = await screen.findByRole('dialog');
+    await user.click(within(confirm).getByRole('button', { name: 'Clear' }));
+    await waitFor(() => expect(api.clearMedia).toHaveBeenCalledTimes(1));
+
+    state.media = [image('folder-photo', true)];
+    (api.listenForStateChange.mock.calls[0][0] as () => void)();
+    await waitFor(() =>
+      expect(document.querySelector('.preview-header')?.textContent).toContain('folder-photo.png'),
+    );
+    expect(strong()).toBe('Ready');
+    expect(detail()).toContain('640 × 480 →');
+    expect(detail()).not.toContain('Stopped.');
+  });
+
+  it('hides Reveal, Open and Use as input after Cancel or Discard even when an earlier output exists', async () => {
+    const state = readySnapshot([image('photo', true)]);
+    let generation = 0;
+    state.runtime.comparison_pair = {
+      media_id: '',
+      generation: 0,
+      showing: { target_id: '', preview_data_url: '' },
+      against: { target_id: '', preview_data_url: '' },
+    };
+    api.requestImageComparison.mockImplementation(async (mediaId, pair) => {
+      if (!pair) return;
+      generation += 1;
+      const slot = (target: string) =>
+        target === 'original'
+          ? { target_id: target, preview_data_url: '', width: 640, height: 480 }
+          : {
+              target_id: target,
+              preview_data_url: `data:image/jpeg;base64,${target}`,
+              width: 2560,
+              height: 1920,
+              preview_width: 2048,
+              preview_height: 1536,
+            };
+      state.runtime.comparison_pair = {
+        media_id: mediaId,
+        generation,
+        showing: slot(pair.showing),
+        against: slot(pair.against),
+      };
+    });
+    state.settings.task = 'upscale';
+    state.jobs = [
+      {
+        id: 'job-1',
+        media_id: 'photo',
+        media_name: 'photo.png',
+        media_kind: 'image',
+        status: 'completed',
+        progress: 100,
+        output_path: '/out/job-1.png',
+        error: '',
+        created_at: 1,
+      },
+    ];
+    const savedRow = row('job-1', { output_path: '/out/job-1.png', output_name: 'job-1.png' });
+    const mediaHistory = historyOf('photo', [savedRow]);
+    api.listMediaResults.mockResolvedValue(mediaHistory);
+    api.listAllMediaResults.mockResolvedValue([mediaHistory]);
+    api.bootstrap.mockResolvedValue(structuredClone(state));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+    render(App);
+    const user = userEvent.setup();
+
+    expect(await screen.findByRole('button', { name: 'Reveal' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Open' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Use as input' })).toBeTruthy();
+    await waitFor(() => expect(api.listenForStateChange).toHaveBeenCalled());
+
+    // Start a second run on the same photo and cancel/discard it: nothing was saved for this run.
+    const emitWorker = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
+    state.runtime.active_job_id = 'job-2';
+    state.runtime.status_title = 'Cancelling';
+    state.jobs = [
+      {
+        id: 'job-2',
+        media_id: 'photo',
+        media_name: 'photo.png',
+        media_kind: 'image',
+        status: 'cancelling',
+        progress: 15,
+        output_path: '',
+        error: '',
+        created_at: 500,
+      },
+      ...state.jobs,
+    ];
+    (api.listenForStateChange.mock.calls[0][0] as () => void)();
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toBe('Stopping…'),
+    );
+    expect(screen.queryByRole('button', { name: 'Reveal' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Open' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Use as input' })).toBeNull();
+
+    state.runtime.active_job_id = '';
+    state.runtime.status_title = 'Cancelled';
+    state.runtime.status_detail = 'Temporary output was cleaned up.';
+    state.jobs = [
+      { ...state.jobs[0], status: 'cancelled', progress: 0, error: 'Cancelled by the user.' },
+      state.jobs[1],
+    ];
+    emitWorker({ type: 'job_cancelled', data: { job_id: 'job-2' } });
+    (api.listenForStateChange.mock.calls[0][0] as () => void)();
+
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toBe('Cancelled'),
+    );
+    expect(screen.queryByRole('button', { name: 'Reveal' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Open' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Use as input' })).toBeNull();
+
+    // Explicitly choosing the earlier saved output in Outputs shows it as Complete with its actions.
+    await user.click(screen.getByRole('tab', { name: /Outputs/ }));
+    await user.click(await screen.findByRole('button', { name: 'Show job-1, photo.png' }));
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toBe('Complete'),
+    );
+    expect(screen.getByRole('button', { name: 'Reveal' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Open' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Use as input' })).toBeTruthy();
+  });
+
+  it('shows the damaged file reason in the status bar instead of 0 × 0 → 0 × 0 before and after a batch', async () => {
+    const reason = 'damaged.jpg is damaged or is not a picture format LocalSR can read.';
+    const damaged: MediaItem = {
+      ...image('damaged', true),
+      name: 'damaged.jpg',
+      width: 0,
+      height: 0,
+      preview_data_url: '',
+      probe_status: 'failed',
+      error: reason,
+    };
+    const state = readySnapshot([damaged, image('good', false)]);
+    state.settings.task = 'upscale';
+    state.settings.batch_mode = true;
+    api.bootstrap.mockResolvedValue(structuredClone(state));
+    api.selectMedia.mockImplementation(async (id: string) => {
+      state.media = state.media.map((item) => ({ ...item, selected: item.id === id }));
+    });
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+    render(App);
+
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toBe('Ready'),
+    );
+    expect(document.querySelector('.status-detail')?.textContent).toBe(reason);
+    expect(document.querySelector('.status-detail')?.textContent).not.toContain('0 × 0');
+
+    // After the batch finishes on the readable file, selecting the damaged row still shows its reason.
+    state.jobs = [
+      {
+        id: 'job-good',
+        media_id: 'good',
+        media_name: 'good.png',
+        media_kind: 'image',
+        status: 'completed',
+        progress: 100,
+        output_path: '/out/good.png',
+        error: '',
+        created_at: 50,
+      },
+    ];
+    state.runtime.status_title = 'Complete';
+    state.runtime.status_detail = 'The output was written successfully.';
+    state.runtime.last_output_path = '/out/good.png';
+    (api.listenForStateChange.mock.calls[0][0] as () => void)();
+
+    await waitFor(() => {
+      expect(document.querySelector('.status-copy strong')?.textContent).toBe('Ready');
+      expect(document.querySelector('.status-detail')?.textContent).toBe(reason);
+    });
+  });
+
+  it('recovers from a transient pair request failure after cancelling one photo in a batch instead of keeping Loading forever', async () => {
+    const four = { ...image('four_children', true), name: 'four_children.jpg' };
+    const grey = { ...image('grey', false), name: 'grey.jpg' };
+    const state = readySnapshot([four, grey]);
+    state.settings.task = 'upscale';
+    state.runtime.comparison_pair = {
+      media_id: '',
+      generation: 3,
+      showing: { target_id: '', preview_data_url: '' },
+      against: { target_id: '', preview_data_url: '' },
+    };
+    state.runtime.active_job_id = 'job-four-new';
+    state.jobs = [
+      {
+        id: 'job-grey',
+        media_id: 'grey',
+        media_name: 'grey.jpg',
+        media_kind: 'image',
+        status: 'queued',
+        progress: 0,
+        output_path: '',
+        error: '',
+        created_at: 20,
+      },
+      {
+        id: 'job-four-new',
+        media_id: 'four_children',
+        media_name: 'four_children.jpg',
+        media_kind: 'image',
+        status: 'running',
+        progress: 10,
+        output_path: '',
+        error: '',
+        created_at: 19,
+      },
+      {
+        id: 'job-four-prev',
+        media_id: 'four_children',
+        media_name: 'four_children.jpg',
+        media_kind: 'image',
+        status: 'completed',
+        progress: 100,
+        output_path: '/out/four_prev.png',
+        error: '',
+        created_at: 1,
+      },
+    ];
+    let generation = 3;
+    let transientFailure = true;
+    api.requestImageComparison.mockImplementation(async (mediaId, pair) => {
+      if (!pair) return;
+      if (transientFailure) {
+        transientFailure = false;
+        throw new Error('the inference engine is restarting');
+      }
+      generation += 1;
+      state.runtime.comparison_pair = {
+        media_id: mediaId,
+        generation,
+        showing: {
+          target_id: pair.showing,
+          preview_data_url: `data:image/jpeg;base64,${pair.showing}`,
+          width: 2560,
+          height: 1920,
+          preview_width: 2048,
+          preview_height: 1536,
+        },
+        against: { target_id: 'original', preview_data_url: '', width: 640, height: 480 },
+      };
+    });
+    api.listMediaResults.mockImplementation(async (mediaId: string) =>
+      mediaId === 'four_children'
+        ? historyOf('four_children', [row('job-four-prev', { model_label: 'SPAN ×4' })])
+        : historyOf(
+            'grey',
+            state.jobs.some((j) => j.id === 'job-grey' && j.status === 'completed')
+              ? [row('job-grey', { model_label: 'SPAN ×4' })]
+              : [],
+          ),
+    );
+    api.selectMedia.mockImplementation(async (id: string) => {
+      state.media = state.media.map((item) => ({ ...item, selected: item.id === id }));
+    });
+    api.bootstrap.mockResolvedValue(structuredClone(state));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+    render(App);
+    const user = userEvent.setup();
+    await waitFor(() => expect(api.listenForStateChange).toHaveBeenCalled());
+
+    // Cancel four_children during step 1; the first pair request hits a restarting engine.
+    state.runtime.active_job_id = 'job-grey';
+    state.jobs = state.jobs.map((job) =>
+      job.id === 'job-four-new'
+        ? { ...job, status: 'cancelled', progress: 0 }
+        : job.id === 'job-grey'
+          ? { ...job, status: 'running', progress: 25 }
+          : job,
+    );
+    (api.listenForStateChange.mock.calls[0][0] as () => void)();
+    await waitFor(() => expect(api.requestImageComparison).toHaveBeenCalledTimes(1));
+    // Must not get stuck showing "Loading SPAN ×4…" / "Creating preview" on error.
+    await waitFor(() => {
+      expect(screen.queryByText(/Loading SPAN/)).toBeNull();
+      expect(screen.queryByText('Creating preview')).toBeNull();
+    });
+
+    // Now the batch finishes on grey.jpg and state refreshes with a ready engine: both load cleanly.
+    state.runtime.active_job_id = '';
+    state.runtime.status_title = 'Complete';
+    state.runtime.last_output_path = '/out/grey.png';
+    state.jobs = state.jobs.map((job) =>
+      job.id === 'job-grey'
+        ? { ...job, status: 'completed', progress: 100, output_path: '/out/grey.png' }
+        : job,
+    );
+    (api.listenForStateChange.mock.calls[0][0] as () => void)();
+
+    await waitFor(() =>
+      expect(document.querySelector('.result-image')?.getAttribute('src')).toContain(
+        'job-four-prev',
+      ),
+    );
+    expect(screen.queryByText(/Loading SPAN/)).toBeNull();
+
+    await user.click(screen.getAllByRole('button', { name: /grey\.jpg/i })[0]);
+    await waitFor(() =>
+      expect(document.querySelector('.result-image')?.getAttribute('src')).toContain('job-grey'),
+    );
+    expect(screen.queryByText(/Loading SPAN/)).toBeNull();
+    expect(screen.queryByText('Creating preview')).toBeNull();
   });
 });

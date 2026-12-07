@@ -330,4 +330,15 @@ describe('row styles', () => {
     expect(state?.classList.contains('failed')).toBe(false);
     expect(state?.getAttribute('title')).toBe('LocalSR closed before this job finished.');
   });
+
+  it('shows Cancelled on a row whose latest job was cancelled', () => {
+    const { container } = render(
+      MediaQueue,
+      props([job(1, { status: 'cancelled', error: 'Cancelled by the user.' })], 1),
+    );
+    const state = row(container, 1).querySelector('.queue-state');
+    expect(state?.textContent).toBe('Cancelled');
+    expect(state?.classList.contains('failed')).toBe(false);
+    expect(state?.getAttribute('title')).toBe('Cancelled by the user.');
+  });
 });
