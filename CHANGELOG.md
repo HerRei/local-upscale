@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.7.0-beta] - Unreleased
+## [0.7.0-beta] - 2026-12-07
 
 - **Licence: GNU AGPL v3 for the desktop app.** From 0.7.0 on, LocalSR's own code is under the
   GNU Affero General Public License, version 3 only (`LICENSE`), with the section 7 terms in
@@ -413,10 +413,12 @@
   output at a glance. Once the same kind of job has run twice, the panel shows about how long
   Start will take. The new blue accent follows your Mac’s accent colour, and the colour-blind
   palette is easier to distinguish.
-- **Suggestions (Labs).** Turn on **Suggestions** under **Settings > Labs** to add **Check this
-  photo** (**Found** and **Suggested** under Content): LocalSR checks up to nine 224 px crops of
-  a photo for noise and JPEG damage and suggests at most one fix (**Use** applies it, **Undo**
-  reverts it; currently rule-based, with a catalog slot ready for a check model).
+- **Suggestions (Labs).** With **Suggestions** turned on under **Settings > Labs**, **Suggest** at
+  the top of the Enhance panel inspects a photo or video (content, scale, faces, noise,
+  compression, blur, low light, and for video the scan type and shake) and suggests a full
+  recipe. **Preview** shows As set and Suggested side by side, and nothing changes until you
+  press **Use**. Photos are checked with LocalSR Photo Check v2 (`localsr_diagnosis_v2`, 7.0 MB,
+  PolyForm Shield 1.0.0).
 - **Downloads show in one place, with size and time left.** Model downloads live in the
   status bar (and the library’s tray) with how much has arrived and how long is left,
   without repeating percentages across the panel. Interrupted downloads stay in the
