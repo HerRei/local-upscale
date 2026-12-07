@@ -764,10 +764,12 @@ test.describe('contrast and targets', () => {
 
 test.describe('preview controls and playback banner (spec B & D)', () => {
   test('square controls have 2 px radius and no drop shadow', async ({ page }) => {
-    await openApp(page, grainy);
+    // A slow square keeps its loading pill on screen while the styles are read.
+    await openApp(page, { ...grainy, patch: { delayMs: 60_000 } });
     await showPane(page, 'preview');
     await page.locator('.status-bar .foot-preview-btn').click();
     await expect(page.locator('.patch-handle-bar')).toBeVisible();
+    await expect(page.locator('.patch-status-pill').first()).toBeVisible();
     for (const selector of ['.patch-handle-bar', '.patch-status-pill', '.patch-toggle-btn']) {
       const style = await page
         .locator(selector)
