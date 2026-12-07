@@ -3,7 +3,8 @@
 ## [0.7.1-beta] - Unreleased
 
 - **Smaller updates, for the first time.** 0.7.1 is the first release that an updater with chunk
-  support (0.7.0) updates to, so engines and the Mac app now download only changed chunks.
+  support (0.7.0) updates to, so engines and the Mac app now download only changed chunks; the
+  Windows and Linux app packages stay whole.
   `scripts/upgrade_check.py` proves it before a release: v0.7.0-beta joins `OLDER_RELEASES`, and a
   delta probe seeds the older release's own installed engine (and Mac app), runs its updater over
   a local HTTP range server, counts the bytes and fails if the full archive is fetched again or the
@@ -20,8 +21,8 @@
   buffer cache could grow to about 95 % of RAM. The decoder now evaluates layer by layer and clears
   the cache per frame, the caches are released before decoding, and the MLX cache is capped at
   2 GiB per tile. Output is bit-identical.
-- **Image editing on 4 and 6 GB cards (#219).** The GPU sizes start at 4 GB: FLUX.2 klein 4B Q4_0
-  and FLUX.3 Image Klein Q4_K_M need 4 GB, FLUX.2 klein 4B Q8_0 needs 6 GB. Below 8 GB the text
+- **Image editing on 4 and 6 GB cards (#219).** The GPU sizes start at 4 GB: FLUX.2 klein 4B Q4_0,
+  FLUX.3 Image Klein Q4_K_M and Mage-Flow-Edit-Turbo Q6_K need 4 GB, FLUX.2 klein 4B Q8_0 needs 6 GB. Below 8 GB the text
   encoder and VAE run on the CPU with offload. The new setting `edit_allow_over_minimum` (Advanced
   settings, off by default) plans a model above the card's minimum with everything possible on the
   CPU and the smallest edit size.
