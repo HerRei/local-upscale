@@ -282,7 +282,10 @@ key cannot reach a release.
 
 Older releases must be able to update to this one, with their own code
 (`upgrade_check.py`, see [Older releases](#older-releases)): in the Windows CUDA
-and Linux CPU jobs and in `release_macos_beta.sh`.
+and Linux CPU jobs and in `release_macos_beta.sh`. The Windows CPU and DirectML jobs
+instead install the published 0.6.4 and 0.7.0 installers for one user, update them to
+this release as the in-app updater does and uninstall them
+(`smoke_tauri_installer.py --update-from`): exit 0, and only the user's own files left.
 
 `scripts/check_desktop_architecture.py` fails when either workflow loses one of
 these gates, its update identity or its engine package, starts on anything but a
@@ -317,6 +320,14 @@ So:
   0.5.2 did.
 - After publishing, add the new tag to `OLDER_RELEASES`. If a release changes the update
   functions the probe calls, give that release its own probe rather than dropping it.
+- An update writes the new engine over the old one and leaves the files only the old
+  engine had; 0.7.0's per-user uninstall of a copy updated from 0.6.4 stopped with exit 2
+  on them. `packaging/windows/previous-engine-files.txt` lists every file an earlier
+  Windows release placed in the engine folder, and the build writes the ones its own
+  engine does not ship into the uninstaller, which removes them without following links
+  and never removes a file the list does not name. After publishing, add the release's
+  engine file lists (`scripts/previous_engine_files.py add`, see its docstring) and its
+  tag to the Windows "Update from older releases" step.
 - A change to the feed, the release statement, the engine manifest or the engine folder
   layout is reviewed for what every installed release will do with it.
 

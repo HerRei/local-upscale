@@ -187,6 +187,15 @@ def test_release_workflows_keep_the_update_identity_and_updater_files(name: str)
     assert any("installed update identity" in violation for violation in violations)
 
 
+def test_the_windows_workflow_uninstalls_copies_updated_from_older_releases() -> None:
+    name = "windows-installers.yml"
+    workflow = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+    gates = architecture.RELEASE_PACKAGE_WORKFLOWS[name]
+    stripped = workflow.replace("--update-from", "--from")
+    violations = architecture.release_package_violations(name, stripped, gates)
+    assert any("uninstall after an update from older releases" in v for v in violations)
+
+
 def test_the_linux_workflow_keeps_the_debian_package_gates() -> None:
     name = "linux-appimages.yml"
     workflow = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")

@@ -245,13 +245,42 @@ jobs:
       # of older releases, built from their tags, must accept this release's engine package,
       # and this host must record and start the engine they install. CUDA has no bundled
       # engine to fall back on, so it is the edition where that matters most.
+      # The 0.7.0 uninstall: an update writes the new engine over the old one and leaves the
+      # files only the old engine had, and the per-user uninstall of an updated CPU or
+      # DirectML copy stopped with exit 2. Those editions install the published installers of
+      # older releases for one user, update them to this one as the in-app updater does, and
+      # uninstall: exit 0, and only the user's own files are left. Add each new release here.
+      # (CUDA's installers need their engine parts of several GB beside them, and its
+      # uninstaller removes the whole engine folder.)
       - name: Update from older releases with their own update code
-        if: matrix.backend == 'CUDA'
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          python scripts/upgrade_check.py --target "${{ matrix.id }}" --payload "$env:LSR\out" `
-            --work "$env:LSR\upgrade-check" --cargo-target "$env:LSR\cargo-old"
-          if ($LASTEXITCODE -ne 0) { throw "An older release cannot update to this one" }
+          if ("${{ matrix.backend }}" -eq "CUDA") {
+            python scripts/upgrade_check.py --target "${{ matrix.id }}" --payload "$env:LSR\out" `
+              --work "$env:LSR\upgrade-check" --cargo-target "$env:LSR\cargo-old"
+            if ($LASTEXITCODE -ne 0) { throw "An older release cannot update to this one" }
+          } else {
+            $version = python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])"
+            $artifact = Join-Path "$env:LSR\out" "LocalSR-v$version-${{ matrix.suffix }}"
+            $older = "$env:LSR\older-installers"
+            New-Item -ItemType Directory -Force -Path $older | Out-Null
+            $installers = @{}
+            foreach ($tag in @("v0.6.4-beta", "v0.7.0-beta")) {
+              $name = "LocalSR-$tag-${{ matrix.suffix }}"
+              gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern $name --dir $older --clobber
+              if ($LASTEXITCODE -ne 0) { throw "Could not download $name" }
+              $installers[$tag] = Join-Path $older $name
+            }
+            # A copy that skipped 0.7.0, and one updated through it (its known issue).
+            python scripts/smoke_tauri_installer.py --artifact-glob $artifact --timeout 1800 `
+              --update-from $installers["v0.6.4-beta"]
+            if ($LASTEXITCODE -ne 0) { throw "A copy updated from 0.6.4 does not uninstall cleanly" }
+            python scripts/smoke_tauri_installer.py --artifact-glob $artifact --timeout 1800 `
+              --update-from $installers["v0.6.4-beta"] --update-from $installers["v0.7.0-beta"]
+            if ($LASTEXITCODE -ne 0) { throw "A copy updated from 0.6.4 through 0.7.0 does not uninstall cleanly" }
+          }
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         if: failure()

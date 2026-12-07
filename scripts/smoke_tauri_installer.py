@@ -476,6 +476,97 @@ def smoke_windows(artifact: Path, report: Path, env: dict[str, str], timeout: fl
             )
 
 
+def _files_and_folders(root: Path) -> tuple[set[Path], set[Path]]:
+    files: set[Path] = set()
+    folders: set[Path] = set()
+    for path in root.rglob("*"):
+        relative = path.relative_to(root)
+        (folders if path.is_dir() and not path.is_symlink() else files).add(relative)
+    return files, folders
+
+
+def _registered_install_location() -> str | None:
+    """Where the per-user uninstall entry says LocalSR is, or None without one."""
+    if os.name != "nt":
+        return None
+    import winreg
+
+    key_path = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\LocalSR"
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as key:
+            return str(winreg.QueryValueEx(key, "InstallLocation")[0]).strip('"')
+    except OSError:
+        return None
+
+
+def check_windows_update_then_uninstall(
+    older: list[Path], artifact: Path, env: dict[str, str], timeout: float
+) -> None:
+    """Install `older[0]` for one user, update it through the other older installers and then
+    to `artifact` as the in-app updater does, and uninstall it.
+
+    0.7.0 (Notes 071): an update writes the new engine over the old one and leaves the files
+    only the old engine had, and the per-user uninstall of such a copy stopped with exit 2 on
+    every try. It must exit 0 and leave only what the user put into the folder (an output
+    folder chosen inside the engine folder, a note beside the app) and uninstall.exe, which a
+    run in place (`_?=`) cannot delete.
+    """
+    run_user = _run_windows_normal_user if _windows_is_elevated() else run
+    with temporary_directory(prefix="localsr-update-uninstall-") as temporary:
+        install_dir = Path(temporary) / "LocalSR"
+        run_user(
+            _build_windows_cmdline([str(older[0]), "/S"], raw_tail=f"/D={install_dir}"),
+            env=env,
+            timeout=timeout,
+        )
+        users = {
+            Path("engine", "exports", "photo_x4.png"): b"the user's output",
+            Path("notes.txt"): b"the user's note",
+        }
+        for relative, content in users.items():
+            (install_dir / relative).parent.mkdir(parents=True, exist_ok=True)
+            (install_dir / relative).write_bytes(content)
+        for installer in [*older[1:], artifact]:
+            run_user(
+                _build_windows_cmdline(
+                    [str(installer), "/S", "/UPDATE", "/LOCALSR_ENGINE_MANAGED=1"],
+                    raw_tail=f"/D={install_dir}",
+                ),
+                env=env,
+                timeout=timeout,
+            )
+        uninstall = _build_windows_cmdline(
+            [str(install_dir / "uninstall.exe"), "/S"], raw_tail=f"_?={install_dir}"
+        )
+        chain = " -> ".join(path.name for path in [*older, artifact])
+        try:
+            run_user(uninstall, env=env, timeout=timeout)
+        except subprocess.CalledProcessError as error:
+            left = sorted(str(path) for path in _files_and_folders(install_dir)[0])
+            raise RuntimeError(
+                f"the uninstall after {chain} exited with {error.returncode}; left: {left[:20]}"
+            ) from error
+        changed = [
+            str(relative)
+            for relative, content in users.items()
+            if not (install_dir / relative).is_file()
+            or (install_dir / relative).read_bytes() != content
+        ]
+        if changed:
+            raise RuntimeError(f"the uninstall after {chain} removed the user's files: {changed}")
+        files, folders = _files_and_folders(install_dir)
+        extra = sorted(str(path) for path in files - {Path("uninstall.exe"), *users})
+        needed = {parent for relative in users for parent in relative.parents if parent.parts}
+        extra += sorted(f"{path}{os.sep}" for path in folders - needed)
+        if extra:
+            raise RuntimeError(f"the uninstall after {chain} left: {extra[:20]}")
+        # The installer stores the long form of the folder; compare the folders themselves.
+        location = _registered_install_location()
+        if location and Path(location).is_dir() and os.path.samefile(location, install_dir):
+            raise RuntimeError(f"the uninstall after {chain} kept its uninstall entry")
+        print(f"ok: {chain}, uninstalled; only the user's files are left", flush=True)
+
+
 def find_appimage_offset(artifact: Path) -> int | None:
     try:
         proc = subprocess.run(
@@ -769,8 +860,17 @@ def smoke(artifact: Path, report: Path, timeout: float = 240.0) -> dict[str, obj
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--artifact-glob", required=True)
-    parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("--report", type=Path)
     parser.add_argument("--timeout", type=float, default=240.0)
+    parser.add_argument(
+        "--update-from",
+        type=Path,
+        action="append",
+        metavar="OLDER_INSTALLER",
+        help="Windows, instead of the smoke test: install the first of these for one user, "
+        "update it through the others and then to the artifact as the in-app updater does, "
+        "and uninstall it (exit 0, only the user's files left)",
+    )
     parser.add_argument(
         "--backend", choices=("CPU", "CUDA", "DirectML", "Intel-XPU", "AMD-ROCm", "MPS")
     )
@@ -781,6 +881,16 @@ def main() -> int:
     )
     parser.add_argument("--commit", help="Release commit for --update-target")
     args = parser.parse_args()
+    if args.update_from:
+        check_windows_update_then_uninstall(
+            [path.resolve() for path in args.update_from],
+            resolve_artifact(args.artifact_glob).resolve(),
+            os.environ.copy(),
+            args.timeout,
+        )
+        return 0
+    if args.report is None:
+        parser.error("--report is required")
     if args.update_target and not args.commit:
         parser.error("--update-target requires --commit")
     if args.backend:

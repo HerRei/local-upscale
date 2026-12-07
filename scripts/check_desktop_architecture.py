@@ -53,7 +53,11 @@ RELEASE_PACKAGE_WORKFLOWS = {
         **UPDATE_GATES,
         **DEBIAN_PACKAGE_GATES,
     },
-    "windows-installers.yml": UPDATE_GATES,
+    "windows-installers.yml": {
+        **UPDATE_GATES,
+        # An updated copy must still uninstall, leaving only the user's files (0.7.0).
+        "uninstall after an update from older releases": "--update-from",
+    },
 }
 MACOS_RELEASE_GATES = {
     "Developer ID signing": "sign_macos_keychain.py",

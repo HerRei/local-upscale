@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import plistlib
+import shutil
 import struct
 import subprocess
 import sys
@@ -557,10 +558,109 @@ def test_deb_host_is_the_one_program_besides_the_engine_chunks_tool(tmp_path) ->
         (usr_bin / name).write_bytes(b"")
         (usr_bin / name).chmod(stat.S_IRWXU)
     (apps / "LocalSR.desktop").write_text("[Desktop Entry]\n")
-    listing = [str(usr_bin / "localsr-next"), str(usr_bin / "engine-chunks"), str(apps / "LocalSR.desktop")]
+    listing = [
+        str(usr_bin / "localsr-next"),
+        str(usr_bin / "engine-chunks"),
+        str(apps / "LocalSR.desktop"),
+    ]
     host, _files = smoke.deb_host_and_files(listing)
     assert host.name == "localsr-next"
     (usr_bin / "other").write_bytes(b"")
     (usr_bin / "other").chmod(stat.S_IRWXU)
     with pytest.raises(RuntimeError, match="one program"):
         smoke.deb_host_and_files(listing + [str(usr_bin / "other")])
+
+
+OLD_ENGINE = ("localsr-worker.exe", "_internal/onnxruntime-1.32.0.dist-info/RECORD")
+NEW_ENGINE = ("localsr-worker.exe", "_internal/onnxruntime-1.31.1.dist-info/RECORD")
+
+
+def _fake_update_chain(calls: list[str], uninstall):
+    """Installers that write their engine over what is there (as NSIS /UPDATE does), and an
+    uninstaller that does what `uninstall` says."""
+
+    def fake_run(command, **kwargs):
+        assert isinstance(command, str)
+        calls.append(command)
+        if " _?=" in command:
+            code = uninstall(Path(command.split(" _?=", 1)[1]))
+        else:
+            install_dir = Path(command.split(" /D=", 1)[1])
+            engine = NEW_ENGINE if "new-setup.exe" in command else OLD_ENGINE
+            for name in ("localsr-next.exe", "uninstall.exe", *(f"engine/{e}" for e in engine)):
+                (install_dir / name).parent.mkdir(parents=True, exist_ok=True)
+                (install_dir / name).write_bytes(b"installed")
+            code = 0
+        if code and kwargs.get("check", True):
+            raise subprocess.CalledProcessError(code, command)
+        return subprocess.CompletedProcess(command, code)
+
+    return fake_run
+
+
+def _remove(install_dir: Path, names) -> None:
+    for name in names:
+        (install_dir / name).unlink(missing_ok=True)
+    for folder in sorted(install_dir.rglob("*"), key=lambda p: -len(p.parts)):
+        if folder.is_dir() and not any(folder.iterdir()):
+            folder.rmdir()
+
+
+def _run_chain(tmp_path: Path, monkeypatch, uninstall) -> list[str]:
+    calls: list[str] = []
+    monkeypatch.setattr(smoke, "_windows_is_elevated", lambda: False)
+    monkeypatch.setattr(smoke, "run", _fake_update_chain(calls, uninstall))
+    older = [tmp_path / "old-0.6.4-setup.exe", tmp_path / "old-0.7.0-setup.exe"]
+    smoke.check_windows_update_then_uninstall(older, tmp_path / "new-setup.exe", {}, 240)
+    return calls
+
+
+def test_windows_update_then_uninstall_leaves_only_what_the_user_put_there(
+    tmp_path: Path, monkeypatch
+) -> None:
+    seen: dict[str, bytes] = {}
+
+    def fixed(install_dir: Path) -> int:
+        # The user's files are there when the uninstaller runs, and it keeps them.
+        seen.update(
+            {
+                p.relative_to(install_dir).as_posix(): p.read_bytes()
+                for p in install_dir.rglob("*")
+                if p.is_file() and "installed" != p.read_text(errors="replace")
+            }
+        )
+        _remove(
+            install_dir, ["localsr-next.exe", *(f"engine/{e}" for e in OLD_ENGINE + NEW_ENGINE)]
+        )
+        return 0
+
+    calls = _run_chain(tmp_path, monkeypatch, fixed)
+
+    assert set(seen) == {"engine/exports/photo_x4.png", "notes.txt"}
+    install, *updates, uninstall = calls
+    assert "old-0.6.4-setup.exe" in install and "/UPDATE" not in install
+    # As the in-app updater runs it: /UPDATE, the engine managed by the updater, /D= last.
+    assert ["old-0.7.0-setup.exe" in updates[0], "new-setup.exe" in updates[1]] == [True, True]
+    for update in updates:
+        assert " /S /UPDATE /LOCALSR_ENGINE_MANAGED=1 /D=" in update
+    assert "uninstall.exe" in uninstall and " /S _?=" in uninstall
+
+
+@pytest.mark.parametrize(
+    "uninstall,problem",
+    [
+        # 0.7.0: the files only 0.6.4's engine had made it stop, on every try.
+        (
+            lambda d: _remove(d, [f"engine/{e}" for e in NEW_ENGINE]) or 2,
+            "exited with 2",
+        ),
+        (lambda d: _remove(d, [f"engine/{e}" for e in NEW_ENGINE]) or 0, "onnxruntime-1.32.0"),
+        (lambda d: shutil.rmtree(d / "engine") or 0, "photo_x4.png"),
+    ],
+    ids=["stops-like-0.7.0", "leaves-old-engine-files", "deletes-the-users-file"],
+)
+def test_windows_update_then_uninstall_fails_unless_only_the_users_files_stay(
+    tmp_path: Path, monkeypatch, uninstall, problem: str
+) -> None:
+    with pytest.raises(RuntimeError, match=problem):
+        _run_chain(tmp_path, monkeypatch, uninstall)
