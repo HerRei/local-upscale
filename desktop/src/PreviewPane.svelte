@@ -2538,11 +2538,15 @@
     {@render tabs?.()}
     <div class="header-file" data-tauri-drag-region>
       {#if selectedMedia}<span class="header-name"><FileName name={selectedMedia.name} /></span
-        >{/if}<span class="header-size" data-tauri-drag-region
-        >{selectedMedia
-          ? `${selectedMedia.width || '—'} × ${selectedMedia.height || '—'}${selectedMedia.kind === 'video' ? ' · Video' : ''}`
-          : 'No media selected'}</span
-      >
+        >{/if}{#if !selectedMedia}<span class="header-size" data-tauri-drag-region
+          >No media selected</span
+        >{:else if selectedMedia.probe_status !== 'failed' && selectedMedia.width > 0 && selectedMedia.height > 0}<span
+          class="header-size"
+          data-tauri-drag-region
+          >{`${selectedMedia.width} × ${selectedMedia.height}${selectedMedia.kind === 'video' ? ' · Video' : ''}`}</span
+        >{:else if selectedMedia.kind === 'video'}<span class="header-size" data-tauri-drag-region
+          >Video</span
+        >{/if}
     </div>
     {#if selectedMedia && !painting}
       <span class="header-help">
@@ -2926,7 +2930,7 @@
       {:else}
         {#if deferredPreview}
           <div class="canvas-empty preview-error">
-            <MediaIllustration still />
+            <MediaIllustration still playBadge={selectedMedia.kind === 'video'} />
             <h2>Preview unavailable</h2>
             <p role="status">
               This preview needs the engine, which is busy with the video. It will load when the
@@ -2937,7 +2941,7 @@
           {#key selectedMedia.id}<PreviewActivity media={selectedMedia} />{/key}
         {:else}
           <div class="canvas-empty preview-error">
-            <MediaIllustration still />
+            <MediaIllustration still playBadge={selectedMedia.kind === 'video'} />
             <h2>Preview unavailable</h2>
             <p role="alert">
               {selectedMedia.error ||

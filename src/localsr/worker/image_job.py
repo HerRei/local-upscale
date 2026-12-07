@@ -145,6 +145,7 @@ class _SaveTask:
     inference_started_at: float
     emit: Callable[[WorkerMessage], None]
     log: Callable[[str], None]
+    progress: ImageJobProgress | None = None
 
 
 def _alpha_plane_8bit(alpha: Any) -> Image.Image:
@@ -350,17 +351,30 @@ class SavePipeline:
         try:
             try:
                 task.log("Writing final output...")
-                emit_save_status(task.emit, task.job_id, task.writer, task.info, task.data)
+                save_message = emit_save_status(
+                    task.emit, task.job_id, task.writer, task.info, task.data
+                )
                 # The photo is finished: a stop that comes now, for it or for a later photo,
                 # does not throw it away.
-                save_notes = save_output(
-                    task.manager,
-                    task.writer,
-                    task.image,
-                    task.info,
-                    task.data,
-                    threading.Event(),
-                )
+                if task.progress is not None:
+                    with task.progress.saving(detail=save_message):
+                        save_notes = save_output(
+                            task.manager,
+                            task.writer,
+                            task.image,
+                            task.info,
+                            task.data,
+                            threading.Event(),
+                        )
+                else:
+                    save_notes = save_output(
+                        task.manager,
+                        task.writer,
+                        task.image,
+                        task.info,
+                        task.data,
+                        threading.Event(),
+                    )
             except InterruptedError:
                 task.emit(JobCancelled(job_id=task.job_id))
                 return
@@ -405,6 +419,7 @@ def emit_save_status(emit, job_id, writer, info, data):
         f"{str(data['output_format']).upper()} ({size} MP)."
     )
     emit(EngineStatus(job_id=job_id, message=message))
+    return message
 
 
 def save_output(
@@ -1685,7 +1700,20 @@ class ImageJobRunner:
                     load_kw["expected_source_file_identity"] = data["expected_source_file_identity"]
                 image = manager.load(data["image_path"], **load_kw)
                 height, width = image["tensor"].shape[-2:]
-                progress.configure_work(width, height, primary_scale(pipeline, data))
+                target_pixels = (
+                    (int(data["target_pixels"][0]), int(data["target_pixels"][1]))
+                    if data.get("target_pixels")
+                    else None
+                )
+                progress.configure_work(
+                    width,
+                    height,
+                    primary_scale(pipeline, data),
+                    output_format=str(data.get("output_format") or ""),
+                    output_bit_depth=bit_depth,
+                    output_scale=int(data["output_scale"]) if data.get("output_scale") else None,
+                    target_pixels=target_pixels,
+                )
                 self._log("Starting inference pipeline...")
                 processing_started_at = time.monotonic()
                 working_image = image
@@ -1703,11 +1731,6 @@ class ImageJobRunner:
                         self._log,
                         bit_depth=bit_depth,
                     )
-                target_pixels = (
-                    (int(data["target_pixels"][0]), int(data["target_pixels"][1]))
-                    if data.get("target_pixels")
-                    else None
-                )
                 resized_before_finish = False
                 for index, stage in enumerate(pipeline.preprocess_stages):
                     if (
@@ -1831,6 +1854,7 @@ class ImageJobRunner:
                                 inference_started_at=inf_start,
                                 emit=self.emit,
                                 log=self._log,
+                                progress=progress,
                             )
                         )
                     except BaseException:
@@ -1840,8 +1864,9 @@ class ImageJobRunner:
                 if self.save_pipeline is not None:
                     self.save_pipeline.drain()
                 self._log("Writing final output...")
-                emit_save_status(self.emit, job_id, writer, info, data)
-                notes.extend(self._save(manager, writer, image, info, data))
+                save_message = emit_save_status(self.emit, job_id, writer, info, data)
+                with progress.saving(detail=save_message):
+                    notes.extend(self._save(manager, writer, image, info, data))
                 notes.extend(self._take_engine_notes())
             if step_files is not None:
                 step_files.finish()

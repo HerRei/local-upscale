@@ -19068,6 +19068,17 @@ describe('Dust & scratches', () => {
       expect(value()!.textContent?.trim()).toBe('Paint…');
     });
 
+    it('ticked without marks on the open photo: warns in the panel foot without blocking Start', async () => {
+      await mountWith(modelSnapshot([0], true));
+      await waitFor(() =>
+        expect(document.querySelector('.panel-foot .inline-warning')?.textContent?.trim()).toBe(
+          'Dust & scratches needs a painted area and is skipped without one.',
+        ),
+      );
+      const start = screen.getByRole('button', { name: 'Upscale selected' }) as HTMLButtonElement;
+      expect(start.disabled).toBe(false);
+    });
+
     it('two photos, the open one unpainted and the other painted: the download is asked', async () => {
       const snapshot = modelSnapshot([0, 2]);
       snapshot.settings.batch_mode = true;
@@ -23028,6 +23039,13 @@ describe('Status line and row state after stops and damaged batches', () => {
     expect(allBtn.disabled).toBe(true);
     expect(allBtn.title).toContain('16383');
     expect(allBtn.title).toContain('24000 × 16000');
+    const statusNotes = () =>
+      Array.from(document.querySelectorAll('.status-bar .status-note')).map(
+        (el) => el.textContent?.trim() ?? '',
+      );
+    expect(statusNotes().some((text) => text.includes('16383') && text.includes('big.png'))).toBe(
+      true,
+    );
 
     // Selecting the 24 MP photo refuses Only this one as well.
     await user.click(screen.getAllByRole('button', { name: /big\.png/i })[0]);
@@ -23116,6 +23134,30 @@ describe('Status line and row state after stops and damaged batches', () => {
       expect(detail).toContain('16383');
       expect(detail).not.toContain('The output was written successfully.');
     });
+  });
+
+  it('shows the batch block reason in the status bar while another photo is selected and clears it when unblocked', async () => {
+    const small = { ...image('small', true), name: 'grey.jpg', width: 480, height: 360 };
+    const big = { ...image('big', false), name: 'large_24mp.jpg', width: 6000, height: 4000 };
+    const state = readySnapshot([small, big]);
+    Object.assign(state.settings, {
+      task: 'upscale',
+      output_scale: 4,
+      output_format: 'webp',
+      target_size: null,
+    });
+    const user = await mountWith(state);
+    const note = () =>
+      Array.from(document.querySelectorAll('.status-bar .status-note'))
+        .map((el) => el.textContent?.trim() ?? '')
+        .find((text) => text.includes('16383'));
+    expect(note()).toContain('large_24mp.jpg');
+    expect(note()).toContain('24000 × 16000');
+    expect(document.querySelector('.app-shell')?.classList.contains('status-extra')).toBe(true);
+
+    // Reducing scale to 2× (12000 × 8000 <= 16383) unblocks Upscale all 2 and clears the note.
+    await user.click(screen.getByRole('radio', { name: '2×' }));
+    await waitFor(() => expect(note()).toBeUndefined());
   });
 
   it('hipc: cancelling a non-active batch photo does not freeze active photo progress or disable Cancel queue', async () => {

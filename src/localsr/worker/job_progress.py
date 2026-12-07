@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import math
 import statistics
+import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +41,42 @@ FIXED_PASS_PIXELS = {"DDColor": 512 * 512, "BiRefNet": 1024 * 1024}
 # A stage that took less than this did nothing (a step set to strength 0, say), so it says
 # nothing about its speed.
 MIN_LEARNED_SECONDS = 0.05
+# Median seconds per output megapixel to encode and write a finished image, measured across
+# 8, 16 and 31 MP natural-like textured RGB photos on an Apple M1 Pro Mac using LocalSR's
+# encoders (PIL 8-bit PNG/JPEG q=98 subsampling=0/WebP q=98 method=6/TIFF deflate, macOS HEIC,
+# OpenCV 16-bit PNG via write_png_16, tifffile 16-bit TIFF via write_tiff_16 and Linear DNG
+# via write_linear_dng).
+SAVE_SECONDS_PER_MP: dict[tuple[str, int], float] = {
+    ("png", 8): 0.066,
+    ("jpg", 8): 0.015,
+    ("jpeg", 8): 0.015,
+    ("webp", 8): 0.332,
+    ("tif", 8): 0.047,
+    ("tiff", 8): 0.047,
+    ("heic", 8): 0.022,
+    ("png", 16): 0.056,
+    ("tif", 16): 0.032,
+    ("tiff", 16): 0.032,
+    ("dng", 16): 0.029,
+}
+DEFAULT_SAVE_SECONDS_PER_MP = 0.05
+
+
+def estimate_save_seconds(
+    output_width: int,
+    output_height: int,
+    output_format: str,
+    bit_depth: int = 8,
+) -> float:
+    """Estimate seconds to encode and write an output image of the given size and format."""
+    if output_width <= 0 or output_height <= 0 or not output_format:
+        return 0.0
+    fmt = output_format.lower().lstrip(".")
+    depth = 16 if int(bit_depth) == 16 else 8
+    rate = SAVE_SECONDS_PER_MP.get((fmt, depth))
+    if rate is None:
+        rate = SAVE_SECONDS_PER_MP.get((fmt, 8), DEFAULT_SAVE_SECONDS_PER_MP)
+    return (output_width * output_height / 1_000_000.0) * rate
 
 
 def region_pixels(values: Any, *, channels_last: bool = False) -> np.ndarray:
@@ -139,6 +177,12 @@ class ImageJobProgress:
         # The running stage's own clock, for a stage that reports no tiles (`work_finished`).
         self.stage_started_at: float | None = None
         self.work_finished_at: float | None = None
+        # Estimated time to encode and write the final image, counted in the ETA and counted
+        # down once saving starts.
+        self.save_seconds = 0.0
+        self.save_started_at: float | None = None
+        self.last_completed_tiles = 0
+        self.last_total_tiles = 0
         self._reset_measurement()
 
     def _reset_measurement(self) -> None:
@@ -151,21 +195,45 @@ class ImageJobProgress:
         self.measurable = True
         self.resolved = ("", "")
 
-    def configure_work(self, width: int, height: int, upscale: int) -> None:
+    def configure_work(
+        self,
+        width: int,
+        height: int,
+        upscale: int,
+        *,
+        output_format: str = "",
+        output_bit_depth: int = 8,
+        output_scale: int | None = None,
+        target_pixels: tuple[int, int] | None = None,
+    ) -> None:
         stages = self.pipeline.stages
         current = width * height
         fallback: list[float] = []
         units: list[float] = []
+        has_upscale = False
         for stage in stages:
             model = CATALOG_BY_ID.get(stage.model_id)
             if stage.kind == "upscale":
                 current *= upscale * upscale
+                has_upscale = True
             fixed = _fixed_pass(model)
             work = fixed or current
             units.append(1.0 if fixed else current / 1e6)
             # The catalog time factor is already used for video stage timing; benchmark
             # references measure hardware, not relative speeds of individual models.
             fallback.append(work * (model.time_factor if model else 1.0))
+        if output_format:
+            if target_pixels is not None:
+                out_w, out_h = int(target_pixels[0]), int(target_pixels[1])
+            elif has_upscale:
+                final_scale = int(output_scale) if output_scale is not None else int(upscale)
+                out_w, out_h = int(width) * final_scale, int(height) * final_scale
+            else:
+                out_w, out_h = int(width), int(height)
+            self.save_seconds = estimate_save_seconds(out_w, out_h, output_format, output_bit_depth)
+        else:
+            self.save_seconds = 0.0
+        self.save_started_at = None
         self.work_units = units
         self.weights = fallback
         self.weights_in_seconds = False
@@ -352,6 +420,9 @@ class ImageJobProgress:
         )
         memory = self.memory_snapshot
         tiles = self.piece_seconds is None
+        if tiles:
+            self.last_completed_tiles = completed
+            self.last_total_tiles = total
         self.emit(
             ProgressUpdate(
                 job_id=self.job_id,
@@ -374,6 +445,79 @@ class ImageJobProgress:
                 detail=detail,
             )
         )
+
+    def save_remaining(self, now: float | None = None) -> float:
+        """Seconds left in the save estimate: full estimate before save, counting down during it."""
+        if self.save_seconds <= 0.0:
+            return 0.0
+        if self.save_started_at is None:
+            return self.save_seconds
+        current = self.clock() if now is None else now
+        return max(0.0, self.save_seconds - max(0.0, current - self.save_started_at))
+
+    def begin_save(self, *, detail: str = "") -> None:
+        """Mark the start of the output save phase and emit the initial save ETA."""
+        if self.save_started_at is None:
+            self.save_started_at = self.clock()
+        self.save_progress(detail=detail)
+
+    def save_progress(self, *, detail: str = "") -> None:
+        """Emit a progress update counting down the estimated save time."""
+        now = self.clock()
+        if self.save_started_at is None:
+            self.save_started_at = now
+        elapsed = max(
+            0.0,
+            now - (self.inference_started_at if self.inference_started_at is not None else now),
+        )
+        self.last_percentage = 100.0
+        memory = self.memory_snapshot
+        self.emit(
+            ProgressUpdate(
+                job_id=self.job_id,
+                completed_tiles=self.last_completed_tiles,
+                total_tiles=self.last_total_tiles,
+                percentage=100.0,
+                elapsed_seconds=elapsed,
+                estimated_remaining_seconds=self.save_remaining(now),
+                active_tile_size=0,
+                device_free_memory=memory.get("device_free_memory", 0),
+                device_allocated_memory=memory.get("device_allocated_memory", 0),
+                system_ram_available=memory.get("system_ram_available", 0),
+                system_memory_pressure_percent=memory.get("system_memory_pressure_percent", 0.0),
+                system_memory_pressure_level=memory.get("system_memory_pressure_level", "unknown"),
+                system_compressed_memory=memory.get("system_compressed_memory", 0),
+                system_swap_used=memory.get("system_swap_used", 0),
+                mps_tensor_allocated_memory=memory.get("mps_tensor_allocated_memory", 0),
+                mps_driver_allocated_memory=memory.get("mps_driver_allocated_memory", 0),
+                mps_recommended_max_memory=memory.get("mps_recommended_max_memory", 0),
+                detail=detail,
+            )
+        )
+
+    @contextmanager
+    def saving(self, *, detail: str = "", interval: float = 1.0) -> Iterator[None]:
+        """Count down the save estimate while the output image is written."""
+        if self.save_seconds <= 0.0:
+            yield
+            return
+        self.begin_save(detail=detail)
+        stop = threading.Event()
+        thread: threading.Thread | None = None
+        if interval > 0:
+
+            def _tick() -> None:
+                while not stop.wait(interval):
+                    self.save_progress(detail=detail)
+
+            thread = threading.Thread(target=_tick, name="localsr-save-eta", daemon=True)
+            thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            if thread is not None:
+                thread.join(timeout=1.0)
 
     def _remaining(self, now: float, completed: int, total: int) -> float:
         """Estimate future stages using the latest measured weighted work rate."""
@@ -402,6 +546,7 @@ class ImageJobProgress:
         if speed is not None and active_weight > 0:
             self.weighted_speed = speed * work / active_weight
         future = sum(self.weights[self.active_index + self.active_span :])
+        save_left = self.save_remaining(now)
         if self.weights_in_seconds:
             calibration = self._calibration()
             if seconds is None:
@@ -409,12 +554,12 @@ class ImageJobProgress:
                     return 0.0
                 share = max(0, work - done) / max(work, 1)
                 seconds = share * active_weight * calibration
-            return seconds + future * calibration
+            return seconds + future * calibration + save_left
         if seconds is None and self.weighted_speed is not None:
             seconds = max(0, work - done) / max(work, 1) * active_weight * self.weighted_speed
         if seconds is None:
             return 0.0
-        return seconds + future * (self.weighted_speed or 0.0)
+        return seconds + future * (self.weighted_speed or 0.0) + save_left
 
     def _pieces_remaining(self, now: float, done: int, total: int) -> float:
         """The step's pieces at their measured speed, or the expected one until it is known.
@@ -428,9 +573,10 @@ class ImageJobProgress:
         if seconds is None:
             seconds = max(0, total - done) * self.piece_seconds
         future = sum(self.weights[self.active_index + self.active_span :])
+        save_left = self.save_remaining(now)
         if self.weights_in_seconds:
-            return seconds + future * self._calibration()
-        return seconds + future * (self.weighted_speed or 0.0)
+            return seconds + future * self._calibration() + save_left
+        return seconds + future * (self.weighted_speed or 0.0) + save_left
 
     def _resolve_backend(self) -> tuple[str, str]:
         """The backend and precision the engine settled on for the running stage (it has

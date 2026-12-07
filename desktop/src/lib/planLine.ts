@@ -1,6 +1,7 @@
 import { lowLightName, lowLightStrength, strengthLabel, strengthOf } from './fixRows';
 import { creativityNote } from './photoBundles';
-import type { PlanStage } from './plan';
+import { activeStepStages, type PlanStage } from './plan';
+import { STEPS, type StepDefinition } from './steps';
 import { deinterlaceName, scanChoice } from './stepRows';
 import type { FixKind, InterpolationTarget, MediaItem, UiSettings } from './types';
 
@@ -125,4 +126,24 @@ export function planLine(
   const isVideo = media?.kind === 'video' || settings.task === 'video';
   const amounts = options.amounts ?? true;
   return stages.map((stage) => stageStepName(stage, settings, isVideo, amounts, media?.fps));
+}
+
+/**
+ * Plain notice for ticked steps that require a painted area (Dust & scratches, Remove objects)
+ * when the photo has none yet: they are skipped without blocking Start.
+ */
+export function unpaintedStepsNote(
+  settings: Pick<UiSettings, 'task' | 'step_stages'>,
+  usingTemporalVideo: boolean,
+  maskedSteps: readonly string[],
+  steps: readonly StepDefinition[] = STEPS,
+): string {
+  const names = activeStepStages(settings, usingTemporalVideo, steps)
+    .filter(({ step }) => step.requires_mask && !maskedSteps.includes(step.id))
+    .map(({ step }) => step.label);
+  if (names.length === 0) return '';
+  if (names.length === 1) {
+    return `${names[0]} needs a painted area and is skipped without one.`;
+  }
+  return `${names.join(' and ')} need a painted area and are skipped without one.`;
 }
