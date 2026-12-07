@@ -133,6 +133,14 @@ export function buildStartInput(
     deflicker_window: settings.deflicker_window,
     video_container: settings.video_container,
     video_codec: settings.video_codec ?? 'auto',
+    // Output's Bit depth row, for the frame-by-frame engine; H.264 and ProRes 422 are 8-bit.
+    video_bit_depth:
+      settings.task === 'video' &&
+      !usingTemporalVideo &&
+      settings.video_bit_depth === 10 &&
+      !['h264', 'prores'].includes(settings.video_codec ?? 'auto')
+        ? 10
+        : 8,
     ...(settings.task === 'video' &&
     !usingTemporalVideo &&
     Boolean(settings.video_av1_film_grain) &&
