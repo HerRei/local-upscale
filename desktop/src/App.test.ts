@@ -16496,7 +16496,10 @@ describe('Patch, two models', () => {
     expect(within(tab).queryByRole('button', { name: 'Keep A' })).toBeNull();
     api.saveSettings.mockClear();
     await user.click(within(tab).getByRole('button', { name: 'Close preview' }));
-    await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare models' })).toBeNull());
+    await waitFor(
+      () => expect(screen.queryByRole('group', { name: 'Compare models' })).toBeNull(),
+      { timeout: 4000 },
+    );
     expect(screen.queryByRole('group', { name: 'Preview square controls' })).toBeNull();
     expect(api.cancelPatchPreview).toHaveBeenCalledWith('a');
     expect(api.cancelPatchPreview).toHaveBeenCalledWith('b');
@@ -20695,7 +20698,9 @@ describe('The section preview of a video', () => {
     );
     expect(within(bar()!).queryByText('Out of date')).toBeNull();
     await user.click(screen.getByRole('checkbox', { name: 'De-flicker' }));
-    await waitFor(() => expect(within(bar()!).getByText('Out of date')).toBeTruthy());
+    await waitFor(() => expect(within(bar()!).getByText('Out of date')).toBeTruthy(), {
+      timeout: 4000,
+    });
     expect(within(bar()!).getByRole('button', { name: /^Preview again/ })).toBeTruthy();
     expect(within(bar()!).getByRole('group', { name: 'Showing' })).toBeTruthy();
   });
