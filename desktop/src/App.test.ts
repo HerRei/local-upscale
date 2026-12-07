@@ -22915,4 +22915,43 @@ describe('Status line and row state after stops and damaged batches', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel queue' })).toBeTruthy());
     expect(screen.queryByRole('button', { name: /Only this one/i })).toBeNull();
   });
+
+  it('shows Cancel queue when the engine gave up with jobs still queued', async () => {
+    const a = { ...image('a', true), name: 'a.jpg' };
+    const b = { ...image('b', false), name: 'b.jpg' };
+    const state = readySnapshot([a, b]);
+    state.settings.task = 'upscale';
+    state.runtime.active_job_id = '';
+    state.runtime.worker = 'failed';
+    state.jobs = [
+      {
+        id: 'job-a',
+        media_id: 'a',
+        media_name: 'a.jpg',
+        media_kind: 'image',
+        status: 'queued',
+        progress: 0,
+        output_path: '',
+        error: '',
+        created_at: 10,
+      },
+      {
+        id: 'job-b',
+        media_id: 'b',
+        media_name: 'b.jpg',
+        media_kind: 'image',
+        status: 'queued',
+        progress: 0,
+        output_path: '',
+        error: '',
+        created_at: 11,
+      },
+    ];
+    api.bootstrap.mockResolvedValue(structuredClone(state));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+    render(App);
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel queue' })).toBeTruthy());
+    expect(screen.queryByRole('button', { name: /Only this one/i })).toBeNull();
+  });
 });

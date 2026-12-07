@@ -7117,6 +7117,14 @@
   $: canCancelSelectedImage =
     !cancelling && selectedInflight > 0 && (selectedInflight > 1 || inflightMediaIds.size > 1);
   // One job is just cancelled; "queue" is for several running or waiting.
+  // Work waits and nothing will start it on its own: the queue is paused or the engine is
+  // gone. Cancel stays in reach; a job that only waits a moment for its turn keeps Preview.
+  $: queueStuck =
+    !snapshot.runtime.active_job_id &&
+    inflightJobCount > 0 &&
+    (Boolean(snapshot.runtime.queue_paused) ||
+      snapshot.runtime.worker === 'failed' ||
+      snapshot.runtime.worker === 'unavailable');
   $: inflightJobCount = Math.max(
     snapshot.jobs.filter((job) =>
       ['queued', 'starting', 'running', 'cancelling'].includes(job.status),
@@ -9016,7 +9024,7 @@
           title="Add this result to Inputs so it can be processed again"
           on:click={() => void useResultAsInput()}>Use as input</button
         >{/if}
-      {#if snapshot.runtime.active_job_id || inflightJobCount > 0}
+      {#if snapshot.runtime.active_job_id || queueStuck}
         <!-- A count of 0 means there is nothing to add or start: no button, and no room kept. -->
         {#if queueSelection.length}<button
             type="button"
