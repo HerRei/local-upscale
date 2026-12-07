@@ -686,16 +686,42 @@
         (model) => !isStrictFaithfulModel(model.model_id) && !isLegacyModel(model.model_id),
       )
     : rows;
+  function uniqueBundleBytes(
+    bundles: ReadonlyArray<{
+      model_id: string;
+      family?: string;
+      total_size_bytes: number;
+      files?: ReadonlyArray<{ filename: string; size_bytes: number }>;
+    }>,
+  ): number {
+    const seen = new Map<string, number>();
+    for (const bundle of bundles) {
+      if (bundle.files && bundle.files.length > 0) {
+        const prefix = bundle.family || bundle.model_id;
+        for (const file of bundle.files) {
+          seen.set(`${prefix}/${file.filename}`, file.size_bytes);
+        }
+      } else {
+        seen.set(`bundle:${bundle.model_id}`, bundle.total_size_bytes);
+      }
+    }
+    let total = 0;
+    for (const bytes of seen.values()) total += bytes;
+    return total;
+  }
+
   $: installedBytes =
     models
       .filter((model) => model.installed)
       .reduce((total, model) => total + model.size_bytes, 0) +
     installedStepModels.reduce((total, model) => total + model.size_bytes, 0) +
-    installedVideoModels.reduce((total, model) => total + model.total_size_bytes, 0) +
-    installedPhotoModels.reduce((total, model) => total + model.total_size_bytes, 0) +
-    installedInterpolationModels.reduce((total, model) => total + model.total_size_bytes, 0) +
-    installedAudioModels.reduce((total, model) => total + model.total_size_bytes, 0) +
-    installedEditModels.reduce((total, model) => total + model.total_size_bytes, 0);
+    uniqueBundleBytes([
+      ...installedVideoModels,
+      ...installedPhotoModels,
+      ...installedInterpolationModels,
+      ...installedAudioModels,
+      ...installedEditModels,
+    ]);
   $: selectedEdit =
     (selectedId === '__custom__' ? customEdit : undefined) ??
     editModels.find((model) => model.model_id === selectedId) ??

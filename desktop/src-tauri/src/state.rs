@@ -229,6 +229,14 @@ impl AppState {
         );
         notices.extend(output_fallback.as_ref().map(|fallback| fallback.notice()));
         crate::checkpoint_approvals::prepare_at_start(&paths, &settings.trusted_checkpoint_sha256);
+        let output_overlaps_managed_models = !settings.output_directory.trim().is_empty()
+            && Path::new(&settings.output_directory).starts_with(&paths.model_root);
+        if !output_overlaps_managed_models {
+            crate::catalog::sweep_stale_partials_in_managed_root(
+                &paths.model_root,
+                std::time::SystemTime::now(),
+            );
+        }
         let model_root = effective_model_root(&paths, &settings);
         let catalog = load_catalog_in(&model_root)?;
         let latest_benchmark = settings::load_benchmark(&paths);
@@ -312,6 +320,7 @@ impl AppState {
         // lock `database` twice inside one struct literal: Rust extends those
         // temporary guards to the end of the statement and a non-reentrant
         // mutex would deadlock the first frontend bootstrap.
+        self.reconcile_catalog_on_disk()?;
         let catalog = lock(&self.catalog)?.clone();
         let (media, mut jobs, runtime) = {
             let database = lock(&self.database)?;
@@ -500,6 +509,13 @@ impl AppState {
         let model_root = self.model_root();
         let mut catalog = lock(&self.catalog)?;
         refresh_install_state_in(&mut catalog, &model_root);
+        Ok(())
+    }
+
+    pub fn reconcile_catalog_on_disk(&self) -> AppResult<()> {
+        let model_root = self.model_root();
+        let mut catalog = lock(&self.catalog)?;
+        crate::catalog::reconcile_live_install_state_in(&mut catalog, &model_root);
         Ok(())
     }
 }

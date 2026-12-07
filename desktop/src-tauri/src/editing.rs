@@ -305,7 +305,7 @@ fn edit_catalog_parse_count() -> usize {
     EDIT_CATALOG_PARSE_COUNT.with(std::cell::Cell::get)
 }
 
-fn bundled_entries() -> AppResult<&'static [EditModel]> {
+pub(crate) fn bundled_entries() -> AppResult<&'static [EditModel]> {
     static BUNDLED: std::sync::OnceLock<Result<Vec<EditModel>, String>> =
         std::sync::OnceLock::new();
     let parsed = BUNDLED.get_or_init(|| {
@@ -1002,6 +1002,7 @@ pub fn remove_bundle(paths: &AppPaths, model_id: &str) -> AppResult<bool> {
     remove_bundle_in(&paths.model_root, model_id)
 }
 
+#[cfg(test)]
 pub fn remove_bundle_in(model_root: &Path, model_id: &str) -> AppResult<bool> {
     let models = entries_in(model_root)?;
     let Some(model) = models.iter().find(|model| model.model_id == model_id) else {

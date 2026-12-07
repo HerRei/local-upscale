@@ -6,6 +6,7 @@ import type { CatalogModel, TrialEstimate, UiSettings } from './types';
 /** Why a model cannot join "Try others…" with the shown settings; '' when it can. */
 export function trialIncompatibility(model: CatalogModel, settings: UiSettings): string {
   if (!model.installed) return 'Not installed';
+  if (model.terms_acceptance_required) return 'Requires license confirmation';
   if (settings.task === 'upscale' && exceedsModelScale(settings, model.native_scale))
     return `Cannot keep ${settings.output_scale}×`;
   // With several fixes Restore's model is the last one.

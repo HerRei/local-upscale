@@ -413,6 +413,14 @@ class SourceDecodeError(VideoStageError):
     """The system codecs stopped decoding a streamed source part-way through a job."""
 
 
+def no_video_stream_message(path: str | Path, container: av.container.InputContainer) -> str:
+    """Plain sentence when a media container has no video stream, using only its file name."""
+    name = Path(path).name or str(path)
+    if any(stream.type == "audio" for stream in container.streams):
+        return f"{name} has no picture, only sound."
+    return f"{name} has no video."
+
+
 @contextmanager
 def _video_decoder(path: str, *, frame_threads: bool = False, thread_count: int = 0):
     with av.open(
@@ -420,7 +428,7 @@ def _video_decoder(path: str, *, frame_threads: bool = False, thread_count: int 
     ) as container:
         stream = next((s for s in container.streams if s.type == "video"), None)
         if stream is None:
-            raise ValueError(f"No video stream found in {path}")
+            raise ValueError(no_video_stream_message(path, container))
         if not stream_decodable(stream):
             raise UndecodableVideoError(UNDECODABLE_VIDEO_MESSAGE)
         require_pixel_budget(int(stream.width or 0), int(stream.height or 0))
@@ -553,6 +561,35 @@ def _source_decodable(path: str) -> bool:
         return stream is None or stream_decodable(stream)
 
 
+VIDEO_ALPHA_NOTE = (
+    "LocalSR saves videos without transparency: the transparent parts of this video are now opaque."
+)
+
+
+def source_has_alpha(path: str, *, image_sequence: bool = False) -> bool:
+    """Whether a video or an image sequence carries transparency that its output will lose:
+    an alpha plane in the pixel format, WebM's alpha side channel (VP8/VP9 decode it apart,
+    so the main stream shows none), or a first frame with transparency."""
+    try:
+        if image_sequence or Path(path).is_dir():
+            from PIL import Image
+
+            sequence = open_sequence(path)
+            with Image.open(sequence.files[0]) as first:
+                return bool(first.has_transparency_data)
+        with av.open(path, metadata_errors="ignore") as container:
+            stream = next((s for s in container.streams if s.type == "video"), None)
+            if stream is None:
+                return False
+            tags = {str(key).lower(): str(value) for key, value in stream.metadata.items()}
+            if tags.get("alpha_mode") == "1":
+                return True
+            pix_fmt = stream.codec_context.pix_fmt
+            return bool(pix_fmt) and any(c.is_alpha for c in av.VideoFormat(pix_fmt).components)
+    except Exception:  # noqa: BLE001 - a note is never worth failing the job over
+        return False
+
+
 def probe_video(
     path: str | StreamedVideo | ImageSequence,
     external_ffmpeg=None,
@@ -648,7 +685,7 @@ def _source_timing(
     ) as container:
         stream = next((s for s in container.streams if s.type == "video"), None)
         if stream is None:
-            raise ValueError(f"No video stream found in {path}")
+            raise ValueError(no_video_stream_message(path, container))
         try:
             rate = stream.average_rate or stream.guessed_rate
         except AttributeError:

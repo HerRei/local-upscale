@@ -29,6 +29,7 @@ use crate::{
 };
 
 pub const MAX_CONCURRENT_DOWNLOADS: usize = 3;
+static DOWNLOAD_CLEANUP_NOTIFY: Notify = Notify::const_new();
 
 #[derive(Clone, Debug)]
 pub(crate) struct PlannedFile {
@@ -192,33 +193,47 @@ async fn download_model_with_env<R: tauri::Runtime>(
 
     let cancellation = Arc::new(AtomicBool::new(false));
     let cancel_notify = Arc::new(Notify::new());
-    {
-        crate::updates::ensure_not_installing(&state)?;
-        let _scheduler = lock(&state.scheduler)?;
-        crate::updates::ensure_not_installing(&state)?;
-        let mut downloads = lock(&state.downloads)?;
-        if downloads.contains_key(&model_id) {
-            return Err(with_model_name(
-                AppError::Download("this model is already downloading".into()),
-                &model_name,
-            ));
+    loop {
+        let notified = DOWNLOAD_CLEANUP_NOTIFY.notified();
+        tokio::pin!(notified);
+        let wait_for_cancelled = {
+            crate::updates::ensure_not_installing(&state)?;
+            let _scheduler = lock(&state.scheduler)?;
+            crate::updates::ensure_not_installing(&state)?;
+            let mut downloads = lock(&state.downloads)?;
+            if let Some(existing) = downloads.get(&model_id) {
+                if !existing.cancellation.load(Ordering::SeqCst) {
+                    return Err(with_model_name(
+                        AppError::Download("this model is already downloading".into()),
+                        &model_name,
+                    ));
+                }
+                notified.as_mut().enable();
+                true
+            } else {
+                let order = state.download_sequence.fetch_add(1, Ordering::Relaxed);
+                downloads.insert(
+                    model_id.clone(),
+                    DownloadEntry {
+                        order,
+                        status: DownloadPhase::Queued,
+                        progress: 0.0,
+                        downloaded_bytes: 0,
+                        total_bytes,
+                        received_bytes: 0,
+                        verifying: false,
+                        planned_files: planned_files.clone(),
+                        cancellation: cancellation.clone(),
+                        cancel_notify: cancel_notify.clone(),
+                    },
+                );
+                false
+            }
+        };
+        if !wait_for_cancelled {
+            break;
         }
-        let order = state.download_sequence.fetch_add(1, Ordering::Relaxed);
-        downloads.insert(
-            model_id.clone(),
-            DownloadEntry {
-                order,
-                status: DownloadPhase::Queued,
-                progress: 0.0,
-                downloaded_bytes: 0,
-                total_bytes,
-                received_bytes: 0,
-                verifying: false,
-                planned_files: planned_files.clone(),
-                cancellation: cancellation.clone(),
-                cancel_notify: cancel_notify.clone(),
-            },
-        );
+        let _ = tokio::time::timeout(Duration::from_millis(50), &mut notified).await;
     }
     let slot = DownloadSlot::new(&state, &model_id);
     sync_runtime_downloads(&state, None);
@@ -294,6 +309,15 @@ async fn download_model_with_env<R: tauri::Runtime>(
             }
         })
         .sum::<u64>();
+    if is_cancelled_error(&result) {
+        // Cancel keeps the part, so the next start only fetches the rest. Emit before
+        // releasing the slot so an immediate restart always queues after download-cancelled.
+        emit_download_event(
+            &app,
+            "download-cancelled",
+            json!({"model_id": model_id, "downloaded_bytes": kept_bytes, "total_bytes": total_bytes}),
+        );
+    }
     drop(slot);
     sync_runtime_downloads(&state, Some(&result));
     if result.is_ok() {
@@ -305,19 +329,14 @@ async fn download_model_with_env<R: tauri::Runtime>(
             emit_state_changed(&app);
             return Err(error);
         }
-    } else if is_cancelled_error(&result) {
-        // Cancel keeps the part, so the next start only fetches the rest.
-        emit_download_event(
-            &app,
-            "download-cancelled",
-            json!({"model_id": model_id, "downloaded_bytes": kept_bytes, "total_bytes": total_bytes}),
-        );
-    } else if let Err(error) = &result {
-        emit_download_event(
-            &app,
-            "download-failed",
-            json!({"model_id": model_id, "error_message": error.to_string(), "reason": reason.unwrap_or("other"), "downloaded_bytes": kept_bytes, "total_bytes": total_bytes}),
-        );
+    } else if !is_cancelled_error(&result) {
+        if let Err(error) = &result {
+            emit_download_event(
+                &app,
+                "download-failed",
+                json!({"model_id": model_id, "error_message": error.to_string(), "reason": reason.unwrap_or("other"), "downloaded_bytes": kept_bytes, "total_bytes": total_bytes}),
+            );
+        }
     }
     emit_state_changed(&app);
     result
@@ -364,7 +383,56 @@ fn with_model_name(error: AppError, model_name: &str) -> AppError {
     }
 }
 
+fn is_disk_full_io(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::StorageFull {
+        return true;
+    }
+    #[cfg(unix)]
+    if matches!(error.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT)) {
+        return true;
+    }
+    #[cfg(windows)]
+    if matches!(error.raw_os_error(), Some(39 | 112)) {
+        return true;
+    }
+    false
+}
+
+fn map_storage_io_error(error: std::io::Error) -> AppError {
+    if is_disk_full_io(&error) {
+        AppError::Download("not enough disk space to finish downloading".into())
+    } else if matches!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+    ) {
+        AppError::Download(
+            "the model folder cannot be written to; check its permissions or choose another folder"
+                .into(),
+        )
+    } else if error.kind() == std::io::ErrorKind::NotFound {
+        AppError::Download(
+            "the model folder is unavailable; reconnect the drive, choose another folder, or reset to the default"
+                .into(),
+        )
+    } else {
+        AppError::Io(error)
+    }
+}
+
 fn failure_reason(error: &AppError) -> &'static str {
+    if let AppError::Io(io_error) = error {
+        if is_disk_full_io(io_error) {
+            return "disk_full";
+        }
+        if matches!(
+            io_error.kind(),
+            std::io::ErrorKind::PermissionDenied
+                | std::io::ErrorKind::ReadOnlyFilesystem
+                | std::io::ErrorKind::NotFound
+        ) {
+            return "folder";
+        }
+    }
     let message = error.to_string();
     if message.starts_with("not enough disk space") {
         "disk_full"
@@ -373,12 +441,14 @@ fn failure_reason(error: &AppError) -> &'static str {
         || message.starts_with("model server sent more data than expected")
     {
         "damaged"
-    } else if message.starts_with("the model folder is unavailable")
+    } else if message.starts_with("the model folder ")
         || message.starts_with("wait for the model folder move")
     {
         "folder"
-    } else if message.starts_with("download did not complete")
-        && (message.contains("HTTP 4") || message.contains("HTTP 5"))
+    } else if (message.starts_with("download did not complete")
+        && (message.contains("HTTP 4") || message.contains("HTTP 5")))
+        || message.starts_with("model server returned HTTP ")
+        || message.starts_with("model server returned an invalid resume range")
     {
         "server"
     } else if message.starts_with("download did not complete") {
@@ -422,7 +492,9 @@ async fn begin_running_download(
 ) -> AppResult<()> {
     for file in planned_files {
         if let Some(parent) = file.destination.parent() {
-            fs::create_dir_all(parent).await?;
+            fs::create_dir_all(parent)
+                .await
+                .map_err(map_storage_io_error)?;
         }
     }
     let model_root = state.model_root();
@@ -623,6 +695,7 @@ impl Drop for DownloadSlot<'_> {
             downloads.remove(self.model_id);
         }
         sync_runtime_downloads(self.state, None);
+        DOWNLOAD_CLEANUP_NOTIFY.notify_waiters();
     }
 }
 
@@ -982,7 +1055,9 @@ async fn download_one<R: tauri::Runtime>(
     let parent = destination
         .parent()
         .ok_or_else(|| AppError::Validation("model destination has no parent".into()))?;
-    fs::create_dir_all(parent).await?;
+    fs::create_dir_all(parent)
+        .await
+        .map_err(map_storage_io_error)?;
     let complete_partial = fs::metadata(&partial)
         .await
         .is_ok_and(|m| m.is_file() && m.len() == expected_size);
@@ -1133,8 +1208,12 @@ async fn download_one<R: tauri::Runtime>(
         .await?;
     }
 
-    let actual_size = fs::metadata(&partial).await?.len();
+    let actual_size = fs::metadata(&partial)
+        .await
+        .map_err(map_storage_io_error)?
+        .len();
     if actual_size != expected_size {
+        let _ = fs::remove_file(&partial).await;
         return Err(AppError::Download(format!(
             "download size mismatch: expected {expected_size}, received {actual_size}"
         )));
@@ -1198,7 +1277,9 @@ async fn download_attempt<R: tauri::Runtime>(
         0
     };
     if existing > expected_size {
-        fs::remove_file(partial).await?;
+        fs::remove_file(partial)
+            .await
+            .map_err(map_storage_io_error)?;
     }
     if offset == expected_size {
         return Ok(());
@@ -1232,6 +1313,7 @@ async fn download_attempt<R: tauri::Runtime>(
             .and_then(|value| value.to_str().ok())
             .is_some_and(|value| valid_content_range(value, offset, expected_size));
         if !valid_range {
+            let _ = fs::remove_file(partial).await;
             return Err(AppError::Download(
                 "model server returned an invalid resume range".into(),
             ));
@@ -1254,9 +1336,12 @@ async fn download_attempt<R: tauri::Runtime>(
             .create(true)
             .append(true)
             .open(partial)
-            .await?
+            .await
+            .map_err(map_storage_io_error)?
     } else {
-        fs::File::create(partial).await?
+        fs::File::create(partial)
+            .await
+            .map_err(map_storage_io_error)?
     };
     let mut output = BufWriter::with_capacity(256 * 1024, file);
     let mut stream = response.bytes_stream();
@@ -1280,11 +1365,16 @@ async fn download_attempt<R: tauri::Runtime>(
         };
         downloaded = downloaded.saturating_add(chunk.len() as u64);
         if downloaded > expected_size {
+            drop(output);
+            let _ = fs::remove_file(partial).await;
             return Err(AppError::Download(
                 "model server sent more data than expected".into(),
             ));
         }
-        output.write_all(&chunk).await?;
+        output
+            .write_all(&chunk)
+            .await
+            .map_err(map_storage_io_error)?;
         if let Ok(mut entries) = state.downloads.lock() {
             if let Some(entry) = entries.get_mut(model_id) {
                 entry.received_bytes = entry.received_bytes.saturating_add(chunk.len() as u64);
@@ -1309,12 +1399,16 @@ async fn download_attempt<R: tauri::Runtime>(
             *saw_healthy_burst = true;
         }
         if allow_trickle_reconnect && can_resume && slowed && downloaded < expected_size {
-            output.flush().await?;
+            output.flush().await.map_err(map_storage_io_error)?;
             return Err(AppError::Download(TRICKLE_ERROR.into()));
         }
     }
-    output.flush().await?;
-    output.into_inner().sync_all().await?;
+    output.flush().await.map_err(map_storage_io_error)?;
+    output
+        .into_inner()
+        .sync_all()
+        .await
+        .map_err(map_storage_io_error)?;
     if downloaded != expected_size {
         return Err(AppError::Download(format!(
             "connection ended at {downloaded} of {expected_size} bytes"
@@ -1356,6 +1450,16 @@ fn validate_artifact_metadata_with_env(
             "model download URLs must not contain credentials".into(),
         ));
     }
+    if parsed
+        .path_segments()
+        .into_iter()
+        .flatten()
+        .any(|segment| segment == "revision-not-set")
+    {
+        return Err(AppError::Validation(
+            "this model is not available for download yet in this build".into(),
+        ));
+    }
     if size == 0 || sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(AppError::Validation(
             "model catalog is missing a valid size or SHA-256 digest".into(),
@@ -1386,7 +1490,9 @@ async fn reuse_complete_partial(
         install_atomically(partial, destination).await?;
         return Ok(true);
     }
-    fs::remove_file(partial).await?;
+    fs::remove_file(partial)
+        .await
+        .map_err(map_storage_io_error)?;
     Ok(false)
 }
 
@@ -1395,15 +1501,19 @@ async fn install_atomically(partial: &Path, destination: &Path) -> AppResult<()>
     let had_destination = fs::metadata(destination).await.is_ok();
     if had_destination {
         if fs::metadata(&backup).await.is_ok() {
-            fs::remove_file(&backup).await?;
+            fs::remove_file(&backup)
+                .await
+                .map_err(map_storage_io_error)?;
         }
-        fs::rename(destination, &backup).await?;
+        fs::rename(destination, &backup)
+            .await
+            .map_err(map_storage_io_error)?;
     }
     if let Err(error) = fs::rename(partial, destination).await {
         if had_destination {
             let _ = fs::rename(&backup, destination).await;
         }
-        return Err(error.into());
+        return Err(map_storage_io_error(error));
     }
     // The copy a crash between the two renames left behind is as stale as the one
     // just replaced.
@@ -3544,6 +3654,440 @@ mod tests {
                     "cancelled download must never emit download-failed"
                 );
             }
+
+            server.abort();
+        });
+    }
+
+    #[test]
+    fn oversized_response_and_bad_resume_range_remove_partial_file_and_report_clean_reason() {
+        use tauri::Listener;
+
+        multi_thread_runtime().block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let state = Arc::new(
+                AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap(),
+            );
+            let app = tauri::test::mock_app();
+            let events = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+            let captured = events.clone();
+            app.handle().listen("worker-message", move |event| {
+                captured
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_str(event.payload()).unwrap());
+            });
+
+            let payload: Vec<u8> = (0_u8..128).collect();
+            let mode = Arc::new(AtomicUsize::new(0));
+            let mode_srv = mode.clone();
+            let body_srv = payload.clone();
+            let ranges = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let ranges_srv = ranges.clone();
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let router = Router::new().route(
+                "/item.bin",
+                get(move |headers: axum::http::HeaderMap| {
+                    let mode = mode_srv.load(Ordering::SeqCst);
+                    let body = body_srv.clone();
+                    let range = headers
+                        .get(http_header::RANGE)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_owned();
+                    ranges_srv.lock().unwrap().push(range);
+                    async move {
+                        if mode == 0 {
+                            // Two chunks: first 64 bytes written to .part, second 100 bytes exceeds 128.
+                            let stream = futures_util::stream::iter(vec![
+                                Ok::<_, std::io::Error>(vec![9_u8; 64]),
+                                Ok::<_, std::io::Error>(vec![9_u8; 100]),
+                            ]);
+                            Response::builder()
+                                .status(AxumStatus::OK)
+                                .body(Body::from_stream(stream))
+                                .unwrap()
+                        } else if mode == 1 {
+                            // Invalid 206 Content-Range when resuming from offset 64.
+                            Response::builder()
+                                .status(AxumStatus::PARTIAL_CONTENT)
+                                .header(http_header::CONTENT_RANGE, "bytes 0-127/128")
+                                .header(http_header::CONTENT_LENGTH, 128)
+                                .body(Body::from(body))
+                                .unwrap()
+                        } else {
+                            Response::builder()
+                                .status(AxumStatus::OK)
+                                .header(http_header::CONTENT_LENGTH, body.len())
+                                .body(Body::from(body))
+                                .unwrap()
+                        }
+                    }
+                }),
+            );
+            let server = tokio::spawn(async move {
+                axum::serve(listener, router).await.unwrap();
+            });
+
+            state.catalog.lock().unwrap().models = vec![test_image_model(
+                "item_m",
+                "item.bin",
+                &payload,
+                format!("http://{addr}/item.bin"),
+            )];
+            let env = DownloadEnv {
+                allow_local_http: true,
+                available_space_override: Some(10_000_000),
+                retry_clock: None,
+            };
+            let dest = state.model_root().join("item.bin");
+            let part = partial_path(&dest);
+
+            // 1. Oversized stream removes .part and reports 0 kept bytes with "damaged".
+            let err = download_model_with_env(
+                state.clone(),
+                app.handle().clone(),
+                "item_m".into(),
+                false,
+                env,
+            )
+            .await
+            .unwrap_err();
+            assert!(err.to_string().contains("more data than expected"));
+            assert!(
+                !part.exists(),
+                "oversized stream must remove untrusted .part"
+            );
+            {
+                let recorded = events.lock().unwrap();
+                let failed = recorded
+                    .iter()
+                    .rfind(|e| e["type"] == "download-failed")
+                    .unwrap();
+                assert_eq!(failed["data"]["reason"], "damaged");
+                assert_eq!(failed["data"]["downloaded_bytes"], 0);
+            }
+
+            // 2. Invalid 206 Content-Range removes stale .part and classifies as "server".
+            std::fs::create_dir_all(state.model_root()).unwrap();
+            std::fs::write(&part, &payload[..64]).unwrap();
+            mode.store(1, Ordering::SeqCst);
+            let err = download_model_with_env(
+                state.clone(),
+                app.handle().clone(),
+                "item_m".into(),
+                false,
+                env,
+            )
+            .await
+            .unwrap_err();
+            assert!(err.to_string().contains("invalid resume range"));
+            assert!(
+                !part.exists(),
+                "invalid resume range must discard stale .part so the next attempt starts cleanly"
+            );
+            {
+                let recorded = events.lock().unwrap();
+                let failed = recorded
+                    .iter()
+                    .rfind(|e| e["type"] == "download-failed")
+                    .unwrap();
+                assert_eq!(failed["data"]["reason"], "server");
+                assert_eq!(failed["data"]["downloaded_bytes"], 0);
+            }
+
+            // 3. Subsequent download starts cleanly from byte 0 (no Range header) and installs.
+            mode.store(2, Ordering::SeqCst);
+            download_model_with_env(
+                state.clone(),
+                app.handle().clone(),
+                "item_m".into(),
+                false,
+                env,
+            )
+            .await
+            .unwrap();
+            assert_eq!(ranges.lock().unwrap().last().unwrap(), "");
+            assert_eq!(std::fs::read(&dest).unwrap(), payload);
+
+            server.abort();
+        });
+    }
+
+    #[test]
+    fn http_404_is_classified_as_server_and_unset_revision_refuses_before_network() {
+        assert_eq!(
+            failure_reason(&AppError::Download(
+                "model server returned HTTP 404 Not Found".into()
+            )),
+            "server"
+        );
+        assert_eq!(
+            failure_reason(&AppError::Download(
+                "model server returned HTTP 403 Forbidden".into()
+            )),
+            "server"
+        );
+
+        multi_thread_runtime().block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let state = Arc::new(
+                AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap(),
+            );
+            let app = tauri::test::mock_app();
+
+            for id in ["localsr_film_x4_v1", "qwen_edit_2511_small"] {
+                let err = download_model_with_env(
+                    state.clone(),
+                    app.handle().clone(),
+                    id.into(),
+                    false,
+                    DownloadEnv::default(),
+                )
+                .await
+                .unwrap_err();
+                assert!(
+                    err.to_string()
+                        .contains("not available for download yet in this build"),
+                    "expected plain unpublished message for {id}, got: {err}"
+                );
+            }
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn storage_io_errors_report_disk_full_and_read_only_folder_plainly() {
+        use std::os::unix::fs::PermissionsExt;
+        use tauri::Listener;
+
+        let enospc = AppError::Io(std::io::Error::from_raw_os_error(libc::ENOSPC));
+        assert_eq!(failure_reason(&enospc), "disk_full");
+
+        multi_thread_runtime().block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let paths = crate::paths::AppPaths::under(directory.path());
+            let state = Arc::new(AppState::from_paths(paths).unwrap());
+            let app = tauri::test::mock_app();
+            let events = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+            let captured = events.clone();
+            app.handle().listen("worker-message", move |event| {
+                captured
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_str(event.payload()).unwrap());
+            });
+
+            let payload = b"readonly-test-bytes".to_vec();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let body = payload.clone();
+            let router = Router::new().route(
+                "/ro.bin",
+                get(move || {
+                    let body = body.clone();
+                    async move {
+                        Response::builder()
+                            .status(AxumStatus::OK)
+                            .header(http_header::CONTENT_LENGTH, body.len())
+                            .body(Body::from(body))
+                            .unwrap()
+                    }
+                }),
+            );
+            let server = tokio::spawn(async move {
+                axum::serve(listener, router).await.unwrap();
+            });
+
+            state.catalog.lock().unwrap().models = vec![test_image_model(
+                "ro_m",
+                "ro.bin",
+                &payload,
+                format!("http://{addr}/ro.bin"),
+            )];
+            let root = state.model_root();
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+            let env = DownloadEnv {
+                allow_local_http: true,
+                available_space_override: Some(10_000_000),
+                retry_clock: None,
+            };
+            let result = download_model_with_env(
+                state.clone(),
+                app.handle().clone(),
+                "ro_m".into(),
+                false,
+                env,
+            )
+            .await;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            let err = result.unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("the model folder cannot be written to"),
+                "expected plain folder permission message, got: {err}"
+            );
+            let recorded = events.lock().unwrap();
+            let failed = recorded
+                .iter()
+                .rfind(|e| e["type"] == "download-failed")
+                .unwrap();
+            assert_eq!(failed["data"]["reason"], "folder");
+
+            server.abort();
+        });
+    }
+
+    #[test]
+    fn cancel_then_immediate_restart_waits_for_cleanup_and_resumes_in_order() {
+        use tauri::Listener;
+
+        multi_thread_runtime().block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let state = Arc::new(
+                AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap(),
+            );
+            let app = tauri::test::mock_app();
+            let events = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+            let captured = events.clone();
+            app.handle().listen("worker-message", move |event| {
+                captured
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_str(event.payload()).unwrap());
+            });
+
+            let payload = vec![55_u8; 131_072];
+            let first_chunk_sent = Arc::new(Notify::new());
+            let first_chunk_srv = first_chunk_sent.clone();
+            let hits = Arc::new(AtomicUsize::new(0));
+            let hits_srv = hits.clone();
+            let body_srv = payload.clone();
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let router = Router::new().route(
+                "/restart.bin",
+                get(move |headers: axum::http::HeaderMap| {
+                    let hit = hits_srv.fetch_add(1, Ordering::SeqCst);
+                    let body = body_srv.clone();
+                    let sent = first_chunk_srv.clone();
+                    let range = headers
+                        .get(http_header::RANGE)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_owned();
+                    async move {
+                        if hit == 0 {
+                            let half = body[..65_536].to_vec();
+                            let stream = futures_util::stream::once(async move {
+                                sent.notify_waiters();
+                                Ok::<_, std::io::Error>(half)
+                            })
+                            .chain(futures_util::stream::once(async {
+                                tokio::time::sleep(Duration::from_secs(10)).await;
+                                Ok::<_, std::io::Error>(vec![55_u8; 65_536])
+                            }));
+                            Response::builder()
+                                .status(AxumStatus::OK)
+                                .header(http_header::ACCEPT_RANGES, "bytes")
+                                .header(http_header::CONTENT_LENGTH, body.len())
+                                .body(Body::from_stream(stream))
+                                .unwrap()
+                        } else if range == "bytes=65536-" {
+                            Response::builder()
+                                .status(AxumStatus::PARTIAL_CONTENT)
+                                .header(http_header::CONTENT_RANGE, "bytes 65536-131071/131072")
+                                .header(http_header::CONTENT_LENGTH, 65_536)
+                                .body(Body::from(body[65_536..].to_vec()))
+                                .unwrap()
+                        } else {
+                            Response::builder()
+                                .status(AxumStatus::OK)
+                                .header(http_header::CONTENT_LENGTH, body.len())
+                                .body(Body::from(body))
+                                .unwrap()
+                        }
+                    }
+                }),
+            );
+            let server = tokio::spawn(async move {
+                axum::serve(listener, router).await.unwrap();
+            });
+
+            state.catalog.lock().unwrap().models = vec![test_image_model(
+                "restart_m",
+                "restart.bin",
+                &payload,
+                format!("http://{addr}/restart.bin"),
+            )];
+            let env = DownloadEnv {
+                allow_local_http: true,
+                available_space_override: Some(10_000_000),
+                retry_clock: None,
+            };
+
+            let state_first = state.clone();
+            let handle_first = app.handle().clone();
+            let first_task = tokio::spawn(async move {
+                download_model_with_env(state_first, handle_first, "restart_m".into(), false, env)
+                    .await
+            });
+
+            tokio::time::timeout(Duration::from_secs(5), first_chunk_sent.notified())
+                .await
+                .unwrap();
+            // Give BufWriter/stream one brief moment to receive the chunk while task #1 is still in until_data.
+            tokio::time::sleep(Duration::from_millis(20)).await;
+
+            // Cancel and IMMEDIATELY start again before task #1 unwinds its 250ms cancel poll!
+            cancel_download(&state, "restart_m").unwrap();
+            download_model_with_env(
+                state.clone(),
+                app.handle().clone(),
+                "restart_m".into(),
+                false,
+                env,
+            )
+            .await
+            .unwrap();
+
+            let first_err = first_task.await.unwrap().unwrap_err();
+            assert!(is_cancelled(&first_err));
+            assert_eq!(
+                std::fs::read(state.model_root().join("restart.bin")).unwrap(),
+                payload
+            );
+            assert!(state.catalog.lock().unwrap().models[0].installed);
+
+            // Event ordering: download-cancelled for task #1 must precede task #2's download-queued/completed!
+            let recorded = events.lock().unwrap();
+            let types: Vec<&str> = recorded
+                .iter()
+                .filter(|e| e["data"]["model_id"] == "restart_m")
+                .filter_map(|e| e["type"].as_str())
+                .collect();
+            let cancel_idx = types
+                .iter()
+                .position(|t| *t == "download-cancelled")
+                .expect("expected download-cancelled");
+            let second_queue_idx = types
+                .iter()
+                .rposition(|t| *t == "download-queued")
+                .expect("expected second download-queued");
+            let complete_idx = types
+                .iter()
+                .position(|t| *t == "download-completed")
+                .expect("expected download-completed");
+            assert!(
+                cancel_idx < second_queue_idx && second_queue_idx < complete_idx,
+                "expected cancelled before second queued before completed, got: {types:?}"
+            );
 
             server.abort();
         });

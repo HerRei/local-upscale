@@ -28,6 +28,10 @@ class TileCoordinates:
     out_w: int
     out_h: int
 
+    # Padded input pixels the model processes for this tile, and the sum across the stage's grid.
+    compute_pixels: int = 0
+    stage_compute_pixels: int = 0
+
 
 def generate_tiles(
     width: int, height: int, tile_size: int, halo: int, scale: int

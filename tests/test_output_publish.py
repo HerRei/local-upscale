@@ -1051,6 +1051,9 @@ def test_fit_output_stem_stays_within_hfs_nfd_utf16_limit(tmp_path):
     assert fitted and all(ch == "\u0390" for ch in fitted)
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Windows checks the whole path length instead of lstat"
+)
 def test_require_output_name_refuses_filesystem_enametoolong_before_work(tmp_path, monkeypatch):
     real_lstat = os.lstat
 

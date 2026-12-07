@@ -1963,6 +1963,10 @@ pub(crate) fn save_recipe_checked(state: &AppState, mut recipe: Recipe) -> AppRe
             .map_err(|reason| AppError::Validation(format!("Size: {reason}.")))?;
     }
     validate_recipe_stages(&recipe)?;
+    for stage in &mut recipe.step_stages {
+        stage.mask_path = None;
+    }
+    validate_step_stages(&recipe.step_stages, None)?;
     if !recipe.custom_model_path.trim().is_empty() {
         state
             .grants
@@ -2232,6 +2236,7 @@ pub(crate) fn plan_job_checked(
     options: PlanJobOptions,
 ) -> AppResult<Vec<crate::job_plan::PlanStage>> {
     validate_step_stages(&settings.step_stages, None)?;
+    let _ = state.reconcile_catalog_on_disk();
     let catalog = lock(&state.catalog)?.clone();
     let capabilities = lock(&state.capabilities)?.clone();
     let effective = crate::job_plan::with_listed_device(&settings, &capabilities);
@@ -2344,6 +2349,7 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     {
         return Err(AppError::Validation("An update is being installed".into()));
     }
+    let _ = state.reconcile_catalog_on_disk();
     prepare_start_input(state, &mut input, StartScope::Job)?;
 
     // Do not hash the complete model library on the UI command path. A
@@ -2792,8 +2798,25 @@ pub(crate) fn queued_request_refusal(state: &AppState, request_json: &str) -> Op
     if let Some(reason) = queued_engine_refusal(state, &request) {
         return Some(reason);
     }
+    if let Some(reason) = queued_terms_refusal(&request) {
+        return Some(reason);
+    }
     (!queued_checkpoint_still_approved(state, &request))
         .then_some("Confirm your own model again in the model library before running this job.")
+}
+
+fn queued_terms_refusal(request: &Value) -> Option<&'static str> {
+    if request["type"].as_str() != Some("edit_job_request") {
+        return None;
+    }
+    let model_id = request["data"]["model_id"].as_str().unwrap_or_default();
+    let requires_terms = crate::editing::bundled_entries()
+        .ok()?
+        .iter()
+        .find(|entry| entry.model_id == model_id)
+        .is_some_and(|entry| entry.terms_acceptance_required);
+    (requires_terms && request["data"]["accepted_terms"].as_bool() != Some(true))
+        .then_some("Review and accept this editing model's license before running this job.")
 }
 
 const RETIRED_PHOTO_FACES: &str = "Faces changed in 0.7.0. Start this photo again.";
@@ -3685,6 +3708,7 @@ fn trial_candidates(
         ));
     }
     // The settings as Start checks them; each candidate is checked again with its own model.
+    let _ = state.reconcile_catalog_on_disk();
     let settings = base;
     let mut resolved = base.clone();
     prepare_start_input(state, &mut resolved, StartScope::Job)?;
@@ -3754,6 +3778,11 @@ fn trial_candidates(
                 .unwrap_or_else(|| model.name.clone());
             if !model.installed {
                 return Err(AppError::Validation(format!("{name} is not installed.")));
+            }
+            if model.terms_acceptance_required {
+                return Err(AppError::Validation(format!(
+                    "{name} requires license confirmation before running."
+                )));
             }
             (model.recommended_halo, model_fixes(model), name)
         };
@@ -5735,10 +5764,10 @@ fn remove_model_checked(state: &AppState, model_id: &str) -> AppResult<()> {
         }
         // Editing and catalog bundles live beside the single-file models; shared files survive.
         None if remove_catalog_bundle(state, model_id)? => {}
-        None if !crate::editing::remove_bundle_in(&model_root, model_id)? => {
+        None if remove_edit_bundle(state, model_id)? => {}
+        None => {
             return Err(AppError::Validation("unknown model".into()));
         }
-        None => {}
     }
     Ok(())
 }
@@ -9839,11 +9868,7 @@ fn remove_catalog_bundle(state: &AppState, model_id: &str) -> AppResult<bool> {
     };
     let (directory, files) = target;
     let database = lock(&state.database)?;
-    if database.unfinished_job_needs_model(&directory)?
-        || files
-            .iter()
-            .any(|path| database.unfinished_job_needs_model(path).unwrap_or(false))
-    {
+    if database.unfinished_job_needs_bundle(model_id, &directory, &files)? {
         return Err(AppError::Validation(
             "a queued job still needs this model; finish or cancel it first".into(),
         ));
@@ -9855,6 +9880,62 @@ fn remove_catalog_bundle(state: &AppState, model_id: &str) -> AppResult<bool> {
         }
     }
     state.refresh_catalog()?;
+    Ok(true)
+}
+
+fn remove_edit_bundle(state: &AppState, model_id: &str) -> AppResult<bool> {
+    let model_root = state.model_root();
+    let models = crate::editing::entries_in(&model_root)?;
+    let Some(model) = models.iter().find(|item| item.model_id == model_id) else {
+        return Ok(false);
+    };
+    if !model.installed {
+        return Err(AppError::Validation("the model is not installed".into()));
+    }
+    crate::catalog::safe_model_filename(&model.family)?;
+    let shared: HashSet<&str> = models
+        .iter()
+        .filter(|other| {
+            other.installed && other.family == model.family && other.model_id != model.model_id
+        })
+        .flat_map(|other| other.files.iter().map(|file| file.filename.as_str()))
+        .collect();
+    let directory = model_root.join(&model.family);
+    let files: Vec<PathBuf> = model
+        .files
+        .iter()
+        .filter(|file| !shared.contains(file.filename.as_str()))
+        .filter_map(|file| {
+            crate::catalog::safe_model_filename(&file.filename)
+                .ok()
+                .map(|name| directory.join(name))
+        })
+        .collect();
+    {
+        let database = lock(&state.database)?;
+        let addon_busy = model.kind.as_deref() == Some(crate::editing::SPEED_ADDON_KIND)
+            && database.unfinished_requests()?.iter().any(|request| {
+                request["type"].as_str() == Some("edit_job_request")
+                    && request["data"]["speed"].as_str() == model.speed.as_deref()
+                    && (request["data"]["bundle_dir"].as_str()
+                        == Some(directory.to_string_lossy().as_ref())
+                        || models.iter().any(|other| {
+                            other.family == model.family
+                                && request["data"]["model_id"].as_str()
+                                    == Some(other.model_id.as_str())
+                        }))
+            });
+        if addon_busy || database.unfinished_job_needs_bundle(model_id, &directory, &files)? {
+            return Err(AppError::Validation(
+                "a queued job still needs this model; finish or cancel it first".into(),
+            ));
+        }
+    }
+    for path in files {
+        if path.is_file() {
+            fs::remove_file(&path)?;
+        }
+    }
     Ok(true)
 }
 

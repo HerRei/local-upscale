@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import os
 import shutil
@@ -208,6 +209,10 @@ class CatalogModel:
     @property
     def license_url(self) -> str:
         return license_url_for(self.license_name)
+
+    @property
+    def terms_acceptance_required(self) -> bool:
+        return self.commercial_use_status != "allowed" or "NC" in self.license_name.upper()
 
 
 # The face detector and landmarks are infrastructure for Faces rather than a Spandrel checkpoint,
@@ -1383,6 +1388,10 @@ class CatalogVideoModel:
     def license_url(self) -> str:
         return license_url_for(self.license_name)
 
+    @property
+    def terms_acceptance_required(self) -> bool:
+        return "NC" in self.license_name.upper()
+
 
 # Immutable revision-pinned URLs: numz/SeedVR2_comfyUI at commit
 # 09ced71023636e9bc8cdf9cdecfb2625d1e691e8. Sizes and SHA-256 digests match
@@ -2118,11 +2127,49 @@ class ModelDownloadCancelled(ModelDownloadError):
     pass
 
 
+class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urlparse(newurl).scheme != "https":
+            raise ModelDownloadError("Model download redirect left HTTPS.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _valid_content_range(value: str | None, offset: int, expected_size: int) -> bool:
+    if not value or not value.startswith("bytes "):
+        return False
+    range_part, sep, total_part = value[len("bytes ") :].partition("/")
+    if not sep:
+        return False
+    start_part, sep, end_part = range_part.partition("-")
+    if not sep or not (start_part.isdigit() and end_part.isdigit() and total_part.isdigit()):
+        return False
+    start, end, total = int(start_part), int(end_part), int(total_part)
+    return start == offset and start <= end < expected_size and total == expected_size
+
+
+def _raise_for_storage_os_error(error: OSError) -> None:
+    if error.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", -1)):
+        raise ModelDownloadError(
+            "Not enough disk space to finish downloading the model."
+        ) from error
+    if isinstance(error, PermissionError) or error.errno in (
+        errno.EACCES,
+        errno.EPERM,
+        getattr(errno, "EROFS", -1),
+    ):
+        raise ModelDownloadError(
+            "Cannot write to the model folder. Check its permissions or choose another folder."
+        ) from error
+    if error.errno in (errno.ENOENT, errno.ENOTDIR):
+        raise ModelDownloadError("The model folder is unavailable.") from error
+
+
 def _open_download(request: urllib.request.Request, timeout: float) -> BinaryIO:
     if urlparse(request.full_url).scheme != "https":
         raise ModelDownloadError("Model downloads require HTTPS.")
-    # B310 is safe here because the parsed scheme is required to be HTTPS above.
-    return urllib.request.urlopen(request, timeout=timeout)  # nosec B310
+    opener = urllib.request.build_opener(_HttpsOnlyRedirectHandler())
+    # B310 is safe here because both the initial URL and every redirect require HTTPS above.
+    return opener.open(request, timeout=timeout)  # nosec B310
 
 
 def download_model(
@@ -2150,8 +2197,14 @@ def download_model(
     pinned size needs at 50 kB/s if longer), so a server that only trickles
     bytes cannot hold it forever; the partial then stays for a later resume.
     """
+    if f"/{UNSET_REVISION}/" in model.download_url:
+        raise ModelDownloadError(f"{model.name} is not available for download yet in this build.")
     destination = Path(destination)
-    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        _raise_for_storage_os_error(error)
+        raise ModelDownloadError(f"Cannot prepare model folder: {error}") from error
 
     partial_path = destination.with_name(f"{destination.name}.part")
     try:
@@ -2160,7 +2213,11 @@ def download_model(
     except OSError:
         kept = 0
     required_disk = int((model.size_bytes - kept) * 1.15)
-    available_disk = shutil.disk_usage(destination.parent).free
+    try:
+        available_disk = shutil.disk_usage(destination.parent).free
+    except OSError as error:
+        _raise_for_storage_os_error(error)
+        raise ModelDownloadError(f"Cannot check disk space in model folder: {error}") from error
     if available_disk < required_disk:
         raise ModelDownloadError(
             f"Not enough disk space. Need about {required_disk / 1_000_000:.0f} MB, "
@@ -2227,46 +2284,61 @@ def download_model(
         request = urllib.request.Request(model.download_url, headers=headers)
 
         oversized = False
+        invalid_range = False
         try:
             with (
                 open_request(request, timeout=15.0) as response,
                 partial_path.open("ab" if offset else "wb") as output,
             ):
                 status = getattr(response, "status", 206 if offset else 200)
-                if offset and status != 206:
-                    # The server ignored the Range request; start over.
-                    output.seek(0)
-                    output.truncate()
-                    offset = 0
-                downloaded = offset
-                if progress_callback is not None:
-                    progress_callback(downloaded, model.size_bytes)
-                while True:
-                    check_cancel()
-                    check_time()
-                    # read1 returns what one socket wait delivers; read(n) would wait for n
-                    # bytes in total, so a trickle could hold it far past the deadline.
-                    limit_wait(response)
-                    reader = getattr(response, "read1", None) or response.read
-                    chunk = reader(chunk_size)
-                    if not chunk:
-                        break
-                    if downloaded + len(chunk) > model.size_bytes:
-                        oversized = True
-                        break
-                    output.write(chunk)
-                    downloaded += len(chunk)
+                if offset and status == 206:
+                    resp_headers = getattr(response, "headers", None)
+                    if resp_headers is not None and not _valid_content_range(
+                        resp_headers.get("Content-Range"), offset, model.size_bytes
+                    ):
+                        invalid_range = True
+                if not invalid_range:
+                    if offset and status != 206:
+                        # The server ignored the Range request; start over.
+                        output.seek(0)
+                        output.truncate()
+                        offset = 0
+                    downloaded = offset
                     if progress_callback is not None:
                         progress_callback(downloaded, model.size_bytes)
+                    while True:
+                        check_cancel()
+                        check_time()
+                        # read1 returns what one socket wait delivers; read(n) would wait for n
+                        # bytes in total, so a trickle could hold it far past the deadline.
+                        limit_wait(response)
+                        reader = getattr(response, "read1", None) or response.read
+                        chunk = reader(chunk_size)
+                        if not chunk:
+                            break
+                        if downloaded + len(chunk) > model.size_bytes:
+                            oversized = True
+                            break
+                        output.write(chunk)
+                        downloaded += len(chunk)
+                        if progress_callback is not None:
+                            progress_callback(downloaded, model.size_bytes)
         except ModelDownloadError:
             raise
         except (OSError, urllib.error.URLError) as error:
-            if isinstance(error, urllib.error.HTTPError) and error.code == 416 and offset:
-                partial_path.unlink(missing_ok=True)
-                if not restarted_after_416:
-                    restarted_after_416 = True
-                    attempts -= 1
-                    continue
+            if isinstance(error, urllib.error.HTTPError):
+                if error.code == 416 and offset:
+                    partial_path.unlink(missing_ok=True)
+                    if not restarted_after_416:
+                        restarted_after_416 = True
+                        attempts -= 1
+                        continue
+                if error.code not in (408, 429) and not (500 <= error.code < 600):
+                    raise ModelDownloadError(
+                        f"Model server returned HTTP {error.code} {error.reason}."
+                    ) from error
+            elif not isinstance(error, urllib.error.URLError):
+                _raise_for_storage_os_error(error)
             last_error = error
             if attempts >= max_attempts:
                 break
@@ -2277,6 +2349,11 @@ def download_model(
                 waited += 0.2
             continue
 
+        if invalid_range:
+            partial_path.unlink(missing_ok=True)
+            raise ModelDownloadError(
+                "Model server returned an invalid resume range. The partial file was removed."
+            )
         if oversized:
             # Closed above, so the partial can go on every platform.
             partial_path.unlink(missing_ok=True)
@@ -2285,12 +2362,17 @@ def download_model(
                 "The file was removed."
             )
         if downloaded < model.size_bytes:
-            # The connection ended early without an exception; resume.
+            # The connection ended early without an exception; resume after backoff.
             last_error = ModelDownloadError(
                 f"Incomplete model download: received {downloaded:,} of {model.size_bytes:,} bytes."
             )
             if attempts >= max_attempts:
                 break
+            waited = 0.0
+            while waited < retry_wait_seconds * attempts:
+                check_cancel()
+                time.sleep(min(0.2, retry_wait_seconds))
+                waited += 0.2
             continue
         hasher = hashlib.sha256()
         with partial_path.open("rb") as completed:

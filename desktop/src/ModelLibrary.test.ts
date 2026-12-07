@@ -2068,4 +2068,25 @@ describe('Model removal confirmation', () => {
       snapshot.catalog.models.some((m) => m.model_id === remove.mock.calls[0][0].model_id),
     ).toBe(true);
   });
+
+  it('deduplicates shared bundle files in installedBytes when multiple sizes of a family are installed', () => {
+    renderLibrary((value) => {
+      for (const model of value.catalog.models) model.installed = false;
+      for (const model of value.catalog.video_models) model.installed = false;
+      for (const model of value.catalog.photo_models ?? []) model.installed = false;
+      for (const model of value.catalog.interpolation_models ?? []) model.installed = false;
+      for (const model of value.catalog.audio_models ?? []) model.installed = false;
+      for (const model of value.edit.models) {
+        model.installed =
+          model.model_id === 'qwen_edit_2511_q4_k_m' || model.model_id === 'qwen_edit_2511_q8_0';
+      }
+      for (const addon of value.edit.addons ?? []) addon.installed = false;
+      for (const step of value.edit.step_models ?? []) step.installed = false;
+    });
+
+    // qwen_edit_2511_q4_k_m (19.03 GB) + qwen_edit_2511_q8_0 (27.55 GB) share 5.79 GB of
+    // text encoder, vision projector, and VAE files in qwen-image-edit-2511/, leaving 40.8 GB on disk.
+    const dialog = screen.getByRole('dialog', { name: 'Model library' });
+    expect(within(dialog).getByText('40.8 GB on this computer')).toBeTruthy();
+  });
 });

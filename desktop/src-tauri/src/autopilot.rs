@@ -959,6 +959,8 @@ fn pinned_model<'a>(
             && model.native_scale == 1
             && model.fixes.iter().any(|found| found == fix)
             && model.commercial_use_allowed == Some(true)
+            && !model.terms_acceptance_required
+            && model.automated_download_allowed
     })
 }
 
@@ -1043,6 +1045,8 @@ fn choose_preset_upscaler<'a>(
                     && m.native_scale > 1
                     && m.purposes.iter().any(|p| p == "upscale")
                     && m.commercial_use_allowed == Some(true)
+                    && !m.terms_acceptance_required
+                    && m.automated_download_allowed
                     && !too_heavy(m, capabilities, &settings.device_id)
             }) {
                 return Some(pinned);
@@ -1055,6 +1059,8 @@ fn choose_preset_upscaler<'a>(
         .filter(|m| {
             m.preset_eligible
                 && m.commercial_use_allowed == Some(true)
+                && !m.terms_acceptance_required
+                && m.automated_download_allowed
                 && m.native_scale > 1
                 && m.purposes.iter().any(|p| p == "upscale")
                 && !too_heavy(m, capabilities, &settings.device_id)
@@ -1091,6 +1097,8 @@ fn choose_blur_fix<'a>(
         .filter(|m| {
             m.preset_eligible
                 && m.commercial_use_allowed == Some(true)
+                && !m.terms_acceptance_required
+                && m.automated_download_allowed
                 && m.native_scale == 1
                 && (m.fixes.iter().any(|f| f == "blur") || m.purposes.iter().any(|p| p == "deblur"))
                 && !too_heavy(m, capabilities, &settings.device_id)
@@ -1151,6 +1159,9 @@ fn pick_table_fix<'a>(
         else {
             continue;
         };
+        if model.terms_acceptance_required || !model.automated_download_allowed {
+            continue;
+        }
         let pin = pinned_model(inputs.catalog, settings, &plan.fix, quality);
         if pin.is_some_and(|pin| pin.model_id != plan.model_id) {
             continue;
@@ -1444,6 +1455,8 @@ fn decide_full_recipe(inputs: &Inputs, findings: &[AutopilotFinding], quality: &
     if sure_active("faces") && has_feature(inputs.features, "image_faces") {
         if let Some(face_model) = inputs.catalog.models.iter().find(|m| {
             m.purposes.iter().any(|p| p == "face_recovery")
+                && !m.terms_acceptance_required
+                && m.automated_download_allowed
                 && !too_heavy(m, inputs.capabilities, &settings.device_id)
         }) {
             let mut params = serde_json::Map::new();
@@ -1469,6 +1482,8 @@ fn decide_full_recipe(inputs: &Inputs, findings: &[AutopilotFinding], quality: &
     if !is_video && sure_active("lowlight") && has_feature(inputs.features, "image_lowlight") {
         if let Some(ll_model) = inputs.catalog.models.iter().find(|m| {
             m.purposes.iter().any(|p| p == "lowlight")
+                && !m.terms_acceptance_required
+                && m.automated_download_allowed
                 && !too_heavy(m, inputs.capabilities, &settings.device_id)
         }) {
             let strength = if level_of("lowlight") == "strong" {
@@ -1840,6 +1855,9 @@ fn decide(
         else {
             continue;
         };
+        if model.terms_acceptance_required || !model.automated_download_allowed {
+            continue;
+        }
         let pin = pinned_model(inputs.catalog, settings, &plan.fix, quality);
         if pin.is_some_and(|pin| pin.model_id != plan.model_id) {
             continue;
