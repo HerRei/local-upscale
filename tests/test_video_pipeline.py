@@ -2123,3 +2123,69 @@ def test_high_depth_video_rejects_temporal_denoise_before_loading_models(
     with pytest.raises(ValueError, match="Temporal denoise"):
         run_video_job(cfg, _SpyEngine(), threading.Event())
     assert loaded == []
+
+
+def _make_audio_only_mp4(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with av.open(str(path), mode="w") as container:
+        stream = container.add_stream("aac", rate=44100)
+        frame = av.AudioFrame(format="fltp", layout="mono", samples=1024)
+        frame.sample_rate = 44100
+        frame.pts = 0
+        for plane in frame.planes:
+            plane.update(bytes(plane.buffer_size))
+        for packet in stream.encode(frame):
+            container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    return path
+
+
+def test_audio_only_video_probe_says_plain_sentence_without_full_path(tmp_path):
+    from localsr.core.external_ffmpeg import plan_source
+    from localsr.core.video_io import probe_video_preview
+
+    audio_only = _make_audio_only_mp4(tmp_path / "secret_parent" / "audio_only.mp4")
+
+    with pytest.raises(ValueError) as probe_err:
+        probe_video_preview(str(audio_only))
+    assert str(probe_err.value) == "audio_only.mp4 has no picture, only sound."
+    assert "secret_parent" not in str(probe_err.value)
+
+    with pytest.raises(ValueError) as plan_err:
+        plan_source(str(audio_only))
+    assert str(plan_err.value) == "audio_only.mp4 has no picture, only sound."
+    assert "secret_parent" not in str(plan_err.value)
+
+
+def test_media_probe_failed_never_leaks_full_path_for_audio_only_missing_or_corrupt(
+    tmp_path, monkeypatch
+):
+    import json
+
+    from localsr.worker import server as worker_server
+
+    sent: list[dict] = []
+    monkeypatch.setattr(
+        worker_server, "send_message", lambda msg: sent.append(json.loads(msg.to_json()))
+    )
+
+    folder = tmp_path / "secret_parent" / "videos"
+    audio_only = _make_audio_only_mp4(folder / "audio_only.mp4")
+    corrupt_mp4 = folder / "corrupt.mp4"
+    corrupt_mp4.write_bytes(b"not a video at all")
+    missing_mp4 = folder / "missing.mp4"
+    missing_png = folder / "missing.png"
+
+    lines = [
+        json.dumps({"type": "media_probe_request", "data": {"media_path": str(path)}}) + "\n"
+        for path in (audio_only, corrupt_mp4, missing_mp4, missing_png)
+    ]
+    worker_server.WorkerServer(requests=iter(lines)).run()
+    failures = [item for item in sent if item["type"] == "media_probe_failed"]
+    assert len(failures) == 4
+    assert failures[0]["data"]["error_message"] == "audio_only.mp4 has no picture, only sound."
+    for failure in failures:
+        message = failure["data"]["error_message"]
+        assert "secret_parent" not in message, f"full path leaked: {message}"
+        assert "/" not in message and "\\" not in message, f"path separator leaked: {message}"

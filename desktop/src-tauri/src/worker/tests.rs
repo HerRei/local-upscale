@@ -2436,7 +2436,9 @@ fn a_batch_shows_one_photo_while_the_others_finish_in_the_background() {
     .unwrap();
     let runtime = lock(&state.runtime).unwrap();
     assert!(runtime.active_job_id.is_empty() && runtime.active_batch_job_ids.is_empty());
-    assert_eq!(runtime.status_title, "Complete");
+    // The run does not end on "Complete" when one of its photos failed.
+    assert_eq!(runtime.status_title, "1 of 3 could not be saved");
+    assert_eq!(runtime.status_detail, "cannot identify image file");
     assert_eq!(runtime.last_output_path, "/out/b.png");
 }
 
@@ -2764,6 +2766,43 @@ fn when_the_shown_photo_ends_first_the_batch_stays_on_screen() {
     )
     .unwrap();
     assert_eq!(lock(&state.runtime).unwrap().status_title, "Processing");
+}
+
+#[test]
+fn batch_end_status_counts_failures_when_a_later_photo_completes() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = running_batch(directory.path());
+    let reason = "A WebP image holds at most 16383 pixels on a side.";
+    apply_worker_envelope(&state, &envelope("job_started", json!({"job_id": "a"}))).unwrap();
+    apply_worker_envelope(
+        &state,
+        &envelope(
+            "job_failed",
+            json!({"job_id": "a", "error_message": reason}),
+        ),
+    )
+    .unwrap();
+    apply_worker_envelope(&state, &envelope("job_started", json!({"job_id": "b"}))).unwrap();
+    apply_worker_envelope(
+        &state,
+        &envelope(
+            "job_completed",
+            json!({"job_id": "b", "output_path": "/out/b.webp"}),
+        ),
+    )
+    .unwrap();
+    apply_worker_envelope(&state, &envelope("job_started", json!({"job_id": "c"}))).unwrap();
+    apply_worker_envelope(
+        &state,
+        &envelope(
+            "job_completed",
+            json!({"job_id": "c", "output_path": "/out/c.webp"}),
+        ),
+    )
+    .unwrap();
+    let runtime = lock(&state.runtime).unwrap();
+    assert_eq!(runtime.status_title, "1 of 3 could not be saved");
+    assert_eq!(runtime.status_detail, reason);
 }
 
 #[test]
@@ -6601,4 +6640,502 @@ fn cancelling_one_batch_photo_after_step_release_and_restarting_engine_keeps_pai
     assert_eq!(resent["data"]["generation"], 4);
     assert_eq!(resent["data"]["target_id"], "job-prev");
     assert_eq!(resent["data"]["image_path"], "/out/four_prev.png");
+}
+
+#[test]
+fn hipc_engine_info_rerequests_loading_compare_slots_after_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let state =
+        Arc::new(AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap());
+    let photo = directory.path().join("photo.png");
+    std::fs::write(&photo, b"pixels").unwrap();
+    state.grants.grant_media_file(&photo);
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_media("m1", photo.to_str().unwrap(), "photo.png", "image")
+            .unwrap();
+    }
+    *lock(&state.engine).unwrap() = Some(EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "e".into(),
+        engine_version: "1".into(),
+        features: vec!["compare_regions".into()],
+        model_formats: Vec::new(),
+        video_engines: Vec::new(),
+    });
+    let (old_sender, _old_rx) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(old_sender);
+
+    crate::commands::request_compare_checked(
+        &state,
+        &[crate::compare::ComparePick::Original {
+            media_id: "m1".into(),
+        }],
+    )
+    .unwrap();
+    assert_eq!(
+        lock(&state.runtime).unwrap().compare.slots[0].status,
+        crate::compare::CompareStatus::Loading
+    );
+
+    // Engine dies and a replacement sends engine_info.
+    let (new_sender, new_rx) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(new_sender);
+    apply_worker_envelope(
+        &state,
+        &envelope(
+            "engine_info",
+            json!({
+                "protocol_version": 1,
+                "minimum_protocol_version": 1,
+                "engine_id": "e",
+                "engine_version": "1",
+                "features": ["compare_regions"],
+                "model_formats": [],
+                "video_engines": []
+            }),
+        ),
+    )
+    .unwrap();
+    let messages: Vec<Value> = new_rx
+        .try_iter()
+        .map(|line| serde_json::from_str::<Value>(&line).unwrap())
+        .collect();
+    let resent = messages
+        .iter()
+        .find(|msg| msg["type"] == "preview_request" && msg["data"]["slot"] == "slot1");
+    assert!(
+        resent.is_some(),
+        "replacement engine must re-request Loading Compare slots; got {messages:?}"
+    );
+}
+
+#[test]
+fn hipc_give_up_on_engine_fails_loading_compare_and_pair_slots() {
+    let directory = tempfile::tempdir().unwrap();
+    let state =
+        Arc::new(AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap());
+    let photo = directory.path().join("photo.png");
+    std::fs::write(&photo, b"pixels").unwrap();
+    state.grants.grant_media_file(&photo);
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_media("m1", photo.to_str().unwrap(), "photo.png", "image")
+            .unwrap();
+    }
+    *lock(&state.engine).unwrap() = Some(EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "e".into(),
+        engine_version: "1".into(),
+        features: vec!["compare_regions".into()],
+        model_formats: Vec::new(),
+        video_engines: Vec::new(),
+    });
+    let (sender, _rx) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    crate::commands::request_compare_checked(
+        &state,
+        &[crate::compare::ComparePick::Original {
+            media_id: "m1".into(),
+        }],
+    )
+    .unwrap();
+    lock(&state.runtime).unwrap().comparison_pair = crate::types::ComparisonPair {
+        media_id: "m1".into(),
+        generation: 1,
+        showing: crate::types::ComparisonSlot {
+            target_id: "job-1".into(),
+            output_path: "/out/a.png".into(),
+            ..Default::default()
+        },
+        against: crate::types::ComparisonSlot::default(),
+        region_request_id: 0,
+    };
+
+    mark_engine_unavailable(&state, "The engine stopped repeatedly.".into());
+    let runtime = lock(&state.runtime).unwrap();
+    assert_eq!(
+        runtime.compare.slots[0].status,
+        crate::compare::CompareStatus::Error,
+        "Compare slot must not stay Loading when engine gives up"
+    );
+    assert!(
+        !runtime.comparison_pair.showing.error.is_empty(),
+        "comparison_pair showing slot must fail when engine gives up"
+    );
+}
+
+#[test]
+fn hipc_engine_exit_wakes_scan_check_and_model_speeds_and_clears_patch() {
+    let directory = tempfile::tempdir().unwrap();
+    let state =
+        Arc::new(AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap());
+    let video = directory.path().join("clip.mpg");
+    std::fs::write(&video, b"x").unwrap();
+    state.grants.grant_media_file(&video);
+    lock(&state.database)
+        .unwrap()
+        .insert_media("v1", video.to_str().unwrap(), "clip.mpg", "video")
+        .unwrap();
+    *lock(&state.engine).unwrap() = Some(EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "e".into(),
+        engine_version: "1".into(),
+        features: vec![crate::scan_check::FEATURE.into(), "model_speeds".into()],
+        model_formats: Vec::new(),
+        video_engines: Vec::new(),
+    });
+    let (sender, rx) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+
+    // Put a patch slot in "running" state to verify exit clears it even without restart.
+    {
+        let mut runtime = lock(&state.runtime).unwrap();
+        let mut patches = crate::types::Patches::default();
+        patches.a.state = "running".into();
+        runtime.patches = Some(patches);
+    }
+
+    let state_scan = Arc::clone(&state);
+    let scan_thread = std::thread::spawn(move || {
+        let start = Instant::now();
+        let answer =
+            crate::scan_check::scan_check_for(&state_scan, "v1", Duration::from_secs(4)).unwrap();
+        (answer, start.elapsed())
+    });
+
+    // Wait until scan_check_request is actually sent, then simulate engine exit.
+    let _req = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    clear_pending_on_engine_exit(&state);
+
+    let (answer, elapsed) = scan_thread.join().unwrap();
+    assert!(answer.is_none());
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "scan_check hung for {elapsed:?} after engine exit instead of waking immediately"
+    );
+    assert_eq!(
+        lock(&state.runtime)
+            .unwrap()
+            .patches
+            .as_ref()
+            .unwrap()
+            .a
+            .state,
+        "idle",
+        "patch state must not stay running after engine exit"
+    );
+}
+
+#[test]
+fn hipc_forced_cancel_timeout_of_one_batch_photo_leaves_other_batch_photos_queued() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    ready_for_batches(&state);
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, true).unwrap());
+    let _ = receiver.try_recv().unwrap();
+    apply_worker_envelope(&state, &envelope("job_started", json!({"job_id": "a"}))).unwrap();
+
+    // User cancels ONLY photo "a"; "b" and "c" are supposed to stay queued.
+    crate::commands::cancel_jobs_for_media_checked(&state, "a", false).unwrap();
+    let _cancel = receiver.try_recv().unwrap();
+
+    // Engine hangs past CANCEL_GRACE and supervisor forces restart.
+    let forced = {
+        let cancellation = lock(&state.worker.cancellation).unwrap();
+        forced_cancel_jobs(&cancellation)
+    };
+    let active_ids = vec!["a".into(), "b".into(), "c".into()];
+    settle_stopped_jobs(
+        &lock(&state.database).unwrap(),
+        &active_ids,
+        &forced,
+        "The engine exited.",
+    );
+    assert_eq!(status(&state, "a"), "cancelled");
+    assert_eq!(
+        status(&state, "b"),
+        "queued",
+        "uncancelled batch photo b must stay queued, not be marked cancelled"
+    );
+    assert_eq!(
+        status(&state, "c"),
+        "queued",
+        "uncancelled batch photo c must stay queued, not be marked cancelled"
+    );
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+#[test]
+fn hipc_stray_benchmark_tile_and_benchmark_preview_are_rejected() {
+    let directory = tempfile::tempdir().unwrap();
+    let state =
+        Arc::new(AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap());
+    for msg_type in ["benchmark_tile", "benchmark_preview"] {
+        let accepted = accept_envelope(
+            &state,
+            &envelope(msg_type, json!({"job_id": "stray-bench-job"})),
+        )
+        .unwrap();
+        assert!(
+            !accepted,
+            "{msg_type} for unknown/finished job must be rejected as stale"
+        );
+    }
+}
+
+#[test]
+fn hipc_stale_preview_ready_does_not_leak_files_in_preview_root() {
+    let directory = tempfile::tempdir().unwrap();
+    let state =
+        Arc::new(AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap());
+    // Minimal valid-ish bytes encoded as base64 (save_jpeg_base64 writes decoded bytes).
+    let encoded = "SGVsbG8gSlBFRw==";
+    apply_worker_envelope(
+        &state,
+        &envelope(
+            "preview_ready",
+            json!({
+                "image_path": "/out/unmatched.png",
+                "jpeg_base64": encoded,
+                "comparison": true,
+                "slot": "showing",
+                "generation": 999,
+                "target_id": "stale-job"
+            }),
+        ),
+    )
+    .unwrap();
+    let files: Vec<_> = std::fs::read_dir(&state.paths.preview_root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect();
+    assert!(
+        files.is_empty(),
+        "stale preview_ready leaked files into preview_root: {files:?}"
+    );
+}
+
+#[test]
+fn hipc_cancel_queue_after_single_photo_cancel_cancels_remaining_batch() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    ready_for_batches(&state);
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, true).unwrap());
+    let _ = receiver.try_recv().unwrap();
+    apply_worker_envelope(&state, &envelope("job_started", json!({"job_id": "a"}))).unwrap();
+
+    // User cancels ONLY "a" first.
+    crate::commands::cancel_jobs_for_media_checked(&state, "a", false).unwrap();
+    let first: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    assert_eq!(first["data"]["job_id"], "a");
+    assert!(first["data"].get("whole_batch").is_none());
+
+    // Now user clicks "Cancel queue" while "a" is still cancelling.
+    crate::commands::cancel_jobs_checked(&state, false).unwrap();
+    let second = receiver
+        .try_recv()
+        .ok()
+        .map(|raw| serde_json::from_str::<Value>(&raw).unwrap());
+    assert!(
+        second
+            .as_ref()
+            .is_some_and(|msg| msg["type"] == "cancel_request" && msg["data"]["whole_batch"] == true),
+        "Cancel queue must send whole_batch: true even if active photo is already cancelling; got {second:?}"
+    );
+    assert_eq!(status(&state, "b"), "cancelling");
+    assert_eq!(status(&state, "c"), "cancelling");
+    {
+        let cancellation = lock(&state.worker.cancellation).unwrap();
+        assert!(cancellation.is_cancelling("b"));
+        assert!(cancellation.is_cancelling("c"));
+    }
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+#[test]
+fn hipc_start_jobs_clears_stale_queue_pause_so_new_jobs_dispatch() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = ready_to_start(root);
+    choose_output(&state, &root.join("out"));
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+
+    set_queue_paused_locked(&state, true);
+    crate::commands::start_jobs_checked(&state, start_into(&root.join("out"))).unwrap();
+    assert!(
+        !state.worker.queue_paused.load(Ordering::SeqCst),
+        "starting new jobs must clear stale queue_paused so the new run dispatches"
+    );
+    assert!(begin_dispatch(&state, false).unwrap());
+    assert!(receiver.try_recv().is_ok());
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+#[test]
+fn hipc_app_restart_mid_queue_interrupts_running_and_resumes_queued() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    {
+        let state = ready_to_start(root);
+        let photo_b = root.join("photos").join("b.png");
+        std::fs::write(&photo_b, b"source-b").unwrap();
+        let db = lock(&state.database).unwrap();
+        db.insert_media("b", photo_b.to_str().unwrap(), "b.png", "image")
+            .unwrap();
+        db.update_media_probe(
+            photo_b.to_str().unwrap(),
+            "image",
+            200,
+            150,
+            1,
+            0.0,
+            0.0,
+            "",
+            "",
+            "",
+            false,
+            "",
+        )
+        .unwrap();
+        let model = state.model_root().join("hat.pth");
+        let req_a = json!({
+            "type": "job_request",
+            "data": {
+                "job_id": "job-running",
+                "image_path": root.join("photos").join("a.png"),
+                "model_path": model,
+                "output_path": root.join("out").join("a.png"),
+            }
+        });
+        let req_b = json!({
+            "type": "job_request",
+            "data": {
+                "job_id": "job-queued",
+                "image_path": photo_b,
+                "model_path": model,
+                "output_path": root.join("out").join("b.png"),
+            }
+        });
+        db.insert_job("job-running", "a", &req_a.to_string())
+            .unwrap();
+        db.set_job_status("job-running", "running").unwrap();
+        db.insert_job("job-queued", "b", &req_b.to_string())
+            .unwrap();
+    }
+
+    // Reopen AppState to simulate app restart after quit mid-queue.
+    let reopened = Arc::new(AppState::from_paths(crate::paths::AppPaths::under(root)).unwrap());
+    assert_eq!(status(&reopened, "job-running"), "interrupted");
+    assert_eq!(status(&reopened, "job-queued"), "queued");
+    assert_eq!(lock(&reopened.runtime).unwrap().resumed_queued_jobs, 1);
+
+    // Grants & output folder restored for queued job, engine becomes ready -> auto-resumes queued only.
+    std::fs::create_dir_all(root.join("out")).unwrap();
+    reopened.grants.grant_output_folder(&root.join("out"));
+    reopened
+        .grants
+        .grant_media_file(&root.join("photos").join("b.png"));
+    lock(&reopened.runtime).unwrap().worker = "ready".into();
+    let (sender, receiver) = mpsc::channel();
+    *lock(&reopened.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&reopened, false).unwrap());
+    let sent: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    assert_eq!(sent["data"]["job_id"], "job-queued");
+    assert_eq!(status(&reopened, "job-running"), "interrupted");
+    lock(&reopened.worker.cancellation)
+        .unwrap()
+        .finish()
+        .unwrap();
+}
+
+#[test]
+fn hipc_remove_media_refuses_running_or_active_batch_but_removes_non_batch_queued() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    ready_for_batches(&state);
+    // Add a 4th photo "d" that will NOT be part of the 3-photo batch (separate job queued later).
+    let d_photo = directory.path().join("d.png");
+    std::fs::write(&d_photo, b"pixels-d").unwrap();
+    state.grants.grant_media_file(&d_photo);
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_media("d", d_photo.to_str().unwrap(), "d.png", "image")
+            .unwrap();
+    }
+
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, true).unwrap());
+    let _ = receiver.try_recv().unwrap();
+    apply_worker_envelope(&state, &envelope("job_started", json!({"job_id": "a"}))).unwrap();
+
+    // Queue a non-batch job for "d" while batch [a, b, c] is active.
+    lock(&state.database)
+        .unwrap()
+        .insert_job("d", "d", "{}")
+        .unwrap();
+
+    // Removing active running photo "a" or active-batch photo "b" is refused.
+    assert!(crate::commands::remove_media_checked(&state, "a").is_err());
+    assert!(crate::commands::remove_media_checked(&state, "b").is_err());
+
+    // Removing non-batch queued photo "d" succeeds and deletes its queued job via cascade.
+    crate::commands::remove_media_checked(&state, "d").unwrap();
+    let db = lock(&state.database).unwrap();
+    assert!(db.get_media("d").unwrap().is_none());
+    assert!(!db.job_is_queued("d").unwrap());
+    drop(db);
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+#[test]
+fn hipc_late_events_after_cancel_and_unknown_job_id_are_rejected() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    ready_for_batches(&state);
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, false).unwrap());
+    let _ = receiver.try_recv().unwrap();
+    apply_worker_envelope(&state, &envelope("job_started", json!({"job_id": "a"}))).unwrap();
+    apply_worker_envelope(&state, &envelope("job_cancelled", json!({"job_id": "a"}))).unwrap();
+    lock(&state.worker.cancellation)
+        .unwrap()
+        .finish_member("a")
+        .unwrap();
+
+    // Late tile_update, progress, and job_completed for already-cancelled job "a" are rejected.
+    let output_a = directory.path().join("out").join("a.png");
+    for stray in [
+        envelope(
+            "tile_update",
+            json!({"job_id": "a", "completed_tiles": 2, "total_tiles": 4}),
+        ),
+        envelope("progress", json!({"job_id": "a", "percentage": 50})),
+        envelope(
+            "job_completed",
+            json!({"job_id": "a", "output_path": output_a}),
+        ),
+        envelope(
+            "progress",
+            json!({"job_id": "unknown-job-id", "percentage": 10}),
+        ),
+    ] {
+        assert!(
+            !accept_envelope(&state, &stray).unwrap(),
+            "stray/late event {} must be rejected",
+            stray.message_type
+        );
+    }
+    assert_eq!(status(&state, "a"), "cancelled");
 }

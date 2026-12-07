@@ -3,9 +3,10 @@ import { openApp, showPane } from './app';
 import { emit, hostCalls } from './fake-host';
 import { dim, glass, kandinsky, ready, scratchedModel, video } from './fixtures';
 
-// The preview patch (section 3 of docs/design/previews-and-recipes.md) against the fake host:
-// the Preview button, the request the app sends, the bar with its chips, moving it, the states
-// of the host, the Settings row, the fix popover link and the two-model comparison.
+// The preview patch against the fake host: the Preview button, the request the app sends,
+// the floating square controls and status pills in single-square mode, the comparison bar
+// (`PatchBar`) when two models are compared, moving via the handle, host states, Settings,
+// the inline fix tray link, and model/creativity/step previews.
 
 const QUICK = 'localsr_quick_x4_v1';
 const NOISE = 'denoise_realplksr_1x';
@@ -25,16 +26,50 @@ const patchScenario = {
   },
 };
 
-const tabKey = (browserName: string) =>
-  browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab';
-
+const isCompact = (page: Page) => (page.viewportSize()?.width ?? 1024) < 1280;
 const previewButton = (page: Page) =>
-  page.getByRole('button', { name: 'Preview on photo', exact: true });
+  isCompact(page)
+    ? page.getByRole('button', { name: 'Preview on photo', exact: true })
+    : page.locator('.foot-preview-btn');
+const squareControls = (page: Page) => page.getByRole('group', { name: 'Preview square controls' });
+const moveHandle = (page: Page) =>
+  squareControls(page).getByRole('button', { name: 'Drag handle to move preview square' });
+const toggleSwitch = (page: Page) =>
+  squareControls(page).getByRole('switch', { name: 'Toggle enhanced preview' });
 const patchBar = (page: Page) => page.getByRole('group', { name: 'Preview on photo' });
 const chips = (page: Page) => patchBar(page).getByRole('group', { name: 'Step the preview shows' });
 const frame = (page: Page) => page.getByTestId('patch-frame');
 const fix = (page: Page, name: string) =>
-  page.getByRole('group', { name: 'Fix' }).getByRole('checkbox', { name, exact: true });
+  page.getByRole('group', { name: 'Clean up' }).getByRole('checkbox', { name, exact: true });
+
+async function expandTray(checkbox: Locator): Promise<void> {
+  const trigger = checkbox.locator('../..').locator('.fix-value');
+  if ((await trigger.getAttribute('aria-expanded')) !== 'true') {
+    await trigger.click();
+  }
+}
+
+async function dismissBanner(page: Page): Promise<void> {
+  const later = page.getByRole('button', { name: 'Not now' });
+  if (await later.isVisible()) await later.click();
+}
+
+/** Opens two-model comparison (`PatchBar`) by choosing SCUNet Color as candidate B on Noise. */
+async function openNoiseCompareB(page: Page): Promise<void> {
+  await showPane(page, 'enhance');
+  await dismissBanner(page);
+  await expandTray(fix(page, 'Noise'));
+  await page
+    .getByRole('group', { name: 'Noise options' })
+    .getByRole('button', { name: /^(All \d+ models|Open in library)…$/ })
+    .click();
+  const library = page.getByRole('dialog', { name: 'Model library' });
+  await library.getByRole('button', { name: /^SCUNet Color/ }).click();
+  await library.getByRole('button', { name: 'Try on this photo' }).click();
+  await expect(library).toHaveCount(0);
+  await showPane(page, 'preview');
+  await expect(patchBar(page)).toBeVisible();
+}
 
 type Region = { x: number; y: number; width: number; height: number };
 type Request = {
@@ -76,15 +111,12 @@ test.describe('preview patch', () => {
     await showPane(page, 'preview');
     const button = previewButton(page);
     await expect(button).toHaveAttribute('aria-pressed', 'false');
-    await expect(button).toHaveAttribute(
-      'title',
-      'Shows what the ticked fixes and the size do on a part of this photo (P)',
-    );
-    await expect(patchBar(page)).toHaveCount(0);
+    await expect(button).toHaveAttribute('title', /place one square on this photo/i);
+    await expect(squareControls(page)).toHaveCount(0);
     await button.click();
     await expect(button).toHaveAttribute('aria-pressed', 'true');
-    await expect(button).toHaveAttribute('title', 'Close the preview (P or Esc)');
-    await expect(patchBar(page)).toBeVisible();
+    await expect(button).toHaveAttribute('title', /^Close the .*preview \(P or Esc\)$/);
+    await expect(squareControls(page)).toBeVisible();
     await expect(frame(page)).toBeVisible();
     expect(await hostCalls(page, 'set_preference')).toContainEqual(
       expect.objectContaining({ args: { name: 'preview_patch_shown', value: true } }),
@@ -99,13 +131,13 @@ test.describe('preview patch', () => {
     await fix(page, 'Blur').uncheck();
     await showPane(page, 'preview');
     await expect(button).toHaveAttribute('aria-pressed', 'true');
-    await expect(patchBar(page)).toBeVisible();
+    await expect(squareControls(page)).toBeVisible();
     await button.click();
     await expect(button).toHaveAttribute('aria-pressed', 'false');
-    await expect(patchBar(page)).toHaveCount(0);
+    await expect(squareControls(page)).toHaveCount(0);
   });
 
-  test('the frame lies over the photo at the region and the bar stays on the canvas', async ({
+  test('the frame lies over the photo at the region and the controls stay on the canvas', async ({
     page,
   }) => {
     await openApp(page, patchScenario);
@@ -125,13 +157,12 @@ test.describe('preview patch', () => {
     expect(Math.abs(square.width - 384 * scale)).toBeLessThanOrEqual(1);
 
     const well = await box(page.locator('.canvas-well'));
-    const docked = await box(patchBar(page));
-    expect(docked.x).toBeGreaterThanOrEqual(well.x - 1);
-    expect(docked.y).toBeGreaterThanOrEqual(well.y - 1);
-    expect(docked.x + docked.width).toBeLessThanOrEqual(well.x + well.width + 1);
-    expect(docked.y + docked.height).toBeLessThanOrEqual(well.y + well.height + 1);
-    // Docked at the top of the viewer, above the photo's frame.
-    expect(docked.y + docked.height).toBeLessThanOrEqual(square.y);
+    const controls = await box(squareControls(page));
+    expect(controls.x).toBeGreaterThanOrEqual(well.x - 1);
+    expect(controls.y).toBeGreaterThanOrEqual(well.y - 1);
+    expect(controls.x + controls.width).toBeLessThanOrEqual(well.x + well.width + 1);
+    expect(controls.y + controls.height).toBeLessThanOrEqual(well.y + well.height + 1);
+    expect(controls.y).toBeLessThanOrEqual(square.y + 12);
   });
 
   test('one request goes out 400 ms after the last settings change', async ({ page }) => {
@@ -155,36 +186,30 @@ test.describe('preview patch', () => {
     expect(last.force).toBe(false);
   });
 
-  test('chips are Original and the steps, and the newest finished step shows', async ({ page }) => {
+  test('shows progress while computing, reveals the final step when done, and toggles On/Off without recomputing', async ({
+    page,
+  }) => {
     await openApp(page, { ...patchScenario, patch: { delayMs: 250 } });
     await turnOn(page);
-    const row = chips(page).getByRole('button');
-    await expect(row).toHaveText(['Original', 'Noise', '4×']);
-    // Running: the state text names the step with whole seconds.
-    await expect(patchBar(page).getByRole('status')).toHaveText(/^\s*Noise · \d+ s$/);
-    await expect(chips(page).getByRole('button', { name: '4×' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
-    await expect(patchBar(page).getByRole('status')).toHaveText('');
+    const loading = page.getByRole('status', { name: 'Previewing' });
+    await expect(loading).toBeVisible();
+    await expect(loading.locator('progress.patch-progress')).toHaveCount(1);
+    await expect(toggleSwitch(page)).toBeDisabled();
+    await expect(toggleSwitch(page)).toHaveAttribute('aria-checked', 'true');
+    await expect(loading).toHaveCount(0);
     await expect(frame(page).locator('img')).toHaveCount(1);
-    await expect(chips(page).getByRole('button', { name: 'Noise' })).toHaveAttribute(
-      'title',
-      /^After Noise · /,
-    );
     const upscaled = await frame(page).locator('img').getAttribute('src');
-    // A chip the user presses stays.
-    await chips(page).getByRole('button', { name: 'Noise' }).click();
-    await expect(chips(page).getByRole('button', { name: 'Noise' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
-    await expect(frame(page).locator('img')).not.toHaveAttribute('src', upscaled!);
-    await chips(page).getByRole('button', { name: 'Original' }).click();
+    const before = (await requests(page)).length;
+    await toggleSwitch(page).click();
+    await expect(toggleSwitch(page)).toHaveAttribute('aria-checked', 'false');
     await expect(frame(page).locator('img')).toHaveCount(0);
+    await toggleSwitch(page).click();
+    await expect(toggleSwitch(page)).toHaveAttribute('aria-checked', 'true');
+    await expect(frame(page).locator('img')).toHaveAttribute('src', upscaled!);
+    expect(await requests(page)).toHaveLength(before);
   });
 
-  test('a removed background is a struck-through chip and the other steps still show', async ({
+  test('a removed background still shows the final preview, and is a struck-through chip in comparison', async ({
     page,
   }) => {
     await openApp(page, {
@@ -197,6 +222,10 @@ test.describe('preview patch', () => {
       installed: [...patchScenario.installed, 'birefnet_general'],
     });
     await turnOn(page);
+    await expect(toggleSwitch(page)).toHaveAttribute('aria-checked', 'true');
+    await expect(frame(page).locator('img')).toHaveCount(1);
+
+    await openNoiseCompareB(page);
     const row = chips(page).getByRole('button');
     await expect(row).toHaveText(['Original', 'Background', 'Noise', '4×']);
     const cutout = chips(page).getByRole('button', { name: 'Background' });
@@ -213,7 +242,7 @@ test.describe('preview patch', () => {
     await expect(frame(page).locator('img')).toHaveCount(1);
   });
 
-  test('Dust & scratches without its model is a download chip and the other steps still show', async ({
+  test('Dust & scratches without its model offers download, and is a download chip in comparison', async ({
     page,
   }) => {
     await openApp(page, {
@@ -225,33 +254,36 @@ test.describe('preview patch', () => {
       patch: { missing: 0 },
     });
     await turnOn(page);
+    await expect(
+      page.getByRole('group', { name: 'Model download' }).getByRole('button', {
+        name: /^Download /,
+      }),
+    ).toBeVisible();
+    const sent = (await requests(page)).at(-1)!;
+    expect((sent.input as unknown as { step_stages: { step: string }[] }).step_stages).toEqual([
+      { step: 'repair' },
+    ]);
+
+    await openNoiseCompareB(page);
     const row = chips(page).getByRole('button');
     await expect(row).toHaveText(['Original', /^↓\s*Dust & scratches$/, 'Noise', '4×']);
     await expect(chips(page).getByRole('button', { name: /Dust & scratches/ })).toHaveAttribute(
       'title',
       'MI-GAN is not downloaded.',
     );
-    // The host stops at the missing step; the ones after it are named and wait.
     await expect(chips(page).getByRole('button', { name: 'Noise' })).toBeVisible();
     await expect(chips(page).getByRole('button', { name: '4×' })).toBeVisible();
-    const sent = (await requests(page)).at(-1)!;
-    expect((sent.input as unknown as { step_stages: { step: string }[] }).step_stages).toEqual([
-      { step: 'repair' },
-    ]);
   });
 
-  test('arrow keys on Show square move the square by 32 and with Shift by 128', async ({
+  test('arrow keys on the Move handle move the square by 32 and with Shift by 128', async ({
     page,
   }) => {
     await openApp(page, patchScenario);
     await turnOn(page);
-    await expect(chips(page).getByRole('button', { name: '4×' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    await expect(toggleSwitch(page)).toHaveAttribute('aria-checked', 'true');
     await expect.poll(async () => (await requests(page)).length).toBe(1);
-    const square = patchBar(page).getByRole('button', { name: 'Show square' });
-    await square.focus();
+    const handle = moveHandle(page);
+    await handle.focus();
     const start = (await requests(page))[0].region;
     await page.keyboard.press('ArrowRight');
     await expect.poll(async () => (await requests(page)).length).toBe(2);
@@ -263,64 +295,71 @@ test.describe('preview patch', () => {
     const down = (await requests(page))[2].region;
     expect(down.y - right.y).toBe(128);
     expect(down.x).toBe(right.x);
-    await expect(square).toBeFocused();
-    // The arrow keys belong to Show square: on a chip they do nothing.
-    await chips(page).getByRole('button', { name: 'Noise' }).focus();
+    await expect(handle).toBeFocused();
+    // Arrow keys belong to the Move handle: on the toggle switch they do nothing.
+    await toggleSwitch(page).focus();
     await page.keyboard.press('ArrowRight');
     await page.waitForTimeout(500);
     expect(await requests(page)).toHaveLength(3);
   });
 
-  test('the close control is at the right end of the first row, and closes the preview', async ({
+  test('the close control is at the right end of the handle bar, and closes the preview', async ({
     page,
   }) => {
     await openApp(page, patchScenario);
     await turnOn(page);
-    const close = patchBar(page).getByRole('button', { name: 'Close preview' });
-    await expect(close).toHaveAttribute('title', 'Close (Esc)');
+    const close = squareControls(page).getByRole('button', { name: 'Close preview' });
+    await expect(close).toHaveAttribute('title', 'Close preview (P or Esc)');
     const where = await box(close);
-    const well = await box(page.locator('.canvas-well'));
-    expect(well.x + well.width - (where.x + where.width)).toBeLessThanOrEqual(16);
+    const bar = await box(squareControls(page));
+    expect(bar.x + bar.width - (where.x + where.width)).toBeLessThanOrEqual(6);
     await close.click();
     await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
-    await expect(patchBar(page)).toHaveCount(0);
+    await expect(squareControls(page)).toHaveCount(0);
     await expect(frame(page)).toHaveCount(0);
     expect(await hostCalls(page, 'set_preference')).toContainEqual(
       expect.objectContaining({ args: { name: 'preview_patch_shown', value: false } }),
     );
   });
 
-  test('the host waits: Update preview asks again and forces the run', async ({ page }) => {
+  test('the host waits on a setting change under manual: Update preview asks again and forces the run', async ({
+    page,
+  }) => {
     await openApp(page, {
       ...patchScenario,
       settings: { ...patchScenario.settings, preview_patch: 'manual' },
     });
     await turnOn(page);
-    const update = patchBar(page).getByRole('button', { name: /^Update preview/ });
-    await expect(update).toHaveText('Update preview · about 10 s');
+    await expect(toggleSwitch(page)).toHaveAttribute('aria-checked', 'true');
+    await showPane(page, 'enhance');
+    await dismissBanner(page);
+    await fix(page, 'Blur').check();
+    await showPane(page, 'preview');
+    const update = page
+      .getByRole('group', { name: 'Preview update' })
+      .getByRole('button', { name: /^Update preview/ });
+    await expect(update).toHaveText('Update preview (~12s)');
     // The frame is dashed while its picture is older than the settings.
     await expect(frame(page)).toHaveClass(/dashed/);
     expect((await requests(page)).at(-1)!.force).toBe(false);
     await update.click();
     await expect.poll(async () => (await requests(page)).at(-1)!.force).toBe(true);
     await expect(update).toHaveCount(0);
-    await expect(chips(page).getByRole('button', { name: '4×' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    await expect(toggleSwitch(page)).toHaveAttribute('aria-checked', 'true');
     await expect(frame(page)).not.toHaveClass(/dashed/);
   });
 
-  test('a missing model shows Download and preview', async ({ page }) => {
+  test('a missing model shows the Download pill', async ({ page }) => {
     await openApp(page, {
       ...patchScenario,
       installed: [QUICK],
       patch: { missing: 0 },
     });
     await turnOn(page);
-    const noise = chips(page).getByRole('button', { name: 'Noise' });
-    await expect(noise).toHaveAttribute('title', 'RealPLKSR Denoise is not downloaded.');
-    const download = patchBar(page).getByRole('button', { name: /^Download .* and preview$/ });
+    await expect(toggleSwitch(page)).toBeDisabled();
+    const download = page
+      .getByRole('group', { name: 'Model download' })
+      .getByRole('button', { name: /^Download / });
     await expect(download).toBeVisible();
     await download.click();
     await expect
@@ -328,14 +367,13 @@ test.describe('preview patch', () => {
       .toEqual([expect.objectContaining({ modelId: NOISE })]);
   });
 
-  test('a failed preview says so and Try again asks once more', async ({ page }) => {
+  test('a failed preview says so and Retry asks once more', async ({ page }) => {
     await openApp(page, { ...patchScenario, patch: { fail: 'Out of memory' } });
     await turnOn(page);
-    const state = patchBar(page).getByRole('status');
-    await expect(state).toContainText('Preview failed.');
-    await expect(state.getByText('Preview failed.')).toHaveAttribute('title', 'Out of memory');
+    const state = page.locator('.patch-status-pill.error[role="alert"]');
+    await expect(state).toContainText('Out of memory');
     const before = (await requests(page)).length;
-    await state.getByRole('button', { name: 'Try again' }).click();
+    await state.getByRole('button', { name: 'Retry' }).click();
     await expect.poll(async () => (await requests(page)).length).toBeGreaterThan(before);
   });
 
@@ -358,23 +396,17 @@ test.describe('preview patch', () => {
     await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'true');
   });
 
-  test('See it on this photo from a fix popover turns the patch on at that fix', async ({
-    page,
-  }) => {
+  test('See on photo from an inline fix tray turns the patch on', async ({ page }) => {
     await openApp(page, patchScenario);
     await showPane(page, 'enhance');
-    await page.getByRole('button', { name: 'Not now' }).click();
-    const trigger = fix(page, 'Noise').locator('../..').locator('.fix-value');
-    await trigger.click();
-    const pop = page.getByRole('group', { name: 'Noise options' });
-    await pop.getByRole('button', { name: 'See it on this photo' }).click();
+    await dismissBanner(page);
+    await expandTray(fix(page, 'Noise'));
+    const tray = page.getByRole('group', { name: 'Noise options' });
+    await tray.getByRole('button', { name: 'See on photo' }).click();
     await showPane(page, 'preview');
     await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'true');
-    await expect(patchBar(page)).toBeVisible();
-    await expect(chips(page).getByRole('button', { name: 'Noise' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    await expect(squareControls(page)).toBeVisible();
+    await expect(frame(page)).toBeVisible();
     await expect.poll(async () => (await requests(page)).length).toBe(1);
   });
 
@@ -391,25 +423,7 @@ test.describe('preview patch', () => {
     page,
   }) => {
     await openApp(page, patchScenario);
-    await showPane(page, 'enhance');
-    await page.getByRole('button', { name: 'Not now' }).click();
-    const openLibrary = async () => {
-      await showPane(page, 'enhance');
-      await fix(page, 'Noise').locator('../..').locator('.fix-value').click();
-      await page
-        .getByRole('group', { name: 'Noise options' })
-        .getByRole('button', { name: /^(All \d+ models|Open in the library)…$/ })
-        .click();
-      return page.getByRole('dialog', { name: 'Model library' });
-    };
-    const tryB = async () => {
-      const library = await openLibrary();
-      await library.getByRole('button', { name: /^SCUNet Color/ }).click();
-      await library.getByRole('button', { name: 'Try on this photo' }).click();
-      await expect(library).toHaveCount(0);
-    };
-    await tryB();
-    await showPane(page, 'preview');
+    await openNoiseCompareB(page);
     await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'true');
     const compare = patchBar(page).getByRole('group', { name: 'Compare models' });
     await expect(compare).toHaveAttribute('title', 'Press X to flip');
@@ -440,17 +454,17 @@ test.describe('preview patch', () => {
     await sides.nth(0).click();
     await expect(sides.nth(0)).toHaveAttribute('aria-pressed', 'true');
 
-    // Keep A drops the second row and keeps the preview.
+    // Keep A drops the comparison bar and keeps the single-square preview.
     await patchBar(page).getByRole('button', { name: 'Keep A' }).click();
-    await expect(compare).toHaveCount(0);
-    await expect(patchBar(page)).toBeVisible();
+    await expect(patchBar(page)).toHaveCount(0);
+    await expect(squareControls(page)).toBeVisible();
 
     // Use B makes B the job's model for that fix.
-    await tryB();
-    await showPane(page, 'preview');
+    await openNoiseCompareB(page);
     await expect(compare).toBeVisible();
     await patchBar(page).getByRole('button', { name: 'Use B' }).click();
-    await expect(compare).toHaveCount(0);
+    await expect(patchBar(page)).toHaveCount(0);
+    await expect(squareControls(page)).toBeVisible();
     await expect
       .poll(async () => {
         const saved = (await hostCalls(page, 'save_settings')).at(-1)?.args as
@@ -480,7 +494,7 @@ test.describe('preview patch, lifecycle', () => {
       .poll(async () => await setPreferences(page))
       .toContainEqual({ name: 'preview_patch_shown', value: false });
     await page.waitForTimeout(700);
-    await expect(patchBar(page)).toHaveCount(0);
+    await expect(squareControls(page)).toHaveCount(0);
     await expect(frame(page)).toHaveCount(0);
     expect(await requests(page)).toHaveLength(0);
   });
@@ -497,7 +511,7 @@ test.describe('preview patch, lifecycle', () => {
     // Longer than both steps take: nothing comes back onto the photo.
     await page.waitForTimeout(1500);
     await expect(frame(page)).toHaveCount(0);
-    await expect(patchBar(page)).toHaveCount(0);
+    await expect(squareControls(page)).toHaveCount(0);
     expect(await requests(page)).toHaveLength(1);
     await expect
       .poll(async () => (await setPreferences(page)).at(-1))
@@ -515,9 +529,9 @@ test.describe('preview patch, lifecycle', () => {
     await showPane(page, 'media');
     await page.getByRole('button', { name: /^Alpine lake 2\.jpg/ }).click();
     await showPane(page, 'preview');
-    // Another file ends the preview: no bar, no square, not pressed, and nothing is asked for.
+    // Another file ends the preview: no controls, no square, not pressed, and nothing is asked for.
     await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
-    await expect(patchBar(page)).toHaveCount(0);
+    await expect(squareControls(page)).toHaveCount(0);
     await expect(frame(page)).toHaveCount(0);
     await page.waitForTimeout(1200);
     expect(await requests(page)).toHaveLength(1);
@@ -528,15 +542,18 @@ test.describe('preview patch, lifecycle', () => {
     await expect.poll(async () => (await requests(page)).at(-1)?.mediaId).toBe('photo-2');
   });
 
-  /** The frame is inside the canvas, below the bar, and the canvas is not scrolled away. */
+  /** The frame and its handle bar are inside the canvas. */
   async function expectWholeFrameInView(page: Page) {
     const well = await box(page.locator('.canvas-well'));
     const square = await box(frame(page));
-    const docked = await box(patchBar(page));
+    const controls = await box(squareControls(page));
     expect(square.x).toBeGreaterThanOrEqual(well.x - 1);
-    expect(square.y).toBeGreaterThanOrEqual(docked.y + docked.height - 1);
+    expect(square.y).toBeGreaterThanOrEqual(well.y - 1);
     expect(square.x + square.width).toBeLessThanOrEqual(well.x + well.width + 1);
     expect(square.y + square.height).toBeLessThanOrEqual(well.y + well.height + 1);
+    expect(controls.x).toBeGreaterThanOrEqual(well.x - 1);
+    expect(controls.y).toBeGreaterThanOrEqual(well.y - 1);
+    expect(controls.x + controls.width).toBeLessThanOrEqual(well.x + well.width + 1);
   }
 
   for (const [name, photoSize, viewport] of [
@@ -553,10 +570,12 @@ test.describe('preview patch, lifecycle', () => {
       const square = await box(frame(page));
       expect(square.width).toBeLessThanOrEqual(384 + 1);
       expect(square.width).toBeGreaterThan(200);
-      // Show square gets it back after the photo was moved.
+      // Re-opening brings the square back into view after the canvas was zoomed.
       await page.locator('.canvas-well').hover();
       await page.mouse.wheel(0, 300);
-      await patchBar(page).getByRole('button', { name: 'Show square' }).click();
+      await previewButton(page).click();
+      await previewButton(page).click();
+      await expect(frame(page)).toBeVisible();
       await expectWholeFrameInView(page);
     });
 
@@ -572,80 +591,65 @@ test.describe('preview patch, lifecycle', () => {
     await expect(frame(page)).toBeVisible();
     // Opened at 1:1: far above Fit.
     await expect.poll(async () => parseInt((await zoomText()) ?? '0')).toBeGreaterThan(500);
-    await patchBar(page).getByRole('button', { name: 'Close preview' }).click();
-    await expect(patchBar(page)).toHaveCount(0);
+    await squareControls(page).getByRole('button', { name: 'Close preview' }).click();
+    await expect(squareControls(page)).toHaveCount(0);
     await page.locator('.canvas-well').hover();
     await expect.poll(zoomText).toBe('100%');
     const back = await box(page.locator('.image-stage .source-image').first());
     expect(Math.abs(back.x - fitted.x)).toBeLessThan(1.5);
     expect(Math.abs(back.width - fitted.width)).toBeLessThan(1.5);
-    // Focus is back on the head button, which opened it.
+    // Focus is back on the button which opened it.
     await expect(previewButton(page)).toBeFocused();
-    // A close by a job or another file puts nothing back.
     await previewButton(page).click();
     await expect(frame(page)).toBeVisible();
     await page.keyboard.press('Escape');
-    await expect(patchBar(page)).toHaveCount(0);
+    await expect(squareControls(page)).toHaveCount(0);
     await expect.poll(zoomText).toBe('100%');
   });
 
-  /** A point on the photo, clear of the bar at the top and the zoom bar at the bottom. */
+  /** A point on the photo, clear of the handle bar at the top and the zoom bar at the bottom. */
   async function pointOnPhoto(page: Page, fractionX: number, fractionY: number) {
     const well = await box(page.locator('.canvas-well'));
     return { x: well.x + well.width * fractionX, y: well.y + well.height * fractionY };
   }
 
-  /** The square the app should ask for when a click lands at `at`, from the photo's own box. */
-  async function squareFor(page: Page, at: { x: number; y: number }) {
-    const photo = await box(page.locator('.image-stage .source-image').first());
-    const sx = ((at.x - photo.x) / photo.width) * 1600;
-    const sy = ((at.y - photo.y) / photo.height) * 1067;
-    const snap = (value: number, extent: number) =>
-      Math.max(
-        0,
-        Math.min(Math.round((value - 192) / 16) * 16, Math.floor((extent - 384) / 16) * 16),
-      );
-    return { x: snap(sx, 1600), y: snap(sy, 1067) };
-  }
-
-  test('a click on the photo sends one request for the place of the click', async ({ page }) => {
+  test('stray clicks on the photo send no request; dragging the Move handle sends one request per drop', async ({
+    page,
+  }) => {
     await openApp(page, patchScenario);
     await turnOn(page);
     await expect.poll(async () => (await requests(page)).length).toBe(1);
-    await expect(patchBar(page)).toBeVisible();
-    await expect(page.locator('.canvas-well')).toHaveAttribute(
-      'title',
-      'Click to move the preview here',
-    );
-    await expect(page.locator('.canvas-well')).toHaveCSS('cursor', 'crosshair');
-    for (const [fx, fy] of [
-      [0.3, 0.55],
-      [0.7, 0.45],
+    await expect(squareControls(page)).toBeVisible();
+
+    // Clicking on the photo does not move the square or trigger recompute.
+    const stray = await pointOnPhoto(page, 0.25, 0.55);
+    await page.mouse.click(stray.x, stray.y);
+    await page.waitForTimeout(400);
+    expect(await requests(page)).toHaveLength(1);
+
+    // Dragging the Move handle moves the square and sends exactly one request on drop.
+    for (const [dx, dy] of [
+      [80, 48],
+      [-64, -32],
     ]) {
       const before = (await requests(page)).length;
-      const at = await pointOnPhoto(page, fx, fy);
-      const want = await squareFor(page, at);
-      await page.mouse.click(at.x, at.y);
-      // The frame moved at once and shows the original until the answer.
+      const startRegion = (await requests(page)).at(-1)!.region;
+      const handleBox = await box(moveHandle(page));
+      const hx = handleBox.x + handleBox.width / 2;
+      const hy = handleBox.y + handleBox.height / 2;
+      await page.mouse.move(hx, hy);
+      await page.mouse.down();
+      await page.mouse.move(hx + dx, hy + dy, { steps: 5 });
       await expect(frame(page).locator('img')).toHaveCount(0);
+      await page.mouse.up();
       await expect.poll(async () => (await requests(page)).length).toBe(before + 1);
-      await page.waitForTimeout(600);
+      await page.waitForTimeout(400);
       expect(await requests(page)).toHaveLength(before + 1);
       const got = (await requests(page)).at(-1)!.region;
-      expect(Math.abs(got.x - want.x)).toBeLessThanOrEqual(16);
-      expect(Math.abs(got.y - want.y)).toBeLessThanOrEqual(16);
       expect(got.x % 16).toBe(0);
       expect(got.y % 16).toBe(0);
-      // The square sits where the click was.
-      const square = await box(frame(page));
-      expect(Math.abs(square.x + square.width / 2 - at.x)).toBeLessThanOrEqual(20);
-      expect(Math.abs(square.y + square.height / 2 - at.y)).toBeLessThanOrEqual(20);
+      expect(got.x !== startRegion.x || got.y !== startRegion.y).toBe(true);
     }
-    // A click inside the square moves it too.
-    const inside = await box(frame(page));
-    const before = (await requests(page)).length;
-    await page.mouse.click(inside.x + inside.width * 0.25, inside.y + inside.height * 0.25);
-    await expect.poll(async () => (await requests(page)).length).toBe(before + 1);
   });
 
   test('a drag sends none', async ({ page }) => {
@@ -679,23 +683,23 @@ test.describe('preview patch, lifecycle', () => {
     // The first run ends: the 4× picture is of the current settings, solid.
     await expect(frame(page).locator('img')).toHaveCount(1);
     await expect(frame(page)).not.toHaveClass(/dashed/);
-    await expect(patchBar(page).getByRole('status')).toHaveText('');
+    await expect(page.getByRole('status', { name: 'Previewing' })).toHaveCount(0);
     const first = await frame(page).locator('img').getAttribute('src');
     // 2× instead of 4×: the plan changes behind the square.
     await showPane(page, 'enhance');
     await page.getByRole('radio', { name: '2×', exact: true }).click();
     await showPane(page, 'preview');
-    // While the new run works, the 4× picture of the earlier settings stays, dashed, and says so.
+    // While the new run works, the 4× picture of the earlier settings stays, dashed, with progress.
     await expect(frame(page)).toHaveClass(/dashed/);
     await expect(frame(page).locator('img')).toHaveAttribute('src', first!);
-    await expect(patchBar(page).getByRole('status')).toContainText('Out of date');
+    await expect(page.getByRole('status', { name: 'Previewing' })).toBeVisible();
     // The new picture replaces it and the line turns solid.
     await expect(frame(page)).not.toHaveClass(/dashed/);
     await expect(frame(page).locator('img')).not.toHaveAttribute('src', first!);
-    await expect(patchBar(page).getByRole('status')).toHaveText('');
+    await expect(page.getByRole('status', { name: 'Previewing' })).toHaveCount(0);
   });
 
-  test('a changed setting dashes the picture and says Out of date at once, before the new run', async ({
+  test('a changed setting dashes the picture and shows Previewing at once, before the new run', async ({
     page,
   }) => {
     await openApp(page, patchScenario);
@@ -705,21 +709,19 @@ test.describe('preview patch, lifecycle', () => {
     await showPane(page, 'enhance');
     await page.getByRole('radio', { name: '2×', exact: true }).click();
     await showPane(page, 'preview');
-    // The request waits 400 ms for more changes; the picture is of the old size from now on.
+    // The request waits 400 ms for more changes; the picture is dashed immediately.
     await expect(frame(page)).toHaveClass(/dashed/, { timeout: 250 });
-    await expect(patchBar(page).getByRole('status')).toContainText('Out of date', {
-      timeout: 250,
-    });
+    await expect(page.getByRole('status', { name: 'Previewing' })).toBeVisible({ timeout: 250 });
     // The new picture lands and the square is solid again.
     await expect(frame(page)).not.toHaveClass(/dashed/);
-    await expect(patchBar(page).getByRole('status')).toHaveText('');
+    await expect(page.getByRole('status', { name: 'Previewing' })).toHaveCount(0);
   });
 
-  test('the help text of the bar is as wide as a paragraph needs and stays inside the canvas', async ({
+  test('the help text of the comparison bar is as wide as a paragraph needs and stays inside the canvas', async ({
     page,
   }) => {
     await openApp(page, patchScenario);
-    await turnOn(page);
+    await openNoiseCompareB(page);
     await patchBar(page).getByRole('button', { name: 'About Preview on photo' }).hover();
     const tip = patchBar(page).getByRole('tooltip');
     await expect(tip).toBeVisible();
@@ -733,10 +735,9 @@ test.describe('preview patch, lifecycle', () => {
 
   /** The widest run of the frame's colour that a horizontal line across its left edge shows. */
   async function lineWidth(page: Page): Promise<number> {
-    const square = await box(frame(page));
-    const accent = await frame(page).evaluate(
-      (element) => getComputedStyle(element, '::after').borderTopColor,
-    );
+    const outline = page.locator('.patch-frame-outline');
+    const square = await box(outline);
+    const accent = await outline.evaluate((element) => getComputedStyle(element).borderTopColor);
     const shot = (await page.screenshot()).toString('base64');
     return await page.evaluate(
       async ({ shot, accent, left, top, height }) => {
@@ -782,7 +783,15 @@ test.describe('preview patch, lifecycle', () => {
       });
       await turnOn(page);
       await expect(frame(page)).toBeVisible();
-      if (name === 'dashed') await expect(frame(page)).toHaveClass(/dashed/);
+      if (name === 'dashed') {
+        await showPane(page, 'enhance');
+        await dismissBanner(page);
+        await fix(page, 'Blur').check();
+        await showPane(page, 'preview');
+        await expect(frame(page)).toHaveClass(/dashed/);
+      } else {
+        await expect(frame(page)).not.toHaveClass(/dashed/);
+      }
       const hud = page.getByRole('group', { name: 'Preview zoom' });
       await page.locator('.canvas-well').hover();
       await expect
@@ -800,29 +809,29 @@ test.describe('preview patch, lifecycle', () => {
     test.skip(!test.info().project.name.endsWith('-1024'), 'one page at a time below 1280 px');
     await openApp(page, patchScenario);
     await showPane(page, 'enhance');
-    await page.getByRole('button', { name: 'Not now' }).click();
-    await fix(page, 'Noise').locator('../..').locator('.fix-value').click();
+    await dismissBanner(page);
+    await expandTray(fix(page, 'Noise'));
     await page
       .getByRole('group', { name: 'Noise options' })
-      .getByRole('button', { name: 'See it on this photo' })
+      .getByRole('button', { name: 'See on photo' })
       .click();
-    await expect(patchBar(page)).toBeVisible();
-    const back = patchBar(page).getByRole('button', { name: 'Back to Noise' });
+    await expect(squareControls(page)).toBeVisible();
+    const back = squareControls(page).getByRole('button', { name: 'Back to Noise' });
     await expect(back).toBeVisible();
     await back.click();
     await expect(fix(page, 'Noise')).toBeVisible();
     await expect(fix(page, 'Noise').locator('../..').locator('.fix-value')).toBeFocused();
     // The preview is still on when the viewer comes back.
     await showPane(page, 'preview');
-    await expect(patchBar(page)).toBeVisible();
+    await expect(squareControls(page)).toBeVisible();
     // Opened with the button, it has no row to go back to.
     await previewButton(page).click();
     await previewButton(page).click();
-    await expect(patchBar(page)).toBeVisible();
-    await expect(patchBar(page).getByRole('button', { name: /^Back to/ })).toHaveCount(0);
+    await expect(squareControls(page)).toBeVisible();
+    await expect(squareControls(page).getByRole('button', { name: /^Back to/ })).toHaveCount(0);
   });
 
-  test('the bar names the file a model needs, and leads to the panel when it is a page of its own', async ({
+  test('the status pill names the file a model needs, and leads to the panel when it is a page of its own', async ({
     page,
   }) => {
     await openApp(page, {
@@ -832,9 +841,10 @@ test.describe('preview patch, lifecycle', () => {
       patch: { missing: 0 },
     });
     await turnOn(page);
-    await expect(patchBar(page).getByRole('status')).toContainText('Noise needs your file');
-    await expect(patchBar(page).getByRole('button', { name: /^Download/ })).toHaveCount(0);
-    const open = patchBar(page).getByRole('button', { name: 'Open Enhance' });
+    const pill = page.locator('.patch-status-pill[role="status"]');
+    await expect(pill).toContainText('Noise needs your file');
+    await expect(page.getByRole('group', { name: 'Model download' })).toHaveCount(0);
+    const open = pill.getByRole('button', { name: 'Open Enhance' });
     if (test.info().project.name.endsWith('-1024')) {
       await open.click();
       await expect(fix(page, 'Noise')).toBeVisible();
@@ -843,9 +853,16 @@ test.describe('preview patch, lifecycle', () => {
     }
   });
 
-  test('Zoom to the result keeps the bar and the close control in place', async ({ page }) => {
+  test('Zoom to the result keeps the comparison bar and the close control in place', async ({
+    page,
+  }) => {
     await openApp(page, patchScenario);
-    await turnOn(page);
+    await openNoiseCompareB(page);
+    await patchBar(page)
+      .getByRole('group', { name: 'Compare models' })
+      .getByRole('button')
+      .nth(0)
+      .click();
     await expect(chips(page).getByRole('button', { name: '4×' })).toHaveAttribute(
       'aria-pressed',
       'true',
@@ -891,17 +908,17 @@ test.describe('preview patch, lifecycle', () => {
     await expect(frame(page)).toBeVisible();
     await page.keyboard.press('p');
     await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
-    await expect(patchBar(page)).toHaveCount(0);
+    await expect(squareControls(page)).toHaveCount(0);
     await page.keyboard.press('p');
-    await expect(patchBar(page)).toBeVisible();
-    // The tip of the bar takes the first Esc.
-    await patchBar(page).getByRole('button', { name: 'About Preview on photo' }).focus();
-    await expect(page.getByRole('tooltip')).toBeVisible();
+    await expect(squareControls(page)).toBeVisible();
+    // An open tooltip takes the first Esc.
+    await page.getByRole('button', { name: 'About Preview', exact: true }).focus();
+    await expect(page.getByRole('tooltip').filter({ visible: true })).toBeVisible();
     await page.keyboard.press('Escape');
-    await expect(page.getByRole('tooltip')).toBeHidden();
-    await expect(patchBar(page)).toBeVisible();
+    await expect(page.getByRole('tooltip').filter({ visible: true })).toHaveCount(0);
+    await expect(squareControls(page)).toBeVisible();
     await page.keyboard.press('Escape');
-    await expect(patchBar(page)).toHaveCount(0);
+    await expect(squareControls(page)).toHaveCount(0);
     await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
     // One request for each time it was opened, none for the time it was closed.
     await page.waitForTimeout(700);
@@ -913,13 +930,20 @@ test.describe('preview patch, lifecycle', () => {
     await turnOn(page);
     await expect.poll(async () => (await requests(page)).length).toBe(1);
     await showPane(page, 'enhance');
-    await page.locator('.status-actions button.primary.start').click();
+    await page.getByRole('button', { name: 'Upscale selected' }).click();
     await showPane(page, 'preview');
-    await expect(patchBar(page)).toHaveCount(0);
+    await expect(squareControls(page)).toHaveCount(0);
     await expect(frame(page)).toHaveCount(0);
-    await expect(previewButton(page)).toBeDisabled();
-    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
-    await expect(previewButton(page)).toHaveAttribute('title', 'Available when the job finishes.');
+    if (isCompact(page)) {
+      await expect(previewButton(page)).toBeDisabled();
+      await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
+      await expect(previewButton(page)).toHaveAttribute(
+        'title',
+        'Available when the job finishes.',
+      );
+    } else {
+      await expect(previewButton(page)).toHaveCount(0);
+    }
     expect(await setPreferences(page)).toContainEqual({
       name: 'preview_patch_shown',
       value: false,
@@ -929,10 +953,10 @@ test.describe('preview patch, lifecycle', () => {
       data: { job_id: 'job-photo-1', output_path: '/fixture/results/job-photo-1.png' },
     });
     await expect(previewButton(page)).toBeEnabled();
-    // It does not come back by itself: not pressed, no tab, no frame, and no new request.
+    // It does not come back by itself: not pressed, no controls, no frame, and no new request.
     await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
     await page.waitForTimeout(900);
-    await expect(patchBar(page)).toHaveCount(0);
+    await expect(squareControls(page)).toHaveCount(0);
     await expect(frame(page)).toHaveCount(0);
     expect(await requests(page)).toHaveLength(1);
   });
@@ -1003,7 +1027,7 @@ test.describe('preview patch, lifecycle', () => {
     // One click: the square, on the Original, and the head keeps the file and the button only.
     await previewButton(page).click();
     await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'true');
-    await expect(patchBar(page)).toBeVisible();
+    await expect(squareControls(page)).toBeVisible();
     await expect(frame(page)).toBeVisible();
     await expect(stepChips).toHaveCount(0);
     await expect(views).toHaveCount(0);
@@ -1013,33 +1037,27 @@ test.describe('preview patch, lifecycle', () => {
     // Esc: gone, with the result's own controls back.
     await page.locator('.canvas-well').hover();
     await page.keyboard.press('Escape');
-    await expect(patchBar(page)).toHaveCount(0);
+    await expect(squareControls(page)).toHaveCount(0);
     await expect(frame(page)).toHaveCount(0);
     await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
     await expect(stepChips).toBeVisible();
     await expect(views).toBeVisible();
   });
 
-  test('a request the host refuses shows as failed and Try again asks once more', async ({
-    page,
-  }) => {
+  test('a request the host refuses shows as failed and Retry asks once more', async ({ page }) => {
     await openApp(page, { ...patchScenario, patch: { reject: 'That file has moved.' } });
     await turnOn(page);
-    const state = patchBar(page).getByRole('status');
-    await expect(state).toContainText('Preview failed.');
-    await expect(state.getByText('Preview failed.')).toHaveAttribute(
-      'title',
-      /That file has moved\./,
-    );
-    await expect(chips(page).getByRole('button')).toHaveText(['Original']);
+    const state = page.locator('.patch-status-pill.error[role="alert"]');
+    await expect(state).toContainText('That file has moved.');
+    await expect(frame(page).locator('img')).toHaveCount(0);
     const before = (await hostCalls(page, 'request_patch_preview')).length;
-    await state.getByRole('button', { name: 'Try again' }).click();
+    await state.getByRole('button', { name: 'Retry' }).click();
     await expect
       .poll(async () => (await hostCalls(page, 'request_patch_preview')).length)
       .toBeGreaterThan(before);
   });
 
-  test('a video has no Preview button and asks for nothing, with a working player', async ({
+  test('a video has no Preview on photo button and asks for nothing at start, with a working player', async ({
     page,
   }) => {
     await openApp(page, {
@@ -1063,9 +1081,12 @@ test.describe('preview patch, lifecycle', () => {
     await showPane(page, 'preview');
     // The source player is up, as the real host gives it.
     await expect(page.locator('video').first()).toBeAttached();
-    await expect(previewButton(page)).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Preview on photo', exact: true })).toHaveCount(
+      0,
+    );
     await page.waitForTimeout(700);
-    await expect(patchBar(page)).toHaveCount(0);
+    await expect(squareControls(page)).toHaveCount(0);
+    await expect(frame(page)).toHaveCount(0);
     expect(await requests(page)).toHaveLength(0);
   });
 });
@@ -1078,22 +1099,18 @@ const lowStage = (strength: number) => ({
 });
 
 test.describe('preview patch, Low light', () => {
-  test('Low light is a chip after Original, and a missing model offers its download', async ({
-    page,
-  }) => {
+  test('Low light with a missing model offers its download', async ({ page }) => {
     await openApp(page, {
       ...dim,
       settings: { ...dim.settings, output_scale: 4, step_stages: [lowStage(0.5)] },
       patch: { missing: 0 },
     });
     await turnOn(page);
-    await expect(chips(page).getByRole('button')).toHaveText(['Original', /^↓\s*Low light$/, '4×']);
-    await expect(chips(page).getByRole('button', { name: 'Low light' })).toHaveAttribute(
-      'title',
-      'HVI-CIDNet is not downloaded.',
-    );
+    await expect(toggleSwitch(page)).toBeDisabled();
     await expect(
-      patchBar(page).getByRole('button', { name: 'Download 8 MB and preview' }),
+      page
+        .getByRole('group', { name: 'Model download' })
+        .getByRole('button', { name: 'Download 8 MB' }),
     ).toBeVisible();
   });
 
@@ -1104,16 +1121,15 @@ test.describe('preview patch, Low light', () => {
       settings: { ...dim.settings, output_scale: 4, step_stages: [lowStage(0.5)] },
     });
     await turnOn(page);
-    await expect(chips(page).getByRole('button')).toHaveText(['Original', 'Low light', '4×']);
-    await expect(chips(page).getByRole('button', { name: '4×' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    await expect(toggleSwitch(page)).toHaveAttribute('aria-checked', 'true');
     const first = await frame(page).locator('img').getAttribute('src');
     const before = (await hostCalls(page, 'save_settings')).length;
     await showPane(page, 'enhance');
-    await page.getByRole('button', { name: /^Low light options/ }).click();
-    const slider = page.getByRole('slider', { name: 'Strength' });
+    await dismissBanner(page);
+    await expandTray(fix(page, 'Low light'));
+    const slider = page
+      .getByRole('group', { name: 'Low light options' })
+      .getByRole('slider', { name: 'Lift' });
     await slider.evaluate((input: HTMLInputElement) => {
       input.value = '80';
       input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1127,18 +1143,11 @@ test.describe('preview patch, Low light', () => {
     // Nothing is saved while it moves.
     expect((await hostCalls(page, 'save_settings')).length).toBe(before);
     await showPane(page, 'preview');
-    await expect(chips(page).getByRole('button', { name: 'Low light' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    await expect(toggleSwitch(page)).toHaveAttribute('aria-checked', 'true');
     await expect(frame(page).locator('img')).not.toHaveAttribute('src', first!);
-    await expect(chips(page).getByRole('button', { name: '4×' })).toHaveAttribute(
-      'aria-pressed',
-      'false',
-    );
   });
 
-  /** The patch on, every step shown, and the Low light popover open with its slider. */
+  /** The patch on, finished, and the Low light inline tray open with its slider. */
   async function lowLightReady(page: Page, delayMs: number) {
     await openApp(page, {
       ...dim,
@@ -1147,53 +1156,53 @@ test.describe('preview patch, Low light', () => {
       patch: { delayMs },
     });
     await turnOn(page);
-    await expect(chips(page).getByRole('button', { name: '4×' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    await expect(toggleSwitch(page)).toHaveAttribute('aria-checked', 'true');
     await showPane(page, 'enhance');
-    await page.getByRole('button', { name: /^Low light options/ }).click();
-    return page.getByRole('slider', { name: 'Strength' });
+    await dismissBanner(page);
+    await expandTray(fix(page, 'Low light'));
+    return page
+      .getByRole('group', { name: 'Low light options' })
+      .getByRole('slider', { name: 'Lift' });
   }
 
-  test('the Low light chip stays shown while dragging', async ({ page }) => {
+  test('the Low light preview keeps its picture while dragging', async ({ page }) => {
     const slider = await lowLightReady(page, 600);
-    const lowChip = chips(page).getByRole('button', { name: 'Low light' });
     let previous = '';
     for (const value of ['60', '70']) {
       await slider.evaluate((input: HTMLInputElement, next) => {
         input.value = next;
         input.dispatchEvent(new Event('input', { bubbles: true }));
       }, value);
+      await showPane(page, 'preview');
       // While the new strength is mixed, the picture of the last one stays on the patch.
-      await expect(lowChip.locator('.activity-dot')).toHaveCount(1);
-      await expect(lowChip).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.getByRole('status', { name: 'Previewing' })).toHaveCount(1);
       await expect(frame(page).locator('img')).toHaveCount(1);
       const shown = (await frame(page).locator('img').getAttribute('src')) ?? '';
       expect(shown).not.toBe('');
-      // From the second move on, that is the picture the move before it landed.
       if (previous) expect(shown).toBe(previous);
-      await expect(lowChip.locator('.activity-dot')).toHaveCount(0);
+      await expect(page.getByRole('status', { name: 'Previewing' })).toHaveCount(0);
       await expect(frame(page).locator('img')).not.toHaveAttribute('src', shown);
       previous = (await frame(page).locator('img').getAttribute('src')) ?? '';
+      await showPane(page, 'enhance');
     }
   });
 
   test('a drag back to the start value lets the later steps run again', async ({ page }) => {
     const slider = await lowLightReady(page, 0);
-    const box = await slider.boundingBox();
-    if (!box) throw new Error('missing slider');
-    const y = box.y + box.height / 2;
+    await slider.scrollIntoViewIfNeeded();
+    const sliderBox = await slider.boundingBox();
+    if (!sliderBox) throw new Error('missing slider');
+    const y = sliderBox.y + sliderBox.height / 2;
     const before = (await hostCalls(page, 'save_settings')).length;
-    await page.mouse.move(box.x + box.width * 0.45, y);
+    await page.mouse.move(sliderBox.x + sliderBox.width * 0.45, y);
     await page.mouse.down();
-    await page.mouse.move(box.x + box.width * 0.85, y, { steps: 4 });
+    await page.mouse.move(sliderBox.x + sliderBox.width * 0.85, y, { steps: 4 });
     await expect(slider).not.toHaveValue('50');
     await expect
       .poll(async () => (await requests(page)).filter((r) => r.stageLimit === 1).length)
       .toBeGreaterThan(0);
     // Back to where it started, found pixel by pixel: the browser fires no change there.
-    for (let x = box.x + box.width * 0.85; x > box.x; x -= 2) {
+    for (let x = sliderBox.x + sliderBox.width * 0.85; x > sliderBox.x; x -= 2) {
       await page.mouse.move(x, y);
       if ((await slider.inputValue()) === '50') break;
     }
@@ -1207,10 +1216,7 @@ test.describe('preview patch, Low light', () => {
       })
       .toBeNull();
     await showPane(page, 'preview');
-    await expect(chips(page).getByRole('button', { name: '4×' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    await expect(toggleSwitch(page)).toHaveAttribute('aria-checked', 'true');
     expect((await hostCalls(page, 'save_settings')).length).toBe(before);
     const last = (await requests(page)).at(-1)!;
     expect(last.input.step_stages).toEqual([lowStage(0.5)]);
@@ -1228,59 +1234,61 @@ const glassPatch = {
 };
 
 test.describe('preview patch, Reflections', () => {
-  test('waits for Update preview with the measured time, then runs and the later chips follow', async ({
+  test('waits for Update preview with the measured time, then runs and shows the result', async ({
     page,
   }) => {
     await openApp(page, {
       ...glassPatch,
       installed: [...(glass.installed ?? []), WINDOWSEAT],
+      settings: { ...glassPatch.settings, step_stages: [] },
       patch: { reflectionSeconds: 14 },
     });
     await turnOn(page);
-    await expect(chips(page).getByRole('button')).toHaveText(['Original', 'Reflections', '4×']);
-    const update = patchBar(page).getByRole('button', { name: /^Update preview/ });
-    await expect(update).toHaveText('Update preview · about 15 s');
+    await expect(toggleSwitch(page)).toHaveAttribute('aria-checked', 'true');
+    await showPane(page, 'enhance');
+    await dismissBanner(page);
+    await fix(page, 'Reflections').check();
+    await showPane(page, 'preview');
+    const update = page
+      .getByRole('group', { name: 'Preview update' })
+      .getByRole('button', { name: /^Update preview/ });
+    await expect(update).toHaveText('Update preview (~14s)');
     await expect(frame(page)).toHaveClass(/dashed/);
-    // The step never runs by itself under Automatic: the request waits and asks for no force.
-    expect((await requests(page)).every((request) => !request.force)).toBe(true);
-    await expect(frame(page).locator('img')).toHaveCount(0);
+    expect((await requests(page)).at(-1)!.force).toBe(false);
     await update.click();
     await expect.poll(async () => (await requests(page)).at(-1)!.force).toBe(true);
     await expect(update).toHaveCount(0);
-    await expect(chips(page).getByRole('button', { name: 'Reflections' })).toHaveAttribute(
-      'title',
-      /^After Reflections · /,
-    );
-    await expect(chips(page).getByRole('button', { name: '4×' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    await expect(toggleSwitch(page)).toHaveAttribute('aria-checked', 'true');
     await expect(frame(page)).not.toHaveClass(/dashed/);
     await expect(frame(page).locator('img')).toHaveCount(1);
   });
 
   test('says no time before one is measured', async ({ page }) => {
-    await openApp(page, { ...glassPatch, installed: [...(glass.installed ?? []), WINDOWSEAT] });
+    await openApp(page, {
+      ...glassPatch,
+      installed: [...(glass.installed ?? []), WINDOWSEAT],
+      settings: { ...glassPatch.settings, step_stages: [] },
+    });
     await turnOn(page);
-    await expect(patchBar(page).getByRole('button', { name: /^Update preview/ })).toHaveText(
-      'Update preview',
-    );
+    await expect(toggleSwitch(page)).toHaveAttribute('aria-checked', 'true');
+    await showPane(page, 'enhance');
+    await dismissBanner(page);
+    await fix(page, 'Reflections').check();
+    await showPane(page, 'preview');
+    await expect(
+      page
+        .getByRole('group', { name: 'Preview update' })
+        .getByRole('button', { name: /^Update preview/ }),
+    ).toHaveText('Update preview');
     await expect(frame(page)).toHaveClass(/dashed/);
   });
 
   test('a missing size offers its download', async ({ page }) => {
     await openApp(page, glassPatch);
     await turnOn(page);
-    await expect(chips(page).getByRole('button')).toHaveText([
-      'Original',
-      /^↓\s*Reflections$/,
-      '4×',
-    ]);
-    await expect(chips(page).getByRole('button', { name: 'Reflections' })).toHaveAttribute(
-      'title',
-      'WindowSeat is not downloaded.',
-    );
-    const download = patchBar(page).getByRole('button', { name: 'Download 10.2 GB and preview' });
+    const download = page
+      .getByRole('group', { name: 'Model download' })
+      .getByRole('button', { name: 'Download 10.2 GB' });
     await expect(download).toBeVisible();
     await download.click();
     await expect
@@ -1321,21 +1329,30 @@ test.describe('preview patch, Kandinsky ImageSR', () => {
   test('an untimed model waits for Update preview, then runs and shows a picture', async ({
     page,
   }) => {
-    await openApp(page, kandinskyPatch);
+    await openApp(page, {
+      ...kandinskyPatch,
+      installed: [...kandinskyPatch.installed, QUICK],
+      settings: { ...ready.settings },
+    });
     await turnOn(page);
-    await expect(chips(page).getByRole('button')).toHaveText(['Original', '4×']);
-    const update = patchBar(page).getByRole('button', { name: /^Update preview/ });
+    await expect(toggleSwitch(page)).toHaveAttribute('aria-checked', 'true');
+    await showPane(page, 'enhance');
+    await dismissBanner(page);
+    await page
+      .getByRole('radiogroup', { name: 'Method' })
+      .getByRole('radio', { name: 'Redraw · AI' })
+      .click();
+    await showPane(page, 'preview');
+    const update = page
+      .getByRole('group', { name: 'Preview update' })
+      .getByRole('button', { name: /^Update preview/ });
     // No time until this computer has timed the model: it would load 4 to 8 GB by itself.
     await expect(update).toHaveText('Update preview');
     await expect(frame(page)).toHaveClass(/dashed/);
-    expect((await requests(page)).every((request) => !request.force)).toBe(true);
-    await expect(frame(page).locator('img')).toHaveCount(0);
+    expect((await requests(page)).at(-1)!.force).toBe(false);
     await update.click();
     await expect.poll(async () => (await requests(page)).at(-1)!.force).toBe(true);
-    await expect(chips(page).getByRole('button', { name: '4×' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    await expect(toggleSwitch(page)).toHaveAttribute('aria-checked', 'true');
     await expect(frame(page)).not.toHaveClass(/dashed/);
     await expect(frame(page).locator('img')).toHaveCount(1);
   });
@@ -1345,9 +1362,6 @@ test.describe('preview patch, Kandinsky ImageSR', () => {
   }) => {
     await openApp(page, kandinskyPatch);
     await turnOn(page);
-    await patchBar(page)
-      .getByRole('button', { name: /^Update preview/ })
-      .click();
     await expect(frame(page).locator('img')).toHaveCount(1);
     await expect(frame(page)).not.toHaveClass(/dashed/);
     const before = (await requests(page)).length;
@@ -1364,17 +1378,20 @@ test.describe('preview patch, Kandinsky ImageSR', () => {
       (last.input as unknown as { primary_params?: { creativity: number } }).primary_params,
     ).toEqual({ creativity: 8 });
     await expect(frame(page)).toHaveClass(/dashed/);
-    await expect(patchBar(page).getByRole('button', { name: /^Update preview/ })).toHaveText(
-      'Update preview · about 35 s',
-    );
+    await expect(
+      page
+        .getByRole('group', { name: 'Preview update' })
+        .getByRole('button', { name: /^Update preview/ }),
+    ).toHaveText(/^Update preview \(~\d+s\)$/);
   });
 
   test('a missing model offers its download', async ({ page }) => {
     await openApp(page, kandinsky);
     await turnOn(page);
-    await expect(chips(page).getByRole('button')).toHaveText(['Original', /^↓\s*4×$/]);
     await expect(
-      patchBar(page).getByRole('button', { name: 'Download 4.4 GB and preview' }),
+      page
+        .getByRole('group', { name: 'Model download' })
+        .getByRole('button', { name: 'Download 4.4 GB' }),
     ).toBeVisible();
   });
 });
@@ -1397,14 +1414,18 @@ const removePatch = {
 };
 
 test.describe('preview patch, Remove objects', () => {
-  test('with patch_remove the chip is not struck through and shows its picture', async ({
+  test('with patch_remove the preview runs and the comparison chip is not struck through', async ({
     page,
   }) => {
     await openApp(page, { ...removePatch, patch: { delayMs: 250, removeWindows: 5 } });
     await turnOn(page);
+    await expect(page.getByRole('status', { name: 'Previewing' })).toBeVisible();
+    await expect(toggleSwitch(page)).toHaveAttribute('aria-checked', 'true');
+    await expect(frame(page).locator('img')).toHaveCount(1);
+
+    await openNoiseCompareB(page);
     const row = chips(page).getByRole('button');
     await expect(row).toHaveText(['Original', 'Remove objects', 'Noise', '4×']);
-    await expect(patchBar(page).getByRole('status')).toHaveText(/Remove objects 2\/5 · \d+ s/);
     const chip = chips(page).getByRole('button', { name: 'Remove objects' });
     await expect(chip).toBeEnabled();
     await expect(chip).not.toHaveCSS('text-decoration-line', 'line-through');
@@ -1414,12 +1435,16 @@ test.describe('preview patch, Remove objects', () => {
     await expect(frame(page).locator('img')).toHaveCount(1);
   });
 
-  test('without it the chip is struck through as before', async ({ page }) => {
+  test('without it the comparison chip is struck through as before', async ({ page }) => {
     await openApp(page, {
       ...removePatch,
       features: removePatch.features.filter((feature) => feature !== 'patch_remove'),
     });
     await turnOn(page);
+    await expect(toggleSwitch(page)).toHaveAttribute('aria-checked', 'true');
+    await expect(frame(page).locator('img')).toHaveCount(1);
+
+    await openNoiseCompareB(page);
     const chip = chips(page).getByRole('button', { name: 'Remove objects' });
     await expect(chip).toBeDisabled();
     await expect(chip).toHaveCSS('text-decoration-line', 'line-through');
@@ -1430,19 +1455,27 @@ test.describe('preview patch, Remove objects', () => {
   });
 
   test('a fill that waits offers Update preview', async ({ page }) => {
-    await openApp(page, { ...removePatch, patch: { removeSeconds: 20 } });
+    await openApp(page, {
+      ...removePatch,
+      settings: { ...removePatch.settings, step_stages: [] },
+      patch: { removeSeconds: 20 },
+    });
     await turnOn(page);
-    const update = patchBar(page).getByRole('button', { name: /^Update preview/ });
-    await expect(update).toHaveText('Update preview · about 20 s');
+    await expect(toggleSwitch(page)).toHaveAttribute('aria-checked', 'true');
+    await showPane(page, 'enhance');
+    await dismissBanner(page);
+    await fix(page, 'Remove objects').check();
+    await showPane(page, 'preview');
+    const update = page
+      .getByRole('group', { name: 'Preview update' })
+      .getByRole('button', { name: /^Update preview/ });
+    await expect(update).toHaveText('Update preview (~20s)');
     await expect(frame(page)).toHaveClass(/dashed/);
-    expect((await requests(page)).every((request) => !request.force)).toBe(true);
+    expect((await requests(page)).at(-1)!.force).toBe(false);
     await update.click();
     await expect.poll(async () => (await requests(page)).at(-1)!.force).toBe(true);
     await expect(update).toHaveCount(0);
-    await expect(chips(page).getByRole('button', { name: '4×' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    await expect(toggleSwitch(page)).toHaveAttribute('aria-checked', 'true');
     await expect(frame(page)).not.toHaveClass(/dashed/);
   });
 });

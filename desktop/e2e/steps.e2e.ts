@@ -136,7 +136,7 @@ const baseWidth = (page: Page) =>
   page.locator('.source-image').evaluate((img) => (img as HTMLImageElement).naturalWidth);
 const statusTitle = (page: Page) => page.locator('.status-bar .status-copy strong');
 const stepLabelOf = (page: Page) => page.locator('.canvas-well .step-label');
-const planLine = (page: Page) => page.locator('[aria-label^="Plan:"]').first();
+const planLine = (page: Page) => page.locator('.foot-plan');
 
 test.describe('steps of a job', () => {
   test('a four-step run with step pictures: sharp base, label, plan marks, M, chips', async ({
@@ -153,7 +153,7 @@ test.describe('steps of a job', () => {
     await expect(statusTitle(page)).toContainText('Step 1 of 4 · JPEG');
     await expect(planLine(page)).toHaveAttribute(
       'aria-label',
-      'Plan: JPEG running, Colour, Noise, Upscale 4×',
+      'Advanced settings: Plan: JPEG running, Colour, Noise, Upscale 4×',
     );
 
     // A small full-image picture of step 2 never replaces the sharp source.
@@ -167,7 +167,7 @@ test.describe('steps of a job', () => {
     await expect(statusTitle(page)).toContainText('Step 2 of 4 · Colour');
     await expect(planLine(page)).toHaveAttribute(
       'aria-label',
-      'Plan: JPEG done, Colour running, Noise, Upscale 4×',
+      'Advanced settings: Plan: JPEG done, Colour running, Noise, Upscale 4×',
     );
     // The base is now the picture of step 1, 2048 px wide.
     await expect.poll(() => baseWidth(page)).toBe(2048);
@@ -197,7 +197,7 @@ test.describe('steps of a job', () => {
     await expect(statusTitle(page)).toContainText('Step 4 of 4 · Upscale 4×');
     await expect(planLine(page)).toHaveAttribute(
       'aria-label',
-      'Plan: JPEG done, Colour done, Noise done, Upscale 4× running',
+      'Advanced settings: Plan: JPEG done, Colour done, Noise done, Upscale 4× running',
     );
 
     // The base never was smaller than 1000 px at any frame of the run.
@@ -259,7 +259,7 @@ test.describe('steps of a job', () => {
     expect(await sourceSrc(page)).toBe(original);
     await expect(planLine(page)).toHaveAttribute(
       'aria-label',
-      'Plan: JPEG skipped, Colour, Noise, Upscale 4×',
+      'Advanced settings: Plan: JPEG skipped, Colour, Noise, Upscale 4×',
     );
 
     await startStep(page, 1);
@@ -314,15 +314,14 @@ test('painting an object and pressing Done shows 1 area and Remove objects in th
   await openApp(page, objects);
   await showPane(page, 'enhance');
   await page.getByRole('button', { name: 'Not now' }).click();
-  const fixes = page.getByRole('group', { name: 'Fix' });
-  await fixes.getByRole('button', { name: /^More fixes/ }).click();
+  const fixes = page.getByRole('group', { name: 'Clean up', exact: true });
   const row = fixes.getByRole('checkbox', { name: 'Remove objects', exact: true });
   await row.check();
   const bar = page.getByRole('toolbar', { name: 'Remove objects' });
   await expect(bar).toBeVisible();
   await expect(bar.getByRole('combobox', { name: 'How the place is filled' })).toHaveValue('auto');
   // Without paint the plan does not list the step.
-  await expect(page.locator('.foot-plan')).not.toContainText('Remove objects');
+  await expect(page.locator('.foot-plan')).not.toHaveAttribute('title', /Remove objects/);
   const well = page.locator('.canvas-well');
   const box = (await well.boundingBox())!;
   await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.5);
@@ -335,7 +334,7 @@ test('painting an object and pressing Done shows 1 area and Remove objects in th
   await showPane(page, 'enhance');
   const value = row.locator('../..').locator('.fix-value');
   await expect(value).toHaveText('1 area');
-  await expect(page.locator('.foot-plan')).toContainText('Remove objects');
+  await expect(page.locator('.foot-plan')).toHaveAttribute('title', /Remove objects/);
   // The strokes went to the host under the step's own id, and Dust & scratches kept none.
   const saved = (await hostCalls(page, 'set_step_strokes')).map(
     (call) => (call.args as { step: string }).step,
@@ -350,8 +349,7 @@ test('Preview ends painting and opens the square on the paint with Remove object
   await openApp(page, objects);
   await showPane(page, 'enhance');
   await page.getByRole('button', { name: 'Not now' }).click();
-  const fixes = page.getByRole('group', { name: 'Fix' });
-  await fixes.getByRole('button', { name: /^More fixes/ }).click();
+  const fixes = page.getByRole('group', { name: 'Clean up', exact: true });
   await fixes.getByRole('checkbox', { name: 'Remove objects', exact: true }).check();
   const bar = page.getByRole('toolbar', { name: 'Remove objects' });
   await expect(bar).toBeVisible();
@@ -394,8 +392,7 @@ test('the bar keeps ? and Done on its first row at 1024', async ({ page }) => {
   await openApp(page, objects);
   await showPane(page, 'enhance');
   await page.getByRole('button', { name: 'Not now' }).click();
-  const fixes = page.getByRole('group', { name: 'Fix' });
-  await fixes.getByRole('button', { name: /^More fixes/ }).click();
+  const fixes = page.getByRole('group', { name: 'Clean up', exact: true });
   await fixes.getByRole('checkbox', { name: 'Remove objects', exact: true }).check();
   const bar = page.getByRole('toolbar', { name: 'Remove objects' });
   await expect(bar).toBeVisible();
@@ -415,9 +412,8 @@ test('painting an area for Noise shows Painted in its popover', async ({ page })
   await page.getByRole('button', { name: 'Not now' }).click();
   await page.getByRole('checkbox', { name: 'Noise', exact: true }).check();
   const value = page.locator('.fix-row[data-step="noise"] .fix-value');
-  await value.click();
   await expect(page.getByText('Whole photo', { exact: true }).first()).toBeVisible();
-  await page.getByRole('button', { name: 'Paint…' }).click();
+  await page.getByRole('button', { name: 'Paint mask…' }).click();
   const bar = page.getByRole('toolbar', { name: 'Noise: area' });
   await expect(bar).toBeVisible();
   const box = (await page.locator('.canvas-well').boundingBox())!;
@@ -429,15 +425,17 @@ test('painting an area for Noise shows Painted in its popover', async ({ page })
   await expect(bar).toHaveCount(0);
   await showPane(page, 'enhance');
   await expect(value.locator('.area-mark')).toHaveCount(1);
-  await value.click();
-  await expect(page.locator('.area-value')).toHaveText('Painted');
+  await expect(page.locator('.tray-area')).toContainText('Painted area');
   const saved = (await hostCalls(page, 'set_step_strokes')).map(
     (call) => (call.args as { step: string }).step,
   );
   expect(saved).toEqual(['noise']);
-  await page.getByRole('button', { name: 'Whole photo', exact: true }).click();
+  await page
+    .getByRole('group', { name: 'Noise options' })
+    .getByRole('button', { name: 'Clear' })
+    .click();
   // The popover stays open and its line reads the new state.
-  await expect(page.locator('.area-value')).toHaveText('Whole photo');
+  await expect(page.locator('.tray-area')).toContainText('Whole photo');
   await expect(value.locator('.area-mark')).toHaveCount(0);
 });
 

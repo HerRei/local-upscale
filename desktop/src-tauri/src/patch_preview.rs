@@ -339,6 +339,13 @@ pub(crate) fn engine_started(state: &AppState) {
             if patch.state == "running" {
                 patch.state = "idle".into();
             }
+            for step in &mut patch.steps {
+                if step.state == "running" {
+                    step.state = "waiting".into();
+                    step.done = 0;
+                    step.total = 0;
+                }
+            }
         }
     }
 }
@@ -921,6 +928,14 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
         .ok()
         .and_then(|identities| identities.get(&media.path).copied())
         .and_then(|identity| serde_json::to_value(identity).ok());
+    let sent_stages = &stages[..sent];
+    let sent_output_scale = if sent_stages.iter().any(|stage| {
+        stage.role.as_deref() == Some("primary") || stage.kind.as_deref() == Some("upscale")
+    }) {
+        output_scale
+    } else {
+        1
+    };
     let mut message_data = json!({
         "patch_id": patch_id,
         "slot": slot,
@@ -933,8 +948,8 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
             "height": ask.region.height,
         },
         "padding": PADDING,
-        "stages": &stages[..sent],
-        "output_scale": output_scale,
+        "stages": sent_stages,
+        "output_scale": sent_output_scale,
         "device": device,
         "precision": precision,
         "tile_size": input.tile_size,

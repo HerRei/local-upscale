@@ -1668,7 +1668,7 @@ select:focus-visible {
   flex-wrap: wrap;
   gap: 8px;
 }
-.preview-header .view-switch {
+.preview-header .view-switch:not(.pane-tabs) {
   flex: none;
   margin-left: auto;
 }
@@ -1814,6 +1814,8 @@ select:focus-visible {
   /* The photo gets the whole column: no inset frame around the stage. */
   margin: 0;
   overflow: hidden;
+  /* Not even a scroll from code or focus: the stage's place is pan's alone. */
+  overflow: clip;
   display: grid;
   place-items: center;
   user-select: none;

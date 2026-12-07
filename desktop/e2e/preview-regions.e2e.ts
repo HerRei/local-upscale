@@ -72,8 +72,8 @@ test.describe('main preview zoom detail', () => {
     const resultClip = await page
       .locator('.result-image')
       .evaluate((el) => getComputedStyle(el).clipPath);
-    const overlayClip = await page
-      .locator('.region-overlay')
+    const overlayClip = await showingCrop
+      .locator('..')
       .evaluate((el) => getComputedStyle(el).clipPath);
     expect(overlayClip).toBe(resultClip);
 

@@ -778,6 +778,7 @@ class PatchRunner:
         raw = [item for item in data["stages"] if isinstance(item, dict)]
         if not raw:
             raise ValueError("The preview has no step to run.")
+        has_primary = False
         primary_path = ""
         for matches in (
             lambda item: item.get("role") == "primary",
@@ -786,12 +787,13 @@ class PatchRunner:
         ):
             found = next((item for item in raw if matches(item)), None)
             if found is not None:
+                has_primary = True
                 primary_path = str(found.get("model_path") or "")
                 break
         pipeline = resolve_image_pipeline(
             raw_stages=raw,
             model_path=primary_path,
-            output_scale=data.get("output_scale"),
+            output_scale=data.get("output_scale") if has_primary else 1,
         )
         return pipeline, list(pipeline.stages)
 

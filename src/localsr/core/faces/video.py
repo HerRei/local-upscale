@@ -46,6 +46,8 @@ class VideoFaceRestorer:
         self._mask = oval_mask(self.settings.paste)
         self._memory: dict[int, np.ndarray] = {}
         self.frames = 0
+        # Faces the tracker held, per frame, and of them the ones large enough to restore.
+        self.faces_seen = 0
         self.faces_restored = 0
 
     def process(self, frame: np.ndarray) -> np.ndarray:
@@ -65,6 +67,7 @@ class VideoFaceRestorer:
         )
         tracks = self.tracker.update(small, min_face=self.settings.min_eye_distance * 2.0 * factor)
         self.frames += 1
+        self.faces_seen += len(tracks)
         out = frame.astype(np.float32, copy=True)
         live = [
             track

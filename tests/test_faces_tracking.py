@@ -164,6 +164,19 @@ def test_the_video_restorer_leaves_frames_without_faces_untouched_and_adds_the_c
         truth.frame = index
         assert np.array_equal(restorer.process(frame), frame)
     assert restorer.faces_restored >= 8
+    assert restorer.faces_seen >= restorer.faces_restored
+    # A face below the size the model needs is seen, not restored.
+    tiny = VideoFaceRestorer(
+        landmarker,
+        lambda crops: crops + 0.0,
+        FaceSettings(min_eye_distance=10_000.0),
+        detect_every=2,
+        fade_frames=2,
+    )
+    for index in range(4):
+        truth.frame = index
+        tiny.process(frame)
+    assert tiny.faces_seen > 0 and tiny.faces_restored == 0
 
     def sharpen(crops):
         return np.clip(
@@ -564,3 +577,67 @@ def test_video_face_restorer_scales_min_face_for_4k_and_8k_frames():
     assert small_shape == (720, 1280)
     assert passed_min_face == pytest.approx(20.0 * 2.0 * (1280.0 / 3840.0), rel=1e-4)
     assert restorer.faces_restored == 1
+
+
+@pytest.mark.parametrize(
+    ("seen", "restored", "note"),
+    [
+        (0, 0, "No faces were found."),
+        (5, 0, "The faces were too small to restore."),
+        (5, 5, None),
+    ],
+)
+def test_faces_on_a_video_says_when_no_face_was_restored(monkeypatch, seen, restored, note):
+    """Photos say "No faces were found."; a video run with Faces says it too."""
+    import threading
+    from fractions import Fraction
+    from types import SimpleNamespace
+
+    from localsr.core.faces import video as faces_video
+    from localsr.core.video_chain import StreamFrame, _faces_stage
+    from localsr.core.video_io import TimedVideoFrame
+    from localsr.core.video_pipeline import VideoFacesConfig
+
+    class _CountingRestorer:
+        def __init__(self, landmarker, restorer, settings, *, fps, detect_every):
+            self.faces_seen = seen
+            self.faces_restored = restored
+
+        def process(self, source: np.ndarray) -> np.ndarray:
+            return source
+
+    notes: list[str] = []
+
+    class _StubEngine:
+        def loaded_model(self, _path):
+            return (None, "cpu", "fp32")
+
+        def switch_model(self, _path):
+            pass
+
+        def add_note(self, text):
+            notes.append(text)
+
+    monkeypatch.setattr(faces_video, "VideoFaceRestorer", _CountingRestorer)
+    faces = VideoFacesConfig(model_path="face.pth", model_info=object(), landmarker=object())
+    ctx = SimpleNamespace(
+        config=SimpleNamespace(faces=faces),
+        engine=_StubEngine(),
+        cancel_event=threading.Event(),
+        fps=30.0,
+        check_cancelled=lambda: None,
+    )
+    frames = [
+        StreamFrame(
+            frame=TimedVideoFrame(
+                index,
+                np.full((8, 8, 3), 0.5, dtype=np.float32),
+                Fraction(index, 30),
+                Fraction(1, 30),
+                Fraction(1, 30),
+            )
+        )
+        for index in range(3)
+    ]
+    assert len(list(_faces_stage(ctx)(iter(frames)))) == 3
+    assert notes == ([note] if note else [])

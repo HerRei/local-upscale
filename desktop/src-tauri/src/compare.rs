@@ -310,6 +310,43 @@ pub fn engine_shortfall(features: &[String]) -> Option<&'static str> {
     )
 }
 
+/// Preview requests for Compare slots still waiting in `Loading`, used to re-ask a restarted engine.
+pub fn pending_preview_requests(compare: &CompareState) -> Vec<Value> {
+    if compare.generation == 0 {
+        return Vec::new();
+    }
+    compare
+        .slots
+        .iter()
+        .enumerate()
+        .filter(|(_, slot)| slot.status == CompareStatus::Loading && !slot.path.is_empty())
+        .map(|(index, slot)| {
+            json!({
+                "type": "preview_request",
+                "data": {
+                    "image_path": slot.path,
+                    "max_dimension": RESULT_PREVIEW_MAX_DIMENSION,
+                    "comparison": true,
+                    "slot": format!("slot{}", index + 1),
+                    "generation": compare.generation,
+                    "target_id": slot.pick.target_id(),
+                }
+            })
+        })
+        .collect()
+}
+
+/// Marks every Compare slot still waiting in `Loading` as errored when the engine gives up.
+pub fn fail_loading(compare: &mut CompareState, message: &str) {
+    for slot in &mut compare.slots {
+        slot.requested_region = None;
+        if slot.status == CompareStatus::Loading {
+            slot.status = CompareStatus::Error;
+            slot.error = message.to_owned();
+        }
+    }
+}
+
 fn parse_slot_index(data: &Value) -> Option<usize> {
     match data["slot"].as_str() {
         Some("slot1") => Some(0),

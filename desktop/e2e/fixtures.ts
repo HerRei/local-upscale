@@ -559,3 +559,12 @@ export const portableStick: Scenario = {
   target: 'windows-x86_64-cpu-native',
   update: '0.7.1-beta',
 };
+
+/**
+ * `scenario` with Content left at Photo. The fixture picture is a flat drawing, so the Content
+ * guess would read it as an illustration and switch to an anime upscaler.
+ */
+export const asPhoto = (scenario: Scenario): Scenario => ({
+  ...scenario,
+  settings: { ...scenario.settings, auto_detect_content: false },
+});

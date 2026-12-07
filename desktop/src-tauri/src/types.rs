@@ -376,6 +376,8 @@ pub struct Recipe {
     pub video_crf: Option<u32>,
     #[serde(default)]
     pub stages: Vec<RecipeStage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub step_stages: Vec<StepStageSelection>,
     // Model-library state captured with the recipe so it re-applies the same
     // Quality/Content/Fix choices, not only the resolved checkpoints.
     #[serde(default)]

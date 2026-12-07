@@ -48,8 +48,50 @@ describe('visibleRegion', () => {
       preview: { width: 2048, height: 1536 },
     });
     expect(small && large).toBeTruthy();
-    expect(large!.x).toBe(small!.x * 4);
-    expect(large!.width).toBe(small!.width * 4);
+    // Both cover the visible quarter to five eighths of the width, plus their few pixels
+    // of edge margin.
+    for (const [region, width] of [
+      [small!, 1000],
+      [large!, 4000],
+    ] as const) {
+      expect(region.x / width).toBeLessThanOrEqual(0.375);
+      expect((region.x + region.width) / width).toBeGreaterThanOrEqual(0.625);
+      expect(0.375 - region.x / width).toBeLessThan(0.005);
+    }
+  });
+
+  it('reaches a few screen pixels past every edge of the view, never past the picture', () => {
+    // WebKit draws the outermost pixel of a scaled image off-colour: that pixel must lie
+    // outside the view.
+    for (const pan of [
+      { x: 0, y: 0 },
+      { x: 333.3, y: -217.7 },
+      { x: -1190, y: 890 },
+    ]) {
+      const view = { ...base, zoom: 4, pan };
+      const image = { width: 1003, height: 751 };
+      const region = visibleRegion({ ...view, image, preview: { width: 500, height: 375 } })!;
+      const scaleX = (base.fit.width * 4) / image.width;
+      const scaleY = (base.fit.height * 4) / image.height;
+      const left = (base.cell.width - base.fit.width * 4) / 2 + pan.x;
+      const top = (base.cell.height - base.fit.height * 4) / 2 + pan.y;
+      const edges = {
+        left: left + region.x * scaleX,
+        right: left + (region.x + region.width) * scaleX,
+        top: top + region.y * scaleY,
+        bottom: top + (region.y + region.height) * scaleY,
+      };
+      if (region.x > 0) expect(edges.left).toBeLessThanOrEqual(-4);
+      if (region.x + region.width < image.width)
+        expect(edges.right).toBeGreaterThanOrEqual(base.cell.width + 4);
+      if (region.y > 0) expect(edges.top).toBeLessThanOrEqual(-4);
+      if (region.y + region.height < image.height)
+        expect(edges.bottom).toBeGreaterThanOrEqual(base.cell.height + 4);
+      expect(region.x).toBeGreaterThanOrEqual(0);
+      expect(region.y).toBeGreaterThanOrEqual(0);
+      expect(region.x + region.width).toBeLessThanOrEqual(image.width);
+      expect(region.y + region.height).toBeLessThanOrEqual(image.height);
+    }
   });
 });
 
@@ -178,15 +220,24 @@ describe('crops with transparency', () => {
 
   it('cuts the crop out of the picture under a crop with transparency', () => {
     expect(clipUnderCrop('', { left: 0, right: 100 }, crop(true))).toBe(
-      'clip-path: polygon(evenodd, 0% 0%, 100% 0%, 100% 100%, 0% 100%, 0% 0%, 25% 10%, 75% 10%, 75% 70%, 25% 70%, 25% 10%)',
+      'clip-path: polygon(evenodd, 0% 0%, 100% 0%, 100% 100%, 0% 100%, 0% 0%, calc(25% + 1px) calc(10% + 1px), calc(75% - 1px) calc(10% + 1px), calc(75% - 1px) calc(70% - 1px), calc(25% + 1px) calc(70% - 1px), calc(25% + 1px) calc(10% + 1px))',
     );
   });
 
   it('keeps the hole inside the drawn band', () => {
     const left = clipUnderCrop('clip-path: inset(0 60% 0 0)', { left: 0, right: 40 }, crop(true));
+    // The crop's own edges move 1 px in (the browser places the crop on whole pixels, a
+    // clip in percent is not: a gap would show the background); the band edge stays.
     expect(left).toContain(
-      '0% 0%, 40% 0%, 40% 100%, 0% 100%, 0% 0%, 25% 10%, 40% 10%, 40% 70%, 25% 70%',
+      '0% 0%, 40% 0%, 40% 100%, 0% 100%, 0% 0%, calc(25% + 1px) calc(10% + 1px), 40% calc(10% + 1px), 40% calc(70% - 1px), calc(25% + 1px) calc(70% - 1px)',
     );
+    // A crop at the picture's edge keeps that edge.
+    const edge = clipUnderCrop(
+      '',
+      { left: 0, right: 100 },
+      { ...crop(true), bounds: { ...crop(true).bounds, x: 0, y: 0, height: 1000 } },
+    );
+    expect(edge).toContain('0% 0%, calc(50% - 1px) 0%, calc(50% - 1px) 100%, 0% 100%, 0% 0%)');
     // The band ends before the crop starts: nothing to cut.
     expect(clipUnderCrop('clip-path: inset(0 80% 0 0)', { left: 0, right: 20 }, crop(true))).toBe(
       'clip-path: inset(0 80% 0 0)',

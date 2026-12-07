@@ -3,7 +3,14 @@ import { editFamilyLabel, editSpeedAddon, editStepsFor, editVariantName } from '
 import { outputSummary } from './enhancePanel';
 import { fixStageKind, FIX_ROW_LABELS } from './fixStages';
 import { CREATIVITY_DEFAULT } from './photoBundles';
-import { displayName, fixesOf, pendingDownloads, resolvePlan, type PlanStage } from './plan';
+import {
+  activeStepStages,
+  displayName,
+  fixesOf,
+  pendingDownloads,
+  resolvePlan,
+  type PlanStage,
+} from './plan';
 import { planLine, slowMotionName } from './planLine';
 import { targetLabel } from './targetSize';
 import {
@@ -12,6 +19,7 @@ import {
   recipeCreativity,
   recipeFixStages,
   recipeSettingsPatch,
+  recipeStepStages,
 } from './recipes';
 import type { Workflow } from './workflows';
 import type {
@@ -114,6 +122,16 @@ export function recipePlanLine(recipe: Recipe, catalog: CatalogSubset): string {
 
   const stages: PlanStage[] = [];
   let fixStages: FixStageSelection[] = [];
+  const stepStages = recipeStepStages(recipe);
+  const activeSteps = activeStepStages(
+    { task: recipe.task, step_stages: stepStages },
+    temporalVideo,
+  );
+  for (const { step, placement } of activeSteps) {
+    if (placement === 'before_fixes') {
+      stages.push(makePlanStage(step.id as PlanStage['kind'], 'step', step.label));
+    }
+  }
   if (!temporalVideo) {
     fixStages = recipeFixStages(recipe, fullCatalog);
     if (fixStages.length === 0 && !recipe.stages?.length && recipe.fixes?.length) {
@@ -172,6 +190,11 @@ export function recipePlanLine(recipe: Recipe, catalog: CatalogSubset): string {
         : makePlanStage(kind, 'primary', label),
     );
   }
+  for (const { step, placement } of activeSteps) {
+    if (placement === 'after_primary') {
+      stages.push(makePlanStage(step.id as PlanStage['kind'], 'step', step.label));
+    }
+  }
 
   const slow =
     isVideo &&
@@ -202,6 +225,7 @@ export function recipePlanLine(recipe: Recipe, catalog: CatalogSubset): string {
       video_interpolation: recipe.video_interpolation || 'off',
       video_slow_motion: slow,
       fix_stages: fixStages,
+      step_stages: stepStages,
       primary_params: { creativity: recipeCreativity(recipe) ?? CREATIVITY_DEFAULT },
     },
     isVideo ? { kind: 'video' } : { kind: 'image' },
@@ -378,6 +402,9 @@ export function searchRecipes<T extends Recipe | WorkflowEntry>(
       for (const stage of item.stages ?? []) {
         if (stage.model_id) ids.add(stage.model_id);
       }
+      for (const stage of item.step_stages ?? []) {
+        if (stage.model_id) ids.add(stage.model_id);
+      }
       if (item.model_id) ids.add(item.model_id);
       if (item.video_model_id) ids.add(item.video_model_id);
       if (item.video_clean_audio && item.video_audio_model) ids.add(item.video_audio_model);
@@ -495,7 +522,7 @@ function recipeStagesForDetail(
   settings: UiSettings,
 ): { previewSettings: UiSettings; stages: PlanStage[] } {
   const patch = recipeSettingsPatch(recipe, snapshot, settings);
-  const previewSettings: UiSettings = { ...settings, ...patch, step_stages: [] };
+  const previewSettings: UiSettings = { ...settings, ...patch };
   const restoring = isRestoreRecipe(recipe, snapshot.catalog);
   if (restoring && previewSettings.fix_stages.length === 0 && !recipe.stages?.length) {
     if (recipe.fixes?.length) {
@@ -535,12 +562,17 @@ function recipeStagesForDetail(
   const stages = resolvePlan(snapshot, previewSettings, {
     usingTemporalVideo,
     selectedVideoModel,
+    stepModels: snapshot.edit?.step_models ?? [],
+    features: snapshot.engine?.features ?? [],
+    maskedSteps: (previewSettings.step_stages ?? []).map((stage) => stage.step),
   });
   return { previewSettings, stages };
 }
 
 function stageModelLabel(stage: PlanStage, previewSettings: UiSettings): string {
   if (stage.model) return displayName(stage.model);
+  if (stage.photoModel) return stage.photoModel.name;
+  if (stage.editModel) return editModelLabel(stage.editModel);
   if (stage.videoModel) return videoModelShortName(stage.videoModel);
   if (stage.interpolationModel) return stage.interpolationModel.name.split(' — ')[0];
   if (stage.audioModel) return stage.audioModel.name.split(' — ')[0];

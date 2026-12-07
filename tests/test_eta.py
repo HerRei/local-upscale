@@ -525,3 +525,91 @@ def test_video_estimate_weights_fix_stage_time_factors_and_skips_stage_compile(
     for time_now, _fraction, remaining in late:
         true = finished - time_now
         assert true / 2 <= remaining <= true * 2, f"shown {remaining:.1f}s vs true {true:.1f}s"
+
+
+def test_fixed_shape_edge_tiles_1600x1200_4x_estimate_tracks_true_remaining(tmp_path, monkeypatch):
+    """A 1600x1200 4x upscale at tile_size=512 has 12 tiles whose right and bottom edge tiles
+    hold far fewer core pixels than interior tiles, yet fixed-shape runtimes (ONNX/CoreML) run
+    every tile at the full shape. Progress and ETA must weight by tile compute work, not core
+    output pixels alone."""
+    import numpy as np
+    import torch
+
+    from localsr.core.inference import InferenceEngine
+
+    monkeypatch.setattr("localsr.worker.job_progress.get_memory_snapshot", lambda _: {})
+    now = [1000.0]
+    messages: list = []
+    pipeline = _pipeline(1)
+    progress = ImageJobProgress(
+        "job",
+        pipeline,
+        "cpu",
+        messages.append,
+        Mock(),
+        clock=lambda: now[0],
+    )
+    progress.configure_work(1600, 1200, 4)
+    progress.start(0, pipeline.stages[0])
+
+    engine = InferenceEngine(Mock())
+
+    class FixedShapeModel:
+        fixed_input_shape = (576, 576)
+
+        def eval(self):
+            return self
+
+        def to(self, *_args, **_kwargs):
+            return self
+
+    def fake_load(*_a, **_kw):
+        engine._active_path = "up.pth"
+        engine._loaded_models["up.pth"] = (FixedShapeModel(), torch.device("cpu"), torch.float32)
+        return torch.device("cpu"), torch.float32
+
+    def fake_run_tile(tile, *_args, **_kwargs):
+        now[0] += 5.0
+        return np.zeros((3, tile.out_h, tile.out_w), dtype=np.uint8)
+
+    monkeypatch.setattr(engine, "load_model", fake_load)
+    monkeypatch.setattr(engine, "prepare_tiles", lambda *_a, **_kw: None)
+    monkeypatch.setattr(engine, "run_tile", fake_run_tile)
+
+    model_info = SimpleNamespace(
+        scale=4,
+        out_channels=3,
+        architecture="PULSE",
+        size_requirements_mult=1,
+        size_requirements_min=1,
+        size_requirements_square=False,
+    )
+    img_data = {"tensor": torch.zeros((3, 1200, 1600), dtype=torch.float32)}
+    writer = engine.process_image(
+        img_data=img_data,
+        model_info=model_info,
+        model_path="up.pth",
+        device_str="cpu",
+        precision_str="fp32",
+        tile_size=512,
+        halo=32,
+        cancel_event=threading.Event(),
+        progress_callback=progress.update,
+        safe_memory=False,
+        tile_callback=progress.tile,
+        temporary_directory=str(tmp_path),
+    )
+    writer.cleanup()
+
+    finished = now[0]
+    updates = [m for m in messages if type(m).__name__ == "ProgressUpdate"]
+    assert len(updates) == 12
+    # From tile 3 through tile 11, every ETA must stay within 25% of the true remaining time.
+    for index in range(2, 11):
+        elapsed = updates[index].elapsed_seconds
+        true_remaining = (finished - 1000.0) - elapsed
+        estimate = updates[index].estimated_remaining_seconds
+        assert true_remaining * 0.75 <= estimate <= true_remaining * 1.25, (
+            f"tile {index + 1}/12 ({updates[index].percentage:.1f}%): "
+            f"estimate {estimate:.1f}s vs true {true_remaining:.1f}s"
+        )

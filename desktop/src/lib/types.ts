@@ -428,6 +428,7 @@ export interface Recipe {
   video_codec?: VideoCodec | '';
   video_crf?: number;
   stages?: RecipeStage[];
+  step_stages?: StepStageSelection[];
   quality?: Quality | '';
   content?: Exclude<ContentKind, 'face'> | '';
   fixes?: FixKind[];

@@ -344,7 +344,10 @@ def test_an_alpha_step_before_the_upscaler_scales_its_alpha_with_the_image(tmp_p
         assert output.size == (24, 16) and output.mode == "RGBA"
         pixels = np.asarray(output)
     np.testing.assert_array_equal(pixels[..., 3], expected)
-    np.testing.assert_array_equal(pixels[..., :3], rgba[..., :3].repeat(2, 0).repeat(2, 1))
+    # Visible pixels keep their colour; the fully transparent corner carries its neighbour's.
+    source = rgba.repeat(2, 0).repeat(2, 1)
+    visible = source[..., 3] > 0
+    np.testing.assert_array_equal(pixels[..., :3][visible], source[..., :3][visible])
 
 
 def test_an_alpha_step_after_the_upscaler_multiplies_the_scaled_source_alpha(tmp_path, monkeypatch):
@@ -364,7 +367,12 @@ def test_an_alpha_step_after_the_upscaler_multiplies_the_scaled_source_alpha(tmp
         assert output.size == (24, 16) and output.mode == "RGBA"
         pixels = np.asarray(output)
     assert np.abs(pixels[..., 3].astype(np.int16) - expected.astype(np.int16)).max() <= 1
-    np.testing.assert_array_equal(pixels[..., :3], rgba[..., :3].repeat(2, 0).repeat(2, 1))
+    source = rgba.repeat(2, 0).repeat(2, 1)
+    visible = source[..., 3] > 0
+    np.testing.assert_array_equal(pixels[..., :3][visible], source[..., :3][visible])
+    # The fully transparent corner went into the upscaler with its neighbour's colour, so
+    # its hidden colour could not bleed into the visible pixels next to it.
+    assert any((pixels[0, 0, :3] == rgba[y, x, :3]).all() for y, x in ((0, 1), (1, 0)))
 
 
 def test_an_alpha_step_with_a_mask_keeps_the_alpha_outside_it(tmp_path, monkeypatch):
