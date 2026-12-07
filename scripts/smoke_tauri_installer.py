@@ -676,19 +676,25 @@ def resolve_artifact(pattern: str) -> Path:
     return matches[0]
 
 
+DEB_HELPER_PROGRAMS = frozenset({"engine-chunks"})
+
+
 def deb_host_and_files(listing: list[str]) -> tuple[Path, list[Path]]:
     """The installed host and every file and link of the package, from `dpkg-query -L`."""
     paths = [Path(line) for line in listing if line.strip()]
     files = [path for path in paths if path.is_symlink() or path.is_file()]
-    hosts = [
+    programs = [
         path
         for path in files
         if path.parent.name == "bin"
         and path.parent.parent.name == "usr"
         and os.access(path, os.X_OK)
     ]
+    # Tauri's deb bundler installs every binary of the crate; engine-chunks is the release
+    # tool that builds and verifies engine chunk stores, never the program users start.
+    hosts = [path for path in programs if path.name not in DEB_HELPER_PROGRAMS]
     if len(hosts) != 1:
-        raise RuntimeError(f"the .deb must install one program in /usr/bin, not {hosts}")
+        raise RuntimeError(f"the .deb must install one program in /usr/bin, not {programs}")
     if not any(path.suffix == ".desktop" and path.parent.name == "applications" for path in files):
         raise RuntimeError("the .deb installs no applications menu entry")
     return hosts[0], files
