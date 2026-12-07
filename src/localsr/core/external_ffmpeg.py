@@ -307,7 +307,9 @@ def plan_source(path: str, container: str = "mkv", *, decode_audio: bool = False
     with source:
         video = next((stream for stream in source.streams if stream.type == "video"), None)
         if video is None:
-            raise ValueError(f"No video stream found in {path}")
+            from .video_io import no_video_stream_message
+
+            raise ValueError(no_video_stream_message(path, source))
         audio_help = any(
             not audio_stream_usable(stream, None if decode_audio else container)
             for stream in source.streams

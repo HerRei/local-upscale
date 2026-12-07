@@ -16,7 +16,35 @@ from .memory_errors import DeviceOutOfMemoryError
 from .model_catalog import file_stamp
 from .output_writer import OutputWriter
 from .tile_statistics import TileStatistics, has_group_norm, sample_tiles
-from .tiling import generate_tiles, make_tile
+from .tiling import TileCoordinates, generate_tiles, make_tile
+
+
+def _tile_compute_pixels(tile: TileCoordinates, model_info: Any, model: Any) -> int:
+    """Padded input pixels the model actually runs for one tile."""
+    fixed_shape = getattr(model, "fixed_input_shape", None)
+    if fixed_shape:
+        fh, fw = int(fixed_shape[0]), int(fixed_shape[1])
+        if fh > 0 and fw > 0:
+            return fh * fw
+    tw = int(tile.halo_w) + int(tile.pad_left) + int(tile.pad_right)
+    th = int(tile.halo_h) + int(tile.pad_top) + int(tile.pad_bottom)
+    mult = max(1, int(getattr(model_info, "size_requirements_mult", 1) or 1))
+    min_size = max(1, int(getattr(model_info, "size_requirements_min", 1) or 1))
+    square = bool(getattr(model_info, "size_requirements_square", False))
+    target_w = ((max(tw, min_size) + mult - 1) // mult) * mult
+    target_h = ((max(th, min_size) + mult - 1) // mult) * mult
+    if square:
+        target_w = target_h = max(target_w, target_h)
+    return max(1, target_w * target_h)
+
+
+def _assign_tile_work(tiles: list[TileCoordinates], model_info: Any, model: Any) -> None:
+    """Annotate each tile with its padded compute pixels and the grid's total compute pixels."""
+    works = [_tile_compute_pixels(tile, model_info, model) for tile in tiles]
+    total = sum(works)
+    for tile, work in zip(tiles, works, strict=True):
+        tile.compute_pixels = work
+        tile.stage_compute_pixels = total
 
 
 def _path_stamp(path: str) -> tuple[int, int, int, int, int] | None:
@@ -1176,6 +1204,7 @@ class InferenceEngine:
                 tiles = list(generate_tiles(w, h, current_tile_size, halo, scale))
                 total_tiles = len(tiles)
                 self.prepare_tiles(current_tile_size, halo, frame=(h, w) if whole else None)
+                _assign_tile_work(tiles, model_info, self.active_model or model)
 
                 for i, t in enumerate(tiles):
                     if cancel_event.is_set():
@@ -1434,6 +1463,7 @@ class InferenceEngine:
                     tiles = list(generate_tiles(w, h, current_tile_size, halo, scale))
                     total_tiles = len(tiles)
                     self.prepare_tiles(current_tile_size, halo)
+                    _assign_tile_work(tiles, model_info, self.active_model or model)
                     finished: list[tuple[int, int, int, int]] = []
                     if statistics is not None and total_tiles > 1:
                         self._read_group_statistics(

@@ -107,6 +107,11 @@ class ImageJobProgress:
         # tile size after a memory back-off), so tile counts do not measure work.
         self.stage_pixels_done = 0
         self.stage_pixels_total = 0
+        # When tiles carry their padded compute area (e.g. fixed-shape ONNX/CoreML or halo
+        # overhead on edge tiles), progress and ETA track actual compute work instead of core
+        # output pixels alone.
+        self.stage_work_done = 0
+        self.stage_work_total = 0
         self.remaining_time: RemainingTime | None = None
         # A batch's photos share one measured speed (the lanes' work together), fed by the
         # batch; alone a photo measures its own.
@@ -191,6 +196,8 @@ class ImageJobProgress:
         self.active_span = span
         self.stage_pixels_done = 0
         self.stage_pixels_total = 0
+        self.stage_work_done = 0
+        self.stage_work_total = 0
         self.remaining_time = None
         self.piece_seconds = None
         self.tile_work_scale = 1.0
@@ -312,7 +319,9 @@ class ImageJobProgress:
         )
         stage_count = len(self.pipeline.stages)
         fraction = max(0.0, min(1.0, completed / max(total, 1)))
-        if self.stage_pixels_total > 0 and completed < total:
+        if self.stage_work_total > 0 and completed < total:
+            fraction = min(1.0, self.stage_work_done / self.stage_work_total)
+        elif self.stage_pixels_total > 0 and completed < total:
             fraction = min(1.0, self.stage_pixels_done / self.stage_pixels_total)
         weights = self.weights
         active_weight = sum(weights[self.active_index : self.active_index + self.active_span])
@@ -370,14 +379,20 @@ class ImageJobProgress:
         """Estimate future stages using the latest measured weighted work rate."""
         if self.piece_seconds is not None:
             return self._pieces_remaining(now, completed, total)
-        if self.stage_pixels_total > 0:
-            done, work = self.stage_pixels_done, self.stage_pixels_total
-        else:
-            done, work = completed, max(total, 1)
         if self.rate is not None:
+            if self.stage_pixels_total > 0:
+                done, work = self.stage_pixels_done, self.stage_pixels_total
+            else:
+                done, work = completed, max(total, 1)
             speed = self.rate.seconds_per_unit()
             seconds = None if speed is None else max(0, work - done) * speed
         else:
+            if self.stage_work_total > 0:
+                done, work = self.stage_work_done, self.stage_work_total
+            elif self.stage_pixels_total > 0:
+                done, work = self.stage_pixels_done, self.stage_pixels_total
+            else:
+                done, work = completed, max(total, 1)
             if self.remaining_time is None:
                 self.remaining_time = RemainingTime(work)
             self.remaining_time.update(now, done)
@@ -520,15 +535,27 @@ class ImageJobProgress:
             self.resolved = self._resolve_backend()
         if output_width > 0 and output_height > 0:
             self.stage_pixels_total = int(output_width) * int(output_height)
+        tile_work_total = (
+            int(getattr(tile, "stage_compute_pixels", 0) or 0) if tile is not None else 0
+        )
+        if tile_work_total > 0:
+            self.stage_work_total = tile_work_total
+            if self.remaining_time is not None and self.stage_work_done == 0:
+                self.remaining_time.total = float(tile_work_total)
         if phase == "reset":
             # Tiles start over at a smaller size; the speed in pixels per second still holds.
             self.stage_pixels_done = 0
+            self.stage_work_done = 0
+            self.stage_work_total = 0
             self.measurable = False
             if self.remaining_time is not None:
                 self.remaining_time.restart(self.clock(), self.stage_pixels_total)
         elif phase == "completed" and tile is not None:
             pixels = round(int(tile.out_w) * int(tile.out_h) * self.tile_work_scale)
             self.stage_pixels_done += pixels
+            tile_work = int(getattr(tile, "compute_pixels", 0) or 0)
+            if tile_work > 0 and self.stage_work_total > 0:
+                self.stage_work_done += tile_work
             if self.done_tiles == 0:
                 self.first_done_at, self.first_done_pixels = self.clock(), pixels
             self.last_done_at = self.clock()

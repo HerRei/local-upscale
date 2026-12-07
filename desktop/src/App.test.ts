@@ -12705,6 +12705,60 @@ describe('Enhance panel head, Recipes menu, and Task row', () => {
     );
   });
 
+  it('Save current as recipe keeps ticked Faces and re-applies it after unticking and changing size', async () => {
+    const faceStage = { step: 'faces', model_id: 'codeformer_v0_1_0', params: { strength: 0.7 } };
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.output_scale = 2;
+    snapshot.settings.step_stages = [faceStage];
+    let savedRecipe: Recipe | undefined;
+    api.saveRecipe.mockImplementationOnce(async (recipe: Recipe) => {
+      savedRecipe = recipe;
+    });
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('radio', { name: '2×' }));
+    api.refreshSnapshot.mockImplementationOnce(async () => ({
+      ...structuredClone(snapshot),
+      settings: {
+        ...structuredClone(snapshot.settings),
+        task: 'upscale',
+        output_scale: 4,
+        step_stages: [],
+      },
+      recipes: savedRecipe ? [savedRecipe] : [],
+    }));
+    const trigger = screen.getByRole('button', { name: 'Recipes' });
+    await user.click(trigger);
+    await user.click(screen.getByRole('button', { name: 'Save current as recipe…' }));
+    await user.type(screen.getByRole('textbox', { name: 'Recipe name' }), 'Portraits 2x{Enter}');
+
+    await waitFor(() =>
+      expect(api.saveRecipe).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'Portraits 2x',
+          output_scale: 2,
+          step_stages: [faceStage],
+        }),
+      ),
+    );
+
+    if (!screen.queryByRole('group', { name: 'Recipes' })) {
+      await user.click(screen.getByRole('button', { name: 'Recipes' }));
+    }
+    const menu = screen.getByRole('group', { name: 'Recipes' });
+    const btn = await within(menu).findByRole('button', { name: /^Portraits 2x/ });
+    expect(btn.textContent).toContain('Upscale 2× → Faces');
+    await user.click(btn);
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          output_scale: 2,
+          step_stages: [faceStage],
+        }),
+      ),
+    );
+  });
+
   it('Recipes menu shows plan-line subtitles, caps at six rows for seven or more, and calls Browse recipes…', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
     snapshot.recipes = [

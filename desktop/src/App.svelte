@@ -7330,6 +7330,15 @@
     const recipeFixPrefix = (
       usingTemporalVideo ? [] : restoring ? imageFixes.slice(0, -1) : imageFixes
     ).filter((selection) => selection.model_id);
+    const recipeStepStages = activeStepStages(settings, usingTemporalVideo).map(
+      ({ selection }) => ({
+        step: selection.step,
+        ...(selection.model_id ? { model_id: selection.model_id } : {}),
+        ...(selection.params && Object.keys(selection.params).length > 0
+          ? { params: structuredClone(selection.params) }
+          : {}),
+      }),
+    );
     return {
       id,
       name,
@@ -7370,6 +7379,7 @@
       quality: activeQuality,
       content: settings.content,
       fixes: settings.fixes.filter((fix) => fix !== 'faces'),
+      ...(recipeStepStages.length > 0 ? { step_stages: recipeStepStages } : {}),
       stages: noRestoreModel
         ? []
         : [

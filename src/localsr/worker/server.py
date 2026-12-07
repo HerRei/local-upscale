@@ -114,6 +114,26 @@ run_video_job: Any = None
 with_current_memory: Any = None
 
 
+def _probe_error_message(error: Exception, media_path: str) -> str:
+    """Plain probe failure sentence using only the file name, never a full path."""
+    name = Path(media_path).name or media_path
+    is_av = type(error).__module__.startswith("av")
+    if isinstance(error, FileNotFoundError) or (
+        is_av and media_path and not Path(media_path).exists()
+    ):
+        return f"{name} could not be found."
+    if isinstance(error, PermissionError):
+        return f"LocalSR does not have permission to read {name}."
+    if is_av:
+        return f"{name} is damaged or is not a video format LocalSR can read."
+    message = str(error)
+    if media_path:
+        for variant in {media_path, str(Path(media_path))}:
+            if variant and variant != name:
+                message = message.replace(variant, name)
+    return message
+
+
 def detach_request_stream():
     """Return a private stream for host requests and leave NUL as the process's stdin.
 
@@ -1276,7 +1296,7 @@ class WorkerServer:
                         send_message(
                             MediaProbeFailed(
                                 media_path=media_path,
-                                error_message=str(error),
+                                error_message=_probe_error_message(error, media_path),
                                 reason=str(getattr(error, "reason", "") or ""),
                             )
                         )
