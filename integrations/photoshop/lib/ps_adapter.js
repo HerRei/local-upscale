@@ -22,6 +22,8 @@ const { parseToken, isValidId } = require('./runfile');
 const runtimeEnv = typeof process !== 'undefined' && process && process.env ? process.env : {};
 
 const READ_CHUNK_BYTES = 64 * 1024;
+/** A run's exported TIFF copy is removed by a later run once it is this old (one day). */
+const STALE_COPY_MS = 24 * 60 * 60 * 1000;
 
 function randomHex(length) {
   if (typeof globalThis === 'undefined' || !globalThis.crypto || typeof globalThis.crypto.getRandomValues !== 'function') {
@@ -634,9 +636,20 @@ function createAdapter({ photoshop, uxp, os, fs: rawFs = null, env = runtimeEnv 
         for (const folder of await temporary.getEntries()) {
           if (!folder.isFolder || !folder.name.startsWith('localsr-')) continue;
           for (const entry of await folder.getEntries()) {
-            if (entry.isFolder || entry.name !== 'request.localsr-run') continue;
+            // The exported copy stays after a run LocalSR never answered, in case a slow LocalSR
+            // still opens it, and goes after a day. `results/` is never touched: after "Stopped
+            // waiting" LocalSR may still write the only copy of a result there.
+            const limit =
+              entry.isFolder
+                ? null
+                : entry.name === 'request.localsr-run'
+                  ? olderThanMs
+                  : /\.tiff?$/i.test(entry.name)
+                    ? STALE_COPY_MS
+                    : null;
+            if (limit === null) continue;
             const { dateModified } = await entry.getMetadata();
-            if (Date.now() - new Date(dateModified).getTime() > olderThanMs) await entry.delete();
+            if (Date.now() - new Date(dateModified).getTime() > limit) await entry.delete();
           }
         }
       } catch {

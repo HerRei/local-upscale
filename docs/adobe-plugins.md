@@ -81,7 +81,9 @@ collects data. They write one small request file and read one progress file in t
 the request file, which carries the plugin token, is deleted as soon as LocalSR has answered.
 If LocalSR has not confirmed that it got the request when the plugin stops waiting, the request
 stays in the plugin's private temporary folder (LocalSR may still read it), and the next run of
-the plugin removes it once it is ten minutes old.
+the plugin removes it once it is ten minutes old. The photo copies of such a run stay for the
+same reason; the next run removes them once they are a day old. A result LocalSR writes after
+that stays where LocalSR shows it.
 
 ## For developers
 

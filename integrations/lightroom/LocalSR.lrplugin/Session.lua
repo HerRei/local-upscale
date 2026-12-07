@@ -29,6 +29,30 @@ local Session = {}
 --- Returns { outcome, imported = n, problems = {{source=, message=}}, message }.
 --- A request LocalSR never confirmed is removed by a later run once it is this old (seconds).
 Session.STALE_REQUEST_SECONDS = 600
+--- The photos' TIFF copies stay after a run LocalSR never answered, in case a slow LocalSR still
+--- opens them; a later run removes them once they are this old (seconds), so none pile up.
+Session.STALE_COPY_SECONDS = 24 * 60 * 60
+
+local function isSessionFolder(folderName)
+  return type(folderName) == 'string' and #folderName == 40 and folderName:sub(1, 8) == 'LocalSR-'
+    and folderName:sub(9):match('^%x+$') ~= nil
+end
+
+--- True for a TIFF copy of ours that a later run may remove: directly in one of our session
+--- folders (`LocalSR-` and 32 hex digits) and older than `STALE_COPY_SECONDS`.
+function Session.isStaleCopy(folderName, fileName, ageSeconds)
+  if not isSessionFolder(folderName) or type(fileName) ~= 'string' or type(ageSeconds) ~= 'number' then
+    return false
+  end
+  local extension = (fileName:match('%.([^.]+)$') or ''):lower()
+  return (extension == 'tif' or extension == 'tiff') and ageSeconds > Session.STALE_COPY_SECONDS
+end
+
+--- True for one of our session folders that a later run may remove once it is empty: as old as a
+--- stale copy, so the folder of a run still exporting its photos is never touched.
+function Session.isStaleFolder(folderName, ageSeconds)
+  return isSessionFolder(folderName) and type(ageSeconds) == 'number' and ageSeconds > Session.STALE_COPY_SECONDS
+end
 
 Session.NO_TOKEN_MESSAGE = 'LocalSR\'s plug-in token was not found. Open LocalSR once, then try again. '
   .. '(The plug-in works with an installed LocalSR, not with a portable copy.)'

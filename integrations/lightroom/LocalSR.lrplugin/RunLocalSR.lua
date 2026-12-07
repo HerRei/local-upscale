@@ -468,12 +468,30 @@ local function removeStaleRequests(seconds)
   end
   local temp = LrPathUtils.getStandardFilePath('temp')
   for folder in LrFileUtils.directoryEntries(temp) do
-    if LrPathUtils.leafName(folder):sub(1, 8) == 'LocalSR-' then
+    local folderName = LrPathUtils.leafName(folder)
+    if folderName:sub(1, 8) == 'LocalSR-' then
       local request = LrPathUtils.child(folder, 'request.localsr-run')
       local attributes = LrFileUtils.exists(request) and LrFileUtils.fileAttributes(request)
       local modified = attributes and attributes.fileModificationDate
       if modified and LrDate.currentTime() - modified > seconds then
         deleteFile(request)
+      end
+      -- Day-old TIFF copies of a run LocalSR never answered, then the folder once it is empty.
+      local left = 0
+      for entry in LrFileUtils.directoryEntries(folder) do
+        local entryAttributes = LrFileUtils.exists(entry) == 'file' and LrFileUtils.fileAttributes(entry)
+        local entryModified = entryAttributes and entryAttributes.fileModificationDate
+        local stale = entryModified
+          and Session.isStaleCopy(folderName, LrPathUtils.leafName(entry), LrDate.currentTime() - entryModified)
+        if not (stale and deleteFile(entry)) then
+          left = left + 1
+        end
+      end
+      local folderAttributes = LrFileUtils.fileAttributes(folder)
+      local folderModified = folderAttributes and folderAttributes.fileModificationDate
+      if left == 0 and folderModified
+        and Session.isStaleFolder(folderName, LrDate.currentTime() - folderModified) then
+        LrFileUtils.delete(folder)
       end
     end
   end
