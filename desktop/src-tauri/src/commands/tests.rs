@@ -13144,8 +13144,11 @@ fn moved_portable_v064_data_folder_keeps_queued_and_retried_catalog_jobs_runnabl
 
     let mut dispatched = queued_photo.clone();
     use_current_programs(&state_070, &mut dispatched).unwrap();
+    // One component at a time: on Windows a "/" inside join stays as written.
     let expected_span = new_070_app
-        .join("LocalSR-Data/models/4xNomosUni_span_multijpg.pth")
+        .join("LocalSR-Data")
+        .join("models")
+        .join("4xNomosUni_span_multijpg.pth")
         .to_string_lossy()
         .into_owned();
     assert_eq!(dispatched["data"]["model_path"], expected_span);
