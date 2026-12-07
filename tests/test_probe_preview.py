@@ -165,7 +165,7 @@ def test_raw_preview_uses_half_size_only_far_above_the_preview_size(
 
 
 def test_probe_preview_of_a_picture_with_transparency_is_a_png_with_its_alpha(tmp_path):
-    from localsr.core.image_io import load_preview_alpha
+    from localsr.core.image_io import load_preview_probe
 
     index = np.zeros((80, 120), dtype=np.uint8)
     index[:, 60:] = 1
@@ -173,7 +173,7 @@ def test_probe_preview_of_a_picture_with_transparency_is_a_png_with_its_alpha(tm
     image.putpalette([0, 0, 0, 255, 0, 0] + [0] * 756)
     path = tmp_path / "circle.png"
     image.save(path, transparency=0)
-    pixels, alpha, width, height = load_preview_alpha(str(path), 64)
+    pixels, alpha, width, height, _ = load_preview_probe(str(path), 64)
     assert (width, height) == (120, 80)
     assert alpha is not None and alpha.shape == pixels.shape[:2]
     assert alpha[:, :20].max() == 0 and alpha[:, -20:].min() == 255
@@ -184,11 +184,11 @@ def test_probe_preview_of_a_picture_with_transparency_is_a_png_with_its_alpha(tm
 
 
 def test_probe_preview_of_an_opaque_picture_is_still_a_jpeg(tmp_path):
-    from localsr.core.image_io import load_preview_alpha
+    from localsr.core.image_io import load_preview_probe
 
     path = tmp_path / "opaque.png"
     Image.new("RGBA", (50, 30), (1, 2, 3, 255)).save(path)
-    pixels, alpha, _, _ = load_preview_alpha(str(path), 64)
+    pixels, alpha, _, _, _ = load_preview_probe(str(path), 64)
     assert alpha is None
     data = base64.b64decode(_encode_chw_jpeg(pixels.transpose(2, 0, 1), 64, quality=82))
     assert data.startswith(b"\xff\xd8")

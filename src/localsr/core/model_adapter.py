@@ -1,12 +1,8 @@
 import os
-import tarfile
 import threading
-import warnings
-import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from math import lcm
-from pathlib import Path
 
 import spandrel
 import torch
@@ -30,7 +26,6 @@ MODEL_READ_SECONDS = 180.0
 
 UNVERIFIED_CHECKPOINT_ENV = "LOCALSR_ALLOW_UNVERIFIED_CHECKPOINTS"
 RISKY_CHECKPOINT_SUFFIXES = {".ckpt", ".pt", ".pth"}
-SUPPORTED_CHECKPOINT_SUFFIXES = {".safetensors", *RISKY_CHECKPOINT_SUFFIXES}
 _LEGACY_MAGIC_PREFIXES = (
     b"L119547037146038801333356L\n.I1001\n.",
     b"L119547037146038801333356L\n.L1001L\n.",
@@ -88,107 +83,6 @@ def unreadable_checkpoint_message(path: str | os.PathLike) -> str:
 def missing_checkpoint_message(path: str | os.PathLike) -> str:
     name = os.path.basename(os.fspath(path)) or "The model file"
     return f"{name} is no longer where it was. Choose the model file again."
-
-
-def _contains_tensor(value, *, _depth: int = 0) -> bool:
-    if isinstance(value, torch.Tensor):
-        return True
-    if _depth >= 6:
-        return False
-    if isinstance(value, dict):
-        return any(_contains_tensor(item, _depth=_depth + 1) for item in value.values())
-    if isinstance(value, (list, tuple)):
-        return any(_contains_tensor(item, _depth=_depth + 1) for item in value)
-    return False
-
-
-def _is_pytorch_zip_container(path: Path) -> bool:
-    try:
-        with zipfile.ZipFile(path) as archive:
-            entries = archive.infolist()
-    except (OSError, zipfile.BadZipFile):
-        return False
-    has_pickle = False
-    has_payload = False
-    for info in entries:
-        name = info.filename.replace("\\", "/")
-        base = name.rsplit("/", 1)[-1]
-        if base in {"data.pkl", "constants.pkl"} and info.file_size >= 2:
-            has_pickle = True
-        elif info.file_size > 0 and (
-            "/data/" in name
-            or name.startswith("data/")
-            or "/tensors/" in name
-            or name.startswith("tensors/")
-            or "/code/" in name
-            or name.startswith("code/")
-        ):
-            has_payload = True
-    return has_pickle and has_payload
-
-
-def _has_legacy_pytorch_container(path: Path) -> bool:
-    try:
-        with path.open("rb") as handle:
-            head = handle.read(512)
-    except OSError:
-        return False
-    if any(head.startswith(prefix) for prefix in _LEGACY_MAGIC_PREFIXES):
-        return True
-    if len(head) == 512 and head[257:262] == b"ustar":
-        try:
-            with tarfile.TarFile(path) as archive:
-                names = set(archive.getnames())
-            return {"storages", "tensors", "pickle"} <= names
-        except (OSError, tarfile.TarError):
-            return False
-    return False
-
-
-def check_checkpoint_file(path: str | os.PathLike) -> None:
-    """Verify a checkpoint header/container without copying full weights or running code."""
-    file_path = Path(path)
-    message = unreadable_checkpoint_message(file_path)
-    try:
-        stat = file_path.stat()
-    except OSError as error:
-        raise UnreadableCheckpointError(message) from error
-    if not file_path.is_file() or stat.st_size <= 0:
-        raise UnreadableCheckpointError(message)
-    suffix = file_path.suffix.lower()
-    if suffix not in SUPPORTED_CHECKPOINT_SUFFIXES:
-        raise UnreadableCheckpointError(message)
-    if suffix == ".safetensors":
-        from safetensors import safe_open
-
-        try:
-            with safe_open(str(file_path), framework="pt", device="cpu") as handle:
-                keys = list(handle.keys())
-        except Exception as error:
-            raise UnreadableCheckpointError(message) from error
-        if not keys:
-            raise UnreadableCheckpointError(message)
-        return
-
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            loaded = torch.load(str(file_path), map_location="meta", weights_only=True)
-    except Exception as error:
-        text = str(error)
-        restricted_custom_object = (
-            "TorchScript archives" in text
-            or "Unsupported global:" in text
-            or "legacy .tar format" in text
-        )
-        if restricted_custom_object and (
-            _is_pytorch_zip_container(file_path) or _has_legacy_pytorch_container(file_path)
-        ):
-            return
-        raise UnreadableCheckpointError(message) from error
-
-    if not _contains_tensor(loaded):
-        raise UnreadableCheckpointError(message)
 
 
 def unverified_checkpoints_enabled() -> bool:

@@ -451,7 +451,8 @@ def load_preview_probe(
     *,
     expected_source_file_identity: dict[str, int] | None = None,
 ) -> tuple[np.ndarray, np.ndarray | None, int, int, int]:
-    """`load_preview_alpha` with the frame or page count (1 for still images)."""
+    """`load_preview` with the preview's 8-bit alpha plane (height x width), or None when no
+    pixel of the picture is transparent, and the frame or page count (1 for still images)."""
     maximum = max(64, min(2048, int(max_dimension)))
     manager = ImageManager()
     try:
@@ -474,22 +475,6 @@ def load_preview_probe(
         result["height"],
         int(result.get("frame_count", 1)),
     )
-
-
-def load_preview_alpha(
-    path: str,
-    max_dimension: int,
-    *,
-    expected_source_file_identity: dict[str, int] | None = None,
-) -> tuple[np.ndarray, np.ndarray | None, int, int]:
-    """`load_preview` with the preview's 8-bit alpha plane (height x width), or None when no
-    pixel of the picture is transparent."""
-    pixels, alpha, width, height, _ = load_preview_probe(
-        path,
-        max_dimension,
-        expected_source_file_identity=expected_source_file_identity,
-    )
-    return pixels, alpha, width, height
 
 
 def _oriented_pillow_size(image: Image.Image, orientation: int) -> tuple[int, int]:

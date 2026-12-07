@@ -116,12 +116,10 @@ def test_an_approved_job_loads_no_other_pickle_checkpoint(tmp_path):
 
 
 def test_unreadable_custom_checkpoints_report_plain_filename_sentence(tmp_path):
-    from pathlib import Path
 
     import torch
     from safetensors.torch import save_file
 
-    from localsr.core.model_adapter import check_checkpoint_file
     from localsr.image_models.nerve import NERVE
 
     garbage_pth = tmp_path / "garbage_model.pth"
@@ -129,14 +127,6 @@ def test_unreadable_custom_checkpoints_report_plain_filename_sentence(tmp_path):
 
     text_st = tmp_path / "text_as.safetensors"
     text_st.write_bytes(b"hello world")
-
-    with pytest.raises(RuntimeError) as pth_check_err:
-        check_checkpoint_file(garbage_pth)
-    assert str(pth_check_err.value) == "garbage_model.pth is not a model file LocalSR can read."
-
-    with pytest.raises(RuntimeError) as st_check_err:
-        check_checkpoint_file(text_st)
-    assert str(st_check_err.value) == "text_as.safetensors is not a model file LocalSR can read."
 
     with pytest.raises(RuntimeError) as pth_inspect_err:
         ModelAdapter(allow_unverified_checkpoints=True).inspect(str(garbage_pth))
@@ -157,19 +147,9 @@ def test_unreadable_custom_checkpoints_report_plain_filename_sentence(tmp_path):
     torch.save(state_dict, good_legacy, _use_new_zipfile_serialization=False)
     save_file(state_dict, str(good_st))
 
-    repo_fixture = (
-        Path(__file__).resolve().parents[1]
-        / "src"
-        / "localsr"
-        / "video_models"
-        / "flashvsr"
-        / "posi_prompt.safetensors"
-    )
-    for valid_path in (good_pth, good_legacy, good_st, repo_fixture):
-        check_checkpoint_file(valid_path)
-
     assert ModelAdapter(allow_unverified_checkpoints=True).inspect(str(good_pth)).scale == 2
     assert ModelAdapter(allow_unverified_checkpoints=False).inspect(str(good_st)).scale == 2
+    assert ModelAdapter(allow_unverified_checkpoints=True).inspect(str(good_legacy)).scale == 2
 
 
 def test_custom_stage_start_failure_uses_plain_sentence_and_keeps_raw_details_in_logs(
