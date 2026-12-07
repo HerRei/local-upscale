@@ -92,7 +92,13 @@ const PREVIEW_SLOT: &str = "The suggested plan is previewed in slot b, on its ow
 // ---------------------------------------------------------------------------------------------
 // The planner's table (6.3), written by scripts/export_autopilot.py.
 
+#[cfg(not(test))]
 const TABLE_JSON: &str = include_str!("../resources/autopilot.json");
+// The planner's rules are tested on the pilot table (`export_autopilot.py --pilot --output
+// src/autopilot/pilot-table.json`), whose numbers stay put when a new search is exported; the
+// shipped table is checked on its own in tests.rs.
+#[cfg(test)]
+const TABLE_JSON: &str = include_str!("autopilot/pilot-table.json");
 
 static TABLE: LazyLock<Table> =
     LazyLock::new(|| Table::parse(TABLE_JSON).expect("bundled autopilot.json must be valid"));

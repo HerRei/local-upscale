@@ -181,7 +181,16 @@ fn args(plan: &AutopilotPlan, key: &str) -> Value {
 // --- the table ---------------------------------------------------------------------------
 
 #[test]
-fn the_bundled_table_parses_and_says_it_is_the_unmeasured_pilot() {
+fn the_shipped_table_is_measured_and_plans_on_the_same_menu() {
+    let shipped = Table::parse(include_str!("../../resources/autopilot.json")).unwrap();
+    assert!(shipped.measured);
+    assert!(!shipped.version.starts_with("pilot-"));
+    assert_eq!(shipped.sizes, table().sizes);
+    assert_eq!(shipped.plans.len(), table().plans.len());
+}
+
+#[test]
+fn the_test_table_parses_and_says_it_is_the_unmeasured_pilot() {
     let table = table();
     assert!(!table.measured);
     assert_eq!(table.sizes, vec![1, 2, 4]);
