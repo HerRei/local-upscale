@@ -989,11 +989,7 @@ describe('Examples', () => {
       'kandinsky_imagesr_2_bf16', // borrows Q8's picture
       'localsr_anime_x4_v1', // new 0.7.0 domain model: no own picture yet
       'localsr_diagnosis_v2', // photo check: scores nine crops, makes no picture
-      'localsr_film_m_x4_v1',
-      'localsr_film_x4_v1',
       'localsr_illustration_x4_v1',
-      'localsr_old_video_m_x4_v1',
-      'localsr_old_video_x4_v1',
       'nafnet_reds_deblur', // borrows the Blur fix's picture until it has its own
       'qwen_edit_2511_q5_k_m', // borrow the nearest Qwen size's
       'qwen_edit_2511_q6_k',
@@ -1017,11 +1013,7 @@ describe('Examples', () => {
       'flux3_image_klein_q8_0',
       'localsr_anime_x4_v1',
       'localsr_diagnosis_v2',
-      'localsr_film_m_x4_v1',
-      'localsr_film_x4_v1',
       'localsr_illustration_x4_v1',
-      'localsr_old_video_m_x4_v1',
-      'localsr_old_video_x4_v1',
       'seedvr2_7b_q4',
       'seedvr2_7b_sharp_q4',
     ]);

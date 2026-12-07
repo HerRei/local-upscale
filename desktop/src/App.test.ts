@@ -7497,9 +7497,10 @@ describe('Several fixes in one pass', () => {
     await user.type(screen.getByRole('textbox', { name: 'Recipe name' }), 'Clip');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(api.saveRecipe).toHaveBeenCalledTimes(1));
-    // 640×480 SD video auto-detects Old video, resolving Best's frame-by-frame model.
+    // 640×480 SD video auto-detects Old video; while Old Video S/M are held back it resolves
+    // Best's frame-by-frame model to the photo one.
     expect(api.saveRecipe.mock.calls[0][0].stages).toEqual([
-      { kind: 'video', model_id: 'localsr_old_video_m_x4_v1' },
+      { kind: 'video', model_id: 'realplksr_nomoswebphoto_x4' },
     ]);
   });
 
