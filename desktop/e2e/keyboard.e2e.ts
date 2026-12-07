@@ -218,7 +218,6 @@ test.describe('section preview keys', () => {
     await openApp(page, noisyClip);
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
-    await page.getByRole('button', { name: /^More fixes/ }).click();
     await page.getByRole('checkbox', { name: 'Temporal denoise', exact: true }).check();
     await showPane(page, 'preview');
     const video = page.locator('.enhanced-clip video');

@@ -139,7 +139,7 @@ test.describe('portable copy', () => {
     await emit(page, 'native-menu-action', 'app.settings');
     const dialog = page.getByRole('dialog', { name: 'Settings' });
     await dialog.getByRole('tab', { name: 'General' }).focus();
-    for (let step = 0; step < 3; step++) await page.keyboard.press('ArrowDown');
+    for (let step = 0; step < 4; step++) await page.keyboard.press('ArrowDown');
     await expect(dialog.getByRole('tab', { name: 'Storage' })).toHaveAttribute(
       'aria-selected',
       'true',

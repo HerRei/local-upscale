@@ -137,6 +137,7 @@ test.describe('Settings: hardware', () => {
     await openApp(page, {
       ...upscale,
       worker: 'ready',
+      installed: [...(upscale.installed ?? []), 'realesrgan_x4plus_anime_6b'],
       settings: { ...upscale.settings, device_id: 'cuda:7' },
     });
     await openHardwareSettings(page);
@@ -287,7 +288,12 @@ test.describe('Video audio cleanup', () => {
     await openApp(page, {
       ...video,
       worker: 'ready',
-      installed: [...(video.installed ?? []), 'deepfilternet3', 'dpdfnet8_48khz_hr'],
+      installed: [
+        ...(video.installed ?? []),
+        'realesrgan_x4plus_anime_6b',
+        'deepfilternet3',
+        'dpdfnet8_48khz_hr',
+      ],
       settings: { ...video.settings, video_interpolation: 'off' },
     });
     await showPane(page, 'enhance');
@@ -337,7 +343,7 @@ test.describe('Video audio cleanup', () => {
     await openApp(page, {
       ...video,
       worker: 'ready',
-      installed: [...(video.installed ?? []), 'deepfilternet3'],
+      installed: [...(video.installed ?? []), 'realesrgan_x4plus_anime_6b', 'deepfilternet3'],
       settings: { ...video.settings, video_interpolation: 'off' },
     });
     await showPane(page, 'enhance');

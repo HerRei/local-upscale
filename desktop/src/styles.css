@@ -1668,7 +1668,7 @@ select:focus-visible {
   flex-wrap: wrap;
   gap: 8px;
 }
-.preview-header .view-switch {
+.preview-header .view-switch:not(.pane-tabs) {
   flex: none;
   margin-left: auto;
 }
