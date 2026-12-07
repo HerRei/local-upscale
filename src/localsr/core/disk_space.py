@@ -350,6 +350,28 @@ def edit_bytes(max_dimension: int) -> int:
 
 
 _FULL = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
+_SUBPROCESS_FULL_PHRASES = (
+    "no space left on device",
+    "disk quota exceeded",
+    "disc quota exceeded",
+    "volume is out of space",
+    "not enough space on the disk",
+)
+_READ_ONLY_FS = {code for code in (getattr(errno, "EROFS", None),) if code is not None}
+_PERMISSION_DENIED = {errno.EACCES, errno.EPERM}
+_MISSING_PATH = {errno.ENOENT, errno.ENOTDIR}
+_LOST_DRIVE = {code for code in (errno.EIO, getattr(errno, "ENXIO", None)) if code is not None}
+
+
+def _full_sentence(where: str | os.PathLike | None) -> DiskFullError:
+    if where is None:
+        return DiskFullError("No space was left on the disk to finish writing.")
+    shown = _shown(where)
+    try:
+        free = f" ({format_size(volume_of(shown).free)} free)"
+    except OSError:
+        free = ""
+    return DiskFullError(f'No space was left on the disk to write in "{shown}"{free}.')
 
 
 def disk_full_from(error: BaseException, folder: str | os.PathLike | None) -> DiskFullError | None:
@@ -361,14 +383,65 @@ def disk_full_from(error: BaseException, folder: str | os.PathLike | None) -> Di
             return current
         if isinstance(current, OSError) and current.errno in _FULL:
             where = folder or (Path(current.filename).parent if current.filename else None)
-            if where is None:
-                return DiskFullError("No space was left on the disk to finish writing.")
-            where = _shown(where)
-            try:
-                free = f" ({format_size(volume_of(where).free)} free)"
-            except OSError:
-                free = ""
-            return DiskFullError(f'No space was left on the disk to write in "{where}"{free}.')
+            return _full_sentence(where)
+        if not isinstance(current, OSError):
+            lowered = str(current).lower()
+            if any(phrase in lowered for phrase in _SUBPROCESS_FULL_PHRASES):
+                return _full_sentence(folder)
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return None
+
+
+def _path_is_within(path: Path, root: Path) -> bool:
+    return path == root or root in path.parents
+
+
+def _filesystem_failure_message(
+    error: BaseException, output_path: str | os.PathLike | None
+) -> str | None:
+    """Plain sentence for an output-folder or missing-input OS error; None for any other."""
+    output = Path(output_path) if output_path else None
+    out_folder = _shown(output.parent) if output is not None else None
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        if isinstance(current, OSError) and current.errno is not None:
+            raw_target = getattr(current, "filename2", None) or current.filename
+            target = Path(raw_target) if raw_target else None
+            in_output = (
+                out_folder is not None
+                and target is not None
+                and (
+                    _path_is_within(target, out_folder) or (output is not None and target == output)
+                )
+            )
+            if in_output:
+                if current.errno in _READ_ONLY_FS:
+                    return (
+                        f'LocalSR cannot write in "{out_folder}" because that disk is read-only. '
+                        "Choose another output folder."
+                    )
+                if current.errno in _PERMISSION_DENIED:
+                    return (
+                        f'LocalSR cannot write in "{out_folder}": permission was denied. '
+                        "Choose another output folder or make this one writable."
+                    )
+                if current.errno in _MISSING_PATH:
+                    return (
+                        f'The output folder "{out_folder}" could not be found '
+                        "(it may have been moved, renamed or ejected)."
+                    )
+                if current.errno in _LOST_DRIVE:
+                    return (
+                        f'LocalSR lost access to "{out_folder}" while saving '
+                        "(the drive may have been disconnected)."
+                    )
+            elif target is not None and current.errno == errno.ENOENT:
+                return (
+                    f'The file "{target.name or target}" could not be found '
+                    "(it may have been moved, renamed or ejected)."
+                )
         seen.add(id(current))
         current = current.__cause__ or current.__context__
     return None
@@ -382,7 +455,7 @@ def failure_fields(
     edit_request: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The ``job_failed`` fields for ``error``: the full-disk sentence and flag, a plain
-    sentence for full graphics memory, or the error's text.
+    sentence for full graphics memory or an unavailable folder, or the error's text.
 
     ``video_request`` (a video job's request) words the memory advice for video.
     """
@@ -399,4 +472,7 @@ def failure_fields(
         and str(video_request.get("interpolation_order") or "after_upscale") == "after_upscale",
         edit=edit_request is not None,
     )
-    return {"error_message": memory or str(error)}
+    if memory:
+        return {"error_message": memory}
+    fs_message = _filesystem_failure_message(error, output_path)
+    return {"error_message": fs_message or str(error)}
