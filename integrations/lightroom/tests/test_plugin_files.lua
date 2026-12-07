@@ -75,4 +75,12 @@ test('WinFsHelper.ps1 is bundled and RunLocalSR.lua never uses -EncodedCommand',
   H.truthy(runSource:find('WinFsHelper.ps1', 1, true), 'RunLocalSR.lua must invoke bundled WinFsHelper.ps1')
   H.truthy(not runSource:find("io.open(path, 'r+b')", 1, true), 'writePrivateRequest must not reopen the private request file by pathname')
   H.truthy(not runSource:find('handle:read(maxBytes + 1) or handle:read', 1, true), 'bounded read must not fall through to unbounded read on EOF')
+  H.truthy(helperText:find("'mkdir-exclusive'", 1, true), 'WinFsHelper.ps1 must support mkdir-exclusive')
+  H.truthy(not runSource:find('cmd /V:OFF /C "mkdir', 1, true), 'RunLocalSR.lua must not pass unquoted outer cmd.exe mkdir')
+  H.truthy(runSource:find("'mkdir-exclusive'", 1, true), 'RunLocalSR.lua must create Windows session folders via mkdir-exclusive')
+
+  local infoFile = assert(io.open(plugin .. '/PluginInfo.lua', 'r'))
+  local infoSource = infoFile:read('*a')
+  infoFile:close()
+  H.truthy(infoSource:find('not WIN_ENV', 1, true), 'PluginInfo.lua must only allow directory selection for appPath on macOS')
 end)

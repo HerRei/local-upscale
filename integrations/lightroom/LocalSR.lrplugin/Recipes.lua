@@ -55,7 +55,7 @@ function Recipes.names(text)
   local seen = {}
   for _, recipe in ipairs(document.recipes) do
     local name = type(recipe) == 'table' and type(recipe.name) == 'string' and recipe.name:gsub('^%s+', ''):gsub('%s+$', '') or ''
-    if name ~= '' and #name <= RunFile.MAX_RECIPE_NAME and not seen[name] then
+    if name ~= '' and RunFile.codePointCount(name) <= RunFile.MAX_RECIPE_NAME and not seen[name] then
       seen[name] = true
       names[#names + 1] = name
     end

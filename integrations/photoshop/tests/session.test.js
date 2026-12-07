@@ -334,3 +334,33 @@ test('without LocalSR\'s token nothing is exported or launched, and the user is 
   assert.match(result.message, /Open LocalSR once/);
   assert.deepEqual(log, ['token']);
 });
+
+test('an unsupported output image format inside the approved folder is reported as a format error rather than outside-folder', async () => {
+  const unsupported = world({
+    reportOverride: (_step, req) => {
+      const body = {
+        version: 1,
+        session_id: req.session_id,
+        state: 'finished',
+        items: [
+          {
+            source: req.files[0],
+            status: 'completed',
+            progress: 100,
+            output: `${req.output_dir}/Holiday_upscaled_4x.dng`,
+            output_sha256: 'a'.repeat(64),
+            error: '',
+            partial: false,
+          },
+        ],
+      };
+      body.auth = signReport(TOKEN, body);
+      return body;
+    },
+  });
+  const result = await enhanceDocument(unsupported.deps, { choice: { kind: 'app' }, placement: 'document' });
+  assert.equal(result.outcome, 'finished');
+  assert.deepEqual(result.opened, []);
+  assert.doesNotMatch(result.message, /outside this session/);
+  assert.match(result.message, /format|DNG/i);
+});

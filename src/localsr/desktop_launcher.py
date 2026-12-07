@@ -10,7 +10,8 @@ from pathlib import Path
 
 EXECUTABLE_VARIABLE = "LOCALSR_DESKTOP_EXECUTABLE"
 _LAUNCH_GUARD = "LOCALSR_DESKTOP_LAUNCHER_ACTIVE"
-_APP_NAMES = ("LocalSR Beta", "LocalSR Next Preview", "LocalSR")
+_APP_NAMES = ("LocalSR", "LocalSR Beta", "LocalSR Next Preview")
+_WINDOWS_BINARIES = ("LocalSR.exe", "localsr-next.exe")
 
 
 def find_desktop() -> Path:
@@ -41,7 +42,8 @@ def find_desktop() -> Path:
             parent = os.environ.get(variable)
             if parent:
                 for folder in (Path(parent), Path(parent) / "Programs"):
-                    candidates.extend(folder / name / "localsr-next.exe" for name in _APP_NAMES)
+                    for name in _APP_NAMES:
+                        candidates.extend(folder / name / binary for binary in _WINDOWS_BINARIES)
     for candidate in candidates:
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return candidate.resolve()

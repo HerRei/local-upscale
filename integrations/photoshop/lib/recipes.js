@@ -53,8 +53,8 @@ function recipeNames(text) {
   const names = [];
   for (const recipe of recipes) {
     const name = recipe && typeof recipe.name === 'string' ? recipe.name.trim() : '';
-    // LocalSR reads a requested name up to 60 characters; a longer one cannot be matched.
-    if (name && name.length <= MAX_RECIPE_NAME && !names.includes(name)) names.push(name);
+    // LocalSR reads a requested name up to 60 Unicode scalar values; a longer one cannot be matched.
+    if (name && Array.from(name).length <= MAX_RECIPE_NAME && !names.includes(name)) names.push(name);
   }
   return names;
 }
