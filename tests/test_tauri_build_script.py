@@ -617,6 +617,20 @@ def test_nsis_editions_offer_both_modes_with_per_user_default_and_preserve_insta
         assert '!include "${__FILEDIR__}\\common.nsh"' in text
 
 
+def test_nsis_everyone_uninstall_clears_a_read_only_file_before_deleting_it() -> None:
+    # FileDispositionInfo refuses a read-only file, so an "Everyone" uninstall that walks
+    # pinned handles must clear the flag through the same handle (opened with
+    # FILE_WRITE_ATTRIBUTES) first, or it stops with exit 2 and leaves the app installed.
+    template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
+    start = template.index("Function un.DeleteRelativeInRoot")
+    body = template[start : template.index("FunctionEnd", start)]
+    assert "NtOpenFile(*p .r9, i 0x00110181," in body
+    assert "NtOpenFile(*p .r9, i 0x00110180," in body
+    clear = body.index("SetFileInformationByHandle(p r9, i 0, p R4, i 40)")
+    delete = body.index("SetFileInformationByHandle(p r9, i 4, p R4, i 1)")
+    assert clear < delete
+
+
 def test_nsis_shows_version_launch_and_optional_appdata_removal() -> None:
     config_path = ROOT / "desktop/src-tauri/tauri.conf.json"
     nsis = json.loads(config_path.read_text(encoding="utf-8"))["bundle"]["windows"]["nsis"]
