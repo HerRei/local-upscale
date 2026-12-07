@@ -1240,6 +1240,26 @@ class ImageManager:
             **({"ppi": ppi} if ppi is not None else {}),
         )
 
+    def _alpha_at(self, size: tuple[int, int]) -> Image.Image:
+        """The alpha channel as 8-bit, at `size`.
+
+        The source's alpha is at the input size; a step after the upscaler sets one at the
+        model's output size. Either follows the picture.
+        """
+        scaled_alpha = self.alpha_channel
+        if scaled_alpha.mode != "L":
+            alpha_arr = np.asarray(scaled_alpha)
+            if alpha_arr.dtype == np.uint16:
+                scaled_alpha = Image.fromarray(
+                    np.clip(np.rint(alpha_arr.astype(np.float32) / 257.0), 0, 255).astype(np.uint8),
+                    mode="L",
+                )
+            else:
+                scaled_alpha = scaled_alpha.convert("L")
+        if scaled_alpha.size != size:
+            scaled_alpha = scaled_alpha.resize(size, Image.Resampling.LANCZOS)
+        return scaled_alpha
+
     def _fit_jpeg_exif(self, exif: Image.Exif, copied: dict) -> None:
         """Leave the largest copied tags out until the EXIF block fits a JPEG.
 
@@ -1335,23 +1355,19 @@ class ImageManager:
             "webp",
             "heic",
         ]:
-            # The source's alpha is at the input size; a step after the upscaler sets one
-            # at the model's output size. Either follows the picture.
-            scaled_alpha = self.alpha_channel
-            if scaled_alpha.mode != "L":
-                alpha_arr = np.asarray(scaled_alpha)
-                if alpha_arr.dtype == np.uint16:
-                    scaled_alpha = Image.fromarray(
-                        np.clip(np.rint(alpha_arr.astype(np.float32) / 257.0), 0, 255).astype(
-                            np.uint8
-                        ),
-                        mode="L",
-                    )
-                else:
-                    scaled_alpha = scaled_alpha.convert("L")
-            if scaled_alpha.size != out_img.size:
-                scaled_alpha = scaled_alpha.resize(out_img.size, Image.Resampling.LANCZOS)
-            out_img.putalpha(scaled_alpha)
+            out_img.putalpha(self._alpha_at(out_img.size))
+        elif self.alpha_channel is not None and format.lower() in ("jpg", "jpeg"):
+            scaled_alpha = self._alpha_at(out_img.size)
+            if scaled_alpha.getextrema() != (255, 255):
+                # A JPEG holds no transparency. Without the alpha, the colour hidden under
+                # the transparent parts would show, and half-transparent parts at full
+                # strength; on white the file looks as the picture does on a page.
+                flat = Image.new("RGB", out_img.size, (255, 255, 255))
+                flat.paste(out_img.convert("RGB"), mask=scaled_alpha)
+                out_img = flat
+                self.notes.append(
+                    "JPEG cannot store transparency: the transparent parts were saved on white."
+                )
 
         kwargs = {}
         if preserve_metadata:

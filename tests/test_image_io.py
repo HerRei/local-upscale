@@ -1061,3 +1061,35 @@ def test_macos_heic_16bit_applies_orientation_and_extracts_alpha(tmp_path):
     assert loaded_alpha["alpha_image"] is not None
     a = np.asarray(loaded_alpha["alpha_image"])
     assert a[:, :12].max() < 2000 and a[:, 20:].min() > 63000
+
+
+def test_a_jpeg_of_a_picture_with_transparency_is_flattened_onto_white(tmp_path):
+    # A JPEG holds no alpha. Dropping it would show the colour hidden under the
+    # transparent parts (here black) and a half-transparent red at full strength.
+    manager = ImageManager()
+    alpha = np.zeros((12, 16), dtype=np.uint8)
+    alpha[:, 8:] = 128
+    manager.alpha_channel = Image.fromarray(alpha)
+    planes = np.zeros((3, 12, 16), dtype=np.uint8)
+    planes[0, :, 8:] = 255
+    out = tmp_path / "flat.jpg"
+    manager.save_from_writer(planes, str(out), "jpg", 95, False, None, {}, 1)
+    with Image.open(out) as saved:
+        assert saved.mode == "RGB"
+        pixels = np.asarray(saved).astype(int)
+    assert pixels[:, :6].min() >= 250  # fully transparent: white
+    red = pixels[:, 11:14].reshape(-1, 3).mean(axis=0)
+    assert red[0] >= 250 and 120 <= red[1] <= 136 and 120 <= red[2] <= 136
+    assert any("transparent" in note and "white" in note for note in manager.notes)
+
+
+def test_an_opaque_alpha_channel_does_not_change_a_jpeg(tmp_path):
+    manager = ImageManager()
+    manager.alpha_channel = Image.fromarray(np.full((12, 16), 255, dtype=np.uint8))
+    out = tmp_path / "opaque.jpg"
+    manager.save_from_writer(
+        np.full((3, 12, 16), 40, dtype=np.uint8), str(out), "jpg", 95, False, None, {}, 1
+    )
+    with Image.open(out) as saved:
+        assert abs(int(np.asarray(saved).mean()) - 40) <= 2
+    assert not any("transparent" in note for note in manager.notes)
