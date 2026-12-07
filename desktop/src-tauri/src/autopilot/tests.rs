@@ -1612,3 +1612,50 @@ fn target_size_shrink_runs_at_1x_in_autopilot_without_recommending_upscaler_or_t
     assert!(!change.steps.iter().any(|s| s.step == "text"));
     assert_eq!(plan.download_bytes, 0);
 }
+
+#[test]
+fn autopilot_never_suggests_models_requiring_terms_acceptance() {
+    let harness = Harness::with_features(&[
+        FEATURE,
+        "fix_strength",
+        "stage_params_and_masks",
+        "image_multi_fix",
+        "image_faces",
+        "image_lowlight",
+    ]);
+    {
+        let mut catalog = lock(&harness.state.catalog).unwrap();
+        for model in &mut catalog.models {
+            model.installed = true;
+            model.terms_acceptance_required = true;
+        }
+    }
+    harness.settings(|s| {
+        s.task = "upscale".into();
+        s.output_scale = 4;
+    });
+    harness.checked(json!({
+        "noise": {"severity": 0.80, "level": "strong", "sure": true, "evidence": {"iso": 3200, "crops_over": 8}},
+        "jpeg": {"severity": 0.75, "level": "strong", "sure": true, "evidence": {"blockiness": 2.4}},
+        "blur": {"severity": 0.75, "level": "strong", "sure": true, "evidence": {"kind": "defocus", "sharp_crops": 0, "blurred_crops": 8}},
+        "halos": {"severity": 0.0, "level": "none", "sure": true, "evidence": {}},
+        "lowlight": {"severity": 0.85, "level": "strong", "sure": true, "evidence": {"median_luma": 25.0, "dark_share": 0.7}},
+        "text": {"severity": 0.0, "level": "none", "sure": true, "evidence": {}},
+        "faces": {"severity": 0.85, "level": "strong", "sure": true, "evidence": {"count": 2, "needs_restore": true}},
+        "upscale": {"severity": 0.80, "level": "strong", "sure": true, "evidence": {"recommended_scale": 4, "reason": "small", "already_upscaled": false}},
+        "content": {"severity": 0.80, "level": "strong", "sure": true, "evidence": {"kind": "photo", "subkind": "photo", "monochrome": false, "tone": "colour", "film_grain": false, "media": "image"}}
+    }));
+
+    let plan = harness.plan();
+    if let Some(change) = plan.change {
+        assert_eq!(change.upscaler_model_id, None, "{change:?}");
+        assert!(change.fixes.is_empty(), "{change:?}");
+        assert!(
+            !change
+                .steps
+                .iter()
+                .any(|s| s.step == "faces" || s.step == "lowlight"),
+            "{change:?}"
+        );
+    }
+}

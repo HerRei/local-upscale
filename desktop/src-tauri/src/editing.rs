@@ -305,7 +305,7 @@ fn edit_catalog_parse_count() -> usize {
     EDIT_CATALOG_PARSE_COUNT.with(std::cell::Cell::get)
 }
 
-fn bundled_entries() -> AppResult<&'static [EditModel]> {
+pub(crate) fn bundled_entries() -> AppResult<&'static [EditModel]> {
     static BUNDLED: std::sync::OnceLock<Result<Vec<EditModel>, String>> =
         std::sync::OnceLock::new();
     let parsed = BUNDLED.get_or_init(|| {

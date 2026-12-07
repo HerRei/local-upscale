@@ -1564,6 +1564,82 @@ impl Database {
         }))
     }
 
+    pub fn unfinished_job_needs_bundle(
+        &self,
+        model_id: &str,
+        bundle_dir: &Path,
+        unshared_files: &[std::path::PathBuf],
+    ) -> AppResult<bool> {
+        let bundle_str = bundle_dir.to_string_lossy();
+        let unshared_strs: Vec<String> = unshared_files
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        Ok(self.unfinished_requests()?.iter().any(|request| {
+            let jobs: Vec<&serde_json::Value> = if request["type"] == "image_batch_request" {
+                request["data"]["jobs"]
+                    .as_array()
+                    .map(|items| items.iter().collect())
+                    .unwrap_or_default()
+            } else {
+                vec![&request["data"]]
+            };
+            jobs.into_iter().any(|data| {
+                let id_matches = data["model_id"].as_str() == Some(model_id)
+                    || data["video_model_id"].as_str() == Some(model_id)
+                    || data["interpolation_model_id"].as_str() == Some(model_id)
+                    || data["audio_model_id"].as_str() == Some(model_id)
+                    || data["stages"].as_array().is_some_and(|stages| {
+                        stages
+                            .iter()
+                            .any(|stage| stage["model_id"].as_str() == Some(model_id))
+                    });
+                if id_matches {
+                    return true;
+                }
+                let file_matches = unshared_strs.iter().any(|file_path| {
+                    data["model_path"].as_str() == Some(file_path.as_str())
+                        || data["face_model_path"].as_str() == Some(file_path.as_str())
+                        || data["lightning_lora_path"].as_str() == Some(file_path.as_str())
+                        || data["stages"].as_array().is_some_and(|stages| {
+                            stages.iter().any(|stage| {
+                                stage["model_path"].as_str() == Some(file_path.as_str())
+                            })
+                        })
+                });
+                if file_matches {
+                    return true;
+                }
+                if unshared_strs.is_empty() {
+                    return false;
+                }
+                let interp_matches = data["interpolation_bundle_dir"].as_str()
+                    == Some(bundle_str.as_ref())
+                    && data["interpolation_model_id"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .is_none_or(|id| id == model_id);
+                let audio_matches = data["audio_denoise_bundle_dir"].as_str()
+                    == Some(bundle_str.as_ref())
+                    && data["audio_model_id"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .is_none_or(|id| id == model_id);
+                let unnamed_bundle_matches = data["bundle_dir"].as_str()
+                    == Some(bundle_str.as_ref())
+                    && data["model_id"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .is_none()
+                    && data["video_model_id"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .is_none();
+                interp_matches || audio_matches || unnamed_bundle_matches
+            })
+        }))
+    }
+
     pub fn unfinished_job_needs_step_download(&self, download_id: &str) -> AppResult<bool> {
         let steps = crate::steps::registry();
         Ok(self.unfinished_requests()?.iter().any(|request| {

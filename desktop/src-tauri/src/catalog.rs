@@ -159,6 +159,110 @@ pub fn refresh_install_state_in(catalog: &mut CatalogManifest, model_root: &Path
     }
 }
 
+pub fn reconcile_live_install_state_in(catalog: &mut CatalogManifest, model_root: &Path) {
+    let root_present = model_root.is_dir();
+    reconcile_single_file_models(&mut catalog.models, model_root, root_present);
+    reconcile_single_file_models(&mut catalog.step_downloads, model_root, root_present);
+    for model in bundles_mut(catalog) {
+        model.total_size_bytes = model.files.iter().map(|file| file.size_bytes).sum();
+        let bundle = model_root.join(&model.family);
+        let expected = bundle.to_string_lossy();
+        if !model.installed || model.installed_path.as_deref() == Some(expected.as_ref()) {
+            model.installed = root_present
+                && model
+                    .files
+                    .iter()
+                    .all(|file| installed_file(&bundle.join(&file.filename), file.size_bytes));
+            model.installed_path = model.installed.then(|| expected.into_owned());
+        }
+    }
+}
+
+fn reconcile_single_file_models(
+    models: &mut [crate::types::CatalogModel],
+    model_root: &Path,
+    root_present: bool,
+) {
+    for model in models {
+        let path = model_root.join(&model.filename);
+        let expected = path.to_string_lossy();
+        if !model.installed || model.installed_path.as_deref() == Some(expected.as_ref()) {
+            model.installed = root_present && installed_file(&path, model.size_bytes);
+            model.installed_path = model.installed.then(|| expected.into_owned());
+        }
+    }
+}
+
+/// Remove leftover `.tmp` and `.replaced` files and abandoned `.part` downloads older than 7 days
+/// inside LocalSR's own managed `paths.model_root` and its known bundle subdirectories.
+/// Never follows symlinks and never enters arbitrary user subdirectories.
+pub fn sweep_stale_partials_in_managed_root(managed_root: &Path, now: std::time::SystemTime) {
+    const STALE_PART_AGE: std::time::Duration = std::time::Duration::from_secs(7 * 86_400);
+
+    let Ok(root_meta) = std::fs::symlink_metadata(managed_root) else {
+        return;
+    };
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return;
+    }
+
+    sweep_regular_files_in_dir(managed_root, now, STALE_PART_AGE);
+
+    let mut families = std::collections::HashSet::new();
+    if let Ok(catalog) = bundled_catalog() {
+        for bundle in bundles(&catalog) {
+            families.insert(bundle.family.clone());
+        }
+    }
+    if let Ok(edit_entries) = crate::editing::bundled_entries() {
+        for entry in edit_entries {
+            families.insert(entry.family.clone());
+        }
+    }
+    for family in families {
+        if safe_model_filename(&family).is_ok() {
+            sweep_regular_files_in_dir(&managed_root.join(&family), now, STALE_PART_AGE);
+        }
+    }
+}
+
+fn sweep_regular_files_in_dir(
+    dir: &Path,
+    now: std::time::SystemTime,
+    stale_part_age: std::time::Duration,
+) {
+    let Ok(dir_meta) = std::fs::symlink_metadata(dir) else {
+        return;
+    };
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.ends_with(".tmp") || name.ends_with(".replaced") {
+            let _ = std::fs::remove_file(&path);
+        } else if name.ends_with(".part") {
+            if let Ok(modified) = meta.modified() {
+                if now.duration_since(modified).unwrap_or_default() > stale_part_age {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
+    }
+}
+
 fn installed_file(path: &Path, expected_size: u64) -> bool {
     path.metadata()
         .map(|metadata| metadata.is_file() && metadata.len() == expected_size)
@@ -348,5 +452,193 @@ mod tests {
         assert!(safe_model_filename(".").is_err());
         assert!(safe_model_filename("").is_err());
         assert_eq!(safe_model_filename("model.pth").unwrap(), "model.pth");
+    }
+
+    #[test]
+    fn reconcile_live_install_state_detects_deleted_or_truncated_files_and_preserves_out_of_root_mocks(
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        std::fs::create_dir_all(&paths.model_root).unwrap();
+        let mut catalog = load_catalog(&paths).unwrap();
+
+        let quick = catalog
+            .models
+            .iter()
+            .find(|m| m.model_id == "localsr_quick_x4_v1")
+            .unwrap()
+            .clone();
+        let detector = catalog.step_downloads[0].clone();
+        let rife = catalog
+            .interpolation_models
+            .iter()
+            .find(|m| m.model_id == "rife_4_26")
+            .unwrap()
+            .clone();
+
+        let quick_path = paths.model_root.join(&quick.filename);
+        let detector_path = paths.model_root.join(&detector.filename);
+        let rife_dir = paths.model_root.join(&rife.family);
+        std::fs::create_dir_all(&rife_dir).unwrap();
+        File::create(&quick_path)
+            .unwrap()
+            .set_len(quick.size_bytes)
+            .unwrap();
+        File::create(&detector_path)
+            .unwrap()
+            .set_len(detector.size_bytes)
+            .unwrap();
+        for file in &rife.files {
+            File::create(rife_dir.join(&file.filename))
+                .unwrap()
+                .set_len(file.size_bytes)
+                .unwrap();
+        }
+        refresh_install_state_in(&mut catalog, &paths.model_root);
+
+        // Synthetic test fixtures outside `model_root` (or with `None`) must stay untouched.
+        for model in &mut catalog.models {
+            if model.model_id == "hat_s_x4" {
+                model.installed = true;
+                model.installed_path = Some("/models/4x_HAT-S.pth".into());
+            } else if model.model_id == "hat_l_x4_imagenet" {
+                model.installed = true;
+                model.installed_path = None;
+            }
+        }
+
+        // Delete quick, truncate rife, keep detector.
+        std::fs::remove_file(&quick_path).unwrap();
+        File::create(rife_dir.join(&rife.files[0].filename))
+            .unwrap()
+            .set_len(12)
+            .unwrap();
+
+        reconcile_live_install_state_in(&mut catalog, &paths.model_root);
+
+        let quick_after = catalog
+            .models
+            .iter()
+            .find(|m| m.model_id == "localsr_quick_x4_v1")
+            .unwrap();
+        assert!(!quick_after.installed);
+        assert_eq!(quick_after.installed_path, None);
+
+        let rife_after = catalog
+            .interpolation_models
+            .iter()
+            .find(|m| m.model_id == "rife_4_26")
+            .unwrap();
+        assert!(!rife_after.installed);
+        assert_eq!(rife_after.installed_path, None);
+
+        assert!(catalog.step_downloads[0].installed);
+        assert!(
+            catalog
+                .models
+                .iter()
+                .find(|m| m.model_id == "hat_s_x4")
+                .unwrap()
+                .installed
+        );
+        assert!(
+            catalog
+                .models
+                .iter()
+                .find(|m| m.model_id == "hat_l_x4_imagenet")
+                .unwrap()
+                .installed
+        );
+
+        // Restoring the exact-size file flips `installed` back to true.
+        File::create(&quick_path)
+            .unwrap()
+            .set_len(quick.size_bytes)
+            .unwrap();
+        reconcile_live_install_state_in(&mut catalog, &paths.model_root);
+        let quick_restored = catalog
+            .models
+            .iter()
+            .find(|m| m.model_id == "localsr_quick_x4_v1")
+            .unwrap();
+        assert!(quick_restored.installed);
+        assert_eq!(
+            quick_restored.installed_path.as_deref(),
+            Some(quick_path.to_string_lossy().as_ref())
+        );
+    }
+
+    #[test]
+    fn sweeps_stale_parts_and_temps_only_inside_managed_model_root() {
+        use std::time::{Duration, SystemTime};
+
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        std::fs::create_dir_all(&paths.model_root).unwrap();
+        let family_dir = paths.model_root.join("qwen-image-edit-2511");
+        std::fs::create_dir_all(&family_dir).unwrap();
+        let user_subdir = paths.model_root.join("my_notes");
+        std::fs::create_dir_all(&user_subdir).unwrap();
+        let custom_dir = directory.path().join("custom-models");
+        std::fs::create_dir_all(&custom_dir).unwrap();
+
+        let now = SystemTime::now();
+        let ancient = now - Duration::from_secs(8 * 86_400);
+        let recent = now - Duration::from_secs(120);
+
+        let write_aged = |path: &Path, modified: SystemTime| {
+            let mut file = File::create(path).unwrap();
+            file.write_all(b"partial").unwrap();
+            file.set_modified(modified).unwrap();
+        };
+
+        write_aged(&paths.model_root.join(".move-123.tmp"), recent);
+        write_aged(&paths.model_root.join("model.safetensors.replaced"), recent);
+        write_aged(&paths.model_root.join("ancient.pth.part"), ancient);
+        write_aged(&paths.model_root.join("fresh.pth.part"), recent);
+        write_aged(&paths.model_root.join("weights.safetensors"), ancient);
+
+        write_aged(&family_dir.join("edit.gguf.tmp"), recent);
+        write_aged(&family_dir.join("ancient.gguf.part"), ancient);
+        write_aged(&family_dir.join("fresh.gguf.part"), recent);
+
+        // Arbitrary user folder and symlinked external folder must never be swept.
+        write_aged(&user_subdir.join("keep.tmp"), ancient);
+        write_aged(&custom_dir.join("external.tmp"), ancient);
+        write_aged(&custom_dir.join("external.part"), ancient);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&custom_dir, paths.model_root.join("seedvr2")).unwrap();
+
+        sweep_stale_partials_in_managed_root(&paths.model_root, now);
+
+        assert!(!paths.model_root.join(".move-123.tmp").exists());
+        assert!(!paths.model_root.join("model.safetensors.replaced").exists());
+        assert!(!paths.model_root.join("ancient.pth.part").exists());
+        assert!(paths.model_root.join("fresh.pth.part").exists());
+        assert!(paths.model_root.join("weights.safetensors").exists());
+
+        assert!(!family_dir.join("edit.gguf.tmp").exists());
+        assert!(!family_dir.join("ancient.gguf.part").exists());
+        assert!(family_dir.join("fresh.gguf.part").exists());
+
+        assert!(user_subdir.join("keep.tmp").exists());
+        assert!(custom_dir.join("external.tmp").exists());
+        assert!(custom_dir.join("external.part").exists());
+
+        // AppState startup sweeps managed `paths.model_root` and never custom `model_directory`.
+        write_aged(&paths.model_root.join("startup.tmp"), recent);
+        crate::settings::save(
+            &paths,
+            &crate::types::UiSettings {
+                model_directory: custom_dir.to_string_lossy().into_owned(),
+                ..crate::types::UiSettings::default()
+            },
+            &[],
+        )
+        .unwrap();
+        let _state = crate::state::AppState::from_paths(paths.clone()).unwrap();
+        assert!(!paths.model_root.join("startup.tmp").exists());
+        assert!(custom_dir.join("external.tmp").exists());
+        assert!(custom_dir.join("external.part").exists());
     }
 }
