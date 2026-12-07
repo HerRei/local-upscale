@@ -19,12 +19,39 @@ use crate::types::CatalogManifest;
 /// name could be another file the engine never wrote. A path that does not exist is
 /// not a link.
 pub fn ensure_not_linked(path: &Path) -> crate::error::AppResult<()> {
+    use unicode_normalization::UnicodeNormalization;
+
     let refused = || crate::error::AppError::Validation("output path was not authorized".into());
     let Ok(info) = std::fs::symlink_metadata(path) else {
         return Ok(());
     };
-    if info.file_type().is_symlink() || std::fs::canonicalize(path).ok().as_deref() != Some(path) {
+    if info.file_type().is_symlink() {
         return Err(refused());
+    }
+    let Ok(canonical) = std::fs::canonicalize(path) else {
+        return Err(refused());
+    };
+    if canonical != path {
+        let plain_ancestors = path.components().all(|c| {
+            !matches!(
+                c,
+                std::path::Component::CurDir | std::path::Component::ParentDir
+            )
+        }) && path.ancestors().all(|ancestor| {
+            std::fs::symlink_metadata(ancestor).is_ok_and(|meta| !meta.file_type().is_symlink())
+        });
+        let same_nfd = plain_ancestors
+            && path.components().count() == canonical.components().count()
+            && path.components().zip(canonical.components()).all(|(a, b)| {
+                a == b
+                    || match (a.as_os_str().to_str(), b.as_os_str().to_str()) {
+                        (Some(left), Some(right)) => left.nfd().eq(right.nfd()),
+                        _ => false,
+                    }
+            });
+        if !same_nfd {
+            return Err(refused());
+        }
     }
     #[cfg(unix)]
     {
@@ -461,13 +488,25 @@ fn request_stages(request: &Value) -> Vec<ResultStage> {
 const MAX_FILE_NAME_BYTES: usize = 255;
 
 fn fit_partial_stem<'a>(stem: &'a str, ending: &str) -> &'a str {
+    use unicode_normalization::UnicodeNormalization;
+
     let mut end = MAX_FILE_NAME_BYTES
         .saturating_sub(ending.len())
         .min(stem.len());
     while !stem.is_char_boundary(end) {
         end -= 1;
     }
-    &stem[..end]
+    let byte_trimmed = &stem[..end];
+    let nfd_ending_units: usize = ending.nfd().map(char::len_utf16).sum();
+    let unit_limit = MAX_FILE_NAME_BYTES.saturating_sub(nfd_ending_units);
+    let mut nfd_units = 0usize;
+    for (index, ch) in byte_trimmed.char_indices() {
+        nfd_units += ch.nfd().map(char::len_utf16).sum::<usize>();
+        if nfd_units > unit_limit {
+            return &byte_trimmed[..index];
+        }
+    }
+    byte_trimmed
 }
 
 fn partial_extension_with_dot(path: &Path) -> String {
@@ -761,6 +800,24 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn hfs_partial_stem_matches_engine_on_hfs_nfd_expansion() {
+        use crate::results::{is_partial_photo_output, partial_output_seconds};
+        use std::path::PathBuf;
+
+        // U+0390 is 2 UTF-8 bytes in NFC, 3 UTF-16 units in NFD (HFS+).
+        // 83 * U+0390 + ".png" = 170 UTF-8 bytes, 253 NFD UTF-16 units (fits 255).
+        // Adding "_partial.png" (12 units) trims stem to floor((255 - 12) / 3) = 81 * U+0390.
+        let req_photo = PathBuf::from(format!("/out/{}.png", "\u{0390}".repeat(83)));
+        let rep_photo = PathBuf::from(format!("/out/{}_partial.png", "\u{0390}".repeat(81)));
+        assert!(is_partial_photo_output(&req_photo, &rep_photo));
+
+        // Adding "_partial_0m07s.mp4" (18 units) trims stem to floor((255 - 18) / 3) = 79 * U+0390.
+        let req_video = PathBuf::from(format!("/out/{}.mp4", "\u{0390}".repeat(83)));
+        let rep_video = PathBuf::from(format!("/out/{}_partial_0m07s.mp4", "\u{0390}".repeat(79)));
+        assert_eq!(partial_output_seconds(&req_video, &rep_video), Some(7));
     }
 
     use serde_json::json;

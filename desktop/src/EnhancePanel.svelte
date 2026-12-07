@@ -503,7 +503,14 @@
     (settings.task !== 'edit' || (editInstructionReady && Boolean(editModel)));
   $: saveHint =
     settings.task === 'edit' && !editInstructionReady ? 'Write what to change first.' : '';
-  $: planSteps = planLine(plan, settings, selectedMedia);
+  $: planSteps =
+    sizeResult === 'Invalid size'
+      ? planLine(plan, settings, selectedMedia).map((label, index) =>
+          plan[index]?.role === 'primary' && plan[index]?.kind === 'upscale'
+            ? 'Invalid size'
+            : label,
+        )
+      : planLine(plan, settings, selectedMedia);
   $: activeJobMediaId = snapshot.runtime.active_job_id
     ? (snapshot.jobs.find((job) => job.id === snapshot.runtime.active_job_id)?.media_id ?? '')
     : '';

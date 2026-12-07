@@ -301,6 +301,51 @@ export function targetProblem(
 }
 
 /**
+ * Why a native scale cannot be saved in `format` for `photo`, or null when it fits.
+ * Mirrors `validate_scale_for_photo` in `target_size.rs`.
+ */
+export function scaleFormatProblem(
+  scale: number,
+  format: string,
+  photo: readonly [number, number],
+  name?: string,
+): string | null {
+  const factor = Math.max(1, scale);
+  const outW = photo[0] * factor;
+  const outH = photo[1] * factor;
+  const limit = formatMaxEdge(format);
+  if (Math.max(outW, outH) <= limit) return null;
+  const lower = format.toLowerCase();
+  if (lower === 'webp' || lower === 'jpg' || lower === 'jpeg') {
+    const formatName = lower === 'webp' ? 'WebP' : 'JPEG';
+    const subject = name || 'this one';
+    return `A ${formatName} image holds at most ${limit} pixels on a side, and ${subject} would be ${outW} × ${outH} px. Choose a smaller size or another format.`;
+  }
+  return `A photo of ${photo[0]} × ${photo[1]} px at ${outW} × ${outH} px is larger than LocalSR writes.`;
+}
+
+/**
+ * The output dimensions portion of the status-bar plan line for a target size, e.g.
+ * `12000 × 8000 · 2×`, `3000 × 2000 · resize`, or `6000 × 4000 · original size`.
+ */
+export function targetDimensions(
+  setting: TargetSizeSetting,
+  width: number,
+  height: number,
+): string {
+  const box = targetBox(setting);
+  if (typeof box !== 'string') {
+    const plan = planTarget(box, width, height);
+    if (typeof plan !== 'string') {
+      const size = `${plan.width} × ${plan.height}`;
+      if (plan.width === width && plan.height === height) return `${size} · original size`;
+      return plan.resampleOnly ? `${size} · resize` : `${size} · ${sizeNumber(plan.factor)}×`;
+    }
+  }
+  return describeTarget(setting);
+}
+
+/**
  * The long edge the result of a photo will have: the target size's when one is set and makes a
  * box, else the photo's long edge times the factor (1 when restoring).
  */
