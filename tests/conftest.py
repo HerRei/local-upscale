@@ -50,7 +50,11 @@ def private_speed_table(monkeypatch, tmp_path):
 @pytest.fixture(autouse=True)
 def mac_save_speed(monkeypatch):
     """Save estimates as on the Mac that measured the table, with nothing measured yet."""
-    from localsr.worker import job_progress
+    try:
+        from localsr.worker import job_progress
+    except ImportError:
+        # The light CI jobs install only pytest; their tests never run a job.
+        return
 
     monkeypatch.setattr(job_progress, "_machine_factor", 1.0)
     monkeypatch.setattr(job_progress, "_measured_rates", {})

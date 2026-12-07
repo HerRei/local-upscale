@@ -257,6 +257,10 @@ def test_batch_request_is_additive_and_carries_individual_job_payloads():
 
 
 def test_stage_results_are_an_engine_feature_with_an_additive_request_field_and_message():
+    import pytest
+
+    # The preview tooling job does not install the worker's inference runtime.
+    pytest.importorskip("numpy")
     from localsr.protocol.messages import StageCompleted, StageResult, StageStarted
     from localsr.worker.server import _engine_features
 
