@@ -72,3 +72,38 @@ test('a generated name never is a reserved Windows device name', () => {
   assert.equal(safeFileName('com1'), 'com1_');
   assert.equal(safeFileName('Console'), 'Console');
 });
+
+test('samePath and isDirectChild accept macOS /var, /tmp, /etc aliases and Unicode NFC/NFD', () => {
+  const { isDirectChild } = require('../lib/paths');
+  assert.equal(samePath('/var/folders/ab/cd/T/localsr-1/results', '/private/var/folders/ab/cd/T/localsr-1/results'), true);
+  assert.equal(samePath('/tmp/localsr-1', '/private/tmp/localsr-1'), true);
+  assert.equal(samePath('/etc/hosts', '/private/etc/hosts'), true);
+  assert.equal(
+    isDirectChild('/var/folders/ab/cd/T/localsr-1/results', '/private/var/folders/ab/cd/T/localsr-1/results/out.png'),
+    true,
+  );
+  assert.equal(samePath('/Users/me/Caf\u00e9/a.png', '/Users/me/Cafe\u0301/a.png'), true);
+  assert.equal(isDirectChild('/Users/me/Cafe\u0301', '/Users/me/Caf\u00e9/a.png'), true);
+});
+
+test('requestPathProblem rejects dot and dot-dot traversal and outputFolderProblem rejects host-refused folders', () => {
+  const { requestPathProblem, outputFolderProblem } = require('../lib/paths');
+  for (const bad of ['/Users/me/../etc/passwd', 'C:\\Photos\\..\\Windows\\a.tif', '/Users/me/./a.tif']) {
+    assert.ok(requestPathProblem(bad), bad);
+  }
+  assert.equal(typeof outputFolderProblem, 'function');
+  for (const bad of [
+    '/', 'C:\\', '/Users', '/Users/me', 'C:\\Users', 'C:\\Users\\me',
+    '/Applications/out', '/System/out', 'C:\\Windows\\out', 'C:\\Program Files\\out',
+    '/Users/me/.hidden/out', 'D:\\$Recycle.Bin\\out',
+  ]) {
+    assert.ok(outputFolderProblem(bad), bad);
+  }
+  for (const ok of [
+    '/Users/me/Pictures/2026', '/tmp/run/results',
+    '/var/folders/a/b/T/localsr-1/results', '/private/var/folders/a/b/T/localsr-1/results',
+    'C:\\Users\\me\\AppData\\Local\\Temp\\localsr-1', 'D:\\Photos\\2026',
+  ]) {
+    assert.equal(outputFolderProblem(ok), null, ok);
+  }
+});

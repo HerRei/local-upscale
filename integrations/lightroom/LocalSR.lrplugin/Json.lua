@@ -66,6 +66,8 @@ local function parse_string(text, position)
           else
             error('lone surrogate', 0)
           end
+        elseif code >= 0xDC00 and code < 0xE000 then
+          error('lone surrogate', 0)
         end
         pieces[#pieces + 1] = utf8_encode(code)
         index = after

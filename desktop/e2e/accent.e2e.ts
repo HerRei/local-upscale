@@ -13,7 +13,7 @@ test('system accent on macOS sets yellow accent, black text, inset edge, and >= 
     settings: { ...ready.settings, appearance: 'light', accent: 'system' },
   });
 
-  const start = page.getByRole('button', { name: 'Download 18 MB, then upscale' });
+  const start = page.getByRole('button', { name: 'Upscale selected' });
   await expect(start).toHaveCSS('background-color', 'rgb(255, 199, 38)');
   await expect(start).toHaveCSS('color', 'rgb(0, 0, 0)');
   const boxShadow = await start.evaluate((el) => getComputedStyle(el).boxShadow);
@@ -35,7 +35,7 @@ test('colour-blind palette and high contrast keep the stylesheet accent over the
       colour_blind_palette: true,
     },
   });
-  const startCb = page.getByRole('button', { name: 'Download 18 MB, then upscale' });
+  const startCb = page.getByRole('button', { name: 'Upscale selected' });
   await expect(startCb).toHaveCSS('background-color', 'rgb(23, 80, 42)');
   await expect(startCb).toHaveCSS('color', 'rgb(255, 255, 255)');
 
@@ -49,7 +49,7 @@ test('colour-blind palette and high contrast keep the stylesheet accent over the
       contrast: 'high',
     },
   });
-  const startHc = page.getByRole('button', { name: 'Download 18 MB, then upscale' });
+  const startHc = page.getByRole('button', { name: 'Upscale selected' });
   await expect(startHc).toHaveCSS('background-color', 'rgb(20, 67, 143)');
   await expect(startHc).toHaveCSS('color', 'rgb(255, 255, 255)');
 });
@@ -60,7 +60,7 @@ test('accent localsr keeps default blue with white text', async ({ page }) => {
     systemAccent: YELLOW,
   });
 
-  const start = page.getByRole('button', { name: 'Download 18 MB, then upscale' });
+  const start = page.getByRole('button', { name: 'Upscale selected' });
   await expect(start).toHaveCSS('background-color', 'rgb(41, 104, 222)');
   await expect(start).toHaveCSS('color', 'rgb(255, 255, 255)');
 });

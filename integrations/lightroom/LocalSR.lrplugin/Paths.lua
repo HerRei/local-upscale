@@ -77,16 +77,103 @@ function Paths.requestPathProblem(path)
     rest = rest:sub(3)
   end
   for name in rest:gmatch('[^\\]+') do
-    if name ~= '.' and name ~= '..' and (name:find(':', 1, true) or name:match('[%. ]$') or isReservedName(name)) then
+    if name == '.' or name == '..' then
+      return 'LocalSR does not take "' .. name .. '" path traversal segments.'
+    end
+    if name:find(':', 1, true) or name:match('[%. ]$') or isReservedName(name) then
       return 'LocalSR does not take the name "' .. name .. '" (a reserved Windows name, a ":", or a name ending in a dot or a space). Rename it and try again.'
     end
   end
   return nil
 end
 
+local WIN_SYSTEM_FOLDERS = {
+  boot = true, ['config.msi'] = true, ['documents and settings'] = true,
+  efi = true, perflogs = true, ['program files'] = true,
+  ['program files (x86)'] = true, programdata = true, recovery = true,
+  ['system volume information'] = true, windows = true,
+}
+
+local UNIX_SYSTEM_FOLDERS = {
+  applications = true, bin = true, boot = true, cores = true, dev = true,
+  etc = true, lib = true, lib32 = true, lib64 = true, libx32 = true,
+  library = true, nix = true, opt = true, proc = true, root = true,
+  run = true, sbin = true, snap = true, srv = true, sys = true,
+  system = true, usr = true,
+}
+
+local function isTempLocation(isWin, lowerSlashed)
+  if isWin then
+    return lowerSlashed:find('/appdata/local/temp/', 1, true) ~= nil
+      or lowerSlashed:match('/appdata/local/temp$') ~= nil
+  end
+  return lowerSlashed == '/tmp' or lowerSlashed:sub(1, 5) == '/tmp/'
+    or lowerSlashed == '/private/tmp' or lowerSlashed:sub(1, 13) == '/private/tmp/'
+    or lowerSlashed:sub(1, 13) == '/var/folders/'
+    or lowerSlashed:sub(1, 21) == '/private/var/folders/'
+end
+
+--- Why LocalSR's `launch::usable_output_folder` would refuse `path` as an output folder, or nil.
+function Paths.outputFolderProblem(path)
+  if not Paths.isAbsolute(path) then
+    return 'The output folder must be an absolute path.'
+  end
+  local problem = Paths.requestPathProblem(path)
+  if problem then
+    return problem
+  end
+  local plain = Paths.plain(path)
+  local isWin = Paths.isWindowsPath(plain)
+  local slashed = plain:gsub('\\', '/'):gsub('/+', '/')
+  if #slashed > 1 and not slashed:match('^%a:/$') then
+    slashed = slashed:gsub('/+$', '')
+  end
+  local rest = isWin and slashed:sub(3) or slashed
+  local segments = {}
+  for segment in rest:gmatch('[^/]+') do
+    segments[#segments + 1] = segment
+  end
+  if #segments == 0 then
+    return 'LocalSR does not write directly into a filesystem or drive root.'
+  end
+  local firstLower = segments[1]:lower()
+  if (firstLower == 'users' or (not isWin and firstLower == 'home')) and #segments <= 2 then
+    return 'Choose a subfolder inside your home folder rather than the home folder itself.'
+  end
+  if isTempLocation(isWin, slashed:lower()) then
+    return nil
+  end
+  for _, segment in ipairs(segments) do
+    local lead = segment:sub(1, 1)
+    if lead == '.' or lead == '$' then
+      return 'LocalSR does not write into hidden folders.'
+    end
+  end
+  if isWin then
+    if WIN_SYSTEM_FOLDERS[firstLower] then
+      return 'LocalSR does not write into system folders.'
+    end
+  elseif UNIX_SYSTEM_FOLDERS[firstLower] or firstLower == 'var' or firstLower == 'private' then
+    return 'LocalSR does not write into system folders.'
+  end
+  return nil
+end
+
+local function normaliseMacRootAlias(slashed)
+  if slashed == '/var' or slashed:sub(1, 5) == '/var/' then
+    return '/private' .. slashed
+  elseif slashed == '/tmp' or slashed:sub(1, 5) == '/tmp/' then
+    return '/private' .. slashed
+  elseif slashed == '/etc' or slashed:sub(1, 5) == '/etc/' then
+    return '/private' .. slashed
+  end
+  return slashed
+end
+
 --- Compare two paths with exact case on all directory and file components (preserving Windows
---- case-sensitive NTFS siblings), normalizing only the `\\?\` extended prefix, separator style,
---- repeated/trailing slashes, and the Windows drive letter.
+--- case-sensitive NTFS siblings), normalizing only the `\\?\` extended prefix, macOS SIP root
+--- aliases (`/var`, `/tmp`, `/etc` -> `/private/...`), separator style, repeated/trailing slashes,
+--- and the Windows drive letter.
 function Paths.same(a, b)
   local function normalise(path)
     path = Paths.plain(path)
@@ -97,6 +184,8 @@ function Paths.same(a, b)
     local drive = slashed:match('^(%a):')
     if drive then
       slashed = drive:upper() .. slashed:sub(2)
+    else
+      slashed = normaliseMacRootAlias(slashed)
     end
     return slashed
   end

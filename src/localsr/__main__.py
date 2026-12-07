@@ -29,6 +29,18 @@ def _parse_cli_args(args: list[str]) -> tuple[argparse.Namespace, list[str]]:
         "--auto-start", action="store_true", help="Automatically start upscaling queued files."
     )
     parser.add_argument(
+        "--output-dir",
+        type=str,
+        default=None,
+        help="Write outputs of this launch into an existing folder.",
+    )
+    parser.add_argument(
+        "--result-file",
+        type=str,
+        default=None,
+        help="Write a JSON run report to this path inside --output-dir.",
+    )
+    parser.add_argument(
         "--install-integrations",
         action="store_true",
         help="Install OS integrations (Quick Actions, CLI symlinks).",

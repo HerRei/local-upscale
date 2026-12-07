@@ -112,12 +112,12 @@ test('screenshot of an edit result at 1380 with the zoom control visible', async
   await page.screenshot({ path: `${SHOTS}/edit-1380-zoom-hud.png` });
 });
 
-// The preview's bar is docked at the top of the viewer. It may not cover the zoom bar at the
-// bottom or the step label, with a short plan and with the longest one the window shows.
+// The comparison preview's bar is docked at the top of the viewer. It may not cover the zoom bar
+// at the bottom or the step label, with a short plan and with the longest one the window shows.
 const threeSteps = {
   ...ready,
   features: [...(ready.features ?? []), 'patch_preview'],
-  installed: ['localsr_quick_x4_v1', 'denoise_realplksr_1x'],
+  installed: ['localsr_quick_x4_v1', 'denoise_realplksr_1x', 'scunet_color_real_psnr'],
   settings: {
     ...ready.settings,
     output_scale: 4,
@@ -126,18 +126,42 @@ const threeSteps = {
   },
 };
 
+const nineSteps = {
+  ...patchNine,
+  installed: [...(patchNine.installed ?? []), 'scunet_color_real_psnr'],
+};
+
+async function openNoiseCompareBar(page: Page): Promise<void> {
+  await showPane(page, 'enhance');
+  const later = page.getByRole('button', { name: 'Not now' });
+  if (await later.isVisible()) await later.click();
+  const noise = page
+    .getByRole('group', { name: 'Clean up' })
+    .getByRole('checkbox', { name: 'Noise', exact: true });
+  const trigger = noise.locator('../..').locator('.fix-value');
+  if ((await trigger.getAttribute('aria-expanded')) !== 'true') await trigger.click();
+  await page
+    .getByRole('group', { name: 'Noise options' })
+    .getByRole('button', { name: /^(All \d+ models|Open in library)…$/ })
+    .click();
+  const library = page.getByRole('dialog', { name: 'Model library' });
+  await library.getByRole('button', { name: /^SCUNet Color/ }).click();
+  await library.getByRole('button', { name: 'Try on this photo' }).click();
+  await expect(library).toHaveCount(0);
+  await showPane(page, 'preview');
+}
+
 for (const [width, height] of SIZES)
   for (const [name, scenario, chips] of [
     ['three chips', threeSteps, 3],
-    ['nine chips', patchNine, 9],
+    ['nine chips', nineSteps, 9],
   ] as const)
     test(`the preview bar does not cover the zoom bar or the step label: ${name} at ${width} px`, async ({
       page,
     }) => {
       await page.setViewportSize({ width, height });
       await openApp(page, scenario);
-      await showPane(page, 'preview');
-      await page.getByRole('button', { name: 'Preview on photo', exact: true }).click();
+      await openNoiseCompareBar(page);
       const bar = page.getByRole('group', { name: 'Preview on photo' });
       await expect(bar).toBeVisible();
       await expect(

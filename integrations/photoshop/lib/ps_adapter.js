@@ -71,16 +71,18 @@ function normalizeOsRootAlias(path, platform) {
   return plain;
 }
 
-/** Exact-case directory lookup key (normalizing only `\\?\`, separators, and drive letter). */
+/** Exact-case lookup key (normalizing `\\?\`, macOS SIP root aliases, NFC, separators, and drive letter). */
 function dirKey(path) {
   let text = plainPath(String(path || '')).replace(/\\/g, '/').replace(/\/+/g, '/');
   if (text.length > 1 && !/^[A-Za-z]:\/$/.test(text)) {
     text = text.replace(/\/+$/, '');
   }
-  if (/^[a-z]:/.test(text)) {
+  if (/^[A-Za-z]:/.test(text)) {
     text = text[0].toUpperCase() + text.slice(1);
+  } else {
+    text = normalizeOsRootAlias(text, 'darwin');
   }
-  return text;
+  return text.normalize('NFC');
 }
 
 function leafNameOf(path) {
@@ -573,13 +575,15 @@ function createAdapter({ photoshop, uxp, os, fs: rawFs = null, env = runtimeEnv 
         const entry = await resolveResultForOpen(path);
         const token = localFs.createSessionToken(entry);
         await action.batchPlay([placeDescriptor(token)], {});
-        const layer = doc.activeLayers[0];
-        const bounds = layer.bounds;
-        const percent = fitPercent(
-          { width: Number(doc.width), height: Number(doc.height) },
-          { width: Number(bounds.right) - Number(bounds.left), height: Number(bounds.bottom) - Number(bounds.top) },
-        );
-        if (Math.abs(percent - 100) > 0.01) await layer.scale(percent, percent);
+        const layer = doc.activeLayers && doc.activeLayers[0];
+        if (layer && layer.bounds) {
+          const bounds = layer.bounds;
+          const percent = fitPercent(
+            { width: Number(doc.width), height: Number(doc.height) },
+            { width: Number(bounds.right) - Number(bounds.left), height: Number(bounds.bottom) - Number(bounds.top) },
+          );
+          if (Math.abs(percent - 100) > 0.01) await layer.scale(percent, percent);
+        }
       });
     },
 

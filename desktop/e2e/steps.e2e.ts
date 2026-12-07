@@ -369,23 +369,29 @@ test('Preview ends painting and opens the square on the paint with Remove object
 
   await preview.click();
   await expect(bar).toHaveCount(0);
-  const patchBar = page.getByRole('group', { name: 'Preview on photo' });
-  await expect(patchBar).toBeVisible();
-  await expect(patchBar.getByRole('button', { name: 'Show square' })).toBeFocused();
+  const controls = page.getByRole('group', { name: 'Preview square controls' });
+  await expect(controls).toBeVisible();
   await expect(
-    patchBar
-      .getByRole('group', { name: 'Step the preview shows' })
-      .getByRole('button', { name: 'Remove objects' }),
-  ).toHaveAttribute('aria-pressed', 'true');
+    controls.getByRole('button', { name: 'Drag handle to move preview square' }),
+  ).toBeFocused();
+  await expect(controls.getByRole('switch', { name: 'Toggle enhanced preview' })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
+  await expect(page.getByTestId('patch-frame').locator('img')).toHaveCount(1);
   const saved = (await hostCalls(page, 'set_step_strokes')).map(
     (call) => (call.args as { step: string }).step,
   );
   expect(saved).toContain('remove');
   const patchCalls = await hostCalls(page, 'request_patch_preview');
   expect(patchCalls.length).toBeGreaterThan(0);
-  const region = (patchCalls.at(-1)!.args as { region: { x: number; y: number } }).region;
-  expect(region.x).toBeLessThan(500);
-  expect(region.y).toBeLessThan(350);
+  const lastPatch = patchCalls.at(-1)!.args as {
+    region: { x: number; y: number };
+    input: { step_stages?: { step: string }[] };
+  };
+  expect(lastPatch.input.step_stages?.map((stage) => stage.step)).toContain('remove');
+  expect(lastPatch.region.x).toBeLessThan(500);
+  expect(lastPatch.region.y).toBeLessThan(350);
 });
 
 test('the bar keeps ? and Done on its first row at 1024', async ({ page }) => {

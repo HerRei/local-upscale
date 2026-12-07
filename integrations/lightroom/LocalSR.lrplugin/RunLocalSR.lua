@@ -179,8 +179,7 @@ local function newSessionFolder()
         return folder
       end
     else
-      local quoted = Paths.quote(folder, 'win')
-      if quoted and LrTasks.execute('cmd /V:OFF /C "mkdir ' .. quoted .. '"') == 0 then
+      if runWinHelper('mkdir-exclusive', toHex(folder)) == 0 then
         return folder
       end
     end
@@ -577,7 +576,15 @@ local function askWhatToDo(context, prefs)
   end
 
   local props = LrBinding.makePropertyTable(context)
-  props.choiceId = prefs.choiceId or 'app'
+  local savedChoiceId = prefs.choiceId or 'app'
+  local knownChoice = false
+  for _, candidate in ipairs(choices) do
+    if candidate.id == savedChoiceId then
+      knownChoice = true
+      break
+    end
+  end
+  props.choiceId = knownChoice and savedChoiceId or 'app'
   props.source = prefs.source or 'edits'
   props.placement = prefs.placement or 'beside'
   props.stack = prefs.stack ~= false
@@ -651,10 +658,11 @@ LrTasks.startAsyncTask(function()
       return
     end
 
-    local resultsFolder = prefs.resultsFolder
-    if resultsFolder == nil or resultsFolder == '' then
+    local resultsFolder = type(prefs.resultsFolder) == 'string' and prefs.resultsFolder:gsub('^%s+', ''):gsub('%s+$', '') or ''
+    if resultsFolder == '' then
       resultsFolder = LrPathUtils.child(LrPathUtils.getStandardFilePath('pictures'), 'LocalSR Results')
     end
+    local appPath = type(prefs.appPath) == 'string' and prefs.appPath:gsub('^%s+', ''):gsub('%s+$', '') or ''
 
     local scope = LrProgressScope { title = 'LocalSR', functionContext = context }
     scope:setCancelable(true)
@@ -689,7 +697,7 @@ LrTasks.startAsyncTask(function()
       resultsFolder = resultsFolder,
       stack = wanted.stack,
       choice = wanted.choice,
-      appPath = prefs.appPath,
+      appPath = appPath,
       token = pluginToken(),
     })
     scope:done()

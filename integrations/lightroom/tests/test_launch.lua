@@ -44,3 +44,13 @@ test('run reports a failure in words', function()
   H.truthy(message:find('LocalSR could not be started'))
   H.truthy(message:find('Plug%-in Manager'))
 end)
+
+test('Launch.commands trims whitespace around appPath', function()
+  eq(Launch.commands('mac', '/tmp/r.localsr-run', '   '), {
+    "open -a 'LocalSR' '/tmp/r.localsr-run'",
+    "open '/tmp/r.localsr-run'",
+  })
+  eq(Launch.commands('mac', '/tmp/r.localsr-run', '  /Applications/LocalSR.app  '), {
+    "open -a '/Applications/LocalSR.app' '/tmp/r.localsr-run'",
+  })
+end)

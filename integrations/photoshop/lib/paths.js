@@ -53,10 +53,98 @@ function requestPathProblem(path) {
     rest = rest.slice(2);
   }
   for (const name of rest.split('\\')) {
-    if (!name || name === '.' || name === '..') continue;
+    if (!name) continue;
+    if (name === '.' || name === '..') {
+      return `LocalSR does not take “${name}” path traversal segments.`;
+    }
     if (name.includes(':') || /[. ]$/.test(name) || isReservedName(name)) {
       return `LocalSR does not take the name “${name}” (a reserved Windows name, a “:”, or a name ending in a dot or a space). Rename it and try again.`;
     }
+  }
+  return null;
+}
+
+const WIN_SYSTEM_FOLDERS = new Set([
+  'boot',
+  'config.msi',
+  'documents and settings',
+  'efi',
+  'perflogs',
+  'program files',
+  'program files (x86)',
+  'programdata',
+  'recovery',
+  'system volume information',
+  'windows',
+]);
+
+const UNIX_SYSTEM_FOLDERS = new Set([
+  'applications',
+  'bin',
+  'boot',
+  'cores',
+  'dev',
+  'etc',
+  'lib',
+  'lib32',
+  'lib64',
+  'libx32',
+  'library',
+  'nix',
+  'opt',
+  'proc',
+  'root',
+  'run',
+  'sbin',
+  'snap',
+  'srv',
+  'sys',
+  'system',
+  'usr',
+]);
+
+function isTempLocation(isWin, lowerSlashed) {
+  if (isWin) {
+    return lowerSlashed.includes('/appdata/local/temp/') || lowerSlashed.endsWith('/appdata/local/temp');
+  }
+  return (
+    lowerSlashed === '/tmp' ||
+    lowerSlashed.startsWith('/tmp/') ||
+    lowerSlashed === '/private/tmp' ||
+    lowerSlashed.startsWith('/private/tmp/') ||
+    lowerSlashed.startsWith('/var/folders/') ||
+    lowerSlashed.startsWith('/private/var/folders/')
+  );
+}
+
+/** Why LocalSR's `launch::usable_output_folder` would refuse `path` as an output folder, or null. */
+function outputFolderProblem(path) {
+  if (!isAbsolutePath(path)) return 'The output folder must be an absolute path.';
+  const problem = requestPathProblem(path);
+  if (problem) return problem;
+  const plain = plainPath(path);
+  const isWin = isWindowsPath(plain);
+  let slashed = plain.replace(/\\/g, '/').replace(/\/+/g, '/');
+  if (slashed.length > 1 && !/^[A-Za-z]:\/$/.test(slashed)) {
+    slashed = slashed.replace(/\/+$/, '');
+  }
+  const rest = isWin ? slashed.slice(2) : slashed;
+  const segments = rest.split('/').filter(Boolean);
+  if (segments.length === 0) {
+    return 'LocalSR does not write directly into a filesystem or drive root.';
+  }
+  const firstLower = segments[0].toLowerCase();
+  if ((firstLower === 'users' || (!isWin && firstLower === 'home')) && segments.length <= 2) {
+    return 'Choose a subfolder inside your home folder rather than the home folder itself.';
+  }
+  if (isTempLocation(isWin, slashed.toLowerCase())) return null;
+  if (segments.some((segment) => segment.startsWith('.') || segment.startsWith('$'))) {
+    return 'LocalSR does not write into hidden folders.';
+  }
+  if (isWin) {
+    if (WIN_SYSTEM_FOLDERS.has(firstLower)) return 'LocalSR does not write into system folders.';
+  } else if (UNIX_SYSTEM_FOLDERS.has(firstLower) || firstLower === 'var' || firstLower === 'private') {
+    return 'LocalSR does not write into system folders.';
   }
   return null;
 }
@@ -95,10 +183,24 @@ const ALLOWED_OUTPUT_EXTENSIONS = new Set([
   '.heif',
 ]);
 
+function normalizeMacRootAlias(slashed) {
+  for (const [alias, real] of [
+    ['/var', '/private/var'],
+    ['/tmp', '/private/tmp'],
+    ['/etc', '/private/etc'],
+  ]) {
+    if (slashed === alias || slashed.startsWith(`${alias}/`)) {
+      return `${real}${slashed.slice(alias.length)}`;
+    }
+  }
+  return slashed;
+}
+
 /**
  * Compare two paths with exact case on all directory and file components (preserving Windows
- * case-sensitive NTFS siblings), normalizing only the `\\?\` extended prefix, separator style,
- * repeated/trailing slashes, and the Windows drive letter.
+ * case-sensitive NTFS siblings), normalizing only the `\\?\` extended prefix, macOS SIP root
+ * aliases (`/var`, `/tmp`, `/etc` -> `/private/...`), Unicode NFC/NFD composition, separator
+ * style, repeated/trailing slashes, and the Windows drive letter.
  */
 function samePath(a, b) {
   const normalise = (original) => {
@@ -107,10 +209,12 @@ function samePath(a, b) {
     if (slashed.length > 1 && !/^[A-Za-z]:\/$/.test(slashed)) {
       slashed = slashed.replace(/\/+$/, '');
     }
-    if (/^[a-z]:/.test(slashed)) {
+    if (/^[A-Za-z]:/.test(slashed)) {
       slashed = slashed[0].toUpperCase() + slashed.slice(1);
+    } else {
+      slashed = normalizeMacRootAlias(slashed);
     }
-    return slashed || '/';
+    return (slashed || '/').normalize('NFC');
   };
   return normalise(a) === normalise(b);
 }
@@ -149,6 +253,7 @@ module.exports = {
   samePath,
   plainPath,
   requestPathProblem,
+  outputFolderProblem,
   isDirectChild,
   isAllowedOutputImage,
 };

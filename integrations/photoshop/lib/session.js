@@ -175,10 +175,17 @@ async function enhanceDocument(deps, options) {
       if (handledSource) {
         continue;
       }
-      if (!isDirectChild(outputDir, item.output) || !isAllowedOutputImage(item.output)) {
+      if (!isDirectChild(outputDir, item.output)) {
         failed.push({
           source: item.source,
           message: 'LocalSR reported a result outside this session’s approved output folder.',
+        });
+        continue;
+      }
+      if (!isAllowedOutputImage(item.output)) {
+        failed.push({
+          source: item.source,
+          message: 'LocalSR saved a format that the Photoshop plugin cannot open directly.',
         });
         continue;
       }

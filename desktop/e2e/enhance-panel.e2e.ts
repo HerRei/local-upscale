@@ -1410,15 +1410,22 @@ for (const scale of [100, 125]) {
 }
 
 test('Film grain shows its chip in the preview on the photo', async ({ page }) => {
-  await openApp(page, asPhoto(grainy));
+  await openApp(page, asPhoto({ ...grainy, installed: [...(grainy.installed ?? []), 'hat_s_x4'] }));
   await showPane(page, 'enhance');
   await page.getByRole('button', { name: 'Not now' }).click();
   await finishRow(page, 'Film grain').getByRole('checkbox').check();
   await expect(finishRow(page, 'Film grain').locator('.fix-value')).toHaveText('25% · 1 px');
   await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Upscale 4× → Film grain\s*$/);
-  // The preview lists it after the upscale; a drag shows in the row and saves nothing until release.
+  // The comparison preview lists it after the upscale; a drag shows in the row and saves nothing until release.
+  await page
+    .getByRole('region', { name: 'Upscale' })
+    .getByRole('button', { name: 'Choose others…' })
+    .click();
+  const library = page.getByRole('dialog', { name: 'Model library' });
+  await library.getByRole('button', { name: /^HAT-S ×4/ }).click();
+  await library.getByRole('button', { name: 'Try on this photo' }).click();
+  await expect(library).toHaveCount(0);
   await showPane(page, 'preview');
-  await page.getByRole('button', { name: 'Preview on photo', exact: true }).click();
   const chips = page
     .getByRole('group', { name: 'Preview on photo' })
     .getByRole('group', { name: 'Step the preview shows' });

@@ -42,3 +42,10 @@ test('the picker starts with LocalSR settings and the presets, then the recipes'
   assert.deepEqual(list.map((choice) => choice.id), ['app', 'preset:quick', 'preset:best', 'recipe:A', 'recipe:B']);
   assert.deepEqual(list[3], { id: 'recipe:A', label: 'A', kind: 'recipe', value: 'A' });
 });
+
+test('recipe 60-character limit counts Unicode scalar values rather than UTF-16 code units', () => {
+  const astral60 = '\u{1F4F7}'.repeat(60);
+  const astral61 = '\u{1F4F7}'.repeat(61);
+  const text = JSON.stringify({ recipes: [{ name: astral60 }, { name: astral61 }] });
+  assert.deepEqual(recipeNames(text), [astral60]);
+});

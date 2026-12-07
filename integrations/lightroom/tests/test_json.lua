@@ -23,7 +23,7 @@ test('a Windows path in a string survives', function()
 end)
 
 test('text that is not complete JSON gives nil and a message, never an error', function()
-  for _, text in ipairs({ '', '{', '{"a":', '{"a":1', '[1,2', '"abc', '{"a" 1}', '{"a":1} x', 'nul', '{"a":"\\ud83d"}', '{"a":"\n"}' }) do
+  for _, text in ipairs({ '', '{', '{"a":', '{"a":1', '[1,2', '"abc', '{"a" 1}', '{"a":1} x', 'nul', '{"a":"\\ud83d"}', '{"a":"\\udc00"}', '{"a":"\n"}' }) do
     local value, message = Json.decode(text)
     eq(value, nil, text)
     H.truthy(message, 'message for ' .. text)
