@@ -135,6 +135,10 @@ class RegionCache:
                     raise ValueError("Invalid Compare region")
                 crop = image.crop((x, y, x + width, y + height))
             crop = crop.resize((tw, th), Image.Resampling.LANCZOS)
+            if crop.mode == "RGBA" and crop.getchannel("A").getextrema() == (255, 255):
+                # Opaque here (a screenshot is often RGBA): the viewer cuts a hole under a
+                # crop with alpha, so only a crop that lets something through keeps it.
+                crop = crop.convert("RGB")
             encoded = io.BytesIO()
             crop.save(encoded, format="PNG")
             return RegionReady(
