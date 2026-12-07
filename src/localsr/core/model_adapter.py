@@ -1,5 +1,6 @@
 import os
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from math import lcm
@@ -14,7 +15,7 @@ from localsr.core.model_catalog import (
     is_settled_file,
     verify_file_checksum,
 )
-from localsr.core.preparation import PreparationTimeout, bounded_preparation
+from localsr.core.preparation import PreparationTimeout, bounded_preparation, busy_slot
 from localsr.core.tile_statistics import has_group_norm
 from localsr.image_models.heart import heart_support
 from localsr.image_models.nerve import nerve_support
@@ -23,6 +24,8 @@ from localsr.image_models.pulse import pulse_support
 # Reading a checkpoint is a local file read; a drive that stopped answering would
 # otherwise hold the job for ever.
 MODEL_READ_SECONDS = 180.0
+MODEL_READ_SLOT = "model-read"
+MODEL_READ_WAIT_SECONDS = 0.1
 
 UNVERIFIED_CHECKPOINT_ENV = "LOCALSR_ALLOW_UNVERIFIED_CHECKPOINTS"
 RISKY_CHECKPOINT_SUFFIXES = {".ckpt", ".pt", ".pth"}
@@ -201,17 +204,30 @@ class ModelAdapter:
                     raise
                 raise UnreadableCheckpointError(unreadable_checkpoint_message(path)) from error
 
+        deadline = time.monotonic() + MODEL_READ_SECONDS
+        # A read that a cancelled preview left behind (the square moved mid-read) ends within
+        # moments: this job waits for it inside its own budget instead of failing at once.
+        while busy_slot(MODEL_READ_SLOT) and time.monotonic() < deadline:
+            if self.cancel_event is not None and self.cancel_event.is_set():
+                raise InterruptedError("Cancelled")
+            time.sleep(MODEL_READ_WAIT_SECONDS)
         try:
             return bounded_preparation(
                 f"Reading {name}",
                 MODEL_READ_SECONDS,
                 read,
                 fallback="the job stops",
-                slot="model-read",
+                slot=MODEL_READ_SLOT,
                 cancel_event=self.cancel_event,
                 status=self.status_callback,
+                deadline=deadline,
             )
         except PreparationTimeout as error:
+            if error.busy:
+                raise RuntimeError(
+                    f"An earlier read of the model file {name} is still running. "
+                    "Try again in a moment."
+                ) from error
             raise RuntimeError(
                 f"Reading the model file {name} did not finish within "
                 f"{MODEL_READ_SECONDS:.0f} s. Check that the drive it is on is connected, "

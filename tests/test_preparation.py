@@ -185,6 +185,37 @@ def test_a_checkpoint_that_cannot_be_read_stops_the_job_with_a_sentence(monkeypa
         time.sleep(0.01)
 
 
+def test_a_read_a_cancelled_preview_left_behind_delays_the_next_read_instead_of_failing_it(
+    tmp_path,
+):
+    from localsr.core import model_adapter
+
+    path = tmp_path / "model.pth"
+    path.write_bytes(b"x")
+    release = threading.Event()
+    first = model_adapter.ModelAdapter(allow_unverified_checkpoints=True)
+    first.loader = SimpleNamespace(load_from_file=lambda _path: release.wait(5))
+    first.cancel_event = threading.Event()
+    threading.Timer(0.1, first.cancel_event.set).start()
+    with pytest.raises(InterruptedError):
+        first.inspect(str(path))
+    assert preparation.busy_slot("model-read")
+
+    second = model_adapter.ModelAdapter(allow_unverified_checkpoints=True)
+
+    def unreadable(_path):
+        raise ValueError("not a checkpoint")
+
+    second.loader = SimpleNamespace(load_from_file=unreadable)
+    threading.Timer(0.3, release.set).start()
+    started = time.monotonic()
+    # The second read runs once the first one ends: its own error, not "still running".
+    with pytest.raises(RuntimeError, match=r"model\.pth is not a model file LocalSR can read"):
+        second.inspect(str(path))
+    assert time.monotonic() - started >= 0.15
+    assert not preparation.busy_slot("model-read")
+
+
 def test_the_face_detector_download_before_a_job_has_a_short_limit(monkeypatch, tmp_path):
     from localsr.core import face_detection
 
