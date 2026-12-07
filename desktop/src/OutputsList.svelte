@@ -2,7 +2,7 @@
   import { tick } from 'svelte';
   import FileName from './FileName.svelte';
   import { MAX_SLOTS, pickKey, pickKindBlock, type OutputGroup } from './lib/compareOutputs';
-  import { isSequenceName } from './lib/outputFormats';
+  import { imageFormatLabel, isSequenceName } from './lib/outputFormats';
   import { unfinishedLabel } from './lib/unfinished';
   import { editDimensions } from './lib/editing';
   import { followAllowed } from './lib/rowRun';
@@ -71,6 +71,7 @@
       result.notes.includes('no model ran.') ? '' : capitalize(result.ui?.quality ?? ''),
       result.scale ? `${result.scale}×` : '',
       width ? `${width} × ${height}` : '',
+      result.kind !== 'video' ? imageFormatLabel(result.output_name || result.output_path) : '',
       !unfinished && result.kind === 'video' && result.output_duration_seconds
         ? formatVideoClock(result.output_duration_seconds)
         : '',

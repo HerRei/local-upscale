@@ -341,4 +341,26 @@ describe('row styles', () => {
     expect(state?.classList.contains('failed')).toBe(false);
     expect(state?.getAttribute('title')).toBe('Cancelled by the user.');
   });
+
+  it('summarizes raw ffmpeg stderr to one plain sentence in the failed row tooltip', () => {
+    const { container } = render(
+      MediaQueue,
+      props(
+        [
+          job(1, {
+            status: 'failed',
+            error:
+              'External FFmpeg failed during external_encode: [libx265 @ 0x55a123] Cannot open encoder\nConversion failed!',
+          }),
+        ],
+        1,
+      ),
+    );
+    const state = row(container, 1).querySelector('.queue-state.failed');
+    expect(state?.textContent).toBe('Could not finish');
+    expect(state?.getAttribute('title')).not.toContain('[libx265');
+    expect(state?.getAttribute('title')).toBe(
+      'FFmpeg could not encode the video; try another codec or format.',
+    );
+  });
 });

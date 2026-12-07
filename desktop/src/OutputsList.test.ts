@@ -75,9 +75,9 @@ it('lists an upscale and two edits of one input as three rows with their own lab
   const rows = [...list.querySelectorAll<HTMLElement>('.media-copy')];
   expect(rows.map((row) => [...row.children].map((part) => part.textContent))).toEqual([
     ['Original', '1600 × 1067'],
-    ['FLUX.2 klein 4B', '512 × 320 · 1:01'],
-    ['FLUX.2 klein 4B', '512 × 320 · 48 s'],
-    ['SPAN ×4', 'Quick · 4× · 31 s'],
+    ['FLUX.2 klein 4B', '512 × 320 · PNG · 1:01'],
+    ['FLUX.2 klein 4B', '512 × 320 · PNG · 48 s'],
+    ['SPAN ×4', 'Quick · 4× · PNG · 31 s'],
   ]);
   const tips = [...list.querySelectorAll<HTMLElement>('.media-row > .media-select')].map((row) =>
     row.getAttribute('title'),
@@ -98,9 +98,9 @@ it('starts an Edit result with its quality, Quick or Best, and says nothing for 
   );
   expect(lines).toEqual([
     '1600 × 1067',
-    'Quick · 512 × 320 · 24 s',
-    'Best · 512 × 320 · 2:41',
-    '512 × 320 · 48 s',
+    'Quick · 512 × 320 · PNG · 24 s',
+    'Best · 512 × 320 · PNG · 2:41',
+    '512 × 320 · PNG · 48 s',
   ]);
 });
 
@@ -476,6 +476,26 @@ it('labels a resize-only output Resized and omits Quick when no model ran', () =
   const rows = [...list.querySelectorAll<HTMLElement>('.media-copy')];
   expect(rows.map((row) => [...row.children].map((part) => part.textContent))).toEqual([
     ['Original', '1600 × 1067'],
-    ['Resized', '0 s'],
+    ['Resized', 'PNG · 0 s'],
   ]);
+});
+
+it('shows the output image format so PNG and JPEG results of the same photo are distinct', () => {
+  mount([
+    result('jpg-1', {
+      model_label: 'LocalSR Photo S',
+      output_path: '/out/Lake_upscaled.jpg',
+      output_name: 'Lake_upscaled.jpg',
+    }),
+    result('png-1', {
+      model_label: 'LocalSR Photo S',
+      output_path: '/out/Lake_upscaled.png',
+      output_name: 'Lake_upscaled.png',
+    }),
+  ]);
+  const list = screen.getByRole('group', { name: 'Outputs' });
+  const rows = [...list.querySelectorAll<HTMLElement>('.media-copy')].map(
+    (row) => row.children[1]?.textContent,
+  );
+  expect(rows).toEqual(['1600 × 1067', 'Quick · 4× · JPEG · 31 s', 'Quick · 4× · PNG · 31 s']);
 });
