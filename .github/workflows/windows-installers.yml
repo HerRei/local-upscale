@@ -259,7 +259,8 @@ jobs:
         run: |
           if ("${{ matrix.backend }}" -eq "CUDA") {
             python scripts/upgrade_check.py --target "${{ matrix.id }}" --payload "$env:LSR\out" `
-              --work "$env:LSR\upgrade-check" --cargo-target "$env:LSR\cargo-old"
+              --work "$env:LSR\upgrade-check" --cargo-target "$env:LSR\cargo-old" `
+              --fetch-delta-seed
             if ($LASTEXITCODE -ne 0) { throw "An older release cannot update to this one" }
           } else {
             $version = python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])"

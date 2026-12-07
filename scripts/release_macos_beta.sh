@@ -170,6 +170,7 @@ done
 # start the engine they install. It works on links in its own folder, with a disposable key.
 step "updates from older releases with their own update code"
 python scripts/upgrade_check.py --target macos-arm64-mps --payload "$ENGINE_OUT" \
+  --app-archive "$UPDATE" --fetch-delta-seed --test-engine-delta \
   --version "$VERSION" --work "$OUT/upgrade-check" --cargo-target build/upgrade-check-target
 rm -rf "$OUT/upgrade-check"
 

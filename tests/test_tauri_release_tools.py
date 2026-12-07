@@ -2085,6 +2085,161 @@ def test_upgrade_check_orders_releases_like_semver() -> None:
     assert not upgrade_check._older("v0.6.0", "0.6.0-beta")
 
 
+def test_upgrade_check_includes_070_and_detects_chunk_releases() -> None:
+    assert "v0.7.0-beta" in upgrade_check.OLDER_RELEASES
+    assert not upgrade_check._has_chunks("v0.6.4-beta")
+    assert upgrade_check._has_chunks("v0.7.0-beta")
+    assert upgrade_check._has_chunks("v0.7.1-beta")
+    assert upgrade_check._has_chunks("v0.7.0")
+
+
+def test_upgrade_check_seed_delta_install_matches_070_disk_layout(tmp_path: Path) -> None:
+    seed_dir = tmp_path / "seed"
+    seed_dir.mkdir()
+    engine = fake_engine(tmp_path / "seed-engine", "localsr-worker")
+    engine_payload.prepare_for_target(
+        "linux-x86_64-cpu",
+        seed_dir,
+        engine=engine,
+        release_version="0.7.0-beta",
+        commit=COMMIT,
+    )
+    seed_files = next(seed_dir.glob("*.engine-files.json"))
+    key = upgrade_check.SigningKey()
+    entry = release_targets.target("linux-x86_64-cpu")
+    profile = tmp_path / "profile"
+    next_root, old_id, copied_app = upgrade_check.seed_delta_install(
+        profile,
+        "v0.7.0-beta",
+        entry,
+        key,
+        seed_engine=engine,
+        seed_files=seed_files,
+    )
+    assert copied_app is None
+    assert (next_root / "active-engine.txt").read_text(encoding="utf-8") == old_id
+    installed_root = next_root / "engines" / old_id
+    assert (installed_root / "engine" / "localsr-worker").is_file()
+    meta = json.loads((installed_root / "meta.json").read_text(encoding="utf-8"))
+    assert meta["id"] == old_id
+    assert meta["handshake_passed"] is True
+    assert meta["verified_install"] is True
+    assert meta["version"] == "0.7.0-beta"
+    signed_list = json.loads((installed_root / "engine-files.signed.json").read_text())
+    assert verify_prepared.minisign_verify(
+        key.public_key,
+        signed_list["signature"],
+        [signed_list["document"].encode("utf-8")],
+    )
+
+
+def test_upgrade_check_candidate_feed_includes_app_chunks_when_present(tmp_path: Path) -> None:
+    engine = fake_engine(tmp_path / "mac-engine", "localsr-worker")
+    mac_dir = tmp_path / "mac-release"
+    mac_dir.mkdir()
+    mac_target = release_targets.target("macos-arm64-mps")
+    mac_files = release_targets.update_files(mac_target, "9.0.0-beta")
+    app_archive = mac_dir / mac_files["update_package"]
+    with tarfile.open(app_archive, "w:gz") as tar:
+        tar.add(str(engine), arcname="LocalSR.app/Contents/Resources/engine")
+    (mac_dir / mac_files["app_chunks"]).write_bytes(b"zst-app-index")
+    (mac_dir / f"{mac_files['app_chunks_pack_prefix']}0001").write_bytes(b"app-pack")
+
+    key = upgrade_check.SigningKey()
+    feed, folder, contract = upgrade_check.candidate_feed(
+        "macos-arm64-mps",
+        "9.0.0-beta",
+        tmp_path / "work",
+        key,
+        engine=engine,
+        payload=None,
+        app_archive=app_archive,
+    )
+    entry = json.loads(feed.read_text())["platforms"][contract["feed_key"]]["localsr"]
+    assert entry["size"] == app_archive.stat().st_size
+    assert entry["app_chunks"]["name"] == mac_files["app_chunks"]
+    assert [p["name"] for p in entry["app_packs"]] == [f"{mac_files['app_chunks_pack_prefix']}0001"]
+    assert verify_prepared.minisign_verify(
+        key.public_key,
+        entry["app_chunks"]["signature"],
+        [(folder / mac_files["app_chunks"]).read_bytes()],
+    )
+
+
+def test_upgrade_check_delta_from_rejects_full_archive_or_zero_reuse(
+    tmp_path: Path, monkeypatch
+) -> None:
+    engine = fake_engine(tmp_path / "engine", "localsr-worker")
+    key = upgrade_check.SigningKey()
+    feed, files, contract = upgrade_check.candidate_feed(
+        "linux-x86_64-cpu", "9.0.0-beta", tmp_path / "cand", key, engine=engine, payload=None
+    )
+
+    monkeypatch.setattr(
+        upgrade_check,
+        "_checkout",
+        lambda tag, dest: (dest / "desktop/src-tauri/src").mkdir(parents=True),
+    )
+    monkeypatch.setattr(upgrade_check, "_inject_probe", lambda src, probe: None)
+
+    def run_with_result(result_payload: dict) -> list[str]:
+        monkeypatch.setattr(
+            upgrade_check,
+            "_run",
+            lambda *a, **kw: "LSR_DELTA_PROBE_RESULT=" + json.dumps(result_payload) + "\n",
+        )
+        problems, _ = upgrade_check.check_delta_from(
+            "v0.7.0-beta",
+            "linux-x86_64-cpu",
+            feed,
+            files,
+            contract,
+            key,
+            tmp_path / "work",
+            tmp_path / "cargo",
+            seed_engine=engine,
+        )
+        return problems
+
+    good = {
+        "engine_delta": {
+            "bytes_downloaded": 50_000,
+            "meta_bytes": 10_000,
+            "pack_range_bytes": 40_000,
+            "full_archive_size": 500_000,
+            "chunks_total": 100,
+            "chunks_fetched": 5,
+            "chunks_reused": 95,
+            "packs_fetched": 1,
+            "range_requests": 2,
+            "full_archive_requests": 0,
+            "verified": True,
+            "handshake": "skipped",
+        }
+    }
+    assert run_with_result(good) == []
+    assert any(
+        "full archive" in p
+        for p in run_with_result(
+            {"engine_delta": good["engine_delta"] | {"full_archive_requests": 1}}
+        )
+    )
+    assert any(
+        "reused 0 chunks" in p
+        for p in run_with_result({"engine_delta": good["engine_delta"] | {"chunks_reused": 0}})
+    )
+    assert any(
+        "did not verify" in p
+        for p in run_with_result({"engine_delta": good["engine_delta"] | {"verified": False}})
+    )
+    assert any(
+        ">=" in p
+        for p in run_with_result(
+            {"engine_delta": good["engine_delta"] | {"bytes_downloaded": 500_000}}
+        )
+    )
+
+
 def test_app_archive_engine_rejects_excess_trailing_data(tmp_path: Path) -> None:
     import gzip
 
