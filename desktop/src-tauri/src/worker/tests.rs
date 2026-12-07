@@ -2436,7 +2436,9 @@ fn a_batch_shows_one_photo_while_the_others_finish_in_the_background() {
     .unwrap();
     let runtime = lock(&state.runtime).unwrap();
     assert!(runtime.active_job_id.is_empty() && runtime.active_batch_job_ids.is_empty());
-    assert_eq!(runtime.status_title, "Complete");
+    // The run does not end on "Complete" when one of its photos failed.
+    assert_eq!(runtime.status_title, "1 of 3 could not be saved");
+    assert_eq!(runtime.status_detail, "cannot identify image file");
     assert_eq!(runtime.last_output_path, "/out/b.png");
 }
 
