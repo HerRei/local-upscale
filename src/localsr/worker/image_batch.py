@@ -387,6 +387,20 @@ class _Photo:
             clock=batch.clock,
             rate=batch.rate,
         )
+        target_pixels = (
+            (int(data["target_pixels"][0]), int(data["target_pixels"][1]))
+            if data.get("target_pixels")
+            else None
+        )
+        self.progress.configure_work(
+            width,
+            height,
+            info.scale,
+            output_format=str(data.get("output_format") or ""),
+            output_bit_depth=self.bit_depth,
+            output_scale=int(data["output_scale"]) if data.get("output_scale") else None,
+            target_pixels=target_pixels,
+        )
         self.completed = 0
         # The finished tiles, [x, y, width, height] in output pixels, for a kept part.
         self.finished: list[tuple[int, int, int, int]] = []
@@ -443,10 +457,13 @@ class _Photo:
     def encode(self) -> float:
         """Save atomically; returns the seconds from the first tile to the saved file."""
         # Only a photo whose tiles are all done is encoded; a stop never discards it.
-        emit_save_status(self.batch.emit, self.data["job_id"], self.writer, self.info, self.data)
-        notes = save_output(
-            self.manager, self.writer, self.image, self.info, self.data, threading.Event()
+        save_message = emit_save_status(
+            self.batch.emit, self.data["job_id"], self.writer, self.info, self.data
         )
+        with self.progress.saving(detail=save_message):
+            notes = save_output(
+                self.manager, self.writer, self.image, self.info, self.data, threading.Event()
+            )
         if notes:
             self.batch.save_notes[str(self.data["job_id"])] = notes
         published_sha = getattr(self.manager, "last_published_sha256", None) or ""

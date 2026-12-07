@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PlanStage } from './plan';
-import { planLine } from './planLine';
+import { planLine, unpaintedStepsNote } from './planLine';
 import type { MediaItem, UiSettings } from './types';
 
 function stage(overrides: Partial<PlanStage>): PlanStage {
@@ -315,5 +315,42 @@ describe('planLine, Kandinsky ImageSR', () => {
         photo,
       ),
     ).toEqual(['Upscale 1×']);
+  });
+});
+
+describe('unpaintedStepsNote', () => {
+  it('names each ticked mask-requiring step that has no painted area yet', () => {
+    expect(
+      unpaintedStepsNote({ task: 'upscale', step_stages: [{ step: 'repair' }] }, false, []),
+    ).toBe('Dust & scratches needs a painted area and is skipped without one.');
+    expect(
+      unpaintedStepsNote({ task: 'upscale', step_stages: [{ step: 'remove' }] }, false, []),
+    ).toBe('Remove objects needs a painted area and is skipped without one.');
+    expect(
+      unpaintedStepsNote(
+        { task: 'upscale', step_stages: [{ step: 'repair' }, { step: 'remove' }] },
+        false,
+        [],
+      ),
+    ).toBe('Remove objects and Dust & scratches need a painted area and are skipped without one.');
+  });
+
+  it('clears once painted, or for steps that do not need paint, or on video', () => {
+    expect(
+      unpaintedStepsNote({ task: 'upscale', step_stages: [{ step: 'repair' }] }, false, ['repair']),
+    ).toBe('');
+    expect(
+      unpaintedStepsNote(
+        { task: 'upscale', step_stages: [{ step: 'repair' }, { step: 'remove' }] },
+        false,
+        ['repair'],
+      ),
+    ).toBe('Remove objects needs a painted area and is skipped without one.');
+    expect(
+      unpaintedStepsNote({ task: 'upscale', step_stages: [{ step: 'lowlight' }] }, false, []),
+    ).toBe('');
+    expect(
+      unpaintedStepsNote({ task: 'video', step_stages: [{ step: 'repair' }] }, false, []),
+    ).toBe('');
   });
 });

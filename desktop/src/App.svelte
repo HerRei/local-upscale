@@ -2684,6 +2684,27 @@
       : allUnready
         ? preparingNote(allUnready)
         : sizeProblemAll || (queueHasNothingToRun ? nothingToRunReason : tailBlockReason));
+  // Show why the all-button is disabled in the status bar whenever nothing runs and the reason
+  // is not already shown in the status detail or panel foot (e.g. another photo in the batch
+  // exceeds the output format limit while a smaller photo is selected).
+  $: allBlockedCandidate =
+    scopeChoice &&
+    !canStartAll &&
+    !canPrepareAll &&
+    !booting &&
+    !activeDownload &&
+    !preparing &&
+    !downloadStatus &&
+    !downloadFailureLine
+      ? allTitle || allBlockReason
+      : '';
+  $: allBlockedNote =
+    allBlockedCandidate &&
+    !(idleSummary && idleSummary.includes(allBlockedCandidate)) &&
+    allBlockedCandidate !== effectiveStatusDetail &&
+    !(hasNothingToRun && allBlockedCandidate === nothingToRunReason)
+      ? allBlockedCandidate
+      : '';
 
   let themeForRefresh: (
     settings: Pick<
@@ -8619,7 +8640,7 @@
   class:booting
   class:mac={isMac}
   class:queue-timing-visible={Boolean(queueEta)}
-  class:status-extra={Boolean(hardwareNote || hardwareHint)}
+  class:status-extra={Boolean(hardwareNote || hardwareHint || allBlockedNote)}
   style={`--ui-scale:${settings.interface_scale / 100}`}
 >
   {#if settings.appearance === 'christmas' && (settings.festive_snow ?? true)}
@@ -9083,6 +9104,9 @@
           >{/if}
         {#if resumedQueueNote}<span class="status-note" role="status">{resumedQueueNote}</span>{/if}
         {#if skippedUnreadableNote}<span class="status-note">{skippedUnreadableNote}</span>{/if}
+        {#if allBlockedNote}<span class="status-note" role="status" title={allBlockedNote}
+            >{allBlockedNote}</span
+          >{/if}
         {#if settings.low_priority}<span class="status-note">Low priority</span>{/if}
         {#if hardwareNote}<span class="status-note" title={hardwareNote}>{hardwareNote}</span>{/if}
         {#if hardwareHint}<span class="status-note" title={hardwareHint.text}

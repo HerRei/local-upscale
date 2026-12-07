@@ -1483,7 +1483,8 @@ select:focus-visible {
 .media-row {
   position: relative;
   width: 100%;
-  height: 64px;
+  /* Taller with larger interface text, so the status line stays clear of the progress line. */
+  min-height: calc(64px * var(--ui-scale));
   display: flex;
   align-items: center;
   gap: 4px;
