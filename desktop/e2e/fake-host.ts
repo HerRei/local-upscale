@@ -1152,23 +1152,26 @@ function hostScript(scenario: Scenario): void {
       if (job.media_kind !== 'image' || job.status !== 'completed' || !job.output_path) continue;
       const list = byMedia.get(job.media_id) ?? [];
       if (list.some((item) => item.job_id === job.id)) continue;
+      const isEdit =
+        String(job.id).startsWith('job-edit-') ||
+        Boolean(snapshot?.edit?.models?.some((model: Json) => model.model_id === job.model_id));
       list.unshift({
         job_id: job.id,
         completed_at: job.created_at ?? 1794160000,
         status: 'completed',
-        kind: 'upscale',
+        kind: isEdit ? 'edit' : 'upscale',
         output_path: job.output_path,
         output_name: job.output_path.split('/').pop() ?? `${job.id}.png`,
         available: true,
         model_id: job.model_id ?? 'span_photo_x4',
         model_label: job.model_label ?? 'SPAN ×4',
-        scale: 4,
+        scale: isEdit ? 0 : 4,
         prompt: '',
         max_dimension: 0,
         stages: [],
         notes: '',
         elapsed_seconds: job.elapsed_seconds ?? 1,
-        ui: { quality: 'Quick', content: 'photo', recipe_name: '' },
+        ui: isEdit ? null : { quality: 'Quick', content: 'photo', recipe_name: '' },
       });
       byMedia.set(job.media_id, list);
     }

@@ -128,30 +128,84 @@ test.describe('keyboard navigation, the preview on the photo', () => {
     await openApp(page, {
       ...ready,
       features: [...(ready.features ?? []), 'patch_preview'],
-      installed: ['localsr_quick_x4_v1', 'denoise_realplksr_1x'],
+      installed: ['localsr_quick_x4_v1', 'denoise_realplksr_1x', 'scunet_color_real_psnr'],
       settings: {
         ...ready.settings,
-        output_scale: 4,
-        // Waiting for a click, so the bar has its state button.
+        output_scale: 2,
+        // Waiting for a click on changes, so the preview shows its Update preview button.
         preview_patch: 'manual',
         fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
         fixes: ['noise'],
       },
     });
+    const compact = (page.viewportSize()?.width ?? 1024) < 1280;
+    const headLead = compact
+      ? page.getByRole('button', { name: 'Preview on photo', exact: true })
+      : page.locator('.preview-header').getByRole('button', { name: 'About Preview' });
+
+    // Single-square preview: floating square controls and status pill in reading order.
     await showPane(page, 'preview');
-    const button = page.getByRole('button', { name: 'Preview on photo', exact: true });
-    await button.click();
+    const toggle = compact
+      ? page.getByRole('button', { name: 'Preview on photo', exact: true })
+      : page.locator('.status-bar .foot-preview-btn');
+    await toggle.click();
+    const controls = page.getByRole('group', { name: 'Preview square controls' });
+    await expect(controls).toBeVisible();
+    await showPane(page, 'enhance');
+    const later = page.getByRole('button', { name: 'Not now' });
+    if (await later.isVisible()) await later.click();
+    await page.getByRole('radio', { name: '3×' }).click();
+    await showPane(page, 'preview');
+    const updatePill = page
+      .getByRole('group', { name: 'Preview update' })
+      .getByRole('button', { name: /^Update preview/ });
+    await expect(updatePill).toBeVisible();
+    await headLead.focus();
+    for (const stop of [
+      controls.getByRole('button', { name: 'Drag handle to move preview square' }),
+      controls.getByRole('button', { name: 'Close preview' }),
+      updatePill,
+    ]) {
+      await page.keyboard.press(tabKey(browserName));
+      await expect(stop).toBeFocused();
+      expect(await hasFocusRing(stop)).toBe(true);
+    }
+
+    // Two-model comparison: the docked PatchBar in reading order.
+    await showPane(page, 'enhance');
+    const noise = page
+      .getByRole('group', { name: 'Clean up' })
+      .getByRole('checkbox', { name: 'Noise', exact: true });
+    const trigger = noise.locator('../..').locator('.fix-value');
+    if ((await trigger.getAttribute('aria-expanded')) !== 'true') await trigger.click();
+    await page
+      .getByRole('group', { name: 'Noise options' })
+      .getByRole('button', { name: /^(All \d+ models|Open in library)…$/ })
+      .click();
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: /^SCUNet Color/ }).click();
+    await library.getByRole('button', { name: 'Try on this photo' }).click();
+    await expect(library).toHaveCount(0);
+    await showPane(page, 'enhance');
+    await page.getByRole('radio', { name: '4×' }).click();
+    await showPane(page, 'preview');
+
     const bar = page.getByRole('group', { name: 'Preview on photo' });
     await expect(bar.getByRole('button', { name: /^Update preview/ })).toBeVisible();
-    await button.focus();
+    await headLead.focus();
     const order = [
       bar.getByRole('button', { name: 'Original' }),
-      bar.getByRole('button', { name: 'Noise' }),
+      bar.getByRole('button', { name: 'Noise', exact: true }),
       bar.getByRole('button', { name: '4×' }),
       bar.getByRole('button', { name: /^Update preview/ }),
       bar.getByRole('button', { name: 'Show square' }),
+      bar.getByRole('button', { name: /^Zoom to \d+%$/ }),
+      ...(compact ? [bar.getByRole('button', { name: 'Back to Noise' })] : []),
       bar.getByRole('button', { name: 'About Preview on photo' }),
       bar.getByRole('button', { name: 'Close preview' }),
+      bar.getByRole('button', { name: /^A\s*RealPLKSR Denoise/ }),
+      bar.getByRole('button', { name: /^B\s*SCUNet Color/ }),
+      bar.getByRole('button', { name: 'Keep A' }),
     ];
     for (const stop of order) {
       await page.keyboard.press(tabKey(browserName));

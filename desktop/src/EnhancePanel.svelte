@@ -2555,13 +2555,17 @@
     margin-block: -5px;
     white-space: nowrap;
   }
-  .upscale-model-name {
+  .upscale-model-row .plan-end .link-button {
+    font-size: calc(11.5px * var(--ui-scale));
+  }
+  .upscale-model-row .upscale-model-name {
     position: relative;
     display: flex;
     align-items: center;
     gap: 6px;
     min-height: 34px;
-    padding: 0 6px 0 11px;
+    padding: 0 4px 0 11px;
+    font-size: calc(12px * var(--ui-scale));
   }
   .upscale-model-row .plan-end {
     min-height: 34px;

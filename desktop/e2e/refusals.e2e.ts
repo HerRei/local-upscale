@@ -36,8 +36,9 @@ test.describe('a refused host call', () => {
   test('Remove names the problem and keeps the item', async ({ page }) => {
     await refuse(page, 'remove_media', 'wait for the current queue to finish');
     await page.getByRole('button', { name: 'Remove Alpine lake 3.jpg' }).click();
-    await expect(page.getByRole('dialog')).toContainText('Could not remove the item');
-    await page.getByRole('button', { name: 'OK' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText('Could not remove the item');
+    await dialog.getByRole('button', { name: 'OK', exact: true }).click();
     await expect(page.getByRole('button', { name: /^Alpine lake 3\.jpg/ })).toBeVisible();
   });
 });
@@ -94,18 +95,24 @@ test.describe('a size the output format cannot store', () => {
     await expect(field).not.toHaveAttribute('aria-invalid', 'true');
   });
 
-  test('a factor that makes the photo too large says so in the foot and still starts', async ({
+  test('a factor that makes the photo too large says so in the foot and refuses to start', async ({
     page,
   }) => {
     await openApp(page, webpTooBig);
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
+    const start = page.locator('.status-actions button.primary.start');
     await expect(page.locator('.panel-foot .inline-warning')).toHaveText(
       '4× makes this photo 24000 px wide. A WebP image holds at most 16383 pixels on a side.',
     );
-    await expect(page.locator('.status-actions button.primary.start')).toBeEnabled();
+    await expect(start).toBeDisabled();
+    await expect(start).toHaveAttribute(
+      'title',
+      'A WebP image holds at most 16383 pixels on a side, and this one would be 24000 × 16000 px. Choose a smaller size or another format.',
+    );
     await page.getByRole('radio', { name: '2×' }).click();
     await expect(page.locator('.panel-foot .inline-warning')).toHaveCount(0);
+    await expect(start).toBeEnabled();
   });
 
   test('the Format list disables WebP and reads its limit', async ({ page }) => {
