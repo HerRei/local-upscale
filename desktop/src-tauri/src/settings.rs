@@ -38,10 +38,15 @@ pub fn has_existing_settings(paths: &AppPaths) -> bool {
 }
 
 pub fn load(paths: &AppPaths) -> (UiSettings, Vec<Recipe>) {
+    let (settings, recipes, _) = load_at_start(paths);
+    (settings, recipes)
+}
+
+pub fn load_at_start(paths: &AppPaths) -> (UiSettings, Vec<Recipe>, Option<String>) {
     // A save that stopped between its two renames leaves no settings file but the
     // previous copy, which holds the last complete settings.
-    let document = effective_document_path(paths).and_then(|path| read_document(&path));
-    if let Some(mut document) = document {
+    let loaded = effective_document_path(paths).and_then(|path| read_document_with_notice(&path));
+    if let Some((mut document, faces_notice)) = loaded {
         adopt_automatic_video_format(&mut document.ui);
         let catalog = crate::catalog::bundled_catalog().unwrap_or_else(|_| CatalogManifest {
             schema_version: 0,
@@ -57,7 +62,7 @@ pub fn load(paths: &AppPaths) -> (UiSettings, Vec<Recipe>) {
         keep_valid_recipe_lists(&mut document.ui);
         keep_valid_target_sizes(&mut document.ui, &mut document.recipes);
         for_portable_folders(paths, &mut document.ui, crate::portable_copy::resolved_path);
-        return (document.ui, document.recipes);
+        return (document.ui, document.recipes, faces_notice);
     }
 
     let mut settings = UiSettings {
@@ -74,7 +79,7 @@ pub fn load(paths: &AppPaths) -> (UiSettings, Vec<Recipe>) {
             }
         }
     }
-    (settings, Vec::new())
+    (settings, Vec::new(), None)
 }
 
 /// AV1 was the default before "auto" picked the fastest encoder (the Mac's
@@ -147,11 +152,15 @@ fn keep_valid_recipe_lists(settings: &mut UiSettings) {
 }
 
 fn read_document(path: &Path) -> Option<SettingsDocument> {
-    let contents = fs::read_to_string(path).ok()?;
-    parse_document(&contents)
+    read_document_with_notice(path).map(|(doc, _)| doc)
 }
 
-fn parse_document(contents: &str) -> Option<SettingsDocument> {
+fn read_document_with_notice(path: &Path) -> Option<(SettingsDocument, Option<String>)> {
+    let contents = fs::read_to_string(path).ok()?;
+    parse_document_with_notice(&contents)
+}
+
+fn parse_document_with_notice(contents: &str) -> Option<(SettingsDocument, Option<String>)> {
     let mut value: Value = serde_json::from_str(contents).ok()?;
     match value.get("schema_version")?.as_u64()? {
         1 => migrate_v1(&mut value)?,
@@ -162,14 +171,52 @@ fn parse_document(contents: &str) -> Option<SettingsDocument> {
     pin_the_first_recipes_of_an_older_file(&mut value);
     read_automatic_precision(&mut value);
     read_domain_content(&mut value);
-    drop_the_old_faces_step(&mut value);
-    serde_json::from_value(value).ok()
+    read_v070_format_and_edit_shims(&mut value);
+    let faces_notice = drop_the_old_faces_step(&mut value);
+    let doc = serde_json::from_value(value).ok()?;
+    Some((doc, faces_notice))
 }
 
 /// The old fused Faces step (a face companion of the upscaler, `enable_face_model`) is gone: the
 /// settings and each recipe lose its switch, its fidelity, its chip and its stage, and run
 /// without it. The Faces step of 0.7.0 (`step_stages`) is a different thing and stays.
-fn drop_the_old_faces_step(value: &mut Value) {
+fn drop_the_old_faces_step(value: &mut Value) -> Option<String> {
+    let had_active_old_faces = |holder: &serde_json::Map<String, Value>| {
+        holder.get("enable_face_model").and_then(Value::as_bool) == Some(true)
+            || holder
+                .get("fixes")
+                .and_then(Value::as_array)
+                .is_some_and(|list| list.iter().any(|entry| entry.as_str() == Some("faces")))
+            || holder
+                .get("stages")
+                .and_then(Value::as_array)
+                .is_some_and(|list| {
+                    list.iter()
+                        .any(|entry| entry["kind"].as_str() == Some("face_restore"))
+                })
+    };
+    let ui_had_old_faces = value
+        .get("ui")
+        .and_then(Value::as_object)
+        .is_some_and(|ui| {
+            had_active_old_faces(ui)
+                && !ui
+                    .get("step_stages")
+                    .and_then(Value::as_array)
+                    .is_some_and(|list| list.iter().any(|s| s["step"].as_str() == Some("faces")))
+        });
+    let affected_recipes: Vec<String> = value
+        .get("recipes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .filter(|recipe| had_active_old_faces(recipe))
+        .filter_map(|recipe| recipe.get("name").and_then(Value::as_str))
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect();
+
     let drop_from = |holder: &mut serde_json::Map<String, Value>| {
         holder.remove("enable_face_model");
         holder.remove("face_fidelity");
@@ -184,6 +231,27 @@ fn drop_the_old_faces_step(value: &mut Value) {
     };
     for holder in precision_holders(value) {
         drop_from(holder);
+    }
+
+    match affected_recipes.as_slice() {
+        [one] => Some(format!(
+            "Faces changed in 0.7.0 and was removed from your preset \"{one}\". Turn on Faces in Steps when you want it."
+        )),
+        many if !many.is_empty() => {
+            let names = many
+                .iter()
+                .map(|name| format!("\"{name}\""))
+                .collect::<Vec<_>>()
+                .join(", ");
+            Some(format!(
+                "Faces changed in 0.7.0 and was removed from your presets {names}. Turn on Faces in Steps when you want it."
+            ))
+        }
+        _ if ui_had_old_faces => Some(
+            "Faces changed in 0.7.0 and was turned off in your saved settings. Turn on Faces in Steps when you want it."
+                .into(),
+        ),
+        _ => None,
     }
 }
 
@@ -255,6 +323,120 @@ fn read_domain_content(value: &mut Value) {
         if let Some(Value::String(domain)) = holder.remove(DOMAIN_CONTENT) {
             if matches!(domain.as_str(), "film" | "old_video") {
                 holder.insert("content".into(), Value::String(domain));
+            }
+        }
+    }
+}
+
+const OUTPUT_FORMAT_070: &str = "output_format_070";
+const VIDEO_CONTAINER_070: &str = "video_container_070";
+const VIDEO_CODEC_070: &str = "video_codec_070";
+const CUSTOM_EDIT_FAMILY_070: &str = "family_070";
+
+fn v064_accepts_video_pair(container: &str, codec: &str) -> bool {
+    let mac = cfg!(target_os = "macos");
+    let valid_container = matches!(container, "" | "mp4" | "mkv") || (container == "mov" && mac);
+    let valid_codec = matches!(
+        codec,
+        "" | "auto" | "av1" | "vp9" | "ffv1" | "h264" | "hevc"
+    ) || (codec == "prores" && mac);
+    valid_container
+        && valid_codec
+        && (codec != "ffv1" || container == "mkv")
+        && (container != "mov" || matches!(codec, "hevc" | "prores"))
+        && (codec != "prores" || container == "mov")
+}
+
+fn write_v070_format_and_edit_shims(value: &mut Value) {
+    for holder in precision_holders(value) {
+        if holder.get("output_format").and_then(Value::as_str) == Some("dng") {
+            holder.insert(OUTPUT_FORMAT_070.into(), "dng".into());
+            holder.insert("output_format".into(), "tif".into());
+        }
+        let container = holder
+            .get("video_container")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let codec = holder
+            .get("video_codec")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        if (!container.is_empty() || !codec.is_empty())
+            && !v064_accepts_video_pair(&container, &codec)
+        {
+            holder.insert(VIDEO_CONTAINER_070.into(), container.into());
+            holder.insert(VIDEO_CODEC_070.into(), codec.into());
+            holder.insert("video_container".into(), "mp4".into());
+            holder.insert("video_codec".into(), "auto".into());
+        }
+    }
+    if let Some(custom) = value
+        .get_mut("ui")
+        .and_then(|ui| ui.get_mut("custom_edit_model"))
+        .and_then(Value::as_object_mut)
+    {
+        if let Some(family) = custom
+            .get("family")
+            .and_then(Value::as_str)
+            .filter(|f| {
+                !matches!(
+                    *f,
+                    "" | "qwen-image-edit-2511"
+                        | "qwen-image-2.1"
+                        | "flux2-klein"
+                        | "mage-flow-edit-turbo"
+                )
+            })
+            .map(str::to_owned)
+        {
+            custom.insert(CUSTOM_EDIT_FAMILY_070.into(), family.into());
+            custom.insert("family".into(), "".into());
+        }
+    }
+}
+
+fn read_v070_format_and_edit_shims(value: &mut Value) {
+    for holder in precision_holders(value) {
+        if let Some(Value::String(fmt)) = holder.remove(OUTPUT_FORMAT_070) {
+            if fmt == "dng" {
+                holder.insert("output_format".into(), fmt.into());
+            }
+        }
+        let saved_container = holder.remove(VIDEO_CONTAINER_070);
+        let saved_codec = holder.remove(VIDEO_CODEC_070);
+        if let (Some(Value::String(container)), Some(Value::String(codec))) =
+            (saved_container, saved_codec)
+        {
+            if matches!(container.as_str(), "" | "mp4" | "mkv" | "mov" | "sequence")
+                && matches!(
+                    codec.as_str(),
+                    "" | "auto"
+                        | "av1"
+                        | "vp9"
+                        | "ffv1"
+                        | "h264"
+                        | "hevc"
+                        | "prores"
+                        | "prores_hq"
+                        | "png16"
+                        | "tiff16"
+                )
+            {
+                holder.insert("video_container".into(), container.into());
+                holder.insert("video_codec".into(), codec.into());
+            }
+        }
+    }
+    if let Some(custom) = value
+        .get_mut("ui")
+        .and_then(|ui| ui.get_mut("custom_edit_model"))
+        .and_then(Value::as_object_mut)
+    {
+        if let Some(Value::String(family)) = custom.remove(CUSTOM_EDIT_FAMILY_070) {
+            if crate::editing::find_family_spec(&family).is_some() {
+                custom.insert("family".into(), family.into());
             }
         }
     }
@@ -434,6 +616,7 @@ pub fn save(paths: &AppPaths, settings: &UiSettings, recipes: &[Recipe]) -> AppR
     let mut value = serde_json::to_value(&document)?;
     write_automatic_precision(&mut value);
     write_domain_content(&mut value);
+    write_v070_format_and_edit_shims(&mut value);
     let bytes = serde_json::to_vec_pretty(&value)?;
     let temporary = paths.settings.with_extension("json.tmp");
     fs::write(&temporary, bytes)?;
@@ -1330,7 +1513,16 @@ mod precision_tests {
         );
         let custom = &ui["custom_edit_model"];
         check(
-            [
+            custom["family"].as_str().is_none_or(|v| {
+                [
+                    "",
+                    "qwen-image-edit-2511",
+                    "qwen-image-2.1",
+                    "flux2-klein",
+                    "mage-flow-edit-turbo",
+                ]
+                .contains(&v)
+            }) && [
                 "diffusion_path",
                 "text_encoder_path",
                 "vision_path",
@@ -1359,7 +1551,7 @@ mod precision_tests {
         let container = text("video_container").unwrap_or("mp4");
         let codec = text("video_codec").unwrap_or("auto");
         check(
-            ["png", "jpg", "tif", "webp", "dng"].contains(&format) || (format == "heic" && mac),
+            ["png", "jpg", "tif", "webp"].contains(&format) || (format == "heic" && mac),
             "output_format",
         );
         check(
@@ -1463,6 +1655,74 @@ mod precision_tests {
         written["ui"]["precision"] = "fp16".into();
         fs::write(&paths.settings, written.to_string()).unwrap();
         assert_eq!(load(&paths).0.precision, "fp16");
+    }
+
+    #[test]
+    fn new_070_formats_and_edit_families_pass_v064_settings_rules_on_disk_and_round_trip() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(root.path());
+        for (fmt, container, codec, family) in [
+            ("dng", "mov", "prores_hq", "flux3-klein"),
+            ("png", "sequence", "png16", ""),
+            ("jpg", "sequence", "tiff16", "flux2-klein"),
+        ] {
+            let mut ui = UiSettings {
+                output_format: fmt.into(),
+                video_container: container.into(),
+                video_codec: codec.into(),
+                ..UiSettings::default()
+            };
+            ui.custom_edit_model.family = family.into();
+            ui.custom_edit_model.diffusion_path = "/models/own.gguf".into();
+            let mut r = recipe("r1", "auto");
+            r.output_format = fmt.into();
+            r.video_container = container.into();
+            r.video_codec = codec.into();
+            save(&paths, &ui, std::slice::from_ref(&r)).unwrap();
+
+            let written: Value =
+                serde_json::from_str(&fs::read_to_string(&paths.settings).unwrap()).unwrap();
+            assert_eq!(
+                refused_by_v064(&written["ui"]),
+                Vec::<String>::new(),
+                "ui refused for ({fmt}, {container}, {codec}, {family})"
+            );
+            let mut applied = written["ui"].clone();
+            applied["output_format"] = written["recipes"][0]["output_format"].clone();
+            applied["video_container"] = written["recipes"][0]["video_container"].clone();
+            applied["video_codec"] = written["recipes"][0]["video_codec"].clone();
+            assert_eq!(
+                refused_by_v064(&applied),
+                Vec::<String>::new(),
+                "recipe refused for ({fmt}, {container}, {codec})"
+            );
+
+            let (loaded, loaded_recipes) = load(&paths);
+            assert_eq!(loaded.output_format, fmt);
+            assert_eq!(loaded.video_container, container);
+            assert_eq!(loaded.video_codec, codec);
+            assert_eq!(loaded.custom_edit_model.family, family);
+            assert_eq!(loaded_recipes[0].output_format, fmt);
+            assert_eq!(loaded_recipes[0].video_container, container);
+            assert_eq!(loaded_recipes[0].video_codec, codec);
+        }
+
+        // If 0.6.4 re-saves without the 0.7.0 shim fields, 0.7.0 keeps what 0.6.4 saved.
+        let mut resaved: Value =
+            serde_json::from_str(&fs::read_to_string(&paths.settings).unwrap()).unwrap();
+        for key in [OUTPUT_FORMAT_070, VIDEO_CONTAINER_070, VIDEO_CODEC_070] {
+            resaved["ui"].as_object_mut().unwrap().remove(key);
+        }
+        resaved["ui"]["custom_edit_model"]
+            .as_object_mut()
+            .unwrap()
+            .remove(CUSTOM_EDIT_FAMILY_070);
+        resaved["ui"]["output_format"] = "webp".into();
+        fs::write(&paths.settings, resaved.to_string()).unwrap();
+        let (reloaded, _) = load(&paths);
+        assert_eq!(reloaded.output_format, "webp");
+        assert_eq!(reloaded.video_container, "mp4");
+        assert_eq!(reloaded.video_codec, "auto");
     }
 }
 

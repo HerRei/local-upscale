@@ -357,6 +357,26 @@ fn collect_entries(
             }
         }
 
+        for retired in crate::catalog::RETIRED_CATALOG_MODELS {
+            let filename = safe_model_filename(retired.filename)?;
+            let rel = PathBuf::from(filename);
+            if !seen.insert(rel.clone()) {
+                continue;
+            }
+            let source = old_root.join(&rel);
+            if source.is_file() {
+                let size_bytes = source.metadata()?.len();
+                entries.push(MoveEntry {
+                    destination: dest_root.join(&rel),
+                    relative: rel,
+                    source,
+                    size_bytes,
+                    expected_sha256: None,
+                    bundle_family: None,
+                });
+            }
+        }
+
         for bundle in crate::catalog::bundles(&catalog) {
             let family = safe_model_filename(&bundle.family)?;
             for file in &bundle.files {
@@ -1752,6 +1772,53 @@ mod tests {
             );
             assert!(!state.paths.model_root.join("test_detector.onnx").exists());
             assert!(state.catalog.lock().unwrap().step_downloads[0].installed);
+        });
+    }
+
+    #[test]
+    fn retired_v064_face_checkpoints_move_with_the_model_folder() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            for force_copy in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let (state, _, _, _) = test_state_with_catalog(dir.path());
+                let face_s = state.paths.model_root.join("base_95k_interp_a0p1.pth");
+                let face_l = state.paths.model_root.join("hat_l_x4_face_task4.pth");
+                fs::write(&face_s, b"face_s").unwrap();
+                fs::write(&face_l, b"face_l").unwrap();
+
+                let dest = dir.path().join("new-models");
+                fs::create_dir_all(&dest).unwrap();
+                state.grants.grant_model_folder(&dest);
+
+                change_model_directory_with_env::<tauri::Wry>(
+                    &state,
+                    None,
+                    Some(&dest.to_string_lossy()),
+                    MoveEnv {
+                        force_copy,
+                        ..MoveEnv::default()
+                    },
+                )
+                .await
+                .unwrap();
+
+                assert_eq!(
+                    fs::read(dest.join("base_95k_interp_a0p1.pth")).unwrap(),
+                    b"face_s"
+                );
+                assert_eq!(
+                    fs::read(dest.join("hat_l_x4_face_task4.pth")).unwrap(),
+                    b"face_l"
+                );
+                assert!(
+                    !face_s.exists() && !face_l.exists(),
+                    "force_copy={force_copy}"
+                );
+            }
         });
     }
 }

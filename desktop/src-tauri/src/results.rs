@@ -266,7 +266,10 @@ pub fn catalog_label(catalog: &CatalogManifest, model_id: &str) -> Option<String
         // Video engines, frame-interpolation, audio and photo bundles have a plain name.
         return crate::catalog::bundles(catalog)
             .find(|model| model.model_id == model_id)
-            .map(|model| model.name.clone());
+            .map(|model| model.name.clone())
+            .or_else(|| {
+                crate::catalog::retired_model(model_id).map(|model| model.display_name.to_owned())
+            });
     };
     if !model.display_name.is_empty() {
         return Some(model.display_name.clone());
@@ -1073,5 +1076,58 @@ mod tests {
             super::request_model(&video_deflicker),
             (String::new(), "De-flicker".into())
         );
+    }
+
+    #[test]
+    fn completed_v064_faces_results_show_readable_stage_labels() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::paths::AppPaths::under(dir.path());
+        std::fs::create_dir_all(&paths.next_root).unwrap();
+        let out_file = dir.path().join("portrait_out.png");
+        std::fs::write(&out_file, b"\x89PNG\r\n\x1a\n").unwrap();
+
+        let (db, _) = crate::database::Database::open_or_set_aside(&paths.database).unwrap();
+        db.insert_media("m1", "/tmp/portrait.png", "portrait.png", "image")
+            .unwrap();
+        for (job_id, primary_id, face_id) in [
+            ("j1", "hat_s_x4", "hat_s_x4_face"),
+            ("j2", "hat_l_x4_imagenet", "hat_l_x4_face"),
+        ] {
+            let req = json!({
+                "type": "job_request",
+                "data": {
+                    "model_path": "/models/HAT.pth",
+                    "output_path": out_file.to_string_lossy(),
+                    "output_scale": 4,
+                    "device": "mps",
+                    "stages": [
+                        {"kind": "upscale", "model_id": primary_id, "model_path": "/models/HAT.pth"},
+                        {"kind": "face_restore", "model_id": face_id, "model_path": "/models/face.pth"}
+                    ]
+                }
+            });
+            db.insert_job(job_id, "m1", &req.to_string()).unwrap();
+            db.set_job_status(job_id, "running").unwrap();
+            db.finish_job(job_id, "completed", &out_file.to_string_lossy(), "")
+                .unwrap();
+        }
+
+        let catalog = crate::catalog::bundled_catalog().unwrap();
+        let mut history = db.list_media_results("m1", 10, None).unwrap();
+        for summary in &mut history.results {
+            super::label_summary(&catalog, summary);
+        }
+        let by_job = |id: &str| {
+            history
+                .results
+                .iter()
+                .find(|r| r.job_id == id)
+                .unwrap()
+                .stages[1]
+                .model_label
+                .as_str()
+        };
+        assert_eq!(by_job("j1"), "HAT-S ×4 Face");
+        assert_eq!(by_job("j2"), "HAT-L ×4 Face");
     }
 }

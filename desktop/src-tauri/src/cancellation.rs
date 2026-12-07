@@ -67,29 +67,31 @@ pub fn sweep_scratch(
 /// Whether the recorded folder is a real folder of the shape the dispatcher makes,
 /// beside the output, reached without a link.
 fn provably_ours(record: &ScratchRecord) -> bool {
-    let Some(parent) = record.output.parent() else {
+    provably_ours_paths(&record.output, &record.scratch)
+}
+
+pub(crate) fn provably_ours_paths(output: &std::path::Path, scratch: &std::path::Path) -> bool {
+    let Some(parent) = output.parent() else {
         return false;
     };
-    let named = record
-        .scratch
+    let named = scratch
         .file_name()
         .and_then(|name| name.to_str())
         .and_then(|name| name.strip_prefix(".localsr-job-"))
         .is_some_and(|id| Uuid::parse_str(id).is_ok());
-    if !named || record.scratch.parent() != Some(parent) {
+    if !named || scratch.parent() != Some(parent) {
         return false;
     }
     let plain = |path: &std::path::Path| {
         fs::symlink_metadata(path).is_ok_and(|info| info.is_dir() && !info.file_type().is_symlink())
     };
-    if !plain(parent) || !plain(&record.scratch) {
+    if !plain(parent) || !plain(scratch) {
         return false;
     }
-    match (fs::canonicalize(parent), fs::canonicalize(&record.scratch)) {
-        (Ok(parent), Ok(scratch)) => record
-            .scratch
+    match (fs::canonicalize(parent), fs::canonicalize(scratch)) {
+        (Ok(parent), Ok(resolved)) => scratch
             .file_name()
-            .is_some_and(|name| scratch == parent.join(name)),
+            .is_some_and(|name| resolved == parent.join(name)),
         _ => false,
     }
 }

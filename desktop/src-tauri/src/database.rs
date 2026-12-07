@@ -131,6 +131,40 @@ fn kept_part(raw: &str) -> bool {
     }
 }
 
+fn backfill_pre_identity_scratch(connection: &Connection) -> AppResult<()> {
+    let mut statement = connection.prepare(
+        "SELECT id, request_json, scratch_path FROM jobs WHERE scratch_path != ''
+         AND status IN ('queued', 'starting', 'running', 'cancelling', 'interrupted')",
+    )?;
+    let candidates: Vec<(String, String, String)> = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .filter_map(Result::ok)
+        .collect();
+    drop(statement);
+    for (id, request_raw, scratch_raw) in candidates {
+        let Some(output) = serde_json::from_str::<serde_json::Value>(&request_raw)
+            .ok()
+            .and_then(|req| request_output(&req).map(PathBuf::from))
+        else {
+            continue;
+        };
+        let scratch = PathBuf::from(&scratch_raw);
+        if !crate::cancellation::provably_ours_paths(&output, &scratch) {
+            continue;
+        }
+        if let Some(identity_json) = crate::verified_dir::VerifiedDirHandle::open_existing(&scratch)
+            .ok()
+            .and_then(|handle| serde_json::to_string(&handle.identity()).ok())
+        {
+            connection.execute(
+                "UPDATE jobs SET scratch_identity_json=?2 WHERE id=?1",
+                params![id, identity_json],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 impl Database {
     /// Open the queue. A file SQLite cannot use (not a database, corrupt, a table
     /// that does not fit) is moved aside next to itself and a new queue is made, so
@@ -331,6 +365,9 @@ impl Database {
                 "ALTER TABLE jobs ADD COLUMN scratch_identity_json TEXT NOT NULL DEFAULT ''",
                 [],
             )?;
+            if let Err(error) = backfill_pre_identity_scratch(&connection) {
+                eprintln!("LocalSR could not record earlier scratch identities: {error}");
+            }
         }
         let has_output_sha256: bool = connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name='output_sha256')",

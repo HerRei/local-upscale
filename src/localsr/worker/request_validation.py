@@ -341,10 +341,6 @@ def _acceptable(field: Field, value: Any) -> bool:
 def _validate_object(data: Any, spec: ObjectSpec, request: str) -> None:
     if not isinstance(data, dict):
         raise InvalidRequest(f"The {request} has no data object.")
-    if spec.reject_unknown:
-        for key in data:
-            if key not in spec.field_names:
-                raise InvalidRequest(f'The {request} has an unknown field "{key}".')
     for group in spec.any_of_required:
         if not any(name in data for name in group):
             options = " or ".join(f'"{name}"' for name in group)
@@ -376,6 +372,10 @@ def _validate_object(data: Any, spec: ObjectSpec, request: str) -> None:
                     raise InvalidRequest(
                         f'The {request} has an invalid "{field.name}" entry: {error}'
                     ) from None
+    if spec.reject_unknown:
+        for key in data:
+            if key not in spec.field_names:
+                raise InvalidRequest(f'The {request} has an unknown field "{key}".')
 
 
 def validate_fields(data: Any, fields: tuple[Field, ...], request: str) -> None:

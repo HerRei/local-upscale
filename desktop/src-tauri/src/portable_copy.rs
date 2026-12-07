@@ -314,6 +314,28 @@ pub(crate) fn resolved_path(copy: &PortableCopy, stored: &str) -> String {
     full.to_string_lossy().into_owned()
 }
 
+/// Map a path recorded inside an earlier `LocalSR-Data` folder (`<earlier>/LocalSR-Data/...`)
+/// to the same relative entry inside `copy.data` when that entry exists here now.
+pub(crate) fn relocated_in_data(copy: &PortableCopy, path: &str) -> Option<PathBuf> {
+    if path.is_empty() || path.contains('\0') {
+        return None;
+    }
+    let parts: Vec<&str> = path.split(['/', '\\']).collect();
+    let marker_pos = parts.iter().rposition(|part| *part == DATA_FOLDER)?;
+    let tail = &parts[marker_pos + 1..];
+    if tail.is_empty()
+        || tail
+            .iter()
+            .any(|part| part.is_empty() || *part == "." || *part == ".." || part.contains(':'))
+    {
+        return None;
+    }
+    let candidate = tail
+        .iter()
+        .fold(copy.data.clone(), |acc, part| acc.join(part));
+    candidate.exists().then_some(candidate)
+}
+
 /// `path` with `.` left out and `..` taken back, without asking the file system.
 fn lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();

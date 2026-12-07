@@ -12683,3 +12683,353 @@ fn import_and_remove_model_support_step_downloads() {
             .installed
     );
 }
+
+#[test]
+fn queued_and_retried_v064_faces_jobs_are_refused_with_a_plain_explanation() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(dir.path());
+    fs::create_dir_all(&paths.model_root).unwrap();
+    fs::create_dir_all(&paths.default_output).unwrap();
+    let photo = dir.path().join("photo.png");
+    let clip = dir.path().join("clip.mp4");
+    fs::write(&photo, b"\x89PNG\r\n\x1a\n").unwrap();
+    fs::write(&clip, b"\x00\x00\x00\x18ftypmp42").unwrap();
+    let hat_s = paths.model_root.join("HAT-S_SRx4.pth");
+    let face_s = paths.model_root.join("base_95k_interp_a0p1.pth");
+    fs::write(&hat_s, b"stub").unwrap();
+    fs::write(&face_s, b"stub").unwrap();
+
+    let state = AppState::from_paths(paths.clone()).unwrap();
+    *lock(&state.engine).unwrap() = Some(crate::types::EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "localsr-mps".into(),
+        engine_version: "0.7.0-beta".into(),
+        features: vec!["image".into(), "image_faces".into()],
+        model_formats: vec!["pth".into(), "safetensors".into()],
+        video_engines: Vec::new(),
+    });
+    let canonical_photo = fs::canonicalize(&photo)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let canonical_clip = fs::canonicalize(&clip)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    state.grants.grant_media_file(Path::new(&canonical_photo));
+    state.grants.grant_media_file(Path::new(&canonical_clip));
+
+    let photo_req = json!({
+        "type": "job_request",
+        "data": {
+            "job_id": "j-photo-faces",
+            "image_path": canonical_photo,
+            "model_path": hat_s.to_string_lossy(),
+            "output_path": paths.default_output.join("out.png").to_string_lossy(),
+            "output_format": "png",
+            "device": "mps",
+            "tile_size": 256,
+            "halo": 32,
+            "precision": "fp32",
+            "jpeg_quality": 95,
+            "preserve_metadata": true,
+            "safe_memory": false,
+            "neural_engine": true,
+            "output_scale": 4,
+            "face_model_path": face_s.to_string_lossy(),
+            "face_fidelity": 0.7,
+            "stages": [
+                {"kind": "upscale", "role": "primary", "fix": null, "model_id": "hat_s_x4", "model_path": hat_s.to_string_lossy()},
+                {"kind": "face_restore", "model_id": "hat_s_x4_face", "model_path": face_s.to_string_lossy(), "fidelity": 0.7, "execution": "fused-with-upscale"}
+            ],
+            "allow_unverified_checkpoint": false,
+            "approved_checkpoint_sha256": null
+        }
+    });
+    let video_req = json!({
+        "type": "video_job_request",
+        "data": {
+            "job_id": "j-video-faces",
+            "video_path": canonical_clip,
+            "model_path": hat_s.to_string_lossy(),
+            "output_video_path": paths.default_output.join("out.mp4").to_string_lossy(),
+            "container": "mp4",
+            "video_codec": "hevc",
+            "crf": 18,
+            "device": "mps",
+            "tile_size": 256,
+            "halo": 32,
+            "precision": "fp32",
+            "safe_memory": false,
+            "neural_engine": true,
+            "model_kind": "spandrel_image",
+            "output_scale": 4,
+            "face_model_path": face_s.to_string_lossy(),
+            "face_fidelity": 0.7,
+            "stages": [
+                {"kind": "upscale", "role": "primary", "fix": null, "model_id": "hat_s_x4", "model_path": hat_s.to_string_lossy()},
+                {"kind": "face_restore", "model_id": "hat_s_x4_face", "model_path": face_s.to_string_lossy(), "fidelity": 0.7, "execution": "fused-with-upscale"}
+            ],
+            "allow_unverified_checkpoint": false,
+            "approved_checkpoint_sha256": null
+        }
+    });
+
+    assert_eq!(
+        queued_request_refusal(&state, &photo_req.to_string()),
+        Some("Faces changed in 0.7.0. Start this photo again.")
+    );
+    assert_eq!(
+        queued_request_refusal(&state, &video_req.to_string()),
+        Some("Faces changed in 0.7.0. Start this video again.")
+    );
+
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_media("m1", &canonical_photo, "photo.png", "image")
+            .unwrap();
+        db.update_media_probe(
+            &canonical_photo,
+            "image",
+            64,
+            48,
+            1,
+            0.0,
+            0.0,
+            "",
+            "",
+            "",
+            false,
+            "",
+        )
+        .unwrap();
+        db.insert_media("m2", &canonical_clip, "clip.mp4", "video")
+            .unwrap();
+        db.update_media_probe(
+            &canonical_clip,
+            "video",
+            64,
+            48,
+            12,
+            24.0,
+            0.5,
+            "",
+            "",
+            "",
+            false,
+            "",
+        )
+        .unwrap();
+        for (id, media_id, req) in [
+            ("j-photo-faces", "m1", &photo_req),
+            ("j-video-faces", "m2", &video_req),
+        ] {
+            db.insert_job(id, media_id, &req.to_string()).unwrap();
+            db.set_job_status(id, "running").unwrap();
+            db.finish_job(id, "failed", "", "MPS out of memory")
+                .unwrap();
+        }
+    }
+
+    let photo_err = retry_job_on_cpu_checked(&state, "j-photo-faces")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        photo_err.contains("Faces changed in 0.7.0. Start this photo again."),
+        "{photo_err}"
+    );
+    let video_err = retry_job_on_cpu_checked(&state, "j-video-faces")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        video_err.contains("Faces changed in 0.7.0. Start this video again."),
+        "{video_err}"
+    );
+}
+
+#[test]
+fn retired_v064_face_checkpoints_can_be_removed_without_loading() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(dir.path());
+    fs::create_dir_all(&paths.model_root).unwrap();
+    let face_s = paths.model_root.join("base_95k_interp_a0p1.pth");
+    let face_l = paths.model_root.join("hat_l_x4_face_task4.pth");
+    fs::write(&face_s, b"not-a-valid-pickle").unwrap();
+    fs::write(&face_l, b"not-a-valid-pickle").unwrap();
+
+    let state = AppState::from_paths(paths).unwrap();
+    remove_model_checked(&state, "hat_s_x4_face").unwrap();
+    remove_model_checked(&state, "hat_l_x4_face").unwrap();
+    assert!(!face_s.exists() && !face_l.exists());
+    assert!(remove_model_checked(&state, "hat_s_x4_face").is_err());
+}
+
+#[test]
+fn moved_portable_v064_data_folder_keeps_queued_and_retried_catalog_jobs_runnable() {
+    let dir = tempfile::tempdir().unwrap();
+    let old_064_app = dir.path().join("LocalSR-0.6.4");
+    let new_070_app = dir.path().join("LocalSR-0.7.0");
+    let elsewhere = dir.path().join("elsewhere");
+    fs::create_dir_all(&old_064_app).unwrap();
+    fs::create_dir_all(&new_070_app).unwrap();
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::write(elsewhere.join("evil.pth"), b"evil").unwrap();
+
+    let old_data = old_064_app.join("LocalSR-Data");
+    fs::create_dir_all(old_data.join("next")).unwrap();
+    fs::create_dir_all(old_data.join("models/seedvr2_3b")).unwrap();
+    let old_span = old_data.join("models/4xNomosUni_span_multijpg.pth");
+    let old_seedvr = old_data.join("models/seedvr2_3b");
+    fs::write(&old_span, b"span").unwrap();
+    fs::write(old_data.join("next/data-version.json"), "0.6.4-beta").unwrap();
+
+    let photo = dir.path().join("input.png");
+    let retry_photo = dir.path().join("retry.png");
+    let clip = dir.path().join("clip.mp4");
+    let out_dir = dir.path().join("outputs");
+    fs::create_dir_all(&out_dir).unwrap();
+    fs::write(&photo, b"\x89PNG\r\n\x1a\n").unwrap();
+    fs::write(&retry_photo, b"\x89PNG\r\n\x1a\n").unwrap();
+    fs::write(&clip, b"\x00\x00\x00\x18ftypmp42").unwrap();
+    let canonical_photo = fs::canonicalize(&photo)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let canonical_retry_photo = fs::canonicalize(&retry_photo)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let canonical_clip = fs::canonicalize(&clip)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let canonical_out = fs::canonicalize(&out_dir)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+
+    let queued_photo = json!({
+        "type": "job_request",
+        "data": {
+            "job_id": "q-photo",
+            "image_path": canonical_photo,
+            "model_path": old_span.to_string_lossy(),
+            "output_path": Path::new(&canonical_out).join("out.png").to_string_lossy(),
+            "stages": [{"kind": "upscale", "role": "primary", "model_id": "span_photo_x4", "model_path": old_span.to_string_lossy()}]
+        }
+    });
+    let failed_photo = json!({
+        "type": "job_request",
+        "data": {
+            "job_id": "f-photo",
+            "image_path": canonical_retry_photo,
+            "model_path": old_span.to_string_lossy(),
+            "output_path": Path::new(&canonical_out).join("retry_out.png").to_string_lossy(),
+            "stages": [{"kind": "upscale", "role": "primary", "model_id": "span_photo_x4", "model_path": old_span.to_string_lossy()}]
+        }
+    });
+    let queued_video = json!({
+        "type": "video_job_request",
+        "data": {
+            "job_id": "q-video",
+            "video_path": canonical_clip,
+            "model_path": "",
+            "bundle_dir": old_seedvr.to_string_lossy(),
+            "video_model_id": "seedvr2_3b",
+            "model_kind": "seedvr2",
+            "output_video_path": Path::new(&canonical_out).join("out.mp4").to_string_lossy()
+        }
+    });
+    let tampered = json!({
+        "type": "job_request",
+        "data": {
+            "job_id": "q-evil",
+            "image_path": canonical_photo,
+            "model_path": elsewhere.join("evil.pth").to_string_lossy(),
+            "output_path": Path::new(&canonical_out).join("evil.png").to_string_lossy(),
+            "stages": [{"kind": "upscale", "role": "primary", "model_id": "span_photo_x4", "model_path": elsewhere.join("evil.pth").to_string_lossy()}]
+        }
+    });
+    {
+        let (db, _) =
+            crate::database::Database::open_or_set_aside(&old_data.join("next/queue.sqlite3"))
+                .unwrap();
+        db.insert_media("m1", &canonical_photo, "input.png", "image")
+            .unwrap();
+        db.update_media_probe(
+            &canonical_photo,
+            "image",
+            64,
+            48,
+            1,
+            0.0,
+            0.0,
+            "",
+            "",
+            "",
+            false,
+            "",
+        )
+        .unwrap();
+        db.insert_media("m3", &canonical_retry_photo, "retry.png", "image")
+            .unwrap();
+        db.update_media_probe(
+            &canonical_retry_photo,
+            "image",
+            64,
+            48,
+            1,
+            0.0,
+            0.0,
+            "",
+            "",
+            "",
+            false,
+            "",
+        )
+        .unwrap();
+        db.insert_media("m2", &canonical_clip, "clip.mp4", "video")
+            .unwrap();
+        db.insert_job("q-photo", "m1", &queued_photo.to_string())
+            .unwrap();
+        db.insert_job("q-video", "m2", &queued_video.to_string())
+            .unwrap();
+        db.insert_job("f-photo", "m3", &failed_photo.to_string())
+            .unwrap();
+        db.set_job_status("f-photo", "running").unwrap();
+        db.finish_job("f-photo", "failed", "", "MPS out of memory")
+            .unwrap();
+    }
+
+    fs::rename(&old_data, new_070_app.join("LocalSR-Data")).unwrap();
+    let paths_070 = AppPaths::portable_under(&new_070_app);
+    let state_070 = AppState::from_paths(paths_070).unwrap();
+    state_070
+        .grants
+        .grant_output_folder(Path::new(&canonical_out));
+
+    assert_eq!(
+        queued_request_refusal(&state_070, &queued_photo.to_string()),
+        None
+    );
+    assert_eq!(
+        queued_request_refusal(&state_070, &queued_video.to_string()),
+        None
+    );
+    assert_eq!(
+        queued_request_refusal(&state_070, &tampered.to_string()),
+        Some(QUEUED_PATH_NOT_ALLOWED)
+    );
+
+    let mut dispatched = queued_photo.clone();
+    use_current_programs(&state_070, &mut dispatched).unwrap();
+    let expected_span = new_070_app
+        .join("LocalSR-Data/models/4xNomosUni_span_multijpg.pth")
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(dispatched["data"]["model_path"], expected_span);
+    assert_eq!(dispatched["data"]["stages"][0]["model_path"], expected_span);
+
+    retry_job_on_cpu_checked(&state_070, "f-photo").unwrap();
+}
