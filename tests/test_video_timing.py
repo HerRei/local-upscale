@@ -619,7 +619,10 @@ def test_external_ffmpeg_preserves_vfr_timestamps(tmp_path, video_codec):
         800,
         833,
     )
-    source = make_vfr(tmp_path / f"vfr_{video_codec}.mp4", times=vfr_ms)
+    # 128 x 96, not the helper's 48 x 32: Ubuntu 24.04's x265 3.5 corrupts its heap on frames
+    # under 64 px (18 of 20 runs abort there, none from 64 x 64 up), and LocalSR never
+    # exports a video that small.
+    source = make_vfr(tmp_path / f"vfr_{video_codec}.mp4", times=vfr_ms, width=128, height=96)
     source_times = timestamps(source)
     output = tmp_path / f"out_{video_codec}.mp4"
     ffmpeg = load_external_ffmpeg(binary)
