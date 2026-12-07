@@ -76,4 +76,14 @@ describe('model trials', () => {
     expect(trialIncompatibility(two, targeted)).toBe('');
     expect(keptTrialSettings(targeted)).toBe('1800 px, PNG');
   });
+
+  it('refuses models that require license confirmation', () => {
+    const snapshot = demoSnapshot();
+    const models = snapshot.catalog.models.map((model) => ({ ...model, installed: true }));
+    const settings = { ...snapshot.settings, task: 'upscale' as const, output_scale: 4 };
+    const four = models.find((m) => m.native_scale === 4 && !m.purposes.includes('face'))!;
+    expect(trialIncompatibility({ ...four, terms_acceptance_required: true }, settings)).toBe(
+      'Requires license confirmation',
+    );
+  });
 });

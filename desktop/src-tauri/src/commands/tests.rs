@@ -13190,6 +13190,271 @@ fn moved_portable_v064_data_folder_keeps_queued_and_retried_catalog_jobs_runnabl
     retry_job_on_cpu_checked(&state_070, "f-photo").unwrap();
 }
 
+#[test]
+fn live_deleted_model_flips_uninstalled_in_snapshot_and_refuses_start_jobs() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(directory.path());
+    fs::create_dir_all(&paths.model_root).unwrap();
+    let quick = crate::catalog::bundled_catalog()
+        .unwrap()
+        .models
+        .into_iter()
+        .find(|m| m.model_id == "localsr_quick_x4_v1")
+        .unwrap();
+    let quick_path = paths.model_root.join(&quick.filename);
+    fs::File::create(&quick_path)
+        .unwrap()
+        .set_len(quick.size_bytes)
+        .unwrap();
+
+    let state = AppState::from_paths(paths).unwrap();
+    assert!(
+        state
+            .snapshot()
+            .unwrap()
+            .catalog
+            .models
+            .iter()
+            .find(|m| m.model_id == "localsr_quick_x4_v1")
+            .unwrap()
+            .installed
+    );
+
+    // User deletes the model file while LocalSR is running.
+    fs::remove_file(&quick_path).unwrap();
+
+    let snap = state.snapshot().unwrap();
+    assert!(
+        !snap
+            .catalog
+            .models
+            .iter()
+            .find(|m| m.model_id == "localsr_quick_x4_v1")
+            .unwrap()
+            .installed,
+        "snapshot must reconcile deleted model files in model_root"
+    );
+
+    let mut start_in = input("upscale");
+    start_in.model_id = "localsr_quick_x4_v1".into();
+    let err = start_jobs_checked(&state, start_in)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("download and verify"), "{err}");
+}
+
+#[test]
+fn remove_model_refuses_uninstalled_or_queued_edit_and_video_bundles_while_allowing_unneeded_sibling(
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(directory.path());
+    fs::create_dir_all(&paths.model_root).unwrap();
+    let state = AppState::from_paths(paths.clone()).unwrap();
+
+    // 1. Removing an uninstalled edit bundle returns "the model is not installed" (not Ok(())).
+    let err = remove_model_checked(&state, "qwen_edit_2511_q4_k_m")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("not installed"), "{err}");
+
+    // 2. Install both qwen_edit_2511_q4_k_m, qwen_edit_2511_q8_0, and qwen_edit_2511_lightning_4step.
+    let edit_entries = crate::editing::entries_in(&paths.model_root).unwrap();
+    for id in [
+        "qwen_edit_2511_q4_k_m",
+        "qwen_edit_2511_q8_0",
+        "qwen_edit_2511_lightning_4step",
+    ] {
+        let entry = edit_entries.iter().find(|m| m.model_id == id).unwrap();
+        let dir = paths.model_root.join(&entry.family);
+        fs::create_dir_all(&dir).unwrap();
+        for file in &entry.files {
+            fs::File::create(dir.join(&file.filename))
+                .unwrap()
+                .set_len(file.size_bytes)
+                .unwrap();
+        }
+    }
+
+    // Install seedvr2_3b and deepfilternet3 bundles too.
+    let bundled = crate::catalog::bundled_catalog().unwrap();
+    let seedvr = bundled
+        .video_models
+        .iter()
+        .find(|m| m.model_id == "seedvr2_3b")
+        .unwrap();
+    let df3 = bundled
+        .audio_models
+        .iter()
+        .find(|m| m.model_id == "deepfilternet3")
+        .unwrap();
+    for bundle in [seedvr, df3] {
+        let dir = paths.model_root.join(&bundle.family);
+        fs::create_dir_all(&dir).unwrap();
+        for file in &bundle.files {
+            fs::File::create(dir.join(&file.filename))
+                .unwrap()
+                .set_len(file.size_bytes)
+                .unwrap();
+        }
+    }
+    state.refresh_catalog().unwrap();
+
+    let qwen_dir = paths.model_root.join("qwen-image-edit-2511");
+    let lora_path = qwen_dir.join("Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors");
+    let seedvr_dir = paths.model_root.join(&seedvr.family);
+    let df3_dir = paths.model_root.join(&df3.family);
+
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_media("m1", "/in/photo.png", "photo.png", "image")
+            .unwrap();
+        db.insert_media("m2", "/in/clip.mp4", "clip.mp4", "video")
+            .unwrap();
+        let edit_req = serde_json::json!({
+            "type": "edit_job_request",
+            "data": {
+                "job_id": "j-edit",
+                "image_path": "/in/photo.png",
+                "output_path": "/out/photo.png",
+                "model_id": "qwen_edit_2511_q4_k_m",
+                "bundle_dir": qwen_dir.to_string_lossy(),
+                "speed": "lightning",
+                "lightning_lora_path": lora_path.to_string_lossy()
+            }
+        });
+        let video_req = serde_json::json!({
+            "type": "video_job_request",
+            "data": {
+                "job_id": "j-video",
+                "video_path": "/in/clip.mp4",
+                "output_video_path": "/out/clip.mp4",
+                "video_model_id": "seedvr2_3b",
+                "bundle_dir": seedvr_dir.to_string_lossy(),
+                "audio_denoise_bundle_dir": df3_dir.to_string_lossy()
+            }
+        });
+        db.insert_job("j-edit", "m1", &edit_req.to_string())
+            .unwrap();
+        db.insert_job("j-video", "m2", &video_req.to_string())
+            .unwrap();
+    }
+
+    // Queued edit job blocks removing q4_k_m and its lightning add-on:
+    let err_q4 = remove_model_checked(&state, "qwen_edit_2511_q4_k_m")
+        .unwrap_err()
+        .to_string();
+    assert!(err_q4.contains("queued job"), "{err_q4}");
+    let err_lora = remove_model_checked(&state, "qwen_edit_2511_lightning_4step")
+        .unwrap_err()
+        .to_string();
+    assert!(err_lora.contains("queued job"), "{err_lora}");
+
+    // Removing the unneeded sibling q8_0 succeeds and preserves shared text_encoder/vision/vae files!
+    remove_model_checked(&state, "qwen_edit_2511_q8_0").unwrap();
+    let entries_after = crate::editing::entries_in(&paths.model_root).unwrap();
+    assert!(
+        entries_after
+            .iter()
+            .find(|m| m.model_id == "qwen_edit_2511_q4_k_m")
+            .unwrap()
+            .installed
+    );
+    assert!(
+        !entries_after
+            .iter()
+            .find(|m| m.model_id == "qwen_edit_2511_q8_0")
+            .unwrap()
+            .installed
+    );
+
+    // Queued video job blocks removing seedvr2_3b and deepfilternet3:
+    let err_seedvr = remove_model_checked(&state, "seedvr2_3b")
+        .unwrap_err()
+        .to_string();
+    assert!(err_seedvr.contains("queued job"), "{err_seedvr}");
+    let err_df3 = remove_model_checked(&state, "deepfilternet3")
+        .unwrap_err()
+        .to_string();
+    assert!(err_df3.contains("queued job"), "{err_df3}");
+}
+
+#[test]
+fn terms_gated_models_are_refused_in_queued_jobs_and_try_others_without_acceptance() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, ids) = trial_state(directory.path(), 2, upscaler);
+    state.grants.grant_output_folder(directory.path());
+
+    // Mark the second candidate as requiring terms acceptance -> Try others must refuse it.
+    {
+        let mut catalog = lock(&state.catalog).unwrap();
+        let gated = catalog
+            .models
+            .iter_mut()
+            .find(|m| m.model_id == ids[1])
+            .unwrap();
+        gated.terms_acceptance_required = true;
+    }
+    let mut base = input("upscale");
+    base.output_directory = directory.path().to_string_lossy().into_owned();
+    base.model_id = ids[0].clone();
+    let trial_err = admit_model_trials(&state, "media", &ids, &base)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        trial_err.contains("license") || trial_err.contains("terms"),
+        "{trial_err}"
+    );
+    assert!(no_jobs(&state));
+
+    // Stored / queued edit_job_request for FLUX Kommunity without accepted_terms: true is refused.
+    let photo = directory.path().join("photo.png");
+    let canonical_photo = fs::canonicalize(&photo)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let flux_dir = state.paths.model_root.join("flux-3-image-klein");
+    fs::create_dir_all(&flux_dir).unwrap();
+    let edit_unaccepted = serde_json::json!({
+        "type": "edit_job_request",
+        "data": {
+            "job_id": "j-flux-no",
+            "image_path": canonical_photo,
+            "output_path": directory.path().join("out.png").to_string_lossy(),
+            "model_id": "flux3_image_klein_q4_k_m",
+            "bundle_dir": flux_dir.to_string_lossy(),
+            "accepted_terms": false
+        }
+    });
+    let refusal = queued_request_refusal(&state, &edit_unaccepted.to_string());
+    assert!(
+        refusal.is_some_and(|msg| msg.contains("license")),
+        "expected license refusal, got {refusal:?}"
+    );
+
+    let mut edit_accepted = edit_unaccepted.clone();
+    edit_accepted["data"]["accepted_terms"] = serde_json::json!(true);
+    assert_eq!(
+        queued_request_refusal(&state, &edit_accepted.to_string()),
+        None
+    );
+
+    // Stored 0.6.x edit_job_request where accepted_terms was omitted altogether:
+    let legacy_flux_job = serde_json::json!({
+        "type": "edit_job_request",
+        "data": {
+            "job_id": "j-06x",
+            "image_path": canonical_photo,
+            "output_path": directory.path().join("out2.png").to_string_lossy(),
+            "model_id": "flux3_image_klein_q8_0",
+            "bundle_dir": flux_dir.to_string_lossy()
+        }
+    });
+    let legacy_refusal = queued_request_refusal(&state, &legacy_flux_job.to_string());
+    assert!(
+        legacy_refusal.is_some_and(|msg| msg.contains("license")),
+        "expected license refusal on stored 0.6.x job without accepted_terms, got {legacy_refusal:?}"
+    );
+}
 #[cfg(target_os = "macos")]
 #[test]
 fn hfs_nfc_result_on_hfs_plus_volume_is_authorized_and_not_missing() {

@@ -451,6 +451,15 @@
     if (stage.custom !== undefined) return true;
     const targets = stageTargets(stage);
     const target = stagePrimaryTarget(stage);
+    if (
+      settings.task === 'edit' &&
+      stage.kind === 'edit' &&
+      target &&
+      editModel?.terms_acceptance_required &&
+      (!termsAccepted[target.model_id] || stage.installed)
+    ) {
+      return true;
+    }
     if (targets.some((entry) => downloadMap.has(entry.model_id))) return false;
     if (stage.model && licenseReviewModel?.model_id === stage.model.model_id && !stage.installed) {
       return true;
@@ -476,6 +485,7 @@
     void licenseReviewModel,
     void editModel,
     void settings,
+    void termsAccepted,
     plan.filter((stage) => stageNeedsUser(stage)));
 
   const qualityTipPhoto =

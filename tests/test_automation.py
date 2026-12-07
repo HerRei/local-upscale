@@ -558,3 +558,83 @@ def test_cli_colour_model_runs_a_video_as_the_colour_stage(tmp_path, monkeypatch
     assert stage.fix == "colour"
     assert stage.model_path == str(tmp_path / "ddcolor.pth")
     assert stage.halo == 16
+
+
+def test_cli_refuses_terms_gated_model_without_explicit_accept_flag(tmp_path, monkeypatch):
+    import hashlib
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    import numpy as np
+    from PIL import Image
+
+    from localsr import automation
+    from localsr.core.model_catalog import CATALOG_BY_ID
+    from localsr.core.output_writer import OutputWriter
+
+    weights = b"fake-nc-weights"
+    model_dir = tmp_path / "models"
+    model_dir.mkdir()
+    (model_dir / "gated_nc.safetensors").write_bytes(weights)
+    monkeypatch.setenv("LOCALSR_MODEL_DIR", str(model_dir))
+
+    gated = replace(
+        CATALOG_BY_ID["localsr_quick_x4_v1"],
+        model_id="gated_nc_x4",
+        name="Gated Non-Commercial x4",
+        filename="gated_nc.safetensors",
+        size_bytes=len(weights),
+        sha256=hashlib.sha256(weights).hexdigest(),
+        license_name="CC BY-NC-SA 4.0",
+        commercial_use_status="not-allowed",
+    )
+    monkeypatch.setitem(automation.CATALOG_BY_ID, "gated_nc_x4", gated)
+
+    def fake_init(self, reporter, cancel_event=None):
+        self.reporter = reporter
+        self.cancel_event = cancel_event or automation.threading.Event()
+        self.adapter = SimpleNamespace(
+            inspect=lambda _p: SimpleNamespace(scale=4, architecture="SPAN"),
+            release=lambda: None,
+        )
+
+        def fake_process(**_kw):
+            w = OutputWriter((3, 32, 32), dtype=np.uint8, temporary_directory=str(tmp_path))
+            w.mmap[:] = 128
+            w.mmap.flush()
+            return w
+
+        self.engine = SimpleNamespace(process_image=fake_process, release_all=lambda: None)
+
+    monkeypatch.setattr(automation.AutomationRunner, "__init__", fake_init)
+
+    source = tmp_path / "in.png"
+    Image.new("RGB", (8, 8), (10, 20, 30)).save(source)
+    out_dir = tmp_path / "out"
+
+    # Without --accept-model-terms: both process and watch must refuse with exit code 2!
+    rc = automation.run_automation_cli(
+        ["process", str(source), "--output", str(out_dir), "--model", "gated_nc_x4"]
+    )
+    assert rc == 2
+
+    watch_dir = tmp_path / "watch"
+    watch_dir.mkdir()
+    rc_watch = automation.run_automation_cli(
+        ["watch", str(watch_dir), "--output", str(out_dir), "--model", "gated_nc_x4", "--once"]
+    )
+    assert rc_watch == 2
+
+    # With --accept-model-terms: runs and writes the output cleanly.
+    rc_ok = automation.run_automation_cli(
+        [
+            "process",
+            str(source),
+            "--output",
+            str(out_dir),
+            "--model",
+            "gated_nc_x4",
+            "--accept-model-terms",
+        ]
+    )
+    assert rc_ok == 0

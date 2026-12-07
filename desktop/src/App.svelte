@@ -315,6 +315,8 @@
   let downloadAcceptedTerms: Record<string, boolean> = {};
   let rememberedFailureIds: string[] = [];
   const cancelledDownloads = new Set<string>();
+  const inflightDownloads = new Map<string, Promise<void>>();
+  const downloadWaiters = new Map<string, Array<() => void>>();
   let cancellingDownloads = false;
   const downloadRun = new DownloadRun();
   $: benchmarkScores = snapshot.latest_benchmark?.device_history?.length
@@ -711,17 +713,24 @@
       };
       themeForRefresh(snapshot.settings);
       if (choices.checkAtLaunch) {
-        const status = await api.updateStatus();
-        if (status.configured && !status.managed_by_store && status.stage === 'idle') {
-          await api.checkUpdateAtLaunch(status.channel).catch(() => undefined);
-          if (
-            snapshot.engines?.supported &&
-            !snapshot.engines.managed_by_store &&
-            !snapshot.engines.catalog.length
-          ) {
-            await refresh();
+        void (async () => {
+          try {
+            const status = await api.updateStatus();
+            if (status.configured && !status.managed_by_store && status.stage === 'idle') {
+              const next = await api.checkUpdateAtLaunch(status.channel);
+              updateState.set(next);
+              if (
+                snapshot.engines?.supported &&
+                !snapshot.engines.managed_by_store &&
+                !snapshot.engines.catalog.length
+              ) {
+                await refresh();
+              }
+            }
+          } catch {
+            // Offline or feed unavailable; never block setup or surface an error on Done.
           }
-        }
+        })();
       }
     } catch (error) {
       privacyError = String(error);
@@ -1192,6 +1201,9 @@
   $: downloadMap = new Map<string, ModelDownloadStatus>(
     activeDownloads.map((item) => [item.model_id, item]),
   );
+  $: for (const id of downloadWaiters.keys()) {
+    if (!downloadMap.has(id)) settleDownloadWaiters(id);
+  }
   const downloadClock = (_downloads: ModelDownloadStatus[], _second: number) =>
     performance.now() / 1000;
   $: activeDownload = activeDownloads[0]?.model_id ?? '';
@@ -1245,19 +1257,21 @@
   $: benchmarkInstalledPresets = benchmarkPresetModels.filter((entry) => entry.model.installed);
   $: benchmarkMissingPresets = benchmarkPresetModels.filter((entry) => !entry.model.installed);
   $: benchmarkStartBlockReason =
-    snapshot.runtime.worker !== 'ready'
-      ? 'Waiting for the inference engine to become ready.'
-      : snapshot.runtime.active_job_id && !benchmarkRunning
-        ? 'Finish or cancel the current work before benchmarking.'
-        : activeDownload
-          ? 'Wait for the current model download to finish before benchmarking.'
-          : !benchmarkPresetModels.length
-            ? 'The benchmark preset models are unavailable in this catalog.'
-            : !benchmarkInstalledPresets.length
-              ? `Missing preset models: ${benchmarkMissingPresets
-                  .map((entry) => `${entry.model.name} (${entry.label})`)
-                  .join(' and ')}. Download at least one preset model before benchmarking.`
-              : '';
+    snapshot.runtime.worker === 'failed' || snapshot.runtime.worker === 'unavailable'
+      ? snapshot.runtime.status_detail?.trim() || 'The processing engine could not start.'
+      : snapshot.runtime.worker !== 'ready'
+        ? 'Waiting for the inference engine to become ready.'
+        : snapshot.runtime.active_job_id && !benchmarkRunning
+          ? 'Finish or cancel the current work before benchmarking.'
+          : activeDownload
+            ? 'Wait for the current model download to finish before benchmarking.'
+            : !benchmarkPresetModels.length
+              ? 'The benchmark preset models are unavailable in this catalog.'
+              : !benchmarkInstalledPresets.length
+                ? `Missing preset models: ${benchmarkMissingPresets
+                    .map((entry) => `${entry.model.name} (${entry.label})`)
+                    .join(' and ')}. Download at least one preset model before benchmarking.`
+                : '';
   $: customModelNeedsOptIn =
     settings.selected_model_id === '__custom__' &&
     Boolean(settings.custom_model_path) &&
@@ -2145,7 +2159,19 @@
     !preparing &&
     !snapshot.runtime.active_job_id &&
     queueSelection.length > 0 &&
-    !(settings.task === 'edit' && (!editInstructionReady || editBlockReason));
+    downloads.stages.every((stage) =>
+      stageTargets(stage).every(
+        (target) =>
+          !('terms_acceptance_required' in target && target.terms_acceptance_required) ||
+          termsAccepted[target.model_id],
+      ),
+    ) &&
+    !(
+      settings.task === 'edit' &&
+      (!editInstructionReady ||
+        editBlockReason ||
+        (editModel?.terms_acceptance_required && !termsAccepted[editModel.model_id]))
+    );
   $: if (startAfterDownload && startAfterIds.some((id) => downloadErrors[id])) {
     startAfterDownload = '';
     startAfterIds = [];
@@ -2617,11 +2643,13 @@
           ? 'Could not work out the plan. Try again.'
           : $planState.status === 'loading' && $planState.first
             ? 'Working out the plan…'
-            : snapshot.runtime.worker !== 'ready'
-              ? 'The processing engine is not ready yet.'
-              : !settings.task
-                ? 'Choose a task before starting.'
-                : '';
+            : snapshot.runtime.worker === 'failed' || snapshot.runtime.worker === 'unavailable'
+              ? snapshot.runtime.status_detail?.trim() || 'The processing engine could not start.'
+              : snapshot.runtime.worker !== 'ready'
+                ? 'The processing engine is not ready yet.'
+                : !settings.task
+                  ? 'Choose a task before starting.'
+                  : '';
   $: tailBlockReason =
     editBlockReason ||
     videoFormatBlockReason ||
@@ -3105,6 +3133,9 @@
       message.data.partial
     )
       keptJobIds.add(messageJob);
+    const hadActiveDownloads = Boolean(
+      snapshot.runtime.downloads?.length || snapshot.runtime.download_model_id,
+    );
     snapshot = applyWorkerEnvelope(snapshot, message);
     finalizeBatchStatus(message);
     // A pinned pair keeps its zoom, pan and divider while other runs start and finish.
@@ -3164,15 +3195,25 @@
     ) {
       const id = String(message.data.model_id ?? '');
       if (message.type === 'download-queued' || message.type === 'download-started') {
-        rememberedFailureIds = [];
+        if (!hadActiveDownloads) {
+          rememberedFailureIds = [];
+        } else if (id) {
+          rememberedFailureIds = rememberedFailureIds.filter((item) => item !== id);
+        }
+        if (id) {
+          cancelledDownloads.delete(id);
+        }
       } else if (message.type === 'download-completed' && id) {
         downloadRun.completed(id);
+        settleDownloadWaiters(id);
       } else if (message.type === 'download-cancelled' && id) {
+        cancelledDownloads.delete(id);
         if (startAfterDownload && startAfterIds.includes(id)) {
           startAfterDownload = '';
           startAfterIds = [];
         }
         downloadRun.dropped(id);
+        settleDownloadWaiters(id);
       }
       if (id && (message.type === 'download-completed' || message.type === 'download-cancelled')) {
         keptDownloadBytes = withKeptBytes(keptDownloadBytes, id, message.data.downloaded_bytes);
@@ -3190,6 +3231,7 @@
       if (message.type === 'download-completed') scheduleRefresh();
     } else if (message.type === 'download-failed') {
       const id = String(message.data.model_id ?? '');
+      if (id) settleDownloadWaiters(id);
       if (id && !cancelledDownloads.has(id)) {
         downloadRun.dropped(id);
         keptDownloadBytes = withKeptBytes(keptDownloadBytes, id, message.data.downloaded_bytes);
@@ -4018,9 +4060,13 @@
     models: (CatalogModel | CatalogVideoModel | EditModel | undefined)[],
     thenText = startVerb,
   ): Promise<boolean> {
-    const targets = models.filter((model): model is CatalogModel | CatalogVideoModel | EditModel =>
-      Boolean(model && !model.installed && model.automated_download_allowed),
-    );
+    const uniqueTargets = new Map<string, CatalogModel | CatalogVideoModel | EditModel>();
+    for (const model of models) {
+      if (model && !model.installed && model.automated_download_allowed) {
+        uniqueTargets.set(model.model_id, model);
+      }
+    }
+    const targets = [...uniqueTargets.values()];
     if (!targets.length) return true;
     preparing = true;
     preparingCancelled = false;
@@ -4036,24 +4082,53 @@
     try {
       results = await Promise.allSettled(
         targets.map(async (model) => {
+          const existing = inflightDownloads.get(model.model_id);
+          if (existing) {
+            try {
+              await existing;
+              return;
+            } finally {
+              preparingPendingIds = preparingPendingIds.filter((id) => id !== model.model_id);
+            }
+          }
+          if (downloadMap.has(model.model_id)) {
+            try {
+              await waitForExternalDownload(model.model_id);
+              if (downloadErrors[model.model_id]) {
+                throw new Error(downloadErrors[model.model_id]);
+              }
+              return;
+            } finally {
+              preparingPendingIds = preparingPendingIds.filter((id) => id !== model.model_id);
+            }
+          }
           dismissDownloadError(model.model_id);
           cancelledDownloads.delete(model.model_id);
+          let requestPromise: Promise<void> | undefined;
           try {
             const accepted = Boolean(termsAccepted[model.model_id]);
             downloadAcceptedTerms[model.model_id] = accepted;
-            await api.downloadModel(model.model_id, accepted);
+            requestPromise = (async () => {
+              await api.downloadModel(model.model_id, accepted);
+              await refresh();
+              await tick();
+            })();
+            inflightDownloads.set(model.model_id, requestPromise);
+            await requestPromise;
           } catch (error) {
             const message = errorMessageText(error);
+            const modelCancelled = cancelledDownloads.delete(model.model_id);
             const wasCancelled =
-              preparingCancelled ||
-              cancelledDownloads.delete(model.model_id) ||
-              message.includes('download cancelled');
+              preparingCancelled || modelCancelled || message.includes('download cancelled');
             if (!wasCancelled) {
               downloadErrors = { ...downloadErrors, [model.model_id]: message };
               recordDownloadFailure(model.model_id, error);
             }
             throw error;
           } finally {
+            if (requestPromise && inflightDownloads.get(model.model_id) === requestPromise) {
+              inflightDownloads.delete(model.model_id);
+            }
             preparingPendingIds = preparingPendingIds.filter((id) => id !== model.model_id);
           }
         }),
@@ -4076,7 +4151,10 @@
     const remaining = new Set(
       preparingIds.length ? preparingIds : activeDownloads.map((item) => item.model_id),
     );
-    for (const id of remaining) cancelledDownloads.add(id);
+    for (const id of remaining) {
+      inflightDownloads.delete(id);
+      cancelledDownloads.add(id);
+    }
     // The host registers a download a moment after Start asks for it.
     for (let attempt = 0; attempt < 30 && preparing && remaining.size > 0; attempt += 1) {
       await Promise.all(
@@ -5259,11 +5337,28 @@
     }
   }
 
+  function settleDownloadWaiters(modelId: string): void {
+    const waiters = downloadWaiters.get(modelId);
+    if (!waiters) return;
+    downloadWaiters.delete(modelId);
+    for (const wake of waiters) wake();
+  }
+
+  function waitForExternalDownload(modelId: string): Promise<void> {
+    if (!downloadMap.has(modelId)) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const list = downloadWaiters.get(modelId) ?? [];
+      list.push(resolve);
+      downloadWaiters.set(modelId, list);
+    });
+  }
+
   async function cancelDownloadById(modelId: string): Promise<void> {
     if (startAfterDownload && startAfterIds.includes(modelId)) {
       startAfterDownload = '';
       startAfterIds = [];
     }
+    inflightDownloads.delete(modelId);
     cancelledDownloads.add(modelId);
     await attempt('Could not cancel the download', () => api.cancelDownload(modelId));
   }
@@ -5274,7 +5369,10 @@
     startAfterDownload = '';
     startAfterIds = [];
     cancellingDownloads = true;
-    for (const id of ids) cancelledDownloads.add(id);
+    for (const id of ids) {
+      inflightDownloads.delete(id);
+      cancelledDownloads.add(id);
+    }
     await Promise.allSettled(ids.map((id) => api.cancelDownload(id)));
     cancellingDownloads = false;
   }
@@ -5284,8 +5382,17 @@
     accepted?: boolean,
   ): Promise<void> {
     if (!target) return;
+    const existing = inflightDownloads.get(target.model_id);
+    if (existing) {
+      try {
+        await existing;
+      } catch {
+        /* handled by the request that started it */
+      }
+      return;
+    }
     if (downloadMap.has(target.model_id)) {
-      await cancelDownloadById(target.model_id);
+      await waitForExternalDownload(target.model_id);
       return;
     }
     accepted ??= Boolean(termsAccepted[target.model_id]);
@@ -5297,17 +5404,26 @@
       downloadAcceptedTerms[target.model_id] = accepted;
     }
     dismissDownloadError(target.model_id);
-    rememberedFailureIds = [];
+    if (!activeDownload) {
+      rememberedFailureIds = [];
+    }
     cancelledDownloads.delete(target.model_id);
+    let requestPromise: Promise<void> | undefined;
     try {
       if (!target.automated_download_allowed) {
         const sourcePath = await api.chooseCustomModel();
         if (!sourcePath) return;
         await api.importCatalogModel(target.model_id, sourcePath, accepted);
+        await refresh();
       } else {
-        await api.downloadModel(target.model_id, accepted);
+        requestPromise = (async () => {
+          await api.downloadModel(target.model_id, accepted);
+          await refresh();
+          await tick();
+        })();
+        inflightDownloads.set(target.model_id, requestPromise);
+        await requestPromise;
       }
-      await refresh();
     } catch (error) {
       const message = errorMessageText(error);
       const wasCancelled =
@@ -5322,6 +5438,10 @@
         return;
       }
       recordDownloadFailure(target.model_id, error);
+    } finally {
+      if (requestPromise && inflightDownloads.get(target.model_id) === requestPromise) {
+        inflightDownloads.delete(target.model_id);
+      }
     }
   }
 

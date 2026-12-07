@@ -248,6 +248,7 @@ class AutomationRunner:
         video_bit_depth: int = 8,
         image_sequence: bool = False,
         sequence_fps: float | None = None,
+        accepted_terms: bool = False,
     ) -> dict[str, object]:
         source = source.resolve(strict=True)
         if not image_sequence and (
@@ -257,6 +258,11 @@ class AutomationRunner:
         output_directory.mkdir(parents=True, exist_ok=True)
         output_directory = output_directory.resolve(strict=True)
         model, model_path = _trusted_model(model_id)
+        if getattr(model, "terms_acceptance_required", False) and not accepted_terms:
+            raise AutomationError(
+                f"{model.name} requires license acceptance ({getattr(model, 'license_name', 'custom terms')}). "
+                "Review its terms and pass --accept-model-terms to use it."
+            )
         model_info = self.adapter.inspect(model_path)
         native_scale = int(model_info.scale)
         if not 1 <= output_scale <= native_scale:
@@ -505,6 +511,11 @@ def _add_processing_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--no-metadata", action="store_true")
     parser.add_argument("--jpeg-quality", type=int, default=98)
     parser.add_argument("--crf", type=int, default=18)
+    parser.add_argument(
+        "--accept-model-terms",
+        action="store_true",
+        help="Confirm you have reviewed and accepted the selected model's license terms.",
+    )
     parser.add_argument("--json", action="store_true", help="Emit newline-delimited JSON events.")
 
 
@@ -557,6 +568,7 @@ def _processing_kwargs(args: argparse.Namespace, device: str) -> dict[str, objec
         "preserve_metadata": not args.no_metadata,
         "jpeg_quality": args.jpeg_quality,
         "crf": args.crf,
+        "accepted_terms": bool(getattr(args, "accept_model_terms", False)),
     }
 
 
@@ -700,6 +712,16 @@ def run_automation_cli(argv: list[str]) -> int:
 def _validate_automation_args(args: argparse.Namespace) -> None:
     if args.command == "benchmark":
         return
+    selected_model = CATALOG_BY_ID.get(getattr(args, "model", ""))
+    if (
+        selected_model is not None
+        and getattr(selected_model, "terms_acceptance_required", False)
+        and not getattr(args, "accept_model_terms", False)
+    ):
+        raise AutomationError(
+            f"{selected_model.name} requires license acceptance ({selected_model.license_name}). "
+            "Review its terms and pass --accept-model-terms to use it."
+        )
     if args.scale < 1 or args.tile_size < 16 or args.halo < 0:
         raise AutomationError("Scale, tile size, and halo values are out of range.")
     if not 1 <= args.jpeg_quality <= 100 or not 0 <= args.crf <= 51:

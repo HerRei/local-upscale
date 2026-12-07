@@ -897,3 +897,175 @@ def test_no_catalog_text_promises_apple_hardware_unconditionally():
                 unconditional.append(f"{where}.{field}: {sentence}")
 
     assert not unconditional, "\n".join(unconditional)
+
+
+def test_download_model_refuses_unset_revision_placeholder_without_network(tmp_path: Path):
+    film = CATALOG_BY_ID["localsr_film_x4_v1"]
+    requests = []
+
+    def spy_opener(request, timeout: float):
+        requests.append(request.full_url)
+        raise AssertionError("unpublished placeholder URL must not open a network connection")
+
+    with pytest.raises(ModelDownloadError, match="not available for download yet"):
+        download_model(film, tmp_path / film.filename, opener=spy_opener, max_attempts=2)
+
+    assert not requests
+    assert not (tmp_path / film.filename).exists()
+    assert not (tmp_path / f"{film.filename}.part").exists()
+
+
+def test_open_download_refuses_https_to_http_redirect():
+    import urllib.request
+
+    from localsr.core.model_catalog import _HttpsOnlyRedirectHandler
+
+    handler = _HttpsOnlyRedirectHandler()
+    req = urllib.request.Request("https://example.test/models/a.safetensors")
+    with pytest.raises(ModelDownloadError, match="left HTTPS"):
+        handler.redirect_request(
+            req, None, 302, "Found", {}, "http://cdn.example.test/models/a.safetensors"
+        )
+    redirected = handler.redirect_request(
+        req, None, 302, "Found", {}, "https://cdn.example.test/models/a.safetensors"
+    )
+    assert redirected is not None
+    assert redirected.full_url == "https://cdn.example.test/models/a.safetensors"
+
+
+def test_download_model_rejects_invalid_206_content_range_and_removes_partial(tmp_path: Path):
+    content = bytes(range(256))
+    model = _synthetic_test_model(content=content)
+    destination = tmp_path / model.filename
+    partial = tmp_path / f"{model.filename}.part"
+    partial.write_bytes(content[:64])
+
+    class BadRange206(io.BytesIO):
+        status = 206
+        headers = {"Content-Range": "bytes 0-191/256"}
+
+    with pytest.raises(ModelDownloadError, match="invalid resume range"):
+        download_model(
+            model,
+            destination,
+            opener=lambda _req, timeout: BadRange206(content[:192]),
+            max_attempts=2,
+            retry_wait_seconds=0.01,
+        )
+
+    assert not destination.exists()
+    assert not partial.exists()
+
+
+def test_download_model_does_not_retry_http_404_or_disk_full_or_read_only_folder(tmp_path: Path):
+    import errno
+    import os
+    import sys
+    import urllib.error
+
+    model = _synthetic_test_model(content=b"x" * 128)
+
+    # 1. HTTP 404 is permanent: fail on first attempt without sleeping/retrying.
+    calls_404 = 0
+
+    def opener_404(req, timeout: float):
+        nonlocal calls_404
+        calls_404 += 1
+        raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+
+    with pytest.raises(ModelDownloadError, match="HTTP 404"):
+        download_model(
+            model,
+            tmp_path / "m404" / model.filename,
+            opener=opener_404,
+            max_attempts=4,
+            retry_wait_seconds=0.05,
+        )
+    assert calls_404 == 1
+
+    # 2. Mid-stream ENOSPC is immediate: fail on first attempt with plain disk-space message.
+    calls_enospc = 0
+
+    class EnospcStream:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read1(self, _n=-1):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    def opener_enospc(_req, timeout: float):
+        nonlocal calls_enospc
+        calls_enospc += 1
+        return EnospcStream()
+
+    with pytest.raises(ModelDownloadError, match="Not enough disk space"):
+        download_model(
+            model,
+            tmp_path / "enospc" / model.filename,
+            opener=opener_enospc,
+            max_attempts=4,
+            retry_wait_seconds=0.05,
+        )
+    assert calls_enospc == 1
+
+    # 3. Read-only folder raises ModelDownloadError immediately without retrying.
+    if sys.platform != "win32" and os.geteuid() != 0:
+        ro = tmp_path / "readonly"
+        ro.mkdir()
+        os.chmod(ro, 0o555)
+        calls_ro = 0
+
+        def opener_ro(_req, timeout: float):
+            nonlocal calls_ro
+            calls_ro += 1
+            return io.BytesIO(b"x" * 128)
+
+        try:
+            with pytest.raises(ModelDownloadError, match="model folder"):
+                download_model(
+                    model,
+                    ro / "sub" / model.filename,
+                    opener=opener_ro,
+                    max_attempts=4,
+                    retry_wait_seconds=0.05,
+                )
+            assert calls_ro == 0
+            with pytest.raises(ModelDownloadError, match="model folder"):
+                download_model(
+                    model,
+                    ro / model.filename,
+                    opener=opener_ro,
+                    max_attempts=4,
+                    retry_wait_seconds=0.05,
+                )
+            assert calls_ro <= 1
+        finally:
+            os.chmod(ro, 0o755)
+
+
+def test_download_model_waits_between_early_eof_retries(tmp_path: Path):
+    import time
+
+    content = b"0123456789ABCDEF" * 8
+    model = _synthetic_test_model(content=content)
+    calls = 0
+
+    def short_opener(_req, timeout: float):
+        nonlocal calls
+        calls += 1
+        return io.BytesIO(content[:16])
+
+    started = time.monotonic()
+    with pytest.raises(ModelDownloadError, match="Incomplete model download"):
+        download_model(
+            model,
+            tmp_path / model.filename,
+            opener=short_opener,
+            max_attempts=2,
+            retry_wait_seconds=0.15,
+        )
+    assert calls == 2
+    assert time.monotonic() - started >= 0.12

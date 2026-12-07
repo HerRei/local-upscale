@@ -9395,6 +9395,34 @@ describe('first-launch setup screen', () => {
     await mountWith(readySnapshot());
     expect(screen.queryByRole('dialog', { name: 'Welcome to LocalSR' })).toBeNull();
   });
+
+  it('finishes offline without stalling and reports a failed engine instead of saying it is still starting', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.privacy_choice_made = false;
+    snapshot.settings.task = 'upscale';
+    Object.assign(snapshot.runtime, {
+      worker: 'failed',
+      status_title: 'Engine unavailable',
+      status_detail: 'The inference engine could not start.',
+    });
+    api.checkUpdateAtLaunch.mockImplementationOnce(() => new Promise(() => undefined));
+    api.bootstrap.mockResolvedValue(snapshot);
+    api.refreshSnapshot.mockResolvedValue(snapshot);
+
+    const user = userEvent.setup();
+    render(App);
+    const dialog = await screen.findByRole('dialog', { name: 'Welcome to LocalSR' });
+    await user.click(within(dialog).getByRole('button', { name: 'Continue' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Done' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Welcome to LocalSR' })).toBeNull(),
+    );
+
+    await chooseMenuItem('file.start');
+    const blocked = await screen.findByRole('dialog', { name: 'Cannot start yet' });
+    expect(blocked.textContent).not.toContain('not ready yet');
+    expect(blocked.textContent).toMatch(/could not start|unavailable/i);
+  });
 });
 
 describe('report a problem', () => {
@@ -9917,6 +9945,221 @@ describe('Concurrent model downloads in the Model Library', () => {
     await user.click(within(alert).getByRole('button', { name: 'Try HAT-S ×4 again' }));
     await waitFor(() => expect(api.downloadModel).toHaveBeenCalledTimes(2));
     expect(api.downloadModel).toHaveBeenLastCalledWith('hat_s_x4', true);
+  });
+
+  it('keeps an earlier download failure visible in the status bar when a queued download starts next', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    for (const model of snapshot.catalog.models) {
+      if (['span_photo_x4', 'hat_s_x4'].includes(model.model_id)) {
+        model.installed = false;
+        model.terms_acceptance_required = false;
+      }
+    }
+    const pending = new Map<string, { resolve: () => void; reject: (error: Error) => void }>();
+    api.downloadModel.mockImplementation(
+      (id: string) =>
+        new Promise<undefined>((resolve, reject) => {
+          pending.set(id, { resolve: () => resolve(undefined), reject });
+        }),
+    );
+    let hostSnapshot = structuredClone(snapshot);
+    const user = await mountWith(snapshot);
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(hostSnapshot));
+    const emitWorker = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
+    const sendWorker = (message: WorkerEnvelope) => {
+      hostSnapshot = applyWorkerEnvelope(hostSnapshot, message);
+      emitWorker(message);
+    };
+
+    await chooseMenuItem('view.models');
+    const dialog = screen.getByRole('dialog', { name: 'Model library' });
+    await user.click(within(dialog).getByRole('button', { name: /^Upscale photos/ }));
+    await user.click(within(dialog).getByRole('button', { name: /SPAN ×4/ }));
+    await user.click(within(dialog).getByRole('button', { name: /^Download / }));
+    sendWorker({ type: 'download-started', data: { model_id: 'span_photo_x4', total_bytes: 100 } });
+
+    await user.click(within(dialog).getByRole('button', { name: /HAT-S ×4/ }));
+    await user.click(within(dialog).getByRole('button', { name: /^Download / }));
+    sendWorker({ type: 'download-queued', data: { model_id: 'hat_s_x4', total_bytes: 100 } });
+    await user.click(within(dialog).getByRole('button', { name: 'Close model library' }));
+
+    // First download fails, immediately freeing the slot so the queued second download starts.
+    sendWorker({
+      type: 'download-failed',
+      data: {
+        model_id: 'span_photo_x4',
+        error_message: 'SPAN ×4: download checksum mismatch',
+        reason: 'damaged',
+        downloaded_bytes: 0,
+        total_bytes: 100,
+      },
+    });
+    pending.get('span_photo_x4')?.reject(new Error('SPAN ×4: download checksum mismatch'));
+    await Promise.resolve();
+    await Promise.resolve();
+    sendWorker({ type: 'download-started', data: { model_id: 'hat_s_x4', total_bytes: 100 } });
+
+    // Once the second download finishes, the first download's failure must still be shown!
+    hostSnapshot.catalog.models.find((m) => m.model_id === 'hat_s_x4')!.installed = true;
+    sendWorker({ type: 'download-completed', data: { model_id: 'hat_s_x4' } });
+    pending.get('hat_s_x4')?.resolve();
+
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toContain(
+        'Download failed',
+      ),
+    );
+  });
+
+  it('joins an in-flight library download when Suggest asks for the same model instead of cancelling it', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.engine!.features = [...snapshot.engine!.features, 'diagnosis'];
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.suggestions = true;
+    const diag = snapshot.catalog.models.find((m) => m.model_id === 'localsr_diagnosis_v2')!;
+    diag.installed = false;
+    diag.terms_acceptance_required = false;
+    snapshot.runtime.autopilot = {
+      plan_id: 'plan-diag-1',
+      media_id: 'photo',
+      quality: 'best',
+      data_version: 'v',
+      measured: true,
+      check: 'model_missing',
+      findings: [],
+      regions: [],
+      state: 'none',
+      reason: { code: 'model_missing', args: { model_id: 'localsr_diagnosis_v2' } },
+      notes: [],
+      added_cost: 0,
+      download_bytes: diag.size_bytes,
+    };
+
+    let finishDiag!: () => void;
+    api.downloadModel.mockImplementation(
+      () =>
+        new Promise<undefined>((resolve) => {
+          finishDiag = () => resolve(undefined);
+        }),
+    );
+    let hostSnapshot = structuredClone(snapshot);
+    const user = await mountWith(snapshot);
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(hostSnapshot));
+    const emitWorker = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
+    const sendWorker = (message: WorkerEnvelope) => {
+      hostSnapshot = applyWorkerEnvelope(hostSnapshot, message);
+      emitWorker(message);
+    };
+
+    // Start downloading localsr_diagnosis_v2 via Suggest #1, then click Suggest again while active
+    // (equivalent to library + Suggest or two clicks requesting the same model).
+    await user.click(screen.getByRole('button', { name: 'Suggest' }));
+    await waitFor(() =>
+      expect(api.downloadModel).toHaveBeenCalledWith('localsr_diagnosis_v2', false),
+    );
+    sendWorker({
+      type: 'download-started',
+      data: { model_id: 'localsr_diagnosis_v2', total_bytes: diag.size_bytes },
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Suggest' }));
+    expect(api.cancelDownload).not.toHaveBeenCalled();
+    expect(api.downloadModel).toHaveBeenCalledTimes(1);
+
+    // Completing the shared download triggers autopilotCheck cleanly.
+    hostSnapshot.catalog.models.find((m) => m.model_id === 'localsr_diagnosis_v2')!.installed =
+      true;
+    hostSnapshot.runtime.autopilot = {
+      ...hostSnapshot.runtime.autopilot!,
+      check: 'not_checked',
+    };
+    sendWorker({ type: 'download-completed', data: { model_id: 'localsr_diagnosis_v2' } });
+    finishDiag();
+
+    await waitFor(() => expect(api.requestDiagnosis).toHaveBeenCalledWith('photo'));
+  });
+
+  it('does not offer Edit when downloaded until required model terms are accepted', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    Object.assign(snapshot.settings, {
+      task: 'edit',
+      edit_model_id: 'flux3_image_klein_q4_k_m',
+      edit_speed: 'full',
+    });
+    snapshot.engine!.features = [...snapshot.engine!.features, 'image_edit'];
+    snapshot.edit.runtime_path = '/tmp/sd-cli';
+    const flux3 = snapshot.edit.models.find((m) => m.model_id === 'flux3_image_klein_q4_k_m')!;
+    flux3.installed = false;
+    flux3.terms_acceptance_required = true;
+    snapshot.runtime.downloads = [
+      {
+        model_id: 'flux3_image_klein_q4_k_m',
+        status: 'downloading',
+        progress: 25,
+        downloaded_bytes: 1_000_000_000,
+        total_bytes: flux3.total_size_bytes,
+      },
+    ];
+
+    const user = await mountWith(snapshot);
+    const promptBox = screen.getByRole('textbox', { name: /instruction|what to change|prompt/i });
+    await user.type(promptBox, 'Make the sky dramatic');
+
+    // Terms are not accepted yet: Edit when downloaded must NOT be offered!
+    expect(screen.queryByRole('button', { name: 'Edit when downloaded' })).toBeNull();
+
+    // Accept the model license in the Edit panel: now Edit when downloaded becomes available.
+    await user.click(screen.getByRole('checkbox', { name: /reviewed.*license/i }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Edit when downloaded' })).toBeTruthy(),
+    );
+  });
+
+  it('clears cancelledDownloads after cancelling Start preparation so a later download-failed event is shown', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.quality = 'quick';
+    snapshot.settings.selected_model_id = 'localsr_quick_x4_v1';
+    snapshot.catalog.models.find((m) => m.model_id === 'localsr_quick_x4_v1')!.installed = false;
+
+    const pending = new Map<string, { resolve: () => void; reject: (err: Error) => void }>();
+    api.downloadModel.mockImplementation(
+      (id: string) =>
+        new Promise<undefined>((resolve, reject) => {
+          pending.set(id, { resolve: () => resolve(undefined), reject });
+        }),
+    );
+    api.cancelDownload.mockImplementation(async (id: string) => {
+      pending.get(id)?.reject(new Error('download cancelled'));
+      return undefined;
+    });
+    const user = await mountWith(snapshot);
+    const emitWorker = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
+
+    await user.click(screen.getByRole('button', { name: /^Download .*then upscale$/ }));
+    await waitFor(() => expect(api.downloadModel).toHaveBeenCalledTimes(1));
+
+    await user.click(screen.getByRole('button', { name: 'Cancel download' }));
+    await waitFor(() => expect(api.cancelDownload).toHaveBeenCalledWith('localsr_quick_x4_v1'));
+    await screen.findByRole('button', { name: /^Download .*then upscale$/ });
+
+    // A later download of the same model fails: its download-failed worker event must NOT be
+    // swallowed by a stale entry left in cancelledDownloads!
+    emitWorker({
+      type: 'download-failed',
+      data: {
+        model_id: 'localsr_quick_x4_v1',
+        error_message: 'LocalSR Photo S: download checksum mismatch',
+        reason: 'damaged',
+        downloaded_bytes: 0,
+        total_bytes: 2_479_984,
+      },
+    });
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toContain(
+        'Download failed',
+      ),
+    );
   });
 });
 
