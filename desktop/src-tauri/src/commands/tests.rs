@@ -2423,6 +2423,7 @@ fn recipe_stage_validation_accepts_legacy_and_rejects_ambiguous_order() {
         video_low_memory: true,
         video_crf: None,
         stages: Vec::new(),
+        step_stages: Vec::new(),
         quality: String::new(),
         content: String::new(),
         fixes: Vec::new(),
@@ -12590,6 +12591,38 @@ fn save_recipe_checked_validates_target_size_and_clears_it_outside_upscale() {
     restore.target_size = Some(print_size());
     save_recipe_checked(&state, restore).unwrap();
     assert_eq!(lock(&state.recipes).unwrap()[1].target_size, None);
+}
+
+#[test]
+fn save_recipe_checked_persists_step_stages_and_rejects_invalid_ones() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(directory.path());
+    let state = AppState::from_paths(paths.clone()).unwrap();
+
+    let mut value = serde_json::to_value(recipe_named("with-faces")).unwrap();
+    value["step_stages"] = json!([
+        {"step": "faces", "model_id": "codeformer_v0_1_0", "params": {"strength": 0.6}},
+        {"step": "grain", "params": {"strength": 40, "size": 2, "colour": true}},
+        {"step": "repair", "mask_path": "/tmp/should-not-stick.png"}
+    ]);
+    let recipe: crate::types::Recipe = serde_json::from_value(value).unwrap();
+    save_recipe_checked(&state, recipe).unwrap();
+
+    let (_, loaded) = crate::settings::load(&paths);
+    let saved = serde_json::to_value(&loaded[0]).unwrap();
+    assert_eq!(
+        saved["step_stages"],
+        json!([
+            {"step": "faces", "model_id": "codeformer_v0_1_0", "params": {"strength": 0.6}},
+            {"step": "grain", "params": {"strength": 40, "size": 2, "colour": true}},
+            {"step": "repair"}
+        ])
+    );
+
+    let mut bad_value = serde_json::to_value(recipe_named("bad-step")).unwrap();
+    bad_value["step_stages"] = json!([{"step": "not_a_real_step"}]);
+    let bad_recipe: crate::types::Recipe = serde_json::from_value(bad_value).unwrap();
+    assert!(save_recipe_checked(&state, bad_recipe).is_err());
 }
 
 #[test]

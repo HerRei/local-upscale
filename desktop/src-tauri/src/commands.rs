@@ -1963,6 +1963,10 @@ pub(crate) fn save_recipe_checked(state: &AppState, mut recipe: Recipe) -> AppRe
             .map_err(|reason| AppError::Validation(format!("Size: {reason}.")))?;
     }
     validate_recipe_stages(&recipe)?;
+    for stage in &mut recipe.step_stages {
+        stage.mask_path = None;
+    }
+    validate_step_stages(&recipe.step_stages, None)?;
     if !recipe.custom_model_path.trim().is_empty() {
         state
             .grants

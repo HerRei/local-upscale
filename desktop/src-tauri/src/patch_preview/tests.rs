@@ -1879,3 +1879,25 @@ fn hipc_engine_started_resets_running_steps_back_to_waiting() {
         patch.steps
     );
 }
+
+#[test]
+fn truncated_prefix_without_primary_sends_output_scale_one() {
+    let harness = Harness::new();
+    let mut ask_input = input();
+    ask_input.output_scale = 2;
+    ask_input.fix_stages.push(FixStageSelection {
+        fix: "colour".into(),
+        model_id: "ddcolor_modelscope".into(),
+        ..Default::default()
+    });
+    request_checked(&harness.state, harness.ask("a", ask_input)).unwrap();
+    let sent = harness.messages();
+    let request = sent.iter().find(|m| m["type"] == "patch_request").unwrap();
+    let stages = request["data"]["stages"].as_array().unwrap();
+    assert_eq!(stages.len(), 1);
+    assert_eq!(stages[0]["fix"], "noise");
+    assert_eq!(request["data"]["output_scale"], 1);
+    let steps = harness.patch("a").steps;
+    assert_eq!(steps[1].state, "missing");
+    assert_eq!(steps[1].model_id, "ddcolor_modelscope");
+}

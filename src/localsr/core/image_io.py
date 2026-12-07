@@ -991,7 +991,7 @@ class ImageManager:
                     metadata_img.close()
         else:
             if metadata_img is None:  # pragma: no cover - guarded by the exception above
-                raise OSError(f"Could not open image: {path}")
+                raise OSError(f"Could not open {Path(path).name}.")
             is_miniswhite_tiff = (
                 metadata_img.format == "TIFF" and getattr(metadata_img, "tag_v2", {}).get(262) == 0
             )

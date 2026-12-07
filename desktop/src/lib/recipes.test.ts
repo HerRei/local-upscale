@@ -462,3 +462,171 @@ describe('a recipe saved with the old Faces step', () => {
     );
   });
 });
+
+describe('saved recipes preserve ticked step_stages and their options', () => {
+  const snapshot = demoSnapshot();
+
+  const photoBase = (): Recipe => ({
+    id: 'step-photo',
+    name: 'Step photo',
+    task: 'upscale',
+    quality: 'quick',
+    model_id: 'localsr_quick_x4_v1',
+    output_scale: 2,
+    tile_size: 256,
+    halo: 32,
+    precision: 'fp16',
+    safe_memory: false,
+    output_format: 'png',
+    fixes: [],
+    stages: [{ kind: 'upscale', model_id: 'localsr_quick_x4_v1' }],
+  });
+
+  const videoBase = (): Recipe => ({
+    ...photoBase(),
+    id: 'step-video',
+    name: 'Step video',
+    task: 'video',
+    video_task: 'upscale',
+    video_model_id: 'frame_by_frame',
+    stages: [{ kind: 'video', model_id: 'localsr_quick_x4_v1' }],
+  });
+
+  const stepCases: {
+    label: string;
+    task: 'photo' | 'video';
+    stage: NonNullable<UiSettings['step_stages']>[number];
+    changedParams?: Record<string, unknown>;
+    planToken: string;
+  }[] = [
+    {
+      label: 'Faces',
+      task: 'photo',
+      stage: { step: 'faces', model_id: 'codeformer_v0_1_0', params: { strength: 0.6 } },
+      changedParams: { strength: 0.9 },
+      planToken: 'Faces',
+    },
+    {
+      label: 'Low light',
+      task: 'photo',
+      stage: { step: 'lowlight', model_id: 'cidnet_lowlight', params: { lowlight_strength: 0.8 } },
+      changedParams: { lowlight_strength: 0.3 },
+      planToken: 'Low light (80%)',
+    },
+    {
+      label: 'Reflections',
+      task: 'photo',
+      stage: { step: 'dereflect', model_id: 'windowseat_q4' },
+      planToken: 'Reflections',
+    },
+    {
+      label: 'Remove background',
+      task: 'photo',
+      stage: { step: 'remove_background', model_id: 'birefnet_general' },
+      planToken: 'Background',
+    },
+    {
+      label: 'Dust & scratches',
+      task: 'photo',
+      stage: { step: 'repair' },
+      planToken: 'Dust & scratches',
+    },
+    {
+      label: 'Remove objects',
+      task: 'photo',
+      stage: { step: 'remove', params: { remove_method: 'gan' } },
+      changedParams: { remove_method: 'classic' },
+      planToken: 'Remove objects',
+    },
+    {
+      label: 'Text',
+      task: 'photo',
+      stage: { step: 'text', params: { text_strength: 0.8, text_sensitivity: 0.6, text_grow: 4 } },
+      changedParams: { text_strength: 0.5, text_sensitivity: 0.6, text_grow: 4 },
+      planToken: 'Text',
+    },
+    {
+      label: 'Dehalo',
+      task: 'photo',
+      stage: { step: 'dehalo', params: { strength: 0.7 } },
+      changedParams: { strength: 0.4 },
+      planToken: 'Dehalo',
+    },
+    {
+      label: 'Natural sharpen',
+      task: 'photo',
+      stage: { step: 'sharpen', params: { strength: 0.25 } },
+      changedParams: { strength: 1.0 },
+      planToken: 'Natural sharpen',
+    },
+    {
+      label: 'Film grain',
+      task: 'photo',
+      stage: { step: 'grain', params: { strength: 40, size: 2, colour: true } },
+      changedParams: { strength: 15, size: 2, colour: true },
+      planToken: 'Film grain',
+    },
+    {
+      label: 'Deinterlace',
+      task: 'video',
+      stage: { step: 'deinterlace', params: { mode: 'field', parity: 'tff' } },
+      changedParams: { mode: 'frame', parity: 'auto' },
+      planToken: 'Deinterlace',
+    },
+    {
+      label: 'Stabilise',
+      task: 'video',
+      stage: { step: 'stabilise', params: { smoothing: 'strong' } },
+      changedParams: { smoothing: 'light' },
+      planToken: 'Stabilise',
+    },
+    {
+      label: 'Temporal denoise',
+      task: 'video',
+      stage: { step: 'temporal_denoise', params: { strength: 60 } },
+      changedParams: { strength: 30 },
+      planToken: 'Temporal denoise',
+    },
+    {
+      label: 'SDR to HDR',
+      task: 'video',
+      stage: { step: 'sdr_to_hdr', params: { format: 'hlg', strength: 0.8 } },
+      changedParams: { format: 'pq', strength: 0.8 },
+      planToken: 'SDR to HDR',
+    },
+  ];
+
+  for (const entry of stepCases) {
+    it(`preserves ${entry.label} (${entry.stage.step}) through patch, match, plan line, and details`, () => {
+      const base = entry.task === 'video' ? videoBase() : photoBase();
+      const recipe: Recipe = { ...base, step_stages: [entry.stage] } as Recipe;
+      const unticked: UiSettings = {
+        ...snapshot.settings,
+        task: base.task,
+        output_scale: 4,
+        step_stages: [],
+      };
+      const patch = recipeSettingsPatch(recipe, snapshot, unticked);
+      expect(patch.step_stages).toEqual([entry.stage]);
+
+      const applied: UiSettings = { ...unticked, ...patch };
+      expect(recipeMatches(recipe, applied, snapshot.catalog)).toBe(true);
+      expect(recipeMatches(recipe, { ...applied, step_stages: [] }, snapshot.catalog)).toBe(false);
+      if (entry.changedParams) {
+        expect(
+          recipeMatches(
+            recipe,
+            { ...applied, step_stages: [{ ...entry.stage, params: entry.changedParams }] },
+            snapshot.catalog,
+          ),
+        ).toBe(false);
+      }
+
+      const line = recipePlanLine(recipe, snapshot.catalog);
+      expect(line).toContain(entry.planToken);
+
+      const details = recipeDetails(recipe, snapshot, unticked);
+      expect(details.steps.some((step) => step.name.includes(entry.planToken))).toBe(true);
+    });
+  }
+});

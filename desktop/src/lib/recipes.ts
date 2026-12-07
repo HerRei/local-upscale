@@ -6,13 +6,14 @@ import {
   CREATIVITY_PARAM,
   creativityOf,
 } from './photoBundles';
-import { choosePresetModel, fixesOf, photoModelRunsAt1x } from './plan';
+import { activeStepStages, choosePresetModel, fixesOf, photoModelRunsAt1x } from './plan';
 import { isFixStageKind, isVideoOrUpscalePrimaryKind } from './steps';
 import type {
   AppSnapshot,
   Recipe,
   FixKind,
   FixStageSelection,
+  StepStageSelection,
   TargetSizeSetting,
   TaskKind,
   UiSettings,
@@ -66,6 +67,7 @@ export function recipeSettingsPatch(
 ): Partial<UiSettings> {
   if (recipe.task === 'edit') return editRecipePatch(recipe, snapshot);
   const fix_stages = recipeFixStages(recipe, snapshot.catalog);
+  const step_stages = recipeStepStages(recipe);
   const recipeModel = snapshot.catalog.models.find((model) => model.model_id === recipe.model_id);
   const targetRestoring = isRestoreRecipe(recipe, snapshot.catalog);
   const targetTask: TaskKind =
@@ -103,6 +105,7 @@ export function recipeSettingsPatch(
       ? 'frame_by_frame'
       : recipe.video_model_id || 'frame_by_frame',
     fix_stages,
+    step_stages,
     custom_model_path: recipe.custom_model_path ?? '',
     output_scale: targetRestoring
       ? 1
@@ -232,6 +235,52 @@ export function sameTargetSize(
   );
 }
 
+/** Resolve a recipe's added steps in canonical run order, without per-photo masks. */
+export function recipeStepStages(recipe: Recipe): StepStageSelection[] {
+  if (recipe.task !== 'upscale' && recipe.task !== 'denoise' && recipe.task !== 'video') return [];
+  const usingTemporalVideo =
+    recipe.task === 'video' &&
+    Boolean(recipe.video_model_id) &&
+    recipe.video_model_id !== 'frame_by_frame';
+  return activeStepStages(
+    { task: recipe.task, step_stages: recipe.step_stages ?? [] },
+    usingTemporalVideo,
+  ).map(({ selection }) => ({
+    step: selection.step,
+    ...(selection.model_id ? { model_id: selection.model_id } : {}),
+    ...(selection.params && Object.keys(selection.params).length > 0
+      ? { params: structuredClone(selection.params) }
+      : {}),
+  }));
+}
+
+function sameStepParams(
+  left: Record<string, unknown> | undefined,
+  right: Record<string, unknown> | undefined,
+): boolean {
+  const leftKeys = left ? Object.keys(left).sort() : [];
+  const rightKeys = right ? Object.keys(right).sort() : [];
+  return (
+    leftKeys.length === rightKeys.length &&
+    leftKeys.every((key, index) => key === rightKeys[index] && left![key] === right![key])
+  );
+}
+
+function sameStepStages(
+  left: readonly StepStageSelection[],
+  right: readonly StepStageSelection[],
+): boolean {
+  return (
+    left.length === right.length &&
+    left.every(
+      (selection, index) =>
+        selection.step === right[index].step &&
+        (selection.model_id ?? '') === (right[index].model_id ?? '') &&
+        sameStepParams(selection.params, right[index].params),
+    )
+  );
+}
+
 export function sameFixStages(left: FixStageSelection[], right: FixStageSelection[]): boolean {
   return (
     left.length === right.length &&
@@ -297,6 +346,15 @@ export function recipeMatches(
   // A photo bundle's creativity is part of the recipe: a recipe saved at one level loses its
   // tick at another.
   const bundleRecipe = catalog.photo_models?.some((model) => model.model_id === recipe.model_id);
+  const usingTemporalVideo =
+    effectiveTask === 'video' &&
+    !restoring &&
+    Boolean(recipe.video_model_id) &&
+    recipe.video_model_id !== 'frame_by_frame';
+  const currentSteps = activeStepStages(current, usingTemporalVideo).map(
+    ({ selection }) => selection,
+  );
+  const expectedSteps = recipeStepStages(recipe);
   return (
     current.selected_model_id === expectedModelId &&
     (!bundleRecipe ||
@@ -312,6 +370,7 @@ export function recipeMatches(
     (recipe.output_bit_depth === undefined ||
       (current.output_bit_depth ?? 8) === recipe.output_bit_depth) &&
     sameFixStages(current.fix_stages, fixes) &&
+    sameStepStages(currentSteps, expectedSteps) &&
     (current.quality || 'custom') === (recipe.quality || 'custom') &&
     (effectiveTask !== 'video' ||
       ((current.video_interpolation || 'off') === (recipe.video_interpolation || 'off') &&

@@ -368,4 +368,40 @@ describe('a run with realistic noise', () => {
     }
     expect(caught).toBeLessThanOrEqual(75);
   });
+
+  it('re-adopts the engine estimate right away once the countdown has hit its 1 s floor', () => {
+    const countdown = new EtaCountdown();
+    const label = new EtaLabel();
+    // Initial short estimate (4.3 s at t = 3 s) runs out to the 1 s floor by t = 6.5 s.
+    countdown.update(4.3, 3);
+    expect(label.text(countdown.seconds(3))).toBe('5 s');
+    expect(countdown.seconds(6.5)).toBe(1);
+    // Engine now reports 10.9 s left (and 9.2 s one tile later): must not stay stuck at "5 s".
+    countdown.update(10.9, 6.5);
+    expect(countdown.seconds(6.5)).toBeCloseTo(10.9, 5);
+    expect(label.text(countdown.seconds(6.5))).toBe('10 s');
+    countdown.update(9.2, 10.0);
+    expect(countdown.seconds(10.0)).toBeCloseTo(7.4, 1);
+  });
+
+  it('keeps following a continuing slowdown without repeating confirmation waits', () => {
+    const countdown = new EtaCountdown();
+    const label = new EtaLabel();
+    countdown.update(10, 0);
+    countdown.update(12, 4);
+    countdown.update(15, 7);
+    // Confirmed upward move at t = 7; subsequent further rises keep tracking immediately.
+    countdown.update(20, 8.5);
+    countdown.update(24, 10);
+    expect(countdown.seconds(12)).toBeGreaterThanOrEqual(18);
+    expect(label.text(countdown.seconds(12))).toBe('20 s');
+  });
+
+  it('withEta also replaces compact host eta_suffix strings without spaces', () => {
+    expect(withEta('15 of 35 tiles · ETA 20s', '20 s')).toBe('15 of 35 tiles · ETA ≈ 20 s');
+    expect(withEta('Frame 2 of 9 · ETA ≈ 1h 5m', '1 h 5 min')).toBe(
+      'Frame 2 of 9 · ETA ≈ 1 h 5 min',
+    );
+    expect(withEta('Frame 2 of 9 · ETA ≈ 2d 2h', '2 d 2 h')).toBe('Frame 2 of 9 · ETA ≈ 2 d 2 h');
+  });
 });

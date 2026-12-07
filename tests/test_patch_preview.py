@@ -1775,3 +1775,9 @@ def test_clearing_the_patch_cache_and_a_job_release_drop_the_kept_photo(tmp_path
     server.patch_cache = runner.cache
     server._release_lowlight_analyses()
     assert runner.cache.source is None
+
+
+def test_fix_only_prefix_with_upscale_output_scale_runs_without_primary_stage(harness):
+    messages = harness.run([_fix(harness.noise)], output_scale=2)
+    assert _types(messages)[-1] == "patch_completed"
+    assert len(_done(messages)) == 1

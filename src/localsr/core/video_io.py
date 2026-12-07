@@ -413,6 +413,14 @@ class SourceDecodeError(VideoStageError):
     """The system codecs stopped decoding a streamed source part-way through a job."""
 
 
+def no_video_stream_message(path: str | Path, container: av.container.InputContainer) -> str:
+    """Plain sentence when a media container has no video stream, using only its file name."""
+    name = Path(path).name or str(path)
+    if any(stream.type == "audio" for stream in container.streams):
+        return f"{name} has no picture, only sound."
+    return f"{name} has no video."
+
+
 @contextmanager
 def _video_decoder(path: str, *, frame_threads: bool = False, thread_count: int = 0):
     with av.open(
@@ -420,7 +428,7 @@ def _video_decoder(path: str, *, frame_threads: bool = False, thread_count: int 
     ) as container:
         stream = next((s for s in container.streams if s.type == "video"), None)
         if stream is None:
-            raise ValueError(f"No video stream found in {path}")
+            raise ValueError(no_video_stream_message(path, container))
         if not stream_decodable(stream):
             raise UndecodableVideoError(UNDECODABLE_VIDEO_MESSAGE)
         require_pixel_budget(int(stream.width or 0), int(stream.height or 0))
@@ -648,7 +656,7 @@ def _source_timing(
     ) as container:
         stream = next((s for s in container.streams if s.type == "video"), None)
         if stream is None:
-            raise ValueError(f"No video stream found in {path}")
+            raise ValueError(no_video_stream_message(path, container))
         try:
             rate = stream.average_rate or stream.guessed_rate
         except AttributeError:
