@@ -158,6 +158,17 @@
   function toggleExpanded(id: string): void {
     expandedRow = expandedRow === id ? null : id;
   }
+  function closeInlineOnEscape(event: KeyboardEvent): void {
+    if (!inlineExpand || !expandedRow || event.key !== 'Escape') return;
+    const target = event.target;
+    if (!(target instanceof HTMLElement) || !listEl?.contains(target)) return;
+    const trigger = listEl.querySelector<HTMLButtonElement>(
+      `.fix-row[data-step="${expandedRow}"] button.fix-value`,
+    );
+    expandedRow = null;
+    trigger?.focus();
+    event.stopPropagation();
+  }
   $: if (inlineExpand) {
     if (settingsLocked) {
       expandedRow = null;
@@ -346,10 +357,15 @@
   }
 
   let stabiliseOpen = false;
+  $: ownsStabilise =
+    (!onlyIds || onlyIds.includes(STABILISE_STEP)) &&
+    (!excludeIds || !excludeIds.includes(STABILISE_STEP));
   $: if (!stabiliseEntry || preservingHdr || mediaKind !== 'video') stabiliseOpen = false;
-  $: showCropGuide(stabiliseOpen ? smoothingStop(smoothingOf(stabiliseEntry)).crop : null);
+  $: if (ownsStabilise) {
+    showCropGuide(stabiliseOpen ? smoothingStop(smoothingOf(stabiliseEntry)).crop : null);
+  }
   onDestroy(() => {
-    showCropGuide(null);
+    if (ownsStabilise) showCropGuide(null);
     endLowDraft();
   });
   $: preservingHdr = settings.video_hdr_mode === 'preserve';
@@ -599,6 +615,24 @@
         rows.some((row) => row.id === TEMPORAL_STEP),
       );
 
+  function inlineRowTip(row: FixRow): string {
+    const base = row.tip || row.title;
+    if (row.id === AUDIO_STEP && audioWarning) return `${audioWarning}\n\n${base}`;
+    if (row.id === LOWLIGHT_STEP && !lowFits) {
+      return `${base} Not available on ${lowNeed.where}, because it needs ${lowNeed.need}.`;
+    }
+    if (row.id === DEREFLECT_STEP) {
+      return `${base}${
+        reflectionFits
+          ? reflectionDevice?.id === 'mps'
+            ? ' On a 16 GB Mac with Small, each part takes about 2 minutes 40 seconds.'
+            : ' On a 16 GB graphics card, each part takes about 12 seconds.'
+          : ` Not available on ${reflectionNeed.where}, because it needs ${reflectionNeed.need}.`
+      }`;
+    }
+    return base;
+  }
+
   function fixTipFor(
     media: 'image' | 'video',
     strengthOffered: boolean,
@@ -631,6 +665,8 @@
     if (headEl) revealInScroller(headEl, listEl ?? headEl);
   }
 </script>
+
+<svelte:window on:keydown={closeInlineOnEscape} />
 
 {#if !hideHead}
   <div class="panel-head fix-head" bind:this={headEl}>
@@ -727,7 +763,7 @@
           <HelpTip
             label={row.label}
             tone={isAudioWarn ? 'warning' : 'help'}
-            text={isAudioWarn ? `${audioWarning}\n\n${row.tip || row.title}` : row.tip || row.title}
+            text={inlineRowTip(row)}
           />
         {/if}
         {#if row.id === AUDIO_STEP}

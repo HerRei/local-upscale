@@ -157,7 +157,10 @@ export class EtaDisplay {
     if (job !== this.job) {
       this.job = job;
       this.raw = Number.NaN;
+      this.elapsed = 0;
+      this.elapsedAt = now;
       this.countdown.clear();
+      this.labels.clear();
     }
     if (!job) return;
     if (raw !== this.raw) {

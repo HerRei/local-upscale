@@ -283,13 +283,16 @@ class ImageJobProgress:
             self.measured_seconds += seconds_per_unit * self.work_units[index]
 
     def _calibration(self) -> float:
-        """How much slower (above 1) or faster the finished stages of this job ran than the
-        table expected, so load and heat carry over to the stages after them."""
-        if self.expected_seconds <= 0 or self.measured_seconds <= 0:
+        """How much slower (above 1) or faster the finished stages (or, before any stage has
+        finished, the running stage's live measured speed) ran than the table expected, so load
+        and heat carry over to the stages after them."""
+        if self.expected_seconds > 0 and self.measured_seconds > 0:
+            ratio = self.measured_seconds / self.expected_seconds
+        elif self.weighted_speed is not None and self.weighted_speed > 0:
+            ratio = self.weighted_speed
+        else:
             return 1.0
-        return max(
-            MIN_CALIBRATION, min(MAX_CALIBRATION, self.measured_seconds / self.expected_seconds)
-        )
+        return max(MIN_CALIBRATION, min(MAX_CALIBRATION, ratio))
 
     def pieces(self, done: int, total: int, *, seconds_each: float, detail: str) -> None:
         """Progress of a step through pieces it works on one at a time (the windows of Dust &

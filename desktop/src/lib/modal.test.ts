@@ -76,6 +76,22 @@ describe('modal dialog action', () => {
     expect(document.activeElement).toBe(a);
   });
 
+  it('gives a tablist with roving tabindex one tab stop', () => {
+    const { node } = dialog(
+      '<div role="tablist"><button role="tab" tabindex="0">General</button>' +
+        '<button role="tab" tabindex="-1">Appearance</button>' +
+        '<button role="tab" tabindex="-1">Storage</button></div>' +
+        '<button>Inside</button>',
+    );
+    const [general, , , inside] = [...node.querySelectorAll<HTMLElement>('button')];
+    press('Tab');
+    expect(document.activeElement).toBe(general);
+    press('Tab');
+    expect(document.activeElement).toBe(inside);
+    press('Tab', true);
+    expect(document.activeElement).toBe(general);
+  });
+
   it('calls close on Escape, for the newest of several dialogs only', () => {
     const lower = vi.fn();
     const upper = vi.fn();

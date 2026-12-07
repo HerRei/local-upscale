@@ -597,6 +597,7 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
         if let Ok(mut sender) = state.worker.sender.lock() {
             *sender = None;
         }
+        let _ = state.worker.run_job_ids.lock().map(|mut ids| ids.clear());
         let cleanup_error = lock(&state.worker.cancellation)
             .and_then(|mut cancellation| cancellation.finish())
             .err();
@@ -1056,12 +1057,14 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
     if let Err(error) = prepared {
         // The first job's output folder cannot be used (an ejected drive, a folder
         // that is read-only): that job fails on its own and must not hold up the queue.
+        record_run_jobs(state, std::slice::from_ref(&first))?;
         lock(&state.database)?.finish_job(&first, "failed", "", &error.to_string())?;
         return Ok(Dispatch::Failed);
     }
     if let Err(error) = record_scratch_folders(state) {
         // Without the record a crash would leave the folder behind for good.
         lock(&state.worker.cancellation)?.finish()?;
+        record_run_jobs(state, std::slice::from_ref(&first))?;
         lock(&state.database)?.finish_job(&first, "failed", "", &error.to_string())?;
         return Ok(Dispatch::Failed);
     }
@@ -1075,6 +1078,7 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
     let (job_steps, job_step_names) = job_steps_for(&message);
     let offered = offer_stage_pictures(state, &mut message, !job_steps.is_empty())?;
     let step_files_run = offer_step_files(state, &mut message, offered, &first, ids.len())?;
+    let run_ids = ids.clone();
     {
         let can_keep_partial = job_can_keep_partial(state, &message);
         let mut runtime = lock(&state.runtime)?;
@@ -1108,6 +1112,7 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
     crate::patch_preview::job_dispatched(state);
     // A job being sent ends any earlier stop for a full disk.
     state.worker.disk_stop.store(false, Ordering::SeqCst);
+    record_run_jobs(state, &run_ids)?;
     // The other photos of a batch stay queued until the engine starts each one.
     lock(&state.database)?.set_job_status(&first, "starting")?;
     if let Err(error) = send(state, &message) {
@@ -2089,18 +2094,86 @@ fn partial_output(requested: &Path, reported: &Path) -> bool {
     crate::results::partial_output_seconds(requested, reported).is_some()
 }
 
+fn record_run_jobs(state: &AppState, ids: &[String]) -> AppResult<()> {
+    let mut tracked = lock(&state.worker.run_job_ids)?;
+    for id in ids {
+        if !id.is_empty() && !tracked.iter().any(|existing| existing == id) {
+            tracked.push(id.clone());
+        }
+    }
+    Ok(())
+}
+
+/// When a multi-item batch or queue run finishes and any item failed, replace the last
+/// item's completion status with a failure count and the first failure's reason.
+fn finalize_run_status(state: &AppState, message_type: &str) -> AppResult<()> {
+    if engine_busy(&*lock(&state.runtime)?) {
+        return Ok(());
+    }
+    if lock(&state.database)?.queued_job_count()? > 0 {
+        return Ok(());
+    }
+    let run_ids = std::mem::take(&mut *lock(&state.worker.run_job_ids)?);
+    if run_ids.len() <= 1
+        || message_type == "job_cancelled"
+        || state.worker.disk_stop.load(Ordering::SeqCst)
+    {
+        return Ok(());
+    }
+    let failed_errors: Vec<String> = {
+        let jobs = lock(&state.database)?.list_jobs()?;
+        run_ids
+            .iter()
+            .filter_map(|id| jobs.iter().find(|job| job.id == *id))
+            .filter(|job| job.status == "failed")
+            .map(|job| job.error.clone())
+            .collect()
+    };
+    if failed_errors.is_empty() {
+        return Ok(());
+    }
+    let mut runtime = lock(&state.runtime)?;
+    if runtime.worker != "restarting" {
+        runtime.status_title = format!(
+            "{} of {} could not be saved",
+            failed_errors.len(),
+            run_ids.len()
+        );
+        runtime.status_detail = failed_errors
+            .into_iter()
+            .find(|error| !error.trim().is_empty())
+            .unwrap_or_else(|| "One or more items could not be saved.".into());
+    }
+    Ok(())
+}
+
 fn apply_worker_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppResult<()> {
     let id = string(&envelope.data, "job_id");
-    let (member, background, batch_keep) = {
+    let (member, background, batch_keep, batch_ids) = {
         let runtime = lock(&state.runtime)?;
         (
             runtime.active_batch_job_ids.contains(&id),
             is_background_photo(&runtime, &id),
             runtime.can_keep_partial,
+            runtime.active_batch_job_ids.clone(),
         )
     };
+    let terminal_job = matches!(
+        envelope.message_type.as_str(),
+        "job_completed" | "video_job_completed" | "job_failed" | "job_cancelled"
+    );
+    if !batch_ids.is_empty() {
+        record_run_jobs(state, &batch_ids)?;
+    }
+    if !id.is_empty() && (terminal_job || envelope.message_type == "job_started") {
+        record_run_jobs(state, std::slice::from_ref(&id))?;
+    }
     if !member {
-        return apply_job_envelope(state, envelope);
+        apply_job_envelope(state, envelope)?;
+        if terminal_job {
+            finalize_run_status(state, envelope.message_type.as_str())?;
+        }
+        return Ok(());
     }
     // A photo that starts is the one the window shows from then on.
     if background && envelope.message_type != "job_started" {
@@ -2118,6 +2191,7 @@ fn apply_worker_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> Ap
             leave_batch(&mut runtime, &id, failed, batch_keep)
         };
         cleanup_stale_previews(state, stale)?;
+        finalize_run_status(state, envelope.message_type.as_str())?;
     }
     Ok(())
 }

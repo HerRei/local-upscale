@@ -11,9 +11,16 @@ export function resultDetails(
   height = 0,
   hardware: HardwareGroup[] = [],
 ): string[] {
+  const noFacesFound = Boolean(result.notes && /no faces were found/i.test(result.notes));
   const labels = (result.stages ?? [])
-    .map((stage) => stage.model_label)
-    .filter((label) => label && label !== 'Unknown model');
+    .map((stage) => {
+      const label = stage.model_label;
+      if (!label || label === 'Unknown model') return '';
+      if (noFacesFound && (stage.kind === 'faces' || stage.kind === 'face_restore'))
+        return `${label} (no faces found)`;
+      return label;
+    })
+    .filter(Boolean);
   if (!labels.length && result.model_label && result.model_label !== 'Unknown model')
     labels.push(result.model_label);
   const fixNames: Record<string, string> = {
@@ -23,7 +30,13 @@ export function resultDetails(
     colour: 'Colour',
     faces: 'Faces',
   };
-  const fixes = (result.ui?.fixes ?? []).map((fix) => fixNames[fix]).filter(Boolean);
+  const fixes = (result.ui?.fixes ?? [])
+    .map((fix) => {
+      const name = fixNames[fix];
+      if (!name) return '';
+      return noFacesFound && fix === 'faces' ? `${name} (no faces found)` : name;
+    })
+    .filter(Boolean);
   const deviceId =
     result.device === 'mps' && result.neural_engine ? NEURAL_ENGINE_ID : (result.device ?? '');
   // The name the Hardware setting shows; an id the engine no longer lists stays as recorded.
@@ -139,7 +152,7 @@ export interface CompareItem {
   preview_data_url: string;
   preview_width?: number;
   preview_height?: number;
-  region?: { bounds: import('./compareRegions').Region; data_url: string } | null;
+  region?: import('./compareRegions').RegionResult | null;
   width: number;
   height: number;
   status: 'loading' | 'ready' | 'error' | 'missing';

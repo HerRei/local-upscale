@@ -165,6 +165,54 @@ export function interruptedReason(error?: string): string {
   return error;
 }
 
+const RAW_FFMPEG_STDERR =
+  /\[[\w.,/#-]+\s*@\s*0x[0-9a-f]+\]|Conversion failed!|Error (?:while )?(?:opening|initializing) (?:encoder|output stream)/i;
+
+/**
+ * Turns a raw worker/FFmpeg failure into one plain sentence for visible status text and tooltips,
+ * leaving full logs for the log/diagnostics view. Plain human messages pass through untouched.
+ */
+export function plainFailureReason(error?: string): string {
+  const trimmed = (error ?? '').trim();
+  if (!trimmed) return '';
+  const externalFfmpeg = /^External FFmpeg failed during ([^:]+):/i.exec(trimmed);
+  if (externalFfmpeg) {
+    const stage = externalFfmpeg[1].toLowerCase();
+    if (stage.includes('encode')) {
+      return 'FFmpeg could not encode the video; try another codec or format.';
+    }
+    if (stage.includes('decode')) {
+      return 'FFmpeg could not read the source video.';
+    }
+    return 'FFmpeg could not finish exporting the video.';
+  }
+  if (RAW_FFMPEG_STDERR.test(trimmed)) {
+    const beforeBracket = trimmed.split(RAW_FFMPEG_STDERR)[0]?.trim() ?? '';
+    const cleaned = beforeBracket.replace(/[:;\s]+$/, '');
+    if (cleaned && !/^(?:ffmpeg|external ffmpeg)/i.test(cleaned)) {
+      const sentence = cleaned.split(/\r?\n/)[0].trim();
+      if (sentence) return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
+    }
+    return 'Could not export the video with the chosen codec or format.';
+  }
+  if (/Traceback \(most recent call last\):/.test(trimmed)) {
+    const lines = trimmed
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const last = lines.at(-1)?.replace(/^[A-Za-z_][\w.]*Error:\s*/, '') ?? '';
+    return last || 'Could not finish the job.';
+  }
+  if (/[\r\n]/.test(trimmed)) {
+    const first = trimmed
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find(Boolean);
+    return first ?? '';
+  }
+  return trimmed;
+}
+
 /** Calculate each row once, sharing the index of jobs and the current batch's times. */
 export function queueRowStates(
   jobs: JobRecord[],

@@ -64,6 +64,7 @@
   import {
     clipUnderCrop,
     cropStyle,
+    regionHasAlpha,
     previewRegionsFor,
     sameRegion,
     type PreviewRegions,
@@ -84,6 +85,7 @@
     fitSize,
     panBounds,
     pointerCenteredPan,
+    unscroll,
     zoomLimits,
   } from './lib/viewport';
   import type {
@@ -508,7 +510,7 @@
       ? {
           bounds: currentOriginalRegion.bounds,
           image: { width: selectedMedia.width, height: selectedMedia.height },
-          dataUrl: currentOriginalRegion.data_url,
+          alpha: regionHasAlpha(currentOriginalRegion),
         }
       : null,
   );
@@ -2578,6 +2580,7 @@
     class:moving={paintsHere && spaceHeld}
     role="application"
     aria-label="Media comparison canvas"
+    on:scroll={unscroll}
     on:wheel={onWheel}
     on:pointerenter={() => (pointerOverCanvas = true)}
     on:pointerleave={() => {

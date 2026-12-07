@@ -586,8 +586,11 @@ def _frame_rgb(
     width = square_pixel_width(stream, frame.width)
     require_pixel_budget(frame.width, frame.height)
     require_pixel_budget(width, frame.height)
-    if width != frame.width:
-        frame = frame.reformat(width=width, height=frame.height, interpolation="BICUBIC")
+    scale = (
+        {"width": width, "height": frame.height, "interpolation": "BICUBIC"}
+        if width != frame.width
+        else {}
+    )
     primaries, transfer, matrix, color_range = _effective_color_tags(stream, frame, stream_tags)
     if transfer in (16, 18) and hdr_mode in {"tone_map", "preserve"}:
         # Swscale expands the source's YUV matrix/range without dropping the
@@ -602,6 +605,7 @@ def _frame_rgb(
             dst_colorspace="BT2020",
             src_color_range=color_range or frame.color_range,
             dst_color_range=2,
+            **scale,
         )
         if hdr_mode == "tone_map":
             rgb = tone_map_to_sdr(rgb, transfer, primaries, float_output=high_depth)
@@ -615,9 +619,10 @@ def _frame_rgb(
                 src_colorspace=matrix,
                 src_color_range=color.range,
                 dst_color_range=2,
+                **scale,
             )
         else:
-            rgb = frame.to_ndarray(format="gbrpf32le" if high_depth else "rgb24")
+            rgb = frame.to_ndarray(format="gbrpf32le" if high_depth else "rgb24", **scale)
     rgb = np.rot90(rgb, turns)
     if flipped:
         rgb = np.fliplr(rgb)

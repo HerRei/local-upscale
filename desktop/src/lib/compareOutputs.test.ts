@@ -101,6 +101,21 @@ it('formats recorded details in order and leaves absent older fields out', () =>
     } as ResultSummary),
     // The Unfinished mark heads the slot's details; it is not one of the facts.
   ).toEqual(['Model: Frame by frame']);
+  expect(
+    resultDetails({
+      stages: [
+        { kind: 'upscale', model_id: 'localsr_quick_x4_v1', model_label: 'LocalSR Photo S' },
+        { kind: 'faces', model_id: 'localsr_faces_x1', model_label: 'LocalSR Faces' },
+      ],
+      ui: { quality: 'quick', content: 'photo', recipe_name: '', fixes: ['faces'] },
+      notes: 'No faces were found.',
+      scale: 4,
+    } as ResultSummary),
+  ).toEqual([
+    'Models: LocalSR Photo S → LocalSR Faces (no faces found)',
+    'Fixes: Faces (no faces found)',
+    'Scale: 4×',
+  ]);
 });
 
 describe('the lines of the details strip', () => {

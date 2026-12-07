@@ -27,7 +27,7 @@ describe('SectionBar', () => {
     expect(screen.getByRole('group', { name: 'Preview section' })).toBeTruthy();
     expect(screen.getByText('Section 0:12.4 – 0:17.4 · 5.0 s')).toBeTruthy();
     expect(document.getElementById('help-preview-section')?.textContent).toMatch(
-      /^Runs everything the panel is set to on a short part of the video/,
+      /^Runs your current settings on a short video clip/,
     );
     const close = screen.getByRole('button', { name: 'Close preview' });
     expect(close.getAttribute('title')).toBe('Close (Esc)');

@@ -12233,6 +12233,7 @@ mod step_areas {
                     target_height: 20,
                 },
                 data_url: crop_url,
+                has_alpha: false,
             });
 
         clear_preview_regions_checked(&state).unwrap();
@@ -12704,6 +12705,55 @@ fn target_size_width_and_height_check_both_axes_against_format_limits_in_host() 
 }
 
 #[test]
+fn native_scale_refuses_webp_above_16383_px_before_queuing() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, ids) = trial_state(directory.path(), 1, upscaler);
+    {
+        let db = lock(&state.database).unwrap();
+        let media = db.get_media("media").unwrap().unwrap();
+        db.update_media_probe(
+            &media.path,
+            "image",
+            6000,
+            4000,
+            1,
+            0.0,
+            0.0,
+            "preview",
+            "",
+            "",
+            true,
+            "",
+        )
+        .unwrap();
+    }
+    *lock(&state.engine).unwrap() = Some(crate::types::EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "localsr.pytorch-spandrel".into(),
+        engine_version: "0.7.0".into(),
+        features: vec!["image".into()],
+        model_formats: vec![".safetensors".into(), ".pth".into()],
+        video_engines: Vec::new(),
+    });
+    state.grants.grant_output_folder(directory.path());
+
+    let mut webp_job = input("upscale");
+    webp_job.model_id = ids[0].clone();
+    webp_job.output_directory = directory.path().to_string_lossy().into_owned();
+    webp_job.output_format = "webp".into();
+    webp_job.output_scale = 4;
+    webp_job.target_size = None;
+    let err = start_jobs_checked(&state, webp_job).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("WebP") && msg.contains("16383") && msg.contains("24000"),
+        "{msg}"
+    );
+    assert!(no_jobs(&state));
+}
+
+#[test]
 fn import_and_remove_model_support_step_downloads() {
     let directory = tempfile::tempdir().unwrap();
     let state = AppState::from_paths(AppPaths::under(directory.path())).unwrap();
@@ -13094,8 +13144,11 @@ fn moved_portable_v064_data_folder_keeps_queued_and_retried_catalog_jobs_runnabl
 
     let mut dispatched = queued_photo.clone();
     use_current_programs(&state_070, &mut dispatched).unwrap();
+    // One component at a time: on Windows a "/" inside join stays as written.
     let expected_span = new_070_app
-        .join("LocalSR-Data/models/4xNomosUni_span_multijpg.pth")
+        .join("LocalSR-Data")
+        .join("models")
+        .join("4xNomosUni_span_multijpg.pth")
         .to_string_lossy()
         .into_owned();
     assert_eq!(dispatched["data"]["model_path"], expected_span);

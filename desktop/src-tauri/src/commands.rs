@@ -2444,6 +2444,22 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
                 target
                     .validate_for_photo(&photo_input.output_format, item.width, item.height)
                     .map_err(|reason| AppError::Validation(format!("Size: {reason}.")))?;
+            } else if matches!(photo_input.task.as_str(), "upscale" | "denoise")
+                && item.width > 0
+                && item.height > 0
+            {
+                let scale = if photo_input.task == "denoise" {
+                    1
+                } else {
+                    photo_input.output_scale.max(1)
+                };
+                crate::target_size::validate_scale_for_photo(
+                    &photo_input.output_format,
+                    scale,
+                    item.width,
+                    item.height,
+                )
+                .map_err(|reason| AppError::Validation(format!("Size: {reason}.")))?;
             }
             painted_inputs.push((item, photo_input));
         }
@@ -3660,6 +3676,22 @@ fn trial_candidates(
         target
             .validate_for_photo(&photo.output_format, media.width, media.height)
             .map_err(|reason| AppError::Validation(format!("Size: {reason}.")))?;
+    } else if matches!(photo.task.as_str(), "upscale" | "denoise")
+        && media.width > 0
+        && media.height > 0
+    {
+        let scale = if photo.task == "denoise" {
+            1
+        } else {
+            photo.output_scale.max(1)
+        };
+        crate::target_size::validate_scale_for_photo(
+            &photo.output_format,
+            scale,
+            media.width,
+            media.height,
+        )
+        .map_err(|reason| AppError::Validation(format!("Size: {reason}.")))?;
     }
     let step_models = {
         let features = engine_features(state)?;
