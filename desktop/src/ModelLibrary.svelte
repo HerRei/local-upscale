@@ -2513,54 +2513,57 @@
             {/if}
             {@render integrityAndRights(commercialUseLabel(selectedVideo))}
           </dl>
-          <div class="actions">
-            {#if !selectedVideo.installed}
-              {@const dl = downloadMap.get(selectedVideo.model_id)}
-              {@const dlError = downloadErrors[selectedVideo.model_id]}
-              {#if dlError}<p class="download-error" role="alert">{dlError}</p>{/if}
-              <button
-                class="button primary"
-                type="button"
-                disabled={busy || Boolean(dl)}
-                on:click={() => void download(selectedVideo)}
-                >{downloadButtonLabel(dl, selectedVideo.total_size_bytes)}</button
-              >
-            {:else}
+          <div class="actions pin-main">
+            {#if selectedVideo.installed}
               <div class="installed-badge">✓ Installed · integrity checked before use</div>
             {/if}
-            {#if selectedIsBundle}
-              {#if context.slot === 'primary' && (context.task === 'upscale' || context.task === 'denoise') && jobBundles.some((item) => item.model_id === selectedVideo?.model_id)}
+            <div class="pinned">
+              {#if !selectedVideo.installed}
+                {@const dl = downloadMap.get(selectedVideo.model_id)}
+                {@const dlError = downloadErrors[selectedVideo.model_id]}
+                {#if dlError}<p class="download-error" role="alert">{dlError}</p>{/if}
                 <button
-                  class="button"
+                  class="button primary"
                   type="button"
-                  disabled={busy || Boolean(photoUnavailable[selectedVideo.model_id])}
-                  on:click={() => usePhotoForJob(selectedVideo)}>Use for this job</button
+                  disabled={busy || Boolean(dl)}
+                  on:click={() => void download(selectedVideo)}
+                  >{downloadButtonLabel(dl, selectedVideo.total_size_bytes)}</button
                 >
-                {#if tryOnPhoto && tryOnFix === 'upscale'}
-                  {@const bundleTryTitle = !tryOnPhotoOpen
-                    ? 'Open a photo first.'
-                    : !selectedVideo.installed
-                      ? 'Download the model first.'
-                      : undefined}
+              {/if}
+              {#if selectedIsBundle}
+                {#if context.slot === 'primary' && (context.task === 'upscale' || context.task === 'denoise') && jobBundles.some((item) => item.model_id === selectedVideo?.model_id)}
                   <button
                     class="button"
                     type="button"
-                    disabled={busy ||
-                      Boolean(bundleTryTitle) ||
-                      Boolean(photoUnavailable[selectedVideo.model_id])}
-                    title={bundleTryTitle}
-                    on:click={() => tryOnPhoto?.(selectedVideo, tryOnFix)}>{tryOnLabel}</button
+                    disabled={busy || Boolean(photoUnavailable[selectedVideo.model_id])}
+                    on:click={() => usePhotoForJob(selectedVideo)}>Use for this job</button
                   >
+                  {#if tryOnPhoto && tryOnFix === 'upscale'}
+                    {@const bundleTryTitle = !tryOnPhotoOpen
+                      ? 'Open a photo first.'
+                      : !selectedVideo.installed
+                        ? 'Download the model first.'
+                        : undefined}
+                    <button
+                      class="button"
+                      type="button"
+                      disabled={busy ||
+                        Boolean(bundleTryTitle) ||
+                        Boolean(photoUnavailable[selectedVideo.model_id])}
+                      title={bundleTryTitle}
+                      on:click={() => tryOnPhoto?.(selectedVideo, tryOnFix)}>{tryOnLabel}</button
+                    >
+                  {/if}
                 {/if}
+              {:else if context.slot === 'primary' && context.task === 'video' && !restoring}
+                <button
+                  class="button"
+                  type="button"
+                  disabled={busy || Boolean(videoUnavailable[selectedVideo.model_id])}
+                  on:click={() => useVideoForJob(selectedVideo)}>Use for this job</button
+                >
               {/if}
-            {:else if context.slot === 'primary' && context.task === 'video' && !restoring}
-              <button
-                class="button"
-                type="button"
-                disabled={busy || Boolean(videoUnavailable[selectedVideo.model_id])}
-                on:click={() => useVideoForJob(selectedVideo)}>Use for this job</button
-              >
-            {/if}
+            </div>
             {#if selectedVideo.installed}
               {@render removeAction(
                 selectedVideo,
@@ -2622,18 +2625,20 @@
             {/if}
             {@render integrityAndRights(commercialUseLabel(selectedInterpolation))}
           </dl>
-          <div class="actions">
+          <div class="actions pin-main">
             {#if !selectedInterpolation.installed}
               {@const dl = downloadMap.get(selectedInterpolation.model_id)}
               {@const dlError = downloadErrors[selectedInterpolation.model_id]}
-              {#if dlError}<p class="download-error" role="alert">{dlError}</p>{/if}
-              <button
-                class="button primary"
-                type="button"
-                disabled={busy || Boolean(dl)}
-                on:click={() => void download(selectedInterpolation)}
-                >{downloadButtonLabel(dl, selectedInterpolation.total_size_bytes)}</button
-              >
+              <div class="pinned">
+                {#if dlError}<p class="download-error" role="alert">{dlError}</p>{/if}
+                <button
+                  class="button primary"
+                  type="button"
+                  disabled={busy || Boolean(dl)}
+                  on:click={() => void download(selectedInterpolation)}
+                  >{downloadButtonLabel(dl, selectedInterpolation.total_size_bytes)}</button
+                >
+              </div>
             {:else}
               <div class="installed-badge">✓ Installed · integrity checked before use</div>
               {@render removeAction(selectedInterpolation, '')}
@@ -2681,18 +2686,20 @@
             {/if}
             {@render integrityAndRights(commercialUseLabel(selectedAudio))}
           </dl>
-          <div class="actions">
+          <div class="actions pin-main">
             {#if !selectedAudio.installed}
               {@const dl = downloadMap.get(selectedAudio.model_id)}
               {@const dlError = downloadErrors[selectedAudio.model_id]}
-              {#if dlError}<p class="download-error" role="alert">{dlError}</p>{/if}
-              <button
-                class="button primary"
-                type="button"
-                disabled={busy || Boolean(dl)}
-                on:click={() => void download(selectedAudio)}
-                >{downloadButtonLabel(dl, selectedAudio.total_size_bytes)}</button
-              >
+              <div class="pinned">
+                {#if dlError}<p class="download-error" role="alert">{dlError}</p>{/if}
+                <button
+                  class="button primary"
+                  type="button"
+                  disabled={busy || Boolean(dl)}
+                  on:click={() => void download(selectedAudio)}
+                  >{downloadButtonLabel(dl, selectedAudio.total_size_bytes)}</button
+                >
+              </div>
             {:else}
               <div class="installed-badge">✓ Installed · integrity checked before use</div>
               {@render removeAction(selectedAudio, '')}
@@ -2917,7 +2924,7 @@
               TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.
             </p>
           {/if}
-          <div class="actions">
+          <div class="actions pin-main">
             {#if isCustomEdit}
               {#if selectedEdit.installed}
                 <div class="installed-badge">✓ Ready · files stay in place</div>
@@ -2926,50 +2933,55 @@
                   One or more files are missing. Choose them again.
                 </p>
               {/if}
-              {#if context.slot === 'edit' || context.task === 'edit'}
-                <button
-                  class="button primary"
-                  type="button"
-                  disabled={busy || !selectedEdit.installed || fit === 'too_heavy'}
-                  on:click={() => useEditModel(selectedEdit)}>Use for this job</button
-                >
-              {/if}
-              <button class="button" type="button" disabled={busy} on:click={openCustomEdit}
-                >Choose files…</button
-              >
-            {:else}
-              {#if !selectedEdit.installed}
-                {@const dl = downloadMap.get(selectedEdit.model_id)}
-                {@const dlError = downloadErrors[selectedEdit.model_id]}
-                {#if selectedEdit.terms_acceptance_required}
-                  <label class="terms"
-                    ><input type="checkbox" bind:checked={termsAccepted} /> I reviewed the {selectedEdit.license_name}
-                    {selectedEdit.family === 'flux-3-image-klein'
-                      ? 'and Acceptable Use Policy'
-                      : 'terms'} and accept them.</label
+              <div class="pinned">
+                {#if context.slot === 'edit' || context.task === 'edit'}
+                  <button
+                    class="button primary"
+                    type="button"
+                    disabled={busy || !selectedEdit.installed || fit === 'too_heavy'}
+                    on:click={() => useEditModel(selectedEdit)}>Use for this job</button
                   >
                 {/if}
-                {#if dlError}<p class="download-error" role="alert">{dlError}</p>{/if}
-                <button
-                  class="button primary"
-                  type="button"
-                  disabled={busy ||
-                    Boolean(dl) ||
-                    (selectedEdit.terms_acceptance_required && !termsAccepted)}
-                  on:click={() => void download(selectedEdit, termsAccepted)}
-                  >{downloadButtonLabel(dl, selectedEdit.total_size_bytes)}</button
+                <button class="button" type="button" disabled={busy} on:click={openCustomEdit}
+                  >Choose files…</button
                 >
-              {:else}
+              </div>
+            {:else}
+              {#if selectedEdit.installed}
                 <div class="installed-badge">✓ Installed · integrity checked before use</div>
               {/if}
-              {#if !isAddon && !isReflection && (context.slot === 'edit' || context.task === 'edit')}
-                <button
-                  class="button"
-                  type="button"
-                  disabled={busy || fit === 'too_heavy'}
-                  on:click={() => useEditModel(selectedEdit)}>Use for this job</button
-                >
-              {/if}
+              <div class="pinned">
+                {#if !selectedEdit.installed}
+                  {@const dl = downloadMap.get(selectedEdit.model_id)}
+                  {@const dlError = downloadErrors[selectedEdit.model_id]}
+                  {#if selectedEdit.terms_acceptance_required}
+                    <label class="terms"
+                      ><input type="checkbox" bind:checked={termsAccepted} /> I reviewed the {selectedEdit.license_name}
+                      {selectedEdit.family === 'flux-3-image-klein'
+                        ? 'and Acceptable Use Policy'
+                        : 'terms'} and accept them.</label
+                    >
+                  {/if}
+                  {#if dlError}<p class="download-error" role="alert">{dlError}</p>{/if}
+                  <button
+                    class="button primary"
+                    type="button"
+                    disabled={busy ||
+                      Boolean(dl) ||
+                      (selectedEdit.terms_acceptance_required && !termsAccepted)}
+                    on:click={() => void download(selectedEdit, termsAccepted)}
+                    >{downloadButtonLabel(dl, selectedEdit.total_size_bytes)}</button
+                  >
+                {/if}
+                {#if !isAddon && !isReflection && (context.slot === 'edit' || context.task === 'edit')}
+                  <button
+                    class="button"
+                    type="button"
+                    disabled={busy || fit === 'too_heavy'}
+                    on:click={() => useEditModel(selectedEdit)}>Use for this job</button
+                  >
+                {/if}
+              </div>
               {#if selectedEdit.installed}
                 {@const editWarning =
                   isAddon && quickApplies && chosenAddon?.model_id === selectedEdit.model_id
@@ -3094,55 +3106,84 @@
             </div>
             {@render integrityAndRights(commercialUseLabel(selected))}
           </dl>
-          <div class="actions">
-            {#if !selected.installed && selected.automated_download_allowed}
-              {@const dl = downloadMap.get(selected.model_id)}
-              {@const dlError = downloadErrors[selected.model_id]}
-              {#if selected.terms_acceptance_required}
-                <label class="terms"
-                  ><input type="checkbox" bind:checked={termsAccepted} /> I reviewed the model license
-                  and restrictions.</label
-                >
-              {/if}
-              {#if dlError}<p class="download-error" role="alert">{dlError}</p>{/if}
-              <button
-                class="button primary"
-                type="button"
-                disabled={busy ||
-                  Boolean(dl) ||
-                  (selected.terms_acceptance_required && !termsAccepted)}
-                on:click={() => void download(selected, termsAccepted)}
-                >{downloadButtonLabel(dl, selected.size_bytes)}</button
-              >
-            {:else if !selected.installed}
-              <label class="terms"
-                ><input type="checkbox" bind:checked={termsAccepted} /> I understand that the checkpoint
-                rights are unresolved and will provide a copy I am permitted to use.</label
-              >
-              <button
-                class="button"
-                type="button"
-                disabled={busy || !termsAccepted}
-                on:click={() => void importFile(selected, termsAccepted)}
-                >Choose externally downloaded checkpoint…</button
-              >
-            {:else}
+          <div class="actions pin-main">
+            {#if selected.installed}
               <div class="installed-badge">✓ Installed · integrity checked before use</div>
             {/if}
-            {#if fixing}
-              {@const problem = fixing}
-              <div class="pair">
-                {#if canUseForJob(selected) && rightsAllowPreset(selected)}
+            <div class="pinned">
+              {#if !selected.installed && selected.automated_download_allowed}
+                {@const dl = downloadMap.get(selected.model_id)}
+                {@const dlError = downloadErrors[selected.model_id]}
+                {#if selected.terms_acceptance_required}
+                  <label class="terms"
+                    ><input type="checkbox" bind:checked={termsAccepted} /> I reviewed the model license
+                    and restrictions.</label
+                  >
+                {/if}
+                {#if dlError}<p class="download-error" role="alert">{dlError}</p>{/if}
+                <button
+                  class="button primary"
+                  type="button"
+                  disabled={busy ||
+                    Boolean(dl) ||
+                    (selected.terms_acceptance_required && !termsAccepted)}
+                  on:click={() => void download(selected, termsAccepted)}
+                  >{downloadButtonLabel(dl, selected.size_bytes)}</button
+                >
+              {:else if !selected.installed}
+                <label class="terms"
+                  ><input type="checkbox" bind:checked={termsAccepted} /> I understand that the checkpoint
+                  rights are unresolved and will provide a copy I am permitted to use.</label
+                >
+                <button
+                  class="button"
+                  type="button"
+                  disabled={busy || !termsAccepted}
+                  on:click={() => void importFile(selected, termsAccepted)}
+                  >Choose externally downloaded checkpoint…</button
+                >
+              {/if}
+              {#if fixing}
+                {@const problem = fixing}
+                <div class="pair">
+                  {#if canUseForJob(selected) && rightsAllowPreset(selected)}
+                    <button
+                      class="button"
+                      type="button"
+                      disabled={busy}
+                      on:click={() => rememberFix(selected, problem)}
+                      >Use for {FIX_LABELS[problem]}{context.quality === 'quick'
+                        ? ' · Quick'
+                        : context.quality === 'best'
+                          ? ' · Best'
+                          : ''}</button
+                    >
+                    {#if tryOnPhoto && tryOnFix}
+                      <button
+                        class="button"
+                        type="button"
+                        disabled={busy || Boolean(tryOnTitle)}
+                        title={tryOnTitle}
+                        on:click={() => tryOnPhoto?.(selected, tryOnFix)}>{tryOnLabel}</button
+                      >
+                    {/if}
+                  {/if}
+                  {#if rememberedFix}
+                    <button
+                      class="link-button"
+                      type="button"
+                      disabled={busy}
+                      on:click={() => forgetFix(problem)}>Back to the default</button
+                    >
+                  {/if}
+                </div>
+              {:else if canUseForJob(selected)}
+                <div class="pair">
                   <button
                     class="button"
                     type="button"
                     disabled={busy}
-                    on:click={() => rememberFix(selected, problem)}
-                    >Use for {FIX_LABELS[problem]}{context.quality === 'quick'
-                      ? ' · Quick'
-                      : context.quality === 'best'
-                        ? ' · Best'
-                        : ''}</button
+                    on:click={() => useForJob(selected)}>Use for this job</button
                   >
                   {#if tryOnPhoto && tryOnFix}
                     <button
@@ -3153,47 +3194,21 @@
                       on:click={() => tryOnPhoto?.(selected, tryOnFix)}>{tryOnLabel}</button
                     >
                   {/if}
-                {/if}
-                {#if rememberedFix}
-                  <button
-                    class="link-button"
-                    type="button"
-                    disabled={busy}
-                    on:click={() => forgetFix(problem)}>Back to the default</button
-                  >
-                {/if}
-              </div>
-            {:else if canUseForJob(selected)}
-              <div class="pair">
-                <button
-                  class="button"
-                  type="button"
-                  disabled={busy}
-                  on:click={() => useForJob(selected)}>Use for this job</button
-                >
-                {#if tryOnPhoto && tryOnFix}
-                  <button
-                    class="button"
-                    type="button"
-                    disabled={busy || Boolean(tryOnTitle)}
-                    title={tryOnTitle}
-                    on:click={() => tryOnPhoto?.(selected, tryOnFix)}>{tryOnLabel}</button
-                  >
-                {/if}
-                {#if canPin(selected)}
-                  <button
-                    class="button"
-                    type="button"
-                    disabled={busy}
-                    on:click={() => pin(selected, context.quality === 'quick' ? 'quick' : 'best')}
-                    >Make my {context.quality === 'quick' ? 'Quick' : 'Best'} · {context.content ===
-                    'illustration'
-                      ? 'Illustration'
-                      : 'Photo'}</button
-                  >
-                {/if}
-              </div>
-            {/if}
+                  {#if canPin(selected)}
+                    <button
+                      class="button"
+                      type="button"
+                      disabled={busy}
+                      on:click={() => pin(selected, context.quality === 'quick' ? 'quick' : 'best')}
+                      >Make my {context.quality === 'quick' ? 'Quick' : 'Best'} · {context.content ===
+                      'illustration'
+                        ? 'Illustration'
+                        : 'Photo'}</button
+                    >
+                  {/if}
+                </div>
+              {/if}
+            </div>
             {#if selected.installed}
               {@const catalogWarning =
                 selected.model_id === quickId || selected.model_id === bestId
