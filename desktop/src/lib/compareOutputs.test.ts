@@ -203,13 +203,14 @@ describe('visible compare regions', () => {
     };
     expect(visibleRegion({ ...input, zoom: 1 })).toBeNull();
     expect(visibleRegion({ ...input, zoom: 1.5, pixelRatio: 2 })).not.toBeNull();
+    // The view shows x 1000-2000 and y 500-1500; 4 screen pixels (8 here) more on each side.
     expect(visibleRegion(input)).toEqual({
-      x: 1000,
-      y: 500,
-      width: 1000,
-      height: 1000,
-      target_width: 500,
-      target_height: 500,
+      x: 992,
+      y: 492,
+      width: 1016,
+      height: 1016,
+      target_width: 508,
+      target_height: 508,
     });
   });
 });
