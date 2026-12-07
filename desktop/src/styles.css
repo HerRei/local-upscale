@@ -3075,6 +3075,12 @@ select {
   color: var(--secondary);
   font-size: calc(11px * var(--ui-scale));
 }
+.path-text:has(.file-name) {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: normal;
+}
 .installed-badge {
   padding: 8px 10px;
   border-radius: var(--radius);
@@ -3555,6 +3561,25 @@ select {
   align-items: center;
   gap: 8px;
 }
+.tray-grid-row.tray-model-row {
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+  gap: 4px;
+}
+.tray-model-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 8px;
+  min-width: 0;
+}
+.tray-model-meta {
+  min-width: 0;
+  color: var(--tertiary);
+  font-size: calc(11px * var(--ui-scale));
+  overflow-wrap: break-word;
+}
 .inline-tray .seg-inline {
   display: grid;
   grid-auto-flow: column;
@@ -3583,7 +3608,7 @@ select {
 .tray-select {
   width: 100%;
   min-width: 0;
-  height: 26px;
+  height: calc(26px * var(--ui-scale));
   padding: 0 24px 0 7px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -3594,12 +3619,11 @@ select {
 }
 .tray-static {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: break-word;
   color: var(--text);
   font-size: calc(11.5px * var(--ui-scale));
   font-weight: 500;
+  line-height: 1.35;
 }
 .tray-slider {
   display: flex;
@@ -5185,6 +5209,10 @@ select {
 .plan-note:has(.help-tip) {
   display: block;
   overflow: visible;
+}
+.plan-note:has(.file-name) {
+  display: block;
+  -webkit-line-clamp: unset;
 }
 .plan-end {
   display: flex;

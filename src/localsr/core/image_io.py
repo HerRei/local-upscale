@@ -445,14 +445,13 @@ def load_preview(
     return result["pixels"], result["width"], result["height"]
 
 
-def load_preview_alpha(
+def load_preview_probe(
     path: str,
     max_dimension: int,
     *,
     expected_source_file_identity: dict[str, int] | None = None,
-) -> tuple[np.ndarray, np.ndarray | None, int, int]:
-    """`load_preview` with the preview's 8-bit alpha plane (height x width), or None when no
-    pixel of the picture is transparent."""
+) -> tuple[np.ndarray, np.ndarray | None, int, int, int]:
+    """`load_preview_alpha` with the frame or page count (1 for still images)."""
     maximum = max(64, min(2048, int(max_dimension)))
     manager = ImageManager()
     try:
@@ -468,7 +467,29 @@ def load_preview_alpha(
     alpha = result.get("alpha")
     if alpha is not None and alpha.min() == 255:
         alpha = None
-    return result["pixels"], alpha, result["width"], result["height"]
+    return (
+        result["pixels"],
+        alpha,
+        result["width"],
+        result["height"],
+        int(result.get("frame_count", 1)),
+    )
+
+
+def load_preview_alpha(
+    path: str,
+    max_dimension: int,
+    *,
+    expected_source_file_identity: dict[str, int] | None = None,
+) -> tuple[np.ndarray, np.ndarray | None, int, int]:
+    """`load_preview` with the preview's 8-bit alpha plane (height x width), or None when no
+    pixel of the picture is transparent."""
+    pixels, alpha, width, height, _ = load_preview_probe(
+        path,
+        max_dimension,
+        expected_source_file_identity=expected_source_file_identity,
+    )
+    return pixels, alpha, width, height
 
 
 def _oriented_pillow_size(image: Image.Image, orientation: int) -> tuple[int, int]:
@@ -787,6 +808,7 @@ class ImageManager:
         self.original_mode = "RGB"
         # What loading and saving left out or changed that the user should know about.
         self.notes: list[str] = []
+        self.frame_count = 1
         self.alpha_channel = None
         # Fully transparent pixels take the nearest visible colour on load, so a model or a
         # resize cannot mix their hidden colour into the edges. A job that only replaces the
@@ -909,9 +931,18 @@ class ImageManager:
                 raise _unreadable(path)
 
         frames = getattr(metadata_img, "n_frames", 1)
-        if frames > 1 and metadata_img.format in ANIMATED_OR_PAGED_FORMATS:
+        self.frame_count = (
+            int(frames)
+            if (
+                frames > 1
+                and metadata_img is not None
+                and metadata_img.format in ANIMATED_OR_PAGED_FORMATS
+            )
+            else 1
+        )
+        if self.frame_count > 1:
             self.notes.append(
-                f"{Path(path).name} has {frames} frames or pages; only the first one was used."
+                f"{Path(path).name} has {self.frame_count} frames or pages; only the first one was used."
             )
 
         # Copy a deliberately small privacy allow-list. In particular, GPS,
@@ -1109,7 +1140,12 @@ class ImageManager:
             size = _preview_size(full_width, full_height, preview_dimension)
             if img.size != size:
                 img = img.resize(size, Image.Resampling.LANCZOS, reducing_gap=2.0)
-            result = {"pixels": np.asarray(img), "width": full_width, "height": full_height}
+            result = {
+                "pixels": np.asarray(img),
+                "width": full_width,
+                "height": full_height,
+                "frame_count": self.frame_count,
+            }
             if self.alpha_channel is not None:
                 plane = self.alpha_channel
                 if plane.mode != "L":

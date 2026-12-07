@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { contrastOnPage, openApp, openUpscalerLibrary, planText, showPane } from './app';
-import { hostCalls } from './fake-host';
+import { emit, hostCalls } from './fake-host';
 import {
   asPhoto,
   cutout,
@@ -301,6 +301,71 @@ test('a custom checkpoint needs a file in the foot', async ({ page }) => {
     page.locator('.panel-foot').getByRole('button', { name: 'Choose checkpoint…' }),
   ).toBeVisible();
   await expect(page.locator('.status-actions button.primary.start')).toBeDisabled();
+});
+
+test('a custom checkpoint path stays on one line with middle ellipsis and full path tooltip', async ({
+  page,
+}) => {
+  const fullPath =
+    '/cache/inputs/extra/models/4xNomosUni_span_multijpg_long_checkpoint_name_v2.pth';
+  await openApp(
+    page,
+    asPhoto({
+      ...ready,
+      settings: {
+        ...ready.settings,
+        selected_model_id: '__custom__',
+        custom_model_path: fullPath,
+      },
+    }),
+  );
+  await showPane(page, 'enhance');
+  const note = page.locator('.upscale-model-row .plan-note');
+  await expect(note).toBeVisible();
+  const fileName = note.locator('.file-name');
+  await expect(fileName).toBeVisible();
+  await expect(fileName).toHaveAttribute('title', fullPath);
+  await expect(fileName.locator('.file-name-tail')).toHaveText('ame_v2.pth');
+  const geometry = await note.evaluate((el) => {
+    const style = getComputedStyle(el);
+    const lineHeight = parseFloat(style.lineHeight);
+    const rect = el.getBoundingClientRect();
+    const fn = el.querySelector('.file-name') as HTMLElement;
+    const fnRect = fn.getBoundingClientRect();
+    return {
+      height: rect.height,
+      lineHeight,
+      fnWidth: fnRect.width,
+      noteWidth: rect.width,
+    };
+  });
+  expect(geometry.height).toBeLessThanOrEqual(geometry.lineHeight * 1.35);
+  expect(geometry.fnWidth).toBeLessThanOrEqual(geometry.noteWidth + 0.5);
+});
+
+test('a multi-frame photo shows the first-frame note in the Enhance foot before Start', async ({
+  page,
+}) => {
+  await openApp(page, asPhoto(ready));
+  await page.evaluate(async () => {
+    const invoke = (
+      window as unknown as {
+        __TAURI_INTERNALS__: { invoke: (command: string, args?: unknown) => Promise<unknown> };
+      }
+    ).__TAURI_INTERNALS__.invoke;
+    const snap = (await invoke('get_snapshot')) as { media: Array<Record<string, unknown>> };
+    snap.media[0].name = 'animated.gif';
+    snap.media[0].path = '/Users/test/animated.gif';
+    snap.media[0].frame_count = 6;
+    (
+      window as unknown as { __fakeHost: { answers: Record<string, unknown> } }
+    ).__fakeHost.answers.get_snapshot = snap;
+  });
+  await emit(page, 'state-changed', {});
+  await showPane(page, 'enhance');
+  await expect(page.locator('.panel-foot')).toContainText(
+    'animated.gif has 6 frames or pages; only the first one is used.',
+  );
 });
 
 test('a hand-picked temporal video model has its own controls', async ({ page }) => {
@@ -1243,6 +1308,54 @@ for (const scale of [100, 125]) {
     const footBox = (await foot.boundingBox())!;
     expect(footBox.y + footBox.height).toBeLessThanOrEqual(view.height);
     expect(footBox.x + footBox.width).toBeLessThanOrEqual(box.x + box.width + 0.5);
+  });
+}
+
+for (const scale of [100, 125] as const) {
+  test(`Blur and Noise tray model names fit without clipping at interface_scale ${scale}`, async ({
+    page,
+  }) => {
+    await openApp(
+      page,
+      asPhoto({
+        ...strength,
+        settings: { ...strength.settings, interface_scale: scale },
+      }),
+    );
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+
+    for (const step of ['Blur', 'Noise'] as const) {
+      await fix(page, step).check();
+      const tray = page.getByRole('group', { name: `${step} options` });
+      const select = tray.getByRole('combobox', { name: `Model for ${step}` });
+      await expect(select).toBeVisible();
+      const metrics = await select.evaluate((el) => {
+        const box = el as HTMLSelectElement;
+        const style = getComputedStyle(box);
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d')!;
+        ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        const label = box.selectedOptions[0]?.textContent?.trim() ?? '';
+        const textWidth = ctx.measureText(label).width;
+        const availableWidth =
+          box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        return {
+          label,
+          scrollWidth: box.scrollWidth,
+          clientWidth: box.clientWidth,
+          textWidth,
+          availableWidth,
+        };
+      });
+      expect(metrics.label.length).toBeGreaterThan(0);
+      expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth);
+      expect(metrics.textWidth).toBeLessThanOrEqual(metrics.availableWidth);
+      const cutStatic = await tray
+        .locator('.tray-key, .tray-static')
+        .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
+      expect(cutStatic).toBe(0);
+    }
   });
 }
 

@@ -1268,10 +1268,10 @@ class WorkerServer:
                                 )
                             )
                         else:
-                            from localsr.core.image_io import load_preview_alpha
+                            from localsr.core.image_io import load_preview_probe
 
                             report_probe("decoding_image")
-                            pixels, alpha, width, height = load_preview_alpha(
+                            pixels, alpha, width, height, frame_count = load_preview_probe(
                                 media_path,
                                 maximum,
                                 expected_source_file_identity=data.get(
@@ -1285,6 +1285,7 @@ class WorkerServer:
                                     media_kind="image",
                                     width=int(width),
                                     height=int(height),
+                                    frame_count=int(frame_count),
                                     jpeg_base64=_encode_chw_jpeg(
                                         pixels.transpose(2, 0, 1), maximum, quality=82, alpha=alpha
                                     ),

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PlanStage } from './plan';
-import { planLine, unpaintedStepsNote } from './planLine';
+import { multiFramePhotoNote, planLine, unpaintedStepsNote } from './planLine';
 import type { MediaItem, UiSettings } from './types';
 
 function stage(overrides: Partial<PlanStage>): PlanStage {
@@ -351,6 +351,63 @@ describe('unpaintedStepsNote', () => {
     ).toBe('');
     expect(
       unpaintedStepsNote({ task: 'video', step_stages: [{ step: 'repair' }] }, false, []),
+    ).toBe('');
+  });
+});
+
+describe('multiFramePhotoNote', () => {
+  it('warns before Start when a ready photo has multiple frames or pages', () => {
+    expect(
+      multiFramePhotoNote({
+        kind: 'image',
+        name: 'animated.gif',
+        frame_count: 6,
+        probe_status: 'ready',
+      }),
+    ).toBe('animated.gif has 6 frames or pages; only the first one is used.');
+    expect(
+      multiFramePhotoNote({
+        kind: 'image',
+        name: 'animated.webp',
+        frame_count: 4,
+        probe_status: 'ready',
+      }),
+    ).toBe('animated.webp has 4 frames or pages; only the first one is used.');
+  });
+
+  it('stays silent for single-frame photos, unready probes, videos, or missing media', () => {
+    expect(multiFramePhotoNote(undefined)).toBe('');
+    expect(
+      multiFramePhotoNote({
+        kind: 'image',
+        name: 'still.png',
+        frame_count: 1,
+        probe_status: 'ready',
+      }),
+    ).toBe('');
+    expect(
+      multiFramePhotoNote({
+        kind: 'image',
+        name: 'legacy.jpg',
+        frame_count: 0,
+        probe_status: 'ready',
+      }),
+    ).toBe('');
+    expect(
+      multiFramePhotoNote({
+        kind: 'image',
+        name: 'animated.gif',
+        frame_count: 6,
+        probe_status: 'pending',
+      }),
+    ).toBe('');
+    expect(
+      multiFramePhotoNote({
+        kind: 'video',
+        name: 'clip.mp4',
+        frame_count: 240,
+        probe_status: 'ready',
+      }),
     ).toBe('');
   });
 });

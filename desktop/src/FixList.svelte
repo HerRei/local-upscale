@@ -207,12 +207,19 @@
     !downloadMap.has(resolvedAudioModel.model_id),
   );
 
-  function formatModelOption(option: ReturnType<typeof pickerOptions>[number]): string {
-    const tags = [
+  function formatModelMeta(option: ReturnType<typeof pickerOptions>[number] | undefined): string {
+    if (!option) return '';
+    return [
       ...option.presets.map((preset) => (preset === 'quick' ? 'Quick' : 'Best')),
       ...(option.disabledReason ? [option.disabledReason] : option.notes),
-    ].filter(Boolean);
-    return tags.length > 0 ? `${option.name} (${tags.join(' · ')})` : option.name;
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  }
+
+  function formatModelOption(option: ReturnType<typeof pickerOptions>[number]): string {
+    const meta = formatModelMeta(option);
+    return meta ? `${option.name} (${meta})` : option.name;
   }
 
   function inlineFixSummary(
@@ -1455,7 +1462,7 @@
               </div>
             </div>
             {#if lowModel}
-              <div class="tray-grid-row">
+              <div class="tray-grid-row tray-model-row">
                 <span class="tray-key">Model</span>
                 <span class="tray-static">{displayName(lowModel)}</span>
               </div>
@@ -1585,13 +1592,19 @@
                 </div>
               </div>
             {/if}
-            <div class="tray-grid-row">
-              <label class="tray-key" for={`model-select-${row.id}`}>Model</label>
+            {@const selectedOption = options.find((option) => option.chosen)}
+            {@const selectedMeta = formatModelMeta(selectedOption)}
+            <div class="tray-grid-row tray-model-row">
               {#if listed}
+                <div class="tray-model-head">
+                  <label class="tray-key" for={`model-select-${row.id}`}>Model</label>
+                  {#if selectedMeta}<span class="tray-model-meta">{selectedMeta}</span>{/if}
+                </div>
                 <select
                   id={`model-select-${row.id}`}
                   class="tray-select"
                   aria-label={`Model for ${row.label}`}
+                  title={selectedOption ? formatModelOption(selectedOption) : undefined}
                   value={model?.model_id ?? (stage?.custom !== undefined ? '__custom__' : '')}
                   on:change={(event) => {
                     const chosen = models.find(
@@ -1601,12 +1614,15 @@
                   }}
                 >
                   {#each options as option (option.modelId)}
+                    <!-- The chosen one shows its name only, so the closed field is not cut; its tags
+                         stand above it. The others keep their tags in the open list. -->
                     <option value={option.modelId} disabled={option.disabled}
-                      >{formatModelOption(option)}</option
+                      >{option.chosen ? option.name : formatModelOption(option)}</option
                     >
                   {/each}
                 </select>
               {:else}
+                <span class="tray-key">Model</span>
                 <span class="tray-static">{model ? displayName(model) : value}</span>
               {/if}
             </div>
