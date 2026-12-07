@@ -314,6 +314,25 @@ describe('desktop state', () => {
     expect(snapshot.runtime.tiles_completed).toBe(0);
   });
 
+  it('keeps the countdown beside a named phase such as writing the result', () => {
+    // Tester L, build 12: "Saving the result · Writing a 6,400 × 4,800 PNG (31 MP)." showed
+    // for 8 s with no time left, while the engine counted the save down.
+    let snapshot = applyWorkerEnvelope(demoSnapshot(), {
+      type: 'job_started',
+      data: { job_id: 'job-1' },
+    });
+    const progress = (data: Record<string, unknown>) =>
+      (snapshot = applyWorkerEnvelope(snapshot, {
+        type: 'progress',
+        data: { job_id: 'job-1', percentage: 100, completed_tiles: 12, total_tiles: 12, ...data },
+      }));
+    const writing = 'Writing a 6,400 × 4,800 PNG (31 MP).';
+    progress({ detail: writing, estimated_remaining_seconds: 6 });
+    expect(snapshot.runtime.status_detail).toBe('Writing a 6,400 × 4,800 PNG (31 MP) · ETA ≈ 6 s');
+    progress({ detail: writing, estimated_remaining_seconds: 0 });
+    expect(snapshot.runtime.status_detail).toBe(writing);
+  });
+
   it('counts only the main model’s tiles toward a kept part', () => {
     let snapshot = applyWorkerEnvelope(demoSnapshot(), {
       type: 'job_started',

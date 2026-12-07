@@ -6,7 +6,7 @@
    * source pixels. The bar shows whenever the preview is on; the frame only when its picture
    * can be placed.
    */
-  import { onDestroy } from 'svelte';
+  import { afterUpdate, onDestroy } from 'svelte';
   import PatchBar, { type PatchBarState } from './PatchBar.svelte';
   import { claimHoldMHint } from './lib/holdMHint';
   import type { StepChip } from './lib/jobSteps';
@@ -128,6 +128,22 @@
   let wasEndResultReady = false;
   let clock: ReturnType<typeof setInterval> | undefined;
   let bar: PatchBar | undefined;
+  let layerEl: HTMLDivElement | undefined;
+  // How far down the bar over the photo reaches (one row, or two while plans are compared): the
+  // square's Move handle stays below it.
+  let topClear = 10;
+  afterUpdate(() => {
+    const barEl = layerEl?.parentElement?.querySelector<HTMLElement>('.patch-bar');
+    const next =
+      layerEl && barEl && barEl.offsetHeight > 0
+        ? Math.max(
+            10,
+            Math.ceil(barEl.getBoundingClientRect().bottom - layerEl.getBoundingClientRect().top) +
+              6,
+          )
+        : 10;
+    if (next !== topClear) topClear = next;
+  });
 
   export function focusSquare(): void {
     if (compare) bar?.focusSquare();
@@ -250,9 +266,9 @@
     const clampedX = Math.max(92, Math.min(canvas.width - 92, centerX));
     const preferredTop = screenRect.top - 32;
     const top =
-      preferredTop >= 10
+      preferredTop >= topClear
         ? Math.min(canvas.height - 40, preferredTop)
-        : Math.max(10, Math.min(canvas.height - 40, screenRect.top + 8));
+        : Math.max(topClear, Math.min(canvas.height - 40, screenRect.top + 8));
     return { x: clampedX, y: top };
   })();
   $: statusPos = (() => {
@@ -713,8 +729,43 @@
 
 <svelte:window on:keydown={flipKey} />
 
+<!-- The bar comes first: it is above the square on screen, so Tab reaches it first. -->
+{#if compare}
+  <PatchBar
+    bind:this={bar}
+    chips={barChips}
+    state={barState}
+    {outOfDate}
+    {insideSquare}
+    zoomTo={zoomToPercent}
+    onZoomTo={() => resultTarget !== null && onZoomTo(resultTarget)}
+    {backTo}
+    compare={barCompare}
+    onPick={pick}
+    onShowSquare={() => {
+      flushMove();
+      onShowSquare();
+    }}
+    onMove={moveKey}
+    onUpdate={() => {
+      flushMove();
+      onUpdate();
+    }}
+    {onDownload}
+    onRetry={() => {
+      flushMove();
+      onRetry();
+    }}
+    {onClose}
+    {onBack}
+    {onOpenEnhance}
+    onSide={(next) => (side = next)}
+    {onUseB}
+    {onKeepA}
+  />
+{/if}
 {#if showFrame && !loadingPhoto}
-  <div class="patch-layer">
+  <div class="patch-layer" bind:this={layerEl}>
     <div class="patch-stage" style={stageStyle}>
       <div
         class="patch-frame"
@@ -741,7 +792,8 @@
         style={`left:${screenRect.left}px;top:${screenRect.top}px;width:${Math.max(0, screenRect.right - screenRect.left)}px;height:${Math.max(0, screenRect.bottom - screenRect.top)}px`}
       ></div>
     {/if}
-    {#if handlePos && !compare}
+    <!-- In a comparison only Move stays: the bar above shows either side and closes it. -->
+    {#if handlePos}
       <div
         class="patch-handle-bar"
         class:dragging={Boolean(frameDrag?.active)}
@@ -772,56 +824,58 @@
           </svg>
           <span>{frameDrag?.active ? 'Drop to place' : 'Move'}</span>
         </button>
-        <span class="patch-handle-sep" aria-hidden="true"></span>
-        <button
-          type="button"
-          role="switch"
-          class="patch-toggle-btn"
-          class:on={!pickedOriginal && endResultReady}
-          aria-checked={!pickedOriginal && endResultReady}
-          disabled={!endResultReady}
-          aria-label="Toggle enhanced preview"
-          title={!endResultReady
-            ? patchComputing
-              ? 'Generating preview…'
-              : 'Preview not ready yet'
-            : pickedOriginal
-              ? 'Show the result · hold M to peek'
-              : 'Show the original · hold M to peek'}
-          on:click={togglePreviewResult}
-        >
-          <span class="patch-switch-track" aria-hidden="true"
-            ><span class="patch-switch-thumb"></span></span
-          >
-          <span class="patch-switch-label">{pickedOriginal ? 'Off' : 'On'}</span>
-        </button>
-        {#if backTo}
+        {#if !compare}
           <span class="patch-handle-sep" aria-hidden="true"></span>
-          <button type="button" class="patch-status-btn patch-back-btn" on:click={onBack}
-            >Back to {backTo}</button
+          <button
+            type="button"
+            role="switch"
+            class="patch-toggle-btn"
+            class:on={!pickedOriginal && endResultReady}
+            aria-checked={!pickedOriginal && endResultReady}
+            disabled={!endResultReady}
+            aria-label="Toggle enhanced preview"
+            title={!endResultReady
+              ? patchComputing
+                ? 'Generating preview…'
+                : 'Preview not ready yet'
+              : pickedOriginal
+                ? 'Show the result · hold M to peek'
+                : 'Show the original · hold M to peek'}
+            on:click={togglePreviewResult}
           >
+            <span class="patch-switch-track" aria-hidden="true"
+              ><span class="patch-switch-thumb"></span></span
+            >
+            <span class="patch-switch-label">{pickedOriginal ? 'Off' : 'On'}</span>
+          </button>
+          {#if backTo}
+            <span class="patch-handle-sep" aria-hidden="true"></span>
+            <button type="button" class="patch-status-btn patch-back-btn" on:click={onBack}
+              >Back to {backTo}</button
+            >
+          {/if}
+          <span class="patch-handle-sep" aria-hidden="true"></span>
+          <button
+            type="button"
+            class="patch-close-btn"
+            aria-label="Close preview"
+            title="Close preview (P or Esc)"
+            on:click={onClose}
+          >
+            <svg
+              aria-hidden="true"
+              width="10"
+              height="10"
+              viewBox="0 0 12 12"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+            >
+              <path d="M2.5 2.5 9.5 9.5M9.5 2.5 2.5 9.5" />
+            </svg>
+          </button>
         {/if}
-        <span class="patch-handle-sep" aria-hidden="true"></span>
-        <button
-          type="button"
-          class="patch-close-btn"
-          aria-label="Close preview"
-          title="Close preview (P or Esc)"
-          on:click={onClose}
-        >
-          <svg
-            aria-hidden="true"
-            width="10"
-            height="10"
-            viewBox="0 0 12 12"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.8"
-            stroke-linecap="round"
-          >
-            <path d="M2.5 2.5 9.5 9.5M9.5 2.5 2.5 9.5" />
-          </svg>
-        </button>
       </div>
     {/if}
     {#if statusPos && !compare && !frameDrag?.active}
@@ -934,38 +988,4 @@
       {/if}
     {/if}
   </div>
-{/if}
-{#if compare}
-  <PatchBar
-    bind:this={bar}
-    chips={barChips}
-    state={barState}
-    {outOfDate}
-    {insideSquare}
-    zoomTo={zoomToPercent}
-    onZoomTo={() => resultTarget !== null && onZoomTo(resultTarget)}
-    {backTo}
-    compare={barCompare}
-    onPick={pick}
-    onShowSquare={() => {
-      flushMove();
-      onShowSquare();
-    }}
-    onMove={moveKey}
-    onUpdate={() => {
-      flushMove();
-      onUpdate();
-    }}
-    {onDownload}
-    onRetry={() => {
-      flushMove();
-      onRetry();
-    }}
-    {onClose}
-    {onBack}
-    {onOpenEnhance}
-    onSide={(next) => (side = next)}
-    {onUseB}
-    {onKeepA}
-  />
 {/if}

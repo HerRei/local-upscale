@@ -45,3 +45,12 @@ def roomy_disk(monkeypatch):
 def private_speed_table(monkeypatch, tmp_path):
     """Jobs learn model speeds into a file; a test must never touch the real cache."""
     monkeypatch.setenv("LOCALSR_SPEED_TABLE", str(tmp_path / "speeds.json"))
+
+
+@pytest.fixture(autouse=True)
+def mac_save_speed(monkeypatch):
+    """Save estimates as on the Mac that measured the table, with nothing measured yet."""
+    from localsr.worker import job_progress
+
+    monkeypatch.setattr(job_progress, "_machine_factor", 1.0)
+    monkeypatch.setattr(job_progress, "_measured_rates", {})

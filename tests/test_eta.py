@@ -13,6 +13,7 @@ import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pytest
 from test_video_timing import make_vfr
 
 from localsr.core import video_pipeline
@@ -691,3 +692,59 @@ def test_save_estimate_is_included_at_40_percent_and_counts_down_during_save(mon
         save_updates[1].estimated_remaining_seconds, max(0.0, png8 - 1.5), rel_tol=1e-3
     )
     assert save_updates[2].estimated_remaining_seconds == 0.0
+
+
+def _saving_progress(now):
+    progress = ImageJobProgress("job", _pipeline(1), "cpu", [].append, Mock(), clock=lambda: now[0])
+    progress.configure_work(1600, 1200, 4, output_format="png", output_bit_depth=8)
+    return progress
+
+
+def test_a_slower_computer_gets_a_longer_save_estimate_and_a_save_sets_the_next(monkeypatch):
+    """Tester L, build 12 (Linux CPU): a 31 MP PNG took 8 s to save where the Mac table says
+    2 s, so the countdown ran out after 2 s. The first estimate scales with this computer's
+    speed, and every finished save sets the next estimate for its format."""
+    from localsr.worker import job_progress as jp
+
+    monkeypatch.setattr("localsr.worker.job_progress.get_memory_snapshot", lambda _: {})
+    mac = jp.estimate_save_seconds(6400, 4800, "png", 8)
+    monkeypatch.setattr(jp, "_machine_factor", 4.0)
+    assert math.isclose(jp.estimate_save_seconds(6400, 4800, "png", 8), 4 * mac)
+
+    now = [1000.0]
+    with _saving_progress(now).saving(detail="Writing", interval=0):
+        now[0] += 9.0
+    # 30.72 MP saved in 9 s: the next 31 MP PNG is estimated at 9 s, whatever the table says.
+    assert math.isclose(jp.estimate_save_seconds(6400, 4800, "png", 8), 9.0, rel_tol=1e-6)
+    # Another format keeps the scaled table until it has been saved once.
+    assert math.isclose(
+        jp.estimate_save_seconds(6400, 4800, "jpg", 8), 4 * 30.72 * 0.015, rel_tol=1e-6
+    )
+    # A save under 1 MP is too short to measure and teaches nothing.
+    jp.record_save("png", 8, 0.5, 30.0)
+    assert math.isclose(jp.estimate_save_seconds(6400, 4800, "png", 8), 9.0, rel_tol=1e-6)
+
+
+def test_a_failed_save_teaches_no_speed(monkeypatch):
+    from localsr.worker import job_progress as jp
+
+    monkeypatch.setattr("localsr.worker.job_progress.get_memory_snapshot", lambda _: {})
+    before = jp.estimate_save_seconds(6400, 4800, "png", 8)
+    now = [1000.0]
+    with pytest.raises(OSError), _saving_progress(now).saving(detail="Writing", interval=0):
+        now[0] += 50.0
+        raise OSError("disk full")
+    assert jp.estimate_save_seconds(6400, 4800, "png", 8) == before
+
+
+def test_the_machine_probe_runs_once_and_stays_in_bounds(monkeypatch):
+    from localsr.worker import job_progress as jp
+
+    monkeypatch.setattr(jp, "_machine_factor", None)
+    calls = []
+    probe = jp._probe_image
+    monkeypatch.setattr(jp, "_probe_image", lambda: calls.append(1) or probe())
+    first = jp.machine_save_factor()
+    assert 0.5 <= first <= 10.0
+    assert jp.machine_save_factor() == first
+    assert calls == [1]

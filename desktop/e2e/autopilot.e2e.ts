@@ -334,6 +334,44 @@ test('Preview opens the square with side B shown, and at 1024 switches to Viewer
   expect(reqB.region).toMatchObject({ x: 880, y: 560 });
 });
 
+test('the square can be moved while plans are compared, and both sides follow it', async ({
+  page,
+}, testInfo) => {
+  // Hermes, 0.7.0 test app: after Preview on the recipe card the square could not be moved.
+  await open(page, patchScenario());
+  await suggestButton(page).click();
+  await card(page).getByRole('button', { name: 'Preview' }).click();
+  await expect(patchBar(page).getByRole('group', { name: 'Compare plans' })).toBeVisible();
+  const controls = page.getByRole('group', { name: 'Preview square controls' });
+  const move = controls.getByRole('button', { name: 'Drag handle to move preview square' });
+  await expect(move).toBeVisible();
+  // Below both rows of the bar, not under them.
+  const handleTop = async () => (await controls.boundingBox())!.y;
+  const barBottom = async () => {
+    const bar = (await patchBar(page).boundingBox())!;
+    return bar.y + bar.height;
+  };
+  await expect.poll(async () => (await handleTop()) >= (await barBottom())).toBe(true);
+  // The comparison row shows either side and closes it; the square keeps only Move.
+  await expect(controls.getByRole('switch')).toHaveCount(0);
+  await expect(controls.getByRole('button', { name: 'Close preview' })).toHaveCount(0);
+  const regions = async (slot: string) =>
+    (await hostCalls(page, 'request_patch_preview'))
+      .map((c) => c.args as { slot: string; region: { x: number; y: number } })
+      .filter((a) => a.slot === slot)
+      .map((a) => `${a.region.x},${a.region.y}`);
+  await expect.poll(async () => (await regions('b')).length).toBeGreaterThan(0);
+  const before = { a: (await regions('a')).at(-1), b: (await regions('b')).at(-1) };
+  await move.focus();
+  await page.keyboard.press('Shift+ArrowRight');
+  await expect.poll(async () => (await regions('b')).at(-1)).not.toBe(before.b);
+  await expect.poll(async () => (await regions('a')).at(-1)).not.toBe(before.a);
+  await expect.poll(async () => (await regions('a')).at(-1)).toBe((await regions('b')).at(-1));
+  await expect.poll(async () => (await handleTop()) >= (await barBottom())).toBe(true);
+  if (SHOTS)
+    await page.screenshot({ path: `${SHOTS}/autopilot-compare-move-${testInfo.project.name}.png` });
+});
+
 test('flipping shows the two pictures of the same square, and the row does not cover the first row at 1024', async ({
   page,
 }) => {

@@ -206,6 +206,8 @@ test.describe('keyboard navigation, the preview on the photo', () => {
       bar.getByRole('button', { name: /^A\s*RealPLKSR Denoise/ }),
       bar.getByRole('button', { name: /^B\s*SCUNet Color/ }),
       bar.getByRole('button', { name: 'Keep A' }),
+      // Below the bar on screen: the square's Move handle, also while two models are compared.
+      controls.getByRole('button', { name: 'Drag handle to move preview square' }),
     ];
     for (const stop of order) {
       await page.keyboard.press(tabKey(browserName));
