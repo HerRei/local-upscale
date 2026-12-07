@@ -87,4 +87,9 @@ def test_edit_catalog_entries_have_author_source_license_and_rights() -> None:
         assert entry["license_name"].strip(), entry["model_id"]
         assert entry["license_url"].startswith("https://"), entry["model_id"]
         assert isinstance(entry["attribution_required"], bool), entry["model_id"]
-        assert entry["commercial_use_allowed"] is True, entry["model_id"]
+        assert isinstance(entry["commercial_use_allowed"], bool), entry["model_id"]
+        assert isinstance(entry["terms_acceptance_required"], bool), entry["model_id"]
+        if entry["terms_acceptance_required"]:
+            assert entry["commercial_use_allowed"] is False, entry["model_id"]
+        else:
+            assert entry["commercial_use_allowed"] is True, entry["model_id"]

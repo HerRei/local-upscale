@@ -36,6 +36,12 @@ def test_catalog_has_pinned_optional_downloads():
         "realplksr_hfa2k_anime_x4",
         "localsr_quick_x4_v1",
         "localsr_best_x4_v1",
+        "localsr_anime_x4_v1",
+        "localsr_illustration_x4_v1",
+        "localsr_film_x4_v1",
+        "localsr_film_m_x4_v1",
+        "localsr_old_video_x4_v1",
+        "localsr_old_video_m_x4_v1",
         "span_photo_x4",
         "realplksr_nomoswebphoto_x4",
         "realesrgan_x2plus",
@@ -53,8 +59,9 @@ def test_catalog_has_pinned_optional_downloads():
         "migan",
         "cidnet_lowlight",
         "localsr_faces_x1",
+        "localsr_diagnosis_v2",
     ]
-    assert len({model.filename for model in MODEL_CATALOG}) == 25
+    assert len({model.filename for model in MODEL_CATALOG}) == 32
     upstream_hat = [
         model
         for model in MODEL_CATALOG
@@ -67,6 +74,7 @@ def test_catalog_has_pinned_optional_downloads():
         "CC BY 4.0",
         "BSD-3-Clause",
         "MIT",
+        "PolyForm-Shield-1.0.0",
     }
     assert all(len(model.sha256) == 64 for model in MODEL_CATALOG)
 
