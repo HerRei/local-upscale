@@ -80,6 +80,39 @@ pub fn format_max_edge(format: &str) -> u32 {
     }
 }
 
+/// Validate a photo's native scale (`scale` >= 1) against the output `format`'s side limit
+/// before queuing any work.
+pub fn validate_scale_for_photo(
+    format: &str,
+    scale: u32,
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    let factor = u64::from(scale.max(1));
+    let out_w = u64::from(width).saturating_mul(factor);
+    let out_h = u64::from(height).saturating_mul(factor);
+    let limit = u64::from(format_max_edge(format));
+    if out_w.max(out_h) > limit {
+        if format.eq_ignore_ascii_case("webp")
+            || format.eq_ignore_ascii_case("jpg")
+            || format.eq_ignore_ascii_case("jpeg")
+        {
+            let name = if format.eq_ignore_ascii_case("webp") {
+                "WebP"
+            } else {
+                "JPEG"
+            };
+            return Err(format!(
+                "a {name} image holds at most {limit} pixels on a side, and this one would be {out_w} \u{00d7} {out_h} px; choose a smaller size or another format"
+            ));
+        }
+        return Err(format!(
+            "a photo of {width} \u{00d7} {height} px at {out_w} \u{00d7} {out_h} px is larger than LocalSR writes"
+        ));
+    }
+    Ok(())
+}
+
 impl TargetSizeSetting {
     /// `validate`, and for a size in pixels that the output `format` cannot store (a long edge,
     /// a width or a height ends on exactly that many pixels, so no photo can fit it). A print
@@ -410,6 +443,19 @@ mod tests {
         assert!(print(100.0, 20.0, "cm", 600)
             .validate_for_format("webp")
             .is_ok());
+
+        let native_webp = validate_scale_for_photo("webp", 4, 6000, 4000).unwrap_err();
+        assert!(
+            native_webp.contains("WebP")
+                && native_webp.contains("16383")
+                && native_webp.contains("24000"),
+            "{native_webp}"
+        );
+        assert!(validate_scale_for_photo("webp", 2, 6000, 4000).is_ok());
+        assert!(validate_scale_for_photo("png", 4, 6000, 4000).is_ok());
+        assert!(validate_scale_for_photo("webp", 1, 16_383, 1000).is_ok());
+        let native_png = validate_scale_for_photo("png", 4, 20_000, 10_000).unwrap_err();
+        assert!(native_png.contains("80000"), "{native_png}");
     }
 
     #[test]
