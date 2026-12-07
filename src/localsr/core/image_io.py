@@ -107,6 +107,40 @@ def _narrow_wide_grey(
     return narrowed
 
 
+def _extend_transparent_colours(pixels: np.ndarray, alpha: Image.Image) -> np.ndarray:
+    """Fill invisible RGB from nearby visible pixels before a model can mix them into edges."""
+    import cv2
+
+    plane = np.asarray(alpha)
+    if plane.min() != 0:
+        return pixels
+    # Keep the distance transform bounded even for large photos. A halo covers
+    # the model's neighbourhood; the remaining invisible interior is immaterial.
+    tile, halo = 512, 128
+    height, width = plane.shape
+    pixels = pixels.copy()
+    for top in range(0, height, tile):
+        for left in range(0, width, tile):
+            bottom, right = min(top + tile, height), min(left + tile, width)
+            transparent = plane[top:bottom, left:right] == 0
+            if not transparent.any():
+                continue
+            y0, x0 = max(0, top - halo), max(0, left - halo)
+            y1, x1 = min(height, bottom + halo), min(width, right + halo)
+            visible = plane[y0:y1, x0:x1] != 0
+            target = pixels[top:bottom, left:right]
+            if not visible.any():
+                target[transparent] = 0
+                continue
+            _, labels = cv2.distanceTransformWithLabels(
+                (~visible).astype(np.uint8), cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL
+            )
+            colours = pixels[y0:y1, x0:x1][visible]
+            local = labels[top - y0 : bottom - y0, left - x0 : right - x0]
+            target[transparent] = colours[local[transparent] - 1]
+    return pixels
+
+
 _PNG_CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
 # Adam7 passes: first column, first row, column step, row step.
 _ADAM7 = (
@@ -965,7 +999,23 @@ class ImageManager:
                     max(1, round(metadata_img.height * scale)),
                 )
                 metadata_img.draft("RGB", target)
-            img = ImageOps.exif_transpose(metadata_img)
+            if (
+                metadata_img.format == "TIFF"
+                and metadata_img.mode.startswith("I;16")
+                and orientation in (5, 6, 7, 8)
+                and not is_system_decoded(path)
+            ):
+                # Pillow's wide TIFF transpose swaps the already-swapped axes
+                # again; use the stored samples and apply the tag once.
+                wide = read_tiff_16(
+                    verified_bytes if verified_bytes is not None else path, sample_bits=sample_bits
+                )
+                img = Image.fromarray(apply_exif_orientation(wide, orientation))
+                img.info.update(metadata_img.info)
+                sample_bits = 16
+                is_miniswhite_tiff = False  # read_tiff_16 has already inverted it
+            else:
+                img = ImageOps.exif_transpose(metadata_img)
             if is_miniswhite_tiff and img.mode in WIDE_GREY_MODES:
                 source = np.asarray(img)
                 maximum = (1 << sample_bits) - 1
@@ -988,8 +1038,21 @@ class ImageManager:
                     )
             converted_icc = None
 
+        # A 16-bit PNG transparency key must be compared before Pillow narrows
+        # RGB samples (or clips grey samples) to eight bits.
+        key_alpha = None
+        if metadata_img is not None and metadata_img.format == "PNG" and "transparency" in img.info:
+            decoded = read_png_16(verified_bytes if verified_bytes is not None else path)
+            if decoded is not None and decoded[1] in (4, 6):
+                alpha16 = apply_exif_orientation(decoded[0][..., -1], orientation)
+                key_alpha = Image.fromarray((alpha16 >> 8).astype(np.uint8))
+
         self.original_mode = img.mode
         grey_source = img.mode in GREY_MODES
+        # PNG can carry a transparent colour key without an alpha channel. Expand
+        # it before colour conversion changes the values that identify the key.
+        if key_alpha is None and img.mode in ("1", "L", "RGB") and "transparency" in img.info:
+            img = img.convert("LA" if img.mode in ("1", "L") else "RGBA")
         icc_profile_bytes = None if is_raw else img.info.get("icc_profile")
         has_invalid_icc = False
 
@@ -1035,6 +1098,8 @@ class ImageManager:
             img = img.convert("RGB")
         elif img.mode != "RGB":
             img = img.convert("RGB")
+        if key_alpha is not None and not as_pixels:
+            self.alpha_channel = key_alpha
 
         if preview_dimension is not None:
             size = _preview_size(full_width, full_height, preview_dimension)
@@ -1060,6 +1125,8 @@ class ImageManager:
             if metadata_img is not None and metadata_img is not img:
                 metadata_img.close()
             return {"pixels": pixels}
+        if self.alpha_channel is not None:
+            pixels = _extend_transparent_colours(pixels, self.alpha_channel)
         # Grey modes, grey palettes and RGB files whose channels are all equal.
         self.grayscale = grey_source or bool(
             (pixels[..., 0] == pixels[..., 1]).all() and (pixels[..., 1] == pixels[..., 2]).all()
@@ -1211,6 +1278,8 @@ class ImageManager:
 
         if arr_float.ndim == 2:
             arr_float = np.repeat(arr_float[..., None], 3, axis=-1)
+        if self.alpha_channel is not None:
+            arr_float = _extend_transparent_colours(arr_float, self.alpha_channel)
         arr_float = np.ascontiguousarray(arr_float, dtype=np.float32)
         self.grayscale = grey_source or bool(
             (arr_float[..., 0] == arr_float[..., 1]).all()

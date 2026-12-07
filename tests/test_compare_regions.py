@@ -134,6 +134,29 @@ def test_region_coordinates_follow_exif_orientation(tmp_path):
         assert crop.getpixel((0, 0)) == (0, 0, 255)
 
 
+def test_uncached_float_crop_uses_the_whole_images_value_range(tmp_path):
+    import tifffile
+
+    pixels = np.full((16, 32), 0.5, dtype=np.float32)
+    pixels[:, 16:] = 255.0
+    path = tmp_path / "float.tiff"
+    tifffile.imwrite(path, pixels)
+    request = {
+        "image_path": str(path),
+        "x": 0,
+        "y": 0,
+        "width": 8,
+        "height": 8,
+        "target_width": 8,
+        "target_height": 8,
+    }
+    cached = RegionCache(4096).render(request)
+    uncached = RegionCache(600).render(request)
+    for result in (cached, uncached):
+        with Image.open(io.BytesIO(base64.b64decode(result.png_base64))) as crop:
+            assert max(crop.getpixel((0, 0))) <= 1
+
+
 def _region(path, slot="slot1"):
     return {
         "image_path": str(path),

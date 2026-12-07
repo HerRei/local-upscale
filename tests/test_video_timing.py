@@ -250,6 +250,25 @@ def test_display_transform_matches_ffmpeg_autorotate(tmp_path, angle, flip, tran
     assert (probe_video(str(output)).height, probe_video(str(output)).width) == reference.shape[:2]
 
 
+@pytest.mark.parametrize("angle", [0, 90, 180, 270])
+def test_non_square_pixels_and_rotation_match_preview_and_output(tmp_path, angle):
+    source = make_vfr(tmp_path / "source.mp4")
+    anamorphic = tmp_path / "anamorphic.mp4"
+    ffmpeg("-i", source, "-vf", "setsar=2/1", "-c:v", "libx264", "-crf", "0", "-an", anamorphic)
+    rotated = tmp_path / "rotated.mp4"
+    ffmpeg("-display_rotation", str(angle), "-i", anamorphic, "-c", "copy", rotated)
+    frame = next(decode_timed_frames(str(rotated))).rgb
+    expected_shape = (32, 96, 3) if angle in (0, 180) else (96, 32, 3)
+    assert frame.shape == expected_shape
+    probe = probe_video(str(rotated))
+    assert (probe.height, probe.width) == expected_shape[:2]
+    output = tmp_path / "output.mp4"
+    run_standard(rotated, output)
+    saved = next(decode_timed_frames(str(output))).rgb
+    assert saved.shape == expected_shape
+    assert np.abs(saved.astype(float) - frame.astype(float)).mean() < 8
+
+
 @pytest.mark.parametrize("change", [(0, 2, 1), (1, 2, 1), (2, 2, 0), (0, 0, 2 << 16)])
 def test_display_transform_rejects_perspective_and_scaling(change):
     from localsr.core.video_io import _display_transform
