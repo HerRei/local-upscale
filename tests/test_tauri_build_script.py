@@ -631,6 +631,20 @@ def test_nsis_everyone_uninstall_clears_a_read_only_file_before_deleting_it() ->
     assert clear < delete
 
 
+def test_nsis_in_place_uninstaller_leaves_itself_to_its_caller() -> None:
+    # NSIS holds its own running image open without FILE_SHARE_DELETE, so renaming the
+    # in-place uninstaller always failed with a sharing violation and every "Everyone"
+    # uninstall ended with exit 2. Only the /ELEVATED worker queues itself for deletion at
+    # restart; any other in-place caller deletes uninstall.exe after it exits.
+    template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
+    assert ".uninstall-old-$0-$1.exe" not in template
+    start = template.index("can neither delete nor rename itself")
+    branch = template[start : template.index("${Else}", start)]
+    assert "${If} $ElevatedRelaunch = 1" in branch
+    assert "MoveFileExW(w r2, p 0, i 4)" in branch
+    assert 'Delete "$4\\uninstall.exe"' in template
+
+
 def test_nsis_shows_version_launch_and_optional_appdata_removal() -> None:
     config_path = ROOT / "desktop/src-tauri/tauri.conf.json"
     nsis = json.loads(config_path.read_text(encoding="utf-8"))["bundle"]["windows"]["nsis"]
