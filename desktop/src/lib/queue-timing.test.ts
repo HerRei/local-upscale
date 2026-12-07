@@ -117,6 +117,29 @@ describe('whole queue timing', () => {
     expect(queueTiming(s)?.nextSeconds).toBeCloseTo(345);
   });
 
+  it('blends a stale historical rate toward the live measured speed as progress advances from 10% to 25%', () => {
+    const s = demoSnapshot();
+    // Historical speed says 360 s/unit (1 h for a 10-unit photo); the running job actually takes 4 min.
+    s.jobs = [
+      { ...job('next', 'queued', 10), seconds_per_unit: 360 },
+      { ...job('active', 'running', 10), seconds_per_unit: 360 },
+    ];
+    Object.assign(s.runtime, {
+      active_job_id: 'active',
+      progress: 15,
+      elapsed_seconds: 36,
+      estimated_remaining_seconds: 204,
+    });
+    const at15 = queueTiming(s);
+    expect(at15?.nextSeconds).toBeLessThan(3600);
+    expect(at15?.nextSeconds).toBeGreaterThan(240);
+    s.runtime.progress = 20;
+    const at20 = queueTiming(s);
+    expect(at20!.nextSeconds!).toBeLessThan(at15!.nextSeconds!);
+    s.runtime.progress = 25;
+    expect(queueTiming(s)?.nextSeconds).toBeCloseTo(240, 5);
+  });
+
   it('says nothing, not "≈ —", once the earlier estimate for the running job is used up', () => {
     const s = demoSnapshot();
     s.jobs = [

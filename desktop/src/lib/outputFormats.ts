@@ -105,6 +105,25 @@ export function imageQualityName(format: ImageFormat): string | null {
   return format === 'jpg' || format === 'webp' || format === 'heic' ? IMAGE_LABELS[format] : null;
 }
 
+const IMAGE_EXTENSION_LABELS: Record<string, string> = {
+  png: IMAGE_LABELS.png,
+  jpg: IMAGE_LABELS.jpg,
+  jpeg: IMAGE_LABELS.jpg,
+  tif: IMAGE_LABELS.tif,
+  tiff: IMAGE_LABELS.tif,
+  webp: IMAGE_LABELS.webp,
+  heic: IMAGE_LABELS.heic,
+  heif: IMAGE_LABELS.heic,
+  dng: IMAGE_LABELS.dng,
+};
+
+/** The display label of a saved image's format from its file name, or empty if unknown. */
+export function imageFormatLabel(name: string): string {
+  const dot = name.lastIndexOf('.');
+  if (dot <= 0) return '';
+  return IMAGE_EXTENSION_LABELS[name.slice(dot + 1).toLowerCase()] ?? '';
+}
+
 /** Whether the system encoders write MOV (HEVC and ProRes), as the engine announced. */
 function movAvailable(capabilities?: CapabilityInfo | null): boolean {
   const system = capabilities?.media?.system_codecs;

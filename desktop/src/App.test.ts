@@ -11829,6 +11829,170 @@ describe('Stopping a running photo', () => {
       'Nothing can be kept before the main model starts.',
     );
   });
+
+  it('keeps Interrupted title and hides stop notes for items not part of the stop, and clears stop notes on the next stop', async () => {
+    const current = readySnapshot([image('p1', true), image('p2'), image('p3')]);
+    current.settings.task = 'upscale';
+    current.settings.stopped_job_result = 'ask';
+    current.runtime.active_job_id = 'j2';
+    current.runtime.status_title = 'Processing';
+    current.runtime.status_detail = 'Running step 1…';
+    current.runtime.main_model = 'waiting';
+    current.jobs = [
+      {
+        id: 'j0',
+        media_id: 'p1',
+        media_name: 'p1.png',
+        media_kind: 'image',
+        status: 'completed',
+        progress: 100,
+        output_path: '/out/p1_old.png',
+        error: '',
+        created_at: 1000,
+        elapsed_seconds: 12,
+      },
+      {
+        id: 'j1',
+        media_id: 'p1',
+        media_name: 'p1.png',
+        media_kind: 'image',
+        status: 'interrupted',
+        progress: 20,
+        output_path: '',
+        error: 'The desktop host stopped before the job finished.',
+        created_at: 2000,
+      },
+      {
+        id: 'j2',
+        media_id: 'p2',
+        media_name: 'p2.png',
+        media_kind: 'image',
+        status: 'running',
+        progress: 10,
+        output_path: '',
+        error: '',
+        created_at: 2000,
+      },
+      {
+        id: 'j3',
+        media_id: 'p3',
+        media_name: 'p3.png',
+        media_kind: 'image',
+        status: 'queued',
+        progress: 0,
+        output_path: '',
+        error: '',
+        created_at: 2000,
+      },
+    ];
+    api.bootstrap.mockResolvedValue(structuredClone(current));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    api.selectMedia.mockImplementation(async (id: string) => {
+      current.media = current.media.map((item) => ({ ...item, selected: item.id === id }));
+    });
+    render(App);
+    const user = userEvent.setup();
+    await waitFor(() => expect(api.listenForWorker).toHaveBeenCalled());
+
+    api.cancelJobs.mockImplementation(async () => {
+      current.jobs = current.jobs.map((job) =>
+        job.id === 'j2'
+          ? { ...job, status: 'cancelling' }
+          : job.id === 'j3'
+            ? { ...job, status: 'cancelled' }
+            : job,
+      );
+      current.runtime.status_title = 'Cancelling';
+    });
+    await user.click(screen.getByRole('button', { name: 'Cancel queue' }));
+    await waitFor(() => expect(api.cancelJobs).toHaveBeenCalledWith(false));
+
+    current.runtime.active_job_id = '';
+    current.runtime.status_title = 'Cancelled';
+    current.runtime.status_detail = 'Temporary output was cleaned up.';
+    current.runtime.main_model = '';
+    current.jobs = current.jobs.map((job) =>
+      job.id === 'j2' || job.id === 'j3' ? { ...job, status: 'cancelled', progress: 0 } : job,
+    );
+    (api.listenForStateChange.mock.calls[0][0] as () => void)();
+
+    // p1 was Interrupted before this stop and still has an older completed output:
+    // its status title must be Interrupted and it must not show the cancel note.
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toBe('Interrupted'),
+    );
+    expect(document.querySelector('.status-detail')?.textContent).toBe(
+      'LocalSR closed before this job finished.',
+    );
+
+    // p2 was the active job stopped before the main model started: it keeps the cannot-keep note.
+    await user.click(screen.getAllByRole('button', { name: /p2\.png/i })[0]);
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toBe('Cancelled'),
+    );
+    expect(document.querySelector('.status-detail')?.textContent).toBe(
+      'Nothing can be kept before the main model starts.',
+    );
+
+    // p3 was queued in the same stop, never started: it shows the stopped summary (0 of 2),
+    // not p2's cannot-keep note and not counting p1's earlier interrupted job.
+    await user.click(screen.getAllByRole('button', { name: /p3\.png/i })[0]);
+    await waitFor(() =>
+      expect(document.querySelector('.status-detail')?.textContent).toBe(
+        'Stopped. 0 of 2 finished.',
+      ),
+    );
+
+    // A later stop where Discard is chosen must clear the previous cannot-keep note.
+    current.runtime.active_job_id = 'j4';
+    current.runtime.status_title = 'Processing';
+    current.runtime.status_detail = 'Running main model…';
+    current.runtime.main_model = 'running';
+    current.runtime.can_keep_partial = true;
+    current.runtime.tiles_completed = 2;
+    current.runtime.tiles_total = 10;
+    current.jobs = [
+      ...current.jobs,
+      {
+        id: 'j4',
+        media_id: 'p3',
+        media_name: 'p3.png',
+        media_kind: 'image',
+        status: 'running',
+        progress: 20,
+        output_path: '',
+        error: '',
+        created_at: 3000,
+      },
+    ];
+    (api.listenForStateChange.mock.calls[0][0] as () => void)();
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toContain('Processing'),
+    );
+
+    api.cancelJobs.mockImplementation(async () => {
+      current.jobs = current.jobs.map((job) =>
+        job.id === 'j4' ? { ...job, status: 'cancelling' } : job,
+      );
+      current.runtime.status_title = 'Cancelling';
+    });
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Discard' }));
+    await waitFor(() => expect(api.cancelJobs).toHaveBeenLastCalledWith(false));
+
+    current.runtime.active_job_id = '';
+    current.runtime.status_title = 'Cancelled';
+    current.runtime.main_model = '';
+    current.jobs = current.jobs.map((job) =>
+      job.id === 'j4' ? { ...job, status: 'cancelled', progress: 0 } : job,
+    );
+    (api.listenForStateChange.mock.calls[0][0] as () => void)();
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toBe('Cancelled'),
+    );
+    expect(document.querySelector('.status-detail')?.textContent).toBe('Stopped. 0 of 1 finished.');
+  });
 });
 
 describe('Size decides', () => {
@@ -20967,9 +21131,7 @@ describe('Text lines and sensitivity', () => {
       expect(document.querySelector('.preview-header')?.textContent).toContain('broken.png'),
     );
     expect(document.querySelector('.status-copy strong')?.textContent).toBe('Ready');
-    expect(document.querySelector('.status-detail')?.textContent).toBe(
-      'The isolated inference engine is ready.',
-    );
+    expect(document.querySelector('.status-detail')?.textContent).toBe('Truncated PNG.');
 
     await user.click(screen.getAllByRole('button', { name: /second\.png/i })[0]);
     await waitFor(() =>
@@ -21010,9 +21172,7 @@ describe('Text lines and sensitivity', () => {
       expect(document.querySelector('.preview-header')?.textContent).toContain('broken.png'),
     );
     expect(document.querySelector('.status-copy strong')?.textContent).toBe('Ready');
-    expect(document.querySelector('.status-detail')?.textContent).toBe(
-      'The isolated inference engine is ready.',
-    );
+    expect(document.querySelector('.status-detail')?.textContent).toBe('Truncated PNG.');
 
     await user.click(screen.getAllByRole('button', { name: /fresh\.png/i })[0]);
     await waitFor(() =>
@@ -21121,6 +21281,89 @@ describe('Text lines and sensitivity', () => {
     expect(document.querySelector('.status-detail')?.textContent).toBe(
       'LocalSR closed before this job finished.',
     );
+  });
+
+  it('does not show a previous Upscale run outcome on the Edit task after switching tasks', async () => {
+    const state = readySnapshot([image('photo', true)]);
+    state.settings.task = 'upscale';
+    state.jobs = [
+      {
+        id: 'job-up',
+        media_id: 'photo',
+        media_name: 'photo.png',
+        media_kind: 'image',
+        status: 'completed',
+        progress: 100,
+        output_path: '/out/photo_upscaled.png',
+        error: '',
+        created_at: 10,
+        model_id: 'localsr_quick_x4_v1',
+        model_label: 'LocalSR Photo S',
+      },
+    ];
+    state.runtime.status_title = 'Complete';
+    state.runtime.status_detail = 'No faces were found.';
+    state.runtime.last_output_path = '/out/photo_upscaled.png';
+
+    api.bootstrap.mockResolvedValue(structuredClone(state));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+    api.saveSettings.mockImplementation(async (next: UiSettings) => {
+      state.settings = structuredClone(next);
+    });
+    api.listMediaResults.mockResolvedValue({
+      media_id: 'photo',
+      results: [
+        {
+          job_id: 'job-up',
+          completed_at: 10,
+          status: 'completed',
+          kind: 'upscale',
+          output_path: '/out/photo_upscaled.png',
+          output_name: 'photo_upscaled.png',
+          available: true,
+          model_id: 'localsr_quick_x4_v1',
+          model_label: 'LocalSR Photo S',
+          scale: 4,
+          prompt: '',
+          max_dimension: 0,
+          stages: [
+            { kind: 'upscale', model_id: 'localsr_quick_x4_v1', model_label: 'LocalSR Photo S' },
+          ],
+          notes: 'No faces were found.',
+          elapsed_seconds: 12,
+          ui: null,
+        },
+      ],
+      total_count: 1,
+      completed_count: 1,
+      available_count: 1,
+      default_result_id: 'job-up',
+      next_before: null,
+    });
+
+    render(App);
+    const user = userEvent.setup();
+
+    await waitFor(() => {
+      expect(document.querySelector('.status-copy strong')?.textContent).toBe('Complete');
+      expect(document.querySelector('.status-detail')?.textContent).toBe('No faces were found.');
+    });
+
+    // Switch to Edit: must not carry over the Upscale run's "Complete / No faces were found.".
+    await chooseTask(user, /^Edit$/);
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toBe('Ready'),
+    );
+    expect(document.querySelector('.status-detail')?.textContent).not.toContain(
+      'No faces were found.',
+    );
+
+    // Switching back to Upscale & restore restores the Upscale result status.
+    await chooseTask(user, /^Upscale & restore$/);
+    await waitFor(() => {
+      expect(document.querySelector('.status-copy strong')?.textContent).toBe('Complete');
+      expect(document.querySelector('.status-detail')?.textContent).toBe('No faces were found.');
+    });
   });
 });
 
@@ -21472,6 +21715,41 @@ describe('ui3 fixes', () => {
       kind: 'long_edge',
       pixels: 2500,
     });
+  });
+
+  it('shows Invalid size in the Upscale head, plan line and status bar while Custom size is invalid', async () => {
+    const snapshot = readySnapshot([
+      { ...image('square', true), name: 'square.png', width: 512, height: 512 },
+    ]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.target_size = { kind: 'long_edge', pixels: 2500 };
+    keepSavedSettings(snapshot);
+    const user = await mountWith(snapshot);
+
+    await user.click(screen.getByRole('radio', { name: 'Custom' }));
+    const edgeField = await screen.findByRole('textbox', { name: 'Long edge' });
+    await user.clear(edgeField);
+    await user.type(edgeField, 'abc');
+
+    const head = () =>
+      document
+        .querySelector('section[aria-label="Upscale"] .panel-head-value')
+        ?.textContent?.trim();
+    const detail = () => document.querySelector('.status-detail')?.textContent?.trim();
+    const planTitle = () => document.querySelector('.foot-plan')?.getAttribute('title');
+
+    await waitFor(() => expect(head()).toBe('512×512 → Invalid size'));
+    expect(detail()).toContain('Invalid size');
+    expect(detail()).toContain('The size must be from 1 to 65535 pixels.');
+    expect(detail()).not.toContain('2500');
+    expect(detail()).not.toContain('2048');
+    expect(planTitle()).toContain('Invalid size');
+    expect(planTitle()).not.toContain('2500');
+
+    await user.clear(edgeField);
+    await user.type(edgeField, '2000{Enter}');
+    await waitFor(() => expect(head()).toBe('512×512 → 2000 × 2000'));
+    expect(detail()).toContain('512 × 512 → 2000 × 2000');
   });
 
   it('does not trigger global shortcuts when Format select or other form controls have focus', async () => {
@@ -22117,6 +22395,43 @@ describe('Status line and row state after stops and damaged batches', () => {
       expect(document.querySelector('.status-copy strong')?.textContent).toBe('Ready');
       expect(document.querySelector('.status-detail')?.textContent).toBe(reason);
     });
+  });
+
+  it('shows the damaged selected file error in the status bar even when batch_mode is off or it is the only file', async () => {
+    const reason = 'truncated.jpg is damaged or is not a picture format LocalSR can read.';
+    const truncated: MediaItem = {
+      ...image('truncated', true),
+      name: 'truncated.jpg',
+      width: 0,
+      height: 0,
+      preview_data_url: '',
+      probe_status: 'failed',
+      error: reason,
+    };
+    const state = readySnapshot([truncated, image('good', false)]);
+    state.settings.task = 'upscale';
+    state.settings.batch_mode = false;
+    api.bootstrap.mockResolvedValue(structuredClone(state));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+    render(App);
+
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toBe('Ready'),
+    );
+    expect(document.querySelector('.status-detail')?.textContent).toBe(reason);
+
+    cleanup();
+    const solo = readySnapshot([truncated]);
+    solo.settings.task = 'upscale';
+    solo.settings.batch_mode = false;
+    api.bootstrap.mockResolvedValue(structuredClone(solo));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(solo));
+    render(App);
+
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toBe('Ready'),
+    );
+    expect(document.querySelector('.status-detail')?.textContent).toBe(reason);
   });
 
   it('recovers from a transient pair request failure after cancelling one photo in a batch instead of keeping Loading forever', async () => {
