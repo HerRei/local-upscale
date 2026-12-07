@@ -1025,7 +1025,8 @@ select:focus-visible {
 }
 
 .app-shell {
-  --inspector-width: 340px;
+  /* The Enhance column's scrollbar gutter (Windows, Linux) is added, not taken from its content. */
+  --inspector-width: calc(340px + var(--scrollbar-width, 0px));
   height: 100%;
   min-width: 820px;
   min-height: 620px;
@@ -4894,7 +4895,7 @@ select {
     top: 0;
     right: 0;
     bottom: 0;
-    width: 360px;
+    width: calc(360px + var(--scrollbar-width, 0px));
     box-shadow: -22px 0 50px var(--shadow-pane);
   }
   .view-switch.compact-nav {

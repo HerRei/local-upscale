@@ -1,5 +1,6 @@
 <script lang="ts">
   import { detectPlatform, fileManagerName, systemPlatform } from './lib/platform';
+  import { trackScrollbarWidth } from './lib/scrollbarWidth';
   import {
     highDepthBlockReason,
     highDepthLock,
@@ -2713,6 +2714,7 @@
   ) => void = () => {};
 
   onMount(() => {
+    const stopScrollbarWidth = trackScrollbarWidth();
     const theme = createThemeController(undefined, (value) => {
       if (api.isTauri()) {
         void import('@tauri-apps/api/window')
@@ -2837,6 +2839,7 @@
 
     return () => {
       disposed = true;
+      stopScrollbarWidth();
       theme.dispose();
       accent.dispose();
       if (stateRefresh) clearTimeout(stateRefresh);

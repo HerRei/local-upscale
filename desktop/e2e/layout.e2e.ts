@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { contrastOnPage, openApp, showPane } from './app';
+import { classicScrollbars, contrastOnPage, openApp, showPane } from './app';
 import { emit, hostCalls, refuse, type Scenario } from './fake-host';
 import {
   grainy,
@@ -952,4 +952,34 @@ test.describe('hold M and hint (spec A)', () => {
     await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible();
     await expect(page.locator('#settings-hold-compare')).toHaveCount(0);
   });
+});
+
+test('with scrollbars that take room, the Enhance column keeps its content width and cuts nothing at 125 %', async ({
+  page,
+}) => {
+  const scenario = { ...ready, settings: { ...ready.settings, interface_scale: 125 } };
+  const contentWidth = () =>
+    page.locator('.inspector-scroll').evaluate((el) => (el as HTMLElement).clientWidth);
+  await openApp(page, scenario);
+  await showPane(page, 'enhance');
+  const overlay = await contentWidth();
+  await classicScrollbars(page);
+  await openApp(page, scenario);
+  await showPane(page, 'enhance');
+  const inspector = page.locator('.inspector-scroll');
+  // The scrollbar really takes room here, and the column grows by it.
+  expect(
+    await inspector.evaluate(
+      (el) => (el as HTMLElement).offsetWidth - (el as HTMLElement).clientWidth,
+    ),
+  ).toBeGreaterThanOrEqual(15);
+  expect(await contentWidth()).toBe(overlay);
+  const cut = await page
+    .locator('.upscale-model-name-text, .panel-label, .seg-inline button')
+    .evaluateAll((els) =>
+      els
+        .filter((el) => (el as HTMLElement).offsetParent && el.scrollWidth > el.clientWidth)
+        .map((el) => el.textContent),
+    );
+  expect(cut).toEqual([]);
 });
