@@ -3608,12 +3608,8 @@ Section Uninstall
 
     RMDir "$INSTDIR"
     ${If} $UninstallSelfLocked = 1
-      ; Running in place (`_?=`): rename the locked running image to a unique protected
-      ; sibling (unless already running from a `.uninstall-old-*.exe` retry) and confirm
-      ; Win32 deferred deletion (MOVEFILE_DELAY_UNTIL_REBOOT = 4) before clearing
-      ; registration. If queueing fails after renaming, restore uninstall.exe (or point
-      ; UninstallString at the surviving renamed image if restoring fails) and abort so
-      ; registration and retry stay intact.
+      ; Running in place (`_?=`). A retry running from an older `.uninstall-old-*.exe` (left
+      ; by an earlier version) queues that uniquely named image for deletion at restart.
       ${If} $R8 != ""
         StrCpy $3 $R8
         System::Call 'kernel32::MoveFileExW(w r3, p 0, i 4) i .r4'
@@ -3634,26 +3630,11 @@ Section Uninstall
         ; NSIS keeps its own running image open without FILE_SHARE_DELETE, so an uninstaller
         ; running in place (`_?=`) can neither delete nor rename itself. A caller that ran it
         ; in place (the installer's update and reinstall path, a script) deletes uninstall.exe
-        ; and the folder once it has exited. The elevated worker started by this uninstaller's
-        ; own non-elevated copy (/ELEVATED) has no such caller, so it queues both for deletion
-        ; at the next restart (MOVEFILE_DELAY_UNTIL_REBOOT = 4 needs no handle to the file).
-        ${If} $ElevatedRelaunch = 1
-          StrCpy $2 "$INSTDIR\uninstall.exe"
-          System::Call 'kernel32::MoveFileExW(w r2, p 0, i 4) i .r4'
-          ${If} $4 <> 0
-            System::Call 'kernel32::MoveFileExW(w "$INSTDIR", p 0, i 4) i .r5'
-            ${IfNot} ${Silent}
-              SetRebootFlag true
-            ${EndIf}
-          ${Else}
-            DetailPrint "$(uninstallFilesIncomplete)"
-            SetErrorLevel 2
-            ${IfNot} ${Silent}
-              MessageBox MB_OK|MB_ICONSTOP "$(uninstallFilesIncomplete)" /SD IDOK
-            ${EndIf}
-            Abort
-          ${EndIf}
-        ${EndIf}
+        ; and the folder once it has exited. The /ELEVATED worker that Settings starts has no
+        ; such caller: it leaves uninstall.exe and the folder, and the next install into that
+        ; folder overwrites them. Queueing them for deletion at the next restart would instead
+        ; delete the NEW uninstall.exe of a reinstall made before that restart, and leave a
+        ; registration that no uninstall or reinstall can resolve.
       ${EndIf}
     ${EndIf}
   ${Else}

@@ -639,9 +639,10 @@ def test_nsis_in_place_uninstaller_leaves_itself_to_its_caller() -> None:
     template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
     assert ".uninstall-old-$0-$1.exe" not in template
     start = template.index("can neither delete nor rename itself")
-    branch = template[start : template.index("${Else}", start)]
-    assert "${If} $ElevatedRelaunch = 1" in branch
-    assert "MoveFileExW(w r2, p 0, i 4)" in branch
+    branch = template[start : template.index("${EndIf}", start)]
+    # Nothing is queued for deletion at restart: that would delete a reinstall's uninstall.exe.
+    assert "MoveFileExW" not in branch
+    assert "MoveFileExW(w r2, p 0, i 4)" not in template
     assert 'Delete "$4\\uninstall.exe"' in template
 
 
