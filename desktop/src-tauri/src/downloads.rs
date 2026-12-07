@@ -3831,30 +3831,19 @@ mod tests {
             "server"
         );
 
-        multi_thread_runtime().block_on(async {
-            let directory = tempfile::tempdir().unwrap();
-            let state = Arc::new(
-                AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap(),
-            );
-            let app = tauri::test::mock_app();
-
-            for id in ["localsr_film_x4_v1", "qwen_edit_2511_small"] {
-                let err = download_model_with_env(
-                    state.clone(),
-                    app.handle().clone(),
-                    id.into(),
-                    false,
-                    DownloadEnv::default(),
-                )
-                .await
-                .unwrap_err();
-                assert!(
-                    err.to_string()
-                        .contains("not available for download yet in this build"),
-                    "expected plain unpublished message for {id}, got: {err}"
-                );
-            }
-        });
+        // No model of the shipped catalogs has an unset revision any more (held models stay out
+        // of them), so the check is held to the address a held model would have.
+        let err = validate_artifact_metadata(
+            "https://github.com/HerRei/localsr-models/releases/download/revision-not-set/4xLocalSRFilm_PULSE-64x8.safetensors",
+            1,
+            &"0".repeat(64),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("not available for download yet in this build"),
+            "expected plain unpublished message, got: {err}"
+        );
     }
 
     #[cfg(unix)]

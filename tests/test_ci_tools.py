@@ -207,12 +207,13 @@ def test_release_readiness_blocks_while_the_hosted_files_have_no_revision(tmp_pa
     assert len(blockers) == 1 and blockers[0].startswith("hosted-faces-model:")
 
 
-def test_the_real_catalog_hosted_models_pass_and_held_vintage_models_still_block():
+def test_the_real_catalog_hosted_models_pass_and_held_vintage_models_stay_out():
     from localsr.core.model_catalog import (
         CATALOG_BY_ID,
         FACES_MODEL_REVISION,
         LOCALSR_MODELS_V2_RELEASE,
         LOCALSR_VINTAGE_MODELS_RELEASE,
+        MODEL_CATALOG,
     )
 
     model = CATALOG_BY_ID["localsr_faces_x1"]
@@ -226,7 +227,9 @@ def test_the_real_catalog_hosted_models_pass_and_held_vintage_models_still_block
     assert not any(item.startswith("hosted-faces-model:") for item in blockers)
     assert not any(item.startswith("hosted-own-sr-v2-models:") for item in blockers)
     assert not any(item.startswith("hosted-diagnosis-model:") for item in blockers)
-    assert any(item.startswith("hosted-vintage-models:") for item in blockers)
+    assert blockers == []
+    assert not any(model.model_id.startswith("localsr_film") for model in MODEL_CATALOG)
+    assert not any(model.model_id.startswith("localsr_old_video") for model in MODEL_CATALOG)
 
 
 def test_an_unmeasured_autopilot_table_blocks_a_release_and_a_measured_one_does_not(tmp_path):
@@ -238,8 +241,8 @@ def test_an_unmeasured_autopilot_table_blocks_a_release_and_a_measured_one_does_
     assert len(blockers) == 1 and blockers[0].startswith("measured-autopilot-table:")
     table.write_text(json.dumps({"measured": True}), encoding="utf-8")
     assert beta_readiness.hosted_file_blockers(root) == []
-    # The real tree ships the unmeasured pilot table today, so the release check refuses it.
-    assert any(
+    # The real tree ships the measured table of the plan search, so the release check takes it.
+    assert not any(
         item.startswith("measured-autopilot-table:")
         for item in beta_readiness.hosted_file_blockers(ROOT)
     )

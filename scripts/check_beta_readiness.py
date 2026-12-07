@@ -104,18 +104,8 @@ def hosted_file_blockers(root: Path = ROOT) -> list[str]:
                 "release v2 (Anime S and Illustration S) and set LOCALSR_MODELS_V2_RELEASE "
                 "to that tag before release."
             )
-    vintage_found = re.search(
-        r'^LOCALSR_VINTAGE_MODELS_RELEASE = (?:"([^"]*)"|(\w+))', catalog, re.MULTILINE
-    )
-    if vintage_found is not None:
-        vintage_val = vintage_found.group(1) or ""
-        if not vintage_val or vintage_val == "revision-not-set":
-            blockers.append(
-                "hosted-vintage-models: LOCALSR_VINTAGE_MODELS_RELEASE in "
-                "src/localsr/core/model_catalog.py is unset while Film S/M and Old Video S/M "
-                "await their blind-test gates. Publish the winning checkpoints (or remove "
-                "unshipped entries from MODEL_CATALOG) before release."
-            )
+    # Film S/M and Old Video S/M join MODEL_CATALOG only once LOCALSR_VINTAGE_MODELS_RELEASE names
+    # their release (model_catalog.py), so an unset tag offers no file that is not published.
     # Autopilot v1 ships with diagnosis model v7 (hybrid: network noise + rules JPEG), judged by
     # the real gates (PolyU AUROC 0.94, clean 45/45, JPEG Spearman 0.92); gate 7.1 (synthetic
     # noise 0.81 vs 0.9) stays a target for the next model, and noise suggestions are only offered

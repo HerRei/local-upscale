@@ -62,7 +62,7 @@
         "filename": "qwen16-M-imat.gguf",
         "size_bytes": 6861712576,
         "sha256": "137c641553f851362b23871680a339540df287fe44f86321c275056058273fba",
-        "download_url": "https://huggingface.co/HerRei/localsr-models/resolve/revision-not-set/qwen-image-edit-2511/qwen16-M-imat.gguf"
+        "download_url": "https://huggingface.co/HerRei/localsr-models/resolve/655d5bbe0447ea272052ae5405c39d14b025ee93/qwen-image-edit-2511/qwen16-M-imat.gguf"
       },
       {
         "role": "text_encoder",

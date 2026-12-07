@@ -290,8 +290,9 @@ UNSET_REVISION = "revision-not-set"
 FACES_MODEL_REVISION = "v1"
 # Release tag on HerRei/localsr-models holding Anime S and Illustration S (`v2`).
 LOCALSR_MODELS_V2_RELEASE = "v2"
-# Release tag on HerRei/localsr-models for Film S/M and Old Video S/M; stays UNSET_REVISION
-# (`hosted-vintage-models` in check_beta_readiness.py) while blind-test gates are pending.
+# Release tag on HerRei/localsr-models for Film S/M and Old Video S/M. While it is UNSET_REVISION
+# (their blind-test gates are pending) the four stay out of MODEL_CATALOG (`HELD_VINTAGE_MODELS`),
+# and Film and Old video content use the photo models.
 LOCALSR_VINTAGE_MODELS_RELEASE = UNSET_REVISION
 
 
@@ -603,143 +604,6 @@ MODEL_CATALOG = (
         vram_estimate_mb=500,
         commercial_use_status="allowed",
         preset_eligible=False,
-    ),
-    CatalogModel(
-        model_id="localsr_film_x4_v1",
-        family="localsr_film",
-        variant="Small",
-        role="8 mm / 16 mm / 35 mm film scans and stills",
-        stage="upscale",
-        name="LocalSR Film S",
-        filename="4xLocalSRFilm_PULSE-64x8.safetensors",
-        description=(
-            "Compact ×4 film upscaler (PULSE, 0.62M parameters) trained only on CC0 photographs "
-            "with analog film grain, gate weave, halation, and scan degradations."
-        ),
-        size_bytes=2_479_984,
-        sha256="6a0a4145cf8fc4019f00b66fa5d652cec2183cdaf025ea4172375167b944308b",
-        download_url=(
-            f"https://github.com/HerRei/localsr-models/releases/download/"
-            f"{LOCALSR_VINTAGE_MODELS_RELEASE}/4xLocalSRFilm_PULSE-64x8.safetensors"
-        ),
-        architecture="PULSE",
-        native_scale=4,
-        purposes=(ModelPurpose.FILM,),
-        quality_tier=QualityTier.HIGH,
-        speed_tier=SpeedTier.FAST,
-        recommended_halo=32,
-        source_url="https://github.com/HerRei/localsr-models",
-        license_name="CC BY 4.0",
-        author="Hermes Reisner",
-        memory_factor=0.50,
-        time_factor=0.35,
-        speed_factor=0.98,
-        relative_time=0.0,
-        vram_estimate_mb=500,
-        commercial_use_status="allowed",
-    ),
-    CatalogModel(
-        model_id="localsr_film_m_x4_v1",
-        family="localsr_film",
-        variant="Medium",
-        role="Detailed film stills and 16 mm / 35 mm transfers",
-        stage="upscale",
-        name="LocalSR Film M",
-        filename="4xLocalSRFilm_PULSE-96x12.safetensors",
-        description=(
-            "×4 film upscaler (PULSE, 2.03M parameters) trained only on CC0 photographs with "
-            "soft lens, emulsion grain, and low-resolution scan regimes."
-        ),
-        size_bytes=8_142_824,
-        sha256="787244c8102a71bfd7100b3f0a3273cdcccdabb73a8f97ffd6ea5264775c12ec",
-        download_url=(
-            f"https://github.com/HerRei/localsr-models/releases/download/"
-            f"{LOCALSR_VINTAGE_MODELS_RELEASE}/4xLocalSRFilm_PULSE-96x12.safetensors"
-        ),
-        architecture="PULSE",
-        native_scale=4,
-        purposes=(ModelPurpose.FILM,),
-        quality_tier=QualityTier.MAXIMUM,
-        speed_tier=SpeedTier.MEDIUM,
-        recommended_halo=32,
-        source_url="https://github.com/HerRei/localsr-models",
-        license_name="CC BY 4.0",
-        author="Hermes Reisner",
-        memory_factor=0.65,
-        time_factor=0.55,
-        speed_factor=0.88,
-        relative_time=0.0,
-        vram_estimate_mb=700,
-        commercial_use_status="allowed",
-    ),
-    CatalogModel(
-        model_id="localsr_old_video_x4_v1",
-        family="localsr_old_video",
-        variant="Small",
-        role="VHS, DV, DVD, and early digital camcorders",
-        stage="upscale",
-        name="LocalSR Old Video S",
-        filename="4xLocalSROldVideo_PULSE-64x8.safetensors",
-        description=(
-            "Compact ×4 old-video upscaler (PULSE, 0.62M parameters) trained only on CC0 "
-            "photographs with DVD/DV/camcorder ringing, chroma subsampling, and block "
-            "degradations."
-        ),
-        size_bytes=2_480_016,
-        sha256="decd03429f6993dc746f7ab1a4db0089f6642de14482ba59739742ae10fa0ea1",
-        download_url=(
-            f"https://github.com/HerRei/localsr-models/releases/download/"
-            f"{LOCALSR_VINTAGE_MODELS_RELEASE}/4xLocalSROldVideo_PULSE-64x8.safetensors"
-        ),
-        architecture="PULSE",
-        native_scale=4,
-        purposes=(ModelPurpose.OLD_VIDEO,),
-        quality_tier=QualityTier.HIGH,
-        speed_tier=SpeedTier.FAST,
-        recommended_halo=32,
-        source_url="https://github.com/HerRei/localsr-models",
-        license_name="CC BY 4.0",
-        author="Hermes Reisner",
-        memory_factor=0.50,
-        time_factor=0.35,
-        speed_factor=0.98,
-        relative_time=0.0,
-        vram_estimate_mb=500,
-        commercial_use_status="allowed",
-    ),
-    CatalogModel(
-        model_id="localsr_old_video_m_x4_v1",
-        family="localsr_old_video",
-        variant="Medium",
-        role="Detailed VHS, DV, and standard-definition transfers",
-        stage="upscale",
-        name="LocalSR Old Video M",
-        filename="4xLocalSROldVideo_PULSE-96x12.safetensors",
-        description=(
-            "×4 old-video upscaler (PULSE, 2.03M parameters) trained only on CC0 photographs "
-            "with standard-definition broadcast, DV, and camcorder compression regimes."
-        ),
-        size_bytes=8_142_856,
-        sha256="f3a6c907a5db96b94a91f0135efa8885b104e4ddc708e0d18a5c87e79a0f8250",
-        download_url=(
-            f"https://github.com/HerRei/localsr-models/releases/download/"
-            f"{LOCALSR_VINTAGE_MODELS_RELEASE}/4xLocalSROldVideo_PULSE-96x12.safetensors"
-        ),
-        architecture="PULSE",
-        native_scale=4,
-        purposes=(ModelPurpose.OLD_VIDEO,),
-        quality_tier=QualityTier.MAXIMUM,
-        speed_tier=SpeedTier.MEDIUM,
-        recommended_halo=32,
-        source_url="https://github.com/HerRei/localsr-models",
-        license_name="CC BY 4.0",
-        author="Hermes Reisner",
-        memory_factor=0.65,
-        time_factor=0.55,
-        speed_factor=0.88,
-        relative_time=0.0,
-        vram_estimate_mb=700,
-        commercial_use_status="allowed",
     ),
     CatalogModel(
         model_id="span_photo_x4",
@@ -1314,6 +1178,149 @@ def released_diagnosis_models(
 
 
 MODEL_CATALOG = MODEL_CATALOG + released_diagnosis_models()
+
+# Film S/M and Old Video S/M: offered once LOCALSR_VINTAGE_MODELS_RELEASE names their release.
+HELD_VINTAGE_MODELS: tuple[CatalogModel, ...] = (
+    CatalogModel(
+        model_id="localsr_film_x4_v1",
+        family="localsr_film",
+        variant="Small",
+        role="8 mm / 16 mm / 35 mm film scans and stills",
+        stage="upscale",
+        name="LocalSR Film S",
+        filename="4xLocalSRFilm_PULSE-64x8.safetensors",
+        description=(
+            "Compact ×4 film upscaler (PULSE, 0.62M parameters) trained only on CC0 photographs "
+            "with analog film grain, gate weave, halation, and scan degradations."
+        ),
+        size_bytes=2_479_984,
+        sha256="6a0a4145cf8fc4019f00b66fa5d652cec2183cdaf025ea4172375167b944308b",
+        download_url=(
+            f"https://github.com/HerRei/localsr-models/releases/download/"
+            f"{LOCALSR_VINTAGE_MODELS_RELEASE}/4xLocalSRFilm_PULSE-64x8.safetensors"
+        ),
+        architecture="PULSE",
+        native_scale=4,
+        purposes=(ModelPurpose.FILM,),
+        quality_tier=QualityTier.HIGH,
+        speed_tier=SpeedTier.FAST,
+        recommended_halo=32,
+        source_url="https://github.com/HerRei/localsr-models",
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        memory_factor=0.50,
+        time_factor=0.35,
+        speed_factor=0.98,
+        relative_time=0.0,
+        vram_estimate_mb=500,
+        commercial_use_status="allowed",
+    ),
+    CatalogModel(
+        model_id="localsr_film_m_x4_v1",
+        family="localsr_film",
+        variant="Medium",
+        role="Detailed film stills and 16 mm / 35 mm transfers",
+        stage="upscale",
+        name="LocalSR Film M",
+        filename="4xLocalSRFilm_PULSE-96x12.safetensors",
+        description=(
+            "×4 film upscaler (PULSE, 2.03M parameters) trained only on CC0 photographs with "
+            "soft lens, emulsion grain, and low-resolution scan regimes."
+        ),
+        size_bytes=8_142_824,
+        sha256="787244c8102a71bfd7100b3f0a3273cdcccdabb73a8f97ffd6ea5264775c12ec",
+        download_url=(
+            f"https://github.com/HerRei/localsr-models/releases/download/"
+            f"{LOCALSR_VINTAGE_MODELS_RELEASE}/4xLocalSRFilm_PULSE-96x12.safetensors"
+        ),
+        architecture="PULSE",
+        native_scale=4,
+        purposes=(ModelPurpose.FILM,),
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=32,
+        source_url="https://github.com/HerRei/localsr-models",
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        memory_factor=0.65,
+        time_factor=0.55,
+        speed_factor=0.88,
+        relative_time=0.0,
+        vram_estimate_mb=700,
+        commercial_use_status="allowed",
+    ),
+    CatalogModel(
+        model_id="localsr_old_video_x4_v1",
+        family="localsr_old_video",
+        variant="Small",
+        role="VHS, DV, DVD, and early digital camcorders",
+        stage="upscale",
+        name="LocalSR Old Video S",
+        filename="4xLocalSROldVideo_PULSE-64x8.safetensors",
+        description=(
+            "Compact ×4 old-video upscaler (PULSE, 0.62M parameters) trained only on CC0 "
+            "photographs with DVD/DV/camcorder ringing, chroma subsampling, and block "
+            "degradations."
+        ),
+        size_bytes=2_480_016,
+        sha256="decd03429f6993dc746f7ab1a4db0089f6642de14482ba59739742ae10fa0ea1",
+        download_url=(
+            f"https://github.com/HerRei/localsr-models/releases/download/"
+            f"{LOCALSR_VINTAGE_MODELS_RELEASE}/4xLocalSROldVideo_PULSE-64x8.safetensors"
+        ),
+        architecture="PULSE",
+        native_scale=4,
+        purposes=(ModelPurpose.OLD_VIDEO,),
+        quality_tier=QualityTier.HIGH,
+        speed_tier=SpeedTier.FAST,
+        recommended_halo=32,
+        source_url="https://github.com/HerRei/localsr-models",
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        memory_factor=0.50,
+        time_factor=0.35,
+        speed_factor=0.98,
+        relative_time=0.0,
+        vram_estimate_mb=500,
+        commercial_use_status="allowed",
+    ),
+    CatalogModel(
+        model_id="localsr_old_video_m_x4_v1",
+        family="localsr_old_video",
+        variant="Medium",
+        role="Detailed VHS, DV, and standard-definition transfers",
+        stage="upscale",
+        name="LocalSR Old Video M",
+        filename="4xLocalSROldVideo_PULSE-96x12.safetensors",
+        description=(
+            "×4 old-video upscaler (PULSE, 2.03M parameters) trained only on CC0 photographs "
+            "with standard-definition broadcast, DV, and camcorder compression regimes."
+        ),
+        size_bytes=8_142_856,
+        sha256="f3a6c907a5db96b94a91f0135efa8885b104e4ddc708e0d18a5c87e79a0f8250",
+        download_url=(
+            f"https://github.com/HerRei/localsr-models/releases/download/"
+            f"{LOCALSR_VINTAGE_MODELS_RELEASE}/4xLocalSROldVideo_PULSE-96x12.safetensors"
+        ),
+        architecture="PULSE",
+        native_scale=4,
+        purposes=(ModelPurpose.OLD_VIDEO,),
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=32,
+        source_url="https://github.com/HerRei/localsr-models",
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        memory_factor=0.65,
+        time_factor=0.55,
+        speed_factor=0.88,
+        relative_time=0.0,
+        vram_estimate_mb=700,
+        commercial_use_status="allowed",
+    ),
+)
+if LOCALSR_VINTAGE_MODELS_RELEASE != UNSET_REVISION:
+    MODEL_CATALOG = MODEL_CATALOG + HELD_VINTAGE_MODELS
 
 CATALOG_BY_ID = {model.model_id: model for model in MODEL_CATALOG}
 # The model Dust & scratches uses for wide marks when it is installed (core/repair.py).

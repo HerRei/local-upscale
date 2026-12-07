@@ -38,10 +38,6 @@ def test_catalog_has_pinned_optional_downloads():
         "localsr_best_x4_v1",
         "localsr_anime_x4_v1",
         "localsr_illustration_x4_v1",
-        "localsr_film_x4_v1",
-        "localsr_film_m_x4_v1",
-        "localsr_old_video_x4_v1",
-        "localsr_old_video_m_x4_v1",
         "span_photo_x4",
         "realplksr_nomoswebphoto_x4",
         "realesrgan_x2plus",
@@ -61,7 +57,7 @@ def test_catalog_has_pinned_optional_downloads():
         "localsr_faces_x1",
         "localsr_diagnosis_v2",
     ]
-    assert len({model.filename for model in MODEL_CATALOG}) == 32
+    assert len({model.filename for model in MODEL_CATALOG}) == 28
     upstream_hat = [
         model
         for model in MODEL_CATALOG

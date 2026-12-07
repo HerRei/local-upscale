@@ -211,7 +211,7 @@ checkpoint rights.
 - Published assets in [`HerRei/localsr-models` `v2`](https://github.com/HerRei/localsr-models/releases/tag/v2):
   - `4xLocalSRAnime_PULSE-64x8.safetensors`: `2,480,144` bytes, SHA-256 `ed1e2362b26ac17daa45fcf38b4dbe6681140692eace712e0a0e32debc62212a`.
   - `4xLocalSRIllustration_PULSE-64x8.safetensors`: `2,480,120` bytes, SHA-256 `841e1355950dee94b32d2bd1eb1d43e424f95f14ab4ce368987a6114b2d3630a`.
-- Staged candidates held behind `LOCALSR_VINTAGE_MODELS_RELEASE` (`hosted-vintage-models` in `scripts/check_beta_readiness.py`) pending blind-test evaluation:
+- Staged candidates, not offered in 0.7.0: they join the catalog once `LOCALSR_VINTAGE_MODELS_RELEASE` names their release, after their blind tests (`HELD_VINTAGE_MODELS` in `src/localsr/core/model_catalog.py`). Until then Film and Old video content use the photo models:
   - `4xLocalSRFilm_PULSE-64x8.safetensors`: `2,479,984` bytes, SHA-256 `6a0a4145cf8fc4019f00b66fa5d652cec2183cdaf025ea4172375167b944308b`.
   - `4xLocalSRFilm_PULSE-96x12.safetensors`: `8,142,824` bytes, SHA-256 `787244c8102a71bfd7100b3f0a3273cdcccdabb73a8f97ffd6ea5264775c12ec`.
   - `4xLocalSROldVideo_PULSE-64x8.safetensors`: `2,480,016` bytes, SHA-256 `decd03429f6993dc746f7ab1a4db0089f6642de14482ba59739742ae10fa0ea1`.

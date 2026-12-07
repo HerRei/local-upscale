@@ -260,27 +260,32 @@ class TestStandardCatalogRankings:
         # RealPLKSR HFA2k remains listed in the catalog for library users, not as a preset.
         assert any(m.model_id == "realplksr_hfa2k_anime_x4" for m in MODEL_CATALOG)
 
+    def test_film_and_old_video_use_the_photo_models_while_their_own_are_held(self):
+        for purpose in ("film", "old_video"):
+            for mode in (PresetMode.QUICK_UPSCALE, PresetMode.BEST_UPSCALE):
+                assert (
+                    select_model_for_preset(MODEL_CATALOG, mode, purpose=purpose).model_id
+                    == select_model_for_preset(MODEL_CATALOG, mode, purpose="photo").model_id
+                )
+
     def test_film_and_old_video_presets_pick_their_domain_models(self):
+        from localsr.core.model_catalog import HELD_VINTAGE_MODELS
+
+        catalog = MODEL_CATALOG + HELD_VINTAGE_MODELS
         assert (
-            select_model_for_preset(
-                MODEL_CATALOG, PresetMode.QUICK_UPSCALE, purpose="film"
-            ).model_id
+            select_model_for_preset(catalog, PresetMode.QUICK_UPSCALE, purpose="film").model_id
             == "localsr_film_x4_v1"
         )
         assert (
-            select_model_for_preset(MODEL_CATALOG, PresetMode.BEST_UPSCALE, purpose="film").model_id
+            select_model_for_preset(catalog, PresetMode.BEST_UPSCALE, purpose="film").model_id
             == "localsr_film_m_x4_v1"
         )
         assert (
-            select_model_for_preset(
-                MODEL_CATALOG, PresetMode.QUICK_UPSCALE, purpose="old_video"
-            ).model_id
+            select_model_for_preset(catalog, PresetMode.QUICK_UPSCALE, purpose="old_video").model_id
             == "localsr_old_video_x4_v1"
         )
         assert (
-            select_model_for_preset(
-                MODEL_CATALOG, PresetMode.BEST_UPSCALE, purpose="old_video"
-            ).model_id
+            select_model_for_preset(catalog, PresetMode.BEST_UPSCALE, purpose="old_video").model_id
             == "localsr_old_video_m_x4_v1"
         )
 

@@ -69,10 +69,6 @@ def test_catalog_has_all_curated_models():
         "localsr_best_x4_v1",
         "localsr_anime_x4_v1",
         "localsr_illustration_x4_v1",
-        "localsr_film_x4_v1",
-        "localsr_film_m_x4_v1",
-        "localsr_old_video_x4_v1",
-        "localsr_old_video_m_x4_v1",
         "span_photo_x4",
         "realplksr_nomoswebphoto_x4",
         "realesrgan_x2plus",
@@ -94,11 +90,11 @@ def test_catalog_has_all_curated_models():
     ]
     catalog_ids = [model.model_id for model in MODEL_CATALOG]
     assert catalog_ids == expected_ids
-    assert len(MODEL_CATALOG) == 32
+    assert len(MODEL_CATALOG) == 28
 
     # Verify uniqueness of IDs and filenames
-    assert len({model.model_id for model in MODEL_CATALOG}) == 32
-    assert len({model.filename for model in MODEL_CATALOG}) == 32
+    assert len({model.model_id for model in MODEL_CATALOG}) == 28
+    assert len({model.filename for model in MODEL_CATALOG}) == 28
 
 
 def test_recent_same_size_rewrite_cannot_reuse_a_checksum_verdict(tmp_path, monkeypatch):
@@ -900,7 +896,9 @@ def test_no_catalog_text_promises_apple_hardware_unconditionally():
 
 
 def test_download_model_refuses_unset_revision_placeholder_without_network(tmp_path: Path):
-    film = CATALOG_BY_ID["localsr_film_x4_v1"]
+    from localsr.core.model_catalog import HELD_VINTAGE_MODELS
+
+    film = HELD_VINTAGE_MODELS[0]
     requests = []
 
     def spy_opener(request, timeout: float):
