@@ -6198,8 +6198,442 @@ pub async fn choose_custom_model(
     let path = picked
         .into_path()
         .map_err(|error| AppError::Validation(format!("that is not a file path: {error}")))?;
-    state.grants.grant_model_file(&path);
-    Ok(Some(path.to_string_lossy().into_owned()))
+    let state = Arc::clone(&state);
+    let accepted =
+        tauri::async_runtime::spawn_blocking(move || accept_custom_model_checked(&state, &path))
+            .await
+            .map_err(|error| AppError::Config(format!("Could not check checkpoint: {error}")))??;
+    Ok(Some(accepted))
+}
+
+pub(crate) fn accept_custom_model_checked(state: &AppState, path: &Path) -> AppResult<String> {
+    validate_custom_checkpoint_file(path)?;
+    state.grants.grant_model_file(path);
+    Ok(path.to_string_lossy().into_owned())
+}
+
+const LEGACY_PYTORCH_PREFIXES: &[&[u8]] = &[
+    b"L119547037146038801333356L\n.I1001\n.",
+    b"L119547037146038801333356L\n.L1001L\n.",
+    b"I119547037146038801333356\n.I1001\n.",
+    b"L119547037146038801333356L\n.M\xe9\x03.",
+    b"\x80\x02\x8a\nl\xfc\x9cF\xf9 j\xa8P\x19.\x80\x02M\xe9\x03.",
+    b"\x80\x02\x8a\nl\xfc\x9cF\xf9 j\xa8P\x19.M\xe9\x03.",
+    b"\x80\x03\x8a\nl\xfc\x9cF\xf9 j\xa8P\x19.\x80\x03M\xe9\x03.",
+    b"\x80\x03\x8a\nl\xfc\x9cF\xf9 j\xa8P\x19.M\xe9\x03.",
+    b"\x80\x04\x95\r\x00\x00\x00\x00\x00\x00\x00\x8a\nl\xfc\x9cF\xf9 j\xa8P\x19.\x80\x04\x95\x04\x00\x00\x00\x00\x00\x00\x00M\xe9\x03.",
+    b"\x80\x04\x8a\nl\xfc\x9cF\xf9 j\xa8P\x19.\x80\x04M\xe9\x03.",
+    b"\x80\x05\x95\r\x00\x00\x00\x00\x00\x00\x00\x8a\nl\xfc\x9cF\xf9 j\xa8P\x19.\x80\x05\x95\x04\x00\x00\x00\x00\x00\x00\x00M\xe9\x03.",
+    b"\x80\x05\x8a\nl\xfc\x9cF\xf9 j\xa8P\x19.\x80\x05M\xe9\x03.",
+];
+
+fn unreadable_checkpoint_message(path: &Path) -> String {
+    let name = file_display_name(path);
+    format!("{name} is not a model file LocalSR can read.")
+}
+
+fn safetensors_dtype_bits(dtype: &str) -> Option<u64> {
+    match dtype {
+        "F4" => Some(4),
+        "BOOL" | "U8" | "I8" | "F8_E4M3" | "F8_E4M3FNUZ" | "F8_E5M2" | "F8_E5M2FNUZ"
+        | "F8_E8M0" => Some(8),
+        "I16" | "U16" | "F16" | "BF16" => Some(16),
+        "I32" | "U32" | "F32" => Some(32),
+        "I64" | "U64" | "F64" | "C64" => Some(64),
+        _ => None,
+    }
+}
+
+fn is_readable_safetensors(file: &mut fs::File, file_len: u64) -> bool {
+    use std::io::Read;
+
+    const MAX_SAFETENSORS_HEADER: u64 = 100_000_000;
+    if file_len < 8 {
+        return false;
+    }
+    let mut len_buf = [0_u8; 8];
+    if file.read_exact(&mut len_buf).is_err() {
+        return false;
+    }
+    let header_len = u64::from_le_bytes(len_buf);
+    if header_len == 0 || header_len > MAX_SAFETENSORS_HEADER {
+        return false;
+    }
+    let Some(data_start) = 8_u64.checked_add(header_len) else {
+        return false;
+    };
+    if data_start > file_len {
+        return false;
+    }
+    let mut header_bytes = vec![0_u8; header_len as usize];
+    if file.read_exact(&mut header_bytes).is_err() {
+        return false;
+    }
+    let Ok(map) = serde_json::from_slice::<serde_json::Map<String, Value>>(&header_bytes) else {
+        return false;
+    };
+    let data_len = file_len - data_start;
+    let mut intervals = Vec::new();
+    let mut tensor_count = 0_usize;
+    for (key, value) in &map {
+        if key == "__metadata__" {
+            let Some(meta) = value.as_object() else {
+                return false;
+            };
+            if !meta.values().all(Value::is_string) {
+                return false;
+            }
+            continue;
+        }
+        tensor_count += 1;
+        let Some(obj) = value.as_object() else {
+            return false;
+        };
+        let Some(dtype) = obj.get("dtype").and_then(Value::as_str) else {
+            return false;
+        };
+        let Some(bits) = safetensors_dtype_bits(dtype) else {
+            return false;
+        };
+        let Some(shape) = obj.get("shape").and_then(Value::as_array) else {
+            return false;
+        };
+        let mut numel = 1_u64;
+        for dim in shape {
+            let Some(d) = dim.as_u64() else {
+                return false;
+            };
+            let Some(next) = numel.checked_mul(d) else {
+                return false;
+            };
+            numel = next;
+        }
+        let Some(total_bits) = numel.checked_mul(bits) else {
+            return false;
+        };
+        if total_bits % 8 != 0 {
+            return false;
+        }
+        let expected_bytes = total_bits / 8;
+        let Some(offsets) = obj.get("data_offsets").and_then(Value::as_array) else {
+            return false;
+        };
+        if offsets.len() != 2 {
+            return false;
+        }
+        let (Some(start), Some(end)) = (offsets[0].as_u64(), offsets[1].as_u64()) else {
+            return false;
+        };
+        if start > end || end > data_len || end - start != expected_bytes {
+            return false;
+        }
+        if start < end {
+            intervals.push((start, end));
+        }
+    }
+    if tensor_count == 0 {
+        return false;
+    }
+    intervals.sort_unstable_by_key(|&(start, _)| start);
+    let mut cursor = 0_u64;
+    for (start, end) in intervals {
+        if start != cursor {
+            return false;
+        }
+        cursor = end;
+    }
+    cursor == data_len
+}
+
+fn is_valid_pickle_start(b0: u8, b1: u8) -> bool {
+    (b0 == 0x80 && (1..=5).contains(&b1)) || matches!(b0, b'(' | b'}' | b']' | b'c' | b'L' | b'I')
+}
+
+fn parse_zip64_extra(
+    mut extra: &[u8],
+    need_uncomp: bool,
+    need_comp: bool,
+    need_offset: bool,
+) -> Option<(Option<u64>, Option<u64>, Option<u64>)> {
+    while extra.len() >= 4 {
+        let tag = u16::from_le_bytes([extra[0], extra[1]]);
+        let len = u16::from_le_bytes([extra[2], extra[3]]) as usize;
+        extra = &extra[4..];
+        if extra.len() < len {
+            return None;
+        }
+        let mut payload = &extra[..len];
+        extra = &extra[len..];
+        if tag == 0x0001 {
+            let take = |buf: &mut &[u8]| -> Option<u64> {
+                if buf.len() < 8 {
+                    return None;
+                }
+                let val = u64::from_le_bytes(buf[..8].try_into().ok()?);
+                *buf = &buf[8..];
+                Some(val)
+            };
+            let uncomp = if need_uncomp {
+                Some(take(&mut payload)?)
+            } else {
+                None
+            };
+            let comp = if need_comp {
+                Some(take(&mut payload)?)
+            } else {
+                None
+            };
+            let offset = if need_offset {
+                Some(take(&mut payload)?)
+            } else {
+                None
+            };
+            return Some((uncomp, comp, offset));
+        }
+    }
+    None
+}
+
+fn is_pytorch_zip_checkpoint(file: &mut fs::File, file_len: u64) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+
+    if file_len < 22 {
+        return false;
+    }
+    let tail_len = file_len.min(65_557) as usize;
+    let tail_start = file_len - tail_len as u64;
+    if file.seek(SeekFrom::Start(tail_start)).is_err() {
+        return false;
+    }
+    let mut tail = vec![0_u8; tail_len];
+    if file.read_exact(&mut tail).is_err() {
+        return false;
+    }
+    let Some(eocd_idx) = (0..=tail.len() - 22).rev().find(|&i| {
+        &tail[i..i + 4] == b"PK\x05\x06"
+            && u16::from_le_bytes([tail[i + 20], tail[i + 21]]) as usize == tail.len() - i - 22
+    }) else {
+        return false;
+    };
+    let eocd_abs = tail_start + eocd_idx as u64;
+    let entries_16 = u16::from_le_bytes([tail[eocd_idx + 10], tail[eocd_idx + 11]]);
+    let cd_size_32 = u32::from_le_bytes([
+        tail[eocd_idx + 12],
+        tail[eocd_idx + 13],
+        tail[eocd_idx + 14],
+        tail[eocd_idx + 15],
+    ]);
+    let cd_offset_32 = u32::from_le_bytes([
+        tail[eocd_idx + 16],
+        tail[eocd_idx + 17],
+        tail[eocd_idx + 18],
+        tail[eocd_idx + 19],
+    ]);
+    let (cd_entries, cd_size, cd_offset) =
+        if entries_16 == u16::MAX || cd_size_32 == u32::MAX || cd_offset_32 == u32::MAX {
+            if eocd_idx < 20 || &tail[eocd_idx - 20..eocd_idx - 16] != b"PK\x06\x07" {
+                return false;
+            }
+            let Ok(loc_bytes) = tail[eocd_idx - 12..eocd_idx - 4].try_into() else {
+                return false;
+            };
+            let z64_offset = u64::from_le_bytes(loc_bytes);
+            if z64_offset.checked_add(56).is_none_or(|end| end > eocd_abs) {
+                return false;
+            }
+            if file.seek(SeekFrom::Start(z64_offset)).is_err() {
+                return false;
+            }
+            let mut z64 = [0_u8; 56];
+            if file.read_exact(&mut z64).is_err() || &z64[..4] != b"PK\x06\x06" {
+                return false;
+            }
+            let entries = u64::from_le_bytes(z64[32..40].try_into().unwrap());
+            let size = u64::from_le_bytes(z64[40..48].try_into().unwrap());
+            let offset = u64::from_le_bytes(z64[48..56].try_into().unwrap());
+            (entries, size, offset)
+        } else {
+            (entries_16 as u64, cd_size_32 as u64, cd_offset_32 as u64)
+        };
+    if cd_entries == 0
+        || cd_size == 0
+        || cd_size > 64 * 1024 * 1024
+        || cd_offset
+            .checked_add(cd_size)
+            .is_none_or(|end| end > eocd_abs)
+    {
+        return false;
+    }
+    if file.seek(SeekFrom::Start(cd_offset)).is_err() {
+        return false;
+    }
+    let mut cd = vec![0_u8; cd_size as usize];
+    if file.read_exact(&mut cd).is_err() {
+        return false;
+    }
+    let mut cursor = 0_usize;
+    let mut has_pickle = false;
+    let mut has_payload = false;
+    let mut stored_pickles = Vec::new();
+    for _ in 0..cd_entries {
+        if cursor + 46 > cd.len() || &cd[cursor..cursor + 4] != b"PK\x01\x02" {
+            return false;
+        }
+        let compression = u16::from_le_bytes([cd[cursor + 10], cd[cursor + 11]]);
+        let comp_32 = u32::from_le_bytes(cd[cursor + 20..cursor + 24].try_into().unwrap());
+        let uncomp_32 = u32::from_le_bytes(cd[cursor + 24..cursor + 28].try_into().unwrap());
+        let name_len = u16::from_le_bytes([cd[cursor + 28], cd[cursor + 29]]) as usize;
+        let extra_len = u16::from_le_bytes([cd[cursor + 30], cd[cursor + 31]]) as usize;
+        let comment_len = u16::from_le_bytes([cd[cursor + 32], cd[cursor + 33]]) as usize;
+        let offset_32 = u32::from_le_bytes(cd[cursor + 42..cursor + 46].try_into().unwrap());
+        let Some(entry_end) = cursor
+            .checked_add(46)
+            .and_then(|v| v.checked_add(name_len))
+            .and_then(|v| v.checked_add(extra_len))
+            .and_then(|v| v.checked_add(comment_len))
+        else {
+            return false;
+        };
+        if entry_end > cd.len() {
+            return false;
+        }
+        let name_raw = String::from_utf8_lossy(&cd[cursor + 46..cursor + 46 + name_len]);
+        let extra = &cd[cursor + 46 + name_len..cursor + 46 + name_len + extra_len];
+        cursor = entry_end;
+
+        let need_u = uncomp_32 == u32::MAX;
+        let need_c = comp_32 == u32::MAX;
+        let need_o = offset_32 == u32::MAX;
+        let (mut uncomp, mut comp, mut local_offset) =
+            (uncomp_32 as u64, comp_32 as u64, offset_32 as u64);
+        if need_u || need_c || need_o {
+            let Some((z_u, z_c, z_o)) = parse_zip64_extra(extra, need_u, need_c, need_o) else {
+                return false;
+            };
+            if let Some(v) = z_u {
+                uncomp = v;
+            }
+            if let Some(v) = z_c {
+                comp = v;
+            }
+            if let Some(v) = z_o {
+                local_offset = v;
+            }
+        }
+        if local_offset
+            .checked_add(30 + name_len as u64)
+            .and_then(|v| v.checked_add(comp))
+            .is_none_or(|end| end > cd_offset)
+        {
+            return false;
+        }
+        let normalized = name_raw.replace('\\', "/");
+        let base = normalized.rsplit('/').next().unwrap_or(&normalized);
+        if (base == "data.pkl" || base == "constants.pkl") && uncomp >= 2 {
+            if compression == 0 {
+                stored_pickles.push(local_offset);
+            } else if compression == 8 {
+                has_pickle = true;
+            }
+        } else if uncomp > 0
+            && (normalized.contains("/data/")
+                || normalized.starts_with("data/")
+                || normalized.contains("/tensors/")
+                || normalized.starts_with("tensors/")
+                || normalized.contains("/code/")
+                || normalized.starts_with("code/"))
+        {
+            has_payload = true;
+        }
+    }
+    for local_offset in stored_pickles {
+        if file.seek(SeekFrom::Start(local_offset)).is_err() {
+            return false;
+        }
+        let mut local_hdr = [0_u8; 30];
+        if file.read_exact(&mut local_hdr).is_err() || &local_hdr[..4] != b"PK\x03\x04" {
+            return false;
+        }
+        let l_name = u16::from_le_bytes([local_hdr[26], local_hdr[27]]) as u64;
+        let l_extra = u16::from_le_bytes([local_hdr[28], local_hdr[29]]) as u64;
+        let Some(data_pos) = local_offset.checked_add(30 + l_name + l_extra) else {
+            return false;
+        };
+        if file.seek(SeekFrom::Start(data_pos)).is_err() {
+            return false;
+        }
+        let mut start = [0_u8; 2];
+        if file.read_exact(&mut start).is_err() || !is_valid_pickle_start(start[0], start[1]) {
+            return false;
+        }
+        has_pickle = true;
+    }
+    has_pickle && has_payload
+}
+
+fn is_readable_pytorch_checkpoint(file: &mut fs::File, file_len: u64) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let head_len = file_len.min(512) as usize;
+    let mut head = vec![0_u8; head_len];
+    if file.read_exact(&mut head).is_err() {
+        return false;
+    }
+    if head.starts_with(b"PK\x03\x04") {
+        return is_pytorch_zip_checkpoint(file, file_len);
+    }
+    if LEGACY_PYTORCH_PREFIXES
+        .iter()
+        .any(|prefix| head.starts_with(prefix))
+    {
+        return true;
+    }
+    if head.len() == 512 && &head[257..262] == b"ustar" {
+        if file.seek(SeekFrom::Start(0)).is_err() {
+            return false;
+        }
+        let mut archive = tar::Archive::new(file);
+        let Ok(entries) = archive.entries() else {
+            return false;
+        };
+        let (mut has_storages, mut has_tensors, mut has_pickle) = (false, false, false);
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return false;
+            };
+            let Ok(entry_path) = entry.path() else {
+                continue;
+            };
+            match entry_path.to_str() {
+                Some("storages") => has_storages = true,
+                Some("tensors") => has_tensors = true,
+                Some("pickle") => has_pickle = true,
+                _ => {}
+            }
+        }
+        return has_storages && has_tensors && has_pickle;
+    }
+    false
+}
+
+fn validate_custom_checkpoint_file(path: &Path) -> AppResult<()> {
+    let err = || AppError::Validation(unreadable_checkpoint_message(path));
+    let meta = fs::metadata(path).map_err(|_| err())?;
+    if !meta.is_file() || meta.len() == 0 {
+        return Err(err());
+    }
+    let mut file = fs::File::open(path).map_err(|_| err())?;
+    let file_len = meta.len();
+    let readable = match extension(path).as_deref() {
+        Some("safetensors") => is_readable_safetensors(&mut file, file_len),
+        Some("pth" | "pt" | "ckpt") => is_readable_pytorch_checkpoint(&mut file, file_len),
+        _ => false,
+    };
+    if readable {
+        Ok(())
+    } else {
+        Err(err())
+    }
 }
 
 fn custom_checkpoint_trusted(state: &AppState, path: &Path) -> AppResult<bool> {
@@ -9697,21 +10131,149 @@ pub(crate) fn media_kind(path: &Path) -> Option<&'static str> {
     }
 }
 
+const MACOS_SYSTEM_IMAGE_EXTENSIONS: &[&str] = &["heic", "heif", "hif", "jxl"];
+
+fn media_kind_for_os(path: &Path, os: &str) -> Option<&'static str> {
+    let extension = extension(path)?;
+    if IMAGE_EXTENSIONS.contains(&extension.as_str())
+        || (os == "macos" && MACOS_SYSTEM_IMAGE_EXTENSIONS.contains(&extension.as_str()))
+    {
+        Some("image")
+    } else if VIDEO_EXTENSIONS.contains(&extension.as_str()) {
+        Some("video")
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UnsupportedMediaReason {
+    Heic,
+    JpegXl,
+    Other,
+}
+
+fn unsupported_media_reason(path: &Path, os: &str) -> UnsupportedMediaReason {
+    if os != "macos" {
+        match extension(path).as_deref() {
+            Some("heic" | "heif" | "hif") => return UnsupportedMediaReason::Heic,
+            Some("jxl") => return UnsupportedMediaReason::JpegXl,
+            _ => {}
+        }
+    }
+    UnsupportedMediaReason::Other
+}
+
+fn os_display_name(os: &str) -> &'static str {
+    match os {
+        "linux" => "Linux",
+        "windows" => "Windows",
+        "macos" => "macOS",
+        _ => "this system",
+    }
+}
+
+fn file_display_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned())
+}
+
+fn format_file_name_list(paths: &[PathBuf]) -> String {
+    const MAX_LISTED: usize = 3;
+    let names: Vec<String> = paths
+        .iter()
+        .take(MAX_LISTED)
+        .map(|path| file_display_name(path))
+        .collect();
+    let remaining = paths.len().saturating_sub(MAX_LISTED);
+    if remaining > 0 {
+        return format!("{}, and {remaining} more", names.join(", "));
+    }
+    match names.as_slice() {
+        [] => "This file".into(),
+        [only] => only.clone(),
+        [first, second] => format!("{first} and {second}"),
+        many => {
+            let (last, head) = many.split_last().expect("at least 3 items");
+            format!("{}, and {last}", head.join(", "))
+        }
+    }
+}
+
+fn unsupported_media_message(paths: &[PathBuf], os: &str) -> String {
+    let names = format_file_name_list(paths);
+    let os_label = os_display_name(os);
+    if let [only] = paths {
+        return match unsupported_media_reason(only, os) {
+            UnsupportedMediaReason::Heic => {
+                format!("{names} is a HEIC photo, which LocalSR cannot read on {os_label}.")
+            }
+            UnsupportedMediaReason::JpegXl => {
+                format!("{names} is a JPEG XL photo, which LocalSR cannot read on {os_label}.")
+            }
+            UnsupportedMediaReason::Other => {
+                format!("{names} is not a photo or video format LocalSR can read.")
+            }
+        };
+    }
+    let reasons: Vec<UnsupportedMediaReason> = paths
+        .iter()
+        .map(|path| unsupported_media_reason(path, os))
+        .collect();
+    if reasons
+        .iter()
+        .all(|&reason| reason == UnsupportedMediaReason::Heic)
+    {
+        format!("{names} are HEIC photos, which LocalSR cannot read on {os_label}.")
+    } else if reasons
+        .iter()
+        .all(|&reason| reason == UnsupportedMediaReason::JpegXl)
+    {
+        format!("{names} are JPEG XL photos, which LocalSR cannot read on {os_label}.")
+    } else if reasons
+        .iter()
+        .any(|&reason| reason != UnsupportedMediaReason::Other)
+    {
+        format!("{names} are not photo or video formats LocalSR can read on {os_label}.")
+    } else {
+        format!("{names} are not photo or video formats LocalSR can read.")
+    }
+}
+
 fn normalize_media_paths_checked(
     paths: Vec<String>,
     grants: &crate::grants::GrantRegistry,
 ) -> AppResult<Vec<(PathBuf, &'static str)>> {
+    normalize_media_paths_for_os(paths, grants, std::env::consts::OS)
+}
+
+fn normalize_media_paths_for_os(
+    paths: Vec<String>,
+    grants: &crate::grants::GrantRegistry,
+    os: &str,
+) -> AppResult<Vec<(PathBuf, &'static str)>> {
     let mut normalized = Vec::new();
     let mut seen = HashSet::new();
+    let mut unsupported: Vec<PathBuf> = Vec::new();
+    let mut seen_unsupported = HashSet::new();
     for requested in paths {
-        grants.check_media_input(Path::new(&requested))?;
+        let requested_path = Path::new(&requested);
+        grants.check_media_input(requested_path)?;
         let canonical = fs::canonicalize(&requested)
             .map_err(|_| AppError::Validation(format!("media path is unavailable: {requested}")))?;
         if canonical.is_file() {
             grants.check_media_input(&canonical)?;
-            let kind = media_kind(&canonical)
-                .ok_or_else(|| AppError::Validation("unsupported media file type".into()))?;
-            push_normalized_media(&mut normalized, &mut seen, canonical, kind)?;
+            if let Some(kind) = media_kind_for_os(&canonical, os) {
+                push_normalized_media(&mut normalized, &mut seen, canonical, kind)?;
+            } else if seen_unsupported.insert(canonical.clone()) {
+                let shown = requested_path
+                    .file_name()
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| canonical.clone());
+                unsupported.push(shown);
+            }
             continue;
         }
         if !canonical.is_dir() {
@@ -9724,7 +10286,9 @@ fn normalize_media_paths_checked(
         let mut children = fs::read_dir(&canonical)?
             .filter_map(Result::ok)
             .map(|entry| entry.path())
-            .filter(|path| path.to_str().is_some() && path.is_file() && media_kind(path).is_some())
+            .filter(|path| {
+                path.to_str().is_some() && path.is_file() && media_kind_for_os(path, os).is_some()
+            })
             .collect::<Vec<_>>();
         children.sort_by_key(|path| path.to_string_lossy().to_lowercase());
         for child in children {
@@ -9732,11 +10296,17 @@ fn normalize_media_paths_checked(
                 continue;
             };
             if grants.check_media_input(&child).is_ok() {
-                if let Some(kind) = media_kind(&child) {
+                if let Some(kind) = media_kind_for_os(&child, os) {
                     push_normalized_media(&mut normalized, &mut seen, child, kind)?;
                 }
             }
         }
+    }
+    if !unsupported.is_empty() {
+        return Err(AppError::Validation(unsupported_media_message(
+            &unsupported,
+            os,
+        )));
     }
     Ok(normalized)
 }

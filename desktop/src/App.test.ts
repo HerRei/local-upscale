@@ -8850,6 +8850,54 @@ describe('Dialogs and refused host calls', () => {
       await shown('Could not add files');
     });
 
+    it('names unsupported HEIC files cleanly for requested media and multi-file opens', async () => {
+      api.takeLaunchIntents
+        .mockResolvedValueOnce([
+          {
+            files: ['/x/photo.heic'],
+            preset: null,
+            recipe: null,
+            auto_start: false,
+            launch_id: null,
+          },
+        ])
+        .mockResolvedValueOnce([]);
+      api.addMedia.mockRejectedValueOnce(
+        new Error('photo.heic is a HEIC photo, which LocalSR cannot read on Linux.'),
+      );
+      const user = await mountWith(readySnapshot([image('first', true)]));
+      const launchDialog = await screen.findByRole('dialog', {
+        name: 'Could not open requested media',
+      });
+      expect(
+        within(launchDialog).getByText(
+          'photo.heic is a HEIC photo, which LocalSR cannot read on Linux.',
+        ),
+      ).toBeTruthy();
+      await user.click(within(launchDialog).getByRole('button', { name: 'OK' }));
+
+      api.chooseMediaFiles.mockResolvedValueOnce([
+        '/x/good.jpg',
+        '/x/a.heic',
+        '/x/b.heic',
+        '/x/c.heic',
+        '/x/d.heic',
+        '/x/e.heic',
+      ]);
+      api.addMedia.mockRejectedValueOnce(
+        new Error(
+          'a.heic, b.heic, c.heic, and 2 more are HEIC photos, which LocalSR cannot read on Linux.',
+        ),
+      );
+      await user.click(screen.getAllByRole('button', { name: 'Add Media…' })[0]);
+      const pickerDialog = await screen.findByRole('dialog', { name: 'Could not add files' });
+      expect(
+        within(pickerDialog).getByText(
+          'a.heic, b.heic, c.heic, and 2 more are HEIC photos, which LocalSR cannot read on Linux.',
+        ),
+      ).toBeTruthy();
+    });
+
     it('says so for Add folder…', async () => {
       const user = await mountWith(readySnapshot([image('first', true)]));
       api.chooseMediaFolder.mockRejectedValueOnce(refusal);
@@ -11272,6 +11320,33 @@ describe('custom checkpoint library', () => {
     expect(
       within(screen.getByRole('list', { name: 'Stages' })).getByText('My favourite'),
     ).toBeTruthy();
+  });
+
+  it('refuses an unreadable checkpoint file with its plain sentence and keeps the previous model selected', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    const previousModelId = snapshot.settings.selected_model_id;
+    const user = await mountWith(snapshot);
+    api.saveSettings.mockClear();
+    api.chooseCustomModel
+      .mockReset()
+      .mockRejectedValueOnce(new Error('garbage_model.pth is not a model file LocalSR can read.'));
+    await openGreen2UpscalerLibrary(user);
+    await user.click(screen.getByRole('button', { name: /Your own file/ }));
+    await user.click(screen.getByRole('button', { name: 'Choose checkpoint…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Could not choose the model' });
+    expect(
+      within(dialog).getByText('garbage_model.pth is not a model file LocalSR can read.'),
+    ).toBeTruthy();
+    await user.click(within(dialog).getByRole('button', { name: 'OK' }));
+    expect(
+      api.saveSettings.mock.calls.some(
+        (call) =>
+          call[0]?.selected_model_id === '__custom__' ||
+          Boolean(call[0]?.custom_model_path) ||
+          (call[0]?.custom_models?.length ?? 0) > 0,
+      ),
+    ).toBe(false);
+    expect(snapshot.settings.selected_model_id).toBe(previousModelId);
   });
 });
 

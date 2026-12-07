@@ -4685,7 +4685,7 @@
     try {
       await api.addMedia(paths, false);
     } catch (error) {
-      showModal('Could not add dropped files', String(error));
+      showModal('Could not add dropped files', errorMessageText(error));
       return;
     }
     mainTab = 'preview';
@@ -4704,7 +4704,7 @@
       if (!paths.length) return;
       await api.addMedia(paths, replace);
     } catch (error) {
-      showModal('Could not add files', String(error));
+      showModal('Could not add files', errorMessageText(error));
       return;
     }
     mainTab = 'preview';
@@ -4724,7 +4724,7 @@
         output_directory: folder.outputDirectory,
       });
     } catch (error) {
-      showModal('Could not add the folder', String(error));
+      showModal('Could not add the folder', errorMessageText(error));
       return;
     }
     mainTab = 'preview';
@@ -5131,7 +5131,7 @@
 
   async function chooseCustomModel(): Promise<void> {
     const path = await api.chooseCustomModel().catch((error) => {
-      showModal('Could not choose the model', String(error));
+      showModal('Could not choose the model', errorMessageText(error));
       return null;
     });
     if (path) selectCustomModel(path);
@@ -7721,12 +7721,12 @@
           try {
             await applyLaunchIntent(intent);
           } catch (error) {
-            showModal('Could not open requested media', String(error));
+            showModal('Could not open requested media', errorMessageText(error));
           }
         }
       }
     } catch (error) {
-      showModal('Could not open requested media', String(error));
+      showModal('Could not open requested media', errorMessageText(error));
     } finally {
       handlingLaunchIntents = false;
       if (queuedLaunchIntake && !startingRequest) {

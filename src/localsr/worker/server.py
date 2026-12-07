@@ -2853,7 +2853,31 @@ class WorkerServer:
             model_path = ""
         else:
             model_path = str(data["model_path"])
-            info = self.model_adapter.inspect(model_path)
+            try:
+                info = self.model_adapter.inspect(model_path)
+            except InterruptedError:
+                raise
+            except Exception as error:
+                from localsr.core.model_adapter import (
+                    Refusal,
+                    UnreadableCheckpointError,
+                    is_out_of_memory,
+                    missing_checkpoint_message,
+                    unreadable_checkpoint_message,
+                )
+
+                if (
+                    pipeline.primary.model_id == "__custom__"
+                    and not isinstance(error, Refusal)
+                    and not is_out_of_memory(error)
+                ):
+                    message = (
+                        missing_checkpoint_message(model_path)
+                        if isinstance(error, FileNotFoundError)
+                        else unreadable_checkpoint_message(model_path)
+                    )
+                    raise UnreadableCheckpointError(message) from error
+                raise
             if data.get("output_scale") == 1 and int(getattr(info, "scale", 1)) > 1:
                 face_model_path = None
                 primary_time_factor = 0.0

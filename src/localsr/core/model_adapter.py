@@ -1,12 +1,17 @@
 import os
+import tarfile
 import threading
+import warnings
+import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from math import lcm
+from pathlib import Path
 
 import spandrel
 import torch
 
+from localsr.core.memory_errors import Refusal, is_out_of_memory
 from localsr.core.model_catalog import (
     CATALOG_BY_FILENAME,
     file_stamp,
@@ -25,6 +30,21 @@ MODEL_READ_SECONDS = 180.0
 
 UNVERIFIED_CHECKPOINT_ENV = "LOCALSR_ALLOW_UNVERIFIED_CHECKPOINTS"
 RISKY_CHECKPOINT_SUFFIXES = {".ckpt", ".pt", ".pth"}
+SUPPORTED_CHECKPOINT_SUFFIXES = {".safetensors", *RISKY_CHECKPOINT_SUFFIXES}
+_LEGACY_MAGIC_PREFIXES = (
+    b"L119547037146038801333356L\n.I1001\n.",
+    b"L119547037146038801333356L\n.L1001L\n.",
+    b"I119547037146038801333356\n.I1001\n.",
+    b"L119547037146038801333356L\n.M\xe9\x03.",
+    b"\x80\x02\x8a\nl\xfc\x9cF\xf9 j\xa8P\x19.\x80\x02M\xe9\x03.",
+    b"\x80\x02\x8a\nl\xfc\x9cF\xf9 j\xa8P\x19.M\xe9\x03.",
+    b"\x80\x03\x8a\nl\xfc\x9cF\xf9 j\xa8P\x19.\x80\x03M\xe9\x03.",
+    b"\x80\x03\x8a\nl\xfc\x9cF\xf9 j\xa8P\x19.M\xe9\x03.",
+    b"\x80\x04\x95\r\x00\x00\x00\x00\x00\x00\x00\x8a\nl\xfc\x9cF\xf9 j\xa8P\x19.\x80\x04\x95\x04\x00\x00\x00\x00\x00\x00\x00M\xe9\x03.",
+    b"\x80\x04\x8a\nl\xfc\x9cF\xf9 j\xa8P\x19.\x80\x04M\xe9\x03.",
+    b"\x80\x05\x95\r\x00\x00\x00\x00\x00\x00\x00\x8a\nl\xfc\x9cF\xf9 j\xa8P\x19.\x80\x05\x95\x04\x00\x00\x00\x00\x00\x00\x00M\xe9\x03.",
+    b"\x80\x05\x8a\nl\xfc\x9cF\xf9 j\xa8P\x19.\x80\x05M\xe9\x03.",
+)
 
 # Spandrel's own registry plus architectures LocalSR vendors under permissive
 # licences (NERVE, HEART, PULSE). A copy, so Spandrel's global registry stays
@@ -48,8 +68,127 @@ def _unsupported_model_message(state_dict) -> str:
     return "This checkpoint's architecture could not be recognized and is not supported."
 
 
-class CheckpointSecurityError(RuntimeError):
+class CheckpointSecurityError(Refusal, RuntimeError):
     """Raised before an untrusted pickle or TorchScript checkpoint reaches PyTorch."""
+
+
+class UnreadableCheckpointError(Refusal, RuntimeError):
+    """Raised when a model checkpoint file cannot be deserialized or read."""
+
+
+class UnsupportedCheckpointError(Refusal, RuntimeError):
+    """Raised when a readable checkpoint uses an unrecognized or unsupported architecture."""
+
+
+def unreadable_checkpoint_message(path: str | os.PathLike) -> str:
+    name = os.path.basename(os.fspath(path)) or "This file"
+    return f"{name} is not a model file LocalSR can read."
+
+
+def missing_checkpoint_message(path: str | os.PathLike) -> str:
+    name = os.path.basename(os.fspath(path)) or "The model file"
+    return f"{name} is no longer where it was. Choose the model file again."
+
+
+def _contains_tensor(value, *, _depth: int = 0) -> bool:
+    if isinstance(value, torch.Tensor):
+        return True
+    if _depth >= 6:
+        return False
+    if isinstance(value, dict):
+        return any(_contains_tensor(item, _depth=_depth + 1) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_contains_tensor(item, _depth=_depth + 1) for item in value)
+    return False
+
+
+def _is_pytorch_zip_container(path: Path) -> bool:
+    try:
+        with zipfile.ZipFile(path) as archive:
+            entries = archive.infolist()
+    except (OSError, zipfile.BadZipFile):
+        return False
+    has_pickle = False
+    has_payload = False
+    for info in entries:
+        name = info.filename.replace("\\", "/")
+        base = name.rsplit("/", 1)[-1]
+        if base in {"data.pkl", "constants.pkl"} and info.file_size >= 2:
+            has_pickle = True
+        elif info.file_size > 0 and (
+            "/data/" in name
+            or name.startswith("data/")
+            or "/tensors/" in name
+            or name.startswith("tensors/")
+            or "/code/" in name
+            or name.startswith("code/")
+        ):
+            has_payload = True
+    return has_pickle and has_payload
+
+
+def _has_legacy_pytorch_container(path: Path) -> bool:
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(512)
+    except OSError:
+        return False
+    if any(head.startswith(prefix) for prefix in _LEGACY_MAGIC_PREFIXES):
+        return True
+    if len(head) == 512 and head[257:262] == b"ustar":
+        try:
+            with tarfile.TarFile(path) as archive:
+                names = set(archive.getnames())
+            return {"storages", "tensors", "pickle"} <= names
+        except (OSError, tarfile.TarError):
+            return False
+    return False
+
+
+def check_checkpoint_file(path: str | os.PathLike) -> None:
+    """Verify a checkpoint header/container without copying full weights or running code."""
+    file_path = Path(path)
+    message = unreadable_checkpoint_message(file_path)
+    try:
+        stat = file_path.stat()
+    except OSError as error:
+        raise UnreadableCheckpointError(message) from error
+    if not file_path.is_file() or stat.st_size <= 0:
+        raise UnreadableCheckpointError(message)
+    suffix = file_path.suffix.lower()
+    if suffix not in SUPPORTED_CHECKPOINT_SUFFIXES:
+        raise UnreadableCheckpointError(message)
+    if suffix == ".safetensors":
+        from safetensors import safe_open
+
+        try:
+            with safe_open(str(file_path), framework="pt", device="cpu") as handle:
+                keys = list(handle.keys())
+        except Exception as error:
+            raise UnreadableCheckpointError(message) from error
+        if not keys:
+            raise UnreadableCheckpointError(message)
+        return
+
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            loaded = torch.load(str(file_path), map_location="meta", weights_only=True)
+    except Exception as error:
+        text = str(error)
+        restricted_custom_object = (
+            "TorchScript archives" in text
+            or "Unsupported global:" in text
+            or "legacy .tar format" in text
+        )
+        if restricted_custom_object and (
+            _is_pytorch_zip_container(file_path) or _has_legacy_pytorch_container(file_path)
+        ):
+            return
+        raise UnreadableCheckpointError(message) from error
+
+    if not _contains_tensor(loaded):
+        raise UnreadableCheckpointError(message)
 
 
 def unverified_checkpoints_enabled() -> bool:
@@ -159,9 +298,14 @@ class ModelAdapter:
                     if is_birefnet_state_dict(state_dict):
                         return resolved_trust, load_birefnet_descriptor(state_dict)
                     message = _unsupported_model_message(state_dict)
-                else:
-                    message = "This checkpoint's architecture could not be recognized and is not supported."
-                raise RuntimeError(message) from error
+                    raise UnsupportedCheckpointError(message) from error
+                raise UnreadableCheckpointError(unreadable_checkpoint_message(path)) from error
+            except (CheckpointSecurityError, InterruptedError):
+                raise
+            except Exception as error:
+                if is_out_of_memory(error):
+                    raise
+                raise UnreadableCheckpointError(unreadable_checkpoint_message(path)) from error
 
         try:
             return bounded_preparation(
