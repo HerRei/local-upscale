@@ -182,3 +182,34 @@ def stop_process(process):
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=2)
+
+
+def stop_process_tree(process):
+    """End a program and whatever it started, even when it cannot clean up after itself.
+
+    The edit guard runs sd-cli as its child. On Windows ``terminate`` is a hard kill the guard
+    cannot catch, and on any system a guard that does not exit in time is killed: its sd-cli
+    would stay in the engine's process group (or Job Object) until the whole engine ends.
+    """
+    try:
+        import psutil
+
+        descendants = psutil.Process(process.pid).children(recursive=True)
+    except Exception:
+        descendants = []
+    stop_process(process)
+    if not descendants:
+        return
+    import psutil
+
+    for child in descendants:
+        try:
+            child.terminate()
+        except psutil.Error:
+            pass
+    _gone, alive = psutil.wait_procs(descendants, timeout=1)
+    for child in alive:
+        try:
+            child.kill()
+        except psutil.Error:
+            pass

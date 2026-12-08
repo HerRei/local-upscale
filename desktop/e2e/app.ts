@@ -3,11 +3,25 @@ import { installFakeHost, type Scenario } from './fake-host';
 
 export type Pane = 'media' | 'preview' | 'enhance';
 
+/**
+ * Give the page scrollbars that take 15 px of width, as on Windows and Linux (macOS overlays
+ * them). Set CLASSIC_SCROLLBARS=1 to run any suite this way on a Mac.
+ */
+export async function classicScrollbars(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const style = document.createElement('style');
+    style.textContent =
+      '::-webkit-scrollbar{width:15px;height:15px}::-webkit-scrollbar-thumb{background:#888}';
+    document.addEventListener('DOMContentLoaded', () => document.head.append(style));
+  });
+}
+
 /** Open the app against the fake host and wait until it has booted. */
 export async function openApp(page: Page, scenario: Scenario): Promise<void> {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   await installFakeHost(page, scenario);
+  if (process.env.CLASSIC_SCROLLBARS) await classicScrollbars(page);
   await page.goto('/');
   await expect(page.locator('.app-shell')).not.toHaveClass(/booting/);
   await expect(page.getByRole('dialog')).toHaveCount(0);
@@ -22,6 +36,12 @@ export async function showPane(page: Page, pane: Pane): Promise<void> {
     .getByRole('button', { name: label, exact: true });
   if (await button.isVisible()) await button.click();
 }
+
+/**
+ * The plan line, e.g. `Upscale 4× → Noise`. The foot's Advanced settings row shows only the
+ * number of steps and carries the plan in its title.
+ */
+export const planText = (page: Page) => page.locator('.foot-plan').getAttribute('title');
 
 /** WCAG contrast of an element's text against the backgrounds it is drawn on. */
 export const contrastOnPage = (locator: Locator) =>
@@ -48,3 +68,21 @@ export const contrastOnPage = (locator: Locator) =>
     const [hi, lo] = [lum(fore), lum(back)].sort((x, y) => y - x);
     return (hi + 0.05) / (lo + 0.05);
   });
+
+/**
+ * Opens the Model library from the Upscaler row: a photo's row opens a list with `All N
+ * models…` at its foot; a video model's row opens the library directly.
+ */
+export async function openUpscalerLibrary(page: Page): Promise<void> {
+  const chooseOthers = page
+    .getByRole('region', { name: 'Upscale' })
+    .getByRole('button', { name: 'Choose others…' });
+  if (await chooseOthers.isVisible()) {
+    await chooseOthers.click();
+    return;
+  }
+  await page.getByRole('button', { name: 'Change the upscaler' }).click();
+  const all = page.getByRole('button', { name: /^All \d+ models…$/ });
+  await expect(all.or(page.getByRole('dialog', { name: 'Model library' }))).toBeVisible();
+  if (await all.isVisible()) await all.click();
+}

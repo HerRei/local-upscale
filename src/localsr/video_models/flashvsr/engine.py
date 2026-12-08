@@ -34,6 +34,7 @@ TILE_OVERLAP = 128
 BUDGET_FRACTION = 0.85
 FLOAT16_CANVAS_ELEMENTS = 150_000_000
 MEMMAP_CANVAS_BYTES = 256 * 1024 * 1024
+MPS_CACHE_LIMIT_BYTES = 2 * 1024 * 1024 * 1024
 
 # FlashVSR outputs 8n - 3 frames when fed 8n + 1 frames (n >= 3).
 # Window 37 + 4 repeated tail frames = 41 = 8*5 + 1, yielding 37 outputs with
@@ -811,6 +812,7 @@ class FlashVSREngine:
         topk_ratio = 2.0 * 768.0 * 1280.0 / float(tile.height * tile.width)
         backend = getattr(self, "_backend", "mps")
 
+        prev_cache_limit: int | None = None
         if getattr(self, "_numpy_stub_arrays", False):
             lq_arr: Any = lq_np
         elif backend in ("rocm", "cuda"):
@@ -821,47 +823,62 @@ class FlashVSREngine:
         else:
             import mlx.core as mx
 
+            # MLX defaults its buffer cache limit to ~95% of RAM (~60 GiB on a 64 GiB Mac),
+            # keeping freed stage buffers pinned alongside subsequent stages unless bounded.
+            prev_cache_limit = mx.set_cache_limit(MPS_CACHE_LIMIT_BYTES)
+            if prev_cache_limit < MPS_CACHE_LIMIT_BYTES:
+                mx.set_cache_limit(prev_cache_limit)
             lq_arr = mx.array(lq_np, dtype=mx.float32).astype(mx.bfloat16)
             mx.eval(lq_arr)
             del lq_np
 
-        out_tensor = self.pipeline(
-            height=tile.height,
-            width=tile.width,
-            num_frames=n_pad,
-            seed=seed,
-            LQ_video=lq_arr,
-            is_full_block=False,
-            if_buffer=True,
-            topk_ratio=topk_ratio,
-            kv_ratio=3.0,
-            local_range=11,
-            color_fix=True,
-            progress_callback=step_callback,
-        )
+        try:
+            out_tensor = self.pipeline(
+                height=tile.height,
+                width=tile.width,
+                num_frames=n_pad,
+                seed=seed,
+                LQ_video=lq_arr,
+                is_full_block=False,
+                if_buffer=True,
+                topk_ratio=topk_ratio,
+                kv_ratio=3.0,
+                local_range=11,
+                color_fix=True,
+                progress_callback=step_callback,
+            )
 
-        if isinstance(out_tensor, np.ndarray):
-            arr = out_tensor[:, :n_in, :, :].astype(np.float32)
-        elif backend in ("rocm", "cuda"):
-            import torch
+            if isinstance(out_tensor, np.ndarray):
+                arr = out_tensor[:, :n_in, :, :].astype(np.float32)
+            elif backend in ("rocm", "cuda"):
+                import torch
 
-            sliced = out_tensor[:, :n_in, :, :]
-            arr = sliced.detach().to(device="cpu", dtype=torch.float32).numpy()
-            del out_tensor, sliced, lq_arr
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        else:
-            import mlx.core as mx
+                sliced = out_tensor[:, :n_in, :, :]
+                arr = sliced.detach().to(device="cpu", dtype=torch.float32).numpy()
+                del out_tensor, sliced, lq_arr
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            else:
+                import mlx.core as mx
 
-            sliced = out_tensor[:, :n_in, :, :]
-            mx.eval(sliced)
-            arr = np.asarray(sliced.astype(mx.float32))
-            del out_tensor, sliced, lq_arr
-            mx.clear_cache()
+                sliced = out_tensor[:, :n_in, :, :]
+                mx.eval(sliced)
+                arr = np.asarray(sliced.astype(mx.float32))
+                del out_tensor, sliced, lq_arr
+                mx.clear_cache()
+        finally:
+            if prev_cache_limit is not None:
+                import mlx.core as mx
+
+                mx.set_cache_limit(prev_cache_limit)
+                mx.clear_cache()
 
         # (3, T, H, W) in [-1, 1] -> (T, H, W, 3) in [0, 255]
-        arr = np.transpose(arr, (1, 2, 3, 0))
-        return np.clip((arr + 1.0) * 127.5, 0.0, 255.0)
+        arr = np.array(np.transpose(arr, (1, 2, 3, 0)), dtype=np.float32, copy=True)
+        arr += 1.0
+        arr *= 127.5
+        np.clip(arr, 0.0, 255.0, out=arr)
+        return arr
 
     def process_frames(
         self,

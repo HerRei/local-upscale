@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { openApp, showPane } from './app';
-import { withOutputs } from './fixtures';
+import { dusty, noisyClip, ready, withOutputs } from './fixtures';
 
 // Safari, and so WebKit on macOS, skips buttons and checkboxes with a plain Tab
 // unless the "Press Tab to highlight each item" preference is on; Option+Tab does it.
@@ -57,20 +57,24 @@ test.describe('keyboard navigation', () => {
     await expect(page.getByRole('group', { name: 'Outputs' })).toBeVisible();
   });
 
-  test('the Main pane tabs exist only in Compare, where an arrow key returns to the preview', async ({
+  test('the Compare tab is disabled until two outputs are ticked, and an arrow key returns to the preview', async ({
     page,
   }) => {
-    await expect(tabsNamed(page, 'Main pane')).toHaveCount(0);
+    const list = tabsNamed(page, 'Main pane');
+    await expect(list).toBeVisible();
+    await expect(list.getByRole('tab', { name: 'Compare' })).toBeDisabled();
     await tabsNamed(page, 'Media').getByRole('tab', { name: 'Inputs' }).focus();
     await page.keyboard.press('ArrowRight');
     for (const label of ['Original, Alpine lake 1.jpg', 'HAT-S ×4, Alpine lake 1.jpg'])
       await page.getByRole('checkbox', { name: label }).check();
-    await expect(tabsNamed(page, 'Main pane')).toHaveCount(0);
+    await expect(list.getByRole('tab', { name: 'Compare' })).toBeEnabled();
     await page.getByRole('button', { name: 'Compare these 2' }).click();
-    const list = tabsNamed(page, 'Main pane');
     await list.getByRole('tab', { name: 'Compare' }).focus();
     await page.keyboard.press('ArrowLeft');
-    await expect(list).toHaveCount(0);
+    await expect(list.getByRole('tab', { name: 'Preview' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
   });
 
   test('Tab reaches the checkboxes and buttons of Outputs with a visible focus ring', async ({
@@ -113,5 +117,199 @@ test.describe('keyboard navigation', () => {
       await page.keyboard.press(tabKey(browserName));
     }
     expect(missing).toEqual([]);
+  });
+});
+
+test.describe('keyboard navigation, the preview on the photo', () => {
+  test('Tab goes from the head button through the bar in reading order, each stop with a focus ring', async ({
+    page,
+    browserName,
+  }) => {
+    await openApp(page, {
+      ...ready,
+      features: [...(ready.features ?? []), 'patch_preview'],
+      installed: ['localsr_quick_x4_v1', 'denoise_realplksr_1x', 'scunet_color_real_psnr'],
+      settings: {
+        ...ready.settings,
+        output_scale: 2,
+        // Waiting for a click on changes, so the preview shows its Update preview button.
+        preview_patch: 'manual',
+        fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+        fixes: ['noise'],
+      },
+    });
+    const compact = (page.viewportSize()?.width ?? 1024) < 1280;
+    const headLead = compact
+      ? page.getByRole('button', { name: 'Preview on photo', exact: true })
+      : page.locator('.preview-header').getByRole('button', { name: 'About Preview' });
+
+    // Single-square preview: floating square controls and status pill in reading order.
+    await showPane(page, 'preview');
+    const toggle = compact
+      ? page.getByRole('button', { name: 'Preview on photo', exact: true })
+      : page.locator('.status-bar .foot-preview-btn');
+    await toggle.click();
+    const controls = page.getByRole('group', { name: 'Preview square controls' });
+    await expect(controls).toBeVisible();
+    await showPane(page, 'enhance');
+    const later = page.getByRole('button', { name: 'Not now' });
+    if (await later.isVisible()) await later.click();
+    await page.getByRole('radio', { name: '3×' }).click();
+    await showPane(page, 'preview');
+    const updatePill = page
+      .getByRole('group', { name: 'Preview update' })
+      .getByRole('button', { name: /^Update preview/ });
+    await expect(updatePill).toBeVisible();
+    await headLead.focus();
+    for (const stop of [
+      controls.getByRole('button', { name: 'Drag handle to move preview square' }),
+      controls.getByRole('button', { name: 'Close preview' }),
+      updatePill,
+    ]) {
+      await page.keyboard.press(tabKey(browserName));
+      await expect(stop).toBeFocused();
+      expect(await hasFocusRing(stop)).toBe(true);
+    }
+    // Settle slot A so both sides complete when trying candidate B below.
+    await updatePill.click();
+    await expect(updatePill).toHaveCount(0);
+
+    // Two-model comparison: the unified pill in reading order (Move, switch, A, B, Use B, [Back to], Close).
+    await showPane(page, 'enhance');
+    const noise = page
+      .getByRole('group', { name: 'Clean up' })
+      .getByRole('checkbox', { name: 'Noise', exact: true });
+    const trigger = noise.locator('../..').locator('.fix-value');
+    if ((await trigger.getAttribute('aria-expanded')) !== 'true') await trigger.click();
+    await page
+      .getByRole('group', { name: 'Noise options' })
+      .getByRole('button', { name: /^(All \d+ models|Open in library)…$/ })
+      .click();
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: /^SCUNet Color/ }).click();
+    await library.getByRole('button', { name: 'Try on this photo' }).click();
+    await expect(library).toHaveCount(0);
+    await showPane(page, 'preview');
+
+    await expect(controls.getByRole('group', { name: 'Compare models' })).toBeVisible();
+    await expect(controls.getByRole('button', { name: 'Use B' })).toBeEnabled();
+    await expect(controls.getByRole('switch', { name: 'Toggle enhanced preview' })).toBeEnabled();
+    await headLead.focus();
+    const order = [
+      controls.getByRole('button', { name: 'Drag handle to move preview square' }),
+      controls.getByRole('switch', { name: 'Toggle enhanced preview' }),
+      controls.getByRole('button', { name: /^A\s*RealPLKSR Denoise/ }),
+      controls.getByRole('button', { name: /^B\s*SCUNet Color/ }),
+      controls.getByRole('button', { name: 'Use B' }),
+      ...(compact ? [controls.getByRole('button', { name: 'Back to Noise' })] : []),
+      controls.getByRole('button', { name: 'Close preview' }),
+    ];
+    for (const stop of order) {
+      await page.keyboard.press(tabKey(browserName));
+      await expect(stop).toBeFocused();
+      expect(await hasFocusRing(stop)).toBe(true);
+    }
+
+    // After a settings change under manual, the status pill under the square follows Close in Tab order.
+    await showPane(page, 'enhance');
+    await page.getByRole('radio', { name: '4×' }).click();
+    await showPane(page, 'preview');
+    await expect(updatePill).toBeVisible();
+    await controls.getByRole('button', { name: 'Close preview' }).focus();
+    await page.keyboard.press(tabKey(browserName));
+    await expect(updatePill).toBeFocused();
+    expect(await hasFocusRing(updatePill)).toBe(true);
+  });
+});
+
+test.describe('Find marks: stepping with N', () => {
+  const stage = (page: Page) => page.locator('.image-stage');
+  const transform = async (page: Page) => (await stage(page).getAttribute('style')) ?? '';
+
+  async function found(page: Page) {
+    await openApp(page, dusty);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('checkbox', { name: 'Dust & scratches', exact: true }).check();
+    await page.locator('.fix-value[data-paints="repair"]').click();
+    await page.getByRole('button', { name: /^Find…/ }).click();
+    await page.getByRole('button', { name: 'Find marks', exact: true }).click();
+    await expect(page.getByRole('button', { name: /^312 found/ })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.paint-bar .pop')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /^312 found/ })).toHaveAttribute(
+      'title',
+      'Looks for dust and scratches by itself · N shows the next one',
+    );
+  }
+
+  test('N goes to the first mark at 1:1, then on; Shift+N goes back', async ({ page }) => {
+    await found(page);
+    const fitted = await transform(page);
+    await page.keyboard.press('n');
+    const first = await transform(page);
+    expect(first).not.toBe(fitted);
+    await expect(page.getByRole('button', { name: '1:1' })).toHaveClass(/active/);
+    await page.keyboard.press('n');
+    const second = await transform(page);
+    expect(second).not.toBe(first);
+    await page.keyboard.press('Shift+N');
+    expect(await transform(page)).toBe(first);
+    await page.keyboard.press('Shift+N');
+    // Before the first one comes the last: round again.
+    expect(await transform(page)).not.toBe(first);
+  });
+
+  test('N does nothing with the popover open, and does not end painting', async ({ page }) => {
+    await found(page);
+    await page.getByRole('button', { name: /^312 found/ }).click();
+    const before = await transform(page);
+    await page.keyboard.press('n');
+    expect(await transform(page)).toBe(before);
+    await page.keyboard.press('Escape');
+    // The popover closed on that Escape and painting goes on.
+    await expect(page.getByRole('toolbar', { name: 'Dust & scratches' })).toBeVisible();
+  });
+});
+
+test.describe('section preview keys', () => {
+  test('I and O mark the range, Shift+I jumps to its start, Esc closes it and the player is back', async ({
+    page,
+  }) => {
+    await openApp(page, noisyClip);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('checkbox', { name: 'Temporal denoise', exact: true }).check();
+    await showPane(page, 'preview');
+    const video = page.locator('.enhanced-clip video');
+    await expect(page.locator('.video-loading')).toHaveCount(0);
+    const seek = (seconds: number) =>
+      video.evaluate((node, time) => {
+        (node as HTMLVideoElement).currentTime = time;
+      }, seconds);
+    await seek(0.5);
+    // At 1440 px the checkbox of the panel still has the focus: P works from the viewer.
+    await page.locator('.video-viewport').click();
+    await page.keyboard.press('p');
+    const bar = page.getByRole('group', { name: 'Preview section' });
+    await expect(bar).toBeVisible();
+    await seek(1.5);
+    await page.keyboard.press('i');
+    await expect(bar).toContainText('Section 0:01.5 – 0:04.0 · 2.5 s');
+    await seek(3);
+    await page.keyboard.press('o');
+    await expect(bar).toContainText('Section 0:01.5 – 0:03.0 · 1.5 s');
+    await page.keyboard.press('Shift+I');
+    await expect
+      .poll(() => video.evaluate((node) => (node as HTMLVideoElement).currentTime))
+      .toBeCloseTo(1.52, 1);
+    await page.keyboard.press('Escape');
+    await expect(bar).toHaveCount(0);
+    await expect
+      .poll(() => video.evaluate((node) => (node as HTMLVideoElement).currentTime))
+      .toBeCloseTo(0.5, 1);
+    // Off, the keys do nothing.
+    await page.keyboard.press('i');
+    await expect(bar).toHaveCount(0);
   });
 });

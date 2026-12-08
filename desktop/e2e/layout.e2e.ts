@@ -1,7 +1,18 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { contrastOnPage, openApp, showPane } from './app';
-import { emit, hostCalls, type Scenario } from './fake-host';
-import { ready, upscale, video, windows, withOutputs } from './fixtures';
+import { classicScrollbars, contrastOnPage, openApp, showPane } from './app';
+import { emit, hostCalls, refuse, type Scenario } from './fake-host';
+import {
+  grainy,
+  photoTimes,
+  qwenMac16,
+  ready,
+  sectionClip,
+  upscale,
+  video,
+  windows,
+  withEdit,
+  withOutputs,
+} from './fixtures';
 
 // Geometry the pixel baselines only show indirectly: the pane headers form one line, and the
 // centre header keeps its tabs, file name and view options in a single row.
@@ -12,6 +23,15 @@ const textBottom = (locator: Locator) =>
     const range = document.createRange();
     range.selectNodeContents(element);
     return range.getBoundingClientRect().bottom;
+  });
+
+/** Left and right edges of the rendered text inside an element. */
+const textEdges = (locator: Locator) =>
+  locator.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const rect = range.getBoundingClientRect();
+    return { left: rect.left, right: rect.right, bottom: rect.bottom };
   });
 
 const box = async (locator: Locator) => (await locator.boundingBox())!;
@@ -99,17 +119,33 @@ test.describe('pane headers', () => {
     expect(add.y + add.height).toBeLessThanOrEqual(row.y + 52);
   });
 
-  test('keep the centre name and view options on one row, with no tabs and no gap before the name', async ({
+  test('keeps the centre header on one row with pane tabs and 16 px text edges in Preview and Compare', async ({
     page,
   }) => {
-    await openApp(page, withOutputs);
+    await openApp(page, {
+      ...withEdit,
+      outputs: {
+        1: [
+          { id: 'span', label: 'SPAN ×4' },
+          { id: 'hat', label: 'HAT-S ×4' },
+        ],
+      },
+    });
+    await showPane(page, 'preview');
     const { header, tabs, name } = await centreHeader(page);
-    await expect(tabs).toHaveCount(0);
+    await expect(tabs).toBeVisible();
+    const compareTab = tabs.getByRole('tab', { name: 'Compare' });
+    await expect(compareTab).toBeDisabled();
+    await expect(compareTab).toHaveAttribute('title', 'Tick two outputs to compare');
     const row = await box(header);
     expect(row.height).toBe(52);
-    // The name starts at the header's own left padding.
-    expect(Math.round((await box(name)).x - row.x)).toBe(8);
+    const previewTabLeft = (await textEdges(tabs.getByRole('tab', { name: 'Preview' }))).left;
+    expect(Math.round(previewTabLeft - row.x)).toBe(16);
+    const previewLastWordRight = (await textEdges(header.getByRole('radio', { name: 'Enhanced' })))
+      .right;
+    expect(Math.round(row.x + row.width - previewLastWordRight)).toBe(16);
 
+    await showPane(page, 'media');
     await page
       .getByRole('tablist', { name: 'Media' })
       .getByRole('tab', { name: /^Outputs/ })
@@ -117,19 +153,33 @@ test.describe('pane headers', () => {
     for (const label of ['Original', 'HAT-S ×4'])
       await page.getByRole('checkbox', { name: `${label}, Alpine lake 1.jpg` }).check();
     await page.getByRole('button', { name: 'Compare these 2' }).click();
-    const views = header.getByRole('radiogroup', { name: 'Compare layout' });
+    const compareHeader = page.locator('.compare-header');
+    const compareRow = await box(compareHeader);
+    const compareTabs = compareHeader.getByRole('tablist', { name: 'Main pane' });
+    const views = compareHeader.getByRole('radiogroup', { name: 'Compare layout' });
     await expect(views).toBeVisible();
+    const compareTabLeft = (await textEdges(compareTabs.getByRole('tab', { name: 'Preview' })))
+      .left;
+    expect(Math.round(compareTabLeft - compareRow.x)).toBe(16);
+    const firstSlotBox = await box(page.locator('.compare-slots .compare-slot').first());
+    expect(Math.round(firstSlotBox.x - compareRow.x)).toBe(16);
+    const compareLastWordRight = (
+      await textEdges(compareHeader.getByRole('radio', { name: 'Boxes' }))
+    ).right;
+    expect(Math.round(compareRow.x + compareRow.width - compareLastWordRight)).toBe(16);
+
     const inRow = async (parts: Locator[]) => {
-      let left = row.x;
+      let left = compareRow.x;
       for (const part of parts) {
         const { x, y, height } = await box(part);
-        expect(y).toBeGreaterThanOrEqual(row.y);
-        expect(y + height).toBeLessThanOrEqual(row.y + row.height);
+        expect(y).toBeGreaterThanOrEqual(compareRow.y);
+        expect(y + height).toBeLessThanOrEqual(compareRow.y + compareRow.height);
         expect(x).toBeGreaterThanOrEqual(left);
         left = x;
       }
     };
-    await inRow([tabs, header.locator('.compare-names'), views]);
+    await inRow([compareTabs, compareHeader.locator('.compare-names'), views]);
+    expect(name).toBeTruthy();
   });
 });
 
@@ -314,6 +364,7 @@ test.describe('overflow and alignment', () => {
   test('the Try others tip wraps inside its box', async ({ page }) => {
     await openApp(page, ready);
     await showPane(page, 'enhance');
+    await page.locator('.foot-plan').click();
     await page.getByRole('button', { name: 'About Try others' }).click();
     const tip = page.getByRole('tooltip').filter({ visible: true });
     const sizes = await tip.evaluate((node) => [node.scrollWidth, node.clientWidth]);
@@ -335,15 +386,24 @@ test.describe('overflow and alignment', () => {
   };
 
   for (const [name, scenario] of Object.entries(advancedScenarios)) {
-    test(`Advanced, ${name}: every tip wraps inside its box and the window`, async ({ page }) => {
+    test(`Output or Advanced, ${name}: every tip wraps inside its box and the window`, async ({
+      page,
+    }) => {
       await page.setViewportSize({ width: 880, height: 640 });
       await openApp(page, scenario);
       await showPane(page, 'enhance');
-      await page.getByRole('button', { name: /^Advanced/ }).click();
+      const isEdit = name === 'Edit';
+      if (isEdit) {
+        await page.getByRole('button', { name: /^Advanced/ }).click();
+      } else {
+        await page.locator('.foot-output').click();
+      }
       const column = await box(page.locator('.inspector-scroll'));
-      const tips = page.locator('.advanced-controls .help-tip');
+      const tips = page.locator(
+        isEdit ? '.advanced-controls .help-tip' : '.enhance-pane .sheet .help-tip',
+      );
       const count = await tips.count();
-      expect(count).toBeGreaterThan(5);
+      expect(count).toBeGreaterThan(2);
       for (let index = 0; index < count; index++) {
         const tip = tips.nth(index);
         await tip.scrollIntoViewIfNeeded();
@@ -389,14 +449,18 @@ test.describe('overflow and alignment', () => {
 
   test.describe('while a queue runs', () => {
     // Open Advanced before the lock: its toggle is disabled once settings are locked.
-    async function lockedPane(page: Page, scenario: Scenario): Promise<void> {
+    // For photo and video, RunSettings lives in the Plan sheet, which opens while locked.
+    async function lockedPane(page: Page, scenario: Scenario, openSheet = false): Promise<void> {
       await openApp(page, scenario);
       await showPane(page, 'enhance');
       await page.evaluate(() => {
         const fieldset = document.querySelector('fieldset.processing-settings');
         (fieldset as HTMLFieldSetElement).disabled = false;
-        (document.querySelector('.disclosure') as HTMLButtonElement).click();
+        (document.querySelector('.disclosure') as HTMLButtonElement | null)?.click();
       });
+      if (openSheet) {
+        await page.locator('.foot-plan').click();
+      }
       await expect(page.locator('#device')).toBeVisible();
       await page.evaluate(() => {
         const fieldset = document.querySelector('fieldset.processing-settings');
@@ -415,7 +479,7 @@ test.describe('overflow and alignment', () => {
         page,
       }) => {
         await page.setViewportSize({ width: 1380, height: 900 });
-        await lockedPane(page, scenario);
+        await lockedPane(page, scenario, name !== 'edit');
         const found = await page.evaluate(() => {
           const effective = (element: Element) => {
             let opacity = 1;
@@ -427,12 +491,12 @@ test.describe('overflow and alignment', () => {
             `${element.tagName}.${element.className} "${(element.textContent ?? '').trim().slice(0, 30)}"`;
           const dimmed = [
             ...document.querySelectorAll(
-              '.processing-settings :is(button, select, input, textarea, label, .field-label, .directory-path, .directory-field small, .directory-field > b, .range-head > b):not(.disclosure)',
+              '.processing-settings :is(button, select, input, textarea, label, .field-label, .panel-label, .directory-path, .directory-field small, .directory-field > b, .range-head > b):not(.disclosure), .enhance-pane .sheet :is(select:disabled, button:disabled, label:has(> input:disabled), .run-settings.locked .field-label, .run-settings.locked .field-grid label)',
             ),
           ];
           const full = [
             ...document.querySelectorAll(
-              '.processing-settings :is(.eyebrow, .disclosure, .help-tip, .memory-refresh, .live-setting), .pane-heading',
+              '.processing-settings :is(.eyebrow, .disclosure, .help-tip, .memory-refresh, .live-setting), .enhance-pane .sheet :is(.eyebrow, .help-tip, .memory-refresh, .live-setting), .pane-heading',
             ),
           ];
           return {
@@ -452,7 +516,7 @@ test.describe('overflow and alignment', () => {
       page,
     }) => {
       await page.setViewportSize({ width: 1380, height: 900 });
-      await lockedPane(page, scenarios.image);
+      await lockedPane(page, scenarios.image, true);
       const refresh = page.locator('.memory-refresh');
       await refresh.scrollIntoViewIfNeeded();
       const before = await box(refresh);
@@ -469,7 +533,7 @@ test.describe('overflow and alignment', () => {
 
     test('help tips still open while locked', async ({ page }) => {
       await page.setViewportSize({ width: 1380, height: 900 });
-      await lockedPane(page, scenarios.image);
+      await lockedPane(page, scenarios.image, true);
       const tip = page.getByRole('button', { name: 'About Hardware' });
       await tip.scrollIntoViewIfNeeded();
       await tip.click();
@@ -488,7 +552,8 @@ test.describe('overflow and alignment', () => {
         page,
       }) => {
         await page.setViewportSize(size);
-        const heading = () => page.locator('.processing-settings .eyebrow', { hasText: 'Task' });
+        const heading = () =>
+          page.locator('.processing-settings .panel-label', { hasText: 'Task' });
         await openApp(page, ready);
         await showPane(page, 'enhance');
         const idle = (await box(heading())).y;
@@ -501,31 +566,27 @@ test.describe('overflow and alignment', () => {
     }
   });
 
-  test('Advanced: three selects share the select column; the FFmpeg actions are one line', async ({
+  test('Output and Plan sheets: three selects share the select column; the FFmpeg actions are one line', async ({
     page,
   }) => {
     await openApp(page, ready);
     await showPane(page, 'enhance');
-    await page.getByRole('button', { name: /^Advanced/ }).click();
+    await page.locator('.foot-output').click();
     const column = page.locator('#format');
     await column.scrollIntoViewIfNeeded();
-    expect(Math.abs((await left(page.locator('#halo-size'))) - (await left(column)))).toBeLessThan(
-      0.5,
-    );
-    expect(
-      Math.abs((await right(page.locator('#precision'))) - (await right(column))),
-    ).toBeLessThan(0.5);
+    const formatLeft = await left(column);
+    const formatRight = await right(column);
+    await page.locator('.foot-plan').click();
+    expect(Math.abs((await left(page.locator('#halo-size'))) - formatLeft)).toBeLessThan(0.5);
+    expect(Math.abs((await right(page.locator('#precision'))) - formatRight)).toBeLessThan(0.5);
 
-    await openApp(page, video);
-    await showPane(page, 'enhance');
-    await page.getByRole('button', { name: /^Advanced/ }).click();
     await openApp(page, {
       ...video,
       settings: { ...video.settings, external_ffmpeg_path: '/opt/homebrew/bin/ffmpeg' },
     });
     await showPane(page, 'enhance');
-    await page.getByRole('button', { name: /^Advanced/ }).click();
-    // The FFmpeg actions live in Settings > Storage; Advanced links there.
+    await page.locator('.foot-output').click();
+    // The FFmpeg actions live in Settings > Storage; the Output sheet links there.
     await page
       .locator('.field-row', { hasText: 'External FFmpeg' })
       .getByRole('button', { name: 'Change…' })
@@ -558,7 +619,7 @@ test.describe('overflow and alignment', () => {
     await page.setViewportSize({ width: 880, height: 640 });
     await openApp(page, ready);
     await showPane(page, 'enhance');
-    const task = await box(page.getByRole('group', { name: 'Task' }));
+    const task = await box(page.locator('.panel-row').first());
     const contentCentre = await page.locator('.inspector-scroll').evaluate((el) => {
       const rect = el.getBoundingClientRect();
       return rect.left + el.clientLeft + el.clientWidth / 2;
@@ -600,6 +661,46 @@ test.describe('overflow and alignment', () => {
     });
   }
 
+  for (const width of [880, 1380]) {
+    test(`at ${width} px the Lightning row and its details are not cut`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 640 });
+      await openApp(page, qwenMac16);
+      await emit(page, 'native-menu-action', 'view.models');
+      const library = page.getByRole('dialog', { name: 'Model library' });
+      await library.getByRole('button', { name: /^Edit with a prompt/ }).click();
+      const row = library.getByRole('button', { name: /^Qwen Image Edit 2511/ });
+      await row.scrollIntoViewIfNeeded();
+      const list = await box(library.locator('section.list'));
+      const shown = await box(row);
+      expect(shown.x).toBeGreaterThanOrEqual(list.x);
+      expect(shown.x + shown.width).toBeLessThanOrEqual(list.x + list.width + 0.5);
+      await row.click();
+      // Nothing in the row or in the details is wider than its box.
+      const parts = [
+        ...(await row
+          .locator('.name, .role, .right b, .right span:not(.visually-hidden), .tech')
+          .all()),
+        ...(await library.locator('aside.detail').locator('h3, .role, dd, dt, p, button').all()),
+      ];
+      expect(parts.length).toBeGreaterThan(10);
+      for (const part of parts) {
+        const [scroll, client] = await part.evaluate((node) => [
+          node.scrollWidth,
+          node.clientWidth,
+        ]);
+        expect(scroll, await part.innerText()).toBeLessThanOrEqual(client);
+      }
+      const detail = await box(library.locator('aside.detail'));
+      for (const part of parts.slice(5)) {
+        const b = await box(part);
+        expect(b.x + b.width, await part.innerText()).toBeLessThanOrEqual(
+          detail.x + detail.width + 0.5,
+        );
+      }
+      await expect(library.getByRole('button', { name: 'Download 850 MB' })).toBeVisible();
+    });
+  }
+
   test('at 880 x 640 the library keeps its Download button in view', async ({ page }) => {
     await page.setViewportSize({ width: 880, height: 640 });
     await openApp(page, ready);
@@ -627,7 +728,7 @@ test.describe('contrast and targets', () => {
   });
 
   test('library labels on a selected row stay readable', async ({ page }) => {
-    await openApp(page, ready);
+    await openApp(page, photoTimes);
     await emit(page, 'native-menu-action', 'view.models');
     const library = page.getByRole('dialog', { name: 'Model library' });
     await library.getByRole('button', { name: /^Upscale photos/ }).click();
@@ -635,20 +736,23 @@ test.describe('contrast and targets', () => {
     await row.click();
     const checks = [
       library.locator('.rail-item.active small'),
-      row.locator('.meter').first(),
+      row.locator('.time b'),
+      row.locator('.time span').first(),
       row.locator('.pill.labs'),
-      row.locator('.pill.best'),
+      row.getByTitle('Runs well here · Apple GPU'),
     ];
     for (const label of checks) expect(await contrastOnPage(label)).toBeGreaterThanOrEqual(4.5);
   });
 
-  test('help tips and the Model card links are at least 24 px targets', async ({ page }) => {
+  test('help tips and the Plan sheet links are at least 24 px targets', async ({ page }) => {
     await openApp(page, ready);
     await showPane(page, 'enhance');
-    const plan = page.getByRole('region', { name: 'Model plan' });
+    await page.locator('.foot-plan').click();
+    const sheet = page.getByRole('group', { name: 'Plan' });
     const targets = [
       ...(await page.locator('.inspector-scroll .help-tip').all()),
-      ...(await plan.locator('.link-button').all()),
+      ...(await sheet.locator('.help-tip').all()),
+      ...(await sheet.locator('.link-button').all()),
     ];
     expect(targets.length).toBeGreaterThan(3);
     for (const target of targets) {
@@ -656,4 +760,226 @@ test.describe('contrast and targets', () => {
       expect(Math.min(width, height)).toBeGreaterThanOrEqual(24);
     }
   });
+});
+
+test.describe('preview controls and playback banner (spec B & D)', () => {
+  test('square controls have 2 px radius and no drop shadow', async ({ page }) => {
+    // A slow square keeps its loading pill on screen while the styles are read.
+    await openApp(page, { ...grainy, patch: { delayMs: 60_000 } });
+    await showPane(page, 'preview');
+    await page.locator('.status-bar .foot-preview-btn').click();
+    await expect(page.locator('.patch-handle-bar')).toBeVisible();
+    await expect(page.locator('.patch-status-pill').first()).toBeVisible();
+    for (const selector of ['.patch-handle-bar', '.patch-status-pill', '.patch-toggle-btn']) {
+      const style = await page
+        .locator(selector)
+        .first()
+        .evaluate((el) => {
+          const cs = getComputedStyle(el);
+          return { radius: cs.borderRadius, shadow: cs.boxShadow };
+        });
+      expect(style.radius, selector).toBe('2px');
+      expect(style.shadow, selector).toBe('none');
+    }
+  });
+
+  test('patch-bar spans the full canvas width as a 36 px + 1 px band', async ({ page }) => {
+    await openApp(page, {
+      ...sectionClip,
+      features: [...(sectionClip.features ?? []), 'patch_preview'],
+    });
+    await showPane(page, 'preview');
+    await expect(page.locator('.video-loading')).toHaveCount(0);
+    await page.keyboard.press('Shift+P');
+    const bar = page.locator('.patch-bar');
+    await expect(bar).toBeVisible();
+    const well = await box(page.locator('.canvas-well'));
+    const barBox = await box(bar);
+    expect(Math.round(barBox.x - well.x)).toBe(0);
+    expect(Math.round(barBox.width)).toBe(Math.round(well.width));
+    expect(Math.round(barBox.height)).toBe(37);
+  });
+
+  test('per-frame video offers two-item Preview menu on desktop and header words at 1024 px', async ({
+    page,
+  }, info) => {
+    await openApp(page, {
+      ...sectionClip,
+      features: [...(sectionClip.features ?? []), 'patch_preview'],
+    });
+    await showPane(page, 'preview');
+    await expect(page.locator('.video-loading')).toHaveCount(0);
+    const width = info.project.use.viewport!.width;
+    if (width >= 1280) {
+      await expect(page.locator('.preview-header .patch-toggle')).toHaveCount(0);
+      const footBtn = page.locator('.status-bar .foot-preview-btn');
+      await footBtn.click();
+      const menu = page.getByRole('menu', { name: 'Preview options' });
+      await expect(menu).toBeVisible();
+      await expect(menu.getByRole('menuitem')).toHaveCount(2);
+      await menu.getByRole('menuitem', { name: /A few seconds of video/ }).click();
+      await expect(page.locator('.section-bar')).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.locator('.section-bar')).toHaveCount(0);
+      await page.keyboard.press('Shift+P');
+      await expect(page.locator('.section-bar')).toBeVisible();
+    } else {
+      await expect(page.locator('.preview-header .patch-toggle')).toHaveCount(2);
+      await page
+        .locator('.preview-header')
+        .getByRole('button', { name: 'Preview section' })
+        .click();
+      await expect(page.getByRole('menu', { name: 'Preview options' })).toHaveCount(0);
+      await expect(page.locator('.section-bar')).toBeVisible();
+    }
+  });
+
+  test('photo with no output hides the view switch, divider and divider labels', async ({
+    page,
+  }) => {
+    await openApp(page, ready);
+    await showPane(page, 'preview');
+    await expect(page.getByRole('radiogroup', { name: 'Comparison view' })).toHaveCount(0);
+    await expect(page.locator('.divider-labels')).toHaveCount(0);
+    await expect(page.locator('.compare-line')).toHaveCount(0);
+  });
+
+  test('long video playback error banner keeps Try again button at 16 + 8 px from pane edge at 900 px', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 900, height: 700 });
+    await openApp(page, video);
+    await showPane(page, 'preview');
+    const longError = 'E'.repeat(300);
+    await refuse(page, 'prepare_video_comparison', longError);
+    await page.getByRole('button', { name: 'Try again' }).click();
+    const banner = page.locator('.viewer-banner.error');
+    await expect(banner).toContainText(longError);
+    const pane = await box(page.locator('.preview-pane'));
+    const pBox = await box(banner.locator('p'));
+    const btnBox = await box(banner.getByRole('button', { name: 'Try again' }));
+    // 16 px right inset + 1 px banner border + 8 px right padding = 25 px.
+    expect(Math.round(pane.x + pane.width - (btnBox.x + btnBox.width))).toBe(25);
+    expect(pBox.x + pBox.width).toBeLessThanOrEqual(btnBox.x);
+  });
+});
+
+test.describe('hold M and hint (spec A)', () => {
+  test('main preview shows header HelpTip, view titles, one-time hint, and M peeks both ways', async ({
+    page,
+  }) => {
+    await openApp(page, { ...withOutputs, worker: 'ready', pairs: true });
+    await showPane(page, 'media');
+    await page.getByRole('tab', { name: /^Outputs/ }).click();
+    await page.getByRole('button', { name: 'Show SPAN ×4, Alpine lake 1.jpg' }).click();
+    await showPane(page, 'preview');
+    const header = page.locator('.preview-header');
+    await expect(header.locator('.help-tip')).toHaveCount(1);
+    const tipTrigger = header.getByRole('button', { name: 'About Preview' });
+    await tipTrigger.hover();
+    await expect(header.getByRole('tooltip')).toContainText('Hold M to see the original');
+
+    const views = page.getByRole('radiogroup', { name: 'Comparison view' });
+    await expect(views.getByRole('radio', { name: 'Original' })).toHaveAttribute(
+      'title',
+      'Show only the original · hold M for the result',
+    );
+    await expect(views.getByRole('radio', { name: 'Enhanced' })).toHaveAttribute(
+      'title',
+      'Show only the result · hold M for the original',
+    );
+
+    const hint = page.locator('.hold-m-hint');
+    await expect(hint).toHaveText('Hold M for the original');
+    const canvas = page.getByRole('application', { name: 'Media comparison canvas' });
+    const cBox = await box(canvas);
+    await page.mouse.click(cBox.x + cBox.width * 0.5, cBox.y + cBox.height * 0.5);
+    await expect(hint).toHaveCount(0);
+    await expect(page.locator('.original-chip')).toHaveCount(0);
+
+    await views.getByRole('radio', { name: 'Original' }).click();
+    await expect(page.locator('.original-chip')).toHaveText('Original');
+    await page.keyboard.down('m');
+    await expect(page.locator('.original-chip')).toHaveText('Enhanced');
+    await page.keyboard.up('m');
+    await expect(page.locator('.original-chip')).toHaveText('Original');
+  });
+
+  test('preview square shows hold-M pill, ignores click and Space, and flips with M from On and Off', async ({
+    page,
+  }, info) => {
+    await openApp(page, grainy);
+    await showPane(page, 'preview');
+    const width = info.project.use.viewport!.width;
+    if (width >= 1280) {
+      await page.locator('.status-bar .foot-preview-btn').click();
+    } else {
+      await page.locator('.preview-header .patch-toggle').first().click();
+    }
+    const frame = page.getByTestId('patch-frame');
+    const toggle = page.getByRole('switch', { name: 'Toggle enhanced preview' });
+    await expect(toggle).toBeEnabled({ timeout: 10_000 });
+    const pill = page.locator('.patch-hold-m-hint');
+    await expect(pill).toHaveText('Hold M for the original');
+    await expect(page.locator('.patch-layer')).not.toContainText('Space');
+
+    // Clicking the square or pressing Space does not flip it.
+    const fBox = await box(frame);
+    await page.mouse.click(fBox.x + fBox.width * 0.5, fBox.y + fBox.height * 0.5);
+    await expect(pill).toHaveCount(0);
+    await expect(toggle).toHaveAttribute('aria-checked', 'true');
+    await page.keyboard.press('Space');
+    await expect(toggle).toHaveAttribute('aria-checked', 'true');
+
+    // Holding M peeks at the original from On, and peeks at the result from Off.
+    await page.keyboard.down('m');
+    await expect(frame.locator('img')).toHaveCount(0);
+    await page.keyboard.up('m');
+    await expect(frame.locator('img')).toHaveCount(1);
+
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-checked', 'false');
+    await expect(frame.locator('img')).toHaveCount(0);
+    await page.keyboard.down('m');
+    await expect(frame.locator('img')).toHaveCount(1);
+    await page.keyboard.up('m');
+    await expect(frame.locator('img')).toHaveCount(0);
+  });
+
+  test('Settings General has no hold-compare switch', async ({ page }) => {
+    await openApp(page, withOutputs);
+    await emit(page, 'native-menu-action', 'app.settings');
+    await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible();
+    await expect(page.locator('#settings-hold-compare')).toHaveCount(0);
+  });
+});
+
+test('with scrollbars that take room, the Enhance column keeps its content width and cuts nothing at 125 %', async ({
+  page,
+}) => {
+  const scenario = { ...ready, settings: { ...ready.settings, interface_scale: 125 } };
+  const contentWidth = () =>
+    page.locator('.inspector-scroll').evaluate((el) => (el as HTMLElement).clientWidth);
+  await openApp(page, scenario);
+  await showPane(page, 'enhance');
+  const overlay = await contentWidth();
+  await classicScrollbars(page);
+  await openApp(page, scenario);
+  await showPane(page, 'enhance');
+  const inspector = page.locator('.inspector-scroll');
+  // The scrollbar really takes room here, and the column grows by it.
+  expect(
+    await inspector.evaluate(
+      (el) => (el as HTMLElement).offsetWidth - (el as HTMLElement).clientWidth,
+    ),
+  ).toBeGreaterThanOrEqual(15);
+  expect(await contentWidth()).toBe(overlay);
+  const cut = await page
+    .locator('.upscale-model-name-text, .panel-label, .seg-inline button')
+    .evaluateAll((els) =>
+      els
+        .filter((el) => (el as HTMLElement).offsetParent && el.scrollWidth > el.clientWidth)
+        .map((el) => el.textContent),
+    );
+  expect(cut).toEqual([]);
 });

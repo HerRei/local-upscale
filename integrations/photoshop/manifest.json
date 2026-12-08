@@ -1,0 +1,51 @@
+{
+  "manifestVersion": 5,
+  "id": "com.localsr.photoshop",
+  "name": "LocalSR",
+  "version": "0.1.0",
+  "main": "index.html",
+  "host": {
+    "app": "PS",
+    "minVersion": "24.4.0"
+  },
+  "entrypoints": [
+    {
+      "type": "panel",
+      "id": "localsrPanel",
+      "label": {
+        "default": "LocalSR"
+      },
+      "minimumSize": { "width": 230, "height": 260 },
+      "maximumSize": { "width": 2000, "height": 2000 },
+      "preferredDockedSize": { "width": 230, "height": 300 },
+      "preferredFloatingSize": { "width": 300, "height": 340 },
+      "icons": [
+        {
+          "width": 23,
+          "height": 23,
+          "path": "icons/icon-23.png",
+          "scale": [1, 2],
+          "theme": ["darkest", "dark", "medium", "light", "lightest"],
+          "species": ["generic"]
+        }
+      ]
+    }
+  ],
+  "icons": [
+    {
+      "width": 48,
+      "height": 48,
+      "path": "icons/icon-48.png",
+      "scale": [1, 2],
+      "theme": ["darkest", "dark", "medium", "light", "lightest"],
+      "species": ["pluginList"]
+    }
+  ],
+  "requiredPermissions": {
+    "localFileSystem": "fullAccess",
+    "launchProcess": {
+      "schemes": [],
+      "extensions": [".localsr-run"]
+    }
+  }
+}

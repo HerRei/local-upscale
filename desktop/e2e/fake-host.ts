@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Page } from '@playwright/test';
@@ -8,34 +8,133 @@ import type { Page } from '@playwright/test';
  * keeps the value of the app's own demo snapshot (src/lib/demo.ts, real model catalog).
  */
 export interface Scenario {
-  devices?: 'mac' | 'windows' | 'cpu';
+  devices?: 'mac' | 'windows' | 'cuda' | 'cpu';
   platform?: string;
+  editRuntime?: string;
+  /** The memory of the computer: unified memory on the Mac, the card's memory on 'cuda'. */
+  memoryGb?: number;
+  /**
+   * What `estimate_edit` answers once two `start_edit` calls of the same model, quality,
+   * steps, size and device were made (the host's rule of two measured runs); else none.
+   */
+  estimateEditSeconds?: number;
+  /**
+   * With `estimateEditSeconds`: this computer measured two edits of every size before, so the
+   * estimate is known before the first `start_edit`. Either way a batch is the sum of its photos.
+   */
+  editMeasured?: boolean;
   task?: string;
   /** Number of photos in the queue; the first one is selected. */
   photos?: number;
   video?: boolean;
   /** Whether the fake video reports an audio track (defaults to true). */
   videoHasAudio?: boolean;
+  /** What the fake video's probe says about interlacing; also makes it 768 × 576 at 25 fps. */
+  videoFieldOrder?: 'progressive' | 'tff' | 'bff' | 'unknown';
+  /** The fake video's frame rate when it is not the usual one (29.97 for an NTSC tape). */
+  videoFps?: number;
+  /** With `dust_find`: what a search of the photo finds (312 marks by default). */
+  dust?: { count?: number; many?: boolean; delayMs?: number; fail?: string };
+  /** With `text_detect`: lines returned for `text_detect` (`[x0, y0, ...]`) and optional delay/failure. */
+  textDetect?: {
+    lines?: number[][];
+    bySensitivity?: Record<number, number[][]>;
+    delayMs?: number;
+    fail?: string;
+  };
+  /** Omit the host's `text_mask` feature from `engine.features` (for testing an older host). */
+  noTextMask?: boolean;
+  /** The fake video is a numbered image sequence (a folder of PNG frames) at 24 fps. */
+  imageSequence?: boolean;
   /** Completed 15/60 fps outputs with tiny real playback sources. */
   videoCompare?: boolean;
+  /** The unprocessed clip plays alone from a tiny real 16:9 source. */
+  videoSource?: boolean;
   /** With `videoCompare`: a third result, stopped after two frames and kept. */
   videoPartial?: boolean;
+  /** With `videoCompare`: the length of the 15/60 fps results (defaults to the original's 4 s). */
+  videoResultSeconds?: number;
   /** Real PyAV clips (30/24/60 fps, 1s unfinished, audio overhang) with frame counters. */
   videoSyncCompare?: boolean;
+  /** Custom video dimensions/duration/frames/selection/results for generated test-time clips. */
+  videoSize?: { width: number; height: number };
+  videoDuration?: number;
+  videoFrameCount?: number;
+  videoSelected?: boolean;
+  playbackNote?: string;
+  videoResults?: {
+    id: string;
+    label: string;
+    fps: number;
+    duration: number;
+    scale?: number;
+    keptFrames?: number;
+    keptSeconds?: number;
+  }[];
+  /** Extra `/__e2e_fixture__/<name>` -> disk file path mappings served with HTTP byte-range support. */
+  routeFiles?: Record<string, string>;
   /** With `running`: the host can keep the finished part of the photo that runs. */
   keepPartial?: boolean;
+  /** With `running`: multi-step job entries for `runtime.job_steps`. */
+  jobSteps?: {
+    kind: string;
+    fix?: string;
+    model_id?: string;
+    state?: 'waiting' | 'running' | 'done' | 'skipped';
+    note?: string;
+    preview_url?: string;
+    kept?: boolean;
+  }[];
+  /** Multi-step results of the last lone photo job for `runtime.last_steps`. */
+  lastSteps?: {
+    job_id: string;
+    media_id?: string;
+    steps: {
+      kind: string;
+      fix?: string;
+      model_id?: string;
+      state?: 'waiting' | 'running' | 'done' | 'skipped';
+      note?: string;
+      preview_url?: string;
+      kept?: boolean;
+    }[];
+  };
   /** Populated by installFakeHost only for video Compare. */
   playbackFixtures?: string[];
   /** Populated by installFakeHost for `videoSyncCompare`. */
   playbackFixtureMap?: Record<string, string>;
+  /** Populated by installFakeHost for combined Compare playback fixtures. */
+  compareFixtures?: Record<
+    string,
+    {
+      video_url: string;
+      width: number;
+      height: number;
+      duration: number;
+      keys: string[];
+      slots: {
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+        fps: number;
+        duration: number;
+        frames: number;
+      }[];
+    }
+  >;
   /** Catalog model ids marked as installed. */
   installed?: string[];
+  /** Catalog model ids that are not installed and that LocalSR may not download itself. */
+  needsFile?: string[];
   settings?: Record<string, unknown>;
   /** Saved recipes the host lists. */
   recipes?: Record<string, unknown>[];
   worker?: 'ready' | 'unavailable';
   /** The host gave up restarting the engine and offers Try again. */
   engineGivenUp?: boolean;
+  /** Windows CUDA after an update from 0.6: this version's engine waits for its file list. */
+  engineAwaitingFileList?: boolean;
   features?: string[];
   /** With `features`: the video engines the worker lists (none unless named). */
   videoEngines?: string[];
@@ -64,6 +163,13 @@ export interface Scenario {
   privacyPending?: boolean;
   /** An update the feed offers; without it the feed is not configured. */
   update?: string;
+  /** The installed build the update status names (`target`); none by default. */
+  target?: string;
+  /**
+   * A portable copy: its data folder beside the app, the folder's name and the free space on
+   * its drive. The snapshot's `portable` and the update status's `portable: true`.
+   */
+  portable?: { dataDirectory: string; folderName: string; freeBytes: number | null };
   diagnosticSummary?: string;
   crashReports?: { id: string; report: { message: string; os: string; [key: string]: unknown } }[];
   /** The outputs also appear as finished jobs, so Reveal and Open are offered for the selected photo. */
@@ -72,16 +178,97 @@ export interface Scenario {
   running?: boolean;
   /** A video is running while photos and their saved outputs remain browsable. */
   runningVideo?: boolean;
-  /** With `running`: the state of each photo (1-based) instead of "first runs, rest wait". */
+  /**
+   * With `running`: the state of each photo (1-based) instead of "first runs, rest wait".
+   * Without it: the state of each photo of the first `start_edit`, in the order it names
+   * them; a later `start_edit` runs its first photo and queues the rest.
+   */
   rows?: Record<number, { status: string; progress?: number; elapsed_seconds?: number }>;
   /** With `running`: only the first n photos have jobs; the others are new input. */
   jobPhotos?: number;
   /** With `running`: the photo (1-based) that is selected; the first by default. */
   selected?: number;
+  /** The photos' size in pixels; 1600 × 1067 by default. The picture drawn is the same. */
+  photoSize?: { width: number; height: number };
   /** The first photo could not be read: its name and the reason the host gives. */
   unreadable?: { name: string; error: string };
   /** Simulate up to 3 concurrent model downloads with queue, progress, cancel, and errors. */
   concurrentDownloads?: boolean;
+  /** What `estimate_start` answers: the seconds measured runs of this work would give, or none. */
+  estimateSeconds?: number | null;
+  /** Override plan_job behaviour for loading and error tests. */
+  plan?: 'error' | { delayMs: number };
+  /**
+   * With the `patch_preview` feature: how the host answers `request_patch_preview`. Each step
+   * takes `delayMs` (default 0); `fail` ends the run in `failed` with that message; `missing`
+   * is the index of the step whose model is not downloaded.
+   */
+  patch?: {
+    delayMs?: number;
+    fail?: string;
+    /** The host refuses `request_patch_preview` with this message (a file that moved, say). */
+    reject?: string;
+    missing?: number;
+    /** The seconds the button says for Reflections under Automatic; none until measured. */
+    reflectionSeconds?: number;
+    /** Seconds per 1024 px tile of a photo bundle once it has been timed (9 by default). */
+    bundleTileSeconds?: number;
+    /** Measured seconds for Remove objects under Automatic (0 for untimed, > 5 to wait). */
+    removeSeconds?: number;
+    /** Completion note on Remove objects (e.g. `No paint in this square.`). */
+    removeNote?: string;
+    /** Window count > 1 reported while Remove objects runs. */
+    removeWindows?: number;
+  };
+  /** Start answers by running a job on the first photo, which marks both patch slots busy. */
+  startRuns?: boolean;
+  /**
+   * A `start_jobs` with a `video_range` runs a section job on the video: its frames count up, then
+   * it ends with a clip (a result row with `section: true`), fails with `fail`, or never ends
+   * (`hold`, for Stop). The clip plays from a tiny real source.
+   */
+  sectionRun?: { fail?: string; hold?: boolean };
+  /** Override system_accent response on macOS. */
+  systemAccent?: { light: string; dark: string };
+  /** Pre-set edit.runtime_path so Edit plans can start without picking the runtime interactively. */
+  editRuntime?: string;
+  /**
+   * What `model_speeds` answers: the speeds the engine measured (`model_id`, `unit`, `seconds`,
+   * `backend`, `updated`) and the typical time of finished video, interpolation and edit jobs.
+   * Without it the engine has measured nothing.
+   */
+  modelSpeeds?: { speeds?: Json[]; runs?: Json[] };
+  /**
+   * The catalog's `relative_time` by model id, as fixture values: every model not named has
+   * none, whatever the shipped catalog measured, so one row shows the "no estimate" state.
+   */
+  relativeTime?: Record<string, number>;
+  /**
+   * With the `diagnosis` feature: how Suggestions behave. `finding` is what the check of the
+   * selected photo sees; `quickNothing` makes Quick find no plan worth its time (Best has one);
+   * `download` is the size of the plan's model when it is not installed; `reject` is what
+   * `request_diagnosis` is refused with; `fail` ends every check in `failed`; `modelMissing`
+   * is the size of the check's own model, which is not installed.
+   */
+  suggestions?: {
+    finding?: 'noise' | 'jpeg' | 'both' | 'none';
+    quickNothing?: boolean;
+    download?: number;
+    reject?: string;
+    fail?: boolean;
+    modelMissing?: number;
+    /** `use_suggestion` is refused as if the photo or the settings had changed. */
+    refuseUse?: boolean;
+    delayMs?: number;
+    /** The seconds the plan's change adds. */
+    seconds?: number;
+    /** Checked regions to return instead of the default (0, 0) grid. */
+    regions?: { x: number; y: number; size: number; noise: number; jpeg: number }[];
+  };
+  /** Dust & scratches painted on photo n: the strokes the host keeps, kept per media in the page. */
+  marks?: Record<number, { mode: 'paint' | 'erase'; size: number; points: number[] }[]>;
+  /** Remove objects painted on photo n: the strokes the host keeps, kept per media in the page. */
+  removeMarks?: Record<number, { mode: 'paint' | 'erase'; size: number; points: number[] }[]>;
 }
 
 export interface HostCall {
@@ -118,15 +305,30 @@ function hostScript(scenario: Scenario): void {
         `<circle cx="1220" cy="190" r="70" fill="hsl(45,90%,85%)"/></svg>`,
     );
 
+  const FOUND_MASK = `data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAABkAAAAQrCAAAAADxyz/LAAAHYUlEQVR42u3VQQEAAAgCMbV/Z01AArcIPLgqAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAfaBJCtCRwW0ZgAAAEBQEAAEBAABAQABAQAAQFAQAAQEAAEBAAEBAABAUBAABAQAAQEAAQEAAEBQEAAEBAABAQABAQAAQFAQAAQEAAEBAAEBAABAUBAABAQAAQEAAQEAAEBQEAAEBAABAQABAQAAQFAQAAQEAAQEAAEBAABAUBAABAQABAQAAQEAAEBQEAAEBAAEBAABAQAAQFAQAAQEAAQEAAEBAABAUBAABAQABAQAAQEAAEBQEAAEBAAEBAABAQAAQFAQAAQEAAQEAAEBAABAUBAABAQABAQAAQEAAEBQEAAQEAAEBAABAQAAQFAQABAQAAQEAAEBAABAUBAAEBAABAQAAQEAAEBQEAAQEAAEBAABAQAAQFAQABAQAAQEAAEBAABAUBAAEBAABAQAAQEAAEBQEAAQEAAEBAABAQAAQEAAQFAQAAQEAAEBAABAQABAUBAABAQAAQEAAEBAAEBQEAAEBAABAQAAQEAAQFAQAAQEAAEBAABAQABAUBAABAQAAQEAAEBAAEBQEAAEBAABAQAAQEAAQFAQAAQEAAEBAABAQABAUBAABAQAAQEAAQEAAEBQEAAEBAABAQABAQAAQFAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEgOFrUCQHHCJ7QAAAAASUVORK5CYII=`;
   type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
+  // The strokes of each painted step per `step|media id`; the snapshot carries only their count.
+  const stepStrokes: Record<string, Json[]> = {
+    ...Object.fromEntries(
+      Object.entries(scenario.marks ?? {}).map(([n, strokes]) => [`repair|photo-${n}`, strokes]),
+    ),
+    ...Object.fromEntries(
+      Object.entries(scenario.removeMarks ?? {}).map(([n, strokes]) => [
+        `remove|photo-${n}`,
+        strokes,
+      ]),
+    ),
+  };
+  const paintMarks = (strokes: Json[]): number =>
+    strokes.filter((stroke) => stroke.mode === 'paint').length;
   const photo = (n: number): Json => ({
     id: `photo-${n}`,
     path: `/fixture/alpine-lake-${n}.jpg`,
     name: `Alpine lake ${n}.jpg`,
     kind: 'image',
-    width: 1600,
-    height: 1067,
+    width: scenario.photoSize?.width ?? 1600,
+    height: scenario.photoSize?.height ?? 1067,
     frame_count: 1,
     fps: 0,
     duration_seconds: 0,
@@ -134,21 +336,269 @@ function hostScript(scenario: Scenario): void {
     probe_status: 'ready',
     error: '',
     selected: n === 1,
+    repair_marks: paintMarks(scenario.marks?.[n] ?? []),
+    repair_rev: scenario.marks?.[n] ? 1 : 0,
+    remove_marks: paintMarks(scenario.removeMarks?.[n] ?? []),
+    remove_rev: scenario.removeMarks?.[n] ? 1 : 0,
     ...(n === 1 && scenario.unreadable
       ? { ...scenario.unreadable, preview_data_url: '', probe_status: 'failed' }
       : {}),
   });
   let snapshot: Json | null = null;
   let compareGeneration = 0;
+  let editRuns = 0;
+  const idlePatch = (): Json => ({
+    state: 'idle',
+    media_id: '',
+    region: null,
+    estimate_seconds: 0,
+    error: '',
+    steps: [],
+  });
+  // A newer request for a slot replaces the older run, as the host does.
+  const patchRuns: Record<string, number> = { a: 0, b: 0 };
+  const patchTimers: Record<string, ReturnType<typeof setTimeout>[]> = { a: [], b: [] };
+  const stopPatch = (slot: string) => {
+    patchRuns[slot]++;
+    for (const timer of patchTimers[slot]) clearTimeout(timer);
+    patchTimers[slot] = [];
+  };
+  const isBundle = (modelId: unknown): boolean =>
+    Boolean(snapshot?.catalog?.photo_models?.some((model: Json) => model.model_id === modelId));
+  const bundleInstalled = (modelId: unknown): boolean =>
+    Boolean(
+      snapshot?.catalog?.photo_models?.some(
+        (model: Json) => model.model_id === modelId && model.installed,
+      ),
+    );
+  // A photo bundle is timed once a forced run of it has finished: from then on its time is
+  // known (`bundleTileSeconds` per 1024 px tile, 9 s by default), as the host keeps it per mode.
+  const timedBundles = new Set<string>();
+  const bundleTiles = (scale: number) => (scale >= 4 ? 4 : 1);
+  const AFTER_PRIMARY = ['text', 'dehalo', 'sharpen', 'grain'];
+  const patchSteps = (
+    input: Json,
+    replace: Json | null,
+    slot: string,
+    limit: number | null,
+    media?: Json,
+  ) => {
+    const steps: Json[] = [];
+    const hasPatchRemove = Boolean(snapshot?.engine?.features?.includes('patch_remove'));
+    for (const stage of input.step_stages ?? []) {
+      if (stage.step !== 'remove') continue;
+      if ((media?.remove_marks ?? 0) <= 0) continue;
+      const method = stage.params?.remove_method ?? 'auto';
+      const model_id =
+        hasPatchRemove &&
+        method !== 'classic' &&
+        method !== 'generative' &&
+        snapshot?.engine?.features?.includes('image_remove_objects_model')
+          ? 'migan'
+          : '';
+      steps.push({ kind: stage.step, fix: '', model_id, method });
+    }
+    // Dust & scratches runs next, then Low light, then the cut-out, all before the fixes, as
+    // the plan orders them.
+    for (const stage of input.step_stages ?? []) {
+      if (stage.step === 'repair')
+        steps.push({
+          kind: stage.step,
+          fix: '',
+          // The host names the model on the stage when the engine lists it.
+          model_id: snapshot?.engine?.features?.includes('image_repair_model') ? 'migan' : '',
+        });
+    }
+    // Reflections runs after Dust & scratches and before Low light (the registry's order).
+    for (const stage of input.step_stages ?? []) {
+      if (stage.step === 'dereflect')
+        steps.push({ kind: stage.step, fix: '', model_id: stage.model_id ?? '' });
+    }
+    for (const stage of input.step_stages ?? []) {
+      // Low light's picture follows its strength: a new strength is a new picture.
+      if (stage.step === 'lowlight')
+        steps.push({
+          kind: stage.step,
+          fix: '',
+          model_id: stage.model_id ?? '',
+          hue: 20 + Math.round(100 * (stage.params?.lowlight_strength ?? 0.5)),
+        });
+    }
+    for (const stage of input.step_stages ?? []) {
+      if (stage.step === 'remove_background')
+        steps.push({ kind: stage.step, fix: '', model_id: stage.model_id ?? '' });
+    }
+    for (const stage of input.fix_stages ?? []) {
+      const swapped = replace && slot === replace.slot && replace.fix === stage.fix;
+      steps.push({
+        kind: 'restore',
+        fix: stage.fix,
+        model_id: swapped ? replace.model_id : stage.model_id,
+      });
+    }
+    for (const stage of input.step_stages ?? []) {
+      if (['remove', 'remove_background', 'repair', 'dereflect', 'lowlight'].includes(stage.step))
+        continue;
+      // The finishing steps run after the main model.
+      if (AFTER_PRIMARY.includes(stage.step)) continue;
+      steps.push({ kind: stage.step, fix: '', model_id: stage.model_id ?? '' });
+    }
+    // A photo bundle (Kandinsky ImageSR) also runs at the same size: its own x1 mode.
+    const bundleAtSameSize = isBundle(input.model_id);
+    if (input.output_scale > 1 || bundleAtSameSize) {
+      const swapped = replace && slot === replace.slot && replace.fix === 'upscale';
+      steps.push({
+        kind: 'upscale',
+        fix: '',
+        model_id: swapped ? replace.model_id : input.model_id,
+      });
+    }
+    // Text, Dehalo, Natural sharpen and Film grain follow the main model, in the registry's order.
+    for (const step of AFTER_PRIMARY) {
+      for (const stage of input.step_stages ?? []) {
+        if (stage.step === step) steps.push({ kind: step, fix: '', model_id: '' });
+      }
+    }
+    return limit === null || limit === undefined ? steps : steps.slice(0, limit);
+  };
   const calls: { command: string; args: unknown }[] = [];
+  let sectionJobs = 0;
   // Tests make the host refuse a command (failures), answer one with a fixed value
   // (answers), or deliver an event the way Tauri does (emit).
   const failures: Record<string, string> = {};
   const answers: Record<string, unknown> = {};
   const listeners: Record<string, number[]> = {};
   const emit = (event: string, payload: unknown) => {
+    let delivered = payload;
+    if (event === 'worker-message' && snapshot && payload && typeof payload === 'object') {
+      const envelope = payload as { type?: string; data?: Json };
+      const data = envelope.data ?? {};
+      const jobId = String(data.job_id ?? '');
+      const sameJob =
+        !snapshot.runtime.active_job_id || !jobId || jobId === snapshot.runtime.active_job_id;
+      if (envelope.type === 'job_started') {
+        if (Array.isArray(data.job_steps)) {
+          snapshot.runtime.job_steps = structuredClone(data.job_steps);
+        }
+        snapshot.runtime.last_steps = null;
+      } else if (sameJob && envelope.type === 'stage_started') {
+        const index = Number(data.stage_index ?? 0);
+        if (
+          Array.isArray(snapshot.runtime.job_steps) &&
+          index >= 0 &&
+          index < snapshot.runtime.job_steps.length
+        ) {
+          snapshot.runtime.job_steps = snapshot.runtime.job_steps.map((step: Json, i: number) =>
+            i < index && (step.state === 'waiting' || step.state === 'running')
+              ? { ...step, state: 'done' }
+              : i === index
+                ? { ...step, state: 'running' }
+                : step,
+          );
+        }
+      } else if (sameJob && envelope.type === 'stage_completed') {
+        const index = Number(data.stage_index ?? 0);
+        if (
+          Array.isArray(snapshot.runtime.job_steps) &&
+          index >= 0 &&
+          index < snapshot.runtime.job_steps.length
+        ) {
+          snapshot.runtime.job_steps = snapshot.runtime.job_steps.map((step: Json, i: number) =>
+            i === index && (step.state === 'waiting' || step.state === 'running')
+              ? { ...step, state: 'done' }
+              : step,
+          );
+        }
+      } else if (sameJob && envelope.type === 'stage_result') {
+        const index = Number(data.stage_index ?? -1);
+        const skipped = Boolean(data.skipped);
+        const previewUrl = skipped
+          ? ''
+          : typeof data.preview_url === 'string' && data.preview_url
+            ? data.preview_url
+            : typeof data.jpeg_base64 === 'string' && data.jpeg_base64
+              ? `data:image/jpeg;base64,${data.jpeg_base64}`
+              : '';
+        if (
+          Array.isArray(snapshot.runtime.job_steps) &&
+          index >= 0 &&
+          index < snapshot.runtime.job_steps.length
+        ) {
+          const step = snapshot.runtime.job_steps[index];
+          snapshot.runtime.job_steps[index] = {
+            ...step,
+            state: skipped ? 'skipped' : 'done',
+            note: typeof data.note === 'string' && data.note ? data.note : step.note,
+            preview_url: previewUrl || step.preview_url,
+            kept:
+              typeof data.kept === 'boolean' ? data.kept : Boolean(data.image_path) || step.kept,
+          };
+        }
+        if ('jpeg_base64' in data) {
+          const rest = { ...data };
+          delete rest.jpeg_base64;
+          if (previewUrl && !rest.preview_url) rest.preview_url = previewUrl;
+          delivered = { ...envelope, data: rest };
+        }
+      } else if (
+        sameJob &&
+        ['job_completed', 'video_job_completed', 'job_cancelled', 'job_failed'].includes(
+          envelope.type ?? '',
+        )
+      ) {
+        const terminalJobId = jobId || snapshot.runtime.active_job_id;
+        const job = snapshot.jobs.find((entry: Json) => entry.id === terminalJobId);
+        if (envelope.type === 'job_completed') {
+          const completedPath = String(
+            data.output_path || `/fixture/results/${terminalJobId || 'result'}.png`,
+          );
+          if (job) {
+            job.status = 'completed';
+            job.progress = 100;
+            job.output_path = completedPath;
+          }
+          snapshot.runtime.active_job_id = '';
+          snapshot.runtime.last_output_path = completedPath;
+          const otherInflight = snapshot.jobs.some(
+            (entry: Json) =>
+              entry.id !== terminalJobId &&
+              ['queued', 'starting', 'running', 'cancelling'].includes(entry.status),
+          );
+          const batchCount = snapshot.runtime.active_batch_job_ids?.length ?? 0;
+          const isPhoto = (job?.media_kind ?? 'image') === 'image';
+          if (
+            isPhoto &&
+            !data.partial &&
+            !otherInflight &&
+            batchCount <= 1 &&
+            Array.isArray(snapshot.runtime.job_steps) &&
+            snapshot.runtime.job_steps.length >= 2
+          ) {
+            const mediaId =
+              job?.media_id ??
+              snapshot.media.find((m: Json) => m.selected)?.id ??
+              snapshot.media[0]?.id ??
+              '';
+            snapshot.runtime.last_steps = {
+              job_id: terminalJobId,
+              media_id: mediaId,
+              steps: structuredClone(snapshot.runtime.job_steps),
+            };
+          } else {
+            snapshot.runtime.last_steps = null;
+          }
+        } else {
+          if (job) {
+            job.status = envelope.type === 'job_cancelled' ? 'cancelled' : 'failed';
+          }
+          snapshot.runtime.active_job_id = '';
+          snapshot.runtime.last_steps = null;
+        }
+        snapshot.runtime.job_steps = [];
+      }
+    }
     for (const id of listeners[event] ?? []) {
-      (callbacks.get(id) as (message: unknown) => void)({ event, id: 0, payload });
+      (callbacks.get(id) as (message: unknown) => void)({ event, id: 0, payload: delivered });
     }
   };
   type DownloadEntry = {
@@ -156,6 +606,8 @@ function hostScript(scenario: Scenario): void {
     status: 'queued' | 'downloading';
     progress: number;
     totalBytes: number;
+    phase: 'downloading' | 'verifying';
+    receivedBytes: number;
     resolve: () => void;
     reject: (error: string) => void;
   };
@@ -168,6 +620,8 @@ function hostScript(scenario: Scenario): void {
       progress: item.progress,
       downloaded_bytes: Math.round((item.progress / 100) * item.totalBytes),
       total_bytes: item.totalBytes,
+      phase: item.phase,
+      received_bytes: item.receivedBytes,
     }));
     const primary =
       activeDownloads.find((item) => item.status === 'downloading') ?? activeDownloads[0];
@@ -196,42 +650,72 @@ function hostScript(scenario: Scenario): void {
       for (const m of [
         ...snapshot.catalog.models,
         ...snapshot.catalog.video_models,
+        ...(snapshot.catalog.photo_models ?? []),
+        ...(snapshot.catalog.interpolation_models ?? []),
+        ...(snapshot.catalog.audio_models ?? []),
         ...snapshot.edit.models,
+        ...(snapshot.edit.addons ?? []),
+        ...(snapshot.edit.step_models ?? []),
       ]) {
         if (m.model_id === modelId) m.installed = true;
       }
     }
     promoteDownloads();
     syncDownloads();
+    if (snapshot && activeDownloads.length === 0 && !snapshot.runtime.active_job_id) {
+      snapshot.runtime.status_title = 'Model ready';
+      snapshot.runtime.status_detail = 'Downloaded and checked.';
+    }
     emit('worker-message', { type: 'download-completed', data: { model_id: modelId } });
     emit('state-changed', null);
     entry.resolve();
   };
-  const failDownload = (modelId: string, errorMessage: string) => {
+  const failDownload = (
+    modelId: string,
+    errorMessage: string,
+    extra?: { reason?: 'offline' | 'server' | 'damaged' | 'disk_full' | 'folder' | 'other' },
+  ) => {
     const idx = activeDownloads.findIndex((item) => item.modelId === modelId);
     if (idx < 0) return;
     const [entry] = activeDownloads.splice(idx, 1);
+    const keptBytes =
+      extra?.reason === 'damaged' ? 0 : Math.round((entry.progress / 100) * entry.totalBytes);
     promoteDownloads();
     syncDownloads();
     emit('worker-message', {
       type: 'download-failed',
-      data: { model_id: modelId, error_message: errorMessage },
+      data: {
+        model_id: modelId,
+        error_message: errorMessage,
+        reason: extra?.reason ?? 'other',
+        downloaded_bytes: keptBytes,
+        total_bytes: entry.totalBytes,
+      },
     });
     emit('state-changed', null);
     entry.reject(errorMessage);
   };
-  const progressDownload = (modelId: string, progress: number) => {
+  const progressDownload = (
+    modelId: string,
+    progress: number,
+    extra?: { phase?: 'downloading' | 'verifying'; receivedBytes?: number },
+  ) => {
     const entry = activeDownloads.find((item) => item.modelId === modelId);
     if (!entry) return;
+    const downloadedBytes = Math.round((progress / 100) * entry.totalBytes);
     entry.progress = progress;
+    entry.phase = extra?.phase ?? 'downloading';
+    entry.receivedBytes = extra?.receivedBytes ?? downloadedBytes;
     syncDownloads();
     emit('worker-message', {
       type: 'download-progress',
       data: {
         model_id: modelId,
-        downloaded_bytes: Math.round((progress / 100) * entry.totalBytes),
+        downloaded_bytes: downloadedBytes,
         total_bytes: entry.totalBytes,
         progress,
+        phase: entry.phase,
+        received_bytes: entry.receivedBytes,
       },
     });
     emit('state-changed', null);
@@ -244,6 +728,7 @@ function hostScript(scenario: Scenario): void {
     finishDownload,
     failDownload,
     progressDownload,
+    setPlan: (plan: Scenario['plan']) => (scenario.plan = plan),
   };
 
   async function build(): Promise<Json> {
@@ -285,18 +770,56 @@ function hostScript(scenario: Scenario): void {
         }),
       ];
       s.settings.device_id = 'directml:0';
+    } else if (kind === 'cuda') {
+      s.capabilities.devices = [
+        { ...cpu, name: 'Intel Core i7-12700' },
+        gpu('cuda:0', 'cuda', 'NVIDIA GeForce RTX 3060 (CUDA)', {
+          is_integrated: false,
+          total_memory: 12 * GIB,
+          free_memory: Math.round(10.66 * GIB),
+        }),
+      ];
+      s.settings.device_id = 'cuda:0';
     }
-    s.capabilities.system_ram_total = 16 * GIB;
+    if (scenario.editRuntime) s.edit.runtime_path = scenario.editRuntime;
+    s.capabilities.system_ram_total = (kind === 'mac' ? (scenario.memoryGb ?? 16) : 16) * GIB;
+    if (kind === 'mac' && scenario.memoryGb) {
+      s.capabilities.devices[0].total_memory = scenario.memoryGb * GIB;
+      s.capabilities.devices[0].free_memory = (scenario.memoryGb - 4) * GIB;
+    }
+    if (kind === 'cuda' && scenario.memoryGb) {
+      s.capabilities.devices[1].total_memory = scenario.memoryGb * GIB;
+      s.capabilities.devices[1].free_memory = Math.round((scenario.memoryGb - 1.34) * GIB);
+    }
     for (const id of scenario.installed ?? []) {
       const model = [
         ...s.catalog.models,
         ...s.catalog.video_models,
+        ...(s.catalog.photo_models ?? []),
         ...s.catalog.interpolation_models,
         ...(s.catalog.audio_models ?? []),
         ...s.edit.models,
+        ...(s.edit.addons ?? []),
+        ...(s.edit.step_models ?? []),
       ].find((m: Json) => m.model_id === id);
       if (!model) throw new Error(`Fixture model ${id} is not in the catalog`);
       model.installed = true;
+    }
+    for (const id of scenario.needsFile ?? []) {
+      const model = s.catalog.models.find((m: Json) => m.model_id === id);
+      if (!model) throw new Error(`Fixture model ${id} is not in the catalog`);
+      model.installed = false;
+      model.automated_download_allowed = false;
+    }
+    if (scenario.relativeTime) {
+      // A scenario that sets weights sets all of them: the others have none, so the library
+      // also shows a row with no estimate.
+      for (const model of s.catalog.models) model.relative_time = 0;
+      for (const [id, weight] of Object.entries(scenario.relativeTime)) {
+        const model = s.catalog.models.find((m: Json) => m.model_id === id);
+        if (!model) throw new Error(`Fixture model ${id} is not in the catalog`);
+        model.relative_time = weight;
+      }
     }
     s.media = Array.from({ length: scenario.photos ?? 0 }, (_, i) => photo(i + 1));
     if (scenario.running && scenario.selected)
@@ -308,17 +831,80 @@ function hostScript(scenario: Scenario): void {
         path: '/fixture/alpine-lake.mp4',
         name: 'Alpine lake.mp4',
         kind: 'video',
-        width: scenario.videoSyncCompare ? 128 : 1920,
-        height: scenario.videoSyncCompare ? 72 : 1080,
-        fps: scenario.videoSyncCompare ? 30 : 24,
-        frame_count: scenario.videoSyncCompare ? 90 : 288,
+        width:
+          scenario.videoSize?.width ??
+          (scenario.videoSyncCompare ? 128 : scenario.videoFieldOrder ? 768 : 1920),
+        height:
+          scenario.videoSize?.height ??
+          (scenario.videoSyncCompare ? 72 : scenario.videoFieldOrder ? 576 : 1080),
+        fps:
+          scenario.videoFps ??
+          (scenario.videoSyncCompare ? 30 : scenario.videoFieldOrder ? 25 : 24),
+        ...(scenario.videoFieldOrder ? { field_order: scenario.videoFieldOrder } : {}),
+        ...(scenario.imageSequence
+          ? {
+              path: '/fixture/Alpine frames',
+              name: 'Alpine frames',
+              image_sequence: true,
+              sequence_fps: null,
+            }
+          : {}),
+        frame_count: scenario.videoFrameCount ?? (scenario.videoSyncCompare ? 90 : 288),
         has_audio: scenario.videoHasAudio ?? true,
-        duration_seconds: scenario.videoSyncCompare ? 3 : scenario.videoCompare ? 4 : 12,
+        duration_seconds:
+          scenario.videoDuration ??
+          (scenario.videoSyncCompare ? 3 : scenario.videoCompare ? 4 : 12),
         ...(scenario.videoCompare ? { selected: false, width: 32, height: 18, fps: 15 } : {}),
+        ...(scenario.videoResults
+          ? [
+              {
+                media_id: 'video-1',
+                results: scenario.videoResults.map((entry, idx) => ({
+                  job_id: entry.id,
+                  completed_at: 10 + idx,
+                  status: 'completed',
+                  kind: 'video',
+                  output_path: `/fixture/${entry.id}.mp4`,
+                  output_name: `${entry.id}.mp4`,
+                  available: true,
+                  model_id: entry.id,
+                  model_label: entry.label,
+                  scale: entry.scale ?? 1,
+                  prompt: '',
+                  max_dimension: 0,
+                  stages: [],
+                  notes: '',
+                  elapsed_seconds: 1,
+                  output_fps: entry.fps,
+                  output_duration_seconds: entry.duration,
+                  ...(entry.keptFrames
+                    ? {
+                        partial: true,
+                        kept_frames: entry.keptFrames,
+                        kept_seconds: entry.keptSeconds ?? entry.duration,
+                      }
+                    : {}),
+                  ui: null,
+                })),
+                total_count: scenario.videoResults.length,
+                completed_count: scenario.videoResults.length,
+                available_count: scenario.videoResults.length,
+                default_result_id: scenario.videoResults[0]?.id ?? null,
+                next_before: null,
+              },
+            ]
+          : []),
         ...(scenario.videoSyncCompare ? { selected: false } : {}),
+        ...(scenario.videoSelected !== undefined ? { selected: scenario.videoSelected } : {}),
       });
     }
-    Object.assign(s.settings, { task: scenario.task ?? '' }, scenario.settings ?? {});
+    // Synthetic SVG/canvas fixture previews look like flat vector art to pixel heuristics;
+    // scenarios that exercise auto-detection opt in via `settings: { auto_detect_content: true }`.
+    Object.assign(
+      s.settings,
+      { task: scenario.task ?? '', auto_detect_content: false },
+      scenario.settings ?? {},
+    );
     // A fresh install starts from the host's defaults: count and crash reports on.
     if (scenario.privacyPending)
       Object.assign(s.settings, {
@@ -333,6 +919,17 @@ function hostScript(scenario: Scenario): void {
       /* sessionStorage unavailable */
     }
     s.recipes = structuredClone(scenario.recipes ?? []);
+    if (scenario.portable) {
+      const { dataDirectory, folderName, freeBytes } = scenario.portable;
+      s.portable = {
+        data_directory: dataDirectory,
+        folder_name: folderName,
+        free_bytes: freeBytes,
+      };
+      // The default model folder is inside the data folder.
+      s.default_model_directory = `${dataDirectory}${dataDirectory.includes('\\') ? '\\' : '/'}models`;
+    }
+    if (scenario.editRuntime) s.edit.runtime_path = scenario.editRuntime;
     s.runtime.worker = scenario.worker ?? 'unavailable';
     if (scenario.running) {
       const rows = scenario.rows ?? {};
@@ -343,6 +940,17 @@ function hostScript(scenario: Scenario): void {
       s.runtime.status_title = 'Processing';
       s.runtime.progress = running ? (rows[Number(running[0])].progress ?? 40) : 40;
       if (scenario.keepPartial) s.runtime.can_keep_partial = true;
+      s.runtime.job_steps = scenario.jobSteps?.length
+        ? scenario.jobSteps.map((step) => ({
+            kind: step.kind,
+            fix: step.fix ?? '',
+            model_id: step.model_id ?? '',
+            state: step.state ?? 'waiting',
+            note: step.note ?? '',
+            preview_url: step.preview_url ?? '',
+            kept: step.kept ?? false,
+          }))
+        : [];
       s.jobs = Array.from({ length: scenario.jobPhotos ?? scenario.photos ?? 1 }, (_, index) => ({
         id: `job-photo-${index + 1}`,
         media_id: `photo-${index + 1}`,
@@ -371,6 +979,21 @@ function hostScript(scenario: Scenario): void {
         })),
       );
     }
+    if (scenario.lastSteps) {
+      s.runtime.last_steps = {
+        job_id: scenario.lastSteps.job_id,
+        media_id: scenario.lastSteps.media_id ?? 'photo-1',
+        steps: scenario.lastSteps.steps.map((step) => ({
+          kind: step.kind,
+          fix: step.fix ?? '',
+          model_id: step.model_id ?? '',
+          state: step.state ?? 'done',
+          note: step.note ?? '',
+          preview_url: step.preview_url ?? '',
+          kept: step.kept ?? false,
+        })),
+      };
+    }
     if (scenario.runningVideo) {
       for (const media of s.media) media.selected = media.id === 'video-1';
       s.runtime.active_job_id = 'job-video-1';
@@ -379,6 +1002,17 @@ function hostScript(scenario: Scenario): void {
       s.runtime.frames_processed = 115;
       s.runtime.total_frames = 288;
       s.runtime.can_keep_partial = true;
+      s.runtime.job_steps = scenario.jobSteps?.length
+        ? scenario.jobSteps.map((step) => ({
+            kind: step.kind,
+            fix: step.fix ?? '',
+            model_id: step.model_id ?? '',
+            state: step.state ?? 'waiting',
+            note: step.note ?? '',
+            preview_url: step.preview_url ?? '',
+            kept: step.kept ?? false,
+          }))
+        : [];
       s.jobs.push({
         id: 'job-video-1',
         media_id: 'video-1',
@@ -403,133 +1037,220 @@ function hostScript(scenario: Scenario): void {
         engine_retry: true,
       });
     }
+    if (scenario.engineAwaitingFileList) {
+      Object.assign(s.runtime, {
+        worker: 'unavailable',
+        status_title: "Waiting for the engine's file list",
+        status_detail:
+          "LocalSR checks the engine this update installed against its signed file list before it starts it. Choose Check for Updates… while online. Offline, import this version's engine package with its .engine-files.json under Settings › Performance › Engine.",
+      });
+      Object.assign(s.engines, {
+        active_backend: 'cuda',
+        bundled_backend: 'cuda',
+        installed: [
+          {
+            id: 'windows-x86_64-cuda-070',
+            backend: 'cuda',
+            bundled: false,
+            active: false,
+            path: '',
+            needs_reinstall: false,
+            awaiting_file_list: true,
+          },
+        ],
+      });
+    }
     if (scenario.features) {
       s.engine = {
         protocol_version: 1,
         minimum_protocol_version: 1,
         engine_id: 'fixture',
         engine_version: '0',
-        features: scenario.features,
+        features:
+          scenario.noTextMask || scenario.features.includes('text_mask')
+            ? scenario.features
+            : [...scenario.features, 'text_mask'],
         model_formats: [],
         video_engines: scenario.videoEngines ?? [],
       };
+      if (scenario.features.includes('patch_preview')) {
+        s.runtime.patches = { a: idlePatch(), b: idlePatch() };
+      }
     }
     return s;
   }
 
-  const histories = (): Json[] => [
-    ...Object.entries(scenario.outputs ?? {}).map(([n, list]) => ({
-      media_id: `photo-${n}`,
-      results: list.map((entry, index) => ({
-        job_id: entry.id,
-        completed_at: 1794160000 + index,
-        status: 'completed',
-        kind: entry.edit ? 'edit' : 'upscale',
-        output_path: `/fixture/results/alpine-lake-${n}-${entry.id}.png`,
-        output_name: `alpine-lake-${n}-${entry.id}${entry.partial ? '_partial' : ''}.png`,
-        available: true,
-        model_id: entry.id,
-        model_label: entry.label,
-        scale: entry.edit ? 0 : 4,
-        prompt: entry.edit ? 'Make it dusk' : '',
-        max_dimension: entry.edit ? Math.max(entry.edit.width, entry.edit.height) : 0,
-        stages: (entry.stages ?? []).map((label) => ({
-          kind: 'upscale',
-          model_id: label,
-          model_label: label,
+  const histories = (): Json[] => {
+    const byMedia = new Map<string, Json[]>();
+    for (const [n, list] of Object.entries(scenario.outputs ?? {})) {
+      byMedia.set(
+        `photo-${n}`,
+        list.map((entry, index) => ({
+          job_id: entry.id,
+          completed_at: 1794160000 + index,
+          status: 'completed',
+          kind: entry.edit ? 'edit' : 'upscale',
+          output_path: `/fixture/results/alpine-lake-${n}-${entry.id}.png`,
+          output_name: `alpine-lake-${n}-${entry.id}${entry.partial ? '_partial' : ''}.png`,
+          available: true,
+          model_id: entry.id,
+          model_label: entry.label,
+          scale: entry.edit ? 0 : 4,
+          prompt: entry.edit ? 'Make it dusk' : '',
+          max_dimension: entry.edit ? Math.max(entry.edit.width, entry.edit.height) : 0,
+          stages: (entry.stages ?? []).map((label) => ({
+            kind: 'upscale',
+            model_id: label,
+            model_label: label,
+          })),
+          notes: '',
+          elapsed_seconds: entry.seconds ?? 12,
+          ...(entry.stages ? { device: 'mps', neural_engine: true } : {}),
+          ...(entry.partial
+            ? {
+                partial: true,
+                finished_tiles: entry.partial.tiles,
+                total_tiles: entry.partial.total,
+              }
+            : {}),
+          ui: entry.edit
+            ? null
+            : {
+                quality: entry.quality ?? 'Quick',
+                content: 'photo',
+                recipe_name: '',
+                ...(entry.fixes ? { fixes: entry.fixes } : {}),
+              },
         })),
+      );
+    }
+    for (const job of snapshot?.jobs ?? []) {
+      if (job.section_clip && job.status === 'completed') {
+        const list = byMedia.get(job.media_id) ?? [];
+        list.unshift({
+          job_id: job.id,
+          completed_at: job.created_at,
+          status: 'completed',
+          kind: 'video',
+          section: true,
+          output_path: job.output_path,
+          output_name: job.output_path.split('/').pop(),
+          available: true,
+          model_id: 'span_photo_x4',
+          model_label: 'SPAN ×4',
+          scale: 4,
+          prompt: '',
+          max_dimension: 0,
+          stages: [],
+          notes: '',
+          elapsed_seconds: 3,
+          ui: { quality: 'Quick', content: 'video', recipe_name: '' },
+        });
+        byMedia.set(job.media_id, list);
+        continue;
+      }
+      if (job.media_kind !== 'image' || job.status !== 'completed' || !job.output_path) continue;
+      const list = byMedia.get(job.media_id) ?? [];
+      if (list.some((item) => item.job_id === job.id)) continue;
+      const isEdit =
+        String(job.id).startsWith('job-edit-') ||
+        Boolean(snapshot?.edit?.models?.some((model: Json) => model.model_id === job.model_id));
+      list.unshift({
+        job_id: job.id,
+        completed_at: job.created_at ?? 1794160000,
+        status: 'completed',
+        kind: isEdit ? 'edit' : 'upscale',
+        output_path: job.output_path,
+        output_name: job.output_path.split('/').pop() ?? `${job.id}.png`,
+        available: true,
+        model_id: job.model_id ?? 'span_photo_x4',
+        model_label: job.model_label ?? 'SPAN ×4',
+        scale: isEdit ? 0 : 4,
+        prompt: '',
+        max_dimension: 0,
+        stages: [],
         notes: '',
-        elapsed_seconds: entry.seconds ?? 12,
-        ...(entry.stages ? { device: 'mps', neural_engine: true } : {}),
-        ...(entry.partial
-          ? { partial: true, finished_tiles: entry.partial.tiles, total_tiles: entry.partial.total }
-          : {}),
-        ui: entry.edit
-          ? null
-          : {
-              quality: entry.quality ?? 'Quick',
-              content: 'photo',
-              recipe_name: '',
-              ...(entry.fixes ? { fixes: entry.fixes } : {}),
-            },
+        elapsed_seconds: job.elapsed_seconds ?? 1,
+        ui: isEdit ? null : { quality: 'Quick', content: 'photo', recipe_name: '' },
+      });
+      byMedia.set(job.media_id, list);
+    }
+    return [
+      ...[...byMedia.entries()].map(([mediaId, results]) => ({
+        media_id: mediaId,
+        results,
+        total_count: results.length,
+        completed_count: results.length,
+        available_count: results.length,
+        default_result_id: results[0]?.job_id ?? null,
+        next_before: null,
       })),
-      total_count: list.length,
-      completed_count: list.length,
-      available_count: list.length,
-      default_result_id: list[0]?.id ?? null,
-      next_before: null,
-    })),
-    ...(scenario.videoCompare
-      ? [
-          {
-            media_id: 'video-1',
-            results: [
-              ...[15, 60].map((fps) => ({
-                job_id: `video-${fps}`,
-                completed_at: 1,
-                status: 'completed',
-                kind: 'video',
-                output_path: `/fixture/result-${fps}.mp4`,
-                output_name: `result-${fps}.mp4`,
-                available: true,
-                model_id: `video-${fps}`,
-                model_label: `${fps} fps result`,
-                scale: 1,
-                prompt: '',
-                max_dimension: 0,
-                stages: [],
-                notes: '',
-                elapsed_seconds: 1,
-                output_fps: fps,
-                output_duration_seconds: 4,
-                ui: null,
-              })),
-              ...(scenario.videoPartial
-                ? [
-                    {
-                      job_id: 'video-part',
-                      completed_at: 2,
-                      status: 'completed',
-                      kind: 'video',
-                      output_path: '/fixture/result_partial.mp4',
-                      output_name: 'result_partial.mp4',
-                      available: true,
-                      model_id: 'video-part',
-                      model_label: 'Stopped result',
-                      scale: 2,
-                      prompt: '',
-                      max_dimension: 0,
-                      stages: [],
-                      notes: '',
-                      elapsed_seconds: 100,
-                      output_fps: 15,
-                      output_duration_seconds: 2 / 15,
-                      partial: true,
-                      kept_seconds: 2 / 15,
-                      kept_frames: 2,
-                      ui: null,
-                    },
-                  ]
-                : []),
-            ],
-            total_count: scenario.videoPartial ? 3 : 2,
-            completed_count: scenario.videoPartial ? 3 : 2,
-            available_count: scenario.videoPartial ? 3 : 2,
-            default_result_id: scenario.videoPartial ? 'video-part' : 'video-60',
-            next_before: null,
-          },
-        ]
-      : []),
-    ...(scenario.videoSyncCompare
-      ? [
-          {
-            media_id: 'video-1',
-            results: [
-              ...[
-                { id: 'video-30', label: '30 fps result', fps: 30, dur: 3 },
-                { id: 'video-24', label: '24 fps result', fps: 24, dur: 3 },
-                { id: 'video-60', label: '60 fps result', fps: 60, dur: 3 },
-              ].map((entry, idx) => ({
+      ...(scenario.videoCompare
+        ? [
+            {
+              media_id: 'video-1',
+              results: [
+                ...[15, 60].map((fps) => ({
+                  job_id: `video-${fps}`,
+                  completed_at: 1,
+                  status: 'completed',
+                  kind: 'video',
+                  output_path: `/fixture/result-${fps}.mp4`,
+                  output_name: `result-${fps}.mp4`,
+                  available: true,
+                  model_id: `video-${fps}`,
+                  model_label: `${fps} fps result`,
+                  scale: 1,
+                  prompt: '',
+                  max_dimension: 0,
+                  stages: [],
+                  notes: '',
+                  elapsed_seconds: 1,
+                  output_fps: fps,
+                  output_duration_seconds: scenario.videoResultSeconds ?? 4,
+                  ui: null,
+                })),
+                ...(scenario.videoPartial
+                  ? [
+                      {
+                        job_id: 'video-part',
+                        completed_at: 2,
+                        status: 'completed',
+                        kind: 'video',
+                        output_path: '/fixture/result_partial.mp4',
+                        output_name: 'result_partial.mp4',
+                        available: true,
+                        model_id: 'video-part',
+                        model_label: 'Stopped result',
+                        scale: 2,
+                        prompt: '',
+                        max_dimension: 0,
+                        stages: [],
+                        notes: '',
+                        elapsed_seconds: 100,
+                        output_fps: 15,
+                        output_duration_seconds: 2 / 15,
+                        partial: true,
+                        kept_seconds: 2 / 15,
+                        kept_frames: 2,
+                        ui: null,
+                      },
+                    ]
+                  : []),
+              ],
+              total_count: scenario.videoPartial ? 3 : 2,
+              completed_count: scenario.videoPartial ? 3 : 2,
+              available_count: scenario.videoPartial ? 3 : 2,
+              default_result_id: scenario.videoPartial ? 'video-part' : 'video-60',
+              next_before: null,
+            },
+          ]
+        : []),
+      ...(scenario.videoResults
+        ? [
+            {
+              media_id: 'video-1',
+              results: scenario.videoResults.map((entry, idx) => ({
                 job_id: entry.id,
                 completed_at: 10 + idx,
                 status: 'completed',
@@ -539,74 +1260,119 @@ function hostScript(scenario: Scenario): void {
                 available: true,
                 model_id: entry.id,
                 model_label: entry.label,
-                scale: 1,
+                scale: entry.scale ?? 1,
                 prompt: '',
                 max_dimension: 0,
                 stages: [],
                 notes: '',
                 elapsed_seconds: 1,
                 output_fps: entry.fps,
-                output_duration_seconds: entry.dur,
+                output_duration_seconds: entry.duration,
+                ...(entry.keptFrames
+                  ? {
+                      partial: true,
+                      kept_frames: entry.keptFrames,
+                      kept_seconds: entry.keptSeconds ?? entry.duration,
+                    }
+                  : {}),
                 ui: null,
               })),
-              ...[
-                {
-                  id: 'video-part-1s',
-                  label: 'Stopped 1s result',
-                  fps: 30,
-                  dur: 1,
-                  keptSeconds: 1,
-                  keptFrames: 30,
-                },
-                {
-                  id: 'video-part-overhang',
-                  label: 'Stopped overhang result',
-                  fps: 30,
-                  dur: 1.5,
-                  keptSeconds: 1.5,
-                  keptFrames: 30,
-                },
-                {
-                  id: 'video-part-24',
-                  label: 'Stopped 24 fps result',
-                  fps: 24,
-                  dur: 1,
-                  keptSeconds: 1,
-                  keptFrames: 24,
-                },
-              ].map((entry, idx) => ({
-                job_id: entry.id,
-                completed_at: 20 + idx,
-                status: 'completed',
-                kind: 'video',
-                output_path: `/fixture/${entry.id}.mp4`,
-                output_name: `${entry.id}.mp4`,
-                available: true,
-                model_id: entry.id,
-                model_label: entry.label,
-                scale: 2,
-                prompt: '',
-                max_dimension: 0,
-                stages: [],
-                notes: '',
-                elapsed_seconds: 10,
-                output_fps: entry.fps,
-                output_duration_seconds: entry.dur,
-                partial: true,
-                kept_seconds: entry.keptSeconds,
-                kept_frames: entry.keptFrames,
-                ui: null,
-              })),
-            ],
-            total_count: 6,
-            completed_count: 6,
-            available_count: 6,
-            default_result_id: 'video-part-1s',
-            next_before: null,
-          },
-        ]
-      : []),
-  ];
+              total_count: scenario.videoResults.length,
+              completed_count: scenario.videoResults.length,
+              available_count: scenario.videoResults.length,
+              default_result_id: scenario.videoResults[0]?.id ?? null,
+              next_before: null,
+            },
+          ]
+        : []),
+      ...(scenario.videoSyncCompare
+        ? [
+            {
+              media_id: 'video-1',
+              results: [
+                ...[
+                  { id: 'video-30', label: '30 fps result', fps: 30, dur: 3 },
+                  { id: 'video-24', label: '24 fps result', fps: 24, dur: 3 },
+                  { id: 'video-60', label: '60 fps result', fps: 60, dur: 3 },
+                ].map((entry, idx) => ({
+                  job_id: entry.id,
+                  completed_at: 10 + idx,
+                  status: 'completed',
+                  kind: 'video',
+                  output_path: `/fixture/${entry.id}.mp4`,
+                  output_name: `${entry.id}.mp4`,
+                  available: true,
+                  model_id: entry.id,
+                  model_label: entry.label,
+                  scale: 1,
+                  prompt: '',
+                  max_dimension: 0,
+                  stages: [],
+                  notes: '',
+                  elapsed_seconds: 1,
+                  output_fps: entry.fps,
+                  output_duration_seconds: entry.dur,
+                  ui: null,
+                })),
+                ...[
+                  {
+                    id: 'video-part-1s',
+                    label: 'Stopped 1s result',
+                    fps: 30,
+                    dur: 1,
+                    keptSeconds: 1,
+                    keptFrames: 30,
+                  },
+                  {
+                    id: 'video-part-overhang',
+                    label: 'Stopped overhang result',
+                    fps: 30,
+                    dur: 1.5,
+                    keptSeconds: 1.5,
+                    keptFrames: 30,
+                  },
+                  {
+                    id: 'video-part-24',
+                    label: 'Stopped 24 fps result',
+                    fps: 24,
+                    dur: 1,
+                    keptSeconds: 1,
+                    keptFrames: 24,
+                  },
+                ].map((entry, idx) => ({
+                  job_id: entry.id,
+                  completed_at: 20 + idx,
+                  status: 'completed',
+                  kind: 'video',
+                  output_path: `/fixture/${entry.id}.mp4`,
+                  output_name: `${entry.id}.mp4`,
+                  available: true,
+                  model_id: entry.id,
+                  model_label: entry.label,
+                  scale: 2,
+                  prompt: '',
+                  max_dimension: 0,
+                  stages: [],
+                  notes: '',
+                  elapsed_seconds: 10,
+                  output_fps: entry.fps,
+                  output_duration_seconds: entry.dur,
+                  partial: true,
+                  kept_seconds: entry.keptSeconds,
+                  kept_frames: entry.keptFrames,
+                  ui: null,
+                })),
+              ],
+              total_count: 6,
+              completed_count: 6,
+              available_count: 6,
+              default_result_id: 'video-part-1s',
+              next_before: null,
+            },
+          ]
+        : []),
+    ];
+  };
 
   function compareSlots(picks: Json[]): Json[] {
     // An unfinished result reports the size of its saved file, which its tiles are measured in.
@@ -632,12 +1398,50 @@ function hostScript(scenario: Scenario): void {
     if (target === 'original') {
       return { target_id: target, preview_data_url: '', width: 1600, height: 1067 };
     }
+    const hash = target.indexOf('#');
+    if (hash > 0) {
+      const jobId = target.slice(0, hash);
+      const rawIndex = target.slice(hash + 1);
+      const index = /^\d+$/.test(rawIndex) ? Number(rawIndex) : -1;
+      const lastSteps = snapshot?.runtime?.last_steps;
+      const step =
+        lastSteps?.job_id === jobId && lastSteps?.media_id === mediaId
+          ? lastSteps.steps?.[index]
+          : undefined;
+      if (
+        !step ||
+        step.state === 'skipped' ||
+        (!step.kept && index !== lastSteps.steps.length - 1)
+      ) {
+        return { target_id: target, preview_data_url: '', error: 'Step result is unavailable.' };
+      }
+      const media = snapshot?.media?.find((m: Json) => m.id === mediaId);
+      const baseW = media?.width || 1600;
+      const baseH = media?.height || 1067;
+      const isLast = index === lastSteps.steps.length - 1;
+      const scale = isLast ? 4 : 1;
+      return {
+        target_id: target,
+        preview_data_url: step.preview_url || picture(isLast ? 30 : 75 + index * 35),
+        error: '',
+        width: baseW * scale,
+        height: baseH * scale,
+        preview_width: Math.min(baseW * scale, 1600),
+        preview_height: Math.min(baseH * scale, 1067),
+      };
+    }
     const n = Number(mediaId.replace('photo-', ''));
     const entry = scenario.outputs?.[n]?.find((candidate) => candidate.id === target);
+    const liveJob = snapshot?.jobs?.find(
+      (candidate: Json) =>
+        candidate.id === target &&
+        candidate.media_id === mediaId &&
+        candidate.status === 'completed',
+    );
     const size = entry?.edit ?? { width: 1600 * 4, height: 1067 * 4 };
     return {
       target_id: target,
-      output_path: `/fixture/results/alpine-lake-${n}-${target}.png`,
+      output_path: liveJob?.output_path ?? `/fixture/results/alpine-lake-${n}-${target}.png`,
       preview_data_url: entry?.edit ? picture(190 + n * 25, size.width, size.height) : picture(30),
       error: '',
       ...size,
@@ -647,11 +1451,247 @@ function hostScript(scenario: Scenario): void {
   }
 
   let crashReports = structuredClone(scenario.crashReports ?? []);
+  // A portable copy only reports a new version, as the .deb does: nothing to download.
+  const updateStatus = (): Json => ({
+    configured: Boolean(scenario.update),
+    managed_by_store: false,
+    managed_by_package_manager: false,
+    portable: Boolean(scenario.portable),
+    channel: 'beta',
+    target: scenario.target ?? '',
+    stage: scenario.update ? 'available' : 'idle',
+    version: scenario.update ?? '',
+    notes: scenario.update && scenario.portable ? 'Faster previews and fixes for long videos.' : '',
+    skipped_version: snapshot?.settings.skipped_update_version ?? '',
+    size: scenario.update && !scenario.portable ? 58 * 1024 ** 2 : 0,
+    downloaded: 0,
+    message:
+      scenario.update && scenario.portable
+        ? `This is a portable copy of LocalSR. Download the new zip from the download page and move the folder ${scenario.portable.folderName} into it.`
+        : '',
+    settings_recovery: false,
+  });
+  // Suggestions: the check, the plan the host computes from it and the settings, Use and Undo.
+  const suggestion = {
+    phase: new Map<string, 'checking' | 'checked' | 'failed'>(),
+    applied: null as Json | null,
+    seq: 0,
+  };
+  const NAFNET = 'nafnet_sidd_width64';
+  const finding = (defect: string, level: string): Json => ({
+    defect,
+    level,
+    severity: level === 'none' ? 0.05 : 0.8,
+    sure: true,
+    evidence:
+      defect === 'noise' ? { iso: 6400, crops_over: 8 } : { table_quality: 40, grid_crops: 7 },
+  });
+  function autopilotPlan(): Json | undefined {
+    const config = scenario.suggestions;
+    if (!config || !snapshot?.settings.suggestions) return undefined;
+    const settings = snapshot.settings;
+    const selected: Json[] = snapshot.media.filter((media: Json) => media.selected);
+    const plan: Json = {
+      plan_id: '',
+      media_id: selected.length === 1 ? selected[0].id : '',
+      quality: settings.quality,
+      data_version: 'e2e',
+      measured: true,
+      check: 'not_offered',
+      findings: [],
+      regions: [],
+      state: 'none',
+      reason: { code: 'no_photo', args: {} },
+      notes: [],
+      added_cost: 0,
+      download_bytes: 0,
+    };
+    const stages: Json[] = settings.fix_stages ?? [];
+    const sign = JSON.stringify([
+      stages,
+      settings.quality,
+      settings.content,
+      settings.output_scale,
+    ]);
+    const refuse = (code: string, args: Json = {}) => {
+      plan.reason = { code, args };
+      plan.plan_id = `ap-${code}-${sign}`;
+      return plan;
+    };
+    if (selected.length !== 1)
+      return selected.length
+        ? refuse('several_photos', { count: selected.length })
+        : refuse('no_photo');
+    if (settings.task === 'edit') return refuse('edit');
+    if (settings.content === 'illustration')
+      return refuse('not_photo', { content: 'illustration' });
+    if (settings.output_scale === 3 && settings.task !== 'denoise')
+      return refuse('size', { scale: 3 });
+    if (config.modelMissing) {
+      // The check's own model is a catalog entry that downloads like any other.
+      let model: Json = snapshot.catalog.models.find(
+        (entry: Json) => entry.model_id === 'localsr_diagnosis_v1',
+      );
+      if (!model) {
+        model = {
+          ...structuredClone(snapshot.catalog.models[0]),
+          model_id: 'localsr_diagnosis_v1',
+          name: 'Photo check',
+          installed: false,
+          size_bytes: config.modelMissing,
+          automated_download_allowed: true,
+          terms_acceptance_required: false,
+        };
+        snapshot.catalog.models.push(model);
+      }
+      if (!model.installed) {
+        plan.check = 'model_missing';
+        plan.download_bytes = config.modelMissing;
+        plan.reason = { code: 'model_missing', args: { model_id: 'localsr_diagnosis_v1' } };
+        plan.plan_id = 'ap-model-missing';
+        return plan;
+      }
+    }
+    const phase = suggestion.phase.get(plan.media_id);
+    plan.applied = suggestion.applied
+      ? {
+          media_id: suggestion.applied.media_id,
+          plan_id: suggestion.applied.plan_id,
+          fields: suggestion.applied.fields,
+        }
+      : undefined;
+    if (!phase) {
+      plan.check = 'not_checked';
+      plan.reason = { code: 'not_checked', args: {} };
+      plan.plan_id = `ap-not-checked-${plan.media_id}`;
+      return plan;
+    }
+    if (phase === 'checking') {
+      plan.check = 'checking';
+      plan.reason = { code: 'checking', args: {} };
+      plan.plan_id = `ap-checking-${plan.media_id}`;
+      return plan;
+    }
+    if (phase === 'failed') {
+      plan.check = 'failed';
+      plan.reason = { code: 'failed', args: { reason: 'failed', message: 'The check stopped.' } };
+      plan.plan_id = `ap-failed-${plan.media_id}`;
+      return plan;
+    }
+    plan.check = 'checked';
+    const kind = config.finding ?? 'noise';
+    plan.findings = [
+      finding('noise', kind === 'noise' || kind === 'both' ? 'strong' : 'none'),
+      finding('jpeg', kind === 'jpeg' || kind === 'both' ? 'strong' : 'none'),
+    ];
+    plan.regions =
+      config.regions ??
+      Array.from({ length: 9 }, () => ({
+        x: 0,
+        y: 0,
+        size: 224,
+        noise: 0.8,
+        jpeg: 0.1,
+      }));
+    if (kind === 'none') {
+      plan.reason = { code: 'no_confident_finding', args: {} };
+      plan.plan_id = `ap-none-${plan.media_id}`;
+      return plan;
+    }
+    if (settings.quality === 'quick' && config.quickNothing) {
+      plan.state = 'nothing_at_quality';
+      plan.reason = { code: 'no_extra_fix', args: { why: 'time', best_would: 'noise' } };
+      plan.plan_id = `ap-nothing-${sign}`;
+      return plan;
+    }
+    const fix = kind === 'jpeg' ? 'jpeg' : 'noise';
+    const modelId = fix === 'jpeg' ? 'fbcnn_color' : NAFNET;
+    plan.change = { fix, model_id: modelId, strength: 1 };
+    if (kind === 'both')
+      plan.notes = [{ code: 'also_found', args: { defect: 'jpeg', level: 'strong' } }];
+    const row = stages.find((stage: Json) => stage.fix === fix);
+    const same = row && row.model_id === modelId && (row.params?.strength ?? 1) === 1;
+    plan.state = same ? 'matches' : 'suggest';
+    plan.reason = { code: 'found', args: { defect: fix, level: 'strong' } };
+    plan.added_cost = same ? 0 : 79;
+    plan.download_bytes = same ? 0 : (config.download ?? 0);
+    plan.plan_id = `ap-${plan.state}-${sign}-${suggestion.seq}`;
+    return plan;
+  }
+  function useSuggestion(planId: string): void {
+    const plan = autopilotPlan();
+    if (
+      scenario.suggestions?.refuseUse ||
+      !plan ||
+      plan.plan_id !== planId ||
+      plan.state !== 'suggest' ||
+      !plan.change
+    )
+      throw new Error('The photo or the settings changed.');
+    const settings = snapshot!.settings;
+    const stages: Json[] = (settings.fix_stages ??= []);
+    const found = stages.find((stage: Json) => stage.fix === plan.change.fix);
+    const before = found ? structuredClone(found) : null;
+    if (found) found.model_id = plan.change.model_id;
+    else stages.push({ fix: plan.change.fix, model_id: plan.change.model_id });
+    suggestion.seq += 1;
+    suggestion.applied = {
+      media_id: plan.media_id,
+      plan_id: plan.plan_id,
+      fields: {
+        fix: plan.change.fix,
+        tick: before === null,
+        model_id: plan.change.model_id,
+        strength: plan.change.strength,
+        previous_model: before?.model_id ?? '',
+      },
+    };
+  }
+  function undoSuggestion(): void {
+    const applied = suggestion.applied;
+    if (!applied) return;
+    const settings = snapshot!.settings;
+    const stages: Json[] = settings.fix_stages ?? [];
+    const row = stages.find((stage: Json) => stage.fix === applied.fields.fix);
+    if (row && row.model_id === applied.fields.model_id) {
+      if (applied.fields.tick) settings.fix_stages = stages.filter((stage: Json) => stage !== row);
+      else row.model_id = applied.fields.previous_model;
+    }
+    suggestion.applied = null;
+    suggestion.seq += 1;
+  }
+  function refreshAutopilot(): void {
+    if (!snapshot) return;
+    const plan = autopilotPlan();
+    if (plan) snapshot.runtime.autopilot = plan;
+    else delete snapshot.runtime.autopilot;
+  }
   async function handle(command: string, args: Json): Promise<unknown> {
     snapshot ??= await build();
     switch (command) {
+      case 'request_diagnosis': {
+        const config = scenario.suggestions;
+        if (!config) throw new Error('This engine cannot check photos. Update LocalSR.');
+        if (config.reject) throw new Error(config.reject);
+        suggestion.phase.set(args.mediaId, 'checking');
+        emit('state-changed', null);
+        setTimeout(() => {
+          suggestion.phase.set(args.mediaId, config.fail ? 'failed' : 'checked');
+          emit('state-changed', null);
+        }, config.delayMs ?? 30);
+        return null;
+      }
+      case 'use_suggestion':
+        useSuggestion(args.planId);
+        emit('state-changed', null);
+        return null;
+      case 'undo_suggestion':
+        undoSuggestion();
+        emit('state-changed', null);
+        return null;
       case 'bootstrap':
       case 'get_snapshot':
+        refreshAutopilot();
         return structuredClone(snapshot);
       case 'list_crash_reports':
         return snapshot.settings.crash_reports ? structuredClone(crashReports) : [];
@@ -693,12 +1733,132 @@ function hostScript(scenario: Scenario): void {
         }
         return null;
       }
+      case 'dismiss_gpu_download_notice':
+        snapshot.settings.gpu_download_notice_dismissed = true;
+        return null;
       case 'save_settings':
         snapshot.settings = structuredClone(args.settings);
         return null;
-      case 'delete_recipe':
-        snapshot.recipes = snapshot.recipes.filter((recipe: Json) => recipe.id !== args.id);
+      case 'plan_job': {
+        if (scenario.plan === 'error') throw new Error('Plan failed in fixture');
+        if (typeof scenario.plan === 'object' && scenario.plan?.delayMs) {
+          await new Promise((resolve) => setTimeout(resolve, scenario.plan.delayMs));
+        }
+        const { planLocally } = (await import(
+          /* @vite-ignore */ new URL('/src/lib/jobPlanClient.ts', location.href).href
+        )) as {
+          planLocally: (s: Json, settings: Json, options: Json) => unknown[];
+        };
+        return planLocally(snapshot!, args.settings, args.options ?? {});
+      }
+      case 'estimate_start':
+        return scenario.estimateSeconds ?? null;
+      case 'estimate_edit': {
+        const same = (call: HostCall) => {
+          const a = (call.args as { input: Json }).input;
+          const b = args.input as Json;
+          return ['model_id', 'speed', 'steps', 'max_dimension', 'device'].every(
+            (key) => a[key] === b[key],
+          );
+        };
+        const runs = calls.filter((call) => call.command === 'start_edit' && same(call));
+        const photos = (args.input as Json).media_ids?.length || 1;
+        return (scenario.editMeasured || runs.length >= 2) && scenario.estimateEditSeconds
+          ? scenario.estimateEditSeconds * photos
+          : null;
+      }
+      case 'start_edit': {
+        // One job per photo, in the order the window sends them, as the host queues them.
+        if (scenario.running || !scenario.rows) return null;
+        const input = args.input as Json;
+        const ids: string[] = input.media_ids?.length ? input.media_ids : [input.media_id];
+        const first = calls.filter((call) => call.command === 'start_edit').length === 1;
+        const rows = first ? scenario.rows : { 1: { status: 'running', progress: 1 } };
+        const run = ++editRuns;
+        const list: Json[] = snapshot.media;
+        const jobs = ids.map((id, index) => {
+          const row = rows[index + 1];
+          const status = row?.status ?? 'queued';
+          const media = list.find((item: Json) => item.id === id);
+          return {
+            id: `job-edit-${run}-${index + 1}`,
+            media_id: id,
+            media_name: media?.name ?? id,
+            media_kind: 'image',
+            status,
+            progress: row?.progress ?? (status === 'completed' ? 100 : 0),
+            elapsed_seconds: row?.elapsed_seconds ?? 0,
+            output_path:
+              status === 'completed'
+                ? `/Users/test/Desktop/${String(media?.name ?? id).replace(/\.\w+$/, '')}_localsr_edit_0000000${index + 1}.png`
+                : '',
+            error: '',
+            model_id: input.model_id,
+            model_label: 'Qwen Image Edit 2511',
+            created_at: 1794170000 + run,
+            // Two measured edits of this size give each one its typical time.
+            ...(scenario.editMeasured && scenario.estimateEditSeconds
+              ? {
+                  work_key: `edit:${input.model_id}:${input.speed}:${input.steps}:512x320`,
+                  work_units: 1,
+                  seconds_per_unit: scenario.estimateEditSeconds,
+                }
+              : {}),
+          };
+        });
+        // The host lists the newest job first, and the jobs of one Start share its time.
+        snapshot.jobs = [...jobs.reverse(), ...snapshot.jobs];
+        const running = jobs.find((job) => job.status === 'running');
+        const share = (running?.progress ?? 0) / 100;
+        const seconds = scenario.editMeasured ? (scenario.estimateEditSeconds ?? 0) : 0;
+        Object.assign(snapshot.runtime, {
+          active_job_id: running?.id ?? '',
+          status_title: running ? 'Editing' : 'Complete',
+          status_detail: '',
+          progress: running?.progress ?? 0,
+          elapsed_seconds: Math.round(seconds * share),
+          estimated_remaining_seconds: Math.round(seconds * (1 - share)),
+        });
+        emit('state-changed', null);
         return null;
+      }
+      case 'save_recipe': {
+        const recipe = structuredClone(args.recipe);
+        const trimmedName = String(recipe?.name ?? '')
+          .trim()
+          .slice(0, 60);
+        if (
+          !trimmedName ||
+          !['upscale', 'denoise', 'video', 'edit'].includes(String(recipe?.task ?? ''))
+        ) {
+          throw 'recipe name or task is invalid';
+        }
+        recipe.name = trimmedName;
+        const index = snapshot.recipes.findIndex((entry: Json) => entry.id === recipe.id);
+        if (index >= 0) {
+          snapshot.recipes[index] = recipe;
+        } else {
+          if (snapshot.recipes.length >= 100) throw 'recipe limit reached';
+          snapshot.recipes.push(recipe);
+        }
+        emit('state-changed', null);
+        return null;
+      }
+      case 'delete_recipe': {
+        snapshot.recipes = snapshot.recipes.filter((recipe: Json) => recipe.id !== args.id);
+        if (Array.isArray(snapshot.settings.recipe_pins)) {
+          snapshot.settings.recipe_pins = snapshot.settings.recipe_pins.filter(
+            (id: string) => id !== args.id,
+          );
+        }
+        if (Array.isArray(snapshot.settings.recipe_recent)) {
+          snapshot.settings.recipe_recent = snapshot.settings.recipe_recent.filter(
+            (id: string) => id !== args.id,
+          );
+        }
+        emit('state-changed', null);
+        return null;
+      }
       case 'list_all_media_results':
         return histories();
       case 'list_media_results':
@@ -725,34 +1885,73 @@ function hostScript(scenario: Scenario): void {
         };
         return null;
       }
-      case 'prepare_video_comparison': {
-        if (scenario.videoSyncCompare) {
-          const map = scenario.playbackFixtureMap!;
-          if (args.compareSlot === undefined) {
+      case 'prepare_compare_video': {
+        if (args.generation !== snapshot.runtime.compare.generation)
+          throw new Error('Stale Compare request');
+        const slots = snapshot.runtime.compare.slots as {
+          pick: { kind: string; job_id?: string };
+        }[];
+        const keys = slots.map((slot) =>
+          slot.pick.kind === 'original' ? 'original' : (slot.pick.job_id ?? 'original'),
+        );
+        const prefix = scenario.videoSyncCompare ? 'sync_' : 'cmp_';
+        const lookup = prefix + [...new Set(keys)].sort().join('__');
+        const entry =
+          scenario.compareFixtures?.[lookup] ??
+          scenario.compareFixtures?.[keys.join('__')] ??
+          scenario.compareFixtures?.['default'];
+        if (!entry) throw new Error(`No combined Compare fixture for ${lookup}`);
+        const audioMap: Record<string, string> = scenario.playbackFixtureMap ?? {
+          original: scenario.playbackFixtures?.[0] ?? '',
+          'video-15': scenario.playbackFixtures?.[0] ?? '',
+          'video-60': scenario.playbackFixtures?.[1] ?? '',
+          'video-part': scenario.playbackFixtures?.[2] ?? '',
+        };
+        return {
+          playback_note: scenario.playbackNote ?? '',
+          video_path: '',
+          video_url: entry.video_url,
+          width: entry.width,
+          height: entry.height,
+          duration: entry.duration,
+          slots: keys.map((key) => {
+            const tileIndex = entry.keys.indexOf(key);
+            const tile = entry.slots[tileIndex];
             return {
-              original_path: '',
-              enhanced_path: '',
-              original_url: map.original,
-              enhanced_url: args.resultId ? (map[args.resultId] ?? '') : '',
-              playback_note: '',
+              x: tile.x,
+              y: tile.y,
+              width: tile.width,
+              height: tile.height,
+              fps: tile.fps,
+              duration: tile.duration,
+              frames: tile.frames,
+              audio_path: '',
+              audio_url: audioMap[key] ?? '',
             };
-          }
-          const slot = snapshot.runtime.compare.slots[args.compareSlot];
-          if (args.compareGeneration !== snapshot.runtime.compare.generation || !slot)
-            throw new Error('Stale Compare request');
-          const key = slot.pick.kind === 'original' ? 'original' : (slot.pick.job_id ?? 'original');
+          }),
+        };
+      }
+      case 'prepare_video_comparison': {
+        if (scenario.sectionRun && String(args.resultId ?? '').startsWith('job-section')) {
+          return {
+            original_url: scenario.playbackFixtureMap?.original ?? scenario.playbackFixtures![0],
+            enhanced_url: scenario.playbackFixtureMap?.section ?? scenario.playbackFixtures![1],
+            playback_note: scenario.playbackNote ?? '',
+          };
+        }
+        if (scenario.playbackFixtureMap) {
+          const map = scenario.playbackFixtureMap;
           return {
             original_path: '',
             enhanced_path: '',
-            original_url: map[key] ?? '',
-            enhanced_url: '',
-            playback_note: '',
+            original_url: map.original,
+            enhanced_url: args.resultId ? (map[args.resultId] ?? '') : '',
+            playback_note: scenario.playbackNote ?? '',
           };
         }
         const fixtureOf = (jobId: string) =>
           scenario.playbackFixtures![jobId === 'video-60' ? 1 : jobId === 'video-part' ? 2 : 0];
-        // Preview: the source against the result it shows.
-        if (scenario.videoPartial && args.compareSlot === undefined)
+        if (scenario.videoPartial || scenario.videoResultSeconds !== undefined)
           return {
             original_path: '',
             enhanced_path: '',
@@ -760,18 +1959,15 @@ function hostScript(scenario: Scenario): void {
             enhanced_url: args.resultId ? fixtureOf(args.resultId) : '',
             playback_note: '',
           };
-        if (!scenario.videoCompare || args.compareSlot === undefined)
-          throw new Error('No video playback fixture for this request');
-        const slot = snapshot.runtime.compare.slots[args.compareSlot];
-        if (args.compareGeneration !== snapshot.runtime.compare.generation || !slot)
-          throw new Error('Stale Compare request');
-        return {
-          original_path: '',
-          enhanced_path: '',
-          original_url: fixtureOf(slot.pick.job_id ?? ''),
-          enhanced_url: '',
-          playback_note: '',
-        };
+        if (scenario.videoSource && !args.resultId)
+          return {
+            original_path: '',
+            enhanced_path: '',
+            original_url: scenario.playbackFixtures![0],
+            enhanced_url: '',
+            playback_note: '',
+          };
+        throw new Error('No video playback fixture for this request');
       }
       case 'cancel_video_comparison':
         return null;
@@ -781,6 +1977,400 @@ function hostScript(scenario: Scenario): void {
           slots: compareSlots(args.picks),
         };
         return null;
+      case 'request_preview_regions': {
+        if (!snapshot.engine?.features?.includes('preview_regions')) return null;
+        const regions = (args.regions ?? {}) as Record<string, Json | null>;
+        snapshot.runtime.preview_original = regions.original
+          ? {
+              media_id: args.mediaId,
+              region: {
+                bounds: regions.original,
+                data_url: picture(
+                  190,
+                  regions.original.target_width,
+                  regions.original.target_height,
+                ),
+              },
+            }
+          : { media_id: '', region: null };
+        const pair = snapshot.runtime.comparison_pair;
+        if (pair && pair.media_id === args.mediaId && pair.generation === args.generation) {
+          pair.showing.region = regions.showing
+            ? {
+                bounds: regions.showing,
+                data_url: picture(30, regions.showing.target_width, regions.showing.target_height),
+              }
+            : null;
+          pair.against.region = regions.against
+            ? {
+                bounds: regions.against,
+                data_url: picture(60, regions.against.target_width, regions.against.target_height),
+              }
+            : null;
+        }
+        emit('state-changed', null);
+        return null;
+      }
+      case 'clear_preview_regions': {
+        snapshot.runtime.preview_original = { media_id: '', region: null };
+        if (snapshot.runtime.comparison_pair) {
+          snapshot.runtime.comparison_pair.showing.region = null;
+          snapshot.runtime.comparison_pair.against.region = null;
+        }
+        emit('state-changed', null);
+        return null;
+      }
+      case 'request_patch_preview': {
+        if (!snapshot.runtime.patches) return null;
+        if (scenario.patch?.reject) throw scenario.patch.reject;
+        const slot = args.slot as string;
+        const patches = snapshot.runtime.patches;
+        stopPatch(slot);
+        const run = patchRuns[slot];
+        const setting = snapshot.settings.preview_patch ?? 'auto';
+        let effectiveInput = args.input ?? {};
+        if (args.alternative) {
+          if (args.replace || slot !== 'b') {
+            throw 'The suggested plan is previewed in slot b, on its own.';
+          }
+          const altPlan = autopilotPlan();
+          if (
+            !altPlan ||
+            altPlan.plan_id !== args.alternative ||
+            altPlan.media_id !== args.mediaId ||
+            !['suggest', 'matches'].includes(altPlan.state) ||
+            !altPlan.change
+          ) {
+            throw 'The photo or the settings changed.';
+          }
+          const FIX_ORDER = ['blur', 'jpeg', 'noise', 'colour'];
+          const next = structuredClone(effectiveInput);
+          const stages: Json[] = (next.fix_stages ??= []);
+          const change = altPlan.change;
+          const existing = stages.find((stage: Json) => stage.fix === change.fix);
+          const params = change.strength < 1 - 0.005 ? { strength: change.strength } : undefined;
+          if (existing) {
+            existing.model_id = change.model_id;
+            if (params) existing.params = { ...(existing.params ?? {}), ...params };
+            else if (existing.params) delete existing.params.strength;
+          } else {
+            const rank = FIX_ORDER.indexOf(change.fix);
+            const at = stages.findIndex((stage: Json) => FIX_ORDER.indexOf(stage.fix) > rank);
+            const stage: Json = { fix: change.fix, model_id: change.model_id };
+            if (params) stage.params = params;
+            stages.splice(at < 0 ? stages.length : at, 0, stage);
+          }
+          if (next.task === 'denoise') {
+            next.model_id = stages.at(-1)?.model_id ?? '';
+          }
+          effectiveInput = next;
+        }
+        const scale = Math.max(1, effectiveInput.output_scale ?? 1);
+        const media = snapshot.media.find((item: Json) => item.id === args.mediaId);
+        const hasPatchRemove = Boolean(snapshot.engine?.features?.includes('patch_remove'));
+        const plan = patchSteps(effectiveInput, args.replace ?? null, slot, args.stageLimit, media);
+        const methods = plan.map((item) => item.method as string | undefined);
+        const miganInstalled = Boolean(
+          snapshot.catalog?.models?.some(
+            (model: Json) => model.model_id === 'migan' && model.installed,
+          ),
+        );
+        const before = patches[slot];
+        const samePlace =
+          before?.media_id === args.mediaId &&
+          before?.region?.x === args.region.x &&
+          before?.region?.y === args.region.y;
+        const runs = setting !== 'off' && (setting !== 'manual' || args.force);
+        const steps = plan.map(({ method: _method, ...step }, index) => {
+          const old = before?.steps?.[index];
+          // Low light mixed again keeps its picture while it runs, as the host does
+          // (request_checked in patch_preview.rs): the analysis is kept, the strength is new.
+          const remixed =
+            runs &&
+            samePlace &&
+            step.kind === 'lowlight' &&
+            old?.kind === 'lowlight' &&
+            old.model_id === step.model_id &&
+            old.url &&
+            ['done', 'running'].includes(old.state);
+          // The host keeps the last picture of a step that is still to run (same photo, place and
+          // step, and not for a slider's request): the window shows it dashed until the new one
+          // lands (patch_preview.rs, request_checked).
+          const kept =
+            samePlace &&
+            (args.stageLimit === null || args.stageLimit === undefined) &&
+            old?.url &&
+            old.kind === step.kind &&
+            old.fix === step.fix &&
+            old.model_id === step.model_id
+              ? { url: old.url, width: old.width, height: old.height, seconds: old.seconds }
+              : { url: '', width: 0, height: 0, seconds: 0 };
+          return remixed
+            ? { ...old, ...step, state: 'running' }
+            : {
+                ...step,
+                state:
+                  scenario.patch?.missing === index ||
+                  (step.kind === 'remove' &&
+                    hasPatchRemove &&
+                    step.model_id === 'migan' &&
+                    !miganInstalled) ||
+                  (args.alternative &&
+                    snapshot.catalog.models.some(
+                      (model: Json) => model.model_id === step.model_id && !model.installed,
+                    )) ||
+                  (step.kind === 'upscale' &&
+                    isBundle(step.model_id) &&
+                    !bundleInstalled(step.model_id)) ||
+                  // The host reports a step whose model is not on the disk as missing.
+                  (step.kind === 'dereflect' &&
+                    !snapshot.edit.step_models?.some(
+                      (model: Json) => model.model_id === step.model_id && model.installed,
+                    ))
+                    ? 'missing'
+                    : 'waiting',
+                ...kept,
+                note: '',
+              };
+        });
+        const base = {
+          media_id: args.mediaId,
+          region: args.region,
+          estimate_seconds: 0,
+          error: '',
+          steps,
+        };
+        if (setting === 'off') return null;
+        // Reflections never runs by itself under Automatic (request_checked in patch_preview.rs):
+        // a tile takes about 12 s. The button carries a time only once this computer has one.
+        const holdsForClick =
+          !args.force &&
+          setting === 'auto' &&
+          steps.some((step) => step.kind === 'dereflect' && step.state !== 'missing');
+        const removeIndex = steps.findIndex((step: Json) => step.kind === 'remove');
+        const removeHolds =
+          hasPatchRemove &&
+          !args.force &&
+          setting === 'auto' &&
+          removeIndex >= 0 &&
+          steps[removeIndex].state !== 'missing' &&
+          methods[removeIndex] !== 'generative' &&
+          scenario.patch?.removeSeconds !== undefined &&
+          (scenario.patch.removeSeconds === 0 || scenario.patch.removeSeconds > 5);
+        // A photo bundle loads 4 to 8 GB and runs tiles of its own: Automatic waits for a click
+        // until this computer has timed it, then lets the 5 s rule decide.
+        const bundleStep = steps.find(
+          (step: Json) =>
+            step.kind === 'upscale' && isBundle(step.model_id) && step.state !== 'missing',
+        );
+        const bundleKey = bundleStep ? `${bundleStep.model_id}@x${scale}` : '';
+        const bundleSeconds = scenario.patch?.bundleTileSeconds ?? 9;
+        const bundleHolds =
+          !args.force &&
+          setting === 'auto' &&
+          Boolean(bundleStep) &&
+          (!timedBundles.has(bundleKey) || bundleSeconds * bundleTiles(scale) > 5);
+        if (bundleHolds) {
+          patches[slot] = {
+            ...base,
+            state: 'stale',
+            estimate_seconds: timedBundles.has(bundleKey) ? bundleSeconds * bundleTiles(scale) : 0,
+          };
+          emit('state-changed', null);
+          return null;
+        }
+        if (removeHolds) {
+          patches[slot] = {
+            ...base,
+            state: 'stale',
+            estimate_seconds: scenario.patch?.removeSeconds ?? 0,
+          };
+          emit('state-changed', null);
+          return null;
+        }
+        if (holdsForClick) {
+          patches[slot] = {
+            ...base,
+            state: 'stale',
+            estimate_seconds: scenario.patch?.reflectionSeconds ?? 0,
+          };
+          emit('state-changed', null);
+          return null;
+        }
+        if (setting === 'manual' && !args.force) {
+          patches[slot] = { ...base, state: 'stale', estimate_seconds: 12 };
+          emit('state-changed', null);
+          return null;
+        }
+        patches[slot] = { ...base, state: 'running' };
+        emit('state-changed', null);
+        const delay = scenario.patch?.delayMs ?? 0;
+        const later = (ms: number, work: () => void) => {
+          patchTimers[slot].push(
+            setTimeout(() => {
+              if (patchRuns[slot] === run) work();
+            }, ms),
+          );
+        };
+        let clock = 0;
+        for (const [index, step] of steps.entries()) {
+          // The host stops at the first step whose model is missing.
+          if (step.state === 'missing') break;
+          const removeWindows = step.kind === 'remove' ? (scenario.patch?.removeWindows ?? 0) : 0;
+          later(clock, () => {
+            step.state = 'running';
+            if (removeWindows > 1) {
+              step.done = 2;
+              step.total = removeWindows;
+            }
+            emit('state-changed', null);
+          });
+          clock += delay;
+          if (step.kind === 'remove' && (!hasPatchRemove || methods[index] === 'generative')) {
+            const note = hasPatchRemove
+              ? 'The Generative fill shows in the result, not in the preview.'
+              : 'Remove objects shows in the result, not in the preview patch.';
+            later(clock, () => {
+              step.state = 'skipped';
+              step.note = note;
+              step.done = 0;
+              step.total = 0;
+              emit('state-changed', null);
+            });
+            continue;
+          }
+          if (step.kind === 'remove_background') {
+            // The engine skips a step that changes transparency (patch_preview.py ALPHA_NOTE).
+            later(clock, () => {
+              step.state = 'skipped';
+              step.note = 'This step changes transparency, which the preview patch cannot show.';
+              emit('state-changed', null);
+            });
+            continue;
+          }
+          later(clock, () => {
+            const upscaled = step.kind === 'upscale' ? scale : 1;
+            step.state = 'done';
+            step.width = args.region.width * upscaled;
+            step.height = args.region.height * upscaled;
+            step.seconds = 1 + index;
+            step.done = 0;
+            step.total = 0;
+            if (step.kind === 'remove' && scenario.patch?.removeNote) {
+              step.note = scenario.patch.removeNote;
+            }
+            step.url = picture(step.hue ?? 40 + 50 * index, step.width, step.height);
+            emit('state-changed', null);
+          });
+        }
+        later(clock, () => {
+          if (bundleKey) timedBundles.add(bundleKey);
+          if (scenario.patch?.fail) {
+            patches[slot].state = 'failed';
+            patches[slot].error = scenario.patch.fail;
+          } else {
+            patches[slot].state = 'ready';
+          }
+          emit('state-changed', null);
+        });
+        return null;
+      }
+      case 'start_jobs': {
+        const range = (args.input as Json | undefined)?.video_range as
+          { start_frame: number; end_frame: number } | undefined;
+        if (scenario.sectionRun && range) {
+          const total = range.end_frame - range.start_frame;
+          const id = `job-section-${++sectionJobs}`;
+          Object.assign(snapshot.runtime, {
+            active_job_id: id,
+            status_title: 'Enhancing video',
+            progress: 0,
+            frames_processed: 0,
+            total_frames: total,
+            estimated_remaining_seconds: 12,
+          });
+          snapshot.jobs = [
+            {
+              id,
+              media_id: 'video-1',
+              media_name: 'Alpine lake.mp4',
+              media_kind: 'video',
+              status: 'running',
+              progress: 0,
+              elapsed_seconds: 0,
+              output_path: '',
+              error: '',
+              created_at: 1794160000 + sectionJobs,
+              section_clip: true,
+            },
+            ...snapshot.jobs,
+          ];
+          let done = 0;
+          const timer = setInterval(() => {
+            const job = snapshot.jobs.find((entry: Json) => entry.id === id);
+            const end = (status: string) => {
+              clearInterval(timer);
+              job.status = status;
+              snapshot.runtime.active_job_id = '';
+              snapshot.runtime.status_title = status === 'completed' ? 'Complete' : 'Cancelled';
+              snapshot.runtime.progress = 0;
+              snapshot.runtime.frames_processed = 0;
+              snapshot.runtime.total_frames = 0;
+              snapshot.runtime.estimated_remaining_seconds = 0;
+              emit('state-changed', null);
+            };
+            if (!job) return clearInterval(timer);
+            if (job.status === 'cancelling') return end('cancelled');
+            if (scenario.sectionRun?.hold) return;
+            done = Math.min(total, done + Math.ceil(total / 4));
+            snapshot.runtime.frames_processed = done;
+            snapshot.runtime.progress = (done / total) * 100;
+            snapshot.runtime.estimated_remaining_seconds = Math.max(0, 12 - done / 10);
+            if (done < total) return emit('state-changed', null);
+            if (scenario.sectionRun?.fail) {
+              job.error = scenario.sectionRun.fail;
+              return end('failed');
+            }
+            job.output_path = `/fixture/sections/${id}.mp4`;
+            end('completed');
+          }, 200);
+          emit('state-changed', null);
+          return null;
+        }
+        if (!scenario.startRuns) return null;
+        // The host cancels running patches and marks both slots busy when it dispatches a job.
+        for (const slot of ['a', 'b']) {
+          stopPatch(slot);
+          if (snapshot.runtime.patches) {
+            snapshot.runtime.patches[slot] = { ...idlePatch(), state: 'busy' };
+          }
+        }
+        snapshot.runtime.active_job_id = 'job-photo-1';
+        snapshot.runtime.status_title = 'Processing';
+        snapshot.runtime.progress = 10;
+        snapshot.jobs = [
+          {
+            id: 'job-photo-1',
+            media_id: 'photo-1',
+            media_name: 'Alpine lake 1.jpg',
+            media_kind: 'image',
+            status: 'running',
+            progress: 10,
+            elapsed_seconds: 0,
+            output_path: '',
+            error: '',
+            created_at: 1794160000,
+          },
+        ];
+        emit('state-changed', null);
+        return null;
+      }
+      case 'cancel_patch_preview': {
+        stopPatch(args.slot);
+        if (snapshot.runtime.patches) snapshot.runtime.patches[args.slot] = idlePatch();
+        emit('state-changed', null);
+        return null;
+      }
       case 'add_media': {
         const known = new Set(snapshot.media.map((media: Json) => media.path));
         let next = snapshot.media.length;
@@ -794,6 +2384,7 @@ function hostScript(scenario: Scenario): void {
       }
       case 'remove_media':
         snapshot.media = snapshot.media.filter((media: Json) => media.id !== args.id);
+        if (snapshot.runtime.last_steps?.media_id === args.id) snapshot.runtime.last_steps = null;
         return null;
       case 'use_result_as_input': {
         const path = String(args.path);
@@ -809,10 +2400,35 @@ function hostScript(scenario: Scenario): void {
       case 'select_media':
         for (const media of snapshot.media) media.selected = media.id === args.id;
         return null;
+      case 'get_step_strokes':
+        return structuredClone(stepStrokes[`${args.step}|${args.mediaId}`] ?? []);
+      case 'set_step_strokes': {
+        const media = snapshot.media.find((item: Json) => item.id === args.mediaId);
+        if (!media) throw new Error('that photo is no longer in the queue');
+        stepStrokes[`${args.step}|${args.mediaId}`] = structuredClone(args.strokes);
+        if (args.step === 'repair' || args.step === 'remove') {
+          media[`${args.step}_marks`] = paintMarks(args.strokes);
+          media[`${args.step}_rev`] = (media[`${args.step}_rev`] ?? 0) + 1;
+        } else {
+          // The area of any other step (or text edit mask): its active stroke count, listed only above zero.
+          const count =
+            args.step === 'text'
+              ? (args.strokes as Json[]).filter((stroke) => stroke.mode !== 'erase').length
+              : paintMarks(args.strokes);
+          const areas = { ...(media.step_areas ?? {}) };
+          if (count > 0) areas[String(args.step)] = count;
+          else delete areas[String(args.step)];
+          media.step_areas = areas;
+        }
+        emit('state-changed', null);
+        return null;
+      }
       case 'clear_results':
+        snapshot.runtime.last_steps = null;
         return null;
       case 'clear_media':
         snapshot.media = [];
+        snapshot.runtime.last_steps = null;
         return null;
       case 'choose_media_files':
         return [];
@@ -833,42 +2449,30 @@ function hostScript(scenario: Scenario): void {
           scenario.diagnosticSummary ??
           JSON.stringify({ platform: 'macos', app_version: '0.4.0-beta' }, null, 2)
         );
+      case 'model_speeds':
+        return {
+          speeds: scenario.modelSpeeds?.speeds ?? [],
+          runs: scenario.modelSpeeds?.runs ?? [],
+        };
       case 'open_bug_report':
       case 'open_update_discover':
+      case 'reveal_data_folder':
         return null;
       case 'skip_update':
         snapshot.settings.skipped_update_version = scenario.update;
         return {
+          ...updateStatus(),
           configured: true,
-          managed_by_store: false,
-          channel: 'beta',
-          target: '',
           stage: 'available',
           version: scenario.update,
-          notes: '',
           skipped_version: scenario.update,
-          size: 58 * 1024 ** 2,
-          downloaded: 0,
-          message: '',
-          settings_recovery: false,
         };
       case 'update_status':
       case 'check_update':
       case 'check_update_at_launch':
-        return {
-          configured: Boolean(scenario.update),
-          managed_by_store: false,
-          channel: 'beta',
-          target: '',
-          stage: scenario.update ? 'available' : 'idle',
-          version: scenario.update ?? '',
-          notes: '',
-          skipped_version: snapshot.settings.skipped_update_version ?? '',
-          size: scenario.update ? 58 * 1024 ** 2 : 0,
-          downloaded: 0,
-          message: '',
-          settings_recovery: false,
-        };
+        return updateStatus();
+      case 'refresh_engine_catalog':
+        return structuredClone(snapshot.engines.catalog);
       case 'retry_engine':
         Object.assign(snapshot.runtime, {
           worker: 'starting',
@@ -884,6 +2488,18 @@ function hostScript(scenario: Scenario): void {
         for (const job of snapshot.jobs) {
           if (job.status === 'queued') job.status = 'cancelled';
           else if (job.id === snapshot.runtime.active_job_id) job.status = 'cancelling';
+        }
+        // A stopped edit has no finished part to save: the engine ends it at once.
+        if (String(snapshot.runtime.active_job_id).startsWith('job-edit-')) {
+          for (const job of snapshot.jobs)
+            if (job.status === 'cancelling') job.status = 'cancelled';
+          Object.assign(snapshot.runtime, {
+            active_job_id: '',
+            status_title: 'Cancelled',
+            progress: 0,
+          });
+          emit('state-changed', null);
+          return null;
         }
         if (snapshot.runtime.active_job_id) snapshot.runtime.status_title = 'Cancelling';
         emit('state-changed', null);
@@ -905,6 +2521,8 @@ function hostScript(scenario: Scenario): void {
       }
       case 'diagnostic_summary':
         return 'Fixture host: no inference engine.';
+      case 'system_accent':
+        return scenario.systemAccent ? structuredClone(scenario.systemAccent) : null;
       case 'download_model': {
         if (!scenario.concurrentDownloads) return null;
         const modelId = String(args.modelId ?? '');
@@ -914,7 +2532,12 @@ function hostScript(scenario: Scenario): void {
         const model = [
           ...snapshot.catalog.models,
           ...snapshot.catalog.video_models,
+          ...(snapshot.catalog.photo_models ?? []),
+          ...(snapshot.catalog.interpolation_models ?? []),
+          ...(snapshot.catalog.audio_models ?? []),
           ...snapshot.edit.models,
+          ...(snapshot.edit.addons ?? []),
+          ...(snapshot.edit.step_models ?? []),
         ].find((m: Json) => m.model_id === modelId);
         const totalBytes = Number(model?.size_bytes ?? model?.total_size_bytes ?? 10_000_000);
         const runningCount = activeDownloads.filter((item) => item.status === 'downloading').length;
@@ -925,6 +2548,8 @@ function hostScript(scenario: Scenario): void {
             status,
             progress: 0,
             totalBytes,
+            phase: 'downloading',
+            receivedBytes: 0,
             resolve,
             reject,
           });
@@ -944,7 +2569,19 @@ function hostScript(scenario: Scenario): void {
         const [entry] = activeDownloads.splice(idx, 1);
         promoteDownloads();
         syncDownloads();
-        emit('worker-message', { type: 'download-cancelled', data: { model_id: modelId } });
+        if (activeDownloads.length === 0 && !snapshot.runtime.active_job_id) {
+          snapshot.runtime.status_title = 'Download stopped';
+          snapshot.runtime.status_detail =
+            'What was downloaded is kept. The next download continues from there.';
+        }
+        emit('worker-message', {
+          type: 'download-cancelled',
+          data: {
+            model_id: modelId,
+            downloaded_bytes: Math.round((entry.progress / 100) * entry.totalBytes),
+            total_bytes: entry.totalBytes,
+          },
+        });
         emit('state-changed', null);
         entry.reject('download cancelled');
         return null;
@@ -954,6 +2591,94 @@ function hostScript(scenario: Scenario): void {
         return Math.floor(Math.random() * 1e9);
       case 'plugin:path|join':
         return (args.paths as string[]).join('/');
+      case 'import_image_sequence':
+        return null;
+      case 'find_marks': {
+        const media = snapshot.media.find((item: Json) => item.id === args.mediaId);
+        if (!media) throw new Error('that photo is no longer in the queue');
+        if (scenario.dust?.fail) throw new Error(scenario.dust.fail);
+        const count = scenario.dust?.count ?? 312;
+        if (scenario.dust?.delayMs) {
+          await new Promise((resolve) => setTimeout(resolve, scenario.dust?.delayMs));
+        }
+        // A new search replaces the marks an earlier one found and keeps the person's paint.
+        const own = (media.repair_marks ?? 0) - (media.repair_found ?? 0);
+        media.repair_found = count;
+        media.repair_marks = own + count;
+        media.repair_rev = (media.repair_rev ?? 0) + 1;
+        emit('state-changed', null);
+        return {
+          count,
+          marks: [],
+          seconds: 1.2,
+          rev: media.repair_rev,
+          marks_per_megapixel: scenario.dust?.many ? 40 : 0.3,
+          many: Boolean(scenario.dust?.many),
+        };
+      }
+      case 'cancel_find_marks':
+        return null;
+      case 'clear_found_marks': {
+        const media = snapshot.media.find((item: Json) => item.id === args.mediaId);
+        if (media) {
+          media.repair_marks = (media.repair_marks ?? 0) - (media.repair_found ?? 0);
+          media.repair_found = 0;
+          media.repair_rev = (media.repair_rev ?? 0) + 1;
+          emit('state-changed', null);
+        }
+        return null;
+      }
+      case 'get_found_marks': {
+        const media = snapshot.media.find((item: Json) => item.id === args.mediaId);
+        // Three marks, top to bottom: [left, top, right, bottom, kind, area].
+        return (media?.repair_found ?? 0) > 0
+          ? [
+              [320, 100, 344, 124, 0, 576],
+              [900, 600, 924, 624, 0, 576],
+              [500, 900, 524, 924, 1, 576],
+            ]
+          : [];
+      }
+      case 'get_found_mask': {
+        // The photo's size in grey with one white block (the right half of the sky's top), as the host draws it.
+        const media = snapshot.media.find((item: Json) => item.id === args.mediaId);
+        return (media?.repair_found ?? 0) > 0 ? FOUND_MASK : null;
+      }
+      case 'text_detect': {
+        const media = snapshot.media.find((item: Json) => item.id === args.mediaId);
+        if (!media) throw new Error('that photo is no longer in the queue');
+        if (
+          snapshot.jobs.some((job: Json) => job.status === 'queued' || job.status === 'running')
+        ) {
+          throw new Error('Text can be searched when the queue is done.');
+        }
+        if (scenario.textDetect?.delayMs) {
+          await new Promise((resolve) => setTimeout(resolve, scenario.textDetect?.delayMs));
+        }
+        if (scenario.textDetect?.fail) throw new Error(scenario.textDetect.fail);
+        const sensitivity = typeof args.sensitivity === 'number' ? args.sensitivity : 0.5;
+        const lines = scenario.textDetect?.bySensitivity?.[sensitivity] ??
+          scenario.textDetect?.lines ?? [
+            [120, 140, 560, 140, 560, 185, 120, 185],
+            [140, 260, 480, 260, 480, 305, 140, 305],
+          ];
+        return {
+          lines: structuredClone(lines),
+          width: media.width,
+          height: media.height,
+        };
+      }
+      case 'cancel_text_detect':
+        return null;
+      case 'set_image_sequence_fps': {
+        // The host stores the override and probes the sequence again: its rate follows it.
+        const media = snapshot.media.find((item: Json) => item.id === args.mediaId);
+        if (media) {
+          media.sequence_fps = args.fps ?? null;
+          media.fps = args.fps ?? 24;
+        }
+        return null;
+      }
       default:
         return null;
     }
@@ -1007,12 +2732,92 @@ function loadSyncFixtures(): Record<string, string> {
   };
 }
 
+function loadCompareFixtures(): {
+  meta: NonNullable<Scenario['compareFixtures']>;
+  bytes: Record<string, Buffer>;
+} {
+  const dir = resolve(dirname(fileURLToPath(import.meta.url)), 'video-fixtures');
+  const meta: NonNullable<Scenario['compareFixtures']> = {};
+  const bytes: Record<string, Buffer> = {};
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith('.json') || (!name.startsWith('sync_') && !name.startsWith('cmp_')))
+      continue;
+    const stem = name.slice(0, -5);
+    const manifest = JSON.parse(readFileSync(resolve(dir, name), 'utf-8'));
+    bytes[`${stem}.webm`] = readFileSync(resolve(dir, `${stem}.webm`));
+    meta[stem] = {
+      video_url: `/__e2e_fixture__/${stem}.webm`,
+      width: manifest.width,
+      height: manifest.height,
+      duration: manifest.duration,
+      keys: manifest.keys,
+      slots: manifest.slots,
+    };
+  }
+  return { meta, bytes };
+}
+
 /** Install the fake Tauri bridge before the page loads. */
 export async function installFakeHost(page: Page, scenario: Scenario): Promise<void> {
+  const compare =
+    scenario.videoCompare || scenario.videoSyncCompare ? loadCompareFixtures() : undefined;
+  const extraFiles = scenario.routeFiles;
+  if (compare || extraFiles) {
+    await page.route('**/__e2e_fixture__/*', async (route) => {
+      const name = decodeURIComponent(route.request().url().split('/__e2e_fixture__/').pop() ?? '');
+      const memBody = compare?.bytes[name];
+      const filePath = !memBody ? extraFiles?.[name] : undefined;
+      if (!memBody && !filePath) {
+        await route.fulfill({ status: 404 });
+        return;
+      }
+      const totalSize = memBody ? memBody.length : statSync(filePath!).size;
+      const sliceBytes = (start: number, end: number): Buffer => {
+        if (memBody) return memBody.subarray(start, end + 1);
+        const len = end - start + 1;
+        const buf = Buffer.allocUnsafe(len);
+        const fd = openSync(filePath!, 'r');
+        try {
+          readSync(fd, buf, 0, len, start);
+        } finally {
+          closeSync(fd);
+        }
+        return buf;
+      };
+      const contentType = name.endsWith('.mp4') ? 'video/mp4' : 'video/webm';
+      const range = route.request().headers()['range'];
+      if (range) {
+        const match = /^bytes=(\d+)-(\d*)$/.exec(range);
+        if (match) {
+          const start = Number(match[1]);
+          const end = match[2] ? Math.min(totalSize - 1, Number(match[2])) : totalSize - 1;
+          await route.fulfill({
+            status: 206,
+            contentType,
+            headers: {
+              'Accept-Ranges': 'bytes',
+              'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+            },
+            body: sliceBytes(start, end),
+          });
+          return;
+        }
+      }
+      await route.fulfill({
+        status: 200,
+        contentType,
+        headers: { 'Accept-Ranges': 'bytes' },
+        body: memBody ?? readFileSync(filePath!),
+      });
+    });
+  }
   const enriched: Scenario = {
     ...scenario,
-    ...(scenario.videoCompare ? { playbackFixtures: videoFixtures } : {}),
+    ...(scenario.videoCompare || scenario.videoSource ? { playbackFixtures: videoFixtures } : {}),
     ...(scenario.videoSyncCompare ? { playbackFixtureMap: loadSyncFixtures() } : {}),
+    ...(compare || scenario.compareFixtures
+      ? { compareFixtures: { ...(compare?.meta ?? {}), ...(scenario.compareFixtures ?? {}) } }
+      : {}),
   };
   await page.addInitScript(hostScript, enriched);
 }
@@ -1029,22 +2834,32 @@ type FakeHostControls = {
   answers: Record<string, unknown>;
   emit: (event: string, payload: unknown) => void;
   finishDownload: (modelId: string) => void;
-  failDownload: (modelId: string, errorMessage: string) => void;
-  progressDownload: (modelId: string, progress: number) => void;
+  failDownload: (
+    modelId: string,
+    errorMessage: string,
+    extra?: { reason?: 'offline' | 'server' | 'damaged' | 'disk_full' | 'folder' | 'other' },
+  ) => void;
+  progressDownload: (
+    modelId: string,
+    progress: number,
+    extra?: { phase?: 'downloading' | 'verifying'; receivedBytes?: number },
+  ) => void;
 };
 
 export async function progressDownload(
   page: Page,
   modelId: string,
   progress: number,
+  extra?: { phase?: 'downloading' | 'verifying'; receivedBytes?: number },
 ): Promise<void> {
   await page.evaluate(
-    ([id, pct]) =>
+    ([id, pct, details]) =>
       (window as unknown as { __fakeHost: FakeHostControls }).__fakeHost.progressDownload(
         id as string,
         pct as number,
+        details as { phase?: 'downloading' | 'verifying'; receivedBytes?: number } | undefined,
       ),
-    [modelId, progress] as const,
+    [modelId, progress, extra] as const,
   );
 }
 
@@ -1055,14 +2870,22 @@ export async function finishDownload(page: Page, modelId: string): Promise<void>
   );
 }
 
-export async function failDownload(page: Page, modelId: string, message: string): Promise<void> {
+export async function failDownload(
+  page: Page,
+  modelId: string,
+  message: string,
+  extra?: { reason?: 'offline' | 'server' | 'damaged' | 'disk_full' | 'folder' | 'other' },
+): Promise<void> {
   await page.evaluate(
-    ([id, text]) =>
+    ([id, text, details]) =>
       (window as unknown as { __fakeHost: FakeHostControls }).__fakeHost.failDownload(
         id as string,
         text as string,
+        details as
+          | { reason?: 'offline' | 'server' | 'damaged' | 'disk_full' | 'folder' | 'other' }
+          | undefined,
       ),
-    [modelId, message] as const,
+    [modelId, message, extra] as const,
   );
 }
 /** From now on the host refuses `command` with this message. */

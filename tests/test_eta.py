@@ -13,6 +13,7 @@ import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pytest
 from test_video_timing import make_vfr
 
 from localsr.core import video_pipeline
@@ -129,16 +130,16 @@ def test_one_slow_tile_among_steady_ones_does_not_swing_the_estimate(monkeypatch
     assert max(estimate for _t, estimate, _s in run.samples[10:49]) < 100
 
 
-def test_a_fix_stage_does_not_claim_to_be_the_whole_job(monkeypatch):
-    # Fix: 16 tiles at 0.1 s. Upscale: 16 tiles at 3 s. The old number during the fix
-    # stage was a second or two; the job needs another 48 s.
+def test_a_fix_stage_estimates_future_work_and_recalibrates(monkeypatch):
+    # The first estimate is provisional; the second stage supplies its own speed.
     run = Run(monkeypatch, stage_count=2, width=256, height=256)
     run.start_stage(0)
     _grid(run, 16, lambda n: 0.1)
-    assert all(estimate == 0 for _t, estimate, stage in run.samples if stage == 0)
+    assert any(estimate > 0 for _t, estimate, stage in run.samples if stage == 0)
     run.start_stage(1)
     _grid(run, 16, lambda n: 3.0)
-    run.check_against_truth(run.now)
+    run.samples = [sample for sample in run.samples if sample[2] == 1]
+    run.check_against_truth(run.now, after=0.3)
     assert any(estimate > 0 for _t, estimate, stage in run.samples if stage == 1)
 
 
@@ -525,3 +526,225 @@ def test_video_estimate_weights_fix_stage_time_factors_and_skips_stage_compile(
     for time_now, _fraction, remaining in late:
         true = finished - time_now
         assert true / 2 <= remaining <= true * 2, f"shown {remaining:.1f}s vs true {true:.1f}s"
+
+
+def test_fixed_shape_edge_tiles_1600x1200_4x_estimate_tracks_true_remaining(tmp_path, monkeypatch):
+    """A 1600x1200 4x upscale at tile_size=512 has 12 tiles whose right and bottom edge tiles
+    hold far fewer core pixels than interior tiles, yet fixed-shape runtimes (ONNX/CoreML) run
+    every tile at the full shape. Progress and ETA must weight by tile compute work, not core
+    output pixels alone."""
+    import numpy as np
+    import torch
+
+    from localsr.core.inference import InferenceEngine
+
+    monkeypatch.setattr("localsr.worker.job_progress.get_memory_snapshot", lambda _: {})
+    now = [1000.0]
+    messages: list = []
+    pipeline = _pipeline(1)
+    progress = ImageJobProgress(
+        "job",
+        pipeline,
+        "cpu",
+        messages.append,
+        Mock(),
+        clock=lambda: now[0],
+    )
+    progress.configure_work(1600, 1200, 4)
+    progress.start(0, pipeline.stages[0])
+
+    engine = InferenceEngine(Mock())
+
+    class FixedShapeModel:
+        fixed_input_shape = (576, 576)
+
+        def eval(self):
+            return self
+
+        def to(self, *_args, **_kwargs):
+            return self
+
+    def fake_load(*_a, **_kw):
+        engine._active_path = "up.pth"
+        engine._loaded_models["up.pth"] = (FixedShapeModel(), torch.device("cpu"), torch.float32)
+        return torch.device("cpu"), torch.float32
+
+    def fake_run_tile(tile, *_args, **_kwargs):
+        now[0] += 5.0
+        return np.zeros((3, tile.out_h, tile.out_w), dtype=np.uint8)
+
+    monkeypatch.setattr(engine, "load_model", fake_load)
+    monkeypatch.setattr(engine, "prepare_tiles", lambda *_a, **_kw: None)
+    monkeypatch.setattr(engine, "run_tile", fake_run_tile)
+
+    model_info = SimpleNamespace(
+        scale=4,
+        out_channels=3,
+        architecture="PULSE",
+        size_requirements_mult=1,
+        size_requirements_min=1,
+        size_requirements_square=False,
+    )
+    img_data = {"tensor": torch.zeros((3, 1200, 1600), dtype=torch.float32)}
+    writer = engine.process_image(
+        img_data=img_data,
+        model_info=model_info,
+        model_path="up.pth",
+        device_str="cpu",
+        precision_str="fp32",
+        tile_size=512,
+        halo=32,
+        cancel_event=threading.Event(),
+        progress_callback=progress.update,
+        safe_memory=False,
+        tile_callback=progress.tile,
+        temporary_directory=str(tmp_path),
+    )
+    writer.cleanup()
+
+    finished = now[0]
+    updates = [m for m in messages if type(m).__name__ == "ProgressUpdate"]
+    assert len(updates) == 12
+    # From tile 3 through tile 11, every ETA must stay within 25% of the true remaining time.
+    for index in range(2, 11):
+        elapsed = updates[index].elapsed_seconds
+        true_remaining = (finished - 1000.0) - elapsed
+        estimate = updates[index].estimated_remaining_seconds
+        assert true_remaining * 0.75 <= estimate <= true_remaining * 1.25, (
+            f"tile {index + 1}/12 ({updates[index].percentage:.1f}%): "
+            f"estimate {estimate:.1f}s vs true {true_remaining:.1f}s"
+        )
+
+
+def test_save_estimate_is_included_at_40_percent_and_counts_down_during_save(monkeypatch):
+    """Output save time is included in remaining time during inference (at 40% and beyond)
+    and counts down during the save phase itself, varying by output format and bit depth."""
+    from localsr.worker.job_progress import estimate_save_seconds
+
+    monkeypatch.setattr("localsr.worker.job_progress.get_memory_snapshot", lambda _: {})
+
+    # Format/bit-depth ordering reflects measured encoder speeds on 31 MP output.
+    png8 = estimate_save_seconds(6400, 4800, "png", 8)
+    jpg8 = estimate_save_seconds(6400, 4800, "jpg", 8)
+    webp8 = estimate_save_seconds(6400, 4800, "webp", 8)
+    tif8 = estimate_save_seconds(6400, 4800, "tif", 8)
+    png16 = estimate_save_seconds(6400, 4800, "png", 16)
+    tif16 = estimate_save_seconds(6400, 4800, "tif", 16)
+    dng16 = estimate_save_seconds(6400, 4800, "dng", 16)
+    assert jpg8 > 0
+    assert png8 > tif8 > jpg8
+    assert webp8 > png8
+    assert png16 > tif16 > 0
+    assert dng16 > 0
+
+    now = [1000.0]
+    messages: list = []
+    pipeline = _pipeline(1)
+    progress = ImageJobProgress(
+        "job",
+        pipeline,
+        "cpu",
+        messages.append,
+        Mock(),
+        clock=lambda: now[0],
+    )
+    progress.configure_work(1600, 1200, 4, output_format="png", output_bit_depth=8)
+    progress.start(0, pipeline.stages[0])
+
+    # 12 uniform tiles at 0.5 s each -> 6.0 s total inference; at tile 5 (~42%), 3.5 s inference
+    # remains plus the ~2 s PNG save estimate.
+    tile = SimpleNamespace(out_x=0, out_y=0, out_w=1600, out_h=1600)
+    for n in range(1, 13):
+        progress.tile("started", tile, None, n - 1, 12, 6400, 4800, 512)
+        now[0] += 0.5
+        progress.tile("completed", tile, b"", n, 12, 6400, 4800, 512)
+        progress.update(n, 12, 512)
+
+    updates = [m for m in messages if type(m).__name__ == "ProgressUpdate"]
+    assert len(updates) == 12
+    at_40_pct = updates[4]  # 5 of 12 tiles (~41.7%)
+    inference_left_at_5 = 7 * 0.5
+    assert at_40_pct.estimated_remaining_seconds >= inference_left_at_5 + png8 * 0.9
+    assert at_40_pct.estimated_remaining_seconds <= inference_left_at_5 + png8 * 1.1 + 0.5
+
+    # After the last tile, the save estimate remains rather than dropping to 0.
+    assert updates[-1].percentage == 100.0
+    assert math.isclose(updates[-1].estimated_remaining_seconds, png8, rel_tol=1e-3)
+
+    # During the save itself, the ETA counts down the save estimate to 0.
+    save_detail = "Writing a 6,400 \N{MULTIPLICATION SIGN} 4,800 PNG (31 MP)."
+    progress.begin_save()
+    now[0] += 0.5
+    progress.save_progress(detail=save_detail)
+    now[0] += 1.0
+    progress.save_progress(detail=save_detail)
+    now[0] += png8 + 2.0
+    progress.save_progress(detail=save_detail)
+
+    save_updates = [m for m in messages if type(m).__name__ == "ProgressUpdate"][12:]
+    # Starting the save sends nothing: a quick save adds no update.
+    assert len(save_updates) == 3
+    assert all(u.percentage == 100.0 and u.detail == save_detail for u in save_updates)
+    assert math.isclose(
+        save_updates[0].estimated_remaining_seconds, max(0.0, png8 - 0.5), rel_tol=1e-3
+    )
+    assert math.isclose(
+        save_updates[1].estimated_remaining_seconds, max(0.0, png8 - 1.5), rel_tol=1e-3
+    )
+    assert save_updates[2].estimated_remaining_seconds == 0.0
+
+
+def _saving_progress(now):
+    progress = ImageJobProgress("job", _pipeline(1), "cpu", [].append, Mock(), clock=lambda: now[0])
+    progress.configure_work(1600, 1200, 4, output_format="png", output_bit_depth=8)
+    return progress
+
+
+def test_a_slower_computer_gets_a_longer_save_estimate_and_a_save_sets_the_next(monkeypatch):
+    """Tester L, build 12 (Linux CPU): a 31 MP PNG took 8 s to save where the Mac table says
+    2 s, so the countdown ran out after 2 s. The first estimate scales with this computer's
+    speed, and every finished save sets the next estimate for its format."""
+    from localsr.worker import job_progress as jp
+
+    monkeypatch.setattr("localsr.worker.job_progress.get_memory_snapshot", lambda _: {})
+    mac = jp.estimate_save_seconds(6400, 4800, "png", 8)
+    monkeypatch.setattr(jp, "_machine_factor", 4.0)
+    assert math.isclose(jp.estimate_save_seconds(6400, 4800, "png", 8), 4 * mac)
+
+    now = [1000.0]
+    with _saving_progress(now).saving(detail="Writing", interval=0):
+        now[0] += 9.0
+    # 30.72 MP saved in 9 s: the next 31 MP PNG is estimated at 9 s, whatever the table says.
+    assert math.isclose(jp.estimate_save_seconds(6400, 4800, "png", 8), 9.0, rel_tol=1e-6)
+    # Another format keeps the scaled table until it has been saved once.
+    assert math.isclose(
+        jp.estimate_save_seconds(6400, 4800, "jpg", 8), 4 * 30.72 * 0.015, rel_tol=1e-6
+    )
+    # A save under 1 MP is too short to measure and teaches nothing.
+    jp.record_save("png", 8, 0.5, 30.0)
+    assert math.isclose(jp.estimate_save_seconds(6400, 4800, "png", 8), 9.0, rel_tol=1e-6)
+
+
+def test_a_failed_save_teaches_no_speed(monkeypatch):
+    from localsr.worker import job_progress as jp
+
+    monkeypatch.setattr("localsr.worker.job_progress.get_memory_snapshot", lambda _: {})
+    before = jp.estimate_save_seconds(6400, 4800, "png", 8)
+    now = [1000.0]
+    with pytest.raises(OSError), _saving_progress(now).saving(detail="Writing", interval=0):
+        now[0] += 50.0
+        raise OSError("disk full")
+    assert jp.estimate_save_seconds(6400, 4800, "png", 8) == before
+
+
+def test_the_machine_probe_runs_once_and_stays_in_bounds(monkeypatch):
+    from localsr.worker import job_progress as jp
+
+    monkeypatch.setattr(jp, "_machine_factor", None)
+    calls = []
+    probe = jp._probe_image
+    monkeypatch.setattr(jp, "_probe_image", lambda: calls.append(1) or probe())
+    first = jp.machine_save_factor()
+    assert 0.5 <= first <= 10.0
+    assert jp.machine_save_factor() == first
+    assert calls == [1]

@@ -27,8 +27,15 @@ def missing_encodings(source):
             text = True
         elif name in {"open", "TemporaryFile", "NamedTemporaryFile", "SpooledTemporaryFile"}:
             if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
-                if func.value.id in {"Image", "av", "wave"}:
+                # A urllib opener's open() fetches a URL; it opens no file.
+                if func.value.id in {"Image", "av", "wave", "os", "opener"}:
                     continue
+            # A PyAV codec context's open() starts the codec; it opens no file.
+            if isinstance(func, ast.Attribute) and (
+                (isinstance(func.value, ast.Attribute) and func.value.attr == "codec_context")
+                or (isinstance(func.value, ast.Name) and func.value.id == "codec_context")
+            ):
+                continue
             default = "w+b" if name != "open" else "r"
             position = (
                 0
@@ -66,6 +73,10 @@ def missing_encodings(source):
         ('tempfile.TemporaryFile(mode="w+t")', True),
         ("tempfile.TemporaryFile()", False),
         ('Image.open("x")', False),
+        ('os.open("x", os.O_RDONLY)', False),
+        ("opener.open(request, timeout=5)", False),
+        ("stream.codec_context.open()", False),
+        ("codec_context.open()", False),
     ],
 )
 def test_encoding_guard_examples(source, missing):

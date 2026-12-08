@@ -8,12 +8,15 @@ import type { CapabilityInfo, DeviceInfo, UiSettings } from './types';
 export const NEURAL_ENGINE_ID = 'neural-engine';
 
 // Catalog architectures that Core ML runs, mirroring COMPUTE_UNITS in
-// src/localsr/core/coreml_runtime.py (tests/test_coreml_runtime.py checks it).
-const NEURAL_ENGINE_ARCHITECTURES = new Set(['SPAN', 'RealESRGAN', 'FBCNN', 'PULSE']);
+// src/localsr/core/coreml_runtime.py (tests/test_coreml_runtime.py and engineParity.test.ts
+// check it). The engine reads the architecture from the checkpoint, where `ESRGAN` and
+// `RealESRGAN` are one (`_GATE_ARCH_ALIASES`); the catalog uses both names.
+const NEURAL_ENGINE_ARCHITECTURES = new Set(['SPAN', 'ESRGAN', 'RealESRGAN', 'FBCNN', 'PULSE']);
 const CORE_ML_GPU_ARCHITECTURES = new Set(['RealPLKSR']);
 // Catalog architectures an Intel NPU runs, mirroring NPU_ARCHITECTURES in
-// src/localsr/core/onnx_runtime.py (tests/test_onnx_runtime.py checks it).
-const NPU_ARCHITECTURES = new Set(['SPAN', 'RealESRGAN', 'FBCNN', 'NAFNet']);
+// src/localsr/core/onnx_runtime.py (tests/test_onnx_runtime.py and engineParity.test.ts
+// check it).
+const NPU_ARCHITECTURES = new Set(['SPAN', 'ESRGAN', 'RealESRGAN', 'FBCNN', 'NAFNet']);
 
 /** Whether a model runs on an Intel NPU; a custom model (no architecture) may. */
 function npuRuns(architecture?: string): boolean {
@@ -148,6 +151,10 @@ export function runsOnAccelerator(
 export interface FitLine {
   fit: Fit;
   text: string;
+  /** The unit the model runs on, as the text names it: the device, or its accelerator. */
+  unit: string;
+  /** The memory of the device the model runs on, in bytes; 0 when it reports none. */
+  total_memory: number;
 }
 
 /** How a model fits the selected hardware, worded for the details pane and the list rows. */
@@ -168,7 +175,8 @@ export function fitLine(
   const fit = fitFor(model, used);
   if (fit === 'unknown' || !used) return undefined;
   const accelerator = runsOnAccelerator(settings, capabilities, model.architecture);
-  return { fit, text: `${FIT_LABELS[fit]} · ${accelerator ?? used.name}` };
+  const unit = accelerator ?? used.name;
+  return { fit, text: `${FIT_LABELS[fit]} · ${unit}`, unit, total_memory: used.total_memory };
 }
 
 /** Name interpolation only when it runs on a different unit from the upscale. */

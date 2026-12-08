@@ -1,11 +1,16 @@
+from __future__ import annotations
+
 import os
+import shutil
 import sys
 import tempfile
 import time
 import warnings
-from pathlib import Path
+from pathlib import Path, PurePath
+from typing import TYPE_CHECKING
 
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
 
 
 def default_work_directory() -> Path:
@@ -21,17 +26,31 @@ def default_work_directory() -> Path:
     return base / "LocalSR" / "work"
 
 
+# The host's scratch folder for one job, directly in the output's folder (cancellation.rs).
+HOST_SCRATCH_PREFIX = ".localsr-job-"
+
+
+def is_unsafe_work_directory(resolved: PurePath) -> bool:
+    """Whether ``resolved`` is too close to a root to clean: the root itself, or a folder
+    directly in it. The host's own scratch folder is the one exception, so a photo saved to
+    ``E:\\`` (scratch ``E:\\.localsr-job-<id>``) can run."""
+    if resolved == type(resolved)(resolved.anchor):
+        return True
+    return len(resolved.parts) < 3 and not resolved.name.startswith(HOST_SCRATCH_PREFIX)
+
+
 def cleanup_stale_work_files(
     directory: str | os.PathLike | None = None, max_age_hours: int = 48
 ) -> int:
-    """Remove only expired LocalSR-owned memmaps from the exact work directory."""
+    """Remove only expired LocalSR-owned memmaps, and the Reflections tile folders
+    (dereflect.run_tiles) a crashed engine left, from the exact work directory."""
     root = Path(directory) if directory is not None else default_work_directory()
     try:
         root.mkdir(parents=True, exist_ok=True)
         resolved = root.resolve(strict=True)
     except OSError:
         return 0
-    if resolved == Path(resolved.anchor) or len(resolved.parts) < 3:
+    if is_unsafe_work_directory(resolved):
         raise ValueError("refusing to clean an unsafe LocalSR work directory")
     cutoff = time.time() - max(1, max_age_hours) * 3600
     removed = 0
@@ -42,6 +61,19 @@ def cleanup_stale_work_files(
                 removed += 1
         except OSError:
             continue
+    for candidate in resolved.glob("localsr-dereflect-*"):
+        try:
+            # A link is never followed: only a real folder LocalSR made is removed.
+            if (
+                candidate.is_symlink()
+                or not candidate.is_dir()
+                or candidate.lstat().st_mtime >= cutoff
+            ):
+                continue
+            shutil.rmtree(candidate)
+            removed += 1
+        except OSError:
+            continue
     return removed
 
 
@@ -49,22 +81,71 @@ class OutputWriter:
     def __init__(
         self,
         shape: tuple[int, int, int],
-        dtype=np.uint8,
+        dtype=None,
         temporary_directory: str | os.PathLike | None = None,
+        *,
+        expected_dir_identity: dict[str, int] | None = None,
     ):
         """
         shape is (C, H, W).
-        Creates a temporary memmap.
+        Creates a temporary memmap. When ``expected_dir_identity`` is provided, verifies the
+        scratch directory handle before creating the backing file exclusively relative to that
+        handle and maps the already-open file descriptor directly without reopening by pathname.
         """
+        import numpy as np
+
         self.shape = shape
-        self.dtype = dtype
+        self.dtype = np.uint8 if dtype is None else dtype
         self.mmap = None
+        self._dir: Path | None = None
+        self._dir_identity = expected_dir_identity
+        self._file_identity: dict[str, int] | None = None
+        self._handle = None
 
         work_directory = (
             Path(temporary_directory)
             if temporary_directory is not None
             else default_work_directory()
         )
+        if expected_dir_identity is not None and temporary_directory is not None:
+            from localsr.core.output_publish import (
+                delete_open_verified_file,
+                file_identity_of_open_file,
+                open_owned_temporary_verified,
+            )
+
+            tmp_path, handle = open_owned_temporary_verified(
+                work_directory,
+                "output",
+                expected_dir_identity=expected_dir_identity,
+                mode="w+b",
+            )
+            self._dir = work_directory
+            self._handle = handle
+            self._file_identity = file_identity_of_open_file(handle)
+            self.temp_path = str(tmp_path)
+            try:
+                self.mmap = np.memmap(
+                    handle,
+                    dtype=self.dtype,
+                    mode="w+",
+                    shape=self.shape,
+                )
+            except BaseException:
+                self._handle = None
+                try:
+                    delete_open_verified_file(
+                        work_directory,
+                        tmp_path.name,
+                        handle,
+                        expected_dir_identity=expected_dir_identity,
+                        expected_file_identity=self._file_identity,
+                    )
+                except OSError:
+                    pass
+                raise
+            return
+
         work_directory.mkdir(parents=True, exist_ok=True)
         fd, self.temp_path = tempfile.mkstemp(
             prefix="localsr-output-", suffix=".dat", dir=work_directory
@@ -122,6 +203,27 @@ class OutputWriter:
 
     def cleanup(self):
         self.close()
+        handle = self._handle
+        self._handle = None
+        if handle is not None and self._dir is not None and self.temp_path:
+            from localsr.core.output_publish import delete_open_verified_file
+
+            try:
+                delete_open_verified_file(
+                    self._dir,
+                    Path(self.temp_path).name,
+                    handle,
+                    expected_dir_identity=self._dir_identity,
+                    expected_file_identity=self._file_identity,
+                )
+            except OSError as error:
+                warnings.warn(
+                    f"Could not remove LocalSR temporary output {self.temp_path}: {error}",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+            self.temp_path = ""
+            return
         if self.temp_path:
             try:
                 os.unlink(self.temp_path)

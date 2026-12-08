@@ -19,7 +19,11 @@ from localsr.core.model_catalog import (  # noqa: E402
     CATALOG_REVISION,
     INTERPOLATION_MODEL_CATALOG,
     MODEL_CATALOG,
+    PHOTO_MODEL_CATALOG,
+    STEP_DOWNLOADS,
     VIDEO_MODEL_CATALOG,
+    CatalogModel,
+    ModelPurpose,
 )
 
 DEFAULT_OUTPUT = ROOT / "desktop" / "src-tauri" / "resources" / "model-catalog.json"
@@ -41,37 +45,50 @@ def _license_policy(name: str, commercial_status: str, license_url: str) -> dict
     }
 
 
-def build_manifest() -> dict:
-    models = []
-    for model in MODEL_CATALOG:
-        entry = asdict(model)
-        entry["purposes"] = [purpose.value for purpose in model.purposes]
-        entry["quality_tier"] = int(model.quality_tier)
-        entry["speed_tier"] = int(model.speed_tier)
-        entry.update(
-            _license_policy(model.license_name, model.commercial_use_status, model.license_url)
+def _encode_catalog_model(model: CatalogModel) -> dict:
+    entry = asdict(model)
+    entry["purposes"] = [purpose.value for purpose in model.purposes]
+    entry["quality_tier"] = int(model.quality_tier)
+    entry["speed_tier"] = int(model.speed_tier)
+    entry.update(
+        _license_policy(model.license_name, model.commercial_use_status, model.license_url)
+    )
+    # Dust & scratches and Text detector run on ONNX Runtime inside their step, not through Spandrel.
+    entry["engine_id"] = (
+        "localsr.onnx" if model.filename.endswith(".onnx") else "localsr.pytorch-spandrel"
+    )
+    # Two separate axes: `support_tier` is validation status (supported or
+    # labs); `rights_status` is what the checkpoint's terms allow. Presets
+    # may use Labs models whose rights are verified, never the reverse.
+    entry["support_tier"] = "labs" if model.commercial_use_status != "allowed" else "supported"
+    if (
+        ModelPurpose.LOWLIGHT in model.purposes
+        or ModelPurpose.FACE_RECOVERY in model.purposes
+        or ModelPurpose.DIAGNOSIS in model.purposes
+    ):
+        # Low light, Faces, and Photo Check (Suggestions) are Labs step models.
+        entry["support_tier"] = "labs"
+    entry["rights_status"] = model.rights_status
+    entry["display_name"] = model.display_name
+    entry["role"] = model.role
+    entry["stage"] = model.stage_kind
+    entry["fixes"] = list(model.fixes)
+    entry["content"] = list(model.content)
+    if model.model_id in {"realplksr_hfa2k_anime_x4", "realplksr_nomoswebphoto_x4"}:
+        # Both author's model cards explicitly declare CC BY 4.0; the
+        # checkpoint provenance is recorded in docs/model-licenses.md.
+        # This describes the license grant, not a decision to bundle weights.
+        entry["redistribution_allowed"] = (
+            model.license_name == "CC BY 4.0" and model.commercial_use_status == "allowed"
         )
-        entry["engine_id"] = "localsr.pytorch-spandrel"
-        # Two separate axes: `support_tier` is validation status (supported or
-        # labs); `rights_status` is what the checkpoint's terms allow. Presets
-        # may use Labs models whose rights are verified, never the reverse.
-        entry["support_tier"] = "labs" if model.commercial_use_status != "allowed" else "supported"
-        entry["rights_status"] = model.rights_status
-        entry["display_name"] = model.display_name
-        entry["role"] = model.role
-        entry["stage"] = model.stage_kind
-        entry["fixes"] = list(model.fixes)
-        entry["content"] = list(model.content)
-        if model.model_id in {"realplksr_hfa2k_anime_x4", "realplksr_nomoswebphoto_x4"}:
-            # Both author's model cards explicitly declare CC BY 4.0; the
-            # checkpoint provenance is recorded in docs/model-licenses.md.
-            # This describes the license grant, not a decision to bundle weights.
-            entry["redistribution_allowed"] = (
-                model.license_name == "CC BY 4.0" and model.commercial_use_status == "allowed"
-            )
-            # License clarification does not broaden quality/hardware claims.
-            entry["support_tier"] = "labs"
-        models.append(entry)
+        # License clarification does not broaden quality/hardware claims.
+        entry["support_tier"] = "labs"
+    return entry
+
+
+def build_manifest() -> dict:
+    models = [_encode_catalog_model(model) for model in MODEL_CATALOG]
+    step_downloads = [_encode_catalog_model(model) for model in STEP_DOWNLOADS.values()]
 
     video_models = []
     for model in VIDEO_MODEL_CATALOG:
@@ -102,17 +119,34 @@ def build_manifest() -> dict:
         entry["support_tier"] = "supported"
         audio_models.append(entry)
 
+    photo_models = []
+    for model in PHOTO_MODEL_CATALOG:
+        entry = asdict(model)
+        entry["files"] = [asdict(file) for file in model.files]
+        entry["licenses"] = [asdict(part) for part in model.licenses]
+        entry["scales"] = list(model.scales)
+        entry["parameters"] = list(model.parameters)
+        entry["quality_tier"] = int(model.quality_tier)
+        entry["speed_tier"] = int(model.speed_tier)
+        entry.update(_license_policy(model.license_name, "allowed", model.license_url))
+        entry["engine_id"] = f"localsr.image.{model.engine_kind}"
+        entry["support_tier"] = "labs"
+        photo_models.append(entry)
+
     return {
         # Schema 2 adds the model-library fields (role, stage, fixes, content,
         # rights_status, display_name); schema 3 adds interpolation_models, the
-        # optional frame-interpolation stage of a video job. Every earlier field is
+        # optional frame-interpolation stage of a video job; schema 4 adds photo_models,
+        # photo models that come as bundles (Kandinsky ImageSR). Every earlier field is
         # unchanged.
-        "schema_version": 3,
+        "schema_version": 4,
         "catalog_revision": CATALOG_REVISION,
         "models": models,
         "video_models": video_models,
         "interpolation_models": interpolation_models,
         "audio_models": audio_models,
+        "photo_models": photo_models,
+        "step_downloads": step_downloads,
     }
 
 

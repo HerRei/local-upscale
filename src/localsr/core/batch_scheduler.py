@@ -77,7 +77,7 @@ def _render(lane, entry: _Entry, tile, cancel: threading.Event) -> tuple:
     if cancel.is_set() or entry.broken:
         return entry, tile, _SKIPPED, None
     try:
-        return entry, tile, _DONE, lane(entry.photo, tile)
+        pixels = lane(entry.photo, tile)
     except PhotoFallback as error:
         return entry, tile, _PHOTO, error
     except InterruptedError as error:
@@ -85,6 +85,7 @@ def _render(lane, entry: _Entry, tile, cancel: threading.Event) -> tuple:
         return entry, tile, (_SKIPPED if cancel.is_set() else _LANE), error
     except BaseException as error:  # noqa: BLE001 - every taken tile must be reported
         return entry, tile, _LANE, error
+    return entry, tile, _DONE, (pixels, cancel.is_set())
 
 
 def run_photo_batch(
@@ -102,6 +103,7 @@ def run_photo_batch(
     poll: float = 0.02,
     keep: Callable[[Any], bool] | None = None,
     kept: Callable[[Any, Any], None] | None = None,
+    stopped: Callable[[Any], bool] | None = None,
 ) -> list[Any]:
     """Process ``items`` and report each exactly once, or return it.
 
@@ -112,10 +114,13 @@ def run_photo_batch(
     on another; once no lane that may take tiles is left (all retired, or only
     idle ones such as a GPU lane on battery), every unfinished photo is returned.
     On cancellation, running native calls finish before their photos are
-    released, every photo outside an encoder is reported cancelled at once, and
-    each running save is reported as it ends: finished if it committed. When
+    released. A photo whose tiles are all done is finished work: its save runs or
+    is started, and it is reported as it ends. Every other photo is reported
+    cancelled at once. When
     ``keep(item)`` says a stop keeps the finished part, ``kept(item, photo)`` saves each
-    open photo that has finished tiles first, and reports it.
+    open photo that has finished tiles first, and reports it. When ``stopped(item)`` says
+    the stop was not for an item, that item is returned unfinished instead. A tile that
+    was still running at the stop is used only for a photo the stop keeps or was not for.
 
     Returns the items for the normal per-photo runner, in their original order.
     """
@@ -124,6 +129,7 @@ def run_photo_batch(
     if encoders < 1:
         raise ValueError("A photo batch needs at least one encoder.")
     items = list(items)
+    stops = stopped or (lambda _item: True)
     work: queue.Queue = queue.Queue(maxsize=len(lanes))
     # Bounded by construction: every result is a queued tile that a lane took.
     results: queue.SimpleQueue = queue.SimpleQueue()
@@ -241,23 +247,23 @@ def run_photo_batch(
                 retry.append((entry, tile))
             elif kind == _PHOTO:
                 entry.deferred = True
-            elif kind == _DONE and not entry.broken and not cancel.is_set():
-                try:
-                    entry.photo.stitch(tile, value)
-                    entry.stitched += 1
-                except Exception as error:  # noqa: BLE001 - this photo only
-                    entry.error = error
+            elif kind == _DONE and not entry.broken:
+                pixels, after_cancel = value
+                item = items[entry.index]
+                if not after_cancel or not stops(item) or (keep is not None and keep(item)):
+                    try:
+                        entry.photo.stitch(tile, pixels)
+                        entry.stitched += 1
+                    except Exception as error:  # noqa: BLE001 - this photo only
+                        entry.error = error
+                del pixels
             del result, entry, tile, value
             try:
                 result = results.get_nowait()
             except queue.Empty:
                 return
 
-    def check_lanes() -> None:
-        """No lane may take tiles: return each unfinished photo to the normal runner."""
-        state["usable"] = any(_available(lanes[number]) for number in alive)
-        if state["usable"]:
-            return
+    def drop_queued_tiles() -> None:
         while True:
             try:
                 entry, _tile = work.get_nowait()
@@ -265,6 +271,13 @@ def run_photo_batch(
                 break
             entry.in_flight -= 1
         retry.clear()
+
+    def check_lanes() -> None:
+        """No lane may take tiles: return each unfinished photo to the normal runner."""
+        state["usable"] = any(_available(lanes[number]) for number in alive)
+        if state["usable"]:
+            return
+        drop_queued_tiles()
         for entry in (*tiling, *ready):
             if entry.error is None and entry.stitched < entry.total:
                 entry.deferred = True
@@ -360,44 +373,59 @@ def run_photo_batch(
                 close(entry)
             finish_encoded(report=False)
         else:
-            take_opened()
-            if cancel.is_set() and keep is not None and kept is not None:
-                # The lanes have stopped: what each open photo holds is final.
+            try:
+                take_opened()
+                drop_queued_tiles()
+                collect(0)
+                retry.clear()
+                finish_tiled()
+                if cancel.is_set() and keep is not None and kept is not None:
+                    # The lanes have stopped: what each open photo holds is final.
+                    for entry in (*tiling, *ready):
+                        item = items[entry.index]
+                        if (
+                            not index_open(entry.index)
+                            or entry.broken
+                            or entry.stitched == 0
+                            or not stops(item)
+                            or not keep(item)
+                        ):
+                            continue
+                        while (
+                            encoding
+                            and memory_budget is not None
+                            and sum(e.nbytes for e in encoding) + entry.nbytes > memory_budget
+                        ):
+                            wait(list(encoding.values()), return_when=FIRST_COMPLETED)
+                            finish_encoded()
+                        try:
+                            kept(item, entry.photo)
+                        except Exception as error:  # noqa: BLE001 - reported for that photo
+                            resolve(entry.index, "failed", error)
+                        else:
+                            resolved.add(entry.index)
                 for entry in (*tiling, *ready):
-                    item = items[entry.index]
-                    if not index_open(entry.index) or entry.stitched == 0 or not keep(item):
-                        continue
-                    try:
-                        kept(item, entry.photo)
-                    except Exception as error:  # noqa: BLE001 - reported for that photo
-                        resolve(entry.index, "failed", error)
-                    else:
-                        resolved.add(entry.index)
-            for entry in (*tiling, *ready, *waiting):
-                close(entry)
-            tiling.clear()
-            ready.clear()
-            waiting.clear()
-            in_encoder = {entry.index for entry in encoding}
-            for index in range(len(items)):
-                if index_open(index) and index not in in_encoder:
-                    if cancel.is_set():
-                        resolve_cancelled(index)
-                    else:
-                        resolve(index, "failed", InterruptedError("The photo was interrupted."))
-            # A running save commits or raises InterruptedError; one that has not
-            # started is dropped, unless the stop keeps the finished part. Report each as
-            # it ends.
-            keeping_saves = (
-                cancel.is_set()
-                and keep is not None
-                and any(keep(items[entry.index]) for entry in encoding)
-            )
-            if not keeping_saves:
-                for future in encoding.values():
-                    future.cancel()
-            while encoding:
-                wait(list(encoding.values()), return_when=FIRST_COMPLETED)
-                finish_encoded()
-            encoder.shutdown(wait=True)
+                    close(entry)
+                tiling.clear()
+                ready.clear()
+                saving = {entry.index for entry in (*encoding, *waiting)}
+                for index in range(len(items)):
+                    if index_open(index) and index not in saving:
+                        if cancel.is_set() and stops(items[index]):
+                            resolve_cancelled(index)
+                        elif cancel.is_set():
+                            resolve(index, "returned")
+                        else:
+                            resolve(index, "failed", InterruptedError("The photo was interrupted."))
+                # Every save is of a finished photo: each runs to its end and is reported then.
+                start_saves()
+                while encoding or waiting:
+                    wait(list(encoding.values()), return_when=FIRST_COMPLETED)
+                    finish_encoded()
+                    start_saves()
+            finally:
+                encoder.shutdown(wait=True, cancel_futures=True)
+                for entry in (*tiling, *ready, *waiting):
+                    close(entry)
+                finish_encoded(report=False)
     return [items[index] for index in sorted(returned)]

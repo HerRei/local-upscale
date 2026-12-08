@@ -9,16 +9,23 @@ import zipfile
 from pathlib import Path
 
 REQUIRED_SUFFIXES = (
+    "LICENSE-EXCEPTIONS",
     "THIRD_PARTY_NOTICES.md",
+    "localsr/core/fp16_gate.json",
+    "localsr/protocol/worker-protocol.schema.json",
+    "localsr/video_models/seedvr2/configs_1_4b/main.yaml",
     "localsr/video_models/seedvr2/configs_3b/main.yaml",
     "localsr/video_models/seedvr2/configs_7b/main.yaml",
     "localsr/video_models/seedvr2/neg_emb.safetensors",
     "localsr/video_models/seedvr2/pos_emb.safetensors",
     "localsr/video_models/seedvr2/NOTICE.md",
     "localsr/image_models/ddcolor/NOTICE.md",
+    "localsr/image_models/birefnet/NOTICE.md",
     "localsr/image_models/heart/NOTICE.md",
     "localsr/image_models/nerve/NOTICE.md",
     "localsr/image_models/pulse/NOTICE.md",
+    "localsr/image_models/kandinsky_sr/NOTICE.md",
+    "localsr/image_models/kandinsky_sr/LICENSE",
     "localsr/video_models/rife/NOTICE.md",
     "localsr/video_models/flashvsr/NOTICE.md",
     "localsr/video_models/flashvsr/LICENSE",

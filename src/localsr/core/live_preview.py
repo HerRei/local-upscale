@@ -18,6 +18,14 @@ from dataclasses import dataclass
 import numpy as np
 from PIL import Image
 
+# What a step that works on regions of its own reports (the windows of Dust & scratches, a face,
+# a strip of Low light): the phase ("started" or "completed"), the region's box (left, top,
+# right, bottom) in the step's picture, a function that returns its finished pixels (None when
+# started), the regions done and their total.
+RegionReport = Callable[
+    [str, tuple[int, int, int, int], Callable[[], np.ndarray] | None, int, int], None
+]
+
 
 @dataclass(frozen=True)
 class PreviewPacket:
@@ -34,6 +42,7 @@ class PreviewPacket:
     frame_index: int = -1
     active_tile_size: int = 0
     stage_index: int = 0
+    regions: int = 0
 
 
 @dataclass
@@ -60,13 +69,30 @@ def encode_preview_jpeg(pixels: np.ndarray, max_dimension: int, quality: int) ->
         array = array[:, :, :3]
     else:
         raise ValueError("preview pixels must contain one, three, or four channels")
-    if array.dtype != np.uint8:
+    if array.dtype == np.uint16:
+        array = (array >> 8).astype(np.uint8)
+    elif array.dtype != np.uint8:
         array = np.clip(array, 0, 255).astype(np.uint8)
     image = Image.fromarray(np.ascontiguousarray(array), mode="RGB")
-    maximum = max(64, min(640, int(max_dimension)))
+    maximum = max(64, min(1600, int(max_dimension)))
     image.thumbnail((maximum, maximum), Image.Resampling.LANCZOS)
     output = io.BytesIO()
     image.save(output, format="JPEG", quality=max(35, min(85, int(quality))), optimize=False)
+    return base64.b64encode(output.getvalue()).decode("ascii")
+
+
+def encode_picture(image: Image.Image, quality: int) -> str:
+    """A preview as Base64: PNG when ``image`` (RGB or RGBA) has a pixel that is not opaque, so
+    the viewer can show its transparency, else JPEG, which is far smaller."""
+    if image.mode == "RGBA":
+        low, _ = image.getchannel("A").getextrema()
+        if low < 255:
+            output = io.BytesIO()
+            image.save(output, format="PNG", compress_level=3)
+            return base64.b64encode(output.getvalue()).decode("ascii")
+        image = image.convert("RGB")
+    output = io.BytesIO()
+    image.save(output, format="JPEG", quality=quality, optimize=True)
     return base64.b64encode(output.getvalue()).decode("ascii")
 
 
@@ -80,8 +106,8 @@ class LatestPreviewEncoder:
         *,
         enabled: bool = True,
         max_fps: float = 2.0,
-        max_dimension: int = 320,
-        quality: int = 68,
+        max_dimension: int = 1280,
+        quality: int = 80,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.enabled = enabled
@@ -98,6 +124,13 @@ class LatestPreviewEncoder:
         self._condition = threading.Condition()
         self._in_flight = False
         self._thread: threading.Thread | None = None
+
+    def accepts(self, force: bool = False) -> bool:
+        """Whether `submit` would take a frame now, so a caller whose pixels are costly to make
+        (a crop of a large picture) can leave them out when the sampler would drop them."""
+        if not self.enabled or self._stop.is_set():
+            return False
+        return force or self._clock() - self._last_submitted >= self._interval
 
     def submit(
         self,

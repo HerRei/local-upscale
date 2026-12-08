@@ -2,11 +2,14 @@
 
 import errno
 import json
+import os
 import shutil
+import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from PIL import Image
 
@@ -69,6 +72,14 @@ def test_the_memmap_is_native_scale_and_the_encoded_file_is_the_saved_size():
     assert half.scratch == 585_252_864
     assert half.encoded == encoded_bound("png", 6048, 8064)
     assert half.encoded < image_need(**PHONE).encoded
+
+
+def test_a_target_size_is_the_encoded_size_and_the_memmap_stays_at_the_models_scale():
+    sized = image_need(3024, 4032, 4, None, "png", target_pixels=(4500, 6000))
+    assert sized.scratch == image_need(3024, 4032, 4, None, "png").scratch
+    assert sized.encoded == image_need(4500, 6000, 1, None, "png").encoded
+    # A target replaces the output scale, whatever it says.
+    assert image_need(3024, 4032, 4, 2, "png", target_pixels=(4500, 6000)).encoded == sized.encoded
 
 
 def test_every_format_has_its_own_bound_and_alpha_adds_to_the_ones_that_keep_it():
@@ -370,6 +381,99 @@ def test_a_batch_of_unreadable_photos_is_left_to_fail_on_its_own(tmp_path):
     assert runner._encoders_that_fit(jobs, info) == DEFAULT_ENCODERS
 
 
+def test_photo_batch_disk_check_inspects_every_jobs_volumes(tmp_path, monkeypatch):
+    """A tight volume on jobs[1] (output or scratch) must throttle or refuse the batch."""
+    info = NormalizedModelInfo("Test", 4, 3, 3, True, False, 1, 1, "m.pth", [])
+    vol_big = tmp_path / "big"
+    vol_tight = tmp_path / "tight"
+    vol_big.mkdir()
+    vol_tight.mkdir()
+    jobs = _batch_jobs(tmp_path, count=2, size=(1000, 1000))
+    jobs[0]["scratch_directory"] = str(vol_big / "scratch0")
+    jobs[0]["output_temporary_directory"] = str(vol_big)
+    jobs[0]["output_path"] = str(vol_big / "out0.png")
+    jobs[1]["scratch_directory"] = str(vol_big / "scratch1")
+    jobs[1]["output_temporary_directory"] = str(vol_tight)
+    jobs[1]["output_path"] = str(vol_tight / "out1.png")
+
+    need = image_need(1000, 1000, 4, None, "png", False)
+    # Tight volume fits 1 encoded file above reserve, not 2.
+    tight_free = need.encoded + 1 * GB + 1024
+
+    def fake_volume(folder):
+        if Path(folder).is_relative_to(vol_tight):
+            return Volume(device=2, free=tight_free, total=50 * GB, system=False)
+        return Volume(device=1, free=500 * GB, total=500 * GB, system=False)
+
+    monkeypatch.setattr(disk_space, "volume_of", fake_volume)
+    runner, _ = _batch_runner(tmp_path)
+    assert runner._encoders_that_fit(jobs, info) == 1
+
+    # Now make jobs[1]'s scratch volume too small for even 1 encoder while jobs[0] stays big.
+    jobs[1]["output_temporary_directory"] = str(vol_big)
+    jobs[1]["output_path"] = str(vol_big / "out1.png")
+    jobs[1]["scratch_directory"] = str(vol_tight / "scratch1")
+    monkeypatch.setattr(
+        disk_space,
+        "volume_of",
+        lambda folder: (
+            Volume(device=2, free=1 * GB + 1024, total=50 * GB, system=False)
+            if Path(folder).is_relative_to(vol_tight)
+            else Volume(device=1, free=500 * GB, total=500 * GB, system=False)
+        ),
+    )
+    assert runner._encoders_that_fit(jobs, info) is None
+
+
+def test_photo_batch_disk_check_measures_raw_and_heic_batches(tmp_path, monkeypatch):
+    """RAW and macOS HEIC batches are measured instead of skipping require_room."""
+    import os
+    import subprocess
+    import sys
+
+    from tests.test_dng_output import make_bayer_dng
+
+    info = NormalizedModelInfo("Test", 4, 3, 3, True, False, 1, 1, "m.pth", [])
+    runner, _ = _batch_runner(tmp_path)
+
+    def tiny_volume(_folder):
+        return Volume(device=1, free=1 * GB + 1024, total=50 * GB, system=False)
+
+    monkeypatch.setattr(disk_space, "volume_of", tiny_volume)
+
+    raw_path = make_bayer_dng(tmp_path / "shot.dng", width=256, height=256)
+    raw_jobs = [
+        {
+            **_job(tmp_path, tmp_path / "scratch"),
+            "job_id": f"raw-{i}",
+            "image_path": str(raw_path),
+            "output_path": str(tmp_path / f"raw-{i}.png"),
+        }
+        for i in range(2)
+    ]
+    assert runner._encoders_that_fit(raw_jobs, info) is None
+
+    if sys.platform == "darwin" and os.access("/usr/bin/sips", os.X_OK):
+        seed = tmp_path / "seed.png"
+        Image.new("RGB", (256, 256), (20, 40, 60)).save(seed)
+        heic_path = tmp_path / "shot.heic"
+        subprocess.run(
+            ["/usr/bin/sips", "-s", "format", "heic", str(seed), "--out", str(heic_path)],
+            check=True,
+            capture_output=True,
+        )
+        heic_jobs = [
+            {
+                **_job(tmp_path, tmp_path / "scratch"),
+                "job_id": f"heic-{i}",
+                "image_path": str(heic_path),
+                "output_path": str(tmp_path / f"heic-{i}.png"),
+            }
+            for i in range(2)
+        ]
+        assert runner._encoders_that_fit(heic_jobs, info) is None
+
+
 def test_a_failure_of_one_photo_of_a_batch_is_the_clear_sentence_and_flagged(tmp_path):
     runner, emitted = _batch_runner(tmp_path)
     fields = disk_space.failure_fields(
@@ -397,6 +501,7 @@ def test_the_desktop_host_mirror_agrees_with_the_shared_cases():
             case["output_scale"],
             case["format"],
             case["alpha"],
+            case.get("bit_depth", 8),
         )
         assert (need.scratch, need.encoded) == (case["scratch"], case["encoded"])
     for case in cases["reserves"]:
@@ -451,3 +556,174 @@ def test_a_route_the_engine_gave_up_is_a_note_on_the_finished_result(tmp_path):
     # An engine without notes (a fake, an older backend) adds none.
     del runner.engine.take_notes
     assert runner._take_engine_notes() == []
+
+
+def test_low_step_room_judges_headroom_above_the_volume_reserve(tmp_path, monkeypatch):
+    assert (
+        disk_space.low_step_room(
+            tmp_path, lookup=lambda _p: Volume(1, 8_999_999_999, 500 * GB, system=True)
+        )
+        is True
+    )
+    assert (
+        disk_space.low_step_room(
+            tmp_path, lookup=lambda _p: Volume(1, 9_000_000_000, 500 * GB, system=True)
+        )
+        is False
+    )
+    assert (
+        disk_space.low_step_room(
+            tmp_path, lookup=lambda _p: Volume(2, 1_999_999_999, 500 * GB, system=False)
+        )
+        is True
+    )
+    assert (
+        disk_space.low_step_room(
+            tmp_path, lookup=lambda _p: Volume(2, 2_000_000_000, 500 * GB, system=False)
+        )
+        is False
+    )
+
+    monkeypatch.setenv("LOCALSR_DISK_RESERVE_BYTES", "0")
+    assert (
+        disk_space.low_step_room(
+            tmp_path, lookup=lambda _p: Volume(1, 999_999_999, 500 * GB, system=True)
+        )
+        is True
+    )
+    assert (
+        disk_space.low_step_room(
+            tmp_path, lookup=lambda _p: Volume(1, 1_000_000_000, 500 * GB, system=True)
+        )
+        is False
+    )
+
+    def fail_lookup(_p):
+        raise OSError("unreadable")
+
+    assert disk_space.low_step_room(tmp_path, lookup=fail_lookup) is False
+
+
+def test_output_folder_permission_and_missing_errors_name_the_folder_plainly(tmp_path):
+    out_dir = tmp_path / "Pictures" / "Exports"
+    scratch = out_dir / ".localsr-job-0b8b2b39-6c1f-4d54-8f0e-5a5f2e2b8c11"
+    staged = scratch / ".localsr-image-12345678.tmp"
+    output = out_dir / "photo_upscaled_4x.png"
+
+    denied = OSError(errno.EACCES, "Permission denied", str(staged))
+    denied_fields = disk_space.failure_fields(denied, output)
+    assert f'"{out_dir}"' in denied_fields["error_message"]
+    assert "Errno" not in denied_fields["error_message"]
+    assert ".localsr-" not in denied_fields["error_message"]
+    assert "disk_full" not in denied_fields
+
+    rofs_code = getattr(errno, "EROFS", errno.EACCES)
+    rofs = OSError(rofs_code, "Read-only file system", str(staged))
+    rofs_fields = disk_space.failure_fields(rofs, output)
+    assert f'"{out_dir}"' in rofs_fields["error_message"]
+    assert "Errno" not in rofs_fields["error_message"]
+    assert ".localsr-" not in rofs_fields["error_message"]
+
+    missing_dir = OSError(errno.ENOENT, "No such file or directory", str(staged))
+    missing_fields = disk_space.failure_fields(missing_dir, output)
+    assert f'"{out_dir}"' in missing_fields["error_message"]
+    assert "Errno" not in missing_fields["error_message"]
+    assert ".localsr-" not in missing_fields["error_message"]
+
+    gone_source = tmp_path / "Sources" / "gone.png"
+    missing_src = OSError(errno.ENOENT, "No such file or directory", str(gone_source))
+    src_fields = disk_space.failure_fields(missing_src, output)
+    assert str(out_dir) not in src_fields["error_message"]
+    assert "gone.png" in src_fields["error_message"]
+    assert "Errno" not in src_fields["error_message"]
+
+
+def test_subprocess_disk_full_messages_are_flagged_as_disk_full(tmp_path):
+    from localsr.core.external_ffmpeg import ExternalFFmpegError
+    from localsr.core.system_codecs import SystemCodecsError
+    from localsr.core.video_io import VideoStageError
+
+    out_dir = tmp_path / "VideoOut"
+    out_dir.mkdir()
+    output = out_dir / "clip.mp4"
+
+    ff_err = ExternalFFmpegError(
+        "External FFmpeg failed during encode: av_interleaved_write_frame(): No space left on device"
+    )
+    wrapped_ff = VideoStageError("external encode", str(ff_err))
+    wrapped_ff.__cause__ = ff_err
+    ff_fields = disk_space.failure_fields(wrapped_ff, output, video_request={"container": "mp4"})
+    assert ff_fields["disk_full"] is True
+    assert f'"{out_dir}"' in ff_fields["error_message"]
+
+    sys_err = SystemCodecsError(
+        "System codecs failed during HEVC export: Error Domain=NSCocoaErrorDomain Code=640 "
+        '"You can\'t save the file because the volume is out of space."'
+    )
+    wrapped_sys = VideoStageError("encode", str(sys_err))
+    wrapped_sys.__cause__ = sys_err
+    sys_fields = disk_space.failure_fields(wrapped_sys, output, video_request={"container": "mp4"})
+    assert sys_fields["disk_full"] is True
+    assert f'"{out_dir}"' in sys_fields["error_message"]
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin" or not os.access("/usr/bin/sips", os.X_OK),
+    reason="macOS sips required",
+)
+def test_heic_save_to_full_volume_reports_disk_full_and_leaves_no_partial_file(tmp_path):
+    import subprocess
+
+    from localsr.core.image_io import _encode_with_macos
+
+    dmg = tmp_path / "tiny.dmg"
+    mnt = tmp_path / "mnt"
+    mnt.mkdir()
+    subprocess.run(
+        [
+            "hdiutil",
+            "create",
+            "-size",
+            "30m",
+            "-fs",
+            "APFS",
+            "-volname",
+            "LSR_HEIC",
+            "-ov",
+            str(dmg),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["hdiutil", "attach", "-nobrowse", "-mountpoint", str(mnt), str(dmg)],
+        check=True,
+        capture_output=True,
+    )
+    try:
+        out_dir = mnt / "heic_out"
+        out_dir.mkdir()
+        ballast = mnt / "ballast.bin"
+        free = shutil.disk_usage(mnt).free
+        with open(ballast, "wb") as handle:
+            rem = max(0, free - 4096)
+            chunk = b"\0" * (256 * 1024)
+            while rem > 0:
+                step = min(len(chunk), rem)
+                try:
+                    handle.write(chunk[:step])
+                except OSError:
+                    break
+                rem -= step
+
+        rng = np.random.default_rng(11)
+        img = Image.fromarray(rng.integers(0, 256, size=(256, 256, 3), dtype=np.uint8))
+        staged = out_dir / ".localsr-image-test.tmp"
+        with pytest.raises(OSError) as caught:
+            _encode_with_macos(img, staged, 100)
+        fields = disk_space.failure_fields(caught.value, out_dir / "result.heic")
+        assert fields.get("disk_full") is True, fields
+        assert f'"{out_dir}"' in fields["error_message"]
+        assert "sips --help" not in fields["error_message"]
+    finally:
+        subprocess.run(["hdiutil", "detach", "-force", str(mnt)], capture_output=True)

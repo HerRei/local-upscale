@@ -65,6 +65,14 @@ def test_macho_tree_excludes_build_tool_fixtures(tmp_path: Path):
 
 def test_release_metadata_is_synchronized():
     assert public_beta.check(f"v{VERSION}", ROOT) == VERSION
+    table = json.loads(
+        (ROOT / "desktop/src-tauri/resources/autopilot.json").read_text(encoding="utf-8")
+    )
+    if table["measured"] is not True:
+        # Suggestions' pilot table is not measured, and no release ships it.
+        with pytest.raises(ValueError, match="autopilot.json is not measured yet"):
+            release_version.check(f"v{VERSION}", ROOT)
+        return
     assert release_version.check(f"v{VERSION}", ROOT) == VERSION
 
 
@@ -74,7 +82,11 @@ def test_readiness_cli_passes_the_beta_policy_and_keeps_signing_open(require_rea
     if require_ready:
         command.append("--require-beta-ready")
     result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=False)
-    assert result.returncode == 0, result.stdout + result.stderr
+    # The blockers outside the register are the hosted files' revisions (Reflections, Qwen Small).
+    pinned = not beta_readiness.hosted_file_blockers(ROOT)
+    assert result.returncode == (0 if pinned or not require_ready else 1), (
+        result.stdout + result.stderr
+    )
     assert f"register valid for v{VERSION}: 0 blocking" in result.stdout
     # Signing and the Store stay listed, as an open decision that does not block a beta.
     assert "Optional windows-signing-and-store: decision-required" in result.stdout
@@ -142,6 +154,121 @@ def test_beta_readiness_register_is_valid_and_honest():
     assert not next(gate for gate in data["gates"] if gate["id"] == "hdr-and-temporal-quality")[
         "blocking"
     ]
+
+
+def _readiness_root(
+    tmp_path,
+    revision: str,
+    small_revision: str | None = None,
+    faces_revision: str | None = None,
+) -> Path:
+    scripts = tmp_path / "scripts"
+    scripts.mkdir(parents=True)
+    source = (ROOT / "scripts" / "refresh_edit_catalog.py").read_text(encoding="utf-8")
+    lines = []
+    for line in source.splitlines():
+        if line.startswith("LOCALSR_MODELS_REVISION ="):
+            line = f'LOCALSR_MODELS_REVISION = "{revision}"'
+        elif line.startswith("QWEN_SMALL_REVISION ="):
+            line = f'QWEN_SMALL_REVISION = "{small_revision or revision}"'
+        lines.append(line)
+    (scripts / "refresh_edit_catalog.py").write_text("\n".join(lines), encoding="utf-8")
+    catalog = tmp_path / "src" / "localsr" / "core"
+    catalog.mkdir(parents=True)
+    (catalog / "model_catalog.py").write_text(
+        f'FACES_MODEL_REVISION = "{faces_revision or revision}"\n', encoding="utf-8"
+    )
+    return tmp_path
+
+
+def test_release_readiness_blocks_while_the_hosted_files_have_no_revision(tmp_path):
+    unset = _readiness_root(tmp_path / "unset", "revision-not-set")
+    blockers = beta_readiness.hosted_file_blockers(unset)
+    assert [item.split(":")[0] for item in blockers] == [
+        "hosted-windowseat-files",
+        "hosted-qwen-small-file",
+        "hosted-faces-model",
+    ]
+    pinned = _readiness_root(tmp_path / "pinned", "0123456789abcdef0123456789abcdef01234567")
+    assert beta_readiness.hosted_file_blockers(pinned) == []
+    # Each hosted file has its own revision: the Qwen Small file alone unset still blocks.
+    small = _readiness_root(
+        tmp_path / "small", "0123456789abcdef0123456789abcdef01234567", "revision-not-set"
+    )
+    blockers = beta_readiness.hosted_file_blockers(small)
+    assert len(blockers) == 1 and blockers[0].startswith("hosted-qwen-small-file:")
+    # So does the Faces model until FACES_MODEL_REVISION is set to the release upload commit.
+    faces = _readiness_root(
+        tmp_path / "faces",
+        "0123456789abcdef0123456789abcdef01234567",
+        faces_revision="revision-not-set",
+    )
+    blockers = beta_readiness.hosted_file_blockers(faces)
+    assert len(blockers) == 1 and blockers[0].startswith("hosted-faces-model:")
+
+
+def test_the_real_catalog_hosted_models_pass_and_held_vintage_models_stay_out():
+    from localsr.core.model_catalog import (
+        CATALOG_BY_ID,
+        FACES_MODEL_REVISION,
+        LOCALSR_MODELS_V2_RELEASE,
+        LOCALSR_VINTAGE_MODELS_RELEASE,
+        MODEL_CATALOG,
+    )
+
+    model = CATALOG_BY_ID["localsr_faces_x1"]
+    assert FACES_MODEL_REVISION == "v1"
+    assert f"/releases/download/{FACES_MODEL_REVISION}/" in model.download_url
+    assert model.size_bytes == 68_510_420
+    assert model.sha256 == "bd27f3bc34bd04a9b8b15435e4530947aa201ac8481cd131f0696ec71b689527"
+    assert LOCALSR_MODELS_V2_RELEASE == "v2"
+    assert LOCALSR_VINTAGE_MODELS_RELEASE == "revision-not-set"
+    blockers = beta_readiness.hosted_file_blockers(ROOT)
+    assert not any(item.startswith("hosted-faces-model:") for item in blockers)
+    assert not any(item.startswith("hosted-own-sr-v2-models:") for item in blockers)
+    assert not any(item.startswith("hosted-diagnosis-model:") for item in blockers)
+    assert blockers == []
+    assert not any(model.model_id.startswith("localsr_film") for model in MODEL_CATALOG)
+    assert not any(model.model_id.startswith("localsr_old_video") for model in MODEL_CATALOG)
+
+
+def test_an_unmeasured_autopilot_table_blocks_a_release_and_a_measured_one_does_not(tmp_path):
+    root = _readiness_root(tmp_path / "table", "0123456789abcdef0123456789abcdef01234567")
+    table = root / "desktop" / "src-tauri" / "resources" / "autopilot.json"
+    table.parent.mkdir(parents=True, exist_ok=True)
+    table.write_text(json.dumps({"measured": False}), encoding="utf-8")
+    blockers = beta_readiness.hosted_file_blockers(root)
+    assert len(blockers) == 1 and blockers[0].startswith("measured-autopilot-table:")
+    table.write_text(json.dumps({"measured": True}), encoding="utf-8")
+    assert beta_readiness.hosted_file_blockers(root) == []
+    # The real tree ships the measured table of the plan search, so the release check takes it.
+    assert not any(
+        item.startswith("measured-autopilot-table:")
+        for item in beta_readiness.hosted_file_blockers(ROOT)
+    )
+
+
+def test_an_unhosted_diagnosis_model_blocks_release_until_its_url_is_filled(tmp_path):
+    root = _readiness_root(tmp_path / "diag", "0123456789abcdef0123456789abcdef01234567")
+    catalog = root / "src" / "localsr" / "core" / "model_catalog.py"
+    base = catalog.read_text(encoding="utf-8")
+    catalog.write_text(
+        base
+        + 'PENDING_DIAGNOSIS_MODEL = CatalogModel(model_id="localsr_diagnosis_v1", download_url="")\n',
+        encoding="utf-8",
+    )
+    blockers = beta_readiness.hosted_file_blockers(root)
+    assert len(blockers) == 1 and blockers[0].startswith("hosted-diagnosis-model:")
+    catalog.write_text(
+        base + 'PENDING_DIAGNOSIS_MODEL = CatalogModel(model_id="localsr_diagnosis_v1", '
+        'download_url="https://huggingface.co/HerRei/localsr-models/resolve/0123/x.onnx")\n',
+        encoding="utf-8",
+    )
+    assert beta_readiness.hosted_file_blockers(root) == []
+    assert not any(
+        item.startswith("hosted-diagnosis-model:")
+        for item in beta_readiness.hosted_file_blockers(ROOT)
+    )
 
 
 def test_optional_labs_do_not_block_an_otherwise_ready_release(tmp_path):

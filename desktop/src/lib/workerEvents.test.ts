@@ -102,6 +102,33 @@ describe('desktop state', () => {
     }
   });
 
+  it('excludes background models from primary and fix choices', () => {
+    const snapshot = demoSnapshot();
+    const background = {
+      ...snapshot.catalog.models[0],
+      model_id: 'background',
+      native_scale: 1,
+      purposes: ['background'],
+      fixes: [],
+    };
+    snapshot.catalog.models.push(background);
+    for (const task of ['denoise', 'upscale', 'video'] as const) {
+      expect(modelsForTask(snapshot, task)).not.toContain(background);
+      expect(libraryModelsForTask(snapshot.catalog.models, task, 'photo')).not.toContain(
+        background,
+      );
+    }
+    expect(libraryModelsForTask(snapshot.catalog.models, 'upscale', 'photo', 'blur')).not.toContain(
+      background,
+    );
+    expect(modelsForTask(snapshot, 'video', 'denoise')).not.toContain(background);
+    background.native_scale = 4;
+    expect(modelsForTask(snapshot, 'upscale')).not.toContain(background);
+    expect(libraryModelsForTask(snapshot.catalog.models, 'upscale', 'photo')).not.toContain(
+      background,
+    );
+  });
+
   it('uses the catalog ranking for Quick and Best', () => {
     const snapshot = demoSnapshot();
     expect(choosePresetModel(snapshot, 'upscale', 'quick')?.model_id).toBe('localsr_quick_x4_v1');
@@ -186,7 +213,7 @@ describe('desktop state', () => {
         estimated_remaining_seconds: 65,
       },
     });
-    expect(snapshot.runtime.status_detail).toBe('3 of 12 tiles · ETA 1:05');
+    expect(snapshot.runtime.status_detail).toBe('3 of 12 tiles · ETA ≈ 1:05');
     snapshot = applyWorkerEnvelope(snapshot, {
       type: 'video_frame_completed',
       data: {
@@ -200,7 +227,7 @@ describe('desktop state', () => {
     });
     expect(snapshot.runtime.worker).toBe('ready');
     expect(snapshot.runtime.progress).toBe(25);
-    expect(snapshot.runtime.status_detail).toBe('Frame 12 of 48 · ETA 1:30');
+    expect(snapshot.runtime.status_detail).toBe('Frame 12 of 48 · ETA ≈ 1:30');
     expect(snapshot.runtime.result_preview_data_url).toContain('live-frame');
     snapshot = applyWorkerEnvelope(snapshot, {
       type: 'video_job_completed',
@@ -287,20 +314,142 @@ describe('desktop state', () => {
     expect(snapshot.runtime.tiles_completed).toBe(0);
   });
 
-  it('shows which engine runs the active job', () => {
+  it('keeps the countdown beside a named phase such as writing the result', () => {
+    // Tester L, build 12: "Saving the result · Writing a 6,400 × 4,800 PNG (31 MP)." showed
+    // for 8 s with no time left, while the engine counted the save down.
+    let snapshot = applyWorkerEnvelope(demoSnapshot(), {
+      type: 'job_started',
+      data: { job_id: 'job-1' },
+    });
+    const progress = (data: Record<string, unknown>) =>
+      (snapshot = applyWorkerEnvelope(snapshot, {
+        type: 'progress',
+        data: { job_id: 'job-1', percentage: 100, completed_tiles: 12, total_tiles: 12, ...data },
+      }));
+    const writing = 'Writing a 6,400 × 4,800 PNG (31 MP).';
+    progress({ detail: writing, estimated_remaining_seconds: 6 });
+    expect(snapshot.runtime.status_detail).toBe('Writing a 6,400 × 4,800 PNG (31 MP) · ETA ≈ 6 s');
+    progress({ detail: writing, estimated_remaining_seconds: 0 });
+    expect(snapshot.runtime.status_detail).toBe(writing);
+  });
+
+  it('counts only the main model’s tiles toward a kept part', () => {
+    let snapshot = applyWorkerEnvelope(demoSnapshot(), {
+      type: 'job_started',
+      data: { job_id: 'job-1', can_keep_partial: true },
+    });
+    const apply = (type: string, data: Record<string, unknown>) =>
+      (snapshot = applyWorkerEnvelope(snapshot, { type, data: { job_id: 'job-1', ...data } }));
+    const stage = (index: number, step: string, primary: boolean) =>
+      apply('stage_started', { stage_index: index, stage_count: 3, step, primary });
+    const seen = () => [
+      snapshot.runtime.main_model,
+      snapshot.runtime.tiles_completed,
+      snapshot.runtime.tiles_total,
+    ];
+    // A fix before the main model: nothing of it can be kept.
+    stage(0, 'noise', false);
+    apply('progress', { percentage: 10, completed_tiles: 1, total_tiles: 2 });
+    expect(seen()).toEqual(['waiting', 0, 0]);
+    stage(1, 'upscale', true);
+    apply('progress', { percentage: 50, completed_tiles: 144, total_tiles: 144 });
+    expect(seen()).toEqual(['running', 144, 144]);
+    // A step after it: the whole result can be kept, whatever the step counts.
+    stage(2, 'grain', false);
+    apply('progress', { percentage: 90, completed_tiles: 3, total_tiles: 10 });
+    expect(seen()).toEqual(['done', 144, 144]);
+    apply('job_cancelled', {});
+    expect(seen()).toEqual(['', 0, 0]);
+  });
+
+  it('names the Reflections step and its size, then counts its tiles with the time left', () => {
+    let snapshot = applyWorkerEnvelope(demoSnapshot(), {
+      type: 'job_started',
+      data: {
+        job_id: 'job-1',
+        job_steps: [
+          { kind: 'dereflect', fix: '', model_id: 'windowseat_q4', state: 'waiting' },
+          { kind: 'upscale', fix: '', model_id: 'span_photo_x4', state: 'waiting' },
+        ],
+      },
+    });
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'stage_started',
+      data: {
+        job_id: 'job-1',
+        stage_index: 0,
+        stage_count: 2,
+        step: 'dereflect',
+        model_id: 'windowseat_q4',
+      },
+    });
+    expect(snapshot.runtime.status_title).toBe('Step 1 of 2 · Reflections');
+    expect(snapshot.runtime.status_detail).toBe('Preparing WindowSeat · Q4.');
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'progress',
+      data: {
+        job_id: 'job-1',
+        percentage: 40,
+        completed_tiles: 1,
+        total_tiles: 2,
+        estimated_remaining_seconds: 12,
+      },
+    });
+    expect(snapshot.runtime.status_title).toBe('Step 1 of 2 · Reflections');
+    expect(snapshot.runtime.status_detail).toBe('1 of 2 tiles · ETA ≈ 12 s');
+    expect(snapshot.runtime.tiles_completed).toBe(1);
+    expect(snapshot.runtime.tiles_total).toBe(2);
+  });
+
+  it('suppresses plain route confirmations and rewrites architecture names on deviations', () => {
     let snapshot = demoSnapshot();
+    snapshot.settings.selected_model_id = 'localsr_best_x4_v1';
     snapshot = applyWorkerEnvelope(snapshot, { type: 'job_started', data: { job_id: 'job-1' } });
+    snapshot.runtime.status_detail = '1 of 8 tiles';
     snapshot = applyWorkerEnvelope(snapshot, {
       type: 'engine_status',
-      data: { job_id: 'job-1', message: 'SPAN runs on the Neural Engine.' },
+      data: { job_id: 'job-1', message: 'PULSE runs on the Neural Engine.' },
     });
-    expect(snapshot.runtime.status_title).toBe('Processing');
-    expect(snapshot.runtime.status_detail).toBe('SPAN runs on the Neural Engine.');
+    expect(snapshot.runtime.hardware_note).toBe('');
+    expect(snapshot.runtime.status_detail).toBe('1 of 8 tiles');
+
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'engine_status',
+      data: { job_id: 'job-1', message: 'PULSE runs on the GPU (PyTorch).' },
+    });
+    expect(snapshot.runtime.hardware_note).toContain('LocalSR Photo M');
+    expect(snapshot.runtime.hardware_note).not.toContain('PULSE');
+    expect(snapshot.runtime.hardware_note).not.toContain('PyTorch');
+    expect(snapshot.runtime.status_detail).toBe(snapshot.runtime.hardware_note);
+
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'engine_status',
+      data: {
+        job_id: 'job-1',
+        message: 'Part of PULSE runs on the CPU on Intel(R) AI Boost (NPU) (4 of 12 operations).',
+      },
+    });
+    expect(snapshot.runtime.hardware_note).toBe(
+      'Part of LocalSR Photo M runs on the CPU on Intel(R) AI Boost (NPU) (4 of 12 operations).',
+    );
+
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'engine_status',
+      data: {
+        job_id: 'job-1',
+        message: 'HAT does not run on Intel(R) AI Boost (NPU), so it runs on the CPU.',
+      },
+    });
+    expect(snapshot.runtime.hardware_note).toBe(
+      'this model does not run on Intel(R) AI Boost (NPU), so it runs on the CPU.',
+    );
+
+    const beforeStale = snapshot.runtime.hardware_note;
     snapshot = applyWorkerEnvelope(snapshot, {
       type: 'engine_status',
       data: { job_id: 'stale-job', message: 'Preparing HAT for Core ML.' },
     });
-    expect(snapshot.runtime.status_detail).toBe('SPAN runs on the Neural Engine.');
+    expect(snapshot.runtime.status_detail).toBe(beforeStale);
   });
 
   it('keeps the route note after a progress tick replaces the detail line', () => {
@@ -528,6 +677,42 @@ describe('desktop state', () => {
     expect(after.runtime.status_detail).toContain('Too few repetitions');
     expect(after.runtime.status_detail).not.toContain('0.0%');
   });
+
+  it('tracks benchmark v3 recommendations in seconds per input megapixel', () => {
+    let snapshot = demoSnapshot();
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'benchmark_started',
+      data: {
+        job_id: 'benchmark-v3',
+        workload_version: 'localsr-benchmark-v3',
+        measured_frame_count: 16,
+      },
+    });
+    expect(snapshot.runtime.status_detail).toContain('16 phases');
+
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'benchmark_completed',
+      data: {
+        job_id: 'benchmark-v3',
+        result: {
+          workload_version: 'localsr-benchmark-v3',
+          recommended_device: 'cpu',
+          recommended_device_name: 'CPU',
+          recommended_device_seconds_per_input_mp: 9.1,
+          recommended_cpu_threads: 4,
+          stable: true,
+          cv_percent: 1.5,
+          total_elapsed_seconds: 42.0,
+          thermal_state: 'nominal',
+          device_results: [],
+          score: 0.5,
+        },
+      },
+    });
+    expect(snapshot.runtime.status_detail).toBe('Recommended: CPU (9.1 s / input MP)');
+    expect(snapshot.runtime.throughput).toBe(9.1);
+    expect(snapshot.runtime.throughput_unit).toBe('s / input MP');
+  });
 });
 
 it('waits for the first tile measurement before showing a long-duration frame ETA', () => {
@@ -549,14 +734,14 @@ it('waits for the first tile measurement before showing a long-duration frame ET
     type: 'video_tile_progress',
     data: { ...data, completed_tiles: 1, estimated_remaining_seconds: 180000 },
   });
-  expect(snapshot.runtime.status_detail).toContain('Tile 1 / 20 · ETA ≈ 2d 2h');
+  expect(snapshot.runtime.status_detail).toContain('Tile 1 / 20 · ETA ≈ 2 d 2 h');
   expect(snapshot.runtime.progress).toBeCloseTo(0.005);
   snapshot = applyWorkerEnvelope(snapshot, {
     type: 'video_frame_started',
     data: { ...data, frame_index: 1 },
   });
-  expect(snapshot.runtime.status_detail).toContain('ETA ≈ 2d 2h');
-  expect(formatDuration(3599.9)).toBe('1h 0m');
+  expect(snapshot.runtime.status_detail).toContain('ETA ≈ 2 d 2 h');
+  expect(formatDuration(3599.9)).toBe('1 h 0 min');
 });
 
 it('keeps temporal memory evidence separate from progress and rejects other jobs', () => {
@@ -830,6 +1015,47 @@ it('tracks multiple active and queued model downloads independently', () => {
   expect(snapshot.runtime.download_progress).toBe(0);
 });
 
+it('keeps phase and received_bytes when sent on download-progress and zeroes received_bytes on start', () => {
+  let snapshot = demoSnapshot();
+  snapshot = applyWorkerEnvelope(snapshot, {
+    type: 'download-started',
+    data: { model_id: 'm1', total_bytes: 1000 },
+  });
+  expect(snapshot.runtime.downloads?.[0]).toMatchObject({
+    model_id: 'm1',
+    received_bytes: 0,
+  });
+
+  snapshot = applyWorkerEnvelope(snapshot, {
+    type: 'download-progress',
+    data: {
+      model_id: 'm1',
+      downloaded_bytes: 500,
+      total_bytes: 1000,
+      progress: 50,
+      phase: 'verifying',
+      received_bytes: 300,
+    },
+  });
+  expect(snapshot.runtime.downloads?.[0]).toMatchObject({
+    model_id: 'm1',
+    phase: 'verifying',
+    received_bytes: 300,
+  });
+
+  snapshot = applyWorkerEnvelope(snapshot, {
+    type: 'download-progress',
+    data: {
+      model_id: 'm1',
+      downloaded_bytes: 600,
+      total_bytes: 1000,
+      progress: 60,
+    },
+  });
+  expect(snapshot.runtime.downloads?.[0]).not.toHaveProperty('phase');
+  expect(snapshot.runtime.downloads?.[0]).not.toHaveProperty('received_bytes');
+});
+
 it('tracks the audio cleanup phase title, chunk progress and ETA', () => {
   let snapshot = demoSnapshot();
   snapshot.runtime.active_job_id = 'vid-audio';
@@ -872,6 +1098,12 @@ describe('stopping a video', () => {
       data: { job_id: 'v1', frame_index: 4, total_frames: 10 },
     });
     expect(snapshot.runtime.frames_processed).toBe(4);
+    expect(snapshot.runtime.progress).toBeCloseTo(40);
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'video_frame_started',
+      data: { job_id: 'v1', frame_index: 8, total_frames: 10 },
+    });
+    expect(snapshot.runtime.progress).toBeCloseTo(80);
     snapshot = applyWorkerEnvelope(snapshot, {
       type: 'job_started',
       data: { job_id: 'v2', can_keep_partial: true },
@@ -997,6 +1229,51 @@ describe('structural sharing', () => {
     expect(afterFail.media[1].error).toBe('corrupt file');
   });
 
+  it('uses host-provided preview_url on media_info, video_frame_completed and live_preview_frame', () => {
+    const before = twoMedia();
+    const assetThumb = 'asset://localhost/%2Fcache%2Fpreviews%2Fthumb.jpg';
+    const afterInfo = applyWorkerEnvelope(before, {
+      type: 'media_info',
+      data: {
+        media_path: '/second.png',
+        width: 400,
+        height: 300,
+        frame_count: 1,
+        fps: 0,
+        duration_seconds: 0,
+        preview_url: assetThumb,
+      },
+    });
+    expect(afterInfo.media[1].preview_data_url).toBe(assetThumb);
+
+    const started = applyWorkerEnvelope(afterInfo, {
+      type: 'job_started',
+      data: { job_id: 'job-v' },
+    });
+    const frameUrl = 'asset://localhost/%2Fcache%2Fpreviews%2Fframe.jpg';
+    const afterFrame = applyWorkerEnvelope(started, {
+      type: 'video_frame_completed',
+      data: {
+        job_id: 'job-v',
+        frames_processed: 1,
+        total_frames: 10,
+        preview_url: frameUrl,
+      },
+    });
+    expect(afterFrame.runtime.result_preview_data_url).toBe(frameUrl);
+
+    const liveUrl = 'asset://localhost/%2Fcache%2Fpreviews%2Flive.jpg';
+    const afterLive = applyWorkerEnvelope(started, {
+      type: 'live_preview_frame',
+      data: {
+        job_id: 'job-v',
+        preview_kind: 'video',
+        preview_url: liveUrl,
+      },
+    });
+    expect(afterLive.runtime.result_preview_data_url).toBe(liveUrl);
+  });
+
   it('returns the exact same snapshot for unhandled event types', () => {
     const before = twoMedia();
     const after = applyWorkerEnvelope(before, {
@@ -1004,5 +1281,235 @@ describe('structural sharing', () => {
       data: { job_id: 'unknown', extra: 123 },
     });
     expect(after).toBe(before);
+  });
+
+  it('tracks job_steps states, preview URLs, skipped steps, and step names across a multi-step job', () => {
+    let snapshot = demoSnapshot();
+    snapshot.settings = { ...snapshot.settings, task: 'upscale', output_scale: 4 };
+    snapshot.runtime.active_job_id = 'job-steps-1';
+    snapshot.runtime.job_steps = [
+      {
+        kind: 'deblock',
+        fix: 'jpeg',
+        model_id: 'fbcnn_color',
+        state: 'waiting',
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+      {
+        kind: 'restore',
+        fix: 'colour',
+        model_id: 'ddcolor_modelscope',
+        state: 'waiting',
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+      {
+        kind: 'restore',
+        fix: 'noise',
+        model_id: 'denoise_realplksr_1x',
+        state: 'waiting',
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+      {
+        kind: 'upscale',
+        fix: '',
+        model_id: 'span_photo_x4',
+        state: 'waiting',
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+    ];
+
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'stage_started',
+      data: {
+        job_id: 'job-steps-1',
+        stage_index: 0,
+        stage_count: 4,
+        stage_kind: 'deblock',
+        step: 'deblock',
+        fix: 'jpeg',
+        model_id: 'fbcnn_color',
+      },
+    });
+    expect(snapshot.runtime.job_steps?.[0].state).toBe('running');
+    expect(snapshot.runtime.status_title).toBe('Step 1 of 4 · JPEG');
+    expect(snapshot.runtime.status_detail).toBe('Preparing FBCNN Color.');
+
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'stage_result',
+      data: {
+        job_id: 'job-steps-1',
+        stage_index: 0,
+        stage_count: 4,
+        step: 'deblock',
+        fix: 'jpeg',
+        skipped: true,
+        note: 'No JPEG blocks found.',
+        image_path: '',
+      },
+    });
+    expect(snapshot.runtime.job_steps?.[0]).toMatchObject({
+      state: 'skipped',
+      note: 'No JPEG blocks found.',
+      preview_url: '',
+      kept: false,
+    });
+
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'stage_started',
+      data: {
+        job_id: 'job-steps-1',
+        stage_index: 1,
+        stage_count: 4,
+        stage_kind: 'restore',
+        step: 'restore',
+        fix: 'colour',
+        model_id: 'ddcolor_modelscope',
+      },
+    });
+    expect(snapshot.runtime.job_steps?.[0].state).toBe('skipped');
+    expect(snapshot.runtime.job_steps?.[1].state).toBe('running');
+    expect(snapshot.runtime.status_title).toBe('Step 2 of 4 · Colour');
+    expect(snapshot.runtime.status_detail).toBe('Preparing DDColor.');
+
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'progress',
+      data: { job_id: 'job-steps-1', percentage: 31, completed_tiles: 0, total_tiles: 1 },
+    });
+    expect(snapshot.runtime.status_title).toBe('Step 2 of 4 · Colour');
+
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'stage_completed',
+      data: {
+        job_id: 'job-steps-1',
+        stage_index: 1,
+        stage_count: 4,
+        stage_kind: 'restore',
+        step: 'restore',
+        fix: 'colour',
+        model_id: 'ddcolor_modelscope',
+      },
+    });
+    expect(snapshot.runtime.status_detail).toBe('Colour done.');
+    expect(snapshot.runtime.job_steps?.[1].state).toBe('done');
+
+    const stepUrl = 'asset://localhost/%2Fcache%2Fpreviews%2Fstep1.jpg';
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'stage_result',
+      data: {
+        job_id: 'job-steps-1',
+        stage_index: 1,
+        stage_count: 4,
+        step: 'restore',
+        fix: 'colour',
+        skipped: false,
+        note: '',
+        preview_url: stepUrl,
+        image_path: '/work/steps/job-steps-1/1.png',
+      },
+    });
+    expect(snapshot.runtime.job_steps?.[1]).toMatchObject({
+      state: 'done',
+      preview_url: stepUrl,
+      kept: true,
+    });
+
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'job_completed',
+      data: { job_id: 'job-steps-1', output_path: '/out/final.png' },
+    });
+    expect(snapshot.runtime.job_steps).toEqual([]);
+  });
+
+  it('ignores late progress and terminal envelopes for a previous job_id while another job is active', () => {
+    let snapshot = demoSnapshot();
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'job_started',
+      data: { job_id: 'job-2' },
+    });
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'progress',
+      data: {
+        job_id: 'job-2',
+        completed_tiles: 2,
+        total_tiles: 10,
+        percentage: 20,
+        elapsed_seconds: 2,
+        estimated_remaining_seconds: 8,
+      },
+    });
+    const staleEvents: Array<{ type: string; data: Record<string, unknown> }> = [
+      {
+        type: 'progress',
+        data: { job_id: 'job-1', completed_tiles: 10, total_tiles: 10, percentage: 100 },
+      },
+      {
+        type: 'video_tile_progress',
+        data: {
+          job_id: 'job-1',
+          frame_index: 5,
+          completed_tiles: 4,
+          total_tiles: 4,
+          total_frames: 10,
+        },
+      },
+      {
+        type: 'video_frame_started',
+        data: { job_id: 'job-1', frame_index: 5, total_frames: 10 },
+      },
+      {
+        type: 'video_frame_completed',
+        data: { job_id: 'job-1', frames_processed: 6, total_frames: 10 },
+      },
+      {
+        type: 'benchmark_progress',
+        data: { job_id: 'job-1', percentage: 99, completed_frames: 9, total_frames: 10 },
+      },
+      {
+        type: 'benchmark_stage_progress',
+        data: { job_id: 'job-1', stage: 'gpu', percentage: 99 },
+      },
+      {
+        type: 'job_completed',
+        data: { job_id: 'job-1', output_path: '/out/stale.png' },
+      },
+      {
+        type: 'video_job_completed',
+        data: { job_id: 'job-1', output_path: '/out/stale.mp4' },
+      },
+      {
+        type: 'job_cancelled',
+        data: { job_id: 'job-1' },
+      },
+      {
+        type: 'job_failed',
+        data: { job_id: 'job-1', error_message: 'stale error' },
+      },
+      {
+        type: 'benchmark_completed',
+        data: { job_id: 'job-1' },
+      },
+      {
+        type: 'benchmark_cancelled',
+        data: { job_id: 'job-1' },
+      },
+      {
+        type: 'benchmark_failed',
+        data: { job_id: 'job-1', error_message: 'stale bench error' },
+      },
+    ];
+    for (const stale of staleEvents) {
+      const after = applyWorkerEnvelope(snapshot, stale);
+      expect(after.runtime.active_job_id, `after stale ${stale.type}`).toBe('job-2');
+      expect(after.runtime.progress, `progress after stale ${stale.type}`).toBe(20);
+      expect(after.runtime.status_title, `title after stale ${stale.type}`).toBe('Enhancing');
+    }
   });
 });

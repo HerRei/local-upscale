@@ -13,7 +13,8 @@
   const APPEARANCES: { id: Appearance; label: string }[] = [
     { id: 'dark', label: 'Dark' },
     { id: 'light', label: 'Light' },
-    { id: 'system', label: 'Match System' },
+    { id: 'system', label: 'Match system' },
+    { id: 'christmas', label: 'Christmas' },
   ];
 
   let tileButtons: HTMLButtonElement[] = [];
@@ -36,7 +37,7 @@
     const nextIndex =
       ((current < 0 ? 0 : current) + step + APPEARANCES.length) % APPEARANCES.length;
     choose(APPEARANCES[nextIndex].id);
-    tileButtons[nextIndex]?.focus();
+    tileButtons[nextIndex]?.focus({ focusVisible: true } as FocusOptions);
   }
 </script>
 
@@ -82,6 +83,7 @@
       {:else}
         <div
           class="setup-mock"
+          class:setup-mock-christmas={option.id === 'christmas'}
           aria-hidden="true"
           data-theme={option.id}
           data-palette={colourBlind ? 'colour-blind' : 'default'}

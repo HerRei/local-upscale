@@ -59,6 +59,18 @@ export class EtaCountdown {
     const difference = raw - shown;
     const direction = Math.sign(difference);
     const allowed = Math.max(shown * DIFFERENCE_SHARE, DIFFERENCE_SECONDS);
+    // Once the countdown has already hit its floor, its old prediction has expired: adopt
+    // the engine's larger estimate immediately instead of staying stuck at "≈ 5 s".
+    const exhausted = this.base - (now - this.baseAt) <= LEAST_SECONDS;
+    if (exhausted && raw > LEAST_SECONDS + DIFFERENCE_SECONDS) {
+      this.base = raw;
+      this.baseAt = now;
+      this.gap = 0;
+      this.gapAt = now;
+      this.pending = null;
+      this.moved = { at: now, direction: 1 };
+      return;
+    }
     const young = now - this.startedAt < YOUNG_SECONDS;
     const needed =
       !young &&
@@ -71,14 +83,30 @@ export class EtaCountdown {
       this.pending = null;
       return;
     }
+    // If a move in the same direction was just confirmed and is still gliding, a further shift
+    // past the current target only needs the short confirmation and keeps the glide schedule.
+    const target = Math.max(LEAST_SECONDS, this.base - (now - this.baseAt));
+    const targetDiff = raw - target;
+    const continuing =
+      Boolean(this.moved) &&
+      this.moved!.direction === direction &&
+      now - this.moved!.at < GLIDE_SECONDS &&
+      Math.sign(targetDiff) === direction &&
+      Math.abs(targetDiff) > needed;
     if (!this.pending || this.pending.direction !== direction) {
       this.pending = { since: now, direction };
       return;
     }
-    if (now - this.pending.since < (young ? CONFIRM_YOUNG_SECONDS : CONFIRM_SECONDS)) return;
+    const wait = young || continuing ? CONFIRM_YOUNG_SECONDS : CONFIRM_SECONDS;
+    if (now - this.pending.since < wait) return;
     // Counting continues from the new estimate; the distance to what was shown fades out.
-    this.gap = shown - raw;
-    this.gapAt = now;
+    const remainingFade = continuing ? Math.max(0, 1 - (now - this.gapAt) / GLIDE_SECONDS) : 0;
+    if (continuing && remainingFade >= 0.25) {
+      this.gap = (shown - raw) / remainingFade;
+    } else {
+      this.gap = shown - raw;
+      this.gapAt = now;
+    }
     this.base = raw;
     this.baseAt = now;
     this.pending = null;
@@ -102,14 +130,14 @@ export function etaStep(seconds: number): number {
 
 /** A time that is on its step, as text. */
 function stepText(seconds: number): string {
-  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 60) return `${seconds} s`;
   if (seconds < 600)
     return `${Math.floor(seconds / 60)}:${(seconds % 60).toString().padStart(2, '0')}`;
   const minutes = seconds / 60;
   if (minutes < 60) return `${minutes} min`;
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return minutes % 60 ? `${hours}h ${minutes % 60}m` : `${hours}h`;
-  return `${Math.floor(hours / 24)}d ${hours % 24}h`;
+  if (hours < 24) return minutes % 60 ? `${hours} h ${minutes % 60} min` : `${hours} h`;
+  return `${Math.floor(hours / 24)} d ${hours % 24} h`;
 }
 
 /** How far from the shown value a time may drift before the text changes, in steps. */
@@ -157,7 +185,10 @@ export class EtaDisplay {
     if (job !== this.job) {
       this.job = job;
       this.raw = Number.NaN;
+      this.elapsed = 0;
+      this.elapsedAt = now;
       this.countdown.clear();
+      this.labels.clear();
     }
     if (!job) return;
     if (raw !== this.raw) {
@@ -188,7 +219,7 @@ export class EtaDisplay {
 /** A progress line with the engine's raw "· ETA …" at its end replaced by the shown time. */
 export function withEta(detail: string, shown: string | null): string {
   return detail.replace(
-    / · ETA(?: ≈)? (?:\d+d \d+h|\d+h \d+m|\d+:\d{2}|\d+s)$/,
+    / · ETA(?: ≈)? (?:\d+\s*d \d+\s*h|\d+\s*h \d+\s*(?:min|m)|\d+:\d{2}|\d+\s*s)$/,
     shown ? ` · ETA ≈ ${shown}` : '',
   );
 }

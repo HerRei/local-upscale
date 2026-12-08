@@ -61,7 +61,11 @@ test.describe('dialog keyboard behaviour', () => {
   test('an error dialog takes the focus, keeps Tab inside, closes on Escape and hands the focus back', async ({
     page,
   }) => {
-    await openApp(page, { ...withOutputs, worker: 'ready' });
+    await openApp(page, {
+      ...withOutputs,
+      worker: 'ready',
+      installed: [...(withOutputs.installed ?? []), 'realesrgan_x4plus_anime_6b'],
+    });
     await refuse(page, 'start_jobs', 'No GPU.');
     // Two photos: the primary starts them all.
     const start = page.getByRole('button', { name: 'Upscale all 2' });
@@ -99,10 +103,14 @@ test.describe('dialog keyboard behaviour', () => {
     await page.keyboard.press('Escape');
     await expect(library).toHaveCount(0);
     await showPane(page, 'enhance');
-    const change = page.getByRole('button', { name: /^Change/ }).first();
+    // The upscaler row now opens the library directly.
+    const change = page
+      .getByRole('region', { name: 'Upscale' })
+      .getByRole('button', { name: 'Choose others…' });
     await change.focus();
     await page.keyboard.press('Enter');
     await expect(library).toBeVisible();
+    expect(await insideDialog(page)).toBe(true);
     await page.keyboard.press('Escape');
     await expect(library).toHaveCount(0);
     await expect(change).toBeFocused();

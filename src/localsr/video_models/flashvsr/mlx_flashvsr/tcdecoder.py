@@ -142,6 +142,17 @@ class PixelShuffle3d(nn.Module):
         return x.reshape(b, f, c * self.ff * self.hh * self.ww, h, w)
 
 
+def _eval_memblock(block: MemBlock, xt: mx.array, past: mx.array) -> mx.array:
+    """Evaluate a MemBlock one conv at a time so float32 conv workspaces do not stack."""
+    h = mx.concatenate([xt, past], axis=-1)
+    layers = block.conv.layers if isinstance(block.conv, nn.Sequential) else [block.conv]
+    for sub in layers:
+        h = sub(h)
+        if isinstance(sub, _Conv2d):
+            mx.eval(h)
+    return block.act(h + block.skip(xt))
+
+
 def apply_model_with_memblocks(
     model: Union[nn.Sequential, Sequence[nn.Module]],
     x: mx.array,
@@ -186,13 +197,15 @@ def apply_model_with_memblocks(
         if i == len(layers):
             mx.eval(xt, *[m for m in mem if isinstance(m, mx.array)])
             out.append(xt)
+            mx.clear_cache()
             continue
 
         b = layers[i]
         if isinstance(b, MemBlock):
             past = mx.zeros_like(xt) if mem[i] is None else mem[i]
-            xt_new = b(xt, past)
+            xt_new = _eval_memblock(b, xt, past)
             mem[i] = xt
+            mx.eval(xt_new, mem[i])
             work_queue.insert(0, TWorkItem(xt_new, i + 1))
         elif isinstance(b, TPool):
             if mem[i] is None:
@@ -205,16 +218,19 @@ def apply_model_with_memblocks(
                     n * b.stride, xt.shape[1], xt.shape[2], xt.shape[3]
                 )
                 xt_pooled = b(xt_in)
+                mx.eval(xt_pooled)
                 mem[i] = []
                 work_queue.insert(0, TWorkItem(xt_pooled, i + 1))
             else:
                 mx.eval(*mem[i])
         elif isinstance(b, TGrow):
             xt_grown = b(xt).reshape(n, b.stride, xt.shape[1], xt.shape[2], xt.shape[3])
+            mx.eval(xt_grown)
             for s in range(b.stride - 1, -1, -1):
                 work_queue.insert(0, TWorkItem(xt_grown[:, s, :, :, :], i + 1))
         else:
             xt_next = b(xt)
+            mx.eval(xt_next)
             work_queue.insert(0, TWorkItem(xt_next, i + 1))
 
     out_ntchw = mx.stack(out, axis=1).transpose(0, 1, 4, 2, 3)

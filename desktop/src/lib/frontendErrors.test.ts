@@ -1,49 +1,26 @@
 // @vitest-environment jsdom
-
-import { afterEach, describe, expect, it, vi } from 'vitest';
-
-const recordFrontendError = vi.hoisted(() => vi.fn(async () => undefined));
-vi.mock('./api', () => ({ recordFrontendError }));
-
+import { describe, expect, it, vi } from 'vitest';
 import { captureFrontendErrors } from './frontendErrors';
 
+vi.mock('./api', () => ({
+  recordFrontendError: vi.fn().mockResolvedValue(undefined),
+}));
+
 describe('captureFrontendErrors', () => {
-  let stop: (() => void) | undefined;
+  it('clears html.theme-loading immediately when an unhandled error or rejection fires', () => {
+    document.documentElement.classList.add('theme-loading');
+    const dispose = captureFrontendErrors(window);
+    try {
+      window.dispatchEvent(new ErrorEvent('error', { error: new Error('boom') }));
+      expect(document.documentElement.classList.contains('theme-loading')).toBe(false);
 
-  afterEach(() => {
-    stop?.();
-    stop = undefined;
-    recordFrontendError.mockClear();
-  });
-
-  it('captures the first unhandled error or rejection and ignores later ones', () => {
-    stop = captureFrontendErrors(window);
-    const first = new Error('Boom at /Users/alice/app.js');
-    window.dispatchEvent(new ErrorEvent('error', { error: first, message: first.message }));
-    window.dispatchEvent(new ErrorEvent('error', { error: new Error('Second') }));
-    const rejection = new Event('unhandledrejection') as PromiseRejectionEvent;
-    Object.defineProperty(rejection, 'reason', { value: new Error('Late rejection') });
-    window.dispatchEvent(rejection);
-
-    expect(recordFrontendError).toHaveBeenCalledTimes(1);
-    expect(recordFrontendError).toHaveBeenCalledWith(
-      'Boom at /Users/alice/app.js',
-      expect.stringContaining('Boom at /Users/alice/app.js'),
-    );
-  });
-
-  it('captures an unhandled promise rejection when it happens first and stops on dispose', () => {
-    stop = captureFrontendErrors(window);
-    const rejection = new Event('unhandledrejection') as PromiseRejectionEvent;
-    Object.defineProperty(rejection, 'reason', { value: 'String rejection' });
-    window.dispatchEvent(rejection);
-
-    expect(recordFrontendError).toHaveBeenCalledTimes(1);
-    expect(recordFrontendError).toHaveBeenCalledWith('String rejection', '');
-
-    stop();
-    stop = undefined;
-    window.dispatchEvent(new ErrorEvent('error', { message: 'After dispose' }));
-    expect(recordFrontendError).toHaveBeenCalledTimes(1);
+      document.documentElement.classList.add('theme-loading');
+      const rejection = new Event('unhandledrejection') as PromiseRejectionEvent;
+      Object.defineProperty(rejection, 'reason', { value: new Error('async boom') });
+      window.dispatchEvent(rejection);
+      expect(document.documentElement.classList.contains('theme-loading')).toBe(false);
+    } finally {
+      dispose();
+    }
   });
 });

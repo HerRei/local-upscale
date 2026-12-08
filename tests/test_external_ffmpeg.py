@@ -15,13 +15,18 @@ import pytest
 from test_hdr import make_hdr
 from test_video_timing import make_vfr, run_standard, timestamps
 
-from localsr.core import media_codecs
+from localsr.core import external_ffmpeg, media_codecs
 from localsr.core.external_ffmpeg import (
+    ExternalFFmpeg,
     ExternalFFmpegError,
     SourcePlan,
     decodable_source,
+    external_has_audio,
+    external_timing,
+    first_frame_source,
     load_external_ffmpeg,
     plan_source,
+    transcode_output,
 )
 from localsr.core.video_io import (
     VideoStageError,
@@ -326,3 +331,198 @@ def test_audio_that_cannot_be_copied_becomes_opus(tmp_path):
     assert any("converted to Opus" in message for message in messages)
     with av.open(str(output)) as result:
         assert result.streams.audio[0].codec_context.name == "opus"
+
+
+@pytest.mark.parametrize("name", ["concat:a.mkv|b.mkv", "http:clip.mkv", "clip|copy.mkv"])
+def test_every_local_path_reaches_the_user_ffmpeg_through_its_file_protocol(
+    tmp_path, monkeypatch, name
+):
+    commands: list[list[str]] = []
+
+    class Finished:
+        stderr = ""
+
+    def run(command, **_options):
+        commands.append(command)
+        return Finished()
+
+    monkeypatch.setattr(external_ffmpeg, "_run", lambda _ffmpeg, arguments, **_: run(arguments))
+    monkeypatch.setattr(external_ffmpeg.subprocess, "run", run)
+    monkeypatch.setattr(external_ffmpeg, "plan_source", lambda *_, **__: SourcePlan(False, True))
+    ffmpeg = ExternalFFmpeg("ffmpeg", "7.0", frozenset({"libx264"}))
+
+    with decodable_source(name, ffmpeg=ffmpeg, temporary_directory=str(tmp_path)):
+        pass
+    with first_frame_source(name, ffmpeg=ffmpeg, temporary_directory=str(tmp_path)):
+        pass
+    external_timing(ffmpeg, name)
+    external_has_audio(ffmpeg, name)
+    transcode_output(
+        ffmpeg,
+        tmp_path / name,
+        tmp_path / f"out {name}",
+        video_codec="h264",
+        container="mp4",
+        crf=20,
+    )
+
+    assert len(commands) == 5
+    for command in commands:
+        source = command[command.index("-i") + 1]
+        assert source.startswith("file:") and source.endswith(name), command
+    for written in (commands[0], commands[1], commands[4]):
+        assert written[-1].startswith("file:"), written
+    assert commands[4][-1] == "file:" + str(tmp_path / f"out {name}")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows file names cannot hold ':' or '|'")
+def test_a_source_named_like_a_concat_list_is_converted_as_that_file(
+    tmp_path, monkeypatch, user_ffmpeg
+):
+    monkeypatch.chdir(tmp_path)
+    name = "concat:first.mp4|second.mp4"
+    make_h264_aac(tmp_path / name, user_ffmpeg)
+    with decodable_source(name, ffmpeg=user_ffmpeg, temporary_directory=str(tmp_path)) as (
+        frames,
+        _audio,
+    ):
+        with av.open(frames) as converted:
+            assert converted.streams.video[0].codec_context.name == "ffv1"
+
+
+@pytest.mark.parametrize("codec", ["h264", "hevc"])
+def test_h264_and_hevc_refuse_odd_dimensions_before_loading_models(tmp_path, codec):
+    from types import SimpleNamespace
+
+    from localsr.core.media_bridge import validate_export
+    from localsr.core.video_pipeline import VideoJobConfig, run_video_job
+
+    ext_ff = ExternalFFmpeg("ffmpeg", "7.0", frozenset({"libx264", "libx265"}))
+    # Even dimensions pass validate_export; odd dimensions fail upfront.
+    validate_export(ext_ff, codec, "mp4", size=(128, 72))
+    with pytest.raises(ValueError, match="even width and height"):
+        validate_export(ext_ff, codec, "mp4", size=(127, 71))
+
+    # Full run_video_job must refuse BEFORE loading any model.
+    src = tmp_path / "odd.mkv"
+    with av.open(str(src), mode="w", format="matroska") as container:
+        stream = container.add_stream("ffv1", rate=12)
+        stream.width, stream.height, stream.pix_fmt = 127, 71, "yuv420p"
+        for i in range(2):
+            f = av.VideoFrame.from_ndarray(
+                np.full((71, 127, 3), 100 + i * 20, dtype=np.uint8), format="rgb24"
+            )
+            for pkt in stream.encode(f):
+                container.mux(pkt)
+        for pkt in stream.encode(None):
+            container.mux(pkt)
+
+    loaded = []
+
+    class _SpyEngine:
+        def load_model(self, *args, **kwargs):
+            loaded.append(args)
+
+    info = SimpleNamespace(architecture="Dummy", scale=1, in_channels=3, out_channels=3)
+    cfg = VideoJobConfig(
+        video_path=str(src),
+        model_path="dummy.pth",
+        output_video_path=str(tmp_path / f"out_{codec}.mp4"),
+        model_info=info,
+        device_str="cpu",
+        precision_str="fp32",
+        tile_size=64,
+        halo=4,
+        safe_memory=False,
+        container="mp4",
+        video_codec=codec,
+        output_scale=1,
+        external_ffmpeg=ext_ff,
+    )
+    with pytest.raises(ValueError, match="even width and height"):
+        run_video_job(cfg, _SpyEngine(), threading.Event())
+    assert loaded == []
+
+    # Direct encode_video must refuse BEFORE consuming frames or encoding an FFV1 master.
+    def _must_not_run():
+        raise AssertionError("frames must not be consumed for invalid odd H.264/HEVC size")
+        yield
+
+    with pytest.raises(ValueError, match="even width and height"):
+        encode_video(
+            _must_not_run(),
+            str(tmp_path / f"direct_{codec}.mp4"),
+            fps=12.0,
+            container_format="mp4",
+            video_codec=codec,
+            width=127,
+            height=71,
+            external_ffmpeg=ext_ff,
+        )
+
+
+def test_transcode_output_falls_back_to_fallback_audio_without_subtitles(
+    tmp_path, monkeypatch, user_ffmpeg
+):
+    """When both preferred audio and subtitle muxing fail, try fallback audio with -sn."""
+    import subprocess
+
+    srt = tmp_path / "subs.srt"
+    srt.write_text("1\n00:00:00,000 --> 00:00:00,400\nHello\n", encoding="utf-8")
+    source = tmp_path / "master.mkv"
+    subprocess.run(
+        [
+            user_ffmpeg.path,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=64x64:rate=12:duration=0.4",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=0.4",
+            "-i",
+            str(srt),
+            "-c:v",
+            "ffv1",
+            "-c:a",
+            "flac",
+            "-c:s",
+            "subrip",
+            str(source),
+        ],
+        check=True,
+    )
+
+    attempts: list[list[str]] = []
+
+    def fail_preferred_audio_and_subtitles(_ffmpeg, arguments, **_options):
+        attempts.append(list(arguments))
+        uses_preferred_aac = "-c:a" in arguments and arguments[arguments.index("-c:a") + 1] == "aac"
+        uses_subtitles = "-sn" not in arguments
+        if uses_preferred_aac or uses_subtitles:
+            raise ExternalFFmpegError("simulated preferred audio + subtitle failure")
+
+    monkeypatch.setattr(external_ffmpeg, "_run", fail_preferred_audio_and_subtitles)
+    notes: list[str] = []
+    warnings: list[str] = []
+    transcode_output(
+        ExternalFFmpeg("ffmpeg", "7.0", frozenset({"libx264"})),
+        source,
+        tmp_path / "out.mp4",
+        video_codec="h264",
+        container="mp4",
+        crf=20,
+        note_callback=notes.append,
+        warning_callback=warnings.append,
+    )
+
+    assert len(attempts) == 4
+    assert "-sn" in attempts[3]
+    assert attempts[3][attempts[3].index("-c:a") + 1] == "copy"
+    assert notes and "subtitle" in notes[0].lower()
+    assert warnings == notes

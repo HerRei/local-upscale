@@ -15,6 +15,7 @@ from localsr.core.model_catalog import (
     FACE_DETECTOR_MODEL,
     INTERPOLATION_MODEL_CATALOG,
     MODEL_CATALOG,
+    TEXT_DETECTOR_MODEL,
     VIDEO_CATALOG_BY_ID,
     VIDEO_MODEL_CATALOG,
     CatalogModel,
@@ -59,20 +60,21 @@ def _synthetic_test_model(
 def test_catalog_has_all_curated_models():
     expected_ids = [
         "hat_s_x4",
-        "hat_s_x4_face",
         "hat_l_x4_imagenet",
-        "hat_l_x4_face",
         "denoise_realplksr_1x",
         "nafnet_sidd_width64",
         "esrgan_hfa2k_x4",
         "realplksr_hfa2k_anime_x4",
         "localsr_quick_x4_v1",
         "localsr_best_x4_v1",
+        "localsr_anime_x4_v1",
+        "localsr_illustration_x4_v1",
         "span_photo_x4",
         "realplksr_nomoswebphoto_x4",
         "realesrgan_x2plus",
         "fbcnn_color",
         "nafnet_gopro_deblur",
+        "nafnet_reds_deblur",
         "realesrgan_x4plus",
         "realesrgan_x4plus_anime_6b",
         "swinir_m_real_x4_gan",
@@ -80,14 +82,19 @@ def test_catalog_has_all_curated_models():
         "bhi_dat2_real_x4",
         "realwebphoto_v4_dat2_x4",
         "ddcolor_modelscope",
+        "birefnet_general",
+        "migan",
+        "cidnet_lowlight",
+        "localsr_faces_x1",
+        "localsr_diagnosis_v2",
     ]
     catalog_ids = [model.model_id for model in MODEL_CATALOG]
     assert catalog_ids == expected_ids
-    assert len(MODEL_CATALOG) == 22
+    assert len(MODEL_CATALOG) == 28
 
     # Verify uniqueness of IDs and filenames
-    assert len({model.model_id for model in MODEL_CATALOG}) == 22
-    assert len({model.filename for model in MODEL_CATALOG}) == 22
+    assert len({model.model_id for model in MODEL_CATALOG}) == 28
+    assert len({model.filename for model in MODEL_CATALOG}) == 28
 
 
 def test_recent_same_size_rewrite_cannot_reuse_a_checksum_verdict(tmp_path, monkeypatch):
@@ -120,14 +127,39 @@ def test_recent_same_size_rewrite_cannot_reuse_a_checksum_verdict(tmp_path, monk
 
 def test_face_detector_is_pinned_but_not_exposed_as_a_restoration_model():
     assert FACE_DETECTOR_MODEL not in MODEL_CATALOG
-    assert FACE_DETECTOR_MODEL.filename == "face_detection_yunet_2023mar.onnx"
-    assert FACE_DETECTOR_MODEL.size_bytes == 232_589
+    assert FACE_DETECTOR_MODEL.filename == "face_landmarker.task"
+    assert FACE_DETECTOR_MODEL.size_bytes == 3_758_596
     assert (
         FACE_DETECTOR_MODEL.sha256
-        == "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
+        == "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff"
     )
-    assert FACE_DETECTOR_MODEL.download_url.startswith("https://github.com/opencv/opencv_zoo/")
-    assert FACE_DETECTOR_MODEL.license_name == "MIT"
+    # The path carries Google's bundle version, which is not rewritten in place.
+    assert re.match(
+        r"https://storage\.googleapis\.com/mediapipe-models/face_landmarker/face_landmarker/"
+        r"float16/1/face_landmarker\.task$",
+        FACE_DETECTOR_MODEL.download_url,
+    )
+    # Trained by Google on consented smartphone images (the model cards), not on a face
+    # dataset with research-only terms: YuNet, trained on WIDER FACE, is not shipped.
+    assert FACE_DETECTOR_MODEL.license_name == "Apache-2.0"
+    assert "yunet" not in FACE_DETECTOR_MODEL.model_id
+
+
+def test_text_detector_is_pinned_but_not_exposed_as_a_model_to_pick():
+    assert TEXT_DETECTOR_MODEL not in MODEL_CATALOG
+    assert TEXT_DETECTOR_MODEL.filename == "ch_PP-OCRv4_det_infer.onnx"
+    assert TEXT_DETECTOR_MODEL.size_bytes == 4_745_517
+    assert (
+        TEXT_DETECTOR_MODEL.sha256
+        == "d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9"
+    )
+    # A commit of the Hugging Face repository, not a branch: the file at that URL cannot change.
+    assert re.match(
+        r"https://huggingface\.co/SWHL/RapidOCR/resolve/[0-9a-f]{40}/PP-OCRv4/",
+        TEXT_DETECTOR_MODEL.download_url,
+    )
+    assert TEXT_DETECTOR_MODEL.license_name == "Apache-2.0"
+    assert TEXT_DETECTOR_MODEL.license_url.startswith("https://")
 
 
 def test_catalog_attributes_and_integrity():
@@ -135,7 +167,10 @@ def test_catalog_attributes_and_integrity():
     for model in MODEL_CATALOG:
         assert isinstance(model.model_id, str) and len(model.model_id) > 0
         assert isinstance(model.name, str) and len(model.name) > 0
-        assert isinstance(model.filename, str) and model.filename.endswith((".pth", ".safetensors"))
+        # Checkpoints load through Spandrel; Dust & scratches and Photo Check are ONNX graphs.
+        assert isinstance(model.filename, str) and model.filename.endswith(
+            (".onnx",) if model.stage_kind in {"inpaint", "diagnosis"} else (".pth", ".safetensors")
+        )
         assert isinstance(model.description, str) and len(model.description) > 0
         assert model.size_bytes > 0
         assert model.size_megabytes == model.size_bytes / 1_000_000
@@ -149,9 +184,9 @@ def test_catalog_attributes_and_integrity():
             "CC-BY-4.0",
             "CC BY 4.0",
             "CC BY-NC-SA 4.0",
-            "Checkpoint rights unverified",
             "BSD-3-Clause",
             "MIT",
+            "PolyForm-Shield-1.0.0",
         }
         assert len(model.author) > 0
         assert 0.0 < model.memory_factor <= 2.0
@@ -160,12 +195,10 @@ def test_catalog_attributes_and_integrity():
         assert model.vram_estimate_mb >= 0
         assert model.commercial_use_status in {"allowed", "not-allowed", "unclear"}
 
-    for model_id in ("hat_s_x4_face", "hat_l_x4_face"):
-        face_model = CATALOG_BY_ID.get(model_id)
-        assert face_model is not None
-        assert face_model.commercial_use_status == "unclear"
-        assert face_model.license_name == "Checkpoint rights unverified"
-        assert "user-supplied" in face_model.description
+    # No checkpoint with unclear rights is offered.
+    assert {model.commercial_use_status for model in MODEL_CATALOG} <= {"allowed", "not-allowed"}
+    assert "hat_s_x4_face" not in CATALOG_BY_ID
+    assert "hat_l_x4_face" not in CATALOG_BY_ID
 
     for model_id in ("realplksr_hfa2k_anime_x4", "realplksr_nomoswebphoto_x4"):
         model = CATALOG_BY_ID.get(model_id)
@@ -214,7 +247,7 @@ def test_spandrel_compatible_models_metadata():
     assert anime.speed_factor == 0.85
     assert anime.memory_factor == 0.88
     assert anime.quality_tier == QualityTier.HIGH
-    assert anime.role == "Anime and illustration · high quality"
+    assert anime.role == "Anime frames; can soften fine lines"
     assert "soften fine lines and screentones" in anime.description
     assert "darken white paper" in anime.description
     assert "reduce colour saturation" in anime.description
@@ -260,6 +293,20 @@ def test_spandrel_compatible_models_metadata():
     assert nafnet_deblur.quality_tier == QualityTier.HIGH
     assert "Single-image camera motion deblurring model" in nafnet_deblur.description
 
+    # 4b. NAFNet REDS Deblur: the same weights Qualcomm hosts for its AI Hub model (the file is
+    # byte-identical to the Hugging Face copy), MIT through the NAFNet repository.
+    reds = CATALOG_BY_ID["nafnet_reds_deblur"]
+    assert reds.name == "NAFNet REDS Deblur"
+    assert (reds.architecture, reds.scale, reds.fixes) == ("NAFNet", 1, nafnet_deblur.fixes)
+    assert reds.purposes == nafnet_deblur.purposes
+    assert reds.filename == "NAFNet-REDS-width64.pth" and reds.license_name == "MIT"
+    assert reds.sha256 == "175fe8b3cdf3abedfbc87769779c3d9f491e05bb2e73ea9d627883f90a4b2df3"
+    assert reds.size_bytes == 271_756_689
+    assert reds.download_url.startswith("https://qaihub-public-assets.s3.us-west-2.amazonaws.com/")
+    assert reds.source_url == "https://github.com/megvii-research/NAFNet"
+    assert reds.quality_tier > nafnet_deblur.quality_tier
+    assert reds.speed_factor >= nafnet_deblur.speed_factor
+
     # 5. LocalSR Quick and Best (PULSE)
     localsr_quick = CATALOG_BY_ID.get("localsr_quick_x4_v1")
     assert localsr_quick is not None
@@ -295,6 +342,33 @@ def test_spandrel_compatible_models_metadata():
     assert localsr_best.author == "Hermes Reisner"
     assert localsr_best.source_url == "https://github.com/HerRei/localsr-models"
 
+    # 6. LocalSR Anime S and Illustration S (PULSE v2)
+    localsr_anime = CATALOG_BY_ID.get("localsr_anime_x4_v1")
+    assert localsr_anime is not None
+    assert localsr_anime.name == "LocalSR Anime S"
+    assert localsr_anime.architecture == "PULSE"
+    assert localsr_anime.scale == 4
+    assert localsr_anime.purposes == (ModelPurpose.ANIME,)
+    assert localsr_anime.size_bytes == 2_480_144
+    assert (
+        localsr_anime.sha256 == "ed1e2362b26ac17daa45fcf38b4dbe6681140692eace712e0a0e32debc62212a"
+    )
+    assert localsr_anime.license_name == "CC BY 4.0"
+    assert localsr_anime.commercial_use_status == "allowed"
+
+    localsr_illus = CATALOG_BY_ID.get("localsr_illustration_x4_v1")
+    assert localsr_illus is not None
+    assert localsr_illus.name == "LocalSR Illustration S"
+    assert localsr_illus.architecture == "PULSE"
+    assert localsr_illus.scale == 4
+    assert localsr_illus.purposes == (ModelPurpose.ILLUSTRATION,)
+    assert localsr_illus.size_bytes == 2_480_120
+    assert (
+        localsr_illus.sha256 == "841e1355950dee94b32d2bd1eb1d43e424f95f14ab4ce368987a6114b2d3630a"
+    )
+    assert localsr_illus.license_name == "CC BY 4.0"
+    assert localsr_illus.commercial_use_status == "allowed"
+
 
 def test_video_model_catalog_tiers():
     seed_fp16 = VIDEO_CATALOG_BY_ID["seedvr2_3b"]
@@ -302,6 +376,10 @@ def test_video_model_catalog_tiers():
     flash = VIDEO_CATALOG_BY_ID["flashvsr_v11"]
     assert (seed_fp16.quality_tier, seed_fp16.speed_tier) == (4, 0)
     assert (seed_fp8.quality_tier, seed_fp8.speed_tier) == (4, 0)
+    seed_q4 = VIDEO_CATALOG_BY_ID["seedvr2_3b_q4"]
+    assert (seed_q4.quality_tier, seed_q4.speed_tier) == (4, 0)
+    for model_id in ("seedvr2_7b_q4", "seedvr2_7b_sharp_q4"):
+        assert VIDEO_CATALOG_BY_ID[model_id].speed_tier == 0
     assert (flash.quality_tier, flash.speed_tier) == (3, 1)
 
     slowest_image_speed = min(model.speed_tier for model in MODEL_CATALOG)
@@ -705,10 +783,18 @@ def test_default_model_directory(monkeypatch, tmp_path):
 
 
 def test_specialist_models_stay_out_of_the_presets():
-    assert {model.model_id for model in MODEL_CATALOG if not model.preset_eligible} == {
+    expected = {
         "bhi_dat2_real_x4",
         "realwebphoto_v4_dat2_x4",
+        "birefnet_general",
+        "migan",
+        "cidnet_lowlight",
+        "localsr_faces_x1",
+        "localsr_diagnosis_v2",
+        "localsr_anime_x4_v1",
+        "localsr_illustration_x4_v1",
     }
+    assert {model.model_id for model in MODEL_CATALOG if not model.preset_eligible} == expected
 
 
 @pytest.mark.parametrize("corrupt", [False, True])
@@ -728,3 +814,256 @@ def test_complete_partial_is_verified_before_request(tmp_path, corrupt):
 
     assert download_model(model, destination, opener=opener).read_bytes() == content
     assert len(requests) == int(corrupt)
+
+
+def test_no_catalog_text_promises_apple_hardware_unconditionally():
+    import json
+    import re
+
+    from localsr.core.model_catalog import (
+        AUDIO_MODEL_CATALOG,
+        INTERPOLATION_MODEL_CATALOG,
+        MODEL_CATALOG,
+        PENDING_DIAGNOSIS_MODEL,
+        PHOTO_MODEL_CATALOG,
+        STEP_DOWNLOADS,
+        VIDEO_MODEL_CATALOG,
+    )
+
+    apple_re = re.compile(
+        r"\b(?:Apple|Neural Engine|Core\s*ML|Metal|Mac|macOS|M[1-4]|MLX)\b",
+        re.IGNORECASE,
+    )
+    qualified_re = re.compile(
+        r"\b(?:CUDA|ROCm|NVIDIA|AMD|CPU|Vulkan|DirectML|OpenVINO|"
+        r"graphics\s+(?:card|memory)|on\s+a\s+Mac|Measured\s+on)\b",
+        re.IGNORECASE,
+    )
+
+    root = Path(__file__).resolve().parents[1]
+    edit_entries = json.loads(
+        (root / "src" / "localsr" / "core" / "edit_catalog.json").read_text(encoding="utf-8")
+    )
+    desktop_manifest = json.loads(
+        (root / "desktop" / "src-tauri" / "resources" / "model-catalog.json").read_text(
+            encoding="utf-8"
+        )
+    )
+
+    items: list[tuple[str, str, str]] = []
+    for entry in (
+        *MODEL_CATALOG,
+        *STEP_DOWNLOADS.values(),
+        PENDING_DIAGNOSIS_MODEL,
+        *VIDEO_MODEL_CATALOG,
+        *INTERPOLATION_MODEL_CATALOG,
+        *AUDIO_MODEL_CATALOG,
+        *PHOTO_MODEL_CATALOG,
+    ):
+        for field in ("name", "role", "summary", "description", "variant"):
+            value = getattr(entry, field, "")
+            if isinstance(value, str) and value:
+                items.append((f"python:{entry.model_id}", field, value))
+
+    for source_name, group in (
+        ("edit_catalog.json", edit_entries),
+        *(
+            (f"model-catalog.json:{section}", desktop_manifest.get(section, ()))
+            for section in (
+                "models",
+                "step_downloads",
+                "video_models",
+                "interpolation_models",
+                "audio_models",
+                "photo_models",
+            )
+        ),
+    ):
+        for entry in group:
+            model_id = entry.get("model_id", "<unknown>")
+            for field in ("name", "role", "summary", "description", "variant"):
+                value = entry.get(field, "")
+                if isinstance(value, str) and value:
+                    items.append((f"{source_name}:{model_id}", field, value))
+
+    unconditional: list[str] = []
+    for where, field, text in items:
+        for sentence in re.split(r"(?<=[.!?])\s+", text.strip()):
+            if apple_re.search(sentence) and not qualified_re.search(sentence):
+                unconditional.append(f"{where}.{field}: {sentence}")
+
+    assert not unconditional, "\n".join(unconditional)
+
+
+def test_download_model_refuses_unset_revision_placeholder_without_network(tmp_path: Path):
+    from localsr.core.model_catalog import HELD_VINTAGE_MODELS
+
+    film = HELD_VINTAGE_MODELS[0]
+    requests = []
+
+    def spy_opener(request, timeout: float):
+        requests.append(request.full_url)
+        raise AssertionError("unpublished placeholder URL must not open a network connection")
+
+    with pytest.raises(ModelDownloadError, match="not available for download yet"):
+        download_model(film, tmp_path / film.filename, opener=spy_opener, max_attempts=2)
+
+    assert not requests
+    assert not (tmp_path / film.filename).exists()
+    assert not (tmp_path / f"{film.filename}.part").exists()
+
+
+def test_open_download_refuses_https_to_http_redirect():
+    import urllib.request
+
+    from localsr.core.model_catalog import _HttpsOnlyRedirectHandler
+
+    handler = _HttpsOnlyRedirectHandler()
+    req = urllib.request.Request("https://example.test/models/a.safetensors")
+    with pytest.raises(ModelDownloadError, match="left HTTPS"):
+        handler.redirect_request(
+            req, None, 302, "Found", {}, "http://cdn.example.test/models/a.safetensors"
+        )
+    redirected = handler.redirect_request(
+        req, None, 302, "Found", {}, "https://cdn.example.test/models/a.safetensors"
+    )
+    assert redirected is not None
+    assert redirected.full_url == "https://cdn.example.test/models/a.safetensors"
+
+
+def test_download_model_rejects_invalid_206_content_range_and_removes_partial(tmp_path: Path):
+    content = bytes(range(256))
+    model = _synthetic_test_model(content=content)
+    destination = tmp_path / model.filename
+    partial = tmp_path / f"{model.filename}.part"
+    partial.write_bytes(content[:64])
+
+    class BadRange206(io.BytesIO):
+        status = 206
+        headers = {"Content-Range": "bytes 0-191/256"}
+
+    with pytest.raises(ModelDownloadError, match="invalid resume range"):
+        download_model(
+            model,
+            destination,
+            opener=lambda _req, timeout: BadRange206(content[:192]),
+            max_attempts=2,
+            retry_wait_seconds=0.01,
+        )
+
+    assert not destination.exists()
+    assert not partial.exists()
+
+
+def test_download_model_does_not_retry_http_404_or_disk_full_or_read_only_folder(tmp_path: Path):
+    import errno
+    import os
+    import sys
+    import urllib.error
+
+    model = _synthetic_test_model(content=b"x" * 128)
+
+    # 1. HTTP 404 is permanent: fail on first attempt without sleeping/retrying.
+    calls_404 = 0
+
+    def opener_404(req, timeout: float):
+        nonlocal calls_404
+        calls_404 += 1
+        raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+
+    with pytest.raises(ModelDownloadError, match="HTTP 404"):
+        download_model(
+            model,
+            tmp_path / "m404" / model.filename,
+            opener=opener_404,
+            max_attempts=4,
+            retry_wait_seconds=0.05,
+        )
+    assert calls_404 == 1
+
+    # 2. Mid-stream ENOSPC is immediate: fail on first attempt with plain disk-space message.
+    calls_enospc = 0
+
+    class EnospcStream:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read1(self, _n=-1):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    def opener_enospc(_req, timeout: float):
+        nonlocal calls_enospc
+        calls_enospc += 1
+        return EnospcStream()
+
+    with pytest.raises(ModelDownloadError, match="Not enough disk space"):
+        download_model(
+            model,
+            tmp_path / "enospc" / model.filename,
+            opener=opener_enospc,
+            max_attempts=4,
+            retry_wait_seconds=0.05,
+        )
+    assert calls_enospc == 1
+
+    # 3. Read-only folder raises ModelDownloadError immediately without retrying.
+    if sys.platform != "win32" and os.geteuid() != 0:
+        ro = tmp_path / "readonly"
+        ro.mkdir()
+        os.chmod(ro, 0o555)
+        calls_ro = 0
+
+        def opener_ro(_req, timeout: float):
+            nonlocal calls_ro
+            calls_ro += 1
+            return io.BytesIO(b"x" * 128)
+
+        try:
+            with pytest.raises(ModelDownloadError, match="model folder"):
+                download_model(
+                    model,
+                    ro / "sub" / model.filename,
+                    opener=opener_ro,
+                    max_attempts=4,
+                    retry_wait_seconds=0.05,
+                )
+            assert calls_ro == 0
+            with pytest.raises(ModelDownloadError, match="model folder"):
+                download_model(
+                    model,
+                    ro / model.filename,
+                    opener=opener_ro,
+                    max_attempts=4,
+                    retry_wait_seconds=0.05,
+                )
+            assert calls_ro <= 1
+        finally:
+            os.chmod(ro, 0o755)
+
+
+def test_download_model_waits_between_early_eof_retries(tmp_path: Path):
+    import time
+
+    content = b"0123456789ABCDEF" * 8
+    model = _synthetic_test_model(content=content)
+    calls = 0
+
+    def short_opener(_req, timeout: float):
+        nonlocal calls
+        calls += 1
+        return io.BytesIO(content[:16])
+
+    started = time.monotonic()
+    with pytest.raises(ModelDownloadError, match="Incomplete model download"):
+        download_model(
+            model,
+            tmp_path / model.filename,
+            opener=short_opener,
+            max_attempts=2,
+            retry_wait_seconds=0.15,
+        )
+    assert calls == 2
+    assert time.monotonic() - started >= 0.12

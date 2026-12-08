@@ -24,12 +24,17 @@ def stand_in(tmp_path: Path) -> tuple[Path, Path]:
     """A program that records its pid and then runs for minutes, like a long conversion."""
     pid_file = tmp_path / "child.pid"
     script = tmp_path / "ffmpeg"
-    script.write_text(f"#!/bin/sh\necho $$ > '{pid_file}'\nexec sleep 300\n", encoding="utf-8")
+    script.write_text(
+        f"#!/bin/sh\necho $$ > '{pid_file}.tmp' && mv '{pid_file}.tmp' '{pid_file}'\nexec sleep 300\n",
+        encoding="utf-8",
+    )
     script.chmod(0o755)
     return script, pid_file
 
 
-def read_pid(pid_file: Path, timeout: float = 10.0) -> int:
+def read_pid(
+    pid_file: Path, timeout: float = 10.0, *, stopped: threading.Event | None = None
+) -> int:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
@@ -38,6 +43,8 @@ def read_pid(pid_file: Path, timeout: float = 10.0) -> int:
             text = ""
         if text:
             return int(text)
+        if stopped is not None and stopped.is_set():
+            break
         time.sleep(0.02)
     raise AssertionError("the stand-in program never started")
 
@@ -71,10 +78,42 @@ def fake_ffmpeg(script: Path) -> ExternalFFmpeg:
 def test_cancelling_a_conversion_ends_the_program(tmp_path):
     script, pid_file = stand_in(tmp_path)
     cancel = threading.Event()
-    threading.Timer(0.5, cancel.set).start()
-    with pytest.raises(InterruptedError):
-        _run(fake_ffmpeg(script), ["-i", "x"], cancel_event=cancel, stage="test")
-    assert_gone(read_pid(pid_file))
+    finished = threading.Event()
+    outcome: list[BaseException | None] = []
+
+    def run_conversion() -> None:
+        try:
+            _run(fake_ffmpeg(script), ["-i", "x"], cancel_event=cancel, stage="test")
+            outcome.append(None)
+        except BaseException as error:
+            outcome.append(error)
+        finally:
+            finished.set()
+
+    runner = threading.Thread(target=run_conversion, daemon=True)
+    runner.start()
+
+    pid: int | None = None
+    try:
+        try:
+            pid = read_pid(pid_file, timeout=15.0, stopped=finished)
+        except AssertionError:
+            if outcome and outcome[0] is not None:
+                raise outcome[0] from None
+            raise
+        cancel.set()
+        assert finished.wait(timeout=15.0), f"_run did not stop after cancel (pid={pid})"
+        assert outcome and isinstance(outcome[0], InterruptedError), (
+            f"expected InterruptedError, got {outcome!r}"
+        )
+        assert_gone(pid)
+    finally:
+        if pid is not None and alive(pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        runner.join(timeout=2.0)
 
 
 def test_an_error_while_a_conversion_runs_ends_the_program(tmp_path):
@@ -272,3 +311,115 @@ def test_set_low_priority_updates_self_and_running_children(tmp_path):
     env = os.environ.copy()
     env["PYTHONPATH"] = str(ROOT / "src")
     subprocess.run([sys.executable, "-c", code], env=env, check=True)
+
+
+def test_stop_process_tree_ends_a_program_that_ignores_terminate_and_its_child(tmp_path):
+    """The edit guard's sd-cli must not survive a guard that is killed instead of exiting."""
+    from localsr.core.child_processes import stop_process_tree
+
+    pid_file = tmp_path / "grandchild.pid"
+    parent_code = (
+        "import signal, subprocess, sys, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"child = subprocess.Popen(['sh', '-c', 'echo $$ > {pid_file}; exec sleep 300'])\n"
+        "time.sleep(300)\n"
+    )
+    parent = subprocess.Popen([sys.executable, "-c", parent_code])
+    grandchild = None
+    try:
+        grandchild = read_pid(pid_file)
+        stop_process_tree(parent)
+        assert parent.poll() is not None
+        import psutil
+
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and psutil.pid_exists(grandchild):
+            try:
+                if psutil.Process(grandchild).status() == psutil.STATUS_ZOMBIE:
+                    break
+            except psutil.NoSuchProcess:
+                break
+            time.sleep(0.05)
+        assert not psutil.pid_exists(grandchild) or (
+            psutil.Process(grandchild).status() == psutil.STATUS_ZOMBIE
+        )
+    finally:
+        if parent.poll() is None:
+            parent.kill()
+        if grandchild is not None:
+            try:
+                os.kill(grandchild, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def test_low_priority_switched_on_mid_edit_reaches_sd_cli_behind_the_guard(tmp_path):
+    """The worker starts the edit guard and the guard starts sd-cli: the switch has to reach
+    the grandchild, which does the work. Runs in a subprocess so the test runner keeps its own
+    priority."""
+    code = textwrap.dedent(
+        f"""
+        import hashlib, json, subprocess, sys, time
+        from pathlib import Path
+        from localsr.core.child_processes import set_low_priority, start, stop
+
+        pid_file = Path({str(tmp_path / "sd-cli.pid")!r})
+        fake = Path({str(tmp_path / "fake_sd_cli.py")!r})
+        fake.write_text(
+            "import os, pathlib, sys, time\\n"
+            "pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))\\n"
+            "time.sleep(300)\\n"
+        )
+        spec = json.dumps({{
+            "command": [sys.executable, str(fake), str(pid_file)],
+            "plan": {{"required_ram": 1, "reserve_ram": 1, "gpu_budget": 1 << 30,
+                      "max_dimension": 512, "process_limit": 1 << 60}},
+            "unified": False,
+            "swap_used": 0,
+        }}).encode()
+        spec_file = Path({str(tmp_path / "guard.json")!r})
+        spec_file.write_bytes(spec)
+        guard = start(
+            [sys.executable, "-m", "localsr.worker", "--edit-guard",
+             hashlib.sha256(spec).hexdigest(), str(spec_file)],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+
+        def ps(pid, field):
+            return int(subprocess.check_output(["ps", "-o", field + "=", "-p", str(pid)], text=True))
+
+        try:
+            for _ in range(600):
+                if pid_file.exists() and pid_file.read_text().strip():
+                    break
+                time.sleep(0.05)
+            sd_cli = int(pid_file.read_text())
+            start_nice = ps(sd_cli, "nice")
+            normal = ps(sd_cli, "pri" if sys.platform == "darwin" else "nice")
+            set_low_priority(True)
+            low = ps(sd_cli, "pri" if sys.platform == "darwin" else "nice")
+            if sys.platform == "darwin":
+                assert low <= 10 and low < normal, (normal, low)
+            else:
+                assert low == 10, (normal, low)
+            if sys.platform == "darwin":
+                set_low_priority(False)
+                # Dynamic Mach scheduling priority can shift by a few points between startup and
+                # sleep; leaving background QoS raises pri back out of the <= 10 throttle band.
+                after = ps(sd_cli, "pri")
+                for _ in range(50):
+                    if after > 10 and after > low:
+                        break
+                    time.sleep(0.02)
+                    after = ps(sd_cli, "pri")
+                assert after > 10 and after > low, (normal, low, after)
+                after_nice = ps(sd_cli, "nice")
+                assert after_nice == start_nice, (start_nice, after_nice)
+        finally:
+            guard.stdin.close()
+            stop(guard, grace=5.0)
+        """
+    )
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(ROOT / "src")
+    subprocess.run([sys.executable, "-c", code], env=env, check=True, timeout=120)

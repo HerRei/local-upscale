@@ -117,6 +117,29 @@ describe('whole queue timing', () => {
     expect(queueTiming(s)?.nextSeconds).toBeCloseTo(345);
   });
 
+  it('blends a stale historical rate toward the live measured speed as progress advances from 10% to 25%', () => {
+    const s = demoSnapshot();
+    // Historical speed says 360 s/unit (1 h for a 10-unit photo); the running job actually takes 4 min.
+    s.jobs = [
+      { ...job('next', 'queued', 10), seconds_per_unit: 360 },
+      { ...job('active', 'running', 10), seconds_per_unit: 360 },
+    ];
+    Object.assign(s.runtime, {
+      active_job_id: 'active',
+      progress: 15,
+      elapsed_seconds: 36,
+      estimated_remaining_seconds: 204,
+    });
+    const at15 = queueTiming(s);
+    expect(at15?.nextSeconds).toBeLessThan(3600);
+    expect(at15?.nextSeconds).toBeGreaterThan(240);
+    s.runtime.progress = 20;
+    const at20 = queueTiming(s);
+    expect(at20!.nextSeconds!).toBeLessThan(at15!.nextSeconds!);
+    s.runtime.progress = 25;
+    expect(queueTiming(s)?.nextSeconds).toBeCloseTo(240, 5);
+  });
+
   it('says nothing, not "≈ —", once the earlier estimate for the running job is used up', () => {
     const s = demoSnapshot();
     s.jobs = [
@@ -183,8 +206,8 @@ describe('the queue and Try others', () => {
 describe('time text', () => {
   it('never shows 60 in the seconds place, a negative or a not-a-number time', () => {
     expect(formatDuration(59.6)).toBe('1:00');
-    expect(formatDuration(3599.6)).toBe('1h 0m');
-    expect(formatDuration(86399.6)).toBe('1d 0h');
+    expect(formatDuration(3599.6)).toBe('1 h 0 min');
+    expect(formatDuration(86399.6)).toBe('1 d 0 h');
     for (const bad of [-5, Number.NaN, Number.POSITIVE_INFINITY, 0]) {
       expect(formatDuration(bad)).toBe('—');
     }

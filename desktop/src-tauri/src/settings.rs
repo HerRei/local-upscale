@@ -6,7 +6,10 @@ use serde_json::Value;
 use crate::{
     error::{AppError, AppResult},
     paths::AppPaths,
-    types::{BenchmarkResult, Recipe, UiSettings},
+    types::{
+        is_valid_recipe_list_id, BenchmarkResult, CatalogManifest, Recipe, UiSettings,
+        MAX_RECIPE_PINS, MAX_RECIPE_RECENT,
+    },
 };
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -35,12 +38,31 @@ pub fn has_existing_settings(paths: &AppPaths) -> bool {
 }
 
 pub fn load(paths: &AppPaths) -> (UiSettings, Vec<Recipe>) {
+    let (settings, recipes, _) = load_at_start(paths);
+    (settings, recipes)
+}
+
+pub fn load_at_start(paths: &AppPaths) -> (UiSettings, Vec<Recipe>, Option<String>) {
     // A save that stopped between its two renames leaves no settings file but the
     // previous copy, which holds the last complete settings.
-    let document = effective_document_path(paths).and_then(|path| read_document(&path));
-    if let Some(mut document) = document {
+    let loaded = effective_document_path(paths).and_then(|path| read_document_with_notice(&path));
+    if let Some((mut document, faces_notice)) = loaded {
         adopt_automatic_video_format(&mut document.ui);
-        return (document.ui, document.recipes);
+        let catalog = crate::catalog::bundled_catalog().unwrap_or_else(|_| CatalogManifest {
+            schema_version: 0,
+            catalog_revision: String::new(),
+            models: Vec::new(),
+            video_models: Vec::new(),
+            interpolation_models: Vec::new(),
+            audio_models: Vec::new(),
+            photo_models: Vec::new(),
+            step_downloads: Vec::new(),
+        });
+        keep_runnable_step_stages(&mut document.ui, &catalog);
+        keep_valid_recipe_lists(&mut document.ui);
+        keep_valid_target_sizes(&mut document.ui, &mut document.recipes);
+        for_portable_folders(paths, &mut document.ui, crate::portable_copy::resolved_path);
+        return (document.ui, document.recipes, faces_notice);
     }
 
     let mut settings = UiSettings {
@@ -57,7 +79,7 @@ pub fn load(paths: &AppPaths) -> (UiSettings, Vec<Recipe>) {
             }
         }
     }
-    (settings, Vec::new())
+    (settings, Vec::new(), None)
 }
 
 /// AV1 was the default before "auto" picked the fastest encoder (the Mac's
@@ -71,12 +93,74 @@ fn adopt_automatic_video_format(settings: &mut UiSettings) {
     }
 }
 
-fn read_document(path: &Path) -> Option<SettingsDocument> {
-    let contents = fs::read_to_string(path).ok()?;
-    parse_document(&contents)
+/// A newer LocalSR may have saved steps, parameter values or step models this version does
+/// not know; keeping them would make every later save of these settings fail its validation,
+/// or leave a step waiting for a model this catalog cannot offer.
+fn keep_runnable_step_stages(settings: &mut UiSettings, catalog: &CatalogManifest) {
+    let steps = crate::steps::registry();
+    let mut seen = std::collections::HashSet::new();
+    settings.step_stages.retain(|stage| {
+        let Ok(step) = steps.validate_step_stage(
+            &stage.step,
+            stage.params.as_ref(),
+            stage.mask_path.as_deref(),
+        ) else {
+            return false;
+        };
+        let model_known = match stage.chosen_model() {
+            None => true,
+            Some(_) if !step.needs_model => false,
+            Some(id) if step.native_bundle => {
+                crate::editing::is_step_model(step.model_task.as_deref().unwrap_or_default(), id)
+            }
+            Some(_) => crate::job_plan::step_stage_model(catalog, step, stage).is_some(),
+        };
+        model_known && seen.insert(stage.step.clone())
+    });
 }
 
-fn parse_document(contents: &str) -> Option<SettingsDocument> {
+/// A target size this version cannot make (a newer LocalSR may allow other kinds or larger
+/// sizes) is left out: keeping it would make every later save of these settings fail its
+/// validation. The factor next to it stays.
+fn keep_valid_target_sizes(settings: &mut UiSettings, recipes: &mut [Recipe]) {
+    let valid = |target: &Option<crate::target_size::TargetSizeSetting>| {
+        target
+            .as_ref()
+            .is_none_or(|target| target.validate().is_ok())
+    };
+    if !valid(&settings.target_size) {
+        settings.target_size = None;
+    }
+    for recipe in recipes {
+        if !valid(&recipe.target_size) {
+            recipe.target_size = None;
+        }
+    }
+}
+
+/// A newer LocalSR may allow longer lists or other ids; keeping them would make every later
+/// save of these settings fail its validation.
+fn keep_valid_recipe_lists(settings: &mut UiSettings) {
+    for (list, limit) in [
+        (&mut settings.recipe_pins, MAX_RECIPE_PINS),
+        (&mut settings.recipe_recent, MAX_RECIPE_RECENT),
+    ] {
+        let mut seen = std::collections::HashSet::new();
+        list.retain(|id| is_valid_recipe_list_id(id) && seen.insert(id.clone()));
+        list.truncate(limit);
+    }
+}
+
+fn read_document(path: &Path) -> Option<SettingsDocument> {
+    read_document_with_notice(path).map(|(doc, _)| doc)
+}
+
+fn read_document_with_notice(path: &Path) -> Option<(SettingsDocument, Option<String>)> {
+    let contents = fs::read_to_string(path).ok()?;
+    parse_document_with_notice(&contents)
+}
+
+fn parse_document_with_notice(contents: &str) -> Option<(SettingsDocument, Option<String>)> {
     let mut value: Value = serde_json::from_str(contents).ok()?;
     match value.get("schema_version")?.as_u64()? {
         1 => migrate_v1(&mut value)?,
@@ -84,7 +168,299 @@ fn parse_document(contents: &str) -> Option<SettingsDocument> {
         // A newer LocalSR wrote this; never read or overwrite it with defaults.
         _ => return None,
     }
-    serde_json::from_value(value).ok()
+    pin_the_first_recipes_of_an_older_file(&mut value);
+    read_automatic_precision(&mut value);
+    read_domain_content(&mut value);
+    read_v070_format_and_edit_shims(&mut value);
+    let faces_notice = drop_the_old_faces_step(&mut value);
+    let doc = serde_json::from_value(value).ok()?;
+    Some((doc, faces_notice))
+}
+
+/// The old fused Faces step (a face companion of the upscaler, `enable_face_model`) is gone: the
+/// settings and each recipe lose its switch, its fidelity, its chip and its stage, and run
+/// without it. The Faces step of 0.7.0 (`step_stages`) is a different thing and stays.
+fn drop_the_old_faces_step(value: &mut Value) -> Option<String> {
+    let had_active_old_faces = |holder: &serde_json::Map<String, Value>| {
+        holder.get("enable_face_model").and_then(Value::as_bool) == Some(true)
+            || holder
+                .get("fixes")
+                .and_then(Value::as_array)
+                .is_some_and(|list| list.iter().any(|entry| entry.as_str() == Some("faces")))
+            || holder
+                .get("stages")
+                .and_then(Value::as_array)
+                .is_some_and(|list| {
+                    list.iter()
+                        .any(|entry| entry["kind"].as_str() == Some("face_restore"))
+                })
+    };
+    let ui_had_old_faces = value
+        .get("ui")
+        .and_then(Value::as_object)
+        .is_some_and(|ui| {
+            had_active_old_faces(ui)
+                && !ui
+                    .get("step_stages")
+                    .and_then(Value::as_array)
+                    .is_some_and(|list| list.iter().any(|s| s["step"].as_str() == Some("faces")))
+        });
+    let affected_recipes: Vec<String> = value
+        .get("recipes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .filter(|recipe| had_active_old_faces(recipe))
+        .filter_map(|recipe| recipe.get("name").and_then(Value::as_str))
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect();
+
+    let drop_from = |holder: &mut serde_json::Map<String, Value>| {
+        holder.remove("enable_face_model");
+        holder.remove("face_fidelity");
+        for (key, kind) in [("fixes", None), ("stages", Some("face_restore"))] {
+            if let Some(list) = holder.get_mut(key).and_then(Value::as_array_mut) {
+                list.retain(|entry| match kind {
+                    None => entry.as_str() != Some("faces"),
+                    Some(kind) => entry["kind"].as_str() != Some(kind),
+                });
+            }
+        }
+    };
+    for holder in precision_holders(value) {
+        drop_from(holder);
+    }
+
+    match affected_recipes.as_slice() {
+        [one] => Some(format!(
+            "Faces changed in 0.7.0 and was removed from your preset \"{one}\". Turn on Faces in Steps when you want it."
+        )),
+        many if !many.is_empty() => {
+            let names = many
+                .iter()
+                .map(|name| format!("\"{name}\""))
+                .collect::<Vec<_>>()
+                .join(", ");
+            Some(format!(
+                "Faces changed in 0.7.0 and was removed from your presets {names}. Turn on Faces in Steps when you want it."
+            ))
+        }
+        _ if ui_had_old_faces => Some(
+            "Faces changed in 0.7.0 and was turned off in your saved settings. Turn on Faces in Steps when you want it."
+                .into(),
+        ),
+        _ => None,
+    }
+}
+
+/// The file field that says the precision is Automatic. LocalSR 0.6 accepts only fp32, fp16
+/// and bf16 and refuses every save and Start with "auto", so the file keeps 0.6's default
+/// (fp32) in `precision` and the choice here. 0.6 ignores the field and drops it when it
+/// saves, so the precision then chosen there is the one this version reads back.
+const AUTOMATIC_PRECISION: &str = "precision_automatic";
+/// What a file written for 0.6 holds in `precision` while the choice is Automatic.
+const PRECISION_FOR_OLDER_VERSIONS: &str = "fp32";
+
+/// The settings and each recipe, where `precision` is stored.
+fn precision_holders(value: &mut Value) -> Vec<&mut serde_json::Map<String, Value>> {
+    let mut holders = Vec::new();
+    for (key, entry) in value.as_object_mut().into_iter().flatten() {
+        match key.as_str() {
+            "ui" => holders.extend(entry.as_object_mut()),
+            "recipes" => holders.extend(
+                entry
+                    .as_array_mut()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_object_mut),
+            ),
+            _ => {}
+        }
+    }
+    holders
+}
+
+fn write_automatic_precision(value: &mut Value) {
+    for holder in precision_holders(value) {
+        if holder.get("precision").and_then(Value::as_str) == Some("auto") {
+            holder.insert("precision".into(), PRECISION_FOR_OLDER_VERSIONS.into());
+            holder.insert(AUTOMATIC_PRECISION.into(), Value::Bool(true));
+        }
+    }
+}
+
+fn read_automatic_precision(value: &mut Value) {
+    for holder in precision_holders(value) {
+        if holder.remove(AUTOMATIC_PRECISION) == Some(Value::Bool(true)) {
+            holder.insert("precision".into(), "auto".into());
+        }
+    }
+}
+
+/// LocalSR 0.6 accepts only `""`, `"photo"` and `"illustration"` in `content`. Domain slots
+/// added in 0.7 (`"film"`, `"old_video"`) are stored in `content_domain` while `content` keeps
+/// `"photo"` on disk, so a downgrade to 0.6 still loads and saves cleanly.
+const DOMAIN_CONTENT: &str = "content_domain";
+
+fn write_domain_content(value: &mut Value) {
+    for holder in precision_holders(value) {
+        if let Some(domain @ ("film" | "old_video")) = holder
+            .get("content")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .as_deref()
+        {
+            holder.insert(DOMAIN_CONTENT.into(), Value::String(domain.to_owned()));
+            holder.insert("content".into(), "photo".into());
+        }
+    }
+}
+
+fn read_domain_content(value: &mut Value) {
+    for holder in precision_holders(value) {
+        if let Some(Value::String(domain)) = holder.remove(DOMAIN_CONTENT) {
+            if matches!(domain.as_str(), "film" | "old_video") {
+                holder.insert("content".into(), Value::String(domain));
+            }
+        }
+    }
+}
+
+const OUTPUT_FORMAT_070: &str = "output_format_070";
+const VIDEO_CONTAINER_070: &str = "video_container_070";
+const VIDEO_CODEC_070: &str = "video_codec_070";
+const CUSTOM_EDIT_FAMILY_070: &str = "family_070";
+
+fn v064_accepts_video_pair(container: &str, codec: &str) -> bool {
+    let mac = cfg!(target_os = "macos");
+    let valid_container = matches!(container, "" | "mp4" | "mkv") || (container == "mov" && mac);
+    let valid_codec = matches!(
+        codec,
+        "" | "auto" | "av1" | "vp9" | "ffv1" | "h264" | "hevc"
+    ) || (codec == "prores" && mac);
+    valid_container
+        && valid_codec
+        && (codec != "ffv1" || container == "mkv")
+        && (container != "mov" || matches!(codec, "hevc" | "prores"))
+        && (codec != "prores" || container == "mov")
+}
+
+fn write_v070_format_and_edit_shims(value: &mut Value) {
+    for holder in precision_holders(value) {
+        if holder.get("output_format").and_then(Value::as_str) == Some("dng") {
+            holder.insert(OUTPUT_FORMAT_070.into(), "dng".into());
+            holder.insert("output_format".into(), "tif".into());
+        }
+        let container = holder
+            .get("video_container")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let codec = holder
+            .get("video_codec")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        if (!container.is_empty() || !codec.is_empty())
+            && !v064_accepts_video_pair(&container, &codec)
+        {
+            holder.insert(VIDEO_CONTAINER_070.into(), container.into());
+            holder.insert(VIDEO_CODEC_070.into(), codec.into());
+            holder.insert("video_container".into(), "mp4".into());
+            holder.insert("video_codec".into(), "auto".into());
+        }
+    }
+    if let Some(custom) = value
+        .get_mut("ui")
+        .and_then(|ui| ui.get_mut("custom_edit_model"))
+        .and_then(Value::as_object_mut)
+    {
+        if let Some(family) = custom
+            .get("family")
+            .and_then(Value::as_str)
+            .filter(|f| {
+                !matches!(
+                    *f,
+                    "" | "qwen-image-edit-2511"
+                        | "qwen-image-2.1"
+                        | "flux2-klein"
+                        | "mage-flow-edit-turbo"
+                )
+            })
+            .map(str::to_owned)
+        {
+            custom.insert(CUSTOM_EDIT_FAMILY_070.into(), family.into());
+            custom.insert("family".into(), "".into());
+        }
+    }
+}
+
+fn read_v070_format_and_edit_shims(value: &mut Value) {
+    for holder in precision_holders(value) {
+        if let Some(Value::String(fmt)) = holder.remove(OUTPUT_FORMAT_070) {
+            if fmt == "dng" {
+                holder.insert("output_format".into(), fmt.into());
+            }
+        }
+        let saved_container = holder.remove(VIDEO_CONTAINER_070);
+        let saved_codec = holder.remove(VIDEO_CODEC_070);
+        if let (Some(Value::String(container)), Some(Value::String(codec))) =
+            (saved_container, saved_codec)
+        {
+            if matches!(container.as_str(), "" | "mp4" | "mkv" | "mov" | "sequence")
+                && matches!(
+                    codec.as_str(),
+                    "" | "auto"
+                        | "av1"
+                        | "vp9"
+                        | "ffv1"
+                        | "h264"
+                        | "hevc"
+                        | "prores"
+                        | "prores_hq"
+                        | "png16"
+                        | "tiff16"
+                )
+            {
+                holder.insert("video_container".into(), container.into());
+                holder.insert("video_codec".into(), codec.into());
+            }
+        }
+    }
+    if let Some(custom) = value
+        .get_mut("ui")
+        .and_then(|ui| ui.get_mut("custom_edit_model"))
+        .and_then(Value::as_object_mut)
+    {
+        if let Some(Value::String(family)) = custom.remove(CUSTOM_EDIT_FAMILY_070) {
+            if crate::editing::find_family_spec(&family).is_some() {
+                custom.insert("family".into(), family.into());
+            }
+        }
+    }
+}
+
+/// Before pins, the Presets menu gave its shortcuts to the first recipes in storage order.
+/// A file from then pins those, so Cmd+3 to Cmd+9 keep their targets. An empty list that
+/// was saved stays empty.
+fn pin_the_first_recipes_of_an_older_file(value: &mut Value) {
+    let first: Vec<Value> = value
+        .get("recipes")
+        .and_then(Value::as_array)
+        .map(|recipes| {
+            recipes
+                .iter()
+                .take(crate::native_menu::SHORTCUT_PINS)
+                .filter_map(|recipe| recipe.get("id")?.as_str())
+                .map(|id| Value::String(id.to_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(ui) = value.get_mut("ui").and_then(Value::as_object_mut) {
+        ui.entry("recipe_pins").or_insert(Value::Array(first));
+    }
 }
 
 /// Schema 2 replaced the single `preprocess_model_id` with the ordered `fix_stages`.
@@ -105,7 +481,7 @@ fn migrate_v1(value: &mut Value) -> Option<()> {
                 fixes
                     .iter()
                     .filter_map(Value::as_str)
-                    .filter(|fix| matches!(*fix, "noise" | "jpeg" | "blur" | "colour"))
+                    .filter(|fix| crate::steps::registry().is_valid_fix_stage(fix))
                     .map(str::to_owned)
                     .collect()
             })
@@ -230,16 +606,42 @@ pub fn save(paths: &AppPaths, settings: &UiSettings, recipes: &[Recipe]) -> AppR
         return Err(AppError::Config("Settings need recovery. The original file has been preserved; open Check for Updates… and press Recover settings before saving changes.".into()));
     }
     fs::create_dir_all(&paths.next_root)?;
+    let mut ui = settings.clone();
+    for_portable_folders(paths, &mut ui, crate::portable_copy::stored_path);
     let document = SettingsDocument {
         schema_version: SCHEMA_VERSION as u32,
-        ui: settings.clone(),
+        ui,
         recipes: recipes.to_vec(),
     };
-    let bytes = serde_json::to_vec_pretty(&document)?;
+    let mut value = serde_json::to_value(&document)?;
+    write_automatic_precision(&mut value);
+    write_domain_content(&mut value);
+    write_v070_format_and_edit_shims(&mut value);
+    let bytes = serde_json::to_vec_pretty(&value)?;
     let temporary = paths.settings.with_extension("json.tmp");
     fs::write(&temporary, bytes)?;
     replace_settings_file(&temporary, &paths.settings)?;
     Ok(())
+}
+
+/// The settings in memory name folders in full. In a portable copy the file keeps the Save
+/// to folder and the model folder relative to the data folder when they are inside the
+/// portable folder, so they move with it (`portable_copy::stored_path`); `convert` turns one
+/// way or the other.
+fn for_portable_folders(
+    paths: &AppPaths,
+    settings: &mut UiSettings,
+    convert: fn(&crate::portable_copy::PortableCopy, &str) -> String,
+) {
+    let Some(copy) = paths.portable_copy.as_ref() else {
+        return;
+    };
+    for folder in [
+        &mut settings.output_directory,
+        &mut settings.model_directory,
+    ] {
+        *folder = convert(copy, folder);
+    }
 }
 
 pub fn is_future_schema(paths: &AppPaths) -> bool {
@@ -327,6 +729,57 @@ mod tests {
     }
 
     #[test]
+    fn settings_and_recipes_saved_with_the_old_faces_step_load_without_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        fs::create_dir_all(&paths.next_root).unwrap();
+        fs::write(
+            &paths.settings,
+            serde_json::json!({
+                "schema_version": 2,
+                "ui": {
+                    "task": "upscale", "enable_face_model": true, "face_fidelity": 40,
+                    "fixes": ["noise", "faces"],
+                    "step_stages": [{"step": "faces", "model_id": "localsr_faces_x1"}]
+                },
+                "recipes": [{
+                    "id": "portrait", "name": "Portrait", "task": "upscale", "model_id": "span_photo_x4",
+                    "output_scale": 4, "tile_size": 256, "halo": 32, "precision": "fp32",
+                    "safe_memory": true,
+                    "enable_face_model": true, "face_fidelity": 70, "fixes": ["faces"],
+                    "stages": [
+                        {"kind": "upscale", "model_id": "span_photo_x4"},
+                        {"kind": "face_restore", "model_id": "a_face_model", "fidelity": 0.7}
+                    ]
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (settings, recipes) = load(&paths);
+        assert!(!settings.fixes.iter().any(|fix| fix == "faces"));
+        // The Faces step of 0.7.0 is a different thing and stays.
+        assert!(settings
+            .step_stages
+            .iter()
+            .any(|stage| stage.step == "faces"));
+        assert!(recipes[0].fixes.is_empty());
+        assert_eq!(
+            recipes[0]
+                .stages
+                .iter()
+                .map(|stage| stage.kind.as_str())
+                .collect::<Vec<_>>(),
+            ["upscale"]
+        );
+        // Saved again, the old fields are gone from the file.
+        save(&paths, &settings, &recipes).unwrap();
+        let saved = fs::read_to_string(&paths.settings).unwrap();
+        assert!(!saved.contains("enable_face_model") && !saved.contains("face_fidelity"));
+        assert!(!saved.contains("face_restore"));
+    }
+
+    #[test]
     fn completion_sound_defaults_off_and_round_trips_in_schema_two() {
         let directory = tempfile::tempdir().unwrap();
         let paths = AppPaths::under(directory.path());
@@ -410,6 +863,60 @@ mod tests {
             serde_json::from_str(r#"{"contrast":"max","viewer_background":"pink"}"#).unwrap();
         assert_eq!(unknown.contrast, "system");
         assert_eq!(unknown.viewer_background, "checker");
+    }
+
+    #[test]
+    fn accent_defaults_round_trips_and_rejects_unknown_values() {
+        let defaults: UiSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.accent, "system");
+        let settings = UiSettings {
+            accent: "localsr".into(),
+            ..defaults
+        };
+        let restored: UiSettings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(restored.accent, "localsr");
+        let unknown: UiSettings = serde_json::from_str(r#"{"accent":"pink"}"#).unwrap();
+        assert_eq!(unknown.accent, "system");
+    }
+
+    #[test]
+    fn preview_patch_settings_default_for_older_files_and_refuse_unknown_values() {
+        let older: UiSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(older.preview_patch, "auto");
+        assert!(!older.preview_patch_shown);
+        let unknown: UiSettings = serde_json::from_str(r#"{"preview_patch":"sometimes"}"#).unwrap();
+        assert_eq!(unknown.preview_patch, "auto");
+        let chosen: UiSettings =
+            serde_json::from_str(r#"{"preview_patch":"off","preview_patch_shown":true}"#).unwrap();
+        assert_eq!(chosen.preview_patch, "off");
+        assert!(chosen.preview_patch_shown);
+    }
+
+    #[test]
+    fn edit_expert_settings_default_load_from_older_files_and_round_trip() {
+        let defaults: UiSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.edit_text_encoder, "auto");
+        assert_eq!(defaults.edit_vae, "auto");
+        assert_eq!(defaults.edit_vram_limit_mb, 0);
+        assert!(!defaults.edit_allow_any_size);
+        assert!(!defaults.edit_allow_over_minimum);
+
+        let settings = UiSettings {
+            edit_text_encoder: "cpu".into(),
+            edit_vae: "gpu".into(),
+            edit_vram_limit_mb: 8192,
+            edit_allow_any_size: true,
+            edit_allow_over_minimum: true,
+            ..defaults
+        };
+        let restored: UiSettings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(restored.edit_text_encoder, "cpu");
+        assert_eq!(restored.edit_vae, "gpu");
+        assert_eq!(restored.edit_vram_limit_mb, 8192);
+        assert!(restored.edit_allow_any_size);
+        assert!(restored.edit_allow_over_minimum);
     }
 
     #[test]
@@ -518,7 +1025,8 @@ mod tests {
             "fixes": ["jpeg", "faces"], "preprocess_model_id": "fbcnn_color"
         }));
         assert_eq!(video["fix_stages"], serde_json::json!([]));
-        assert_eq!(video["fixes"], serde_json::json!(["faces"]));
+        // The old Faces chip no longer runs anything, so it is not kept.
+        assert_eq!(video["fixes"], serde_json::json!([]));
         // Restore without a chip has no fix; its model is a plain restore choice.
         let plain = migrated_ui(serde_json::json!({
             "task": "denoise", "selected_model_id": "scunet_color_real_psnr", "fixes": []
@@ -533,7 +1041,7 @@ mod tests {
             edit["fix_stages"],
             serde_json::json!([{"fix": "jpeg", "model_id": "fbcnn_color"}])
         );
-        assert_eq!(edit["fixes"], serde_json::json!(["jpeg", "faces"]));
+        assert_eq!(edit["fixes"], serde_json::json!(["jpeg"]));
         // Edit after Restore: 0.3.5 kept Restore's model and chip for the way back. Only
         // Restore selects a 1x model, so that is where Edit came from.
         let restore_then_edit = migrated_ui(serde_json::json!({
@@ -595,6 +1103,122 @@ mod tests {
     }
 
     #[test]
+    fn step_stages_this_version_cannot_run_are_dropped_on_load_and_empty_ones_are_not_written() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        fs::create_dir_all(&paths.next_root).unwrap();
+        fs::write(
+            &paths.settings,
+            r#"{"schema_version":2,"ui":{},"recipes":[]}"#,
+        )
+        .unwrap();
+        let (settings, recipes) = load(&paths);
+        assert!(settings.step_stages.is_empty());
+        save(&paths, &settings, &recipes).unwrap();
+        let written: Value =
+            serde_json::from_str(&fs::read_to_string(&paths.settings).unwrap()).unwrap();
+        assert!(written["ui"].get("step_stages").is_none());
+
+        fs::write(
+            &paths.settings,
+            r#"{"schema_version":2,"ui":{"step_stages":[
+                {"step":"tool_from_a_newer_version"},
+                {"step":"grain","params":{"strength":40,"seed":7},"mask_path":"/in/mask.png"},
+                {"step":"grain","params":{"strength":20}},
+                {"step":"grain","params":{"strength":250}},
+                {"step":"upscale"}
+            ]},"recipes":[]}"#,
+        )
+        .unwrap();
+        let (settings, recipes) = load(&paths);
+        assert_eq!(
+            serde_json::to_value(&settings.step_stages).unwrap(),
+            serde_json::json!([
+                {"step": "grain", "params": {"strength": 40, "seed": 7}, "mask_path": "/in/mask.png"}
+            ])
+        );
+        save(&paths, &settings, &recipes).unwrap();
+        assert_eq!(load(&paths).0.step_stages, settings.step_stages);
+    }
+
+    #[test]
+    fn step_entries_keep_only_models_this_catalog_offers_for_the_step() {
+        use crate::types::StepStageSelection;
+
+        crate::steps::testing::with_steps(vec![crate::steps::testing::cutout()], || {
+            let stage = |step: &str, model_id: Option<&str>| StepStageSelection {
+                step: step.into(),
+                model_id: model_id.map(str::to_owned),
+                ..StepStageSelection::default()
+            };
+            let mut catalog = crate::catalog::bundled_catalog().unwrap();
+            let mut cutout_model = catalog.models[0].clone();
+            cutout_model.model_id = "cutout_model".into();
+            cutout_model.purposes = vec!["test_cutout".into()];
+            catalog.models.push(cutout_model);
+
+            for (entry, kept) in [
+                (stage("test_cutout", Some("cutout_model")), true),
+                // Waits for a choice, as a fix without a model does.
+                (stage("test_cutout", None), true),
+                (stage("test_cutout", Some("from_a_newer_catalog")), false),
+                (stage("test_cutout", Some("span_photo_x4")), false),
+                (stage("grain", Some("cutout_model")), false),
+                (stage("grain", None), true),
+            ] {
+                let mut settings = UiSettings {
+                    step_stages: vec![entry.clone()],
+                    ..UiSettings::default()
+                };
+                keep_runnable_step_stages(&mut settings, &catalog);
+                assert_eq!(settings.step_stages.len(), usize::from(kept), "{entry:?}");
+            }
+
+            // Loading uses this version's catalog, which has no cut-out model.
+            let directory = tempfile::tempdir().unwrap();
+            let paths = AppPaths::under(directory.path());
+            fs::create_dir_all(&paths.next_root).unwrap();
+            fs::write(
+                &paths.settings,
+                r#"{"schema_version":2,"ui":{"step_stages":[
+                    {"step":"test_cutout","model_id":"cutout_model"},
+                    {"step":"grain","params":{"strength":40}}
+                ]},"recipes":[]}"#,
+            )
+            .unwrap();
+            assert_eq!(
+                serde_json::to_value(load(&paths).0.step_stages).unwrap(),
+                serde_json::json!([{"step": "grain", "params": {"strength": 40}}])
+            );
+        });
+    }
+
+    #[test]
+    fn a_reflections_entry_keeps_a_size_of_the_editing_catalog() {
+        use crate::types::StepStageSelection;
+
+        let catalog = crate::catalog::bundled_catalog().unwrap();
+        for (model_id, kept) in [
+            ("windowseat_q3", true),
+            // Low light's model, a Qwen edit bundle and the Lightning add-on are not its sizes.
+            ("cidnet_lowlight", false),
+            ("qwen_edit_2511_q2_k", false),
+            ("qwen_edit_2511_lightning_4step", false),
+        ] {
+            let mut settings = UiSettings {
+                step_stages: vec![StepStageSelection {
+                    step: "dereflect".into(),
+                    model_id: Some(model_id.into()),
+                    ..StepStageSelection::default()
+                }],
+                ..UiSettings::default()
+            };
+            keep_runnable_step_stages(&mut settings, &catalog);
+            assert_eq!(settings.step_stages.len(), usize::from(kept), "{model_id}");
+        }
+    }
+
+    #[test]
     fn future_settings_are_never_overwritten() {
         let directory = tempfile::tempdir().unwrap();
         let paths = AppPaths::under(directory.path());
@@ -641,6 +1265,80 @@ mod tests {
         save(&paths, &changed, &recipes).unwrap();
         let (loaded, _) = load(&paths);
         assert_eq!(loaded.output_scale, 2);
+    }
+
+    #[test]
+    fn kandinsky_at_one_times_stays_an_upscale_with_its_creativity() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        let settings = UiSettings {
+            task: "upscale".into(),
+            selected_model_id: "kandinsky_imagesr_2_q8".into(),
+            output_scale: 1,
+            primary_params: Some(serde_json::Map::from_iter([(
+                "creativity".into(),
+                serde_json::json!(0),
+            )])),
+            ..UiSettings::default()
+        };
+        save(&paths, &settings, &[]).unwrap();
+        let (loaded, _) = load(&paths);
+        assert_eq!(loaded.task, "upscale");
+        assert_eq!(loaded.output_scale, 1);
+        assert_eq!(loaded.selected_model_id, "kandinsky_imagesr_2_q8");
+        assert_eq!(loaded.primary_params, settings.primary_params);
+    }
+
+    fn target_recipe(id: &str) -> Recipe {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": id, "task": "upscale", "model_id": "m", "output_scale": 2,
+            "tile_size": 256, "halo": 16, "precision": "fp32", "safe_memory": false,
+            "selected_model_id": "m", "selected_video_model_id": "frame_by_frame",
+            "fix_stages": [], "custom_model_path": "", "custom_models": [],
+            "trusted_checkpoint_sha256": []
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_target_size_is_saved_and_one_this_version_cannot_make_is_left_out() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        let print = crate::target_size::TargetSizeSetting {
+            kind: "print".into(),
+            width: 30.0,
+            height: 20.0,
+            unit: "cm".into(),
+            ppi: Some(300),
+            ..Default::default()
+        };
+        let mut settings = UiSettings {
+            task: "upscale".into(),
+            output_scale: 3,
+            target_size: Some(print.clone()),
+            ..UiSettings::default()
+        };
+        let mut recipe = target_recipe("r");
+        recipe.target_size = Some(print.clone());
+        save(&paths, &settings, &[recipe]).unwrap();
+        let (loaded, recipes) = load(&paths);
+        assert_eq!(loaded.target_size, Some(print));
+        assert_eq!(loaded.output_scale, 3, "the factor stays beside it");
+        assert_eq!(recipes[0].target_size, loaded.target_size);
+
+        // A newer version's kind: dropped on load, the rest of the settings kept.
+        settings.target_size = Some(crate::target_size::TargetSizeSetting {
+            kind: "megapixels".into(),
+            pixels: 12,
+            ..Default::default()
+        });
+        let mut bad = target_recipe("b");
+        bad.target_size = settings.target_size.clone();
+        save(&paths, &settings, &[bad]).unwrap();
+        let (loaded, recipes) = load(&paths);
+        assert_eq!(loaded.target_size, None);
+        assert_eq!(loaded.output_scale, 3);
+        assert_eq!(recipes[0].target_size, None);
     }
 
     #[test]
@@ -742,5 +1440,383 @@ mod recovery_tests {
             assert_eq!(copies.len(), 1);
             assert_eq!(fs::read(copies[0].path()).unwrap(), original);
         }
+    }
+}
+
+#[cfg(test)]
+mod precision_tests {
+    use super::*;
+
+    #[test]
+    fn new_install_defaults_to_auto_precision_and_saved_fp32_is_not_migrated() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(root.path());
+        let (fresh, _) = load(&paths);
+        assert_eq!(fresh.precision, "auto");
+        assert_eq!(UiSettings::default().precision, "auto");
+
+        fs::create_dir_all(&paths.next_root).unwrap();
+        let saved_fp32 = serde_json::json!({
+            "schema_version": 2,
+            "ui": { "precision": "fp32" },
+            "recipes": []
+        });
+        fs::write(&paths.settings, saved_fp32.to_string()).unwrap();
+        let (loaded, _) = load(&paths);
+        assert_eq!(loaded.precision, "fp32");
+    }
+
+    /// What LocalSR 0.6.4's `validate_settings` (v0.6.4-beta, commands.rs:3613-3712) refuses
+    /// in the stored settings. 0.6.x runs it on every save and every Start, and a recipe's
+    /// values become the settings when it is applied there. A field 0.6.4 does not find
+    /// takes its own default, which passes.
+    fn refused_by_v064(ui: &Value) -> Vec<String> {
+        let text = |key: &str| ui.get(key).and_then(Value::as_str);
+        let number = |key: &str| ui.get(key).and_then(Value::as_u64);
+        let one_of = |key: &str, allowed: &[&str]| text(key).is_none_or(|v| allowed.contains(&v));
+        let within = |key: &str, range: std::ops::RangeInclusive<u64>| {
+            number(key).is_none_or(|v| range.contains(&v))
+        };
+        let mut refused = Vec::new();
+        let mut check = |ok: bool, what: &str| {
+            if !ok {
+                refused.push(what.to_owned());
+            }
+        };
+        let stages = ui["fix_stages"].as_array().cloned().unwrap_or_default();
+        let mut fixes = std::collections::HashSet::new();
+        check(
+            stages.len() <= 4
+                && stages.iter().all(|stage| {
+                    let fix = stage["fix"].as_str().unwrap_or_default();
+                    ["blur", "jpeg", "noise", "colour"].contains(&fix)
+                        && fixes.insert(fix.to_owned())
+                        && stage["model_id"].as_str().unwrap_or_default().len() <= 64
+                }),
+            "fix_stages",
+        );
+        check(
+            number("interface_scale").is_none_or(|v| [100, 110, 125].contains(&v)),
+            "interface_scale",
+        );
+        check(
+            one_of("task", &["", "upscale", "denoise", "edit", "video"]),
+            "task",
+        );
+        check(
+            one_of("video_task", &["", "upscale", "denoise"]),
+            "video_task",
+        );
+        check(
+            number("edit_max_dimension").is_none_or(|v| [512, 768, 1024].contains(&v))
+                && within("edit_steps", 0..=60)
+                && within("edit_seed", 0..=i32::MAX as u64)
+                && text("edit_model_id").is_none_or(|v| v.len() <= 64),
+            "edit",
+        );
+        let custom = &ui["custom_edit_model"];
+        check(
+            custom["family"].as_str().is_none_or(|v| {
+                [
+                    "",
+                    "qwen-image-edit-2511",
+                    "qwen-image-2.1",
+                    "flux2-klein",
+                    "mage-flow-edit-turbo",
+                ]
+                .contains(&v)
+            }) && [
+                "diffusion_path",
+                "text_encoder_path",
+                "vision_path",
+                "vae_path",
+            ]
+            .iter()
+            .all(|key| custom[key].as_str().is_none_or(|v| v.len() <= 4096)),
+            "custom_edit_model",
+        );
+        let chips = ui["fixes"].as_array().cloned().unwrap_or_default();
+        check(
+            one_of("quality", &["", "quick", "best", "custom"])
+                && one_of("content", &["", "photo", "illustration"])
+                && chips.len() <= 5
+                && chips.iter().all(|fix| {
+                    ["noise", "jpeg", "blur", "colour", "faces"]
+                        .contains(&fix.as_str().unwrap_or_default())
+                })
+                && ui["preset_pins"]
+                    .as_object()
+                    .is_none_or(|pins| pins.len() <= 64),
+            "quality, content, fixes or preset_pins",
+        );
+        let mac = cfg!(target_os = "macos");
+        let format = text("output_format").unwrap_or("png");
+        let container = text("video_container").unwrap_or("mp4");
+        let codec = text("video_codec").unwrap_or("auto");
+        check(
+            ["png", "jpg", "tif", "webp"].contains(&format) || (format == "heic" && mac),
+            "output_format",
+        );
+        check(
+            ["mp4", "mkv"].contains(&container) || (container == "mov" && mac),
+            "video_container",
+        );
+        check(
+            ["auto", "av1", "vp9", "ffv1", "h264", "hevc"].contains(&codec)
+                || (codec == "prores" && mac),
+            "video_codec",
+        );
+        check(
+            one_of("video_hdr_mode", &["tone_map", "preserve"]),
+            "video_hdr_mode",
+        );
+        check(one_of("precision", &["fp32", "fp16", "bf16"]), "precision");
+        check(
+            one_of(
+                "video_interpolation",
+                &["off", "x2", "x4", "fps60", "fps120"],
+            ) && one_of(
+                "video_interpolation_order",
+                &["after_upscale", "before_upscale"],
+            ),
+            "video_interpolation",
+        );
+        check(codec != "ffv1" || container == "mkv", "ffv1 needs mkv");
+        check(
+            container != "mov" || ["hevc", "prores"].contains(&codec),
+            "mov holds hevc or prores",
+        );
+        check(codec != "prores" || container == "mov", "prores needs mov");
+        check(
+            text("external_ffmpeg_path").is_none_or(|v| v.len() <= 4096),
+            "external_ffmpeg_path",
+        );
+        check(
+            within("output_scale", 1..=8)
+                && within("tile_size", 32..=2048)
+                && within("halo", 0..=256)
+                && within("deflicker_window", 1..=9)
+                && within("video_crf", 0..=51)
+                && within("jpeg_quality", 1..=100)
+                && number("video_target_resolution")
+                    .is_none_or(|v| [0, 256, 512, 720, 1080, 1440, 2160].contains(&v)),
+            "numeric ranges",
+        );
+        refused
+    }
+
+    fn recipe(id: &str, precision: &str) -> Recipe {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": id, "task": "upscale", "model_id": "m", "output_scale": 2,
+            "tile_size": 256, "halo": 16, "precision": precision, "safe_memory": false
+        }))
+        .unwrap()
+    }
+
+    /// B14: going back to 0.6.x after 0.7.0 must not break every save and Start. Automatic
+    /// is stored as 0.6's fp32 plus a field only this version reads, for the settings and
+    /// for each recipe, and comes back as Automatic here.
+    #[test]
+    fn a_file_saved_with_automatic_precision_passes_the_v064_settings_rules() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(root.path());
+        let (settings, _) = load(&paths);
+        assert_eq!(settings.precision, "auto");
+        let recipes = [recipe("a", "auto"), recipe("h", "fp16")];
+        save(&paths, &settings, &recipes).unwrap();
+
+        let written: Value =
+            serde_json::from_str(&fs::read_to_string(&paths.settings).unwrap()).unwrap();
+        assert_eq!(refused_by_v064(&written["ui"]), Vec::<String>::new());
+        for recipe in written["recipes"].as_array().unwrap() {
+            // Applying a recipe in 0.6.x copies its precision into the settings.
+            let mut applied = written["ui"].clone();
+            applied["precision"] = recipe["precision"].clone();
+            assert_eq!(refused_by_v064(&applied), Vec::<String>::new());
+        }
+
+        let (loaded, loaded_recipes) = load(&paths);
+        assert_eq!(loaded.precision, "auto");
+        assert_eq!(loaded_recipes[0].precision, "auto");
+        assert_eq!(loaded_recipes[1].precision, "fp16");
+    }
+
+    /// A file 0.6.x saved again has no Automatic field: the precision chosen there stays.
+    #[test]
+    fn a_precision_chosen_in_v06_after_a_downgrade_is_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(root.path());
+        let (settings, _) = load(&paths);
+        save(&paths, &settings, &[]).unwrap();
+        let mut written: Value =
+            serde_json::from_str(&fs::read_to_string(&paths.settings).unwrap()).unwrap();
+        // 0.6.x drops fields it does not know when it saves.
+        written["ui"]
+            .as_object_mut()
+            .unwrap()
+            .remove("precision_automatic");
+        written["ui"]["precision"] = "fp16".into();
+        fs::write(&paths.settings, written.to_string()).unwrap();
+        assert_eq!(load(&paths).0.precision, "fp16");
+    }
+
+    #[test]
+    fn new_070_formats_and_edit_families_pass_v064_settings_rules_on_disk_and_round_trip() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(root.path());
+        for (fmt, container, codec, family) in [
+            ("dng", "mov", "prores_hq", "flux3-klein"),
+            ("png", "sequence", "png16", ""),
+            ("jpg", "sequence", "tiff16", "flux2-klein"),
+        ] {
+            let mut ui = UiSettings {
+                output_format: fmt.into(),
+                video_container: container.into(),
+                video_codec: codec.into(),
+                ..UiSettings::default()
+            };
+            ui.custom_edit_model.family = family.into();
+            ui.custom_edit_model.diffusion_path = "/models/own.gguf".into();
+            let mut r = recipe("r1", "auto");
+            r.output_format = fmt.into();
+            r.video_container = container.into();
+            r.video_codec = codec.into();
+            save(&paths, &ui, std::slice::from_ref(&r)).unwrap();
+
+            let written: Value =
+                serde_json::from_str(&fs::read_to_string(&paths.settings).unwrap()).unwrap();
+            assert_eq!(
+                refused_by_v064(&written["ui"]),
+                Vec::<String>::new(),
+                "ui refused for ({fmt}, {container}, {codec}, {family})"
+            );
+            let mut applied = written["ui"].clone();
+            applied["output_format"] = written["recipes"][0]["output_format"].clone();
+            applied["video_container"] = written["recipes"][0]["video_container"].clone();
+            applied["video_codec"] = written["recipes"][0]["video_codec"].clone();
+            assert_eq!(
+                refused_by_v064(&applied),
+                Vec::<String>::new(),
+                "recipe refused for ({fmt}, {container}, {codec})"
+            );
+
+            let (loaded, loaded_recipes) = load(&paths);
+            assert_eq!(loaded.output_format, fmt);
+            assert_eq!(loaded.video_container, container);
+            assert_eq!(loaded.video_codec, codec);
+            assert_eq!(loaded.custom_edit_model.family, family);
+            assert_eq!(loaded_recipes[0].output_format, fmt);
+            assert_eq!(loaded_recipes[0].video_container, container);
+            assert_eq!(loaded_recipes[0].video_codec, codec);
+        }
+
+        // If 0.6.4 re-saves without the 0.7.0 shim fields, 0.7.0 keeps what 0.6.4 saved.
+        let mut resaved: Value =
+            serde_json::from_str(&fs::read_to_string(&paths.settings).unwrap()).unwrap();
+        for key in [OUTPUT_FORMAT_070, VIDEO_CONTAINER_070, VIDEO_CODEC_070] {
+            resaved["ui"].as_object_mut().unwrap().remove(key);
+        }
+        resaved["ui"]["custom_edit_model"]
+            .as_object_mut()
+            .unwrap()
+            .remove(CUSTOM_EDIT_FAMILY_070);
+        resaved["ui"]["output_format"] = "webp".into();
+        fs::write(&paths.settings, resaved.to_string()).unwrap();
+        let (reloaded, _) = load(&paths);
+        assert_eq!(reloaded.output_format, "webp");
+        assert_eq!(reloaded.video_container, "mp4");
+        assert_eq!(reloaded.video_codec, "auto");
+    }
+}
+
+#[cfg(test)]
+mod recipe_list_tests {
+    use super::*;
+
+    fn recipe(id: &str) -> Value {
+        serde_json::json!({
+            "id": id, "name": id, "task": "upscale", "model_id": "m", "output_scale": 2,
+            "tile_size": 256, "halo": 16, "precision": "fp32", "safe_memory": false
+        })
+    }
+
+    fn write(paths: &AppPaths, document: Value) {
+        fs::create_dir_all(&paths.next_root).unwrap();
+        fs::write(&paths.settings, document.to_string()).unwrap();
+    }
+
+    #[test]
+    fn a_file_from_before_pins_pins_its_first_seven_recipes_and_an_empty_list_stays_empty() {
+        let ids: Vec<String> = (1..=9).map(|index| format!("r{index}")).collect();
+        let recipes: Vec<Value> = ids.iter().map(|id| recipe(id)).collect();
+        for schema_version in [1, 2] {
+            let directory = tempfile::tempdir().unwrap();
+            let paths = AppPaths::under(directory.path());
+            write(
+                &paths,
+                serde_json::json!({
+                    "schema_version": schema_version, "ui": {}, "recipes": recipes
+                }),
+            );
+            let (settings, loaded) = load(&paths);
+            assert_eq!(settings.recipe_pins, ids[..7]);
+            assert!(settings.recipe_recent.is_empty());
+
+            // Unpinning everything is a choice the next start keeps.
+            let unpinned = UiSettings {
+                recipe_pins: Vec::new(),
+                ..settings
+            };
+            save(&paths, &unpinned, &loaded).unwrap();
+            let written: Value =
+                serde_json::from_slice(&fs::read(&paths.settings).unwrap()).unwrap();
+            assert_eq!(written["ui"]["recipe_pins"], serde_json::json!([]));
+            assert!(load(&paths).0.recipe_pins.is_empty());
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        write(
+            &paths,
+            serde_json::json!({
+                "schema_version": 2, "ui": {"recipe_pins": []}, "recipes": recipes
+            }),
+        );
+        assert!(load(&paths).0.recipe_pins.is_empty());
+
+        // Fewer than seven recipes, or none: each is pinned, and nothing is made up.
+        for count in [0, 3] {
+            let directory = tempfile::tempdir().unwrap();
+            let paths = AppPaths::under(directory.path());
+            write(
+                &paths,
+                serde_json::json!({
+                    "schema_version": 2, "ui": {}, "recipes": recipes[..count]
+                }),
+            );
+            assert_eq!(load(&paths).0.recipe_pins, ids[..count]);
+        }
+    }
+
+    #[test]
+    fn pin_and_recent_lists_this_version_cannot_save_are_cut_to_what_it_can() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        let mut pins: Vec<String> = vec!["a".into(), "a".into(), String::new(), "x".repeat(65)];
+        pins.extend((0..25).map(|index| format!("p{index}")));
+        let recent: Vec<String> = (0..15).map(|index| format!("r{index}")).collect();
+        write(
+            &paths,
+            serde_json::json!({
+                "schema_version": 2,
+                "ui": {"recipe_pins": pins, "recipe_recent": recent},
+                "recipes": []
+            }),
+        );
+        let (settings, _) = load(&paths);
+        let mut expected = vec!["a".to_owned()];
+        expected.extend((0..19).map(|index| format!("p{index}")));
+        assert_eq!(settings.recipe_pins, expected);
+        assert_eq!(settings.recipe_recent, recent[..12]);
     }
 }

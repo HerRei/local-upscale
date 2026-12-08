@@ -260,19 +260,48 @@ class TestStandardCatalogRankings:
         # RealPLKSR HFA2k remains listed in the catalog for library users, not as a preset.
         assert any(m.model_id == "realplksr_hfa2k_anime_x4" for m in MODEL_CATALOG)
 
+    def test_film_and_old_video_use_the_photo_models_while_their_own_are_held(self):
+        for purpose in ("film", "old_video"):
+            for mode in (PresetMode.QUICK_UPSCALE, PresetMode.BEST_UPSCALE):
+                assert (
+                    select_model_for_preset(MODEL_CATALOG, mode, purpose=purpose).model_id
+                    == select_model_for_preset(MODEL_CATALOG, mode, purpose="photo").model_id
+                )
+
+    def test_film_and_old_video_presets_pick_their_domain_models(self):
+        from localsr.core.model_catalog import HELD_VINTAGE_MODELS
+
+        catalog = MODEL_CATALOG + HELD_VINTAGE_MODELS
+        assert (
+            select_model_for_preset(catalog, PresetMode.QUICK_UPSCALE, purpose="film").model_id
+            == "localsr_film_x4_v1"
+        )
+        assert (
+            select_model_for_preset(catalog, PresetMode.BEST_UPSCALE, purpose="film").model_id
+            == "localsr_film_m_x4_v1"
+        )
+        assert (
+            select_model_for_preset(catalog, PresetMode.QUICK_UPSCALE, purpose="old_video").model_id
+            == "localsr_old_video_x4_v1"
+        )
+        assert (
+            select_model_for_preset(catalog, PresetMode.BEST_UPSCALE, purpose="old_video").model_id
+            == "localsr_old_video_m_x4_v1"
+        )
+
     def test_photo_presets_never_pick_an_illustration_model(self):
         for mode in (PresetMode.QUICK_UPSCALE, PresetMode.BEST_UPSCALE):
             picked = select_model_for_preset(MODEL_CATALOG, mode, purpose=ModelPurpose.PHOTO)
             assert ModelPurpose.PHOTO in picked.purposes
 
-    def test_face_quick_selects_hat_s_x4_face(self):
+    def test_face_purpose_never_selects_a_face_checkpoint(self):
         selected = select_model_for_preset(
             MODEL_CATALOG,
             PresetMode.QUICK_UPSCALE,
             purpose=ModelPurpose.FACE,
             output_scale=4,
         )
-        assert selected.model_id == "hat_s_x4_face"
+        assert ModelPurpose.FACE not in selected.purposes
 
     def test_denoise_quick_selects_realplksr(self):
         selected = select_model_for_preset(
@@ -314,14 +343,21 @@ class TestStandardCatalogRankings:
         ranked = rank_models_for_preset([*MODEL_CATALOG, louder], Preset.QUALITY)
         assert louder not in ranked
 
-    def test_deblur_selects_nafnet_gopro_deblur(self):
-        selected = select_model_for_preset(MODEL_CATALOG, Preset.FAST, purpose=ModelPurpose.DEBLUR)
-        assert selected.model_id == "nafnet_gopro_deblur"
+    def test_deblur_selects_nafnet_reds_deblur(self):
+        for mode in (Preset.FAST, Preset.BALANCED, Preset.QUALITY, Preset.ULTRA):
+            selected = select_model_for_preset(MODEL_CATALOG, mode, purpose=ModelPurpose.DEBLUR)
+            assert selected.model_id == "nafnet_reds_deblur"
 
         selected_restoration = select_model_for_preset(
             MODEL_CATALOG, Preset.QUALITY, purpose="restoration"
         )
-        assert selected_restoration.model_id == "nafnet_gopro_deblur"
+        assert selected_restoration.model_id == "nafnet_reds_deblur"
+
+        ranked = rank_models_for_preset(MODEL_CATALOG, Preset.FAST, purpose=ModelPurpose.DEBLUR)
+        assert [model.model_id for model in ranked[:2]] == [
+            "nafnet_reds_deblur",
+            "nafnet_gopro_deblur",
+        ]
 
 
 class TestEdgeCases:

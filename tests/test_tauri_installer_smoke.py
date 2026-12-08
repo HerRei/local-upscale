@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import plistlib
+import shutil
 import struct
 import subprocess
 import sys
@@ -101,49 +102,186 @@ def test_windows_temp_directories_ignore_post_uninstall_cleanup_errors(monkeypat
     assert removed == {"path": r"C:\localsr-temp", "ignore_errors": True}
 
 
+def test_build_windows_cmdline_leaves_nsis_dir_switches_unquoted_and_last() -> None:
+    install_cmd = smoke._build_windows_cmdline(
+        [r"C:\Temp Dir\LocalSR-setup.exe", "/S", "/AllUsers"],
+        raw_tail=r"/D=C:\Program Files\LocalSR-smoke-42",
+    )
+    assert install_cmd == (
+        r'"C:\Temp Dir\LocalSR-setup.exe" /S /AllUsers /D=C:\Program Files\LocalSR-smoke-42'
+    )
+    uninstall_cmd = smoke._build_windows_cmdline(
+        [r"C:\Program Files\LocalSR-smoke-42\uninstall.exe", "/S"],
+        raw_tail=r"_?=C:\Program Files\LocalSR-smoke-42",
+    )
+    assert uninstall_cmd == (
+        r'"C:\Program Files\LocalSR-smoke-42\uninstall.exe" /S '
+        r"_?=C:\Program Files\LocalSR-smoke-42"
+    )
+
+
 def test_windows_smoke_uses_installed_host_without_starting_webview(
     tmp_path: Path, monkeypatch
 ) -> None:
     artifact = tmp_path / "LocalSR-setup.exe"
     write_pe(artifact, 0x014C)
     report = tmp_path / "report.json"
-    calls: list[list[str]] = []
+    calls: list[list[str] | str] = []
 
-    def fake_run(command, **_kwargs):
+    def fake_run(command, **kwargs):
+        assert kwargs.get("check", True) is True
         calls.append(command)
-        if "/S" in command and any(value.startswith("/D=") for value in command):
-            install_argument = next(value for value in command if value.startswith("/D="))
-            install_dir = Path(install_argument.removeprefix("/D="))
+        if isinstance(command, str) and " /S " in command and " /D=" in command:
+            install_dir = Path(command.split(" /D=", 1)[1])
             install_dir.mkdir(parents=True)
             write_pe(install_dir / "LocalSR.exe", 0x8664)
             write_pe(install_dir / "uninstall.exe", 0x014C)
             worker = install_dir / "engine" / "localsr-worker.exe"
             write_pe(worker, 0x8664)
-        elif command[1:] == ["--headless-smoke-test"]:
+        elif isinstance(command, list) and command[1:] == ["--headless-smoke-test"]:
             worker = Path(command[0]).parent / "engine" / "localsr-worker.exe"
             report.write_text(
                 json.dumps({"passed": True, "worker": "ready", "worker_path": str(worker)}),
                 encoding="utf-8",
             )
+        elif isinstance(command, str) and " _?=" in command:
+            install_dir = Path(command.split(" _?=", 1)[1])
+            (install_dir / "LocalSR.exe").unlink(missing_ok=True)
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(smoke, "run", fake_run)
+    monkeypatch.setattr(smoke, "_windows_is_elevated", lambda: False)
     smoke.smoke_windows(artifact, report, {}, 240)
 
-    install_calls = [c for c in calls if "/S" in c and any(v.startswith("/D=") for v in c)]
+    install_calls = [c for c in calls if isinstance(c, str) and " /D=" in c]
     assert len(install_calls) == 2
     assert "/AllUsers" not in install_calls[0]
     assert "/AllUsers" in install_calls[1]
-    assert [c[1:] for c in calls if c[1:] == ["--headless-smoke-test"]] == [
+    assert [c[1:] for c in calls if isinstance(c, list) and c[1:] == ["--headless-smoke-test"]] == [
         ["--headless-smoke-test"],
         ["--headless-smoke-test"],
     ]
-    uninstall_calls = [c for c in calls if Path(c[0]).name == "uninstall.exe"]
+    uninstall_calls = [c for c in calls if isinstance(c, str) and " _?=" in c]
     assert len(uninstall_calls) == 2
-    assert all(c[1] == "/S" and c[2].startswith("_?=") for c in uninstall_calls)
+    assert all("uninstall.exe" in c and " /S _?=" in c for c in uninstall_calls)
     evidence = json.loads(report.read_text(encoding="utf-8"))["package_architecture"]
     assert evidence["container"]["architecture"] == "x86"
     assert {item["architecture"] for item in evidence["native_payloads"]} == {"x86_64"}
+
+
+def test_windows_smoke_elevated_checks_refusal_and_runs_all_users_in_program_files(
+    tmp_path: Path, monkeypatch
+) -> None:
+    artifact = tmp_path / "LocalSR-setup.exe"
+    write_pe(artifact, 0x014C)
+    report = tmp_path / "report.json"
+    program_files = tmp_path / "Program Files"
+    program_files.mkdir()
+    monkeypatch.setenv("ProgramFiles", str(program_files))
+    monkeypatch.setattr(smoke, "_windows_is_elevated", lambda: True)
+    normal_calls: list[list[str] | str] = []
+    elevated_calls: list[list[str] | str] = []
+
+    def fake_run(command, **kwargs):
+        elevated_calls.append(command)
+        if isinstance(command, str) and " /D=" in command:
+            if kwargs.get("check", True) is False:
+                # Elevated CurrentUser install refuses cleanly with exit code 2.
+                return subprocess.CompletedProcess(command, 2)
+            install_dir = Path(command.split(" /D=", 1)[1])
+            install_dir.mkdir(parents=True)
+            write_pe(install_dir / "LocalSR.exe", 0x8664)
+            write_pe(install_dir / "uninstall.exe", 0x014C)
+            write_pe(install_dir / "engine" / "localsr-worker.exe", 0x8664)
+            return subprocess.CompletedProcess(command, 0)
+        if isinstance(command, list) and command[1:] == ["--headless-smoke-test"]:
+            worker = Path(command[0]).parent / "engine" / "localsr-worker.exe"
+            report.write_text(
+                json.dumps({"passed": True, "worker": "ready", "worker_path": str(worker)}),
+                encoding="utf-8",
+            )
+            return subprocess.CompletedProcess(command, 0)
+        if isinstance(command, str) and " _?=" in command:
+            if kwargs.get("check", True) is False:
+                # Elevated CurrentUser uninstall refuses cleanly with exit code 2.
+                return subprocess.CompletedProcess(command, 2)
+            install_dir = Path(command.split(" _?=", 1)[1])
+            (install_dir / "LocalSR.exe").unlink(missing_ok=True)
+            return subprocess.CompletedProcess(command, 0)
+        return subprocess.CompletedProcess(command, 0)
+
+    def fake_normal(command, **_kwargs):
+        normal_calls.append(command)
+        assert isinstance(command, str)
+        if " /D=" in command:
+            install_dir = Path(command.split(" /D=", 1)[1])
+            install_dir.mkdir(parents=True)
+            write_pe(install_dir / "LocalSR.exe", 0x8664)
+            write_pe(install_dir / "uninstall.exe", 0x014C)
+            write_pe(install_dir / "engine" / "localsr-worker.exe", 0x8664)
+        else:
+            assert " _?=" in command
+            install_dir = Path(command.split(" _?=", 1)[1])
+            (install_dir / "LocalSR.exe").unlink(missing_ok=True)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(smoke, "run", fake_run)
+    monkeypatch.setattr(smoke, "_run_windows_normal_user", fake_normal)
+    smoke.smoke_windows(artifact, report, {}, 240)
+
+    assert len(normal_calls) == 2
+    assert isinstance(normal_calls[0], str) and " /D=" in normal_calls[0]
+    assert isinstance(normal_calls[1], str) and "uninstall.exe" in normal_calls[1]
+    all_users_installs = [
+        c for c in elevated_calls if isinstance(c, str) and "/AllUsers" in c and " /D=" in c
+    ]
+    assert len(all_users_installs) == 1
+    # Unquoted /D= tail even when Program Files contains a space.
+    assert all_users_installs[0].endswith(
+        f" /D={program_files / f'LocalSR-smoke-{smoke.os.getpid()}'}"
+    )
+    assert '"/D=' not in all_users_installs[0]
+    all_users_uninstalls = [
+        c
+        for c in elevated_calls
+        if isinstance(c, str) and f"_?={program_files}" in c and f'"{program_files}' in c
+    ]
+    assert len(all_users_uninstalls) == 1
+    assert '"_?=' not in all_users_uninstalls[0]
+
+
+def test_windows_smoke_elevated_rejects_non_refusal_exit_code(tmp_path: Path, monkeypatch) -> None:
+    artifact = tmp_path / "LocalSR-setup.exe"
+    write_pe(artifact, 0x014C)
+    report = tmp_path / "report.json"
+    monkeypatch.setattr(smoke, "_windows_is_elevated", lambda: True)
+
+    def fake_run(command, **kwargs):
+        if isinstance(command, str) and " /D=" in command and kwargs.get("check", True) is False:
+            return subprocess.CompletedProcess(command, 2)
+        if isinstance(command, list) and command[1:] == ["--headless-smoke-test"]:
+            worker = Path(command[0]).parent / "engine" / "localsr-worker.exe"
+            report.write_text(
+                json.dumps({"passed": True, "worker": "ready", "worker_path": str(worker)}),
+                encoding="utf-8",
+            )
+            return subprocess.CompletedProcess(command, 0)
+        if isinstance(command, str) and " _?=" in command and kwargs.get("check", True) is False:
+            return subprocess.CompletedProcess(command, 1)
+        return subprocess.CompletedProcess(command, 0)
+
+    def fake_normal(command, **_kwargs):
+        install_dir = Path(command.split(" /D=", 1)[1])
+        install_dir.mkdir(parents=True)
+        write_pe(install_dir / "LocalSR.exe", 0x8664)
+        write_pe(install_dir / "uninstall.exe", 0x014C)
+        write_pe(install_dir / "engine" / "localsr-worker.exe", 0x8664)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(smoke, "run", fake_run)
+    monkeypatch.setattr(smoke, "_run_windows_normal_user", fake_normal)
+    with pytest.raises(RuntimeError, match="exit code 2"):
+        smoke._smoke_windows_install(artifact, tmp_path / "user", report, {}, 240)
 
 
 def test_macos_smoke_bypasses_single_instance_forwarding(tmp_path: Path, monkeypatch) -> None:
@@ -407,3 +545,122 @@ def test_deb_smoke_fails_when_the_host_runs_an_engine_apt_did_not_install(
     with pytest.raises(RuntimeError, match="not the engine apt installed"):
         smoke.smoke(artifact, tmp_path / "report.json")
     assert calls[-1] == ["sudo", "apt-get", "remove", "-y", "localsr"]
+
+
+def test_deb_host_is_the_one_program_besides_the_engine_chunks_tool(tmp_path) -> None:
+    import stat
+
+    usr_bin = tmp_path / "usr/bin"
+    apps = tmp_path / "usr/share/applications"
+    usr_bin.mkdir(parents=True)
+    apps.mkdir(parents=True)
+    for name in ("localsr-next", "engine-chunks"):
+        (usr_bin / name).write_bytes(b"")
+        (usr_bin / name).chmod(stat.S_IRWXU)
+    (apps / "LocalSR.desktop").write_text("[Desktop Entry]\n")
+    listing = [
+        str(usr_bin / "localsr-next"),
+        str(usr_bin / "engine-chunks"),
+        str(apps / "LocalSR.desktop"),
+    ]
+    host, _files = smoke.deb_host_and_files(listing)
+    assert host.name == "localsr-next"
+    (usr_bin / "other").write_bytes(b"")
+    (usr_bin / "other").chmod(stat.S_IRWXU)
+    with pytest.raises(RuntimeError, match="one program"):
+        smoke.deb_host_and_files(listing + [str(usr_bin / "other")])
+
+
+OLD_ENGINE = ("localsr-worker.exe", "_internal/onnxruntime-1.32.0.dist-info/RECORD")
+NEW_ENGINE = ("localsr-worker.exe", "_internal/onnxruntime-1.31.1.dist-info/RECORD")
+
+
+def _fake_update_chain(calls: list[str], uninstall):
+    """Installers that write their engine over what is there (as NSIS /UPDATE does), and an
+    uninstaller that does what `uninstall` says."""
+
+    def fake_run(command, **kwargs):
+        assert isinstance(command, str)
+        calls.append(command)
+        if " _?=" in command:
+            code = uninstall(Path(command.split(" _?=", 1)[1]))
+        else:
+            install_dir = Path(command.split(" /D=", 1)[1])
+            engine = NEW_ENGINE if "new-setup.exe" in command else OLD_ENGINE
+            for name in ("localsr-next.exe", "uninstall.exe", *(f"engine/{e}" for e in engine)):
+                (install_dir / name).parent.mkdir(parents=True, exist_ok=True)
+                (install_dir / name).write_bytes(b"installed")
+            code = 0
+        if code and kwargs.get("check", True):
+            raise subprocess.CalledProcessError(code, command)
+        return subprocess.CompletedProcess(command, code)
+
+    return fake_run
+
+
+def _remove(install_dir: Path, names) -> None:
+    for name in names:
+        (install_dir / name).unlink(missing_ok=True)
+    for folder in sorted(install_dir.rglob("*"), key=lambda p: -len(p.parts)):
+        if folder.is_dir() and not any(folder.iterdir()):
+            folder.rmdir()
+
+
+def _run_chain(tmp_path: Path, monkeypatch, uninstall) -> list[str]:
+    calls: list[str] = []
+    monkeypatch.setattr(smoke, "_windows_is_elevated", lambda: False)
+    monkeypatch.setattr(smoke, "run", _fake_update_chain(calls, uninstall))
+    older = [tmp_path / "old-0.6.4-setup.exe", tmp_path / "old-0.7.0-setup.exe"]
+    smoke.check_windows_update_then_uninstall(older, tmp_path / "new-setup.exe", {}, 240)
+    return calls
+
+
+def test_windows_update_then_uninstall_leaves_only_what_the_user_put_there(
+    tmp_path: Path, monkeypatch
+) -> None:
+    seen: dict[str, bytes] = {}
+
+    def fixed(install_dir: Path) -> int:
+        # The user's files are there when the uninstaller runs, and it keeps them.
+        seen.update(
+            {
+                p.relative_to(install_dir).as_posix(): p.read_bytes()
+                for p in install_dir.rglob("*")
+                if p.is_file() and "installed" != p.read_text(errors="replace")
+            }
+        )
+        _remove(
+            install_dir, ["localsr-next.exe", *(f"engine/{e}" for e in OLD_ENGINE + NEW_ENGINE)]
+        )
+        return 0
+
+    calls = _run_chain(tmp_path, monkeypatch, fixed)
+
+    assert set(seen) == {"engine/exports/photo_x4.png", "notes.txt"}
+    install, *updates, uninstall = calls
+    assert "old-0.6.4-setup.exe" in install and "/UPDATE" not in install
+    # As the in-app updater runs it: /UPDATE, the engine managed by the updater, /D= last.
+    assert ["old-0.7.0-setup.exe" in updates[0], "new-setup.exe" in updates[1]] == [True, True]
+    for update in updates:
+        assert " /S /UPDATE /LOCALSR_ENGINE_MANAGED=1 /D=" in update
+    assert "uninstall.exe" in uninstall and " /S _?=" in uninstall
+
+
+@pytest.mark.parametrize(
+    "uninstall,problem",
+    [
+        # 0.7.0: the files only 0.6.4's engine had made it stop, on every try.
+        (
+            lambda d: _remove(d, [f"engine/{e}" for e in NEW_ENGINE]) or 2,
+            "exited with 2",
+        ),
+        (lambda d: _remove(d, [f"engine/{e}" for e in NEW_ENGINE]) or 0, "onnxruntime-1.32.0"),
+        (lambda d: shutil.rmtree(d / "engine") or 0, "photo_x4.png"),
+    ],
+    ids=["stops-like-0.7.0", "leaves-old-engine-files", "deletes-the-users-file"],
+)
+def test_windows_update_then_uninstall_fails_unless_only_the_users_files_stay(
+    tmp_path: Path, monkeypatch, uninstall, problem: str
+) -> None:
+    with pytest.raises(RuntimeError, match=problem):
+        _run_chain(tmp_path, monkeypatch, uninstall)

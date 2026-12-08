@@ -1,0 +1,363 @@
+{
+  "calibration": "c1",
+  "schema": 1,
+  "levels": {
+    "slight": 0.2,
+    "clear": 0.45,
+    "strong": 0.7
+  },
+  "rules": {
+    "noise": {
+      "reading": "noise sigma in 0..255 levels: mean over R, G, B of the larger of the full-size and doubled half-size readings, flattest tenth of 8x8 blocks",
+      "knots": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          3.2222,
+          0.2
+        ],
+        [
+          5.2639,
+          0.45
+        ],
+        [
+          9.9194,
+          0.7
+        ],
+        [
+          15.506,
+          1.0
+        ]
+      ]
+    },
+    "jpeg": {
+      "reading": "mean step across the 8 px grid minus the steps beside it, 0..255 levels",
+      "knots": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.4947,
+          0.2
+        ],
+        [
+          1.3959,
+          0.45
+        ],
+        [
+          2.563,
+          0.7
+        ],
+        [
+          3.9636,
+          1.0
+        ]
+      ]
+    },
+    "table": {
+      "reading": "100 minus the tables' estimated quality",
+      "knots": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          15.0,
+          0.2
+        ],
+        [
+          35.0,
+          0.45
+        ],
+        [
+          65.0,
+          0.7
+        ],
+        [
+          101.0,
+          1.0
+        ]
+      ],
+      "weight": 0.19
+    }
+  },
+  "sure": {
+    "margin": 0.02,
+    "noise_spread": 0.05,
+    "jpeg_spread": 9.0,
+    "table_below": 9.0,
+    "table_above": 0.2,
+    "texture_ratio": 0.55
+  },
+  "network": {
+    "bb12a54f75a5f38cae825986e0d310f1b082be8dc47cf77decd10e96f5a8f2d8": {
+      "variance_max": {
+        "noise": 1e+30,
+        "jpeg": 0.0036518716955353777
+      },
+      "noise": {
+        "knots": [
+          [
+            0.0,
+            0.0
+          ],
+          [
+            0.0717,
+            0.2
+          ],
+          [
+            0.1841,
+            0.45
+          ],
+          [
+            0.2701,
+            0.7
+          ],
+          [
+            0.3733,
+            1.0
+          ]
+        ]
+      },
+      "jpeg": {
+        "knots": [
+          [
+            0.0,
+            0.0
+          ],
+          [
+            0.1723,
+            0.2
+          ],
+          [
+            0.1751,
+            0.45
+          ],
+          [
+            0.19,
+            0.7
+          ],
+          [
+            0.2079,
+            1.0
+          ]
+        ]
+      }
+    },
+    "6dc4be40432b1f9f165e893b3f3981bdd5571f092225330e9e983ac3663f4d69": {
+      "variance_max": {
+        "noise": 0.007498050822000354,
+        "jpeg": 0.00970291648911397
+      },
+      "noise": {
+        "knots": [
+          [
+            0.0,
+            0.0
+          ],
+          [
+            0.154,
+            0.2
+          ],
+          [
+            0.155,
+            0.45
+          ],
+          [
+            0.1689,
+            0.7
+          ],
+          [
+            0.1857,
+            1.0
+          ]
+        ]
+      },
+      "jpeg": {
+        "knots": [
+          [
+            0.0,
+            0.0
+          ],
+          [
+            0.0985,
+            0.2
+          ],
+          [
+            0.1776,
+            0.45
+          ],
+          [
+            0.2968,
+            0.7
+          ],
+          [
+            0.4398,
+            1.0
+          ]
+        ]
+      }
+    }
+  },
+  "fitted": {
+    "date": "2026-11-30",
+    "command": "scripts/diagnosis_eval.py fit --manifest ap-diag/ladder/manifest.jsonl --cache ap-diag/ladder/readings-r2.jsonl",
+    "data": {
+      "manifest": "ap-diag/ladder/manifest.jsonl",
+      "manifest_sha256": "109f8942e7db71548faaada26fa4e0a7321d78692e43243c446cb798ddba88c2",
+      "manifest_name": "diagnosis synthetic ladder",
+      "split": "fit",
+      "pictures": 520,
+      "scenes": [
+        "belvedere-montreal",
+        "fabric-madras",
+        "fairfax-street-york",
+        "foliage-cotoneaster",
+        "foliage-leaf-fall",
+        "grass-dew",
+        "gravel-ncr-trail",
+        "gravel-unsplash",
+        "landscape-lake-mountain",
+        "night-aarhus-drone",
+        "reading-mail-at-night",
+        "sand-cromer",
+        "textile-met-fragment"
+      ],
+      "label_source": [
+        "synthetic-anchor"
+      ]
+    },
+    "anchors": {
+      "noise_rms": [
+        2.0,
+        5.0,
+        10.0
+      ],
+      "jpeg_quality": [
+        90,
+        70,
+        40
+      ]
+    },
+    "on_fit_data": {
+      "noise_spearman_loo": 0.5247,
+      "jpeg_spearman_loo": 0.889,
+      "level_error": {
+        "noise": {
+          "slight": 0.2327,
+          "clear": 0.2154,
+          "strong": 0.1808
+        },
+        "jpeg": {
+          "slight": 0.0229,
+          "clear": 0.0333,
+          "strong": 0.0956
+        },
+        "table": {
+          "slight": 0.0,
+          "clear": 0.0,
+          "strong": 0.0
+        }
+      },
+      "sure": {
+        "noise": {
+          "clean_false": 0.011627906976744186,
+          "found": 0.26119402985074625,
+          "wrong": 0.002079002079002079,
+          "limits_met": true
+        },
+        "jpeg": {
+          "clean_false": 0.0,
+          "found": 0.7692307692307693,
+          "wrong": 0.008316008316008316,
+          "limits_met": true
+        }
+      }
+    }
+  },
+  "network_fitted": {
+    "bb12a54f75a5f38cae825986e0d310f1b082be8dc47cf77decd10e96f5a8f2d8": {
+      "date": "2026-12-01",
+      "command": "scripts/diagnosis_eval.py fit --manifest ap-diag/ladder/manifest.jsonl --cache ap-diag/ladder/readings-v7.jsonl --model ap-diag/n-v7/localsr_diagnosis_v1.onnx --sha256 bb12a54f75a5f38cae825986e0d310f1b082be8dc47cf77decd10e96f5a8f2d8 --out ap-diag/n-eval/calibration-with-n-v7.json",
+      "model": "localsr_diagnosis_v1.onnx",
+      "data": {
+        "manifest": "ap-diag/ladder/manifest.jsonl",
+        "manifest_sha256": "109f8942e7db71548faaada26fa4e0a7321d78692e43243c446cb798ddba88c2",
+        "manifest_name": "diagnosis synthetic ladder",
+        "split": "fit",
+        "pictures": 481
+      },
+      "on_fit_data": {
+        "level_error": {
+          "noise": {
+            "slight": 0.1455,
+            "clear": 0.0811,
+            "strong": 0.1247
+          },
+          "jpeg": {
+            "slight": 0.0644,
+            "clear": 0.1123,
+            "strong": 0.2682
+          }
+        },
+        "sure": {
+          "noise": {
+            "clean_false": 0.011627906976744186,
+            "found": 0.5373134328358209,
+            "wrong": 0.006237006237006237,
+            "limits_met": true
+          },
+          "jpeg": {
+            "clean_false": 0.0,
+            "found": 0.4319526627218935,
+            "wrong": 0.02079002079002079,
+            "limits_met": false
+          }
+        }
+      }
+    },
+    "6dc4be40432b1f9f165e893b3f3981bdd5571f092225330e9e983ac3663f4d69": {
+      "date": "2026-12-04",
+      "command": "scripts/diagnosis_eval.py fit --manifest ap-diag/ladder/manifest.jsonl --cache ap-diag/ladder/readings-v2-seed1.jsonl --model ap-diag/n-v2-seed1/localsr_diagnosis_v2_v2_seed1.onnx --sha256 6dc4be40432b1f9f165e893b3f3981bdd5571f092225330e9e983ac3663f4d69 --out ap-diag/n-v2-seed1/calibration-with-v2-seed1.json",
+      "model": "localsr_diagnosis_v2_v2_seed1.onnx",
+      "data": {
+        "manifest": "ap-diag/ladder/manifest.jsonl",
+        "manifest_sha256": "109f8942e7db71548faaada26fa4e0a7321d78692e43243c446cb798ddba88c2",
+        "manifest_name": "diagnosis synthetic ladder",
+        "split": "fit",
+        "pictures": 481
+      },
+      "on_fit_data": {
+        "level_error": {
+          "noise": {
+            "slight": 0.2931,
+            "clear": 0.2432,
+            "strong": 0.2453
+          },
+          "jpeg": {
+            "slight": 0.0915,
+            "clear": 0.0936,
+            "strong": 0.1476
+          }
+        },
+        "sure": {
+          "noise": {
+            "clean_false": 0.023255813953488372,
+            "found": 0.30597014925373134,
+            "wrong": 0.058212058212058215,
+            "limits_met": false
+          },
+          "jpeg": {
+            "clean_false": 0.0,
+            "found": 0.6390532544378699,
+            "wrong": 0.008316008316008316,
+            "limits_met": true
+          }
+        }
+      }
+    }
+  }
+}

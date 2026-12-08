@@ -17,6 +17,7 @@ fn write_test_engine_meta(next_root: &Path, id: &str) {
         },
     )
     .unwrap();
+    crate::engine_files::test_signing::write_list_for_installed(next_root, id);
 }
 
 fn arbitrary_json() -> impl Strategy<Value = serde_json::Value> {
@@ -201,6 +202,14 @@ fn installed_engine_requires_valid_handshake_metadata_for_every_host() {
         },
     )
     .unwrap();
+    // meta.json alone does not vouch for the files: the release-signed list does.
+    for bundled_id in ["macos-arm64-mps-new", id, ""] {
+        assert_eq!(
+            active_engine_for_distribution(&paths, false, bundled_id),
+            None
+        );
+    }
+    crate::engine_files::test_signing::write_list_for_installed(&paths.next_root, id);
     for bundled_id in ["macos-arm64-mps-new", id, ""] {
         assert_eq!(
             active_engine_for_distribution(&paths, false, bundled_id),
@@ -312,6 +321,8 @@ fn release_contract_separates_channels_backends_and_engine_versions() {
         statement_v2: String::new(),
         statement_v2_signature: String::new(),
         engine: None,
+        app_chunks: None,
+        app_packs: Vec::new(),
     };
     validate_contract(&config, "beta", "0.0.13-beta.1", &contract).unwrap();
     assert!(validate_contract(&config, "stable", "0.0.13-beta.1", &contract).is_err());
@@ -408,7 +419,7 @@ fn every_edition_looks_up_its_own_feed_entry() {
 fn configured(public_key: &str, backend: &str) -> UpdateConfig {
     UpdateConfig {
         public_key: public_key.into(),
-        feed: "https://herrei.github.io/localsr/updates".into(),
+        feed: "https://localsr.com/updates".into(),
         backend: backend.into(),
         engine_id: "windows-x86_64-cuda-0123456789ab".into(),
         kind: "native".into(),
@@ -476,6 +487,8 @@ fn a_split_package_must_add_up_and_keep_every_part_below_the_file_limit() {
         statement_v2: String::new(),
         statement_v2_signature: String::new(),
         engine: None,
+        app_chunks: None,
+        app_packs: Vec::new(),
     };
     validate_contract(&config, "beta", "0.3.7-beta", &contract).unwrap();
     contract.parts[1].size -= 1;
@@ -824,6 +837,12 @@ fn engine_fixture_from(
             signature: part["signature"].as_str().unwrap().into(),
         });
     }
+    let files = Some(crate::engine_files::test_signing::package_list(
+        directory,
+        manifest.as_bytes(),
+        id,
+        "engine-files.json",
+    ));
     let update = EngineUpdate {
         id: id.into(),
         manifest: DownloadFile {
@@ -834,6 +853,9 @@ fn engine_fixture_from(
             signature: engine["manifest_signature"].as_str().unwrap().into(),
         },
         parts,
+        files,
+        chunks: None,
+        packs: Vec::new(),
     };
     (update, value["public_key"].as_str().unwrap().into())
 }
@@ -872,6 +894,89 @@ fn an_engine_package_is_installed_from_the_manifest_bytes_that_were_verified() {
     fs::create_dir_all(destination.parent().unwrap()).unwrap();
     assert!(install_engine_package(root.path(), &engine, &public_key, &destination).is_err());
     assert!(!destination.exists());
+}
+
+#[test]
+fn an_engine_package_installs_only_with_its_signed_file_list_and_keeps_it() {
+    use crate::engine_files::test_signing;
+    let install = |engine: &EngineUpdate, directory: &Path, public_key: &str| {
+        let next_root = directory.join("next");
+        fs::create_dir_all(&next_root).unwrap();
+        stage_verified_engine(
+            &next_root,
+            &engine.id,
+            directory,
+            engine,
+            public_key,
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            |_| Ok(()),
+        )
+        .map(|staged| {
+            let swap = staged.publish(None, None).unwrap();
+            drop(swap);
+            next_root.join("engines").join(&engine.id)
+        })
+    };
+
+    // Installed with its list, which later checks read.
+    let root = tempfile::tempdir().unwrap();
+    let (engine, public_key) = engine_fixture(root.path());
+    let installed = install(&engine, root.path(), &public_key).unwrap();
+    let os = std::env::consts::OS;
+    let arch = std::env::consts::ARCH;
+    assert!(matches!(
+        crate::engine_files::installed(&installed, &engine.id, os, arch, &public_key),
+        crate::engine_files::Installed::Signed(_)
+    ));
+    assert!(signed_engine_files(&installed, &engine.id, os, arch).is_some());
+
+    // No list in the entry.
+    let root = tempfile::tempdir().unwrap();
+    let (mut engine, public_key) = engine_fixture(root.path());
+    engine.files = None;
+    let error = install(&engine, root.path(), &public_key).err().unwrap();
+    assert!(error.to_string().contains("no signed file list"), "{error}");
+
+    // A list signed by another key, even with the digest the entry states.
+    let root = tempfile::tempdir().unwrap();
+    let (mut engine, public_key) = engine_fixture(root.path());
+    let listed = engine.files.as_mut().unwrap();
+    let bytes = fs::read(root.path().join(&listed.name)).unwrap();
+    listed.signature = test_signing::sign_with_another_key(&bytes);
+    assert!(install(&engine, root.path(), &public_key).is_err());
+
+    // A signed list for this package that names other file contents.
+    let root = tempfile::tempdir().unwrap();
+    let (mut engine, public_key) = engine_fixture(root.path());
+    let listed = engine.files.as_mut().unwrap();
+    let path = root.path().join(&listed.name);
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    document["files"][0]["sha256"] = serde_json::json!("0".repeat(64));
+    let bytes = serde_json::to_vec(&document).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    listed.size = bytes.len() as u64;
+    listed.sha256 = Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    listed.signature = test_signing::sign(&bytes);
+    let error = install(&engine, root.path(), &public_key).err().unwrap();
+    assert!(error.to_string().contains("signed file list"), "{error}");
+    assert!(!root.path().join("next/engines").join(&engine.id).exists());
+
+    // A signed list of another engine id.
+    let root = tempfile::tempdir().unwrap();
+    let (mut engine, public_key) = engine_fixture(root.path());
+    let manifest = fs::read(root.path().join(&engine.manifest.name)).unwrap();
+    engine.files = Some(test_signing::package_list(
+        root.path(),
+        &manifest,
+        "linux-x86_64-rocm-another",
+        "engine-files.json",
+    ));
+    assert!(install(&engine, root.path(), &public_key).is_err());
 }
 
 // a planted link at a temporary name never redirects a write.
@@ -1111,15 +1216,17 @@ fn finishing_an_install_records_the_version_and_drops_only_the_downloads() {
     assert!(!downloads.exists());
 }
 
-// Windows records success only once the new version runs.
+// Windows records success only once the new version runs with installer completion evidence.
 #[test]
 fn a_windows_install_is_confirmed_by_the_version_that_starts_next() {
     let root = tempfile::tempdir().unwrap();
     let next = root.path().join("next");
     let backup = next.join("backups/before-install");
     let downloads = next.join("updates");
+    let install_dir = root.path().join("install");
     fs::create_dir_all(&backup).unwrap();
     fs::create_dir_all(&downloads).unwrap();
+    fs::create_dir_all(&install_dir).unwrap();
     fs::write(downloads.join(APPLICATION_FILE), b"installer").unwrap();
     record_pending_install(&next, "0.3.7-beta", &downloads, &backup).unwrap();
     // The installer has not run yet: nothing is recorded or removed.
@@ -1127,19 +1234,47 @@ fn a_windows_install_is_confirmed_by_the_version_that_starts_next() {
     assert!(!backup.join("installed-version.txt").exists());
 
     // The old version starts again: the installer failed or was cancelled.
-    assert!(!confirm_pending_install(&next, "0.3.6-beta"));
+    assert!(!confirm_pending_install_at(
+        &next,
+        "0.3.6-beta",
+        Some(&install_dir)
+    ));
     assert!(downloads.join(APPLICATION_FILE).is_file());
     assert!(!backup.join("installed-version.txt").exists());
     assert!(next.join(PENDING_INSTALL).exists());
 
-    record_pending_install(&next, "0.3.7-beta", &downloads, &backup).unwrap();
-    assert!(confirm_pending_install(&next, "0.3.7-beta"));
+    // Even for a legacy journal (no attempt_id, e.g. 0.6.4 -> 0.7.0), a partial install
+    // without `.update-completed` must not confirm or delete downloads.
+    assert!(!confirm_pending_install_at(
+        &next,
+        "0.3.7-beta",
+        Some(&install_dir)
+    ));
+    assert!(downloads.join(APPLICATION_FILE).is_file());
+    assert!(!backup.join("installed-version.txt").exists());
+
+    // Once the installer records `version:<ver>` completion evidence after the pending
+    // journal was written, confirmation succeeds.
+    fs::write(
+        install_dir.join(UPDATE_COMPLETED_MARKER),
+        b"version:0.3.7-beta",
+    )
+    .unwrap();
+    assert!(confirm_pending_install_at(
+        &next,
+        "0.3.7-beta",
+        Some(&install_dir)
+    ));
     assert_eq!(
         fs::read_to_string(backup.join("installed-version.txt")).unwrap(),
         "0.3.7-beta"
     );
     assert!(!downloads.exists());
-    assert!(!confirm_pending_install(&next, "0.3.7-beta"));
+    assert!(!confirm_pending_install_at(
+        &next,
+        "0.3.7-beta",
+        Some(&install_dir)
+    ));
 }
 
 // A crash or a failure at any step of recording or confirming a Windows install
@@ -1153,24 +1288,34 @@ fn every_crash_point_of_the_windows_install_marker_retries_or_confirms() {
         next: PathBuf,
         backup: PathBuf,
         downloads: PathBuf,
+        install_dir: PathBuf,
     }
     let folders = || {
         let root = tempfile::tempdir().unwrap();
         let next = root.path().join("next");
         let backup = next.join("backups/before-install");
         let downloads = next.join("updates");
+        let install_dir = root.path().join("install");
         fs::create_dir_all(&backup).unwrap();
         fs::create_dir_all(&downloads).unwrap();
+        fs::create_dir_all(&install_dir).unwrap();
         fs::write(downloads.join(APPLICATION_FILE), b"installer").unwrap();
         Folders {
             _root: root,
             next,
             backup,
             downloads,
+            install_dir,
         }
     };
-    let record =
-        |f: &Folders| record_pending_install(&f.next, "0.3.8-beta", &f.downloads, &f.backup);
+    let record = |f: &Folders| {
+        record_pending_install(&f.next, "0.3.8-beta", &f.downloads, &f.backup)?;
+        fs::write(
+            f.install_dir.join(UPDATE_COMPLETED_MARKER),
+            b"version:0.3.8-beta",
+        )?;
+        Ok::<(), AppError>(())
+    };
     let confirmed = |f: &Folders| {
         fs::read_to_string(f.backup.join("installed-version.txt")).ok() == Some("0.3.8-beta".into())
             && !f.downloads.exists()
@@ -1192,7 +1337,11 @@ fn every_crash_point_of_the_windows_install_marker_retries_or_confirms() {
     let whole = folders();
     fault::arm(None);
     record(&whole).unwrap();
-    assert!(confirm_pending_install(&whole.next, "0.3.8-beta"));
+    assert!(confirm_pending_install_at(
+        &whole.next,
+        "0.3.8-beta",
+        Some(&whole.install_dir)
+    ));
     let steps = fault::seen();
     for expected in [
         "atomic-rename",
@@ -1212,8 +1361,12 @@ fn every_crash_point_of_the_windows_install_marker_retries_or_confirms() {
                 let recorded = record(&f);
                 if recorded.is_ok() {
                     // The old version is still running: the installer did not finish.
-                    assert!(!confirm_pending_install(&f.next, "0.3.7-beta"));
-                    confirm_pending_install(&f.next, "0.3.8-beta");
+                    assert!(!confirm_pending_install_at(
+                        &f.next,
+                        "0.3.7-beta",
+                        Some(&f.install_dir)
+                    ));
+                    confirm_pending_install_at(&f.next, "0.3.8-beta", Some(&f.install_dir));
                 }
             });
             fault::arm(None);
@@ -1233,11 +1386,19 @@ fn every_crash_point_of_the_windows_install_marker_retries_or_confirms() {
             }
             // The old version starts again, then the new one: a retry stays a
             // retry, and the confirmation completes.
-            let old_start = confirm_pending_install(&f.next, "0.3.7-beta");
+            let old_start = confirm_pending_install_at(&f.next, "0.3.7-beta", Some(&f.install_dir));
             assert!(!old_start || confirmed(&f), "{why}");
             if marker.exists() {
+                if !f.install_dir.join(UPDATE_COMPLETED_MARKER).exists() {
+                    fs::write(
+                        f.install_dir.join(UPDATE_COMPLETED_MARKER),
+                        b"version:0.3.8-beta",
+                    )
+                    .unwrap();
+                }
                 assert!(
-                    confirm_pending_install(&f.next, "0.3.8-beta") || confirmed(&f),
+                    confirm_pending_install_at(&f.next, "0.3.8-beta", Some(&f.install_dir))
+                        || confirmed(&f),
                     "{why}"
                 );
                 assert!(confirmed(&f), "{why}");
@@ -1253,14 +1414,29 @@ fn round2_confirmation_retries_failed_cleanup() {
     let next = root.path();
     let backup = next.join("backups/before-install");
     let downloads = next.join("updates");
+    let install_dir = next.join("install");
     fs::create_dir_all(&backup).unwrap();
+    fs::create_dir_all(&install_dir).unwrap();
     fs::write(&downloads, b"blocks directory removal").unwrap();
     record_pending_install(next, "0.3.7-beta", &downloads, &backup).unwrap();
-    assert!(!confirm_pending_install(next, "0.3.7-beta"));
+    fs::write(
+        install_dir.join(UPDATE_COMPLETED_MARKER),
+        b"version:0.3.7-beta",
+    )
+    .unwrap();
+    assert!(!confirm_pending_install_at(
+        next,
+        "0.3.7-beta",
+        Some(&install_dir)
+    ));
     assert!(next.join(PENDING_INSTALL).exists());
     fs::remove_file(&downloads).unwrap();
     fs::create_dir(&downloads).unwrap();
-    assert!(confirm_pending_install(next, "0.3.7-beta"));
+    assert!(confirm_pending_install_at(
+        next,
+        "0.3.7-beta",
+        Some(&install_dir)
+    ));
 }
 
 #[test]
@@ -1286,7 +1462,7 @@ fn round4_a_missing_versioned_engine_is_fetched_again_not_replaced_by_the_bundle
     let root = tempfile::tempdir().unwrap();
     let downloads = root.path().join("downloads");
     fs::create_dir_all(&downloads).unwrap();
-    let (engine, _) = engine_fixture(&downloads);
+    let (engine, _) = engine_fixture_from(&host_release_fixture(), &id, &downloads);
     let contract = ReleaseContract {
         engine: Some(EngineUpdate {
             id: id.clone(),
@@ -1354,7 +1530,7 @@ fn statement_contract() -> (UpdateConfig, ReleaseContract) {
     let value = release_fixture();
     let config = UpdateConfig {
         public_key: value["public_key"].as_str().unwrap().into(),
-        feed: "https://herrei.github.io/localsr/updates".into(),
+        feed: "https://localsr.com/updates".into(),
         backend: "rocm".into(),
         engine_id: "linux-x86_64-rocm-old".into(),
         kind: "native".into(),
@@ -1374,6 +1550,8 @@ fn statement_contract() -> (UpdateConfig, ReleaseContract) {
         statement_v2: value["statement_v2"].as_str().unwrap().into(),
         statement_v2_signature: value["statement_v2_signature"].as_str().unwrap().into(),
         engine: Some(engine),
+        app_chunks: None,
+        app_packs: Vec::new(),
     };
     (config, contract)
 }
@@ -1822,7 +2000,12 @@ fn round3_engine_file_names_are_safe_distinct_and_never_the_application_file() {
             id: "abc".into(),
             manifest: part(manifest, 100),
             parts: parts.iter().map(|name| part(name, 10)).collect(),
+            files: None,
+            chunks: None,
+            packs: Vec::new(),
         }),
+        app_chunks: None,
+        app_packs: Vec::new(),
     };
     let valid = |manifest: &str, parts: &[&str]| {
         validate_contract(&config, "beta", "0.0.13-beta.1", &contract(manifest, parts)).is_ok()
@@ -1833,6 +2016,18 @@ fn round3_engine_file_names_are_safe_distinct_and_never_the_application_file() {
     ));
     assert!(!valid("m.engine-payload.json", &[APPLICATION_FILE]));
     assert!(!valid(APPLICATION_FILE, &["m.part-0001"]));
+    // The file list is one more file in the same folder, under a name of its own.
+    let with_list = |list: &str, size: u64| {
+        let mut contract = contract("m.engine-payload.json", &["m.part-0001"]);
+        contract.engine.as_mut().unwrap().files = Some(part(list, size));
+        validate_contract(&config, "beta", "0.0.13-beta.1", &contract).is_ok()
+    };
+    assert!(with_list("m.engine-files.json", 100));
+    assert!(!with_list("m.part-0001", 100));
+    assert!(!with_list("m.engine-payload.json", 100));
+    assert!(!with_list(APPLICATION_FILE, 100));
+    assert!(!with_list("../m.engine-files.json", 100));
+    assert!(!with_list("m.engine-files.json", 33 * 1024 * 1024));
     assert!(!valid(
         "m.engine-payload.json",
         &["m.part-0001", "m.part-0001"]
@@ -2082,6 +2277,8 @@ fn every_engine_start_rejects_same_size_changes_to_code_files() {
         "_internal/PYZ-00.pyz",
         "_internal/module.py",
         "_internal/module.pyc",
+        "_internal/script.PYW",
+        "_internal/torch-2.14.0.dist-info/entry_points.txt",
         "_internal/edit/sd-cli",
     ] {
         let root = tempfile::tempdir().unwrap();
@@ -2089,6 +2286,7 @@ fn every_engine_start_rejects_same_size_changes_to_code_files() {
         let id = "gpu";
         let engine = paths.next_root.join("engines/gpu/engine");
         fs::create_dir_all(engine.join("_internal/edit")).unwrap();
+        fs::create_dir_all(engine.join(name).parent().unwrap()).unwrap();
         fs::write(engine.join(worker_executable_name()), b"good").unwrap();
         fs::write(engine.join(name), b"good").unwrap();
         fs::write(engine.join("model.safetensors"), b"good").unwrap();
@@ -2100,6 +2298,8 @@ fn every_engine_start_rejects_same_size_changes_to_code_files() {
         fs::write(engine.join("model.safetensors"), b"data").unwrap();
         fs::write(engine.join("data.zip"), b"data").unwrap();
         assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
+        // Past one tick of the file clock (about 15 ms on NTFS), as a later edit would be.
+        std::thread::sleep(Duration::from_millis(20));
         fs::write(engine.join(name), b"edit").unwrap();
         assert_eq!(
             verify_active_engine_at_start(&paths, &mut failed).as_deref(),
@@ -2114,6 +2314,31 @@ fn every_engine_start_rejects_same_size_changes_to_code_files() {
         );
         assert!(!paths.next_root.join("active-engine.txt").exists());
     }
+}
+
+#[test]
+fn an_engine_whose_files_and_recorded_list_were_both_changed_is_not_started() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(root.path());
+    let id = "gpu";
+    let engine = paths.next_root.join("engines/gpu/engine");
+    fs::create_dir_all(&engine).unwrap();
+    fs::write(engine.join(worker_executable_name()), b"worker").unwrap();
+    write_test_engine_meta(&paths.next_root, id);
+    fs::write(paths.next_root.join("active-engine.txt"), id).unwrap();
+
+    // Other code in the folder, and meta.json rewritten to list it.
+    fs::write(engine.join(worker_executable_name()), b"other!").unwrap();
+    let mut meta = read_engine_meta(&paths.next_root, id).unwrap();
+    meta.files = test_engine_files(&paths.next_root, id);
+    write_engine_meta(&paths.next_root, &meta).unwrap();
+
+    assert!(full_verify_engine_files(&paths.next_root, id, &meta).is_err());
+    let mut failed = HashSet::new();
+    assert_eq!(
+        verify_active_engine_at_start(&paths, &mut failed).as_deref(),
+        Some(id)
+    );
 }
 
 #[test]
@@ -2133,6 +2358,551 @@ fn engine_start_rejects_code_without_an_installed_checksum() {
         verify_active_engine_at_start(&paths, &mut failed).as_deref(),
         Some(id)
     );
+}
+
+#[test]
+fn engine_start_refuses_every_file_its_list_does_not_name() {
+    let install = |root: &Path| {
+        let paths = crate::paths::AppPaths::under(root);
+        let engine = paths.next_root.join("engines/gpu/engine");
+        fs::create_dir_all(engine.join("_internal")).unwrap();
+        fs::write(engine.join(worker_executable_name()), b"worker").unwrap();
+        write_test_engine_meta(&paths.next_root, "gpu");
+        fs::write(paths.next_root.join("active-engine.txt"), "gpu").unwrap();
+        (paths, engine)
+    };
+    for name in [
+        "_internal/script.pyw",
+        "_internal/torch-2.14.0.dist-info/entry_points.txt",
+        "_internal/notes.txt",
+        "_internal/.ds_store",
+        "_internal/.Directory",
+        "_internal/.nfs000000000000001a00000001",
+        // A name of the kind a file manager leaves is still refused when it is code.
+        "_internal/._library.dylib",
+        "_internal/._script.py",
+        "_internal/cache/index.json",
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (paths, engine) = install(root.path());
+        let path = engine.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"extra").unwrap();
+
+        // Reported as an engine whose files changed.
+        assert!(
+            !installed_engine_looks_intact(&paths.next_root, "gpu"),
+            "{name}"
+        );
+        let mut failed = HashSet::new();
+        assert_eq!(
+            verify_active_engine_at_start(&paths, &mut failed).as_deref(),
+            Some("gpu"),
+            "{name}"
+        );
+        assert!(
+            !read_engine_meta(&paths.next_root, "gpu")
+                .unwrap()
+                .verified_install
+        );
+        assert!(!paths.next_root.join("active-engine.txt").exists());
+    }
+
+    // What file managers leave in a folder that was opened, and empty folders, do not count.
+    let root = tempfile::tempdir().unwrap();
+    let (paths, engine) = install(root.path());
+    fs::write(engine.join(".DS_Store"), b"finder").unwrap();
+    fs::write(engine.join("_internal/Thumbs.db"), b"explorer").unwrap();
+    fs::write(engine.join("_internal/desktop.ini"), b"explorer").unwrap();
+    fs::write(engine.join(".directory"), b"[Desktop Entry]").unwrap();
+    fs::write(
+        engine.join("_internal/._model.safetensors"),
+        b"\x00\x05\x16\x07apple double",
+    )
+    .unwrap();
+    fs::create_dir_all(engine.join("_internal/empty")).unwrap();
+    assert!(installed_engine_looks_intact(&paths.next_root, "gpu"));
+    let mut failed = HashSet::new();
+    assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
+
+    // Such a name with a program's permissions or contents counts.
+    for (name, contents) in [
+        ("_internal/._helper", b"\x7fELF-helper".as_slice()),
+        ("._Thumbs", b"MZ-program".as_slice()),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (paths, engine) = install(root.path());
+        fs::write(engine.join(name), contents).unwrap();
+        assert!(
+            !installed_engine_looks_intact(&paths.next_root, "gpu"),
+            "{name}"
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let (paths, engine) = install(root.path());
+        let helper = engine.join("._tool");
+        fs::write(&helper, b"#!/bin/sh").unwrap();
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!installed_engine_looks_intact(&paths.next_root, "gpu"));
+    }
+}
+
+fn setup_cached_check_engine(root: &Path, id: &str) -> (crate::paths::AppPaths, PathBuf) {
+    let paths = crate::paths::AppPaths::under(root);
+    let engine = paths.next_root.join("engines").join(id).join("engine");
+    fs::create_dir_all(engine.join("_internal")).unwrap();
+    fs::write(engine.join(worker_executable_name()), b"worker-bin").unwrap();
+    fs::write(engine.join("_internal/library.dylib"), b"lib-1").unwrap();
+    fs::write(engine.join("model.safetensors"), b"weights").unwrap();
+    write_test_engine_meta(&paths.next_root, id);
+    fs::write(paths.next_root.join("active-engine.txt"), id).unwrap();
+    (paths, engine)
+}
+
+#[test]
+fn the_window_reuses_the_size_check_of_an_unchanged_install_for_a_few_seconds() {
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+
+    let root = tempfile::tempdir().unwrap();
+    let id = "gpu";
+    let (paths, engine) = setup_cached_check_engine(root.path(), id);
+    let meta = read_engine_meta(&paths.next_root, id).unwrap();
+    let ttl = Duration::from_secs(5);
+    let start = Instant::now();
+    let walks = Cell::new(0);
+    let at = |seconds: u64, after: &Cell<usize>| {
+        display_check_at(
+            &paths.next_root,
+            id,
+            &meta,
+            start + Duration::from_secs(seconds),
+            ttl,
+            || {
+                after.set(after.get() + 1);
+                quick_verify_engine_files(&paths.next_root, id, &meta)
+            },
+        )
+    };
+    assert!(at(0, &walks));
+    assert!(at(1, &walks));
+    assert!(at(4, &walks));
+    assert_eq!(walks.get(), 1, "an unchanged install is not walked again");
+    assert!(at(5, &walks));
+    assert_eq!(walks.get(), 2, "after the time it is checked again");
+
+    // A file of the engine changed in place: not seen until the time is up, and then seen.
+    fs::write(engine.join("model.safetensors"), b"other weights, longer").unwrap();
+    assert!(at(6, &walks), "inside the time the earlier answer shows");
+    assert_eq!(walks.get(), 2);
+    assert!(!at(10, &walks));
+    assert_eq!(walks.get(), 3);
+    // What decides (start, switch, import) never reads the earlier answer.
+    assert!(!quick_verify_engine_files(&paths.next_root, id, &meta));
+}
+
+#[test]
+fn a_replaced_or_changed_install_is_checked_at_once_whatever_the_time() {
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+
+    let root = tempfile::tempdir().unwrap();
+    let id = "gpu";
+    let (paths, engine) = setup_cached_check_engine(root.path(), id);
+    let install = paths.next_root.join("engines").join(id);
+    let meta = read_engine_meta(&paths.next_root, id).unwrap();
+    let ttl = Duration::from_secs(3600);
+    let now = Instant::now();
+    let walks = Cell::new(0);
+    let check = |meta: &EngineMeta| {
+        display_check_at(&paths.next_root, id, meta, now, ttl, || {
+            walks.set(walks.get() + 1);
+            quick_verify_engine_files(&paths.next_root, id, meta)
+        })
+    };
+    assert!(check(&meta));
+    assert!(check(&meta));
+    assert_eq!(walks.get(), 1);
+
+    let wait_ntfs_tick = || {
+        #[cfg(windows)]
+        std::thread::sleep(Duration::from_millis(25));
+    };
+
+    // A new signed file list (an install or a repair writes one) with the same files.
+    let list = install.join(crate::engine_files::SIGNED_LIST_FILE);
+    let bytes = fs::read(&list).unwrap();
+    wait_ntfs_tick();
+    fs::remove_file(&list).unwrap();
+    fs::write(&list, &bytes).unwrap();
+    assert!(check(&meta));
+    assert_eq!(walks.get(), 2, "a rewritten list is checked again");
+
+    // The list is lost: the engine no longer verifies, and the window learns it at once.
+    wait_ntfs_tick();
+    fs::remove_file(&list).unwrap();
+    assert!(!check(&meta));
+    assert_eq!(walks.get(), 3);
+    wait_ntfs_tick();
+    fs::write(&list, &bytes).unwrap();
+    assert!(check(&meta));
+    assert_eq!(walks.get(), 4, "a restored list is checked again");
+
+    // Rewritten metadata.
+    wait_ntfs_tick();
+    write_test_engine_meta(&paths.next_root, id);
+    assert!(check(&meta));
+    assert_eq!(walks.get(), 5, "rewritten metadata is checked again");
+
+    // A file added to the engine's top folder, and a file removed from it.
+    wait_ntfs_tick();
+    fs::write(engine.join("extra.bin"), b"x").unwrap();
+    assert!(
+        !check(&meta),
+        "a new file in the engine folder shows at once"
+    );
+    assert_eq!(walks.get(), 6);
+    wait_ntfs_tick();
+    fs::remove_file(engine.join("extra.bin")).unwrap();
+    assert!(check(&meta));
+    assert_eq!(walks.get(), 7);
+
+    // The whole install replaced by a copy of it: another folder with the same contents.
+    fn copy(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+    let copied = root.path().join("copy");
+    copy(&install, &copied);
+    fs::rename(&install, root.path().join("old")).unwrap();
+    assert!(!check(&meta), "a missing install is not shown as intact");
+    fs::rename(&copied, &install).unwrap();
+    let before = walks.get();
+    assert!(check(&meta));
+    assert_eq!(
+        walks.get(),
+        before + 1,
+        "a reinstalled folder is checked again"
+    );
+}
+
+#[test]
+fn the_snapshot_lists_and_chooses_engines_as_the_exact_checks_do() {
+    let root = tempfile::tempdir().unwrap();
+    let id = "gpu";
+    let (paths, engine) = setup_cached_check_engine(root.path(), id);
+    let config = UpdateConfig {
+        public_key: String::new(),
+        feed: String::new(),
+        backend: "cpu".into(),
+        engine_id: String::new(),
+        kind: String::new(),
+    };
+    let host = compiled_host();
+    let failed = HashSet::new();
+    let listed = |display: bool| {
+        let list = if display {
+            crate::engine_manager::list_installed_engines_for_display
+        } else {
+            crate::engine_manager::list_installed_engines_for
+        };
+        list(
+            &paths,
+            &config,
+            None,
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+        )
+        .into_iter()
+        .map(|engine| (engine.id, engine.needs_reinstall, engine.active))
+        .collect::<Vec<_>>()
+    };
+    let chosen = |display: bool| {
+        if display {
+            worker_engine_choice_for_display(&paths, None, &failed, &host)
+        } else {
+            worker_engine_choice_for(&paths, None, &failed, &host)
+        }
+    };
+    assert_eq!(listed(true), listed(false));
+    assert_eq!(chosen(true), chosen(false));
+    assert!(chosen(true).is_some());
+    // A file that is not on the list, in a nested folder of a changed install: both see it
+    // once the earlier answer is not used (a changed top folder here).
+    fs::write(engine.join("stray.bin"), b"stray").unwrap();
+    assert_eq!(listed(true), listed(false));
+    assert!(listed(true)
+        .iter()
+        .any(|(id, reinstall, _)| id == "gpu" && *reinstall));
+    assert_eq!(chosen(true), chosen(false));
+    assert!(chosen(true).is_none());
+}
+
+/// The engine checks one window refresh makes: the installed-engine list and the worker
+/// choice each check every installed engine's files against its signed list (sizes only).
+#[test]
+#[ignore = "manual timing benchmark; run with --ignored --nocapture"]
+fn benchmark_engine_snapshot_checks() {
+    let root = tempfile::tempdir().unwrap();
+    let id = "gpu";
+    let (paths, engine) = setup_cached_check_engine(root.path(), id);
+    for dir in 0..300 {
+        fs::create_dir_all(engine.join(format!("_internal/pkg{dir}"))).unwrap();
+    }
+    for i in 0..4_411 {
+        fs::write(
+            engine.join(format!("_internal/pkg{}/resource-{i}", i % 300)),
+            b"x",
+        )
+        .unwrap();
+    }
+    write_test_engine_meta(&paths.next_root, id);
+    let config = UpdateConfig {
+        public_key: String::new(),
+        feed: String::new(),
+        backend: "cpu".into(),
+        engine_id: String::new(),
+        kind: String::new(),
+    };
+    let host = compiled_host();
+    let failed = HashSet::new();
+    let run = |display: bool| {
+        let start = std::time::Instant::now();
+        let listed = if display {
+            crate::engine_manager::list_installed_engines_for_display(
+                &paths,
+                &config,
+                None,
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+            )
+        } else {
+            crate::engine_manager::list_installed_engines_for(
+                &paths,
+                &config,
+                None,
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+            )
+        };
+        let choice = if display {
+            worker_engine_choice_for_display(&paths, None, &failed, &host)
+        } else {
+            worker_engine_choice_for(&paths, None, &failed, &host)
+        };
+        assert!(listed
+            .iter()
+            .any(|engine| engine.id == id && !engine.needs_reinstall));
+        assert!(choice.is_some());
+        start.elapsed().as_secs_f64() * 1000.0
+    };
+    run(true);
+    for _ in 0..9 {
+        let exact = run(false);
+        let display = run(true);
+        println!("exact_ms={exact:.3} display_ms={display:.3}");
+    }
+    // Where the exact time goes, for one engine.
+    for _ in 0..3 {
+        let start = std::time::Instant::now();
+        let meta = read_engine_meta(&paths.next_root, id).unwrap();
+        let meta_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let start = std::time::Instant::now();
+        let root = engine_install_root(&paths.next_root, id).unwrap();
+        let files = signed_engine_files(&root, id, &meta.os, &meta.arch).unwrap();
+        let list_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let start = std::time::Instant::now();
+        assert!(check_engine_directory_files(
+            &root.join("engine"),
+            &files,
+            false
+        ));
+        let walk_ms = start.elapsed().as_secs_f64() * 1000.0;
+        println!("meta_ms={meta_ms:.3} signed_list_ms={list_ms:.3} walk_ms={walk_ms:.3}");
+    }
+}
+
+#[test]
+fn second_start_check_of_unchanged_engine_does_not_hash_again() {
+    let root = tempfile::tempdir().unwrap();
+    let id = "gpu";
+    let (paths, _engine) = setup_cached_check_engine(root.path(), id);
+    let mut failed = HashSet::new();
+
+    reset_engine_file_hash_count();
+    assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
+    assert_eq!(engine_file_hash_count(), 2);
+
+    // The warm start must still choose the engine, not skip it.
+    reset_engine_file_hash_count();
+    let (choice, verification_failed) = verified_worker_engine_choice(&paths, None, &mut failed);
+    assert!(!verification_failed);
+    assert_eq!(choice.and_then(|(_, chosen)| chosen).as_deref(), Some(id));
+    assert_eq!(engine_file_hash_count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn changing_code_file_bytes_with_same_length_and_restored_mtime_rehashes_and_fails() {
+    let root = tempfile::tempdir().unwrap();
+    let id = "gpu";
+    let (paths, engine) = setup_cached_check_engine(root.path(), id);
+    let mut failed = HashSet::new();
+
+    reset_engine_file_hash_count();
+    assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
+    assert_eq!(engine_file_hash_count(), 2);
+
+    let lib = engine.join("_internal/library.dylib");
+    let orig_mtime = fs::metadata(&lib).unwrap().modified().unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+
+    let mut file = fs::OpenOptions::new().write(true).open(&lib).unwrap();
+    file.write_all(b"evil1").unwrap();
+    file.set_modified(orig_mtime).unwrap();
+    drop(file);
+
+    assert_eq!(fs::metadata(&lib).unwrap().len(), 5);
+    assert_eq!(fs::metadata(&lib).unwrap().modified().unwrap(), orig_mtime);
+
+    reset_engine_file_hash_count();
+    assert_eq!(
+        verify_active_engine_at_start(&paths, &mut failed).as_deref(),
+        Some(id)
+    );
+    assert_eq!(engine_file_hash_count(), 1);
+}
+
+#[test]
+fn replacing_code_file_by_rename_hashes_again() {
+    let root = tempfile::tempdir().unwrap();
+    let id = "gpu";
+    let (paths, engine) = setup_cached_check_engine(root.path(), id);
+    let mut failed = HashSet::new();
+
+    reset_engine_file_hash_count();
+    assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
+    assert_eq!(engine_file_hash_count(), 2);
+
+    std::thread::sleep(Duration::from_millis(20));
+    let replacement = root.path().join("replacement.dylib");
+    fs::write(&replacement, b"lib-1").unwrap();
+    fs::rename(&replacement, engine.join("_internal/library.dylib")).unwrap();
+
+    reset_engine_file_hash_count();
+    assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
+    assert_eq!(engine_file_hash_count(), 1);
+}
+
+#[test]
+fn a_forgotten_engine_is_hashed_again_and_other_engines_keep_their_checks() {
+    let root = tempfile::tempdir().unwrap();
+    let other_root = tempfile::tempdir().unwrap();
+    let id = "gpu";
+    let (paths, _engine) = setup_cached_check_engine(root.path(), id);
+    let (other, _other_engine) = setup_cached_check_engine(other_root.path(), id);
+    let mut failed = HashSet::new();
+    for paths in [&paths, &other] {
+        reset_engine_file_hash_count();
+        assert_eq!(verify_active_engine_at_start(paths, &mut failed), None);
+        assert_eq!(engine_file_hash_count(), 2);
+    }
+
+    forget_verified_engine_code(&paths.next_root, id);
+    reset_engine_file_hash_count();
+    assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
+    assert_eq!(engine_file_hash_count(), 2);
+    reset_engine_file_hash_count();
+    assert_eq!(verify_active_engine_at_start(&other, &mut failed), None);
+    assert_eq!(engine_file_hash_count(), 0);
+}
+
+#[test]
+fn full_check_after_cached_code_check_still_hashes_everything() {
+    let root = tempfile::tempdir().unwrap();
+    let id = "gpu";
+    let (paths, _engine) = setup_cached_check_engine(root.path(), id);
+    let meta = read_engine_meta(&paths.next_root, id).unwrap();
+    let mut failed = HashSet::new();
+
+    // Full check neither writes nor reads the cache.
+    reset_engine_file_hash_count();
+    full_verify_engine_files(&paths.next_root, id, &meta).unwrap();
+    assert_eq!(engine_file_hash_count(), 3);
+
+    reset_engine_file_hash_count();
+    assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
+    assert_eq!(engine_file_hash_count(), 2);
+
+    reset_engine_file_hash_count();
+    full_verify_engine_files(&paths.next_root, id, &meta).unwrap();
+    assert_eq!(engine_file_hash_count(), 3);
+
+    reset_engine_file_hash_count();
+    assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
+    assert_eq!(engine_file_hash_count(), 0);
+}
+
+#[test]
+fn changed_expected_sha256_in_metadata_does_not_reuse_cache_entry() {
+    let root = tempfile::tempdir().unwrap();
+    let id = "gpu";
+    let (paths, _engine) = setup_cached_check_engine(root.path(), id);
+    let original_meta = read_engine_meta(&paths.next_root, id).unwrap();
+    let mut failed = HashSet::new();
+
+    reset_engine_file_hash_count();
+    assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
+    assert_eq!(engine_file_hash_count(), 2);
+
+    let mut changed = original_meta.files.clone();
+    let lib_entry = changed
+        .iter_mut()
+        .find(|entry| entry.path == "_internal/library.dylib")
+        .unwrap();
+    lib_entry.sha256 = "0".repeat(64);
+    // meta.json is not what the start checks: a changed digest there changes nothing.
+    write_engine_meta(
+        &paths.next_root,
+        &EngineMeta {
+            files: changed.clone(),
+            ..original_meta.clone()
+        },
+    )
+    .unwrap();
+    reset_engine_file_hash_count();
+    assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
+    assert_eq!(engine_file_hash_count(), 0);
+
+    // A signed list with another digest does not reuse the cached result.
+    crate::engine_files::test_signing::write_list(&paths.next_root, id, &changed);
+    reset_engine_file_hash_count();
+    assert_eq!(
+        verify_active_engine_at_start(&paths, &mut failed).as_deref(),
+        Some(id)
+    );
+    assert_eq!(engine_file_hash_count(), 1);
+
+    // The mismatch removed the entry, so verifying against the original list re-hashes it.
+    failed.clear();
+    write_engine_meta(&paths.next_root, &original_meta).unwrap();
+    crate::engine_files::test_signing::write_list(&paths.next_root, id, &original_meta.files);
+    fs::write(paths.next_root.join("active-engine.txt"), id).unwrap();
+
+    reset_engine_file_hash_count();
+    assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
+    assert_eq!(engine_file_hash_count(), 1);
 }
 
 #[test]
@@ -2233,7 +3003,7 @@ fn app_update_replacing_running_same_id_engine_stops_worker_before_moving_its_fo
     let backend = if cfg!(windows) { "cuda" } else { "rocm" };
     let config = UpdateConfig {
         public_key,
-        feed: "https://herrei.github.io/localsr/updates".into(),
+        feed: "https://localsr.com/updates".into(),
         backend: backend.into(),
         engine_id: id.clone(),
         kind: "native".into(),
@@ -2297,6 +3067,7 @@ fn app_update_replacing_running_same_id_engine_stops_worker_before_moving_its_fo
         &id,
         backend,
         Some(&engine),
+        EngineFrom::Parts,
         &downloads,
         &paths.next_root,
         || panic!("damaged active same-id engine must be replaced from the update package"),
@@ -2336,7 +3107,7 @@ fn debian(config: UpdateConfig) -> UpdateConfig {
 fn a_deb_reads_its_native_edition_in_the_feed_but_never_updates_itself() {
     let deb = debian(configured("KEY", "cpu"));
     assert!(deb.installed_by_package_manager());
-    assert!(require_self_update(&deb).is_err());
+    assert!(require_self_update(&deb, false).is_err());
     let feed = deb.feed_config();
     assert_eq!(feed.kind, "native");
     assert!(!feed.installed_by_package_manager());
@@ -2354,7 +3125,7 @@ fn a_deb_reads_its_native_edition_in_the_feed_but_never_updates_itself() {
             ..configured("KEY", "cpu")
         };
         assert!(!config.installed_by_package_manager());
-        assert!(require_self_update(&config).is_ok());
+        assert!(require_self_update(&config, false).is_ok());
         assert_eq!(config.feed_config().kind, kind);
     }
 }
@@ -2378,10 +3149,42 @@ fn a_deb_shows_a_newer_release_without_anything_to_download() {
         size: 300,
         ..Default::default()
     };
-    show_package_manager_update(&mut status);
+    show_report_only_update(&mut status, true);
     assert_eq!(status.stage, "available");
     assert_eq!(status.size, 0);
     assert!(status.message.contains("apt"), "{}", status.message);
+}
+
+#[test]
+fn a_portable_copy_reports_a_newer_release_and_never_downloads_or_installs_it() {
+    // Every edition's kind, the existing `portable` kind (the unpacked Linux host) too: a
+    // portable copy is a state found at start, not an update kind.
+    for kind in ["native", "portable"] {
+        let config = UpdateConfig {
+            kind: kind.into(),
+            ..configured("KEY", "cpu")
+        };
+        let refusal = require_self_update(&config, true).unwrap_err().to_string();
+        assert!(
+            refusal.contains(
+                "This is a portable copy of LocalSR. Download the new zip from the download \
+                 page and move the folder LocalSR-Data into it."
+            ),
+            "{refusal}"
+        );
+        // It reads the same signed entry as an installed copy of its edition.
+        assert_eq!(config.feed_config().kind, kind);
+    }
+    let mut status = UpdateStatus {
+        size: 300,
+        portable: true,
+        ..Default::default()
+    };
+    show_report_only_update(&mut status, false);
+    assert_eq!(status.stage, "available");
+    assert_eq!(status.size, 0);
+    assert_eq!(status.message, crate::portable_copy::update_message());
+    assert_eq!(serde_json::to_value(&status).unwrap()["portable"], true);
 }
 
 /// An engine as an updater of 0.4.0 to 0.5.0 leaves it: files under engines/<id>/engine,
@@ -2395,6 +3198,48 @@ fn engine_from_older_updater(next_root: &Path, id: &str) -> PathBuf {
     engine
 }
 
+/// The signed list a release publishes for the files now in engine `id`'s folder.
+fn release_list_for(
+    next_root: &Path,
+    id: &str,
+    backend: &str,
+) -> crate::engine_files::EngineFileList {
+    use crate::engine_files::test_signing;
+    let part = crate::engine_payload::ManifestPart {
+        filename: "engine.tar.gz.part-0001".into(),
+        size: 1,
+        sha256: "0".repeat(64),
+    };
+    let (bytes, signature) = test_signing::signed_list(
+        id,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        backend,
+        &[part],
+        &test_engine_files(next_root, id),
+    );
+    crate::engine_files::EngineFileList::verify(&bytes, &signature, &test_signing::public_key())
+        .unwrap()
+}
+
+fn anchor(
+    next_root: &Path,
+    id: &str,
+    list: &crate::engine_files::EngineFileList,
+    compiled: &str,
+    handshake: bool,
+) -> AppResult<()> {
+    anchor_installed_engine(
+        next_root,
+        id,
+        list,
+        compiled,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        |_| handshake,
+    )
+}
+
 #[test]
 fn an_engine_installed_by_an_older_updater_is_recorded_after_a_handshake_and_then_used() {
     let root = tempfile::tempdir().unwrap();
@@ -2403,37 +3248,33 @@ fn an_engine_installed_by_an_older_updater_is_recorded_after_a_handshake_and_the
     let engine = engine_from_older_updater(&paths.next_root, id);
     // Without metadata a host ignores it: with no bundled engine, nothing would run.
     assert_eq!(active_engine_for_distribution(&paths, false, id), None);
+    let list = release_list_for(&paths.next_root, id, "CUDA");
 
-    let mut announced = false;
     let mut checked = None;
-    assert!(adopt_engine_from_older_updater(
+    anchor_installed_engine(
         &paths.next_root,
         id,
-        "cuda",
-        || announced = true,
+        &list,
+        id,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
         |executable| {
             checked = Some(executable.to_path_buf());
             true
         },
-    ));
-    assert!(announced);
+    )
+    .unwrap();
     assert_eq!(checked, Some(engine.join(worker_executable_name())));
     let meta = read_engine_meta(&paths.next_root, id).unwrap();
     assert!(meta.handshake_passed && meta.verified_install);
     assert_eq!(meta.backend, "cuda");
-    assert_eq!(meta.files, test_engine_files(&paths.next_root, id));
+    assert_eq!(meta.files, list.files);
     assert_eq!(
         active_engine_for_distribution(&paths, false, id),
         Some(engine.join(worker_executable_name()))
     );
-    // Once recorded it is not adopted again.
-    assert!(!adopt_engine_from_older_updater(
-        &paths.next_root,
-        id,
-        "cuda",
-        || {},
-        |_| true
-    ));
+    // Once it has a list it is not recorded again.
+    assert!(anchor(&paths.next_root, id, &list, id, true).is_err());
 }
 
 #[test]
@@ -2442,45 +3283,44 @@ fn adoption_leaves_alone_what_it_cannot_vouch_for() {
     let paths = crate::paths::AppPaths::under(root.path());
     let id = "windows-x86_64-cuda-new";
     engine_from_older_updater(&paths.next_root, id);
+    let list = release_list_for(&paths.next_root, id, "CUDA");
+    let unlisted = || {
+        read_engine_meta(&paths.next_root, id).is_none()
+            && engine_lacks_file_list(&paths.next_root, id)
+    };
 
     // A failed handshake records nothing.
-    assert!(!adopt_engine_from_older_updater(
+    assert!(anchor(&paths.next_root, id, &list, id, false).is_err());
+    assert!(unlisted());
+    // Another id than the one this host was built for, or a host without one.
+    assert!(anchor(
         &paths.next_root,
         id,
-        "cuda",
-        || {},
-        |_| false
-    ));
-    assert!(read_engine_meta(&paths.next_root, id).is_none());
-    // Another id than the one this host was built for.
-    assert!(!adopt_engine_from_older_updater(
-        &paths.next_root,
+        &list,
         "windows-x86_64-cuda-other",
-        "cuda",
-        || {},
-        |_| true
-    ));
-    // A host without an engine id (a development build).
-    assert!(!adopt_engine_from_older_updater(
-        &paths.next_root,
-        "",
-        "cuda",
-        || {},
-        |_| true
-    ));
-    // An engine with metadata, even invalid, goes through the usual checks instead.
+        true
+    )
+    .is_err());
+    assert!(anchor(&paths.next_root, id, &list, "", true).is_err());
+    assert!(unlisted());
+    // A list of another engine.
+    let other = release_list_for(&paths.next_root, id, "CUDA");
+    let foreign = {
+        let other_id = "windows-x86_64-cuda-other";
+        let mut moved = other.clone();
+        moved.engine_id = other_id.into();
+        moved
+    };
+    assert!(anchor(&paths.next_root, id, &foreign, id, true).is_err());
+    assert!(unlisted());
+    // An engine with metadata, even invalid, is not recorded anew.
     fs::write(
         paths.next_root.join("engines").join(id).join("meta.json"),
         b"{}",
     )
     .unwrap();
-    assert!(!adopt_engine_from_older_updater(
-        &paths.next_root,
-        id,
-        "cuda",
-        || {},
-        |_| true
-    ));
+    assert!(anchor(&paths.next_root, id, &list, id, true).is_err());
+    assert!(engine_lacks_file_list(&paths.next_root, id));
 }
 
 #[cfg(unix)]
@@ -2490,51 +3330,340 @@ fn adoption_refuses_an_engine_with_a_link() {
     let paths = crate::paths::AppPaths::under(root.path());
     let id = "linux-x86_64-cuda-new";
     let engine = engine_from_older_updater(&paths.next_root, id);
+    let list = release_list_for(&paths.next_root, id, "CUDA");
     std::os::unix::fs::symlink("/etc/passwd", engine.join("_internal/linked")).unwrap();
-    assert!(!adopt_engine_from_older_updater(
+    assert!(anchor(&paths.next_root, id, &list, id, true).is_err());
+    // Its files cannot match a list: it is marked for reinstallation, not recorded.
+    let meta = read_engine_meta(&paths.next_root, id).unwrap();
+    assert!(!meta.verified_install && !meta.handshake_passed);
+    assert!(engine_lacks_file_list(&paths.next_root, id));
+    assert_eq!(active_engine_for_distribution(&paths, false, id), None);
+}
+
+#[test]
+fn an_engine_whose_files_differ_from_its_signed_list_is_marked_for_reinstallation() {
+    let offered = |paths: &crate::paths::AppPaths, compiled: &str| {
+        crate::engine_manager::engines_without_file_list(
+            &paths.next_root,
+            compiled,
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+        )
+    };
+    // Without metadata, as an updater of 0.4.0 to 0.5.0 left it.
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(root.path());
+    let id = "windows-x86_64-cuda-new";
+    let engine = engine_from_older_updater(&paths.next_root, id);
+    let list = release_list_for(&paths.next_root, id, "CUDA");
+    fs::write(engine.join("_internal/torch_cuda.dll"), b"changed").unwrap();
+    assert_eq!(offered(&paths, id), vec![id.to_owned()]);
+    assert!(anchor_installed_engine(
         &paths.next_root,
         id,
-        "cuda",
-        || {},
-        |_| true
-    ));
-    assert!(read_engine_meta(&paths.next_root, id).is_none());
+        &list,
+        id,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        |_| panic!("an engine whose files differ is not started"),
+    )
+    .is_err());
+    let meta = read_engine_meta(&paths.next_root, id).unwrap();
+    assert!(!meta.verified_install && !meta.handshake_passed);
+    assert_eq!((meta.id.as_str(), meta.backend.as_str()), (id, "cuda"));
+    assert!(engine_lacks_file_list(&paths.next_root, id));
+    assert!(offered(&paths, id).is_empty());
+    assert_eq!(active_engine_for_distribution(&paths, false, id), None);
+    // Its files put back, it stays marked until it is installed again.
+    fs::write(engine.join("_internal/torch_cuda.dll"), b"library").unwrap();
+    assert!(anchor(&paths.next_root, id, &list, id, true).is_err());
+    assert!(engine_lacks_file_list(&paths.next_root, id));
+    assert_eq!(active_engine_for_distribution(&paths, false, id), None);
+
+    // With metadata, as 0.5.2 to 0.6 wrote it: a file of the list is missing.
+    let recorded = |next_root: &Path, id: &str| {
+        write_engine_meta(
+            next_root,
+            &EngineMeta {
+                id: id.into(),
+                backend: "cuda".into(),
+                os: std::env::consts::OS.into(),
+                arch: std::env::consts::ARCH.into(),
+                protocol_version: PROTOCOL_VERSION,
+                handshake_passed: true,
+                verified_install: true,
+                version: "0.6.3-beta".into(),
+                files: test_engine_files(next_root, id),
+            },
+        )
+        .unwrap();
+    };
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(root.path());
+    let id = "gpu";
+    let engine = paths.next_root.join("engines/gpu/engine");
+    fs::create_dir_all(engine.join("_internal")).unwrap();
+    fs::write(engine.join(worker_executable_name()), b"worker").unwrap();
+    fs::write(engine.join("_internal/library.dll"), b"library").unwrap();
+    recorded(&paths.next_root, id);
+    let list = release_list_for(&paths.next_root, id, "CUDA");
+    fs::remove_file(engine.join("_internal/library.dll")).unwrap();
+    assert_eq!(offered(&paths, "other"), vec![id.to_owned()]);
+    assert!(anchor(&paths.next_root, id, &list, "other", true).is_err());
+    let meta = read_engine_meta(&paths.next_root, id).unwrap();
+    assert!(!meta.verified_install);
+    assert_eq!(meta.backend, "cuda");
+    assert!(engine_lacks_file_list(&paths.next_root, id));
+    assert!(offered(&paths, "other").is_empty());
+
+    // A list that names another engine says nothing about these files: it waits.
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(root.path());
+    let engine = paths.next_root.join("engines/gpu/engine");
+    fs::create_dir_all(&engine).unwrap();
+    fs::write(engine.join(worker_executable_name()), b"worker").unwrap();
+    recorded(&paths.next_root, id);
+    let mut foreign = release_list_for(&paths.next_root, id, "CUDA");
+    foreign.engine_id = "other".into();
+    assert!(anchor(&paths.next_root, id, &foreign, "other", true).is_err());
+    assert!(
+        read_engine_meta(&paths.next_root, id)
+            .unwrap()
+            .verified_install
+    );
+    assert_eq!(offered(&paths, "other"), vec![id.to_owned()]);
+}
+
+#[test]
+fn an_engine_recorded_by_an_earlier_version_waits_for_its_signed_list_and_is_then_started() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(root.path());
+    let id = "gpu";
+    let engine = paths.next_root.join("engines/gpu/engine");
+    fs::create_dir_all(engine.join("_internal")).unwrap();
+    fs::write(engine.join(worker_executable_name()), b"worker").unwrap();
+    fs::write(engine.join("_internal/library.dll"), b"library").unwrap();
+    // meta.json as 0.5.2 to 0.6 write it, and no list.
+    write_engine_meta(
+        &paths.next_root,
+        &EngineMeta {
+            id: id.into(),
+            backend: "cuda".into(),
+            os: std::env::consts::OS.into(),
+            arch: std::env::consts::ARCH.into(),
+            protocol_version: PROTOCOL_VERSION,
+            handshake_passed: true,
+            verified_install: true,
+            version: "0.6.3-beta".into(),
+            files: test_engine_files(&paths.next_root, id),
+        },
+    )
+    .unwrap();
+    fs::write(paths.next_root.join("active-engine.txt"), id).unwrap();
+
+    // Not started, and neither marked for reinstallation nor deactivated.
+    let mut failed = HashSet::new();
+    assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
+    assert!(failed.is_empty());
+    assert_eq!(active_engine_for_distribution(&paths, false, id), None);
+    assert!(
+        read_engine_meta(&paths.next_root, id)
+            .unwrap()
+            .verified_install
+    );
+    assert!(paths.next_root.join("active-engine.txt").exists());
+
+    // With the files the list names it is recorded, and started from then on.
+    let list = release_list_for(&paths.next_root, id, "CUDA");
+    anchor(&paths.next_root, id, &list, "other", false).unwrap();
+    assert!(!engine_lacks_file_list(&paths.next_root, id));
+    assert_eq!(
+        read_engine_meta(&paths.next_root, id).unwrap().files,
+        list.files
+    );
+    assert_eq!(
+        active_engine_for_distribution(&paths, false, id),
+        Some(engine.join(worker_executable_name()))
+    );
+    assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
+    assert!(full_verify_engine_files(
+        &paths.next_root,
+        id,
+        &read_engine_meta(&paths.next_root, id).unwrap()
+    )
+    .is_ok());
+}
+
+#[test]
+fn a_removed_or_replaced_list_does_not_make_a_changed_engine_start() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(root.path());
+    let id = "gpu";
+    let engine = paths.next_root.join("engines/gpu/engine");
+    fs::create_dir_all(&engine).unwrap();
+    fs::write(engine.join(worker_executable_name()), b"worker").unwrap();
+    write_test_engine_meta(&paths.next_root, id);
+    fs::write(paths.next_root.join("active-engine.txt"), id).unwrap();
+    let list_path = paths
+        .next_root
+        .join("engines/gpu")
+        .join(crate::engine_files::SIGNED_LIST_FILE);
+
+    // A list for these files signed by another key.
+    fs::write(engine.join(worker_executable_name()), b"other!").unwrap();
+    let mut meta = read_engine_meta(&paths.next_root, id).unwrap();
+    meta.files = test_engine_files(&paths.next_root, id);
+    write_engine_meta(&paths.next_root, &meta).unwrap();
+    let (bytes, _) = crate::engine_files::test_signing::signed_list(
+        id,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        "CPU",
+        &[crate::engine_payload::ManifestPart {
+            filename: "engine.tar.gz.part-0001".into(),
+            size: 1,
+            sha256: "0".repeat(64),
+        }],
+        &meta.files,
+    );
+    fs::write(
+        &list_path,
+        serde_json::to_vec(&serde_json::json!({
+            "document": String::from_utf8(bytes.clone()).unwrap(),
+            "signature": crate::engine_files::test_signing::sign_with_another_key(&bytes),
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(full_verify_engine_files(&paths.next_root, id, &meta).is_err());
+    let mut failed = HashSet::new();
+    assert_eq!(
+        verify_active_engine_at_start(&paths, &mut failed).as_deref(),
+        Some(id)
+    );
+
+    // Without its list a recorded engine is not started either, and a later list from the
+    // release does not match the changed file.
+    fs::remove_file(&list_path).unwrap();
+    let mut failed = HashSet::new();
+    assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
+    assert_eq!(active_engine_for_distribution(&paths, false, id), None);
 }
 
 /// The new host's half of `scripts/upgrade_check.py`: after an older release's own updater
-/// installed this release's engine under `LSR_PROBE_ROOT`, the host must record that
-/// engine, start it (a real handshake) and choose it.
+/// installed this release's engine under `LSR_PROBE_ROOT`, the host must check it against
+/// the signed file list the feed names (which that updater ignored), record it, start it
+/// (a real handshake) and choose it.
 #[test]
 #[ignore = "run by scripts/upgrade_check.py on an engine an older updater installed"]
 fn upgrade_check_the_new_host_records_and_starts_the_engine_an_older_updater_installed() {
     let setting = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
     let paths = crate::paths::AppPaths::under(Path::new(&setting("LSR_PROBE_ROOT")));
     let id = setting("LSR_PROBE_ENGINE_ID");
+    let public_key = setting("LSR_PROBE_PUBLIC_KEY");
+    let feed: serde_json::Value =
+        serde_json::from_slice(&fs::read(setting("LSR_PROBE_FEED")).unwrap()).unwrap();
+    let contract: ReleaseContract =
+        serde_json::from_value(feed["platforms"][setting("LSR_PROBE_KEY")]["localsr"].clone())
+            .unwrap_or_else(|error| panic!("PROBE FAILED: the feed entry: {error}"));
+    let file = contract
+        .engine
+        .as_ref()
+        .and_then(|engine| engine.files.clone())
+        .unwrap_or_else(|| panic!("PROBE FAILED: the feed names no engine file list"));
+    let list = read_verified(
+        &Path::new(&setting("LSR_PROBE_FILES")).join(&file.name),
+        &file,
+        &public_key,
+    )
+    .and_then(|bytes| {
+        crate::engine_files::EngineFileList::verify(&bytes, &file.signature, &public_key)
+    })
+    .unwrap_or_else(|error| panic!("PROBE FAILED: the engine file list: {error}"));
     let work = tempfile::tempdir().unwrap();
     let mut handshake = String::from("not run");
-    let recorded = adopt_engine_from_older_updater(
-        &paths.next_root,
-        &id,
-        &setting("LSR_PROBE_BACKEND"),
-        || {},
-        |executable| {
-            let result = crate::headless_smoke::run_worker_handshake(
-                executable,
-                Duration::from_secs(300),
-                true,
-                work.path(),
-            );
-            handshake = match &result {
-                Ok(info) => format!("passed: {info:?}"),
-                Err(error) => format!("failed: {error}"),
-            };
-            result.is_ok()
-        },
-    );
-    assert!(
-        recorded,
-        "PROBE FAILED: the host did not record the engine; handshake {handshake}"
-    );
+    if engine_lacks_file_list(&paths.next_root, &id) {
+        let recorded = anchor_installed_engine(
+            &paths.next_root,
+            &id,
+            &list,
+            &id,
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            |executable| {
+                let result = crate::headless_smoke::run_worker_handshake(
+                    executable,
+                    Duration::from_secs(300),
+                    true,
+                    work.path(),
+                );
+                handshake = match &result {
+                    Ok(info) => format!("passed: {info:?}"),
+                    Err(error) => format!("failed: {error}"),
+                };
+                result.is_ok()
+            },
+        );
+        assert!(
+            recorded.is_ok(),
+            "PROBE FAILED: the host did not record the engine ({recorded:?}); handshake {handshake}"
+        );
+    } else {
+        // 0.7.0+ updaters write `engine-files.signed.json` themselves at publish time.
+        let engine_root = engine_install_root(&paths.next_root, &id).unwrap();
+        let installed = crate::engine_files::installed(
+            &engine_root,
+            &id,
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            &public_key,
+        );
+        match installed {
+            crate::engine_files::Installed::Signed(installed_list) => {
+                assert_eq!(
+                    installed_list.files, list.files,
+                    "PROBE FAILED: installed signed file list differs from candidate feed list"
+                );
+            }
+            _ => panic!("PROBE FAILED: installed engine file list failed verification"),
+        }
+        let engine_dir = engine_root.join("engine");
+        verify_engine_directory(&engine_dir, &list.files, EngineCheck::Full)
+            .unwrap_or_else(|error| panic!("PROBE FAILED: engine file check failed: {error}"));
+        let executable = engine_executable_path(&paths.next_root, &id)
+            .unwrap_or_else(|| panic!("PROBE FAILED: installed engine has no worker"));
+        let result = crate::headless_smoke::run_worker_handshake(
+            &executable,
+            Duration::from_secs(300),
+            true,
+            work.path(),
+        );
+        handshake = match &result {
+            Ok(info) => format!("passed: {info:?}"),
+            Err(error) => format!("failed: {error}"),
+        };
+        assert!(
+            result.is_ok(),
+            "PROBE FAILED: worker handshake failed: {handshake}"
+        );
+        if read_engine_meta(&paths.next_root, &id).is_none() {
+            write_engine_meta(
+                &paths.next_root,
+                &EngineMeta {
+                    id: id.clone(),
+                    backend: list.backend.to_ascii_lowercase(),
+                    os: std::env::consts::OS.into(),
+                    arch: std::env::consts::ARCH.into(),
+                    protocol_version: PROTOCOL_VERSION,
+                    handshake_passed: true,
+                    verified_install: true,
+                    version: list.version.clone(),
+                    files: list.files.clone(),
+                },
+            )
+            .unwrap();
+        }
+    }
     let chosen = active_engine_for_distribution(&paths, false, &id);
     assert_eq!(
         chosen,
@@ -2549,21 +3678,1760 @@ fn whats_new_opens_the_offered_versions_release_notes() {
     // A tester found the old link on a page about 0.4.
     assert_eq!(
         discover_url_for(&serde_json::json!({}), "0.6.0-beta"),
-        "https://herrei.github.io/localsr/release-notes/#release-v0.6.0-beta"
+        "https://localsr.com/release-notes/#release-v0.6.0-beta"
     );
     assert_eq!(
         discover_url_for(&serde_json::json!({}), ""),
-        "https://herrei.github.io/localsr/release-notes/"
+        "https://localsr.com/release-notes/"
     );
     assert_eq!(
         discover_url_for(&serde_json::json!({}), "0.6.0\"><script>"),
-        "https://herrei.github.io/localsr/release-notes/"
+        "https://localsr.com/release-notes/"
     );
+    for page in [
+        "https://localsr.com/somewhere/",
+        "https://herrei.github.io/localsr/somewhere/",
+    ] {
+        assert_eq!(
+            discover_url_for(&serde_json::json!({"discover_url": page}), "0.6.0-beta"),
+            page
+        );
+    }
     assert_eq!(
         discover_url_for(
-            &serde_json::json!({"discover_url": "https://herrei.github.io/localsr/somewhere/"}),
+            &serde_json::json!({"discover_url": "https://localsr.com.example/somewhere/"}),
             "0.6.0-beta"
         ),
-        "https://herrei.github.io/localsr/somewhere/"
+        "https://localsr.com/release-notes/"
     );
+}
+
+/// What a 0.6 updater leaves for engine `id`: the engine with the metadata 0.5.2 to 0.6
+/// write, active, and no signed file list.
+fn engine_from_a_0_6_update(next_root: &Path, id: &str, backend: &str, os: &str) {
+    let engine = next_root.join("engines").join(id).join("engine");
+    fs::create_dir_all(engine.join("_internal")).unwrap();
+    fs::write(engine.join(worker_executable_name_for_os(os)), b"worker").unwrap();
+    fs::write(engine.join("_internal/library.dll"), b"library").unwrap();
+    write_engine_meta(
+        next_root,
+        &EngineMeta {
+            id: id.into(),
+            backend: backend.into(),
+            os: os.into(),
+            arch: "x86_64".into(),
+            protocol_version: PROTOCOL_VERSION,
+            handshake_passed: true,
+            verified_install: true,
+            version: "0.7.0-beta".into(),
+            files: test_engine_files(next_root, id),
+        },
+    )
+    .unwrap();
+    fs::write(next_root.join("active-engine.txt"), id).unwrap();
+}
+
+#[test]
+fn a_windows_cuda_host_does_not_run_the_engine_beside_it_while_its_own_waits_for_its_list() {
+    // After a 0.6 update on Windows CUDA, the engine beside the app is the one the 0.6
+    // installer put there; this version's engine waits for its signed file list.
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(root.path());
+    let id = "windows-x86_64-cuda-070";
+    engine_from_a_0_6_update(&paths.next_root, id, "cuda", "windows");
+    let bundled = root
+        .path()
+        .join("app/engine")
+        .join(worker_executable_name());
+    let host = HostEngine {
+        compiled_id: id,
+        backend: "cuda",
+        os: "windows",
+        arch: "x86_64",
+        store: false,
+        cuda_fallback: None,
+    };
+    let start =
+        verified_worker_engine_start_for(&paths, Some(bundled.clone()), &mut HashSet::new(), &host);
+    assert_eq!(
+        start,
+        EngineStart {
+            choice: None,
+            verification_failed: false,
+            awaiting_file_list: true,
+        }
+    );
+    assert_eq!(
+        worker_engine_choice_for(&paths, Some(bundled.clone()), &HashSet::new(), &host),
+        None
+    );
+    // Neither marked for reinstallation nor deactivated: it waits.
+    assert!(engine_lacks_file_list(&paths.next_root, id));
+    assert!(
+        read_engine_meta(&paths.next_root, id)
+            .unwrap()
+            .verified_install
+    );
+    assert!(paths.next_root.join("active-engine.txt").exists());
+
+    // An active CUDA engine of an earlier download waits the same way.
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(root.path());
+    engine_from_a_0_6_update(
+        &paths.next_root,
+        "windows-x86_64-cuda-064",
+        "cuda",
+        "windows",
+    );
+    let start =
+        verified_worker_engine_start_for(&paths, Some(bundled.clone()), &mut HashSet::new(), &host);
+    assert!(start.choice.is_none() && start.awaiting_file_list);
+}
+
+#[test]
+fn every_other_host_runs_the_engine_its_package_carries_while_an_engine_waits() {
+    // The package carries the engine it was built with and an update replaces it.
+    for (backend, os) in [
+        ("cpu", "windows"),
+        ("directml", "windows"),
+        ("cpu", "linux"),
+        ("cuda", "linux"),
+        ("rocm", "linux"),
+        ("mps", "macos"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let paths = crate::paths::AppPaths::under(root.path());
+        let id = format!("{os}-x86_64-{backend}-070");
+        engine_from_a_0_6_update(&paths.next_root, &id, backend, os);
+        let bundled = root
+            .path()
+            .join("app/engine")
+            .join(worker_executable_name());
+        let host = HostEngine {
+            compiled_id: &id,
+            backend,
+            os,
+            arch: "x86_64",
+            store: false,
+            cuda_fallback: None,
+        };
+        let start = verified_worker_engine_start_for(
+            &paths,
+            Some(bundled.clone()),
+            &mut HashSet::new(),
+            &host,
+        );
+        assert_eq!(
+            start.choice,
+            Some((bundled.clone(), None)),
+            "{backend} {os}"
+        );
+        assert!(!start.awaiting_file_list, "{backend} {os}");
+    }
+    // A development build runs what it ships.
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(root.path());
+    engine_from_a_0_6_update(
+        &paths.next_root,
+        "windows-x86_64-cuda-070",
+        "cuda",
+        "windows",
+    );
+    let bundled = root.path().join("worker");
+    let host = HostEngine {
+        compiled_id: "",
+        backend: "",
+        os: "windows",
+        arch: "x86_64",
+        store: false,
+        cuda_fallback: None,
+    };
+    let start =
+        verified_worker_engine_start_for(&paths, Some(bundled.clone()), &mut HashSet::new(), &host);
+    assert_eq!(start.choice, Some((bundled, None)));
+}
+
+#[test]
+fn a_windows_cuda_host_with_its_own_engine_beside_it_runs_it_when_nothing_else_can() {
+    // A fresh install: nothing installed beside the data folder; the installer's engine runs.
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(root.path());
+    let bundled = engine_beside_the_app(root.path(), Some(CUDA_HOST.compiled_id));
+    let start = verified_worker_engine_start_for(
+        &paths,
+        Some(bundled.clone()),
+        &mut HashSet::new(),
+        &CUDA_HOST,
+    );
+    assert_eq!(start.choice, Some((bundled.clone(), None)));
+    assert!(!start.awaiting_file_list);
+    // An engine marked for reinstallation no longer waits: the installer's engine runs.
+    engine_from_a_0_6_update(&paths.next_root, CUDA_HOST.compiled_id, "cuda", "windows");
+    mark_engine_without_list_for_reinstall(
+        &paths.next_root,
+        CUDA_HOST.compiled_id,
+        "cuda",
+        "windows",
+        "x86_64",
+    );
+    let start = verified_worker_engine_start_for(
+        &paths,
+        Some(bundled.clone()),
+        &mut HashSet::new(),
+        &CUDA_HOST,
+    );
+    assert_eq!(start.choice, Some((bundled.clone(), None)));
+    assert!(!start.awaiting_file_list);
+    // A 0.7.x update the updater manages keeps the folder: trusted while the id is the same.
+    let next = HostEngine {
+        compiled_id: "windows-x86_64-cuda-071",
+        ..CUDA_HOST
+    };
+    assert!(bundled_engine_is_hosts(&bundled, &CUDA_HOST));
+    assert!(!bundled_engine_is_hosts(&bundled, &next));
+}
+
+#[test]
+fn only_the_editions_marked_external_engine_need_their_engine_named() {
+    let registry: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../ci/tauri-targets.json")).unwrap();
+    let targets = registry["targets"].as_array().unwrap();
+    assert!(!targets.is_empty());
+    for target in targets {
+        let os = target["platform"].as_str().unwrap();
+        let backend = target["update"]["backend"].as_str().unwrap();
+        let external = target["external_engine"].as_bool().unwrap_or(false);
+        assert_eq!(
+            bundled_engine_needs_name("some-id", backend, os, false),
+            external,
+            "{}",
+            target["id"]
+        );
+    }
+}
+
+/// The engine folder an installer left beside the app, named `id` as 0.7.0's
+/// `--install-engine` names it, or unnamed as every earlier installer left it.
+fn engine_beside_the_app(root: &Path, id: Option<&str>) -> PathBuf {
+    let engine = root.join("app").join("engine");
+    fs::create_dir_all(&engine).unwrap();
+    let worker = engine.join(worker_executable_name());
+    fs::write(&worker, b"worker").unwrap();
+    if let Some(id) = id {
+        fs::write(engine.join("localsr-engine-id.txt"), id).unwrap();
+    }
+    worker
+}
+
+const CUDA_HOST: HostEngine<'static> = HostEngine {
+    compiled_id: "windows-x86_64-cuda-070",
+    backend: "cuda",
+    os: "windows",
+    arch: "x86_64",
+    store: false,
+    cuda_fallback: None,
+};
+
+#[test]
+fn older_nvidia_updates_carry_the_compatible_engine() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(root.path());
+    let host = HostEngine {
+        cuda_fallback: Some("directml"),
+        ..CUDA_HOST
+    };
+    assert_eq!(chosen_backend_for_host(&paths, &host), "directml");
+    assert_eq!(chosen_backend_for_host(&paths, &CUDA_HOST), "cuda");
+}
+
+#[test]
+fn older_nvidia_skips_installed_and_bundled_cuda_and_runs_a_verified_fallback() {
+    for (os, fallback) in [("windows", "directml"), ("linux", "cpu")] {
+        let root = tempfile::tempdir().unwrap();
+        let paths = crate::paths::AppPaths::under(root.path());
+        let compiled_id = format!("{os}-x86_64-cuda-070");
+        let host = HostEngine {
+            compiled_id: &compiled_id,
+            backend: "cuda",
+            os,
+            arch: "x86_64",
+            store: false,
+            cuda_fallback: Some(fallback),
+        };
+        let bundled = engine_beside_the_app(root.path(), Some(host.compiled_id));
+        let fallback_id = format!("{os}-x86_64-{fallback}-070");
+        for (id, backend) in [(fallback_id.as_str(), fallback), (host.compiled_id, "cuda")] {
+            engine_from_a_0_6_update(&paths.next_root, id, backend, os);
+            crate::engine_files::test_signing::write_list_on(
+                &paths.next_root,
+                id,
+                &test_engine_files(&paths.next_root, id),
+                os,
+                host.arch,
+            );
+        }
+        let expected = Some((
+            engine_executable_path_for_os(&paths.next_root, &fallback_id, os).unwrap(),
+            Some(fallback_id.clone()),
+        ));
+        let launch = |host: &HostEngine<'_>| {
+            verified_worker_engine_start_for(
+                &paths,
+                Some(bundled.clone()),
+                &mut HashSet::new(),
+                host,
+            )
+        };
+        let start = launch(&host);
+        assert_eq!(start.choice, expected, "{os}");
+        assert!(!start.verification_failed && !start.awaiting_file_list);
+        assert_eq!(
+            worker_engine_choice_for(&paths, Some(bundled.clone()), &HashSet::new(), &host),
+            expected
+        );
+        let active = paths.next_root.join("active-engine.txt");
+        assert_eq!(fs::read_to_string(&active).unwrap(), host.compiled_id);
+        assert_eq!(
+            launch(&HostEngine {
+                cuda_fallback: None,
+                ..host
+            })
+            .choice
+            .unwrap()
+            .1
+            .as_deref(),
+            Some(host.compiled_id)
+        );
+
+        // The bundle must be skipped even when no downloaded alternative can start.
+        fs::remove_dir_all(paths.next_root.join("engines").join(&fallback_id)).unwrap();
+        assert_eq!(launch(&host).choice, None);
+        assert!(!launch(&host).awaiting_file_list);
+
+        if os == "windows" {
+            let cpu_id = "windows-x86_64-cpu-070";
+            engine_from_a_0_6_update(&paths.next_root, cpu_id, "cpu", os);
+            crate::engine_files::test_signing::write_list_on(
+                &paths.next_root,
+                cpu_id,
+                &test_engine_files(&paths.next_root, cpu_id),
+                os,
+                host.arch,
+            );
+            fs::write(&active, host.compiled_id).unwrap();
+            assert_eq!(launch(&host).choice.unwrap().1.as_deref(), Some(cpu_id));
+        }
+    }
+}
+
+#[test]
+fn a_windows_cuda_host_runs_the_engine_its_own_installer_put_beside_it() {
+    // A manual reinstall of 0.7.0 over a copy whose active engine is an older list-less
+    // download: the installer's engine is this host's, and it runs.
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(root.path());
+    engine_from_a_0_6_update(
+        &paths.next_root,
+        "windows-x86_64-cuda-064",
+        "cuda",
+        "windows",
+    );
+    let bundled = engine_beside_the_app(root.path(), Some(CUDA_HOST.compiled_id));
+    let start = verified_worker_engine_start_for(
+        &paths,
+        Some(bundled.clone()),
+        &mut HashSet::new(),
+        &CUDA_HOST,
+    );
+    assert_eq!(start.choice, Some((bundled.clone(), None)));
+    assert!(!start.awaiting_file_list);
+    assert_eq!(
+        worker_engine_choice_for(&paths, Some(bundled.clone()), &HashSet::new(), &CUDA_HOST),
+        Some((bundled, None))
+    );
+}
+
+#[test]
+fn a_windows_cuda_host_never_runs_an_engine_beside_it_that_its_installer_did_not_name() {
+    for name in [None, Some("windows-x86_64-cuda-064")] {
+        // Nothing installed beside the data folder, an engine marked for reinstallation:
+        // the unnamed or older engine beside the app stays unused all the same.
+        let root = tempfile::tempdir().unwrap();
+        let paths = crate::paths::AppPaths::under(root.path());
+        let bundled = engine_beside_the_app(root.path(), name);
+        let start = verified_worker_engine_start_for(
+            &paths,
+            Some(bundled.clone()),
+            &mut HashSet::new(),
+            &CUDA_HOST,
+        );
+        assert_eq!(start.choice, None, "{name:?}");
+        assert!(!start.awaiting_file_list, "{name:?}");
+        engine_from_a_0_6_update(&paths.next_root, CUDA_HOST.compiled_id, "cuda", "windows");
+        mark_engine_without_list_for_reinstall(
+            &paths.next_root,
+            CUDA_HOST.compiled_id,
+            "cuda",
+            "windows",
+            "x86_64",
+        );
+        let start = verified_worker_engine_start_for(
+            &paths,
+            Some(bundled.clone()),
+            &mut HashSet::new(),
+            &CUDA_HOST,
+        );
+        assert_eq!(start.choice, None, "{name:?}");
+        assert_eq!(
+            worker_engine_choice_for(&paths, Some(bundled), &HashSet::new(), &CUDA_HOST),
+            None
+        );
+    }
+}
+
+#[test]
+fn a_store_package_runs_its_own_unnamed_engine() {
+    // scripts/prepare_windows_msix.py copies the engine into the package as it is built; the
+    // Store installs and updates the package whole, so nothing is left from another version.
+    let root = tempfile::tempdir().unwrap();
+    let bundled = engine_beside_the_app(root.path(), None);
+    let store = HostEngine {
+        store: true,
+        ..CUDA_HOST
+    };
+    assert!(bundled_engine_is_hosts(&bundled, &store));
+    assert!(!bundled_engine_is_hosts(&bundled, &CUDA_HOST));
+}
+
+#[test]
+fn windows_install_dir_detection_preserves_custom_and_default_locations_and_strips_verbatim_prefix()
+{
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"D:\LocalSR\localsr-next.exe").as_deref(),
+        Some(r"D:\LocalSR")
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"E:\Apps\My LocalSR\localsr-next.exe").as_deref(),
+        Some(r"E:\Apps\My LocalSR")
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"C:\Users\alice\AppData\Local\LocalSR\localsr-next.exe")
+            .as_deref(),
+        Some(r"C:\Users\alice\AppData\Local\LocalSR")
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"\\?\D:\Games\LocalSR\localsr-next.exe").as_deref(),
+        Some(r"D:\Games\LocalSR")
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"\\?\UNC\fileserver\apps\LocalSR\localsr-next.exe")
+            .as_deref(),
+        Some(r"\\fileserver\apps\LocalSR")
+    );
+    // Drive roots, UNC share roots, verbatim paths whose semantics change on stripping
+    // (trailing dots/spaces, `.` / `..`, DOS device names, forward slashes under `\\?\`),
+    // volume-GUID paths, device paths, quotes, and overlong paths are rejected.
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"D:\localsr-next.exe"),
+        None
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"\\fileserver\share\localsr-next.exe"),
+        None
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"\\?\UNC\fileserver\share\localsr-next.exe"),
+        None
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"\\?\D:\LocalSR.\localsr-next.exe"),
+        None
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"\\?\D:\LocalSR \localsr-next.exe"),
+        None
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"\\?\D:\CON\LocalSR\localsr-next.exe"),
+        None
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"\\?\D:\Apps\..\LocalSR\localsr-next.exe"),
+        None
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"\\?\D:\Apps/LocalSR\localsr-next.exe"),
+        None
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(
+            r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\LocalSR\localsr-next.exe"
+        ),
+        None
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"\\.\C:\LocalSR\localsr-next.exe"),
+        None
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str("D:\\Bad\"Dir\\localsr-next.exe"),
+        None
+    );
+    let overlong = format!(r"D:\{}\localsr-next.exe", "a".repeat(245));
+    assert_eq!(windows_install_dir_from_exe_str(&overlong), None);
+    assert_eq!(windows_install_dir_from_exe_str("localsr-next.exe"), None);
+    assert_eq!(windows_install_dir_from_exe_str(""), None);
+
+    assert_eq!(
+        windows_install_dir_from_exe(Path::new(r"\\?\E:\Apps\My LocalSR\localsr-next.exe")),
+        Some(PathBuf::from(r"E:\Apps\My LocalSR"))
+    );
+    assert_eq!(
+        windows_install_dir_from_exe(Path::new(
+            r"\\?\UNC\fileserver\apps\LocalSR\localsr-next.exe"
+        )),
+        Some(PathBuf::from(r"\\fileserver\apps\LocalSR"))
+    );
+    assert_eq!(
+        windows_install_dir_from_exe(Path::new("localsr-next.exe")),
+        None
+    );
+}
+
+#[test]
+fn windows_updater_installer_args_pass_restart_engine_managed_token_and_unquoted_dir_last() {
+    let args = windows_updater_installer_args(r"D:\Program Files\LocalSR", "tok-1234");
+    assert_eq!(
+        args,
+        vec![
+            "/R".to_owned(),
+            "/LOCALSR_ENGINE_MANAGED=1".to_owned(),
+            "/LOCALSR_UPDATE_TOKEN=tok-1234".to_owned(),
+            r"/D=D:\Program Files\LocalSR".to_owned(),
+        ]
+    );
+    // Reject tokens with spaces/quotes so they cannot break NSIS option parsing.
+    let bad_token = windows_updater_installer_args(r"D:\LocalSR", "bad token'");
+    assert_eq!(
+        bad_token,
+        vec![
+            "/R".to_owned(),
+            "/LOCALSR_ENGINE_MANAGED=1".to_owned(),
+            r"/D=D:\LocalSR".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn windows_pending_install_defers_engine_activation_and_restores_explicit_absent_state() {
+    let root = tempfile::tempdir().unwrap();
+    let next = root.path().join("next");
+    let backup = next.join("backups/before-install");
+    let downloads = next.join("updates");
+    let intended_dir = root.path().join("Program Files/LocalSR");
+    let other_dir = root.path().join("Other/LocalSR");
+    fs::create_dir_all(&backup).unwrap();
+    fs::create_dir_all(&downloads).unwrap();
+    fs::create_dir_all(&intended_dir).unwrap();
+    fs::create_dir_all(&other_dir).unwrap();
+    fs::write(downloads.join(APPLICATION_FILE), b"installer").unwrap();
+    fs::write(next.join("active-engine.txt"), b"prev-engine-id").unwrap();
+
+    record_pending_install_with_context(
+        &next,
+        "0.7.0-beta",
+        &downloads,
+        &backup,
+        Some(&intended_dir),
+        Some("attempt-42"),
+        Some("new-engine-id"),
+        None,
+    )
+    .unwrap();
+
+    // Another copy running the target version must not confirm or activate the new engine.
+    assert!(!confirm_pending_install_at(
+        &next,
+        "0.7.0-beta",
+        Some(&other_dir)
+    ));
+    assert!(downloads.join(APPLICATION_FILE).is_file());
+    assert_eq!(
+        fs::read_to_string(next.join("active-engine.txt")).unwrap(),
+        "prev-engine-id"
+    );
+
+    // Partial install (executable copied, POSTINSTALL aborted before writing completion token)
+    // must not confirm or activate the new engine.
+    assert!(!confirm_pending_install_at(
+        &next,
+        "0.7.0-beta",
+        Some(&intended_dir)
+    ));
+    assert!(downloads.join(APPLICATION_FILE).is_file());
+    assert_eq!(
+        fs::read_to_string(next.join("active-engine.txt")).unwrap(),
+        "prev-engine-id"
+    );
+
+    // Restarting the old version while a UAC prompt is pending leaves the prior engine active
+    // AND retains the deferred `activate_engine_id` so the installer can still complete.
+    assert!(!confirm_pending_install_at(
+        &next,
+        "0.6.4-beta",
+        Some(&intended_dir)
+    ));
+    assert_eq!(
+        fs::read_to_string(next.join("active-engine.txt")).unwrap(),
+        "prev-engine-id"
+    );
+    assert!(downloads.join(APPLICATION_FILE).is_file());
+
+    // Wrong completion token is rejected.
+    fs::write(intended_dir.join(UPDATE_COMPLETED_MARKER), b"wrong-token").unwrap();
+    assert!(!confirm_pending_install_at(
+        &next,
+        "0.7.0-beta",
+        Some(&intended_dir)
+    ));
+
+    // Matching install folder + matching completion token activates the new engine, confirms,
+    // and cleans up downloads.
+    fs::write(
+        intended_dir.join(UPDATE_COMPLETED_MARKER),
+        b"attempt-42\r\n",
+    )
+    .unwrap();
+    assert!(confirm_pending_install_at(
+        &next,
+        "0.7.0-beta",
+        Some(&intended_dir)
+    ));
+    assert_eq!(
+        fs::read_to_string(next.join("active-engine.txt")).unwrap(),
+        "new-engine-id"
+    );
+    assert_eq!(
+        fs::read_to_string(backup.join("installed-version.txt")).unwrap(),
+        "0.7.0-beta"
+    );
+    assert!(!downloads.exists());
+    assert!(!next.join(PENDING_INSTALL).exists());
+
+    // Explicit `PreviousEngineState::Absent` serializes distinctly (never JSON `null`) and
+    // removes `active-engine.txt` when the old version restarts after an early switch.
+    fs::create_dir_all(&downloads).unwrap();
+    fs::write(next.join("active-engine.txt"), b"switched-early").unwrap();
+    record_pending_install_with_context(
+        &next,
+        "0.7.1-beta",
+        &downloads,
+        &backup,
+        Some(&intended_dir),
+        Some("attempt-99"),
+        None,
+        Some(PreviousEngineState::Absent),
+    )
+    .unwrap();
+    assert!(!confirm_pending_install_at(
+        &next,
+        "0.7.0-beta",
+        Some(&intended_dir)
+    ));
+    assert!(!next.join("active-engine.txt").exists());
+}
+
+#[test]
+fn legacy_pending_install_requires_fresh_evidence_unique_target_and_accepts_string_previous_engine()
+{
+    let temp = tempfile::tempdir().unwrap();
+    let next = temp.path().join("next");
+    let downloads = next.join("updates");
+    let backup = next.join("backups").join("before-0.7.0-beta");
+    let copy_a = temp.path().join("CopyA");
+    let copy_b = temp.path().join("CopyB");
+    fs::create_dir_all(&downloads).unwrap();
+    fs::create_dir_all(&backup).unwrap();
+    fs::create_dir_all(&copy_a).unwrap();
+    fs::create_dir_all(&copy_b).unwrap();
+    fs::write(downloads.join(APPLICATION_FILE), b"staged").unwrap();
+
+    // Round-2 journal carrying a plain string `previous_engine` still deserializes and restores.
+    fs::write(next.join("active-engine.txt"), b"new-early").unwrap();
+    let legacy_prev = serde_json::json!({
+        "version": "0.7.0-beta",
+        "downloads": downloads,
+        "backup": backup,
+        "previous_engine": "legacy-old-engine"
+    });
+    fs::write(
+        next.join(PENDING_INSTALL),
+        serde_json::to_vec(&legacy_prev).unwrap(),
+    )
+    .unwrap();
+    assert!(!confirm_pending_install_with_live_dirs(
+        &next,
+        "0.6.4-beta",
+        Some(&copy_a),
+        Some(std::slice::from_ref(&copy_a)),
+    ));
+    assert_eq!(
+        fs::read_to_string(next.join("active-engine.txt")).unwrap(),
+        "legacy-old-engine"
+    );
+
+    // Pre-existing `.update-completed` written earlier than `update-pending.json` must NOT
+    // confirm a legacy 0.6.4 journal (stale evidence cannot be reused across attempts).
+    let marker = copy_a.join(UPDATE_COMPLETED_MARKER);
+    fs::write(&marker, b"version:0.7.0-beta").unwrap();
+    let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(120);
+    let marker_file = fs::OpenOptions::new().write(true).open(&marker).unwrap();
+    marker_file.set_modified(old_time).unwrap();
+    drop(marker_file);
+
+    record_pending_install(&next, "0.7.0-beta", &downloads, &backup).unwrap();
+    assert!(!confirm_pending_install_with_live_dirs(
+        &next,
+        "0.7.0-beta",
+        Some(&copy_a),
+        Some(std::slice::from_ref(&copy_a)),
+    ));
+    assert!(downloads.join(APPLICATION_FILE).is_file());
+
+    // Fresh `.update-completed` still fails when multiple live copies exist (ambiguous target).
+    fs::write(&marker, b"version:0.7.0-beta").unwrap();
+    assert!(!confirm_pending_install_with_live_dirs(
+        &next,
+        "0.7.0-beta",
+        Some(&copy_a),
+        Some(&[copy_a.clone(), copy_b.clone()]),
+    ));
+    assert!(downloads.join(APPLICATION_FILE).is_file());
+
+    // Fresh `.update-completed` fails when the unique live target is another directory.
+    assert!(!confirm_pending_install_with_live_dirs(
+        &next,
+        "0.7.0-beta",
+        Some(&copy_a),
+        Some(std::slice::from_ref(&copy_b)),
+    ));
+    assert!(downloads.join(APPLICATION_FILE).is_file());
+
+    // Fresh `.update-completed` matching the unique live target confirms and cleans downloads.
+    assert!(confirm_pending_install_with_live_dirs(
+        &next,
+        "0.7.0-beta",
+        Some(&copy_a),
+        Some(std::slice::from_ref(&copy_a)),
+    ));
+    assert!(!downloads.exists());
+    assert!(!next.join(PENDING_INSTALL).exists());
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_install_dir_resolves_running_executable_folder_for_updater_args() {
+    let exe = std::env::current_exe().unwrap();
+    let resolved = windows_install_dir().expect("current_exe has an install folder");
+    assert_eq!(Some(resolved.clone()), windows_install_dir_from_exe(&exe));
+    assert!(resolved.is_dir(), "{} should exist", resolved.display());
+    assert!(
+        !resolved.to_string_lossy().starts_with(r"\\?\"),
+        "verbatim prefix should be stripped: {}",
+        resolved.display()
+    );
+    assert!(fs2::available_space(&resolved).unwrap() > 0);
+
+    let args = windows_updater_installer_args_os(&resolved, "tok-win");
+    assert_eq!(args.len(), 4);
+    assert_eq!(args[0], std::ffi::OsStr::new("/R"));
+    assert_eq!(args[1], std::ffi::OsStr::new("/LOCALSR_ENGINE_MANAGED=1"));
+    assert_eq!(
+        args[2],
+        std::ffi::OsStr::new("/LOCALSR_UPDATE_TOKEN=tok-win")
+    );
+    let mut expected_dir_arg = std::ffi::OsString::from("/D=");
+    expected_dir_arg.push(resolved.as_os_str());
+    assert_eq!(args[3], expected_dir_arg);
+
+    // Non-UTF-8 paths cannot be validated cleanly for NSIS /D= and return None.
+    let wide_dir = [u16::from(b'D'), u16::from(b':'), u16::from(b'\\'), 0xD800];
+    let mut wide_exe = wide_dir.to_vec();
+    wide_exe.extend(r"\localsr-next.exe".encode_utf16());
+    let non_utf8_exe = PathBuf::from(
+        <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&wide_exe),
+    );
+    assert_eq!(windows_install_dir_from_exe(&non_utf8_exe), None);
+}
+
+// Step 0 of smaller updates (docs/design/delta-updates.md): a Mac update takes a changed
+// engine from the app archive.
+
+mod engine_from_app_archive {
+    use super::*;
+    use crate::app_archive_engine::test_fixture::{
+        app_entries, engine_files, matching_release, release, Release, APPLICATION, ID,
+    };
+    use crate::engine_files::test_signing;
+    use update_storage::fault;
+
+    fn mac_config(feed: &str) -> UpdateConfig {
+        UpdateConfig {
+            public_key: test_signing::public_key(),
+            feed: feed.into(),
+            backend: "mps".into(),
+            engine_id: "macos-arm64-mps-installed".into(),
+            kind: "native".into(),
+        }
+    }
+
+    #[test]
+    fn only_a_mac_update_of_its_own_backend_takes_the_engine_from_the_app_archive() {
+        let mac = mac_config("https://localsr.com/updates");
+        assert_eq!(
+            engine_source_for("macos", &mac, "mps", false),
+            EngineSource::AppArchive
+        );
+        // Once it failed for that engine in this session, the parts.
+        assert_eq!(
+            engine_source_for("macos", &mac, "mps", true),
+            EngineSource::Parts
+        );
+        assert_eq!(
+            engine_source_for("macos", &mac, "cpu", false),
+            EngineSource::Parts
+        );
+        let portable = UpdateConfig {
+            kind: "portable".into(),
+            ..mac.clone()
+        };
+        assert_eq!(
+            engine_source_for("macos", &portable, "mps", false),
+            EngineSource::Parts
+        );
+        // Windows and Linux are unchanged in this step: their packages are an installer and
+        // an AppImage, from which the engine is not read.
+        for (os, backend) in [
+            ("windows", "cuda"),
+            ("windows", "cpu"),
+            ("windows", "directml"),
+            ("linux", "cpu"),
+            ("linux", "cuda"),
+            ("linux", "rocm"),
+        ] {
+            let config = UpdateConfig {
+                backend: backend.into(),
+                ..mac.clone()
+            };
+            assert_eq!(
+                engine_source_for(os, &config, backend, false),
+                EngineSource::Parts,
+                "{os} {backend}"
+            );
+        }
+        let release = matching_release();
+        let names = |source| -> Vec<String> {
+            engine_downloads(&release.engine, source)
+                .iter()
+                .map(|file| file.name.clone())
+                .collect()
+        };
+        assert_eq!(
+            names(EngineSource::AppArchive),
+            [
+                release.engine.manifest.name.clone(),
+                release.engine.files.clone().unwrap().name
+            ]
+        );
+        assert_eq!(
+            names(EngineSource::Parts),
+            release
+                .engine
+                .downloads()
+                .map(|file| file.name.clone())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// The install reads the app package once, only when the changed engine comes from it,
+    /// and only as it was signed: a package changed after its download is refused before any
+    /// engine is prepared, as the install refuses it today.
+    #[test]
+    fn the_install_reads_the_app_package_once_and_only_as_it_was_signed() {
+        let release = matching_release();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(APPLICATION);
+        fs::write(&path, &release.archive).unwrap();
+        let key = test_signing::public_key();
+        let read = |source, changed| {
+            verified_app_archive(source, changed, &path, &release.application, &key)
+        };
+        assert_eq!(
+            read(EngineSource::AppArchive, true).unwrap().as_deref(),
+            Some(release.archive.as_slice())
+        );
+        assert!(read(EngineSource::Parts, true).unwrap().is_none());
+        assert!(read(EngineSource::AppArchive, false).unwrap().is_none());
+        let mut changed = release.archive.clone();
+        let last = changed.len() - 1;
+        changed[last] ^= 1;
+        fs::write(&path, &changed).unwrap();
+        assert!(read(EngineSource::AppArchive, true).is_err());
+    }
+
+    /// A refusal lasts for that engine id until LocalSR quits: no second attempt, no loop.
+    #[test]
+    fn an_engine_refused_from_the_app_archive_takes_the_parts_for_the_session() {
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::from_paths(crate::paths::AppPaths::under(root.path())).unwrap();
+        let mac = mac_config("https://localsr.com/updates");
+        let release = matching_release();
+        let mut other_engine = release.engine.clone();
+        other_engine.id = "macos-arm64-mps-another".into();
+        let planned = engine_source_for(std::env::consts::OS, &mac, "mps", false);
+        assert_eq!(engine_source(&state, &mac, "mps", &release.engine), planned);
+        refuse_app_archive(&state, ID);
+        assert_eq!(
+            engine_source(&state, &mac, "mps", &release.engine),
+            EngineSource::Parts
+        );
+        assert_eq!(engine_source(&state, &mac, "mps", &other_engine), planned);
+    }
+
+    /// Every file of an update lands in one folder, the app archive among them: a feed that
+    /// names the engine's file list (or its manifest) like the app archive would have the
+    /// verified list renamed over the archive. The contract is refused for it.
+    #[test]
+    fn a_feed_cannot_name_an_engine_file_like_the_app_archive_or_another_file() {
+        let release = matching_release();
+        let contract = |engine: EngineUpdate| ReleaseContract {
+            channel: "beta".into(),
+            backend: "mps".into(),
+            kind: "native".into(),
+            protocol: PROTOCOL_VERSION,
+            engine_id: ID.into(),
+            size: release.application.size,
+            unpacked_size: 1024,
+            sha256: release.application.sha256.clone(),
+            parts: Vec::new(),
+            statement_v2: String::new(),
+            statement_v2_signature: String::new(),
+            engine: Some(engine),
+            app_chunks: None,
+            app_packs: Vec::new(),
+        };
+        let config = mac_config("https://localsr.com/updates");
+        validate_contract(
+            &config,
+            "beta",
+            "1.2.3-beta",
+            &contract(release.engine.clone()),
+        )
+        .unwrap();
+        let mut renamed = Vec::new();
+        for name in [
+            APPLICATION.to_owned(),
+            APPLICATION.to_uppercase(),
+            "DELTA-CACHE".to_owned(),
+            "list.tmp".to_owned(),
+            release.engine.manifest.name.clone(),
+            release.engine.manifest.name.to_uppercase(),
+            release.engine.parts[0].name.clone(),
+        ] {
+            let mut engine = release.engine.clone();
+            engine.files.as_mut().unwrap().name = name.clone();
+            renamed.push(validate_contract(
+                &config,
+                "beta",
+                "1.2.3-beta",
+                &contract(engine),
+            ));
+        }
+        assert!(renamed.iter().all(|result| result.is_err()), "{renamed:?}");
+    }
+
+    /// What `install_checked` does when the archive does not hold the signed engine: the staged
+    /// update is dropped, the status offers the update again with the size of the parts as
+    /// well, and that engine id (and only it) takes the parts for the session.
+    #[test]
+    fn a_refusal_clears_the_staged_update_and_offers_the_parts_for_that_engine_only() {
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::from_paths(crate::paths::AppPaths::under(root.path())).unwrap();
+        let mac = mac_config("https://localsr.com/updates");
+        let release = matching_release();
+        *lock(&state.updates.staged).unwrap() = Some(StagedUpdate {
+            directory: root.path().join("downloads"),
+            version: "0.7.0".into(),
+            target: "test".into(),
+            artifact: StagedArtifact::FullArchive,
+        });
+        let mut status = state.updates.status.lock().unwrap().clone();
+        status.stage = "installing".into();
+        fall_back_to_engine_package(&state, ID, 1000, Some(&release.engine), &mut status).unwrap();
+        assert!(lock(&state.updates.staged).unwrap().is_none());
+        assert_eq!(status.stage, "available");
+        let parts: u64 = release.engine.downloads().map(|file| file.size).sum();
+        assert_eq!(status.size, 1000 + parts);
+        assert_eq!(
+            engine_source(&state, &mac, "mps", &release.engine),
+            EngineSource::Parts
+        );
+        let mut other_engine = release.engine.clone();
+        other_engine.id = "macos-arm64-mps-another".into();
+        let other = engine_source(&state, &mac, "mps", &other_engine);
+        assert_eq!(
+            other,
+            engine_source_for(std::env::consts::OS, &mac, "mps", false)
+        );
+    }
+
+    /// A folder of the profile with an engine already installed and active, which every
+    /// failed attempt must leave as it was.
+    fn profile_with_engine() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let next_root = root.path().join("next");
+        let id = "macos-arm64-mps-installed";
+        let worker = next_root
+            .join("engines")
+            .join(id)
+            .join("engine")
+            .join(worker_executable_name());
+        fs::create_dir_all(worker.parent().unwrap()).unwrap();
+        fs::write(&worker, b"installed worker").unwrap();
+        write_test_engine_meta(&next_root, id);
+        fs::write(next_root.join("active-engine.txt"), id).unwrap();
+        let downloads = root.path().join("downloads");
+        fs::create_dir_all(&downloads).unwrap();
+        (root, next_root, downloads)
+    }
+
+    /// What `install_checked` does with the verified app archive `bytes`.
+    fn prepare_from_archive(
+        release: &Release,
+        bytes: &[u8],
+        next_root: &Path,
+        downloads: &Path,
+        handshake: impl FnOnce(&Path) -> AppResult<()>,
+    ) -> (AppResult<(PathBuf, Option<EngineSwap>)>, bool) {
+        let refused = std::cell::Cell::new(false);
+        let prepared = prepare_update_engine_for(
+            &mac_config("https://localsr.com/updates"),
+            ID,
+            "mps",
+            Some(&release.engine),
+            EngineFrom::AppArchive {
+                bytes,
+                refused: &refused,
+            },
+            downloads,
+            next_root,
+            || panic!("a changed engine never runs the installed one"),
+            handshake,
+            |files| {
+                Some(EngineMeta {
+                    id: ID.into(),
+                    backend: "mps".into(),
+                    os: std::env::consts::OS.into(),
+                    arch: std::env::consts::ARCH.into(),
+                    protocol_version: PROTOCOL_VERSION,
+                    handshake_passed: true,
+                    verified_install: true,
+                    version: "1.2.3-beta".into(),
+                    files: files.to_vec(),
+                })
+            },
+            Some("1.2.3-beta"),
+            || Ok(()),
+        );
+        (prepared, refused.get())
+    }
+
+    /// Nothing of the new engine is left, and the installed one is as it was.
+    fn assert_untouched(next_root: &Path, why: &str) {
+        let engines = next_root.join("engines");
+        assert!(!engines.join(ID).exists(), "{why}");
+        assert_eq!(
+            fs::read(
+                engines
+                    .join("macos-arm64-mps-installed/engine")
+                    .join(worker_executable_name())
+            )
+            .unwrap(),
+            b"installed worker",
+            "{why}"
+        );
+        assert_eq!(
+            fs::read_to_string(next_root.join("active-engine.txt")).unwrap(),
+            "macos-arm64-mps-installed",
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_mac_update_installs_the_changed_engine_from_the_app_archive_without_its_parts() {
+        let (_root, next_root, downloads) = profile_with_engine();
+        let release = matching_release();
+        release.write(&downloads);
+        // No part was downloaded: the package path could not install this engine.
+        assert!(!downloads.join(&release.engine.parts[0].name).exists());
+        let mut handshaken = None;
+        let (prepared, refused) =
+            prepare_from_archive(&release, &release.archive, &next_root, &downloads, |exe| {
+                // The handshake runs in the staging folder, on the listed worker.
+                assert!(exe
+                    .parent()
+                    .and_then(Path::parent)
+                    .and_then(Path::file_name)
+                    .is_some_and(|name| name.to_string_lossy().starts_with(".import-")));
+                handshaken = Some(fs::read(exe).unwrap());
+                Ok(())
+            });
+        let (executable, swap) = prepared.unwrap();
+        assert!(!refused);
+        assert_eq!(handshaken.as_deref(), Some(&b"worker"[..]));
+        assert_eq!(fs::read(&executable).unwrap(), b"worker");
+        assert!(executable.starts_with(next_root.join("engines").join(ID)));
+        assert!(swap.is_some());
+        // Recorded as every verified install is: its signed list beside it, and metadata
+        // that names exactly the listed files, which every later start checks.
+        let root = next_root.join("engines").join(ID);
+        let files =
+            signed_engine_files(&root, ID, std::env::consts::OS, std::env::consts::ARCH).unwrap();
+        assert_eq!(read_engine_meta(&next_root, ID).unwrap().files, files);
+        verify_engine_directory(&root.join("engine"), &files, EngineCheck::Full).unwrap();
+        // Nothing staged is left behind.
+        assert!(fs::read_dir(next_root.join("engines"))
+            .unwrap()
+            .all(|entry| !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".import-")));
+    }
+
+    /// Whatever keeps the engine of the app archive from being the listed one, or from being
+    /// copied, is found before anything of it runs; the update then downloads the parts.
+    #[test]
+    fn an_app_archive_engine_that_cannot_be_used_falls_back_before_anything_runs() {
+        let differing = release(
+            &app_entries(&{
+                let mut files = engine_files();
+                files[1].1 = b"librarz".to_vec();
+                files
+            }),
+            &engine_files(),
+        );
+        let matching = matching_release();
+        type Setup = Box<dyn Fn()>;
+        let cases: Vec<(&str, &Release, Setup, &str)> = vec![
+            (
+                "a changed file",
+                &differing,
+                Box::new(|| {}),
+                "differs from its signed file list",
+            ),
+            (
+                "a full disk",
+                &matching,
+                Box::new(|| crate::engine_payload::FREE_SPACE.with(|free| free.set(Some(1024)))),
+                "Not enough free disk space",
+            ),
+        ];
+        for (case, release, setup, reason) in cases {
+            // A full disk is not the archive's fault: the update says so and does not switch
+            // the session to the larger download.
+            let mismatch = case != "a full disk";
+            let (_root, next_root, downloads) = profile_with_engine();
+            release.write(&downloads);
+            setup();
+            let (prepared, refused) =
+                prepare_from_archive(release, &release.archive, &next_root, &downloads, |_| {
+                    panic!("{case}: nothing of a refused engine runs")
+                });
+            crate::engine_payload::FREE_SPACE.with(|free| free.set(None));
+            let error = prepared.err().unwrap().to_string();
+            assert!(error.contains(reason), "{case}: {error}");
+            assert_eq!(refused, mismatch, "{case}");
+            assert_untouched(&next_root, case);
+            let leftovers: Vec<_> = fs::read_dir(next_root.join("engines"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            assert_eq!(leftovers.len(), 1, "{case}: {leftovers:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_handshake_of_the_app_archive_engine_stops_the_update_as_before() {
+        let (_root, next_root, downloads) = profile_with_engine();
+        let release = matching_release();
+        release.write(&downloads);
+        let (prepared, refused) =
+            prepare_from_archive(&release, &release.archive, &next_root, &downloads, |_| {
+                Err(invalid("handshake failed"))
+            });
+        assert!(prepared.is_err());
+        // The listed engine failed to start: the engine package holds the same files.
+        assert!(!refused);
+        assert_untouched(&next_root, "handshake");
+    }
+
+    /// A failed write at any step of the copy stops the update without a refusal (the archive
+    /// may be fine; the next attempt copies again); a crash there leaves
+    /// the installed engines as they were and only a staging folder, which the next start
+    /// removes (`remove_abandoned_engine_staging`).
+    #[test]
+    fn a_failure_or_crash_while_copying_the_engine_from_the_app_archive_leaves_no_partial_engine() {
+        let release = matching_release();
+        let steps = {
+            let (_root, next_root, downloads) = profile_with_engine();
+            release.write(&downloads);
+            fault::arm(None);
+            let (prepared, _) =
+                prepare_from_archive(&release, &release.archive, &next_root, &downloads, |_| {
+                    Ok(())
+                });
+            prepared.unwrap();
+            fault::seen()
+        };
+        let copies: Vec<usize> = steps
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| **step == "app-engine-entry")
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(copies.len(), engine_files().len(), "{steps:?}");
+        for index in copies.clone() {
+            let (_root, next_root, downloads) = profile_with_engine();
+            release.write(&downloads);
+            fault::arm(Some((index, fault::Mode::Fail)));
+            let (prepared, refused) =
+                prepare_from_archive(&release, &release.archive, &next_root, &downloads, |_| {
+                    panic!("a partial engine never runs")
+                });
+            fault::arm(None);
+            let error = prepared.err().unwrap().to_string();
+            assert!(error.contains("injected failure"), "{index}: {error}");
+            // A failed write is the disk's, not the archive's: no switch for the session.
+            assert!(!refused, "{index}");
+            assert_untouched(&next_root, &format!("failure at {index}"));
+            assert_eq!(fs::read_dir(next_root.join("engines")).unwrap().count(), 1);
+        }
+        for index in copies {
+            let (_root, next_root, downloads) = profile_with_engine();
+            release.write(&downloads);
+            fault::arm(Some((index, fault::Mode::Crash)));
+            let crashed = fault::crashed(|| {
+                prepare_from_archive(&release, &release.archive, &next_root, &downloads, |_| {
+                    panic!("a partial engine never runs")
+                })
+            });
+            fault::arm(None);
+            assert!(crashed.is_err(), "{index}");
+            assert_untouched(&next_root, &format!("crash at {index}"));
+            crate::engine_manager::remove_abandoned_engine_staging(&next_root);
+            let remaining: Vec<String> = fs::read_dir(next_root.join("engines"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(
+                remaining,
+                vec!["macos-arm64-mps-installed".to_owned()],
+                "{index}: staging folder was not swept by startup recovery"
+            );
+        }
+
+        // Previous active-engine journal restores both `Selected` and `Absent` after a crash
+        // between switching `active-engine.txt` and completing the app swap.
+        let (_root, next_root, _) = profile_with_engine();
+        record_previous_active_engine(
+            &next_root,
+            "1.2.3-beta",
+            ID,
+            PreviousEngineState::Selected("macos-arm64-mps-installed".into()),
+        )
+        .unwrap();
+        fs::write(next_root.join("active-engine.txt"), ID).unwrap();
+        recover_previous_active_engine(&next_root, "0.6.4-beta");
+        assert_eq!(
+            fs::read_to_string(next_root.join("active-engine.txt")).unwrap(),
+            "macos-arm64-mps-installed"
+        );
+        assert!(!next_root.join(PREVIOUS_ACTIVE_ENGINE_JOURNAL).exists());
+
+        record_previous_active_engine(&next_root, "1.2.3-beta", ID, PreviousEngineState::Absent)
+            .unwrap();
+        fs::write(next_root.join("active-engine.txt"), ID).unwrap();
+        recover_previous_active_engine(&next_root, "0.6.4-beta");
+        assert!(!next_root.join("active-engine.txt").exists());
+    }
+
+    /// Serve `files` on the loopback interface until dropped, and record every request.
+    struct Feed {
+        base: String,
+        requests: Arc<std::sync::Mutex<Vec<String>>>,
+        stop: Arc<AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Feed {
+        fn serve(files: Vec<(String, Vec<u8>)>) -> Self {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let stop = Arc::new(AtomicBool::new(false));
+            let thread = std::thread::spawn({
+                let (requests, stop) = (requests.clone(), stop.clone());
+                move || {
+                    while !stop.load(Ordering::SeqCst) {
+                        let mut socket = match listener.accept() {
+                            Ok((socket, _)) => socket,
+                            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                                std::thread::sleep(Duration::from_millis(5));
+                                continue;
+                            }
+                            Err(error) => panic!("{error}"),
+                        };
+                        socket.set_nonblocking(false).unwrap();
+                        let mut request = Vec::new();
+                        let mut buffer = [0; 1024];
+                        while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                            let count = socket.read(&mut buffer).unwrap();
+                            if count == 0 {
+                                break;
+                            }
+                            request.extend_from_slice(&buffer[..count]);
+                        }
+                        let line = String::from_utf8_lossy(&request).into_owned();
+                        let name = line
+                            .split_whitespace()
+                            .nth(1)
+                            .unwrap_or("")
+                            .trim_start_matches('/')
+                            .to_owned();
+                        requests.lock().unwrap().push(name.clone());
+                        match files.iter().find(|(file, _)| *file == name) {
+                            Some((_, body)) => {
+                                let _ = write!(
+                                    socket,
+                                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    body.len()
+                                );
+                                let _ = socket.write_all(body);
+                            }
+                            None => {
+                                let _ = write!(
+                                    socket,
+                                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                );
+                            }
+                        }
+                    }
+                }
+            });
+            Self {
+                base,
+                requests,
+                stop,
+                thread: Some(thread),
+            }
+        }
+
+        fn requests(&self) -> Vec<String> {
+            self.requests.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for Feed {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    /// Run `download_engine` for `release` with its app package already downloaded, and
+    /// return what it chose, the requests, the bytes counted and the reasons it fell back.
+    fn download(
+        release: &Release,
+        source: EngineSource,
+        before_parts: impl Fn() -> AppResult<()>,
+    ) -> (
+        AppResult<EngineSource>,
+        Vec<String>,
+        u64,
+        Vec<String>,
+        PathBuf,
+    ) {
+        let feed = Feed::serve(release.served());
+        let mut engine = release.engine.clone();
+        for file in std::iter::once(&mut engine.manifest)
+            .chain(&mut engine.parts)
+            .chain(engine.files.as_mut())
+        {
+            file.url = format!("{}/{}", feed.base, file.name);
+        }
+        let directory = tempfile::tempdir().unwrap().keep();
+        fs::write(directory.join(APPLICATION), &release.archive).unwrap();
+        let mut counted = 0;
+        let mut reasons = Vec::new();
+        let chosen = tauri::async_runtime::block_on(download_engine(
+            &engine,
+            source,
+            &release.application,
+            &directory,
+            &mac_config(&feed.base),
+            &[],
+            1024,
+            &AtomicBool::new(false),
+            &mut |bytes| counted += bytes,
+            |error| {
+                reasons.push(error.to_string());
+                before_parts()
+            },
+        ));
+        (chosen, feed.requests(), counted, reasons, directory)
+    }
+
+    #[test]
+    fn a_mac_update_downloads_only_the_manifest_and_the_list_when_the_app_archive_holds_the_engine()
+    {
+        let release = matching_release();
+        let (chosen, requests, counted, reasons, directory) =
+            download(&release, EngineSource::AppArchive, || {
+                panic!("the parts are not needed")
+            });
+        assert_eq!(chosen.unwrap(), EngineSource::AppArchive);
+        let list = release.engine.files.clone().unwrap();
+        assert_eq!(requests, [release.engine.manifest.name.clone(), list.name]);
+        assert_eq!(counted, release.engine.manifest.size + list.size);
+        assert!(reasons.is_empty());
+        assert!(!directory.join(&release.engine.parts[0].name).exists());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_mac_update_whose_app_archive_engine_differs_downloads_the_engine_package() {
+        let release = release(&app_entries(&engine_files()[1..]), &engine_files());
+        let (chosen, requests, counted, reasons, directory) =
+            download(&release, EngineSource::AppArchive, || Ok(()));
+        assert_eq!(chosen.unwrap(), EngineSource::Parts);
+        let list = release.engine.files.clone().unwrap();
+        let part = &release.engine.parts[0];
+        assert_eq!(
+            requests,
+            [
+                release.engine.manifest.name.clone(),
+                list.name.clone(),
+                part.name.clone()
+            ]
+        );
+        assert_eq!(
+            counted,
+            release.engine.manifest.size + list.size + part.size
+        );
+        assert_eq!(reasons.len(), 1);
+        assert!(reasons[0].contains("missing"), "{reasons:?}");
+        verify_file(
+            &directory.join(&part.name),
+            part,
+            &test_signing::public_key(),
+        )
+        .unwrap();
+        // The parts then install as every version installs them.
+        let next_root = directory.join("next");
+        fs::create_dir_all(&next_root).unwrap();
+        stage_verified_engine(
+            &next_root,
+            ID,
+            &directory,
+            &release.engine,
+            &test_signing::public_key(),
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            |_| Ok(()),
+        )
+        .unwrap();
+        fs::remove_dir_all(directory).unwrap();
+
+        // With no room for the parts, nothing more is downloaded.
+        let (chosen, requests, _, _, directory) =
+            download(&release, EngineSource::AppArchive, || {
+                Err(invalid("Not enough free disk space"))
+            });
+        assert!(chosen.is_err());
+        assert!(!requests.contains(&part.name), "{requests:?}");
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// Windows, Linux and a refused Mac engine download the engine package exactly as
+    /// before: manifest, parts and list, in the feed's order, and never read the app package.
+    #[test]
+    fn every_other_update_downloads_the_engine_package_as_before() {
+        let mut release = matching_release();
+        // An app package that is not even an archive: it is never read.
+        release.archive = b"not read".to_vec();
+        let (chosen, requests, counted, reasons, directory) =
+            download(&release, EngineSource::Parts, || {
+                panic!("nothing to fall back from")
+            });
+        assert_eq!(chosen.unwrap(), EngineSource::Parts);
+        assert_eq!(
+            requests,
+            release
+                .engine
+                .downloads()
+                .map(|file| file.name.clone())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            counted,
+            release
+                .engine
+                .downloads()
+                .map(|file| file.size)
+                .sum::<u64>()
+        );
+        assert!(reasons.is_empty());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn macos_app_delta_accepts_production_semver_beta_versions_and_encodes_safely() {
+        let mut seen = HashSet::new();
+        for version in [
+            "0.7.0",
+            "0.7.0-beta.1",
+            "0.7.0-beta.1+build.42",
+            "0.7.0-beta.A",
+            "0.7.0-beta.a",
+            "1.2.3-rc.1",
+        ] {
+            let encoded = safe_version_dir_name(version)
+                .unwrap_or_else(|| panic!("expected valid version dir for {version}"));
+            assert!(safe_id(&encoded), "encoded dir not safe_id: {encoded}");
+            assert!(!encoded.contains('.'), "dots must be encoded: {encoded}");
+            assert_eq!(
+                encoded,
+                encoded.to_ascii_lowercase(),
+                "must use single-case alphabet for case-insensitive volumes: {encoded}"
+            );
+            assert!(
+                seen.insert(encoded.to_ascii_lowercase()),
+                "case-insensitive encoding collision for {version}"
+            );
+        }
+        for bad in ["", "not-semver", "../0.7.0", "0.7", "0.7.0/evil"] {
+            assert!(
+                safe_version_dir_name(bad).is_none(),
+                "expected rejection for {bad}"
+            );
+        }
+
+        // Verify updater-level eligibility (`use_macos_app_delta_for_exe`) accepts a real
+        // SemVer beta version `0.7.0-beta.1` for a writable macOS `.app` bundle.
+        #[cfg(target_os = "macos")]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let bundle = dir.path().join("LocalSR.app");
+            let exe = bundle.join("Contents/MacOS/localsr-next");
+            fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            fs::write(&exe, b"bin").unwrap();
+            let mut contract = ReleaseContract {
+                channel: "beta".into(),
+                backend: "mps".into(),
+                engine_id: "mps_test".into(),
+                kind: "native".into(),
+                protocol: PROTOCOL_VERSION,
+                size: 1024,
+                unpacked_size: 2048,
+                sha256: "a".repeat(64),
+                parts: Vec::new(),
+                engine: None,
+                statement_v2: String::new(),
+                statement_v2_signature: String::new(),
+                app_chunks: Some(DownloadFile {
+                    name: "LocalSR-v0.7.0-beta.1-macOS-arm64.app-chunks.json.zst".into(),
+                    url: "https://github.com/HerRei/local-upscale/releases/download/v0.7.0-beta.1/LocalSR-v0.7.0-beta.1-macOS-arm64.app-chunks.json.zst".into(),
+                    size: 128,
+                    sha256: "b".repeat(64),
+                    signature: "sig".into(),
+                }),
+                app_packs: vec![crate::engine_chunks::PackUrl {
+                    name: "LocalSR-v0.7.0-beta.1-macOS-arm64.app-chunks.pack-0001".into(),
+                    url: "https://github.com/HerRei/local-upscale/releases/download/v0.7.0-beta.1/LocalSR-v0.7.0-beta.1-macOS-arm64.app-chunks.pack-0001".into(),
+                }],
+            };
+            let config = UpdateConfig {
+                public_key: "key".into(),
+                feed: "https://localsr.com/updates".into(),
+                backend: "mps".into(),
+                engine_id: "mps_test".into(),
+                kind: "native".into(),
+            };
+            let state = AppState::from_paths(crate::paths::AppPaths::under(dir.path())).unwrap();
+            let canonical_bundle = fs::canonicalize(&bundle).unwrap();
+            assert_eq!(
+                use_macos_app_delta_for_exe(&state, &config, &contract, "0.7.0-beta.1", &exe),
+                Some(canonical_bundle)
+            );
+            refuse_app_delta(&state, "0.7.0-beta.1");
+            assert_eq!(
+                use_macos_app_delta_for_exe(&state, &config, &contract, "0.7.0-beta.1", &exe),
+                None
+            );
+            contract.app_chunks = None;
+            assert_eq!(
+                use_macos_app_delta_for_exe(&state, &config, &contract, "0.7.0-beta.2", &exe),
+                None
+            );
+        }
+    }
+}
+
+/// An install switches `active-engine.txt` to the new engine, recording the previous one,
+/// before it replaces the app. Refreshing the engine catalog in that time (or any other engine
+/// lookup, for the window or a worker start) must not undo the switch as if a crash had cut the
+/// install short: that recovery belongs to the next start, when the version that runs shows
+/// whether the install finished.
+#[test]
+fn an_engine_lookup_during_an_install_keeps_its_engine_switch() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(root.path());
+    let state = AppState::from_paths(paths.clone()).unwrap();
+    let active = paths.next_root.join("active-engine.txt");
+    let journal = paths.next_root.join(PREVIOUS_ACTIVE_ENGINE_JOURNAL);
+    fs::write(&active, "engine-old").unwrap();
+    // What `install_checked` writes for an update to another version and engine.
+    record_previous_active_engine(
+        &paths.next_root,
+        "99.0.0",
+        "engine-new",
+        PreviousEngineState::Selected("engine-old".into()),
+    )
+    .unwrap();
+    update_storage::write_atomic(&active, b"engine-new").unwrap();
+
+    // `refresh_engine_catalog_in` ends with this snapshot.
+    let _ = crate::engine_manager::snapshot_for(
+        &state,
+        &configured("KEY", "cpu"),
+        crate::types::EngineRecommendation::default(),
+    );
+    assert_eq!(fs::read_to_string(&active).unwrap(), "engine-new");
+    assert!(journal.exists());
+
+    // Had the install not finished, the next start of this version undoes the switch.
+    recover_previous_active_engine(&paths.next_root, env!("CARGO_PKG_VERSION"));
+    assert_eq!(fs::read_to_string(&active).unwrap(), "engine-old");
+    assert!(!journal.exists());
+}
+
+/// An engine built from delta chunks is moved into the engine folder when the install takes it
+/// (`adopt_built_engine`), and its parts were never downloaded. An install that fails after
+/// that (a handshake that times out, a declined administrator prompt, a failed AppImage check)
+/// has taken it along: the update must then be offered for download again, which builds the
+/// engine anew from `delta-cache`, instead of staying ready to install from parts that are not
+/// there, which failed every retry until the update was discarded.
+#[test]
+fn an_install_that_took_the_delta_build_offers_the_update_for_download_again() {
+    let root = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(crate::paths::AppPaths::under(root.path())).unwrap();
+    let downloads = root.path().join("downloads");
+    let build = delta_build_engine_dir(&downloads, "engine-new");
+    let worker = b"worker";
+    fs::create_dir_all(&build).unwrap();
+    fs::write(build.join(worker_executable_name()), worker).unwrap();
+    let list = crate::engine_files::EngineFileList::parse_unsigned(
+        serde_json::json!({
+            "schema_version": 1,
+            "engine_id": "engine-new",
+            "version": "0.7.1",
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "backend": "CPU",
+            "protocol_version": PROTOCOL_VERSION,
+            "parts": [{"filename": "engine.tar.gz.part-001", "size": 1, "sha256": "0".repeat(64)}],
+            "files": [{
+                "path": worker_executable_name(),
+                "size": worker.len(),
+                "sha256": crate::engine_chunks::hex_sha256(worker),
+            }],
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+    let staged = || lock(&state.updates.staged).unwrap().is_some();
+    *lock(&state.updates.staged).unwrap() = Some(StagedUpdate {
+        directory: downloads.clone(),
+        version: "0.7.1".into(),
+        target: "test".into(),
+        artifact: StagedArtifact::FullArchive,
+    });
+
+    // An install that stopped before it took the build leaves the update ready to install.
+    unstage_once_delta_build_taken(&state, &build);
+    assert!(staged());
+
+    // One that took it and failed: its cleanup removed the engine it had staged.
+    let staging = root.path().join("engines/.import-1/engine");
+    fs::create_dir_all(staging.parent().unwrap()).unwrap();
+    crate::engine_chunks::adopt_built_engine(&build, &staging, &list, None).unwrap();
+    fs::remove_dir_all(staging.parent().unwrap()).unwrap();
+    unstage_once_delta_build_taken(&state, &build);
+    assert!(
+        !staged(),
+        "the update must be downloaded again, its delta build is gone"
+    );
+
+    // What a retry did instead: install from the engine parts, which a delta update never
+    // downloads (only the manifest, the file list and the chunk index).
+    let (engine, public_key) = engine_fixture(&downloads);
+    for part in &engine.parts {
+        fs::remove_file(downloads.join(&part.name)).unwrap();
+    }
+    let retry = install_engine_package_for(
+        &downloads,
+        &engine,
+        &public_key,
+        &root.path().join("retry/engine"),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )
+    .err();
+    assert!(
+        matches!(&retry, Some(AppError::Io(error)) if error.kind() == io::ErrorKind::NotFound),
+        "{retry:?}"
+    );
+}
+
+#[test]
+fn update_count_is_sent_once_per_utc_day_and_retried_after_a_failure() {
+    use std::time::{Duration as Span, SystemTime, UNIX_EPOCH};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("update-count-day");
+    // 2026-12-06 23:59:59 UTC and 2026-12-07 00:00:01 UTC.
+    let late = UNIX_EPOCH + Span::from_secs(1_796_601_599);
+    let next_day = UNIX_EPOCH + Span::from_secs(1_796_601_601);
+    assert_eq!(super::utc_day(late), "2026-12-06");
+    assert_eq!(super::utc_day(next_day), "2026-12-07");
+    assert_eq!(super::utc_day(SystemTime::UNIX_EPOCH), "1970-01-01");
+    let sent = std::cell::Cell::new(0);
+    let run = |now: SystemTime, ok: bool| {
+        tauri::async_runtime::block_on(super::count_once_a_day(&file, now, || async {
+            sent.set(sent.get() + 1);
+            ok
+        }))
+    };
+    assert!(!run(late, false), "a failed send is not counted");
+    assert_eq!(fs::read_to_string(&file).unwrap_or_default(), "");
+    assert!(run(late, true), "retried at the next check");
+    assert!(!run(late, true), "same UTC day: no second count");
+    assert!(!run(late - Span::from_secs(3_600), true));
+    assert_eq!(sent.get(), 2);
+    assert!(run(next_day, true), "next UTC day: sent again");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "2026-12-07");
 }

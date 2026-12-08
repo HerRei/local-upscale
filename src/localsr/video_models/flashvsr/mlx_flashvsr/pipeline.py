@@ -341,113 +341,142 @@ class FlashVSRTinyPipeline:
         lq_cur_idx = 0
         pre_cache_k: List[Optional[mx.array]] = [None] * len(self.dit.blocks)
         pre_cache_v: List[Optional[mx.array]] = [None] * len(self.dit.blocks)
+        lq_latents = None
+        cur_latents = None
+        noise_pred_posi = None
 
-        for cur_process_idx in range(process_total_num):
-            if cur_process_idx == 0:
-                pre_cache_k = [None] * len(self.dit.blocks)
-                pre_cache_v = [None] * len(self.dit.blocks)
-                lq_latents = None
-                inner_loop_num = 7
-                for inner_idx in range(inner_loop_num):
-                    if LQ_video is not None and lq_proj is not None:
-                        clip = LQ_video[
-                            :, :, max(0, inner_idx * 4 - 3) : (inner_idx + 1) * 4 - 3, :, :
-                        ]
-                        cur = lq_proj.stream_forward(clip)
-                        mx.eval(
-                            *(cur if cur is not None else ()),
-                            *[c for c in lq_proj.cache.values() if c is not None],
-                        )
-                    else:
-                        cur = None
-                    if cur is None:
-                        continue
-                    if lq_latents is None:
-                        lq_latents = cur
-                    else:
-                        for layer_idx in range(len(lq_latents)):
-                            lq_latents[layer_idx] = mx.concatenate(
-                                [lq_latents[layer_idx], cur[layer_idx]], axis=1
+        try:
+            for cur_process_idx in range(process_total_num):
+                if cur_process_idx == 0:
+                    pre_cache_k = [None] * len(self.dit.blocks)
+                    pre_cache_v = [None] * len(self.dit.blocks)
+                    lq_latents = None
+                    inner_loop_num = 7
+                    for inner_idx in range(inner_loop_num):
+                        if LQ_video is not None and lq_proj is not None:
+                            clip = LQ_video[
+                                :, :, max(0, inner_idx * 4 - 3) : (inner_idx + 1) * 4 - 3, :, :
+                            ]
+                            cur = lq_proj.stream_forward(clip)
+                            mx.eval(
+                                *(cur if cur is not None else ()),
+                                *[c for c in lq_proj.cache.values() if c is not None],
                             )
-                lq_cur_idx = (inner_loop_num - 1) * 4 - 3
-                cur_latents = latents[:, :, :6, :, :]
-            else:
-                lq_latents = None
-                inner_loop_num = 2
-                for inner_idx in range(inner_loop_num):
-                    if LQ_video is not None and lq_proj is not None:
-                        start_f = cur_process_idx * 8 + 17 + inner_idx * 4
-                        end_f = cur_process_idx * 8 + 21 + inner_idx * 4
-                        cur = lq_proj.stream_forward(LQ_video[:, :, start_f:end_f, :, :])
-                        mx.eval(
-                            *(cur if cur is not None else ()),
-                            *[c for c in lq_proj.cache.values() if c is not None],
-                        )
-                    else:
-                        cur = None
-                    if cur is None:
-                        continue
-                    if lq_latents is None:
-                        lq_latents = cur
-                    else:
-                        for layer_idx in range(len(lq_latents)):
-                            lq_latents[layer_idx] = mx.concatenate(
-                                [lq_latents[layer_idx], cur[layer_idx]], axis=1
+                        else:
+                            cur = None
+                        if cur is None:
+                            continue
+                        if lq_latents is None:
+                            lq_latents = cur
+                        else:
+                            for layer_idx in range(len(lq_latents)):
+                                lq_latents[layer_idx] = mx.concatenate(
+                                    [lq_latents[layer_idx], cur[layer_idx]], axis=1
+                                )
+                    lq_cur_idx = (inner_loop_num - 1) * 4 - 3
+                    cur_latents = latents[:, :, :6, :, :]
+                else:
+                    lq_latents = None
+                    inner_loop_num = 2
+                    for inner_idx in range(inner_loop_num):
+                        if LQ_video is not None and lq_proj is not None:
+                            start_f = cur_process_idx * 8 + 17 + inner_idx * 4
+                            end_f = cur_process_idx * 8 + 21 + inner_idx * 4
+                            cur = lq_proj.stream_forward(LQ_video[:, :, start_f:end_f, :, :])
+                            mx.eval(
+                                *(cur if cur is not None else ()),
+                                *[c for c in lq_proj.cache.values() if c is not None],
                             )
-                lq_cur_idx = cur_process_idx * 8 + 21 + (inner_loop_num - 2) * 4
-                cur_latents = latents[:, :, 4 + cur_process_idx * 2 : 6 + cur_process_idx * 2, :, :]
+                        else:
+                            cur = None
+                        if cur is None:
+                            continue
+                        if lq_latents is None:
+                            lq_latents = cur
+                        else:
+                            for layer_idx in range(len(lq_latents)):
+                                lq_latents[layer_idx] = mx.concatenate(
+                                    [lq_latents[layer_idx], cur[layer_idx]], axis=1
+                                )
+                    lq_cur_idx = cur_process_idx * 8 + 21 + (inner_loop_num - 2) * 4
+                    cur_latents = latents[
+                        :, :, 4 + cur_process_idx * 2 : 6 + cur_process_idx * 2, :, :
+                    ]
 
-            noise_pred_posi, pre_cache_k, pre_cache_v = model_fn_wan_video(
-                self.dit,
-                x=cur_latents,
-                timestep=self.timestep,
-                context=None,
-                LQ_latents=lq_latents,
-                is_full_block=is_full_block,
-                is_stream=True,
-                pre_cache_k=pre_cache_k,
-                pre_cache_v=pre_cache_v,
-                topk_ratio=topk_ratio,
-                kv_ratio=kv_ratio,
-                cur_process_idx=cur_process_idx,
-                t_mod=self.t_mod,
-                t=self.t,
-                local_range=local_range,
-            )
+                noise_pred_posi, pre_cache_k, pre_cache_v = model_fn_wan_video(
+                    self.dit,
+                    x=cur_latents,
+                    timestep=self.timestep,
+                    context=None,
+                    LQ_latents=lq_latents,
+                    is_full_block=is_full_block,
+                    is_stream=True,
+                    pre_cache_k=pre_cache_k,
+                    pre_cache_v=pre_cache_v,
+                    topk_ratio=topk_ratio,
+                    kv_ratio=kv_ratio,
+                    cur_process_idx=cur_process_idx,
+                    t_mod=self.t_mod,
+                    t=self.t,
+                    local_range=local_range,
+                )
 
-            cur_latents = cur_latents - noise_pred_posi
-            mx.eval(
-                cur_latents,
-                *[c for c in pre_cache_k if c is not None],
-                *[c for c in pre_cache_v if c is not None],
-            )
-            latents_total.append(cur_latents)
-            if progress_callback is not None:
-                progress_callback(cur_process_idx + 1, process_total_num)
+                cur_latents = cur_latents - noise_pred_posi
+                mx.eval(
+                    cur_latents,
+                    *[c for c in pre_cache_k if c is not None],
+                    *[c for c in pre_cache_v if c is not None],
+                )
+                latents_total.append(cur_latents)
+                if cur_process_idx == 0:
+                    # Step 0 processes f=6; release its larger temporary buffers before f=2 steps.
+                    mx.clear_cache()
+                if progress_callback is not None:
+                    progress_callback(cur_process_idx + 1, process_total_num)
 
-        self.last_lq_cur_idx = lq_cur_idx
-        latents = mx.concatenate(latents_total, axis=2)
+            self.last_lq_cur_idx = lq_cur_idx
+            latents = mx.concatenate(latents_total, axis=2)
+            mx.eval(latents)
+        finally:
+            latents_total = []
+            pre_cache_k = []
+            pre_cache_v = []
+            lq_latents = None
+            cur_latents = None
+            noise_pred_posi = None
+            if lq_proj is not None:
+                lq_proj.clear_cache()
+            gc.collect()
+            mx.clear_cache()
+
         if self.TCDecoder is None or return_latents:
             return latents
 
-        cond = LQ_video[:, :, :lq_cur_idx, :, :] if LQ_video is not None else None
-        frames = self.TCDecoder.decode_video(
-            latents.transpose(0, 2, 1, 3, 4),
-            parallel=False,
-            show_progress_bar=False,
-            cond=cond,
-        )
-        frames = frames.transpose(0, 2, 1, 3, 4) * 2.0 - 1.0
-        mx.eval(frames)
+        try:
+            cond = LQ_video[:, :, :lq_cur_idx, :, :] if LQ_video is not None else None
+            frames = self.TCDecoder.decode_video(
+                latents.transpose(0, 2, 1, 3, 4),
+                parallel=False,
+                show_progress_bar=False,
+                cond=cond,
+            )
+            frames = frames.transpose(0, 2, 1, 3, 4) * 2.0 - 1.0
+            mx.eval(frames)
+        finally:
+            latents = None  # type: ignore[assignment]
+            cond = None
+            self.TCDecoder.clean_mem()
+            mx.clear_cache()
 
         if color_fix and LQ_video is not None:
             frames = self.ColorCorrector(
                 frames,
                 LQ_video[:, :, : frames.shape[2], :, :],
                 clip_range=(-1.0, 1.0),
-                chunk_size=16,
+                chunk_size=8,
                 method=color_fix_method,
             )
             mx.eval(frames)
+            mx.clear_cache()
 
         return frames[0]

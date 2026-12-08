@@ -1,14 +1,22 @@
 import os
 import threading
+import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import lcm
 
 import spandrel
 import torch
 
-from localsr.core.model_catalog import CATALOG_BY_FILENAME, file_matches_checksum, file_sha256
-from localsr.core.preparation import PreparationTimeout, bounded_preparation
+from localsr.core.memory_errors import Refusal, is_out_of_memory
+from localsr.core.model_catalog import (
+    CATALOG_BY_FILENAME,
+    file_stamp,
+    is_settled_file,
+    verify_file_checksum,
+)
+from localsr.core.preparation import PreparationTimeout, bounded_preparation, busy_slot
+from localsr.core.tile_statistics import has_group_norm
 from localsr.image_models.heart import heart_support
 from localsr.image_models.nerve import nerve_support
 from localsr.image_models.pulse import pulse_support
@@ -16,9 +24,25 @@ from localsr.image_models.pulse import pulse_support
 # Reading a checkpoint is a local file read; a drive that stopped answering would
 # otherwise hold the job for ever.
 MODEL_READ_SECONDS = 180.0
+MODEL_READ_SLOT = "model-read"
+MODEL_READ_WAIT_SECONDS = 0.1
 
 UNVERIFIED_CHECKPOINT_ENV = "LOCALSR_ALLOW_UNVERIFIED_CHECKPOINTS"
 RISKY_CHECKPOINT_SUFFIXES = {".ckpt", ".pt", ".pth"}
+_LEGACY_MAGIC_PREFIXES = (
+    b"L119547037146038801333356L\n.I1001\n.",
+    b"L119547037146038801333356L\n.L1001L\n.",
+    b"I119547037146038801333356\n.I1001\n.",
+    b"L119547037146038801333356L\n.M\xe9\x03.",
+    b"\x80\x02\x8a\nl\xfc\x9cF\xf9 j\xa8P\x19.\x80\x02M\xe9\x03.",
+    b"\x80\x02\x8a\nl\xfc\x9cF\xf9 j\xa8P\x19.M\xe9\x03.",
+    b"\x80\x03\x8a\nl\xfc\x9cF\xf9 j\xa8P\x19.\x80\x03M\xe9\x03.",
+    b"\x80\x03\x8a\nl\xfc\x9cF\xf9 j\xa8P\x19.M\xe9\x03.",
+    b"\x80\x04\x95\r\x00\x00\x00\x00\x00\x00\x00\x8a\nl\xfc\x9cF\xf9 j\xa8P\x19.\x80\x04\x95\x04\x00\x00\x00\x00\x00\x00\x00M\xe9\x03.",
+    b"\x80\x04\x8a\nl\xfc\x9cF\xf9 j\xa8P\x19.\x80\x04M\xe9\x03.",
+    b"\x80\x05\x95\r\x00\x00\x00\x00\x00\x00\x00\x8a\nl\xfc\x9cF\xf9 j\xa8P\x19.\x80\x05\x95\x04\x00\x00\x00\x00\x00\x00\x00M\xe9\x03.",
+    b"\x80\x05\x8a\nl\xfc\x9cF\xf9 j\xa8P\x19.\x80\x05M\xe9\x03.",
+)
 
 # Spandrel's own registry plus architectures LocalSR vendors under permissive
 # licences (NERVE, HEART, PULSE). A copy, so Spandrel's global registry stays
@@ -42,8 +66,26 @@ def _unsupported_model_message(state_dict) -> str:
     return "This checkpoint's architecture could not be recognized and is not supported."
 
 
-class CheckpointSecurityError(RuntimeError):
+class CheckpointSecurityError(Refusal, RuntimeError):
     """Raised before an untrusted pickle or TorchScript checkpoint reaches PyTorch."""
+
+
+class UnreadableCheckpointError(Refusal, RuntimeError):
+    """Raised when a model checkpoint file cannot be deserialized or read."""
+
+
+class UnsupportedCheckpointError(Refusal, RuntimeError):
+    """Raised when a readable checkpoint uses an unrecognized or unsupported architecture."""
+
+
+def unreadable_checkpoint_message(path: str | os.PathLike) -> str:
+    name = os.path.basename(os.fspath(path)) or "This file"
+    return f"{name} is not a model file LocalSR can read."
+
+
+def missing_checkpoint_message(path: str | os.PathLike) -> str:
+    name = os.path.basename(os.fspath(path)) or "The model file"
+    return f"{name} is no longer where it was. Choose the model file again."
 
 
 def unverified_checkpoints_enabled() -> bool:
@@ -68,6 +110,18 @@ class NormalizedModelInfo:
     filename: str
     warnings: list[str]
     size_requirements_square: bool = False
+    # The catalog says this checkpoint's group norms share the photo's statistics across tiles
+    # (CatalogModel.shared_tile_statistics) and it has group norms (core/tile_statistics.py).
+    shared_tile_statistics: bool = False
+
+
+def _shares_tile_statistics(path: str, parsed) -> bool:
+    entry = CATALOG_BY_FILENAME.get(os.path.basename(path))
+    return bool(
+        entry is not None
+        and getattr(entry, "shared_tile_statistics", False)
+        and has_group_norm(getattr(parsed, "model", None))
+    )
 
 
 class _DirectMLDescriptor:
@@ -101,6 +155,9 @@ class ModelAdapter:
         self.approved_checkpoint: tuple[str, str] | None = None
         self.parsed = None
         self.parsed_path = None
+        self._info_cache: dict[
+            str, tuple[tuple[int, int, int, int, int], str, NormalizedModelInfo]
+        ] = {}
         self.status_callback: Callable[[str], None] | None = None
         self.cancel_event: threading.Event | None = None
         self.allow_unverified_checkpoints = (
@@ -109,14 +166,14 @@ class ModelAdapter:
             else allow_unverified_checkpoints
         )
 
-    def _read(self, path: str):
+    def _read(self, path: str, *, trust: str | None = None):
         """The checkpoint's trust class and parsed model, within MODEL_READ_SECONDS."""
         name = os.path.basename(path)
 
         def read():
-            trust = self._checkpoint_trust(path)
+            resolved_trust = trust if trust is not None else self._checkpoint_trust(path)
             try:
-                return trust, self.loader.load_from_file(path)
+                return resolved_trust, self.loader.load_from_file(path)
             except spandrel.UnsupportedModelError as error:
                 try:
                     state_dict = self.loader.load_state_dict_from_file(path)
@@ -129,23 +186,48 @@ class ModelAdapter:
                     )
 
                     if is_ddcolor_state_dict(state_dict):
-                        return trust, load_ddcolor_descriptor(state_dict)
-                    message = _unsupported_model_message(state_dict)
-                else:
-                    message = "This checkpoint's architecture could not be recognized and is not supported."
-                raise RuntimeError(message) from error
+                        return resolved_trust, load_ddcolor_descriptor(state_dict)
+                    from localsr.image_models.birefnet import (
+                        is_birefnet_state_dict,
+                        load_birefnet_descriptor,
+                    )
 
+                    if is_birefnet_state_dict(state_dict):
+                        return resolved_trust, load_birefnet_descriptor(state_dict)
+                    message = _unsupported_model_message(state_dict)
+                    raise UnsupportedCheckpointError(message) from error
+                raise UnreadableCheckpointError(unreadable_checkpoint_message(path)) from error
+            except (CheckpointSecurityError, InterruptedError):
+                raise
+            except Exception as error:
+                if is_out_of_memory(error):
+                    raise
+                raise UnreadableCheckpointError(unreadable_checkpoint_message(path)) from error
+
+        deadline = time.monotonic() + MODEL_READ_SECONDS
+        # A read that a cancelled preview left behind (the square moved mid-read) ends within
+        # moments: this job waits for it inside its own budget instead of failing at once.
+        while busy_slot(MODEL_READ_SLOT) and time.monotonic() < deadline:
+            if self.cancel_event is not None and self.cancel_event.is_set():
+                raise InterruptedError("Cancelled")
+            time.sleep(MODEL_READ_WAIT_SECONDS)
         try:
             return bounded_preparation(
                 f"Reading {name}",
                 MODEL_READ_SECONDS,
                 read,
                 fallback="the job stops",
-                slot="model-read",
+                slot=MODEL_READ_SLOT,
                 cancel_event=self.cancel_event,
                 status=self.status_callback,
+                deadline=deadline,
             )
         except PreparationTimeout as error:
+            if error.busy:
+                raise RuntimeError(
+                    f"An earlier read of the model file {name} is still running. "
+                    "Try again in a moment."
+                ) from error
             raise RuntimeError(
                 f"Reading the model file {name} did not finish within "
                 f"{MODEL_READ_SECONDS:.0f} s. Check that the drive it is on is connected, "
@@ -157,7 +239,9 @@ class ModelAdapter:
         suffix = os.path.splitext(candidate)[1].lower()
         catalog_model = CATALOG_BY_FILENAME.get(os.path.basename(candidate))
         if catalog_model is not None:
-            if not file_matches_checksum(candidate, catalog_model.size_bytes, catalog_model.sha256):
+            if not verify_file_checksum(
+                candidate, catalog_model.sha256, expected_size=catalog_model.size_bytes
+            ):
                 raise CheckpointSecurityError(
                     f"{catalog_model.name} failed its catalog SHA-256 check. "
                     "LocalSR refused to deserialize it; remove the file and download it again."
@@ -170,11 +254,7 @@ class ModelAdapter:
                     raise CheckpointSecurityError(
                         "Only the checkpoint you confirmed can load in this job."
                     )
-                try:
-                    matches = file_sha256(candidate) == self.approved_checkpoint[1]
-                except OSError:
-                    matches = False
-                if not matches:
+                if not verify_file_checksum(candidate, self.approved_checkpoint[1]):
                     raise CheckpointSecurityError(
                         "The approved checkpoint changed. Confirm it again."
                     )
@@ -194,8 +274,23 @@ class ModelAdapter:
 
         # Note: Spandrel uses safe load by default where possible, but .pth can be unsafe.
         normalized_path = os.path.abspath(path)
+        stat = None
+        stamp = None
+        settled = False
+        try:
+            stat = os.stat(normalized_path)
+            stamp = file_stamp(stat)
+            settled = is_settled_file(stat)
+        except OSError:
+            pass
+
         if self.parsed is None or self.parsed_path != normalized_path:
-            checkpoint_trust, self.parsed = self._read(normalized_path)
+            checkpoint_trust = self._checkpoint_trust(normalized_path)
+            if settled and stamp is not None:
+                cached = self._info_cache.get(normalized_path)
+                if cached is not None and cached[0] == stamp and cached[1] == checkpoint_trust:
+                    return replace(cached[2], warnings=list(cached[2].warnings))
+            checkpoint_trust, self.parsed = self._read(normalized_path, trust=checkpoint_trust)
             self.parsed_path = normalized_path
         else:
             checkpoint_trust = "cached"
@@ -208,8 +303,9 @@ class ModelAdapter:
 
         # Spandrel 0.4 does not expose a tiling capability flag. LocalSR tiles
         # ImageModelDescriptor inputs itself and applies the descriptor's size
-        # requirements to every tile; DDColor runs whole-image at its input size.
-        tiling_supported = arch != "DDColor"
+        # requirements to every tile; DDColor runs whole-image at its input size, and Low
+        # light runs HVI-CIDNet once on a reduced copy of the whole photo.
+        tiling_supported = arch not in {"DDColor", "BiRefNet", "HVI-CIDNet"}
 
         half_supported = getattr(self.parsed, "supports_half", False)
 
@@ -240,7 +336,7 @@ class ModelAdapter:
                 "explicitly enabled. Treat it as executable code."
             )
 
-        return NormalizedModelInfo(
+        info = NormalizedModelInfo(
             architecture=arch,
             scale=scale,
             in_channels=in_c,
@@ -252,7 +348,11 @@ class ModelAdapter:
             filename=os.path.basename(path),
             warnings=warnings,
             size_requirements_square=req_square,
+            shared_tile_statistics=_shares_tile_statistics(path, self.parsed),
         )
+        if settled and stamp is not None and checkpoint_trust != "cached":
+            self._info_cache[normalized_path] = (stamp, checkpoint_trust, info)
+        return info
 
     def load(
         self,
@@ -293,6 +393,8 @@ class ModelAdapter:
             return _DirectMLDescriptor(descriptor), self.parsed
         return descriptor, self.parsed
 
-    def release(self):
+    def release(self, *, clear_metadata: bool = False):
         self.parsed = None
         self.parsed_path = None
+        if clear_metadata:
+            self._info_cache.clear()

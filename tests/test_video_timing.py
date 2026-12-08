@@ -250,6 +250,25 @@ def test_display_transform_matches_ffmpeg_autorotate(tmp_path, angle, flip, tran
     assert (probe_video(str(output)).height, probe_video(str(output)).width) == reference.shape[:2]
 
 
+@pytest.mark.parametrize("angle", [0, 90, 180, 270])
+def test_non_square_pixels_and_rotation_match_preview_and_output(tmp_path, angle):
+    source = make_vfr(tmp_path / "source.mp4")
+    anamorphic = tmp_path / "anamorphic.mp4"
+    ffmpeg("-i", source, "-vf", "setsar=2/1", "-c:v", "libx264", "-crf", "0", "-an", anamorphic)
+    rotated = tmp_path / "rotated.mp4"
+    ffmpeg("-display_rotation", str(angle), "-i", anamorphic, "-c", "copy", rotated)
+    frame = next(decode_timed_frames(str(rotated))).rgb
+    expected_shape = (32, 96, 3) if angle in (0, 180) else (96, 32, 3)
+    assert frame.shape == expected_shape
+    probe = probe_video(str(rotated))
+    assert (probe.height, probe.width) == expected_shape[:2]
+    output = tmp_path / "output.mp4"
+    run_standard(rotated, output)
+    saved = next(decode_timed_frames(str(output))).rgb
+    assert saved.shape == expected_shape
+    assert np.abs(saved.astype(float) - frame.astype(float)).mean() < 8
+
+
 @pytest.mark.parametrize("change", [(0, 2, 1), (1, 2, 1), (2, 2, 0), (0, 0, 2 << 16)])
 def test_display_transform_rejects_perspective_and_scaling(change):
     from localsr.core.video_io import _display_transform
@@ -566,3 +585,71 @@ def test_non_monotonic_source_pts_partial_result_and_compare_pairing(tmp_path, c
     assert len(trimmed) == 2
     assert trimmed[1].duration > 0
     assert not [r for r in caplog.records if "Retimed" in r.message]
+
+
+@pytest.mark.parametrize("video_codec", ["h264", "hevc"])
+def test_external_ffmpeg_preserves_vfr_timestamps(tmp_path, video_codec):
+    from localsr.core.external_ffmpeg import _intermediate_arguments, _run, load_external_ffmpeg
+    from localsr.core.media_bridge import MediaBridge
+
+    binary = shutil.which("ffmpeg")
+    if not binary:
+        pytest.skip("FFmpeg needed for external FFmpeg VFR test")
+    # Average rate (~23.8 fps) is lower than the 30 fps bursts (33 ms gaps), which
+    # causes FFmpeg's default 1/framerate encoder time base to collapse adjacent frames.
+    vfr_ms = (
+        0,
+        33,
+        100,
+        133,
+        200,
+        233,
+        267,
+        333,
+        367,
+        400,
+        433,
+        467,
+        500,
+        567,
+        600,
+        633,
+        700,
+        733,
+        800,
+        833,
+    )
+    # 128 x 96, not the helper's 48 x 32: Ubuntu 24.04's x265 3.5 corrupts its heap on frames
+    # under 64 px (18 of 20 runs abort there, none from 64 x 64 up), and LocalSR never
+    # exports a video that small.
+    source = make_vfr(tmp_path / f"vfr_{video_codec}.mp4", times=vfr_ms, width=128, height=96)
+    source_times = timestamps(source)
+    output = tmp_path / f"out_{video_codec}.mp4"
+    ffmpeg = load_external_ffmpeg(binary)
+    assert ffmpeg is not None
+    run_standard(
+        source,
+        output,
+        video_codec=video_codec,
+        container="mp4",
+        external_ffmpeg=MediaBridge(user=ffmpeg),
+        temporary_directory=str(tmp_path),
+    )
+    with av.open(str(output)) as container:
+        out_times = [float(frame.pts * frame.time_base) for frame in container.decode(video=0)]
+    assert len(out_times) == len(source_times)
+    assert all(left < right for left, right in zip(out_times, out_times[1:], strict=False))
+    assert out_times == pytest.approx(source_times, abs=0.001)
+
+    # Converting a VFR source into the lossless FFV1 intermediate must keep its timestamps too.
+    intermediate = tmp_path / f"inter_{video_codec}.mkv"
+    _run(
+        ffmpeg,
+        _intermediate_arguments(str(output), intermediate, video=True)[0],
+        cancel_event=None,
+        stage="test",
+    )
+    inter_times = timestamps(intermediate)
+    assert len(inter_times) == len(source_times)
+    assert all(left < right for left, right in zip(inter_times, inter_times[1:], strict=False))
+    assert inter_times == pytest.approx(source_times, abs=0.001)

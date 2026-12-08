@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import io
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -11,7 +13,14 @@ from pathlib import Path
 import pytest
 
 from localsr.core import image_edit
-from localsr.core.edit_memory import GIB, EditMemory, EditPlan, check_edit_pressure, plan_edit
+from localsr.core.edit_memory import (
+    GIB,
+    EditMemory,
+    EditPlan,
+    check_edit_pressure,
+    plan_edit,
+    reserve_for,
+)
 from localsr.protocol.messages import EditJobRequest
 from localsr.worker import edit_guard
 
@@ -23,7 +32,7 @@ def model(quant="Q2_K", family="qwen-image-edit-2511"):
 
 
 MAC_TIERS = (16, 24, 32, 36, 48, 64)
-GPU_TIERS = (8, 12, 16, 20, 24, 32)
+GPU_TIERS = (4, 6, 8, 12, 16, 20, 24, 32)
 
 
 @pytest.mark.parametrize("selected", image_edit.edit_catalog(), ids=lambda m: m["model_id"])
@@ -54,18 +63,27 @@ def test_mac_tiers_are_sensible_for_the_bigger_models():
     assert tiers["qwen_edit_2511_q4_k_m"] <= 32, "common 32 GB Macs get a Q4 editor"
     assert tiers["flux2_klein_4b_q8_0"] == 16
     assert tiers["mage_flow_edit_turbo_q6_k"] == 16
-    assert tiers["qwen_edit_2511_q2_k"] > 16, "the 20B editor stays off 16 GB Macs"
+    # Measured on a 16 GB M1 Pro at 512 px: 7.31 GiB at 40 steps, 9.00 GiB with Lightning.
+    assert tiers["qwen_edit_2511_q2_k"] == 16, "the measured 2-bit Qwen editor fits 16 GB Macs"
+    assert tiers["qwen_edit_2511_q3_k_s"] == 24, "the unmeasured 3-bit editor keeps its estimate"
 
 
-@pytest.mark.parametrize("selected", image_edit.edit_catalog(), ids=lambda m: m["model_id"])
+@pytest.mark.parametrize(
+    "selected",
+    # A CPU-only bundle uses no VRAM (test_mage_beside_a_dedicated_gpu_...).
+    [m for m in image_edit.edit_catalog() if not m.get("cpu_only")],
+    ids=lambda m: m["model_id"],
+)
 def test_gpu_profiles_allow_driver_overhead_and_keep_vram_reserve(selected):
     capacity = selected["min_vram_gb"]
     memory = EditMemory(
         64 * GIB, 60 * GIB, gpu_total=capacity * GIB - 32 * 1024**2, gpu_free=(capacity - 1) * GIB
     )
     plan = plan_edit(selected, memory, 1024)
-    assert 4 * GIB <= plan.gpu_budget <= memory.gpu_free - 2 * GIB
-    assert plan.max_dimension == (512 if capacity < 12 else 768 if capacity < 16 else 1024)
+    gpu_reserve = max(1 * GIB, int(memory.gpu_total * 0.08))
+    min_budget = 4 * GIB if capacity >= 8 else int(memory.gpu_total * 0.50)
+    assert min_budget <= plan.gpu_budget <= memory.gpu_free - gpu_reserve
+    assert plan.max_dimension in (512, 768, 1024)
     smaller = [tier for tier in GPU_TIERS if tier < capacity]
     if smaller:
         with pytest.raises(MemoryError, match="smaller"):
@@ -143,10 +161,44 @@ def test_sysctl_reads_the_real_free_level():
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS footprint")
-def test_supervisor_measures_the_macos_footprint():
+def test_supervisor_measures_the_macos_footprint(tmp_path):
+    """Reads a small child that holds a known 192 MiB of private memory plus 96 MiB of mapped
+    file pages (counted in RSS, not in the footprint), and compares the supervisor's reading
+    with the OS's own ``footprint`` taken at the same moment. The test process itself is far
+    too big and busy to measure twice: its footprint moves between the two readings."""
     import psutil
 
-    assert 0 < edit_guard.process_memory(psutil.Process()) <= psutil.Process().memory_info().rss * 2
+    private = 192 * 1024**2
+    mapped_file = tmp_path / "mapped.bin"
+    mapped_file.write_bytes(b"\x07" * (96 * 1024**2))
+    program = (
+        "import mmap, sys, time\n"
+        f"held = bytearray(b'\\x01') * {private}\n"
+        f"handle = open({str(mapped_file)!r}, 'rb')\n"
+        "view = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)\n"
+        "total = sum(view[offset] for offset in range(0, len(view), 4096))\n"
+        "print('holding', total, flush=True)\n"
+        "time.sleep(120)\n"
+    )
+    child = subprocess.Popen([sys.executable, "-c", program], stdout=subprocess.PIPE, text=True)
+    try:
+        assert child.stdout.readline().startswith("holding")
+        process = psutil.Process(child.pid)
+        actual = edit_guard.process_memory(process)
+        report = subprocess.check_output(
+            ["/usr/bin/footprint", "--noCategories", "-f", "bytes", str(child.pid)], text=True
+        )
+        match = re.search(r"^\s*phys_footprint:\s*(\d+) B", report, re.MULTILINE)
+        assert match is not None
+        reference = int(match.group(1))
+        # The private memory is counted, and a few MiB of interpreter drift is the only slack.
+        assert reference >= private
+        assert abs(actual - reference) <= 8 * 1024**2, (actual, reference)
+        # The mapped file pages (RSS only) are not part of the reading.
+        assert actual < private + 80 * 1024**2, (actual, process.memory_info().rss)
+    finally:
+        child.kill()
+        child.wait()
 
 
 @pytest.mark.parametrize(
@@ -253,13 +305,128 @@ def test_host_memory_reads_system_disk_room(monkeypatch):
 
 @pytest.mark.parametrize(
     "change",
-    [{"available_ram": 2 * GIB}, {"swap_used": GIB}, {"pressure": "warning"}],
+    [{"available_ram": 2 * GIB}, {"pressure": "warning"}],
 )
 def test_gpu_host_supervisor_keeps_its_reserve(change):
     initial = EditMemory(64 * GIB, 60 * GIB, gpu_total=16 * GIB, gpu_free=12 * GIB)
     plan = EditPlan(16 * GIB, 4 * GIB, 10 * GIB, 512, 16 * GIB)
     with pytest.raises(MemoryError, match="protect system memory"):
         check_edit_pressure(replace(initial, **change), plan, 0, 0)
+
+
+# Two stops on a Linux PC (Fedora 44, 8 GB zram at swappiness 60, 16 GB RX 9060 XT,
+# Qwen Image Edit 2511 Q4_K_M at 512 px, sd-cli RSS 17.7 GiB, mostly mapped weights):
+# "the system swapped 0.5 GiB" while 18 GiB and more was still available, after a cold
+# page cache and beside an app using 9-10 GB. The same edit then finished in 27 s.
+GPU_HOST = EditMemory(64 * GIB, 18 * GIB, 0, gpu_total=16 * GIB, gpu_free=12 * GIB)
+GPU_PLAN = EditPlan(16 * GIB, reserve_for(64 * GIB), 10 * GIB, 512, 22 * GIB)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"swap_used": int(0.6 * GIB), "compressed_swap": int(0.6 * GIB)},
+        {"swap_used": int(0.6 * GIB)},
+        {"swap_used": 3 * GIB},
+    ],
+    ids=["zram", "disk", "disk-3-gib"],
+)
+def test_gpu_host_lets_the_system_swap_cold_pages_while_memory_is_available(change):
+    check_edit_pressure(replace(GPU_HOST, **change), GPU_PLAN, 0, int(17.7 * GIB))
+
+
+@pytest.mark.parametrize(
+    "change,tight_swap",
+    [
+        # Within two reserves of the stop line, but the swap that grew is compressed RAM.
+        ({"available_ram": 10 * GIB, "swap_used": 3 * GIB, "compressed_swap": 3 * GIB}, 0),
+        # Only 0.4 GiB went to disk since memory became tight.
+        ({"available_ram": 10 * GIB, "swap_used": 3 * GIB}, int(2.6 * GIB)),
+        # Not tight: the swap that grew earlier does not count.
+        ({"available_ram": 13 * GIB, "swap_used": 3 * GIB}, None),
+    ],
+)
+def test_gpu_host_counts_only_disk_swap_while_memory_is_tight(change, tight_swap):
+    check_edit_pressure(replace(GPU_HOST, **change), GPU_PLAN, 0, 0, tight_swap=tight_swap)
+
+
+def test_gpu_host_stops_when_it_swaps_to_disk_with_little_memory_available():
+    memory = replace(GPU_HOST, available_ram=10 * GIB, swap_used=int(1.5 * GIB))
+    with pytest.raises(
+        MemoryError,
+        match=r"swapped 1\.0 GiB to disk while only 10\.0 GiB of memory was available",
+    ):
+        check_edit_pressure(memory, GPU_PLAN, 0, 0, tight_swap=GIB // 2)
+
+
+@pytest.mark.parametrize(
+    "stall,seconds,stops",
+    [(35.0, 12.0, True), (35.0, 4.0, False), (15.0, 60.0, False), (None, 60.0, False)],
+)
+def test_gpu_host_stops_when_linux_reports_a_sustained_memory_stall(stall, seconds, stops):
+    memory = replace(GPU_HOST, memory_stall=stall)
+    if not stops:
+        check_edit_pressure(memory, GPU_PLAN, 0, 0, stall_seconds=seconds)
+        return
+    with pytest.raises(MemoryError, match="waited for memory 35% of the time for 12 s"):
+        check_edit_pressure(memory, GPU_PLAN, 0, 0, stall_seconds=seconds)
+
+
+def test_windows_host_stops_on_low_available_memory_and_page_file_growth_only_when_tight():
+    # psutil on Windows: available is free and standby RAM, swap is page file use; Windows
+    # reports neither zram nor PSI.
+    windows = EditMemory(32 * GIB, 20 * GIB, int(1.2 * GIB), gpu_total=16 * GIB, gpu_free=12 * GIB)
+    plan = EditPlan(8 * GIB, reserve_for(32 * GIB), 10 * GIB, 512, 16 * GIB)
+    with pytest.raises(MemoryError, match=r"only 3\.0 GiB of memory was left"):
+        check_edit_pressure(replace(windows, available_ram=3 * GIB), plan, int(1.2 * GIB), 0)
+    check_edit_pressure(replace(windows, swap_used=3 * GIB), plan, int(1.2 * GIB), 0)
+    with pytest.raises(MemoryError, match=r"swapped 1\.0 GiB to disk while only 6\.0 GiB"):
+        check_edit_pressure(
+            replace(windows, available_ram=6 * GIB, swap_used=int(2.2 * GIB)),
+            plan,
+            int(1.2 * GIB),
+            0,
+            tight_swap=int(1.2 * GIB),
+        )
+
+
+PROC_SWAPS = (
+    "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
+    "/dev/zram0                              partition\t8388604\t\t614400\t\t100\n"
+    "/var/swap\\040file                       file\t\t4194300\t\t2048\t\t-2\n"
+)
+PROC_PRESSURE = (
+    "some avg10=3.10 avg60=1.00 avg300=0.20 total=123456\n"
+    "full avg10=1.25 avg60=0.50 avg300=0.10 total=45678\n"
+)
+
+
+def test_linux_snapshot_reads_zram_swap_and_the_memory_stall(monkeypatch, tmp_path):
+    from localsr.core import edit_memory
+
+    swaps, pressure = tmp_path / "swaps", tmp_path / "memory"
+    swaps.write_text(PROC_SWAPS)
+    pressure.write_text(PROC_PRESSURE)
+    monkeypatch.setattr(edit_memory, "PROC_SWAPS", swaps)
+    monkeypatch.setattr(edit_memory, "PROC_MEMORY_PRESSURE", pressure)
+    monkeypatch.setattr(edit_memory.sys, "platform", "linux")
+    memory = edit_memory.read_host_memory(unified=False)
+    assert memory.compressed_swap == 614400 * 1024
+    assert memory.memory_stall == 1.25
+    # Kernels without PSI (or booted with psi=0) have no pressure file.
+    swaps.unlink()
+    pressure.unlink()
+    memory = edit_memory.read_host_memory(unified=False)
+    assert memory.compressed_swap == 0 and memory.memory_stall is None
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux /proc")
+def test_linux_snapshot_reads_the_real_kernel_files():
+    from localsr.core import edit_memory
+
+    memory = edit_memory.read_host_memory(unified=False)
+    assert 0 <= memory.compressed_swap
+    assert memory.memory_stall is None or 0.0 <= memory.memory_stall <= 100.0
 
 
 def test_mac_admission_accepts_warning_pressure_but_not_critical():
@@ -296,13 +463,20 @@ def test_bundle_verification_is_streamed_and_rejects_corruption(tmp_path):
         image_edit.verify_bundle(bundle, tmp_path, event)
 
 
+def _forget_verified_files():
+    from localsr.core import model_catalog
+
+    with model_catalog._VERIFIED_HASHES_LOCK:
+        model_catalog._VERIFIED_FILE_HASHES.clear()
+
+
 @pytest.fixture
 def bundle_files(tmp_path, monkeypatch):
     """A one-file bundle that counts reads, with a clock far enough ahead for caching to apply."""
     import hashlib
     import time
 
-    image_edit._VERIFIED_BUNDLE_FILES.clear()
+    _forget_verified_files()
     real_ns = time.time_ns
     monkeypatch.setattr(image_edit.time, "time_ns", lambda: real_ns() + 3600 * 10**9)
     reads = []
@@ -329,7 +503,7 @@ def bundle_files(tmp_path, monkeypatch):
         }
 
     yield write, reads
-    image_edit._VERIFIED_BUNDLE_FILES.clear()
+    _forget_verified_files()
 
 
 def test_second_bundle_verification_does_not_reread_unchanged_files(bundle_files, tmp_path):
@@ -346,6 +520,82 @@ def test_second_bundle_verification_does_not_reread_unchanged_files(bundle_files
     event.set()
     with pytest.raises(InterruptedError):
         image_edit.verify_bundle(bundle, tmp_path, event)
+
+
+def test_concurrent_bundle_verification_hashes_a_file_once(bundle_files, tmp_path, monkeypatch):
+    """Two threads verifying one file read it once, and both get the same verdict."""
+    from localsr.core import model_catalog
+
+    write, reads = bundle_files
+    bundle = write(b"model bytes")
+    started = threading.Event()
+    release = threading.Event()
+    real_sha256 = model_catalog.file_sha256
+
+    def slow_sha256(path, *args, **kwargs):
+        started.set()
+        assert release.wait(10)
+        return real_sha256(path, *args, **kwargs)
+
+    monkeypatch.setattr(model_catalog, "file_sha256", slow_sha256)
+    results, errors = [], []
+
+    def verify():
+        try:
+            results.append(image_edit.verify_bundle(bundle, tmp_path, threading.Event()))
+        except Exception as error:  # noqa: BLE001
+            errors.append(error)
+
+    first = threading.Thread(target=verify)
+    first.start()
+    assert started.wait(10)
+    second = threading.Thread(target=verify)
+    second.start()
+    second.join(0.5)
+    assert second.is_alive(), "the second caller should wait for the first hash"
+    release.set()
+    first.join(10)
+    second.join(10)
+    assert not errors and len(results) == 2
+    assert results[0] == results[1]
+    assert len(reads) == 1
+
+
+def test_a_waiting_verification_can_be_cancelled(bundle_files, tmp_path, monkeypatch):
+    from localsr.core import model_catalog
+
+    write, _reads = bundle_files
+    bundle = write(b"model bytes")
+    started, release = threading.Event(), threading.Event()
+    real_sha256 = model_catalog.file_sha256
+
+    def slow_sha256(path, *args, **kwargs):
+        started.set()
+        assert release.wait(10)
+        return real_sha256(path, *args, **kwargs)
+
+    monkeypatch.setattr(model_catalog, "file_sha256", slow_sha256)
+    holder = threading.Thread(
+        target=image_edit.verify_bundle, args=(bundle, tmp_path, threading.Event())
+    )
+    holder.start()
+    assert started.wait(10)
+    cancel = threading.Event()
+    outcome = []
+
+    def waiting():
+        try:
+            image_edit.verify_bundle(bundle, tmp_path, cancel)
+        except InterruptedError as error:
+            outcome.append(error)
+
+    waiter = threading.Thread(target=waiting)
+    waiter.start()
+    cancel.set()
+    waiter.join(5)
+    assert not waiter.is_alive() and outcome
+    release.set()
+    holder.join(10)
 
 
 def test_changed_mtime_or_size_hashes_again(bundle_files, tmp_path):
@@ -422,7 +672,7 @@ def test_native_command_preserves_quantization_and_model_specific_configuration(
     assert "--type" not in command  # Never expand a GGUF bundle into float weights.
     assert "--disable-prefetch" in command and "--mmap" in command
     assert command[command.index("--max-vram") + 1] == "6.00"
-    if family == "mage-flow-edit-turbo" and backend == "MPS":
+    if family == "mage-flow-edit-turbo":
         assert command[command.index("--backend") + 1] == "cpu"
         assert "--threads" not in command
     else:
@@ -699,7 +949,8 @@ def test_worker_releases_restoration_caches_before_edit_and_clears_active_job(mo
             raise ValueError("fixture failure")
 
     monkeypatch.setattr(image_edit, "run_edit_job", edit)
-    server.message_queue.put({"type": "edit_job_request", "data": {"job_id": "fixture-edit"}})
+    request = {**_sample_edit_request(), "job_id": "fixture-edit"}
+    server.message_queue.put({"type": "edit_job_request", "data": request})
     server.message_queue.put({"type": "shutdown_request"})
     try:
         server.run()
@@ -708,6 +959,58 @@ def test_worker_releases_restoration_caches_before_edit_and_clears_active_job(mo
             assert ("job_cancelled" if outcome == "cancel" else "job_failed") in events
     finally:
         server.result_previews.close()
+
+
+def _sample_edit_request() -> dict:
+    # The request the Rust host serialises (tests/fixtures/job_request_samples.json).
+    samples = json.loads(
+        (Path(__file__).parent / "fixtures" / "job_request_samples.json").read_text("utf-8")
+    )
+    return dict(samples["edit_catalog_model"]["data"])
+
+
+@pytest.mark.parametrize(
+    "change,named",
+    [
+        ({"steps": "40"}, "steps"),
+        ({"max_dimension": 2048}, "max_dimension"),
+        ({"surprise": 1}, "surprise"),
+        ({"speed": "lightning"}, "lightning_lora_path"),
+        ({"prompt": ""}, "prompt"),
+    ],
+)
+def test_worker_refuses_an_edit_request_the_schema_forbids_before_any_work(
+    monkeypatch, change, named
+):
+    from types import SimpleNamespace
+
+    from localsr.worker import server as worker
+
+    server = worker.WorkerServer()
+    sent = []
+    server.model_adapter = SimpleNamespace(release=lambda: pytest.fail("nothing is released"))
+    server.engine = SimpleNamespace(release_model=lambda: pytest.fail("nothing is released"))
+    monkeypatch.setattr(server, "reader_thread_func", lambda: None)
+    monkeypatch.setattr(
+        worker, "send_message", lambda message: sent.append(json.loads(message.to_json()))
+    )
+    monkeypatch.setattr(
+        image_edit, "run_edit_job", lambda *args: pytest.fail("a refused request must not run")
+    )
+    server.message_queue.put(
+        {"type": "edit_job_request", "data": {**_sample_edit_request(), **change}}
+    )
+    server.message_queue.put({"type": "shutdown_request"})
+    try:
+        server.run()
+    finally:
+        server.result_previews.close()
+    failed = [m for m in sent if m["type"] == "job_failed"]
+    assert len(failed) == 1
+    assert failed[0]["data"]["job_id"] == "sample-edit-catalog"
+    assert named in failed[0]["data"]["error_message"]
+    assert "job_started" not in [m["type"] for m in sent]
+    assert server.active_job_id is None
 
 
 def test_edit_refuses_an_output_name_the_file_system_cannot_hold_before_any_work(
@@ -732,9 +1035,21 @@ def test_edit_refuses_an_output_name_the_file_system_cannot_hold_before_any_work
         )
 
 
-def test_catalog_offers_only_openly_licensed_bundles():
-    assert {m["license_name"] for m in image_edit.edit_catalog()} == {"Apache-2.0", "MIT"}
-    assert not any(m["terms_acceptance_required"] for m in image_edit.edit_catalog())
+def test_catalog_offers_open_defaults_and_gates_flux3_behind_explicit_license_acceptance():
+    catalog = image_edit.edit_catalog()
+    open_bundles = [m for m in catalog if not m["terms_acceptance_required"]]
+    gated_bundles = [m for m in catalog if m["terms_acceptance_required"]]
+    assert {m["license_name"] for m in open_bundles} == {"Apache-2.0", "MIT"}
+    assert [m["model_id"] for m in gated_bundles] == [
+        "flux3_image_klein_q4_k_m",
+        "flux3_image_klein_q8_0",
+    ]
+    for m in gated_bundles:
+        assert m["license_name"] == "FLUX Kommunity v1.0"
+        assert m["commercial_use_allowed"] is False
+        assert m["default_steps"] == 16
+        assert m["cfg_scale"] == 1.0
+        assert all("HerRei/localsr-models" not in f["download_url"] for f in m["files"])
 
 
 def test_bundle_with_restricted_license_needs_explicit_acceptance(monkeypatch):
@@ -764,6 +1079,36 @@ def test_protocol_has_a_distinct_edit_request():
     payload = json.loads(request.to_json())
     assert payload["type"] == "edit_job_request"
     assert payload["data"]["max_dimension"] == 512
+
+
+def guard_arguments(folder, spec):
+    payload = json.dumps(spec).encode("utf-8")
+    path = folder / "guard.json"
+    path.write_bytes(payload)
+    return [hashlib.sha256(payload).hexdigest(), str(path)]
+
+
+def test_guard_runs_nothing_when_its_plan_differs_from_the_digest(monkeypatch, tmp_path):
+    monkeypatch.setattr(edit_guard, "read_host_memory", lambda _: EditMemory(64 * GIB, 60 * GIB))
+    started = []
+    monkeypatch.setattr(edit_guard.subprocess, "Popen", lambda *a, **k: started.append(a))
+    spec = {
+        "command": [sys.executable, "-c", "pass"],
+        "plan": {
+            "required_ram": GIB,
+            "reserve_ram": 4 * GIB,
+            "gpu_budget": 4 * GIB,
+            "max_dimension": 512,
+            "process_limit": GIB,
+        },
+        "unified": False,
+        "swap_used": 0,
+    }
+    digest, path = guard_arguments(tmp_path, spec)
+    changed = dict(spec, command=[sys.executable, "-c", "print('other')"])
+    Path(path).write_text(json.dumps(changed))
+    assert edit_guard.main([digest, path]) == 2
+    assert started == []
 
 
 def test_guard_terminates_native_child_when_pressure_rises(monkeypatch, tmp_path):
@@ -801,10 +1146,9 @@ def test_guard_terminates_native_child_when_pressure_rises(monkeypatch, tmp_path
         "unified": False,
         "swap_used": 0,
     }
-    path = tmp_path / "guard.json"
-    path.write_text(json.dumps(spec))
+    arguments = guard_arguments(tmp_path, spec)
     try:
-        assert edit_guard.main([str(path)]) == 75
+        assert edit_guard.main(arguments) == 75
         assert children and children[0].poll() is not None
     finally:
         blocker.set()
@@ -825,9 +1169,158 @@ def test_guard_treats_worker_pipe_eof_as_cancellation(monkeypatch, tmp_path):
         "unified": False,
         "swap_used": 0,
     }
-    path = tmp_path / "guard.json"
-    path.write_text(json.dumps(spec))
-    assert edit_guard.main([str(path)]) == 130
+    arguments = guard_arguments(tmp_path, spec)
+    assert edit_guard.main(arguments) == 130
+
+
+def _process_alive(pid: int) -> bool:
+    import os
+
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:
+        import psutil
+
+        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_a_terminated_guard_takes_its_native_child_with_it(tmp_path):
+    """The worker terminates the guard when it does not exit within 3 s of a cancel. A guard
+    that dies on SIGTERM without running its cleanup leaves sd-cli running, orphaned."""
+    import os
+    import signal
+    import time
+
+    pid_file = tmp_path / "sd-cli.pid"
+    fake = tmp_path / "fake_sd_cli.py"
+    fake.write_text(
+        "import os, pathlib, sys, time\n"
+        "pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))\n"
+        "time.sleep(300)\n",
+        encoding="utf-8",
+    )
+    spec = {
+        "command": [sys.executable, str(fake), str(pid_file)],
+        "plan": {
+            "required_ram": 1,
+            "reserve_ram": 1,
+            "gpu_budget": GIB,
+            "max_dimension": 512,
+            "process_limit": 1 << 60,
+        },
+        "unified": False,
+        "swap_used": 0,
+    }
+    arguments = guard_arguments(tmp_path, spec)
+    root = Path(__file__).resolve().parents[1]
+    guard = subprocess.Popen(
+        [sys.executable, "-m", "localsr.worker", "--edit-guard", *arguments],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        env={**os.environ, "PYTHONPATH": str(root / "src")},
+    )
+    child_pid = None
+    try:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and not (
+            pid_file.exists() and pid_file.read_text().strip()
+        ):
+            assert guard.poll() is None, guard.stdout.read().decode(errors="replace")
+            time.sleep(0.05)
+        child_pid = int(pid_file.read_text())
+        guard.send_signal(signal.SIGTERM)
+        guard.wait(timeout=10)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and _process_alive(child_pid):
+            time.sleep(0.05)
+        assert not _process_alive(child_pid), "sd-cli outlived its terminated guard"
+    finally:
+        if child_pid is not None and _process_alive(child_pid):
+            os.kill(child_pid, signal.SIGKILL)
+        if guard.poll() is None:
+            guard.kill()
+        guard.stdout.close()
+        guard.stdin.close()
+
+
+def run_guard(monkeypatch, tmp_path, samples, child_seconds):
+    """The guard's exit code for a child that sleeps, with ``samples`` as the snapshots.
+
+    The first sample is the check before the child starts; the last one repeats.
+    """
+    blocker = threading.Event()
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        type(
+            "Input",
+            (),
+            {"buffer": type("Buffer", (), {"read": lambda self, _: blocker.wait(30)})()},
+        )(),
+    )
+    feed, last = iter(samples), [samples[0]]
+
+    def sample(_unified):
+        last[0] = next(feed, last[0])
+        return last[0]
+
+    monkeypatch.setattr(edit_guard, "read_host_memory", sample)
+    spec = {
+        "command": [sys.executable, "-c", f"import time; time.sleep({child_seconds})"],
+        "plan": {
+            "required_ram": GIB,
+            "reserve_ram": GPU_PLAN.reserve_ram,
+            "gpu_budget": 4 * GIB,
+            "max_dimension": 512,
+            "process_limit": 2 * GIB,
+        },
+        "unified": False,
+        "swap_used": 0,
+    }
+    arguments = guard_arguments(tmp_path, spec)
+    try:
+        return edit_guard.main(arguments)
+    finally:
+        blocker.set()
+
+
+@pytest.mark.parametrize("compressed", [True, False], ids=["zram", "disk"])
+def test_guard_lets_an_edit_finish_while_cold_pages_go_to_swap(monkeypatch, tmp_path, compressed):
+    swapped = int(0.6 * GIB)
+    grown = replace(GPU_HOST, swap_used=swapped)
+    if compressed:
+        grown = replace(grown, compressed_swap=swapped)
+    assert run_guard(monkeypatch, tmp_path, [GPU_HOST, grown], 1.5) == 0
+
+
+def test_guard_ignores_swap_that_grew_before_memory_became_tight(monkeypatch, tmp_path):
+    early = replace(GPU_HOST, swap_used=GIB)
+    tight = replace(early, available_ram=10 * GIB)
+    assert run_guard(monkeypatch, tmp_path, [GPU_HOST, early, tight], 1.5) == 0
+
+
+def test_guard_stops_when_the_system_swaps_to_disk_while_memory_is_tight(monkeypatch, tmp_path):
+    tight = replace(GPU_HOST, available_ram=10 * GIB)
+    swapping = replace(tight, swap_used=GIB)
+    assert run_guard(monkeypatch, tmp_path, [GPU_HOST, tight, swapping], 20) == 75
+
+
+def test_guard_stops_on_a_sustained_memory_stall_but_not_on_one_spike(monkeypatch, tmp_path):
+    from localsr.core import edit_memory
+
+    monkeypatch.setattr(edit_memory, "MEMORY_STALL_SECONDS", 0.5)
+    stalled = replace(GPU_HOST, memory_stall=40.0)
+    calm = replace(GPU_HOST, memory_stall=0.5)
+    assert run_guard(monkeypatch, tmp_path, [GPU_HOST, stalled, calm], 1.5) == 0
+    assert run_guard(monkeypatch, tmp_path, [GPU_HOST, stalled], 20) == 75
 
 
 # The phase markers of a real FLUX.2 klein 4B run (sd-cli 3f8527a, 512 px).
@@ -955,7 +1448,7 @@ def test_custom_edit_memory_estimate_uses_real_file_sizes(tmp_path):
     assert [entry["role"] for entry in klein_cfg["files"]] == ["diffusion", "text_encoder", "vae"]
     assert klein_cfg["default_steps"] == 4 and klein_cfg["cfg_scale"] == 1.0
     assert minimum_unified_memory_gb(klein_cfg) == 16
-    assert minimum_vram_gb(klein_cfg) == 8
+    assert minimum_vram_gb(klein_cfg) == 4
 
 
 def test_custom_edit_command_and_lifecycle_keep_files_in_place_and_omit_filenames(
@@ -1073,3 +1566,1028 @@ def test_runtime_probe_runs_once_per_runtime_and_timeouts_are_explained(tmp_path
     runtime.write_bytes(b"runtime, newer build")
     image_edit.check_runtime(str(runtime))
     assert calls == ["--help", "--help"]
+
+
+@pytest.mark.parametrize(
+    "model_id,gpu_gb,max_dim,expected",
+    [
+        ("flux2_klein_4b_q4_0", 8, 512, ("gpu", "gpu", False)),
+        ("flux2_klein_4b_q4_0", 12, 768, ("gpu", "gpu", False)),
+        ("flux2_klein_4b_q4_0", 24, 1024, ("gpu", "gpu", False)),
+        ("flux2_klein_4b_q8_0", 8, 512, ("cpu", "gpu", True)),
+        ("flux2_klein_4b_q8_0", 12, 512, ("gpu", "gpu", False)),
+        ("flux2_klein_4b_q8_0", 12, 768, ("gpu", "gpu", False)),
+        ("flux2_klein_4b_q8_0", 24, 1024, ("gpu", "gpu", False)),
+        ("qwen_edit_2511_q2_k", 8, 512, ("cpu", "cpu", True)),
+        ("qwen_edit_2511_q2_k", 12, 768, ("cpu", "gpu", True)),
+        ("qwen_edit_2511_q2_k", 24, 1024, ("gpu", "gpu", False)),
+        ("qwen_edit_2511_q3_k_s", 12, 768, ("cpu", "gpu", True)),
+        ("qwen_edit_2511_q3_k_s", 24, 1024, ("gpu", "gpu", False)),
+        ("qwen_edit_2511_q4_k_m", 24, 512, ("gpu", "gpu", False)),
+        ("qwen_edit_2511_q4_k_m", 24, 1024, ("cpu", "gpu", True)),
+        ("qwen_edit_2511_q5_k_m", 24, 512, ("gpu", "gpu", False)),
+        ("qwen_edit_2511_q8_0", 24, 512, ("cpu", "gpu", True)),
+    ],
+)
+def test_plan_edit_places_parts_by_discrete_gpu_memory(model_id, gpu_gb, max_dim, expected):
+    selected = next(m for m in image_edit.edit_catalog() if m["model_id"] == model_id)
+    memory = EditMemory(64 * GIB, 60 * GIB, gpu_total=gpu_gb * GIB, gpu_free=gpu_gb * GIB)
+    plan = plan_edit(selected, memory, max_dim)
+    assert (plan.text_encoder, plan.vae, plan.offload) == expected
+
+
+@pytest.mark.parametrize(
+    "model_id,ram_gb",
+    [
+        ("flux2_klein_4b_q4_0", 16),
+        ("flux2_klein_4b_q8_0", 16),
+        ("mage_flow_edit_turbo_q6_k", 16),
+        ("qwen_edit_2511_q2_k", 24),
+        ("qwen_edit_2511_q4_k_m", 32),
+        ("qwen_edit_2511_q8_0", 48),
+    ],
+)
+def test_plan_edit_keeps_unified_memory_on_cpu_for_every_family(model_id, ram_gb):
+    selected = next(m for m in image_edit.edit_catalog() if m["model_id"] == model_id)
+    memory = EditMemory(ram_gb * GIB, int(ram_gb * 0.85 * GIB), unified=True)
+    plan = plan_edit(selected, memory, 1024)
+    assert (plan.text_encoder, plan.vae, plan.offload) == ("cpu", "cpu", True)
+
+
+def test_build_edit_command_exact_arguments_for_unified_and_discrete_placements():
+    def run_cmd(selected, plan, device, backend="", rocm=False, gpu_override=None):
+        files = {entry["role"]: Path("/models") / entry["filename"] for entry in selected["files"]}
+        return image_edit.build_edit_command(
+            str(Path("/runtime/sd-cli")),
+            selected,
+            files,
+            "ref.png",
+            "out.png",
+            "Add snow",
+            plan,
+            device,
+            selected["default_steps"],
+            42,
+            (512, 384),
+            rocm=rocm,
+            backend=backend,
+            gpu_override=gpu_override,
+        )
+
+    # Unified memory commands remain byte-identical to today across all families.
+    qwen = model("Q2_K", "qwen-image-edit-2511")
+    qwen_mac = plan_edit(qwen, EditMemory(24 * GIB, 20 * GIB, unified=True))
+    assert run_cmd(qwen, qwen_mac, "mps") == [
+        str(Path("/runtime/sd-cli")),
+        "--diffusion-model",
+        str(Path("/models/qwen-image-edit-2511-Q2_K.gguf")),
+        "--llm",
+        str(Path("/models/Qwen2.5-VL-7B-Instruct.Q2_K.gguf")),
+        "--llm_vision",
+        str(Path("/models/Qwen2.5-VL-7B-Instruct.mmproj-Q8_0.gguf")),
+        "--vae",
+        str(Path("/models/qwen_image_vae.safetensors")),
+        "-r",
+        "ref.png",
+        "-o",
+        "out.png",
+        "-p",
+        "Add snow",
+        "--steps",
+        "40",
+        "--seed",
+        "42",
+        "-W",
+        "512",
+        "-H",
+        "384",
+        "--sampling-method",
+        "euler",
+        "--offload-to-cpu",
+        "--mmap",
+        "--disable-prefetch",
+        "--fa",
+        "--vae-tiling",
+        "--vae-tile-size",
+        "256",
+        "--conditioning-cache-size",
+        "0",
+        "--backend",
+        "diffusion=MTL0,te=cpu,vae=cpu",
+        "--max-vram",
+        f"{qwen_mac.gpu_budget / GIB:.2f}",
+        "--cfg-scale",
+        "2.5",
+        "--flow-shift",
+        "3",
+        "--model-args",
+        "qwen_image_zero_cond_t=true",
+    ]
+
+    mage = model("Q6_K", "mage-flow-edit-turbo")
+    mage_mac = plan_edit(mage, EditMemory(16 * GIB, 14 * GIB, unified=True))
+    assert run_cmd(mage, mage_mac, "mps") == [
+        str(Path("/runtime/sd-cli")),
+        "--diffusion-model",
+        str(Path("/models/mage-flow-edit-turbo-Q6_K.gguf")),
+        "--llm",
+        str(Path("/models/Qwen3VL-4B-Instruct-Q4_K_M.gguf")),
+        "--llm_vision",
+        str(Path("/models/mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf")),
+        "--vae",
+        str(Path("/models/mage_flow_vae_bf16.safetensors")),
+        "-r",
+        "ref.png",
+        "-o",
+        "out.png",
+        "-p",
+        "Add snow",
+        "--steps",
+        "4",
+        "--seed",
+        "42",
+        "-W",
+        "512",
+        "-H",
+        "384",
+        "--sampling-method",
+        "euler",
+        "--offload-to-cpu",
+        "--mmap",
+        "--disable-prefetch",
+        "--fa",
+        "--vae-tiling",
+        "--vae-tile-size",
+        "256",
+        "--conditioning-cache-size",
+        "0",
+        "--backend",
+        "cpu",
+        "--max-vram",
+        f"{mage_mac.gpu_budget / GIB:.2f}",
+        "--cfg-scale",
+        "1",
+    ]
+
+    # Discrete GPU: all fit -> no --offload-to-cpu, te=CUDA0, vae=CUDA0.
+    flux_q4 = model("Q4_0", "flux2-klein-4b")
+    flux_24 = plan_edit(
+        flux_q4, EditMemory(64 * GIB, 60 * GIB, gpu_total=24 * GIB, gpu_free=24 * GIB)
+    )
+    assert run_cmd(flux_q4, flux_24, "cuda:0", backend="CUDA") == [
+        str(Path("/runtime/sd-cli")),
+        "--diffusion-model",
+        str(Path("/models/flux-2-klein-4b-Q4_0.gguf")),
+        "--llm",
+        str(Path("/models/Qwen3-4B-Q4_K_M.gguf")),
+        "--vae",
+        str(Path("/models/flux2-vae.safetensors")),
+        "-r",
+        "ref.png",
+        "-o",
+        "out.png",
+        "-p",
+        "Add snow",
+        "--steps",
+        "4",
+        "--seed",
+        "42",
+        "-W",
+        "512",
+        "-H",
+        "384",
+        "--sampling-method",
+        "euler",
+        "--mmap",
+        "--disable-prefetch",
+        "--fa",
+        "--vae-tiling",
+        "--vae-tile-size",
+        "256",
+        "--conditioning-cache-size",
+        "0",
+        "--backend",
+        "diffusion=CUDA0,te=CUDA0,vae=CUDA0",
+        "--max-vram",
+        f"{flux_24.gpu_budget / GIB:.2f}",
+        "--cfg-scale",
+        "1",
+    ]
+
+    # Discrete GPU: VAE fits, TE does not -> keep --offload-to-cpu, te=cpu, vae=CUDA0.
+    qwen_12 = plan_edit(qwen, EditMemory(64 * GIB, 60 * GIB, gpu_total=12 * GIB, gpu_free=12 * GIB))
+    cmd_12 = run_cmd(qwen, qwen_12, "cuda:0", backend="CUDA")
+    assert "--offload-to-cpu" in cmd_12
+    assert cmd_12[cmd_12.index("--backend") + 1] == "diffusion=CUDA0,te=cpu,vae=CUDA0"
+
+    # Discrete GPU: neither fits -> keep --offload-to-cpu, te=cpu, vae=cpu.
+    qwen_8 = plan_edit(qwen, EditMemory(64 * GIB, 60 * GIB, gpu_total=8 * GIB, gpu_free=8 * GIB))
+    cmd_8 = run_cmd(qwen, qwen_8, "cuda:0", backend="CUDA")
+    assert "--offload-to-cpu" in cmd_8
+    assert cmd_8[cmd_8.index("--backend") + 1] == "diffusion=CUDA0,te=cpu,vae=cpu"
+
+    # Vulkan & ROCm follow the selected GPU identifier for placed components.
+    cmd_vk = run_cmd(flux_q4, flux_24, "cuda:1", backend="VULKAN")
+    assert cmd_vk[cmd_vk.index("--backend") + 1] == "diffusion=Vulkan1,te=Vulkan1,vae=Vulkan1"
+    cmd_rocm = run_cmd(flux_q4, flux_24, "cuda:0", rocm=True)
+    assert cmd_rocm[cmd_rocm.index("--backend") + 1] == "diffusion=ROCm0,te=ROCm0,vae=ROCm0"
+
+
+def test_plan_edit_placement_overrides_and_refusals():
+    flux_q4 = model("Q4_0", "flux2-klein-4b")
+    gpu_24 = EditMemory(64 * GIB, 60 * GIB, gpu_total=24 * GIB, gpu_free=24 * GIB)
+
+    p_te_cpu = plan_edit(flux_q4, gpu_24, text_encoder="cpu")
+    assert (p_te_cpu.text_encoder, p_te_cpu.vae, p_te_cpu.offload) == ("cpu", "gpu", True)
+
+    p_vae_cpu = plan_edit(flux_q4, gpu_24, vae="cpu")
+    assert (p_vae_cpu.text_encoder, p_vae_cpu.vae, p_vae_cpu.offload) == ("gpu", "cpu", True)
+
+    p_both_cpu = plan_edit(flux_q4, gpu_24, text_encoder="cpu", vae="cpu")
+    assert (p_both_cpu.text_encoder, p_both_cpu.vae, p_both_cpu.offload) == ("cpu", "cpu", True)
+
+    # Forced GPU that does not fit refuses clearly.
+    qwen_q2 = model("Q2_K", "qwen-image-edit-2511")
+    gpu_8 = EditMemory(64 * GIB, 60 * GIB, gpu_total=8 * GIB, gpu_free=8 * GIB)
+    with pytest.raises(MemoryError, match="VAE"):
+        plan_edit(qwen_q2, gpu_8, vae="gpu")
+    gpu_12 = EditMemory(64 * GIB, 60 * GIB, gpu_total=12 * GIB, gpu_free=12 * GIB)
+    with pytest.raises(MemoryError, match="text encoder"):
+        plan_edit(qwen_q2, gpu_12, text_encoder="gpu")
+
+    # Mage-Flow runs on the CPU (blank output on Metal): a GPU placement is not used.
+    mage = model("Q6_K", "mage-flow-edit-turbo")
+    mac_16 = EditMemory(16 * GIB, 14 * GIB, unified=True)
+    forced = plan_edit(mage, mac_16, text_encoder="gpu", vae="gpu")
+    assert (forced.text_encoder, forced.vae, forced.offload) == ("cpu", "cpu", True)
+
+    # Forced GPU on unified memory that exceeds working set refuses.
+    flux_q8 = model("Q8_0", "flux2-klein-4b")
+    with pytest.raises(MemoryError, match="text encoder"):
+        plan_edit(flux_q8, mac_16, text_encoder="gpu", vae="gpu")
+
+    # Invalid override values fail validation.
+    with pytest.raises(ValueError, match="edit_text_encoder"):
+        image_edit.validate_request(
+            {"model_id": flux_q4["model_id"], "prompt": "Edit.", "edit_text_encoder": "tpu"}
+        )
+    with pytest.raises(ValueError, match="edit_vae"):
+        image_edit.validate_request(
+            {"model_id": flux_q4["model_id"], "prompt": "Edit.", "edit_vae": "tpu"}
+        )
+
+
+def test_discrete_gpu_host_admission_accounts_for_gpu_placement():
+    # A machine with 8 GiB system RAM (6 GiB free, 4 GiB reserve = 2 GiB headroom)
+    # and a 24 GiB GPU can run Qwen Q4_K_M when TE and VAE run on the GPU.
+    qwen_q4 = model("Q4_K_M", "qwen-image-edit-2511")
+    tight_host_24g_gpu = EditMemory(8 * GIB, 6 * GIB, gpu_total=24 * GIB, gpu_free=24 * GIB)
+    plan = plan_edit(qwen_q4, tight_host_24g_gpu, 512)
+    assert (plan.text_encoder, plan.vae, plan.offload) == ("gpu", "gpu", False)
+    assert plan.required_ram <= 2 * GIB
+    # If forced to CPU, the 5.15 GiB text encoder exceeds the 2 GiB host headroom.
+    with pytest.raises(MemoryError, match="currently available"):
+        plan_edit(qwen_q4, tight_host_24g_gpu, 512, text_encoder="cpu")
+
+
+def test_run_edit_job_refuses_forced_gpu_before_run_and_emits_placement_notes(
+    monkeypatch, tmp_path
+):
+    from PIL import Image
+
+    image_path = tmp_path / "source.png"
+    Image.new("RGB", (128, 96)).save(image_path)
+    monkeypatch.setattr(image_edit, "check_runtime", lambda _: tmp_path / "sd-cli")
+    monkeypatch.setattr(
+        image_edit,
+        "verify_bundle",
+        lambda *_: {entry["role"]: Path(entry["filename"]) for entry in model()["files"]},
+    )
+    monkeypatch.setattr(image_edit, "resolve_edit_gpu", lambda _r, _d, _b: "CUDA0")
+
+    # Refusal happens before starting the runtime or writing output.
+    monkeypatch.setattr(
+        image_edit.subprocess,
+        "Popen",
+        lambda *a, **k: pytest.fail("the editor must not start on refused placement"),
+    )
+    bad_req = {
+        "job_id": "refuse-forced-gpu",
+        "model_id": "qwen_edit_2511_q2_k",
+        "prompt": "Brighten",
+        "device": "cuda:0",
+        "runtime_path": str(tmp_path / "sd-cli"),
+        "bundle_dir": str(tmp_path),
+        "image_path": str(image_path),
+        "output_path": str(tmp_path / "refused.png"),
+        "edit_vae": "gpu",
+    }
+    mem_8g = EditMemory(64 * GIB, 60 * GIB, gpu_total=8 * GIB, gpu_free=8 * GIB)
+    with pytest.raises(MemoryError, match="VAE"):
+        image_edit.run_edit_job(
+            bad_req, threading.Event(), lambda _: None, sampler=lambda _: mem_8g
+        )
+
+    class FixtureProcess:
+        def __init__(self, command, **_kwargs):
+            native = json.loads(Path(command[-1]).read_text())["command"]
+            Image.new("RGB", (128, 96), "green").save(native[native.index("-o") + 1])
+            self.stdin = io.BytesIO()
+            self.stdout = io.BytesIO(b"")
+            self.returncode = 0
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr(image_edit.subprocess, "Popen", FixtureProcess)
+    (tmp_path / "scratch").mkdir()
+
+    for idx, (mem, expected_note) in enumerate(
+        [
+            (
+                EditMemory(64 * GIB, 60 * GIB, gpu_total=24 * GIB, gpu_free=24 * GIB),
+                "Text encoder and VAE ran on the GPU.",
+            ),
+            (
+                EditMemory(64 * GIB, 60 * GIB, gpu_total=12 * GIB, gpu_free=12 * GIB),
+                "VAE ran on the GPU; text encoder ran on the CPU.",
+            ),
+            (
+                EditMemory(64 * GIB, 60 * GIB, gpu_total=8 * GIB, gpu_free=8 * GIB),
+                "Text encoder and VAE ran on the CPU.",
+            ),
+        ]
+    ):
+        messages = []
+        req = {
+            "job_id": f"ok-{idx}",
+            "model_id": "qwen_edit_2511_q2_k",
+            "prompt": "Brighten",
+            "device": "cuda:0",
+            "runtime_path": str(tmp_path / "sd-cli"),
+            "bundle_dir": str(tmp_path),
+            "image_path": str(image_path),
+            "output_path": str(tmp_path / f"out-{idx}.png"),
+            "scratch_directory": str(tmp_path / "scratch"),
+        }
+        image_edit.run_edit_job(
+            req, threading.Event(), messages.append, sampler=lambda _d, m=mem: m
+        )
+        completed = json.loads(messages[-1].to_json())
+        assert completed["type"] == "job_completed"
+        assert completed["data"]["notes"] == expected_note
+
+
+def test_engine_features_advertise_edit_placement():
+    from localsr.worker.server import _engine_features
+
+    features = _engine_features()
+    assert "edit_placement" in features
+    assert "edit_expert" in features
+
+
+def test_12gb_card_runs_flux_klein_q4_at_1024_all_on_gpu():
+    flux_q4 = model("Q4_0", "flux2-klein-4b")
+    memory = EditMemory(64 * GIB, 60 * GIB, gpu_total=12 * GIB, gpu_free=int(10.66 * GIB))
+    plan = plan_edit(flux_q4, memory, 1024)
+    assert plan.gpu_budget == int(10.66 * GIB) - 1 * GIB
+    assert plan.max_dimension == 1024
+    assert (plan.text_encoder, plan.vae, plan.offload) == ("gpu", "gpu", False)
+
+
+@pytest.mark.parametrize(
+    "model_id,gpu_free_gib,requested,expected_dim,expected_place",
+    [
+        ("flux2_klein_4b_q4_0", 8.0, 1024, 1024, ("cpu", "gpu", True)),
+        ("flux2_klein_4b_q4_0", 7.0, 1024, 768, ("cpu", "gpu", True)),
+        ("flux2_klein_4b_q4_0", 5.5, 1024, 512, ("cpu", "gpu", True)),
+        ("flux2_klein_4b_q4_0", 8.0, 768, 768, ("cpu", "gpu", True)),
+        ("flux2_klein_4b_q8_0", 8.0, 1024, 768, ("cpu", "gpu", True)),
+        ("flux2_klein_4b_q8_0", 7.0, 1024, 512, ("cpu", "gpu", True)),
+        ("qwen_edit_2511_q2_k", 8.0, 1024, 512, ("cpu", "cpu", True)),
+    ],
+)
+def test_8gb_card_picks_largest_size_that_fits(
+    model_id, gpu_free_gib, requested, expected_dim, expected_place
+):
+    selected = next(m for m in image_edit.edit_catalog() if m["model_id"] == model_id)
+    memory = EditMemory(64 * GIB, 60 * GIB, gpu_total=8 * GIB, gpu_free=int(gpu_free_gib * GIB))
+    plan = plan_edit(selected, memory, requested)
+    assert plan.max_dimension == expected_dim
+    assert (plan.text_encoder, plan.vae, plan.offload) == expected_place
+
+
+def test_discrete_gpu_size_fit_also_respects_host_ram():
+    flux_q4 = model("Q4_0", "flux2-klein-4b")
+    # 8 GiB system RAM (6 GiB free, 4 GiB reserve = 2 GiB headroom) cannot hold 1024 px
+    # activations (4.0 GiB * 1.1 = 4.4 GiB) or 768 px (2.25 * 1.1 = 2.475 GiB), so it fits 512 px.
+    tight_host = EditMemory(8 * GIB, 6 * GIB, gpu_total=24 * GIB, gpu_free=24 * GIB)
+    plan = plan_edit(flux_q4, tight_host, 1024)
+    assert plan.max_dimension == 512
+    assert (plan.text_encoder, plan.vae, plan.offload) == ("gpu", "gpu", False)
+
+
+def test_vram_limit_override_used_bounds_checked_and_ignored_on_unified(caplog):
+    flux_q4 = model("Q4_0", "flux2-klein-4b")
+    gpu_12 = EditMemory(64 * GIB, 60 * GIB, gpu_total=12 * GIB, gpu_free=int(10.66 * GIB))
+
+    # Override replaces rule 1 budget: 6144 MiB (6 GiB) fits 768 px, not 1024 px.
+    plan = plan_edit(flux_q4, gpu_12, 1024, vram_limit_mb=6144)
+    assert plan.gpu_budget == 6144 * 1024**2
+    assert plan.max_dimension == 768
+    assert (plan.text_encoder, plan.vae, plan.offload) == ("cpu", "gpu", True)
+
+    # 7680 MiB (7.5 GiB) allows 1024 px with offload; requesting 768 px fits completely on GPU.
+    plan_75 = plan_edit(flux_q4, gpu_12, 1024, vram_limit_mb=7680)
+    assert plan_75.gpu_budget == 7680 * 1024**2
+    assert plan_75.max_dimension == 1024
+    assert (plan_75.text_encoder, plan_75.vae, plan_75.offload) == ("cpu", "gpu", True)
+    plan_75_768 = plan_edit(flux_q4, gpu_12, 768, vram_limit_mb=7680)
+    assert plan_75_768.max_dimension == 768
+    assert (plan_75_768.text_encoder, plan_75_768.vae, plan_75_768.offload) == ("gpu", "gpu", False)
+
+    # Forced GPU placement that cannot fit at 1024/768 drops to 512 when 512 fits.
+    flux_q8 = model("Q8_0", "flux2-klein-4b")
+    assert plan_edit(flux_q8, gpu_12, 1024).max_dimension == 1024
+    te_gpu_flux_q8 = plan_edit(flux_q8, gpu_12, 1024, text_encoder="gpu")
+    assert te_gpu_flux_q8.max_dimension == 512
+    assert (te_gpu_flux_q8.text_encoder, te_gpu_flux_q8.vae) == ("gpu", "gpu")
+
+    # 0 keeps automatic rule 1.
+    auto_plan = plan_edit(flux_q4, gpu_12, 1024, vram_limit_mb=0)
+    assert auto_plan.max_dimension == 1024
+
+    # Out-of-bounds values fail validation.
+    for bad in (-1, 512, 1023, 12 * 1024 + 1, True):
+        with pytest.raises(ValueError, match="edit_vram_limit_mb"):
+            plan_edit(flux_q4, gpu_12, 1024, vram_limit_mb=bad)
+
+    # Unified memory ignores vram_limit_mb with a log note and keeps the exact Mac plan.
+    mac_24 = EditMemory(24 * GIB, 20 * GIB, unified=True)
+    expected = plan_edit(flux_q4, mac_24, 1024)
+    with caplog.at_level("INFO"):
+        overridden = plan_edit(flux_q4, mac_24, 1024, vram_limit_mb=4096)
+    assert overridden == expected
+    assert "edit_vram_limit_mb" in caplog.text
+
+
+def test_allow_any_size_keeps_requested_size_and_unified_plans_stay_identical():
+    flux_q8 = model("Q8_0", "flux2-klein-4b")
+    gpu_8 = EditMemory(64 * GIB, 60 * GIB, gpu_total=8 * GIB, gpu_free=8 * GIB)
+    assert plan_edit(flux_q8, gpu_8, 1024).max_dimension == 768
+    forced = plan_edit(flux_q8, gpu_8, 1024, allow_any_size=True)
+    assert forced.max_dimension == 1024
+    assert (forced.text_encoder, forced.vae, forced.offload) == ("cpu", "cpu", True)
+
+    # Unified memory plans remain byte-identical across Mac tiers.
+    qwen_q2 = model("Q2_K", "qwen-image-edit-2511")
+    mac_24 = EditMemory(24 * GIB, 20 * GIB, unified=True)
+    mac_plan = plan_edit(qwen_q2, mac_24, 1024)
+    # Q2_K's estimate is its measured 40-step peak (7.31 GiB at 512 px) plus 2%.
+    measured = int(int(7.31 * GIB) * 1.02)
+    assert mac_plan == EditPlan(
+        required_ram=measured,
+        reserve_ram=int(24 * GIB * 0.10),
+        gpu_budget=min(measured, int(24 * GIB * 0.60), 20 * GIB - int(24 * GIB * 0.10)),
+        max_dimension=512,
+        process_limit=int(
+            (7_468_022_368 + 3_015_939_072 + 853_119_712 + 253_806_246) * 1.1 + int(1.5 * GIB)
+        ),
+        text_encoder="cpu",
+        vae="cpu",
+        offload=True,
+    )
+
+
+EDIT_OUT_OF_MEMORY = (
+    "Not enough memory for this size. Choose a smaller size or let LocalSR "
+    "place the models automatically."
+)
+
+
+def fail_edit(monkeypatch, tmp_path, returncode, output):
+    """The error a CUDA edit raises when its guard exits with ``returncode`` after
+    ``output``, and the job's ``error_message`` for it."""
+    from PIL import Image
+
+    from localsr.core.disk_space import failure_fields
+    from localsr.core.memory_errors import DeviceOutOfMemoryError
+
+    image_path = tmp_path / "source.png"
+    Image.new("RGB", (128, 96)).save(image_path)
+    monkeypatch.setattr(image_edit, "check_runtime", lambda _: tmp_path / "sd-cli")
+    monkeypatch.setattr(
+        image_edit,
+        "verify_bundle",
+        lambda *_: {entry["role"]: Path(entry["filename"]) for entry in model()["files"]},
+    )
+    monkeypatch.setattr(image_edit, "resolve_edit_gpu", lambda _r, _d, _b: "CUDA0")
+    (tmp_path / "scratch").mkdir()
+
+    class OomProcess:
+        def __init__(self, command, **_kwargs):
+            self.stdin = io.BytesIO()
+            self.stdout = io.BytesIO(output)
+            self.returncode = returncode
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr(image_edit.subprocess, "Popen", OomProcess)
+    req = {
+        "job_id": "oom-edit",
+        "model_id": "flux2_klein_4b_q4_0",
+        "prompt": "Brighten",
+        "device": "cuda:0",
+        "max_dimension": 1024,
+        "edit_allow_any_size": True,
+        "runtime_path": str(tmp_path / "sd-cli"),
+        "bundle_dir": str(tmp_path),
+        "image_path": str(image_path),
+        "output_path": str(tmp_path / "out.png"),
+        "scratch_directory": str(tmp_path / "scratch"),
+    }
+    mem_8g = EditMemory(64 * GIB, 60 * GIB, gpu_total=8 * GIB, gpu_free=8 * GIB)
+    with pytest.raises(DeviceOutOfMemoryError) as caught:
+        image_edit.run_edit_job(req, threading.Event(), lambda _: None, sampler=lambda _: mem_8g)
+    fields = failure_fields(caught.value, req["output_path"], edit_request=req)
+    assert set(fields) == {"error_message"}
+    return caught.value, fields["error_message"]
+
+
+SUPERVISOR_LOW_MEMORY = "Editing stopped to protect system memory: only 1.0 GiB of memory was left."
+
+
+@pytest.mark.parametrize(
+    "returncode,output,expected",
+    [
+        (1, b"ggml_vulkan: Error OutOfDeviceMemory\n", EDIT_OUT_OF_MEMORY),
+        (1, b"CUDA error: out of memory\n", EDIT_OUT_OF_MEMORY),
+        (75, SUPERVISOR_LOW_MEMORY.encode() + b"\n", SUPERVISOR_LOW_MEMORY),
+        # The guard's own admission check: this size no longer fits.
+        (
+            75,
+            b"Available memory changed before loading. Close apps and retry.\n",
+            EDIT_OUT_OF_MEMORY,
+        ),
+    ],
+)
+def test_run_edit_job_surfaces_oom_from_sd_cli_and_supervisor(
+    monkeypatch, tmp_path, returncode, output, expected
+):
+    error, message = fail_edit(monkeypatch, tmp_path, returncode, output)
+    assert str(error) == expected
+    assert message == expected
+
+
+def supervisor_stop(memory, plan=GPU_PLAN, used=0, **signals):
+    with pytest.raises(MemoryError) as caught:
+        check_edit_pressure(memory, plan, 0, used, **signals)
+    return str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "stop,says",
+    [
+        (
+            lambda: supervisor_stop(replace(GPU_HOST, available_ram=3 * GIB)),
+            "only 3.0 GiB of memory",
+        ),
+        (
+            lambda: supervisor_stop(
+                replace(GPU_HOST, available_ram=10 * GIB, swap_used=int(1.5 * GIB)),
+                tight_swap=GIB // 2,
+            ),
+            "swapped 1.0 GiB to disk while only 10.0 GiB of memory was available",
+        ),
+        (
+            lambda: supervisor_stop(replace(GPU_HOST, memory_stall=35.0), stall_seconds=12.0),
+            "waited for memory 35% of the time for 12 s",
+        ),
+        (
+            lambda: supervisor_stop(GPU_HOST, used=23 * GIB),
+            "the editor used 23.0 GiB, more than its 22.0 GiB limit. Choose a smaller size",
+        ),
+        (
+            lambda: supervisor_stop(
+                replace(MAC_RUNNING, pressure="critical"), MAC_PLAN, critical_samples=2
+            ),
+            "macOS reported critical memory pressure",
+        ),
+        (
+            lambda: supervisor_stop(
+                replace(
+                    MAC_RUNNING, swap_used=3 * GIB, disk_free=6 * 10**9, disk_reserve=8 * 10**9
+                ),
+                MAC_PLAN,
+            ),
+            "Free up disk space",
+        ),
+    ],
+    ids=["low-memory", "disk-swap", "memory-stall", "process-limit", "mac-critical", "mac-disk"],
+)
+def test_each_supervisor_stop_tells_the_user_what_happened(monkeypatch, tmp_path, stop, says):
+    from localsr.core.memory_errors import DeviceOutOfMemoryError
+
+    line = stop()
+    error, message = fail_edit(monkeypatch, tmp_path, 75, f"sd-cli log\n{line}\n".encode())
+    assert isinstance(error, DeviceOutOfMemoryError)
+    assert message == line
+    assert says in message
+    assert "for this size" not in message
+
+
+def test_run_edit_job_emits_log_note_when_vram_limit_ignored_on_unified(monkeypatch, tmp_path):
+    from PIL import Image
+
+    image_path = tmp_path / "source.png"
+    Image.new("RGB", (128, 96)).save(image_path)
+    monkeypatch.setattr(image_edit, "check_runtime", lambda _: tmp_path / "sd-cli")
+    monkeypatch.setattr(
+        image_edit,
+        "verify_bundle",
+        lambda *_: {entry["role"]: Path(entry["filename"]) for entry in model()["files"]},
+    )
+    (tmp_path / "scratch").mkdir()
+
+    class OkProcess:
+        def __init__(self, command, **_kwargs):
+            native = json.loads(Path(command[-1]).read_text())["command"]
+            Image.new("RGB", (128, 96), "green").save(native[native.index("-o") + 1])
+            self.stdin = io.BytesIO()
+            self.stdout = io.BytesIO(b"")
+            self.returncode = 0
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr(image_edit.subprocess, "Popen", OkProcess)
+    messages = []
+    req = {
+        "job_id": "mac-ignore-vram",
+        "model_id": "flux2_klein_4b_q4_0",
+        "prompt": "Brighten",
+        "device": "mps",
+        "edit_vram_limit_mb": 4096,
+        "runtime_path": str(tmp_path / "sd-cli"),
+        "bundle_dir": str(tmp_path),
+        "image_path": str(image_path),
+        "output_path": str(tmp_path / "out.png"),
+        "scratch_directory": str(tmp_path / "scratch"),
+    }
+    mac_16 = EditMemory(16 * GIB, 14 * GIB, unified=True)
+    image_edit.run_edit_job(req, threading.Event(), messages.append, sampler=lambda _: mac_16)
+    logs = [
+        json.loads(m.to_json())["data"]["message"]
+        for m in messages
+        if json.loads(m.to_json())["type"] == "log"
+    ]
+    assert any("edit_vram_limit_mb" in line for line in logs)
+
+
+def test_allow_any_size_does_not_lift_the_mac_limits():
+    # An oversized edit in unified memory would swap the whole Mac, so the limits hold.
+    qwen_q2 = model("Q2_K", "qwen-image-edit-2511")
+    mac_24 = EditMemory(24 * GIB, 20 * GIB, unified=True)
+    assert plan_edit(qwen_q2, mac_24, 1024, allow_any_size=True) == plan_edit(qwen_q2, mac_24, 1024)
+    assert plan_edit(qwen_q2, mac_24, 1024, allow_any_size=True).max_dimension == 512
+
+
+def test_4gb_and_6gb_cards_admit_small_models_with_cpu_encoders_and_offload():
+    flux2_q4 = model("Q4_0", "flux2-klein-4b")
+    flux2_q8 = model("Q8_0", "flux2-klein-4b")
+    flux3_q4 = model("Q4_K_M", "flux-3-image-klein")
+
+    assert flux2_q4["min_vram_gb"] == 4
+    assert flux3_q4["min_vram_gb"] == 4
+    assert flux2_q8["min_vram_gb"] == 6
+
+    gpu_4 = EditMemory(32 * GIB, 24 * GIB, gpu_total=4 * GIB, gpu_free=int(3.5 * GIB))
+    for selected in (flux2_q4, flux3_q4):
+        plan = plan_edit(selected, gpu_4, 1024)
+        assert plan.text_encoder == "cpu"
+        assert plan.vae == "cpu"
+        assert plan.offload is True
+        assert plan.max_dimension == 512
+        assert plan.gpu_budget == int(3.5 * GIB) - 1 * GIB
+
+    # Busy 4 GB card still refuses when too little VRAM is free.
+    busy_4 = EditMemory(32 * GIB, 24 * GIB, gpu_total=4 * GIB, gpu_free=2 * GIB)
+    with pytest.raises(MemoryError, match="Too little VRAM is free"):
+        plan_edit(flux2_q4, busy_4, 512)
+
+    # 6 GB card admits FLUX.2 klein Q8_0 (text encoder on CPU, offload on, 512 px) and Q4_0.
+    gpu_6 = EditMemory(32 * GIB, 24 * GIB, gpu_total=6 * GIB, gpu_free=5 * GIB)
+    plan_q8 = plan_edit(flux2_q8, gpu_6, 1024)
+    assert (plan_q8.text_encoder, plan_q8.vae, plan_q8.offload) == ("cpu", "cpu", True)
+    assert plan_q8.max_dimension == 512
+    plan_q4 = plan_edit(flux2_q4, gpu_6, 1024)
+    assert plan_q4.text_encoder == "cpu"
+    assert plan_q4.offload is True
+    assert plan_q4.max_dimension == 512
+
+
+def test_8gb_12gb_16gb_plans_stay_unchanged():
+    qwen_q2 = model("Q2_K", "qwen-image-edit-2511")
+    qwen_q3 = model("Q3_K_S", "qwen-image-edit-2511")
+    qwen_q4 = model("Q4_K_M", "qwen-image-edit-2511")
+    flux2_q4 = model("Q4_0", "flux2-klein-4b")
+    flux2_q8 = model("Q8_0", "flux2-klein-4b")
+
+    gpu_8 = EditMemory(64 * GIB, 60 * GIB, gpu_total=8 * GIB, gpu_free=8 * GIB)
+    assert plan_edit(qwen_q2, gpu_8, 1024) == EditPlan(
+        required_ram=int((3_015_939_072 + 853_119_712) * 1.1),
+        reserve_ram=int(64 * GIB * 0.10),
+        gpu_budget=7 * GIB,
+        max_dimension=512,
+        process_limit=int((7_468_022_368 + 3_015_939_072 + 853_119_712 + 253_806_246) * 1.1 + GIB),
+        text_encoder="cpu",
+        vae="cpu",
+        offload=True,
+    )
+    assert plan_edit(flux2_q4, gpu_8, 1024).max_dimension == 1024
+    assert plan_edit(flux2_q8, gpu_8, 1024).max_dimension == 768
+    # Busy 8 GB card keeps the 4 GiB budget floor.
+    with pytest.raises(MemoryError, match="Too little VRAM is free"):
+        plan_edit(flux2_q4, EditMemory(64 * GIB, 60 * GIB, gpu_total=8 * GIB, gpu_free=4 * GIB))
+
+    gpu_12 = EditMemory(64 * GIB, 60 * GIB, gpu_total=12 * GIB, gpu_free=int(10.66 * GIB))
+    plan_12 = plan_edit(qwen_q3, gpu_12, 1024)
+    assert (plan_12.max_dimension, plan_12.text_encoder, plan_12.vae) == (512, "cpu", "cpu")
+    plan_12_full = plan_edit(
+        qwen_q3, EditMemory(64 * GIB, 60 * GIB, gpu_total=12 * GIB, gpu_free=12 * GIB), 1024
+    )
+    assert (plan_12_full.max_dimension, plan_12_full.text_encoder, plan_12_full.vae) == (
+        512,
+        "cpu",
+        "gpu",
+    )
+    assert plan_edit(flux2_q4, gpu_12, 1024).offload is False
+
+    gpu_16 = EditMemory(64 * GIB, 60 * GIB, gpu_total=16 * GIB, gpu_free=15 * GIB)
+    plan_16 = plan_edit(qwen_q4, gpu_16, 1024)
+    assert (plan_16.max_dimension, plan_16.text_encoder, plan_16.vae, plan_16.offload) == (
+        512,
+        "cpu",
+        "gpu",
+        True,
+    )
+
+
+def test_allow_over_minimum_plans_cpu_offload_512_and_keeps_oom_errors(
+    monkeypatch, tmp_path, caplog
+):
+    qwen_q2 = model("Q2_K", "qwen-image-edit-2511")
+    flux2_q8 = model("Q8_0", "flux2-klein-4b")
+    gpu_4 = EditMemory(32 * GIB, 24 * GIB, gpu_total=4 * GIB, gpu_free=int(3.5 * GIB))
+    gpu_6 = EditMemory(32 * GIB, 24 * GIB, gpu_total=6 * GIB, gpu_free=5 * GIB)
+
+    # Refused by default when model minimum exceeds the card.
+    with pytest.raises(MemoryError, match="Choose a smaller editing model for this GPU"):
+        plan_edit(flux2_q8, gpu_4, 1024)
+    with pytest.raises(MemoryError, match="Choose a smaller editing model for this GPU"):
+        plan_edit(qwen_q2, gpu_4, 1024)
+    with pytest.raises(MemoryError, match="Choose a smaller editing model for this GPU"):
+        plan_edit(qwen_q2, gpu_6, 1024)
+
+    # Planned with CPU encoders, offload on, and smallest edit size when enabled.
+    for selected, mem in ((flux2_q8, gpu_4), (qwen_q2, gpu_4), (qwen_q2, gpu_6)):
+        plan = plan_edit(
+            selected,
+            mem,
+            1024,
+            text_encoder="gpu",
+            vae="gpu",
+            allow_any_size=True,
+            allow_over_minimum=True,
+        )
+        assert (plan.text_encoder, plan.vae, plan.offload, plan.max_dimension) == (
+            "cpu",
+            "cpu",
+            True,
+            512,
+        )
+
+    # Unified memory ignores allow_over_minimum and still enforces Mac tiers.
+    mac_24 = EditMemory(24 * GIB, 20 * GIB, unified=True)
+    with caplog.at_level("INFO"):
+        with pytest.raises(MemoryError, match="Choose a smaller editing model for this Mac"):
+            plan_edit(model("Q8_0", "qwen-image-edit-2511"), mac_24, 512, allow_over_minimum=True)
+    assert "edit_allow_over_minimum" in caplog.text
+
+    # Request validation checks edit_allow_over_minimum boolean and forwards it to planning.
+    bad_req = {
+        "model_id": qwen_q2["model_id"],
+        "prompt": "Brighten",
+        "device": "cuda:0",
+        "edit_allow_over_minimum": "yes",
+    }
+    with pytest.raises(ValueError, match="edit_allow_over_minimum"):
+        image_edit.validate_request(bad_req)
+
+    # Out-of-memory failure during an over-minimum run still surfaces the clear OOM message.
+    from PIL import Image
+
+    from localsr.core.memory_errors import DeviceOutOfMemoryError
+
+    image_path = tmp_path / "source.png"
+    Image.new("RGB", (128, 96)).save(image_path)
+    monkeypatch.setattr(image_edit, "check_runtime", lambda _: tmp_path / "sd-cli")
+    monkeypatch.setattr(
+        image_edit,
+        "verify_bundle",
+        lambda *_: {entry["role"]: Path(entry["filename"]) for entry in qwen_q2["files"]},
+    )
+    monkeypatch.setattr(image_edit, "resolve_edit_gpu", lambda _r, _d, _b: "CUDA0")
+    (tmp_path / "scratch").mkdir()
+
+    class OomProcess:
+        def __init__(self, command, **_kwargs):
+            self.stdin = io.BytesIO()
+            self.stdout = io.BytesIO(b"CUDA error: out of memory\n")
+            self.returncode = 1
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr(image_edit.subprocess, "Popen", OomProcess)
+    req = {
+        "job_id": "oom-over-min",
+        "model_id": qwen_q2["model_id"],
+        "prompt": "Brighten",
+        "device": "cuda:0",
+        "max_dimension": 1024,
+        "edit_allow_over_minimum": True,
+        "runtime_path": str(tmp_path / "sd-cli"),
+        "bundle_dir": str(tmp_path),
+        "image_path": str(image_path),
+        "output_path": str(tmp_path / "out.png"),
+        "scratch_directory": str(tmp_path / "scratch"),
+    }
+    with pytest.raises(DeviceOutOfMemoryError, match="Not enough memory"):
+        image_edit.run_edit_job(req, threading.Event(), lambda _: None, sampler=lambda _: gpu_4)
+
+
+def test_a_runtime_crash_gives_one_plain_line_and_keeps_the_runtime_output_in_the_log(
+    monkeypatch, tmp_path
+):
+    """sd-cli's last lines name model files and folders: they belong in the log, the status
+    line says what stopped and what to do."""
+    output = b"".join(
+        f"[ERROR] ggml.c:{line}: failed in /Users/someone/models/qwen.gguf\n".encode()
+        for line in range(14)
+    )
+
+    class CrashedProcess:
+        def __init__(self, command, **_kwargs):
+            self.stdin = io.BytesIO()
+            self.stdout = io.BytesIO(output)
+            self.returncode = 3
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr(image_edit.subprocess, "Popen", CrashedProcess)
+    logged: list[str] = []
+    with pytest.raises(RuntimeError) as caught:
+        image_edit.run_guarded(
+            ["sd-cli"],
+            GPU_PLAN,
+            GPU_HOST,
+            tmp_path,
+            threading.Event(),
+            on_line=lambda _line: None,
+            on_wait=lambda: None,
+            what="Removing reflections",
+            log=logged.append,
+        )
+    message = str(caught.value)
+    assert message == (
+        "Removing reflections stopped unexpectedly (exit 3). Try again; if it keeps "
+        "happening, use Help > Report a problem."
+    )
+    assert "\n" not in message and "/Users/" not in message
+    assert len(logged) == 1 and "exit 3" in logged[0]
+    assert "ggml.c:13: failed in /Users/someone/models/qwen.gguf" in logged[0]
+
+
+# ------------------------------------------------- Mage-Flow runs on the CPU on every GPU
+
+
+def test_the_catalog_says_which_models_run_on_the_cpu():
+    """Mage-Flow's diffusion transformer gave blank output on Metal and a collage of noise on
+    an RX 9060 XT (Vulkan); CUDA and ROCm are unverified. The catalog carries the rule, for
+    LocalSR's bundle and for own files of that family."""
+    from localsr.core.edit_memory import runs_on_cpu
+
+    assert [m["model_id"] for m in image_edit.edit_catalog() if runs_on_cpu(m)] == [
+        "mage_flow_edit_turbo_q6_k"
+    ]
+    assert image_edit.CUSTOM_EDIT_FAMILIES["mage-flow-edit-turbo"]["cpu_only"] is True
+
+
+@pytest.mark.parametrize(
+    "device,backend,rocm",
+    [("mps", "", False), ("cuda:0", "", False), ("cuda:0", "", True), ("cuda:1", "VULKAN", False)],
+)
+def test_mage_runs_on_the_cpu_backend_on_every_gpu_backend(device, backend, rocm):
+    mage = model("Q6_K", "mage-flow-edit-turbo")
+    files = {entry["role"]: Path("/models") / entry["filename"] for entry in mage["files"]}
+    plan = EditPlan(16 * GIB, 4 * GIB, 6 * GIB, 512, 16 * GIB, "cpu", "cpu", True)
+    command = image_edit.build_edit_command(
+        "/runtime/sd-cli",
+        mage,
+        files,
+        "ref.png",
+        "out.png",
+        "Add snow",
+        plan,
+        device,
+        4,
+        42,
+        (512, 384),
+        rocm=rocm,
+        backend=backend,
+        gpu_override="Vulkan1" if backend else None,
+    )
+    assert command[command.index("--backend") + 1] == "cpu"
+    assert image_edit.placement_note(mage, plan, device) == (
+        "Diffusion model, text encoder, and VAE ran on the CPU."
+    )
+
+
+def test_mage_beside_a_dedicated_gpu_is_admitted_on_system_memory_not_vram():
+    from localsr.core.edit_memory import estimate_edit_memory
+
+    mage = model("Q6_K", "mage-flow-edit-turbo")
+    # A 4 GB card would be refused for any GPU edit; the CPU run needs none of it.
+    roomy = EditMemory(64 * GIB, 60 * GIB, gpu_total=4 * GIB, gpu_free=3 * GIB)
+    plan = plan_edit(mage, roomy, 1024, text_encoder="gpu", vae="gpu")
+    assert (plan.text_encoder, plan.vae) == ("cpu", "cpu")
+    assert plan.max_dimension == 1024
+    # The transformer lives in system memory too, as on a Mac.
+    assert plan.required_ram == estimate_edit_memory(mage, True, 1024)
+    assert plan.reserve_ram == reserve_for(64 * GIB)
+    assert plan.process_limit >= plan.required_ram
+    # Less free memory picks a smaller size, then refuses with what it needs.
+    needed_512 = estimate_edit_memory(mage, True, 512)
+    tight = EditMemory(
+        32 * GIB, needed_512 + reserve_for(32 * GIB) + GIB, gpu_total=16 * GIB, gpu_free=16 * GIB
+    )
+    assert plan_edit(mage, tight, 1024).max_dimension == 512
+    with pytest.raises(MemoryError, match="available"):
+        plan_edit(mage, EditMemory(16 * GIB, 6 * GIB, gpu_total=16 * GIB, gpu_free=16 * GIB), 512)
+
+
+def test_a_mage_edit_on_a_vulkan_pc_runs_on_the_cpu_without_picking_a_gpu(monkeypatch, tmp_path):
+    from PIL import Image
+
+    mage = model("Q6_K", "mage-flow-edit-turbo")
+    request = {
+        "job_id": "mage-edit",
+        "model_id": mage["model_id"],
+        "prompt": "Add snow.",
+        "device": "cuda:0",
+        "edit_text_encoder": "gpu",
+        "runtime_path": str(tmp_path / "sd-cli"),
+        "bundle_dir": str(tmp_path),
+        "image_path": str(tmp_path / "source.png"),
+        "output_path": str(tmp_path / "output.png"),
+        "scratch_directory": str(tmp_path / "scratch"),
+    }
+    (tmp_path / "scratch").mkdir()
+    (tmp_path / "runtime.json").write_text('{"backend": "VULKAN"}')
+    Image.new("RGB", (128, 96)).save(request["image_path"])
+    monkeypatch.setattr(image_edit, "check_runtime", lambda _: tmp_path / "sd-cli")
+    monkeypatch.setattr(
+        image_edit,
+        "verify_bundle",
+        lambda *_: {entry["role"]: Path(entry["filename"]) for entry in mage["files"]},
+    )
+    monkeypatch.setattr(
+        image_edit, "resolve_edit_gpu", lambda *_: pytest.fail("a CPU edit picks no GPU")
+    )
+    captured = []
+
+    class FixtureProcess:
+        def __init__(self, command, **_kwargs):
+            native = json.loads(Path(command[-1]).read_text())["command"]
+            captured.append(native)
+            Image.new("RGB", (128, 96), "blue").save(native[native.index("-o") + 1])
+            self.stdin = io.BytesIO()
+            self.stdout = io.BytesIO(b"")
+            self.returncode = 0
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr(image_edit.subprocess, "Popen", FixtureProcess)
+    messages = []
+    # 2 GB of VRAM free would be too little for a GPU edit of this bundle at any size.
+    memory = EditMemory(64 * GIB, 56 * GIB, gpu_total=8 * GIB, gpu_free=2 * GIB)
+    image_edit.run_edit_job(request, threading.Event(), messages.append, sampler=lambda _: memory)
+    native = captured[0]
+    assert native[native.index("--backend") + 1] == "cpu"
+    completed = json.loads(messages[-1].to_json())
+    assert completed["type"] == "job_completed"
+    assert completed["data"]["notes"].startswith("Diffusion model, text encoder, and VAE ran on")

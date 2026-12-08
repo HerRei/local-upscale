@@ -1,13 +1,62 @@
 import { describe, expect, it } from 'vitest';
-import { formatBytes, formatDuration } from './format';
+import { formatBytes, formatDuration, formatRoughDuration, spokenRoughDuration } from './format';
 
 describe('format', () => {
   it('formats bounded human-readable values', () => {
-    expect(formatBytes(1024 ** 3)).toBe('1.0 GB');
+    expect(formatBytes(1000 ** 3)).toBe('1.0 GB');
+    expect(formatBytes(1024 ** 3)).toBe('1.1 GB');
     expect(formatDuration(125)).toBe('2:05');
   });
   it('writes a size below one byte in bytes, never with a missing unit', () => {
     expect(formatBytes(0.5)).toBe('1 B');
     expect(formatBytes(1e-9)).not.toMatch(/undefined|NaN/);
+  });
+});
+
+describe('formatRoughDuration', () => {
+  it('rounds as a rating does, not as a countdown', () => {
+    expect([0.4, 4.4, 23, 58, 200, 4980].map((seconds) => formatRoughDuration(seconds))).toEqual([
+      'under 1 s',
+      '≈ 4 s',
+      '≈ 25 s',
+      '≈ 1 min',
+      '≈ 3 min',
+      '≈ 1 h 20 min',
+    ]);
+  });
+
+  it('keeps the steps at their edges', () => {
+    expect(formatRoughDuration(1)).toBe('≈ 1 s');
+    expect(formatRoughDuration(9.4)).toBe('≈ 9 s');
+    expect(formatRoughDuration(9.6)).toBe('≈ 10 s');
+    expect(formatRoughDuration(57.4)).toBe('≈ 55 s');
+    expect(formatRoughDuration(57.5)).toBe('≈ 1 min');
+    expect(formatRoughDuration(3560)).toBe('≈ 59 min');
+    expect(formatRoughDuration(3570)).toBe('≈ 1 h');
+    expect(formatRoughDuration(7200)).toBe('≈ 2 h');
+    expect(formatRoughDuration(0)).toBe('');
+    expect(formatRoughDuration(Number.NaN)).toBe('');
+  });
+
+  it('gives a frame one decimal under ten seconds', () => {
+    expect(formatRoughDuration(1.44, true)).toBe('≈ 1.4 s');
+    expect(formatRoughDuration(0.04, true)).toBe('≈ 0.1 s');
+    expect(formatRoughDuration(9.94, true)).toBe('≈ 9.9 s');
+    expect(formatRoughDuration(12, true)).toBe('≈ 10 s');
+  });
+
+  it('speaks the same figures', () => {
+    expect(
+      [0.4, 1, 12, 58, 200, 4980, 7200].map((seconds) => spokenRoughDuration(seconds)),
+    ).toEqual([
+      'under 1 second',
+      'about 1 second',
+      'about 10 seconds',
+      'about 1 minute',
+      'about 3 minutes',
+      'about 1 hour 20 minutes',
+      'about 2 hours',
+    ]);
+    expect(spokenRoughDuration(1.4, true)).toBe('about 1.4 seconds');
   });
 });

@@ -1,6 +1,6 @@
 # Releasing
 
-Current release: **v0.6.4-beta** for macOS, Windows and Linux. Release notes live in
+Current release: **v0.7.0-beta**; release candidate: **v0.7.1-beta** for macOS, Windows and Linux. Release notes live in
 [`releases/`](releases/), one file per tag; that file is the GitHub release
 body.
 
@@ -72,6 +72,14 @@ source, and writes `beta.json`, `release.json` and `SHA256SUMS` under
 entries: the updater strips the bundle name from every path, so a hidden
 `._LocalSR.app` entry becomes an empty path and the install fails.
 
+PyInstaller links each library of a package from the top of the engine folder
+(`libtorch_cpu.dylib` to `torch/lib/libtorch_cpu.dylib`). Tauri's bundler copies a link as a second
+file, and the engine payload has to archive it as a regular file (every updater since 0.4.0
+refuses another entry type), so the spec runs `scripts/collapse_engine_links.py` on macOS: it keeps
+one real file at the top, turns its rpath around, signs it ad hoc again and fails the build if a
+dependency stops resolving. `av/` and `cv2/` stay as they are because the codec policy judges
+them by their package path. Never put a symlink in the engine folder that ships as a tar.
+
 The disk image opens as one Finder window with LocalSR on the left, the
 Applications shortcut on the right and an arrow between them.
 `scripts/make_macos_dmg.py` builds it with dmgbuild (the `macos-release` extra:
@@ -98,8 +106,8 @@ After the build:
 Public installers, source bundles and updater files use
 `https://github.com/HerRei/local-upscale/releases/download/v<version>/`.
 
-1. Create the **draft** GitHub release, then attach the DMG, update archive and
-   its signature, engine payload and parts, source bundle, `.sha256` files and
+1. Create the **draft** GitHub release, then attach the DMG, the portable zip, update
+   archive and its signature, engine payload and parts, source bundle, `.sha256` files and
    `SHA256SUMS`. Add the Windows and Linux entries and attach their packages and
    signatures ([Windows and Linux updates](#windows-and-linux-updates)).
 2. Download the draft release's files and verify them with
@@ -107,6 +115,7 @@ Public installers, source bundles and updater files use
    as described below before publishing.
 3. Publish the release. Install the previous version on each platform and confirm
    that the update downloads, installs and relaunches on the new version.
+   Then check the portable zips by hand ([Portable zips](#portable-zips)).
 4. Copy `build/release-<version>/beta.json` to the website's `updates/beta.json`,
    update `release.json` and run `localsr/tools/sync_release.py` and
    `validate_site.py`, then publish. GitHub Pages caches the feed for ten minutes.
@@ -132,7 +141,8 @@ macOS build, from the workflow runs at the same commit:
 2. `python scripts/beta_update_signing.py platforms build/release-<version>/platforms
    --feed build/release-<version>/beta.json --commit <sha>` checks every package
    against its checksum file, its installed smoke report (version and update
-   identity) and its engine package, and signs nothing unless all of them pass. It
+   identity) and its engine package (including that its `*.engine-files.json` lists
+   exactly the files of its archive), and signs nothing unless all of them pass. It
    then signs private copies of exactly those files with the Keychain key, adds the
    entries with their signed release statements next to the macOS entry, and prints
    the `.sig` files it wrote. The copies need room for the largest package once more.
@@ -142,11 +152,18 @@ macOS build, from the workflow runs at the same commit:
 4. `python scripts/verify_prepared_release.py --feed
    build/release-<version>/beta.json --commit <sha> --files build/release-<version>
    --files build/release-<version>/platforms` must pass: one entry per release
-   target except the .deb, with its backend, kind, protocol, engine id and engine package, and every
+   target except the .deb, with its backend, kind, protocol, engine id, engine package and
+   chunk store (`*.engine-chunks.json.zst` and `*.engine-chunks.pack-*`), and every
    statement and signature verified against the public key over the local files.
+   When the compiled `engine-chunks` binary is present (always built by `release_macos_beta.sh`
+   and CI; set `LOCALSR_REQUIRE_ENGINE_CHUNKS=1` to require it and `LOCALSR_REQUIRE_APP_CHUNKS=1`
+   to require macOS `.app` bundle chunks), the gate also runs the app's own Rust reader
+   (`engine-chunks verify-app-archive`, `engine-chunks verify`, and `engine-chunks verify-app`)
+   automatically on the Mac app archive, the Mac `.app` bundle chunk store, and every engine
+   chunk store.
 5. Attach the packages, their parts and engine packages from the same runs
-   (`release_tag`, or `attach-release-assets.yml`), and upload the printed `.sig`
-   files from the Mac to the release. The signatures cover the exact files of those
+   (`release_tag`, or `attach-release-assets.yml`; the engine file lists are among
+   them), and upload the printed `.sig` files from the Mac to the release. The signatures cover the exact files of those
    runs; a rerun produces different files and needs new signatures.
 6. Install the previous version on a Windows machine and from an AppImage on Linux
    and confirm that the update downloads, installs and relaunches, before the feed
@@ -162,7 +179,10 @@ release; otherwise the files stay run artifacts for 14 days, and
 Each build gets its update identity from `scripts/release_targets.py --update-env`
 and writes its schema 2 engine package (`<package>.engine-payload.json` with
 `version`, `os`, `arch`, `protocol_version` and `engine_id`, plus its
-`.engine.tar.gz.part-*` files) next to the package, and the update form of that
+`.engine.tar.gz.part-*` files) next to the package, its file list
+(`<package>.engine-files.json`), its content-defined engine chunk store
+(`<package>.engine-chunks.json.zst` and `<package>.engine-chunks.pack-*`, verified by
+`engine-chunks verify`), and the update form of that
 manifest (`<package>.engine-update.json`, see [Older releases](#older-releases));
 the updater signatures are made on the Mac
 ([Windows and Linux updates](#windows-and-linux-updates)).
@@ -179,6 +199,47 @@ installs it with `sudo apt-get install`, starts the installed host headless, rem
 it with `sudo apt-get remove` and fails if a file it installed is left. The .deb and
 its checksum are attached with the AppImages; it is never split, it has no updater
 file or engine package, and the feed has no entry for it.
+
+### Windows
+
+By hand on a Windows machine before publishing a Windows release:
+
+1. Install the previous release (`0.6.4-beta`, including the CUDA edition) into a custom folder such as `D:\LocalSR` in per-user ("Just me") mode, and into an administrator-controlled folder (such as `C:\Program Files\LocalSR`, or a custom folder locked to Administrators) in per-machine ("Everyone on this computer") mode.
+2. Run the in-app update from both copies (including the `0.6.4-beta` handoff with and without an apostrophe in an opened filename) and confirm it writes the new version into that exact folder rather than `C:\Users\<user>\AppData\Local\LocalSR`, records `.update-completed`, and launches the updated binary from that folder when finished. Also verify that an elevated All Users update refuses a user-writable custom folder.
+3. Verify over-the-shoulder UAC: trigger an All Users update and an All Users uninstall from a non-admin account, approving UAC with a separate administrator account; confirm the administrator account's `%LOCALAPPDATA%\LocalSR`, `%APPDATA%`, HKCU Run/Explorer keys, and taskbar pins stay untouched.
+4. Uninstall a non-elevated CurrentUser copy without ticking "Remove downloaded models and settings": confirm the install folder is gone, `%LOCALAPPDATA%\LocalSR` no longer contains `next\engines`, `next\updates`, `next\work`, `previews`, `sections`, `gpu-checks`, or transient update markers, and user `models`, configured `model_directory`, `settings.json`, `next\settings.json`, `next\queue.sqlite3`, and output folders remain untouched. Repeat while a second All Users copy is still installed and confirm the shared per-user profile is left intact.
+5. Uninstall a non-elevated CurrentUser copy with "Remove downloaded models and settings" ticked and confirm `%LOCALAPPDATA%\LocalSR` is removed while configured output and model folders remain untouched. Confirm an All Users (or elevated) uninstall hides the checkbox and leaves user profiles untouched.
+
+### Portable zips
+
+Every edition with `"portable_zip": true` in `ci/tauri-targets.json` (Windows CPU, DirectML
+and CUDA, Linux CPU, macOS) also gets `<package stem>-portable.zip`, built by
+`scripts/make_portable_zip.py` in the same job as its package: one top folder with the app,
+`LocalSR-portable.txt` (the marker that makes the copy portable) and `README-portable.txt`.
+On Windows that is `LocalSR.exe` with the installer's resources (`engine/`, `LICENSE`,
+`LICENSE-EXCEPTIONS`, `THIRD_PARTY_NOTICES.md`); the CUDA zip holds no engine, which is over GitHub's 2 GB per
+file, and that copy downloads or imports its engine into `LocalSR-Data`. On Linux it is
+the CPU AppImage (the CUDA and ROCm AppImages are over the limit; the CPU copy downloads
+their engines). On macOS it is the stapled `LocalSR.app`, zipped with `ditto` and
+notarized by `release_macos_beta.sh`. Each zip gets its `.sha256`; it is no updater file
+and has no feed entry or updater signature, because a portable copy never replaces
+itself ([Updates](updates.md#portable-copies)). `make_portable_zip.py smoke` unpacks the
+zip, runs `--headless-smoke-test` from it and fails unless `LocalSR-Data` appears beside
+the app and nothing changes in the account's LocalSR folders.
+
+By hand, on release day, with the published files:
+
+1. macOS: download the portable zip in Safari, open it with Archive Utility in Downloads,
+   and open LocalSR there without moving it (macOS runs it translocated). Confirm that
+   `LocalSR-Data` appears beside `LocalSR.app` in Downloads, the About panel's first line
+   says `Portable copy`, and nothing in `~/Library/Application Support/LocalSR` changes
+   (`ls -lR` before and after).
+2. Windows: unpack the CPU zip on a USB stick, start `LocalSR.exe`, and confirm
+   `LocalSR-Data` beside it and no change in `%LOCALAPPDATA%\LocalSR`. Start `LocalSR.exe`
+   from inside the zip without unpacking: `Unpack the zip first` appears.
+3. Linux: unpack the CPU zip, start the AppImage, and confirm `LocalSR-Data` beside it.
+4. On each: make the folder read-only (`chmod -R a-w`, or the stick's switch) and start
+   it: `LocalSR cannot write to its folder` appears, and nothing is written anywhere.
 
 ### Targets
 
@@ -221,7 +282,10 @@ key cannot reach a release.
 
 Older releases must be able to update to this one, with their own code
 (`upgrade_check.py`, see [Older releases](#older-releases)): in the Windows CUDA
-and Linux CPU jobs and in `release_macos_beta.sh`.
+and Linux CPU jobs and in `release_macos_beta.sh`. The Windows CPU and DirectML jobs
+instead install the published 0.6.4 and 0.7.0 installers for one user, update them to
+this release as the in-app updater does and uninstall them
+(`smoke_tauri_installer.py --update-from`): exit 0, and only the user's own files left.
 
 `scripts/check_desktop_architecture.py` fails when either workflow loses one of
 these gates, its update identity or its engine package, starts on anything but a
@@ -243,6 +307,11 @@ So:
   by the signed release statement. `verify_prepared_release.py` refuses a feed whose
   manifest an older updater would refuse. Never add a field to that form, to the
   release statement or to anything else an older updater parses strictly.
+- The feed's engine object also names `files`, the signed engine file list
+  ([Engine payloads](updates.md#engine-payloads)). The feed types of every updater since
+  0.3.0 accept fields they do not know (`tests/test_tauri_release_tools.py` reads them
+  from the release tags), so older updaters ignore it; this release's host fetches the
+  list for an engine they installed.
 - `scripts/upgrade_check.py` checks out each release in `OLDER_RELEASES`, builds its
   update code with `scripts/upgrade_check/old_release_probe.rs` injected and runs it on
   this release's engine package, signed with a disposable key: the contract check, the
@@ -251,6 +320,14 @@ So:
   0.5.2 did.
 - After publishing, add the new tag to `OLDER_RELEASES`. If a release changes the update
   functions the probe calls, give that release its own probe rather than dropping it.
+- An update writes the new engine over the old one and leaves the files only the old
+  engine had; 0.7.0's per-user uninstall of a copy updated from 0.6.4 stopped with exit 2
+  on them. `packaging/windows/previous-engine-files.txt` lists every file an earlier
+  Windows release placed in the engine folder, and the build writes the ones its own
+  engine does not ship into the uninstaller, which removes them without following links
+  and never removes a file the list does not name. After publishing, add the release's
+  engine file lists (`scripts/previous_engine_files.py add`, see its docstring) and its
+  tag to the Windows "Update from older releases" step.
 - A change to the feed, the release statement, the engine manifest or the engine folder
   layout is reviewed for what every installed release will do with it.
 

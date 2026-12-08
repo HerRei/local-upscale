@@ -16,15 +16,19 @@ from dataclasses import dataclass, field
 
 import av
 from av.bitstream import BitStreamFilterContext
+from av.codec.codec import Properties
 
 BUNDLED_OUTPUT_CODECS = ("av1", "vp9", "ffv1")
 EXTERNAL_OUTPUT_CODECS = ("h264", "hevc")
-# Apple ProRes is written only by macOS (AVFoundation), into MOV.
-SYSTEM_OUTPUT_CODECS = ("prores",)
-OUTPUT_CODECS = BUNDLED_OUTPUT_CODECS + EXTERNAL_OUTPUT_CODECS + SYSTEM_OUTPUT_CODECS
-OUTPUT_CONTAINERS = ("mp4", "mkv", "mov")
-# MOV is written by macOS only; it holds HEVC or ProRes.
-MOV_CODECS = ("hevc", "prores")
+# Apple ProRes uses macOS AVFoundation or, for 422 HQ, the user's FFmpeg.
+SYSTEM_OUTPUT_CODECS = ("prores", "prores_hq")
+SEQUENCE_OUTPUT_CODECS = ("png16", "tiff16")
+OUTPUT_CODECS = (
+    BUNDLED_OUTPUT_CODECS + EXTERNAL_OUTPUT_CODECS + SYSTEM_OUTPUT_CODECS + SEQUENCE_OUTPUT_CODECS
+)
+OUTPUT_CONTAINERS = ("mp4", "mkv", "mov", "sequence")
+# MOV holds HEVC or ProRes.
+MOV_CODECS = ("hevc", "prores", "prores_hq")
 
 # Container names as PyAV/FFmpeg muxers know them.
 MUXER_FORMATS = {"mp4": "mp4", "mkv": "matroska", "webm": "webm", "mov": "mov"}
@@ -67,6 +71,14 @@ class VideoEncodeSpec:
     options: dict[str, str] = field(default_factory=dict)
 
 
+# Engine feature (worker `engine_info`): `video_bit_depth` 10 on an SDR video job. Whether the
+# chosen codec can be written on this computer is checked per job (`validate_export`).
+HIGH_DEPTH_SDR_FEATURE = "video_high_depth_sdr"
+# Engine feature: SVT-AV1 film-grain synthesis/denoise options on AV1 video export.
+AV1_FILM_GRAIN_FEATURE = "video_av1_film_grain"
+_MAX_SVT_FILM_GRAIN_LEVEL = 50
+
+
 def normalize_container(container: str) -> str:
     """Accept FFmpeg's ``matroska`` muxer name for LocalSR's ``mkv`` container."""
     return "mkv" if container == "matroska" else container
@@ -79,28 +91,49 @@ def muxer_format(container: str) -> str:
         raise ValueError(f"Unsupported video container: {container}") from error
 
 
-def validate_output(video_codec: str, container: str, *, hdr: bool = False) -> None:
+def validate_output(
+    video_codec: str, container: str, *, hdr: bool = False, video_bit_depth: int = 8
+) -> None:
     """Reject codec/container combinations before any inference starts."""
     container = normalize_container(container)
     if video_codec not in OUTPUT_CODECS:
-        raise ValueError(
-            f"Unsupported video codec {video_codec!r}; choose AV1, VP9, FFV1, H.264, HEVC or ProRes."
-        )
+        raise ValueError(f"Unsupported video codec {video_codec!r}.")
     if container not in (*OUTPUT_CONTAINERS, "webm"):
         raise ValueError(f"Unsupported video container: {container}")
+    if video_bit_depth not in {8, 10}:
+        raise ValueError("Video bit depth must be 8 or 10.")
+    if (container == "sequence") != (video_codec in SEQUENCE_OUTPUT_CODECS):
+        raise ValueError("PNG16 and TIFF16 require the image sequence container.")
+    if hdr and container == "sequence":
+        raise ValueError("Image sequence export supports SDR only.")
+    if video_codec == "h264" and video_bit_depth == 10:
+        raise ValueError("Choose HEVC, AV1, VP9, FFV1 or ProRes 422 HQ for 10-bit SDR.")
+    if video_codec == "prores" and video_bit_depth == 10:
+        raise ValueError("Choose ProRes 422 HQ for high-bit-depth ProRes export.")
     if video_codec == "ffv1" and container != "mkv":
         raise ValueError("Lossless FFV1 video requires the MKV container.")
     if container == "webm" and video_codec not in {"av1", "vp9"}:
         raise ValueError("WebM holds only AV1 or VP9 video.")
     if container == "mov" and video_codec not in MOV_CODECS:
         raise ValueError("MOV holds only HEVC or Apple ProRes video.")
-    if video_codec == "prores" and container != "mov":
+    if video_codec in SYSTEM_OUTPUT_CODECS and container != "mov":
         raise ValueError("Apple ProRes video requires the MOV container.")
-    if hdr and video_codec == "prores":
+    if hdr and video_codec in SYSTEM_OUTPUT_CODECS:
         raise ValueError("ProRes export is SDR. Choose HEVC to preserve HDR.")
     if hdr and video_codec == "h264":
         raise ValueError(
             "H.264 cannot preserve HDR. Choose AV1, VP9, FFV1 or HEVC for HDR preservation."
+        )
+
+
+def require_even_dimensions(video_codec: str, width: int, height: int) -> None:
+    """H.264 and HEVC 4:2:0 require even dimensions; fail before inference or encoding."""
+    if video_codec in EXTERNAL_OUTPUT_CODECS and (int(width) % 2 != 0 or int(height) % 2 != 0):
+        label = "H.264" if video_codec == "h264" else video_codec.upper()
+        raise ValueError(
+            f"{label} export needs an even width and height "
+            f"(output would be {int(width)}×{int(height)}). "
+            "Choose AV1, VP9 or FFV1, or use an even scale."
         )
 
 
@@ -121,6 +154,12 @@ def _vpx_crf(crf: int) -> int:
     return max(0, min(63, round(int(crf) * 1.25 + 8)))
 
 
+def av1_film_grain_level(strength: int) -> int:
+    """Map LocalSR's 0-100 Film grain strength onto SVT-AV1's 0-50 film-grain level."""
+    value = int(strength)
+    return 0 if value <= 0 else max(1, min(_MAX_SVT_FILM_GRAIN_LEVEL, value))
+
+
 def encode_spec(
     video_codec: str,
     *,
@@ -128,19 +167,31 @@ def encode_spec(
     hdr: bool = False,
     threads: int = 0,
     fast: bool = False,
+    video_bit_depth: int = 8,
+    ffv1_pixel_format: str | None = None,
+    av1_film_grain: int = 0,
 ) -> VideoEncodeSpec:
     """Return the bundled encoder settings for an AV1, VP9 or FFV1 stream.
 
     ``fast`` selects realtime-oriented settings for disposable playback copies.
     """
-    pixel_format = "yuv420p10le" if hdr else "yuv420p"
+    high_depth = hdr or video_bit_depth == 10
+    pixel_format = "yuv420p10le" if high_depth else "yuv420p"
     if video_codec == "av1":
         # SVT-AV1 otherwise prints its configuration banner for every encode.
         os.environ.setdefault("SVT_LOG", "1")
         preset = "10" if fast else "8"
         options = {"crf": str(_svt_crf(crf)), "preset": preset}
+        svt_params: list[str] = []
         if threads > 0:
-            options["svtav1-params"] = f"lp={max(1, min(8, int(threads)))}"
+            svt_params.append(f"lp={max(1, min(8, int(threads)))}")
+        if av1_film_grain > 0 and not fast:
+            level = av1_film_grain_level(av1_film_grain)
+            if level > 0:
+                svt_params.append(f"film-grain={level}")
+                svt_params.append("film-grain-denoise=1")
+        if svt_params:
+            options["svtav1-params"] = ":".join(svt_params)
         return VideoEncodeSpec("av1", "libsvtav1", pixel_format, options)
     if video_codec == "vp9":
         options = {
@@ -150,12 +201,18 @@ def encode_spec(
             "deadline": "realtime" if fast else "good",
             "cpu-used": "8" if fast else "4",
         }
-        if hdr:
+        if fast:
+            options["g"] = "30"
+            options["frame-parallel"] = "1"
+        if high_depth:
             options["profile"] = "2"
         return VideoEncodeSpec("vp9", "libvpx-vp9", pixel_format, options)
     if video_codec == "ffv1":
         return VideoEncodeSpec(
-            "ffv1", "ffv1", pixel_format, {"level": "3", "slicecrc": "1", "g": "1"}
+            "ffv1",
+            "ffv1",
+            ffv1_pixel_format or ("yuv444p10le" if high_depth and not hdr else pixel_format),
+            {"level": "3", "slicecrc": "1", "g": "1"},
         )
     raise ValueError(f"{video_codec} is not encoded by LocalSR's bundled media runtime.")
 
@@ -170,7 +227,7 @@ def require_bundled_encoder(spec: VideoEncodeSpec) -> None:
         formats = {fmt.name for fmt in av.Codec(spec.encoder, "w").video_formats or ()}
         if spec.pixel_format not in formats:
             raise ValueError(
-                f"This LocalSR build cannot encode 10-bit {spec.output_codec.upper()} for HDR."
+                f"This LocalSR build cannot encode 10-bit {spec.output_codec.upper()}."
             )
 
 
@@ -242,3 +299,38 @@ def audio_stream_usable(stream, copy_container: str | None) -> bool:
     return stream_decodable(stream) or (
         copy_container is not None and stream_copy_supported(stream, copy_container)
     )
+
+
+def subtitle_is_text(stream) -> bool:
+    """Whether ``stream`` is a text subtitle stream that can be converted to ``mov_text``."""
+    if not stream_decodable(stream):
+        return False
+    return bool(stream.codec_context.codec.properties & Properties.TEXT_SUB.value)
+
+
+def subtitle_is_bitmap(stream) -> bool:
+    """Whether ``stream`` is a bitmap subtitle stream (such as PGS, VobSub or DVB)."""
+    codec = (
+        stream.codec_context.codec if stream_decodable(stream) else getattr(stream, "codec", None)
+    )
+    if codec is None:
+        return False
+    return bool(codec.properties & Properties.BITMAP_SUB.value)
+
+
+def needs_subtitle_transcode(stream, container: str) -> bool:
+    """Whether a text subtitle track must be encoded as ``mov_text`` for ``container``."""
+    return (
+        normalize_container(container) in {"mp4", "mov"}
+        and subtitle_is_text(stream)
+        and stream.codec_context.name != "mov_text"
+        and encoder_available("mov_text")
+    )
+
+
+def subtitle_omitted_note(container: str, *, bitmap: bool = False) -> str:
+    """User-facing note when subtitles cannot be stored in ``container``."""
+    label = normalize_container(container).upper()
+    if bitmap:
+        return f"Bitmap subtitles cannot be stored in {label} and were omitted."
+    return f"Subtitles incompatible with {label} were omitted."

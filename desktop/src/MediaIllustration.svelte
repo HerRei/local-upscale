@@ -1,6 +1,7 @@
 <script lang="ts">
   export let active = false;
   export let still = false;
+  export let playBadge = true;
 </script>
 
 <div class="media-illustration" class:active class:still aria-hidden="true">
@@ -21,11 +22,13 @@
       <path class="scan" d="M64 59v82" />
       <rect class="sheen" x="50" y="45" width="164" height="110" rx="4" />
     </g>
-    <g class="play">
-      <circle class="play-ring" cx="213" cy="134" r="24" />
-      <circle cx="213" cy="134" r="24" />
-      <path class="play-mark" d="M208 124v20l15-10z" />
-    </g>
+    {#if playBadge}
+      <g class="play">
+        <circle class="play-ring" cx="213" cy="134" r="24" />
+        <circle cx="213" cy="134" r="24" />
+        <path class="play-mark" d="M208 124v20l15-10z" />
+      </g>
+    {/if}
     <g class="pixels">
       <rect class="pixel-a" x="35" y="74" width="6" height="6" rx="0" />
       <rect class="pixel-b" x="231" y="63" width="9" height="9" rx="0" />

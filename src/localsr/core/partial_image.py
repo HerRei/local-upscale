@@ -14,6 +14,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from localsr.core.output_publish import fit_output_stem
+
 
 class TilesStopped(InterruptedError):
     """A stop that keeps the finished part, after at least one tile was finished.
@@ -64,13 +66,25 @@ def fill_unfinished(
             recompute_scale_factor=False,
         )[0]
         piece = resized[:, (first - lo) * scale : (first - lo) * scale + (bottom - top)]
-        pixels = piece.clamp(0, 1).mul(255).round().byte().numpy()
+        if output.dtype == np.uint16:
+            import torch as _torch
+
+            pixels = (
+                piece.clamp(0, 1)
+                .mul(65535.0)
+                .round()
+                .to(_torch.int32)
+                .numpy()
+                .astype(np.uint16, copy=False)
+            )
+        else:
+            pixels = piece.clamp(0, 1).mul(255).round().byte().numpy()
         for channel in range(channels):
             np.copyto(output[channel, top:bottom], pixels[channel], where=~keep)
 
 
 def saved_tiles(
-    finished: list[tuple[int, int, int, int]], scale: int, output_scale: int
+    finished: list[tuple[int, int, int, int]], scale: int, output_scale: float
 ) -> list[list[int]]:
     """The finished tiles in the saved image's pixels (it may be resized below the model's
     scale)."""
@@ -84,9 +98,14 @@ def saved_tiles(
 def partial_output_path(requested: str) -> str:
     """`<name>_partial.<ext>` beside the requested output, numbered if that name is taken."""
     path = Path(requested)
-    candidate = path.with_name(f"{path.stem}_partial{path.suffix}")
+    suffix = path.suffix
+    ending = f"_partial{suffix}"
+    stem = fit_output_stem(path.parent, path.stem, ending)
+    candidate = path.with_name(f"{stem}{ending}")
     number = 2
     while os.path.lexists(candidate):
-        candidate = path.with_name(f"{path.stem}_partial-{number}{path.suffix}")
+        ending = f"_partial-{number}{suffix}"
+        stem = fit_output_stem(path.parent, path.stem, ending)
+        candidate = path.with_name(f"{stem}{ending}")
         number += 1
     return str(candidate)

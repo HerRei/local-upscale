@@ -1,0 +1,2631 @@
+<script lang="ts">
+  import { onDestroy } from 'svelte';
+  import AdvancedSettings from './AdvancedSettings.svelte';
+  import CreativityRow from './CreativityRow.svelte';
+  import FileName from './FileName.svelte';
+  import FinishList from './FinishList.svelte';
+  import FixList from './FixList.svelte';
+  import HelpTip from './HelpTip.svelte';
+  import ModelCredit from './ModelCredit.svelte';
+  import OutputSheet from './OutputSheet.svelte';
+  import PlanSheet from './PlanSheet.svelte';
+  import Popover from './Popover.svelte';
+  import PromptExamples from './PromptExamples.svelte';
+  import SuggestionRows from './SuggestionRows.svelte';
+  import TargetSize from './TargetSize.svelte';
+  import RecipesMenu from './RecipesMenu.svelte';
+  import VideoMemory from './VideoMemory.svelte';
+  import { customModels } from './lib/customModels';
+  import { pathFileName } from './lib/fileName';
+  import { DEREFLECT_FAMILY } from './lib/dereflect';
+  import { FIX_ROW_LABELS } from './lib/steps';
+  import { paintedSteps, shownFit } from './lib/fixRows';
+  import { chooseFixModel, mayBeUnstable } from './lib/fixStages';
+  import { pickerOptions } from './lib/modelPicker';
+  import {
+    EDIT_FIT_LABELS,
+    editExpert,
+    editExpertChanges,
+    editFamilyLabel,
+    editFitFor,
+    editRunsQuick,
+    editVariantName,
+  } from './lib/editing';
+  import {
+    choosePhotoBundleForPreset,
+    chooseVideoBundleForPreset,
+    planHardwareDetails,
+  } from './lib/hardwarePreset';
+  import { isLegacyModel } from './lib/legacyModels';
+  import {
+    mediaFacts,
+    outputSummary,
+    outputTitle,
+    savedPhotoFormat,
+    type EnhancePanelActions,
+    type EnhancePanelView,
+  } from './lib/enhancePanel';
+  import { formatEta } from './lib/eta-display';
+  import {
+    bitDepthState,
+    colourOutputValue,
+    highDepthLock,
+    highDepthLockReason,
+    isRawName,
+    sdrToHdrOffered,
+  } from './lib/outputFormats';
+  import { formatBytes, formatDuration } from './lib/format';
+  import {
+    choosePresetModel,
+    displayName,
+    stagePrimaryTarget,
+    stageTargets,
+    fitFor,
+    FIT_LABELS,
+    libraryModelsForTask,
+    photoModel,
+    photoModelRunsAt1x,
+    resultFps,
+    slowMotionApplies,
+    type PlanStage,
+  } from './lib/plan';
+  import {
+    CREATIVITY_PARAM,
+    CREATIVITY_STOPS,
+    creativityLabel,
+    creativityOf,
+    listedPhotoModels,
+    photoModelNeeds,
+    photoModelUnavailable,
+  } from './lib/photoBundles';
+  import { planMarks } from './lib/jobSteps';
+  import { multiFramePhotoNote, planLine, unpaintedStepsNote } from './lib/planLine';
+  import {
+    BACKGROUND_STEP,
+    backgroundModel,
+    backgroundRemoved,
+    backgroundRowShown,
+    SCAN_STEP,
+    scanChoice,
+    scanOptions,
+    scanRate,
+    scanRowShown,
+    scanStage,
+    sequenceRateOptions,
+    withStepStage,
+    type ScanChoice,
+  } from './lib/stepRows';
+  import { examplesFor } from './lib/promptExamples';
+  import { detectPlatform } from './lib/platform';
+  import { firstTarget, resultFormatWarning, targetOnlyResizes } from './lib/targetSize';
+  import type { InterpolationOrder, InterpolationTarget, TaskKind } from './lib/types';
+  import { SEVERAL_FRAMES_TIP, videoModelShortName, videoModelsForJob } from './lib/videoEngines';
+  import { WORKFLOWS as workflows, workflowMatches, workflowPlan } from './lib/workflows';
+
+  export let view: EnhancePanelView;
+  export let actions: EnhancePanelActions;
+  export let editPrompt: string;
+  let promptField: HTMLTextAreaElement | undefined;
+  let examplesOpen = false;
+  $: promptExamples = examplesFor(editModel?.family);
+  export let recipeName: string;
+  export let recipeEditorOpen: boolean;
+  export let termsAccepted: Record<string, boolean>;
+  export let inspectorScroll: HTMLDivElement | undefined = undefined;
+  export let failureNote: HTMLElement | undefined = undefined;
+
+  const lockedTitle = 'Finish or cancel the run to change settings.';
+  let suggestionRows: SuggestionRows | undefined;
+  let recipesOpen = false;
+  let planOpen = false;
+  const customTip =
+    ' Custom sets an exact pixel edge or a print sheet size with PPI, fitting the photo without cropping.';
+  let outputOpen = false;
+  let moreFixesOpen = false;
+  let moreFinishOpen = false;
+
+  const {
+    setTask,
+    updateSettings,
+    openRecipeEditor,
+    openRecipesLibrary,
+    applyPreset,
+    applyRecipe,
+    addRecipe,
+    updateRecipe,
+    applyWorkflow,
+    setContent,
+    setUpscaleMethod,
+    radioGroupKeydown,
+    toggleFix,
+    seeFixOnPhoto,
+    previewStepParams,
+    showCropGuide,
+    paintRepair,
+    paintRemove,
+    paintText,
+    paintArea,
+    clearArea,
+    setSequenceRate,
+    setSize,
+    resetPicks,
+    pickFixModel,
+    pickUpscaler,
+    pickPhotoModel,
+    pickVideoModel,
+    openLibrary,
+    moveFix,
+    chooseCustomModel,
+    changeCheckpointConsent,
+    openAnyLicense,
+    openAnySource,
+    openCustomEdit,
+    runDownload,
+    retryPlan,
+    chooseEditRuntime,
+    retryOnCpu,
+    chooseModelFolder,
+    resetModelFolder,
+    chooseInAdvanced,
+    useDefaultsForSession,
+    chooseOutput,
+    openSettings,
+    refreshCapabilities,
+    checkPhoto,
+    cancelCheckDownload,
+    useSuggestion,
+    undoSuggestion,
+    previewSuggestion,
+    dismissSuggestion,
+    loadSpeeds,
+    enableSuggestions,
+  } = actions;
+
+  $: ({
+    page,
+    snapshot,
+    settings,
+    defaultSettings,
+    selectedMedia,
+    settingsLocked,
+    movingModels,
+    lockReason,
+    activeQuality,
+    restoring,
+    usingTemporalVideo,
+    videoTask,
+    selectedModel,
+    selectedVideoModel,
+    editModel,
+    editFit,
+    editOverMinimum,
+    editSpeed,
+    editAddon,
+    editRuntime,
+    editingDevice,
+    editSupported,
+    editBlockReason,
+    preservingHdr,
+    hdrPreservationAvailable,
+    hdrModelCompatible,
+    audioDisabled,
+    audioModels,
+    selectedAudioModel,
+    quickDownload,
+    bestDownload,
+    activeRecipeIds,
+    updatableRecipe,
+    sizeResult,
+    sizePhotos,
+    sizeMaxScale,
+    imageFixes,
+    noRestoreModel,
+    planState,
+    plan,
+    changedPicks,
+    videoAvailable,
+    activeDevice,
+    downloadMap,
+    downloadFailures,
+    canOpenTrials,
+    canTryOthers,
+    customModelNeedsOptIn,
+    licenseReviewModel,
+    preparing,
+    hasNothingToRun,
+    nothingToRunReason,
+    temporalUnavailableReason,
+    chosenPhotoModel,
+    photoModelReason,
+    fixPlanSupported,
+    downloads,
+    flashVideo,
+    videoMemoryEngine,
+    selectedMemory,
+    outputDimensions,
+    lastFailure,
+    acceleratorFailure,
+    interpolationSupported,
+    patchLink,
+    suggestionPreviewing,
+    suggestionUseRefused,
+    startSeconds,
+    costCount,
+    repairFacts,
+    removeFacts,
+    textFacts,
+    areaFacts,
+    contentAuto,
+    contentAutoReason,
+    compactLayout,
+  } = view);
+
+  $: if (!recipesOpen && !examplesOpen) {
+    recipeEditorOpen = false;
+  }
+  $: if (!settings.task || settings.task === 'edit' || planState.status === 'error') {
+    planOpen = false;
+  }
+  $: if (!settings.task || settings.task === 'edit') {
+    outputOpen = false;
+  }
+  $: slowMotion = slowMotionApplies(settings, usingTemporalVideo);
+  // DNG is for camera RAW photos: the open photo's name says what the line reads.
+  $: photoName = selectedMedia?.kind === 'image' ? selectedMedia.name : undefined;
+  $: rawQueued = snapshot.media.some((media) => media.kind === 'image' && isRawName(media.name));
+  // 10-bit SDR: De-flicker, Colour and added frames are off, and the Output line says so.
+  $: sourceHdr = Boolean(selectedMedia?.hdr_format);
+  $: bitContext = { features: engineFeatures, usingTemporalVideo, preservingHdr, sourceHdr };
+  // SDR to HDR chosen for an SDR video: the Output line names the HDR format.
+  $: hdrOutput = sdrToHdrOffered(settings, {
+    features: engineFeatures,
+    usingTemporalVideo,
+    sourceHdr,
+    hasVideo: selectedMedia?.kind === 'video',
+  })
+    ? colourOutputValue(settings)
+    : 'sdr';
+  $: highDepth = highDepthLock(settings, bitContext);
+  $: highDepthReason = highDepthLockReason(settings);
+  $: tenBit = (() => {
+    const state = bitDepthState(settings, bitContext);
+    return state.shown && state.value === 10;
+  })();
+  $: outputLineText = outputSummary(settings, {
+    preservingHdr,
+    audioDisabled,
+    slowMotion,
+    photoName,
+    highDepth: tenBit,
+    sdrToHdr: hdrOutput === 'sdr' ? null : hdrOutput,
+  });
+  $: outputLineTitle = outputTitle(settings, {
+    preservingHdr,
+    audioDisabled,
+    slowMotion,
+    photoName,
+    highDepth: tenBit,
+    sdrToHdr: hdrOutput === 'sdr' ? null : hdrOutput,
+  });
+  $: engineFeatures = snapshot.engine?.features ?? [];
+  $: cutoutModel = backgroundModel(snapshot.catalog.models);
+  $: cutoutRemoved = backgroundRemoved(settings);
+  $: cutoutShown = backgroundRowShown({
+    task: settings.task,
+    features: engineFeatures,
+    model: cutoutModel,
+    removed: cutoutRemoved,
+  });
+  $: cutoutSupported = engineFeatures.includes('image_background_removal');
+  $: cutoutDownload =
+    cutoutModel && !cutoutModel.installed ? formatBytes(cutoutModel.size_bytes) : '';
+  function setBackground(remove: boolean) {
+    updateSettings({
+      step_stages: withStepStage(
+        settings.step_stages,
+        BACKGROUND_STEP,
+        remove && cutoutModel ? { step: BACKGROUND_STEP, model_id: cutoutModel.model_id } : null,
+      ),
+    });
+  }
+  // Text redraws lettering only when the photo is enlarged: a target that only resizes is not.
+  $: enlarges =
+    !restoring &&
+    (settings.target_size
+      ? !targetOnlyResizes(
+          settings.target_size,
+          selectedMedia && selectedMedia.width > 0 && selectedMedia.height > 0
+            ? [[selectedMedia.width, selectedMedia.height]]
+            : [],
+        )
+      : settings.output_scale > 1);
+  // A factor or a print size that makes the open photo larger than the output format stores.
+  $: formatWarning = resultFormatWarning(
+    settings,
+    savedPhotoFormat(settings),
+    selectedMedia?.kind === 'image' && selectedMedia.width > 0 && selectedMedia.height > 0
+      ? [selectedMedia.width, selectedMedia.height]
+      : undefined,
+  );
+  // Custom: an exact size for a photo, in Upscale only (not Same size, a video or Edit).
+  let customOpen = false;
+  let videoTargetOpen = false;
+  $: customOffered = settings.task === 'upscale' && !restoring;
+  $: customOn = customOffered && Boolean(settings.target_size);
+  $: if (!customOffered || settingsLocked) customOpen = false;
+  $: if (!usingTemporalVideo || settingsLocked) videoTargetOpen = false;
+  // The first press writes the long edge the Result head shows now, within the output format.
+  $: if (customOpen && !settings.target_size) {
+    updateSettings({
+      target_size: firstTarget(
+        selectedMedia && selectedMedia.width > 0 && selectedMedia.height > 0
+          ? Math.max(selectedMedia.width, selectedMedia.height) * settings.output_scale
+          : 0,
+        settings.output_format,
+      ),
+    });
+  }
+  $: fieldOrder = selectedMedia?.field_order;
+  $: scanSelected = scanChoice(settings);
+  $: scanShown = scanRowShown({
+    task: settings.task,
+    usingTemporalVideo,
+    features: engineFeatures,
+    fieldOrder,
+    choice: scanSelected,
+  });
+  $: scanChoices = scanOptions(fieldOrder, selectedMedia?.fps ?? 0, scanSelected, engineFeatures);
+  $: scanFilmListed = scanChoices.some(
+    (option) => option.value === 'film:auto' || option.value === 'detect:auto',
+  );
+  $: scanSupported = engineFeatures.includes('video_deinterlace');
+  $: scanTitle = !scanSupported
+    ? 'This engine cannot deinterlace. Update LocalSR.'
+    : scanSelected.endsWith(':auto') &&
+        scanSelected !== 'frame:auto' &&
+        fieldOrder === 'progressive'
+      ? 'This file says it is not interlaced, so it is left as it is. To deinterlace it anyway, set the field order by hand.'
+      : undefined;
+  function setScan(choice: ScanChoice) {
+    updateSettings({
+      step_stages: withStepStage(settings.step_stages, SCAN_STEP, scanStage(choice)),
+    });
+  }
+  $: expertChanges = editExpertChanges(
+    editExpert(settings, editModel, editingDevice, snapshot.engine?.features ?? []),
+  );
+  $: facts = mediaFacts(selectedMedia);
+
+  $: taskTip =
+    selectedMedia?.kind === 'video' || settings.task === 'video'
+      ? 'Upscale & restore enlarges videos, cleans them up, or both. Edit is for photos.'
+      : 'Upscale & restore enlarges photos and artwork, cleans them up, or both. Edit changes a photo from a written prompt.';
+
+  let planDimmed = false;
+  let planDimTimer: ReturnType<typeof setTimeout> | undefined;
+  $: {
+    clearTimeout(planDimTimer);
+    planDimTimer = undefined;
+    if (planState.status === 'loading' && !planState.first) {
+      planDimTimer = setTimeout(() => {
+        planDimmed = true;
+      }, 400);
+    } else {
+      planDimmed = false;
+    }
+  }
+  onDestroy(() => clearTimeout(planDimTimer));
+
+  function stageName(stage: PlanStage): string {
+    if (stage.model) return displayName(stage.model);
+    if (stage.videoModel) return videoModelShortName(stage.videoModel);
+    if (stage.photoModel) return videoModelShortName(stage.photoModel);
+    if (stage.interpolationModel) return stage.interpolationModel.name.split(' — ')[0];
+    if (stage.audioModel) return stage.audioModel.name.split(' — ')[0];
+    if (stage.kind === 'dereflect') return DEREFLECT_FAMILY.label;
+    if (stage.editModel) return editFamilyLabel(stage.editModel.family);
+    if (stage.missing) return 'No model for this fix';
+    if (stage.custom !== undefined) {
+      return (
+        customModels(settings).find((model) => model.path === settings.custom_model_path)?.name ??
+        'Checkpoint'
+      );
+    }
+    return '';
+  }
+
+  function needsYouStep(stage: PlanStage): string {
+    const isVideo = selectedMedia?.kind === 'video' || settings.task === 'video';
+    if (stage.role === 'fix' || (stage.role === 'primary' && stage.fix)) {
+      if (stage.fix === 'blur') return 'Blur';
+      if (stage.fix === 'jpeg') return isVideo ? 'Compression' : 'JPEG';
+      if (stage.fix === 'noise') return 'Noise';
+      if (stage.fix === 'colour') return 'Colour';
+      return stage.label;
+    }
+    if (stage.kind === 'upscale' || stage.kind === 'video') return 'Upscale';
+    if (stage.kind === 'restore') return 'Fix';
+    if (stage.kind === 'edit') return 'Edit';
+    if (stage.kind === 'interpolate') return 'Frames';
+    if (stage.kind === 'audio_denoise') return 'Clean audio';
+    return stage.label;
+  }
+
+  function stageNeedsUser(stage: PlanStage): boolean {
+    if (stage.custom !== undefined) return true;
+    const targets = stageTargets(stage);
+    const target = stagePrimaryTarget(stage);
+    if (
+      settings.task === 'edit' &&
+      stage.kind === 'edit' &&
+      target &&
+      editModel?.terms_acceptance_required &&
+      (!termsAccepted[target.model_id] || stage.installed)
+    ) {
+      return true;
+    }
+    if (targets.some((entry) => downloadMap.has(entry.model_id))) return false;
+    if (stage.model && licenseReviewModel?.model_id === stage.model.model_id && !stage.installed) {
+      return true;
+    }
+    if (stage.editModel?.model_id === '__custom__' && !stage.installed) return true;
+    if (
+      target &&
+      !stage.installed &&
+      (Boolean((stage.model ?? stage.editModel)?.terms_acceptance_required) || !stage.canDownload)
+    ) {
+      return true;
+    }
+    return Boolean(
+      settings.task === 'edit' &&
+      stage.kind === 'edit' &&
+      stage.installed &&
+      editModel?.terms_acceptance_required,
+    );
+  }
+
+  $: needsYouStages =
+    (void downloadMap,
+    void licenseReviewModel,
+    void editModel,
+    void settings,
+    void termsAccepted,
+    plan.filter((stage) => stageNeedsUser(stage)));
+
+  const qualityTipPhoto =
+    "Quick and Best are starting points. They choose the upscaler, and the model of each ticked fix that has more than one; a fix with a single model uses it either way. Quick takes faster models, Best slower and more careful ones. You can change one step's model in its row: that holds for this job until you press Quick or Best again, and the row is marked. For a video, Quick and Best go back to a frame-by-frame model.";
+  $: lightningMissing = editSpeed === 'lightning' && editAddon && !editAddon.installed;
+  $: addonDownload = lightningMissing && editAddon ? formatBytes(editAddon.total_size_bytes) : '';
+  $: bestSteps = settings.edit_steps || editModel?.default_steps || 40;
+  $: editLightningTipText = [
+    `Lightning runs the edit in ${editAddon?.default_steps ?? 4} steps with a small add-on instead of ${editModel?.default_steps ?? 40}, which is several times faster.`,
+    editingDevice?.id === 'mps'
+      ? 'On a 16 GB M1 Pro Mac at 512 px, an edit takes about 2.3 minutes with Lightning and 20.6 without it.'
+      : editingDevice && !editingDevice.is_integrated
+        ? 'On a 16 GB graphics card, an edit takes about 24 seconds with Lightning and 161 without it.'
+        : '',
+    'Colour and style changes match well, and removing an object or replacing a background follows the prompt better with Lightning off.',
+    addonDownload ? `The first Lightning edit downloads ${addonDownload}.` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  $: costTime = startSeconds === null ? null : formatEta(startSeconds);
+  // An Edit is saved with its instruction and model; Enhance needs only a task.
+  $: editInstructionReady = editPrompt.trim().length > 0 && editPrompt.length <= 4000;
+  $: canSave =
+    Boolean(settings.task) &&
+    (settings.task !== 'edit' || (editInstructionReady && Boolean(editModel)));
+  $: saveHint =
+    settings.task === 'edit' && !editInstructionReady ? 'Write what to change first.' : '';
+  $: planSteps =
+    sizeResult === 'Invalid size'
+      ? planLine(plan, settings, selectedMedia).map((label, index) =>
+          plan[index]?.role === 'primary' && plan[index]?.kind === 'upscale'
+            ? 'Invalid size'
+            : label,
+        )
+      : planLine(plan, settings, selectedMedia);
+  $: unpaintedNote =
+    settings.task !== 'edit'
+      ? unpaintedStepsNote(
+          settings,
+          usingTemporalVideo,
+          selectedMedia?.kind === 'image' ? paintedSteps(selectedMedia) : [],
+        )
+      : '';
+  $: multiFrameNote = multiFramePhotoNote(selectedMedia);
+  $: activeJobMediaId = snapshot.runtime.active_job_id
+    ? (snapshot.jobs.find((job) => job.id === snapshot.runtime.active_job_id)?.media_id ?? '')
+    : '';
+  $: jobForSelected =
+    Boolean(snapshot.runtime.active_job_id) &&
+    (!activeJobMediaId || selectedMedia?.id === activeJobMediaId);
+  $: activePlanMarks =
+    settingsLocked && jobForSelected && !(planState.status === 'loading' && planState.first)
+      ? planMarks(snapshot.runtime.job_steps ?? [], planSteps)
+      : [];
+  $: planLineText =
+    planState.status === 'loading' && planState.first
+      ? 'Working out the plan…'
+      : planSteps.length > 0
+        ? planSteps.join(' → ')
+        : 'Nothing to run';
+  $: planLineTitle =
+    planState.status === 'loading' && planState.first
+      ? undefined
+      : activePlanMarks.length > 0
+        ? activePlanMarks
+            .map((mark) => (mark.state === 'done' ? `✓ ${mark.name}` : mark.name))
+            .join(' → ')
+        : planLineText;
+  $: planLineLabel =
+    planState.status === 'loading' && planState.first
+      ? 'Working out the plan…'
+      : activePlanMarks.length > 0
+        ? `Plan: ${activePlanMarks
+            .map((mark) =>
+              mark.state === 'done'
+                ? `${mark.name} done`
+                : mark.state === 'running'
+                  ? `${mark.name} running`
+                  : mark.state === 'skipped'
+                    ? `${mark.name} skipped`
+                    : mark.name,
+            )
+            .join(', ')}`
+        : planSteps.length > 0
+          ? `Plan: ${planSteps.join(', ')}`
+          : 'Plan: Nothing to run';
+
+  $: primaryStage = plan.find((stage) => stage.role === 'primary');
+  // Models chosen by hand for this job (a pick), or the setup the segments do not describe.
+  $: qualityName = activeQuality === 'quick' ? 'Quick' : activeQuality === 'best' ? 'Best' : '';
+  $: upscalerPick = changedPicks.find((entry) => entry.key === 'upscaler');
+  // The list under the Upscaler / Video model row: frame-by-frame upscalers plus photo
+  // bundles (Kandinsky ImageSR) for photos and temporal video models (FlashVSR / SeedVR2) for videos.
+  $: upscalerListed = !restoring && Boolean(settings.task) && settings.task !== 'edit';
+  $: upscalerModels = upscalerListed
+    ? libraryModelsForTask([...snapshot.catalog.models], settings.task, settings.content)
+    : [];
+  $: photoBundleList =
+    upscalerListed && settings.task !== 'video'
+      ? listedPhotoModels(snapshot.catalog, settings.task, engineFeatures)
+      : [];
+  $: videoBundleList =
+    upscalerListed && settings.task === 'video'
+      ? videoModelsForJob(snapshot.catalog, 'video', videoTask)
+      : [];
+  $: availablePhotoBundles = photoBundleList.filter(
+    (bundle) =>
+      !photoModelUnavailable(bundle, snapshot.engine, snapshot.capabilities, settings.device_id),
+  );
+  $: presetDevice = (settings.hardware_aware_presets ?? true) ? activeDevice : undefined;
+  $: presetKind = (
+    activeQuality === 'quick' || activeQuality === 'best' ? activeQuality : 'best'
+  ) as 'quick' | 'best';
+  $: preferredPhotoBundle = choosePhotoBundleForPreset(
+    availablePhotoBundles,
+    presetKind,
+    presetDevice,
+  );
+  $: creativeUnavailableReason =
+    photoBundleList.length > 0 && !preferredPhotoBundle
+      ? (photoModelUnavailable(
+          photoBundleList[0],
+          snapshot.engine,
+          snapshot.capabilities,
+          settings.device_id,
+        )?.reason ?? 'Not available on this device.')
+      : '';
+  $: availableVideoBundles = videoBundleList.filter((model) => !videoAvailable[model.model_id]);
+  $: preferredVideoBundle = chooseVideoBundleForPreset(
+    availableVideoBundles,
+    presetKind,
+    presetDevice,
+  );
+  $: videoAiUnavailableReason =
+    videoBundleList.length > 0 && !preferredVideoBundle
+      ? (videoAvailable[videoBundleList[0].model_id]?.reason ?? 'Not available on this device.')
+      : '';
+  $: methodOffered =
+    settings.task === 'video' ? videoBundleList.length > 0 : photoBundleList.length > 0;
+  $: methodIsGenerative =
+    settings.task === 'video' ? usingTemporalVideo : Boolean(chosenPhotoModel);
+  $: nativeUpscaleScale =
+    !usingTemporalVideo && !chosenPhotoModel && sizeMaxScale > 1 ? sizeMaxScale : 0;
+  $: hardwareDevice = settings.task === 'edit' ? editingDevice : activeDevice;
+  $: hardwareInfo = planHardwareDetails(plan, settings, snapshot.capabilities, hardwareDevice);
+  $: hardwareTag = hardwareInfo.tag;
+  $: hardwareTagTitle = hardwareInfo.title;
+  $: hasCustomModels = activeQuality === 'custom' || changedPicks.length > 0;
+  $: presetSummaryLeft =
+    activeQuality === 'custom'
+      ? 'Custom model'
+      : changedPicks.length > 0
+        ? `${changedPicks.length} custom`
+        : '';
+  $: contentSelectValue = ['illustration', 'film', 'old_video'].includes(settings.content)
+    ? settings.content
+    : 'photo';
+  const presetTip =
+    'Quick picks faster models and Best picks slower models with finer detail for upscaling and every ticked fix on this hardware, and you can change any model in its row.';
+  const VIDEO_TARGET_RESOLUTIONS = [256, 512, 720, 1080, 1440, 2160] as const;
+  $: activeUpscaleModelValue = usingTemporalVideo
+    ? (selectedVideoModel?.model_id ?? '')
+    : chosenPhotoModel
+      ? chosenPhotoModel.model_id
+      : (primaryStage?.model?.model_id ??
+        (settings.selected_model_id === '__custom__' ? '__custom__' : ''));
+  $: activeUpscalePrimaryOptions = upscalerOptions.filter(
+    (option) => !isLegacyModel(option.modelId),
+  );
+  $: activeUpscaleLegacyOptions = upscalerOptions.filter((option) => isLegacyModel(option.modelId));
+  function handleUpscaleModelSelect(event: Event): void {
+    const select = event.currentTarget as HTMLSelectElement;
+    const value = select.value;
+    if (value === '__library__') {
+      select.value = activeUpscaleModelValue;
+      openLibrary('primary');
+      return;
+    }
+    if (usingTemporalVideo) {
+      const bundle = videoBundleList.find((item) => item.model_id === value);
+      if (bundle) pickVideoModel?.(bundle);
+      return;
+    }
+    if (chosenPhotoModel) {
+      const bundle = photoBundleList.find((item) => item.model_id === value);
+      if (bundle) pickPhotoModel?.(bundle);
+      return;
+    }
+    const model = upscalerModels.find((item) => item.model_id === value);
+    if (model) pickUpscaler(model);
+  }
+  $: presetUpscalers = (['quick', 'best'] as const).map((quality) =>
+    upscalerListed && settings.task
+      ? choosePresetModel(
+          snapshot,
+          settings.task,
+          quality,
+          settings.content,
+          settings.preset_pins,
+          'upscale',
+          presetDevice,
+        )?.model_id
+      : undefined,
+  );
+  $: upscalerOptions = upscalerListed
+    ? pickerOptions({
+        models: upscalerModels,
+        quickId: presetUpscalers[0],
+        bestId: presetUpscalers[1],
+        chosenId: usingTemporalVideo
+          ? ''
+          : (primaryStage?.model?.model_id ??
+            (settings.selected_model_id === '__custom__'
+              ? '__custom__'
+              : photoBundleList.length > 0
+                ? ''
+                : (chosenPhotoModel?.model_id ?? ''))),
+        own:
+          settings.selected_model_id === '__custom__'
+            ? { id: '__custom__', name: primaryName, line: 'Your own file' }
+            : chosenPhotoModel && photoBundleList.length === 0
+              ? { id: chosenPhotoModel.model_id, name: primaryName, line: 'Labs' }
+              : undefined,
+        device: activeDevice,
+        scale: settings.task === 'upscale' && settings.target_size ? 0 : settings.output_scale,
+        limit: upscalerModels.length + 1,
+      })
+    : [];
+  $: upscalerTitle = upscalerPick
+    ? `Chosen by you.${upscalerPick.preset ? ` ${qualityName} uses ${displayName(upscalerPick.preset)}.` : ''}`
+    : activeQuality === 'custom'
+      ? chosenTitle
+      : undefined;
+  $: changedTitle = changedPicks
+    .map(
+      (entry) =>
+        `${entry.key === 'upscaler' ? 'Upscaler' : FIX_ROW_LABELS[entry.key]}: ${displayName(entry.model)}${
+          entry.preset ? ` in place of ${displayName(entry.preset)}` : ''
+        }`,
+    )
+    .join('\n');
+  $: chosenTitle = usingTemporalVideo
+    ? 'Chosen by you. Fix, Same size, De-flicker and Frame rate need a frame-by-frame model: pick Quick or Best to go back.'
+    : 'Chosen by you. Pick Quick or Best to go back.';
+  $: primaryName = primaryStage
+    ? stageName(primaryStage)
+    : usingTemporalVideo && selectedVideoModel
+      ? videoModelShortName(selectedVideoModel)
+      : selectedModel
+        ? displayName(selectedModel)
+        : '';
+  $: upscaleStageDownload = primaryStage
+    ? stageTargets(primaryStage)
+        .map((entry) => downloadMap.get(entry.model_id))
+        .find(Boolean)
+    : usingTemporalVideo && selectedVideoModel
+      ? downloadMap.get(selectedVideoModel.model_id)
+      : selectedModel
+        ? downloadMap.get(selectedModel.model_id)
+        : undefined;
+  $: upscaleModelNote = (() => {
+    if (usingTemporalVideo && selectedVideoModel) {
+      return [
+        'Several frames at once',
+        'Labs',
+        selectedVideoModel.installed
+          ? 'Installed'
+          : upscaleStageDownload
+            ? ''
+            : `${formatBytes(selectedVideoModel.total_size_bytes)} download`,
+        temporalUnavailableReason,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+    }
+    if (chosenPhotoModel) {
+      return [
+        'Invents fine texture',
+        'Labs',
+        chosenPhotoModel.installed
+          ? 'Installed'
+          : upscaleStageDownload
+            ? ''
+            : `${formatBytes(chosenPhotoModel.total_size_bytes)} download`,
+        photoModelReason,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+    }
+    if (primaryStage?.model) {
+      const fit = shownFit(primaryStage.model, activeDevice, snapshot.capabilities.devices);
+      return [
+        upscalerPick ? 'Chosen by you' : '',
+        primaryStage.model.support_tier === 'labs' ? 'Labs' : '',
+        primaryStage.model.commercial_use_allowed === false ? 'Non-commercial' : '',
+        fit === 'heavy' || fit === 'too_heavy' ? FIT_LABELS[fit] : '',
+        primaryStage.model.installed
+          ? 'Installed'
+          : upscaleStageDownload
+            ? ''
+            : `${formatBytes(primaryStage.model.size_bytes)} download`,
+        mayBeUnstable(primaryStage.model)
+          ? 'Can add artifacts to sharp pictures and line art.'
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+    }
+    return '';
+  })();
+  function openUpscaleLibrary(): void {
+    const selectId = usingTemporalVideo
+      ? selectedVideoModel?.model_id
+      : chosenPhotoModel
+        ? chosenPhotoModel.model_id
+        : primaryStage?.model?.model_id;
+    openLibrary('primary', undefined, selectId);
+  }
+  // Kandinsky ImageSR: its one control, and what the popover says of where it runs.
+  $: creativityShown =
+    Boolean(primaryStage?.photoModel) &&
+    Boolean(primaryStage?.photoModel?.parameters?.includes(CREATIVITY_PARAM));
+  $: creativityFacts = primaryStage?.photoModel
+    ? [
+        'Labs',
+        primaryStage.photoModel.installed
+          ? ''
+          : `${formatBytes(primaryStage.photoModel.total_size_bytes)} download`,
+        photoModelNeeds(primaryStage.photoModel, settings.device_id),
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : '';
+  $: fps = selectedMedia?.fps ?? 0;
+  $: baseFps = scanRate(scanSelected, fieldOrder, fps);
+  $: outputFps =
+    settings.task === 'video' && !usingTemporalVideo
+      ? !slowMotion && settings.video_interpolation && settings.video_interpolation !== 'off'
+        ? resultFps(settings.video_interpolation, baseFps)
+        : baseFps
+      : null;
+  // Slow motion keeps the rate after Scan and stretches the length, so the head names the length.
+  $: slowSupported = engineFeatures.includes('video_slow_motion');
+  $: slowLength =
+    slowMotion && (selectedMedia?.duration_seconds ?? 0) > 0
+      ? formatDuration(
+          (selectedMedia?.duration_seconds ?? 0) * (settings.video_interpolation === 'x4' ? 4 : 2),
+        )
+      : '';
+  function slowLabel(factor: 2 | 4): string {
+    const seconds = selectedMedia?.duration_seconds ?? 0;
+    return `${factor}× slower${seconds > 0 ? ` · ${formatDuration(seconds * factor)}` : ''}`;
+  }
+  function frameLabel(target: Exclude<InterpolationTarget, 'off'>, baseRate: number): string {
+    if (target === 'fps60') return '60 fps';
+    if (target === 'fps120') return '120 fps';
+    const rate = resultFps(target, baseRate);
+    return `${target === 'x2' ? '2×' : '4×'}${rate === null ? '' : ` · ${Number(rate.toFixed(3))} fps`}`;
+  }
+  function qualityBlurb(quality: 'quick' | 'best'): string {
+    return quality === 'quick' ? 'Faster models' : 'Slower, more careful models';
+  }
+  $: diagnosisSupported = Boolean(snapshot.engine?.features.includes('diagnosis'));
+  $: autoRecipeDisabled =
+    settingsLocked || !selectedMedia || (!diagnosisSupported && !settings.suggestions);
+  $: autoRecipeTitle = settingsLocked
+    ? lockedTitle
+    : !selectedMedia
+      ? 'Open a photo or video first.'
+      : !diagnosisSupported && !settings.suggestions
+        ? 'This engine cannot inspect media yet.'
+        : selectedMedia.kind === 'video'
+          ? 'Inspect this video and suggest fixes'
+          : 'Inspect this photo and suggest fixes';
+
+  async function onAutoRecipeClick(): Promise<void> {
+    if (autoRecipeDisabled || !selectedMedia) return;
+    if (!settings.suggestions && enableSuggestions) {
+      await enableSuggestions();
+    }
+    suggestionRows?.triggerAutoRecipe(selectedMedia.id);
+  }
+
+  function onSaveCustomRecipe(): void {
+    recipesOpen = true;
+    void openRecipeEditor();
+  }
+
+  $: upscaleDimsText = (() => {
+    const out = sizeResult
+      ? `${usingTemporalVideo ? outputDimensions.split(' · ')[0] : sizeResult}${
+          outputFps !== null && outputFps !== fps ? ` · ${Number(outputFps.toFixed(3))} fps` : ''
+        }${slowLength ? ` · ${slowLength}` : ''}`
+      : '';
+    if (selectedMedia && selectedMedia.width > 0 && selectedMedia.height > 0 && out && !restoring) {
+      return `${selectedMedia.width}×${selectedMedia.height} → ${out}`;
+    }
+    return out || facts;
+  })();
+
+  const MOTION_FIX_IDS = ['stabilise', 'deflicker'] as const;
+  const AUDIO_FIX_IDS = ['audio_denoise'] as const;
+  const VIDEO_CLEANUP_EXCLUDE = ['stabilise', 'deflicker', 'audio_denoise'] as const;
+
+  function scrollCues(node: HTMLElement): { destroy(): void } {
+    const keepInline = (): void => {
+      if (node.scrollLeft !== 0) node.scrollLeft = 0;
+    };
+    if (typeof CSS !== 'undefined' && CSS.supports?.('container-type', 'scroll-state')) {
+      node.addEventListener('scroll', keepInline, { passive: true });
+      return {
+        destroy() {
+          node.removeEventListener('scroll', keepInline);
+        },
+      };
+    }
+    const update = (): void => {
+      keepInline();
+      node.classList.toggle('more-start', node.scrollTop > 1);
+      node.classList.toggle('more-end', node.scrollTop + node.clientHeight < node.scrollHeight - 1);
+    };
+    node.addEventListener('scroll', update, { passive: true });
+    const ro = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(update);
+    ro?.observe(node);
+    if (node.firstElementChild) ro?.observe(node.firstElementChild);
+    update();
+    return {
+      destroy() {
+        node.removeEventListener('scroll', update);
+        ro?.disconnect();
+      },
+    };
+  }
+</script>
+
+<aside class="enhance-pane pane" class:compact-hidden={page !== 'enhance'}>
+  <div class="pane-heading" data-tauri-drag-region>
+    <h1 data-tauri-drag-region>Enhance</h1>
+    <div class="pane-heading-end" data-tauri-drag-region>
+      {#if movingModels}
+        <span data-tauri-drag-region>Moving models</span>
+      {:else if settingsLocked}
+        <span data-tauri-drag-region title={lockedTitle}>Locked while running</span>
+      {:else if facts}
+        <span data-tauri-drag-region class="pane-heading-facts" title={facts}>{facts}</span>
+      {/if}
+      {#if !compactLayout}
+        <button
+          type="button"
+          class="button icon-only top-settings-btn"
+          aria-label="Settings"
+          aria-keyshortcuts={detectPlatform() === 'macos' ? 'Meta+,' : 'Control+,'}
+          title={detectPlatform() === 'macos' ? 'Settings (⌘,)' : 'Settings (Ctrl+,)'}
+          on:click={() => openSettings('general')}
+        >
+          <svg
+            aria-hidden="true"
+            xmlns="http://www.w3.org/2000/svg"
+            width="15"
+            height="15"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            ><circle cx="12" cy="12" r="3" /><path
+              d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"
+            /></svg
+          >
+        </button>
+      {/if}
+    </div>
+  </div>
+  <!-- Locked: the header says so once, and the dimmed controls show the rest. Screen readers
+       hear the explanation when the lock starts, and it describes the settings region. -->
+  {#if settingsLocked}<span id="settings-lock-reason" class="visually-hidden" role="status"
+      >{lockReason}</span
+    >{/if}
+  <div
+    bind:this={inspectorScroll}
+    use:scrollCues
+    class="inspector-scroll"
+    role="region"
+    aria-label="Enhancement settings"
+    aria-describedby={settingsLocked ? 'settings-lock-reason' : undefined}
+  >
+    <fieldset
+      class="processing-settings"
+      disabled={settingsLocked}
+      aria-label="Processing settings"
+    >
+      <section class="control-section top-section">
+        <div class="panel-row">
+          <div class="panel-key">
+            <span class="panel-label">Task</span><HelpTip label="Task" text={taskTip} />
+          </div>
+          <div class="seg-inline task-switch" role="group" aria-label="Task">
+            <button
+              aria-pressed={Boolean(settings.task) && settings.task !== 'edit'}
+              class:active={Boolean(settings.task) && settings.task !== 'edit'}
+              on:click={() => {
+                // A video has this one task; pressing it again must not reset the setup.
+                if (settings.task !== 'video')
+                  setTask(
+                    settings.output_scale === 1 &&
+                      !photoModelRunsAt1x(photoModel(snapshot, settings.selected_model_id))
+                      ? 'denoise'
+                      : 'upscale',
+                  );
+              }}>Upscale & restore</button
+            >
+            <button
+              aria-pressed={settings.task === 'edit'}
+              disabled={selectedMedia?.kind === 'video'}
+              class:active={settings.task === 'edit'}
+              on:click={() => setTask('edit')}>Edit</button
+            >
+          </div>
+        </div>
+        {#if settings.task}
+          <div class="recipe-bar" class:single={settings.task === 'edit'}>
+            <Popover
+              bind:open={recipesOpen}
+              align="left"
+              label="Recipes"
+              width={260}
+              triggerClass="button compact recipe-bar-btn recipes-trigger"
+              disabled={settingsLocked}
+              let:close
+            >
+              <svelte:fragment slot="trigger">
+                <span>Recipes</span><svg
+                  class="pop-chevron"
+                  aria-hidden="true"
+                  xmlns="http://www.w3.org/2000/svg"
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.25"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                >
+              </svelte:fragment>
+              <RecipesMenu
+                recipes={snapshot.recipes}
+                catalog={snapshot.catalog}
+                pins={settings.recipe_pins ?? []}
+                recent={settings.recipe_recent ?? []}
+                {activeRecipeIds}
+                selectedMediaKind={selectedMedia?.kind}
+                {canSave}
+                {saveHint}
+                bind:recipeName
+                bind:recipeEditorOpen
+                {openRecipeEditor}
+                {openRecipesLibrary}
+                {applyRecipe}
+                {workflows}
+                {applyWorkflow}
+                workflowLine={(workflow) =>
+                  workflowPlan(workflow, snapshot, settings)
+                    .map((entry) => entry.step)
+                    .join(' → ')}
+                workflowActive={(workflow) => workflowMatches(workflow, snapshot, settings)}
+                {addRecipe}
+                {updatableRecipe}
+                {updateRecipe}
+                onClose={() => close(false)}
+              />
+            </Popover>
+            {#if settings.task !== 'edit'}
+              <button
+                type="button"
+                class="button compact auto-recipe-btn"
+                disabled={autoRecipeDisabled}
+                title={autoRecipeTitle}
+                on:click={() => void onAutoRecipeClick()}
+              >
+                <svg
+                  aria-hidden="true"
+                  xmlns="http://www.w3.org/2000/svg"
+                  width="13"
+                  height="13"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  ><path d="M4 8h16M4 16h16" /><circle
+                    cx="9"
+                    cy="8"
+                    r="2.4"
+                    fill="var(--panel)"
+                  /><circle cx="15" cy="16" r="2.4" fill="var(--panel)" /></svg
+                >
+                <span>Suggest</span>
+              </button>
+            {/if}
+          </div>
+          {#if !recipesOpen}
+            <div class="recipe-save-line">
+              <button
+                type="button"
+                class="link-button recipe-save-inline"
+                disabled={!canSave || settingsLocked || snapshot.recipes.length >= 100}
+                title={snapshot.recipes.length >= 100
+                  ? '100 recipes is the limit. Delete one in Browse recipes… first.'
+                  : settingsLocked
+                    ? lockedTitle
+                    : (!canSave && saveHint) || undefined}
+                on:click|stopPropagation={onSaveCustomRecipe}>Save current as recipe…</button
+              >
+            </div>
+          {/if}
+        {/if}
+        {#if settings.task && settings.task !== 'edit'}
+          <div class="preset-block">
+            <div class="panel-row">
+              <div class="panel-key">
+                <span class="panel-label" id="preset-label">Preset</span><HelpTip
+                  label="Preset"
+                  text={presetTip}
+                />
+              </div>
+              <div class="seg-inline preset-switch" role="group" aria-labelledby="preset-label">
+                {#each ['quick', 'best'] as quality}<button
+                    type="button"
+                    class:active={activeQuality === quality}
+                    aria-pressed={activeQuality === quality}
+                    disabled={!settings.task}
+                    title={`${qualityBlurb(quality as 'quick' | 'best')}${(quality === 'quick' ? quickDownload : bestDownload) ? ` · ${quality === 'quick' ? quickDownload : bestDownload}` : ''}`}
+                    on:click={() => applyPreset(quality as 'quick' | 'best')}
+                    >{quality === 'quick' ? 'Quick' : 'Best'}</button
+                  >{/each}
+              </div>
+            </div>
+            <div class="preset-meta">
+              <span
+                class="preset-meta-copy"
+                title={activeQuality === 'custom'
+                  ? chosenTitle
+                  : changedPicks.length > 0
+                    ? changedTitle
+                    : undefined}
+              >
+                {#if presetSummaryLeft}<span>{presetSummaryLeft}</span
+                  >{/if}{#if hasCustomModels}<button
+                    type="button"
+                    class="link-button preset-reset-btn"
+                    aria-label="Reset custom models to preset"
+                    title={activeQuality === 'custom'
+                      ? 'Switch back to automatic preset models'
+                      : `Back to ${qualityName}'s models`}
+                    on:click={() =>
+                      activeQuality === 'custom' ? applyPreset('best') : resetPicks()}>Reset</button
+                  >{/if}
+              </span>
+              {#if hardwareTag}<span class="preset-meta-hw" title={hardwareTagTitle}
+                  >{hardwareTag}</span
+                >{/if}
+            </div>
+          </div>
+          <SuggestionRows
+            bind:this={suggestionRows}
+            card={true}
+            onSaveRecipe={onSaveCustomRecipe}
+            onMakePhotoPreset={async () => {
+              const code = snapshot.runtime.autopilot?.reason?.code;
+              const wasGenerative = methodIsGenerative;
+              if (wasGenerative) {
+                setUpscaleMethod?.('faithful');
+              }
+              if (code === 'not_photo' || settings.content !== 'photo') {
+                setContent('photo');
+              }
+              if (code === 'size' || settings.output_scale === 3 || settings.target_size) {
+                setSize(4);
+              }
+              if (
+                !wasGenerative &&
+                (code === 'quality' ||
+                  code === 'main_model' ||
+                  (activeQuality !== 'quick' && activeQuality !== 'best'))
+              ) {
+                if (activeQuality === 'custom') applyPreset('best');
+                else if (changedPicks.length > 0) resetPicks();
+                else applyPreset(presetKind);
+              }
+            }}
+            {snapshot}
+            {settings}
+            {selectedMedia}
+            {qualityName}
+            locked={settingsLocked}
+            {lockedTitle}
+            check={checkPhoto}
+            download={async (modelId) => {
+              const target = snapshot.catalog.models.find((m) => m.model_id === modelId);
+              if (target) await runDownload(target);
+            }}
+            cancelDownload={cancelCheckDownload}
+            downloads={downloadMap}
+            {downloadFailures}
+            use={useSuggestion}
+            undo={undoSuggestion}
+            previewOffered={patchLink === 'photo' &&
+              !(
+                snapshot.runtime.autopilot?.change?.output_scale === 1 &&
+                !snapshot.runtime.autopilot.change.fix &&
+                !snapshot.runtime.autopilot.change.fixes?.length &&
+                !snapshot.runtime.autopilot.change.steps?.length
+              )}
+            previewing={suggestionPreviewing}
+            preview={previewSuggestion}
+            dismiss={dismissSuggestion}
+            useRefused={suggestionUseRefused}
+            {loadSpeeds}
+          />
+        {/if}
+      </section>
+
+      {#if settings.task}
+        {#if settings.task === 'edit'}
+          <section class="control-section" aria-label="Edit prompt">
+            <div class="panel-head eyebrow-row">
+              <span class="panel-head-title">What to change</span>
+              {#if promptExamples.length > 0}
+                <Popover
+                  bind:open={examplesOpen}
+                  label="Prompt examples"
+                  width={296}
+                  triggerClass="button compact edit-prompts-btn"
+                  disabled={settingsLocked}
+                  let:close
+                >
+                  <svelte:fragment slot="trigger">
+                    <span>Examples</span><svg
+                      class="pop-chevron"
+                      aria-hidden="true"
+                      xmlns="http://www.w3.org/2000/svg"
+                      width="12"
+                      height="12"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2.25"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                    >
+                  </svelte:fragment>
+                  <PromptExamples
+                    examples={promptExamples}
+                    textarea={promptField}
+                    value={editPrompt}
+                    onClose={() => close(false)}
+                  />
+                </Popover>
+              {/if}
+            </div>
+            <textarea
+              bind:this={promptField}
+              class="edit-prompt"
+              aria-label="What to change"
+              rows="4"
+              maxlength="4000"
+              placeholder="Replace the background with a sunset beach. Keep the person and their clothing unchanged."
+              bind:value={editPrompt}></textarea>
+            {#if editSpeed !== null}
+              <div class="edit-lightning-row">
+                <div class="edit-lightning-key">
+                  <label class="panel-label" for="edit-lightning">Lightning</label><HelpTip
+                    label="Lightning"
+                    text={editLightningTipText}
+                  />
+                  <span class="edit-lightning-meta"
+                    >{editSpeed === 'lightning'
+                      ? `${editAddon?.default_steps ?? 4} steps${addonDownload ? ` · ${addonDownload} download` : ''}`
+                      : `${bestSteps} steps`}</span
+                  >
+                </div>
+                <input
+                  id="edit-lightning"
+                  class="switch"
+                  type="checkbox"
+                  role="switch"
+                  checked={editSpeed === 'lightning'}
+                  disabled={settingsLocked}
+                  title={editSpeed === 'lightning'
+                    ? `${editAddon?.default_steps ?? 4} steps${addonDownload ? ` · ${addonDownload} download` : ''}`
+                    : `${bestSteps} steps`}
+                  on:change={(event) =>
+                    updateSettings({
+                      edit_speed: event.currentTarget.checked ? 'lightning' : 'full',
+                    })}
+                />
+              </div>
+            {/if}
+          </section>
+        {/if}
+
+        {#if settings.task !== 'edit'}
+          <section class="control-section" aria-label="Upscale">
+            <div class="panel-head">
+              <span class="panel-head-title">Upscale</span>
+              {#if upscaleDimsText}<span
+                  class="panel-head-value field-value"
+                  title={upscaleDimsText}>{upscaleDimsText}</span
+                >{/if}
+            </div>
+            {#if methodOffered}
+              <div class="panel-row">
+                <div class="panel-key">
+                  <span class="panel-label" id="method-label">Method</span><HelpTip
+                    label="Method"
+                    text={settings.task === 'video'
+                      ? 'Per frame runs fast frame-by-frame models with all Motion and Clean up tools, and Video AI runs multi-frame models (FlashVSR v1.1 or SeedVR2 · Labs) that keep detail steadier in motion.'
+                      : 'Faithful keeps original structure with fast classical models, and Redraw · AI runs Kandinsky ImageSR 2.0 (Labs) to invent fine hair, skin, and fabric texture.'}
+                  />
+                </div>
+                <div
+                  class="seg-inline method-switch"
+                  role="radiogroup"
+                  aria-labelledby="method-label"
+                >
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={!methodIsGenerative}
+                    tabindex={!methodIsGenerative ? 0 : -1}
+                    class:active={!methodIsGenerative}
+                    title={settings.task === 'video'
+                      ? 'Frame-by-frame upscaling with all motion and clean-up tools'
+                      : 'Faithful classical upscaling that preserves original structure'}
+                    on:keydown={radioGroupKeydown}
+                    on:click={() =>
+                      setUpscaleMethod ? setUpscaleMethod('faithful') : applyPreset(presetKind)}
+                    >{settings.task === 'video' ? 'Per frame' : 'Faithful'}</button
+                  ><button
+                    type="button"
+                    role="radio"
+                    aria-checked={methodIsGenerative}
+                    tabindex={methodIsGenerative ? 0 : -1}
+                    class:active={methodIsGenerative}
+                    class:active-accent={methodIsGenerative}
+                    disabled={settings.task === 'video'
+                      ? !preferredVideoBundle && !usingTemporalVideo
+                      : !preferredPhotoBundle && !chosenPhotoModel}
+                    title={settings.task === 'video'
+                      ? videoAiUnavailableReason ||
+                        'Multi-frame temporal video AI (FlashVSR v1.1 / SeedVR2 · Labs)'
+                      : creativeUnavailableReason ||
+                        'Kandinsky ImageSR 2.0 (Labs): redraws fine texture and detail'}
+                    on:keydown={radioGroupKeydown}
+                    on:click={() => {
+                      if (setUpscaleMethod) setUpscaleMethod('generative');
+                      else if (settings.task === 'video' && preferredVideoBundle)
+                        pickVideoModel?.(preferredVideoBundle);
+                      else if (preferredPhotoBundle) pickPhotoModel?.(preferredPhotoBundle);
+                    }}>{settings.task === 'video' ? 'Video AI' : 'Redraw · AI'}</button
+                  >
+                </div>
+              </div>
+            {/if}
+            {#if !methodIsGenerative}
+              <div
+                class="panel-row"
+                title={restoring
+                  ? 'Content chooses the upscaler. Nothing is enlarged at Same size.'
+                  : contentAuto && contentAutoReason
+                    ? `Auto-detected: ${contentAutoReason}`
+                    : undefined}
+              >
+                <div class="panel-key">
+                  <label class="panel-label" for="upscale-content">Content</label><HelpTip
+                    label="Content"
+                    text={settings.task === 'video'
+                      ? 'Guessed from the clip. Video is for camera footage, Animation for drawings and cartoons, Film keeps grain on scanned reels, and Old video handles interlaced TV and VHS.'
+                      : 'Guessed from the image. Photo is for camera pictures, Illustration for drawings, anime, and comics, Film keeps grain on scans, and Old video handles VHS and SD captures.'}
+                  />
+                </div>
+                <select
+                  id="upscale-content"
+                  class="upscale-content-select"
+                  value={contentSelectValue}
+                  disabled={restoring}
+                  title={restoring
+                    ? 'Content chooses the upscaler. Nothing is enlarged at Same size.'
+                    : contentAuto && contentAutoReason
+                      ? `Auto-detected: ${contentAutoReason}`
+                      : undefined}
+                  on:change={(event) =>
+                    setContent(event.currentTarget.value as typeof settings.content)}
+                >
+                  <option value="photo"
+                    >{settings.task === 'video' ? 'Video' : 'Photo'}{contentAuto &&
+                    contentSelectValue === 'photo'
+                      ? ' (Auto)'
+                      : ''}</option
+                  >
+                  <option value="illustration"
+                    >{settings.task === 'video' ? 'Animation' : 'Illustration'}{contentAuto &&
+                    contentSelectValue === 'illustration'
+                      ? ' (Auto)'
+                      : ''}</option
+                  >
+                  <option value="film"
+                    >Film{contentAuto && contentSelectValue === 'film' ? ' (Auto)' : ''}</option
+                  >
+                  <option value="old_video"
+                    >Old video{contentAuto && contentSelectValue === 'old_video'
+                      ? ' (Auto)'
+                      : ''}</option
+                  >
+                </select>
+              </div>
+            {/if}
+            <div class="panel-row">
+              <div class="panel-key">
+                <span class="panel-label" id="size-label">Size</span><HelpTip
+                  label="Size"
+                  text={usingTemporalVideo
+                    ? `Smaller output needs less time and memory, so try 256p or 512p first.${flashVideo ? ' Above 4×, FlashVSR runs at 4× and resizes the rest.' : ''}`
+                    : settings.task === 'video'
+                      ? sizeMaxScale === 2
+                        ? 'Same keeps the resolution and runs only your ticked tools. 2× enlarges at its native 2× scale after clean-up.'
+                        : `Same keeps the resolution and runs only your ticked tools. 2× to ${sizeMaxScale}× enlarges after clean-up, where smaller scales resize down from ${sizeMaxScale}×.`
+                      : `${
+                          chosenPhotoModel
+                            ? 'Same redraws the photo with finer detail at its current pixel size. 2× and 4× enlarge it, and 3× runs at 4× then resizes down.'
+                            : sizeMaxScale === 2
+                              ? 'Same keeps the pixel size and runs only your ticked tools. 2× enlarges at its native 2× scale after clean-up.'
+                              : `Same keeps the pixel size and runs only your ticked tools. 2× to ${sizeMaxScale}× enlarges after clean-up, where the model runs at its native ${sizeMaxScale}× scale and resizes smaller choices down.`
+                        }${customOffered ? customTip : ''}`}
+                />
+              </div>
+              {#if usingTemporalVideo}
+                {@const targetOn = (settings.video_target_resolution ?? 0) > 0}
+                {@const activeVideoScale = Math.min(4, Math.max(2, settings.output_scale))}
+                <div
+                  class="seg-inline size-switch video-size-switch"
+                  role="radiogroup"
+                  aria-labelledby="size-label"
+                >
+                  {#each [2, 3, 4] as const as scale (scale)}{@const active =
+                      !targetOn && activeVideoScale === scale}<button
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      class:active
+                      title={selectedMedia && selectedMedia.width > 0 && selectedMedia.height > 0
+                        ? `${scale}× · ${selectedMedia.width * scale} × ${selectedMedia.height * scale}`
+                        : `${scale}×`}
+                      on:keydown={radioGroupKeydown}
+                      on:click={() =>
+                        updateSettings({
+                          output_scale: scale,
+                          video_target_resolution: 0,
+                        })}>{scale}×</button
+                    >{/each}<Popover
+                    label="Target resolution"
+                    width={244}
+                    triggerClass={targetOn ? 'active' : ''}
+                    triggerTitle="Pick a shorter-edge target resolution"
+                    triggerRole="radio"
+                    triggerChecked={targetOn}
+                    triggerKeydown={radioGroupKeydown}
+                    bind:open={videoTargetOpen}
+                    let:close
+                  >
+                    <svelte:fragment slot="trigger"
+                      >{targetOn ? `${settings.video_target_resolution}p` : 'Target'} ▾</svelte:fragment
+                    >
+                    <div class="video-target-pop">
+                      <div class="video-target-head">Shorter edge target</div>
+                      <div class="video-target-grid">
+                        {#each VIDEO_TARGET_RESOLUTIONS as resolution (resolution)}
+                          <button
+                            type="button"
+                            class="video-target-pill"
+                            class:active={settings.video_target_resolution === resolution}
+                            on:click={() => {
+                              updateSettings({ video_target_resolution: resolution });
+                              close(true);
+                            }}>{resolution}p</button
+                          >
+                        {/each}
+                      </div>
+                      <p class="video-target-note">
+                        Keeps aspect ratio, with exact scale set per video.
+                      </p>
+                    </div>
+                  </Popover>
+                </div>
+              {:else}
+                <div class="seg-inline size-switch" role="radiogroup" aria-labelledby="size-label">
+                  {#each [1, 2, 3, 4] as const as scale (scale)}{@const active =
+                      !customOn &&
+                      (restoring ? 1 : settings.output_scale) === scale}{@const isNative =
+                      scale === nativeUpscaleScale}<button
+                      type="button"
+                      role="radio"
+                      aria-label={scale === 1 ? 'Same size' : undefined}
+                      aria-labelledby={scale === 1 ? undefined : `size-main-${scale}`}
+                      aria-describedby={isNative ? `size-native-${scale}` : undefined}
+                      aria-checked={active}
+                      class:active
+                      class:with-sub={isNative}
+                      disabled={scale > sizeMaxScale}
+                      title={scale === 1
+                        ? 'Same size'
+                        : scale > sizeMaxScale
+                          ? `This model enlarges up to ${sizeMaxScale}×.`
+                          : isNative
+                            ? `${scale}× (model's native scale)`
+                            : nativeUpscaleScale > scale
+                              ? `${scale}× (upscaled at ${nativeUpscaleScale}× native, then resized down)`
+                              : undefined}
+                      on:keydown={radioGroupKeydown}
+                      on:click={() => setSize(scale)}
+                      ><span id={`size-main-${scale}`}>{scale === 1 ? 'Same' : `${scale}×`}</span
+                      >{#if isNative}<span id={`size-native-${scale}`} class="size-native-sub"
+                          >native</span
+                        >{/if}</button
+                    >{/each}{#if customOffered}<Popover
+                      label="Size"
+                      width={308}
+                      triggerClass={customOn ? 'active' : ''}
+                      triggerTitle="An exact size in pixels, or a print size"
+                      triggerRole="radio"
+                      triggerChecked={customOn}
+                      triggerKeydown={radioGroupKeydown}
+                      bind:open={customOpen}
+                    >
+                      <svelte:fragment slot="trigger">Custom</svelte:fragment>
+                      {#if settings.target_size}
+                        <TargetSize
+                          setting={settings.target_size}
+                          format={settings.output_format}
+                          photos={sizePhotos}
+                          commit={(next) => updateSettings({ target_size: next })}
+                        />
+                      {/if}
+                    </Popover>{/if}
+                </div>
+              {/if}
+            </div>
+            {#if (!restoring || primaryStage?.custom !== undefined) && primaryName}
+              <div class="plan-row upscale-model-row">
+                <div class="panel-key">
+                  <span class="panel-label">Model</span><HelpTip
+                    label="Model"
+                    text={usingTemporalVideo
+                      ? SEVERAL_FRAMES_TIP
+                      : 'Model that enlarges the picture. Preset picks a starting model for this hardware, and Choose others… opens the Model library with examples, speeds, and licences.'}
+                  />
+                </div>
+                <div class="name upscale-model-name" title={upscalerTitle ?? primaryName}>
+                  {#if upscalerPick}<span class="pick-mark" aria-hidden="true"></span>{/if}<span
+                    class="upscale-model-name-text">{primaryName}</span
+                  >{#if upscalerPick}<span class="visually-hidden">, chosen by you</span>{/if}
+                </div>
+                <div class="plan-end">
+                  <span
+                    class="state"
+                    class:warn={Boolean(!upscaleStageDownload && primaryStage?.needsFile)}
+                    >{upscaleStageDownload
+                      ? upscaleStageDownload.status === 'queued'
+                        ? 'Waiting'
+                        : `${Math.round(upscaleStageDownload.progress)}%`
+                      : primaryStage?.needsFile && !primaryStage?.installed
+                        ? 'Needs your file'
+                        : ''}</span
+                  >
+                  <button
+                    class="link-button"
+                    type="button"
+                    data-upscale-library
+                    disabled={settingsLocked}
+                    on:click={openUpscaleLibrary}>Choose others…</button
+                  >
+                </div>
+                {#if upscaleModelNote || primaryStage?.custom !== undefined}
+                  <p
+                    class="plan-note"
+                    title={(primaryStage?.custom !== undefined
+                      ? settings.custom_model_path
+                      : upscaleModelNote) || undefined}
+                  >
+                    {#if primaryStage?.custom !== undefined}<span class="path-text"
+                        >{#if settings.custom_model_path}<FileName
+                            name={pathFileName(settings.custom_model_path)}
+                            title={settings.custom_model_path}
+                          />{:else}Safetensors is strongly recommended.{/if}</span
+                      >{:else}{upscaleModelNote}{/if}
+                  </p>
+                {/if}
+                {#if patchLink === 'photo' && !usingTemporalVideo && !upscalerPick && primaryStage?.custom === undefined}
+                  <p class="plan-note try-others">
+                    Every photo is different. <button
+                      class="link-button"
+                      type="button"
+                      disabled={settingsLocked}
+                      on:click={openUpscaleLibrary}>Try others on this one</button
+                    >
+                  </p>
+                {/if}
+              </div>
+            {/if}
+            {#if creativityShown && primaryStage?.photoModel}<CreativityRow
+                modelName={videoModelShortName(primaryStage.photoModel)}
+                value={creativityOf(settings.primary_params)}
+                disabled={settingsLocked || Boolean(photoModelReason)}
+                facts={creativityFacts}
+                canSee={patchLink === 'photo' && Boolean(primaryStage.installed)}
+                onChange={(creativity) =>
+                  updateSettings({
+                    primary_params: { ...settings.primary_params, [CREATIVITY_PARAM]: creativity },
+                  })}
+                onSee={() => seeFixOnPhoto('upscale')}
+                {radioGroupKeydown}
+              />{/if}
+            {#if settings.task === 'video' && selectedMedia?.image_sequence}<div
+                class="panel-row source-rate-row"
+              >
+                <div class="panel-key">
+                  <label class="panel-label" for="source-rate">Source rate</label><HelpTip
+                    label="Source rate"
+                    text="Playback rate of the numbered frames, read from sequence.json or 24 fps without one, where you can pick another rate if you know how the sequence was made."
+                  />
+                </div>
+                <select
+                  id="source-rate"
+                  value={selectedMedia.sequence_fps == null
+                    ? ''
+                    : String(selectedMedia.sequence_fps)}
+                  on:change={(event) =>
+                    setSequenceRate(
+                      selectedMedia.id,
+                      event.currentTarget.value === '' ? null : Number(event.currentTarget.value),
+                    )}
+                  >{#each sequenceRateOptions(selectedMedia.fps, selectedMedia.sequence_fps) as option (option.value)}<option
+                      value={option.value === null ? '' : String(option.value)}
+                      >{option.label}</option
+                    >{/each}</select
+                >
+              </div>{/if}
+            {#if usingTemporalVideo}
+              {#if !(flashVideo && temporalUnavailableReason)}<VideoMemory
+                  model={selectedVideoModel}
+                  memoryEngine={videoMemoryEngine}
+                  lowMemory={settings.video_low_memory ?? true}
+                  device={snapshot.capabilities.devices.find(
+                    (device) => device.id === settings.device_id,
+                  )}
+                  memory={selectedMemory}
+                  running={Boolean(
+                    selectedMemory && snapshot.runtime.active_job_id === selectedMemory.job_id,
+                  )}
+                  {outputDimensions}
+                  disabled={Boolean(snapshot.runtime.active_job_id)}
+                  on:change={(event) => updateSettings({ video_low_memory: event.detail })}
+                />{/if}
+              {#if selectedMedia && settings.video_target_resolution && settings.video_target_resolution < Math.min(selectedMedia.width, selectedMedia.height)}<p
+                  class="notice"
+                >
+                  This setting reduces {selectedMedia.width} × {selectedMedia.height} to {outputDimensions}.
+                  Fine detail will be lost. Choose a larger output for a quality comparison.
+                </p>{/if}
+            {/if}
+          </section>
+
+          {#if !usingTemporalVideo}
+            {#if settings.task === 'video'}
+              <section class="control-section" aria-label="Motion and timing">
+                <div class="panel-head">
+                  <span class="panel-head-title">Motion &amp; timing</span>
+                </div>
+                {#if scanShown}<div class="panel-row">
+                    <div class="panel-key">
+                      <label class="panel-label" for="scan">Scan</label><HelpTip
+                        label="Scan"
+                        text={`Removes combing stripes from interlaced camcorder, TV, and DVD video, where Automatic deinterlaces flagged files and Double rate turns both fields into full frames at twice the frame count. Set field order by hand if stripes stay.${scanFilmListed ? ' Film restores 23.976 fps cinema frames.' : ''}`}
+                      />
+                    </div>
+                    <select
+                      id="scan"
+                      title={scanTitle}
+                      value={scanSelected}
+                      on:change={(event) => setScan(event.currentTarget.value as ScanChoice)}
+                      >{#each scanChoices.filter((option) => option.group === '') as option}<option
+                          value={option.value}
+                          disabled={!scanSupported && option.value !== 'auto'}
+                          >{option.label}</option
+                        >{/each}<optgroup label="Field order by hand"
+                        >{#each scanChoices.filter((option) => option.group === 'hand') as option}<option
+                            value={option.value}
+                            disabled={!scanSupported}>{option.label}</option
+                          >{/each}</optgroup
+                      ></select
+                    >
+                  </div>{/if}
+                <div class="panel-row">
+                  <div class="panel-key">
+                    <label class="panel-label" for="frame-rate">Frames</label><HelpTip
+                      label="Frames"
+                      text={`Adds interpolated frames with RIFE (Labs) for smoother motion, where running after upscaling is faster and running before upscaling takes longer because the added frames get upscaled too.${slowSupported ? ' Slow motion stretches playback 2× or 4× without audio.' : ''} Downloads 25 MB once.`}
+                    />
+                  </div>
+                  <select
+                    id="frame-rate"
+                    disabled={preservingHdr || !interpolationSupported}
+                    title={preservingHdr
+                      ? 'Not available while HDR is preserved.'
+                      : !interpolationSupported
+                        ? 'This engine cannot add frames.'
+                        : highDepth
+                          ? highDepthReason
+                          : undefined}
+                    value={(settings.video_interpolation ?? 'off') === 'off'
+                      ? 'off'
+                      : slowMotion
+                        ? `slow:${settings.video_interpolation}`
+                        : `${settings.video_interpolation}:${settings.video_interpolation_order ?? 'after_upscale'}`}
+                    on:change={(event) => {
+                      const [target, order] = event.currentTarget.value.split(':');
+                      if (target === 'slow') {
+                        updateSettings({
+                          video_interpolation: order as InterpolationTarget,
+                          video_interpolation_order: 'after_upscale',
+                          video_slow_motion: true,
+                        });
+                        return;
+                      }
+                      updateSettings({
+                        video_interpolation: target as InterpolationTarget,
+                        video_interpolation_order: (order ||
+                          settings.video_interpolation_order ||
+                          'after_upscale') as InterpolationOrder,
+                        video_slow_motion: false,
+                      });
+                    }}
+                    ><option value="off">Original</option
+                    >{#each ['after_upscale', 'before_upscale'] as order}<optgroup
+                        label={order === 'after_upscale'
+                          ? 'Add frames after upscaling'
+                          : 'Add frames before upscaling (slower)'}
+                        >{#each ['x2', 'x4', 'fps60', 'fps120'] as target}<option
+                            value={`${target}:${order}`}
+                            disabled={highDepth}
+                            >{frameLabel(
+                              target as Exclude<InterpolationTarget, 'off'>,
+                              baseFps,
+                            )}{order === 'before_upscale' ? ' · before upscaling' : ''}</option
+                          >{/each}</optgroup
+                      >{/each}{#if slowSupported || slowMotion}<optgroup
+                        label="Slow motion (no sound)"
+                        >{#each [2, 4].filter((factor) => slowSupported || settings.video_interpolation === `x${factor}`) as factor}<option
+                            value={`slow:x${factor}`}
+                            disabled={!slowSupported || highDepth}
+                            >{slowLabel(factor as 2 | 4)}</option
+                          >{/each}</optgroup
+                      >{/if}</select
+                  >
+                </div>
+                <FixList
+                  onlyIds={MOTION_FIX_IDS}
+                  hideHead={true}
+                  showAll={true}
+                  inlineExpand={true}
+                  heading="Motion & timing"
+                  {settings}
+                  mediaKind="video"
+                  features={snapshot.engine?.features ?? []}
+                  {highDepth}
+                  {highDepthReason}
+                  {plan}
+                  models={snapshot.catalog.models}
+                  {downloadMap}
+                  {settingsLocked}
+                  {activeDevice}
+                  devices={snapshot.capabilities.devices}
+                  capabilities={snapshot.capabilities}
+                  stepModels={snapshot.edit.step_models ?? []}
+                  {openLibrary}
+                  {toggleFix}
+                  {seeFixOnPhoto}
+                  {previewStepParams}
+                  {showCropGuide}
+                  mediaFacts={repairFacts}
+                  repairDownload={downloads.stages.some((stage) => stage.kind === 'repair')}
+                  {paintRepair}
+                  {removeFacts}
+                  {paintRemove}
+                  areas={areaFacts}
+                  {paintArea}
+                  {clearArea}
+                  {radioGroupKeydown}
+                  {patchLink}
+                  {updateSettings}
+                  {changedPicks}
+                  {qualityName}
+                  {pickFixModel}
+                  presetFixModel={(fix, quality) =>
+                    chooseFixModel(snapshot, fix, quality, settings.preset_pins, presetDevice)
+                      ?.model_id}
+                />
+              </section>
+              <section class="control-section" aria-label="Clean up and detail">
+                <FixList
+                  excludeIds={VIDEO_CLEANUP_EXCLUDE}
+                  heading="Clean up & detail"
+                  showAll={true}
+                  inlineExpand={true}
+                  {settings}
+                  mediaKind="video"
+                  features={snapshot.engine?.features ?? []}
+                  {highDepth}
+                  {highDepthReason}
+                  {plan}
+                  models={snapshot.catalog.models}
+                  {downloadMap}
+                  {settingsLocked}
+                  {activeDevice}
+                  devices={snapshot.capabilities.devices}
+                  capabilities={snapshot.capabilities}
+                  stepModels={snapshot.edit.step_models ?? []}
+                  {openLibrary}
+                  {toggleFix}
+                  {seeFixOnPhoto}
+                  {previewStepParams}
+                  {showCropGuide}
+                  mediaFacts={repairFacts}
+                  repairDownload={downloads.stages.some((stage) => stage.kind === 'repair')}
+                  {paintRepair}
+                  {removeFacts}
+                  {paintRemove}
+                  areas={areaFacts}
+                  {paintArea}
+                  {clearArea}
+                  {radioGroupKeydown}
+                  {patchLink}
+                  {updateSettings}
+                  bind:moreOpen={moreFixesOpen}
+                  {changedPicks}
+                  {qualityName}
+                  {pickFixModel}
+                  presetFixModel={(fix, quality) =>
+                    chooseFixModel(snapshot, fix, quality, settings.preset_pins, presetDevice)
+                      ?.model_id}
+                />
+                <FinishList
+                  hideHead={true}
+                  showAll={true}
+                  inlineExpand={true}
+                  heading="Detail & look"
+                  {settings}
+                  mediaKind="video"
+                  features={engineFeatures}
+                  {settingsLocked}
+                  {preservingHdr}
+                  {enlarges}
+                  hdrSource={Boolean(selectedMedia?.kind === 'video' && selectedMedia.hdr_format)}
+                  {seeFixOnPhoto}
+                  {previewStepParams}
+                  {patchLink}
+                  {updateSettings}
+                  {radioGroupKeydown}
+                  areas={areaFacts}
+                  {paintArea}
+                  {clearArea}
+                  {textFacts}
+                  {paintText}
+                  models={snapshot.catalog.models}
+                  {downloadMap}
+                  {activeDevice}
+                  bind:moreOpen={moreFinishOpen}
+                />
+                <FixList
+                  onlyIds={AUDIO_FIX_IDS}
+                  hideHead={true}
+                  showAll={true}
+                  inlineExpand={true}
+                  heading="Audio"
+                  {settings}
+                  mediaKind="video"
+                  features={snapshot.engine?.features ?? []}
+                  {highDepth}
+                  {highDepthReason}
+                  {plan}
+                  models={snapshot.catalog.models}
+                  {downloadMap}
+                  {settingsLocked}
+                  {activeDevice}
+                  devices={snapshot.capabilities.devices}
+                  capabilities={snapshot.capabilities}
+                  stepModels={snapshot.edit.step_models ?? []}
+                  {audioDisabled}
+                  {slowMotion}
+                  {audioModels}
+                  {selectedAudioModel}
+                  audioWarning={selectedMedia?.audio_warning ?? ''}
+                  {openLibrary}
+                  {toggleFix}
+                  {seeFixOnPhoto}
+                  {previewStepParams}
+                  {showCropGuide}
+                  {radioGroupKeydown}
+                  {patchLink}
+                  {updateSettings}
+                  {changedPicks}
+                  {qualityName}
+                  {pickFixModel}
+                />
+              </section>
+            {:else}
+              <section class="control-section" aria-label="Clean up">
+                <FixList
+                  heading="Clean up"
+                  showAll={true}
+                  inlineExpand={true}
+                  {settings}
+                  mediaKind="image"
+                  features={snapshot.engine?.features ?? []}
+                  {highDepth}
+                  {highDepthReason}
+                  {plan}
+                  models={snapshot.catalog.models}
+                  {downloadMap}
+                  {settingsLocked}
+                  {activeDevice}
+                  devices={snapshot.capabilities.devices}
+                  capabilities={snapshot.capabilities}
+                  stepModels={snapshot.edit.step_models ?? []}
+                  {openLibrary}
+                  {toggleFix}
+                  {seeFixOnPhoto}
+                  {previewStepParams}
+                  {showCropGuide}
+                  mediaFacts={repairFacts}
+                  repairDownload={downloads.stages.some((stage) => stage.kind === 'repair')}
+                  {paintRepair}
+                  {removeFacts}
+                  {paintRemove}
+                  areas={areaFacts}
+                  {paintArea}
+                  {clearArea}
+                  {radioGroupKeydown}
+                  {patchLink}
+                  {updateSettings}
+                  bind:moreOpen={moreFixesOpen}
+                  {changedPicks}
+                  {qualityName}
+                  {pickFixModel}
+                  presetFixModel={(fix, quality) =>
+                    chooseFixModel(snapshot, fix, quality, settings.preset_pins, presetDevice)
+                      ?.model_id}
+                />
+                {#if cutoutShown}
+                  <div
+                    class="fix-row"
+                    class:disabled={!cutoutSupported && !cutoutRemoved && !settingsLocked}
+                    title={!cutoutSupported
+                      ? 'This engine cannot remove backgrounds. Update LocalSR.'
+                      : `Makes everything behind the main subject transparent (BiRefNet).${cutoutDownload ? ` The first use downloads ${cutoutDownload}.` : ''}`}
+                  >
+                    <label
+                      class="fix-check"
+                      class:disabled={!cutoutSupported && !cutoutRemoved && !settingsLocked}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={cutoutRemoved}
+                        disabled={!cutoutSupported && !cutoutRemoved}
+                        on:change={(event) => setBackground(event.currentTarget.checked)}
+                      />
+                      <span class="fix-name">Remove background</span>
+                    </label>
+                    <HelpTip
+                      label="Remove background"
+                      text={`Makes everything behind the main subject transparent with BiRefNet and saves a PNG.${cutoutDownload ? ` First use downloads ${cutoutDownload}.` : ''}`}
+                    />
+                    {#if cutoutRemoved}
+                      <span class="fix-value"
+                        ><span class="fix-value-text"
+                          >BiRefNet{cutoutDownload ? ` · ${cutoutDownload}` : ''}</span
+                        ></span
+                      >
+                    {/if}
+                  </div>
+                {/if}
+              </section>
+              <section class="control-section" aria-label="Detail and look">
+                <FinishList
+                  heading="Detail & look"
+                  showAll={true}
+                  inlineExpand={true}
+                  {settings}
+                  mediaKind="image"
+                  features={engineFeatures}
+                  {settingsLocked}
+                  {preservingHdr}
+                  {enlarges}
+                  hdrSource={false}
+                  {seeFixOnPhoto}
+                  {previewStepParams}
+                  {patchLink}
+                  {updateSettings}
+                  {radioGroupKeydown}
+                  areas={areaFacts}
+                  {paintArea}
+                  {clearArea}
+                  {textFacts}
+                  {paintText}
+                  models={snapshot.catalog.models}
+                  {downloadMap}
+                  {activeDevice}
+                  bind:moreOpen={moreFinishOpen}
+                />
+              </section>
+            {/if}
+          {/if}
+        {/if}
+
+        {#if settings.task === 'edit'}
+          <section class="control-section model-section" aria-label="Model plan">
+            <div class="panel-head eyebrow-row">
+              <span class="panel-head-title">Model</span>
+              <span class="eyebrow-actions">
+                {#if !noRestoreModel && !plan.some((stage) => stage.role === 'primary')}<button
+                    class="link-button"
+                    type="button"
+                    on:click={() => openLibrary('edit')}>Change…</button
+                  >{/if}
+              </span>
+            </div>
+            <div
+              class="plan"
+              role="list"
+              aria-label="Stages"
+              aria-busy={planState.status === 'loading' && !planState.first ? 'true' : undefined}
+            >
+              {#each plan.filter((stage) => stage.kind !== 'edit_addon') as stage (`${stage.role}:${stage.fix ?? stage.kind}`)}
+                {@const name = stage.editModel
+                  ? editFamilyLabel(stage.editModel.family)
+                  : stage.custom !== undefined
+                    ? (customModels(settings).find(
+                        (model) => model.path === settings.custom_model_path,
+                      )?.name ?? 'Checkpoint')
+                    : ''}
+                {@const baseMeta = stage.editModel
+                  ? `${editVariantName(stage.editModel)}${
+                      editOverMinimum
+                        ? ' · May not fit your GPU'
+                        : editFit !== 'unknown' && editFit !== 'runs'
+                          ? ` · ${EDIT_FIT_LABELS[editFit]}`
+                          : ''
+                    }`
+                  : ''}
+                {@const meta = baseMeta
+                  ? `${baseMeta}${expertChanges.length ? ' · Expert settings' : ''}`
+                  : ''}
+                {@const metaTitle = baseMeta ? [baseMeta, ...expertChanges].join(' · ') : ''}
+                <div class="plan-row" role="listitem">
+                  <span class="stage">{stage.label}</span>
+                  <div class="name" title={name || undefined}>{name}</div>
+                  <div class="plan-end">
+                    <span class="state" class:warn={stage.needsFile}
+                      >{stage.needsFile && !stage.installed ? 'Needs your file' : ''}</span
+                    >
+                    {#if stage.editModel}<button
+                        class="link-button"
+                        type="button"
+                        aria-label="Change the edit model"
+                        on:click={() => openLibrary('edit')}>Change…</button
+                      >{/if}
+                  </div>
+                  {#if meta || stage.custom !== undefined}<p
+                      class="plan-note"
+                      title={(stage.custom !== undefined
+                        ? settings.custom_model_path
+                        : metaTitle) || undefined}
+                    >
+                      {#if stage.custom !== undefined}<span class="path-text"
+                          >{#if settings.custom_model_path}<FileName
+                              name={pathFileName(settings.custom_model_path)}
+                              title={settings.custom_model_path}
+                            />{:else}Safetensors is strongly recommended.{/if}</span
+                        >{:else}{meta}{/if}
+                    </p>{/if}
+                </div>
+              {/each}
+            </div>
+          </section>
+        {/if}
+
+        {#if lastFailure}
+          <section
+            class="control-section failure-note"
+            role="alert"
+            aria-label="Last error"
+            tabindex="-1"
+            bind:this={failureNote}
+          >
+            <p>{lastFailure}</p>
+            {#if acceleratorFailure}
+              <button class="button" type="button" on:click={() => void retryOnCpu()}
+                >Retry on CPU</button
+              >
+            {/if}
+          </section>
+        {/if}
+        {#if snapshot.model_directory_missing}
+          <section
+            class="control-section failure-note"
+            role="alert"
+            aria-label="Model folder unavailable"
+          >
+            <p>
+              Model folder not found: {settings.model_directory}. Reconnect the drive or choose
+              another folder.
+            </p>
+            <div class="eyebrow-actions">
+              <button type="button" class="button" on:click={() => void chooseModelFolder()}
+                >Choose folder…</button
+              >
+              <button type="button" class="button" on:click={() => void resetModelFolder()}
+                >Use default folder</button
+              >
+            </div>
+          </section>
+        {/if}
+        {#if settings.task === 'edit'}
+          <AdvancedSettings
+            {settings}
+            {editModel}
+            speed={editSpeed}
+            addon={editAddon}
+            capabilities={snapshot.capabilities}
+            features={snapshot.engine?.features ?? []}
+            updateSettings={chooseInAdvanced}
+            defaults={defaultSettings}
+            onUseDefaults={useDefaultsForSession}
+            {chooseOutput}
+            {refreshCapabilities}
+          />
+        {/if}
+      {/if}
+    </fieldset>
+  </div>
+  {#if settings.task}
+    <div class="panel-foot">
+      {#each needsYouStages as stage (`${stage.role}:${stage.fix ?? stage.kind}`)}
+        {@const target = stagePrimaryTarget(stage)}
+        {@const name = stageName(stage)}
+        {@const head = name ? `${needsYouStep(stage)} · ${name}` : needsYouStep(stage)}
+        <div class="needs-you">
+          <p class="needs-you-head">{head}</p>
+          {#if stage.custom !== undefined}
+            <button class="button full" disabled={settingsLocked} on:click={chooseCustomModel}
+              >{settings.custom_model_path
+                ? 'Choose another checkpoint…'
+                : 'Choose checkpoint…'}</button
+            >
+            {#if customModelNeedsOptIn}
+              <label class="terms"
+                ><input
+                  type="checkbox"
+                  disabled={settingsLocked}
+                  checked={settings.allow_unsafe_pickle_model}
+                  on:change={(event) => void changeCheckpointConsent(event.currentTarget.checked)}
+                /> Allow this pickle-based checkpoint. It may execute code inside the inference worker.</label
+              >
+            {/if}
+          {:else if stage.model && licenseReviewModel?.model_id === stage.model.model_id && !stage.installed}
+            <ModelCredit
+              model={stage.model}
+              openLicense={() => openAnyLicense(stage.model!.model_id)}
+              openSource={() => openAnySource(stage.model!.model_id)}
+            />
+          {:else if stage.editModel?.model_id === '__custom__' && !stage.installed}
+            <button
+              class="button full"
+              type="button"
+              disabled={settingsLocked}
+              on:click={openCustomEdit}>Choose edit model files…</button
+            >
+          {:else if target && !stage.installed}
+            {#if (stage.model ?? stage.editModel)?.terms_acceptance_required}
+              <label class="terms"
+                ><input
+                  type="checkbox"
+                  disabled={settingsLocked}
+                  bind:checked={termsAccepted[target.model_id]}
+                /> I reviewed the model license and restrictions.</label
+              >
+            {/if}
+            {#if !stage.canDownload}
+              <button
+                class="button full"
+                disabled={settingsLocked ||
+                  (stage.videoModel && Boolean(temporalUnavailableReason)) ||
+                  preparing}
+                on:click={() => runDownload(target)}
+                >Choose externally downloaded checkpoint…</button
+              >
+            {/if}
+          {:else if settings.task === 'edit' && stage.kind === 'edit' && stage.installed && editModel?.terms_acceptance_required}
+            <label class="terms"
+              ><input
+                type="checkbox"
+                disabled={settingsLocked}
+                bind:checked={termsAccepted[editModel.model_id]}
+              />
+              I reviewed the {editModel.license_name} terms and accept them for this edit.</label
+            >
+          {/if}
+        </div>
+      {/each}{#if hasNothingToRun}
+        <p class="inline-warning" role="status">{nothingToRunReason}</p>
+      {:else if unpaintedNote}
+        <p class="inline-warning" role="status">{unpaintedNote}</p>
+      {/if}{#if multiFrameNote}
+        <p class="inline-warning" role="status">{multiFrameNote}</p>
+      {/if}{#if formatWarning}
+        <p class="inline-warning" role="status">{formatWarning}</p>
+      {/if}{#if usingTemporalVideo && temporalUnavailableReason}
+        <p class="inline-warning" role="status">{temporalUnavailableReason}</p>
+      {/if}{#if photoModelReason}
+        <p class="inline-warning" role="status">{photoModelReason}</p>
+      {/if}{#if settings.task === 'video' && !restoring && selectedMedia?.hdr_format && !hdrPreservationAvailable}
+        <p class="inline-warning" role="status">
+          SDR output selected. This model cannot preserve HDR.
+        </p>
+      {/if}{#if settings.task === 'video' && selectedMedia?.hdr_format && preservingHdr && !hdrModelCompatible}
+        <p class="inline-warning" role="status">Choose a HAT model for HDR preservation.</p>
+      {/if}{#if !fixPlanSupported && snapshot.engine}
+        <p class="inline-warning" role="status">
+          This engine runs one fix at a time. Update LocalSR to run several.
+        </p>
+      {/if}{#if settings.task === 'edit' && editBlockReason}
+        <p class="inline-warning" role="status">
+          {editBlockReason}
+          {#if !editRuntime && editingDevice && editSupported}<button
+              class="link-button"
+              type="button"
+              disabled={settingsLocked}
+              on:click={chooseEditRuntime}>Choose runtime…</button
+            >{/if}
+        </p>
+      {:else if settings.task === 'edit' && editOverMinimum}
+        <p class="inline-warning" role="status">May not fit your GPU.</p>
+      {/if}{#if planState.status === 'error'}
+        <p class="inline-warning" role="status" title={planState.message}>
+          Could not work out the plan.
+          <button class="link-button" type="button" on:click={retryPlan}>Try again</button>
+        </p>
+      {/if}{#if settings.task !== 'edit' && planState.status !== 'error'}
+        <Popover
+          bind:open={planOpen}
+          placement="sheet"
+          label="Advanced settings"
+          triggerClass={`foot-line foot-plan foot-advanced foot-trigger${
+            planState.status === 'loading' && planState.first ? ' muted' : ''
+          }${planDimmed ? ' dimmed' : ''}`}
+          triggerLabel={planLineLabel ? `Advanced settings: ${planLineLabel}` : 'Advanced settings'}
+          triggerTitle={planLineTitle}
+          triggerBusy={planState.status === 'loading' && !planState.first}
+          let:close
+        >
+          <svelte:fragment slot="trigger">
+            <span class="foot-advanced-key">Advanced settings</span>
+            <span class="foot-advanced-value" class:marked={activePlanMarks.length > 0}
+              >{#if activePlanMarks.length > 0}{#each activePlanMarks as mark, index (index)}{#if index > 0}{' → '}{/if}<span
+                    class={`foot-plan-step ${mark.state}`}
+                    >{mark.state === 'done' ? `✓ ${mark.name}` : mark.name}</span
+                  >{/each}{:else if planState.status === 'loading' && planState.first}Preparing…{:else if planSteps.length > 0}{hasCustomModels
+                  ? 'Custom · '
+                  : ''}{planSteps.length}
+                {planSteps.length === 1 ? 'step' : 'steps'}{:else}Nothing to run{/if}</span
+            >
+            <svg
+              class="pop-chevron"
+              aria-hidden="true"
+              xmlns="http://www.w3.org/2000/svg"
+              width="12"
+              height="12"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.25"
+              stroke-linecap="round"
+              stroke-linejoin="round"><path d={planOpen ? 'm6 9 6 6 6-6' : 'm9 6 6 6-6 6'} /></svg
+            >
+          </svelte:fragment>
+          <PlanSheet
+            {snapshot}
+            stepNames={planSteps}
+            {settings}
+            {defaultSettings}
+            {settingsLocked}
+            {restoring}
+            {usingTemporalVideo}
+            ownTiles={Boolean(chosenPhotoModel)}
+            {selectedModel}
+            {selectedMedia}
+            {editFit}
+            {imageFixes}
+            {planState}
+            {plan}
+            {activeDevice}
+            {downloadMap}
+            {canOpenTrials}
+            {canTryOthers}
+            {updateSettings}
+            {chooseInAdvanced}
+            {useDefaultsForSession}
+            {openLibrary}
+            {moveFix}
+            {refreshCapabilities}
+            {upscalerListed}
+            {activeUpscaleModelValue}
+            {activeUpscalePrimaryOptions}
+            {activeUpscaleLegacyOptions}
+            {videoBundleList}
+            {videoAvailable}
+            {photoBundleList}
+            {chosenPhotoModel}
+            {upscalerTitle}
+            {hasCustomModels}
+            onSelectUpscaleModel={handleUpscaleModelSelect}
+            onResetModels={() => (activeQuality === 'custom' ? applyPreset('best') : resetPicks())}
+          />
+        </Popover>
+      {/if}{#if settings.task !== 'edit'}
+        <Popover
+          bind:open={outputOpen}
+          placement="sheet"
+          label="Output"
+          triggerClass="foot-line foot-output foot-trigger"
+          triggerTitle={outputLineTitle}
+          let:close
+        >
+          <svelte:fragment slot="trigger">
+            <span class="foot-output-key">Output</span>
+            <span class="foot-output-value">{outputLineText}</span>
+            <svg
+              class="pop-chevron"
+              aria-hidden="true"
+              xmlns="http://www.w3.org/2000/svg"
+              width="12"
+              height="12"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.25"
+              stroke-linecap="round"
+              stroke-linejoin="round"><path d={outputOpen ? 'm6 9 6 6 6-6' : 'm9 6 6 6-6 6'} /></svg
+            >
+          </svelte:fragment>
+          <OutputSheet
+            {settings}
+            {selectedMedia}
+            {rawQueued}
+            features={engineFeatures}
+            {radioGroupKeydown}
+            capabilities={snapshot.capabilities}
+            {usingTemporalVideo}
+            {preservingHdr}
+            {hdrPreservationAvailable}
+            disabled={settingsLocked}
+            {updateSettings}
+            {chooseOutput}
+            onOpenFfmpegSettings={() => openSettings('storage', 'ffmpeg')}
+          />
+        </Popover>
+      {/if}{#if costTime}
+        <div class="foot-line foot-cost">
+          <span class="foot-cost-time"
+            >about {costTime}{costCount > 1 ? ` for ${costCount} edits` : ''}</span
+          >
+        </div>
+      {/if}
+    </div>
+  {/if}
+</aside>
+
+<style>
+  .pane-heading-facts {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .top-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .recipe-bar {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+  .recipe-bar.single {
+    grid-template-columns: 1fr;
+  }
+  .recipe-save-line {
+    display: flex;
+    justify-content: flex-start;
+    margin-top: -2px;
+    padding-left: 2px;
+  }
+  .recipe-save-inline {
+    font-size: calc(11.5px * var(--ui-scale));
+  }
+  .edit-lightning-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 2px;
+    min-height: calc(24px * var(--ui-scale));
+  }
+  .edit-lightning-key {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .edit-lightning-meta {
+    color: var(--tertiary);
+    font-size: calc(11px * var(--ui-scale));
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  :global(.edit-prompts-btn) {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 0 8px;
+    min-height: 24px;
+    font-size: calc(11.5px * var(--ui-scale));
+  }
+  .recipe-bar :global(.pop-anchor) {
+    display: flex;
+    min-width: 0;
+  }
+  .recipe-bar :global(.recipe-bar-btn) {
+    width: 100%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 0 9px;
+  }
+  .auto-recipe-btn {
+    width: 100%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+    background: color-mix(in srgb, var(--accent) 13%, var(--raised));
+    color: var(--text);
+  }
+  .auto-recipe-btn:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--accent) 62%, var(--border));
+    background: color-mix(in srgb, var(--accent) 20%, var(--raised));
+  }
+  /* The label and its tip may be wider than the shared key column at a larger interface. */
+  .source-rate-row {
+    grid-template-columns: minmax(76px, max-content) minmax(0, 1fr);
+  }
+  .source-rate-row .panel-label {
+    white-space: nowrap;
+  }
+  .changed-line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+    min-height: calc(24px * var(--ui-scale));
+    color: var(--secondary);
+    font-size: calc(12px * var(--ui-scale));
+  }
+  .preset-block {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .preset-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-left: 0;
+    min-height: 16px;
+    font-size: calc(11px * var(--ui-scale));
+    line-height: 1.3;
+    color: var(--tertiary);
+  }
+  .preset-meta-copy {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .preset-reset-btn {
+    font-size: inherit;
+    flex: 0 0 auto;
+  }
+  .preset-meta-hw {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--secondary);
+    text-align: right;
+  }
+  .method-switch button.active-accent {
+    background: color-mix(in srgb, var(--accent) 18%, var(--raised));
+    color: var(--accent-text);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 52%, transparent);
+  }
+  .upscale-content-select {
+    width: 100%;
+    min-width: 0;
+  }
+  .video-target-pop {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .video-target-head {
+    color: var(--secondary);
+    font-size: calc(11.5px * var(--ui-scale));
+    font-weight: 500;
+  }
+  .video-target-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 5px;
+  }
+  .video-target-pill {
+    min-height: 28px;
+    padding: 0 6px;
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius);
+    background: var(--recess);
+    color: var(--secondary);
+    font-size: calc(11.5px * var(--ui-scale));
+    font-variant-numeric: tabular-nums;
+  }
+  .video-target-pill:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+  .video-target-pill.active {
+    border-color: color-mix(in srgb, var(--accent) 52%, var(--border));
+    background: color-mix(in srgb, var(--accent) 16%, var(--raised));
+    color: var(--accent-text);
+    font-weight: 500;
+  }
+  .video-target-note {
+    margin: 0;
+    color: var(--tertiary);
+    font-size: calc(11px * var(--ui-scale));
+    line-height: 1.35;
+  }
+  .upscale-model-row {
+    grid-template-columns: 76px minmax(0, 1fr) auto;
+    margin-top: 8px;
+    padding: 0;
+    gap: 0;
+  }
+  .upscale-model-row .link-button {
+    padding-block: 5px;
+    margin-block: -5px;
+    white-space: nowrap;
+  }
+  .upscale-model-row .plan-end .link-button {
+    font-size: calc(11.5px * var(--ui-scale));
+  }
+  .upscale-model-row .upscale-model-name {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 34px;
+    padding: 0 4px 0 11px;
+    font-size: calc(12px * var(--ui-scale));
+  }
+  .upscale-model-row .plan-end {
+    min-height: 34px;
+  }
+  .upscale-model-row .plan-note {
+    margin: -6px 0 0;
+    padding-left: 11px;
+  }
+  .upscale-model-row .try-others {
+    margin-top: 2px;
+  }
+  .upscale-model-row .try-others .link-button {
+    padding-block: 0;
+    margin-block: 0;
+  }
+  .upscale-model-name-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .foot-advanced-key {
+    color: var(--secondary);
+    white-space: nowrap;
+  }
+  .foot-advanced-value {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: right;
+    color: var(--text);
+  }
+  .foot-advanced-value.marked {
+    color: var(--secondary);
+  }
+</style>

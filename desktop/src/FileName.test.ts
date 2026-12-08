@@ -27,3 +27,13 @@ it('renders a short name in one piece', () => {
   expect(container.querySelector('.file-name-tail')).toBeNull();
   expect(container.querySelector('[aria-hidden]')).toBeNull();
 });
+
+it('accepts an explicit title tooltip such as the full file path', () => {
+  const name = '4xNomosUni_span_multijpg.pth';
+  const fullPath = `/cache/inputs/extra/models/${name}`;
+  const { container } = render(FileName, { name, title: fullPath });
+  const root = container.querySelector('.file-name')!;
+  expect(root.getAttribute('title')).toBe(fullPath);
+  expect(root.querySelector('.file-name-head')?.textContent).toBe('4xNomosUni_span_mu');
+  expect(root.querySelector('.file-name-tail')?.textContent).toBe('ltijpg.pth');
+});

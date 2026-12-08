@@ -256,6 +256,45 @@ def test_batch_request_is_additive_and_carries_individual_job_payloads():
     assert {"$ref": "#/$defs/imageBatchRequest"} in schema["oneOf"]
 
 
+def test_stage_results_are_an_engine_feature_with_an_additive_request_field_and_message():
+    import pytest
+
+    # The preview tooling job does not install the worker's inference runtime.
+    pytest.importorskip("numpy")
+    from localsr.protocol.messages import StageCompleted, StageResult, StageStarted
+    from localsr.worker.server import _engine_features
+
+    assert "stage_results" in _engine_features([])
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    job = schema["$defs"]["jobRequest"]["allOf"][1]["properties"]["data"]["allOf"][1]
+    field = job["properties"]["stage_picture_max_dimension"]
+    assert (field["minimum"], field["maximum"]) == (64, 2048)
+    assert "stage_picture_max_dimension" not in job["required"]
+    # The fields the host reads, in the order docs/design/previews-and-recipes.md lists them.
+    assert list(_message(StageResult("job", 0, 2, "noise"))["data"]) == [
+        "job_id",
+        "stage_index",
+        "stage_count",
+        "step",
+        "fix",
+        "skipped",
+        "note",
+        "width",
+        "height",
+        "jpeg_base64",
+        "preview_width",
+        "preview_height",
+        "image_path",
+        "variations",
+    ]
+    # Older hosts read stage messages without the new optional fields.
+    started = _message(StageStarted("job", 1, 3, "restore", "noise_model"))["data"]
+    assert (started["step"], started["fix"]) == ("", "")
+    completed = _message(StageCompleted("job", 1, 3, "restore", step="noise", fix="noise"))
+    assert completed["data"]["stage_kind"] == "restore"
+    assert (completed["data"]["step"], completed["data"]["fix"]) == ("noise", "noise")
+
+
 def test_compare_region_protocol_has_identity_and_bounds():
     from localsr.protocol.messages import RegionFailed, RegionReady, RegionRequest
 
@@ -270,12 +309,100 @@ def test_compare_region_protocol_has_identity_and_bounds():
         assert _message(result)["data"]["request_id"] == 3
 
 
+def test_patch_messages_carry_the_fields_the_host_reads():
+    from localsr.protocol.messages import (
+        PatchCancelled,
+        PatchCompleted,
+        PatchFailed,
+        PatchRequest,
+        PatchStage,
+        PatchStarted,
+    )
+
+    request = PatchRequest(
+        "p", "a", "image.png", {"x": 0, "y": 0, "width": 8, "height": 8}, [{"kind": "restore"}],
+        "cpu", "fp32", 256, 16, True,
+    )  # fmt: skip
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    required = schema["$defs"]["patchRequest"]["allOf"][1]["properties"]["data"]["required"]
+    assert set(required) <= set(_message(request)["data"])
+    assert _message(request)["type"] == "patch_request"
+    assert set(_message(PatchStage("p", 1, 3, "done"))["data"]) == {
+        "patch_id", "stage_index", "stage_count", "state", "png_base64", "width", "height",
+        "elapsed_seconds", "cached", "note", "done", "total",
+    }  # fmt: skip
+    assert [
+        _message(message)["type"]
+        for message in (
+            PatchStarted("p"),
+            PatchCompleted("p", 1.5),
+            PatchFailed("p", "x"),
+            PatchCancelled("p"),
+        )
+    ] == ["patch_started", "patch_completed", "patch_failed", "patch_cancelled"]
+    assert _message(PatchFailed("p", "x"))["data"] == {"patch_id": "p", "error_message": "x"}
+
+
+def test_photo_check_messages_carry_the_fields_the_host_reads():
+    """docs/design/autopilot.md, 8.2: the request names the photo by path and the check by
+    request id and generation; each of the three answers repeats both."""
+    from localsr.protocol.messages import (
+        DiagnoseRequest,
+        Diagnosis,
+        DiagnosisCancelled,
+        DiagnosisFailed,
+    )
+
+    schema = _schema()
+    assert {"$ref": "#/$defs/diagnoseRequest"} in schema["oneOf"]
+    data = schema["$defs"]["diagnoseRequest"]["allOf"][1]["properties"]["data"]
+    assert data["required"] == ["request_id", "generation", "media_path"]
+    assert data["additionalProperties"] is False
+    fields = data["properties"]
+    assert (fields["max_crops"]["minimum"], fields["max_crops"]["maximum"]) == (1, 9)
+    assert (fields["threads"]["minimum"], fields["threads"]["maximum"]) == (1, 4)
+    assert fields["frame_index"]["minimum"] == -1
+    request = _message(DiagnoseRequest("0b6f", 41, "/photos/IMG_0412.jpg"))
+    assert request == {
+        "type": "diagnose_request",
+        "data": {
+            "request_id": "0b6f", "generation": 41, "media_path": "/photos/IMG_0412.jpg",
+            "frame_index": -1, "model_id": None, "model_path": None, "max_crops": 9,
+            "threads": 2, "low_priority": False,
+        },
+    }  # fmt: skip
+    found = _message(
+        Diagnosis("0b6f", 41, "/p.jpg", {"size": 1, "modified": 2, "inode": 3, "device": 4},
+                  1, "p1", "", "c1", {}, [], 0.31)
+    )  # fmt: skip
+    assert found["type"] == "diagnosis"
+    assert list(found["data"]) == [
+        "request_id", "generation", "media_path", "file_identity", "schema", "preprocessing",
+        "model_id", "calibration", "defects", "regions", "elapsed_seconds",
+    ]  # fmt: skip
+    failed = _message(DiagnosisFailed("0b6f", 41, "/p.jpg", "unsupported", "HDR."))
+    assert failed["type"] == "diagnosis_failed"
+    assert list(failed["data"]) == [
+        "request_id", "generation", "media_path", "reason", "error_message",
+    ]  # fmt: skip
+    cancelled = _message(DiagnosisCancelled("0b6f", 41))
+    assert cancelled == {
+        "type": "diagnosis_cancelled", "data": {"request_id": "0b6f", "generation": 41},
+    }  # fmt: skip
+    response = _schema_properties(schema, schema["$defs"]["workerResponse"])["type"]["enum"]
+    assert {"diagnosis", "diagnosis_failed", "diagnosis_cancelled"} <= set(response)
+
+
 def test_job_schemas_carry_heic_images_and_mov_prores_videos():
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
     text = json.dumps(schema)
-    assert '"output_format": {"enum": ["png", "jpg", "tif", "webp", "heic"]}' in text
-    assert '"container": {"enum": ["mp4", "mkv", "mov"]}' in text
-    assert '"enum": ["auto", "av1", "vp9", "ffv1", "h264", "hevc", "prores"]' in text
+    assert '"output_format": {"enum": ["png", "jpg", "tif", "webp", "heic", "dng"]}' in text
+    assert '"container": {"enum": ["mp4", "mkv", "mov", "sequence"]}' in text
+    assert (
+        '"enum": ["auto", "av1", "vp9", "ffv1", "h264", "hevc", "prores", "prores_hq", '
+        '"png16", "tiff16"]'
+    ) in text
+    assert '"video_bit_depth": {"enum": [8, 10], "default": 8}' in text
 
 
 def test_video_job_schema_declares_every_hdr_mode_the_engine_accepts():
@@ -343,6 +470,9 @@ REQUEST_SCHEMAS = {
     "VideoJobRequest": "videoJobRequest",
     "BenchmarkRequest": "benchmarkRequest",
     "RegionRequest": "regionRequest",
+    "PatchRequest": "patchRequest",
+    "ModelSpeedsRequest": "modelSpeedsRequest",
+    "DiagnoseRequest": "diagnoseRequest",
     # preview_request and media_probe_request share one property bag, so the
     # dataclass may use a subset of it (see test below).
     "MediaProbeRequest": "pathRequest",
@@ -403,6 +533,15 @@ def test_every_python_response_type_is_in_the_schema_response_enum_and_back():
 # reducer (workerEvents.ts) acts on. `log` carries the worker's own diagnostics, such as
 # a malformed request or a lost GPU; the host drops them today.
 RESPONSES_NOBODY_HANDLES = {"log"}
+# The preview patch's messages, which the engine sends before the host side (host task P2)
+# reads them; the check holds the same once the host handles them.
+PATCH_MESSAGES = {
+    "patch_started",
+    "patch_stage",
+    "patch_completed",
+    "patch_failed",
+    "patch_cancelled",
+}
 
 
 def test_every_response_type_has_a_host_or_ui_handler_except_the_listed_ones():
@@ -413,7 +552,7 @@ def test_every_response_type_has_a_host_or_ui_handler_except_the_listed_ones():
     unhandled = {
         name for name in response if f'"{name}"' not in host and f"'{name}'" not in reducer
     }
-    assert unhandled == RESPONSES_NOBODY_HANDLES
+    assert unhandled - PATCH_MESSAGES == RESPONSES_NOBODY_HANDLES
 
 
 def _rust_struct_fields(source: str) -> dict[str, set[str]]:
@@ -454,6 +593,8 @@ def _ts_interface_fields(source: str) -> dict[str, set[str]]:
 RUST_TS_DIFFERENCES = {
     "MediaItem": (set(), {"probe_stage", "probe_started_at"}),
     "VideoComparisonSources": ({"original_path", "enhanced_path"}, set()),
+    "CompareVideoSlot": ({"audio_path"}, set()),
+    "CompareVideoSources": ({"video_path"}, set()),
 }
 
 

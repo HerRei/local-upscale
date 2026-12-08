@@ -53,6 +53,15 @@ Do not commit checkpoints, media, runtime profiles, signing material, virtual
 environments or local test artifacts. The one exception are the two small models
 the mobile app bundles in `mobile/Models/`; it can't build without them.
 
+## Licence
+
+The desktop app is under the GNU AGPL v3 with the section 7 terms in
+[`LICENSE-EXCEPTIONS`](LICENSE-EXCEPTIONS); `mobile/` and `integrations/` are under the
+MIT licence. Before your first pull request can be merged, agree to the
+[contributor licence agreement](docs/legal/CLA.md). It lets the maintainer relicense
+contributions, for example to keep the section 7 terms or to change the licence later;
+you keep your copyright.
+
 ## Reports and proposals
 
 Use [GitHub Issues](https://github.com/HerRei/local-upscale/issues) for bugs and

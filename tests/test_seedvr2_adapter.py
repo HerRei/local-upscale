@@ -190,7 +190,12 @@ def test_vae_observer_clips_spatial_padding_and_cleans_up_on_failure():
 def test_rocm_memory_saving_uses_upstream_offload_and_exact_selected_checkpoint(
     tmp_path, monkeypatch
 ):
-    for filename in adapter.DIT_PREFERENCE:
+    for filename in (
+        *adapter.DIT_PREFERENCE,
+        "seedvr2_ema_3b-Q4_K_M.gguf",
+        "seedvr2_ema_7b-Q4_K_M.gguf",
+        "seedvr2_ema_7b_sharp-Q4_K_M.gguf",
+    ):
         (tmp_path / filename).write_bytes(b"fixture")
     configuration = {}
 
@@ -210,6 +215,13 @@ def test_rocm_memory_saving_uses_upstream_offload_and_exact_selected_checkpoint(
     assert configuration["tensor_offload_device"] == "cpu"
     assert configuration["block_swap_config"] == {"blocks_to_swap": 32, "swap_io_components": True}
     assert configuration["decode_tile_size"] == (128, 128)
+    adapter.SeedVR2Engine(str(tmp_path), "cuda:0", "fp32", model_id="seedvr2_3b_q4")
+    assert configuration["dit_model"] == "seedvr2_ema_3b-Q4_K_M.gguf"
+    # The 7B files sit side by side in one folder; the catalog's file name picks each one.
+    adapter.SeedVR2Engine(str(tmp_path), "cuda:0", "fp32", model_id="seedvr2_7b_q4")
+    assert configuration["dit_model"] == "seedvr2_ema_7b-Q4_K_M.gguf"
+    adapter.SeedVR2Engine(str(tmp_path), "cuda:0", "fp32", model_id="seedvr2_7b_sharp_q4")
+    assert configuration["dit_model"] == "seedvr2_ema_7b_sharp-Q4_K_M.gguf"
     adapter.SeedVR2Engine(str(tmp_path), "cuda:0", "fp32", low_memory=False, model_id="seedvr2_3b")
     assert configuration["dit_model"] == "seedvr2_ema_3b_fp16.safetensors"
     assert configuration["block_swap_config"] is None

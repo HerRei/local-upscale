@@ -44,7 +44,7 @@ it('shows privacy defaults without descriptions, then navigates and retains choi
   await next(user);
   expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Look and feel' }));
   expect(screen.getByLabelText('Step 2 of 2')).toBeTruthy();
-  expect(screen.getAllByRole('radio')).toHaveLength(3);
+  expect(screen.getAllByRole('radio')).toHaveLength(4);
   expect(screen.getAllByRole('switch')).toHaveLength(4);
   expect(document.querySelector('.setting-desc')).toBeNull();
   await user.click(screen.getByRole('radio', { name: 'Light' }));
@@ -90,6 +90,7 @@ it.each([
   await user.tab();
   await user.tab();
   await user.tab();
+  await user.tab();
   expect(screen.getByRole('tooltip').textContent).toBe(excerpt);
   expect(
     (screen.getByLabelText('Play a sound when a file finishes') as HTMLInputElement).checked,
@@ -103,15 +104,15 @@ it('opens each privacy explanation with its exact text', async () => {
   const entries = [
     [
       'Check for updates when LocalSR starts',
-      'Reads the update feed on GitHub Pages once at launch and tells you when a newer version exists. Nothing about you or your files is sent; GitHub sees your IP address, as any website does. With this off, Check for Updates… in the LocalSR menu still works.',
+      'Checks the update feed on GitHub Pages once at launch. Nothing about you or your files is sent, and GitHub sees only your IP address like any website. With this off, Check for Updates… in the LocalSR menu still works.',
     ],
     [
       'Send an anonymous count with each update check',
-      "After an update check, sends the app version, platform and release channel to the developer's server. No ID, no cookies, nothing about your files, and your IP address is not stored. It shows how many copies of LocalSR are in use.",
+      'Sends app version, platform, and release channel after an update check. No ID, cookies, or file data are sent, and your IP address is not stored.',
     ],
     [
       'Offer to report crashes',
-      'After a crash, LocalSR asks at the next start whether you want to report it. Reports stay on this computer and are never sent automatically: you read the report first and decide whether to open a GitHub issue with it. File names and paths are removed.',
+      'Asks at the next start after a crash whether you want to report it. Reports stay on this computer with file names and paths stripped until you choose to open a GitHub issue.',
     ],
   ];
   for (const [label, text] of entries) {
@@ -126,13 +127,13 @@ it('explains high contrast and sound', async () => {
   const user = userEvent.setup();
   render(SetupScreen);
   await next(user);
-  for (let i = 0; i < 5; i++) await user.tab();
+  for (let i = 0; i < 6; i++) await user.tab();
   expect(screen.getByRole('tooltip').textContent).toBe(
-    'Stronger text, borders and focus outlines. Also turns on by itself when your computer asks for more contrast.',
+    'Stronger text, borders, and focus outlines. Turns on automatically when your computer asks for more contrast.',
   );
   for (let i = 0; i < 4; i++) await user.tab();
   expect(screen.getByRole('tooltip').textContent).toBe(
-    "Plays your system's notification sound with the notification that a file is finished or has failed. Notifications stay on for this; if your computer mutes them, there is no sound.",
+    'Plays your system notification sound when a file finishes or fails. Muted system notifications silence it too.',
   );
 });
 

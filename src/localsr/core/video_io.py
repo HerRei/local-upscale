@@ -10,22 +10,25 @@ from __future__ import annotations
 
 import glob
 import heapq
+import itertools
 import logging
 import os
 import tempfile
 import threading
 import warnings
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import av
 import numpy as np
 from PIL import Image
 
 from .hdr import tone_map_to_sdr
+from .image_sequence import ImageSequence, export_sequence, open_sequence, read_frame, rgb8, rgb16
 from .media_codecs import (
     EXTERNAL_FFMPEG_HINT,
     EXTERNAL_OUTPUT_CODECS,
@@ -37,17 +40,256 @@ from .media_codecs import (
     audio_stream_usable,
     encode_spec,
     muxer_format,
+    needs_subtitle_transcode,
     normalize_container,
     require_bundled_encoder,
+    require_even_dimensions,
     stream_decodable,
+    subtitle_is_bitmap,
+    subtitle_omitted_note,
     validate_output,
 )
-from .output_publish import DiscardOnStop, OutputExistsError, owned_temporary, publish_output
+from .output_publish import (
+    DiscardOnStop,
+    OutputExistsError,
+    fit_output_stem,
+    owned_temporary,
+    publish_output,
+)
 from .pixel_budget import MAX_INPUT_PIXELS, require_pixel_budget
 from .video_audio import add_converted_audio_stream, needs_audio_transcode, opus_packets
-from .video_normalization import display_frames, square_pixel_width
+from .video_normalization import (
+    SCAN_CHECK_FRAMES,
+    Deinterlace,
+    ScanCheck,
+    check_scan,
+    display_frames,
+    flagged_field_order,
+    square_pixel_width,
+    stream_field_order,
+)
+
+if TYPE_CHECKING:
+    from .sdr_to_hdr import HdrMetadata
+    from .system_codecs import SystemCodecs
 
 logger = logging.getLogger(__name__)
+
+
+_SWSCALE_MATRIX = {
+    1: "ITU709",
+    4: "FCC",
+    5: "ITU601",
+    6: "SMPTE170M",
+    7: "SMPTE240M",
+    9: "BT2020",
+}
+_PRIMARIES_NAMES = {
+    1: "bt709",
+    4: "bt470m",
+    5: "bt470bg",
+    6: "smpte170m",
+    7: "smpte240m",
+    9: "bt2020",
+    12: "smpte432",
+}
+_TRANSFER_NAMES = {
+    1: "bt709",
+    4: "gamma22",
+    5: "gamma28",
+    6: "smpte170m",
+    7: "smpte240m",
+    8: "linear",
+    11: "iec61966-2-4",
+    13: "iec61966-2-1",
+}
+_MATRIX_NAMES = {
+    1: "bt709",
+    4: "fcc",
+    5: "bt470bg",
+    6: "smpte170m",
+    7: "smpte240m",
+    9: "bt2020nc",
+}
+_RANGE_NAMES = {1: "tv", 2: "pc"}
+
+
+@dataclass(frozen=True)
+class VideoColor:
+    """Resolved SDR colour metadata (AVCOL_* integers) carried from decode to encode."""
+
+    primaries: int
+    transfer: int
+    matrix: int
+    range: int
+
+    def color_names(self) -> dict[str, str]:
+        return {
+            "primaries": _PRIMARIES_NAMES.get(self.primaries, "bt709"),
+            "transfer": _TRANSFER_NAMES.get(self.transfer, "bt709"),
+            "matrix": _MATRIX_NAMES.get(self.matrix, "bt709"),
+        }
+
+    def ffmpeg_names(self) -> tuple[str, str, str, str]:
+        names = self.color_names()
+        return (
+            names["primaries"],
+            names["transfer"],
+            names["matrix"],
+            _RANGE_NAMES.get(self.range, "tv"),
+        )
+
+
+SDR_BT709 = VideoColor(1, 1, 1, 1)
+
+
+def resolve_sdr_color(
+    primaries: int,
+    transfer: int,
+    matrix: int,
+    color_range: int,
+    *,
+    width: int,
+    height: int,
+    pix_fmt: str = "",
+) -> VideoColor:
+    """Resolve an SDR stream's colour tags, defaulting untagged HD to BT.709 and SD to BT.601."""
+    is_hd = width >= 1280 or height >= 720
+    default_code = 1 if is_hd else 6
+    known_pri = primaries if primaries in _PRIMARIES_NAMES else 0
+    known_trc = transfer if transfer in _TRANSFER_NAMES else 0
+    known_mat = matrix if matrix in _SWSCALE_MATRIX else 0
+
+    if known_mat:
+        mat = known_mat
+    elif known_pri in _SWSCALE_MATRIX:
+        mat = known_pri
+    else:
+        mat = default_code
+
+    if known_pri:
+        pri = known_pri
+    elif mat in _PRIMARIES_NAMES:
+        pri = mat
+    else:
+        pri = default_code
+
+    if known_trc:
+        trc = known_trc
+    elif mat == 1:
+        trc = 1
+    elif mat in (5, 6):
+        trc = 6
+    elif mat == 7:
+        trc = 7
+    else:
+        trc = default_code
+
+    if color_range in (1, 2):
+        rng = color_range
+    elif pix_fmt.startswith("yuvj"):
+        rng = 2
+    else:
+        rng = 1
+    return VideoColor(pri, trc, mat, rng)
+
+
+def _is_yuv_format(frame: av.VideoFrame) -> bool:
+    fmt = frame.format
+    if getattr(fmt, "is_rgb", False):
+        return False
+    name = str(getattr(fmt, "name", "") or "")
+    return name.startswith(
+        ("yuv", "nv12", "nv21", "p010", "p016", "p210", "p216", "p410", "p416", "uyvy", "yuyv")
+    )
+
+
+def _capture_stream_color(stream) -> tuple[int, int, int, int]:
+    """Read container/stream colour tags before decoding can overwrite them with unspecified."""
+    ctx = getattr(stream, "codec_context", None)
+    return (
+        int(getattr(ctx, "color_primaries", 0) or 0),
+        int(getattr(ctx, "color_trc", 0) or 0),
+        int(getattr(ctx, "colorspace", 0) or 0),
+        int(getattr(ctx, "color_range", 0) or 0),
+    )
+
+
+def _pick_tag(frame_val: int, stream_val: int, container_val: int, *, unspecified=(0, 2)) -> int:
+    for value in (frame_val, stream_val, container_val):
+        if value not in unspecified:
+            return value
+    return 0
+
+
+def _effective_color_tags(
+    stream,
+    frame: av.VideoFrame | None,
+    stream_tags: tuple[int, int, int, int] | None = None,
+) -> tuple[int, int, int, int]:
+    """Resolve primaries, transfer, matrix and range from frame, stream, and pre-decode container."""
+    ctx = getattr(stream, "codec_context", None)
+    c_pri, c_trc, c_mat, c_rng = stream_tags or (0, 0, 0, 0)
+    primaries = _pick_tag(
+        int(getattr(frame, "color_primaries", 0) or 0),
+        int(getattr(ctx, "color_primaries", 0) or 0),
+        c_pri,
+    )
+    transfer = _pick_tag(
+        int(getattr(frame, "color_trc", 0) or 0),
+        int(getattr(ctx, "color_trc", 0) or 0),
+        c_trc,
+    )
+    matrix = _pick_tag(
+        int(getattr(frame, "colorspace", 0) or 0),
+        int(getattr(ctx, "colorspace", 0) or 0),
+        c_mat,
+    )
+    color_range = _pick_tag(
+        int(getattr(frame, "color_range", 0) or 0),
+        int(getattr(ctx, "color_range", 0) or 0),
+        c_rng,
+        unspecified=(0,),
+    )
+    return primaries, transfer, matrix, color_range
+
+
+def frame_sdr_color(
+    stream,
+    frame: av.VideoFrame,
+    stream_tags: tuple[int, int, int, int] | None = None,
+) -> VideoColor:
+    """Resolve the effective SDR colour space of a decoded PyAV frame and its stream."""
+    ctx = stream.codec_context
+    primaries, transfer, matrix, color_range = _effective_color_tags(stream, frame, stream_tags)
+    pix_fmt = str(getattr(frame.format, "name", "") or getattr(ctx, "pix_fmt", "") or "")
+    width = square_pixel_width(stream, frame.width)
+    return resolve_sdr_color(
+        primaries,
+        transfer,
+        matrix,
+        color_range,
+        width=width,
+        height=frame.height,
+        pix_fmt=pix_fmt,
+    )
+
+
+def _resolve_encode_sdr_color(
+    *,
+    sdr_bt709: bool,
+    sdr_color: VideoColor | None,
+    first,
+    width: int,
+    height: int,
+) -> VideoColor:
+    if sdr_bt709:
+        return SDR_BT709
+    if sdr_color is not None:
+        return sdr_color
+    if isinstance(first, TimedVideoFrame) and first.color is not None:
+        return first.color
+    return resolve_sdr_color(2, 2, 2, 0, width=int(width), height=int(height))
 
 
 @dataclass(frozen=True)
@@ -61,6 +303,9 @@ class VideoProbe:
     hdr_format: str = ""
     audio_warning: str = ""
     has_audio: bool = True
+    field_order: str = "unknown"
+    hdr_metadata: HdrMetadata | None = None
+    color: VideoColor | None = None
 
 
 @dataclass(frozen=True)
@@ -72,9 +317,29 @@ class TimedVideoFrame:
     timestamp: Fraction
     duration: Fraction
     time_base: Fraction
+    # Decoding already ran the job's deinterlace step on this frame.
+    deinterlaced_by_step: bool = False
+    color: VideoColor | None = None
 
     def with_pixels(self, rgb: np.ndarray) -> TimedVideoFrame:
         return replace(self, rgb=rgb)
+
+
+@dataclass(frozen=True)
+class StreamedVideo:
+    """A source the system codecs decode while a job reads it, in place of a lossless copy.
+
+    ``reference`` is the one-frame lossless intermediate of ``path`` (with its soundtrack):
+    its stream holds the frame rate, pixel shape and frame timing a full copy would have,
+    so :func:`decode_timed_frames` yields the frames that copy would decode to. ``probe``
+    is what probing that copy gives, with its frame count and duration estimated from the
+    source; ``decoder`` is the :class:`SystemCodecs` helper.
+    """
+
+    path: str
+    reference: str
+    probe: VideoProbe
+    decoder: SystemCodecs
 
 
 def _display_transform(frame: av.VideoFrame) -> tuple[int, bool]:
@@ -119,8 +384,8 @@ def display_turns(basis: np.ndarray) -> tuple[int, bool]:
     raise ValueError("Video display transform must use a right-angle rotation or mirror.")
 
 
-def _check_sdr(stream, frame) -> None:
-    transfer = int(getattr(frame, "color_trc", stream.codec_context.color_trc))
+def _check_sdr(stream, frame, stream_tags: tuple[int, int, int, int] | None = None) -> None:
+    _, transfer, _, _ = _effective_color_tags(stream, frame, stream_tags)
     if transfer in (16, 18):
         raise ValueError(
             "Choose HDR preservation with HAT (Labs), or explicit HDR-to-SDR conversion "
@@ -144,6 +409,18 @@ class VideoStageError(RuntimeError):
         super().__init__(f"Video {stage} stage failed: {message}")
 
 
+class SourceDecodeError(VideoStageError):
+    """The system codecs stopped decoding a streamed source part-way through a job."""
+
+
+def no_video_stream_message(path: str | Path, container: av.container.InputContainer) -> str:
+    """Plain sentence when a media container has no video stream, using only its file name."""
+    name = Path(path).name or str(path)
+    if any(stream.type == "audio" for stream in container.streams):
+        return f"{name} has no picture, only sound."
+    return f"{name} has no video."
+
+
 @contextmanager
 def _video_decoder(path: str, *, frame_threads: bool = False, thread_count: int = 0):
     with av.open(
@@ -151,7 +428,7 @@ def _video_decoder(path: str, *, frame_threads: bool = False, thread_count: int 
     ) as container:
         stream = next((s for s in container.streams if s.type == "video"), None)
         if stream is None:
-            raise ValueError(f"No video stream found in {path}")
+            raise ValueError(no_video_stream_message(path, container))
         if not stream_decodable(stream):
             raise UndecodableVideoError(UNDECODABLE_VIDEO_MESSAGE)
         require_pixel_budget(int(stream.width or 0), int(stream.height or 0))
@@ -174,16 +451,37 @@ def _video_decoder(path: str, *, frame_threads: bool = False, thread_count: int 
             stream.codec_context.flush_buffers()
 
 
-def _video_probe(container, stream, first: av.VideoFrame | None, converter: str = "") -> VideoProbe:
+def _video_probe(
+    container,
+    stream,
+    first: av.VideoFrame | None,
+    converter: str = "",
+    flagged: str = "",
+    stream_tags: tuple[int, int, int, int] | None = None,
+) -> VideoProbe:
+    """``flagged`` is the order the first decoded frame is flagged with, "" for none. It
+    outweighs the stream's value: the ffmpeg tool stores top-first frames as ``tb``,
+    which FFmpeg documents as bottom first."""
     fps = float(stream.average_rate) if stream.average_rate else 0.0
     duration = float(container.duration) / 1_000_000.0 if container.duration else 0.0
     count = int(stream.frames or 0) or (int(round(duration * fps)) if fps else 0)
     turns, _ = _display_transform(first) if first is not None else (0, False)
     width, height = int(stream.width or 0), int(stream.height or 0)
     width = square_pixel_width(stream, width)
-    transfer = int(getattr(first, "color_trc", stream.codec_context.color_trc))
+    _, transfer, _, _ = _effective_color_tags(stream, first, stream_tags)
     if turns % 2:
         width, height = height, width
+    hdr_format = {16: "PQ", 18: "HLG"}.get(transfer, "")
+    hdr_metadata = None
+    if hdr_format == "PQ" and first is not None:
+        from .sdr_to_hdr import hdr_metadata_from_frame
+
+        hdr_metadata = hdr_metadata_from_frame(first)
+    color = (
+        frame_sdr_color(stream, first, stream_tags)
+        if not hdr_format and first is not None
+        else None
+    )
     return VideoProbe(
         width,
         height,
@@ -191,10 +489,24 @@ def _video_probe(container, stream, first: av.VideoFrame | None, converter: str 
         count,
         str(stream.codec_context.name or "unknown"),
         duration,
-        {16: "PQ", 18: "HLG"}.get(transfer, ""),
+        hdr_format,
         _audio_compatibility_warning(container, converter=converter),
         any(item.type == "audio" for item in container.streams),
+        flagged or stream_field_order(stream),
+        hdr_metadata=hdr_metadata,
+        color=color,
     )
+
+
+def _first_display_frame(container, stream) -> tuple[av.VideoFrame | None, str]:
+    """The first frame as decoding shows it, and the field order it was flagged with."""
+    decoded = container.decode(stream)
+    first = next(decoded, None)
+    if first is None:
+        return None, ""
+    flagged = flagged_field_order(first)
+    frames = display_frames(container, stream, decoded=itertools.chain((first,), decoded))
+    return next(frames, None), flagged
 
 
 def _audio_compatibility_warning(
@@ -249,29 +561,78 @@ def _source_decodable(path: str) -> bool:
         return stream is None or stream_decodable(stream)
 
 
+VIDEO_ALPHA_NOTE = (
+    "LocalSR saves videos without transparency: the transparent parts of this video are now opaque."
+)
+
+
+def source_has_alpha(path: str, *, image_sequence: bool = False) -> bool:
+    """Whether a video or an image sequence carries transparency that its output will lose:
+    an alpha plane in the pixel format, WebM's alpha side channel (VP8/VP9 decode it apart,
+    so the main stream shows none), or a first frame with transparency."""
+    try:
+        if image_sequence or Path(path).is_dir():
+            from PIL import Image
+
+            sequence = open_sequence(path)
+            with Image.open(sequence.files[0]) as first:
+                return bool(first.has_transparency_data)
+        with av.open(path, metadata_errors="ignore") as container:
+            stream = next((s for s in container.streams if s.type == "video"), None)
+            if stream is None:
+                return False
+            tags = {str(key).lower(): str(value) for key, value in stream.metadata.items()}
+            if tags.get("alpha_mode") == "1":
+                return True
+            pix_fmt = stream.codec_context.pix_fmt
+            return bool(pix_fmt) and any(c.is_alpha for c in av.VideoFormat(pix_fmt).components)
+    except Exception:  # noqa: BLE001 - a note is never worth failing the job over
+        return False
+
+
 def probe_video(
-    path: str, external_ffmpeg=None, temporary_directory: str | None = None
+    path: str | StreamedVideo | ImageSequence,
+    external_ffmpeg=None,
+    temporary_directory: str | None = None,
+    *,
+    image_sequence: bool = False,
+    sequence_fps: float | None = None,
 ) -> VideoProbe:
     """Probe metadata and one frame to resolve its display orientation."""
+    if isinstance(path, StreamedVideo):
+        return path.probe
+    if isinstance(path, ImageSequence) or image_sequence or Path(path).is_dir():
+        sequence = path if isinstance(path, ImageSequence) else open_sequence(path, sequence_fps)
+        return _sequence_probe(sequence, read_frame(sequence.files[0]))
     if external_ffmpeg is not None and not _source_decodable(path):
         return probe_video_preview(path, 64, None, external_ffmpeg, temporary_directory)[0]
     with _video_decoder(path) as (container, stream):
-        return _video_probe(container, stream, next(display_frames(container, stream), None))
+        stream_tags = _capture_stream_color(stream)
+        first, flagged = _first_display_frame(container, stream)
+        return _video_probe(container, stream, first, flagged=flagged, stream_tags=stream_tags)
 
 
-def _frame_rgb(stream, frame: av.VideoFrame, hdr_mode: str) -> np.ndarray:
+def _frame_rgb(
+    stream,
+    frame: av.VideoFrame,
+    hdr_mode: str,
+    high_depth: bool = False,
+    stream_tags: tuple[int, int, int, int] | None = None,
+) -> np.ndarray:
     turns, flipped = _display_transform(frame)
     width = square_pixel_width(stream, frame.width)
     require_pixel_budget(frame.width, frame.height)
     require_pixel_budget(width, frame.height)
-    if width != frame.width:
-        frame = frame.reformat(width=width, height=frame.height, interpolation="BICUBIC")
-    transfer = int(getattr(frame, "color_trc", stream.codec_context.color_trc))
+    scale = (
+        {"width": width, "height": frame.height, "interpolation": "BICUBIC"}
+        if width != frame.width
+        else {}
+    )
+    primaries, transfer, matrix, color_range = _effective_color_tags(stream, frame, stream_tags)
     if transfer in (16, 18) and hdr_mode in {"tone_map", "preserve"}:
         # Swscale expands the source's YUV matrix/range without dropping the
         # 10-bit signal to 8-bit before the transfer/gamut conversion.
-        primaries = int(getattr(frame, "color_primaries", stream.codec_context.color_primaries))
-        if primaries != 9 or frame.colorspace != 9:
+        if primaries != 9 or matrix != 9:
             raise ValueError(
                 "HDR import requires BT.2020 HLG/PQ with a BT.2020 non-constant luminance matrix."
             )
@@ -279,14 +640,26 @@ def _frame_rgb(stream, frame: av.VideoFrame, hdr_mode: str) -> np.ndarray:
             format="gbrpf32le",
             src_colorspace="BT2020",
             dst_colorspace="BT2020",
-            src_color_range=frame.color_range,
+            src_color_range=color_range or frame.color_range,
             dst_color_range=2,
+            **scale,
         )
         if hdr_mode == "tone_map":
-            rgb = tone_map_to_sdr(rgb, transfer, primaries)
+            rgb = tone_map_to_sdr(rgb, transfer, primaries, float_output=high_depth)
     else:
-        _check_sdr(stream, frame)
-        rgb = frame.to_ndarray(format="rgb24")
+        _check_sdr(stream, frame, stream_tags)
+        if _is_yuv_format(frame):
+            color = frame_sdr_color(stream, frame, stream_tags)
+            matrix = _SWSCALE_MATRIX[color.matrix]
+            rgb = frame.to_ndarray(
+                format="gbrpf32le" if high_depth else "rgb24",
+                src_colorspace=matrix,
+                src_color_range=color.range,
+                dst_color_range=2,
+                **scale,
+            )
+        else:
+            rgb = frame.to_ndarray(format="gbrpf32le" if high_depth else "rgb24", **scale)
     rgb = np.rot90(rgb, turns)
     if flipped:
         rgb = np.fliplr(rgb)
@@ -312,7 +685,7 @@ def _source_timing(
     ) as container:
         stream = next((s for s in container.streams if s.type == "video"), None)
         if stream is None:
-            raise ValueError(f"No video stream found in {path}")
+            raise ValueError(no_video_stream_message(path, container))
         try:
             rate = stream.average_rate or stream.guessed_rate
         except AttributeError:
@@ -328,12 +701,59 @@ def _source_timing(
         )
 
 
+def _sequence_probe(sequence: ImageSequence, rgb: np.ndarray) -> VideoProbe:
+    count = len(sequence.files)
+    duration = sum(sequence.intervals) if sequence.intervals else count / sequence.rate
+    return VideoProbe(
+        rgb.shape[1],
+        rgb.shape[0],
+        float(sequence.rate),
+        count,
+        "image_sequence",
+        float(duration),
+        has_audio=False,
+        field_order="progressive",
+    )
+
+
+def _sequence_frames(sequence, start, end, cancel_event, high_depth):
+    step = 1 / sequence.rate
+    timestamp = sum(sequence.intervals[:start], Fraction(0)) if sequence.intervals else start * step
+    first = read_frame(sequence.files[0])
+    stop = len(sequence.files) if end is None else min(end + 1, len(sequence.files))
+    for index in range(start, stop):
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("video job cancelled")
+        file = sequence.files[index]
+        rgb = read_frame(file) if index else first
+        if rgb.shape != first.shape:
+            raise ValueError(
+                f"Sequence frame {file.name} has different dimensions from the first frame."
+            )
+        duration = sequence.intervals[index] if sequence.intervals else step
+        if high_depth:
+            rgb = rgb.astype(np.float32) / np.iinfo(rgb.dtype).max
+        else:
+            rgb = rgb8(rgb)
+        yield TimedVideoFrame(
+            index,
+            rgb,
+            timestamp,
+            duration,
+            step if not sequence.intervals else Fraction(1, 1_000_000),
+        )
+        timestamp += duration
+
+
 def probe_video_preview(
     path: str,
     max_dimension: int = 1600,
     progress: Callable[[str], None] | None = None,
     external_ffmpeg=None,
     temporary_directory: str | None = None,
+    *,
+    image_sequence: bool = False,
+    sequence_fps: float | None = None,
 ) -> tuple[VideoProbe, bytes]:
     """Read one frame once; propagate failures instead of returning a blank preview.
 
@@ -342,6 +762,14 @@ def probe_video_preview(
     """
     report = progress or (lambda _stage: None)
     report("opening")
+    if image_sequence or Path(path).is_dir():
+        sequence = open_sequence(path, sequence_fps)
+        report("decoding_video")
+        rgb = read_frame(sequence.files[0])
+        report("preparing_preview")
+        return _sequence_probe(sequence, rgb), thumbnail_jpeg(
+            rgb8(rgb), max_dimension=max(64, min(2048, max_dimension)), quality=82
+        )
     if not _source_decodable(path):
         from .media_bridge import (
             external_has_audio,
@@ -381,15 +809,21 @@ def probe_video_preview(
         )
     with _video_decoder(path) as (container, stream):
         report("decoding_video")
-        first = next(display_frames(container, stream), None)
+        stream_tags = _capture_stream_color(stream)
+        first, flagged = _first_display_frame(container, stream)
         if first is None:
             raise ValueError("This video contains no decodable picture frames.")
         probe = _video_probe(
-            container, stream, first, _converter_label(external_ffmpeg, path, audio_only=True)
+            container,
+            stream,
+            first,
+            _converter_label(external_ffmpeg, path, audio_only=True),
+            flagged,
+            stream_tags=stream_tags,
         )
         if probe.hdr_format:
             report("converting_hdr")
-        rgb = _frame_rgb(stream, first, "tone_map")
+        rgb = _frame_rgb(stream, first, "tone_map", stream_tags=stream_tags)
         report("preparing_preview")
         return probe, thumbnail_jpeg(
             rgb, max_dimension=max(64, min(2048, max_dimension)), quality=82
@@ -397,75 +831,203 @@ def probe_video_preview(
 
 
 def decode_timed_frames(
-    path: str,
+    path: str | StreamedVideo | ImageSequence,
     start_frame: int | None = None,
     end_frame: int | None = None,
     cancel_event: threading.Event | None = None,
     *,
     hdr_mode: str = "reject",
     decoder_threads: int = 0,
+    deinterlace: Deinterlace | None = None,
+    high_depth: bool = False,
+    image_sequence: bool = False,
+    sequence_fps: float | None = None,
 ):
-    """Decode oriented SDR frames with exact source times and one-frame lookahead."""
+    """Decode oriented SDR frames with exact source times and one-frame lookahead.
+
+    ``deinterlace`` runs a job's deinterlace step on the decoder's frames. In field mode
+    both frames of a source frame keep its index, so trims still count source frames.
+    A :class:`StreamedVideo` is read from the system codecs as they decode it.
+    """
     if hdr_mode not in {"reject", "tone_map", "preserve"}:
         raise ValueError("HDR mode must be reject, tone_map or preserve.")
     start = max(0, int(start_frame or 0))
     selected_frame_count(0, start, end_frame)
+    if isinstance(path, StreamedVideo):
+        with av.open(path.reference, options={"protocol_whitelist": "file"}) as container:
+            stream = container.streams.video[0]
+            stream_tags = _capture_stream_color(stream)
+            template = next(container.decode(stream), None)
+            if template is None:
+                raise ValueError("This video contains no decodable picture frames.")
+            # The frame after the last one gives the last one's duration.
+            limit = int(end_frame) + 2 if end_frame is not None else 0
+            # The helper's frames carry no interlace flag, as the intermediate's never did:
+            # without a job's deinterlace step they pass display_frames unchanged, and with
+            # one its parity comes from the intermediate's header, as on a full copy.
+            with closing(
+                path.decoder.decoded_frames(
+                    path.path, template, cancel_event=cancel_event, limit=limit
+                )
+            ) as frames:
+                yield from _timed_frames(
+                    display_frames(container, stream, cancel_event, deinterlace, decoded=frames),
+                    stream,
+                    start,
+                    end_frame,
+                    cancel_event,
+                    hdr_mode,
+                    deinterlace,
+                    high_depth,
+                    stream_tags=stream_tags,
+                )
+        return
+    if isinstance(path, ImageSequence) or image_sequence or Path(path).is_dir():
+        sequence = path if isinstance(path, ImageSequence) else open_sequence(path, sequence_fps)
+        yield from _sequence_frames(sequence, start, end_frame, cancel_event, high_depth)
+        return
     with _video_decoder(path, frame_threads=True, thread_count=decoder_threads) as (
         container,
         stream,
     ):
-        pending: TimedVideoFrame | None = None
-        origin: Fraction | None = None
-        base_time_base: Fraction | None = None
-        retimed_count = 0
-        try:
-            for index, frame in enumerate(display_frames(container, stream, cancel_event)):
-                if cancel_event is not None and cancel_event.is_set():
-                    raise InterruptedError("video job cancelled")
-                if index < start:
-                    continue
-                if frame.pts is None or frame.time_base is None:
-                    raise ValueError(
-                        "Video frame has no presentation timestamp; remux the source first."
-                    )
-                timestamp = frame.pts * frame.time_base
-                if origin is None:
-                    origin = timestamp
-                    base_time_base = frame.time_base
-                if end_frame is not None and index > end_frame:
-                    if pending is not None:
-                        interval = timestamp - pending.timestamp
-                        yield replace(pending, duration=interval) if interval > 0 else pending
-                    return
+        stream_tags = _capture_stream_color(stream)
+        yield from _timed_frames(
+            display_frames(container, stream, cancel_event, deinterlace),
+            stream,
+            start,
+            end_frame,
+            cancel_event,
+            hdr_mode,
+            deinterlace,
+            high_depth,
+            stream_tags=stream_tags,
+        )
+
+
+def check_video_scan(
+    path: str | StreamedVideo, cancel_event: threading.Event | None = None
+) -> ScanCheck:
+    """The scan check (``check_scan``) on the first frames of a video, as decoded."""
+    if isinstance(path, StreamedVideo):
+        with av.open(path.reference, options={"protocol_whitelist": "file"}) as container:
+            template = next(container.decode(container.streams.video[0]), None)
+            if template is None:
+                raise ValueError("This video contains no decodable picture frames.")
+            with closing(
+                path.decoder.decoded_frames(
+                    path.path, template, cancel_event=cancel_event, limit=SCAN_CHECK_FRAMES
+                )
+            ) as frames:
+                return check_scan(itertools.islice(frames, SCAN_CHECK_FRAMES), cancel_event)
+    with _video_decoder(path) as (container, stream):
+        return check_scan(
+            itertools.islice(container.decode(stream), SCAN_CHECK_FRAMES), cancel_event
+        )
+
+
+def frame_rate_from_timestamps(path: str | StreamedVideo, packets: int = 64) -> float | None:
+    """Frames per second from the first packets' own timestamps, or None when they do not
+    tell (a streamed source, too few packets). A stream's nominal rate can say 29.97 while
+    its frames come at 23.976, as soft-telecined files do."""
+    if isinstance(path, StreamedVideo):
+        return None
+    stamps = []
+    with av.open(str(path), options={"protocol_whitelist": "file"}) as container:
+        stream = container.streams.video[0]
+        for packet in container.demux(stream):
+            if packet.pts is not None and packet.time_base is not None:
+                stamps.append(packet.pts * packet.time_base)
+            if len(stamps) >= packets:
+                break
+    stamps = sorted(set(stamps))
+    # Frames stored ahead of their place (B-frames) leave gaps among the last packets read:
+    # keep the first three quarters, which are complete.
+    stamps = stamps[: len(stamps) * 3 // 4]
+    if len(stamps) < 9:
+        return None
+    # Over the whole span, so a container's millisecond rounding does not move the rate.
+    return (len(stamps) - 1) / float(stamps[-1] - stamps[0])
+
+
+def _timed_frames(
+    frames,
+    stream,
+    start: int,
+    end_frame,
+    cancel_event,
+    hdr_mode: str,
+    deinterlace: Deinterlace | None,
+    high_depth: bool = False,
+    stream_tags: tuple[int, int, int, int] | None = None,
+):
+    """Timed RGB frames of displayed ``frames`` from ``stream``; see decode_timed_frames."""
+    pending: TimedVideoFrame | None = None
+    origin: Fraction | None = None
+    base_time_base: Fraction | None = None
+    retimed_count = 0
+    per_source = deinterlace.frames_per_source_frame if deinterlace is not None else 1
+    try:
+        for number, frame in enumerate(frames):
+            index = int(number / per_source)
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("video job cancelled")
+            if index < start:
+                continue
+            if frame.pts is None or frame.time_base is None:
+                raise ValueError(
+                    "Video frame has no presentation timestamp; remux the source first."
+                )
+            timestamp = frame.pts * frame.time_base
+            if origin is None:
+                origin = timestamp
+                base_time_base = frame.time_base
+            if end_frame is not None and index > end_frame:
                 if pending is not None:
-                    assert origin is not None and base_time_base is not None
-                    if timestamp <= pending.timestamp or round(
-                        (timestamp - origin) / base_time_base
-                    ) <= round((pending.timestamp - origin) / base_time_base):
-                        # Bump by one source time-base tick rather than a full frame
-                        # interval so subsequent valid frames keep their source PTS and
-                        # audio stays in sync.
-                        timestamp = pending.timestamp + base_time_base
-                        retimed_count += 1
                     interval = timestamp - pending.timestamp
-                    yield replace(pending, duration=interval)
-                    pending = None
-                rgb = _frame_rgb(stream, frame, hdr_mode)
-                duration = getattr(frame, "duration", 0) or 0
-                interval = (
-                    duration * frame.time_base if duration > 0 else 1 / (stream.average_rate or 25)
-                )
-                pending = TimedVideoFrame(
-                    index, rgb, timestamp, Fraction(interval), frame.time_base
-                )
+                    yield replace(pending, duration=interval) if interval > 0 else pending
+                return
             if pending is not None:
-                yield pending
-        finally:
-            if retimed_count:
-                logger.info(
-                    "Retimed %d frame(s) with non-increasing presentation timestamps.",
-                    retimed_count,
-                )
+                assert origin is not None and base_time_base is not None
+                if timestamp <= pending.timestamp or round(
+                    (timestamp - origin) / base_time_base
+                ) <= round((pending.timestamp - origin) / base_time_base):
+                    # Bump by one source time-base tick rather than a full frame
+                    # interval so subsequent valid frames keep their source PTS and
+                    # audio stays in sync.
+                    timestamp = pending.timestamp + base_time_base
+                    retimed_count += 1
+                interval = timestamp - pending.timestamp
+                yield replace(pending, duration=interval)
+                pending = None
+            rgb = _frame_rgb(stream, frame, hdr_mode, high_depth, stream_tags=stream_tags)
+            _, transfer, _, _ = _effective_color_tags(stream, frame, stream_tags)
+            if transfer in (16, 18):
+                frame_color = SDR_BT709 if hdr_mode == "tone_map" else None
+            else:
+                frame_color = frame_sdr_color(stream, frame, stream_tags)
+            duration = getattr(frame, "duration", 0) or 0
+            interval = (
+                duration * frame.time_base
+                if duration > 0
+                else 1 / (stream.average_rate or 25) / per_source
+            )
+            pending = TimedVideoFrame(
+                index,
+                rgb,
+                timestamp,
+                Fraction(interval),
+                frame.time_base,
+                deinterlaced_by_step=deinterlace is not None,
+                color=frame_color,
+            )
+        if pending is not None:
+            yield pending
+    finally:
+        if retimed_count:
+            logger.info(
+                "Retimed %d frame(s) with non-increasing presentation timestamps.",
+                retimed_count,
+            )
 
 
 def validate_hdr_encoder(
@@ -526,11 +1088,16 @@ def partial_destination(destination: Path, seconds: float) -> Path:
     """`<name>_partial_<m>m<ss>s.<ext>` beside the requested output, numbered when that
     name is taken: a kept part is never lost to an earlier one of the same length."""
     whole = int(seconds)
-    stem = f"{destination.stem}_partial_{whole // 60}m{whole % 60:02d}s"
-    candidate = destination.with_name(f"{stem}{destination.suffix}")
+    tag = f"_partial_{whole // 60}m{whole % 60:02d}s"
+    suffix = destination.suffix
+    ending = f"{tag}{suffix}"
+    stem = fit_output_stem(destination.parent, destination.stem, ending)
+    candidate = destination.with_name(f"{stem}{ending}")
     number = 2
     while os.path.lexists(candidate):
-        candidate = destination.with_name(f"{stem}-{number}{destination.suffix}")
+        ending = f"{tag}-{number}{suffix}"
+        stem = fit_output_stem(destination.parent, destination.stem, ending)
+        candidate = destination.with_name(f"{stem}{ending}")
         number += 1
     return candidate
 
@@ -556,6 +1123,9 @@ def _system_stream_export(
     subtitle_source: str | None = None,
     reencode_audio: bool = False,
     warning_callback=None,
+    note_callback=None,
+    sdr_bt709: bool = False,
+    sdr_color: VideoColor | None = None,
 ) -> str:
     """Pipe restored frames to the system encoder while the next ones are restored."""
     final = _owned_output_temporary(destination, "external", temporary_directory)
@@ -597,12 +1167,18 @@ def _system_stream_export(
     muxed = _owned_output_temporary(destination, "mux", temporary_directory)
     try:
         with tempfile.TemporaryDirectory(
-            prefix="localsr-media-", dir=destination.parent
+            prefix="localsr-media-", dir=temporary_directory or destination.parent
         ) as scratch:
             wav = (
                 system.source_audio(Path(audio_source), Path(scratch) / "audio.wav", cancel_event)
                 if audio_source and not can_keep_partial
                 else None
+            )
+            forced_color = SDR_BT709 if sdr_bt709 else sdr_color
+            color_kwargs = (
+                {"color": forced_color.color_names(), "full_range": forced_color.range == 2}
+                if forced_color is not None
+                else {}
             )
             system.encode_frames(
                 available_frames() if can_keep_partial else frames,
@@ -613,6 +1189,7 @@ def _system_stream_export(
                 fps=fps,
                 audio=wav,
                 cancel_event=None if can_keep_partial else cancel_event,
+                **color_kwargs,
             )
         if stopped:
             destination = partial_destination(destination, float(last_end))
@@ -635,6 +1212,7 @@ def _system_stream_export(
                 subtitle_source=subtitles if subtitles != source else None,
                 reencode_audio=reencode_audio,
                 warning_callback=warning_callback,
+                note_callback=note_callback,
                 source_start_seconds=float(origin or 0),
                 force_audio_transcode=stopped,
                 cut_packet_durations=stopped,
@@ -691,6 +1269,8 @@ def _external_export(
     """
     stream_to_system = master_options.pop("stream_to_system", False)
     keep_partial = master_options.pop("keep_partial", False)
+    video_bit_depth = master_options.get("video_bit_depth", 8)
+    require_even_dimensions(video_codec, width, height)
     if external_ffmpeg is None:
         raise VideoStageError(
             "encode",
@@ -701,6 +1281,7 @@ def _external_export(
     streamed = (
         system is not None
         and not hdr_format
+        and video_bit_depth == 8
         and stream_to_system
         and width % 2 == 0
         and height % 2 == 0
@@ -716,7 +1297,15 @@ def _external_export(
         copy_container = (
             "mkv"
             if not audio_source
-            or _master_audio_copied(external_ffmpeg, video_codec, container_format, hdr_format)
+            or _master_audio_copied(
+                external_ffmpeg,
+                video_codec,
+                container_format,
+                hdr_format,
+                video_bit_depth,
+                (width, height),
+                fps,
+            )
             else None
         )
     with _audio_for_route(
@@ -743,6 +1332,9 @@ def _external_export(
                 subtitle_source=master_options.get("subtitle_source"),
                 reencode_audio=master_options.get("reencode_audio", False),
                 warning_callback=master_options.get("warning_callback"),
+                note_callback=master_options.get("note_callback"),
+                sdr_bt709=master_options.get("sdr_bt709", False),
+                sdr_color=master_options.get("sdr_color"),
             )
         return _master_export(
             frames,
@@ -775,7 +1367,13 @@ def _system_encodes(system, video_codec: str, container_format: str) -> bool:
 
 
 def _master_audio_copied(
-    external_ffmpeg, video_codec: str, container: str, hdr_format: str
+    external_ffmpeg,
+    video_codec: str,
+    container: str,
+    hdr_format: str,
+    video_bit_depth: int,
+    size: tuple[int, int],
+    fps: float,
 ) -> bool:
     """Whether the program that encodes the master reads its audio without decoding it."""
     from .external_ffmpeg import ExternalFFmpegError
@@ -784,7 +1382,12 @@ def _master_audio_copied(
 
     try:
         provider = as_bridge(external_ffmpeg).export_provider(
-            video_codec, hdr=bool(hdr_format), container=container
+            video_codec,
+            hdr=bool(hdr_format),
+            container=container,
+            video_bit_depth=video_bit_depth,
+            size=size,
+            fps=fps,
         )
     except ExternalFFmpegError:
         return False
@@ -849,6 +1452,15 @@ def _master_export(
     **master_options,
 ) -> str:
     """The lossless FFV1 master, encoded by the system codecs or the user's FFmpeg."""
+    # Measured while the master is written, so the encoder that reads it gets MaxCLL too.
+    hdr_metadata = master_options.pop("hdr_metadata", None)
+    note_callback = master_options.pop("note_callback", None)
+    warning_callback = master_options.get("warning_callback")
+    video_bit_depth = master_options.get("video_bit_depth", 8)
+    if video_bit_depth == 10:
+        master_options["ffv1_pixel_format"] = (
+            "yuv422p10le" if video_codec == "prores_hq" else "yuv420p10le"
+        )
     master = _owned_output_temporary(destination, "master", temporary_directory)
     final = _owned_output_temporary(destination, "external", temporary_directory)
     try:
@@ -885,6 +1497,10 @@ def _master_export(
                 height=height,
                 fps=fps,
                 cancel_event=cancel_event,
+                hdr_metadata=hdr_metadata,
+                note_callback=note_callback,
+                warning_callback=warning_callback,
+                **({"video_bit_depth": video_bit_depth} if video_bit_depth != 8 else {}),
             )
         except ExternalFFmpegError as error:
             raise VideoStageError("external encode", str(error)) from error
@@ -918,7 +1534,15 @@ def encode_video(
             options.get("external_ffmpeg"),
             options.get("container_format", "mp4"),
             "preserve" if options.get("hdr_format") else "reject",
+            options.get("video_bit_depth", 8),
         )
+        if (
+            video_codec == "hevc"
+            and options.get("container_format", "mp4") == "mp4"
+            and (int(options.get("width", 0)) % 2 != 0 or int(options.get("height", 0)) % 2 != 0)
+        ):
+            video_codec = "av1"
+            automatic_codec = False
     if (
         automatic_codec
         and video_codec == "hevc"
@@ -928,7 +1552,7 @@ def encode_video(
             frames,
             destination_path,
             export=lambda replay, codec: _encode_video(
-                replay, destination_path, video_codec=codec, **options
+                replay, destination_path, video_codec=codec, note_callback=note_callback, **options
             ),
             cancel_event=options.get("cancel_event"),
             temporary_directory=options.get("temporary_directory"),
@@ -936,7 +1560,13 @@ def encode_video(
             warning_callback=options.get("warning_callback"),
         )
     try:
-        return _encode_video(frames, destination_path, video_codec=video_codec, **options)
+        return _encode_video(
+            frames,
+            destination_path,
+            video_codec=video_codec,
+            note_callback=note_callback,
+            **options,
+        )
     except Exception as error:
         if video_codec in {"h264", "hevc"} and system_export_failure(error):
             from .system_codecs import SystemCodecsError
@@ -975,7 +1605,9 @@ def _encode_video(
     preserve_timing: bool = True,
     cancel_event: threading.Event | None = None,
     warning_callback=None,
+    note_callback: Callable[[str], None] | None = None,
     sdr_bt709: bool = False,
+    sdr_color: VideoColor | None = None,
     hdr_format: str = "",
     temporary_directory: str | None = None,
     encoder_threads: int = 0,
@@ -985,11 +1617,17 @@ def _encode_video(
     stream_to_system: bool = False,
     replace_existing: bool = False,
     keep_partial: bool | Callable[[], bool] = False,
+    declare_frame_rate: bool = True,
     copy_audio: bool = True,
+    hdr_metadata: HdrMetadata | None = None,
+    video_bit_depth: int = 8,
+    ffv1_pixel_format: str | None = None,
+    av1_film_grain: int = 0,
 ) -> str:
-    """Encode an iterable of (rgb_uint8_HxWx3) frames into a video file.
+    """Encode H×W×3 RGB frames into a video file or sequence.
 
-    The enhanced picture is encoded to an app-owned temporary container, then
+    RGB samples can be bytes, 16-bit integers or normalized floats. The
+    enhanced picture is encoded to an app-owned temporary container, then
     remuxed with source audio/subtitles. Compatible audio streams are copied;
     audio the container cannot carry is converted to Opus (PCM in MOV). H.264/HEVC exports
     are delegated to the user's own FFmpeg from a lossless FFV1 master; with
@@ -999,13 +1637,41 @@ def _encode_video(
     ``replace_existing`` is for an app-owned temporary destination that is
     expected to exist. Without ``copy_audio`` (a master the system encoder decodes the
     soundtrack of) audio LocalSR's runtime cannot decode is left out instead of copied.
+    ``hdr_metadata`` (HDR10 static metadata of a PQ export) reaches SVT-AV1, and the HEVC
+    encoders that read the finished master; VP9 and FFV1 carry the colour tags only.
     """
     container_format = normalize_container(container_format)
     if hdr_format:
         if hdr_format not in {"HLG", "PQ"} or sdr_bt709:
             raise ValueError("HDR output must be HLG or PQ, without SDR conversion.")
         validate_hdr_encoder(video_codec, external_ffmpeg, container_format)
-    validate_output(video_codec, container_format, hdr=bool(hdr_format))
+    validate_output(
+        video_codec, container_format, hdr=bool(hdr_format), video_bit_depth=video_bit_depth
+    )
+    if container_format == "sequence":
+        with _audio_for_route(
+            audio_source,
+            None,
+            external_ffmpeg,
+            temporary_directory=temporary_directory,
+            cancel_event=cancel_event,
+        ) as sequence_audio:
+            return export_sequence(
+                frames,
+                Path(destination_path),
+                codec=video_codec,
+                fps=fps,
+                width=width,
+                height=height,
+                preserve_timing=preserve_timing,
+                audio_source=sequence_audio,
+                source_start_seconds=source_start_seconds,
+                cancel_event=cancel_event,
+                warning_callback=warning_callback,
+                temporary_directory=temporary_directory,
+            )
+    high_depth = video_bit_depth == 10 or video_codec == "prores_hq"
+    sdr_bt709 = sdr_bt709 or (high_depth and not hdr_format)
     if video_codec in EXTERNAL_OUTPUT_CODECS + SYSTEM_OUTPUT_CODECS:
         return _external_export(
             frames,
@@ -1026,13 +1692,24 @@ def _encode_video(
             source_start_seconds=source_start_seconds,
             preserve_timing=preserve_timing,
             warning_callback=warning_callback,
+            note_callback=note_callback,
             sdr_bt709=sdr_bt709,
+            sdr_color=sdr_color,
             encoder_threads=encoder_threads,
             stream_to_system=stream_to_system and preserve_timing,
             keep_partial=keep_partial,
+            hdr_metadata=hdr_metadata,
+            video_bit_depth=10 if high_depth else video_bit_depth,
         )
     spec = encode_spec(
-        video_codec, crf=crf, hdr=bool(hdr_format), threads=encoder_threads, fast=fast
+        video_codec,
+        crf=crf,
+        hdr=bool(hdr_format),
+        threads=encoder_threads,
+        fast=fast,
+        video_bit_depth=video_bit_depth,
+        ffv1_pixel_format=ffv1_pixel_format,
+        av1_film_grain=av1_film_grain if video_codec == "av1" else 0,
     )
     require_bundled_encoder(spec)
     pixel_format = spec.pixel_format
@@ -1060,18 +1737,41 @@ def _encode_video(
             str(encoded_temporary), mode="w", format=muxer_format(container_format)
         )
         stream = output_container.add_stream(spec.encoder, rate=fps_fraction)
+        if not declare_frame_rate:
+            # Without a nominal rate Matroska writes no DefaultDuration. GStreamer (Linux
+            # WebKit) uses that duration for every frame of a variable-rate file, so a
+            # seek lands on an earlier frame whose assumed duration overlaps the target.
+            stream.codec_context.framerate = Fraction(0, 1)
         stream.codec_context.thread_count = max(0, min(8, encoder_threads))
         stream.time_base = time_base
         stream.codec_context.time_base = time_base
         stream.width = int(width)
         stream.height = int(height)
         stream.pix_fmt = pixel_format
-        if sdr_bt709:
-            stream.codec_context.color_primaries = 1
-            stream.codec_context.color_trc = 1
-            stream.codec_context.colorspace = 1
-            stream.codec_context.color_range = 1
+        resolved_sdr_color: VideoColor | None = None
+        if not hdr_format:
+            resolved_sdr_color = _resolve_encode_sdr_color(
+                sdr_bt709=sdr_bt709,
+                sdr_color=sdr_color,
+                first=first,
+                width=int(width),
+                height=int(height),
+            )
+            stream.codec_context.color_primaries = resolved_sdr_color.primaries
+            stream.codec_context.color_trc = resolved_sdr_color.transfer
+            stream.codec_context.colorspace = resolved_sdr_color.matrix
+            stream.codec_context.color_range = resolved_sdr_color.range
         stream.options = dict(spec.options)
+        if hdr_metadata is not None and spec.encoder == "libsvtav1":
+            # SVT-AV1 writes it as a metadata OBU with every key frame.
+            svt_hdr = hdr_metadata.svtav1_params()
+            if svt_hdr:
+                stream.options = {
+                    **stream.options,
+                    "svtav1-params": ":".join(
+                        filter(None, (spec.options.get("svtav1-params"), svt_hdr))
+                    ),
+                }
         if hdr_format:
             transfer = 18 if hdr_format == "HLG" else 16
             stream.codec_context.color_primaries = 9
@@ -1115,8 +1815,8 @@ def _encode_video(
                     raise ValueError(
                         "HDR export requires finite float32 HDR RGB; 8-bit frames are refused."
                     )
-            elif rgb.dtype != np.uint8:
-                rgb = np.clip(rgb, 0, 255).astype(np.uint8)
+            elif not high_depth:
+                rgb = rgb8(rgb)
             if rgb.shape != (int(height), int(width), 3):
                 raise ValueError(
                     f"frame {frame_count} has shape {rgb.shape}; expected ({height}, {width}, 3)"
@@ -1136,13 +1836,23 @@ def _encode_video(
                     9,
                     1,
                 )
+            elif high_depth:
+                frame = av.VideoFrame.from_ndarray(rgb16(rgb), format="rgb48le")
             else:
                 frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
-            if sdr_bt709:
+            if resolved_sdr_color is not None:
+                sws_matrix = _SWSCALE_MATRIX[resolved_sdr_color.matrix]
                 frame = frame.reformat(
-                    format=pixel_format, src_colorspace="ITU709", dst_colorspace="ITU709"
+                    format=pixel_format,
+                    src_colorspace=sws_matrix,
+                    dst_colorspace=sws_matrix,
+                    src_color_range=2,
+                    dst_color_range=resolved_sdr_color.range,
                 )
-                frame.color_primaries = frame.color_trc = frame.colorspace = frame.color_range = 1
+                frame.color_primaries = resolved_sdr_color.primaries
+                frame.color_trc = resolved_sdr_color.transfer
+                frame.colorspace = resolved_sdr_color.matrix
+                frame.color_range = resolved_sdr_color.range
             frame.pts = round((item.timestamp - origin) / time_base) if timed else frame_count
             frame.time_base = time_base
             if previous_pts is not None and frame.pts <= previous_pts:
@@ -1196,6 +1906,7 @@ def _encode_video(
                 source_start_seconds=float(source_start_seconds),
                 cancel_event=final_cancel_event,
                 warning_callback=warning_callback,
+                note_callback=note_callback,
                 copy_audio=copy_audio,
             )
             publish(mux_temporary if copied else encoded_temporary)
@@ -1264,9 +1975,11 @@ def _next_trimmed_packet(
             continue
         if packet_start >= end_seconds:
             continue
-        if cut_durations and packet.time_base and packet.duration:
-            clipped = min(packet_end, end_seconds) - max(packet_start, start_seconds)
-            packet.duration = max(0, round(clipped / float(packet.time_base)))
+        is_subtitle = packet.stream is not None and packet.stream.type == "subtitle"
+        if (cut_durations or is_subtitle) and packet.time_base and packet.duration:
+            if packet_start < start_seconds or packet_end > end_seconds:
+                clipped = min(packet_end, end_seconds) - max(packet_start, start_seconds)
+                packet.duration = max(0, round(clipped / float(packet.time_base)))
         _shift_packet_to_trimmed_timeline(packet, start_seconds)
         return packet
     return None
@@ -1285,6 +1998,7 @@ def _remux_source_streams(
     source_start_seconds: float = 0.0,
     cancel_event: threading.Event | None = None,
     warning_callback=None,
+    note_callback=None,
     copy_audio: bool = True,
 ) -> bool:
     """Interleave encoded video and compatible source audio/subtitles.
@@ -1339,6 +2053,7 @@ def _remux_source_streams(
         video_out = add_parameter_copy(output_container, video_in)
         auxiliary_outputs: dict[int, object] = {}
         subtitle_outputs: dict[int, object] = {}
+        converted_subtitles: dict[int, tuple[object, object]] = {}
         converted_audio: dict[int, object] = {}
         for stream in audio_inputs:
             # A track without a decoder is copied; a stop cuts it in the packet the video
@@ -1360,31 +2075,66 @@ def _remux_source_streams(
                     f"{getattr(stream.codec_context, 'name', 'audio')} is incompatible with {container_format}: {error}",
                 ) from error
 
+        quicktime = normalize_container(container_format) in {"mp4", "mov"}
+        omitted_bitmap = False
+        omitted_other = False
         for stream in subtitle_inputs:
+            if needs_subtitle_transcode(stream, container_format):
+                try:
+                    if not stream.codec_context.is_open:
+                        stream.codec_context.open()
+                    out = output_container.add_stream("mov_text")
+                    sub_time_base = stream.time_base or Fraction(1, 1000)
+                    out.time_base = sub_time_base
+                    out.codec_context.time_base = sub_time_base
+                    if stream.codec_context.subtitle_header is not None:
+                        out.codec_context.subtitle_header = stream.codec_context.subtitle_header
+                    for key in ("language", "title", "handler_name"):
+                        if key in stream.metadata:
+                            out.metadata[key] = stream.metadata[key]
+                    out.codec_context.open()
+                    converted_subtitles[stream.index] = (stream, out)
+                    continue
+                except (av.FFmpegError, ValueError, OSError):
+                    omitted_other = True
+                    continue
+            if quicktime and subtitle_is_bitmap(stream):
+                omitted_bitmap = True
+                continue
             try:
                 target_map = (
                     subtitle_outputs if subtitle_container is not None else auxiliary_outputs
                 )
                 target_map[stream.index] = output_container.add_stream_from_template(stream)
             except (av.FFmpegError, ValueError, OSError):
-                # The requested container does not support this subtitle
-                # codec. The enhanced video remains valid and the stream is
-                # not falsely advertised as copied.
-                message = f"Subtitle stream {stream.index} was omitted: incompatible with {container_format}."
-                if warning_callback:
-                    warning_callback(message)
+                if subtitle_is_bitmap(stream):
+                    omitted_bitmap = True
                 else:
-                    warnings.warn(message, stacklevel=2)
+                    omitted_other = True
+        for is_bitmap, occurred in ((True, omitted_bitmap), (False, omitted_other)):
+            if not occurred:
+                continue
+            message = subtitle_omitted_note(container_format, bitmap=is_bitmap)
+            if note_callback:
+                note_callback(message)
+            if warning_callback:
+                warning_callback(message)
+            elif not note_callback:
+                warnings.warn(message, stacklevel=2)
 
         selected_aux = [
             stream
             for stream in (
                 audio_inputs + ([] if subtitle_container is not None else subtitle_inputs)
             )
-            if stream.index in auxiliary_outputs
+            if stream.index in auxiliary_outputs or stream.index in converted_subtitles
         ]
         selected_subs = (
-            [stream for stream in subtitle_inputs if stream.index in subtitle_outputs]
+            [
+                stream
+                for stream in subtitle_inputs
+                if stream.index in subtitle_outputs or stream.index in converted_subtitles
+            ]
             if subtitle_container is not None
             else []
         )
@@ -1436,6 +2186,19 @@ def _remux_source_streams(
                     cut_packet_durations,
                 )
             ) is not None:
+                if packet.stream.index in converted_subtitles:
+                    in_stream, out_stream = converted_subtitles[packet.stream.index]
+                    sub_set = in_stream.codec_context.decode2(packet)
+                    if sub_set is None:
+                        continue
+                    encoded = out_stream.codec_context.encode_subtitle(sub_set)
+                    encoded.stream = out_stream
+                    encoded.pts = packet.pts
+                    encoded.dts = packet.dts
+                    encoded.duration = packet.duration
+                    encoded.time_base = packet.time_base
+                    yield encoded
+                    continue
                 packet.stream = outputs[packet.stream.index]
                 yield packet
 
@@ -1499,7 +2262,7 @@ def uint8_chw_to_rgb_hwc(array_chw: np.ndarray) -> np.ndarray:
 
 def thumbnail_jpeg(rgb: np.ndarray, max_dimension: int = 192, quality: int = 72) -> bytes:
     """Produce a small JPEG bytes blob for a frame thumbnail."""
-    image = Image.fromarray(rgb)
+    image = Image.fromarray(rgb8(rgb))
     image.thumbnail((max_dimension, max_dimension), Image.Resampling.LANCZOS)
     from io import BytesIO
 

@@ -31,24 +31,28 @@
     256,
     112
   ],
-  "pipeline": "LocalSR automation CLI, process",
-  "localsr_commit": "e4dfa2870708ac8c864b04079ae756b70d5e9873",
-  "model_id": "span_photo_x4",
-  "model_name": "SPAN 4x NomosUni — Quick",
-  "model_author": "Philip Hofmann",
-  "model_url": "https://github.com/Phhofm/models/releases/tag/4xNomosUni_span_multijpg",
+  "pipeline": "LocalSR CLI, process (python -m localsr process --model localsr_quick_x4_v1 --device cpu --format png)",
+  "localsr_commit": "4de6ce45a748c916cd02ee194016f3a76b1df43e",
+  "model_id": "localsr_quick_x4_v1",
+  "model_name": "LocalSR Photo S — Quick",
+  "model_author": "Hermes Reisner",
+  "model_url": "https://github.com/HerRei/localsr-models",
   "model_license": "CC BY 4.0",
-  "model_sha256": "3a9037c36de90e7825c030176c8e193dfd7897ef4b5df91b8bdc59ffb6ab65ca",
-  "device": "mps",
+  "model_sha256": "73e4b540753cbe8ba2897cef2c6c3e8e51436835fa6c67217a997c3e1b13ea17",
+  "device": "cpu",
   "precision": "fp32",
   "tile_size": 256,
-  "halo": 16,
   "output_encoding": "Lossless WebP, no additional sharpening or color adjustment",
   "assets": {
     "marseille-detail-input.png": "441ea0ea2270cb413426bcb92dd91ce541658f4a4fab252a41278e63215af358",
-    "marseille-detail-output.webp": "062b1da7793854517b37405ccd5f5273058fbeaa344892501b5041e1ec76435e",
-    "marseille-input.png": "0a03af5b4b56b0b8cf6b37042536c9c107a36f14a6090192ded5d5d8a06c39a9",
-    "marseille-output.webp": "65cd68af40f9621152ae2d5f37221d62310a92df90714bdf35d026f7385d7cdd",
-    "marseille-print.webp": "5415a24e80524d55c3be099ed2ef61def5e089a945986666be0b25390010b2a7"
-  }
+    "marseille-detail-output.webp": "06fa223c41f6780e5946b721b7f9053a8504b8023932a428f0295f53abb56ac8",
+    "marseille-input.png": "0a03af5b4b56b0b8cf6b37042536c9c107a36f14a6090192ded5d5d8a06c39a9"
+  },
+  "localsr_version": "0.7.1-beta",
+  "detail_crop_output_xyxy": [
+    384,
+    128,
+    1024,
+    448
+  ]
 }

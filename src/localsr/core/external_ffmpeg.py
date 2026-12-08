@@ -31,6 +31,9 @@ from .media_codecs import (
     UNDECODABLE_VIDEO_MESSAGE,
     UndecodableVideoError,
     audio_stream_usable,
+    subtitle_is_bitmap,
+    subtitle_is_text,
+    subtitle_omitted_note,
     video_stream_decodable,
 )
 from .pixel_budget import MAX_INPUT_PIXELS
@@ -72,14 +75,17 @@ class ExternalFFmpeg:
     version: str
     encoders: frozenset[str]
 
-    def encoder_for(self, video_codec: str, *, hdr: bool = False) -> str:
+    def encoder_for(self, video_codec: str, *, hdr: bool = False, video_bit_depth: int = 8) -> str:
         candidates = _H264_ENCODERS if video_codec == "h264" else _HEVC_ENCODERS
-        if hdr:
+        main10 = video_codec == "hevc" and (hdr or video_bit_depth == 10)
+        if main10:
             candidates = ("libx265",)
+        if video_codec == "prores_hq":
+            candidates = ("prores_ks",)
         for name in candidates:
             if name in self.encoders:
                 return name
-        label = "10-bit HEVC (libx265)" if hdr else video_codec.upper()
+        label = "10-bit HEVC (libx265)" if main10 else video_codec.upper()
         raise ExternalFFmpegError(
             f"The selected FFmpeg ({self.path}) has no {label} encoder. Install a full FFmpeg build."
         )
@@ -136,6 +142,13 @@ def discover_candidates() -> list[str]:
 
 def _creation_flags() -> int:
     return 0x0800_0000 if os.name == "nt" else 0
+
+
+def _file(path: str | os.PathLike[str]) -> str:
+    """``path`` as FFmpeg's file protocol names it on the command line: a name that
+    starts like another protocol (``concat:``, ``http:``) or holds ``|`` still names
+    that local file."""
+    return "file:" + os.fspath(path)
 
 
 def load_external_ffmpeg(path: str | None) -> ExternalFFmpeg | None:
@@ -294,7 +307,9 @@ def plan_source(path: str, container: str = "mkv", *, decode_audio: bool = False
     with source:
         video = next((stream for stream in source.streams if stream.type == "video"), None)
         if video is None:
-            raise ValueError(f"No video stream found in {path}")
+            from .video_io import no_video_stream_message
+
+            raise ValueError(no_video_stream_message(path, source))
         audio_help = any(
             not audio_stream_usable(stream, None if decode_audio else container)
             for stream in source.streams
@@ -303,12 +318,40 @@ def plan_source(path: str, container: str = "mkv", *, decode_audio: bool = False
         return SourcePlan(video_stream_decodable(video), audio_help)
 
 
+def _container_hdr_setparams(source: str) -> str:
+    """Return a setparams filter expression when the container carries HDR tags that a decoder
+    (such as ProRes in QuickTime MOV) can overwrite with unspecified during FFV1 transcoding."""
+    try:
+        with av.open(
+            source, options={"protocol_whitelist": "file", "max_pixels": str(MAX_INPUT_PIXELS)}
+        ) as container:
+            video = next((stream for stream in container.streams if stream.type == "video"), None)
+            ctx = getattr(video, "codec_context", None) if video is not None else None
+            if ctx is None:
+                return ""
+            transfer = int(getattr(ctx, "color_trc", 0) or 0)
+            if transfer not in (16, 18):
+                return ""
+            primaries = int(getattr(ctx, "color_primaries", 0) or 0)
+            matrix = int(getattr(ctx, "colorspace", 0) or 0)
+            parts = [f"color_trc={'smpte2084' if transfer == 16 else 'arib-std-b67'}"]
+            if primaries == 9:
+                parts.append("color_primaries=bt2020")
+            if matrix == 9:
+                parts.append("colorspace=bt2020nc")
+            return "setparams=" + ":".join(parts)
+    except (av.FFmpegError, OSError):
+        return ""
+
+
 def _intermediate_arguments(source: str, destination: Path, *, video: bool, frames: int = 0):
-    base = ["-i", source, "-map_metadata", "0", "-map_chapters", "-1", "-dn"]
+    base = ["-i", _file(source), "-map_metadata", "0", "-map_chapters", "-1", "-dn"]
     if video:
+        hdr_filter = _container_hdr_setparams(source)
         base += [
             "-map",
             "0:v:0",
+            *(["-vf", hdr_filter] if hdr_filter else []),
             "-c:v",
             "ffv1",
             "-level",
@@ -317,11 +360,13 @@ def _intermediate_arguments(source: str, destination: Path, *, video: bool, fram
             "1",
             "-fps_mode",
             "passthrough",
+            "-enc_time_base:v",
+            "demux",
         ]
     else:
         base += ["-vn"]
     if frames:
-        return [*base, "-frames:v", str(frames), "-an", "-sn", "-f", "matroska", str(destination)]
+        return [*base, "-frames:v", str(frames), "-an", "-sn", "-f", "matroska", _file(destination)]
     with_subtitles = [
         *base,
         "-map",
@@ -335,7 +380,7 @@ def _intermediate_arguments(source: str, destination: Path, *, video: bool, fram
         "-copyts",
         "-f",
         "matroska",
-        str(destination),
+        _file(destination),
     ]
     without_subtitles = [
         *base,
@@ -347,7 +392,7 @@ def _intermediate_arguments(source: str, destination: Path, *, video: bool, fram
         "-copyts",
         "-f",
         "matroska",
-        str(destination),
+        _file(destination),
     ]
     return [with_subtitles, without_subtitles]
 
@@ -422,16 +467,22 @@ def decodable_source(
 
 @contextmanager
 def first_frame_source(
-    path: str, *, ffmpeg: ExternalFFmpeg, temporary_directory: str | None = None
+    path: str,
+    *,
+    ffmpeg: ExternalFFmpeg,
+    temporary_directory: str | None = None,
+    frames: int = 1,
+    cancel_event: threading.Event | None = None,
 ) -> Iterator[str]:
-    """Create a one-frame lossless intermediate for probing an undecodable video."""
+    """Create a lossless intermediate of the first ``frames`` frames (no sound) for probing
+    or checking an undecodable video."""
     directory = tempfile.mkdtemp(prefix="localsr-probe-", dir=temporary_directory)
     try:
         intermediate = Path(directory) / "frame.mkv"
         _run(
             ffmpeg,
-            _intermediate_arguments(path, intermediate, video=True, frames=1),
-            cancel_event=None,
+            _intermediate_arguments(path, intermediate, video=True, frames=frames),
+            cancel_event=cancel_event,
             stage="video probe",
         )
         yield str(intermediate)
@@ -446,7 +497,7 @@ _FPS = re.compile(r"(\d+(?:\.\d+)?) fps")
 def external_timing(ffmpeg: ExternalFFmpeg, path: str) -> tuple[float, float]:
     """Read ``(fps, duration_seconds)`` from FFmpeg's input summary."""
     result = subprocess.run(
-        [ffmpeg.path, "-hide_banner", "-i", path],
+        [ffmpeg.path, "-hide_banner", "-i", _file(path)],
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -466,7 +517,7 @@ def external_timing(ffmpeg: ExternalFFmpeg, path: str) -> tuple[float, float]:
 def external_has_audio(ffmpeg: ExternalFFmpeg, path: str) -> bool:
     """Whether FFmpeg's input summary lists an audio stream."""
     result = subprocess.run(
-        [ffmpeg.path, "-hide_banner", "-i", path],
+        [ffmpeg.path, "-hide_banner", "-i", _file(path)],
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -480,6 +531,35 @@ _HDR_COLOR = {
     "HLG": ("bt2020", "arib-std-b67", "bt2020nc"),
     "PQ": ("bt2020", "smpte2084", "bt2020nc"),
 }
+
+
+def _sdr_color_tags(source: Path, width: int, height: int) -> tuple[str, str, str, str]:
+    """Read SDR colour tags from the FFV1 master, defaulting untagged HD to BT.709."""
+    import av
+
+    from .video_io import resolve_sdr_color
+
+    primaries = transfer = matrix = 2
+    color_range = 0
+    pix_fmt = ""
+    w, h = int(width), int(height)
+    try:
+        with av.open(str(source), options={"protocol_whitelist": "file"}) as container:
+            stream = next((s for s in container.streams if s.type == "video"), None)
+            if stream is not None:
+                ctx = stream.codec_context
+                primaries = int(getattr(ctx, "color_primaries", 2) or 2)
+                transfer = int(getattr(ctx, "color_trc", 2) or 2)
+                matrix = int(getattr(ctx, "colorspace", 2) or 2)
+                color_range = int(getattr(ctx, "color_range", 0) or 0)
+                pix_fmt = str(getattr(ctx, "pix_fmt", "") or "")
+                w = w or int(stream.width or 0)
+                h = h or int(stream.height or 0)
+    except Exception:
+        pass
+    return resolve_sdr_color(
+        primaries, transfer, matrix, color_range, width=w, height=h, pix_fmt=pix_fmt
+    ).ffmpeg_names()
 
 
 def transcode_output(
@@ -496,19 +576,28 @@ def transcode_output(
     fps: float = 30.0,
     cancel_event: threading.Event | None = None,
     progress: Callable[[int], None] | None = None,
+    hdr_metadata=None,
+    video_bit_depth: int = 8,
+    note_callback: Callable[[str], None] | None = None,
+    warning_callback: Callable[[str], None] | None = None,
 ) -> None:
-    """Encode a LocalSR FFV1 master into H.264/HEVC with the user's FFmpeg."""
-    encoder = ffmpeg.encoder_for(video_codec, hdr=bool(hdr_format))
+    """Encode a LocalSR FFV1 master into H.264/HEVC with the user's FFmpeg.
+
+    ``hdr_metadata`` (HDR10 static metadata) reaches x265; other encoders of the user's
+    FFmpeg take only the colour tags from the command line.
+    """
+    encoder = ffmpeg.encoder_for(video_codec, hdr=bool(hdr_format), video_bit_depth=video_bit_depth)
     video = ["-map", "0:v:0", "-c:v", encoder]
     quality = str(max(0, min(51, int(crf))))
     if encoder in {"libx264", "libx265"}:
         video += ["-crf", quality, "-preset", "medium"]
-    else:
+    elif encoder != "prores_ks":
         # Hardware/OS encoders use a bitrate: ~0.12 bits per pixel per frame.
         bitrate = max(500_000, int(width * height * max(1.0, fps) * 0.12))
         video += ["-b:v", str(bitrate)]
-    if hdr_format:
-        primaries, transfer, matrix = _HDR_COLOR[hdr_format]
+    if hdr_format or (video_codec == "hevc" and video_bit_depth == 10):
+        primaries, transfer, matrix = _HDR_COLOR[hdr_format] if hdr_format else ("bt709",) * 3
+        static = [] if hdr_metadata is None else hdr_metadata.x265_params()
         video += [
             "-pix_fmt",
             "yuv420p10le",
@@ -520,31 +609,103 @@ def transcode_output(
             transfer,
             "-colorspace",
             matrix,
+            "-color_range",
+            "tv",
             "-x265-params",
-            f"log-level=error:repeat-headers=1:colorprim={primaries}:transfer={transfer}"
-            f":colormatrix={matrix}",
+            ":".join(
+                [
+                    "log-level=error:repeat-headers=1",
+                    f"colorprim={primaries}:transfer={transfer}:colormatrix={matrix}",
+                    *static,
+                ]
+            ),
+        ]
+    elif encoder == "prores_ks":
+        video += [
+            "-pix_fmt",
+            "yuv422p10le",
+            "-profile:v",
+            "hq",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-colorspace",
+            "bt709",
+            "-color_range",
+            "tv",
         ]
     else:
-        video += ["-pix_fmt", "yuv420p"]
+        primaries, transfer, matrix, color_range = _sdr_color_tags(source, width, height)
+        video += [
+            "-pix_fmt",
+            "yuv420p",
+            "-color_primaries",
+            primaries,
+            "-color_trc",
+            transfer,
+            "-colorspace",
+            matrix,
+            "-color_range",
+            color_range,
+        ]
         if encoder == "libx265":
             video += ["-x265-params", "log-level=error"]
-    if container == "mp4" and video_codec == "hevc":
+    if container in {"mp4", "mov"} and video_codec == "hevc":
         video += ["-tag:v", "hvc1"]
-    muxer = ["-f", "mp4", "-movflags", "+faststart"] if container == "mp4" else ["-f", "matroska"]
-    subtitles_copy = ["-map", "0:s?", "-c:s", "mov_text" if container == "mp4" else "copy"]
+    quicktime = container in {"mp4", "mov"}
+    muxer = ["-f", container, "-movflags", "+faststart"] if quicktime else ["-f", "matroska"]
+    subtitles_copy = ["-map", "0:s?", "-c:s", "mov_text" if quicktime else "copy"]
+    has_mapped_subtitles = False
+    if quicktime and source.is_file():
+        try:
+            with av.open(str(source), options={"protocol_whitelist": "file"}) as probed:
+                sub_streams = [stream for stream in probed.streams if stream.type == "subtitle"]
+                if sub_streams:
+                    text_subs = [stream for stream in sub_streams if subtitle_is_text(stream)]
+                    other_subs = [stream for stream in sub_streams if not subtitle_is_text(stream)]
+                    if other_subs:
+                        note = subtitle_omitted_note(
+                            container,
+                            bitmap=any(subtitle_is_bitmap(stream) for stream in other_subs),
+                        )
+                        if note_callback is not None:
+                            note_callback(note)
+                        if warning_callback is not None:
+                            warning_callback(note)
+                    if text_subs:
+                        subtitles_copy = [
+                            arg for stream in text_subs for arg in ("-map", f"0:{stream.index}")
+                        ] + ["-c:s", "mov_text"]
+                        has_mapped_subtitles = True
+                    else:
+                        subtitles_copy = ["-sn"]
+        except av.FFmpegError:
+            pass
     audio = ["-map", "0:a?"]
-    head = ["-i", str(source), *video, "-fps_mode", "passthrough"]
+    head = [
+        "-i",
+        _file(source),
+        *video,
+        "-fps_mode",
+        "passthrough",
+        "-enc_time_base:v",
+        "demux",
+    ]
     # The master carries lossless FLAC or copied audio. MP4 players expect AAC,
     # which the user's FFmpeg (not LocalSR) encodes; MKV keeps the audio as is.
     aac = ["-c:a", "aac", "-b:a", "192k"]
     preferred = aac if container == "mp4" else ["-c:a", "copy"]
     fallback = ["-c:a", "copy"] if container == "mp4" else aac
+    if container == "mov":
+        preferred, fallback = ["-c:a", "pcm_s16le"], ["-c:a", "copy"]
     attempts = [
-        [*head, *audio, *preferred, *subtitles_copy, *muxer, str(destination)],
-        [*head, *audio, *fallback, *subtitles_copy, *muxer, str(destination)],
-        [*head, *audio, *preferred, "-sn", *muxer, str(destination)],
+        [*head, *audio, *preferred, *subtitles_copy, *muxer, _file(destination)],
+        [*head, *audio, *fallback, *subtitles_copy, *muxer, _file(destination)],
+        [*head, *audio, *preferred, "-sn", *muxer, _file(destination)],
+        [*head, *audio, *fallback, "-sn", *muxer, _file(destination)],
     ]
-    _run_with_fallbacks(
+    chosen = _run_with_fallbacks(
         ffmpeg,
         attempts,
         cancel_event=cancel_event,
@@ -552,6 +713,12 @@ def transcode_output(
         stage=f"{video_codec.upper()} export",
         output=destination,
     )
+    if chosen >= 2 and has_mapped_subtitles:
+        note = subtitle_omitted_note(container)
+        if note_callback is not None:
+            note_callback(note)
+        if warning_callback is not None:
+            warning_callback(note)
 
 
 __all__ = [

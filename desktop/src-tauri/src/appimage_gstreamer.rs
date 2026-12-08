@@ -32,12 +32,19 @@ pub fn registry_path(
     Some(cache.join("LocalSR/gstreamer-1.0/registry.x86_64.bin"))
 }
 
-/// Run before anything starts WebKitGTK or another thread.
+/// Run before anything starts WebKitGTK or another thread. In a portable copy the data
+/// folder's cache takes the place of the account's (`portable_copy.rs`).
 pub fn use_own_registry() {
+    let copy = crate::portable_copy::current();
+    // A portable copy that cannot write beside itself stops at start and writes nothing.
+    if copy.is_some_and(|copy| !copy.writable()) {
+        return;
+    }
+    let portable_cache = copy.map(|copy| copy.cache_base().into_os_string());
     let Some(path) = registry_path(
         std::env::var_os("APPDIR"),
         std::env::var_os("GST_REGISTRY_1_0").or_else(|| std::env::var_os("GST_REGISTRY")),
-        std::env::var_os("XDG_CACHE_HOME"),
+        portable_cache.or_else(|| std::env::var_os("XDG_CACHE_HOME")),
         std::env::var_os("HOME"),
     ) else {
         return;

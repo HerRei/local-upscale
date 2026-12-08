@@ -64,3 +64,63 @@ def test_stale_cleanup_is_bounded_by_name_age_and_exact_directory(tmp_path):
 def test_stale_cleanup_rejects_broad_root_target(tmp_path):
     with pytest.raises(ValueError, match="unsafe"):
         cleanup_stale_work_files(tmp_path.anchor)
+
+
+def test_stale_cleanup_sweeps_reflections_tile_folders_an_engine_crash_left(tmp_path):
+    """A patch's Reflections tiles live in a localsr-dereflect-* folder of the work directory
+    (dereflect.run_tiles); an engine that crashed mid-tile never removed it."""
+    work = tmp_path / "LocalSR" / "work"
+    expired = work / "localsr-dereflect-abc123"
+    fresh = work / "localsr-dereflect-def456"
+    unrelated = work / "keep-me-folder"
+    for folder in (expired, fresh, unrelated):
+        folder.mkdir(parents=True)
+        (folder / "tile-0.png").write_bytes(b"fixture")
+    old = time.time() - 72 * 3600
+    os.utime(expired, (old, old))
+
+    assert cleanup_stale_work_files(work, max_age_hours=48) == 1
+    assert not expired.exists()
+    assert fresh.exists()
+    assert unrelated.exists()
+
+
+def test_stale_cleanup_never_follows_a_linked_reflections_folder(tmp_path):
+    work = tmp_path / "LocalSR" / "work"
+    work.mkdir(parents=True)
+    elsewhere = tmp_path / "photos"
+    elsewhere.mkdir()
+    (elsewhere / "keep.png").write_bytes(b"fixture")
+    link = work / "localsr-dereflect-link"
+    link.symlink_to(elsewhere, target_is_directory=True)
+    if os.utime not in os.supports_follow_symlinks:
+        pytest.skip("this platform cannot date a link itself (Windows)")
+    old = time.time() - 72 * 3600
+    os.utime(link, (old, old), follow_symlinks=False)
+
+    cleanup_stale_work_files(work, max_age_hours=48)
+    assert (elsewhere / "keep.png").exists()
+
+
+def test_a_drive_root_is_unsafe_but_the_hosts_scratch_folder_in_it_is_not():
+    """An output folder at E:\\ makes the host's scratch E:\\.localsr-job-<id>, two path parts:
+    every photo job there failed with "refusing to clean an unsafe LocalSR work directory"."""
+    from pathlib import PurePosixPath, PureWindowsPath
+
+    from localsr.core.output_writer import is_unsafe_work_directory
+
+    job = ".localsr-job-0b8b2b39-6c1f-4d54-8f0e-5a5f2e2b8c11"
+    assert not is_unsafe_work_directory(PureWindowsPath("E:\\") / job)
+    assert not is_unsafe_work_directory(PureWindowsPath("E:\\Photos") / job)
+    assert not is_unsafe_work_directory(
+        PureWindowsPath("\\\\?\\E:\\") / job
+    )  # as resolve() spells it
+    assert not is_unsafe_work_directory(PurePosixPath("/") / job)
+    # The root itself and any other folder directly in it stay refused.
+    assert is_unsafe_work_directory(PureWindowsPath("E:\\"))
+    assert is_unsafe_work_directory(PureWindowsPath("\\\\?\\E:\\"))
+    assert is_unsafe_work_directory(PureWindowsPath("E:\\Photos"))
+    assert is_unsafe_work_directory(PureWindowsPath("E:\\") / "localsr-job-x")
+    assert is_unsafe_work_directory(PurePosixPath("/"))
+    assert is_unsafe_work_directory(PurePosixPath("/tmp"))
+    assert not is_unsafe_work_directory(PureWindowsPath("C:\\Users\\a\\AppData\\Local\\work"))

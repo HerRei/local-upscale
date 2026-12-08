@@ -1,9 +1,43 @@
+use std::sync::LazyLock;
+
+use serde::Deserialize;
 use tauri::{
     menu::{Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder},
     App, AppHandle, Emitter, Manager, Runtime,
 };
 
 use crate::types::Recipe;
+
+/// Pins with a shortcut: Cmd+3 to Cmd+9.
+pub const SHORTCUT_PINS: usize = 7;
+const RECIPE_ID_PREFIX: &str = "preset.recipe.";
+const BROWSE_RECIPES_ID: &str = "preset.browse";
+const BROWSE_RECIPES_ACCELERATOR: &str = "CmdOrCtrl+Shift+R";
+
+#[derive(Deserialize)]
+struct WorkflowFile {
+    workflows: Vec<WorkflowName>,
+}
+
+/// The part of a built-in workflow the menu shows: its id and name.
+#[derive(Deserialize)]
+struct WorkflowName {
+    id: String,
+    name: String,
+}
+
+static WORKFLOWS: LazyLock<Vec<WorkflowName>> = LazyLock::new(|| {
+    serde_json::from_str::<WorkflowFile>(include_str!("../resources/workflows.json"))
+        .expect("bundled workflows.json must be valid")
+        .workflows
+});
+
+fn workflow_name(id: &str) -> Option<&'static str> {
+    WORKFLOWS
+        .iter()
+        .find(|workflow| workflow.id == id)
+        .map(|workflow| workflow.name.as_str())
+}
 
 pub const EVENT_NAME: &str = "native-menu-action";
 const REPORT_PROBLEM_ID: &str = "help.report-problem";
@@ -48,19 +82,24 @@ pub fn set_comparison_labels(app: &AppHandle, reference_is_result: bool) {
     }
 }
 
-pub fn install<R: Runtime>(app: &App<R>, recipes: &[Recipe]) -> tauri::Result<()> {
-    install_for_manager(app, recipes)
+pub fn install<R: Runtime>(app: &App<R>, recipes: &[Recipe], pins: &[String]) -> tauri::Result<()> {
+    install_for_manager(app, recipes, pins)
 }
 
-pub fn rebuild<R: Runtime>(app: &AppHandle<R>, recipes: &[Recipe]) -> tauri::Result<()> {
-    install_for_manager(app, recipes)
+pub fn rebuild<R: Runtime>(
+    app: &AppHandle<R>,
+    recipes: &[Recipe],
+    pins: &[String],
+) -> tauri::Result<()> {
+    install_for_manager(app, recipes, pins)
 }
 
 fn install_for_manager<R: Runtime, M: Manager<R>>(
     manager: &M,
     recipes: &[Recipe],
+    pins: &[String],
 ) -> tauri::Result<()> {
-    let menu = build_menu(manager, recipes)?;
+    let menu = build_menu(manager, recipes, pins)?;
     manager.app_handle().set_menu(menu)?;
     Ok(())
 }
@@ -105,11 +144,61 @@ fn entry(id: &str, label: &str, accelerator: Option<&str>) -> LayoutEntry {
     }
 }
 
-fn menu_layout(recipes: &[Recipe]) -> Vec<SubmenuLayout> {
+/// Quick and Best, the first pins with Cmd+3 to Cmd+9 in pin order, and Browse Recipes.
+/// A recipe that is not pinned has no item; a pin that names no recipe or workflow is
+/// skipped and gives its shortcut to the next.
+fn presets_items(recipes: &[Recipe], pins: &[String]) -> Vec<LayoutEntry> {
+    let mut items = vec![
+        entry("preset.quick", "Quick Preset (Fast)", Some("CmdOrCtrl+1")),
+        entry("preset.best", "Best Quality Preset", Some("CmdOrCtrl+2")),
+        LayoutEntry::Separator,
+    ];
+    let pinned: Vec<LayoutEntry> = pins
+        .iter()
+        .filter_map(|id| {
+            let name = recipes
+                .iter()
+                .find(|recipe| &recipe.id == id)
+                .map(|recipe| recipe.name.as_str())
+                .or_else(|| workflow_name(id))?;
+            Some((id, name))
+        })
+        .take(SHORTCUT_PINS)
+        .enumerate()
+        .map(|(index, (id, name))| LayoutEntry::Item {
+            id: format!("{RECIPE_ID_PREFIX}{id}"),
+            label: name.to_owned(),
+            accelerator: Some(format!("CmdOrCtrl+{}", index + 3)),
+        })
+        .collect();
+    if !pinned.is_empty() {
+        items.extend(pinned);
+        items.push(LayoutEntry::Separator);
+    }
+    items.push(entry(
+        BROWSE_RECIPES_ID,
+        "Browse Recipes…",
+        Some(BROWSE_RECIPES_ACCELERATOR),
+    ));
+    items
+}
+
+fn menu_layout(recipes: &[Recipe], pins: &[String]) -> Vec<SubmenuLayout> {
     #[cfg_attr(target_os = "macos", allow(unused_mut))]
     let mut file_items = vec![
         entry("file.add-media", "Add Media…", Some("CmdOrCtrl+O")),
         entry("file.add-folder", "Add Folder…", Some("CmdOrCtrl+Shift+O")),
+        // A numbered PNG or TIFF sequence is one video: both open the host's own dialog.
+        entry(
+            "file.open-sequence-folder",
+            "Open Image Sequence Folder…",
+            None,
+        ),
+        entry(
+            "file.open-sequence-frame",
+            "Open Image Sequence from First Frame…",
+            None,
+        ),
         entry(
             "file.open-output",
             "Open Output Folder",
@@ -127,21 +216,6 @@ fn menu_layout(recipes: &[Recipe]) -> Vec<SubmenuLayout> {
     {
         file_items.push(LayoutEntry::Separator);
         file_items.push(entry(SETTINGS_ID, "Settings…", Some(SETTINGS_ACCELERATOR)));
-    }
-
-    let mut presets_items = vec![
-        entry("preset.quick", "Quick Preset (Fast)", Some("CmdOrCtrl+1")),
-        entry("preset.best", "Best Quality Preset", Some("CmdOrCtrl+2")),
-    ];
-    if !recipes.is_empty() {
-        presets_items.push(LayoutEntry::Separator);
-    }
-    for (index, recipe) in recipes.iter().take(7).enumerate() {
-        presets_items.push(LayoutEntry::Item {
-            id: format!("preset.recipe.{}", recipe.id),
-            label: recipe.name.clone(),
-            accelerator: Some(format!("CmdOrCtrl+{}", index + 3)),
-        });
     }
 
     let view_items = vec![
@@ -233,7 +307,7 @@ fn menu_layout(recipes: &[Recipe]) -> Vec<SubmenuLayout> {
         },
         SubmenuLayout {
             title: "Presets",
-            items: presets_items,
+            items: presets_items(recipes, pins),
         },
         SubmenuLayout {
             title: "View",
@@ -250,12 +324,27 @@ fn menu_layout(recipes: &[Recipe]) -> Vec<SubmenuLayout> {
     ]
 }
 
+/// The About panel's credits (macOS), with the portable copy's line first in one.
+fn about_credits(portable_copy: bool) -> String {
+    let notice = "This software uses libraries from the FFmpeg project under the LGPLv2.1. \
+                  LocalSR does not own FFmpeg. LocalSR is free software under the GNU AGPL v3 \
+                  with the additional terms in LICENSE-EXCEPTIONS, and comes with no warranty. \
+                  Corresponding source and third-party notices are published with each \
+                  download.";
+    if portable_copy {
+        format!("{}\n\n{notice}", crate::portable_copy::about_line())
+    } else {
+        notice.into()
+    }
+}
+
 fn build_menu<R: Runtime, M: Manager<R>>(
     manager: &M,
     recipes: &[Recipe],
+    pins: &[String],
 ) -> tauri::Result<Menu<R>> {
     let mut menu_builder = MenuBuilder::new(manager);
-    for submenu in menu_layout(recipes) {
+    for submenu in menu_layout(recipes, pins) {
         let mut builder = SubmenuBuilder::new(manager, submenu.title);
         for item in submenu.items {
             builder = match item {
@@ -273,12 +362,7 @@ fn build_menu<R: Runtime, M: Manager<R>>(
                 }
                 LayoutEntry::Separator => builder.separator(),
                 LayoutEntry::About => builder.about(Some(tauri::menu::AboutMetadata {
-                    credits: Some(
-                        "This software uses libraries from the FFmpeg project under the LGPLv2.1. \
-                         LocalSR does not own FFmpeg. Corresponding source and third-party notices \
-                         are published with each download."
-                            .into(),
-                    ),
+                    credits: Some(about_credits(crate::portable_copy::current().is_some())),
                     ..Default::default()
                 })),
                 LayoutEntry::Services => builder.services(),
@@ -297,18 +381,21 @@ fn build_menu<R: Runtime, M: Manager<R>>(
     menu_builder.build()
 }
 
-/// Rebuild the native menu so the saved recipes stay current. The rebuild runs on the
-/// UI thread, so when several overlap, the last one shows the newest state.
+/// Rebuild the native menu so the saved recipes and pins stay current. The rebuild runs on
+/// the UI thread, so when several overlap, the last one shows the newest state.
 pub fn reconcile(app: &AppHandle) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         let Some(state) = handle.try_state::<std::sync::Arc<crate::state::AppState>>() else {
             return;
         };
+        let Ok(pins) = crate::state::lock(&state.settings).map(|ui| ui.recipe_pins.clone()) else {
+            return;
+        };
         let Ok(recipes) = crate::state::lock(&state.recipes).map(|recipes| recipes.clone()) else {
             return;
         };
-        if let Err(error) = rebuild(&handle, &recipes) {
+        if let Err(error) = rebuild(&handle, &recipes, &pins) {
             eprintln!("LocalSR: could not refresh the menu: {error}");
         }
     });
@@ -335,6 +422,27 @@ pub fn dispatch(app: &AppHandle, id: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_portable_copy_says_where_its_data_is_first_in_the_about_panel() {
+        let installed = super::about_credits(false);
+        assert!(installed.starts_with("This software uses libraries from the FFmpeg project"));
+        assert_eq!(
+            super::about_credits(true),
+            format!(
+                "Portable copy. Its data is in the folder LocalSR-Data beside the app.\n\n{installed}"
+            )
+        );
+    }
+
+    #[test]
+    fn the_about_panel_names_the_app_licence_and_says_it_has_no_warranty() {
+        let credits = super::about_credits(false);
+        assert!(credits.contains(
+            "LocalSR is free software under the GNU AGPL v3 with the additional terms in \
+             LICENSE-EXCEPTIONS, and comes with no warranty."
+        ));
+    }
+
     use super::*;
 
     fn collect_menu_ids(submenus: &[SubmenuLayout]) -> Vec<String> {
@@ -360,7 +468,7 @@ mod tests {
 
     #[test]
     fn settings_item_exists_with_shortcut_and_removed_ids_are_absent() {
-        let submenus = menu_layout(&[]);
+        let submenus = menu_layout(&[], &[]);
         let ids = collect_menu_ids(&submenus);
         assert!(ids.contains(&SETTINGS_ID.to_owned()));
         assert_eq!(SETTINGS_ID, "app.settings");
@@ -412,6 +520,44 @@ mod tests {
     }
 
     #[test]
+    fn the_file_menu_opens_an_image_sequence_from_a_folder_or_its_first_frame() {
+        let submenus = menu_layout(&[], &[]);
+        let file_menu = submenus.iter().find(|s| s.title == "File").unwrap();
+        let at = |id: &str| {
+            file_menu
+                .items
+                .iter()
+                .position(|item| matches!(item, LayoutEntry::Item { id: found, .. } if found == id))
+                .unwrap_or_else(|| panic!("the File menu has no {id}"))
+        };
+        let folder = at("file.open-sequence-folder");
+        let frame = at("file.open-sequence-frame");
+        // Straight after Add Folder…, in that order, without shortcuts of their own.
+        assert_eq!(folder, at("file.add-folder") + 1);
+        assert_eq!(frame, folder + 1);
+        assert_eq!(
+            file_menu.items[folder],
+            entry(
+                "file.open-sequence-folder",
+                "Open Image Sequence Folder…",
+                None
+            )
+        );
+        assert_eq!(
+            file_menu.items[frame],
+            entry(
+                "file.open-sequence-frame",
+                "Open Image Sequence from First Frame…",
+                None
+            )
+        );
+        // The ids are the window's: it calls import_image_sequence with false and true.
+        let ids = collect_menu_ids(&submenus);
+        let unique: std::collections::BTreeSet<&String> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len(), "a menu id is used twice");
+    }
+
+    #[test]
     fn comparison_menu_names_the_selected_reference_truthfully() {
         assert_eq!(
             super::comparison_labels(false),
@@ -421,6 +567,172 @@ mod tests {
             super::comparison_labels(true),
             ("Show Reference", "Show Showing Result")
         );
+    }
+
+    fn recipe(id: &str, name: &str) -> Recipe {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": name, "task": "upscale", "model_id": "m", "output_scale": 2,
+            "tile_size": 256, "halo": 16, "precision": "fp32", "safe_memory": false
+        }))
+        .unwrap()
+    }
+
+    fn presets(recipes: &[Recipe], pins: &[&str]) -> Vec<LayoutEntry> {
+        let pins: Vec<String> = pins.iter().map(|pin| (*pin).to_owned()).collect();
+        menu_layout(recipes, &pins)
+            .into_iter()
+            .find(|submenu| submenu.title == "Presets")
+            .unwrap()
+            .items
+    }
+
+    const QUICK_AND_BEST: [(&str, &str, &str); 2] = [
+        ("preset.quick", "Quick Preset (Fast)", "CmdOrCtrl+1"),
+        ("preset.best", "Best Quality Preset", "CmdOrCtrl+2"),
+    ];
+
+    fn quick_and_best() -> Vec<LayoutEntry> {
+        QUICK_AND_BEST
+            .iter()
+            .map(|(id, label, accelerator)| entry(id, label, Some(accelerator)))
+            .collect()
+    }
+
+    fn browse_recipes() -> LayoutEntry {
+        entry(
+            "preset.browse",
+            "Browse Recipes…",
+            Some("CmdOrCtrl+Shift+R"),
+        )
+    }
+
+    #[test]
+    fn presets_give_cmd_3_onwards_to_the_pins_in_pin_order_and_end_with_browse_recipes() {
+        let recipes = [
+            recipe("a", "Phone photos"),
+            recipe("b", "Old slides"),
+            recipe("c", "Web banners"),
+        ];
+        let mut expected = quick_and_best();
+        expected.extend([
+            LayoutEntry::Separator,
+            entry("preset.recipe.b", "Old slides", Some("CmdOrCtrl+3")),
+            entry(
+                "preset.recipe.workflow.old-scan",
+                "Old scan",
+                Some("CmdOrCtrl+4"),
+            ),
+            entry("preset.recipe.a", "Phone photos", Some("CmdOrCtrl+5")),
+            LayoutEntry::Separator,
+            browse_recipes(),
+        ]);
+        // `c` is not pinned and has no item.
+        assert_eq!(
+            presets(&recipes, &["b", "workflow.old-scan", "a"]),
+            expected
+        );
+
+        let mut unpinned = quick_and_best();
+        unpinned.extend([LayoutEntry::Separator, browse_recipes()]);
+        assert_eq!(presets(&recipes, &[]), unpinned);
+        assert_eq!(presets(&[], &[]), unpinned);
+    }
+
+    #[test]
+    fn a_pinned_edit_recipe_is_listed_by_its_name() {
+        let edit: Recipe = serde_json::from_value(serde_json::json!({
+            "id": "e", "name": "Colourise prints", "task": "edit", "model_id": "",
+            "output_scale": 1, "tile_size": 0, "halo": 0, "precision": "", "safe_memory": false,
+            "edit_prompt": "Add natural colour", "edit_model_id": "qwen_edit_2511_q2_k",
+            "edit_steps": 0, "edit_max_dimension": 512, "edit_seed": 42
+        }))
+        .unwrap();
+        let recipes = [recipe("a", "Phone photos"), edit];
+        let mut expected = quick_and_best();
+        expected.extend([
+            LayoutEntry::Separator,
+            entry("preset.recipe.e", "Colourise prints", Some("CmdOrCtrl+3")),
+            entry("preset.recipe.a", "Phone photos", Some("CmdOrCtrl+4")),
+            LayoutEntry::Separator,
+            browse_recipes(),
+        ]);
+        assert_eq!(presets(&recipes, &["e", "a"]), expected);
+    }
+
+    #[test]
+    fn only_seven_pins_that_name_a_recipe_or_workflow_get_a_shortcut() {
+        let recipes: Vec<Recipe> = (0..9)
+            .map(|index| recipe(&format!("r{index}"), &format!("Recipe {index}")))
+            .collect();
+        // A deleted recipe's id may still come in with a window's older copy of the pins.
+        let items = presets(
+            &recipes,
+            &[
+                "deleted",
+                "r8",
+                "r0",
+                "r1",
+                "r2",
+                "r3",
+                "workflow.gone",
+                "r4",
+                "r5",
+                "r6",
+                "r7",
+            ],
+        );
+        let shortcuts: Vec<(String, String)> = items
+            .iter()
+            .filter_map(|item| match item {
+                LayoutEntry::Item {
+                    id,
+                    accelerator: Some(accelerator),
+                    ..
+                } if id.starts_with(RECIPE_ID_PREFIX) => {
+                    Some((id[RECIPE_ID_PREFIX.len()..].to_owned(), accelerator.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        let expected: Vec<(String, String)> = ["r8", "r0", "r1", "r2", "r3", "r4", "r5"]
+            .iter()
+            .zip(3..)
+            .map(|(id, key)| ((*id).to_owned(), format!("CmdOrCtrl+{key}")))
+            .collect();
+        assert_eq!(shortcuts, expected);
+        assert_eq!(items.last(), Some(&browse_recipes()));
+
+        let pins: Vec<String> = recipes.iter().map(|recipe| recipe.id.clone()).collect();
+        let mut accelerators: Vec<String> = menu_layout(&recipes, &pins)
+            .iter()
+            .flat_map(|submenu| submenu.items.iter())
+            .filter_map(|item| match item {
+                LayoutEntry::Item {
+                    accelerator: Some(accelerator),
+                    ..
+                } => Some(accelerator.clone()),
+                _ => None,
+            })
+            .collect();
+        let count = accelerators.len();
+        accelerators.sort();
+        accelerators.dedup();
+        assert_eq!(accelerators.len(), count, "a shortcut is used twice");
+    }
+
+    #[test]
+    fn the_menu_names_the_four_workflows_from_the_file_the_window_reads() {
+        for (id, name) in [
+            ("workflow.old-scan", "Old scan"),
+            ("workflow.low-light", "Low-light phone photo"),
+            ("workflow.drawing", "Drawing or anime"),
+            ("workflow.web-jpeg", "Web image (JPEG)"),
+        ] {
+            assert_eq!(workflow_name(id), Some(name));
+            assert!(crate::types::is_valid_recipe_list_id(id));
+        }
+        assert_eq!(WORKFLOWS.len(), 4);
+        assert_eq!(workflow_name("workflow.unknown"), None);
     }
 
     #[test]

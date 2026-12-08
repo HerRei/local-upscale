@@ -1,15 +1,57 @@
+import functools
 import gc
+import json
 import logging
+import os
 import threading
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
 import torch.nn.functional as F
 
 from .memory_errors import DeviceOutOfMemoryError
+from .model_catalog import file_stamp
 from .output_writer import OutputWriter
-from .tiling import generate_tiles, make_tile
+from .tile_statistics import TileStatistics, has_group_norm, sample_tiles
+from .tiling import TileCoordinates, generate_tiles, make_tile
+
+
+def _tile_compute_pixels(tile: TileCoordinates, model_info: Any, model: Any) -> int:
+    """Padded input pixels the model actually runs for one tile."""
+    fixed_shape = getattr(model, "fixed_input_shape", None)
+    if fixed_shape:
+        fh, fw = int(fixed_shape[0]), int(fixed_shape[1])
+        if fh > 0 and fw > 0:
+            return fh * fw
+    tw = int(tile.halo_w) + int(tile.pad_left) + int(tile.pad_right)
+    th = int(tile.halo_h) + int(tile.pad_top) + int(tile.pad_bottom)
+    mult = max(1, int(getattr(model_info, "size_requirements_mult", 1) or 1))
+    min_size = max(1, int(getattr(model_info, "size_requirements_min", 1) or 1))
+    square = bool(getattr(model_info, "size_requirements_square", False))
+    target_w = ((max(tw, min_size) + mult - 1) // mult) * mult
+    target_h = ((max(th, min_size) + mult - 1) // mult) * mult
+    if square:
+        target_w = target_h = max(target_w, target_h)
+    return max(1, target_w * target_h)
+
+
+def _assign_tile_work(tiles: list[TileCoordinates], model_info: Any, model: Any) -> None:
+    """Annotate each tile with its padded compute pixels and the grid's total compute pixels."""
+    works = [_tile_compute_pixels(tile, model_info, model) for tile in tiles]
+    total = sum(works)
+    for tile, work in zip(tiles, works, strict=True):
+        tile.compute_pixels = work
+        tile.stage_compute_pixels = total
+
+
+def _path_stamp(path: str) -> tuple[int, int, int, int, int] | None:
+    try:
+        return file_stamp(os.stat(path))
+    except OSError:
+        return None
 
 
 class UnstableRestorationError(ValueError):
@@ -151,6 +193,16 @@ def _integrated_gpu(backend, device: torch.device) -> bool:
     )
 
 
+def mps_memory_fraction(safe_memory: bool) -> float:
+    """The share of the Apple GPU's recommended working set LocalSR's allocator may use."""
+    return 0.52 if safe_memory else 0.62
+
+
+def gpu_memory_headroom(safe_memory: bool) -> float:
+    """The share of a CUDA, ROCm or XPU GPU's memory LocalSR's allocator may use at most."""
+    return 0.80 if safe_memory else 0.90
+
+
 def _apply_gpu_memory_limit(device: torch.device, safe_memory: bool) -> float | None:
     """Apply a hard allocator ceiling and return its fraction of device capacity."""
     if device.type in {"cuda", "xpu"}:
@@ -169,7 +221,7 @@ def _apply_gpu_memory_limit(device: torch.device, safe_memory: bool) -> float | 
         # LocalSR's own: without them the cap shrinks after every emptied model cache.
         reserved = getattr(backend, "memory_reserved", lambda _device: 0)(device)
         free_share = min(1.0, (free_memory + reserved) / total_memory)
-        headroom = 0.80 if safe_memory else 0.90
+        headroom = gpu_memory_headroom(safe_memory)
         fraction = max(0.01, min(0.90, free_share * headroom))
         backend.set_per_process_memory_fraction(fraction, device)
         return fraction
@@ -177,13 +229,28 @@ def _apply_gpu_memory_limit(device: torch.device, safe_memory: bool) -> float | 
     if device.type == "mps":
         # MPS uses unified memory, but Metal allocations still receive a hard
         # ceiling. Non-GPU macOS memory pressure remains advisory in preflight.
-        fraction = 0.52 if safe_memory else 0.62
+        fraction = mps_memory_fraction(safe_memory)
         setter = getattr(torch.mps, "set_per_process_memory_fraction", None)
         if callable(setter):
             setter(fraction)
         return fraction
 
     return None
+
+
+def _clear_gpu_memory_limit(device: torch.device) -> None:
+    """Restore PyTorch's default allocator ceiling on ``device``."""
+    if device.type == "mps":
+        setter = getattr(torch.mps, "set_per_process_memory_fraction", None)
+        if callable(setter):
+            setter(0.0)
+    elif device.type in {"cuda", "xpu"}:
+        backend = torch.cuda if device.type == "cuda" else getattr(torch, "xpu", None)
+        if backend is None or _integrated_gpu(backend, device):
+            return
+        setter = getattr(backend, "set_per_process_memory_fraction", None)
+        if callable(setter):
+            setter(1.0, device)
 
 
 def _onnx_route(device_str: str):
@@ -276,6 +343,52 @@ def _onnx_route(device_str: str):
 
 
 _ACCELERATORS = frozenset({"mps", "cuda", "xpu"})
+AUTO_FP16_NOTE = "Ran in FP16 on the Apple GPU (verified for this model)."
+# Models that run whole in PyTorch and have no ONNX, DirectML or OpenVINO path: on those
+# devices they run on the CPU (DDColor, BiRefNet, and HVI-CIDNet for Low light).
+CPU_ONLY_ON_OTHER_BACKENDS = frozenset({"DDColor", "BiRefNet", "HVI-CIDNet"})
+_GATE_ARCH_ALIASES = {"RealESRGAN": "ESRGAN", "RealPLKSR": "PLKSR"}
+
+
+@functools.cache
+def load_fp16_gate() -> dict[str, dict[str, Any]]:
+    """Load the committed MPS FP16 gate table shipped with localsr.core."""
+    path = Path(__file__).with_name("fp16_gate.json")
+    if not path.is_file():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return data if isinstance(data, dict) else {}
+
+
+def resolve_precision(
+    precision_str: str,
+    device_type: str,
+    architecture: str,
+    half_supported: bool,
+    *,
+    coreml_active: bool = False,
+    gate: Mapping[str, Mapping[str, Any]] | None = None,
+) -> tuple[torch.dtype, bool]:
+    """Resolve requested precision to a torch dtype and whether auto chose Apple GPU FP16.
+
+    The CPU runs FP32 whatever precision was asked for: PyTorch has no fast FP16 path
+    on the CPU, and a 4x photo in FP16 there ran on one core for many minutes a tile.
+    On MPS without Core ML, ``auto`` selects FP16 only when the architecture passed the
+    committed MPS gate and ``half_supported`` is true; every other device keeps FP32.
+    """
+    if device_type == "cpu":
+        return torch.float32, False
+    if precision_str == "fp16":
+        return (torch.float16 if half_supported else torch.float32), False
+    if precision_str == "auto":
+        if device_type == "mps" and not coreml_active and half_supported:
+            table = load_fp16_gate() if gate is None else gate
+            canonical = _GATE_ARCH_ALIASES.get(architecture, architecture)
+            entry = table.get(architecture) or table.get(canonical)
+            if isinstance(entry, Mapping) and entry.get("passed") is True:
+                return torch.float16, True
+        return torch.float32, False
+    return torch.float32, False
 
 
 def _model_modules(model) -> list[torch.nn.Module]:
@@ -333,6 +446,10 @@ class InferenceEngine:
         self._loaded_models: dict[str, tuple[object, torch.device, torch.dtype]] = {}
         self._memory_cap_safe: dict[str, bool] = {}
         self._loaded_backend_ids: dict[str, str] = {}
+        self._loaded_stamps: dict[str, tuple[int, int, int, int, int] | None] = {}
+        self._prepared_backends: dict[
+            tuple[str, str, torch.dtype], tuple[tuple[int, int, int, int, int] | None, dict]
+        ] = {}
         self._active_path: str | None = None
         self._loaded_device: torch.device | None = None
         self._loaded_precision: torch.dtype | None = None
@@ -340,6 +457,8 @@ class InferenceEngine:
         # Neural Engine. Jobs set this from the user's setting; benchmarks
         # measure PyTorch and turn it off.
         self.neural_engine_enabled = True
+        # Whether the model the last load_model call set up runs as a PyTorch model.
+        self._torch_route = True
         self.status_callback: Callable[[str], None] | None = None
         # Sentences a backend wants on the finished result (a route it gave up).
         self.notes: list[str] = []
@@ -393,6 +512,12 @@ class InferenceEngine:
         entry = self._loaded_models.get(self._active_path)
         return entry[0] if entry is not None else None
 
+    def loaded_model(self, path: str):
+        """The cached model of ``path`` with the device and precision it was loaded for."""
+        if path not in self._loaded_models:
+            raise RuntimeError(f"Model {path} is not cached. Call load_model first.")
+        return self._loaded_models[path]
+
     def load_model(
         self,
         model_path: str,
@@ -412,10 +537,12 @@ class InferenceEngine:
         self._unpark()
         onnx_route = _onnx_route(device_str)
         architecture = str(getattr(model_info, "architecture", ""))
-        if onnx_route is not None and (architecture == "DDColor" or onnx_route.kind == "NPU"):
+        if onnx_route is not None and (
+            architecture in CPU_ONLY_ON_OTHER_BACKENDS or onnx_route.kind == "NPU"
+        ):
             from .onnx_runtime import NPU_ARCHITECTURES
 
-            if architecture == "DDColor" or architecture not in NPU_ARCHITECTURES:
+            if architecture in CPU_ONLY_ON_OTHER_BACKENDS or architecture not in NPU_ARCHITECTURES:
                 if self.status_callback is not None:
                     self.status_callback(
                         f"{architecture} does not run on {onnx_route.label}, so it runs on the CPU."
@@ -425,7 +552,7 @@ class InferenceEngine:
                 # The CPU runs FP32 whatever the accelerator route was asked for.
                 precision_str = "fp32"
         if (
-            architecture == "DDColor"
+            architecture in CPU_ONLY_ON_OTHER_BACKENDS
             and onnx_route is None
             and device_str.startswith(("directml:", "openvino:", "qnn"))
         ):
@@ -440,26 +567,30 @@ class InferenceEngine:
         device = (
             torch.device("cpu") if onnx_route is not None else _resolve_torch_device(device_str)
         )
-        # The CPU runs FP32 whatever precision was asked for: PyTorch has no fast FP16 path
-        # on the CPU, and a 4x photo in FP16 there ran on one core for many minutes a tile
-        # (a GPU setting that fell back to the CPU kept its FP16 choice).
-        precision = (
-            torch.float16
-            if precision_str == "fp16"
-            and model_info.half_supported
-            and onnx_route is None
-            and device.type != "cpu"
-            else torch.float32
-        )
         coreml_units: tuple[str, ...] = ()
         if onnx_route is None and device.type == "mps" and self.neural_engine_enabled:
             from .coreml_runtime import coreml_units_for
 
-            coreml_units = coreml_units_for(architecture)
+            # A model that shares the photo's statistics runs on PyTorch: a compiled program
+            # cannot take them.
+            coreml_units = (
+                ()
+                if getattr(model_info, "shared_tile_statistics", False)
+                else coreml_units_for(architecture)
+            )
             if not coreml_units and architecture == "DDColor" and self.status_callback is not None:
                 self.status_callback(
                     "DDColor does not run on the Neural Engine, so it runs on the Apple GPU."
                 )
+        # Only a PyTorch model's group norms can be steered (not an ONNX or Core ML program).
+        self._torch_route = onnx_route is None and not coreml_units
+        precision, auto_fp16 = resolve_precision(
+            precision_str,
+            "cpu" if onnx_route is not None else device.type,
+            architecture,
+            bool(model_info.half_supported),
+            coreml_active=bool(coreml_units),
+        )
         backend_id = f"{device_str}+coreml" if coreml_units else device_str
 
         # Apply the memory cap once per device, shared by its cached models, and again
@@ -473,18 +604,29 @@ class InferenceEngine:
             _apply_gpu_memory_limit(device, safe)
             self._memory_cap_safe[str(device)] = safe
 
+        normalized_path = os.path.abspath(model_path)
+        stamp = _path_stamp(normalized_path)
         if model_path in self._loaded_models:
             cached_model, cached_device, cached_precision = self._loaded_models[model_path]
+            stamp_matches = (
+                model_path not in self._loaded_stamps or self._loaded_stamps[model_path] == stamp
+            )
             if (
-                cached_device == device
+                stamp_matches
+                and cached_device == device
                 and cached_precision == precision
                 and self._loaded_backend_ids.get(model_path) == backend_id
             ):
                 self._active_path = model_path
                 self._sync_legacy_fields()
                 self._attach_status(cached_model)
+                if auto_fp16:
+                    self.add_note(AUTO_FP16_NOTE)
                 return device, precision
+            if not stamp_matches:
+                self._drop_prepared_backends(normalized_path)
             del self._loaded_models[model_path]
+            self._loaded_stamps.pop(model_path, None)
             gc.collect()
 
         if onnx_route is not None:
@@ -495,12 +637,54 @@ class InferenceEngine:
             )
         else:
             model, _ = self.model_adapter.load(model_path, device, precision)
+
+        backend_key = (normalized_path, backend_id, precision)
+        cached_backend = self._prepared_backends.get(backend_key)
+        if cached_backend is not None:
+            cached_stamp, backend_state = cached_backend
+            if cached_stamp == stamp:
+                restorer = getattr(model, "restore_backend_state", None)
+                if callable(restorer):
+                    restorer(backend_state)
+            else:
+                self._drop_prepared_backends(normalized_path)
+        exporter = getattr(model, "export_backend_state", None)
+        if callable(exporter):
+            self._prepared_backends[backend_key] = (stamp, exporter())
+
         self._loaded_models[model_path] = (model, device, precision)
         self._loaded_backend_ids[model_path] = backend_id
+        self._loaded_stamps[model_path] = stamp
         self._active_path = model_path
         self._sync_legacy_fields()
         self._attach_status(model)
+        if auto_fp16:
+            self.add_note(AUTO_FP16_NOTE)
         return device, precision
+
+    def keep_loaded(
+        self, path: str, model, device: torch.device, precision: torch.dtype, backend_id: str
+    ) -> None:
+        """Cache a model LocalSR loaded itself (a bundle such as Kandinsky ImageSR's) under
+        ``path`` as the active one, so the cache's release rules cover it as a checkpoint's."""
+        self._loaded_models[path] = (model, device, precision)
+        self._loaded_backend_ids[path] = backend_id
+        self._loaded_stamps[path] = None
+        self._active_path = path
+        self._sync_legacy_fields()
+
+    def loaded_entry(self, path: str) -> tuple[object, torch.device, torch.dtype] | None:
+        """The cached (model, device, precision) under ``path``, or None."""
+        return self._loaded_models.get(path)
+
+    def release_gpu_memory_limit(self, device: torch.device) -> None:
+        """Lift a Spandrel allocator ceiling set for ``device`` before a self-admitted model
+        runs; the next ``load_model`` call applies it again."""
+        key = str(device)
+        if key not in self._memory_cap_safe:
+            return
+        _clear_gpu_memory_limit(device)
+        self._memory_cap_safe.pop(key, None)
 
     def _attach_status(self, model) -> None:
         setter = getattr(model, "set_status_callback", None)
@@ -523,6 +707,14 @@ class InferenceEngine:
         if callable(prepare):
             prepare(tile_size, halo, frame)
 
+    def backend_of(self, path: str) -> tuple[str, str] | None:
+        """The backend and precision a loaded model runs on, for the speed table."""
+        entry = self._loaded_models.get(path)
+        backend = self._loaded_backend_ids.get(path)
+        if entry is None or backend is None:
+            return None
+        return backend, str(entry[2]).removeprefix("torch.")
+
     @property
     def active_backend_id(self):
         return self._loaded_backend_ids.get(self._active_path)
@@ -538,12 +730,25 @@ class InferenceEngine:
             self._loaded_device = None
             self._loaded_precision = None
 
-    def release_model(self, path: str | None = None) -> None:
-        """Release one cached model, or all of them when path is None."""
+    def _drop_prepared_backends(self, path: str) -> None:
+        normalized = os.path.abspath(path)
+        for key in [k for k in self._prepared_backends if k[0] == normalized or k[0] == path]:
+            self._prepared_backends.pop(key, None)
+
+    def release_model(self, path: str | None = None, *, memory_pressure: bool = False) -> None:
+        """Release one cached model, or all of them when path is None.
+
+        When ``path`` is None and ``memory_pressure`` is False, prepared backend
+        states (such as loaded Core ML runners) remain cached for the next job
+        with the same checkpoint, shape, and precision. Passing ``memory_pressure=True``
+        or naming a specific ``path`` drops prepared backends too.
+        """
         if path is not None:
             self._parked.pop(path, None)
             entry = self._loaded_models.pop(path, None)
             self._loaded_backend_ids.pop(path, None)
+            self._loaded_stamps.pop(path, None)
+            self._drop_prepared_backends(path)
             del entry
             if self._active_path == path:
                 self._active_path = next(iter(self._loaded_models), None)
@@ -555,14 +760,25 @@ class InferenceEngine:
                 del model
             self._loaded_models.clear()
             self._loaded_backend_ids.clear()
+            self._loaded_stamps.clear()
+            if memory_pressure:
+                self._prepared_backends.clear()
             self._active_path = None
             self._sync_legacy_fields()
             gc.collect()
 
+    def release_under_memory_pressure(self) -> None:
+        """Release all loaded models and prepared backend caches under memory pressure."""
+        self.release_model(memory_pressure=True)
+
     def release_models_except(self, keep: Collection[str]) -> None:
         """Release every cached model whose path is not in keep."""
-        for path in [path for path in self._loaded_models if path not in keep]:
+        keep_set = set(keep)
+        keep_normalized = {os.path.abspath(path) for path in keep_set} | keep_set
+        for path in [path for path in self._loaded_models if path not in keep_set]:
             self.release_model(path)
+        for key in [k for k in self._prepared_backends if k[0] not in keep_normalized]:
+            self._prepared_backends.pop(key, None)
 
     def release_all(self) -> None:
         """Release every cached model. Alias for release_model(path=None)."""
@@ -591,6 +807,7 @@ class InferenceEngine:
         model,
         *,
         float_output: bool = False,
+        bit_depth: int = 8,
         cancel_event: threading.Event | None = None,
     ) -> np.ndarray:
         """Render a tile, recovering unstable regions with more real context.
@@ -598,13 +815,15 @@ class InferenceEngine:
         NAFNet and SPAN can produce extreme finite values on some small crops. The
         descriptor clips those into colourful blocks. Retry only that region
         on a larger aligned crop, with the same weights, precision and device.
+        If more context does not help, retry it mirrored left-right, then rotated
+        180 degrees: the failure can sit on a few pixels and depend on orientation.
         Never publish the damaged tile or substitute an unprocessed source.
         """
 
         architecture = getattr(model_info, "architecture", "Model")
         self._unpark()
 
-        def run(region):
+        def run(region, image=img_tensor):
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("Cancelled")
             set_cancel = getattr(model, "set_cancel_event", None)
@@ -612,13 +831,14 @@ class InferenceEngine:
                 set_cancel(cancel_event)
             return self._run_tile_once(
                 region,
-                img_tensor,
+                image,
                 model_info,
                 device,
                 precision,
                 halo,
                 model,
                 float_output=float_output,
+                bit_depth=bit_depth,
             )
 
         try:
@@ -679,6 +899,39 @@ class InferenceEngine:
                 device,
             )
             return output[:, oy : oy + tile.out_h, ox : ox + tile.out_w].copy()
+        # Cut out the tile's real pixels (core and halo, clamped to the image) and mirror
+        # them. A tile at the image edge keeps the padding it had, mirrored with the rest,
+        # so the output is the same region at the same coordinates.
+        window = img_tensor[
+            :, tile.halo_y : tile.halo_y + tile.halo_h, tile.halo_x : tile.halo_x + tile.halo_w
+        ]
+        for name, flip_rows in (("mirrored left-right", False), ("rotated 180 degrees", True)):
+            axes = (-2, -1) if flip_rows else (-1,)
+            mirrored = make_tile(
+                tile.halo_w,
+                tile.halo_h,
+                tile.halo_w - (tile.core_x - tile.halo_x) - tile.core_w,
+                (tile.halo_h - (tile.core_y - tile.halo_y) - tile.core_h)
+                if flip_rows
+                else tile.core_y - tile.halo_y,
+                tile.core_w,
+                tile.core_h,
+                halo,
+                model_info.scale,
+            )
+            try:
+                output = run(mirrored, window.flip(axes).contiguous())
+            except UnstableRestorationError:
+                continue
+            logging.getLogger(__name__).warning(
+                "Recovered %s region (%s, %s) %s on %s.",
+                architecture,
+                tile.core_x,
+                tile.core_y,
+                name,
+                device,
+            )
+            return np.ascontiguousarray(np.flip(output, axis=axes))
         raise UnstableRestorationError(
             f"{architecture} produced unstable values in this image region even with more context. "
             "No damaged output was saved. Try another model."
@@ -695,8 +948,9 @@ class InferenceEngine:
         model,
         *,
         float_output: bool = False,
+        bit_depth: int = 8,
     ) -> np.ndarray:
-        """Run inference on a single tile and return the core output as uint8 (C, H, W).
+        """Run inference on a single tile and return the core output as uint8 or uint16 (C, H, W).
 
         This is the shared per-tile logic used by process_frame, process_image,
         and the face-aware pipeline. It handles halo extraction, padding,
@@ -717,6 +971,7 @@ class InferenceEngine:
                     core_top,
                     core_left,
                     float_output=float_output,
+                    bit_depth=bit_depth,
                 )
 
         tile_input = img_tensor[
@@ -752,6 +1007,7 @@ class InferenceEngine:
             halo,
             halo,
             float_output=float_output,
+            bit_depth=bit_depth,
         )
 
     def _infer_tile(
@@ -766,6 +1022,7 @@ class InferenceEngine:
         core_left: int,
         *,
         float_output: bool = False,
+        bit_depth: int = 8,
     ) -> np.ndarray:
         """Run one prepared tile input and return its core output.
 
@@ -867,6 +1124,15 @@ class InferenceEngine:
 
         if float_output:
             return out_core.clamp(0, 1).numpy()
+        if bit_depth == 16:
+            return (
+                out_core.clamp(0, 1)
+                .mul_(65535.0)
+                .round_()
+                .to(torch.int32)
+                .numpy()
+                .astype(np.uint16, copy=False)
+            )
         out_core = torch.clamp(out_core, 0, 1) * 255.0
         return out_core.round().byte().numpy()
 
@@ -938,6 +1204,7 @@ class InferenceEngine:
                 tiles = list(generate_tiles(w, h, current_tile_size, halo, scale))
                 total_tiles = len(tiles)
                 self.prepare_tiles(current_tile_size, halo, frame=(h, w) if whole else None)
+                _assign_tile_work(tiles, model_info, self.active_model or model)
 
                 for i, t in enumerate(tiles):
                     if cancel_event.is_set():
@@ -998,11 +1265,14 @@ class InferenceEngine:
                     or "not enough memory" in err_str
                     or "allocate" in err_str
                 ):
+                    if self._active_path is not None:
+                        self._drop_prepared_backends(self._active_path)
                     _clear_device_cache(device)
                     gc.collect()
 
                     current_tile_size = current_tile_size // 2
                     if current_tile_size < min_tile_size:
+                        self.release_model(memory_pressure=True)
                         raise DeviceOutOfMemoryError(
                             "Out of memory. Reduced tile size to minimum and still failed.",
                             device_type=device.type,
@@ -1037,6 +1307,8 @@ class InferenceEngine:
         safe_memory: bool = True,
         tile_callback: Callable[..., None] | None = None,
         temporary_directory: str | None = None,
+        bit_depth: int = 8,
+        expected_scratch_dir_identity: dict[str, int] | None = None,
     ) -> OutputWriter:
         from localsr.image_models.ddcolor import colorize_tensor
 
@@ -1045,13 +1317,20 @@ class InferenceEngine:
         active_size = max(w, h)
         writer = OutputWriter(
             (model_info.out_channels, h, w),
-            dtype=np.uint8,
+            dtype=np.uint16 if bit_depth == 16 else np.uint8,
             temporary_directory=temporary_directory,
+            expected_dir_identity=expected_scratch_dir_identity,
         )
         try:
             if tile_callback is not None:
                 tile_callback("started", full_tile, None, 0, 1, w, h, active_size)
-            result = colorize_tensor(model, img_tensor, device=device, cancel_event=cancel_event)
+            result = colorize_tensor(
+                model,
+                img_tensor,
+                device=device,
+                cancel_event=cancel_event,
+                **({"bit_depth": 16} if bit_depth == 16 else {}),
+            )
             if result.already_colorful and result.note:
                 self.add_note(result.note)
                 if self.status_callback is not None:
@@ -1069,6 +1348,56 @@ class InferenceEngine:
             writer.cleanup()
             raise
 
+    def _group_statistics(self, model, model_info) -> TileStatistics | None:
+        """The statistics holder of a model that shares the photo's statistics across tiles
+        (the catalog says so) and runs on PyTorch, where its group norms can be steered."""
+        torch_model = model if isinstance(model, torch.nn.Module) else getattr(model, "model", None)
+        if (
+            not self._torch_route
+            or not getattr(model_info, "shared_tile_statistics", False)
+            or not isinstance(torch_model, torch.nn.Module)
+            or not has_group_norm(torch_model)
+        ):
+            return None
+        return TileStatistics(torch_model)
+
+    def _read_group_statistics(
+        self,
+        statistics: TileStatistics,
+        tiles: list,
+        img_tensor: torch.Tensor,
+        model_info,
+        device: torch.device,
+        precision: torch.dtype,
+        halo: int,
+        model,
+        cancel_event: threading.Event,
+    ) -> None:
+        """Run tiles spread over the photo to read its group-norm statistics, then let every
+        tile of the real run use them. The pictures of these tiles are discarded."""
+        statistics.collect()
+        try:
+            for tile in sample_tiles(tiles):
+                if cancel_event.is_set():
+                    raise InterruptedError("Cancelled")
+                try:
+                    self.run_tile(
+                        tile,
+                        img_tensor,
+                        model_info,
+                        device,
+                        precision,
+                        halo,
+                        model,
+                        cancel_event=cancel_event,
+                    )
+                except InterruptedError:
+                    raise InterruptedError("Cancelled") from None
+            statistics.freeze()
+        except BaseException:
+            statistics.local()
+            raise
+
     def process_image(
         self,
         img_data: dict,
@@ -1084,6 +1413,8 @@ class InferenceEngine:
         tile_callback: Callable[..., None] | None = None,
         temporary_directory: str | None = None,
         keep_partial: Callable[[], bool] | None = None,
+        output_bit_depth: int = 8,
+        expected_scratch_dir_identity: dict[str, int] | None = None,
     ) -> OutputWriter:
         """Run the model over the image in tiles.
 
@@ -1110,24 +1441,42 @@ class InferenceEngine:
                 safe_memory=safe_memory,
                 tile_callback=tile_callback,
                 temporary_directory=temporary_directory,
+                bit_depth=output_bit_depth,
+                expected_scratch_dir_identity=expected_scratch_dir_identity,
             )
         scale = model_info.scale
+        out_dtype = np.uint16 if output_bit_depth == 16 else np.uint8
 
         current_tile_size = tile_size
         min_tile_size = min(tile_size, 64) if safe_memory else 4
 
         writer = OutputWriter(
             (model_info.out_channels, h * scale, w * scale),
-            dtype=np.uint8,
+            dtype=out_dtype,
             temporary_directory=temporary_directory,
+            expected_dir_identity=expected_scratch_dir_identity,
         )
+        statistics = self._group_statistics(model, model_info)
         try:
             while current_tile_size >= min_tile_size:
                 try:
                     tiles = list(generate_tiles(w, h, current_tile_size, halo, scale))
                     total_tiles = len(tiles)
                     self.prepare_tiles(current_tile_size, halo)
+                    _assign_tile_work(tiles, model_info, self.active_model or model)
                     finished: list[tuple[int, int, int, int]] = []
+                    if statistics is not None and total_tiles > 1:
+                        self._read_group_statistics(
+                            statistics,
+                            tiles,
+                            img_tensor,
+                            model_info,
+                            device,
+                            precision,
+                            halo,
+                            model,
+                            cancel_event,
+                        )
 
                     for i, t in enumerate(tiles):
                         if cancel_event.is_set():
@@ -1155,6 +1504,7 @@ class InferenceEngine:
                                 halo,
                                 model,
                                 cancel_event=cancel_event,
+                                **({"bit_depth": 16} if output_bit_depth == 16 else {}),
                             )
                         except InterruptedError:
                             raise _stop(writer, finished, total_tiles, keep_partial) from None
@@ -1189,12 +1539,15 @@ class InferenceEngine:
                         or "not enough memory" in err_str
                         or "allocate" in err_str
                     ):
+                        if self._active_path is not None:
+                            self._drop_prepared_backends(self._active_path)
                         _clear_device_cache(device)
                         gc.collect()
 
                         current_tile_size = current_tile_size // 2
                         if current_tile_size < min_tile_size:
                             writer.cleanup()
+                            self.release_model(memory_pressure=True)
                             raise DeviceOutOfMemoryError(
                                 "Out of memory. Reduced tile size to minimum and still failed.",
                                 device_type=device.type,
@@ -1215,8 +1568,9 @@ class InferenceEngine:
                         writer.cleanup()
                         writer = OutputWriter(
                             (model_info.out_channels, h * scale, w * scale),
-                            dtype=np.uint8,
+                            dtype=out_dtype,
                             temporary_directory=temporary_directory,
+                            expected_dir_identity=expected_scratch_dir_identity,
                         )
                         continue
                     else:
@@ -1230,3 +1584,6 @@ class InferenceEngine:
         except Exception:
             writer.cleanup()
             raise
+        finally:
+            if statistics is not None:
+                statistics.local()

@@ -1,0 +1,4 @@
+/* The decoded frames of a clip: see shootStill in screens.e2e.ts. */
+video {
+  visibility: hidden !important;
+}

@@ -4,6 +4,10 @@ import { recordFrontendError } from './api';
 export function captureFrontendErrors(target: Window = window): () => void {
   let captured = false;
   const capture = (reason: unknown, fallback = '') => {
+    // Never leave the window hidden in theme-loading if a startup or reactive error occurs.
+    if (typeof document !== 'undefined') {
+      document.documentElement?.classList.remove('theme-loading');
+    }
     if (captured) return;
     captured = true;
     const message = reason instanceof Error ? reason.message : String(reason ?? fallback);

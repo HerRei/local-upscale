@@ -38,7 +38,7 @@ function result(id: string, overrides: Partial<ResultSummary> = {}): ResultSumma
   };
 }
 
-const edit = (id: string, seconds: number, prompt: string) =>
+const edit = (id: string, seconds: number, prompt: string, ui: ResultSummary['ui'] = null) =>
   result(id, {
     kind: 'edit',
     model_label: 'FLUX.2 klein 4B',
@@ -46,7 +46,7 @@ const edit = (id: string, seconds: number, prompt: string) =>
     max_dimension: 512,
     elapsed_seconds: seconds,
     prompt,
-    ui: null,
+    ui,
   });
 
 function mount(results: ResultSummary[]) {
@@ -75,9 +75,9 @@ it('lists an upscale and two edits of one input as three rows with their own lab
   const rows = [...list.querySelectorAll<HTMLElement>('.media-copy')];
   expect(rows.map((row) => [...row.children].map((part) => part.textContent))).toEqual([
     ['Original', '1600 × 1067'],
-    ['FLUX.2 klein 4B', '512 × 320 · 1:01'],
-    ['FLUX.2 klein 4B', '512 × 320 · 48s'],
-    ['SPAN ×4', 'Quick · 4× · 31s'],
+    ['FLUX.2 klein 4B', '512 × 320 · PNG · 1:01'],
+    ['FLUX.2 klein 4B', '512 × 320 · PNG · 48 s'],
+    ['SPAN ×4', 'Quick · 4× · PNG · 31 s'],
   ]);
   const tips = [...list.querySelectorAll<HTMLElement>('.media-row > .media-select')].map((row) =>
     row.getAttribute('title'),
@@ -86,6 +86,22 @@ it('lists an upscale and two edits of one input as three rows with their own lab
   expect(tips[1]).toBe('Show this result\nRemove the boat');
   expect(tips[2]).toHaveLength('Show this result\n'.length + 121);
   expect(tips[2]?.endsWith('…')).toBe(true);
+});
+
+it('starts an Edit result with its quality, Quick or Best, and says nothing for a model without the choice', () => {
+  const quality = (id: string, seconds: number, word: string) =>
+    edit(id, seconds, 'x', { quality: word, content: '', recipe_name: '', fixes: [] });
+  mount([quality('q', 24, 'quick'), quality('b', 161, 'best'), edit('k', 48, 'x')]);
+  const list = screen.getByRole('group', { name: 'Outputs' });
+  const lines = [...list.querySelectorAll<HTMLElement>('.media-copy')].map(
+    (row) => row.children[1]?.textContent,
+  );
+  expect(lines).toEqual([
+    '1600 × 1067',
+    'Quick · 512 × 320 · PNG · 24 s',
+    'Best · 512 × 320 · PNG · 2:41',
+    '512 × 320 · PNG · 48 s',
+  ]);
 });
 
 const histories = (...ids: string[]) =>
@@ -197,6 +213,7 @@ describe('showing a result and picking it for Compare', () => {
     render(OutputsList, { ...options, picks });
     const box = screen.getByRole('checkbox', { name: 'two, Lake.jpg' }) as HTMLButtonElement;
     expect(box.disabled).toBe(true);
+    expect(box.title).toBe('Compare holds 4 at most. Unpick one first.');
     await fireEvent.click(screen.getByRole('button', { name: 'Show two, Lake.jpg' }));
     expect(options.showResult).toHaveBeenCalledWith(output('two'));
   });
@@ -222,7 +239,7 @@ it('picks video rows and originals with the same slot controls', async () => {
   });
   const row = screen.getByRole('button', { name: 'Show Frame by frame, clip.mp4' });
   expect(row.textContent).toContain('4× · 0:16 · 60 fps · 5 B');
-  expect(row.title).toContain('Took 31s');
+  expect(row.title).toContain('Took 31 s');
   await fireEvent.click(row);
   expect(showResult).toHaveBeenCalledWith({ kind: 'output', media_id: 'v', job_id: 'v1' });
   await fireEvent.keyDown(row, { key: ' ' });
@@ -249,7 +266,7 @@ it('shows timing for video without interpolation and omits missing timing', () =
     '0:16 · 15 fps',
   );
   expect(screen.getByRole('button', { name: 'Show unknown, Lake.jpg' }).textContent).not.toContain(
-    '31s',
+    '31 s',
   );
 });
 
@@ -364,4 +381,121 @@ it('counts a short kept video in frames and marks an unfinished photo with its t
   expect(rows[1]).toContain('Unfinished · 2 of 54 frames');
   expect(rows[1]).not.toContain('0:00');
   expect(rows[3]).toContain('Unfinished · 3 of 35 tiles · Quick · 4×');
+});
+
+it('renders output group thumbnails from file-backed asset URLs', () => {
+  const url = 'asset://localhost/%2Fcache%2Fpreviews%2Fthumb.jpg';
+  const withUrl = { ...media, preview_data_url: url };
+  const histories = [{ media_id: 'a', results: [result('span')] }] as MediaResults[];
+  const { container } = render(OutputsList, {
+    groups: outputGroups([withUrl], histories),
+    picks: [],
+    togglePick: vi.fn(),
+    clearPicks: vi.fn(),
+    clearOutputs: vi.fn(),
+    openCompare: vi.fn(),
+    compareActive: false,
+    shown: null,
+    showResult: vi.fn(),
+  });
+  const imgs = container.querySelectorAll('.thumb img');
+  expect(imgs.length).toBeGreaterThan(0);
+  expect(imgs[0]?.getAttribute('src')).toBe(url);
+});
+
+describe('a sequence result', () => {
+  it('names its folder in the row', () => {
+    const histories = [
+      {
+        media_id: 'a',
+        results: [
+          result('clip', {
+            kind: 'video',
+            output_path: '/out/Lake_x4.frames',
+            output_name: 'Lake_x4.frames',
+            output_fps: 24,
+            scale: 4,
+          }),
+        ],
+      },
+    ] as MediaResults[];
+    render(OutputsList, {
+      groups: outputGroups([media], histories),
+      picks: [],
+      togglePick: vi.fn(),
+      clearPicks: vi.fn(),
+      clearOutputs: vi.fn(),
+      openCompare: vi.fn(),
+      showResult: vi.fn(),
+      compareActive: false,
+    });
+    expect(screen.getByText(/Lake_x4\.frames/).textContent).toContain('24 fps · Lake_x4.frames');
+  });
+
+  it('a file result does not repeat its name', () => {
+    mount([result('plain')]);
+    expect(screen.queryByText(/plain\.png/)).toBeNull();
+  });
+
+  it('requests cleared thumbnails on demand and shows VID placeholder for videos', () => {
+    const clip = {
+      ...media,
+      id: 'v',
+      name: 'clip.mp4',
+      kind: 'video',
+      preview_data_url: '',
+      probe_status: 'ready',
+    } as MediaItem;
+    const requestThumbnail = vi.fn();
+    render(OutputsList, {
+      ...props([]),
+      groups: outputGroups([clip], [
+        { media_id: 'v', results: [result('v1', { kind: 'video' })] },
+      ] as MediaResults[]),
+      thumbnailsActive: true,
+      requestThumbnail,
+    });
+    expect(screen.getAllByText('VID').length).toBeGreaterThan(0);
+    expect(requestThumbnail).toHaveBeenCalledWith(clip);
+  });
+});
+
+it('labels a resize-only output Resized and omits Quick when no model ran', () => {
+  mount([
+    result('resize-1', {
+      model_id: '',
+      model_label: 'Resized',
+      scale: 0,
+      stages: [],
+      notes: 'Resized to 10 × 5 px; no model ran.',
+      elapsed_seconds: 0.1,
+      ui: { quality: 'quick', content: 'photo', recipe_name: '', fixes: [] },
+    }),
+  ]);
+  const list = screen.getByRole('group', { name: 'Outputs' });
+  const rows = [...list.querySelectorAll<HTMLElement>('.media-copy')];
+  expect(rows.map((row) => [...row.children].map((part) => part.textContent))).toEqual([
+    ['Original', '1600 × 1067'],
+    ['Resized', 'PNG · 0 s'],
+  ]);
+});
+
+it('shows the output image format so PNG and JPEG results of the same photo are distinct', () => {
+  mount([
+    result('jpg-1', {
+      model_label: 'LocalSR Photo S',
+      output_path: '/out/Lake_upscaled.jpg',
+      output_name: 'Lake_upscaled.jpg',
+    }),
+    result('png-1', {
+      model_label: 'LocalSR Photo S',
+      output_path: '/out/Lake_upscaled.png',
+      output_name: 'Lake_upscaled.png',
+    }),
+  ]);
+  const list = screen.getByRole('group', { name: 'Outputs' });
+  const rows = [...list.querySelectorAll<HTMLElement>('.media-copy')].map(
+    (row) => row.children[1]?.textContent,
+  );
+  expect(rows).toEqual(['1600 × 1067', 'Quick · 4× · JPEG · 31 s', 'Quick · 4× · PNG · 31 s']);
 });

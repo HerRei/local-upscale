@@ -11,8 +11,12 @@ No test had run an older release's update code. This check does:
 2. For every older release (--from): check out its tag, build its update code with a probe
    test injected (scripts/upgrade_check/old_release_probe.rs) and run it on those files:
    the contract check, the signed release statement and the engine package installation.
+   For chunk-capable releases (0.7.0 and later), also seed an installed copy of that release's
+   engine and run its delta updater (scripts/upgrade_check/delta_release_probe.rs) over a
+   local HTTP 206 server, verifying chunk reuse and signed file verification.
 3. This release's host must then record the engine that updater installed and start it
-   (a real handshake), as it does at its first start after such an update.
+   (a real handshake), as it does at its first start after such an update: it checks the
+   engine against the signed file list the feed names, which the old updater ignores.
 
 Example (macOS, from the engine of a built app):
 
@@ -23,17 +27,23 @@ Example (macOS, from the engine of a built app):
 from __future__ import annotations
 
 import argparse
+import hashlib
+import io
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
+import tarfile
+import urllib.request
 from pathlib import Path
 
 from beta_update_signing import RELEASE_HOST, _sha256, _sign_statement
 from disposable_signing import SigningKey
 from prepare_engine_payload import prepare_for_target
 from release_targets import (
+    UPDATE_ARCH,
     engine_id,
     expected_update_identity,
     protocol_version,
@@ -44,6 +54,7 @@ from release_targets import (
 
 ROOT = Path(__file__).resolve().parents[1]
 PROBE = Path(__file__).resolve().parent / "upgrade_check" / "old_release_probe.rs"
+DELTA_PROBE = Path(__file__).resolve().parent / "upgrade_check" / "delta_release_probe.rs"
 # Releases whose updaters are in use and share the probe's API. Add each new release.
 OLDER_RELEASES = (
     "v0.4.0-beta",
@@ -54,6 +65,7 @@ OLDER_RELEASES = (
     "v0.6.2-beta",
     "v0.6.3-beta",
     "v0.6.4-beta",
+    "v0.7.0-beta",
 )
 NEW_HOST_TEST = (
     "updates::tests::"
@@ -71,6 +83,76 @@ def _run(command: list[str], *, cwd: Path | None = None, env: dict | None = None
     return output
 
 
+def _current_host_os_arch() -> tuple[str, str]:
+    host_os = {"darwin": "macos", "win32": "windows", "linux": "linux"}.get(
+        sys.platform, sys.platform
+    )
+    raw_arch = platform.machine().lower()
+    host_arch = {
+        "arm64": "aarch64",
+        "aarch64": "aarch64",
+        "amd64": "x86_64",
+        "x86_64": "x86_64",
+    }.get(raw_arch, raw_arch)
+    return host_os, host_arch
+
+
+def _link_or_copy(source: Path, dest: Path) -> None:
+    try:
+        os.link(source, dest)
+    except OSError:
+        shutil.copyfile(source, dest)
+
+
+def _clone_or_copy_tree(src: Path, dst: Path) -> None:
+    shutil.rmtree(dst, ignore_errors=True)
+    if sys.platform == "darwin":
+        res = subprocess.run(["cp", "-Rc", str(src), str(dst)], capture_output=True, check=False)
+        if res.returncode == 0:
+            return
+        shutil.rmtree(dst, ignore_errors=True)
+    shutil.copytree(src, dst, symlinks=True)
+
+
+def _find_engine_chunks_binary(cargo_target: Path | None = None) -> Path | None:
+    suffix = ".exe" if sys.platform == "win32" else ""
+    roots: list[Path] = []
+    if cargo_target is not None:
+        roots.append(cargo_target)
+    if env_dir := os.environ.get("CARGO_TARGET_DIR"):
+        roots.append(Path(env_dir))
+    roots.append(ROOT / "desktop" / "src-tauri" / "target")
+    for root in roots:
+        for profile in ("release", "debug"):
+            candidate = root / profile / f"engine-chunks{suffix}"
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def _ensure_engine_chunks_binary(cargo_target: Path) -> Path:
+    found = _find_engine_chunks_binary(cargo_target)
+    if found is not None:
+        return found
+    env = os.environ | {"CARGO_TARGET_DIR": str(cargo_target)}
+    _run(
+        [
+            "cargo",
+            "build",
+            "--manifest-path",
+            str(ROOT / "desktop/src-tauri/Cargo.toml"),
+            "--release",
+            "--bin",
+            "engine-chunks",
+        ],
+        env=env,
+    )
+    found = _find_engine_chunks_binary(cargo_target)
+    if found is None:
+        raise RuntimeError("engine-chunks binary missing after cargo build")
+    return found
+
+
 def candidate_feed(
     target_id: str,
     release_version: str,
@@ -80,6 +162,10 @@ def candidate_feed(
     engine: Path | None,
     payload: Path | None,
     as_in_052: bool = False,
+    app_archive: Path | None = None,
+    ensure_chunks: bool = False,
+    cargo_target: Path | None = None,
+    candidate_engine_id: str | None = None,
 ) -> tuple[Path, Path, dict]:
     """The candidate's engine package and a signed feed entry for it, as a release has them.
 
@@ -97,21 +183,51 @@ def candidate_feed(
         listed = json.loads(payload.read_bytes())["parts"]
         shutil.copyfile(payload, folder / payload.name)  # rewritten below: never a link
         for source in (payload.parent / part["filename"] for part in listed):
-            try:
-                os.link(source, folder / source.name)
-            except OSError:
-                shutil.copyfile(source, folder / source.name)
+            _link_or_copy(source, folder / source.name)
         prepare_for_target(
             target_id,
             folder,
             reuse=folder / payload.name,
             release_version=release_version,
             commit=commit,
+            engine_id=candidate_engine_id,
         )
+        # Carry adjacent chunk store files (if built) into the candidate folder via hard links
+        # so older releases' updaters are also checked against a feed carrying chunks + packs.
+        source_chunks = payload.parent / files["engine_chunks"]
+        if source_chunks.is_file():
+            shutil.copyfile(source_chunks, folder / source_chunks.name)
+            pack_prefix = files["engine_chunks_pack_prefix"]
+            for source_pack in sorted(payload.parent.glob(f"{pack_prefix}*")):
+                if source_pack.name.endswith((".sig", ".sha256")):
+                    continue
+                _link_or_copy(source_pack, folder / source_pack.name)
     else:
         prepare_for_target(
-            target_id, folder, engine=engine, release_version=release_version, commit=commit
+            target_id,
+            folder,
+            engine=engine,
+            release_version=release_version,
+            commit=commit,
+            engine_id=candidate_engine_id,
         )
+        if ensure_chunks and engine is not None and not (folder / files["engine_chunks"]).is_file():
+            binary = _ensure_engine_chunks_binary(cargo_target or (work / "cargo-target"))
+            stem = files["engine_chunks"].removesuffix(".engine-chunks.json.zst")
+            _run(
+                [
+                    str(binary),
+                    "build",
+                    "--engine-dir",
+                    str(engine),
+                    "--engine-files",
+                    str(folder / files["engine_files"]),
+                    "--out-dir",
+                    str(folder),
+                    "--stem",
+                    stem,
+                ]
+            )
     manifest = json.loads((folder / files["engine_manifest"]).read_bytes())
     update = folder / files["engine_update_manifest"]
     parts = [folder / part["filename"] for part in manifest["parts"]]
@@ -129,25 +245,72 @@ def candidate_feed(
             "signature": signature,
         }
 
-    package = work / files["update_package"]
-    package.write_bytes(b"stands in for the application package")
-    identity = engine_id(entry, commit)
+    app_unpacked_extra = 0
+    if app_archive is not None:
+        package = folder / app_archive.name
+        _link_or_copy(app_archive, package)
+        source_app_chunks = app_archive.parent / files["app_chunks"]
+        if source_app_chunks.is_file():
+            shutil.copyfile(source_app_chunks, folder / source_app_chunks.name)
+            app_pack_prefix = files["app_chunks_pack_prefix"]
+            for source_pack in sorted(app_archive.parent.glob(f"{app_pack_prefix}*")):
+                if source_pack.name.endswith((".sig", ".sha256")):
+                    continue
+                _link_or_copy(source_pack, folder / source_pack.name)
+        with tarfile.open(app_archive) as archive:
+            app_unpacked_extra = sum(member.size for member in archive.getmembers())
+    else:
+        package = work / files["update_package"]
+        package.write_bytes(b"stands in for the application package")
+    package_digest, package_size = _sha256([package])
+    manifest_engine_id = manifest.get("engine_id") or engine_id(entry, commit)
+    engine_block: dict = {
+        "id": manifest_engine_id,
+        # --as-in-0.5.2 names the full manifest, as the 0.5.2 feed did: the check must fail.
+        "manifest": download(folder / files["engine_manifest"] if as_in_052 else update),
+        "parts": [download(part) for part in parts],
+        # Named as a release names it; older updaters must ignore the field.
+        "files": download(folder / files["engine_files"]),
+    }
+    candidate_chunks = folder / files["engine_chunks"]
+    if candidate_chunks.is_file():
+        pack_prefix = files["engine_chunks_pack_prefix"]
+        pack_paths = sorted(
+            path
+            for path in folder.iterdir()
+            if path.name.startswith(pack_prefix) and not path.name.endswith((".sig", ".sha256"))
+        )
+        if pack_paths:
+            engine_block["chunks"] = download(candidate_chunks)
+            engine_block["packs"] = [
+                {"name": pack.name, "url": f"{host}/{pack.name}"} for pack in pack_paths
+            ]
     contract: dict = {
         "channel": "beta" if "-" in release_version else "stable",
         "backend": entry["update"]["backend"],
         "kind": entry["update"]["kind"],
         "protocol": protocol_version(),
-        "engine_id": identity,
-        "size": package.stat().st_size,
-        "unpacked_size": package.stat().st_size + 2 * manifest["unpacked_bytes"],
-        "sha256": _sha256([package])[0],
-        "engine": {
-            "id": identity,
-            # --as-in-0.5.2 names the full manifest, as the 0.5.2 feed did: the check must fail.
-            "manifest": download(folder / files["engine_manifest"] if as_in_052 else update),
-            "parts": [download(part) for part in parts],
-        },
+        "engine_id": manifest_engine_id,
+        "size": package_size,
+        "unpacked_size": (app_unpacked_extra or package_size) + 2 * manifest["unpacked_bytes"],
+        "sha256": package_digest,
+        "engine": engine_block,
     }
+    if "app_chunks" in files:
+        candidate_app_chunks = folder / files["app_chunks"]
+        if candidate_app_chunks.is_file():
+            app_pack_prefix = files["app_chunks_pack_prefix"]
+            app_pack_paths = sorted(
+                path
+                for path in folder.iterdir()
+                if path.name.startswith(app_pack_prefix)
+                and not path.name.endswith((".sig", ".sha256"))
+            )
+            if app_pack_paths:
+                contract["app_chunks"] = download(candidate_app_chunks)
+                contract["app_packs"] = [
+                    {"name": pack.name, "url": f"{host}/{pack.name}"} for pack in app_pack_paths
+                ]
     feed_key = expected_update_identity(entry, commit)["target"]
     statements = work / "statements"
     statements.mkdir(exist_ok=True)
@@ -178,14 +341,34 @@ def _checkout(tag: str, destination: Path) -> None:
         ["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}"], cwd=ROOT, capture_output=True
     ).returncode:
         _run(["git", "fetch", "--depth", "1", "origin", "tag", tag, "--no-tags"], cwd=ROOT)
-    if destination.exists():
-        subprocess.run(
-            ["git", "worktree", "remove", "--force", str(destination)],
-            cwd=ROOT,
-            capture_output=True,
-        )
-        shutil.rmtree(destination, ignore_errors=True)
-    _run(["git", "worktree", "add", "--detach", "--force", str(destination), tag], cwd=ROOT)
+    shutil.rmtree(destination, ignore_errors=True)
+    destination.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.Popen(
+        ["git", "archive", "--format=tar", tag],
+        cwd=ROOT,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert proc.stdout is not None
+    try:
+        with tarfile.open(fileobj=proc.stdout, mode="r|") as archive:
+            archive.extractall(destination, filter="tar")
+    finally:
+        proc.stdout.close()
+    stderr = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
+    if proc.wait() != 0:
+        raise RuntimeError(f"git archive {tag} failed: {stderr[-2000:]}")
+
+
+def _inject_probe(source: Path, probe_file: Path) -> None:
+    crate = source / "desktop" / "src-tauri"
+    shutil.copyfile(probe_file, crate / "src" / "upgrade_probe.rs")
+    with (crate / "src" / "updates.rs").open("a", encoding="utf-8") as updates:
+        updates.write('\n#[cfg(test)]\n#[path = "upgrade_probe.rs"]\nmod upgrade_probe;\n')
+    # The app's build script embeds the frontend; the probe does not need a real one.
+    dist = source / "desktop" / "dist"
+    dist.mkdir(exist_ok=True)
+    (dist / "index.html").write_text("<!doctype html><title>probe</title>\n")
 
 
 def check_from(
@@ -196,6 +379,8 @@ def check_from(
     key: SigningKey,
     work: Path,
     cargo_target: Path,
+    *,
+    run_new_host: bool = True,
 ) -> list[str]:
     """Update from release `tag` with its own code; returns the problems found."""
     source = work / f"source-{tag}"
@@ -206,13 +391,7 @@ def check_from(
     _checkout(tag, source)
     try:
         crate = source / "desktop" / "src-tauri"
-        shutil.copyfile(PROBE, crate / "src" / "upgrade_probe.rs")
-        with (crate / "src" / "updates.rs").open("a", encoding="utf-8") as updates:
-            updates.write('\n#[cfg(test)]\n#[path = "upgrade_probe.rs"]\nmod upgrade_probe;\n')
-        # The app's build script embeds the frontend; the probe does not need a real one.
-        dist = source / "desktop" / "dist"
-        dist.mkdir(exist_ok=True)
-        (dist / "index.html").write_text("<!doctype html><title>probe</title>\n")
+        _inject_probe(source, PROBE)
         env = os.environ | {
             "CARGO_TARGET_DIR": str(cargo_target),
             "LSR_PROBE_FEED": str(feed),
@@ -244,9 +423,9 @@ def check_from(
         if "LSR_PROBE_WORKER=" not in output:
             return [f"{tag}'s updater: the probe did not run (no LSR_PROBE_WORKER line)"]
     finally:
-        subprocess.run(
-            ["git", "worktree", "remove", "--force", str(source)], cwd=ROOT, capture_output=True
-        )
+        shutil.rmtree(source, ignore_errors=True)
+    if not run_new_host:
+        return []
     # This release's host, at its first start after that update.
     try:
         output = _run(
@@ -267,6 +446,11 @@ def check_from(
                 "LSR_PROBE_ROOT": str(profile),
                 "LSR_PROBE_ENGINE_ID": contract["engine_id"],
                 "LSR_PROBE_BACKEND": contract["backend"],
+                # The new host fetches the engine's signed file list from the feed's files.
+                "LSR_PROBE_FEED": str(feed),
+                "LSR_PROBE_KEY": contract["feed_key"],
+                "LSR_PROBE_PUBLIC_KEY": key.public_key,
+                "LSR_PROBE_FILES": str(files),
             },
         )
     except RuntimeError as error:
@@ -277,6 +461,255 @@ def check_from(
     return []
 
 
+def seed_delta_install(
+    profile: Path,
+    tag: str,
+    entry: dict,
+    key: SigningKey,
+    *,
+    seed_engine: Path,
+    seed_files: Path | None = None,
+    seed_app: Path | None = None,
+) -> tuple[Path, str, Path | None]:
+    """Seed `profile/LocalSR/next` with an installed engine as `tag`'s updater/installer leaves it.
+
+    Returns `(next_root, old_engine_id, copied_app_bundle)`.
+    """
+    next_root = profile / "LocalSR" / "next"
+    shutil.rmtree(profile, ignore_errors=True)
+    next_root.mkdir(parents=True)
+    parsed_files: dict | None = None
+    if seed_files is not None:
+        raw_bytes = seed_files.read_bytes()
+        parsed_files = json.loads(raw_bytes)
+        old_engine_id = str(parsed_files["engine_id"])
+    else:
+        raw_bytes = b""
+        old_engine_id = f"{entry['id']}-installed-{tag.removeprefix('v').replace('.', '_')}"
+    old_root = next_root / "engines" / old_engine_id
+    old_root.mkdir(parents=True)
+    _clone_or_copy_tree(seed_engine, old_root / "engine")
+    (next_root / "active-engine.txt").write_text(old_engine_id, encoding="utf-8")
+    if parsed_files is not None and seed_files is not None:
+        stored_list = {
+            "document": raw_bytes.decode("utf-8"),
+            "signature": key.signature(raw_bytes, seed_files.name),
+        }
+        (old_root / "engine-files.signed.json").write_text(
+            json.dumps(stored_list), encoding="utf-8"
+        )
+        meta = {
+            "id": old_engine_id,
+            "backend": entry["update"]["backend"],
+            "os": parsed_files["os"],
+            "arch": parsed_files["arch"],
+            "protocol_version": parsed_files["protocol_version"],
+            "handshake_passed": True,
+            "verified_install": True,
+            "version": parsed_files["version"],
+            "files": parsed_files["files"],
+        }
+        (old_root / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    copied_app: Path | None = None
+    if seed_app is not None:
+        copied_app = profile / seed_app.name
+        _clone_or_copy_tree(seed_app, copied_app)
+    return next_root, old_engine_id, copied_app
+
+
+class _HttpMultiStream(io.RawIOBase):
+    """Stream multiple sequential HTTP URLs as one contiguous readable stream."""
+
+    def __init__(self, urls: list[tuple[str, str]], timeout: int = 120) -> None:
+        super().__init__()
+        self._urls = iter(urls)
+        self._timeout = timeout
+        self._current: urllib.request.addinfourl | None = None
+        self._hasher = hashlib.sha256()
+        self._expected_sha: str | None = None
+
+    def readable(self) -> bool:
+        return True
+
+    def _close_current(self) -> None:
+        if self._current is not None:
+            self._current.close()
+            if self._expected_sha is not None and self._hasher.hexdigest() != self._expected_sha:
+                raise ValueError("Downloaded release part failed SHA-256 verification")
+            self._current = None
+
+    def readinto(self, buffer: bytearray | memoryview) -> int:
+        mv = memoryview(buffer).cast("B")
+        while True:
+            if self._current is None:
+                try:
+                    url, expected_sha = next(self._urls)
+                except StopIteration:
+                    return 0
+                self._hasher = hashlib.sha256()
+                self._expected_sha = expected_sha
+                req = urllib.request.Request(url, headers={"User-Agent": "localsr-upgrade-check"})
+                self._current = urllib.request.urlopen(req, timeout=self._timeout)
+            n = self._current.readinto(mv)
+            if n:
+                self._hasher.update(mv[:n])
+                return n
+            self._close_current()
+
+    def close(self) -> None:
+        try:
+            self._close_current()
+        finally:
+            super().close()
+
+
+def _fetch_file(url: str, dest: Path) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    req = urllib.request.Request(url, headers={"User-Agent": "localsr-upgrade-check"})
+    with urllib.request.urlopen(req, timeout=120) as resp, dest.open("wb") as out:
+        shutil.copyfileobj(resp, out, length=1024 * 1024)
+    return dest
+
+
+def fetch_release_seed(
+    tag: str,
+    target_id: str,
+    dest: Path,
+    *,
+    include_app: bool = False,
+) -> tuple[Path, Path, Path | None]:
+    """Download and unpack `tag`'s published engine (and optional macOS `.app`) into `dest`."""
+    entry = target(target_id)
+    rel_version = tag.removeprefix("v")
+    files = update_files(entry, rel_version)
+    host = RELEASE_HOST.format(version=rel_version)
+    shutil.rmtree(dest, ignore_errors=True)
+    dest.mkdir(parents=True)
+
+    manifest_path = _fetch_file(
+        f"{host}/{files['engine_manifest']}", dest / files["engine_manifest"]
+    )
+    files_path = _fetch_file(f"{host}/{files['engine_files']}", dest / files["engine_files"])
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    engine_dir = dest / "engine"
+    engine_dir.mkdir(parents=True)
+    part_urls = [(f"{host}/{part['filename']}", part["sha256"]) for part in manifest["parts"]]
+    with _HttpMultiStream(part_urls) as raw_stream:
+        with tarfile.open(fileobj=raw_stream, mode="r|gz") as tar:
+            tar.extractall(engine_dir, filter="data")
+
+    app_bundle: Path | None = None
+    if include_app and entry["platform"] == "macos":
+        app_root = dest / "app"
+        app_root.mkdir(parents=True)
+        app_url = f"{host}/{files['update_package']}"
+        req = urllib.request.Request(app_url, headers={"User-Agent": "localsr-upgrade-check"})
+        with urllib.request.urlopen(req, timeout=180) as resp:
+            with tarfile.open(fileobj=resp, mode="r|gz") as tar:
+                tar.extractall(app_root, filter="tar")
+        bundles = [p for p in app_root.iterdir() if p.name.endswith(".app") and p.is_dir()]
+        if len(bundles) != 1:
+            raise RuntimeError(f"Expected 1 .app bundle in {app_url}, found {len(bundles)}")
+        app_bundle = bundles[0]
+    return engine_dir, files_path, app_bundle
+
+
+def check_delta_from(
+    tag: str,
+    target_id: str,
+    feed: Path,
+    files: Path,
+    contract: dict,
+    key: SigningKey,
+    work: Path,
+    cargo_target: Path,
+    *,
+    seed_engine: Path,
+    seed_files: Path | None = None,
+    seed_app: Path | None = None,
+    test_engine_delta: bool = False,
+) -> tuple[list[str], dict | None]:
+    """Run `tag`'s delta updater against `feed` from a seeded install; return `(problems, metrics)`."""
+    entry = target(target_id)
+    source = work / f"source-{tag}"
+    profile = work / f"delta-from-{tag}"
+    next_root, old_engine_id, copied_app = seed_delta_install(
+        profile,
+        tag,
+        entry,
+        key,
+        seed_engine=seed_engine,
+        seed_files=seed_files,
+        seed_app=seed_app,
+    )
+    _checkout(tag, source)
+    metrics: dict | None = None
+    try:
+        crate = source / "desktop" / "src-tauri"
+        _inject_probe(source, DELTA_PROBE)
+        env = os.environ | {
+            "CARGO_TARGET_DIR": str(cargo_target),
+            "LSR_PROBE_FEED": str(feed),
+            "LSR_PROBE_KEY": contract["feed_key"],
+            "LSR_PROBE_PUBLIC_KEY": key.public_key,
+            "LSR_PROBE_INSTALLED": tag.removeprefix("v"),
+            "LSR_PROBE_OLD_ENGINE_ID": old_engine_id,
+            "LSR_PROBE_NEXT_ROOT": str(next_root),
+            "LSR_PROBE_FILES": str(files),
+            "LSR_PROBE_TARGET_OS": entry["platform"],
+            "LSR_PROBE_TARGET_ARCH": UPDATE_ARCH[entry["architecture"]],
+        }
+        if copied_app is not None:
+            env["LSR_PROBE_APP_BUNDLE"] = str(copied_app)
+        if test_engine_delta:
+            env["LSR_PROBE_TEST_ENGINE_DELTA"] = "1"
+        try:
+            output = _run(
+                [
+                    "cargo",
+                    "test",
+                    "--manifest-path",
+                    str(crate / "Cargo.toml"),
+                    "--lib",
+                    "upgrade_delta_probe",
+                    "--",
+                    "--nocapture",
+                    "--test-threads",
+                    "1",
+                ],
+                env=env,
+            )
+        except RuntimeError as error:
+            failed = [line for line in str(error).splitlines() if "PROBE FAILED" in line]
+            return [f"{tag}'s delta updater: {failed[0] if failed else str(error)[-2000:]}"], None
+        marker = "LSR_DELTA_PROBE_RESULT="
+        lines = [line for line in output.splitlines() if marker in line]
+        if not lines:
+            return [f"{tag}'s delta updater: missing {marker} output"], None
+        metrics = json.loads(lines[-1].split(marker, 1)[1])
+    finally:
+        shutil.rmtree(source, ignore_errors=True)
+    problems: list[str] = []
+    for section_key in ("engine_delta", "app_delta"):
+        section = metrics.get(section_key)
+        if not isinstance(section, dict):
+            continue
+        if section.get("full_archive_requests", 1) != 0:
+            problems.append(f"{tag} {section_key}: downloaded full archive")
+        if section.get("bytes_downloaded", 0) >= section.get("full_archive_size", 0):
+            problems.append(
+                f"{tag} {section_key}: downloaded {section.get('bytes_downloaded')} >= full {section.get('full_archive_size')}"
+            )
+        if section.get("chunks_reused", 0) <= 0:
+            problems.append(f"{tag} {section_key}: reused 0 chunks")
+        if section.get("verified") is not True:
+            problems.append(f"{tag} {section_key}: result did not verify")
+    if "engine_delta" not in metrics and "app_delta" not in metrics:
+        problems.append(f"{tag}'s delta updater: neither engine_delta nor app_delta ran")
+    return problems, metrics
+
+
 def _older(tag: str, candidate: str) -> bool:
     """Whether release `tag` is older than `candidate` (a beta sorts before its release)."""
 
@@ -285,6 +718,31 @@ def _older(tag: str, candidate: str) -> bool:
         return (*(int(part) for part in core.split(".")), 0 if pre else 1, pre)
 
     return key(tag) < key(candidate)
+
+
+def _has_chunks(tag: str) -> bool:
+    return not _older(tag, "0.7.0-beta")
+
+
+def _format_delta_summary(metrics: dict) -> list[str]:
+    lines: list[str] = []
+    for key, label in (("engine_delta", "engine delta"), ("app_delta", "macOS app delta")):
+        sec = metrics.get(key)
+        if not isinstance(sec, dict):
+            continue
+        dl = sec["bytes_downloaded"]
+        full = sec["full_archive_size"]
+        saved_pct = (1.0 - dl / full) * 100.0 if full else 0.0
+        lines.append(
+            f"     {label}: downloaded {dl:,} B vs full {full:,} B "
+            f"({saved_pct:.1f}% smaller; meta {sec['meta_bytes']:,} B + "
+            f"ranges {sec['pack_range_bytes']:,} B), "
+            f"chunks reused {sec['chunks_reused']}/{sec['chunks_total']} "
+            f"(fetched {sec['chunks_fetched']} in {sec['range_requests']} range reqs across "
+            f"{sec['packs_fetched']} pack(s)), full_reqs={sec['full_archive_requests']}, "
+            f"verified={sec['verified']}, handshake={sec['handshake']}"
+        )
+    return lines
 
 
 def main() -> int:
@@ -309,6 +767,50 @@ def main() -> int:
         action="store_true",
         help="Build the feed as 0.5.2 did (the incident); the check must then fail",
     )
+    parser.add_argument(
+        "--delta-seed-engine",
+        type=Path,
+        help="Installed older release engine directory to seed delta update checks",
+    )
+    parser.add_argument(
+        "--delta-seed-files",
+        type=Path,
+        help="Signed engine-files.json belonging to --delta-seed-engine",
+    )
+    parser.add_argument(
+        "--delta-seed-app",
+        type=Path,
+        help="Installed older macOS .app bundle to seed macOS app-chunks delta checks",
+    )
+    parser.add_argument(
+        "--app-archive",
+        type=Path,
+        help="Candidate .app.tar.gz (and adjacent .app-chunks.*) for macOS app-delta checks",
+    )
+    parser.add_argument(
+        "--fetch-delta-seed",
+        action="store_true",
+        help="Fetch the older release's published assets when --delta-seed-engine is omitted",
+    )
+    parser.add_argument(
+        "--test-engine-delta",
+        action="store_true",
+        help="Also exercise EngineSource::DeltaChunks on macOS alongside app_chunks",
+    )
+    parser.add_argument(
+        "--skip-parts-check",
+        action="store_true",
+        help="Skip the empty-next_root full-parts compatibility check",
+    )
+    parser.add_argument(
+        "--no-delta",
+        action="store_true",
+        help="Skip delta update checks even for chunk-capable older releases",
+    )
+    parser.add_argument(
+        "--candidate-engine-id",
+        help="Override candidate engine_id (for synthetic candidate runs)",
+    )
     args = parser.parse_args()
     release_version = args.version or version()
     work = args.work.resolve()
@@ -326,17 +828,94 @@ def main() -> int:
         engine=args.engine,
         payload=args.payload,
         as_in_052=args.as_in_052,
+        app_archive=args.app_archive,
+        ensure_chunks=not args.no_delta,
+        cargo_target=cargo_target,
+        candidate_engine_id=args.candidate_engine_id,
     )
+    entry = target(args.target)
+    host_os, host_arch = _current_host_os_arch()
+    native_host = (entry["platform"], UPDATE_ARCH[entry["architecture"]]) == (host_os, host_arch)
+
     problems: list[str] = []
     for tag in args.tags or OLDER_RELEASES:
         if not _older(tag, release_version):
             print(f"skip update {tag} -> {release_version}: not an older release")
             continue
-        found = check_from(tag, feed, files, contract, key, work, cargo_target)
-        print(f"{'FAIL' if found else 'ok  '} update {tag} -> {release_version} ({args.target})")
-        for problem in found:
-            print(f"     {problem}")
-        problems += found
+        if args.skip_parts_check:
+            pass
+        elif not native_host:
+            message = (
+                f"skip update {tag} -> {release_version} ({args.target}): "
+                f"cross-os host ({host_os}/{host_arch}); parts probe requires native host"
+            )
+            print(message)
+            # CI always runs each target on its own OS: a skip there means the host
+            # detection broke, and the older-release check would silently vanish.
+            if os.environ.get("CI"):
+                problems.append(message)
+        else:
+            found = check_from(
+                tag,
+                feed,
+                files,
+                contract,
+                key,
+                work,
+                cargo_target,
+                run_new_host=native_host,
+            )
+            print(
+                f"{'FAIL' if found else 'ok  '} update {tag} -> {release_version} ({args.target})"
+            )
+            for problem in found:
+                print(f"     {problem}")
+            problems += found
+        if (
+            _has_chunks(tag)
+            and not args.no_delta
+            and not args.as_in_052
+            and (args.delta_seed_engine is not None or args.fetch_delta_seed)
+        ):
+            seed_engine = args.delta_seed_engine
+            seed_files = args.delta_seed_files
+            seed_app = args.delta_seed_app
+            fetched_dir: Path | None = None
+            if seed_engine is None:
+                fetched_dir = work / f"fetched-seed-{tag}"
+                include_app = bool(args.app_archive and entry["platform"] == "macos")
+                seed_engine, seed_files, fetched_app = fetch_release_seed(
+                    tag, args.target, fetched_dir, include_app=include_app
+                )
+                if seed_app is None:
+                    seed_app = fetched_app
+            try:
+                delta_found, metrics = check_delta_from(
+                    tag,
+                    args.target,
+                    feed,
+                    files,
+                    contract,
+                    key,
+                    work,
+                    cargo_target,
+                    seed_engine=seed_engine,
+                    seed_files=seed_files,
+                    seed_app=seed_app,
+                    test_engine_delta=args.test_engine_delta,
+                )
+            finally:
+                if fetched_dir is not None:
+                    shutil.rmtree(fetched_dir, ignore_errors=True)
+            print(
+                f"{'FAIL' if delta_found else 'ok  '} delta  {tag} -> {release_version} ({args.target})"
+            )
+            if metrics is not None:
+                for line in _format_delta_summary(metrics):
+                    print(line)
+            for problem in delta_found:
+                print(f"     {problem}")
+            problems += delta_found
     return 1 if problems else 0
 
 

@@ -10,13 +10,14 @@
 //   localsr-media probe <file>
 //   localsr-media decode <file> [--audio out.wav] [--max-frames N] [--no-video]
 //   localsr-media canencode [--width N --height N]
-//   localsr-media encode --output out.mp4 --codec h264|hevc|prores [--quality 0..1]
+//   localsr-media encode --output out.mp4 --codec h264|hevc|prores|prores_hq [--quality 0..1]
 //                        [--container mp4|mov] [--bitrate N] [--hdr HLG|PQ]
+//                        [--mastering-display HEX24 [--content-light HEX4]]
 //                        [--audio in.wav] [--aac-bitrate N] [--rotation DEG] < frames
 //
 // Frame stream (both directions): one JSON header line, then for each frame a
 // 16-byte little-endian record (pts int64, duration int32, payload uint32) and
-// the payload: tightly packed nv12 (8-bit) or p010le (10-bit) planes.
+// the payload: tightly packed nv12 (8-bit), p010le or p210le (10-bit) planes.
 
 import AVFoundation
 import CoreMedia
@@ -24,7 +25,7 @@ import CoreVideo
 import Foundation
 import VideoToolbox
 
-let helperVersion = 1
+let helperVersion = 2
 let streamTag = "localsr-media/1"
 
 // MARK: - Process helpers
@@ -127,6 +128,7 @@ func awaitResult<T>(_ body: @escaping () async throws -> T) throws -> T {
 struct Arguments {
     var positional: [String] = []
     var options: [String: String] = [:]
+    var values: [String: [String]] = [:]
     var flags: Set<String> = []
 
     init(_ raw: ArraySlice<String>) throws {
@@ -141,6 +143,7 @@ struct Arguments {
                 flags.insert(name)
             } else if let value = iterator.next() {
                 options[name] = value
+                values[name, default: []].append(value)
             } else {
                 throw HelperError("missing value for --\(name)")
             }
@@ -243,6 +246,25 @@ func colorTags(from description: CMFormatDescription) -> ColorTags {
     return tags
 }
 
+struct PixelAspectRatio: Equatable {
+    var horizontal = 1
+    var vertical = 1
+
+    var isSquare: Bool { horizontal == vertical }
+    var json: [Int] { [horizontal, vertical] }
+}
+
+func pixelAspectRatio(from description: CMFormatDescription) -> PixelAspectRatio {
+    guard
+        let dict = CMFormatDescriptionGetExtension(
+            description, extensionKey: kCMFormatDescriptionExtension_PixelAspectRatio) as? [String: Any],
+        let horizontal = (dict[kCMFormatDescriptionKey_PixelAspectRatioHorizontalSpacing as String] as? NSNumber)?.intValue,
+        let vertical = (dict[kCMFormatDescriptionKey_PixelAspectRatioVerticalSpacing as String] as? NSNumber)?.intValue,
+        horizontal > 0, vertical > 0
+    else { return PixelAspectRatio() }
+    return PixelAspectRatio(horizontal: horizontal, vertical: vertical)
+}
+
 func fourCC(_ code: FourCharCode) -> String {
     let bytes = [
         UInt8((code >> 24) & 0xFF), UInt8((code >> 16) & 0xFF), UInt8((code >> 8) & 0xFF), UInt8(code & 0xFF),
@@ -280,6 +302,7 @@ struct VideoTrackInfo {
     let codec: String
     let width: Int
     let height: Int
+    let sar: PixelAspectRatio
     let color: ColorTags
     let bitDepth: Int
     let rotation: Int
@@ -294,7 +317,7 @@ struct VideoTrackInfo {
 
     var json: [String: Any] {
         [
-            "codec": codec, "width": width, "height": height, "bit_depth": bitDepth,
+            "codec": codec, "width": width, "height": height, "sar": sar.json, "bit_depth": bitDepth,
             "color": color.json, "full_range": color.fullRange, "hdr": color.hdr,
             "rotation": rotation, "mirrored": mirrored, "nominal_fps": nominalFrameRate,
             "transform": [transform.a, transform.b, transform.c, transform.d],
@@ -309,10 +332,15 @@ struct AudioTrackInfo {
     let codec: String
     let sampleRate: Double
     let channels: Int
+    let language: String
     let decodable: Bool
 
     var json: [String: Any] {
-        ["codec": codec, "sample_rate": sampleRate, "channels": channels, "decodable": decodable]
+        var item: [String: Any] = [
+            "codec": codec, "sample_rate": sampleRate, "channels": channels, "decodable": decodable,
+        ]
+        if !language.isEmpty { item["language"] = language }
+        return item
     }
 }
 
@@ -321,8 +349,10 @@ struct AssetInfo {
     let readable: Bool
     let duration: Double
     let video: VideoTrackInfo?
-    let audio: AudioTrackInfo?
+    let audioTracks: [AudioTrackInfo]
     let subtitleTracks: Int
+
+    var audio: AudioTrackInfo? { audioTracks.first }
 }
 
 func inspect(_ path: String) throws -> AssetInfo {
@@ -331,7 +361,7 @@ func inspect(_ path: String) throws -> AssetInfo {
     let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
     let (readable, duration, tracks) = try awaitResult { try await asset.load(.isReadable, .duration, .tracks) }
     guard readable else {
-        return AssetInfo(asset: asset, readable: false, duration: 0, video: nil, audio: nil, subtitleTracks: 0)
+        return AssetInfo(asset: asset, readable: false, duration: 0, video: nil, audioTracks: [], subtitleTracks: 0)
     }
     var video: VideoTrackInfo?
     if let track = tracks.first(where: { $0.mediaType == .video }) {
@@ -355,28 +385,31 @@ func inspect(_ path: String) throws -> AssetInfo {
                 track: track, description: description, codec: codec,
                 width: Int(dimensions.width > 0 ? dimensions.width : Int32(size.width)),
                 height: Int(dimensions.height > 0 ? dimensions.height : Int32(size.height)),
+                sar: pixelAspectRatio(from: description),
                 color: color, bitDepth: depth, rotation: degrees, mirrored: mirrored, transform: transform,
                 nominalFrameRate: Double(frameRate), timescale: timescale,
                 duration: CMTIME_IS_NUMERIC(range.duration) ? CMTimeGetSeconds(range.duration) : 0,
                 decodable: decodable)
         }
     }
-    var audio: AudioTrackInfo?
-    if let track = tracks.first(where: { $0.mediaType == .audio }) {
-        let (descriptions, decodable) = try awaitResult { try await track.load(.formatDescriptions, .isDecodable) }
+    var audioTracks: [AudioTrackInfo] = []
+    for track in tracks where track.mediaType == .audio {
+        let (descriptions, decodable, language) = try awaitResult {
+            try await track.load(.formatDescriptions, .isDecodable, .languageCode)
+        }
         if let description = descriptions.first {
             let basic = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee
             let codec = fourCC(CMFormatDescriptionGetMediaSubType(description))
-            audio = AudioTrackInfo(
+            audioTracks.append(AudioTrackInfo(
                 track: track, codec: codec == "aac" ? "aac" : codec,
                 sampleRate: basic?.mSampleRate ?? 0, channels: Int(basic?.mChannelsPerFrame ?? 0),
-                decodable: decodable)
+                language: language ?? "", decodable: decodable))
         }
     }
     let subtitles = tracks.filter { $0.mediaType == .subtitle || $0.mediaType == .closedCaption }.count
     return AssetInfo(
         asset: asset, readable: true, duration: CMTIME_IS_NUMERIC(duration) ? CMTimeGetSeconds(duration) : 0,
-        video: video, audio: audio, subtitleTracks: subtitles)
+        video: video, audioTracks: audioTracks, subtitleTracks: subtitles)
 }
 
 func probe(_ arguments: Arguments) throws {
@@ -385,6 +418,7 @@ func probe(_ arguments: Arguments) throws {
     var result: [String: Any] = ["readable": info.readable, "duration": info.duration, "subtitle_tracks": info.subtitleTracks]
     result["video"] = orNull(info.video?.json)
     result["audio"] = orNull(info.audio?.json)
+    result["audio_tracks"] = info.audioTracks.map(\.json)
     try printJSON(result)
 }
 
@@ -407,8 +441,13 @@ struct PixelLayout {
                 name: name,
                 fourCC: fullRange ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
                 bytesPerSample: 2)
+        case "p210le":
+            return PixelLayout(
+                name: name,
+                fourCC: fullRange ? kCVPixelFormatType_422YpCbCr10BiPlanarFullRange : kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange,
+                bytesPerSample: 2)
         default:
-            throw HelperError("unsupported frame format \(name); use nv12 or p010le")
+            throw HelperError("unsupported frame format \(name); use nv12, p010le or p210le")
         }
     }
 
@@ -416,7 +455,7 @@ struct PixelLayout {
     func planes(width: Int, height: Int) -> [(rowBytes: Int, rows: Int)] {
         [
             (width * bytesPerSample, height),
-            (((width + 1) / 2) * 2 * bytesPerSample, (height + 1) / 2),
+            (((width + 1) / 2) * 2 * bytesPerSample, name == "p210le" ? height : (height + 1) / 2),
         ]
     }
 
@@ -515,10 +554,10 @@ let pcmOutputSettings: [String: Any] = [
     AVLinearPCMIsNonInterleaved: false,
 ]
 
-/// Decode the first audio track to 16-bit PCM in a WAV file; nil when there is none.
-func decodeAudio(_ info: AssetInfo, to path: String) throws -> [String: Any]? {
-    guard let audio = info.audio, audio.decodable else { return nil }
-    let reader = try AVAssetReader(asset: info.asset)
+/// Decode one audio track to 16-bit PCM in a WAV file; nil when it yields no samples.
+func decodeAudioTrack(_ audio: AudioTrackInfo, in asset: AVURLAsset, to path: String) throws -> [String: Any]? {
+    guard audio.decodable else { return nil }
+    let reader = try AVAssetReader(asset: asset)
     var settings = pcmOutputSettings
     if audio.channels > 2 { settings[AVNumberOfChannelsKey] = 2 }
     let output = AVAssetReaderTrackOutput(track: audio.track, outputSettings: settings)
@@ -555,12 +594,25 @@ func decodeAudio(_ info: AssetInfo, to path: String) throws -> [String: Any]? {
     if reader.status == .failed {
         throw HelperError("audio decode failed: \(reader.error?.localizedDescription ?? "unknown error")")
     }
-    guard var finished = writer else { return nil }
+    guard let finished = writer else { return nil }
     try finished.finish()
-    return [
+    var result: [String: Any] = [
         "path": path, "sample_rate": sampleRate, "channels": channels, "bits": 16, "bytes": finished.dataBytes,
         "start": start,
     ]
+    if !audio.language.isEmpty { result["language"] = audio.language }
+    return result
+}
+
+func decodeAudioTracks(_ info: AssetInfo, basePath: String) throws -> [[String: Any]] {
+    var decoded: [[String: Any]] = []
+    for track in info.audioTracks where track.decodable {
+        let trackPath = decoded.isEmpty ? basePath : "\(basePath).\(decoded.count).wav"
+        if let item = try decodeAudioTrack(track, in: info.asset, to: trackPath) {
+            decoded.append(item)
+        }
+    }
+    return decoded
 }
 
 // MARK: - decode
@@ -570,12 +622,15 @@ func decode(_ arguments: Arguments) throws {
     let info = try inspect(path)
     guard info.readable else { throw HelperError("macOS cannot read \(path)") }
     let maxFrames = try arguments.int("max-frames", default: 0)
-    var audioInfo: [String: Any]?
+    var audioTracks: [[String: Any]] = []
     if let wav = arguments.options["audio"], !arguments.flags.contains("no-audio") {
-        audioInfo = try decodeAudio(info, to: wav)
+        audioTracks = try decodeAudioTracks(info, basePath: wav)
     }
     guard !arguments.flags.contains("no-video") else {
-        try printJSON(["stream": streamTag, "video": false, "audio": orNull(audioInfo)])
+        try printJSON([
+            "stream": streamTag, "video": false,
+            "audio": orNull(audioTracks.first), "audio_tracks": audioTracks,
+        ])
         return
     }
     guard let video = info.video else { throw HelperError("no video track in \(path)") }
@@ -595,11 +650,12 @@ func decode(_ arguments: Arguments) throws {
 
     let header: [String: Any] = [
         "stream": streamTag, "video": true, "width": video.width, "height": video.height,
-        "format": layout.name, "timescale": Int(video.timescale), "full_range": video.color.fullRange,
-        "color": video.color.json, "hdr": video.color.hdr, "rotation": video.rotation, "mirrored": video.mirrored,
+        "sar": video.sar.json, "format": layout.name, "timescale": Int(video.timescale),
+        "full_range": video.color.fullRange, "color": video.color.json, "hdr": video.color.hdr,
+        "rotation": video.rotation, "mirrored": video.mirrored,
         "transform": [video.transform.a, video.transform.b, video.transform.c, video.transform.d],
         "nominal_fps": video.nominalFrameRate, "frames": video.json["frames"] ?? 0, "codec": video.codec,
-        "audio": orNull(audioInfo),
+        "audio": orNull(audioTracks.first), "audio_tracks": audioTracks,
     ]
     try printJSON(header)
 
@@ -656,6 +712,7 @@ func decode(_ arguments: Arguments) throws {
 struct EncodeHeader {
     let width: Int
     let height: Int
+    let sar: PixelAspectRatio
     let layout: PixelLayout
     let timescale: Int32
     let color: ColorTags
@@ -668,6 +725,13 @@ struct EncodeHeader {
         }
         self.width = width
         self.height = height
+        if let pair = json["sar"] as? [NSNumber], pair.count == 2,
+            pair[0].intValue > 0, pair[1].intValue > 0
+        {
+            self.sar = PixelAspectRatio(horizontal: pair[0].intValue, vertical: pair[1].intValue)
+        } else {
+            self.sar = PixelAspectRatio()
+        }
         var tags = ColorTags()
         if let color = json["color"] as? [String: Any] {
             tags.primaries = color["primaries"] as? String ?? ""
@@ -787,6 +851,16 @@ final class VideoFeed {
         }
         CVPixelBufferUnlockBaseAddress(pixels, [])
         attachColor(pixels, colors)
+        if !header.sar.isSquare {
+            CVBufferSetAttachment(
+                pixels,
+                kCVImageBufferPixelAspectRatioKey,
+                [
+                    kCVImageBufferPixelAspectRatioHorizontalSpacingKey: header.sar.horizontal,
+                    kCVImageBufferPixelAspectRatioVerticalSpacingKey: header.sar.vertical,
+                ] as CFDictionary,
+                .shouldPropagate)
+        }
         let pts = CMTime(value: frame.pts, timescale: header.timescale)
         guard adaptor.append(pixels, withPresentationTime: pts) else {
             throw HelperError("\(codec.uppercased()) encode failed at frame \(frames), pts \(frame.pts)/\(header.timescale), \(header.width)x\(header.height) @ \(header.fps) fps: \(errorDetails(writer.error))")
@@ -897,13 +971,13 @@ final class AudioFeeder {
 /// The one place that builds the video output settings, so `canencode` asks the encoder
 /// exactly what an export will ask.
 func videoOutputSettings(
-    codecName: String, width: Int, height: Int, fps: Double, colors: [String: Any]?, hdr: String,
-    quality: Double, bitrate: Int
+    codecName: String, width: Int, height: Int, fps: Double, colors: [String: Any]?,
+    quality: Double, bitrate: Int, main10: Bool = false, sar: PixelAspectRatio = PixelAspectRatio()
 ) -> [String: Any] {
-    let codec: AVVideoCodecType = ["h264": .h264, "hevc": .hevc, "prores": .proRes422][codecName]!
+    let codec: AVVideoCodecType = ["h264": .h264, "hevc": .hevc, "prores": .proRes422, "prores_hq": .proRes422HQ][codecName]!
     var compression: [String: Any] = [:]
     // ProRes sets its own data rate: it takes neither a quality nor a bitrate.
-    if codecName != "prores" {
+    if !codecName.hasPrefix("prores") {
         if bitrate > 0 {
             compression[AVVideoAverageBitRateKey] = bitrate
         } else {
@@ -911,19 +985,39 @@ func videoOutputSettings(
         }
     }
     if fps > 0 { compression[AVVideoExpectedSourceFrameRateKey] = fps }
-    if !hdr.isEmpty { compression[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel as String }
+    if main10 { compression[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel as String }
     var settings: [String: Any] = [
         AVVideoCodecKey: codec, AVVideoWidthKey: width, AVVideoHeightKey: height,
         AVVideoCompressionPropertiesKey: compression,
     ]
     if let colors { settings[AVVideoColorPropertiesKey] = colors }
+    if !sar.isSquare {
+        settings[AVVideoPixelAspectRatioKey] = [
+            AVVideoPixelAspectRatioHorizontalSpacingKey: sar.horizontal,
+            AVVideoPixelAspectRatioVerticalSpacingKey: sar.vertical,
+        ]
+    }
     return settings
+}
+
+/// `bytes` bytes written as hexadecimal digits.
+func hexData(_ text: String, bytes: Int, option: String) throws -> Data {
+    var data = Data()
+    var digits = text.makeIterator()
+    while let high = digits.next() {
+        guard let low = digits.next(), let byte = UInt8(String([high, low]), radix: 16) else {
+            throw HelperError("--\(option) expects hexadecimal bytes")
+        }
+        data.append(byte)
+    }
+    guard data.count == bytes else { throw HelperError("--\(option) expects \(bytes) bytes") }
+    return data
 }
 
 func encode(_ arguments: Arguments) throws {
     guard let outputPath = arguments.options["output"] else { throw HelperError("encode needs --output") }
-    guard let codecName = arguments.options["codec"], ["h264", "hevc", "prores"].contains(codecName) else {
-        throw HelperError("encode needs --codec h264, hevc or prores")
+    guard let codecName = arguments.options["codec"], ["h264", "hevc", "prores", "prores_hq"].contains(codecName) else {
+        throw HelperError("encode needs --codec h264, hevc, prores or prores_hq")
     }
     // The container is named explicitly because LocalSR writes to a temporary file
     // whose extension says nothing; without it the extension decides, as before.
@@ -947,26 +1041,40 @@ func encode(_ arguments: Arguments) throws {
     let url = URL(fileURLWithPath: outputPath)
     try? FileManager.default.removeItem(at: url)
     let fileType: AVFileType = (containerName.isEmpty ? url.pathExtension.lowercased() : containerName) == "mov" ? .mov : .mp4
-    if codecName == "prores" && fileType != .mov { throw HelperError("ProRes is written into MOV") }
+    if codecName.hasPrefix("prores") && fileType != .mov { throw HelperError("ProRes is written into MOV") }
     let writer = try AVAssetWriter(outputURL: url, fileType: fileType)
     writer.shouldOptimizeForNetworkUse = true
 
     let colors = colorProperties(header.color, hdr: hdr)
+    let main10 = codecName == "hevc" && header.layout.name == "p010le"
     var settings = videoOutputSettings(
         codecName: codecName, width: header.width, height: header.height, fps: header.fps,
-        colors: colors, hdr: hdr, quality: quality, bitrate: bitrate)
-    if !writer.canApply(outputSettings: settings, forMediaType: .video) && bitrate == 0 && codecName != "prores" {
+        colors: colors, quality: quality, bitrate: bitrate, main10: main10, sar: header.sar)
+    if !writer.canApply(outputSettings: settings, forMediaType: .video) && bitrate == 0 && !codecName.hasPrefix("prores") {
         // Constant-quality encoding is not available on every encoder; fall back to
         // a bitrate of about 0.12 bits per pixel per frame, like the FFmpeg route.
         let fps = header.fps > 0 ? header.fps : 30
         settings = videoOutputSettings(
             codecName: codecName, width: header.width, height: header.height, fps: header.fps,
-            colors: colors, hdr: hdr, quality: quality,
-            bitrate: max(500_000, Int(Double(header.width * header.height) * fps * 0.12)))
+            colors: colors, quality: quality,
+            bitrate: max(500_000, Int(Double(header.width * header.height) * fps * 0.12)),
+            main10: main10, sar: header.sar)
     }
     if arguments.flags.contains("no-reordering") {
         var compression = settings[AVVideoCompressionPropertiesKey] as? [String: Any] ?? [:]
         compression[AVVideoAllowFrameReorderingKey] = false
+        settings[AVVideoCompressionPropertiesKey] = compression
+    }
+    // HDR10 static metadata: the mastering display colour volume and content light level
+    // SEI payloads (big-endian, H.265 D.2.28 and D.2.35), which VideoToolbox inserts.
+    if !hdr.isEmpty, let mastering = arguments.options["mastering-display"] {
+        var compression = settings[AVVideoCompressionPropertiesKey] as? [String: Any] ?? [:]
+        compression[kVTCompressionPropertyKey_MasteringDisplayColorVolume as String] =
+            try hexData(mastering, bytes: 24, option: "mastering-display")
+        if let light = arguments.options["content-light"] {
+            compression[kVTCompressionPropertyKey_ContentLightLevelInfo as String] =
+                try hexData(light, bytes: 4, option: "content-light")
+        }
         settings[AVVideoCompressionPropertiesKey] = compression
     }
     guard writer.canApply(outputSettings: settings, forMediaType: .video) else {
@@ -984,9 +1092,9 @@ func encode(_ arguments: Arguments) throws {
     guard writer.canAdd(input) else { throw HelperError("cannot add the video track") }
     writer.add(input)
 
-    var audio: AudioFeeder?
-    if let wav = arguments.options["audio"] {
-        audio = try AudioFeeder(wav: wav, writer: writer, aacBitRate: aacBitRate)
+    var audios: [AudioFeeder] = []
+    for wav in arguments.values["audio"] ?? [] {
+        audios.append(try AudioFeeder(wav: wav, writer: writer, aacBitRate: aacBitRate))
     }
     guard writer.startWriting() else {
         throw HelperError("cannot start \(codecName.uppercased()) at \(header.width)x\(header.height) @ \(header.fps) fps, timescale \(header.timescale): \(errorDetails(writer.error))")
@@ -1001,16 +1109,18 @@ func encode(_ arguments: Arguments) throws {
     input.requestMediaDataWhenReady(on: DispatchQueue(label: "localsr.media.video")) {
         if video.pump(writer: writer) { group.leave() }
     }
-    if let audio {
+    for (index, audio) in audios.enumerated() {
         group.enter()
-        audio.input.requestMediaDataWhenReady(on: DispatchQueue(label: "localsr.media.audio")) {
+        audio.input.requestMediaDataWhenReady(on: DispatchQueue(label: "localsr.media.audio.\(index)")) {
             if audio.pump(writer: writer) { group.leave() }
         }
     }
     group.wait()
-    if let error = video.error ?? audio?.error { throw error }
+    if let error = video.error ?? audios.compactMap(\.error).first { throw error }
     var end = video.lastEnd
-    if let audio, CMTimeCompare(audio.fedUntil, end) > 0 { end = audio.fedUntil }
+    for audio in audios where CMTimeCompare(audio.fedUntil, end) > 0 {
+        end = audio.fedUntil
+    }
     writer.endSession(atSourceTime: end)
     let semaphore = DispatchSemaphore(value: 0)
     writer.finishWriting { semaphore.signal() }
@@ -1037,9 +1147,10 @@ func canEncode(_ arguments: Arguments) throws {
     let names = (arguments.options["color"] ?? "bt709,bt709,bt709").split(separator: ",", omittingEmptySubsequences: false).map(String.init)
     var tags = ColorTags()
     if names.count == 3 { (tags.primaries, tags.transfer, tags.matrix) = (names[0], names[1], names[2]) }
+    let codecName = arguments.options["codec"] == "prores_hq" ? "prores_hq" : "prores"
     let settings = videoOutputSettings(
-        codecName: "prores", width: width, height: height, fps: fps,
-        colors: colorProperties(tags, hdr: ""), hdr: "", quality: 0.7, bitrate: 0)
+        codecName: codecName, width: width, height: height, fps: fps,
+        colors: colorProperties(tags, hdr: ""), quality: 0.7, bitrate: 0)
     try printJSON(["prores": writer.canApply(outputSettings: settings, forMediaType: .video)])
 }
 

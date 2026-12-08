@@ -1,27 +1,18 @@
-import { FIX_LABELS, fixesOf } from './plan';
+import { exceedsModelScale, FIX_LABELS, fixesOf } from './plan';
 import { formatDuration } from './format';
+import { describeTarget } from './targetSize';
 import type { CatalogModel, TrialEstimate, UiSettings } from './types';
 
 /** Why a model cannot join "Try others…" with the shown settings; '' when it can. */
-export function trialIncompatibility(
-  model: CatalogModel,
-  settings: UiSettings,
-  models: CatalogModel[],
-): string {
+export function trialIncompatibility(model: CatalogModel, settings: UiSettings): string {
   if (!model.installed) return 'Not installed';
-  if (settings.task === 'upscale' && model.native_scale < settings.output_scale)
+  if (model.terms_acceptance_required) return 'Requires license confirmation';
+  if (settings.task === 'upscale' && exceedsModelScale(settings, model.native_scale))
     return `Cannot keep ${settings.output_scale}×`;
   // With several fixes Restore's model is the last one.
   const chip = settings.fix_stages.at(-1)?.fix;
   if (settings.task === 'denoise' && chip && !fixesOf(model).includes(chip))
     return `Does not fix ${FIX_LABELS[chip]}`;
-  if (settings.task === 'upscale' && settings.enable_face_model) {
-    const companion = models.find(
-      (candidate) => candidate.model_id === model.pair_with && candidate.purposes.includes('face'),
-    );
-    if (!companion?.installed || companion.native_scale !== model.native_scale)
-      return 'Cannot keep Faces';
-  }
   return '';
 }
 
@@ -37,10 +28,15 @@ export function trialTime(estimates: TrialEstimate[]): string {
 }
 
 /** The settings every model keeps, as the plan card shows them. */
-export function keptTrialSettings(settings: UiSettings, faces: boolean): string {
-  const scale = settings.task === 'denoise' ? '1×' : `${settings.output_scale}×`;
+export function keptTrialSettings(settings: UiSettings): string {
+  const scale =
+    settings.task === 'denoise'
+      ? '1×'
+      : settings.task === 'upscale' && settings.target_size
+        ? describeTarget(settings.target_size)
+        : `${settings.output_scale}×`;
   const fixes = settings.fixes
-    .filter((fix) => fix !== 'faces' || faces)
-    .map((fix) => (fix === 'faces' ? 'Faces' : `${FIX_LABELS[fix]} fix`));
+    .filter((fix): fix is Exclude<typeof fix, 'faces'> => fix !== 'faces')
+    .map((fix) => `${FIX_LABELS[fix]} fix`);
   return [scale, ...fixes, settings.output_format.toUpperCase()].join(', ');
 }

@@ -175,6 +175,37 @@ def test_helper_identifies_itself(helper):
     assert helper.name == "macOS system codecs"
 
 
+@pytest.mark.parametrize(
+    ("codec", "container", "profile", "pixel_format"),
+    [
+        ("hevc", "mp4", "Main 10", "yuv420p10le"),
+        ("prores_hq", "mov", "HQ", "yuv422p10le"),
+    ],
+)
+def test_system_sdr_10bit_profiles_and_tags(
+    tmp_path, bridge, codec, container, profile, pixel_format
+):
+    from test_video_delivery import assert_main10_or_prores, gradient
+
+    if codec == "prores_hq" and not bridge.system.can_encode(codec, 64, 64, fps=24):
+        # A virtual machine has no ProRes encoder, or refuses small frames; the helper
+        # accepts every size from 16 x 16 up on a real Mac (probed on an M1 Pro, macOS 27).
+        pytest.skip("this Mac (a virtual machine, perhaps) cannot encode Apple ProRes at 64x64")
+    path = tmp_path / f"system.{container}"
+    encode_video(
+        [gradient()] * 2,
+        str(path),
+        fps=24,
+        width=64,
+        height=64,
+        video_codec=codec,
+        video_bit_depth=10,
+        container_format=container,
+        external_ffmpeg=bridge,
+    )
+    assert_main10_or_prores(path, profile, pixel_format)
+
+
 def test_h264_round_trip_keeps_timing_pixels_and_audio(tmp_path, bridge):
     source = make_vfr(tmp_path / "source.mp4")
     frames = source_frames(source)
@@ -516,6 +547,51 @@ def test_encode_frames_sends_scheduled_durations(monkeypatch, tmp_path):
     assert (pts, duration) == (0, 1)
     pts, duration, _ = FRAME_HEADER.unpack_from(data, FRAME_HEADER.size + length)
     assert (pts, duration) == (1, 4)
+
+
+def test_encode_frames_writes_color_tags_and_full_range_header(tmp_path, monkeypatch):
+    import io
+    import json
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from localsr.core.video_io import TimedVideoFrame
+
+    class Capture(io.BytesIO):
+        def close(self):
+            pass
+
+    output = Capture()
+    process = SimpleNamespace(stdin=output, returncode=0)
+
+    @contextmanager
+    def fake_process(self, arguments, *, stdin=False):
+        yield process
+
+    monkeypatch.setattr(SystemCodecs, "_process", fake_process)
+    monkeypatch.setattr(SystemCodecs, "_wait", lambda *args: None)
+    rgb = np.full((16, 16, 3), [0, 255, 0], dtype=np.uint8)
+    frames = [TimedVideoFrame(0, rgb, Fraction(0), Fraction(1, 30), Fraction(1, 30))]
+    SystemCodecs("helper", 1).encode_frames(
+        frames,
+        tmp_path / "out.mp4",
+        fps=30,
+        video_codec="h264",
+        container="mp4",
+        crf=18,
+        color={"primaries": "bt709", "transfer": "bt709", "matrix": "bt709"},
+        full_range=True,
+    )
+    header_line, payload_bytes = output.getvalue().split(b"\n", 1)
+    header = json.loads(header_line.decode("utf-8"))
+    assert header["full_range"] is True
+    assert header["color"] == {"primaries": "bt709", "transfer": "bt709", "matrix": "bt709"}
+    _, _, length = FRAME_HEADER.unpack_from(payload_bytes)
+    y_plane = np.frombuffer(
+        payload_bytes[FRAME_HEADER.size : FRAME_HEADER.size + 16 * 16], dtype=np.uint8
+    )
+    # Full-range BT.709 pure green (0,255,0) has Y ≈ 0.7152 * 255 ≈ 182 (vs BT.601 limited Y ≈ 145).
+    assert int(y_plane.mean()) > 175
 
 
 def test_mov_codec_validation():
@@ -1011,6 +1087,477 @@ def test_stopped_streamed_system_export_keeps_playable_video_and_trimmed_audio(
     assert system_decoded_frames(output, bridge, tmp_path) == 3
 
 
+def force_system_route(monkeypatch) -> None:
+    """Route H.264/HEVC through the system codecs as the shipped runtime does, also where
+    PyPI's PyAV could decode it itself."""
+    from localsr.core.external_ffmpeg import SourcePlan
+
+    monkeypatch.setattr(
+        media_bridge, "plan_source", lambda *args, **kwargs: SourcePlan(False, True)
+    )
+
+
+def timed(frames) -> list:
+    return [
+        (
+            f.index,
+            f.timestamp,
+            f.duration,
+            f.time_base,
+            f.rgb.dtype.str,
+            f.rgb.shape,
+            f.rgb.tobytes(),
+        )
+        for f in frames
+    ]
+
+
+def audio_packets(path: str) -> list:
+    with av.open(path) as container:
+        if not container.streams.audio:
+            return []
+        stream = container.streams.audio[0]
+        return [(packet.pts, bytes(packet)) for packet in container.demux(stream) if packet.size]
+
+
+def system_export(bridge, destination: Path, frames, **options) -> Path:
+    try:
+        encode_video(iter(frames), str(destination), external_ffmpeg=bridge, **options)
+    except Exception as error:  # noqa: BLE001
+        cause = error if isinstance(error, SystemCodecsError) else error.__cause__
+        if isinstance(cause, SystemCodecsError):
+            encoder_or_skip(cause)
+        raise
+    return destination
+
+
+def streamed_sources(tmp_path, bridge, kind: str) -> tuple[Path, str]:
+    """A source only the system decodes, and the HDR mode to read it with."""
+    if kind == "hlg":
+        if shutil.which("ffmpeg") is None:
+            pytest.skip("needs ffmpeg to build the HLG source")
+        frames = list(
+            decode_timed_frames(str(make_hdr(tmp_path / "hlg.mp4", 18)), hdr_mode="preserve")
+        )
+        options = {"width": 64, "height": 64, "video_codec": "hevc", "hdr_format": "HLG"}
+        return system_export(
+            bridge, tmp_path / "hlg-hevc.mp4", frames, fps=25, **options
+        ), "preserve"
+    frames = source_frames(make_vfr(tmp_path / "source.mp4"))
+    tone = make_tone(tmp_path / "tone.mkv")
+    if kind == "vfr":
+        exported = system_export(
+            bridge,
+            tmp_path / "phone.mp4",
+            frames,
+            fps=25,
+            width=48,
+            height=32,
+            video_codec="h264",
+            container_format="mp4",
+            audio_source=str(tone),
+        )
+        return exported, "reject"
+    import json
+
+    header = {
+        "stream": STREAM_TAG,
+        "width": 48,
+        "height": 32,
+        "format": "nv12",
+        # 90 kHz ticks whose milliseconds round up and down, as phone clips have.
+        "timescale": 90000,
+        "full_range": False,
+        "color": {"primaries": "bt709", "transfer": "bt709", "matrix": "bt709"},
+        "fps": 25.0,
+    }
+    payload = json.dumps(header).encode() + b"\n"
+    for index, frame in enumerate(frames):
+        packed = payload_from_frame(frame_for(frame), "nv12")
+        payload += FRAME_HEADER.pack(
+            int(frame.timestamp * 90000) + 45 * (index % 2), 0, len(packed)
+        )
+        payload += packed
+    rotated = tmp_path / "portrait.mp4"
+    result = subprocess.run(
+        [
+            bridge.system.path,
+            "encode",
+            "--output",
+            str(rotated),
+            "--codec",
+            "h264",
+            "--rotation",
+            "90",
+        ],
+        input=payload,
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0 and b"cannot encode" in result.stderr:
+        pytest.skip(result.stderr.decode())
+    assert result.returncode == 0, result.stderr.decode()
+    return rotated, "reject"
+
+
+@pytest.mark.parametrize("kind", ["vfr", "rotated", "hlg"])
+def test_streamed_source_matches_the_lossless_copy_frame_for_frame(
+    tmp_path, bridge, monkeypatch, kind
+):
+    from localsr.core.video_io import StreamedVideo, count_video_frames
+
+    source, hdr_mode = streamed_sources(tmp_path, bridge, kind)
+    force_system_route(monkeypatch)
+    trims = [(None, None), (2, 5), (0, 0)]
+    work = tmp_path / "work"
+    work.mkdir()
+    with decodable_source(str(source), ffmpeg=bridge, temporary_directory=str(work)) as (
+        copy,
+        copy_audio,
+    ):
+        assert isinstance(copy, str)
+        expected_probe = probe_video(copy)
+        expected = {
+            trim: timed(decode_timed_frames(copy, *trim, hdr_mode=hdr_mode)) for trim in trims
+        }
+        expected_audio = audio_packets(copy_audio)
+    with decodable_source(
+        str(source), ffmpeg=bridge, temporary_directory=str(work), stream_video=True
+    ) as (streamed, audio):
+        assert isinstance(streamed, StreamedVideo)
+        # Only the first frame is copied; the rest comes from the helper as it decodes.
+        assert count_video_frames(audio) == 1
+        assert [path.name for path in Path(audio).parent.iterdir()] == ["source.mkv"]
+        probe = probe_video(streamed)
+        # Estimates for progress: the copy ends one nominal frame after its last frame.
+        assert probe.frame_count == pytest.approx(expected_probe.frame_count, abs=1)
+        assert probe.duration_seconds == pytest.approx(
+            expected_probe.duration_seconds, abs=1 / expected_probe.fps
+        )
+        same = ("frame_count", "duration_seconds")
+        assert {k: v for k, v in vars(probe).items() if k not in same} == {
+            k: v for k, v in vars(expected_probe).items() if k not in same
+        }
+        for trim in trims:
+            assert timed(decode_timed_frames(streamed, *trim, hdr_mode=hdr_mode)) == expected[trim]
+        assert audio_packets(audio) == expected_audio
+    assert expected[(None, None)]
+    assert bool(expected_audio) == (kind == "vfr")
+    assert not list(work.iterdir())
+
+
+def _large_phone_clip(tmp_path, bridge) -> Path:
+    """Frames far larger than a pipe's buffer, so the helper cannot run ahead and finish."""
+    frames = source_frames(
+        make_vfr(tmp_path / "large.mp4", times=tuple(range(0, 480, 40)), width=640, height=360)
+    )
+    return system_export(
+        bridge,
+        tmp_path / "large-phone.mp4",
+        frames,
+        fps=25,
+        width=640,
+        height=360,
+        video_codec="h264",
+        container_format="mp4",
+    )
+
+
+def _started_processes(monkeypatch) -> list:
+    started = []
+    original = system_codecs.start_child
+
+    def record(*args, **kwargs):
+        process = original(*args, **kwargs)
+        started.append(process)
+        return process
+
+    monkeypatch.setattr(system_codecs, "start_child", record)
+    return started
+
+
+def test_streamed_frames_arrive_while_the_helper_still_decodes(tmp_path, bridge, monkeypatch):
+    source = _large_phone_clip(tmp_path, bridge)
+    force_system_route(monkeypatch)
+    started = _started_processes(monkeypatch)
+    with decodable_source(
+        str(source), ffmpeg=bridge, temporary_directory=str(tmp_path), stream_video=True
+    ) as (streamed, _audio):
+        started.clear()
+        frames = decode_timed_frames(streamed)
+        first = next(frames)
+        (decoder,) = started
+        assert first.index == 0 and decoder.poll() is None
+        assert len(list(frames)) == 11
+        assert decoder.returncode == 0
+    assert not list(tmp_path.glob("localsr-media-*"))
+
+
+def test_cancelling_a_streamed_source_stops_its_helper(tmp_path, bridge, monkeypatch):
+    import threading
+    import time
+
+    source = _large_phone_clip(tmp_path, bridge)
+    force_system_route(monkeypatch)
+    started = _started_processes(monkeypatch)
+    cancel = threading.Event()
+    with pytest.raises(InterruptedError):
+        with decodable_source(
+            str(source),
+            ffmpeg=bridge,
+            temporary_directory=str(tmp_path),
+            cancel_event=cancel,
+            stream_video=True,
+        ) as (streamed, _audio):
+            started.clear()
+            frames = decode_timed_frames(streamed, cancel_event=cancel)
+            next(frames)
+            (decoder,) = started
+            assert decoder.poll() is None
+            # The helper stops on the cancel itself, while the job is not reading.
+            cancel.set()
+            deadline = time.monotonic() + 5
+            while decoder.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert decoder.poll() is not None
+            next(frames)
+    assert not list(tmp_path.glob("localsr-media-*"))
+
+
+def test_video_jobs_read_a_system_decoded_source_as_it_decodes(tmp_path, bridge, monkeypatch):
+    """A whole job gives the same video and audio whether it streams or reads a copy."""
+    import threading
+    from types import SimpleNamespace
+
+    from test_video_timing import IdentityEngine
+
+    from localsr.core.video_pipeline import VideoJobConfig, run_video_job
+
+    source, _ = streamed_sources(tmp_path, bridge, "vfr")
+    force_system_route(monkeypatch)
+    reads = []
+    streaming = media_bridge.decodable_source
+
+    def copy_only(*args, **kwargs):
+        kwargs["stream_video"] = False
+        return streaming(*args, **kwargs)
+
+    original = SystemCodecs.decoded_frames
+
+    def counted(self, *args, **kwargs):
+        reads.append(mode)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(SystemCodecs, "decoded_frames", counted)
+    outputs = {}
+    for mode in ("copy", "stream"):
+        monkeypatch.setattr(
+            media_bridge, "decodable_source", copy_only if mode == "copy" else streaming
+        )
+        stages = []
+        output = tmp_path / f"{mode}.mkv"
+        result = run_video_job(
+            VideoJobConfig(
+                str(source),
+                "test",
+                str(output),
+                SimpleNamespace(scale=1),
+                "cpu",
+                "fp32",
+                64,
+                4,
+                False,
+                container="mkv",
+                video_codec="ffv1",
+                external_ffmpeg=bridge,
+                temporary_directory=str(tmp_path),
+            ),
+            IdentityEngine(),
+            threading.Event(),
+            stage_cb=lambda stage, *_, seen=stages: seen.append(stage),
+        )
+        assert result.output_path == str(output) and "external_decode" in stages
+        with av.open(str(output)) as container:
+            video = [
+                (frame.pts, frame.to_ndarray().tobytes())
+                for frame in container.decode(container.streams.video[0])
+            ]
+        outputs[mode] = (video, audio_packets(str(output)))
+    assert reads == ["stream"]
+    assert outputs["stream"] == outputs["copy"]
+    assert len(outputs["stream"][0]) == 10 and outputs["stream"][1]
+    assert not list(tmp_path.glob("localsr-media-*"))
+
+
+def test_timestamps_are_rounded_as_the_muxer_rounds_them(tmp_path):
+    from localsr.core.system_codecs import _rescale
+
+    for timescale, stamps in (
+        (90000, [0, 45, 135, 3003, 6006, 9054, 12010, 90045]),
+        (600, [0, 1, 20, 41, 61, 599]),
+        (30000, [0, 1001, 2002, 3003, 4004, 30030]),
+    ):
+        path = tmp_path / f"{timescale}.mkv"
+        with av.open(str(path), "w", format="matroska") as container:
+            stream = container.add_stream("ffv1", rate=25)
+            stream.width, stream.height, stream.pix_fmt = 16, 16, "yuv420p"
+            stream.codec_context.time_base = Fraction(1, timescale)
+            for stamp in stamps:
+                frame = av.VideoFrame(16, 16, "yuv420p")
+                frame.pts, frame.time_base = stamp, Fraction(1, timescale)
+                for packet in stream.encode(frame):
+                    container.mux(packet)
+            for packet in stream.encode():
+                container.mux(packet)
+        with av.open(str(path)) as container:
+            stored = [frame.pts for frame in container.decode(video=0)]
+            base = container.streams.video[0].time_base
+        assert stored == [_rescale(stamp, Fraction(1, timescale), base) for stamp in stamps]
+    assert _rescale(-45, Fraction(1, 90000), Fraction(1, 1000)) == -1
+
+
+def _fake_decoder(monkeypatch, stdout: bytes, returncode: int, errors: str = ""):
+    import io
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    process = SimpleNamespace(
+        stdout=io.BytesIO(stdout),
+        returncode=returncode,
+        error_log=io.StringIO(errors),
+        poll=lambda: returncode,
+        terminate=lambda: None,
+    )
+
+    @contextmanager
+    def fake_process(self, arguments, *, stdin=False, cancel_event=None):
+        yield process
+
+    monkeypatch.setattr(SystemCodecs, "_process", fake_process)
+    monkeypatch.setattr(SystemCodecs, "_wait", staticmethod(lambda *args: None))
+
+
+def _stream_bytes(frames: int, *, cut: bool = False) -> bytes:
+    import json
+
+    header = {"stream": STREAM_TAG, "video": True, "width": 4, "height": 2, "format": "nv12"}
+    data = json.dumps({**header, "timescale": 90000, "transform": [1, 0, 0, 1]}).encode() + b"\n"
+    payload = bytes(4 * 2 + 4 * 1)
+    for index in range(frames):
+        data += FRAME_HEADER.pack(index * 3003, 0, len(payload)) + payload
+    return data + (FRAME_HEADER.pack(9, 0, len(payload)) + payload[:3] if cut else b"")
+
+
+def _template() -> av.VideoFrame:
+    template = av.VideoFrame(4, 2, "yuv420p")
+    template.pts, template.time_base, template.duration = 0, Fraction(1, 1000), 33
+    template.color_range, template.colorspace = 1, 1
+    return template
+
+
+def test_streamed_frames_take_the_intermediate_timing(monkeypatch):
+    _fake_decoder(monkeypatch, _stream_bytes(3), 0)
+    frames = list(SystemCodecs("helper", 1).decoded_frames("clip.mov", _template()))
+    assert [frame.pts for frame in frames] == [0, 33, 67]
+    assert {(frame.time_base, frame.duration, frame.format.name) for frame in frames} == {
+        (Fraction(1, 1000), 33, "yuv420p")
+    }
+    assert {(int(frame.color_range), int(frame.colorspace)) for frame in frames} == {(1, 1)}
+
+
+@pytest.mark.parametrize("cut", [False, True])
+def test_a_source_that_stops_decoding_part_way_is_not_an_encoder_failure(monkeypatch, cut):
+    from localsr.core.video_codec_recovery import automatic_export, system_export_failure
+    from localsr.core.video_io import SourceDecodeError
+
+    _fake_decoder(monkeypatch, _stream_bytes(2, cut=cut), 0 if cut else 1, "video decode failed")
+    decoded = SystemCodecs("helper", 1).decoded_frames("clip.mov", _template())
+    frames = (frame.to_ndarray(format="rgb24") for frame in decoded)
+    exports = []
+
+    def export(replay, codec):
+        exports.append(codec)
+        for _frame in replay:
+            pass
+        return "published"
+
+    with pytest.raises(SourceDecodeError, match="decode") as raised:
+        automatic_export(
+            frames,
+            "out.mp4",
+            export=export,
+            cancel_event=None,
+            temporary_directory=None,
+            note_callback=None,
+            warning_callback=None,
+        )
+    # No second encoder publishes the frames that arrived before the failure.
+    assert exports == ["hevc"]
+    assert not isinstance(raised.value, SystemCodecsError)
+    assert raised.value.__context__ is None
+    wrapped = SourceDecodeError("decode", "stopped")
+    wrapped.__context__ = SystemCodecsError("helper failed")
+    assert not system_export_failure(wrapped)
+    assert system_export_failure(SystemCodecsError("encoder failed"))
+
+
+def test_temporal_jobs_read_a_system_decoded_source_as_it_decodes(tmp_path, bridge, monkeypatch):
+    import threading
+    from types import SimpleNamespace
+
+    from test_video_timing import IdentityEngine
+
+    from localsr.worker.server import WorkerServer
+
+    source, _ = streamed_sources(tmp_path, bridge, "vfr")
+    force_system_route(monkeypatch)
+    monkeypatch.setattr("localsr.worker.server.send_message", lambda _: None)
+    streaming = media_bridge.decodable_source
+    reads = []
+    original = SystemCodecs.decoded_frames
+
+    def counted(self, *args, **kwargs):
+        reads.append(mode)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(SystemCodecs, "decoded_frames", counted)
+    outputs = {}
+    for mode in ("copy", "stream"):
+
+        def copy_only(*args, **kwargs):
+            kwargs["stream_video"] = False
+            return streaming(*args, **kwargs)
+
+        monkeypatch.setattr(
+            media_bridge, "decodable_source", copy_only if mode == "copy" else streaming
+        )
+        engine = IdentityEngine()
+        engine.max_temporal_window = 5
+        output = tmp_path / f"temporal-{mode}.mkv"
+        WorkerServer._run_temporal_video_job(
+            SimpleNamespace(cancel_event=threading.Event(), _emit_live_preview=lambda _: None),
+            f"temporal-{mode}",
+            {
+                "video_path": str(source),
+                "output_video_path": str(output),
+                "container": "mkv",
+                "video_codec": "ffv1",
+                "temporary_directory": str(tmp_path),
+            },
+            lambda *_, ready=engine: ready,
+        )
+        with av.open(str(output)) as container:
+            video = [
+                (frame.pts, frame.to_ndarray().tobytes())
+                for frame in container.decode(container.streams.video[0])
+            ]
+        outputs[mode] = (video, audio_packets(str(output)))
+    assert reads == ["stream"]
+    assert outputs["stream"] == outputs["copy"]
+    assert len(outputs["stream"][0]) == 10 and outputs["stream"][1]
+    assert not list(tmp_path.glob("localsr-media-*"))
+
+
 # The source's audio follows the route an export takes (bug hunt 11-29): it is copied
 # where the file that route remuxes it into takes it unchanged, and converted first, as
 # 0.6.3 did, where that file refuses it or the system encoder decodes it.
@@ -1222,8 +1769,7 @@ def test_track_order_preserved(request, tmp_path, runtime, route):
     warnings: list[str] = []
     output = route_export(request, tmp_path, route, "mp4", source, warnings)
     rates = [rate for _, rate in audio_tracks(output)]
-    # The system encoder writes one soundtrack: the first.
-    assert rates == ([44100] if route == "master-system" else [44100, 48000])
+    assert rates == [44100, 48000]
 
 
 @pytest.mark.parametrize("container", ["mkv", "mp4"])
@@ -1263,3 +1809,296 @@ def test_kept_seconds_is_video_length(tmp_path, runtime, container):
     # Each frame lasts until the next one starts.
     assert result.kept_seconds == pytest.approx(VFR_TIMES_MS[result.kept_frames] / 1000, abs=0.002)
     assert audio_tracks(result.output_path)
+
+
+def _offset_av_clip(
+    path: Path,
+    *,
+    video_start_ms: int,
+    video_frames: int,
+    audio_start_samples: int,
+    tone_window_samples: tuple[int, int],
+    total_audio_samples: int,
+    rate: int = 48000,
+) -> Path:
+    """Lossless Matroska clip whose video and PCM audio start at chosen timestamps."""
+    with av.open(str(path), "w", format="matroska") as container:
+        video = container.add_stream("ffv1", rate=25)
+        video.width, video.height, video.pix_fmt = 32, 32, "yuv420p"
+        video.options = {"level": "3", "g": "1"}
+        video.codec_context.time_base = Fraction(1, 1000)
+        audio = container.add_stream("pcm_s16le", rate=rate)
+        audio.layout = "mono"
+        audio.time_base = Fraction(1, rate)
+
+        samples = np.zeros(total_audio_samples, dtype=np.int16)
+        tone_lo, tone_hi = tone_window_samples
+        t = np.arange(tone_hi - tone_lo)
+        samples[tone_lo:tone_hi] = (np.sin(t * 2 * np.pi * 440 / rate) * 12000).astype(np.int16)
+
+        for start in range(0, total_audio_samples, 4096):
+            chunk = samples[None, start : start + 4096]
+            aframe = av.AudioFrame.from_ndarray(chunk, format="s16", layout="mono")
+            aframe.sample_rate = rate
+            aframe.pts = audio_start_samples + start
+            aframe.time_base = Fraction(1, rate)
+            for packet in audio.encode(aframe):
+                container.mux(packet)
+        for packet in audio.encode():
+            container.mux(packet)
+
+        for idx in range(video_frames):
+            vframe = av.VideoFrame(32, 32, "yuv420p")
+            vframe.pts = video_start_ms + idx * 40
+            vframe.time_base = Fraction(1, 1000)
+            for packet in video.encode(vframe):
+                container.mux(packet)
+        for packet in video.encode():
+            container.mux(packet)
+    return path
+
+
+def test_master_audio_trims_samples_before_video_start(tmp_path):
+    """Audio starting before the video is trimmed at the video's start instead of
+    playing late and padding the WAV length."""
+    import wave
+
+    rate = 48000
+    # Video runs 1.0 s .. 4.0 s (3.0 s); audio runs 0.0 s .. 4.0 s with tone in 1.0 s .. 2.0 s.
+    early = _offset_av_clip(
+        tmp_path / "early.mkv",
+        video_start_ms=1000,
+        video_frames=75,
+        audio_start_samples=0,
+        tone_window_samples=(rate, 2 * rate),
+        total_audio_samples=4 * rate,
+        rate=rate,
+    )
+    wav = SystemCodecs._master_audio(early, tmp_path / "early.wav", None)
+    assert wav is not None
+    with wave.open(str(wav), "rb") as reader:
+        assert reader.getframerate() == rate
+        pcm = np.frombuffer(reader.readframes(reader.getnframes()), dtype=np.int16)
+    assert len(pcm) == 3 * rate
+    active = np.flatnonzero(np.abs(pcm) > 1000)
+    assert int(active[0]) < 48
+    assert int(active[-1]) == pytest.approx(rate - 1, abs=48)
+    assert int(np.abs(pcm[rate + 48 :]).max()) == 0
+
+    # Audio that finishes completely before the video starts leaves no empty WAV.
+    finished_before = _offset_av_clip(
+        tmp_path / "before.mkv",
+        video_start_ms=1000,
+        video_frames=25,
+        audio_start_samples=0,
+        tone_window_samples=(0, rate // 4),
+        total_audio_samples=rate // 2,
+        rate=rate,
+    )
+    empty_wav = tmp_path / "before.wav"
+    assert SystemCodecs._master_audio(finished_before, empty_wav, None) is None
+    assert not empty_wav.exists()
+
+
+def test_anamorphic_sar_is_preserved_across_system_probe_decode_and_export(
+    tmp_path, bridge, runtime
+):
+    """Anamorphic 120x90 SAR 4:3 expands to 160x90 square pixels through the macOS
+    probe/decode/pipeline route, matching PyAV/FFmpeg, and the system encoder also
+    carries explicit non-square SAR when transcoding an anamorphic master."""
+    import threading
+    from types import SimpleNamespace
+
+    from test_video_timing import IdentityEngine, ffmpeg
+
+    from localsr.core.video_pipeline import VideoJobConfig, run_video_job
+
+    source = tmp_path / "anamorphic_sar43.mp4"
+    ffmpeg(
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=120x90:rate=25:duration=0.24",
+        "-vf",
+        "setsar=4/3",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        source,
+    )
+
+    info = bridge.system.probe(str(source))
+    assert (info["video"]["width"], info["video"]["height"]) == (120, 90)
+    assert info["video"]["sar"] == [4, 3]
+
+    probe, preview = probe_video_preview(
+        str(source), external_ffmpeg=bridge, temporary_directory=str(tmp_path)
+    )
+    assert (probe.width, probe.height) == (160, 90)
+    from io import BytesIO
+
+    from PIL import Image
+
+    with Image.open(BytesIO(preview)) as thumb:
+        assert thumb.size == (160, 90)
+
+    for stream_video in (False, True):
+        with decodable_source(
+            str(source),
+            ffmpeg=bridge,
+            temporary_directory=str(tmp_path),
+            stream_video=stream_video,
+        ) as (frame_src, _):
+            decoded = list(decode_timed_frames(frame_src))
+            assert len(decoded) == 6
+            assert decoded[0].rgb.shape == (90, 160, 3)
+
+    job_out = tmp_path / "enhanced.mp4"
+    result = run_video_job(
+        VideoJobConfig(
+            str(source),
+            "test",
+            str(job_out),
+            SimpleNamespace(scale=1),
+            "cpu",
+            "fp32",
+            64,
+            4,
+            False,
+            container="mp4",
+            video_codec="hevc",
+            external_ffmpeg=bridge,
+            temporary_directory=str(tmp_path),
+        ),
+        IdentityEngine(),
+        threading.Event(),
+    )
+    out_info = bridge.system.probe(result.output_path)
+    assert (out_info["video"]["width"], out_info["video"]["height"]) == (160, 90)
+    assert out_info["video"]["sar"] == [1, 1]
+
+    # Direct master transcode also carries non-square SAR from an FFV1 master, matching FFmpeg.
+    anamorphic_master = tmp_path / "anamorphic_master.mkv"
+    ffmpeg("-i", source, "-c:v", "ffv1", "-level", "3", "-g", "1", anamorphic_master)
+    transcoded = tmp_path / "transcoded_sar43.mp4"
+    bridge.system.transcode_output(
+        anamorphic_master,
+        transcoded,
+        video_codec="hevc",
+        container="mp4",
+        crf=18,
+    )
+    tr_info = bridge.system.probe(str(transcoded))
+    assert (tr_info["video"]["width"], tr_info["video"]["height"]) == (120, 90)
+    assert tr_info["video"]["sar"] == [4, 3]
+    with av.open(str(transcoded)) as check:
+        assert check.streams.video[0].sample_aspect_ratio == Fraction(4, 3)
+
+
+def test_system_route_keeps_multiple_audio_tracks(tmp_path, bridge, runtime):
+    """Multi-audio MP4/MOV sources keep all decodable audio tracks in order across
+    macOS decode intermediates, streamed exports, CLI exports, and master exports."""
+    import threading
+    from types import SimpleNamespace
+
+    from test_video_timing import IdentityEngine, ffmpeg
+
+    from localsr.core.video_pipeline import VideoJobConfig, run_video_job
+
+    source = tmp_path / "dual_aac.mp4"
+    ffmpeg(
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=64x48:rate=25:duration=0.4",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=800:duration=0.4:sample_rate=44100",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=300:duration=0.4:sample_rate=48000",
+        "-map",
+        "0:v",
+        "-map",
+        "1:a",
+        "-map",
+        "2:a",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a:0",
+        "aac",
+        "-c:a:1",
+        "aac",
+        source,
+    )
+
+    info = bridge.system.probe(str(source))
+    assert info["audio"]["sample_rate"] == 44100
+    assert [int(t["sample_rate"]) for t in info["audio_tracks"]] == [44100, 48000]
+
+    for stream_video in (False, True):
+        with decodable_source(
+            str(source),
+            ffmpeg=bridge,
+            temporary_directory=str(tmp_path),
+            stream_video=stream_video,
+        ) as (frame_src, audio_src):
+            assert [rate for _, rate in audio_tracks(audio_src)] == [44100, 48000]
+            frames = list(decode_timed_frames(frame_src))
+
+    for container, keep in (("mp4", True), ("mp4", False), ("mov", False)):
+        out = tmp_path / f"stream_{container}_{int(keep)}.{container}"
+        encode_video(
+            iter(frames),
+            str(out),
+            fps=25,
+            width=64,
+            height=48,
+            video_codec="hevc",
+            container_format=container,
+            external_ffmpeg=bridge,
+            stream_to_system=True,
+            audio_source=str(source),
+            keep_partial=(lambda: False) if keep else False,
+        )
+        assert [rate for _, rate in audio_tracks(out)] == [44100, 48000]
+
+    trimmed_out = tmp_path / "trimmed_dual.mp4"
+    run_video_job(
+        VideoJobConfig(
+            str(source),
+            "test",
+            str(trimmed_out),
+            SimpleNamespace(scale=1),
+            "cpu",
+            "fp32",
+            64,
+            4,
+            False,
+            container="mp4",
+            video_codec="hevc",
+            external_ffmpeg=bridge,
+            temporary_directory=str(tmp_path),
+            start_frame=1,
+            end_frame=8,
+        ),
+        IdentityEngine(),
+        threading.Event(),
+    )
+    assert [rate for _, rate in audio_tracks(trimmed_out)] == [44100, 48000]
+    if runtime == "installed":
+        peaks = []
+        for audio_index in range(2):
+            with av.open(str(trimmed_out)) as check:
+                stream = check.streams.audio[audio_index]
+                chunks = [f.to_ndarray().ravel() for f in check.decode(stream)]
+                signal = np.concatenate(chunks)
+                freqs = np.fft.rfftfreq(len(signal), d=1.0 / int(stream.rate))
+                peaks.append(float(freqs[int(np.argmax(np.abs(np.fft.rfft(signal))))]))
+        assert peaks[0] == pytest.approx(800.0, abs=25.0)
+        assert peaks[1] == pytest.approx(300.0, abs=25.0)

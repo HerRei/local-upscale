@@ -12,6 +12,7 @@ from localsr.core.inference import InferenceEngine
 from localsr.core.memory_errors import (
     DeviceOutOfMemoryError,
     is_device_out_of_memory,
+    is_out_of_memory,
     memory_failure_message,
 )
 from localsr.core.pipeline import PipelineStage, PipelineStageError
@@ -88,6 +89,25 @@ def test_other_failures_keep_their_text():
     assert is_device_out_of_memory(RuntimeError(CUDA_TEXT))
 
 
+def test_any_allocator_that_ran_out_counts_as_out_of_memory():
+    # PyTorch 2.15's CPU allocator on macOS, as torch.empty(2**50, dtype=torch.uint8) words it.
+    cpu = (
+        "[enforce fail at alloc_cpu.cpp:135] err == 0. DefaultCPUAllocator: can't allocate "
+        "memory: you tried to allocate 1125899906842624 bytes. Error code 12 (Cannot allocate "
+        "memory)"
+    )
+    for error in (
+        RuntimeError(MPS_TEXT),
+        RuntimeError(CUDA_TEXT),
+        RuntimeError(cpu),
+        RuntimeError("DefaultCPUAllocator: not enough memory: you tried to allocate 8 bytes."),
+        MemoryError(),
+    ):
+        assert is_out_of_memory(error)
+    assert not is_out_of_memory(RuntimeError("Expected all tensors to be on the same device"))
+    assert not is_out_of_memory(ValueError("bad"))
+
+
 class _Adapter:
     def __init__(self, model):
         from localsr.core.model_adapter import NormalizedModelInfo
@@ -137,3 +157,120 @@ def test_a_frame_that_never_fits_ends_in_the_typed_error_after_smaller_tiles():
     assert caught.value.device_type == "cpu"
     assert sizes[0] == 64 and sizes[-1] == 4  # every smaller tile was tried first
     assert memory_failure_message(caught.value) is not None
+
+
+def test_edit_oom_failure_uses_clear_message_while_preflight_keeps_its_text():
+    expected = (
+        "Not enough memory for this size. Choose a smaller size or let LocalSR "
+        "place the models automatically."
+    )
+    assert (
+        failure_fields(
+            RuntimeError("Editing stopped (exit 1). ggml_vulkan: Error OutOfDeviceMemory"),
+            None,
+            edit_request={"job_id": "e1"},
+        )["error_message"]
+        == expected
+    )
+    assert (
+        failure_fields(
+            DeviceOutOfMemoryError("oom", device_type="cuda", step="edit"),
+            None,
+            edit_request={"job_id": "e1"},
+        )["error_message"]
+        == expected
+    )
+    assert (
+        failure_fields(
+            MemoryError("Choose a smaller editing model for this GPU."),
+            None,
+            edit_request={"job_id": "e1"},
+        )["error_message"]
+        == "Choose a smaller editing model for this GPU."
+    )
+
+
+def _reflections_failure(gave_up: DeviceOutOfMemoryError) -> str:
+    """The status line of a job whose Reflections step ended in ``gave_up``, wrapped as the
+    job wraps a failed stage (image_job.ImageJobRunner._run_stage)."""
+    stage = PipelineStage(kind="dereflect", model_id="windowseat_q4", model_path="/ws")
+    try:
+        try:
+            raise gave_up
+        except DeviceOutOfMemoryError as error:
+            raise PipelineStageError(stage, str(error)) from error
+    except PipelineStageError as wrapped:
+        return failure_fields(wrapped, None)["error_message"]
+
+
+def test_reflections_running_out_keeps_the_guards_reason():
+    from localsr.core.memory_errors import EditMemoryStop
+
+    guard = (
+        "Editing stopped to protect system memory: only 1.2 GiB of memory was left. "
+        "Close apps or choose a smaller model, and retry."
+    )
+    message = _reflections_failure(EditMemoryStop(guard, device_type="cuda", step="dereflect"))
+    assert message == guard
+
+
+@pytest.mark.parametrize(("device_type", "what"), [("cpu", "memory"), ("cuda", "graphics memory")])
+def test_reflections_running_out_names_the_reflections_size_not_tiles_or_scale(device_type, what):
+    from localsr.core.memory_errors import EDIT_OUT_OF_MEMORY_MESSAGE
+
+    message = _reflections_failure(
+        DeviceOutOfMemoryError(
+            EDIT_OUT_OF_MEMORY_MESSAGE, device_type=device_type, step="dereflect"
+        )
+    )
+    assert message == (
+        f"Reflections ran out of {what}. Choose a smaller size in the Reflections row."
+    )
+    assert "during dereflect" not in message and "tile size" not in message
+
+
+def test_remove_background_does_not_advise_what_cannot_help_it():
+    """The matte is one fixed 1024 px pass: Safe memory mode gives the GPU a smaller share (and
+    made this step fail in a fresh worker), and tile size and output scale are not used."""
+    stage = PipelineStage(
+        kind="remove_background",
+        step_id="remove_background",
+        model_id="birefnet_general",
+        model_path="/birefnet.safetensors",
+    )
+    for raw in (RuntimeError(MPS_TEXT), RuntimeError(CUDA_TEXT)):
+        wrapped = PipelineStageError(stage, str(raw))
+        wrapped.__cause__ = raw
+        message = failure_fields(wrapped, None)["error_message"]
+        assert message.startswith("Remove background ran out of graphics memory.")
+        assert "Close other apps" in message
+        assert "Turn on Safe memory mode" not in message
+        assert_plain(message)
+
+
+def test_another_step_keeps_the_tile_advice():
+    stage = PipelineStage(kind="upscale", model_id="m", model_path="/m.pth", role="primary")
+    wrapped = PipelineStageError(stage, MPS_TEXT)
+    wrapped.__cause__ = RuntimeError(MPS_TEXT)
+    assert "Turn on Safe memory mode" in failure_fields(wrapped, None)["error_message"]
+
+
+def test_reflections_refusal_keeps_its_own_sentence_and_other_failures_keep_the_prefix():
+    from localsr.core.dereflect import DereflectRefused
+
+    stage = PipelineStage("dereflect", "windowseat_q2", "/b", step_id="dereflect")
+    sentence = (
+        "Reflections needs about 4.2 GB of free memory, and 3.1 GB is free now. Close other "
+        "apps and start again, or choose a smaller size in the Reflections row."
+    )
+    refused = DereflectRefused(sentence)
+    assert isinstance(refused, MemoryError)  # still a MemoryError for the callers that catch it
+    wrapped = PipelineStageError(stage, str(refused))
+    wrapped.__cause__ = refused
+    assert str(wrapped) == sentence
+    assert failure_fields(wrapped, "/out/photo.png")["error_message"] == sentence
+
+    other = RuntimeError("the matte has the wrong shape")
+    plain = PipelineStageError(stage, str(other))
+    plain.__cause__ = other
+    assert str(plain) == "dereflect stage (windowseat_q2) failed: the matte has the wrong shape"

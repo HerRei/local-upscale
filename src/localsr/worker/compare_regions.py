@@ -7,10 +7,16 @@ import os
 import threading
 from collections import OrderedDict
 
-from PIL import Image, ImageCms, ImageOps
+from PIL import Image, ImageCms
 
 from localsr.protocol.messages import RegionFailed, RegionReady
-from localsr.worker.result_preview import open_result_image
+from localsr.worker.result_preview import (
+    display_wide_grey,
+    expand_keyed_png,
+    open_result_image,
+    orient_for_display,
+    wide_grey_parameters,
+)
 
 REGION_CACHE_BYTES = 256 * 1024 * 1024
 # One image above the cache budget is decoded for a single crop and then dropped. This
@@ -62,8 +68,15 @@ class RegionCache:
         )
 
     @staticmethod
-    def _finish(image):
-        """Profile to sRGB and RGB: the pixels a crop shows."""
+    def _finish(image, bits=16, miniswhite=False, peak=None):
+        """Profile to sRGB and RGB, plus the alpha of a cut-out: the pixels a crop shows."""
+        image = display_wide_grey(image, bits, miniswhite, peak)
+        alpha = None
+        if image.has_transparency_data:
+            grey_alpha = image.mode in ("1", "L", "LA")
+            image = image.convert("LA" if grey_alpha else "RGBA")
+            alpha = image.getchannel("A")
+            image = image.convert("L" if grey_alpha else "RGB")
         profile = image.info.get("icc_profile")
         if profile:
             try:
@@ -75,7 +88,10 @@ class RegionCache:
                 )
             except (ImageCms.PyCMSError, OSError, ValueError):
                 pass
-        return image.convert("RGB")
+        image = image.convert("RGB")
+        if alpha is not None:
+            image.putalpha(alpha)
+        return image
 
     def render(self, data):
         identity = {
@@ -96,6 +112,7 @@ class RegionCache:
                 with _pixel_limit_lifted():
                     opened = open_result_image(path)
                 with opened:
+                    bits, miniswhite = wide_grey_parameters(opened)
                     # Pillow stores RGB pixels in four bytes per pixel internally.
                     size = opened.width * opened.height * 4
                     if size > ONE_OFF_BUDGETS * self.budget:
@@ -109,14 +126,20 @@ class RegionCache:
                     if turned and size > 2 * self.budget:
                         # Turning it needs whole-image copies beside the decode.
                         raise ValueError("Image exceeds the Compare cache budget")
+                    source = expand_keyed_png(opened, path)
                     if not cached and not turned:
                         # Cut the crop out of the one decode before any whole-image copy
                         # (a profile conversion, RGB) can double it.
                         if not self._valid(x, y, width, height, tw, th, opened.size):
                             raise ValueError("Invalid Compare region")
-                        crop = self._finish(opened.crop((x, y, x + width, y + height)))
+                        peak = float(source.getextrema()[1]) if source.mode in ("I", "F") else None
+                        crop = self._finish(
+                            source.crop((x, y, x + width, y + height)), bits, miniswhite, peak
+                        )
                     else:
-                        image = self._finish(ImageOps.exif_transpose(opened))
+                        image = self._finish(orient_for_display(source, path), bits, miniswhite)
+                    if source is not opened:
+                        source.close()
                 if cached:
                     self.images[key] = (image, size)
                     self.bytes += size
@@ -127,6 +150,10 @@ class RegionCache:
                     raise ValueError("Invalid Compare region")
                 crop = image.crop((x, y, x + width, y + height))
             crop = crop.resize((tw, th), Image.Resampling.LANCZOS)
+            if crop.mode == "RGBA" and crop.getchannel("A").getextrema() == (255, 255):
+                # Opaque here (a screenshot is often RGBA): the viewer cuts a hole under a
+                # crop with alpha, so only a crop that lets something through keeps it.
+                crop = crop.convert("RGB")
             encoded = io.BytesIO()
             crop.save(encoded, format="PNG")
             return RegionReady(
@@ -134,6 +161,9 @@ class RegionCache:
             )
         except Exception as error:  # noqa: BLE001 - retain the preview on any decode failure
             return RegionFailed(**identity, error_message=str(error))
+
+
+_REGION_SLOTS = ("slot1", "slot2", "slot3", "slot4", "original", "showing", "against")
 
 
 class RegionService:
@@ -155,7 +185,7 @@ class RegionService:
 
     def submit(self, data):
         with self.condition:
-            if isinstance(data, dict) and data.get("slot") in ("slot1", "slot2", "slot3", "slot4"):
+            if isinstance(data, dict) and data.get("slot") in _REGION_SLOTS:
                 self._start()
                 # A newer request for a slot queues behind the others, and the
                 # oldest request renders first, so no slot starves.

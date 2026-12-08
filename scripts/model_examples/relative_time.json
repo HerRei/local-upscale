@@ -1,0 +1,217 @@
+{
+  "schema": 1,
+  "reference": "realesrgan_x4plus",
+  "rule": "relative_time = geometric mean of the Mac ratio (PyTorch on MPS, Neural Engine off) and the AMD ratio (PyTorch on ROCm) to Real-ESRGAN x4, to two significant figures; 0 where the two differ by more than 2x or only one device measured it.",
+  "mac_device": "Apple M1 Pro 16 GB (macOS, torch mps / Core ML)",
+  "models": {
+    "bhi_dat2_real_x4": {
+      "mps": 9.12,
+      "mps_runs": 3,
+      "rocm": 15.4,
+      "rocm_runs": 3,
+      "relative_time": 12.0,
+      "reason": ""
+    },
+    "denoise_realplksr_1x": {
+      "mps": 14.6,
+      "mps_runs": 3,
+      "rocm": 7.7,
+      "rocm_runs": 3,
+      "relative_time": 14.0,
+      "reason": "",
+      "note": "Mac PyTorch MPS updated to 14.6 (10.776 s/MP wall at 5 MP halo=32 calibrated via localsr_quick_x4_v1 0.04168 s/MP) with shared_tile_statistics enabled; rocm 7.7 predates shared_tile_statistics."
+    },
+    "esrgan_hfa2k_x4": {
+      "mps": 3.06,
+      "mps_runs": 3,
+      "rocm": 2.64,
+      "rocm_runs": 3,
+      "relative_time": 2.8,
+      "reason": ""
+    },
+    "fbcnn_color": {
+      "mps": 3.35,
+      "mps_runs": 3,
+      "rocm": 2.65,
+      "rocm_runs": 3,
+      "relative_time": 3.0,
+      "reason": ""
+    },
+    "hat_l_x4_imagenet": {
+      "mps": 17.8,
+      "mps_runs": 1,
+      "rocm": 20.0,
+      "rocm_runs": 3,
+      "relative_time": 19.0,
+      "reason": ""
+    },
+    "hat_s_x4": {
+      "mps": 7.36,
+      "mps_runs": 3,
+      "rocm": 7.41,
+      "rocm_runs": 3,
+      "relative_time": 7.4,
+      "reason": ""
+    },
+    "localsr_anime_x4_v1": {
+      "mps": null,
+      "mps_runs": 0,
+      "rocm": null,
+      "rocm_runs": 0,
+      "relative_time": 0.0,
+      "reason": "not measured yet: same network and size as localsr_quick_x4_v1 (0.075); measure it with scripts/make_model_examples.py --measure on the Mac and the AMD card"
+    },
+    "localsr_best_x4_v1": {
+      "mps": 0.112,
+      "mps_runs": 3,
+      "rocm": 0.139,
+      "rocm_runs": 3,
+      "relative_time": 0.12,
+      "reason": ""
+    },
+    "localsr_film_m_x4_v1": {
+      "mps": null,
+      "mps_runs": 0,
+      "rocm": null,
+      "rocm_runs": 0,
+      "relative_time": 0.0,
+      "reason": "not measured yet: same network and size as localsr_best_x4_v1 (0.12); measure it with scripts/make_model_examples.py --measure on the Mac and the AMD card"
+    },
+    "localsr_film_x4_v1": {
+      "mps": null,
+      "mps_runs": 0,
+      "rocm": null,
+      "rocm_runs": 0,
+      "relative_time": 0.0,
+      "reason": "not measured yet: same network and size as localsr_quick_x4_v1 (0.075); measure it with scripts/make_model_examples.py --measure on the Mac and the AMD card"
+    },
+    "localsr_illustration_x4_v1": {
+      "mps": null,
+      "mps_runs": 0,
+      "rocm": null,
+      "rocm_runs": 0,
+      "relative_time": 0.0,
+      "reason": "not measured yet: same network and size as localsr_quick_x4_v1 (0.075); measure it with scripts/make_model_examples.py --measure on the Mac and the AMD card"
+    },
+    "localsr_old_video_m_x4_v1": {
+      "mps": null,
+      "mps_runs": 0,
+      "rocm": null,
+      "rocm_runs": 0,
+      "relative_time": 0.0,
+      "reason": "not measured yet: same network and size as localsr_best_x4_v1 (0.12); measure it with scripts/make_model_examples.py --measure on the Mac and the AMD card"
+    },
+    "localsr_old_video_x4_v1": {
+      "mps": null,
+      "mps_runs": 0,
+      "rocm": null,
+      "rocm_runs": 0,
+      "relative_time": 0.0,
+      "reason": "not measured yet: same network and size as localsr_quick_x4_v1 (0.075); measure it with scripts/make_model_examples.py --measure on the Mac and the AMD card"
+    },
+    "localsr_quick_x4_v1": {
+      "mps": 0.0564,
+      "mps_runs": 3,
+      "rocm": 0.0997,
+      "rocm_runs": 3,
+      "relative_time": 0.075,
+      "reason": ""
+    },
+    "nafnet_gopro_deblur": {
+      "mps": 7.99,
+      "mps_runs": 3,
+      "rocm": 5.97,
+      "rocm_runs": 3,
+      "relative_time": 6.9,
+      "reason": ""
+    },
+    "nafnet_sidd_width64": {
+      "mps": 6.76,
+      "mps_runs": 3,
+      "rocm": 6.39,
+      "rocm_runs": 3,
+      "relative_time": 6.6,
+      "reason": ""
+    },
+    "realesrgan_x2plus": {
+      "mps": 1.25,
+      "mps_runs": 3,
+      "rocm": 1.12,
+      "rocm_runs": 3,
+      "relative_time": 1.2,
+      "reason": ""
+    },
+    "realesrgan_x4plus": {
+      "mps": 1.0,
+      "mps_runs": 6,
+      "rocm": 1.0,
+      "rocm_runs": 3,
+      "relative_time": 1.0,
+      "reason": ""
+    },
+    "realesrgan_x4plus_anime_6b": {
+      "mps": 1.23,
+      "mps_runs": 3,
+      "rocm": 1.21,
+      "rocm_runs": 3,
+      "relative_time": 1.2,
+      "reason": ""
+    },
+    "realplksr_hfa2k_anime_x4": {
+      "mps": 2.43,
+      "mps_runs": 3,
+      "rocm": 1.58,
+      "rocm_runs": 3,
+      "relative_time": 2.0,
+      "reason": ""
+    },
+    "realplksr_nomoswebphoto_x4": {
+      "mps": 0.756,
+      "mps_runs": 3,
+      "rocm": 0.484,
+      "rocm_runs": 3,
+      "relative_time": 0.6,
+      "reason": ""
+    },
+    "realwebphoto_v4_dat2_x4": {
+      "mps": 5.64,
+      "mps_runs": 3,
+      "rocm": 9.04,
+      "rocm_runs": 3,
+      "relative_time": 7.1,
+      "reason": ""
+    },
+    "scunet_color_real_psnr": {
+      "mps": 6.66,
+      "mps_runs": 3,
+      "rocm": 6.82,
+      "rocm_runs": 3,
+      "relative_time": 6.7,
+      "reason": ""
+    },
+    "span_photo_x4": {
+      "mps": 0.0649,
+      "mps_runs": 3,
+      "rocm": 0.115,
+      "rocm_runs": 3,
+      "relative_time": 0.086,
+      "reason": ""
+    },
+    "swinir_m_real_x4_gan": {
+      "mps": 3.93,
+      "mps_runs": 3,
+      "rocm": 6.98,
+      "rocm_runs": 3,
+      "relative_time": 5.2,
+      "reason": ""
+    },
+    "nafnet_reds_deblur": {
+      "mps": null,
+      "mps_runs": 0,
+      "rocm": null,
+      "rocm_runs": 0,
+      "relative_time": 0.0,
+      "reason": "not measured yet: same network and size as nafnet_gopro_deblur (6.9); measure it with scripts/make_model_examples.py --measure on the Mac and the AMD card"
+    }
+  }
+}

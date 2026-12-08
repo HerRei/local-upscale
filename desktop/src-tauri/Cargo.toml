@@ -1,9 +1,9 @@
 [package]
 name = "localsr-next"
-version = "0.6.4-beta"
+version = "0.7.1-beta"
 description = "LocalSR desktop control plane"
 authors = ["Hermes Reisner"]
-license = "MIT"
+license = "AGPL-3.0-only"
 edition = "2021"
 rust-version = "1.85"
 
@@ -14,6 +14,10 @@ crate-type = ["lib", "cdylib", "staticlib"]
 [[bin]]
 name = "localsr-next"
 path = "src/main.rs"
+
+[[bin]]
+name = "engine-chunks"
+path = "src/bin/engine_chunks.rs"
 
 [features]
 microsoft-store = []
@@ -29,6 +33,9 @@ futures-util = "0.3.34"
 fs2 = "0.4.3"
 flate2 = "1.1"
 tar = "0.4"
+fastcdc = "5.0"
+zstd = "0.14"
+reflink-copy = "0.1"
 open = { version = "5.4.2", features = ["shellexecute-on-windows"] }
 reqwest = { version = "0.13.4", default-features = false, features = ["rustls", "stream"] }
 rusqlite = { version = "0.40.2", features = ["bundled"] }
@@ -38,9 +45,16 @@ sha2 = "0.11.0"
 tauri = { version = "2.11.5", features = ["protocol-asset", "tray-icon"] }
 tauri-plugin-updater = "2"
 minisign-verify = "0.3"
+# Already built for rustls; used directly for HMAC-SHA256 and random keys.
+ring = "0.17"
 semver = "1"
+# Already built for the digest crates: the constant-time comparison of the plugin token.
+subtle = "2.6"
 tempfile = "3.23.0"
 tauri-plugin-dialog = "2.8.4"
+# Already built for tauri-plugin-dialog, with its features: the system message a portable
+# copy shows before any window when it cannot write beside itself (portable_copy.rs).
+rfd = { version = "0.17", default-features = false, features = ["common-controls-v6"] }
 tauri-plugin-notification = "2.3.3"
 tauri-plugin-single-instance = "2.4.3"
 thiserror = "2.0.20"
@@ -49,9 +63,34 @@ tower-http = { version = "0.7.1", features = ["fs"] }
 unicode-normalization = "0.1"
 uuid = { version = "1.26.0", features = ["v4", "serde"] }
 
+# Already built for other crates on these platforms: the Keychain item and the desktop
+# keyring that keep the model-approval key (checkpoint_approvals.rs), and the account's
+# home folder that holds its login keychain.
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+libc = "0.2"
+objc2 = "0.6"
+objc2-foundation = "0.3"
+security-framework-sys = "2.17"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "5"
+# Already built for other crates: statfs, to refuse a file over 4 GB on a FAT32 drive.
+libc = "0.2"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# Already in the dependency graph via tauri/rfd: predefined registry roots and RegGetValueW.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry"] }
+
 [dev-dependencies]
+jsonschema = { version = "0.63", default-features = false }
 proptest = "1"
 tauri = { version = "2.11.5", features = ["test"] }
 
 [lints.rust]
 dead_code = "deny"
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true

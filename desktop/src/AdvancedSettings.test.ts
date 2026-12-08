@@ -1,309 +1,343 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import AdvancedSettings from './AdvancedSettings.svelte';
 import { demoSnapshot } from './lib/demo';
-import type { CapabilityInfo, UiSettings } from './lib/types';
+import type { CapabilityInfo, EditModel, EditSpeed, UiSettings } from './lib/types';
 
-const api = vi.hoisted(() => ({}));
-vi.mock('./lib/api', () => api);
+vi.mock('./lib/api', () => ({}));
 
 afterEach(cleanup);
 
+const GIB = 1024 ** 3;
 const base = demoSnapshot().capabilities;
-const mac: CapabilityInfo = {
+const models = demoSnapshot().edit.models;
+const editModel: EditModel = models[0];
+const qwenQ3: EditModel = models.find((model) => model.model_id === 'qwen_edit_2511_q3_k_s')!;
+const mageFlow: EditModel = models.find((model) => model.model_id === 'mage_flow_edit_turbo_q6_k')!;
+const EXPERT_FEATURES = ['image_edit', 'edit_placement', 'edit_expert'];
+
+const cudaCaps: CapabilityInfo = {
   ...base,
-  media: {
-    system_codecs: {
-      label: 'macOS',
-      decode: ['h264', 'hevc', 'aac'],
-      encode: ['h264', 'hevc', 'prores', 'aac'],
-      containers: ['mp4', 'mov'],
+  system_ram_total: 32 * GIB,
+  devices: [
+    base.devices[0],
+    {
+      ...base.devices[0],
+      id: 'cuda:0',
+      type: 'cuda',
+      name: 'NVIDIA GeForce RTX 3060 (CUDA)',
+      is_integrated: false,
+      total_memory: 12 * GIB,
+      free_memory: Math.round(10.66 * GIB),
+      supports_fp16: true,
     },
-    image_output: ['heic'],
-    external_ffmpeg: { detected: [], candidates: [] },
-  },
+  ],
+};
+
+const macCaps: CapabilityInfo = {
+  ...base,
+  system_ram_total: 16 * GIB,
+  devices: [
+    {
+      ...base.devices[0],
+      id: 'mps',
+      type: 'mps',
+      name: 'Apple GPU',
+      is_integrated: true,
+      total_memory: 16 * GIB,
+      free_memory: 12 * GIB,
+      supports_fp16: true,
+    },
+    base.devices[0],
+  ],
 };
 
 async function open(
-  settings: Partial<UiSettings>,
-  capabilities: CapabilityInfo,
+  settings: Partial<UiSettings> = {},
+  capabilities: CapabilityInfo = base,
   updateSettings = vi.fn(),
+  chooseOutput = vi.fn(async () => undefined),
+  options: {
+    model?: EditModel;
+    features?: string[];
+    speed?: EditSpeed | null;
+    addon?: EditModel;
+  } = {},
 ) {
   render(AdvancedSettings, {
-    settings: { ...demoSnapshot().settings, ...settings },
-    selectedModel: undefined,
+    settings: { ...demoSnapshot().settings, task: 'edit', ...settings },
+    editModel: options.model ?? editModel,
     capabilities,
-    usingTemporalVideo: false,
+    features: options.features ?? [],
+    speed: options.speed ?? null,
+    addon: options.addon,
     updateSettings,
-    chooseOutput: async () => undefined,
+    chooseOutput,
     refreshCapabilities: async () => true,
   });
   await fireEvent.click(screen.getByRole('button', { name: /Advanced/ }));
-  return updateSettings;
+  return { updateSettings, chooseOutput };
 }
 
-function options(label: string): string[] {
-  return Array.from(screen.getByLabelText(label).querySelectorAll('option')).map(
-    (option) => option.value,
-  );
-}
+const lightning: EditModel = demoSnapshot().edit.addons![0];
 
-describe('HEIC image output', () => {
-  it('is offered with a quality slider where the engine announces it', async () => {
-    const update = await open({ task: 'upscale', output_format: 'heic' }, mac);
-    expect(options('Format')).toEqual(['png', 'jpg', 'tif', 'webp', 'heic']);
-    const slider = screen.getByLabelText(/^HEIC quality/);
-    await fireEvent.change(slider, { target: { value: '85' } });
-    expect(update).toHaveBeenCalledWith({ jpeg_quality: 85 });
+describe('AdvancedSettings Steps with Lightning', () => {
+  const withRow = (speed: EditSpeed) => ({ model: qwenQ3, addon: lightning, speed });
+
+  it('shows 4, disabled, with its reason, when Lightning is on and writes nothing', async () => {
+    const { updateSettings } = await open(
+      { edit_steps: 30 },
+      base,
+      vi.fn(),
+      vi.fn(),
+      withRow('lightning'),
+    );
+    const steps = screen.getByLabelText('Steps') as HTMLInputElement;
+    expect(steps.disabled).toBe(true);
+    expect(steps.value).toBe('4');
+    expect(steps.title).toBe('Lightning always runs 4 steps.');
+    expect(screen.getByText(/^Lightning runs 4 steps\./).textContent?.replace(/\s+/g, ' ')).toBe(
+      'Lightning runs 4 steps. The same seed with the same prompt and image repeats a result.',
+    );
+    await userEvent.setup().type(steps, '12');
+    expect(steps.value).toBe('4');
+    expect(updateSettings).not.toHaveBeenCalled();
   });
 
-  it('is hidden everywhere else, and PNG shows no quality slider', async () => {
-    await open({ task: 'upscale', output_format: 'png' }, base);
-    expect(options('Format')).toEqual(['png', 'jpg', 'tif', 'webp']);
-    expect(screen.queryByLabelText(/quality/)).toBeNull();
+  it('keeps the saved number when Lightning is off, enabled', async () => {
+    await open({ edit_steps: 30 }, base, vi.fn(), vi.fn(), withRow('full'));
+    const steps = screen.getByLabelText('Steps') as HTMLInputElement;
+    expect(steps.disabled).toBe(false);
+    expect(steps.value).toBe('30');
+    expect(steps.title).toBe('');
+    expect(screen.getByText(/is tuned for 40 steps\./).textContent?.replace(/\s+/g, ' ')).toContain(
+      'is tuned for 40 steps. The same seed',
+    );
+  });
+
+  it('does not move Edit size when Lightning is on on a Mac', async () => {
+    await open({}, macCaps, vi.fn(), vi.fn(), withRow('lightning'));
+    const quick = (screen.getByLabelText('Edit size') as HTMLSelectElement).value;
+    cleanup();
+    await open({}, macCaps, vi.fn(), vi.fn(), withRow('full'));
+    expect((screen.getByLabelText('Edit size') as HTMLSelectElement).value).toBe(quick);
   });
 });
 
-describe('MOV video output', () => {
-  it('lists only HEVC and ProRes for MOV and switches the pair together', async () => {
-    const update = await open({ task: 'video', video_container: 'mov', video_codec: 'hevc' }, mac);
-    expect(options('Container')).toEqual(['mp4', 'mkv', 'mov']);
-    expect(options('Video format')).toEqual(['hevc', 'prores']);
-    await fireEvent.change(screen.getByLabelText('Video format'), { target: { value: 'prores' } });
-    expect(update).toHaveBeenLastCalledWith({ video_codec: 'prores', video_container: 'mov' });
-    await fireEvent.change(screen.getByLabelText('Container'), { target: { value: 'mp4' } });
-    expect(update).toHaveBeenLastCalledWith({ video_container: 'mp4' });
+describe('AdvancedSettings for Edit', () => {
+  it('shows the Size, steps, seed summary and omits photo/video output controls', async () => {
+    await open();
+    expect(screen.getByText('Size, steps, seed')).toBeTruthy();
+    expect(screen.queryByText('Format, tiles')).toBeNull();
+    expect(screen.queryByLabelText('Format')).toBeNull();
+    expect(screen.queryByLabelText('Container')).toBeNull();
+    expect(screen.queryByLabelText('Frame rate')).toBeNull();
+    expect(screen.queryByLabelText('Tile')).toBeNull();
   });
 
-  it('keeps the existing codecs for MP4 and moves to a MOV codec on choosing MOV', async () => {
-    const update = await open({ task: 'video', video_container: 'mp4', video_codec: 'av1' }, mac);
-    expect(options('Video format')).toEqual(['auto', 'av1', 'vp9', 'ffv1', 'h264', 'hevc']);
-    await fireEvent.change(screen.getByLabelText('Container'), { target: { value: 'mov' } });
-    expect(update).toHaveBeenLastCalledWith({ video_container: 'mov', video_codec: 'hevc' });
+  it('clamps Edit size to the device memory limit and updates edit_max_dimension', async () => {
+    const { updateSettings } = await open({ edit_max_dimension: 1024 });
+    const size = screen.getByLabelText('Edit size') as HTMLSelectElement;
+    expect(size.value).toBe('512');
+    expect(size.querySelector<HTMLOptionElement>('option[value="1024"]')?.disabled).toBe(true);
+    await fireEvent.change(size, { target: { value: '512' } });
+    expect(updateSettings).toHaveBeenCalledWith({ edit_max_dimension: 512 });
   });
 
-  it('is hidden where the system codecs are missing', async () => {
-    await open({ task: 'video', video_container: 'mp4', video_codec: 'av1' }, base);
-    expect(options('Container')).toEqual(['mp4', 'mkv']);
-    expect(options('Video format')).not.toContain('prores');
+  it('clamps Steps and Seed inputs and saves updates', async () => {
+    const { updateSettings } = await open({ edit_steps: 40, edit_seed: 42 });
+    const steps = screen.getByLabelText('Steps') as HTMLInputElement;
+    const seed = screen.getByLabelText('Seed') as HTMLInputElement;
+    await fireEvent.change(steps, { target: { value: '80' } });
+    expect(updateSettings).toHaveBeenLastCalledWith({ edit_steps: 60 });
+    await fireEvent.change(seed, { target: { value: '-5' } });
+    expect(updateSettings).toHaveBeenLastCalledWith({ edit_seed: 0 });
   });
-});
 
-describe('External FFmpeg shortcut', () => {
-  it('shows detected or chosen FFmpeg status and opens Storage settings on Change…', async () => {
-    const onOpenFfmpegSettings = vi.fn();
-    render(AdvancedSettings, {
-      settings: {
-        ...demoSnapshot().settings,
-        task: 'video',
-        external_ffmpeg_path: '/usr/bin/ffmpeg',
-      },
-      selectedModel: undefined,
-      capabilities: mac,
-      usingTemporalVideo: false,
-      updateSettings: vi.fn(),
-      chooseOutput: async () => undefined,
-      onOpenFfmpegSettings,
-      refreshCapabilities: async () => true,
+  it('renders Save to and RunSettings inside Advanced', async () => {
+    const { chooseOutput } = await open({ output_directory: '/Users/demo/Desktop' });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save to /Users/demo/Desktop' }));
+    expect(chooseOutput).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText('Hardware')).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: 'Run at low priority' })).toBeTruthy();
+  });
+
+  it('keeps Expert closed by default and updates its summary when a setting is saved', async () => {
+    await open({ device_id: 'cuda:0' }, cudaCaps, vi.fn(), vi.fn(), {
+      features: EXPERT_FEATURES,
     });
-    await fireEvent.click(screen.getByRole('button', { name: /Advanced/ }));
-    expect(screen.getByText('/usr/bin/ffmpeg')).toBeTruthy();
-    const row = screen.getByText('External FFmpeg').closest('.field-row') as HTMLElement;
-    const change = row.querySelector('button.link-button') as HTMLButtonElement;
-    expect(change.textContent).toBe('Change…');
-    await fireEvent.click(change);
-    expect(onOpenFfmpegSettings).toHaveBeenCalledTimes(1);
+    const expert = screen.getByRole('button', { name: /Expert/ });
+    expect(expert.getAttribute('aria-expanded')).toBe('false');
+    expect(expert.textContent).toContain('Automatic');
+    expect(screen.queryByLabelText('Text encoder')).toBeNull();
 
     cleanup();
-    render(AdvancedSettings, {
-      settings: { ...demoSnapshot().settings, task: 'video', external_ffmpeg_path: '' },
-      selectedModel: undefined,
-      capabilities: mac,
-      usingTemporalVideo: false,
-      updateSettings: vi.fn(),
-      chooseOutput: async () => undefined,
-      refreshCapabilities: async () => true,
+    await open({ device_id: 'cuda:0', edit_vae: 'cpu' }, cudaCaps, vi.fn(), vi.fn(), {
+      features: EXPERT_FEATURES,
     });
-    await fireEvent.click(screen.getByRole('button', { name: /Advanced/ }));
-    expect(screen.getByText('None')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Expert/ }).textContent).toContain('Changed');
   });
-});
 
-it('explains when interpolation happens', async () => {
-  await open({ task: 'video', video_interpolation: 'x2' }, mac);
-  expect(screen.getByRole('button', { name: 'About Interpolate' })).toBeTruthy();
-});
-
-it('omits Output scale from Advanced and shows Format, tiles summary for photo and video', async () => {
-  await open({ task: 'video', video_task: 'upscale', output_scale: 2 }, mac);
-  expect(screen.queryByLabelText('Output scale')).toBeNull();
-  expect(screen.getByText('Format, tiles')).toBeTruthy();
-
-  cleanup();
-  await open({ task: 'video', video_task: 'denoise', output_scale: 4 }, mac);
-  expect(screen.queryByLabelText('Output scale')).toBeNull();
-  expect(screen.getByText('Format, tiles')).toBeTruthy();
-
-  cleanup();
-  await open({ task: 'denoise', output_scale: 1 }, mac);
-  expect(screen.queryByLabelText('Output scale')).toBeNull();
-  expect(screen.getByText('Format, tiles')).toBeTruthy();
-
-  cleanup();
-  await open({ task: 'upscale', output_scale: 2 }, mac);
-  expect(screen.queryByLabelText('Output scale')).toBeNull();
-  expect(screen.getByText('Format, tiles')).toBeTruthy();
-});
-
-describe('Refresh in the memory line', () => {
-  beforeEach(() => vi.useFakeTimers());
-  afterEach(() => vi.useRealTimers());
-
-  async function mount(refresh: () => Promise<boolean>) {
-    render(AdvancedSettings, {
-      settings: { ...demoSnapshot().settings, task: 'upscale' },
-      selectedModel: undefined,
-      capabilities: base,
-      usingTemporalVideo: false,
-      updateSettings: vi.fn(),
-      chooseOutput: async () => undefined,
-      refreshCapabilities: refresh,
+  it('shows all four Expert controls on CUDA and omits GPU memory and any-size on a Mac', async () => {
+    await open({ device_id: 'cuda:0' }, cudaCaps, vi.fn(), vi.fn(), {
+      features: EXPERT_FEATURES,
     });
-    await fireEvent.click(screen.getByRole('button', { name: /Advanced/ }));
-    return screen.getByRole('button', { name: /^Refresh/ });
-  }
-  // The wider word is always laid out, hidden, so the button never changes width.
-  const label = (button: HTMLElement) => button.querySelector('.refresh-now')?.textContent;
+    await fireEvent.click(screen.getByRole('button', { name: /Expert/ }));
+    expect(screen.getByLabelText('Text encoder')).toBeTruthy();
+    expect(screen.getByLabelText('VAE')).toBeTruthy();
+    expect(screen.getByLabelText('GPU memory')).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: 'Allow any edit size' })).toBeTruthy();
+    expect(
+      screen.getByRole('checkbox', { name: "Let me try edit models above my GPU's size" }),
+    ).toBeTruthy();
+    expect(
+      (screen.getByRole('button', { name: 'Reset to automatic' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
 
-  it('is disabled while the call is in flight, then reads Refreshed for 1.5 seconds', async () => {
-    let finish: (done: boolean) => void = () => undefined;
-    const call = vi.fn(() => new Promise<boolean>((resolve) => (finish = resolve)));
-    const button = await mount(call);
-    await fireEvent.click(button);
-    expect(call).toHaveBeenCalledTimes(1);
-    expect(button.getAttribute('aria-disabled')).toBe('true');
-    expect(label(button)).toBe('Refresh');
-    await fireEvent.click(button);
-    expect(call).toHaveBeenCalledTimes(1);
-    finish(true);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(button.getAttribute('aria-disabled')).not.toBe('true');
-    expect(label(button)).toBe('Refreshed');
-    expect(screen.getByRole('status').textContent).toBe('Memory status refreshed');
-    await vi.advanceTimersByTimeAsync(1400);
-    expect(label(button)).toBe('Refreshed');
-    await vi.advanceTimersByTimeAsync(200);
-    expect(label(button)).toBe('Refresh');
-    expect(screen.getByRole('status').textContent).toBe('');
-  });
-
-  it('shows no confirmation when the call fails', async () => {
-    const button = await mount(async () => false);
-    await fireEvent.click(button);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(label(button)).toBe('Refresh');
-    expect(screen.getByRole('status').textContent).toBe('');
-    expect(button.getAttribute('aria-disabled')).not.toBe('true');
-  });
-
-  it('works from the keyboard', async () => {
-    const call = vi.fn(async () => true);
-    const button = await mount(call);
-    await fireEvent.keyDown(button, { key: 'Enter' });
-    await fireEvent.keyDown(button, { key: ' ' });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(call).toHaveBeenCalledTimes(2);
-  });
-
-  it('stays usable inside a disabled fieldset, as while a job runs', async () => {
-    const fieldset = document.body.appendChild(document.createElement('fieldset'));
-    const call = vi.fn(async () => true);
-    render(AdvancedSettings, {
-      target: fieldset,
-      props: {
-        settings: { ...demoSnapshot().settings, task: 'upscale' },
-        selectedModel: undefined,
-        capabilities: base,
-        usingTemporalVideo: false,
-        updateSettings: vi.fn(),
-        chooseOutput: async () => undefined,
-        refreshCapabilities: call,
-      },
+    cleanup();
+    await open({ device_id: 'mps' }, macCaps, vi.fn(), vi.fn(), {
+      features: EXPERT_FEATURES,
     });
-    await fireEvent.click(screen.getByRole('button', { name: /Advanced/ }));
-    fieldset.disabled = true;
-    const button = screen.getByRole('button', { name: /^Refresh/ });
-    expect(button.matches(':disabled')).toBe(false);
-    await fireEvent.click(button);
-    expect(call).toHaveBeenCalledTimes(1);
-    fieldset.remove();
+    await fireEvent.click(screen.getByRole('button', { name: /Expert/ }));
+    expect(screen.getByLabelText('Text encoder')).toBeTruthy();
+    expect(screen.getByLabelText('VAE')).toBeTruthy();
+    expect(screen.queryByLabelText('GPU memory')).toBeNull();
+    expect(screen.queryByRole('checkbox', { name: 'Allow any edit size' })).toBeNull();
+    expect(
+      screen.queryByRole('checkbox', { name: "Let me try edit models above my GPU's size" }),
+    ).toBeNull();
   });
-});
 
-describe('Hardware and low priority for this session', () => {
-  it('changes hardware and low priority through updateSettings and offers the default back', async () => {
+  it('saves placement, GPU memory limit, allow-any-size and reset updates', async () => {
+    const { updateSettings } = await open({ device_id: 'cuda:0' }, cudaCaps, vi.fn(), vi.fn(), {
+      features: EXPERT_FEATURES,
+    });
+    await fireEvent.click(screen.getByRole('button', { name: /Expert/ }));
+    await fireEvent.change(screen.getByLabelText('Text encoder'), { target: { value: 'cpu' } });
+    expect(updateSettings).toHaveBeenLastCalledWith({ edit_text_encoder: 'cpu' });
+    await fireEvent.change(screen.getByLabelText('GPU memory'), { target: { value: '8192' } });
+    expect(updateSettings).toHaveBeenLastCalledWith({ edit_vram_limit_mb: 8192 });
+
+    cleanup();
+    const { updateSettings: tickUpdate } = await open(
+      { device_id: 'cuda:0', edit_max_dimension: 1024 },
+      cudaCaps,
+      vi.fn(),
+      vi.fn(),
+      { model: qwenQ3, features: EXPERT_FEATURES },
+    );
+    await fireEvent.click(screen.getByRole('button', { name: /Expert/ }));
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Allow any edit size' }));
+    expect(tickUpdate).toHaveBeenCalledTimes(1);
+    expect(tickUpdate).toHaveBeenCalledWith({
+      edit_allow_any_size: true,
+      edit_max_dimension: 512,
+    });
+
+    cleanup();
+    await open(
+      { device_id: 'cuda:0', edit_max_dimension: 1024, edit_allow_any_size: true },
+      cudaCaps,
+      vi.fn(),
+      vi.fn(),
+      { model: qwenQ3, features: EXPERT_FEATURES },
+    );
+    const size = screen.getByLabelText('Edit size') as HTMLSelectElement;
+    expect(size.value).toBe('1024');
+    expect([...size.options].some((option) => option.disabled)).toBe(false);
+    expect(size.querySelector('option[value="1024"]')?.textContent).toBe('1024 px · may not fit');
+
+    cleanup();
+    const { updateSettings: resetUpdate } = await open(
+      { device_id: 'cuda:0', edit_text_encoder: 'cpu', edit_vram_limit_mb: 8192 },
+      cudaCaps,
+      vi.fn(),
+      vi.fn(),
+      { features: EXPERT_FEATURES },
+    );
+    await fireEvent.click(screen.getByRole('button', { name: /Expert/ }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Reset to automatic' }));
+    expect(resetUpdate).toHaveBeenCalledTimes(1);
+    expect(resetUpdate).toHaveBeenCalledWith({
+      edit_text_encoder: 'auto',
+      edit_vae: 'auto',
+      edit_vram_limit_mb: 0,
+      edit_allow_any_size: false,
+      edit_allow_over_minimum: false,
+    });
+
+    cleanup();
+    const { updateSettings: overMinUpdate } = await open(
+      { device_id: 'cuda:0' },
+      cudaCaps,
+      vi.fn(),
+      vi.fn(),
+      { features: EXPERT_FEATURES },
+    );
+    await fireEvent.click(screen.getByRole('button', { name: /Expert/ }));
+    await fireEvent.click(
+      screen.getByRole('checkbox', { name: "Let me try edit models above my GPU's size" }),
+    );
+    expect(overMinUpdate).toHaveBeenCalledWith({ edit_allow_over_minimum: true });
+  });
+
+  it('hides Expert without edit_placement and disables Mac Mage-Flow placements', async () => {
+    await open({ device_id: 'cuda:0' }, cudaCaps, vi.fn(), vi.fn(), {
+      features: ['image_edit'],
+    });
+    expect(screen.queryByRole('button', { name: /Expert/ })).toBeNull();
+
+    cleanup();
+    await open({ device_id: 'mps', edit_vae: 'gpu' }, macCaps, vi.fn(), vi.fn(), {
+      model: mageFlow,
+      features: EXPERT_FEATURES,
+    });
+    await fireEvent.click(screen.getByRole('button', { name: /Expert/ }));
+    const te = screen.getByLabelText('Text encoder') as HTMLSelectElement;
+    const vae = screen.getByLabelText('VAE') as HTMLSelectElement;
+    expect(te.disabled).toBe(true);
+    expect(vae.disabled).toBe(true);
+    expect(te.value).toBe('auto');
+    expect(vae.value).toBe('auto');
+    expect(te.title).toBe('Mage-Flow runs on the CPU on every computer.');
+    expect(vae.title).toBe('Mage-Flow runs on the CPU on every computer.');
+  });
+
+  it('disables Mage-Flow placements on a PC with a card too, and hides the GPU memory limit', async () => {
     const updateSettings = vi.fn();
-    const onUseDefaults = vi.fn();
-    const settings = { ...demoSnapshot().settings, task: 'upscale' as const, device_id: 'cpu' };
-    const props = {
-      settings,
-      defaults: { ...settings, device_id: 'openvino:80d1', low_priority: false },
-      selectedModel: { ...demoSnapshot().catalog.models[0], architecture: 'SPAN' },
-      capabilities: {
-        ...base,
-        devices: [
-          ...base.devices,
-          {
-            id: 'openvino:80d1',
-            type: 'npu' as const,
-            name: 'Intel(R) AI Boost (NPU)',
-            total_memory: 8 * 1024 ** 3,
-            free_memory: 6 * 1024 ** 3,
-            supports_fp16: true,
-            is_integrated: true,
-            recommended_tile_sizes: [64, 128],
-          },
-        ],
-      },
-      usingTemporalVideo: false,
+    await open(
+      { device_id: 'cuda:0', edit_vae: 'gpu', edit_text_encoder: 'gpu', edit_vram_limit_mb: 8192 },
+      cudaCaps,
       updateSettings,
-      onUseDefaults,
-      chooseOutput: async () => undefined,
-      refreshCapabilities: async () => true,
-    };
-    render(AdvancedSettings, props);
-    await fireEvent.click(screen.getByRole('button', { name: /Advanced/ }));
-    const select = screen.getByLabelText('Hardware') as HTMLSelectElement;
-    expect(select.value).toBe('cpu');
-    await fireEvent.change(select, { target: { value: 'openvino:80d1' } });
-    expect(updateSettings).toHaveBeenCalledWith({ device_id: 'openvino:80d1' });
-
-    await fireEvent.click(screen.getByRole('checkbox', { name: 'Run at low priority' }));
-    expect(updateSettings).toHaveBeenCalledWith({ low_priority: true });
-
-    const note = document.getElementById('advanced-session-choice') as HTMLElement;
-    expect(note.textContent).toContain('For this session only. Default in Settings:');
-    expect(note.textContent).toContain('NPU');
-    await fireEvent.click(screen.getByRole('button', { name: 'Use default' }));
-    expect(onUseDefaults).toHaveBeenCalledTimes(1);
+      vi.fn(),
+      { model: mageFlow, features: EXPERT_FEATURES },
+    );
+    await fireEvent.click(screen.getByRole('button', { name: /Expert/ }));
+    const te = screen.getByLabelText('Text encoder') as HTMLSelectElement;
+    const vae = screen.getByLabelText('VAE') as HTMLSelectElement;
+    expect(te.disabled).toBe(true);
+    expect(vae.disabled).toBe(true);
+    expect(te.value).toBe('auto');
+    expect(vae.value).toBe('auto');
+    expect(te.title).toBe('Mage-Flow runs on the CPU on every computer.');
+    expect(vae.title).toBe('Mage-Flow runs on the CPU on every computer.');
+    // The card's memory plays no part; Any size still does.
+    expect(screen.queryByLabelText('GPU memory')).toBeNull();
+    expect(screen.getByLabelText('Allow any edit size')).toBeTruthy();
   });
 
-  it('shows no session note while the choices match the defaults', async () => {
-    const settings = { ...demoSnapshot().settings, task: 'upscale' as const };
-    render(AdvancedSettings, {
-      settings,
-      defaults: settings,
-      selectedModel: demoSnapshot().catalog.models[0],
-      capabilities: base,
-      usingTemporalVideo: false,
-      updateSettings: vi.fn(),
-      chooseOutput: async () => undefined,
-      refreshCapabilities: async () => true,
+  it('leaves the placements and the GPU memory limit to a model that uses the card', async () => {
+    await open({ device_id: 'cuda:0' }, cudaCaps, vi.fn(), vi.fn(), {
+      model: qwenQ3,
+      features: EXPERT_FEATURES,
     });
-    await fireEvent.click(screen.getByRole('button', { name: /Advanced/ }));
-    expect(document.getElementById('advanced-session-choice')).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: /Expert/ }));
+    expect((screen.getByLabelText('Text encoder') as HTMLSelectElement).disabled).toBe(false);
+    expect((screen.getByLabelText('VAE') as HTMLSelectElement).disabled).toBe(false);
+    expect(screen.getByLabelText('GPU memory')).toBeTruthy();
   });
 });

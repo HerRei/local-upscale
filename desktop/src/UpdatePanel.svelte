@@ -1,16 +1,30 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import * as api from './lib/api';
+  import { SingleDownloadLine } from './lib/downloadProgress';
   import { modal } from './lib/modal';
   import { updateDialogOpen, updateError, updateState } from './lib/updates';
   export let processing = false;
+  /** A portable copy's data folder name, from the snapshot; the paragraph names it. */
+  export let portableFolder = '';
   let channel = 'beta';
   let working = false;
   let recoveryConfirmed = false;
+  const downloadLine = new SingleDownloadLine();
   $: status = $updateState;
   $: error = $updateError;
   $: inProgress = working || ['checking', 'downloading', 'installing'].includes(status.stage);
+  $: recoveryPending =
+    Boolean(status.recovery_restart_required) ||
+    (status.stage === 'error' && status.message.includes('restart LocalSR'));
   $: sizeText = status.size ? `${(status.size / 1024 ** 2).toFixed(1)} MB` : '';
+  $: downloadDetailText = downloadLine.update(
+    status.stage === 'downloading',
+    status.version,
+    status.downloaded,
+    status.size,
+    performance.now() / 1000,
+  );
   onMount(() => {
     let unsubscribe: (() => void) | undefined;
     let disposed = false;
@@ -73,38 +87,50 @@
       tabindex="-1"
       use:modal={closePanel}
     >
-      <h2 id="update-title">Software Update</h2>
+      <h2 id="update-title">Software update</h2>
       {#if status.managed_by_store}
         <p>
           Settings, recipes and downloaded models are kept. LocalSR backs up your profile on the
           first launch of a new version.
         </p>
       {:else}
-        <p>
-          Settings, recipes and downloaded models are kept. LocalSR backs up your profile before
-          installation.
-        </p>
+        {#if status.portable}
+          <p>
+            This is a portable copy, so LocalSR does not replace it by itself. To update: download
+            the new zip, unpack it, quit LocalSR, and move the folder {portableFolder} from this folder
+            into the new one. Your settings, recipes, queue, models and engines are in {portableFolder}.
+            LocalSR backs up your profile on the first launch of the new version.
+          </p>
+        {:else}
+          <p>
+            Settings, recipes and downloaded models are kept. LocalSR backs up your profile before
+            installation.
+          </p>
+        {/if}
         <label for="update-channel">Release channel</label>
         <select
           id="update-channel"
           bind:value={channel}
           on:change={() => run(api.discardUpdate)}
-          disabled={inProgress || status.stage === 'downloaded'}
+          disabled={inProgress || status.stage === 'downloaded' || recoveryPending}
           ><option value="stable">Stable</option><option value="beta">Beta</option></select
         >
       {/if}
-      {#if status.target}<p class="detail">Installed build: {status.target}</p>{/if}
+      {#if status.target}<p class="detail">
+          Installed build: {status.target}{status.portable ? ' · portable copy' : ''}
+        </p>{/if}
       <p class="detail">
         This software uses libraries from the FFmpeg project under the LGPLv2.1. LocalSR does not
-        own FFmpeg. Corresponding source, build instructions and third-party notices are published
-        with each download.
+        own FFmpeg. LocalSR is free software under the GNU AGPL v3 with the additional terms in
+        LICENSE-EXCEPTIONS, and comes with no warranty. Corresponding source, build instructions and
+        third-party notices are published with each download.
       </p>
       <p role="status">{status.message}</p>
       {#if status.version}<h3>{sizeText ? `${status.version} · ${sizeText}` : status.version}</h3>
         <p class="notes">{status.notes}</p>{/if}
       {#if status.stage === 'downloading'}<progress max={status.size || 1} value={status.downloaded}
         ></progress>
-        <p>{(status.downloaded / 1024 ** 2).toFixed(1)} MB downloaded</p>{/if}
+        <p>{downloadDetailText || 'Downloading…'}</p>{/if}
       {#if processing}<p class="notice">
           {status.managed_by_store
             ? 'Finish or cancel your queue before opening Microsoft Store updates.'
@@ -149,7 +175,7 @@
             disabled={processing || inProgress || status.settings_recovery}
             on:click={() => run(api.installUpdate)}>Install and restart</button
           >
-        {:else if status.stage === 'available' && status.managed_by_package_manager}<button
+        {:else if status.stage === 'available' && (status.managed_by_package_manager || status.portable)}<button
             class="button primary"
             on:click={() => run(api.openDownloadPage)}>Open download page</button
           >
@@ -160,7 +186,7 @@
           >
         {:else}<button
             class="button primary"
-            disabled={!status.configured || inProgress}
+            disabled={!status.configured || inProgress || recoveryPending}
             on:click={() => run(() => api.checkUpdate(channel))}
             >{working ? 'Checking…' : 'Check for updates'}</button
           >{/if}

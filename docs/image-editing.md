@@ -4,7 +4,25 @@
 image, choose Edit, write what should change, and press **Edit selected**. The
 result is a new PNG in the output folder; the original stays intact. Progress,
 cancellation and the before/after preview use the same queue as every other job.
-Edit works on the selected image only; batches are not supported yet.
+With several photos in the Inputs list the status bar offers **Only this one** and
+**Edit all 12**: the whole list is the batch, and LocalSR queues one edit per photo in
+list order, each with the same instruction, model, Quality, steps, edit size and seed
+(the number in the Seed field), so a photo comes out as **Only this one** would edit it.
+Videos in the list are left out. The edits run one after another; each loads the model,
+runs and releases it, and the engine checks the free memory before every one. A photo
+that fails does not stop the others; **Last error** shows why. **Cancel queue** stops the
+running edit and drops the waiting ones; finished edits stay. After a stop or a failure,
+**Edit the other 7** edits only the photos of that batch that have no result yet, as long
+as the instruction, the settings and the list are unchanged (in this session only). The
+cost line reads "about 28 min for 12 edits" once this computer has measured two edits of
+every photo size in the batch.
+
+`Recipes ▾ › Save current as recipe…` saves an Edit as a recipe: the instruction, the
+exact edit model, Quality (when the model offers it), Steps, the edit size and the seed.
+The Expert settings, Save to and the hardware are not saved. Applying an Edit recipe
+switches to Edit and replaces the instruction (⌘Z or Ctrl+Z in the field brings the old
+text back); it starts nothing. A recipe whose model the catalog no longer lists sets the
+instruction and the values and keeps the chosen model.
 
 The model row under **Model** shows the chosen editing bundle and its size
 variant; when the bundle is not on this computer yet, the start button names the
@@ -16,37 +34,107 @@ need more memory than this computer has**.
 **Advanced** holds the edit size (512, 768 or 1024 px; sizes above this
 computer's profile are disabled, and the photo is scaled down to that longest edge
 before editing), the step count, the seed, the output folder and the GPU. When Edit is chosen for the first
-time, a Mac starts with the best bundle whose estimated peak stays within 35% of
-its unified memory, so macOS and open apps keep the rest: FLUX.2 klein Q4_0 on
-16 GB, Q8_0 on 24–32 GB, then Qwen Q3_K_S (36 GB), Q4_K_M (48 GB), Q6_K (64 GB)
-and Q8_0 (96 GB). Qwen at 2 bits is never the automatic choice. A dedicated GPU
-starts with the largest Qwen bundle its memory holds. A saved choice is kept as
-long as it fits; if nothing fits, the smallest bundle is shown with the reason it
-cannot start.
+time, LocalSR defaults to **Quick** (unless a Qwen bundle is already installed without its
+Lightning add-on, which keeps **Best**). On a Mac, it starts with the preferred family's largest
+bundle (excluding Qwen at 2 bits) whose estimated peak stays within 35% of unified memory, so
+macOS and open apps keep the rest, counting the Lightning add-on when Quick is active: with
+**Quick**, FLUX.2 klein Q4_0 on 16 GB, Q8_0 on 24–36 GB, then Qwen Image Edit 2511 Q3_K_S (48 GB),
+Q6_K (64 GB) and Q8_0 (96 GB); with **Best**, FLUX.2 klein Q4_0 on 16 GB, Q8_0 on 24–32 GB, then
+Qwen Q3_K_S (36 GB), Q4_K_M (48 GB), Q6_K (64 GB) and Q8_0 (96 GB). Qwen at 2 bits (`Q2_K` and
+`Small`) is never chosen automatically on a Mac. On a dedicated GPU (or on a Mac if nothing fits
+that 35% share), it walks the families in order (Qwen Image Edit 2511, FLUX.2 klein 4B,
+Mage-Flow-Edit-Turbo) and picks the largest fitting bundle in the first family that has one
+(excluding `Small`): the largest Qwen bundle the card's memory holds, or Mage-Flow-Edit-Turbo Q6_K
+from system memory when the card holds no Qwen or FLUX.2 klein bundle. A saved choice is kept as
+long as it fits (or when nothing else fits); if nothing fits anywhere, the smallest bundle by
+download size (FLUX.2 klein Q4_0) is shown with the reason it cannot start.
 
 While an edit runs, the canvas and the status bar name its phase (checking the
 model files, loading, reading the photo, reading your instruction, the sampling
 steps, finishing the image in parts, saving) with an overall percentage. Phases
 without a counter of their own advance with time so the bar never stands still.
 
-The catalog contains three families: Qwen Image Edit 2511 in six GGUF sizes,
+The catalog contains three families: Qwen Image Edit 2511 in seven GGUF sizes (the six
+Unsloth quantizations and LocalSR's own Small, below),
 FLUX.2 klein 4B in two sizes, and Mage-Flow-Edit-Turbo in Q6_K. FLUX.2 klein
 is Black Forest Labs' distilled four-step editor (Apache-2.0, with a Qwen3-4B text
-encoder and the FLUX.2 autoencoder); it is the default bundle for 16 GB computers, where
-the 20B Qwen editors do not fit, and LocalSR falls back to it automatically.
+encoder and the FLUX.2 autoencoder); it is the default family on 16–36 GB Macs with Quick
+(16–32 GB with Best), where Qwen Image Edit 2511 needs more than 35% of unified memory.
 Mage-Flow-Edit-Turbo is a four-step, 4B editor (MIT via Comfy-Org's repack and
 johnsor's Q6_K GGUF, with Qwen3-VL-4B-Instruct under Apache-2.0 for text and
-reference vision); it is offered as an optional choice in the library and is not
-chosen automatically. The
+reference vision); it runs on the CPU on every computer and is chosen automatically only beside a
+card too small for Qwen and FLUX.2 klein when system memory holds it. FLUX.3 Image
+Klein (5.6B, 16-step distilled editor, Qwen3-VL-4B-Instruct text encoder and FLUX.2
+autoencoder) is offered as an opt-in family under FLUX Kommunity License v1.0
+(`terms_acceptance_required: true`, never chosen automatically as a default). The
 bundled native runtime is stable-diffusion.cpp revision
-`3f8527a46c54ecf4cb4ed6003da8e8982283c73c`. Qwen and Mage-Flow bundles have four components
-(diffusion transformer, text encoder, vision projection, VAE); a FLUX.2 klein bundle
-has three, since it conditions on the encoded reference image instead of a vision
-projector. Every component has a pinned upstream revision, exact byte size and
+`f036d778c08c8dc7173adda072848cd89f22e47f`. Qwen and Mage-Flow bundles have four components
+(diffusion transformer, text encoder, vision projection, VAE); FLUX.2 klein and
+FLUX.3 Image Klein bundles have three, since they condition on the encoded reference
+image instead of a vision projector. Every component has a pinned upstream revision, exact byte size and
 SHA-256 digest.
 Downloads resume through LocalSR's existing downloader and are verified before
 installation and again before inference. Components are shared within each model
 family, so changing quantization does not redownload a matching encoder or VAE.
+
+## Qwen Image Edit 2511 Small
+
+Small is a second, smaller size of Qwen Image Edit 2511 beside Q2_K, which stays the starting 2-bit
+Qwen size everywhere (`qwen_edit_2511_small`, quantization label `Q2_K mix`,
+shown as **Small** in the library). It is LocalSR's own file, `qwen16-M-imat.gguf` (6,861,712,576
+bytes, SHA-256 `137c641553f851362b23871680a339540df287fe44f86321c275056058273fba`): the Unsloth
+Q8_0 GGUF of Qwen-Image-Edit-2511 (Qwen, Apache-2.0; revision
+`52838251db242ddd8e8d0118de36c71006d7c397`) quantised by LocalSR with `sd-cli -M convert`
+into a Q2_K mix (lower-bit i-quant types in the middle blocks, K-quants at the edges, BF16 for
+the embeddings and output layers) with an importance matrix collected on calibration photos.
+Same picture quality as Q2_K in a blind comparison and in metrics, and about 0.5 GiB less
+memory at its peak. Its speed per step may differ from Q2_K's; no figure is claimed here.
+
+It shares the text encoder, vision projector and VAE with Q2_K, which are the same catalog
+entries and one set of files in the family's folder, so installing Small beside Q2_K downloads
+only its 6.9 GB file and Quick uses the same Lightning add-on. The catalog marks it
+`alternative_to: qwen_edit_2511_q2_k` (and `variant_name: Small`): the window never starts with
+it (`recommendAnyEditModel`), and when an edit starts with Q2_K while the free memory is too low
+for Q2_K but enough for Small (on a 16 GB Mac, between about 8.9 and 9.5 GiB free for Best),
+the refusal adds that Small would fit, how much it needs and whether it is already downloaded,
+and asks to pick it under **Change…**. Where Q2_K is admitted, or Small would not be either, the
+message is unchanged. Beside a dedicated GPU admission does not depend on the transformer's size
+once the card holds its tier, so there is no such gap there.
+
+The file is hosted in the `qwen-image-edit-2511/` folder of
+[HerRei/localsr-models](https://huggingface.co/HerRei/localsr-models) as one file (Hugging Face
+has no per-file size limit), at the revision named by `QWEN_SMALL_REVISION` in
+`scripts/refresh_edit_catalog.py`; until that is set the catalog's URL names
+`revision-not-set` and the release check reports a blocking item.
+
+## Lightning (4 steps) for Qwen Image Edit 2511
+
+The catalog also lists one speed add-on: LightX2V's Qwen-Image-Edit-2511-Lightning 4-step
+LoRA (`Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors`, 849,608,296 bytes,
+Apache-2.0, pinned at Hugging Face revision `107d238d68b8387e32843d0b4a2e24ceb0d3ad86`). It is
+an entry of `src/localsr/core/edit_catalog.json` with `kind: "speed_addon"` and
+`speed: "lightning"`, never an edit model of its own: the engine's `edit_catalog()` and the
+desktop's model lists leave it out, and the desktop lists it apart, with its install state.
+It is downloaded, verified, moved with the model folder and removed like an editing bundle,
+into the family's folder; one file serves every Qwen Image Edit 2511 size.
+
+An edit request chooses its speed per job: `speed` is `full` (the default, and what a request
+without the field means) or `lightning`. A Lightning edit applies the LoRA at run time
+(`--lora-model-dir` with the file's folder, `--lora-apply-mode auto`, its full file name as
+the prompt's `<lora:…:1>` tag), with guidance 1 and 4 steps. A step count from the request,
+the model's own 40 or one set under Advanced, does not apply to it; the job log says so. The
+desktop sends Lightning only to an engine that lists the `edit_lightning` feature, and only
+with the add-on installed: it resolves the file from the catalog entry in the current model
+folder when the edit is queued and again when it is sent, as it does the editing runtime, so a
+queued Lightning edit whose file was removed fails before anything is sent. The engine checks
+the file's name, size and SHA-256 like a bundle component, and refuses a runtime whose
+`--help` does not list the LoRA options. Without a saved choice the desktop plans Lightning,
+unless the Qwen model is installed and the add-on is not; the plan then counts the add-on's
+download with the model's.
+
+The runtime would load any `<lora:NAME:WEIGHT>` tag in a prompt, from the LoRA folder or from
+an absolute path. Every edit, Lightning or not, removes such tags and unclosed tag starts
+from the instruction first, and the job log notes it.
 
 ## Capacity profiles
 
@@ -60,7 +148,22 @@ FP16/BF16 as a loading fallback.
 
 `scripts/refresh_edit_catalog.py` derives the tiers from that phase model and
 writes the JSON catalog used by the worker's admission check. Update this table
-when regenerating the catalog:
+when regenerating the catalog. A bundle with a measured peak (Qwen Image Edit 2511 Q2_K)
+uses that peak instead of the phase model and the worker's own Mac reserve, and must fit
+with its Lightning add-on as well.
+
+The catalog also carries what the engine asks for on a Mac, so the window never works it out
+again: `peak_unified_bytes` (a 512 px edit without the reserve for other apps),
+`peak_unified_quick_bytes` (with the Lightning add-on) and, on a Reflections size measured on a
+Mac, the memory budget one tile runs with (`dereflect.unified_required`; 4.2 GiB for Small and
+Medium: sd-cli's footprint follows the `--max-vram` the engine passes, and a tile took the same
+time at budgets of 2.1 to 7.85 GiB on a 16 GB M1 Pro). The window's fit labels
+(`editFitFor`) and the default model (`recommendAnyEditModel`) read them. After changing
+`edit_memory` or `dereflect.UNIFIED_PEAKS` run
+`PYTHONPATH=src .venv/bin/python scripts/refresh_edit_catalog.py --memory`, which rewrites the
+catalog's memory numbers and `tests/fixtures/edit_memory_cases.json`; `tests/test_edit_memory_parity.py`
+fails until it has been run, and the Rust (`editing.rs`) and TypeScript
+(`editMemoryParity.test.ts`) tests read the same cases. The tiers:
 
 - **Mac (unified memory):** the smallest Apple memory size where the heaviest
   phase plus the reserve fits in about 70% of memory (what an idle Mac has free),
@@ -72,7 +175,8 @@ when regenerating the catalog:
 
 | Family | Size | Bundle | Transformer | Mac unified memory | GPU memory |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Qwen Image Edit 2511 | Q2_K | 10.8 GiB | 7.0 GiB | 24 GiB | 8 GiB |
+| Qwen Image Edit 2511 | Q2_K | 10.8 GiB | 7.0 GiB | 16 GiB (measured) | 8 GiB |
+| Qwen Image Edit 2511 | Small (Q2_K mix) | 10.2 GiB | 6.4 GiB | 16 GiB (measured) | 8 GiB |
 | Qwen Image Edit 2511 | Q3_K_S | 14.0 GiB | 8.6 GiB | 24 GiB | 12 GiB |
 | Qwen Image Edit 2511 | Q4_K_M | 17.7 GiB | 12.3 GiB | 32 GiB | 16 GiB |
 | Qwen Image Edit 2511 | Q5_K_M | 19.4 GiB | 14.0 GiB | 32 GiB | 20 GiB |
@@ -82,12 +186,16 @@ when regenerating the catalog:
 | FLUX.2 klein 4B | Q8_0 | 8.3 GiB | 4.0 GiB | 16 GiB | 8 GiB |
 | Mage-Flow-Edit-Turbo | Q6_K | 6.2 GiB | 3.2 GiB | 16 GiB | 8 GiB |
 
-Default maximum edit size: 512 px below 36 GiB of unified memory, 768 px below
-48 GiB, 1024 px above (dedicated GPUs: 512 px below 12 GiB, 768 px below 16 GiB).
-The app always defaults to a 512 px edit, even on larger hardware; larger sizes
+Default maximum edit size: on a Mac, 512 px below 36 GiB of unified memory, 768 px below
+48 GiB, 1024 px above; on dedicated GPUs, calculated from total VRAM (or the expert GPU memory
+limit), free VRAM, the chosen bundle (including the Lightning add-on when active) and VAE/text
+encoder placement; for CPU-only Mage-Flow-Edit-Turbo beside a dedicated GPU, 512 px below 20 GiB
+of system memory, 768 px at 20 GiB and 1024 px at 32 GiB or more (requiring 10 GiB of system memory
+to fit). The app always defaults to a 512 px edit, even on larger hardware; larger sizes
 are explicit choices. A 16 GB Mac starts on FLUX.2 klein 4B; Mage-Flow-Edit-Turbo
-is an extra option for 16 GB Macs and 8 GB GPUs. Below 16 GiB the app shows
-the smallest bundle, says why it cannot start, and the worker refuses to load it.
+and Qwen Image Edit 2511 Q2_K are extra options for 16 GB Macs, and Mage-Flow-Edit-Turbo runs on
+the CPU from system memory beside a dedicated GPU as well. Below 16 GiB on a Mac, the app shows
+the smallest bundle (FLUX.2 klein 4B Q4_0), says why it cannot start, and the worker refuses to load it.
 Each model carries its own step count (40 for the Qwen editors, 4 for FLUX.2
 klein and Mage-Flow-Edit-Turbo) and guidance; **Steps** under Advanced overrides it for the chosen model
 only. Dimensions are aligned to 32 pixels and the source is resized to the chosen
@@ -119,6 +227,9 @@ you put them.
 
 ## Memory and lifecycle
 
+- A queued edit runs the editing runtime LocalSR resolves when the edit starts: one
+  chosen in LocalSR's file dialog since it started, otherwise the one that comes with its
+  engine. Without either, the edit fails.
 - Cached restoration models are released before an edit is admitted; the queue runs
   one inference job at a time.
 - Free host memory is checked before any runtime starts, after bundle
@@ -135,15 +246,31 @@ you put them.
   unified memory, 1 GiB beside a dedicated GPU, scaled with the edit size). The
   supervisor's process limit allows every mapped file to stay resident, which is
   normal when memory is plentiful.
+- The Lightning LoRA counts only in a Lightning edit. On unified memory it samples with
+  the transformer at 2.14 times its file size (its weights and the buffers that apply it);
+  beside a dedicated GPU the card holds its weights with the transformer, so it counts
+  against the GPU budget and the edit size, not host memory.
+- Qwen Image Edit 2511 Q2_K on unified memory uses its measured peaks plus 2%: 7.31 GiB at
+  40 steps and 9.00 GiB with Lightning (16 GB M1 Pro, 512 px, 28 November 2026), so a
+  512 px edit needs about 7.5 GiB plus the reserve, or 9.2 GiB with Lightning: about 11.2 GiB
+  free on a 16 GB Mac. A larger edit on a bigger Mac adds its larger working buffers.
+- Qwen Image Edit 2511 Small uses its own measured peak, 6.76 GiB at 2 steps without the
+  LoRA (Q2_K in the same sitting: 7.21-7.29 GiB), plus 2%; its Quick peak, 8.7 GiB, is derived
+  from Q2_K's with the LoRA less what Small saves, not run.
 - Dedicated VRAM reserve: the larger of 2 GiB or 15% of capacity; the native
   budget is capped at 80% of capacity and at current free VRAM minus the reserve.
   Metal uses at most 60% of physical unified memory as the native managed budget.
 - CPU offload, mapped weights, disabled prefetch, two CPU threads, Flash
   Attention and tiled VAE encoding/decoding are enabled. Edit 2511 explicitly enables
   `qwen_image_zero_cond_t=true`, as required by the runtime's model documentation.
-  On Apple Silicon Macs, Mage-Flow-Edit-Turbo runs on the CPU backend (`--backend cpu`
-  with default physical-core threading) instead of Metal because the pinned Metal
-  backend produces all-white output for its diffusion transformer.
+  Mage-Flow-Edit-Turbo runs on the CPU backend (`--backend cpu` with default
+  physical-core threading) on every computer: the pinned Metal backend produces
+  all-white output for its diffusion transformer, the Vulkan backend produced a
+  collage of noise on an AMD RX 9060 XT, and CUDA and ROCm are unverified. The
+  catalog marks the bundle `cpu_only` (also an own-files Mage-Flow bundle), the
+  text encoder and VAE placement settings do not apply, and admission beside a
+  dedicated GPU counts every part, the transformer included, in system memory
+  and none in VRAM.
 - A small supervisor checks free memory, pressure, swap growth and the native
   process's memory every 250 ms and names the reason when it stops an edit. On a
   Mac, compressing memory and some swapping are how macOS makes room, and
@@ -153,15 +280,29 @@ you put them.
   while the system volume has less free space than the disk reserve (8 GB; swap
   lives there), when warning pressure has lasted 90 s and swap grew by more than
   2 GiB within that time, or when the process outgrows its limit. Beside a
-  dedicated GPU it stops when free host memory falls below the reserve, swap grows by more than 512 MiB, pressure
-  reaches warning, or the process outgrows its limit. On a Mac the process is
-  measured by its physical footprint, since the memory-mapped weights are clean
-  pages the system can drop; elsewhere by RSS. The kernel figures are read
-  in-process (`sysctlbyname`), never by spawning `sysctl`.
+  dedicated GPU it stops when available host memory falls below the reserve, when
+  Linux reports that every running task waited for memory at least 20% of the time
+  (PSI `full avg10` in `/proc/pressure/memory`) for 10 s, when more than 512 MiB went
+  to disk swap while available memory stayed under twice the reserve, or when the
+  process outgrows its limit. Swap alone does not stop it: Linux moves cold pages to
+  swap long before memory runs short, and swap on zram (`/dev/zram*` in `/proc/swaps`)
+  is compressed RAM that available memory already accounts for. On a Linux PC with
+  8 GB of zram, 0.5 GiB of swap while 18 GiB was available used to stop Qwen Image
+  Edit 2511 at 512 px; a rerun of the same edit finished in 27 s. On Windows swap is
+  the page file, and there is no PSI. The job's error names the reason (for example
+  `Editing stopped to protect system memory: only 3.0 GiB of memory was left.`).
+  On a Mac the process is measured by its physical footprint, since the
+  memory-mapped weights are clean pages the system can drop; elsewhere by RSS. The
+  kernel figures are read in-process (`sysctlbyname`, `/proc`), never by spawning
+  `sysctl`.
 - Measured on the 16 GB M1 Pro with other apps open (8 October 2026): FLUX.2 klein
   4B Q4_0 at 512 × 352 px took about 130 s, peaked at a 2.6 GiB footprint (6.4 GiB
   RSS including mapped weights), kept pressure normal and did not swap; the free
   level fell from 71% to 40%.
+- Measured on the 16 GB M1 Pro (28 November 2026): Qwen Image Edit 2511 Q2_K at 512 px
+  took 20.6 min at 40 steps (7.31 GiB peak footprint) and about 2.3 min with Lightning
+  (8.97-9.00 GiB); on a 16 GB graphics card Q4_K_M at 512 px took 161 s at 40 steps and
+  24 s with Lightning (means of 15 edits each).
 - Measured on the 16 GB M1 Pro (22 November 2026): Mage-Flow-Edit-Turbo Q6_K at
   512 × 288 px on CPU with the app's flags (`--backend cpu`, mapped weights) took
   95.9 s and peaked at a 0.44 GiB physical footprint (2.8 GiB RSS).
@@ -199,6 +340,14 @@ To build the development Metal executable without model inference:
 python scripts/build_edit_runtime.py --backend MPS
 ```
 
+The runtimes built here (Metal on macOS, CPU and Vulkan on Linux) carry LocalSR's change
+`packaging/patches/stable-diffusion-cpp-cond-file-one-step.patch`, applied to the pinned source
+after checkout and checked by its SHA-256: `--cond-file` takes a prompt conditioning from a file
+in place of the text encoder, and `--one-step` makes one model call, which Reflections needs.
+Without those options every command runs as upstream's. The script refuses a source checkout
+with any other change, and the runtime's `runtime.json` and `SOURCE-NOTICES.txt` name the
+patch. The prebuilt Windows archives are upstream's and do not have the options.
+
 The desktop refreshes the editing runtime when the active engine changes. A runtime
 chosen by the user stays selected. The desktop discovers `.cache/edit-runtime/sd-cli` in development and
 `engine/_internal/edit/sd-cli` (`sd-cli.exe` on Windows) in packaged builds.
@@ -208,21 +357,26 @@ its required CLI controls before using it. Removing a bundle from the library
 keeps components that another installed size of the same family still uses.
 
 `scripts/refresh_edit_catalog.py` regenerates the catalog from the explicitly
-pinned model revisions using metadata only. Updating a family requires reviewing
+pinned model revisions using metadata only. It also writes Reflections' three WindowSeat sizes
+(kind `step_model`), LocalSR's own files, whose URLs follow `LOCALSR_MODELS_REVISION`; with the
+revision set it checks the uploaded files' sizes and SHA-256 against the pinned ones. Updating a family requires reviewing
 the matching components, runtime support and model license together.
 
 Upstream references:
 
 - https://huggingface.co/Qwen/Qwen-Image-Edit-2511
 - https://huggingface.co/unsloth/Qwen-Image-Edit-2511-GGUF
+- https://huggingface.co/lightx2v/Qwen-Image-Edit-2511-Lightning
 - https://github.com/microsoft/Mage
 - https://huggingface.co/Comfy-Org/Mage-Flow
 - https://huggingface.co/johnsor/Mage-Flow-Edit-Turbo-GGUF
-- https://github.com/leejet/stable-diffusion.cpp/blob/3f8527a46c54ecf4cb4ed6003da8e8982283c73c/docs/qwen_image_edit.md
-- https://github.com/leejet/stable-diffusion.cpp/blob/3f8527a46c54ecf4cb4ed6003da8e8982283c73c/docs/mage_flow.md
+- https://huggingface.co/black-forest-labs/flux-3-image-klein
+- https://huggingface.co/unsloth/flux-3-image-klein-GGUF
+- https://github.com/leejet/stable-diffusion.cpp/blob/f036d778c08c8dc7173adda072848cd89f22e47f/docs/models/flux3.md
 
 Automated tests use simulated memory profiles and small fixtures, not real
-weights. On real hardware only FLUX.2 klein 4B Q4_0 and Mage-Flow-Edit-Turbo
-Q6_K (CPU on Mac) at 512 px have run so far (16 GB M1 Pro); the Qwen bundles
-and larger sizes are estimates. See
+weights. On real hardware FLUX.2 klein 4B Q4_0, Mage-Flow-Edit-Turbo Q6_K (CPU on Mac)
+and Qwen Image Edit 2511 Q2_K with and without Lightning have run at 512 px on a 16 GB
+M1 Pro, and Q4_K_M with and without Lightning on a 16 GB graphics card; the other Qwen
+bundles and larger sizes are estimates. See
 [Known limitations](../KNOWN_LIMITATIONS.md#image-editing).

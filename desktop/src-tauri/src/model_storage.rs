@@ -337,7 +337,7 @@ fn collect_entries(
 
     {
         let catalog = lock(&state.catalog)?;
-        for model in &catalog.models {
+        for model in catalog.models.iter().chain(&catalog.step_downloads) {
             let filename = safe_model_filename(&model.filename)?;
             let rel = PathBuf::from(filename);
             if !seen.insert(rel.clone()) {
@@ -357,12 +357,27 @@ fn collect_entries(
             }
         }
 
-        for bundle in catalog
-            .video_models
-            .iter()
-            .chain(&catalog.interpolation_models)
-            .chain(&catalog.audio_models)
-        {
+        for retired in crate::catalog::RETIRED_CATALOG_MODELS {
+            let filename = safe_model_filename(retired.filename)?;
+            let rel = PathBuf::from(filename);
+            if !seen.insert(rel.clone()) {
+                continue;
+            }
+            let source = old_root.join(&rel);
+            if source.is_file() {
+                let size_bytes = source.metadata()?.len();
+                entries.push(MoveEntry {
+                    destination: dest_root.join(&rel),
+                    relative: rel,
+                    source,
+                    size_bytes,
+                    expected_sha256: None,
+                    bundle_family: None,
+                });
+            }
+        }
+
+        for bundle in crate::catalog::bundles(&catalog) {
             let family = safe_model_filename(&bundle.family)?;
             for file in &bundle.files {
                 let filename = safe_model_filename(&file.filename)?;
@@ -386,7 +401,8 @@ fn collect_entries(
         }
     }
 
-    for bundle in crate::editing::catalog_in(old_root)? {
+    // Editing bundles and their add-ons live in the family's folder.
+    for bundle in crate::editing::entries_in(old_root)? {
         let family = safe_model_filename(&bundle.family)?;
         for file in &bundle.files {
             let filename = safe_model_filename(&file.filename)?;
@@ -1092,6 +1108,7 @@ mod tests {
             }];
             catalog.video_models.clear();
             catalog.audio_models.clear();
+            catalog.photo_models.clear();
         }
 
         fs::write(state.paths.model_root.join("test_img.pth"), &img_bytes).unwrap();
@@ -1107,6 +1124,30 @@ mod tests {
         state.refresh_catalog().unwrap();
 
         (state, img_bytes, bundle_a, bundle_b)
+    }
+
+    #[test]
+    fn a_model_folder_move_takes_the_lightning_add_on_along() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::from_paths(AppPaths::under(dir.path())).unwrap();
+        let addon = crate::editing::addons_in(&state.paths.model_root).unwrap()[0].clone();
+        let family = state.paths.model_root.join(&addon.family);
+        fs::create_dir_all(&family).unwrap();
+        fs::write(family.join(&addon.files[0].filename), b"lora").unwrap();
+        let dest = dir.path().join("dest");
+        let entries = collect_entries(&state, &state.paths.model_root, &dest).unwrap();
+        let entry = entries
+            .iter()
+            .find(|entry| entry.relative.ends_with(&addon.files[0].filename))
+            .expect("the add-on's file moves with the edit bundles");
+        assert_eq!(
+            entry.destination,
+            dest.join(&addon.family).join(&addon.files[0].filename)
+        );
+        assert_eq!(
+            entry.expected_sha256.as_deref(),
+            Some(addon.files[0].sha256.as_str())
+        );
     }
 
     #[cfg(unix)]
@@ -1605,6 +1646,8 @@ mod tests {
                     progress: 50.0,
                     downloaded_bytes: 10,
                     total_bytes: 20,
+                    received_bytes: 0,
+                    verifying: false,
                     planned_files: Vec::new(),
                     cancellation: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     cancel_notify: Arc::new(tokio::sync::Notify::new()),
@@ -1673,6 +1716,109 @@ mod tests {
             assert!(!state.model_root_missing());
             assert!(paths.model_root.join(&model.filename).is_file());
             assert!(state.catalog.lock().unwrap().models[0].installed);
+        });
+    }
+
+    #[test]
+    fn move_relocates_step_download_detectors_and_marks_them_installed() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (state, _, _, _) = test_state_with_catalog(dir.path());
+            let det_bytes = b"detector-onnx-payload".to_vec();
+            {
+                let mut catalog = state.catalog.lock().unwrap();
+                let base_dl = bundled_catalog().unwrap().step_downloads[0].clone();
+                catalog.step_downloads = vec![CatalogModel {
+                    model_id: "test_step_detector".into(),
+                    name: "Test Detector".into(),
+                    filename: "test_detector.onnx".into(),
+                    size_bytes: det_bytes.len() as u64,
+                    sha256: sha256_hex(&det_bytes),
+                    installed: true,
+                    installed_path: Some(
+                        state
+                            .paths
+                            .model_root
+                            .join("test_detector.onnx")
+                            .to_string_lossy()
+                            .into_owned(),
+                    ),
+                    ..base_dl
+                }];
+            }
+            fs::write(
+                state.paths.model_root.join("test_detector.onnx"),
+                &det_bytes,
+            )
+            .unwrap();
+
+            let dest = dir.path().join("moved-models");
+            fs::create_dir_all(&dest).unwrap();
+            state.grants.grant_model_folder(&dest);
+
+            change_model_directory_with_env::<tauri::Wry>(
+                &state,
+                None,
+                Some(&dest.to_string_lossy()),
+                MoveEnv::default(),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                fs::read(dest.join("test_detector.onnx")).unwrap(),
+                det_bytes
+            );
+            assert!(!state.paths.model_root.join("test_detector.onnx").exists());
+            assert!(state.catalog.lock().unwrap().step_downloads[0].installed);
+        });
+    }
+
+    #[test]
+    fn retired_v064_face_checkpoints_move_with_the_model_folder() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            for force_copy in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let (state, _, _, _) = test_state_with_catalog(dir.path());
+                let face_s = state.paths.model_root.join("base_95k_interp_a0p1.pth");
+                let face_l = state.paths.model_root.join("hat_l_x4_face_task4.pth");
+                fs::write(&face_s, b"face_s").unwrap();
+                fs::write(&face_l, b"face_l").unwrap();
+
+                let dest = dir.path().join("new-models");
+                fs::create_dir_all(&dest).unwrap();
+                state.grants.grant_model_folder(&dest);
+
+                change_model_directory_with_env::<tauri::Wry>(
+                    &state,
+                    None,
+                    Some(&dest.to_string_lossy()),
+                    MoveEnv {
+                        force_copy,
+                        ..MoveEnv::default()
+                    },
+                )
+                .await
+                .unwrap();
+
+                assert_eq!(
+                    fs::read(dest.join("base_95k_interp_a0p1.pth")).unwrap(),
+                    b"face_s"
+                );
+                assert_eq!(
+                    fs::read(dest.join("hat_l_x4_face_task4.pth")).unwrap(),
+                    b"face_l"
+                );
+                assert!(
+                    !face_s.exists() && !face_l.exists(),
+                    "force_copy={force_copy}"
+                );
+            }
         });
     }
 }

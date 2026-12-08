@@ -1,5 +1,6 @@
 <script lang="ts">
   import * as api from './lib/api';
+  import { SingleDownloadLine } from './lib/downloadProgress';
   import {
     dismissVersion,
     dismissedVersion,
@@ -12,12 +13,22 @@
   /** Installing replaces the running engine, so it waits for the queue. */
   export let processing = false;
   export let visible = false;
+  /** A portable copy's data folder name, from the snapshot; the line names it. */
+  export let portableFolder = '';
   let dismissed = dismissedVersion();
   let requested = false;
+  const downloadLine = new SingleDownloadLine();
 
   $: status = $updateState;
   $: error = $updateError;
   $: percent = status.size ? Math.min(100, Math.round((status.downloaded / status.size) * 100)) : 0;
+  $: downloadDetailText = downloadLine.update(
+    status.stage === 'downloading',
+    status.version,
+    status.downloaded,
+    status.size,
+    performance.now() / 1000,
+  );
   $: visible =
     status.configured &&
     !$updateDialogOpen &&
@@ -65,6 +76,11 @@
       {#if status.stage === 'available' && status.managed_by_package_manager}
         <b>LocalSR {status.version} is available</b>
         <span>Download the new .deb and install it with apt.</span>
+      {:else if status.stage === 'available' && status.portable}
+        <b>LocalSR {status.version} is available</b>
+        <span
+          >A portable copy is updated by hand: download the new zip and move {portableFolder} into it.</span
+        >
       {:else if status.stage === 'available'}
         <b>LocalSR {status.version} is available</b>
         <span
@@ -73,6 +89,7 @@
         >
       {:else if status.stage === 'downloading'}
         <b>Downloading LocalSR {status.version}…</b>
+        {#if downloadDetailText}<span>{downloadDetailText}</span>{/if}
         <span class="progress" style={`--done: ${percent}%`}><i></i></span>
       {:else if status.stage === 'installing'}
         <b>Installing LocalSR {status.version}…</b>
@@ -91,8 +108,9 @@
     </div>
     <div class="buttons">
       {#if status.stage === 'available'}
-        {#if status.managed_by_package_manager}
-          <!-- apt owns the installed files: the new .deb comes from the download page. -->
+        {#if status.managed_by_package_manager || status.portable}
+          <!-- apt owns the installed files, and a portable copy cannot replace the files it runs
+          from: the new .deb or zip comes from the download page. -->
           <button
             class="notice-button primary"
             type="button"
@@ -102,12 +120,12 @@
         {:else}
           <button class="notice-button primary" type="button" on:click={start}>Update</button>
         {/if}
-        <button class="notice-button" type="button" on:click={skip}>Skip This Version</button>
+        <button class="notice-button" type="button" on:click={skip}>Skip this version</button>
         <button
           class="notice-button"
           type="button"
           on:click={() => api.openUpdateDiscover().catch((error) => updateError.set(String(error)))}
-          >What's New</button
+          >What's new</button
         >
         <button
           class="notice-button"

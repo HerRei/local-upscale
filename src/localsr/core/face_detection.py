@@ -1,13 +1,11 @@
-"""Bounded CPU face detection for the face-aware restoration pipeline.
+"""Bounded CPU face detection for Faces and the legacy face-aware path.
 
-The release worker uses OpenCV's YuNet detector.  Its tiny, independently
-MIT-licensed checkpoint is downloaded from OpenCV Zoo on first face-aware use
-through LocalSR's normal size/SHA-256 verification path.  This avoids bundling
-the detector weight and avoids MediaPipe's unrelated JAX, plotting, audio, and
-GUI dependency tree.
-
-The detector stays on CPU, so it does not contend with the inference device.
-For video, the caller caches masks across neighboring frames.
+The detector and the five-point landmarks are the Apache-2.0 networks of Google's Face Landmarker
+bundle (``core/faces/landmarks.py``), read by the OpenCV the engine already ships. The bundle is
+downloaded on first use through LocalSR's normal size/SHA-256 verification path; no MediaPipe
+wheel (and none of its plotting, audio and GUI dependencies) is installed. The detector stays on
+the CPU, so it does not contend with the inference device. For video, the caller caches masks
+across neighboring frames.
 """
 
 from __future__ import annotations
@@ -19,12 +17,11 @@ from pathlib import Path
 
 import numpy as np
 
-from .model_catalog import FACE_DETECTOR_MODEL, ModelStore, download_model
+from .model_catalog import FACE_DETECTOR_MODEL, ModelDownloadCancelled, ModelStore, download_model
 
 _download_lock = threading.Lock()
 # The detector is a small file; a job does not wait the download's usual half hour for it.
 DOWNLOAD_SECONDS = 120.0
-_detectors = threading.local()
 
 
 class FaceDetectionUnavailable(RuntimeError):
@@ -78,7 +75,7 @@ def _detector_model_path(
         return path
     if not allow_download:
         raise FaceDetectionUnavailable(
-            "The verified YuNet face detector is not installed. Run the face-aware job once "
+            "The verified face detector is not installed. Run the face-aware job once "
             "while online to install it."
         )
     with _download_lock:
@@ -90,36 +87,30 @@ def _detector_model_path(
                     cancel_event=cancel_event,
                     max_seconds=DOWNLOAD_SECONDS,
                 )
+            except (ModelDownloadCancelled, InterruptedError) as error:
+                raise InterruptedError("Job cancelled during face detector download.") from error
             except Exception as error:  # noqa: BLE001 - preserve actionable download cause
                 raise FaceDetectionUnavailable(
-                    f"Could not install the verified YuNet face detector: {error}"
+                    f"Could not install the verified face detector: {error}"
                 ) from error
     if not model_store.is_installed(FACE_DETECTOR_MODEL):
-        raise FaceDetectionUnavailable(
-            "The YuNet face detector was downloaded but failed verification."
-        )
+        raise FaceDetectionUnavailable("The face detector was downloaded but failed verification.")
     return path
 
 
-def _detector_for(cv2, path: Path, width: int, height: int, min_confidence: float):
+_landmarkers = threading.local()
+
+
+def landmarker_for(path: Path):
+    """The detector of one bundle file, kept per thread (OpenCV networks are not shared)."""
+    from .faces.landmarks import FaceLandmarker
+
     stat = path.stat()
     key = (str(path.resolve()), stat.st_size, stat.st_mtime_ns)
-    cached_key = getattr(_detectors, "key", None)
-    detector = getattr(_detectors, "instance", None)
-    if detector is None or cached_key != key:
-        detector = cv2.FaceDetectorYN.create(
-            str(path),
-            "",
-            (width, height),
-            score_threshold=float(min_confidence),
-            nms_threshold=0.3,
-            top_k=5000,
-        )
-        _detectors.key = key
-        _detectors.instance = detector
-    detector.setInputSize((width, height))
-    detector.setScoreThreshold(float(min_confidence))
-    return detector
+    if getattr(_landmarkers, "key", None) != key or getattr(_landmarkers, "instance", None) is None:
+        _landmarkers.instance = FaceLandmarker(path)
+        _landmarkers.key = key
+    return _landmarkers.instance
 
 
 def detect_faces(
@@ -130,16 +121,16 @@ def detect_faces(
     cancel_event: threading.Event | None = None,
     allow_download: bool = True,
 ) -> FaceMask:
-    """Run the verified YuNet detector on one RGB frame.
+    """Find the faces of one 8-bit RGB frame as boxes.
 
-    A missing optional OpenCV runtime means the capability is unavailable and
-    returns an empty mask, matching feature negotiation.  Once the runtime is
-    present, model download or initialization failures are surfaced instead of
-    silently claiming that an image contains no faces.
+    A missing optional OpenCV runtime means the capability is unavailable and returns an empty
+    mask, matching feature negotiation. Once the runtime is present, model download or
+    initialization failures are surfaced instead of silently claiming that an image contains no
+    faces.
     """
     h, w = rgb.shape[:2]
     try:
-        cv2 = _import_cv2()
+        _import_cv2()
     except ImportError:
         return _empty_mask(h, w)
     if rgb.ndim != 3 or rgb.shape[2] < 3 or h <= 0 or w <= 0:
@@ -152,27 +143,28 @@ def detect_faces(
         cancel_event=cancel_event,
         allow_download=allow_download,
     )
-    detector = _detector_for(cv2, path, w, h, min_confidence)
-    bgr = np.ascontiguousarray(rgb[:, :, :3][:, :, ::-1], dtype=np.uint8)
+    from .faces.landmarks import FaceLandmarksUnavailable
+
+    try:
+        found = landmarker_for(path).candidates(
+            np.ascontiguousarray(rgb[:, :, :3], dtype=np.uint8),
+            min_face=max(24.0, 0.04 * max(h, w)),
+            threshold=max(0.05, float(min_confidence)),
+        )
+    except (FaceLandmarksUnavailable, OSError) as error:
+        raise FaceDetectionUnavailable(f"Face detection failed: {error}") from error
+
     boxes: list[FaceBox] = []
     mask = np.zeros((h, w), dtype=bool)
-    try:
-        _detected, faces = detector.detect(bgr)
-    except Exception as error:  # noqa: BLE001 - normalize native OpenCV diagnostics
-        raise FaceDetectionUnavailable(f"YuNet face detection failed: {error}") from error
-
-    if faces is not None:
-        for face in faces:
-            x = max(0, int(round(float(face[0]))))
-            y = max(0, int(round(float(face[1]))))
-            bw = min(w - x, int(round(float(face[2]))))
-            bh = min(h - y, int(round(float(face[3]))))
-            confidence = float(face[-1])
-            if bw <= 0 or bh <= 0 or confidence < min_confidence:
-                continue
-            boxes.append(FaceBox(x=x, y=y, w=bw, h=bh, confidence=confidence))
-            mask[y : y + bh, x : x + bw] = True
-
+    for (fx, fy, fw, fh), _keypoints, score in found:
+        x = max(0, int(round(fx)))
+        y = max(0, int(round(fy)))
+        bw = min(w - x, int(round(fw)))
+        bh = min(h - y, int(round(fh)))
+        if bw <= 0 or bh <= 0 or score < min_confidence:
+            continue
+        boxes.append(FaceBox(x=x, y=y, w=bw, h=bh, confidence=float(score)))
+        mask[y : y + bh, x : x + bw] = True
     return FaceMask(mask=mask, boxes=tuple(boxes))
 
 

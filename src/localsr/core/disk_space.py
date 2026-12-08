@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from localsr.core.batch_scheduler import max_open_photos
+from localsr.core.target_size import require_format_edges
 
 # The system volume keeps this much free, other volumes less. It is what swap can grow by while the engine works: a 12 MP photo at 4x peaks near
 # 5.8 GB of memory, the desktop app about 1 GB more, and macOS pages memory out to this volume.
@@ -29,7 +30,7 @@ SYSTEM_RESERVE = 8_000_000_000
 OTHER_RESERVE = 1_000_000_000
 # Headers, an ICC profile and EXIF around the pixels.
 _SLACK = 1 << 20
-# The output memmap holds uint8 samples.
+# The output memmap holds uint8 or uint16 samples.
 _MEMMAP_CHANNELS = 3
 
 disk_usage = shutil.disk_usage
@@ -135,7 +136,22 @@ def require_room(
             raise _refusal(folder, need, volume)
 
 
-def encoded_bound(fmt: str, width: int, height: int, alpha: bool = False) -> int:
+def low_step_room(
+    folder: str | os.PathLike,
+    *,
+    lookup: Callable[[str | os.PathLike], Volume] | None = None,
+) -> bool:
+    """Whether ``folder``'s volume has less than ``OTHER_RESERVE`` (1 GB) above its reserve."""
+    try:
+        volume = (lookup or volume_of)(folder)
+    except OSError:
+        return False
+    return volume.free - reserve_for(volume) < OTHER_RESERVE
+
+
+def encoded_bound(
+    fmt: str, width: int, height: int, alpha: bool = False, bit_depth: int = 8
+) -> int:
     """At most this many bytes for a ``width`` x ``height`` picture in ``fmt``.
 
     PNG and TIFF (deflate) never exceed the raw samples by more than their framing;
@@ -143,6 +159,7 @@ def encoded_bound(fmt: str, width: int, height: int, alpha: bool = False) -> int
     not predictions.
     """
     pixels = width * height
+    bytes_per_sample = 2 if bit_depth == 16 else 1
     name = fmt.lower()
     if name in ("jpg", "jpeg"):
         return 2 * pixels + _SLACK
@@ -150,7 +167,7 @@ def encoded_bound(fmt: str, width: int, height: int, alpha: bool = False) -> int
         return pixels + _SLACK
     if name == "webp":
         return (3 if alpha else 2) * pixels + _SLACK
-    raw = (4 if alpha else 3) * pixels
+    raw = (4 if alpha else 3) * bytes_per_sample * pixels
     return raw + raw // 256 + height + _SLACK
 
 
@@ -174,12 +191,18 @@ def image_need(
     output_scale: int | None,
     fmt: str,
     alpha: bool = False,
+    bit_depth: int = 8,
+    target_pixels: tuple[int, int] | None = None,
 ) -> ImageNeed:
-    """Peak bytes one photo of ``width`` x ``height`` needs: its memmap and its encoded file."""
+    """Peak bytes one photo of ``width`` x ``height`` needs: its memmap and its encoded file.
+
+    ``target_pixels`` is the exact size a target size asks for, which replaces the output scale."""
     final = int(output_scale or scale)
+    bytes_per_sample = 2 if bit_depth == 16 else 1
+    out_width, out_height = target_pixels or (round(width * final), round(height * final))
     return ImageNeed(
-        scratch=_MEMMAP_CHANNELS * width * scale * height * scale,
-        encoded=encoded_bound(fmt, round(width * final), round(height * final), alpha),
+        scratch=_MEMMAP_CHANNELS * bytes_per_sample * width * scale * height * scale,
+        encoded=encoded_bound(fmt, out_width, out_height, alpha, bit_depth),
     )
 
 
@@ -203,11 +226,90 @@ def image_claims(data: Mapping[str, Any], need: ImageNeed, encoders: int = 0) ->
     ]
 
 
+# What one save holds in memory, in bytes per pixel, measured on a 27 MP picture saved at
+# 61 MP (peak resident memory beyond the memmap, rounded up by 3 to 9 %): 8-bit PNG, JPEG and
+# TIFF 8.2 per output pixel (WebP 13.8, alpha 8.5), 16-bit PNG 44.7 (TIFF 37.3, alpha 51.6),
+# and the same save at the model's own size 4.5 (8-bit) and 14.3 (16-bit PNG).
+_SAVE_NATIVE = {8: 5, 16: 15}  # the picture at the model's size
+_SAVE_RESIZED = {8: 7, 16: 40}  # the copies of a resize and the encoder, per output pixel
+_SAVE_WEBP = 6
+_SAVE_ALPHA = {8: 1, 16: 8}
+# A save may hold this share of the computer's memory; beyond it the computer swaps for
+# minutes or runs out after the whole model run.
+_SAVE_MEMORY_SHARE = 0.7
+
+
+def save_memory_bytes(
+    native_pixels: int, out_pixels: int, fmt: str, alpha: bool = False, bit_depth: int = 8
+) -> int:
+    """The memory one photo's save holds at its peak (an estimate that errs high).
+
+    ``native_pixels`` is the picture the model made, ``out_pixels`` the file's."""
+    depth = 16 if bit_depth == 16 else 8
+    total = _SAVE_NATIVE[depth] * native_pixels
+    if out_pixels != native_pixels:
+        total += _SAVE_RESIZED[depth] * out_pixels
+    if depth == 8 and fmt.lower() == "webp":
+        total += _SAVE_WEBP * out_pixels
+    if alpha:
+        total += _SAVE_ALPHA[depth] * out_pixels
+    return total
+
+
+def require_save_memory(
+    fmt: str,
+    native_pixels: int,
+    out_width: int,
+    out_height: int,
+    alpha: bool = False,
+    bit_depth: int = 8,
+    total_memory: int | None = None,
+) -> None:
+    """Refuse, before any inference, a save this computer's memory cannot hold."""
+    if total_memory is None:
+        import psutil
+
+        total_memory = int(psutil.virtual_memory().total)
+    need = save_memory_bytes(native_pixels, out_width * out_height, fmt, alpha, bit_depth)
+    if need > _SAVE_MEMORY_SHARE * total_memory:
+        gib = 1024**3
+        advice = " or save it as 8-bit" if bit_depth == 16 else ""
+        raise ValueError(
+            f"Saving a {out_width} \N{MULTIPLICATION SIGN} {out_height} px picture "
+            f"({bit_depth}-bit {fmt.upper()}) needs about {need / gib:.0f} GB of memory, and "
+            f"this computer has {total_memory / gib:.0f} GB. Choose a smaller size{advice}."
+        )
+
+
 def require_image_room(
     data: Mapping[str, Any], width: int, height: int, scale: int, alpha: bool = False
 ) -> None:
+    final = int(data.get("output_scale") or scale)
+    target = tuple(data["target_pixels"]) if data.get("target_pixels") else None
+    out_width, out_height = target or (round(width * final), round(height * final))
+    if str(data["output_format"]).lower() == "dng":
+        from localsr.core.dng_writer import MAX_PIXELS, TOO_LARGE_MESSAGE
+
+        if out_width * out_height > MAX_PIXELS:
+            raise ValueError(TOO_LARGE_MESSAGE)
+    require_format_edges(data["output_format"], out_width, out_height)
+    require_save_memory(
+        str(data["output_format"]),
+        width * scale * height * scale,
+        out_width,
+        out_height,
+        alpha,
+        int(data.get("output_bit_depth") or 8),
+    )
     need = image_need(
-        width, height, scale, data.get("output_scale"), str(data["output_format"]), alpha
+        width,
+        height,
+        scale,
+        data.get("output_scale"),
+        str(data["output_format"]),
+        alpha,
+        bit_depth=int(data.get("output_bit_depth") or 8),
+        target_pixels=tuple(data["target_pixels"]) if data.get("target_pixels") else None,
     )
     require_room(image_claims(data, need))
 
@@ -227,7 +329,18 @@ def video_bytes(width: int, height: int, frames: int, master: bool = False) -> i
 def require_video_room(
     data: Mapping[str, Any], width: int, height: int, frames: int, master: bool = False
 ) -> None:
-    folder = data.get("temporary_directory") or Path(data["output_video_path"]).parent
+    destination = Path(data["output_video_path"]).parent
+    scratch = (
+        data.get("temporary_directory")
+        or data.get("output_temporary_directory")
+        or data.get("scratch_directory")
+    )
+    folder = scratch or destination
+    if data.get("container") == "sequence":
+        # Each picture may approach the uncompressed size. Allow row overhead,
+        # per-image headers and the sidecar; scratch sits beside the result.
+        require_room([(folder, (6 * width * height + 2 * height + 4096) * max(frames, 1))])
+        return
     require_room([(folder, video_bytes(width, height, frames, master))])
 
 
@@ -237,6 +350,28 @@ def edit_bytes(max_dimension: int) -> int:
 
 
 _FULL = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
+_SUBPROCESS_FULL_PHRASES = (
+    "no space left on device",
+    "disk quota exceeded",
+    "disc quota exceeded",
+    "volume is out of space",
+    "not enough space on the disk",
+)
+_READ_ONLY_FS = {code for code in (getattr(errno, "EROFS", None),) if code is not None}
+_PERMISSION_DENIED = {errno.EACCES, errno.EPERM}
+_MISSING_PATH = {errno.ENOENT, errno.ENOTDIR}
+_LOST_DRIVE = {code for code in (errno.EIO, getattr(errno, "ENXIO", None)) if code is not None}
+
+
+def _full_sentence(where: str | os.PathLike | None) -> DiskFullError:
+    if where is None:
+        return DiskFullError("No space was left on the disk to finish writing.")
+    shown = _shown(where)
+    try:
+        free = f" ({format_size(volume_of(shown).free)} free)"
+    except OSError:
+        free = ""
+    return DiskFullError(f'No space was left on the disk to write in "{shown}"{free}.')
 
 
 def disk_full_from(error: BaseException, folder: str | os.PathLike | None) -> DiskFullError | None:
@@ -248,14 +383,65 @@ def disk_full_from(error: BaseException, folder: str | os.PathLike | None) -> Di
             return current
         if isinstance(current, OSError) and current.errno in _FULL:
             where = folder or (Path(current.filename).parent if current.filename else None)
-            if where is None:
-                return DiskFullError("No space was left on the disk to finish writing.")
-            where = _shown(where)
-            try:
-                free = f" ({format_size(volume_of(where).free)} free)"
-            except OSError:
-                free = ""
-            return DiskFullError(f'No space was left on the disk to write in "{where}"{free}.')
+            return _full_sentence(where)
+        if not isinstance(current, OSError):
+            lowered = str(current).lower()
+            if any(phrase in lowered for phrase in _SUBPROCESS_FULL_PHRASES):
+                return _full_sentence(folder)
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return None
+
+
+def _path_is_within(path: Path, root: Path) -> bool:
+    return path == root or root in path.parents
+
+
+def _filesystem_failure_message(
+    error: BaseException, output_path: str | os.PathLike | None
+) -> str | None:
+    """Plain sentence for an output-folder or missing-input OS error; None for any other."""
+    output = Path(output_path) if output_path else None
+    out_folder = _shown(output.parent) if output is not None else None
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        if isinstance(current, OSError) and current.errno is not None:
+            raw_target = getattr(current, "filename2", None) or current.filename
+            target = Path(raw_target) if raw_target else None
+            in_output = (
+                out_folder is not None
+                and target is not None
+                and (
+                    _path_is_within(target, out_folder) or (output is not None and target == output)
+                )
+            )
+            if in_output:
+                if current.errno in _READ_ONLY_FS:
+                    return (
+                        f'LocalSR cannot write in "{out_folder}" because that disk is read-only. '
+                        "Choose another output folder."
+                    )
+                if current.errno in _PERMISSION_DENIED:
+                    return (
+                        f'LocalSR cannot write in "{out_folder}": permission was denied. '
+                        "Choose another output folder or make this one writable."
+                    )
+                if current.errno in _MISSING_PATH:
+                    return (
+                        f'The output folder "{out_folder}" could not be found '
+                        "(it may have been moved, renamed or ejected)."
+                    )
+                if current.errno in _LOST_DRIVE:
+                    return (
+                        f'LocalSR lost access to "{out_folder}" while saving '
+                        "(the drive may have been disconnected)."
+                    )
+            elif target is not None and current.errno == errno.ENOENT:
+                return (
+                    f'The file "{target.name or target}" could not be found '
+                    "(it may have been moved, renamed or ejected)."
+                )
         seen.add(id(current))
         current = current.__cause__ or current.__context__
     return None
@@ -266,9 +452,10 @@ def failure_fields(
     output_path: str | os.PathLike | None,
     *,
     video_request: Mapping[str, Any] | None = None,
+    edit_request: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The ``job_failed`` fields for ``error``: the full-disk sentence and flag, a plain
-    sentence for full graphics memory, or the error's text.
+    sentence for full graphics memory or an unavailable folder, or the error's text.
 
     ``video_request`` (a video job's request) words the memory advice for video.
     """
@@ -283,5 +470,9 @@ def failure_fields(
         interpolating_after_upscale=video_request is not None
         and str(video_request.get("interpolation") or "off") != "off"
         and str(video_request.get("interpolation_order") or "after_upscale") == "after_upscale",
+        edit=edit_request is not None,
     )
-    return {"error_message": memory or str(error)}
+    if memory:
+        return {"error_message": memory}
+    fs_message = _filesystem_failure_message(error, output_path)
+    return {"error_message": fs_message or str(error)}

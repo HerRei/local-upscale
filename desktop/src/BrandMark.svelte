@@ -1,5 +1,5 @@
 <script lang="ts">
-  /** LocalSR's mark: crop marks around one terracotta pixel. */
+  /** LocalSR's monochrome mark: crop marks around one focal pixel. */
   export let size = 20;
 </script>
 
@@ -22,11 +22,11 @@
   }
   .marks {
     fill: none;
-    stroke: #ece9df;
+    stroke: currentColor;
     stroke-width: 2.6;
     stroke-linecap: butt;
   }
   .pixel {
-    fill: #e0603f;
+    fill: currentColor;
   }
 </style>

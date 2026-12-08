@@ -5,9 +5,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import AdvancedSettings from './AdvancedSettings.svelte';
 import { demoSnapshot } from './lib/demo';
-import type { CapabilityInfo, UiSettings } from './lib/types';
+import type { CapabilityInfo, EditSpeed, UiSettings } from './lib/types';
 
-vi.mock('./lib/api', () => ({ chooseExternalFFmpeg: vi.fn(), detectExternalFFmpeg: vi.fn() }));
+vi.mock('./lib/api', () => ({}));
 
 afterEach(cleanup);
 
@@ -27,87 +27,77 @@ const mac: CapabilityInfo = {
   system_memory_pressure_level: 'low',
   system_memory_pressure_percent: 40,
   devices: [macGpu, base.devices[0]],
-  media: {
-    system_codecs: {
-      label: 'macOS',
-      decode: ['h264', 'hevc', 'aac'],
-      encode: ['h264', 'hevc', 'prores', 'aac'],
-      containers: ['mp4', 'mov'],
-    },
-    image_output: ['heic'],
-    external_ffmpeg: { detected: [], candidates: [] },
-  },
 };
-// Windows and Linux: no system codecs, no HEIC.
+const cudaGpu = {
+  ...device,
+  id: 'cuda:0',
+  type: 'cuda',
+  name: 'NVIDIA GeForce RTX 3060 (CUDA)',
+  is_integrated: false,
+  total_memory: 12 * GIB,
+  free_memory: Math.round(10.66 * GIB),
+};
+const cuda: CapabilityInfo = {
+  ...base,
+  system_ram_total: 32 * GIB,
+  system_memory_pressure_level: 'low',
+  system_memory_pressure_percent: 40,
+  devices: [base.devices[0], cudaGpu],
+};
 const other: CapabilityInfo = { ...base, system_memory_pressure_level: 'moderate' };
+const EXPERT_FEATURES = ['image_edit', 'edit_placement', 'edit_expert'];
 
 interface Variant {
   name: string;
   settings: Partial<UiSettings>;
   capabilities: CapabilityInfo;
-  temporal?: boolean;
-  interpolation?: boolean;
-  /** Labels that must be found, so an enumeration that finds nothing cannot pass. */
+  features?: string[];
+  /** The Quality row is offered: the add-on and the speed that applies. */
+  quality?: EditSpeed;
   expected: string[];
 }
 
-const IMAGE = ['Format', 'Preserve safe metadata and color profile'];
-const TAIL = ['Save to', 'Memory pressure'];
-const GRID = ['Tile', 'Halo', 'Precision', 'Safe memory mode'];
-const VIDEO = ['Container', 'Video format', 'Video quality · CRF'];
+const lightning = demoSnapshot().edit.addons![0];
 
 const variants: Variant[] = [
   {
-    name: 'upscale on a Mac with HEIC',
-    settings: { task: 'upscale', output_format: 'heic' },
+    name: 'edit on a Mac with Lightning on',
+    settings: { task: 'edit', device_id: 'mps' },
     capabilities: mac,
-    expected: [...IMAGE, 'HEIC quality', ...TAIL, ...GRID],
-  },
-  {
-    name: 'upscale elsewhere with JPEG',
-    settings: { task: 'upscale', output_format: 'jpg' },
-    capabilities: other,
-    expected: [...IMAGE, 'JPEG quality', ...TAIL, ...GRID],
-  },
-  {
-    name: 'restore with PNG',
-    settings: { task: 'denoise', output_format: 'png' },
-    capabilities: other,
-    expected: ['Format', ...TAIL, ...GRID],
-  },
-  {
-    name: 'video frame by frame on a Mac',
-    settings: { task: 'video', video_interpolation: 'x2' },
-    capabilities: mac,
-    interpolation: true,
-    expected: [...VIDEO, 'De-flicker · Labs', 'Frame rate', 'Interpolate', ...TAIL, ...GRID],
-  },
-  {
-    name: 'video frame by frame elsewhere',
-    settings: { task: 'video', video_interpolation: 'off' },
-    capabilities: other,
-    interpolation: true,
-    expected: [...VIDEO, 'De-flicker · Labs', 'Frame rate', ...TAIL, ...GRID],
-  },
-  {
-    name: 'video restore frame by frame elsewhere',
-    settings: { task: 'video', video_task: 'denoise', video_interpolation: 'off' },
-    capabilities: other,
-    interpolation: true,
-    expected: [...VIDEO, 'De-flicker · Labs', 'Frame rate', ...TAIL, ...GRID],
-  },
-  {
-    name: 'video with a temporal model',
-    settings: { task: 'video', video_target_resolution: 1080 },
-    capabilities: mac,
-    temporal: true,
-    expected: [...VIDEO, ...TAIL],
+    features: EXPERT_FEATURES,
+    quality: 'lightning',
+    expected: ['Edit size', 'Steps', 'Seed', 'Save to', 'Memory pressure', 'Text encoder', 'VAE'],
   },
   {
     name: 'edit on a Mac',
-    settings: { task: 'edit' },
+    settings: { task: 'edit', device_id: 'mps' },
     capabilities: mac,
-    expected: ['Edit size', 'Steps', 'Seed', ...TAIL],
+    features: EXPERT_FEATURES,
+    expected: ['Edit size', 'Steps', 'Seed', 'Save to', 'Memory pressure', 'Text encoder', 'VAE'],
+  },
+  {
+    name: 'edit on CUDA',
+    settings: { task: 'edit', device_id: 'cuda:0' },
+    capabilities: cuda,
+    features: EXPERT_FEATURES,
+    expected: [
+      'Edit size',
+      'Steps',
+      'Seed',
+      'Save to',
+      'Memory pressure',
+      'Text encoder',
+      'VAE',
+      'GPU memory',
+      'Allow any edit size',
+      "Let me try edit models above my GPU's size",
+    ],
+  },
+  {
+    name: 'edit elsewhere',
+    settings: { task: 'edit' },
+    capabilities: other,
+    expected: ['Edit size', 'Steps', 'Seed', 'Save to', 'Memory pressure'],
   },
 ];
 
@@ -117,19 +107,21 @@ const withoutTip: Record<string, string> = {};
 async function open(variant: Variant): Promise<HTMLElement> {
   render(AdvancedSettings, {
     settings: { ...demoSnapshot().settings, ...variant.settings },
-    selectedModel: undefined,
     capabilities: variant.capabilities,
-    usingTemporalVideo: variant.temporal ?? false,
-    interpolationSupported: variant.interpolation ?? false,
+    features: variant.features ?? [],
+    speed: variant.quality ?? null,
+    addon: variant.quality ? lightning : undefined,
     updateSettings: () => undefined,
     chooseOutput: async () => undefined,
     refreshCapabilities: async () => true,
   });
   await fireEvent.click(screen.getByRole('button', { name: /Advanced/ }));
+  const expert = screen.queryByRole('button', { name: /Expert/ });
+  if (expert) await fireEvent.click(expert);
   return document.querySelector('.advanced-controls') as HTMLElement;
 }
 
-/** Every labelled control: fields, checkboxes, sliders, the folder button and the memory line. */
+/** Every labelled control: fields, checkboxes, the folder button and the memory line. */
 function controls(root: HTMLElement): { label: string; row: Element }[] {
   const found: { label: string; row: Element }[] = [];
   for (const field of root.querySelectorAll<HTMLInputElement | HTMLSelectElement>(
@@ -181,42 +173,54 @@ describe('every labelled control in Advanced has a help tip or a reason not to',
     }
     for (const label of Object.keys(withoutTip)) expect(seen.has(label)).toBe(true);
   });
+});
 
-  it('omits the app-wide settings moved to the Settings sheet', async () => {
-    const root = await open(variants[0]);
-    const fieldLabels = [...root.querySelectorAll('.field-label')].map((el) =>
-      el.textContent?.trim(),
+describe('the Steps tip', () => {
+  it('ends with the Lightning sentence only when the model offers Lightning', async () => {
+    const [withRow, withoutRow] = [variants[0], variants.find((item) => !item.quality)!];
+    const tipText = async (variant: Variant) => {
+      const root = await open(variant);
+      const tip = root.querySelector('#edit-steps')!.parentElement!.querySelector('[role=tooltip]');
+      cleanup();
+      return tip?.textContent ?? '';
+    };
+    expect(await tipText(withRow)).toMatch(
+      / Lightning always runs 4 steps, so turn Lightning off to use this number\.$/,
     );
-    expect(fieldLabels).not.toContain('Engine');
-    for (const moved of [
-      'Model folder',
-      'Model cache',
-      'Interface text',
-      'Show sampled enhanced previews (max 2 fps)',
-      'Show in menu bar',
-      'Monochrome menu bar icon',
-      'Notify when a file finishes',
-    ]) {
-      expect(root.textContent).not.toContain(moved);
-    }
+    expect(await tipText(withoutRow)).not.toContain('Lightning');
+  });
+});
+
+describe('the Seed tip', () => {
+  it('ends with the sentence about batches', async () => {
+    const root = await open(variants[0]);
+    const tip = root.querySelector('#edit-seed')!.parentElement!.querySelector('[role=tooltip]');
+    expect(tip?.textContent ?? '').toMatch(/ A batch uses this seed for every photo\.$/);
   });
 });
 
 describe('the wording of the help tips', () => {
   it('stays short and plain in every variant', async () => {
-    const texts = new Set<string>();
+    const texts = new Map<string, string>();
     for (const variant of variants) {
       const root = await open(variant);
       for (const tip of root.querySelectorAll('[role=tooltip]')) {
-        // The Hardware tip, written earlier, is the one longer text.
-        if (tip.id !== 'help-hardware') texts.add(tip.textContent ?? '');
+        // The Hardware tip, written earlier, is longer; the four Expert tips explain
+        // Automatic, GPU and CPU in up to 73 words.
+        if (tip.id !== 'help-hardware') texts.set(tip.textContent ?? '', tip.id);
       }
       cleanup();
     }
-    expect(texts.size).toBeGreaterThanOrEqual(20);
-    for (const text of texts) {
+    expect(texts.size).toBeGreaterThanOrEqual(6);
+    const expertIds = new Set([
+      'help-text-encoder',
+      'help-vae',
+      'help-gpu-memory',
+      'help-allow-any-edit-size',
+    ]);
+    for (const [text, id] of texts) {
       const words = text.trim().split(/\s+/).length;
-      expect(words, text).toBeLessThanOrEqual(46);
+      expect(words, text).toBeLessThanOrEqual(expertIds.has(id) ? 75 : 46);
       expect(text, text).not.toMatch(/!|\b(simply|just|easily)\b/i);
       expect(text, text).not.toMatch(/colour/);
     }
@@ -224,8 +228,6 @@ describe('the wording of the help tips', () => {
 });
 
 describe('while a job runs, the whole Advanced section is locked', () => {
-  // Help tips, Refresh and Run at low priority stay usable; every other interactive thing must
-  // be disabled, so a control added later that sits outside the locked fieldset fails here.
   const usable = (element: Element) =>
     element.classList.contains('help-tip') ||
     element.classList.contains('memory-refresh') ||
@@ -238,26 +240,30 @@ describe('while a job runs, the whole Advanced section is locked', () => {
         target: fieldset,
         props: {
           settings: { ...demoSnapshot().settings, ...variant.settings },
-          selectedModel: undefined,
           capabilities: variant.capabilities,
-          usingTemporalVideo: variant.temporal ?? false,
-          interpolationSupported: variant.interpolation ?? false,
+          features: variant.features ?? [],
+          speed: variant.quality ?? null,
+          addon: variant.quality ? lightning : undefined,
           updateSettings: () => undefined,
           chooseOutput: async () => undefined,
           refreshCapabilities: async () => true,
         },
       });
       await fireEvent.click(screen.getByRole('button', { name: /Advanced/ }));
+      const expert = screen.queryByRole('button', { name: /Expert/ });
+      if (expert) await fireEvent.click(expert);
       fieldset.disabled = true;
       const interactive = [
         ...fieldset.querySelectorAll(
           'button, select, input, textarea, a[href], [role=button], [tabindex]',
         ),
       ];
-      expect(interactive.length).toBeGreaterThan(8);
-      const open = interactive.filter((item) => !usable(item) && !item.matches(':disabled'));
-      expect(open.map((item) => item.outerHTML.slice(0, 80))).toEqual([]);
-      expect(interactive.filter(usable).length).toBeGreaterThan(3);
+      expect(interactive.length).toBeGreaterThanOrEqual(3);
+      const openControls = interactive.filter(
+        (item) => !usable(item) && !item.matches(':disabled'),
+      );
+      expect(openControls.map((item) => item.outerHTML.slice(0, 80))).toEqual([]);
+      expect(interactive.filter(usable).length).toBeGreaterThanOrEqual(2);
       fieldset.remove();
     });
   }

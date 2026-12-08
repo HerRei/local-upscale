@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "plugin_token": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "files": [
+    "/Users/me/Pictures/2026/IMG_0001.tif",
+    { "path": "/tmp/LocalSR-1/IMG_0002.tif", "output_dir": "/Users/me/Pictures/2026" }
+  ],
+  "preset": "best",
+  "auto_start": true,
+  "result_file": "/tmp/LocalSR-1/progress.localsr-result.json",
+  "output_dir": "/Users/me/Pictures/LocalSR Results"
+}

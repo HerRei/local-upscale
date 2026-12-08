@@ -18,13 +18,22 @@ end_to_end_fps
 engine_kind
 engine_version
 estimated_remaining_seconds
+expected_output_dir_identity  # Serialized dataclass field read from request dicts by the worker
+expected_scratch_dir_identity  # Serialized dataclass field read from request dicts by the worker
+expected_source_file_identity  # Serialized dataclass field read from request dicts by the worker
 gpu_suggestion
+holder  # ComponentLicense field of a photo bundle, read by the desktop catalog export
 image_path
 input_height
 input_width
 interpolation_bundle_dir
 interpolation_model_id
 keyframe_interval
+lightning_lora_path  # EditJobRequest field, read by run_edit_job from the request dict
+edit_text_encoder  # EditJobRequest fields, read by plan_or_suggest_alternative from the request dict
+edit_vae
+edit_allow_any_size
+edit_allow_over_minimum
 measured_frame_count
 media_kind
 median_inference_ms
@@ -37,6 +46,7 @@ mps_recommended_max_memory
 mps_tensor_allocated_memory
 npu_hint
 oom
+output_sha256  # JobCompleted field serialized by asdict() and recorded by the Rust host
 output_temporary_directory
 p05_ms
 p95_inference_ms
@@ -79,6 +89,10 @@ HandshakeRequest
 BenchmarkRequest
 MediaProbeRequest
 RegionRequest
+IMAGE_JOB_FIELDS
+VIDEO_JOB_FIELDS
+EDIT_JOB_FIELDS
+validate_edit_job
 request_id
 target_width
 target_height
@@ -95,6 +109,7 @@ _.bit_rate  # PyAV stream
 _.thread_type  # PyAV codec context
 _.execution_mode  # onnxruntime.SessionOptions
 _.enable_mem_pattern  # onnxruntime.SessionOptions
+_.enable_cpu_mem_arena  # onnxruntime.SessionOptions
 _.intra_op_num_threads  # onnxruntime.SessionOptions
 _.graph_optimization_level  # onnxruntime.SessionOptions
 _.enable_profiling  # onnxruntime.SessionOptions
@@ -114,6 +129,7 @@ collect_runtime  # packaging/tauri_worker.spec
 filter_binaries  # packaging/tauri_worker.spec
 
 # Public helpers kept by decision and exercised by tests.
+IMAGE_PIPELINE_STAGE_KINDS  # core/steps.py: tested in test_steps_registry.py
 _.size_megabytes
 _.file_size_bytes
 _.total_size_bytes
@@ -150,6 +166,16 @@ audio_denoise_model_id
 finished_tiles
 total_tiles
 
+# Step pictures (engine feature stage_results): the request field the Rust host sets and
+# stage_result's skipped flag it reads (protocol/messages.py).
+stage_picture_max_dimension
+stage_results_directory
+skipped
+
+# Target size (engine feature image_target_size): the pixel density the Rust host sends with
+# target_size on a photo job request (protocol/messages.py).
+output_ppi
+
 # Vendored mlx_flashvsr symbols kept unmodified for parity with the upstream port.
 compatibility_mode
 return_KV
@@ -165,3 +191,65 @@ padded_height
 tile_width
 tile_height
 max_tile_area
+
+# localsr-benchmark-v3 result fields (serialized with asdict())
+status_note
+recommended_device
+recommended_device_name
+recommended_device_seconds_per_input_mp
+recommended_cpu_threads
+cpu_threads
+cpu_avx2
+framerate  # PyAV codec_context.framerate: set to 0/1 so Matroska writes no DefaultDuration
+
+# Preview patch (engine feature patch_preview): the request message the Rust host sends,
+# parsed through the schema by request_validation.validate_patch_request.
+PatchRequest
+
+# Diffusers' AutoencoderKL reads these when its tiling is on (Kandinsky ImageSR's VAE fallback).
+tile_sample_min_size
+tile_latent_min_size
+_.compress_type  # zipfile reads ZipInfo.compress_type when it writes the entry
+
+# Model library times (engine feature model_speeds): the request message the Rust host sends,
+# parsed through the schema by request_validation.validate_model_speeds_request.
+ModelSpeedsRequest
+
+# Catalog weight measured against Real-ESRGAN x4 (task M0): exported with the catalog by
+# asdict and read by the model library's time estimate.
+relative_time
+
+# tile_statistics.TileStatistics swaps a model's nn.GroupNorm layers to its shared-statistics
+# subclass in place by assigning the instance's class.
+__class__
+
+# Dust and scratch search (engine feature dust_find): the request message the Rust host sends,
+# parsed through the schema by request_validation.validate_dust_find_request; and the reader of
+# the packed mask the engine writes (the host reads it in Rust, the tests read it here).
+DustFindRequest
+read_found
+# Faces (core/faces): fields the video tracker keeps for its callers and the tests, the detector
+# box's score, and the unreleased face model's catalog slot (released by moving it into the catalog).
+confidence
+age
+last_transform
+detector_calls
+faces_restored
+# Suggestions' photo check (protocol/messages.py): the request the Rust host builds, and the
+# fields of the answer the host reads from the JSON.
+DiagnoseRequest
+max_crops
+low_priority
+preprocessing
+defects
+regions
+# Text line search (engine feature text_detect): the request message the Rust host sends,
+# parsed through the schema by request_validation.validate_text_detect_request.
+TextDetectRequest
+# The defect keys of a photo and a video check answer; the diagnosis tests compare against them.
+PHOTO_DEFECT_KEYS
+VIDEO_DEFECT_KEYS
+# HardwareTier values are looked up by their string in presets.rank_models_for_preset.
+IGPU_LARGE
+# Called by the system codec tests (the one-track form of _master_audios).
+_master_audio

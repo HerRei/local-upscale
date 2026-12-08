@@ -17,12 +17,13 @@ const SYSTEM_RESERVE: u64 = 8_000_000_000;
 const OTHER_RESERVE: u64 = 1_000_000_000;
 /// Headers, an ICC profile and EXIF around the pixels.
 const SLACK: u64 = 1 << 20;
-/// The output memmap holds three uint8 samples per pixel.
+/// The output memmap holds three uint8 or uint16 samples per pixel.
 const MEMMAP_CHANNELS: u64 = 3;
 const VIDEO_BYTES_PER_PIXEL_FRAME: u64 = 20;
 
 /// What a job the stopped queue did not start says; the status line says the rest.
-pub const NOT_STARTED: &str = "Not started: the queue stopped because the disk is full.";
+pub const NOT_STARTED: &str =
+    "Not started: the queue stopped because there was not enough free disk space.";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Volume {
@@ -82,9 +83,10 @@ pub fn format_size(bytes: u64) -> String {
     }
 }
 
-pub fn encoded_bound(format: &str, width: u64, height: u64, alpha: bool) -> u64 {
+pub fn encoded_bound(format: &str, width: u64, height: u64, alpha: bool, bit_depth: u8) -> u64 {
     let calculate = || -> Option<u64> {
         let pixels = width.checked_mul(height)?;
+        let bytes_per_sample = if bit_depth == 16 { 2_u64 } else { 1_u64 };
         match format.to_ascii_lowercase().as_str() {
             "jpg" | "jpeg" => 2_u64.checked_mul(pixels)?.checked_add(SLACK),
             "heic" => pixels.checked_add(SLACK),
@@ -92,7 +94,9 @@ pub fn encoded_bound(format: &str, width: u64, height: u64, alpha: bool) -> u64 
                 .checked_mul(pixels)?
                 .checked_add(SLACK),
             _ => {
-                let raw = (if alpha { 4_u64 } else { 3 }).checked_mul(pixels)?;
+                let raw = (if alpha { 4_u64 } else { 3 })
+                    .checked_mul(bytes_per_sample)?
+                    .checked_mul(pixels)?;
                 raw.checked_add(raw / 256)?
                     .checked_add(height)?
                     .checked_add(SLACK)
@@ -123,25 +127,44 @@ pub fn image_need(
     output_scale: u64,
     format: &str,
     alpha: bool,
+    bit_depth: u8,
 ) -> ImageNeed {
     let saved = if output_scale == 0 {
         scale
     } else {
         output_scale
     };
+    image_need_sized(
+        width,
+        height,
+        scale,
+        (width.saturating_mul(saved), height.saturating_mul(saved)),
+        format,
+        alpha,
+        bit_depth,
+    )
+}
+
+/// `image_need` for a saved picture of exactly `saved` pixels (a target size).
+pub fn image_need_sized(
+    width: u64,
+    height: u64,
+    scale: u64,
+    saved: (u64, u64),
+    format: &str,
+    alpha: bool,
+    bit_depth: u8,
+) -> ImageNeed {
+    let bytes_per_sample = if bit_depth == 16 { 2_u64 } else { 1_u64 };
     ImageNeed {
         scratch: MEMMAP_CHANNELS
-            .checked_mul(width)
+            .checked_mul(bytes_per_sample)
+            .and_then(|n| n.checked_mul(width))
             .and_then(|n| n.checked_mul(scale))
             .and_then(|n| n.checked_mul(height))
             .and_then(|n| n.checked_mul(scale))
             .unwrap_or(u64::MAX),
-        encoded: encoded_bound(
-            format,
-            width.saturating_mul(saved),
-            height.saturating_mul(saved),
-            alpha,
-        ),
+        encoded: encoded_bound(format, saved.0, saved.1, alpha, bit_depth),
     }
 }
 
@@ -190,6 +213,107 @@ thread_local! {
 #[cfg(test)]
 pub fn set_test_volume(volume: Option<Volume>) {
     VOLUME.with(|cell| cell.set(volume));
+}
+
+/// The largest file FAT32 can hold: 4 GiB less one byte.
+pub const FAT32_FILE_LIMIT: u64 = u32::MAX as u64;
+pub const FAT32_REFUSAL: &str = "This drive is formatted as FAT32 and cannot hold a file over \
+    4 GB. Format it as exFAT, or choose a model folder on another drive under Settings › Storage.";
+
+#[cfg(test)]
+std::thread_local! {
+    static FAT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub fn set_test_fat(fat: bool) {
+    FAT.with(|cell| cell.set(fat));
+}
+
+/// The refusal of a file of `size` bytes in `folder` when its drive is FAT (a USB stick of a
+/// portable copy, most often): the download would fail at 4 GB. A drive whose file system
+/// cannot be read is not refused.
+pub fn fat_refusal(folder: &Path, size: u64) -> Option<&'static str> {
+    (size > FAT32_FILE_LIMIT && is_fat(existing(folder))).then_some(FAT32_REFUSAL)
+}
+
+#[cfg(test)]
+fn is_fat(_: &Path) -> bool {
+    FAT.with(|cell| cell.get())
+}
+
+#[cfg(all(not(test), target_os = "macos"))]
+fn is_fat(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: statfs fills the zeroed struct for a NUL-terminated path; the type name is a
+    // NUL-terminated array inside it.
+    unsafe {
+        let mut info: libc::statfs = std::mem::zeroed();
+        libc::statfs(name.as_ptr(), &mut info) == 0
+            && std::ffi::CStr::from_ptr(info.f_fstypename.as_ptr()).to_bytes() == b"msdos"
+    }
+}
+
+#[cfg(all(not(test), target_os = "linux"))]
+fn is_fat(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    const MSDOS_SUPER_MAGIC: i64 = 0x4d44;
+    let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: statfs fills the zeroed struct for a NUL-terminated path.
+    unsafe {
+        let mut info: libc::statfs = std::mem::zeroed();
+        libc::statfs(name.as_ptr(), &mut info) == 0 && info.f_type as i64 == MSDOS_SUPER_MAGIC
+    }
+}
+
+#[cfg(all(not(test), windows))]
+fn is_fat(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetVolumePathNameW(file: *const u16, volume: *mut u16, length: u32) -> i32;
+        fn GetVolumeInformationW(
+            root: *const u16,
+            name: *mut u16,
+            name_size: u32,
+            serial: *mut u32,
+            component: *mut u32,
+            flags: *mut u32,
+            file_system: *mut u16,
+            file_system_size: u32,
+        ) -> i32;
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut root = vec![0u16; wide.len().max(261)];
+    let mut file_system = [0u16; 32];
+    let null = std::ptr::null_mut();
+    // SAFETY: NUL-terminated input, and output buffers with their true lengths.
+    let read = unsafe {
+        GetVolumePathNameW(wide.as_ptr(), root.as_mut_ptr(), root.len() as u32) != 0
+            && GetVolumeInformationW(
+                root.as_ptr(),
+                null,
+                0,
+                null.cast(),
+                null.cast(),
+                null.cast(),
+                file_system.as_mut_ptr(),
+                file_system.len() as u32,
+            ) != 0
+    };
+    let end = file_system.iter().position(|&unit| unit == 0).unwrap_or(0);
+    // FAT and FAT32; exFAT holds large files.
+    read && String::from_utf16_lossy(&file_system[..end]).starts_with("FAT")
+}
+
+#[cfg(all(not(test), not(any(target_os = "macos", target_os = "linux", windows))))]
+fn is_fat(_: &Path) -> bool {
+    false
 }
 
 /// The nearest folder at or above `folder` that exists: an output folder may be made later.
@@ -274,14 +398,42 @@ pub fn request_need(
     match request["type"].as_str()? {
         "job_request" => {
             let folder = Path::new(data["output_path"].as_str()?).parent()?;
-            let need = image_need(
-                width,
-                height,
-                native_scale.max(1),
-                output_scale,
-                data["output_format"].as_str().unwrap_or("png"),
-                false,
-            );
+            let bit_depth = match data["output_bit_depth"].as_u64() {
+                Some(16) => 16,
+                _ => 8,
+            };
+            let format = data["output_format"].as_str().unwrap_or("png");
+            // A target size has no output scale: its pixels come from the box and the photo.
+            let target = serde_json::from_value::<crate::target_size::TargetBox>(
+                data["target_size"].clone(),
+            )
+            .ok()
+            .and_then(|target| target.plan(media.width, media.height).ok());
+            let need = match target {
+                // A resize alone runs no model, so no memmap at the model's scale.
+                Some(plan) => image_need_sized(
+                    width,
+                    height,
+                    if plan.resample_only {
+                        1
+                    } else {
+                        native_scale.max(1)
+                    },
+                    (u64::from(plan.width), u64::from(plan.height)),
+                    format,
+                    false,
+                    bit_depth,
+                ),
+                None => image_need(
+                    width,
+                    height,
+                    native_scale.max(1),
+                    output_scale,
+                    format,
+                    false,
+                    bit_depth,
+                ),
+            };
             Some((folder.to_path_buf(), need.total()))
         }
         "video_job_request" => {
@@ -345,6 +497,7 @@ mod tests {
                 number(&case["output_scale"]),
                 case["format"].as_str().unwrap(),
                 case["alpha"].as_bool().unwrap(),
+                case.get("bit_depth").and_then(Value::as_u64).unwrap_or(8) as u8,
             );
             assert_eq!(
                 (need.scratch, need.encoded),
@@ -465,6 +618,34 @@ mod tests {
         let (_, bytes) = request_need(&half, Some(&media(3024, 4032)), 4).unwrap();
         assert_eq!(bytes, 585_252_864 + 147_941_392);
         assert!(request_need(&json!({"type": "edit_job_request", "data": {}}), None, 4).is_none());
+    }
+
+    #[test]
+    fn a_target_size_needs_the_memmap_at_the_models_scale_and_the_encoded_file_at_the_target() {
+        // 3024 x 4032 at a 6000 px long edge: the model's x4 memmap, the file at 4500 x 6000.
+        let enlarged = json!({"type": "job_request", "data": {
+            "output_path": "/out/a.png", "output_format": "png",
+            "target_size": {"max_width": 6000, "max_height": 6000}}});
+        let (_, bytes) = request_need(&enlarged, Some(&media(3024, 4032)), 4).unwrap();
+        let expected = image_need_sized(3024, 4032, 4, (4500, 6000), "png", false, 8).total();
+        assert_eq!(bytes, expected);
+        // A photo that is only resized has no model memmap beyond its own pixels.
+        let reduced = json!({"type": "job_request", "data": {
+            "output_path": "/out/a.png", "output_format": "png",
+            "target_size": {"max_width": 1000, "max_height": 1000}}});
+        let (_, bytes) = request_need(&reduced, Some(&media(3024, 4032)), 4).unwrap();
+        assert_eq!(
+            bytes,
+            image_need_sized(3024, 4032, 1, (750, 1000), "png", false, 8).total()
+        );
+        assert!(bytes < expected / 10);
+        // The scale-based estimate is unchanged for a job without a target.
+        let plain = json!({"type": "job_request", "data": {
+            "output_path": "/out/a.png", "output_format": "png", "output_scale": 4}});
+        assert_eq!(
+            request_need(&plain, Some(&media(3024, 4032)), 4).unwrap().1,
+            1_173_856_576
+        );
     }
 
     #[test]

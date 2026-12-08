@@ -74,3 +74,120 @@ def test_bad_download_checksum_never_installs_native_code(monkeypatch, tmp_path)
     with pytest.raises(ValueError, match="checksum mismatch"):
         build.unpack_verified_release((asset[0], "0" * 64), destination)
     assert not list(destination.iterdir())
+
+
+def test_the_source_patch_is_the_reviewed_one():
+    patch = build.SOURCE_PATCH.read_bytes()
+    assert hashlib.sha256(patch).hexdigest() == build.SOURCE_PATCH_SHA256
+    assert b"\r\n" not in patch
+    assert build.patched_files(patch) == {
+        "examples/common/common.cpp",
+        "examples/common/common.h",
+        "examples/common/options.h",
+        "src/api/generation_image.cpp",
+        "src/api/generation_program.cpp",
+        "src/api/options.cpp",
+        "src/api/templates/image.dgl",
+        "src/api/templates/image_edit.dgl",
+        "src/api/templates/image_inpaint.dgl",
+        "src/config.cpp",
+        "src/config.h",
+        "src/dgl/bindings/arguments.cpp",
+        "src/dgl/bindings/registration.cpp",
+        "src/dgl/ops/sampling.cpp",
+        "src/dgl/ops/sampling.h",
+    }
+    # It adds the two options and changes nothing without them.
+    text = patch.decode("utf-8")
+    assert '"--cond-file"' in text and '"--one-step"' in text
+
+
+def _git(source, *args):
+    import subprocess
+
+    subprocess.run(["git", "-C", str(source), *args], check=True, capture_output=True)
+
+
+@pytest.fixture
+def source_tree(monkeypatch, tmp_path):
+    """A pinned checkout of two files and a patch that changes one of them."""
+    source = tmp_path / "sd-src"
+    (source / "src").mkdir(parents=True)
+    (source / "src/engine.cpp").write_text("int one_step = 0;\n", encoding="utf-8")
+    (source / "README.md").write_text("upstream\n", encoding="utf-8")
+    _git(source, "init", "-q")
+    _git(source, "add", ".")
+    _git(source, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "pinned")
+    patch = tmp_path / "change.patch"
+    patch.write_bytes(
+        b"A description before the diff, as LocalSR's patch has.\n\n"
+        b"diff --git a/src/engine.cpp b/src/engine.cpp\n"
+        b"--- a/src/engine.cpp\n+++ b/src/engine.cpp\n"
+        b"@@ -1 +1 @@\n-int one_step = 0;\n+int one_step = 1;\n"
+    )
+    monkeypatch.setattr(build, "SOURCE_PATCH", patch)
+    monkeypatch.setattr(
+        build, "SOURCE_PATCH_SHA256", hashlib.sha256(patch.read_bytes()).hexdigest()
+    )
+    return source
+
+
+def test_the_patch_is_applied_once_and_kept(source_tree):
+    digest = build.apply_source_patch(source_tree)
+    assert digest == build.SOURCE_PATCH_SHA256
+    assert (source_tree / "src/engine.cpp").read_text() == "int one_step = 1;\n"
+    # A cached checkout that has it already is used as it is.
+    assert build.apply_source_patch(source_tree) == digest
+    assert (source_tree / "src/engine.cpp").read_text() == "int one_step = 1;\n"
+
+
+def test_a_checkout_with_other_changes_is_refused(source_tree):
+    (source_tree / "README.md").write_text("changed\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="other changes"):
+        build.apply_source_patch(source_tree)
+    _git(source_tree, "checkout", "--", "README.md")
+    (source_tree / "src/engine.cpp").write_text("int one_step = 2;\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="other changes"):
+        build.apply_source_patch(source_tree)
+
+
+def test_a_patch_that_is_not_the_reviewed_one_is_never_applied(monkeypatch, source_tree):
+    monkeypatch.setattr(build, "SOURCE_PATCH_SHA256", "0" * 64)
+    with pytest.raises(ValueError, match="reviewed digest"):
+        build.apply_source_patch(source_tree)
+    assert (source_tree / "src/engine.cpp").read_text() == "int one_step = 0;\n"
+
+
+def test_a_patched_runtime_names_its_patch(tmp_path):
+    source = tmp_path / "source"
+    for relative in (
+        "LICENSE",
+        "ggml/LICENSE",
+        "thirdparty/oniguruma/COPYING",
+        "thirdparty/utf8proc/LICENSE.md",
+        "thirdparty/LICENSE.darts_clone.txt",
+        *(
+            f"thirdparty/{name}"
+            for name in (
+                "miniz.h",
+                "zip.h",
+                "zip.c",
+                "stb_image.h",
+                "stb_image_write.h",
+                "json.hpp",
+            )
+        ),
+    ):
+        (source / relative).parent.mkdir(parents=True, exist_ok=True)
+        (source / relative).write_text("notice\n", encoding="utf-8")
+    patched, prebuilt = tmp_path / "patched", tmp_path / "prebuilt"
+    for destination in (patched, prebuilt):
+        destination.mkdir()
+    build.write_notices(source, patched, build.REVISION, "MPS", "ab" * 32)
+    build.write_notices(source, prebuilt, build.REVISION, "CUDA")
+    import json
+
+    assert json.loads((patched / "runtime.json").read_text())["patch_sha256"] == "ab" * 32
+    assert "patch_sha256" not in json.loads((prebuilt / "runtime.json").read_text())
+    assert build.SOURCE_PATCH.name in (patched / "SOURCE-NOTICES.txt").read_text()
+    assert "Modified by LocalSR" not in (prebuilt / "SOURCE-NOTICES.txt").read_text()

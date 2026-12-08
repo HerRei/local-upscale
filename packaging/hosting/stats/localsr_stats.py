@@ -4,6 +4,8 @@
 Caddy streams its JSON access log to `serve` over loopback TCP. Nothing but
 daily totals is kept: repeat requests are recognised with a salted hash whose
 salt and hashes are deleted after two days, and IP addresses never reach disk.
+The app's update-check count is anonymous: each request is added to the day's
+totals without any hash (the app sends it at most once a day since 0.7.0).
 Installers served by GitHub Releases are counted by `github`, which adds the
 growth of GitHub's public per-file download totals to the same daily table.
 """
@@ -50,13 +52,21 @@ BOT = re.compile(
 )
 TOKEN = re.compile(r"[A-Za-z0-9._+-]{1,80}")
 HOSTNAME = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?")
-OWN_HOSTS = {"herrei.github.io"}
+OWN_HOSTS = {"herrei.github.io", "localsr.com", "www.localsr.com"}
+# A click on one of the website's named buttons: `/hit?e=<button>&w=<page>`. Without `p` an
+# older collector ignores it instead of counting a page view.
+EVENT = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+DEVICES = {"phone", "tablet", "desktop"}
+# The tag of a link like `?ref=reddit` or `?utm_source=reddit`, sent with the page view.
+CAMPAIGN = re.compile(r"[a-z0-9][a-z0-9._-]{0,39}")
 MAX_LINE = 65536
-# The pages, referrers and app versions of a day come from whoever sends the request, and
-# daily totals are kept forever. Past this many distinct keys per kind and day, new keys
-# are counted under one shared key instead of adding rows.
+# The pages, referrers, buttons, campaign tags and app versions of a day come from whoever
+# sends the request, and daily totals are kept forever. Past this many distinct keys per kind
+# and day, new keys are counted under one shared key instead of adding rows.
 MAX_KEYS_PER_DAY = 500
-VISITOR_CHOSEN = ("view", "referrer", "update_check")
+# Kinds counted per request, without a hash: nothing links one request to another.
+ANONYMOUS = frozenset({"install", "update_check"})
+VISITOR_CHOSEN = ("view", "referrer", "update_check", "event", "campaign")
 OVERFLOW_KEY = "(other)"
 GITHUB_REPOSITORY = "HerRei/local-upscale"
 
@@ -87,18 +97,38 @@ def classify(entry: dict) -> tuple[str, str, list[tuple[str, str]]] | None:
     def arg(name: str) -> str:
         return (query.get(name) or [""])[0]
 
+    def page_ok(page: str) -> bool:
+        return (
+            page.startswith("/")
+            and len(page) <= 200
+            and not any(ord(c) < 32 or ord(c) == 127 for c in page)
+        )
+
     if not ip:
         return None
     if path == "/hit" and status == 204:
-        page = arg("p")
-        if not agent or BOT.search(agent) or not page.startswith("/") or len(page) > 200:
+        if not agent or BOT.search(agent):
             return None
-        if any(ord(c) < 32 or ord(c) == 127 for c in page):
-            return None
-        counts = [("visitor", ""), ("view", page)]
-        referrer = arg("r").lower()
-        if referrer and referrer not in OWN_HOSTS and HOSTNAME.fullmatch(referrer):
-            counts.append(("referrer", referrer))
+        event = arg("e")
+        if event:
+            page = arg("w")
+            if not EVENT.fullmatch(event) or not page_ok(page):
+                return None
+            counts = [("event", f"{event} {page}")]
+        else:
+            page = arg("p")
+            if not page_ok(page):
+                return None
+            counts = [("visitor", ""), ("view", page)]
+            referrer = arg("r").lower()
+            if referrer and referrer not in OWN_HOSTS and HOSTNAME.fullmatch(referrer):
+                counts.append(("referrer", referrer))
+            device = arg("d")
+            if device in DEVICES:
+                counts.append(("device", device))
+            campaign = arg("c").lower()
+            if campaign and CAMPAIGN.fullmatch(campaign):
+                counts.append(("campaign", campaign))
     elif path == "/ping/update-check" and status == 204:
         values = [arg("v"), arg("t"), arg("c")]
         if not all(TOKEN.fullmatch(v) for v in values):
@@ -167,12 +197,13 @@ class Store:
                     self.db.execute("COMMIT")
                     self.pruned_for = today
                     return False
-                visitor = hashlib.sha256(
+                anonymous = all(kind in ANONYMOUS for kind, _ in counts)
+                visitor = None if anonymous else hashlib.sha256(
                     self._salt(day) + ip.encode() + b"\0" + agent.encode()
                 ).hexdigest()[:32]
                 for kind, key in counts:
                     key = self._bounded(day, kind, key)
-                    new = self.db.execute(
+                    new = 1 if visitor is None else self.db.execute(
                         "INSERT OR IGNORE INTO seen VALUES (?, ?, ?, ?)",
                         (day, kind, key, visitor),
                     ).rowcount
@@ -292,10 +323,10 @@ def summary(db: sqlite3.Connection, today: str) -> dict:
 
     month = shift(today, -29)
     daily: dict[str, dict[str, int]] = {
-        shift(today, -i): {"visitors": 0, "views": 0, "downloads": 0, "installs": 0}
+        shift(today, -i): {"visitors": 0, "views": 0, "downloads": 0, "installs": 0, "clicks": 0}
         for i in range(30)
     }
-    totals = {"visitors": 0, "views": 0, "downloads": 0, "update_checks": 0}
+    totals = {"visitors": 0, "views": 0, "downloads": 0, "update_checks": 0, "clicks": 0}
     by_file: dict[str, list[int]] = {}
     for day, kind, key, uniques, requests in rows("SELECT * FROM daily"):
         slot = daily.get(day)
@@ -318,6 +349,10 @@ def summary(db: sqlite3.Connection, today: str) -> dict:
             totals["update_checks"] += requests
         elif kind == "install" and slot:
             slot["installs"] += uniques
+        elif kind == "event":
+            totals["clicks"] += requests
+            if slot:
+                slot["clicks"] += requests
     last = rows("SELECT value FROM meta WHERE name = 'last_event'")
     return {
         "today": today,
@@ -335,6 +370,15 @@ def summary(db: sqlite3.Connection, today: str) -> dict:
             "GROUP BY key ORDER BY 2 DESC LIMIT 25", month),
         "referrers": rows(
             "SELECT key, SUM(uniques) FROM daily WHERE kind = 'referrer' AND day >= ? "
+            "GROUP BY key ORDER BY 2 DESC LIMIT 25", month),
+        "clicks": rows(
+            "SELECT key, SUM(requests), SUM(uniques) FROM daily WHERE kind = 'event' AND day >= ? "
+            "GROUP BY key ORDER BY 2 DESC LIMIT 40", month),
+        "devices": rows(
+            "SELECT key, SUM(uniques) FROM daily WHERE kind = 'device' AND day >= ? "
+            "GROUP BY key ORDER BY 2 DESC", month),
+        "campaigns": rows(
+            "SELECT key, SUM(uniques) FROM daily WHERE kind = 'campaign' AND day >= ? "
             "GROUP BY key ORDER BY 2 DESC LIMIT 25", month),
         "versions": rows(
             "SELECT key, SUM(uniques), MAX(day) FROM daily WHERE kind = 'update_check' "
@@ -361,7 +405,7 @@ def render(data: dict, now: float) -> str:
 
     days = "".join(
         f"<tr><td>{d['day']}</td><td class=bar><span style='width:{80 * d['visitors'] // peak}%'></span>"
-        f"{d['visitors']}</td><td>{d['views']}</td><td>{d['downloads']}</td><td>{d['installs']}</td></tr>"
+        f"{d['visitors']}</td><td>{d['views']}</td><td>{d['clicks']}</td><td>{d['downloads']}</td><td>{d['installs']}</td></tr>"
         for d in reversed(data["daily"])
     )
     t = data["totals"]
@@ -392,12 +436,17 @@ td.bar{{position:relative;min-width:140px}}td.bar span{{position:absolute;inset:
 <div class=tile><b>{t['update_checks']}</b>app update checks, all time</div>
 </div>
 <h2>Last 30 days</h2><div class=wrap><table><thead><tr><th>Day</th><th>Visitors</th><th>Views</th>
-<th>Downloads</th><th>Active installs</th></tr></thead><tbody>{days}</tbody></table></div>
+<th>Clicks</th><th>Downloads</th><th>Active installs</th></tr></thead><tbody>{days}</tbody></table></div>
 <h2>Downloads by file</h2><div class=wrap>{table(["File", "Kind", "All time", "Last 30 days"], [(d["file"], d["group"], d["all_time"], d["last_30_days"]) for d in data["downloads"]])}</div>
 <h2>App versions checking for updates, last 7 days</h2><p class=mute>Install-days: one per install per day.</p>
 <div class=wrap>{table(["Version · target · channel", "Install-days", "Last seen"], data["versions"])}</div>
 <h2>Pages, last 30 days</h2><div class=wrap>{table(["Page", "Views", "Visitors"], data["pages"])}</div>
 <h2>Referring websites, last 30 days</h2><div class=wrap>{table(["Website", "Visitors"], data["referrers"])}</div>
+<h2>Clicks on named buttons, last 30 days</h2><div class=wrap>{table(["Button · page", "Clicks", "People"], data["clicks"])}</div>
+<h2>Devices, last 30 days</h2><p class=mute>From the screen width and touch, sent with each visit: phone, tablet or desktop.</p>
+<div class=wrap>{table(["Device", "Visitors"], data["devices"])}</div>
+<h2>Campaign tags, last 30 days</h2><p class=mute>From links like <code>?ref=reddit</code> or <code>?utm_source=reddit</code>.</p>
+<div class=wrap>{table(["Tag", "Visitors"], data["campaigns"])}</div>
 </html>"""
 
 

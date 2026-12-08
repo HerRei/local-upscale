@@ -1,16 +1,27 @@
+import { rankFixesForHardware } from './hardwarePreset';
 import { fixesOf, presetMayPick, rankForQuality, rightsAllowPreset } from './plan';
-import type { AppSnapshot, CatalogModel, FixKind, FixStageSelection, Quality } from './types';
+import { DEFAULT_FIX_ORDER, FIX_ROW_LABELS, fixDefaultStageKind } from './steps';
+import type {
+  AppSnapshot,
+  CatalogModel,
+  DeviceInfo,
+  FixKind,
+  FixStageSelection,
+  Quality,
+} from './types';
 /**
- * Fix models that can produce unstable results. The engine skips these before an upscale.
+ * Architectures whose output the engine checks before it clips it, and rejects when it is
+ * unstable (`validate_raw` in `src/localsr/core/inference.py`; fixStages.test.ts reads the
+ * engine's list). A fix before the upscale that is rejected is skipped, with a note.
  */
-export const UNSTABLE_FIX_MODELS = new Set(['nafnet_gopro_deblur']);
+export const UNSTABLE_FIX_ARCHITECTURES = new Set(['NAFNet', 'SPAN']);
 
-export const FIX_ROW_LABELS: Record<Exclude<FixKind, 'faces'>, string> = {
-  noise: 'Fix noise',
-  jpeg: 'Fix JPEG',
-  blur: 'Fix blur',
-  colour: 'Colour',
-};
+/** A fix model that can produce unstable results, by the architecture the engine checks. */
+export function mayBeUnstable(model: Pick<CatalogModel, 'architecture' | 'native_scale'>): boolean {
+  return model.native_scale === 1 && UNSTABLE_FIX_ARCHITECTURES.has(model.architecture);
+}
+
+export { DEFAULT_FIX_ORDER, FIX_ROW_LABELS };
 
 /**
  * Where the user's own fix model is remembered. One choice per problem and quality,
@@ -29,12 +40,12 @@ export function fixQuality(quality: Quality | ''): 'quick' | 'best' {
 /** A 1× model that fixes this problem; the host accepts nothing else as a fix. */
 export function fitsFix(model: CatalogModel, fix: Exclude<FixKind, 'faces'>): boolean {
   return (
-    model.native_scale === 1 && !model.purposes.includes('face') && fixesOf(model).includes(fix)
+    model.native_scale === 1 &&
+    !model.purposes.includes('face') &&
+    !model.purposes.includes('background') &&
+    fixesOf(model).includes(fix)
   );
 }
-
-/** The order a fix takes when it is turned on: deblur first, colour last. */
-export const DEFAULT_FIX_ORDER: Exclude<FixKind, 'faces'>[] = ['blur', 'jpeg', 'noise', 'colour'];
 
 /**
  * Turn a fix off, or on at its place in the default order: before the first fix that
@@ -72,7 +83,7 @@ export function fixStageKind(
   model: CatalogModel | undefined,
   fix: Exclude<FixKind, 'faces'>,
 ): 'deblock' | 'restore' {
-  return model?.stage === 'deblock' || fix === 'jpeg' ? 'deblock' : 'restore';
+  return model?.stage === 'deblock' ? 'deblock' : fixDefaultStageKind(fix);
 }
 
 /**
@@ -90,17 +101,20 @@ export function rememberedFixModel(
   return model && fitsFix(model, fix) && rightsAllowPreset(model) ? model : undefined;
 }
 
-/** The 1× checkpoint a Fix chip resolves to: the user's own choice, else by quality. */
+/** The 1× checkpoint a Fix chip resolves to: the user's own choice, else by quality and hardware. */
 export function chooseFixModel(
   snapshot: AppSnapshot,
   fix: Exclude<FixKind, 'faces'>,
   quality: 'quick' | 'best',
   pins: Record<string, string> = {},
+  device?: DeviceInfo,
 ): CatalogModel | undefined {
   const remembered = rememberedFixModel(snapshot, fix, quality, pins);
   if (remembered) return remembered;
   const candidates = snapshot.catalog.models.filter(
     (model) => fitsFix(model, fix) && presetMayPick(model),
   );
-  return rankForQuality(candidates, quality)[0];
+  return (
+    device ? rankFixesForHardware(candidates, quality, device) : rankForQuality(candidates, quality)
+  )[0];
 }

@@ -10,6 +10,7 @@
    * Another layout (side by side, flip, grid) can replace this component and
    * keep PreviewPane's viewport and the same side descriptions.
    */
+  import { clipUnderCrop, cropStyle, regionHasAlpha } from './lib/compareRegions';
   import type { ComparisonSide } from './lib/results';
 
   export let stageStyle: string;
@@ -31,7 +32,38 @@
 
   $: referenceLabel = reference?.label ?? 'Original';
   $: showingLabel = showing.label || 'enhanced';
-  $: chip = peeking ? 'Original' : split && view === 'original' ? referenceLabel : '';
+  $: chip = peeking
+    ? view === 'enhanced' && !reference
+      ? 'Enhanced'
+      : 'Original'
+    : split && view === 'original'
+      ? referenceLabel
+      : '';
+  // The reference ends at the divider, its crop too: a cut-out shows the background there.
+  $: referenceClip =
+    showing.src && resultClip < 100 ? `clip-path: inset(0 ${100 - resultClip}% 0 0)` : '';
+  $: showingClip = `clip-path: inset(0 0 0 ${resultClip}%)`;
+  // Under its own crop a side is not drawn, or a cut-out's crop shows it twice.
+  $: referenceImageClip = clipUnderCrop(
+    referenceClip,
+    { left: 0, right: showing.src && resultClip < 100 ? resultClip : 100 },
+    cropOf(reference),
+  );
+  $: showingImageClip = clipUnderCrop(
+    showingClip,
+    { left: resultClip, right: 100 },
+    cropOf(showing),
+  );
+
+  function cropOf(side: ComparisonSide | undefined) {
+    return side?.region && side.width && side.height
+      ? {
+          bounds: side.region.bounds,
+          image: { width: side.width, height: side.height },
+          alpha: regionHasAlpha(side.region),
+        }
+      : null;
+  }
   $: sideLabels = split && view === 'split' && !peeking && Boolean(showing.label);
 
   function placeholder(side: ComparisonSide): string {
@@ -47,11 +79,27 @@
     {#if reference.src}
       <img
         class="reference-image"
+        style={referenceImageClip}
         src={reference.src}
         alt={`Reference: ${reference.label}`}
         decoding="async"
         draggable="false"
       />
+      {#if reference.region && reference.width && reference.height}
+        <div class="region-overlay" style={referenceClip}>
+          <img
+            class="region-image"
+            style={cropStyle(reference.region.bounds, {
+              width: reference.width,
+              height: reference.height,
+            })}
+            src={reference.region.data_url}
+            alt=""
+            decoding="async"
+            draggable="false"
+          />
+        </div>
+      {/if}
     {:else}
       <div class="side-placeholder" class:failed={reference.state === 'error'} role="status">
         <span>{placeholder(reference)}</span>
@@ -61,12 +109,27 @@
   {#if showing.src}
     <img
       class="result-image"
-      style={`clip-path: inset(0 0 0 ${resultClip}%)`}
+      style={showingImageClip}
       src={showing.src}
       alt={showingAlt}
       decoding="async"
       draggable="false"
     />
+    {#if showing.region && showing.width && showing.height}
+      <div class="region-overlay" style={showingClip}>
+        <img
+          class="region-image"
+          style={cropStyle(showing.region.bounds, {
+            width: showing.width,
+            height: showing.height,
+          })}
+          src={showing.region.data_url}
+          alt=""
+          decoding="async"
+          draggable="false"
+        />
+      </div>
+    {/if}
   {:else if showing.state !== 'ready' && !peeking}
     <div
       class="side-placeholder showing-placeholder"

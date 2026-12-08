@@ -1,5 +1,5 @@
 use super::*;
-use crate::updates::{worker_executable_name, write_engine_meta};
+use crate::updates::{worker_executable_name, worker_executable_name_for_os, write_engine_meta};
 use base64::Engine;
 use std::io::Read;
 
@@ -13,7 +13,7 @@ fn use_rejects_engine_without_verified_install_metadata() {
     let executable = paths
         .next_root
         .join("engines/linux-x86_64-rocm-test/engine")
-        .join(worker_executable_name());
+        .join(worker_executable_name_for_os("linux"));
     fs::create_dir_all(executable.parent().unwrap()).unwrap();
     fs::write(&executable, b"unverified").unwrap();
     let installed = list_installed_engines_for(&paths, &config, None, "linux", "x86_64");
@@ -56,6 +56,7 @@ fn write_replacement_fixture(next_root: &Path, id: &str, content: &[u8]) -> Engi
         files: updates::test_engine_files(next_root, id),
     };
     write_engine_meta(next_root, &meta).unwrap();
+    crate::engine_files::test_signing::write_list_for_installed(next_root, id);
     meta
 }
 
@@ -74,7 +75,10 @@ fn engine_replacement_keeps_the_complete_old_install_until_start() {
         |destination| {
             fs::create_dir(destination)?;
             fs::write(destination.join(worker_executable_name()), b"new")?;
-            Ok(new_meta.files.clone())
+            Ok((
+                new_meta.files.clone(),
+                crate::engine_files::test_signing::list_of(id, &new_meta.files.clone()),
+            ))
         },
         |_| Ok(()),
     )
@@ -113,7 +117,10 @@ fn engine_replacement_rollback_leaves_an_already_restored_copy_in_place() {
         |destination| {
             fs::create_dir(destination)?;
             fs::write(destination.join(worker_executable_name()), b"new")?;
-            Ok(new.files.clone())
+            Ok((
+                new.files.clone(),
+                crate::engine_files::test_signing::list_of(id, &new.files.clone()),
+            ))
         },
         |_| Ok(()),
     )
@@ -155,6 +162,9 @@ fn engine_replacement_recovers_verified_files_and_metadata_at_each_step() {
             ..new
         };
         fs::write(staging.join("meta.json"), serde_json::to_vec(&new).unwrap()).unwrap();
+        crate::engine_files::test_signing::list_of(id, &new.files)
+            .write_into(&staging)
+            .unwrap();
         if step == "partial-stage" {
             fs::remove_file(staging.join("engine").join(worker_executable_name())).unwrap();
         }
@@ -375,12 +385,32 @@ fn host_test_engine_id() -> &'static str {
     }
 }
 
+/// The engine fixture's signed file list, as the tests' cache folders hold it.
+fn fixture_list_bytes(
+    manifest: &[u8],
+    part_name: &str,
+    part: &[u8],
+    id: &str,
+    os: &str,
+) -> Vec<u8> {
+    crate::engine_files::test_signing::package_list_from(
+        manifest,
+        &[(part_name.to_owned(), part.to_vec())],
+        id,
+        (os, "x86_64"),
+        "",
+        "engine-files.json",
+    )
+    .0
+}
+
 fn fixture_engine_files_from(
     value: serde_json::Value,
     base_url: &str,
     backend: &str,
     engine_id: &str,
     config_engine_id: &str,
+    list_os: &str,
 ) -> (
     UpdateConfig,
     String,
@@ -415,10 +445,21 @@ fn fixture_engine_files_from(
         sha256: part["sha256"].as_str().unwrap().into(),
         signature: part["signature"].as_str().unwrap().into(),
     };
+    let (_, list_file) = crate::engine_files::test_signing::package_list_from(
+        &manifest_bytes,
+        &[(part_name.clone(), part_bytes.clone())],
+        &engine_id,
+        (list_os, "x86_64"),
+        base_url,
+        "engine-files.json",
+    );
     let engine_update = EngineUpdate {
         id: engine_id.clone(),
         manifest: manifest_file,
         parts: vec![part_file],
+        files: Some(list_file),
+        chunks: None,
+        packs: Vec::new(),
     };
     let contract = ReleaseContract {
         channel: "beta".into(),
@@ -433,6 +474,8 @@ fn fixture_engine_files_from(
         statement_v2: value["statement_v2"].as_str().unwrap().into(),
         statement_v2_signature: value["statement_v2_signature"].as_str().unwrap().into(),
         engine: Some(engine_update.clone()),
+        app_chunks: None,
+        app_packs: Vec::new(),
     };
     let config = UpdateConfig {
         public_key,
@@ -472,6 +515,7 @@ fn fixture_engine_files(
         "rocm",
         "linux-x86_64-rocm-0123456789ab",
         "linux-x86_64-cpu-000000000000",
+        "linux",
     )
 }
 
@@ -497,6 +541,7 @@ fn host_fixture_engine_files(
         host_test_backend(),
         host_test_engine_id(),
         config_engine_id,
+        host_test_os(),
     )
 }
 
@@ -664,7 +709,9 @@ fn catalog_lists_all_backends_for_current_os_and_arch_while_app_updates_keep_com
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].backend, "rocm");
     assert_eq!(entries[0].engine_id, "linux-x86_64-rocm-0123456789ab");
-    assert_eq!(entries[0].size, 308 + 195);
+    let listed = contract.engine.as_ref().unwrap().files.as_ref().unwrap();
+    assert_eq!(entries[0].engine.files.as_ref().unwrap().name, listed.name);
+    assert_eq!(entries[0].size, 308 + 195 + listed.size);
     assert_eq!(
         entries[0].manifest_url,
         "http://127.0.0.1:1/engine-payload.json"
@@ -713,7 +760,7 @@ fn host_runs_active_installed_engine_with_different_id_when_os_arch_and_handshak
         .join("engines")
         .join(id)
         .join("engine")
-        .join(worker_executable_name());
+        .join(worker_executable_name_for_os("windows"));
     fs::create_dir_all(exe.parent().unwrap()).unwrap();
     fs::write(&exe, b"cuda-worker").unwrap();
     fs::write(paths.next_root.join("active-engine.txt"), id).unwrap();
@@ -749,6 +796,13 @@ fn host_runs_active_installed_engine_with_different_id_when_os_arch_and_handshak
         files: updates::test_engine_files(&paths.next_root, id),
     };
     write_engine_meta(&paths.next_root, &meta).unwrap();
+    crate::engine_files::test_signing::write_list_on(
+        &paths.next_root,
+        id,
+        &meta.files,
+        "windows",
+        "x86_64",
+    );
     assert_eq!(
         updates::active_engine_for_host(
             &paths,
@@ -825,6 +879,14 @@ fn install_engine_resumes_from_partial_file_verifies_signature_and_activates() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     contract.engine.as_mut().unwrap().manifest.url = format!("{base}/engine-payload.json");
     contract.engine.as_mut().unwrap().parts[0].url = format!("{base}/{part_name}");
+    contract
+        .engine
+        .as_mut()
+        .unwrap()
+        .files
+        .as_mut()
+        .unwrap()
+        .url = format!("{base}/engine-files.json");
     let feed_bytes =
         serde_json::to_vec(&feed_json_with_host_backend("0.3.7-beta", &contract)).unwrap();
     let (mut config, _, _, _, _, _, _) = host_fixture_engine_files(&base);
@@ -832,15 +894,23 @@ fn install_engine_resumes_from_partial_file_verifies_signature_and_activates() {
 
     let seen_ranges = Arc::new(Mutex::new(Vec::new()));
     let ranges_clone = seen_ranges.clone();
+    let list_bytes = fixture_list_bytes(
+        &manifest_bytes,
+        &part_name,
+        &part_bytes,
+        host_test_engine_id(),
+        host_test_os(),
+    );
     let files = [
         ("beta.json".to_owned(), feed_bytes),
         ("engine-payload.json".to_owned(), manifest_bytes),
+        ("engine-files.json".to_owned(), list_bytes),
         (part_name.clone(), part_bytes.clone()),
     ];
     let server = std::thread::spawn(move || {
         let mut handled = 0;
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while handled < 3 && std::time::Instant::now() < deadline {
+        while handled < 4 && std::time::Instant::now() < deadline {
             let mut socket = match listener.accept() {
                 Ok((s, _)) => s,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -1068,16 +1138,32 @@ fn install_engine_refuses_privacy_unset_running_job_low_space_and_failed_handsha
     lock(&state.runtime).unwrap().active_job_id.clear();
 
     // Pre-populate verified catalog so disk space and handshake tests don't need extra feed fetch.
+    let list_bytes = fixture_list_bytes(
+        &manifest_bytes,
+        &part_name,
+        &part_bytes,
+        host_test_engine_id(),
+        host_test_os(),
+    );
     let (base, _, server) = serve_with_ranges(
         vec![
             ("engine-payload.json".into(), manifest_bytes),
+            ("engine-files.json".into(), list_bytes),
             (part_name.clone(), part_bytes),
         ],
-        2,
+        3,
     );
     config.feed = base.clone();
     contract.engine.as_mut().unwrap().manifest.url = format!("{base}/engine-payload.json");
     contract.engine.as_mut().unwrap().parts[0].url = format!("{base}/{part_name}");
+    contract
+        .engine
+        .as_mut()
+        .unwrap()
+        .files
+        .as_mut()
+        .unwrap()
+        .url = format!("{base}/engine-files.json");
     let entries = parse_feed_engines_for(
         &feed_json_with_host_backend("0.3.7-beta", &contract),
         &config,
@@ -1150,7 +1236,7 @@ fn use_engine_and_remove_engine_switch_protect_active_and_remove_inactive() {
         .join("engines")
         .join(rocm_id)
         .join("engine")
-        .join(worker_executable_name());
+        .join(worker_executable_name_for_os("linux"));
     fs::create_dir_all(rocm_exe.parent().unwrap()).unwrap();
     fs::write(&rocm_exe, b"rocm").unwrap();
     write_engine_meta(
@@ -1168,6 +1254,13 @@ fn use_engine_and_remove_engine_switch_protect_active_and_remove_inactive() {
         },
     )
     .unwrap();
+    crate::engine_files::test_signing::write_list_on(
+        &paths.next_root,
+        rocm_id,
+        &updates::test_engine_files(&paths.next_root, rocm_id),
+        "linux",
+        "x86_64",
+    );
 
     // Switch to installed ROCm engine.
     use_engine_for(&state, None, &config, "rocm", "linux", "x86_64", |_| Ok(())).unwrap();
@@ -1212,6 +1305,7 @@ fn import_engine_verifies_signatures_reuses_install_manifest_and_enforces_grants
     fs::write(&manifest_sig_path, &engine.manifest.signature).unwrap();
     fs::write(&part_path, &part_bytes).unwrap();
     fs::write(&part_sig_path, &engine.parts[0].signature).unwrap();
+    write_import_list(&manifest_path, host_test_engine_id(), host_test_os());
 
     // Grants check: ungranted manifest path is refused, granted path succeeds.
     assert!(state.grants.check_engine_manifest(&manifest_path).is_err());
@@ -1252,6 +1346,36 @@ fn import_engine_verifies_signatures_reuses_install_manifest_and_enforces_grants
         fs::read_to_string(paths.next_root.join("active-engine.txt")).unwrap(),
         meta.id
     );
+
+    // Without its signed file list, or with one signed by another key, it is refused.
+    let list_path = import_dir.join("LocalSR-test.engine-files.json");
+    let list_sig_path = import_dir.join("LocalSR-test.engine-files.json.sig");
+    let list_signature = fs::read_to_string(&list_sig_path).unwrap();
+    let import = || {
+        import_engine_for(
+            &state,
+            None,
+            &config,
+            &manifest_path,
+            "0.5.1-beta",
+            host_test_os(),
+            "x86_64",
+            |_| Ok(()),
+        )
+    };
+    fs::write(
+        &list_sig_path,
+        crate::engine_files::test_signing::sign_with_another_key(&fs::read(&list_path).unwrap()),
+    )
+    .unwrap();
+    assert!(import().is_err());
+    fs::remove_file(&list_sig_path).unwrap();
+    assert!(import().is_err());
+    fs::write(&list_sig_path, &list_signature).unwrap();
+    fs::remove_file(&list_path).unwrap();
+    assert!(import().unwrap_err().to_string().contains("file list"));
+    write_import_list(&manifest_path, host_test_engine_id(), host_test_os());
+    assert!(import().is_ok());
 
     // Tampered part or missing .sig is refused.
     fs::write(&part_path, b"corrupted").unwrap();
@@ -1307,6 +1431,17 @@ fn check_install_failure_status(failure: &'static str) {
         .join("updates/engine-cache")
         .join(&entries[0].engine_id);
     fs::create_dir_all(&cache).unwrap();
+    fs::write(
+        cache.join("engine-files.json"),
+        fixture_list_bytes(
+            &manifest_bytes,
+            &part_name,
+            &part_bytes,
+            &entries[0].engine_id,
+            host_test_os(),
+        ),
+    )
+    .unwrap();
     fs::write(cache.join("engine-payload.json"), manifest_bytes).unwrap();
     fs::write(cache.join(part_name), part_bytes).unwrap();
     *lock(&state.engines.catalog).unwrap() = entries;
@@ -1384,6 +1519,7 @@ fn reimport_handshake_failure_preserves_active_engine() {
         &engine.parts[0].signature,
     )
     .unwrap();
+    write_import_list(&manifest, host_test_engine_id(), host_test_os());
     let meta = import_engine_for(
         &state,
         None,
@@ -1450,7 +1586,7 @@ fn app_updates_keep_the_users_chosen_backend() {
         .join("engines")
         .join(old_rocm)
         .join("engine")
-        .join(worker_executable_name());
+        .join(worker_executable_name_for_os("linux"));
     fs::create_dir_all(old_exe.parent().unwrap()).unwrap();
     fs::write(&old_exe, b"old-rocm").unwrap();
     write_engine_meta(
@@ -1468,6 +1604,13 @@ fn app_updates_keep_the_users_chosen_backend() {
         },
     )
     .unwrap();
+    crate::engine_files::test_signing::write_list_on(
+        &paths.next_root,
+        old_rocm,
+        &updates::test_engine_files(&paths.next_root, old_rocm),
+        "linux",
+        "x86_64",
+    );
     fs::write(paths.next_root.join("active-engine.txt"), old_rocm).unwrap();
     assert_eq!(
         updates::chosen_backend_for(&paths, &config, "linux", "x86_64"),
@@ -1635,7 +1778,7 @@ fn explicit_use_allows_previously_failed_engine() {
         .join("engines")
         .join(id)
         .join("engine")
-        .join(worker_executable_name());
+        .join(worker_executable_name_for_os("windows"));
     fs::create_dir_all(exe.parent().unwrap()).unwrap();
     fs::write(&exe, b"worker").unwrap();
     write_engine_meta(
@@ -1653,6 +1796,13 @@ fn explicit_use_allows_previously_failed_engine() {
         },
     )
     .unwrap();
+    crate::engine_files::test_signing::write_list_on(
+        &paths.next_root,
+        id,
+        &updates::test_engine_files(&paths.next_root, id),
+        "windows",
+        "x86_64",
+    );
     lock(&state.worker.failed_engines)
         .unwrap()
         .insert(id.into());
@@ -1685,6 +1835,7 @@ fn interrupted_reimport_restores_active_engine_at_startup_and_retry() {
         &engine.parts[0].signature,
     )
     .unwrap();
+    write_import_list(&manifest, host_test_engine_id(), host_test_os());
     let meta = import_engine_for(
         &state,
         None,
@@ -1769,6 +1920,13 @@ fn snapshot_reports_worker_choice_when_active_id_is_excluded() {
         },
     )
     .unwrap();
+    crate::engine_files::test_signing::write_list_on(
+        &paths.next_root,
+        id,
+        &updates::test_engine_files(&paths.next_root, id),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    );
     fs::write(paths.next_root.join("active-engine.txt"), id).unwrap();
     let bundled = root.path().join("bundled-worker");
     fs::write(&bundled, b"bundled").unwrap();
@@ -1840,6 +1998,38 @@ fn reimport_recovery_keeps_ambiguous_backups_and_removes_obsolete_ones() {
     assert!(first.is_dir() && second.is_dir());
 }
 
+/// The signed file list an offline download keeps beside `manifest_path`, for engine
+/// `id` on `os` unless the manifest names its platform and engine.
+fn write_import_list(manifest_path: &Path, id: &str, os: &str) {
+    let manifest = fs::read(manifest_path).unwrap();
+    let parsed = engine_payload::parse_manifest(&manifest).unwrap();
+    let directory = manifest_path.parent().unwrap();
+    let parts: Vec<(String, Vec<u8>)> = parsed
+        .parts
+        .iter()
+        .map(|part| {
+            (
+                part.filename.clone(),
+                fs::read(directory.join(&part.filename)).unwrap(),
+            )
+        })
+        .collect();
+    let id = parsed.engine_id.as_deref().unwrap_or(id);
+    let os = parsed.os.as_deref().unwrap_or(os);
+    let arch = parsed.arch.as_deref().unwrap_or("x86_64");
+    let (bytes, file) = crate::engine_files::test_signing::package_list_from(
+        &manifest,
+        &parts,
+        id,
+        (os, arch),
+        "",
+        "engine-files.json",
+    );
+    let list = imported_list_path(manifest_path);
+    fs::write(&list, bytes).unwrap();
+    fs::write(format!("{}.sig", list.display()), file.signature).unwrap();
+}
+
 fn schema2_fixture() -> serde_json::Value {
     #[cfg(windows)]
     {
@@ -1878,6 +2068,7 @@ fn write_schema2_case(dir: &Path, fixture: &serde_json::Value, case: &str) -> Pa
         part["signature"].as_str().unwrap(),
     )
     .unwrap();
+    write_import_list(&manifest_path, host_test_engine_id(), host_test_os());
     manifest_path
 }
 
@@ -2011,6 +2202,7 @@ fn recorded_file_list_catches_size_change_at_start_and_hash_change_on_verify() {
         &engine.parts[0].signature,
     )
     .unwrap();
+    write_import_list(&manifest, host_test_engine_id(), host_test_os());
     let os = host_test_os();
     let meta = import_engine_for(
         &state,
@@ -2114,6 +2306,11 @@ fn same_id_reinstall_keeps_backup_until_activation_and_holds_scheduler_lock() {
     fs::create_dir_all(&cache).unwrap();
     fs::write(cache.join("engine-payload.json"), &manifest_bytes).unwrap();
     fs::write(cache.join(&part_name), &part_bytes).unwrap();
+    fs::write(
+        cache.join("engine-files.json"),
+        fixture_list_bytes(&manifest_bytes, &part_name, &part_bytes, &id, os),
+    )
+    .unwrap();
     *lock(&state.engines.catalog).unwrap() = entries.clone();
 
     // Install initial copy of `id`, then replace its worker bytes with a sentinel.
@@ -2141,6 +2338,11 @@ fn same_id_reinstall_keeps_backup_until_activation_and_holds_scheduler_lock() {
     fs::create_dir_all(&cache).unwrap();
     fs::write(cache.join("engine-payload.json"), &manifest_bytes).unwrap();
     fs::write(cache.join(&part_name), &part_bytes).unwrap();
+    fs::write(
+        cache.join("engine-files.json"),
+        fixture_list_bytes(&manifest_bytes, &part_name, &part_bytes, &id, os),
+    )
+    .unwrap();
     let meta_path = engine_root.join("meta.json");
     fs::remove_file(&meta_path).unwrap();
     fs::create_dir(&meta_path).unwrap();
@@ -2168,6 +2370,11 @@ fn same_id_reinstall_keeps_backup_until_activation_and_holds_scheduler_lock() {
     fs::create_dir_all(&cache).unwrap();
     fs::write(cache.join("engine-payload.json"), &manifest_bytes).unwrap();
     fs::write(cache.join(&part_name), &part_bytes).unwrap();
+    fs::write(
+        cache.join("engine-files.json"),
+        fixture_list_bytes(&manifest_bytes, &part_name, &part_bytes, &id, os),
+    )
+    .unwrap();
     let state_for_job = state.clone();
     let during_handshake_res = tauri::async_runtime::block_on(install_engine_for(
         &state,
@@ -2215,7 +2422,8 @@ fn stage_fixture(
         |destination| {
             fs::create_dir(destination)?;
             fs::write(destination.join(worker_executable_name()), content)?;
-            Ok(files)
+            let list = crate::engine_files::test_signing::list_of(id, &files);
+            Ok((files, list))
         },
         |_| Ok(()),
     )
@@ -2281,6 +2489,13 @@ fn same_size_swap_of_an_extensionless_executable_is_rejected_at_start() {
             },
         )
         .unwrap();
+        crate::engine_files::test_signing::write_list_on(
+            &paths.next_root,
+            id,
+            &updates::test_engine_files(&paths.next_root, id),
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+        );
         fs::write(paths.next_root.join("active-engine.txt"), id).unwrap();
         if let Some(index) = swapped {
             let (relative, content) = &cases[index];
@@ -2446,6 +2661,9 @@ fn a_second_install_keeps_the_confirmed_copy_or_a_verified_backup_as_the_fallbac
             serde_json::to_vec(&previous).unwrap(),
         )
         .unwrap();
+        crate::engine_files::test_signing::list_of(id, &previous.files)
+            .write_into(&backup)
+            .unwrap();
         if case != "confirmed-target" {
             fs::write(
                 target.join(".pending-start.json"),
@@ -2698,6 +2916,13 @@ fn path_files_fat_binaries_and_scripts_are_hashed_at_start() {
             },
         )
         .unwrap();
+        crate::engine_files::test_signing::write_list_on(
+            &paths.next_root,
+            id,
+            &updates::test_engine_files(&paths.next_root, id),
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+        );
         fs::write(paths.next_root.join("active-engine.txt"), id).unwrap();
         let mut changed = content.to_vec();
         *changed
@@ -2770,4 +2995,651 @@ fn staging_leaves_recovery_to_callers_that_hold_engine_files() {
     );
     assert!(updates::engine_backup_path(&paths.next_root.join("engines"), id).is_dir());
     drop(staged);
+}
+
+/// An engine as 0.5.2 to 0.6 leave it: files, meta.json, active-engine.txt, no list.
+fn engine_from_an_earlier_version(next_root: &Path, id: &str, os: &str) -> PathBuf {
+    let engine = next_root.join("engines").join(id).join("engine");
+    fs::create_dir_all(engine.join("_internal")).unwrap();
+    let worker_name = worker_executable_name_for_os(os);
+    fs::write(engine.join(worker_name), b"worker").unwrap();
+    fs::write(engine.join("_internal/library.so"), b"library").unwrap();
+    write_engine_meta(
+        next_root,
+        &EngineMeta {
+            id: id.into(),
+            backend: "rocm".into(),
+            os: os.into(),
+            arch: "x86_64".into(),
+            protocol_version: PROTOCOL_VERSION,
+            handshake_passed: true,
+            verified_install: true,
+            version: "0.6.3-beta".into(),
+            files: updates::test_engine_files(next_root, id),
+        },
+    )
+    .unwrap();
+    fs::write(next_root.join("active-engine.txt"), id).unwrap();
+    engine.join(worker_name)
+}
+
+fn catalog_entry_with_list(id: &str, list: DownloadFile) -> VerifiedCatalogEntry {
+    let unused = DownloadFile {
+        name: "unused.engine-update.json".into(),
+        url: "https://example.test/unused".into(),
+        size: 1,
+        sha256: "0".repeat(64),
+        signature: String::new(),
+    };
+    VerifiedCatalogEntry {
+        backend: "rocm".into(),
+        engine_id: id.into(),
+        version: "0.7.0-beta".into(),
+        size: 1,
+        manifest_url: unused.url.clone(),
+        engine: EngineUpdate {
+            id: id.into(),
+            manifest: unused,
+            parts: Vec::new(),
+            files: Some(list),
+            chunks: None,
+            packs: Vec::new(),
+        },
+    }
+}
+
+fn served_list(
+    bytes: Vec<u8>,
+    signature: String,
+) -> (DownloadFile, std::thread::JoinHandle<()>, String) {
+    let digest = sha256_hex(&bytes);
+    let size = bytes.len() as u64;
+    let (base, _, server) = serve_with_ranges(vec![("engine-files.json".into(), bytes)], 1);
+    let file = DownloadFile {
+        name: "engine-files.json".into(),
+        url: format!("{base}/engine-files.json"),
+        size,
+        sha256: digest,
+        signature,
+    };
+    (file, server, base)
+}
+
+#[test]
+fn an_engine_an_earlier_version_installed_takes_its_signed_list_from_the_feed() {
+    use crate::engine_files::test_signing;
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    let os = host_test_os();
+    let id = "linux-x86_64-rocm-070";
+    let worker = engine_from_an_earlier_version(&paths.next_root, id, os);
+    // It waits for its list: not chosen, not marked.
+    assert_eq!(
+        updates::active_engine_for_host(&paths, false, "compiled", os, "x86_64"),
+        None
+    );
+    assert_eq!(
+        engines_without_file_list(&paths.next_root, "compiled", os, "x86_64"),
+        vec![id.to_owned()]
+    );
+    let part = engine_payload::ManifestPart {
+        filename: "engine.tar.gz.part-0001".into(),
+        size: 1,
+        sha256: "0".repeat(64),
+    };
+    let files = updates::test_engine_files(&paths.next_root, id);
+    let (bytes, signature) = test_signing::signed_list(id, os, "x86_64", "ROCM", &[part], &files);
+    let anchor = |file: DownloadFile, base: &str| {
+        let config = UpdateConfig {
+            public_key: test_signing::public_key(),
+            feed: base.to_owned(),
+            backend: "cpu".into(),
+            engine_id: "compiled".into(),
+            kind: "native".into(),
+        };
+        tauri::async_runtime::block_on(anchor_installed_engines(
+            &state,
+            None,
+            &config,
+            &[catalog_entry_with_list(id, file)],
+            vec![id.to_owned()],
+            os,
+            "x86_64",
+            |_| panic!("an engine with metadata needs no handshake"),
+        ))
+    };
+
+    // A list signed by another key is not kept, and the engine waits for the right one.
+    let (file, server, base) =
+        served_list(bytes.clone(), test_signing::sign_with_another_key(&bytes));
+    assert!(anchor(file, &base).is_empty());
+    server.join().unwrap();
+    assert!(updates::engine_lacks_file_list(&paths.next_root, id));
+    assert_eq!(
+        engines_without_file_list(&paths.next_root, "compiled", os, "x86_64"),
+        vec![id.to_owned()]
+    );
+
+    // With the files it names, the engine keeps it and is started again.
+    let (file, server, base) = served_list(bytes, signature);
+    assert_eq!(anchor(file, &base), vec![id.to_owned()]);
+    server.join().unwrap();
+    assert!(!updates::engine_lacks_file_list(&paths.next_root, id));
+    assert!(!paths
+        .next_root
+        .join("updates/engine-cache")
+        .join(id)
+        .exists());
+    assert_eq!(
+        updates::active_engine_for_host(&paths, false, "compiled", os, "x86_64"),
+        Some(worker)
+    );
+    assert!(engines_without_file_list(&paths.next_root, "compiled", os, "x86_64").is_empty());
+}
+
+#[test]
+fn an_engine_the_feed_cannot_vouch_for_is_marked_for_reinstallation_and_no_longer_named() {
+    use crate::engine_files::test_signing;
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    let os = host_test_os();
+    let config = UpdateConfig {
+        public_key: test_signing::public_key(),
+        feed: "http://127.0.0.1:1/feed.json".into(),
+        backend: "cpu".into(),
+        engine_id: "compiled".into(),
+        kind: "native".into(),
+    };
+    let waiting = || engines_without_file_list(&paths.next_root, "compiled", os, "x86_64");
+    let verified = |id: &str| {
+        read_engine_meta(&paths.next_root, id)
+            .unwrap()
+            .verified_install
+    };
+    let anchor = |entries: Vec<VerifiedCatalogEntry>, id: &str| {
+        tauri::async_runtime::block_on(anchor_installed_engines(
+            &state,
+            None,
+            &config,
+            &entries,
+            vec![id.to_owned()],
+            os,
+            "x86_64",
+            |_| panic!("an engine with metadata needs no handshake"),
+        ))
+    };
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.privacy_choice_made = true;
+        settings.check_updates_at_launch = false;
+    }
+    let id = "linux-x86_64-rocm-063";
+    let worker = engine_from_an_earlier_version(&paths.next_root, id, os);
+    assert!(engine_waiting_notice(&state, &config, os, "x86_64").is_some());
+
+    // The list cannot be fetched: the engine waits for it.
+    let unreachable = DownloadFile {
+        name: "engine-files.json".into(),
+        url: "http://127.0.0.1:1/engine-files.json".into(),
+        size: 1,
+        sha256: "0".repeat(64),
+        signature: String::new(),
+    };
+    state
+        .worker
+        .awaiting_file_list
+        .store(true, Ordering::SeqCst);
+    assert!(anchor(vec![catalog_entry_with_list(id, unreachable)], id).is_empty());
+    assert!(verified(id));
+    assert_eq!(waiting(), vec![id.to_owned()]);
+    // The row says why, and the start tries again (and says why it still cannot).
+    let listed = |id: &str| {
+        let mut listed = list_installed_engines_for(&paths, &config, None, os, "x86_64");
+        show_file_list_errors(&state, &mut listed);
+        listed.into_iter().find(|engine| engine.id == id).unwrap()
+    };
+    let row = listed(id);
+    assert!(row.awaiting_file_list, "{row:?}");
+    assert!(
+        row.file_list_error
+            .as_deref()
+            .is_some_and(|error| error.starts_with("Could not download its file list")),
+        "{row:?}"
+    );
+    assert!(!state.worker.awaiting_file_list.load(Ordering::SeqCst));
+
+    // The feed it was read from names no such engine.
+    assert!(anchor(
+        vec![catalog_entry_with_list("linux-x86_64-rocm-070", {
+            DownloadFile {
+                name: "engine-files.json".into(),
+                url: "http://127.0.0.1:1/engine-files.json".into(),
+                size: 1,
+                sha256: "0".repeat(64),
+                signature: String::new(),
+            }
+        })],
+        id
+    )
+    .is_empty());
+    assert!(!verified(id));
+    assert!(waiting().is_empty());
+    assert_eq!(engine_waiting_notice(&state, &config, os, "x86_64"), None);
+    assert_eq!(
+        updates::active_engine_for_host(&paths, false, "compiled", os, "x86_64"),
+        None
+    );
+    // Marked for reinstallation: no longer waiting, and its error is gone with the wait.
+    let row = listed(id);
+    assert!(
+        row.needs_reinstall && row.file_list_error.is_none(),
+        "{row:?}"
+    );
+
+    // The release's list, while a file differs from it.
+    let id = "linux-x86_64-rocm-070";
+    let worker_070 = engine_from_an_earlier_version(&paths.next_root, id, os);
+    let part = engine_payload::ManifestPart {
+        filename: "engine.tar.gz.part-0001".into(),
+        size: 1,
+        sha256: "0".repeat(64),
+    };
+    let files = updates::test_engine_files(&paths.next_root, id);
+    let (bytes, signature) = test_signing::signed_list(id, os, "x86_64", "ROCM", &[part], &files);
+    fs::write(
+        worker_070.parent().unwrap().join("_internal/library.so"),
+        b"LIBRARY",
+    )
+    .unwrap();
+    assert_eq!(waiting(), vec![id.to_owned()]);
+    let (file, server, _) = served_list(bytes, signature);
+    assert!(anchor(vec![catalog_entry_with_list(id, file)], id).is_empty());
+    server.join().unwrap();
+    assert!(!verified(id));
+    assert!(updates::engine_lacks_file_list(&paths.next_root, id));
+    assert!(waiting().is_empty());
+    assert_eq!(engine_waiting_notice(&state, &config, os, "x86_64"), None);
+    assert!(worker.is_file());
+}
+
+#[test]
+fn an_engine_waiting_for_its_list_is_named_at_start_while_launch_checks_are_off() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = AppState::from_paths(paths.clone()).unwrap();
+    let os = host_test_os();
+    let config = UpdateConfig {
+        public_key: crate::engine_files::test_signing::public_key(),
+        feed: "https://example.test/feed.json".into(),
+        backend: "cpu".into(),
+        engine_id: "compiled".into(),
+        kind: "native".into(),
+    };
+    let notice = || engine_waiting_notice(&state, &config, os, "x86_64");
+    // Nothing waits.
+    lock(&state.settings).unwrap().privacy_choice_made = true;
+    assert_eq!(notice(), None);
+
+    engine_from_an_earlier_version(&paths.next_root, "linux-x86_64-rocm-070", os);
+    lock(&state.settings).unwrap().check_updates_at_launch = false;
+    assert!(notice().is_some_and(|text| text.contains("Check for Updates")));
+    // The start reads the feed for it itself.
+    lock(&state.settings).unwrap().check_updates_at_launch = true;
+    assert_eq!(notice(), None);
+    // The first start asks about the feed before anything else.
+    let mut settings = lock(&state.settings).unwrap();
+    settings.check_updates_at_launch = false;
+    settings.privacy_choice_made = false;
+    drop(settings);
+    assert_eq!(notice(), None);
+}
+
+#[test]
+fn a_verify_request_leaves_an_engine_without_a_list_as_it_is() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    let (config, ..) = fixture_engine_files("http://127.0.0.1:1");
+    let id = "linux-x86_64-rocm-070";
+    engine_from_an_earlier_version(&paths.next_root, id, "linux");
+    let error = verify_engine_for(&state, None, &config, id, "linux", "x86_64").unwrap_err();
+    assert!(error.to_string().contains("earlier version"), "{error}");
+    let meta = read_engine_meta(&paths.next_root, id).unwrap();
+    assert!(meta.verified_install);
+    assert!(paths.next_root.join("active-engine.txt").exists());
+}
+
+#[test]
+fn an_engine_in_a_moved_portable_folder_is_checked_again_against_its_signed_list() {
+    let folder = tempfile::tempdir().unwrap();
+    let paths = AppPaths::portable_under(folder.path());
+    let id = "gpu";
+    write_replacement_fixture(&paths.next_root, id, b"engine");
+    // The folder on another computer, at another path; nothing of the check travels but
+    // the signed list in the engine's folder.
+    let elsewhere = tempfile::tempdir().unwrap();
+    crate::portable_copy::copy_tree(folder.path(), elsewhere.path());
+    let moved = AppPaths::portable_under(elsewhere.path());
+    fs::write(moved.next_root.join("active-engine.txt"), id).unwrap();
+    let meta = read_engine_meta(&moved.next_root, id).unwrap();
+    assert!(updates::full_verify_engine_files(&moved.next_root, id, &meta).is_ok());
+    // The start hashes its code against the list before it uses the engine.
+    let start = |paths: &AppPaths| {
+        updates::verified_worker_engine_choice(paths, None, &mut std::collections::HashSet::new())
+            .0
+            .and_then(|(_, installed)| installed)
+    };
+    assert_eq!(start(&moved), Some(id.to_owned()));
+    // A changed engine file of the same size fails the list's digest there.
+    let worker = moved
+        .next_root
+        .join("engines")
+        .join(id)
+        .join("engine")
+        .join(worker_executable_name());
+    // The start hashes a code file again when its stamp changes; NTFS stamps writes with a
+    // clock that moves only every ~15 ms, and the copy kept the original's write time.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(&worker, b"enginf").unwrap();
+    assert!(updates::full_verify_engine_files(&moved.next_root, id, &meta).is_err());
+    assert_eq!(start(&moved), None);
+}
+
+/// The engine a start picks among the installed ones, before the bundled one.
+fn installed_engine_at_start(paths: &AppPaths) -> Option<String> {
+    updates::verified_worker_engine_choice(paths, None, &mut std::collections::HashSet::new())
+        .0
+        .and_then(|(_, installed)| installed)
+}
+
+#[test]
+fn a_portable_folder_moved_from_another_version_offers_its_graphics_engine_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let paths = AppPaths::portable_under(folder.path());
+    fs::create_dir_all(&paths.next_root).unwrap();
+    let id = "linux-x86_64-rocm-old";
+    let old = write_replacement_fixture(&paths.next_root, id, b"engine");
+    assert_eq!(old.backend, "rocm");
+    fs::write(paths.next_root.join("active-engine.txt"), id).unwrap();
+    // The data folder of an earlier version, moved into this version's zip.
+    fs::write(paths.next_root.join("data-version.json"), "0.6.9-beta").unwrap();
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    let offer = |state: &AppState| state.snapshot().unwrap().engines.offer_after_move;
+    assert_eq!(offer(&state).as_deref(), Some("rocm"));
+    // Meanwhile the engine it has keeps working where this version can run it.
+    assert_eq!(installed_engine_at_start(&paths).as_deref(), Some(id));
+    // A later start of the same version keeps offering it.
+    drop(state);
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    assert_eq!(offer(&state).as_deref(), Some("rocm"));
+    // Installing another kind of engine leaves the offer; this version's engine of its kind
+    // ends it.
+    end_engine_after_move(&paths.next_root, Some("directml"));
+    assert_eq!(offer(&state).as_deref(), Some("rocm"));
+    let new_id = "linux-x86_64-rocm-new";
+    let source = tempfile::tempdir().unwrap();
+    let new_meta = write_replacement_fixture(source.path(), new_id, b"new");
+    let staged = updates::stage_engine_with(
+        &paths.next_root,
+        new_id,
+        |destination| {
+            fs::create_dir(destination)?;
+            fs::write(destination.join(worker_executable_name()), b"new")?;
+            Ok((
+                new_meta.files.clone(),
+                crate::engine_files::test_signing::list_of(new_id, &new_meta.files.clone()),
+            ))
+        },
+        |_| Ok(()),
+    )
+    .unwrap();
+    commit_installed_engine(&state, None, staged, &new_meta).unwrap();
+    assert_eq!(offer(&state), None);
+    assert!(!paths.next_root.join("engine-after-move.txt").exists());
+
+    // Not now ends the offer too.
+    note_engine_after_move(&paths, &UpdateConfig::load());
+    assert_eq!(offer(&state).as_deref(), Some("rocm"));
+    end_engine_after_move(&paths.next_root, None);
+    assert_eq!(offer(&state), None);
+}
+
+#[test]
+fn only_a_moved_portable_folder_with_another_graphics_engine_gets_the_offer() {
+    let setup = |portable: bool, recorded: Option<&str>| {
+        let folder = tempfile::tempdir().unwrap();
+        let paths = if portable {
+            AppPaths::portable_under(folder.path())
+        } else {
+            AppPaths::under(folder.path())
+        };
+        fs::create_dir_all(&paths.next_root).unwrap();
+        write_replacement_fixture(&paths.next_root, "linux-x86_64-rocm-old", b"engine");
+        fs::write(
+            paths.next_root.join("active-engine.txt"),
+            "linux-x86_64-rocm-old",
+        )
+        .unwrap();
+        if let Some(version) = recorded {
+            fs::write(paths.next_root.join("data-version.json"), version).unwrap();
+        }
+        (folder, paths)
+    };
+    let offered = |paths: &AppPaths| {
+        AppState::from_paths(paths.clone())
+            .unwrap()
+            .snapshot()
+            .unwrap()
+            .engines
+            .offer_after_move
+    };
+    let this_version = crate::distribution::profile_version();
+    // The same version again, a first start, and an installed copy after an update (which
+    // brought its engine with it): no offer.
+    for (portable, recorded) in [
+        (true, Some(this_version.as_str())),
+        (true, None),
+        (false, Some("0.6.9-beta")),
+    ] {
+        let (_folder, paths) = setup(portable, recorded);
+        assert_eq!(offered(&paths), None, "{portable} {recorded:?}");
+    }
+    // The processor's engine, or none chosen, needs no offer.
+    let (_folder, paths) = setup(true, Some("0.6.9-beta"));
+    let mut meta = read_engine_meta(&paths.next_root, "linux-x86_64-rocm-old").unwrap();
+    meta.backend = "cpu".into();
+    write_engine_meta(&paths.next_root, &meta).unwrap();
+    assert_eq!(offered(&paths), None);
+    let (_folder, paths) = setup(true, Some("0.6.9-beta"));
+    fs::remove_file(paths.next_root.join("active-engine.txt")).unwrap();
+    assert_eq!(offered(&paths), None);
+    // The engine this build was made for is the matching one; a note from an earlier move
+    // goes.
+    let (_folder, paths) = setup(true, Some("0.6.9-beta"));
+    note_engine_after_move(&paths, &UpdateConfig::load());
+    assert_eq!(engine_after_move(&paths.next_root).as_deref(), Some("rocm"));
+    let built_for = UpdateConfig {
+        engine_id: "linux-x86_64-rocm-old".into(),
+        ..UpdateConfig::load()
+    };
+    note_engine_after_move(&paths, &built_for);
+    assert_eq!(engine_after_move(&paths.next_root), None);
+}
+
+#[test]
+fn an_engine_waiting_for_its_list_is_listed_as_waiting_not_as_needing_a_reinstall() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let os = host_test_os();
+    let config = UpdateConfig {
+        public_key: crate::engine_files::test_signing::public_key(),
+        feed: "https://example.test/feed.json".into(),
+        backend: "cpu".into(),
+        engine_id: "compiled".into(),
+        kind: "native".into(),
+    };
+    let id = "linux-x86_64-rocm-070";
+    engine_from_an_earlier_version(&paths.next_root, id, os);
+    let listed = |paths: &AppPaths| {
+        list_installed_engines_for(paths, &config, None, os, "x86_64")
+            .into_iter()
+            .find(|engine| engine.id == id)
+            .unwrap()
+    };
+    let engine = listed(&paths);
+    assert!(!engine.needs_reinstall, "{engine:?}");
+    assert!(engine.awaiting_file_list && !engine.usable() && !engine.active);
+    // The bundled engine is still listed: it is the one that runs meanwhile.
+    let bundled = list_installed_engines_for(
+        &paths,
+        &config,
+        Some(Path::new("/app/engine/worker")),
+        os,
+        "x86_64",
+    );
+    assert!(bundled.iter().any(|engine| engine.bundled && engine.active));
+
+    // Once its files fail their list, or the feed names no such engine, it needs a reinstall.
+    updates::mark_engine_without_list_for_reinstall(&paths.next_root, id, "rocm", os, "x86_64");
+    let engine = listed(&paths);
+    assert!(
+        engine.needs_reinstall && !engine.awaiting_file_list,
+        "{engine:?}"
+    );
+
+    // An engine without metadata waits only when it is the one this host was built for.
+    let other = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(other.path());
+    let executable = paths
+        .next_root
+        .join("engines/linux-x86_64-rocm-070/engine")
+        .join(worker_executable_name());
+    fs::create_dir_all(executable.parent().unwrap()).unwrap();
+    fs::write(&executable, b"worker").unwrap();
+    assert!(listed(&paths).needs_reinstall);
+    let compiled = UpdateConfig {
+        engine_id: id.into(),
+        ..config.clone()
+    };
+    let engine = list_installed_engines_for(&paths, &compiled, None, os, "x86_64")
+        .into_iter()
+        .find(|engine| engine.id == id)
+        .unwrap();
+    assert!(
+        engine.awaiting_file_list && !engine.needs_reinstall,
+        "{engine:?}"
+    );
+}
+
+#[test]
+fn the_waiting_notice_names_the_offline_import() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = AppState::from_paths(paths.clone()).unwrap();
+    let os = host_test_os();
+    let config = UpdateConfig {
+        public_key: crate::engine_files::test_signing::public_key(),
+        feed: "https://example.test/feed.json".into(),
+        backend: "cpu".into(),
+        engine_id: "compiled".into(),
+        kind: "native".into(),
+    };
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.privacy_choice_made = true;
+        settings.check_updates_at_launch = false;
+    }
+    engine_from_an_earlier_version(&paths.next_root, "linux-x86_64-rocm-070", os);
+    let notice = engine_waiting_notice(&state, &config, os, "x86_64").unwrap();
+    assert!(notice.contains("Check for Updates…"), "{notice}");
+    assert!(
+        notice.contains(
+            "Offline, import this version's engine package with its .engine-files.json under \
+             Settings › Performance › Engine."
+        ),
+        "{notice}"
+    );
+}
+
+#[test]
+fn a_waiting_engine_that_is_not_selected_can_be_removed_and_the_selected_one_cannot() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = AppState::from_paths(paths.clone()).unwrap();
+    let os = host_test_os();
+    let config = UpdateConfig {
+        public_key: crate::engine_files::test_signing::public_key(),
+        feed: "https://example.test/feed.json".into(),
+        backend: "cpu".into(),
+        engine_id: "compiled".into(),
+        kind: "native".into(),
+    };
+    // Two engines an earlier version installed; the second is the one now selected.
+    engine_from_an_earlier_version(&paths.next_root, "linux-x86_64-rocm-064", os);
+    engine_from_an_earlier_version(&paths.next_root, "linux-x86_64-rocm-070", os);
+    let listed = list_installed_engines_for(&paths, &config, None, os, "x86_64");
+    let entry = |id: &str| {
+        listed
+            .iter()
+            .find(|engine| engine.id == id)
+            .unwrap()
+            .clone()
+    };
+    assert!(entry("linux-x86_64-rocm-064").awaiting_file_list);
+    assert!(!entry("linux-x86_64-rocm-064").selected);
+    assert!(entry("linux-x86_64-rocm-070").selected);
+
+    remove_engine_in(&state, None, &config, "linux-x86_64-rocm-064").unwrap();
+    assert!(!paths
+        .next_root
+        .join("engines/linux-x86_64-rocm-064")
+        .exists());
+    let error = remove_engine_in(&state, None, &config, "linux-x86_64-rocm-070")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("currently active engine"), "{error}");
+    assert!(paths
+        .next_root
+        .join("engines/linux-x86_64-rocm-070")
+        .exists());
+}
+
+#[test]
+fn older_nvidia_snapshot_omits_cuda_offers_and_marks_no_compatible_engine() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = AppState::from_paths(paths.clone()).unwrap();
+    let (mut config, _, _, _, _, engine, contract) = fixture_engine_files("http://127.0.0.1:1");
+    config.backend = "cuda".into();
+    config.engine_id = "windows-x86_64-cuda-070".into();
+    fs::write(paths.next_root.join(ENGINE_AFTER_MOVE), "cuda").unwrap();
+
+    state
+        .engines
+        .catalog
+        .lock()
+        .unwrap()
+        .push(VerifiedCatalogEntry {
+            backend: "cuda".into(),
+            engine_id: config.engine_id.clone(),
+            size: contract.size,
+            version: "0.7.0-beta".into(),
+            manifest_url: engine.manifest.url.clone(),
+            engine,
+        });
+
+    let recommendation = EngineRecommendation {
+        backend: "directml".into(),
+        cuda_unavailable_reason: Some("This card needs DirectML.".into()),
+        ..EngineRecommendation::default()
+    };
+    let snapshot = snapshot_for(&state, &config, recommendation.clone());
+    assert_eq!(snapshot.offer_after_move, None);
+    assert!(snapshot.catalog.is_empty());
+    assert_eq!(snapshot.recommendation, recommendation);
+    assert!(snapshot.active_backend.is_empty());
+    assert!(snapshot.active_engine_id.is_empty());
+    assert!(snapshot.installed.iter().all(|engine| !engine.active));
 }

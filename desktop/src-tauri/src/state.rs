@@ -22,6 +22,13 @@ use crate::{
     },
 };
 
+/// The host feature the window reads from `engine.features`: a photo's paint for the area of any
+/// step that takes a mask. Listed only when the engine can run it
+/// (`commands::STEP_AREAS_ENGINE_FEATURE`).
+pub(crate) const HOST_STEP_AREAS_FEATURE: &str = "step_areas";
+/// The host feature the window reads from `engine.features`: Text mask strokes and edit mask.
+pub(crate) const HOST_TEXT_MASK_FEATURE: &str = "text_mask";
+
 pub struct WorkerControl {
     /// Serializes worker launch and publication or rollback of an engine.
     pub engine_files: Mutex<()>,
@@ -38,6 +45,9 @@ pub struct WorkerControl {
     /// engine works, so its stopping later is not a failing start.
     pub finished_job: AtomicBool,
     pub shutting_down: AtomicBool,
+    /// The engine run (its `generation`) LocalSR asked to exit: to quit, to switch
+    /// engines, for a new model folder. 0 for none.
+    pub exit_requested: AtomicU64,
     /// The process ID of an engine that ended on its own with a failure, for its
     /// replacement: the engine then knows which GPU step crashed it.
     pub crashed_engine: AtomicU32,
@@ -47,8 +57,13 @@ pub struct WorkerControl {
     pub using_installed_engine: AtomicBool,
     pub failed_engines: Mutex<HashSet<String>>,
     pub use_bundled_fallback: AtomicBool,
+    /// The last start ran nothing because an installed engine waits for its signed file
+    /// list; the engine starts once the list is kept (`worker::start_after_file_list`).
+    pub awaiting_file_list: AtomicBool,
     pub engine_ready_seen: AtomicBool,
     pub queue_paused: AtomicBool,
+    /// Job IDs that belong to the current queue/batch run, used to summarize failures when the run ends.
+    pub run_job_ids: Mutex<Vec<String>>,
 }
 
 impl Default for WorkerControl {
@@ -63,13 +78,16 @@ impl Default for WorkerControl {
             restart_count: AtomicU32::new(0),
             finished_job: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
+            exit_requested: AtomicU64::new(0),
             crashed_engine: AtomicU32::new(0),
             disk_stop: AtomicBool::new(false),
             using_installed_engine: AtomicBool::new(false),
             failed_engines: Mutex::new(HashSet::new()),
             use_bundled_fallback: AtomicBool::new(false),
+            awaiting_file_list: AtomicBool::new(false),
             engine_ready_seen: AtomicBool::new(false),
             queue_paused: AtomicBool::new(false),
+            run_job_ids: Mutex::new(Vec::new()),
         }
     }
 }
@@ -78,7 +96,7 @@ pub struct AppState {
     pub video_preview: crate::video_preview::VideoPreviewControl,
     pub updates: crate::updates::UpdateControl,
     pub engines: crate::engine_manager::EngineControl,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub media_server: Mutex<Option<crate::media_server::MediaServer>>,
     pub paths: AppPaths,
     pub frontend_error_recorded: AtomicBool,
@@ -103,6 +121,16 @@ pub struct AppState {
     pub download_sequence: AtomicU64,
     pub download_file_locks: Mutex<HashMap<PathBuf, Weak<tokio::sync::Mutex<()>>>>,
     pub launch_intents: Mutex<Vec<LaunchIntent>>,
+    /// The output folders that launches asked for (`run_report.rs`).
+    pub run_outputs: crate::run_report::RunOutputs,
+    /// The jobs each launch's own start admitted (`run_report.rs`).
+    pub run_jobs: crate::run_report::RunJobs,
+    /// Candidate photo lists from unsigned `.localsr-run` files waiting for explicit user approval
+    /// before any filesystem metadata check, grant, or media probe occurs.
+    pub pending_untrusted_requests: Mutex<HashMap<String, (Vec<String>, std::time::Instant)>>,
+    /// Filesystem identities pinned when launch/unsigned-request photos were verified at admission,
+    /// forwarded to media probing and jobs so an in-place swap before probing or starting is refused.
+    pub verified_media_identities: Mutex<HashMap<String, crate::verified_dir::FileIdentity>>,
     /// Set when no settings file existed at launch: the first device report
     /// then replaces the CPU default with the computer's GPU.
     pub choose_device: AtomicBool,
@@ -118,11 +146,25 @@ pub struct AppState {
     pub moving_models: AtomicBool,
     /// Cached result of Windows DXGI GPU probing so `snapshot()` enumerates at most once.
     gpu_download_notice_cache: Mutex<Option<Option<String>>>,
-    engine_recommendation_cache: Mutex<Option<crate::types::EngineRecommendation>>,
     pub tray_state: Mutex<Option<crate::tray::TraySnapshot>>,
     /// Low priority chosen in Advanced for the work of this session; the saved setting
     /// is only the default. None follows the default.
     pub run_low_priority: Mutex<Option<bool>>,
+    pub stay_awake: crate::stay_awake::StayAwake,
+    /// What the host knows about each preview patch slot beyond the snapshot.
+    pub patch: Mutex<crate::patch_preview::PatchBook>,
+    /// Suggestions' checks, findings and what `Use` applied; in memory only.
+    pub autopilot: Mutex<crate::autopilot::AutopilotBook>,
+    /// The library's requests for the engine's measured speeds that wait for an answer.
+    pub model_speeds: crate::model_speeds::SpeedsBook,
+    pub scan_checks: crate::scan_check::ScanBook,
+    /// The searches for dust and scratches waiting for the engine (found_marks.rs).
+    pub found_marks: crate::found_marks::FoundBook,
+    /// The text line searches waiting for the engine (text_detect.rs).
+    pub text_detect: crate::found_marks::FoundBook,
+    /// A portable copy's Save to folder that is not on this computer: the default folder
+    /// stands in for it until LocalSR quits, and the settings file keeps it.
+    output_fallback: Option<crate::portable_copy::OutputFallback>,
 }
 
 impl AppState {
@@ -132,17 +174,32 @@ impl AppState {
 
     pub(crate) fn from_paths(paths: AppPaths) -> AppResult<Self> {
         let mut notices = Vec::new();
+        let version = crate::distribution::profile_version();
+        // A portable copy's data folder moved into the zip of another version.
+        let moved =
+            paths.is_portable_copy() && crate::update_storage::from_other_version(&paths, &version);
         // The safety copy is a convenience: a full disk or a damaged queue must not keep
         // the app from starting. No update step depends on it.
-        if let Err(error) =
-            crate::update_storage::before_version(&paths, &crate::distribution::profile_version())
-        {
+        if let Err(error) = crate::update_storage::before_version(&paths, &version) {
             eprintln!("LocalSR could not copy its data before the new version: {error}");
             notices.push(format!(
                 "LocalSR could not make its safety copy of your settings and queue ({error})."
             ));
         }
+        if moved {
+            crate::engine_manager::note_engine_after_move(
+                &paths,
+                &crate::updates::UpdateConfig::load(),
+            );
+        }
+        // Step pictures belong to the run that made them; a crash may have left some.
+        crate::step_results::empty_at_start(&paths.work_root);
         let (mut database, set_aside) = Database::open_or_set_aside(&paths.database)?;
+        if let Err(error) =
+            crate::preview_cache::sweep_unreferenced(&paths.preview_root, &database, None)
+        {
+            eprintln!("LocalSR could not clean unreferenced preview files: {error}");
+        }
         let worker = WorkerControl::default();
         for id in crate::cancellation::sweep_scratch(&database.take_interrupted_scratch(), &worker)
         {
@@ -160,19 +217,39 @@ impl AppState {
         if settings::is_future_schema(&paths) {
             notices.push("Your settings come from a newer LocalSR. This version uses defaults and will not save settings changes.".into());
         }
-        let (settings, recipes) = settings::load(&paths);
+        let (mut settings, recipes, faces_notice) = settings::load_at_start(&paths);
+        if let Some(notice) = faces_notice {
+            let _ = settings::save(&paths, &settings, &recipes);
+            notices.push(notice);
+        }
+        let output_fallback = crate::portable_copy::OutputFallback::apply(
+            paths.portable_copy.as_ref(),
+            &mut settings,
+            &paths.default_output,
+        );
+        notices.extend(output_fallback.as_ref().map(|fallback| fallback.notice()));
+        crate::checkpoint_approvals::prepare_at_start(&paths, &settings.trusted_checkpoint_sha256);
+        let output_overlaps_managed_models = !settings.output_directory.trim().is_empty()
+            && Path::new(&settings.output_directory).starts_with(&paths.model_root);
+        if !output_overlaps_managed_models {
+            crate::catalog::sweep_stale_partials_in_managed_root(
+                &paths.model_root,
+                std::time::SystemTime::now(),
+            );
+        }
         let model_root = effective_model_root(&paths, &settings);
         let catalog = load_catalog_in(&model_root)?;
         let latest_benchmark = settings::load_benchmark(&paths);
         let programs = crate::programs::GrantedPrograms::default();
         programs.grant(&settings.external_ffmpeg_path);
         let media = database.list_media()?;
+        let resumed_queued_jobs = u32::try_from(database.queued_job_count()?).unwrap_or(u32::MAX);
         let grants = crate::grants::GrantRegistry::new(&paths, &media, &settings, &recipes);
         Ok(Self {
             video_preview: crate::video_preview::VideoPreviewControl::default(),
             updates: crate::updates::UpdateControl::default(),
             engines: crate::engine_manager::EngineControl::default(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             media_server: Mutex::new(None),
             paths,
             frontend_error_recorded: AtomicBool::new(false),
@@ -182,7 +259,10 @@ impl AppState {
             recipes: Mutex::new(recipes),
             capabilities: Mutex::new(CapabilityInfo::detecting()),
             engine: Mutex::new(None),
-            runtime: Mutex::new(RuntimeStatus::default()),
+            runtime: Mutex::new(RuntimeStatus {
+                resumed_queued_jobs,
+                ..RuntimeStatus::default()
+            }),
             latest_benchmark: Mutex::new(latest_benchmark),
             edit_runtime: Mutex::new(String::new()),
             bundled_engine_path: Mutex::new(None),
@@ -196,6 +276,10 @@ impl AppState {
             download_sequence: AtomicU64::new(0),
             download_file_locks: Mutex::new(HashMap::new()),
             launch_intents: Mutex::new(Vec::new()),
+            run_outputs: crate::run_report::RunOutputs::default(),
+            run_jobs: crate::run_report::RunJobs::default(),
+            pending_untrusted_requests: Mutex::new(HashMap::new()),
+            verified_media_identities: Mutex::new(HashMap::new()),
             choose_device: AtomicBool::new(first_run),
             startup_notices: Mutex::new(notices),
             programs,
@@ -203,13 +287,27 @@ impl AppState {
             grants,
             moving_models: AtomicBool::new(false),
             gpu_download_notice_cache: Mutex::new(None),
-            engine_recommendation_cache: Mutex::new(None),
             tray_state: Mutex::new(None),
             run_low_priority: Mutex::new(None),
+            stay_awake: crate::stay_awake::StayAwake::default(),
+            patch: Mutex::new(crate::patch_preview::PatchBook::default()),
+            autopilot: Mutex::new(crate::autopilot::AutopilotBook::default()),
+            model_speeds: crate::model_speeds::SpeedsBook::default(),
+            scan_checks: crate::scan_check::ScanBook::default(),
+            found_marks: crate::found_marks::FoundBook::default(),
+            text_detect: crate::found_marks::FoundBook::default(),
+            output_fallback,
         })
     }
 
     /// The start-up notices, once: a second call returns nothing.
+    /// A notice to show once at start, beside the ones `AppState::new` found.
+    pub fn add_startup_notice(&self, notice: String) {
+        if let Ok(mut notices) = self.startup_notices.lock() {
+            notices.push(notice);
+        }
+    }
+
     pub fn take_startup_notices(&self) -> Vec<String> {
         self.startup_notices
             .lock()
@@ -222,6 +320,7 @@ impl AppState {
         // lock `database` twice inside one struct literal: Rust extends those
         // temporary guards to the end of the statement and a non-reentrant
         // mutex would deadlock the first frontend bootstrap.
+        self.reconcile_catalog_on_disk()?;
         let catalog = lock(&self.catalog)?.clone();
         let (media, mut jobs, runtime) = {
             let database = lock(&self.database)?;
@@ -234,6 +333,12 @@ impl AppState {
             )
         };
         let mut runtime = runtime;
+        let patching = lock(&self.engine)?
+            .as_ref()
+            .is_some_and(|engine| engine.features.iter().any(|f| f == "patch_preview"));
+        if patching && runtime.patches.is_none() {
+            runtime.patches = Some(crate::types::Patches::default());
+        }
         runtime.cancel_grace_seconds = crate::cancellation::CANCEL_GRACE.as_secs();
         // The queue row says which model runs ("Running SwinIR · 2 queued").
         for job in &mut jobs {
@@ -249,23 +354,69 @@ impl AppState {
         let model_root = effective_model_root(&self.paths, &settings);
         let model_directory_missing =
             !settings.model_directory.trim().is_empty() && !model_root.is_dir();
+        let (edit_models, edit_addons, edit_step_models) =
+            crate::editing::setup_entries_in(&model_root)?;
         let edit = crate::editing::EditSetup {
-            models: crate::editing::catalog_in(&model_root)?,
+            models: edit_models,
+            addons: edit_addons,
+            step_models: edit_step_models,
             runtime_path: lock(&self.edit_runtime)?.clone(),
             custom_model: crate::editing::custom_edit_model(&settings.custom_edit_model),
         };
-        let gpu_download_notice = self.gpu_download_notice(&settings, &capabilities);
-        let linux_menu_offer =
-            crate::integrations::offer_linux_menu(settings.linux_menu_prompt_dismissed);
+        // A portable copy does not offer to add itself to this account's menu; the
+        // switch in Settings still can.
+        let linux_menu_offer = !self.paths.is_portable_copy()
+            && crate::integrations::offer_linux_menu(settings.linux_menu_prompt_dismissed);
         let linux_menu_installed = crate::integrations::linux_menu_installed();
         let linux_menu_available =
             crate::integrations::running_in_appimage() || linux_menu_installed;
         let engines = crate::engine_manager::snapshot_for(
             self,
             &crate::updates::UpdateConfig::load(),
-            self.engine_recommendation(),
+            crate::gpu_notice::engine_recommendation_now().clone(),
+        );
+        // Suggestions for the selected photo, from the copies above; a job running or waiting
+        // gets none.
+        let busy = !runtime.active_job_id.is_empty()
+            || !runtime.active_batch_job_ids.is_empty()
+            || jobs.iter().any(|job| job.status == "queued");
+        runtime.autopilot = crate::autopilot::status_for(
+            self,
+            &catalog,
+            &settings,
+            &capabilities,
+            engine.as_ref(),
+            &media,
+            busy,
         );
 
+        let recommendation = &engines.recommendation;
+        let gpu_download_notice = if recommendation.cuda_fallback() == Some(&engines.active_backend)
+        {
+            None
+        } else {
+            self.gpu_download_notice(&settings, &capabilities)
+        };
+
+        // What the host itself does on top of the engine: a photo's paint for the area of a step
+        // needs an engine that lets any step take a mask.
+        let engine = engine.map(|mut engine| {
+            if engine
+                .features
+                .iter()
+                .any(|feature| feature == crate::commands::STEP_AREAS_ENGINE_FEATURE)
+            {
+                engine.features.push(HOST_STEP_AREAS_FEATURE.into());
+            }
+            if !engine
+                .features
+                .iter()
+                .any(|feature| feature == HOST_TEXT_MASK_FEATURE)
+            {
+                engine.features.push(HOST_TEXT_MASK_FEATURE.into());
+            }
+            engine
+        });
         Ok(AppSnapshot {
             app_version: APP_VERSION.into(),
             protocol_version: PROTOCOL_VERSION,
@@ -286,20 +437,8 @@ impl AppState {
             linux_menu_installed,
             linux_menu_available,
             engines,
+            portable: self.paths.portable_copy.as_ref().map(|copy| copy.info()),
         })
-    }
-
-    fn engine_recommendation(&self) -> crate::types::EngineRecommendation {
-        let mut cached = self
-            .engine_recommendation_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if let Some(recommendation) = cached.as_ref() {
-            return recommendation.clone();
-        }
-        let detected = crate::gpu_notice::detect_engine_recommendation();
-        *cached = Some(detected.clone());
-        detected
     }
 
     pub fn model_root(&self) -> PathBuf {
@@ -340,9 +479,13 @@ impl AppState {
         if let Some(notice) = cached.as_ref() {
             return notice.clone();
         }
-        let detected = crate::gpu_notice::download_notice_for_adapters(
-            &crate::gpu_notice::detect_dxgi_adapters(),
-        );
+        // Not remembered, and not shown, until the graphics card check has finished.
+        let recommendation = crate::gpu_notice::engine_recommendation_settled()?;
+        let detected = recommendation.cuda_unavailable_reason.clone().or_else(|| {
+            crate::gpu_notice::download_notice_for_adapters(
+                &crate::gpu_notice::detect_dxgi_adapters(),
+            )
+        });
         *cached = Some(detected.clone());
         detected
     }
@@ -354,7 +497,10 @@ impl AppState {
 
     /// Write the settings as they are now. The caller holds `settings_io`.
     pub fn write_settings(&self) -> AppResult<()> {
-        let ui = lock(&self.settings)?.clone();
+        let mut ui = lock(&self.settings)?.clone();
+        if let Some(fallback) = &self.output_fallback {
+            fallback.restore(&mut ui);
+        }
         let recipes = lock(&self.recipes)?.clone();
         settings::save(&self.paths, &ui, &recipes)
     }
@@ -365,9 +511,16 @@ impl AppState {
         refresh_install_state_in(&mut catalog, &model_root);
         Ok(())
     }
+
+    pub fn reconcile_catalog_on_disk(&self) -> AppResult<()> {
+        let model_root = self.model_root();
+        let mut catalog = lock(&self.catalog)?;
+        crate::catalog::reconcile_live_install_state_in(&mut catalog, &model_root);
+        Ok(())
+    }
 }
 
-fn effective_model_root(paths: &AppPaths, settings: &UiSettings) -> PathBuf {
+pub(crate) fn effective_model_root(paths: &AppPaths, settings: &UiSettings) -> PathBuf {
     let custom = settings.model_directory.trim();
     if custom.is_empty() {
         paths.model_root.clone()
@@ -452,6 +605,136 @@ mod tests {
     }
 
     #[test]
+    fn the_snapshot_names_a_portable_copys_data_folder_and_is_null_for_an_installed_one() {
+        let installed = tempfile::tempdir().unwrap();
+        let state = AppState::from_paths(AppPaths::under(installed.path())).unwrap();
+        let snapshot = serde_json::to_value(state.snapshot().unwrap()).unwrap();
+        assert!(snapshot["portable"].is_null());
+        let folder = tempfile::tempdir().unwrap();
+        let paths = AppPaths::portable_under(folder.path());
+        let state = AppState::from_paths(paths.clone()).unwrap();
+        let snapshot = serde_json::to_value(state.snapshot().unwrap()).unwrap();
+        let data = folder.path().join(crate::portable_copy::DATA_FOLDER);
+        assert_eq!(
+            snapshot["portable"]["data_directory"],
+            data.to_string_lossy().as_ref()
+        );
+        assert_eq!(snapshot["portable"]["folder_name"], "LocalSR-Data");
+        assert!(snapshot["portable"]["free_bytes"].as_u64().is_some());
+        assert_eq!(
+            snapshot["default_model_directory"],
+            data.join("models").to_string_lossy().as_ref()
+        );
+        // Everything the profile wrote at start is inside the data folder.
+        let outside: Vec<_> = std::fs::read_dir(folder.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(outside.len(), 2, "{outside:?}");
+    }
+
+    #[test]
+    fn a_portable_copy_finds_its_chosen_folders_after_the_folder_moved() {
+        let folder = tempfile::tempdir().unwrap();
+        let paths = AppPaths::portable_under(folder.path());
+        let data = folder.path().join(crate::portable_copy::DATA_FOLDER);
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(folder.path().join("Results")).unwrap();
+        std::fs::create_dir_all(data.join("big models")).unwrap();
+        let state = AppState::from_paths(paths.clone()).unwrap();
+        {
+            let mut settings = state.settings.lock().unwrap();
+            settings.output_directory = folder.path().join("Results").to_string_lossy().into();
+            settings.model_directory = data.join("big models").to_string_lossy().into();
+        }
+        state.persist_settings().unwrap();
+        let file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&paths.settings).unwrap()).unwrap();
+        assert_eq!(file["ui"]["output_directory"], "../Results");
+        assert_eq!(file["ui"]["model_directory"], "big models");
+        // A folder outside the portable folder is kept in full.
+        state.settings.lock().unwrap().output_directory = outside.path().to_string_lossy().into();
+        state.persist_settings().unwrap();
+        let file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&paths.settings).unwrap()).unwrap();
+        assert_eq!(
+            file["ui"]["output_directory"],
+            outside.path().to_string_lossy().as_ref()
+        );
+        state.settings.lock().unwrap().output_directory =
+            folder.path().join("Results").to_string_lossy().into();
+        state.persist_settings().unwrap();
+        drop(state);
+
+        // On another drive letter or mount: the same folders, where the copy is now.
+        let elsewhere = tempfile::tempdir().unwrap();
+        crate::portable_copy::copy_tree(folder.path(), elsewhere.path());
+        let moved = AppPaths::portable_under(elsewhere.path());
+        let state = AppState::from_paths(moved.clone()).unwrap();
+        let settings = state.settings.lock().unwrap().clone();
+        assert_eq!(
+            Path::new(&settings.output_directory),
+            elsewhere.path().join("Results")
+        );
+        let models = elsewhere
+            .path()
+            .join(crate::portable_copy::DATA_FOLDER)
+            .join("big models");
+        assert_eq!(Path::new(&settings.model_directory), models);
+        assert_eq!(state.model_root(), models);
+        assert!(!state.model_root_missing());
+        assert!(state.take_startup_notices().is_empty());
+    }
+
+    #[test]
+    fn a_save_to_folder_not_on_this_computer_gives_way_to_the_default_until_quit() {
+        let folder = tempfile::tempdir().unwrap();
+        let paths = AppPaths::portable_under(folder.path());
+        let gone = folder.path().join("Users").join("anna").join("Desktop");
+        let saved = UiSettings {
+            output_directory: gone.to_string_lossy().into(),
+            ..Default::default()
+        };
+        settings::save(&paths, &saved, &[]).unwrap();
+        let state = AppState::from_paths(paths.clone()).unwrap();
+        let default = paths.default_output.to_string_lossy().into_owned();
+        assert_eq!(state.settings.lock().unwrap().output_directory, default);
+        assert_eq!(
+            state.take_startup_notices(),
+            vec![format!(
+                "Save to folder not found: {}. Until LocalSR quits, results are saved to {default}. \
+                 Reconnect the drive or choose another folder.",
+                gone.display()
+            )]
+        );
+        // Saving another setting keeps the chosen folder for a computer that has it.
+        state.settings.lock().unwrap().low_priority = true;
+        state.persist_settings().unwrap();
+        let (on_disk, _) = settings::load(&paths);
+        assert!(on_disk.low_priority);
+        assert_eq!(Path::new(&on_disk.output_directory), gone);
+        // Choosing another folder replaces it.
+        let chosen = tempfile::tempdir().unwrap();
+        state.settings.lock().unwrap().output_directory = chosen.path().to_string_lossy().into();
+        state.persist_settings().unwrap();
+        assert_eq!(
+            Path::new(&settings::load(&paths).0.output_directory),
+            chosen.path()
+        );
+
+        // An installed copy keeps its folder as it is.
+        let installed = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(installed.path());
+        settings::save(&paths, &saved, &[]).unwrap();
+        let state = AppState::from_paths(paths).unwrap();
+        assert_eq!(
+            Path::new(&state.settings.lock().unwrap().output_directory),
+            gone
+        );
+        assert!(state.take_startup_notices().is_empty());
+    }
+
+    #[test]
     fn newer_settings_get_one_startup_notice() {
         let directory = tempfile::tempdir().unwrap();
         let paths = AppPaths::under(directory.path());
@@ -519,5 +802,796 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let state = AppState::from_paths(AppPaths::under(directory.path())).unwrap();
         assert_eq!(state.snapshot().unwrap().runtime.cancel_grace_seconds, 8);
+    }
+
+    fn median_ms(samples: &[f64]) -> (f64, f64, f64) {
+        let mut sorted = samples.to_vec();
+        sorted.sort_by(f64::total_cmp);
+        let mid = sorted.len() / 2;
+        let median = if sorted.len() % 2 == 1 {
+            sorted[mid]
+        } else {
+            (sorted[mid - 1] + sorted[mid]) / 2.0
+        };
+        (median, sorted[0], sorted[sorted.len() - 1])
+    }
+
+    fn realistic_png_bytes(width: u32, height: u32) -> Vec<u8> {
+        use flate2::{write::ZlibEncoder, Compression};
+        use std::io::Write;
+        // Deterministic pseudo-random textured RGB pixels so PNG compression yields
+        // realistic photographic crop sizes (~500-900 KB for 640x480).
+        let stride = 1 + (width as usize) * 3;
+        let mut raw = Vec::with_capacity(stride * (height as usize));
+        let mut s: u64 = 0x9e37_79b9_7f4a_7c15;
+        for y in 0..height {
+            raw.push(0); // filter type 0
+            for x in 0..width {
+                s = s
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let base = ((x.wrapping_mul(3) ^ y.wrapping_mul(5)) & 0xff) as u8;
+                let n1 = (s >> 56) as u8 & 0x3f;
+                let n2 = (s >> 48) as u8 & 0x3f;
+                let n3 = (s >> 40) as u8 & 0x3f;
+                raw.push(base.wrapping_add(n1));
+                raw.push(base.wrapping_add(n2));
+                raw.push(base.wrapping_add(n3));
+            }
+        }
+        let mut compressed = ZlibEncoder::new(Vec::new(), Compression::default());
+        compressed.write_all(&raw).unwrap();
+        let compressed = compressed.finish().unwrap();
+
+        fn crc32(tag: &[u8; 4], data: &[u8]) -> u32 {
+            let mut crc = 0xffff_ffffu32;
+            for &b in tag.iter().chain(data.iter()) {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    let mask = (crc & 1).wrapping_neg();
+                    crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+                }
+            }
+            !crc
+        }
+        fn chunk(out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            out.extend_from_slice(tag);
+            out.extend_from_slice(data);
+            out.extend_from_slice(&crc32(tag, data).to_be_bytes());
+        }
+        let mut header = Vec::with_capacity(13);
+        header.extend_from_slice(&width.to_be_bytes());
+        header.extend_from_slice(&height.to_be_bytes());
+        header.extend_from_slice(&[8, 2, 0, 0, 0]); // 8-bit RGB
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        chunk(&mut png, b"IHDR", &header);
+        chunk(&mut png, b"IDAT", &compressed);
+        chunk(&mut png, b"IEND", &[]);
+        png
+    }
+
+    fn setup_benchmark_state() -> (tempfile::TempDir, AppState, Vec<u8>) {
+        let dir = tempfile::tempdir().unwrap();
+        let dir_root = std::fs::canonicalize(dir.path()).unwrap();
+        let paths = AppPaths::under(&dir_root);
+        std::fs::create_dir_all(&paths.model_root).unwrap();
+        std::fs::create_dir_all(&paths.preview_root).unwrap();
+
+        // Install a 4,411-file engine (matches the bundled engine size in REPORT.md).
+        let engine_id = "cpu";
+        let engine_dir = paths
+            .next_root
+            .join("engines")
+            .join(engine_id)
+            .join("engine");
+        std::fs::create_dir_all(&engine_dir).unwrap();
+        std::fs::write(
+            engine_dir.join(crate::updates::worker_executable_name()),
+            b"#!/bin/sh\n",
+        )
+        .unwrap();
+        for pkg in 0..22 {
+            let pkg_dir = engine_dir.join("lib").join(format!("pkg_{pkg:02}"));
+            std::fs::create_dir_all(&pkg_dir).unwrap();
+            let count = if pkg < 21 { 200 } else { 210 };
+            for file in 0..count {
+                std::fs::write(pkg_dir.join(format!("mod_{file:03}.py")), b"x = 1\n").unwrap();
+            }
+        }
+        let files = crate::updates::test_engine_files(&paths.next_root, engine_id);
+        assert_eq!(files.len(), 4411);
+        crate::updates::write_engine_meta(
+            &paths.next_root,
+            &crate::updates::EngineMeta {
+                id: engine_id.into(),
+                backend: "cpu".into(),
+                os: std::env::consts::OS.into(),
+                arch: std::env::consts::ARCH.into(),
+                protocol_version: PROTOCOL_VERSION,
+                handshake_passed: true,
+                verified_install: true,
+                version: String::new(),
+                files,
+            },
+        )
+        .unwrap();
+        crate::engine_files::test_signing::write_list_for_installed(&paths.next_root, engine_id);
+        std::fs::write(paths.next_root.join("active-engine.txt"), engine_id).unwrap();
+
+        let state = AppState::from_paths(paths).unwrap();
+        *lock(&state.engine).unwrap() = Some(crate::types::EngineInfo {
+            protocol_version: PROTOCOL_VERSION,
+            minimum_protocol_version: PROTOCOL_VERSION,
+            engine_id: engine_id.into(),
+            engine_version: APP_VERSION.into(),
+            features: vec![
+                "image_multi_fix".into(),
+                "compare_regions".into(),
+                "preview_regions".into(),
+                "patch_preview".into(),
+            ],
+            model_formats: vec!["pth".into(), "safetensors".into()],
+            video_engines: vec![],
+        });
+
+        let sample_photo = dir_root.join("photo_00.png");
+        let sample_out = dir_root.join("out_00.png");
+        std::fs::write(&sample_photo, b"photo").unwrap();
+        std::fs::write(&sample_out, b"out").unwrap();
+        let preview_url = crate::preview_cache::save_jpeg_bytes(
+            &state.paths.preview_root,
+            b"\xff\xd8\xff\xe0preview",
+        )
+        .unwrap();
+
+        {
+            let db = lock(&state.database).unwrap();
+            for i in 0..50 {
+                let id = format!("m{i:02}");
+                let (path, kind) = if i == 0 {
+                    (sample_photo.to_string_lossy().into_owned(), "image")
+                } else if i < 40 {
+                    (format!("/photos/item_{i:02}.png"), "image")
+                } else {
+                    (format!("/videos/clip_{i:02}.mp4"), "video")
+                };
+                db.insert_media(&id, &path, &format!("item_{i:02}"), kind)
+                    .unwrap();
+                db.update_media_probe(
+                    &path,
+                    kind,
+                    4000,
+                    3000,
+                    if kind == "video" { 120 } else { 1 },
+                    if kind == "video" { 30.0 } else { 0.0 },
+                    if kind == "video" { 4.0 } else { 0.0 },
+                    &preview_url,
+                    "",
+                    "",
+                    kind == "video",
+                    "",
+                )
+                .unwrap();
+            }
+            db.select_media("m00").unwrap();
+
+            let photo_req = serde_json::json!({
+                "type": "image_job_request",
+                "data": {
+                    "model_path": "/models/spanx4.pth",
+                    "output_scale": 4,
+                    "tile_size": 256,
+                    "stages": [{"kind": "upscale", "model_id": "span_x4"}]
+                }
+            })
+            .to_string();
+            let video_req = serde_json::json!({
+                "type": "video_job_request",
+                "data": {
+                    "model_path": "/models/realbasicvsr.pth",
+                    "model_kind": "realbasicvsr",
+                    "output_scale": 2,
+                    "tile_size": 256
+                }
+            })
+            .to_string();
+            for j in 0..250 {
+                let job_id = format!("job_{j:03}");
+                let media_id = format!("m{:02}", j % 50);
+                let req = if j % 50 >= 40 { &video_req } else { &photo_req };
+                db.insert_job(&job_id, &media_id, req).unwrap();
+                if j < 240 {
+                    let out = if j == 0 {
+                        sample_out.to_string_lossy().into_owned()
+                    } else {
+                        format!("/outputs/out_{j:03}.png")
+                    };
+                    db.finish_job(&job_id, "completed", &out, "").unwrap();
+                }
+            }
+        }
+
+        let png = realistic_png_bytes(640, 480);
+        (dir, state, png)
+    }
+
+    #[test]
+    #[ignore]
+    fn benchmark_get_snapshot_baseline() {
+        use base64::Engine;
+        let (_dir, state, png) = setup_benchmark_state();
+        let png_b64 = base64::engine::general_purpose::STANDARD.encode(&png);
+        println!(
+            "fixture: 50 media, 250 jobs, 4411-file installed engine, crop PNG {} bytes (b64 {} bytes)",
+            png.len(),
+            png_b64.len()
+        );
+
+        let initial = state.snapshot().unwrap();
+        assert!(initial.jobs.len() >= 200, "got {} jobs", initial.jobs.len());
+        assert!(
+            initial
+                .engines
+                .installed
+                .iter()
+                .any(|e| !e.bundled && e.active && !e.needs_reinstall),
+            "expected verified active installed engine, got {:?}",
+            initial.engines.installed
+        );
+
+        let measure = |label: &str| {
+            for _ in 0..2 {
+                let snap = state.snapshot().unwrap();
+                let _ = serde_json::to_vec(&snap).unwrap();
+            }
+            let mut snap_ms = Vec::with_capacity(9);
+            let mut json_ms = Vec::with_capacity(9);
+            let mut total_ms = Vec::with_capacity(9);
+            let mut json_bytes = 0usize;
+            for _ in 0..9 {
+                let t0 = std::time::Instant::now();
+                let snap = state.snapshot().unwrap();
+                let t1 = std::time::Instant::now();
+                let bytes = serde_json::to_vec(&snap).unwrap();
+                let t2 = std::time::Instant::now();
+                json_bytes = bytes.len();
+                snap_ms.push((t1 - t0).as_secs_f64() * 1000.0);
+                json_ms.push((t2 - t1).as_secs_f64() * 1000.0);
+                total_ms.push((t2 - t0).as_secs_f64() * 1000.0);
+            }
+            let (sm, smin, smax) = median_ms(&snap_ms);
+            let (jm, jmin, jmax) = median_ms(&json_ms);
+            let (tm, tmin, tmax) = median_ms(&total_ms);
+            println!(
+                "{label}: snapshot={sm:.2} ms ({smin:.2}-{smax:.2}), json={jm:.2} ms ({jmin:.2}-{jmax:.2}), total={tm:.2} ms ({tmin:.2}-{tmax:.2}), json_bytes={json_bytes}"
+            );
+        };
+
+        // 1) No regions
+        measure("baseline_no_regions");
+
+        // Breakdown of state.snapshot() components (no regions)
+        let mut db_ms = Vec::with_capacity(9);
+        let mut edit_ms = Vec::with_capacity(9);
+        let mut eng_ms = Vec::with_capacity(9);
+        let model_root = state.model_root();
+        let config = crate::updates::UpdateConfig::load();
+        let rec = crate::gpu_notice::engine_recommendation_now().clone();
+        for _ in 0..2 {
+            let db = lock(&state.database).unwrap();
+            let _ = (db.list_media().unwrap(), db.list_jobs().unwrap());
+            drop(db);
+            let _ = (
+                crate::editing::catalog_in(&model_root).unwrap(),
+                crate::editing::addons_in(&model_root).unwrap(),
+                crate::editing::step_models_in(&model_root).unwrap(),
+            );
+            let _ = crate::engine_manager::snapshot_for(&state, &config, rec.clone());
+        }
+        for _ in 0..9 {
+            let t0 = std::time::Instant::now();
+            {
+                let db = lock(&state.database).unwrap();
+                let _ = (db.list_media().unwrap(), db.list_jobs().unwrap());
+            }
+            let t1 = std::time::Instant::now();
+            let _ = (
+                crate::editing::catalog_in(&model_root).unwrap(),
+                crate::editing::addons_in(&model_root).unwrap(),
+                crate::editing::step_models_in(&model_root).unwrap(),
+            );
+            let t2 = std::time::Instant::now();
+            let _ = crate::engine_manager::snapshot_for(&state, &config, rec.clone());
+            let t3 = std::time::Instant::now();
+            db_ms.push((t1 - t0).as_secs_f64() * 1000.0);
+            edit_ms.push((t2 - t1).as_secs_f64() * 1000.0);
+            eng_ms.push((t3 - t2).as_secs_f64() * 1000.0);
+        }
+        let (dm, dmin, dmax) = median_ms(&db_ms);
+        let (edm, edmin, edmax) = median_ms(&edit_ms);
+        let (enm, enmin, enmax) = median_ms(&eng_ms);
+        println!(
+            "breakdown: db={dm:.2} ms ({dmin:.2}-{dmax:.2}), edit_3x={edm:.2} ms ({edmin:.2}-{edmax:.2}), engines={enm:.2} ms ({enmin:.2}-{enmax:.2})"
+        );
+
+        // 2) Preview pair with 2 zoomed region crops (original + showing)
+        {
+            let db = lock(&state.database).unwrap();
+            let mut runtime = lock(&state.runtime).unwrap();
+            let preview_url =
+                crate::preview_cache::save_jpeg_bytes(&state.paths.preview_root, b"\xff\xd8pair")
+                    .unwrap();
+            let out_path = db.media_result_output("m00", "job_000").unwrap();
+            runtime.comparison_pair = crate::types::ComparisonPair {
+                media_id: "m00".into(),
+                generation: 1,
+                showing: crate::types::ComparisonSlot {
+                    target_id: "job_000".into(),
+                    output_path: out_path,
+                    preview_data_url: preview_url,
+                    width: 4000,
+                    height: 3000,
+                    preview_width: 1600,
+                    preview_height: 1200,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let region = crate::compare::Region {
+                x: 100,
+                y: 100,
+                width: 640,
+                height: 480,
+                target_width: 640,
+                target_height: 480,
+            };
+            let crate::types::RuntimeStatus {
+                comparison_pair,
+                preview_original,
+                last_steps,
+                ..
+            } = &mut *runtime;
+            let requests = crate::compare::plan_pair_regions(
+                &db,
+                last_steps.as_ref(),
+                comparison_pair,
+                preview_original,
+                "m00",
+                1,
+                &crate::compare::PairRegions {
+                    original: Some(region),
+                    showing: Some(region),
+                    against: None,
+                },
+            )
+            .unwrap();
+            for mut req in requests {
+                req["data"]["png_base64"] = serde_json::json!(png_b64);
+                crate::compare::apply_pair_region(
+                    &db,
+                    last_steps.as_ref(),
+                    comparison_pair,
+                    preview_original,
+                    &state.paths.preview_root,
+                    &req["data"],
+                    false,
+                )
+                .unwrap();
+            }
+        }
+        measure("baseline_2_pair_regions");
+
+        // 3) Compare 4-up with 4 zoomed region crops
+        {
+            let db = lock(&state.database).unwrap();
+            let mut runtime = lock(&state.runtime).unwrap();
+            runtime.preview_original = crate::types::PreviewOriginalRegion::default();
+            runtime.comparison_pair = crate::types::ComparisonPair::default();
+            let picks = vec![
+                crate::compare::ComparePick::Original {
+                    media_id: "m00".into(),
+                },
+                crate::compare::ComparePick::Output {
+                    media_id: "m00".into(),
+                    job_id: "job_000".into(),
+                },
+                crate::compare::ComparePick::Original {
+                    media_id: "m00".into(),
+                },
+                crate::compare::ComparePick::Output {
+                    media_id: "m00".into(),
+                    job_id: "job_000".into(),
+                },
+            ];
+            let preview_requests = crate::compare::plan(&db, &mut runtime.compare, &picks).unwrap();
+            let preview_b64 = base64::engine::general_purpose::STANDARD.encode(b"\xff\xd8slot");
+            for mut req in preview_requests {
+                req["data"]["jpeg_base64"] = serde_json::json!(preview_b64);
+                req["data"]["width"] = serde_json::json!(4000);
+                req["data"]["height"] = serde_json::json!(3000);
+                req["data"]["preview_width"] = serde_json::json!(1600);
+                req["data"]["preview_height"] = serde_json::json!(1200);
+                crate::compare::apply(
+                    &db,
+                    &mut runtime.compare,
+                    &state.paths.preview_root,
+                    &req["data"],
+                    false,
+                )
+                .unwrap();
+            }
+            let region = crate::compare::Region {
+                x: 100,
+                y: 100,
+                width: 640,
+                height: 480,
+                target_width: 640,
+                target_height: 480,
+            };
+            let region_requests = crate::compare::plan_regions(
+                &db,
+                &mut runtime.compare,
+                &[Some(region), Some(region), Some(region), Some(region)],
+            )
+            .unwrap();
+            for mut req in region_requests {
+                req["data"]["png_base64"] = serde_json::json!(png_b64);
+                crate::compare::apply_region(
+                    &db,
+                    &mut runtime.compare,
+                    &state.paths.preview_root,
+                    &req["data"],
+                    false,
+                )
+                .unwrap();
+            }
+        }
+        measure("baseline_4_compare_regions");
+    }
+
+    #[test]
+    #[ignore]
+    fn benchmark_edit_catalog_o1a() {
+        let (_dir, state, _png) = setup_benchmark_state();
+        let model_root = state.model_root();
+        let raw_catalog = include_str!("../../../src/localsr/core/edit_catalog.json");
+
+        let legacy_3x = |root: &Path| {
+            let one = || -> Vec<crate::editing::EditModel> {
+                let mut models: Vec<crate::editing::EditModel> =
+                    serde_json::from_str(raw_catalog).unwrap();
+                let root_present = root.is_dir();
+                for model in &mut models {
+                    model.total_size_bytes = model.files.iter().map(|f| f.size_bytes).sum();
+                    model.installed = root_present
+                        && model.files.iter().all(|f| {
+                            root.join(&model.family)
+                                .join(&f.filename)
+                                .metadata()
+                                .is_ok_and(|info| info.is_file() && info.len() == f.size_bytes)
+                        });
+                }
+                models
+            };
+            let models: Vec<_> = one().into_iter().filter(|m| m.kind.is_none()).collect();
+            let addons: Vec<_> = one()
+                .into_iter()
+                .filter(|m| m.kind.as_deref() == Some(crate::editing::SPEED_ADDON_KIND))
+                .collect();
+            let step_models: Vec<_> = one()
+                .into_iter()
+                .filter(|m| m.kind.as_deref() == Some(crate::editing::STEP_MODEL_KIND))
+                .collect();
+            (models, addons, step_models)
+        };
+
+        // Warmup
+        for _ in 0..5 {
+            let _ = legacy_3x(&model_root);
+            let _ = crate::editing::setup_entries_in(&model_root).unwrap();
+        }
+        let mut before_ms = Vec::with_capacity(25);
+        let mut after_ms = Vec::with_capacity(25);
+        for _ in 0..25 {
+            let t0 = std::time::Instant::now();
+            let a = legacy_3x(&model_root);
+            let t1 = std::time::Instant::now();
+            let b = crate::editing::setup_entries_in(&model_root).unwrap();
+            let t2 = std::time::Instant::now();
+            assert_eq!(a.0.len(), b.0.len());
+            assert_eq!(a.1.len(), b.1.len());
+            assert_eq!(a.2.len(), b.2.len());
+            before_ms.push((t1 - t0).as_secs_f64() * 1000.0);
+            after_ms.push((t2 - t1).as_secs_f64() * 1000.0);
+        }
+        let (bm, bmin, bmax) = median_ms(&before_ms);
+        let (am, amin, amax) = median_ms(&after_ms);
+        println!(
+            "o1a_edit_step: before_3x={bm:.3} ms ({bmin:.3}-{bmax:.3}), after_1x_cached={am:.3} ms ({amin:.3}-{amax:.3})"
+        );
+
+        // Full snapshot timing with O1a applied
+        for _ in 0..2 {
+            let snap = state.snapshot().unwrap();
+            let _ = serde_json::to_vec(&snap).unwrap();
+        }
+        let mut snap_ms = Vec::with_capacity(9);
+        for _ in 0..9 {
+            let t0 = std::time::Instant::now();
+            let snap = state.snapshot().unwrap();
+            let _ = serde_json::to_vec(&snap).unwrap();
+            snap_ms.push((std::time::Instant::now() - t0).as_secs_f64() * 1000.0);
+        }
+        let (sm, smin, smax) = median_ms(&snap_ms);
+        println!("o1a_full_snapshot_no_regions: total={sm:.2} ms ({smin:.2}-{smax:.2})");
+    }
+
+    #[test]
+    #[ignore]
+    fn benchmark_get_snapshot_o1b() {
+        use std::future::Future;
+        use tauri::Manager;
+        let (_dir, state, _png) = setup_benchmark_state();
+        let state = Arc::new(state);
+        let app = tauri::test::mock_app();
+        app.manage(state.clone());
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        for _ in 0..2 {
+            let _ = state.snapshot().unwrap();
+            let _ = rt
+                .block_on(crate::commands::get_snapshot(app.state()))
+                .unwrap();
+        }
+
+        let mut sync_main_ms = Vec::with_capacity(9);
+        let mut async_main_ms = Vec::with_capacity(9);
+        let mut async_total_ms = Vec::with_capacity(9);
+
+        for _ in 0..9 {
+            let t0 = std::time::Instant::now();
+            let _ = state.snapshot().unwrap();
+            sync_main_ms.push((std::time::Instant::now() - t0).as_secs_f64() * 1000.0);
+
+            let (poll_ms, total_ms) = rt.block_on(async {
+                let start = std::time::Instant::now();
+                let mut fut = std::pin::pin!(crate::commands::get_snapshot(app.state()));
+                let mut first_poll = None;
+                let res = std::future::poll_fn(|cx| {
+                    let p0 = std::time::Instant::now();
+                    let poll = fut.as_mut().poll(cx);
+                    if first_poll.is_none() {
+                        first_poll = Some((std::time::Instant::now() - p0).as_secs_f64() * 1000.0);
+                    }
+                    poll
+                })
+                .await
+                .unwrap();
+                let _ = res.jobs.len();
+                (
+                    first_poll.unwrap(),
+                    (std::time::Instant::now() - start).as_secs_f64() * 1000.0,
+                )
+            });
+            async_main_ms.push(poll_ms);
+            async_total_ms.push(total_ms);
+        }
+
+        let (sm, smin, smax) = median_ms(&sync_main_ms);
+        let (am, amin, amax) = median_ms(&async_main_ms);
+        let (tm, tmin, tmax) = median_ms(&async_total_ms);
+        println!(
+            "o1b_async: sync_caller_block={sm:.2} ms ({smin:.2}-{smax:.2}), async_caller_dispatch={am:.3} ms ({amin:.3}-{amax:.3}), async_total={tm:.2} ms ({tmin:.2}-{tmax:.2})"
+        );
+    }
+
+    #[test]
+    fn reopening_with_queued_jobs_records_resumed_queued_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(dir.path());
+        {
+            let state = AppState::from_paths(paths.clone()).unwrap();
+            let db = lock(&state.database).unwrap();
+            for id in ["m1", "m2", "m3"] {
+                db.insert_media(id, &format!("/in/{id}.png"), &format!("{id}.png"), "image")
+                    .unwrap();
+            }
+            db.insert_job("j1", "m1", r#"{"type":"job_request","data":{}}"#)
+                .unwrap();
+            db.set_job_status("j1", "running").unwrap();
+            db.insert_job("j2", "m2", r#"{"type":"job_request","data":{}}"#)
+                .unwrap();
+            db.insert_job("j3", "m3", r#"{"type":"job_request","data":{}}"#)
+                .unwrap();
+        }
+        let reopened = AppState::from_paths(paths).unwrap();
+        let snapshot = reopened.snapshot().unwrap();
+        assert_eq!(snapshot.runtime.resumed_queued_jobs, 2);
+        assert_eq!(
+            snapshot
+                .jobs
+                .iter()
+                .find(|job| job.id == "j1")
+                .unwrap()
+                .status,
+            "interrupted"
+        );
+    }
+
+    #[test]
+    fn interrupted_v064_scratch_without_identity_column_is_swept_safely() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(dir.path());
+        std::fs::create_dir_all(&paths.next_root).unwrap();
+        std::fs::create_dir_all(&paths.default_output).unwrap();
+
+        let running_scratch = paths
+            .default_output
+            .join(format!(".localsr-job-{}", uuid::Uuid::new_v4()));
+        let starting_scratch = paths
+            .default_output
+            .join(format!(".localsr-job-{}", uuid::Uuid::new_v4()));
+        let bystander = paths.default_output.join("keep_folder");
+        for folder in [&running_scratch, &starting_scratch, &bystander] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("frame_0001.png"), b"frame").unwrap();
+        }
+
+        {
+            let conn = rusqlite::Connection::open(&paths.database).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE media (
+                    id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, name TEXT NOT NULL, kind TEXT NOT NULL,
+                    width INTEGER NOT NULL DEFAULT 64, height INTEGER NOT NULL DEFAULT 48,
+                    frame_count INTEGER NOT NULL DEFAULT 12, fps REAL NOT NULL DEFAULT 24.0,
+                    duration_seconds REAL NOT NULL DEFAULT 0.5, preview_data_url TEXT NOT NULL DEFAULT '',
+                    probe_status TEXT NOT NULL DEFAULT 'ready', error TEXT NOT NULL DEFAULT '',
+                    selected INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL DEFAULT 1,
+                    hdr_format TEXT NOT NULL DEFAULT '', audio_warning TEXT NOT NULL DEFAULT '',
+                    has_audio INTEGER NOT NULL DEFAULT 1
+                );
+                CREATE TABLE jobs (
+                    id TEXT PRIMARY KEY, media_id TEXT NOT NULL, status TEXT NOT NULL,
+                    request_json TEXT NOT NULL, progress REAL NOT NULL DEFAULT 0,
+                    output_path TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL DEFAULT 1,
+                    elapsed_seconds REAL NOT NULL DEFAULT 0, ui_json TEXT NOT NULL DEFAULT '',
+                    hidden INTEGER NOT NULL DEFAULT 0, scratch_path TEXT NOT NULL DEFAULT '',
+                    partial_json TEXT NOT NULL DEFAULT ''
+                );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO media (id, path, name, kind) VALUES ('m1', '/tmp/clip.mp4', 'clip.mp4', 'video')",
+                [],
+            )
+            .unwrap();
+            let vid_req = serde_json::json!({
+                "type": "video_job_request",
+                "data": {"output_video_path": paths.default_output.join("clip_out.mp4").to_string_lossy()}
+            });
+            let img_req = serde_json::json!({
+                "type": "job_request",
+                "data": {"output_path": paths.default_output.join("photo_out.png").to_string_lossy()}
+            });
+            conn.execute(
+                "INSERT INTO jobs (id, media_id, status, request_json, scratch_path) VALUES ('j_run', 'm1', 'running', ?1, ?2)",
+                rusqlite::params![vid_req.to_string(), running_scratch.to_string_lossy().as_ref()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO jobs (id, media_id, status, request_json, scratch_path) VALUES ('j_start', 'm1', 'starting', ?1, ?2)",
+                rusqlite::params![img_req.to_string(), starting_scratch.to_string_lossy().as_ref()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO jobs (id, media_id, status, request_json, scratch_path) VALUES ('j_bad', 'm1', 'running', ?1, ?2)",
+                rusqlite::params![img_req.to_string(), bystander.to_string_lossy().as_ref()],
+            )
+            .unwrap();
+        }
+
+        let _state = AppState::from_paths(paths.clone()).unwrap();
+        assert!(!running_scratch.exists());
+        assert!(!starting_scratch.exists());
+        assert!(bystander.join("frame_0001.png").is_file());
+
+        let conn = rusqlite::Connection::open(&paths.database).unwrap();
+        let remaining: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM jobs WHERE id IN ('j_run', 'j_start') AND scratch_path != ''",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, 0);
+    }
+
+    #[test]
+    fn saved_v064_faces_presets_and_settings_report_a_one_time_startup_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(dir.path());
+        std::fs::create_dir_all(&paths.next_root).unwrap();
+        std::fs::write(
+            &paths.settings,
+            serde_json::json!({
+                "schema_version": 2,
+                "ui": {
+                    "task": "upscale",
+                    "selected_model_id": "hat_s_x4",
+                    "enable_face_model": true,
+                    "face_fidelity": 70,
+                    "fixes": ["faces"]
+                },
+                "recipes": [
+                    {
+                        "id": "r-plain",
+                        "name": "Quick Photo 4x",
+                        "task": "upscale",
+                        "model_id": "span_photo_x4",
+                        "output_scale": 4,
+                        "tile_size": 256,
+                        "halo": 32,
+                        "precision": "fp32",
+                        "safe_memory": false,
+                        "enable_face_model": false,
+                        "face_fidelity": 70,
+                        "fixes": [],
+                        "stages": [{"kind": "upscale", "model_id": "span_photo_x4"}]
+                    },
+                    {
+                        "id": "r-faces",
+                        "name": "Portrait Faces 4x",
+                        "task": "upscale",
+                        "model_id": "hat_s_x4",
+                        "output_scale": 4,
+                        "tile_size": 256,
+                        "halo": 32,
+                        "precision": "fp32",
+                        "safe_memory": false,
+                        "enable_face_model": true,
+                        "face_fidelity": 70,
+                        "fixes": ["faces"],
+                        "stages": [
+                            {"kind": "upscale", "model_id": "hat_s_x4"},
+                            {"kind": "face_restore", "model_id": "hat_s_x4_face", "fidelity": 0.7}
+                        ]
+                    }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let first = AppState::from_paths(paths.clone()).unwrap();
+        let notices = first.take_startup_notices();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].contains("Portrait Faces 4x"), "{notices:?}");
+        assert!(!notices[0].contains("Quick Photo 4x"), "{notices:?}");
+        drop(first);
+
+        let second = AppState::from_paths(paths).unwrap();
+        assert!(second.take_startup_notices().is_empty());
+
+        let clean_dir = tempfile::tempdir().unwrap();
+        let clean_paths = AppPaths::under(clean_dir.path());
+        std::fs::create_dir_all(&clean_paths.next_root).unwrap();
+        std::fs::write(
+            &clean_paths.settings,
+            serde_json::json!({
+                "schema_version": 2,
+                "ui": { "enable_face_model": false, "face_fidelity": 70, "fixes": [] },
+                "recipes": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let clean_state = AppState::from_paths(clean_paths).unwrap();
+        assert!(clean_state.take_startup_notices().is_empty());
     }
 }

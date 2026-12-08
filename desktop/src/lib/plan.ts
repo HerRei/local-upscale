@@ -1,4 +1,7 @@
+import { editSpeed } from './editing';
 import { formatBytes } from './format';
+import { rankUpscalersForHardware } from './hardwarePreset';
+import { targetLabel, targetOnlyResizes } from './targetSize';
 import {
   FIX_ROW_LABELS,
   chooseFixModel,
@@ -7,6 +10,14 @@ import {
   fitsFix,
   rememberedFixModel,
 } from './fixStages';
+import {
+  FIX_LABELS,
+  PHASES,
+  STEPS,
+  stepStage,
+  type StepDefinition,
+  type StepPlacement,
+} from './steps';
 import type {
   AppSnapshot,
   CatalogModel,
@@ -17,16 +28,11 @@ import type {
   FixKind,
   InterpolationTarget,
   Quality,
+  StepStageSelection,
   TaskKind,
   UiSettings,
 } from './types';
-export const FIX_LABELS: Record<FixKind, string> = {
-  noise: 'Noise',
-  jpeg: 'JPEG artifacts',
-  blur: 'Blur',
-  colour: 'Colour',
-  faces: 'Faces',
-};
+export { FIX_LABELS };
 
 /** Catalog name without its role suffix, with `4x` written `×4`. */
 export function displayName(model: { name: string; display_name?: string }): string {
@@ -69,6 +75,10 @@ function contentMatch(model: CatalogModel, content: ContentKind): number {
     if (model.purposes.includes('illustration') || model.purposes.includes('anime')) return 2;
     return model.purposes.includes('general') ? 1 : 0;
   }
+  if (content === 'film' || content === 'old_video') {
+    if (model.purposes.includes(content)) return 2;
+    return model.purposes.includes('photo') || model.purposes.includes('general') ? 1 : 0;
+  }
   if (model.purposes.includes('photo')) return 2;
   return model.purposes.includes('general') ? 1 : 0;
 }
@@ -109,6 +119,16 @@ export function isRestoreTask(settings: Pick<UiSettings, 'task' | 'video_task'>)
   );
 }
 
+/** Whether `output_scale` asks for more than `maxScale` (a photo `target_size` resizes any upscaler's output). */
+export function exceedsModelScale(
+  settings: Pick<UiSettings, 'task' | 'video_task' | 'output_scale' | 'target_size'>,
+  maxScale: number,
+): boolean {
+  if (isRestoreTask(settings)) return false;
+  if (settings.task === 'upscale' && settings.target_size) return false;
+  return settings.output_scale > maxScale;
+}
+
 /** Upscale always starts at 2×; kept for caller compatibility. */
 export function skipsUpscaleModel(
   _settings: Pick<
@@ -146,16 +166,31 @@ export interface PlanStage {
     | 'deblock'
     | 'restore'
     | 'upscale'
-    | 'face_restore'
     | 'video'
     | 'edit'
+    | 'edit_addon'
+    | 'deflicker'
     | 'interpolate'
-    | 'audio_denoise';
+    | 'audio_denoise'
+    | 'grain'
+    | 'remove_background'
+    | 'remove'
+    | 'repair'
+    | 'dereflect'
+    | 'lowlight'
+    | 'deinterlace'
+    | 'stabilise'
+    | 'sdr_to_hdr'
+    | 'dehalo'
+    | 'sharpen'
+    | 'text'
+    | 'temporal_denoise'
+    | 'faces';
   /**
    * What the row's Change opens: the fix before the upscaler, the main model, or Faces.
    * Frame interpolation and audio cleanup are set directly and have no Change.
    */
-  role: 'fix' | 'primary' | 'face' | 'interpolate' | 'audio_denoise';
+  role: 'fix' | 'primary' | 'face' | 'step' | 'interpolate' | 'audio_denoise';
   /** The problem this row's model fixes, when it fixes one. */
   fix?: Exclude<FixKind, 'faces'>;
   /** The model is the user's remembered choice for that problem and quality. */
@@ -167,7 +202,11 @@ export interface PlanStage {
   videoModel?: CatalogVideoModel;
   interpolationModel?: CatalogVideoModel;
   audioModel?: CatalogVideoModel;
+  /** The main model when it is a photo bundle (Kandinsky ImageSR). */
+  photoModel?: CatalogVideoModel;
   editModel?: EditModel;
+  /** Detectors listed on `StepDefinition.downloads` that this stage still needs. */
+  downloads?: CatalogModel[];
   custom?: string;
   installed: boolean;
   /** Missing, and the catalog allows LocalSR to fetch it. */
@@ -175,6 +214,129 @@ export interface PlanStage {
   /** Missing, and only a user-supplied copy is accepted. */
   needsFile: boolean;
   sizeBytes: number;
+}
+
+/** The media a task's step stages run on: photos, or frame-by-frame video frames. */
+function stepStageMedia(task: UiSettings['task'], usingTemporalVideo: boolean): string | null {
+  if (task === 'upscale' || task === 'denoise') return 'image';
+  if (task === 'video' && !usingTemporalVideo) return 'video';
+  return null;
+}
+
+/**
+ * The step stages that run for these settings, in their order, with where each runs.
+ * Steps this version does not know and steps for another media are left out. With
+ * `maskedSteps`, a step that needs paint stays only when it is listed (the plan of one photo);
+ * without, every step stays (a start, where the host checks each photo).
+ */
+export function activeStepStages(
+  settings: Pick<UiSettings, 'task' | 'step_stages'>,
+  usingTemporalVideo: boolean,
+  steps: readonly StepDefinition[] = STEPS,
+  maskedSteps?: readonly string[],
+): { selection: StepStageSelection; step: StepDefinition; placement: StepPlacement }[] {
+  const media = stepStageMedia(settings.task, usingTemporalVideo);
+  if (!media) return [];
+  const active = (settings.step_stages ?? []).flatMap((selection) => {
+    const found = stepStage(selection.step, steps);
+    if (!found || !found.step.media.includes(media)) return [];
+    if (found.step.requires_mask && maskedSteps && !maskedSteps.includes(found.step.id)) return [];
+    return [{ selection, ...found }];
+  });
+  // Run order, not the order they were ticked in: Dust & scratches ahead of the background.
+  return active.sort(
+    (a, b) =>
+      PHASES.indexOf(a.step.phase) - PHASES.indexOf(b.step.phase) || a.step.order - b.step.order,
+  );
+}
+
+/** Whether a catalog model is one of the models a step stage takes (its `model_task`). */
+export function servesStep(model: CatalogModel, step: StepDefinition): boolean {
+  return step.model_task !== null && model.purposes.includes(step.model_task);
+}
+
+/**
+ * The catalog model a step that runs without a model may use (Dust & scratches fills wider marks
+ * with MI-GAN): the one that serves the step's task, when the engine lists the step's feature
+ * with `_model` appended (`image_repair_model`). Mirrors `optional_step_model` in job_plan.rs.
+ */
+export function optionalStepModel(
+  models: readonly CatalogModel[],
+  step: StepDefinition,
+  features: readonly string[],
+): CatalogModel | undefined {
+  if (step.needs_model || step.model_task === null || step.required_feature === null) {
+    return undefined;
+  }
+  if (!features.includes(`${step.required_feature}_model`)) return undefined;
+  return models.find((model) => servesStep(model, step));
+}
+
+/** The catalog model a step stage runs: the chosen one, when it serves the step's task. */
+export function stepStageModel(
+  models: CatalogModel[],
+  step: StepDefinition,
+  selection: StepStageSelection,
+): CatalogModel | undefined {
+  if (!selection.model_id) return undefined;
+  return models.find((model) => model.model_id === selection.model_id && servesStep(model, step));
+}
+
+/**
+ * The step model a native-bundle step's entry names (Reflections' size), from the editing
+ * catalog's step models. Mirrors `step_bundle` in job_plan.rs.
+ */
+export function stepBundle(
+  stepModels: readonly EditModel[],
+  step: StepDefinition,
+  selection: StepStageSelection,
+): EditModel | undefined {
+  if (!step.native_bundle || step.model_task === null || !selection.model_id) return undefined;
+  return stepModels.find(
+    (model) =>
+      model.kind === 'step_model' &&
+      model.task === step.model_task &&
+      model.model_id === selection.model_id,
+  );
+}
+
+/** Whether every step row of a plan is ready: a step with a model waits for it as a fix does. */
+export function stepStagesReady(stages: readonly PlanStage[]): boolean {
+  return stages.every((stage) => stage.role !== 'step' || stage.installed);
+}
+
+/** What the output line adds when a step's transparent background forces PNG. */
+export const ALPHA_FORMAT_NOTE = 'Saved as PNG to keep the transparent background.';
+
+/**
+ * The format a job saves in: one that keeps the alpha a step sets (PNG, TIFF, WebP), or
+ * PNG in place of any other.
+ */
+export function outputFormatKeepingAlpha(
+  stepStages: readonly StepStageSelection[],
+  format: UiSettings['output_format'],
+  steps: readonly StepDefinition[] = STEPS,
+): UiSettings['output_format'] {
+  const setsAlpha = stepStages.some(
+    (selection) => stepStage(selection.step, steps)?.step.output_alpha === true,
+  );
+  return setsAlpha && !['png', 'tif', 'webp'].includes(format) ? 'png' : format;
+}
+
+/** The format a photo that is not a camera RAW saves in when DNG is chosen. Mirrors `NOT_RAW_FORMAT` in job_plan.rs. */
+export const NOT_RAW_FORMAT: UiSettings['output_format'] = 'tif';
+
+/**
+ * The bit depth a job saves at: a DNG is always 16-bit, a DNG that became another format (a
+ * step that sets alpha) stays 16-bit, and any other format keeps the chosen depth.
+ * Mirrors `output_bit_depth_for` in job_plan.rs.
+ */
+export function outputBitDepthFor(
+  chosen: UiSettings['output_format'],
+  saved: UiSettings['output_format'],
+  setting: 8 | 16,
+): 8 | 16 {
+  return saved === 'dng' || chosen === 'dng' ? 16 : setting;
 }
 
 /**
@@ -186,15 +348,33 @@ export function resolvePlan(
   snapshot: AppSnapshot,
   settings: UiSettings,
   options: {
-    faceModel?: CatalogModel;
-    faceEnabled: boolean;
     usingTemporalVideo: boolean;
     selectedVideoModel?: CatalogVideoModel;
     editModel?: EditModel;
+    /** The speed add-on Quick would use with `editModel` (`editSpeedAddon`). */
+    editAddon?: EditModel;
     hasAudio?: boolean;
+    /** Steps that need paint, which the open photo has; a step that needs it runs only then. */
+    maskedSteps?: readonly string[];
+    /** The engine's features: a step with an optional model gets it only when the engine lists it. */
+    features?: readonly string[];
+    /** The editing catalog's step models (`snapshot.edit.step_models`) for native-bundle steps. */
+    stepModels?: readonly EditModel[];
+    /** The step registry; tests add steps that exist only in them. */
+    steps?: readonly StepDefinition[];
+    /**
+     * The pixels of the photos the job is for. A target size is resolved from them: the Upscale
+     * row names the scale one photo gets, and is a model-less resize when no photo is enlarged.
+     */
+    sourceSizes?: readonly (readonly [number, number])[];
   },
 ): PlanStage[] {
   const stages: PlanStage[] = [];
+  // The Upscale row of a photo: its factor, or its target size.
+  const upscaleLabel = (resizeOnly = false): string =>
+    settings.task === 'upscale' && settings.target_size
+      ? targetLabel(settings.target_size, options.sourceSizes ?? [], resizeOnly)
+      : `Upscale ×${settings.output_scale}`;
   if (settings.task === 'edit') {
     // One native Qwen pass; the bundle is a set of files that download together.
     const model = options.editModel;
@@ -209,6 +389,21 @@ export function resolvePlan(
         needsFile: !model.installed && !model.automated_download_allowed,
         sizeBytes: model.installed ? 0 : model.total_size_bytes,
       });
+      // Quick runs the add-on too: a stage only the download code reads, so a missing file
+      // is fetched with the model. The Model list leaves it out.
+      const addon = options.editAddon;
+      if (addon && editSpeed(settings, model, addon) === 'lightning') {
+        stages.push({
+          kind: 'edit_addon',
+          role: 'step',
+          label: 'Quick',
+          editModel: addon,
+          installed: addon.installed,
+          canDownload: !addon.installed && addon.automated_download_allowed,
+          needsFile: !addon.installed && !addon.automated_download_allowed,
+          sizeBytes: addon.installed ? 0 : addon.total_size_bytes,
+        });
+      }
     }
     return stages;
   }
@@ -238,20 +433,11 @@ export function resolvePlan(
       sizeBytes: model.installed ? 0 : model.size_bytes,
     };
 
-  const restoring = isRestoreTask(settings);
-  const fixStages =
-    !options.usingTemporalVideo &&
-    (settings.task === 'upscale' || settings.task === 'video' || restoring)
-      ? settings.fix_stages
-      : [];
-  // Same size's model is its last fix; the ones before it run first, as before an upscale.
-  const chip = restoring ? fixStages.at(-1)?.fix : undefined;
-  const noRestoreModel = restoring && !chip && settings.selected_model_id !== '__custom__';
   const missingStage = (
     kind: PlanStage['kind'],
     role: PlanStage['role'],
     label: string,
-    fix: Exclude<FixKind, 'faces'>,
+    fix?: Exclude<FixKind, 'faces'>,
   ): PlanStage => ({
     kind,
     role,
@@ -263,6 +449,132 @@ export function resolvePlan(
     needsFile: false,
     sizeBytes: 0,
   });
+  const stepDownloadCatalog = snapshot.catalog.step_downloads ?? [];
+  const seenDownloads = new Set<string>();
+  const attachStepDownloads = (stage: PlanStage, step: StepDefinition): PlanStage => {
+    for (const download of step.downloads ?? []) {
+      if (seenDownloads.has(download.id)) continue;
+      seenDownloads.add(download.id);
+      const entry = stepDownloadCatalog.find((item) => item.model_id === download.id);
+      if (entry?.installed) continue;
+      const model: CatalogModel =
+        entry ??
+        ({
+          model_id: download.id,
+          name: download.name,
+          filename: '',
+          description: '',
+          size_bytes: download.size_bytes,
+          sha256: '',
+          download_url: '',
+          architecture: '',
+          native_scale: 1,
+          purposes: [],
+          quality_tier: 2,
+          speed_tier: 3,
+          recommended_halo: 0,
+          source_url: '',
+          license_name: '',
+          license_url: '',
+          author: '',
+          memory_factor: 0,
+          time_factor: 0,
+          speed_factor: 1,
+          vram_estimate_mb: 0,
+          pair_with: '',
+          commercial_use_status: 'allowed',
+          commercial_use_allowed: true,
+          preset_eligible: false,
+          automated_download_allowed: true,
+          redistribution_allowed: false,
+          attribution_required: false,
+          terms_acceptance_required: false,
+          engine_id: 'localsr.onnx',
+          support_tier: 'supported',
+          installed: false,
+        } satisfies CatalogModel);
+      stage.downloads = [...(stage.downloads ?? []), model];
+      stage.installed = false;
+      stage.sizeBytes += model.size_bytes;
+      if (model.automated_download_allowed) stage.canDownload = true;
+      else stage.needsFile = true;
+    }
+    return stage;
+  };
+  const stepStageRow = (step: StepDefinition, selection: StepStageSelection): PlanStage => {
+    const kind = step.id as PlanStage['kind'];
+    if (step.native_bundle) {
+      // A bundle of several files that downloads with the start, as Quick's add-on does.
+      const bundle = stepBundle(options.stepModels ?? [], step, selection);
+      if (!bundle) return attachStepDownloads(missingStage(kind, 'step', step.label), step);
+      return attachStepDownloads(
+        {
+          kind,
+          role: 'step',
+          label: step.label,
+          editModel: bundle,
+          installed: bundle.installed,
+          canDownload: !bundle.installed && bundle.automated_download_allowed,
+          needsFile: !bundle.installed && !bundle.automated_download_allowed,
+          sizeBytes: bundle.installed ? 0 : bundle.total_size_bytes,
+        },
+        step,
+      );
+    }
+    // Classic removal fills from the photo itself and carries no model, as Start queues it.
+    const carriesNoModel = step.id === 'remove' && selection.params?.remove_method === 'classic';
+    const optional = carriesNoModel
+      ? undefined
+      : optionalStepModel(snapshot.catalog.models, step, options.features ?? []);
+    if (optional) {
+      // Runs without it, uses it when named: the row waits for the download like a fix.
+      return attachStepDownloads(
+        stageFor(kind, 'step', step.label, optional) ?? missingStage(kind, 'step', step.label),
+        step,
+      );
+    }
+    if (step.needs_model) {
+      // Like a fix: the chosen model's row, or a row that waits for one.
+      const model = stepStageModel(snapshot.catalog.models, step, selection);
+      return attachStepDownloads(
+        stageFor(kind, 'step', step.label, model) ?? missingStage(kind, 'step', step.label),
+        step,
+      );
+    }
+    return attachStepDownloads(
+      {
+        kind,
+        role: 'step',
+        label: step.label,
+        installed: true,
+        canDownload: false,
+        needsFile: false,
+        sizeBytes: 0,
+      },
+      step,
+    );
+  };
+
+  const stepStages = activeStepStages(
+    settings,
+    options.usingTemporalVideo,
+    options.steps,
+    options.maskedSteps ?? [],
+  );
+  for (const { step, selection, placement } of stepStages) {
+    if (placement === 'before_fixes') stages.push(stepStageRow(step, selection));
+  }
+  // Steps ahead of the fixes (Scan) also run ahead of frames added before upscaling.
+  const leadingSteps = stages.length;
+  const restoring = isRestoreTask(settings);
+  const fixStages =
+    !options.usingTemporalVideo &&
+    (settings.task === 'upscale' || settings.task === 'video' || restoring)
+      ? settings.fix_stages
+      : [];
+  // Same size's model is its last fix; the ones before it run first, as before an upscale.
+  const chip = restoring ? fixStages.at(-1)?.fix : undefined;
+  const noRestoreModel = restoring && !chip && settings.selected_model_id !== '__custom__';
   for (const selection of restoring ? fixStages.slice(0, -1) : fixStages) {
     const found = byId(selection.model_id);
     const model = found && fitsFix(found, selection.fix) ? found : undefined;
@@ -288,16 +600,45 @@ export function resolvePlan(
       needsFile: !video.installed && !video.automated_download_allowed,
       sizeBytes: video.installed ? 0 : video.total_size_bytes,
     });
+  } else if (
+    settings.task === 'upscale' &&
+    !options.usingTemporalVideo &&
+    settings.target_size &&
+    targetOnlyResizes(settings.target_size, options.sourceSizes ?? [])
+  ) {
+    // Every photo is brought down to the target (or already is): no model is needed.
+    stages.push({
+      kind: 'upscale',
+      role: 'primary',
+      label: upscaleLabel(true),
+      installed: true,
+      canDownload: false,
+      needsFile: false,
+      sizeBytes: 0,
+    });
   } else if (settings.selected_model_id === '__custom__') {
     stages.push({
       kind: restoring ? 'restore' : 'upscale',
       role: 'primary',
-      label: restoring ? 'Fix' : `Upscale ×${settings.output_scale}`,
+      label: restoring ? 'Fix' : upscaleLabel(),
       custom: settings.custom_model_path,
       installed: Boolean(settings.custom_model_path),
       canDownload: false,
       needsFile: !settings.custom_model_path,
       sizeBytes: 0,
+    });
+  } else if (!restoring && photoModel(snapshot, settings.selected_model_id)) {
+    // Kandinsky ImageSR: the bundle's row, downloaded with all its files.
+    const bundle = photoModel(snapshot, settings.selected_model_id)!;
+    stages.push({
+      kind: 'upscale',
+      role: 'primary',
+      label: upscaleLabel(),
+      photoModel: bundle,
+      installed: bundle.installed,
+      canDownload: !bundle.installed && bundle.automated_download_allowed,
+      needsFile: !bundle.installed && !bundle.automated_download_allowed,
+      sizeBytes: bundle.installed ? 0 : bundle.total_size_bytes,
     });
   } else {
     const primary = byId(settings.selected_model_id);
@@ -309,7 +650,7 @@ export function resolvePlan(
     const stage = stageFor(
       restoring ? 'restore' : 'upscale',
       'primary',
-      restoring ? restoreLabel : `Upscale ×${settings.output_scale}`,
+      restoring ? restoreLabel : upscaleLabel(),
       primary,
       restoring && primary && chip && fixesOf(primary).includes(chip) ? chip : undefined,
     );
@@ -317,9 +658,16 @@ export function resolvePlan(
     else if (chip) stages.push(missingStage('restore', 'primary', FIX_ROW_LABELS[chip], chip));
   }
 
-  if (options.faceEnabled && options.faceModel && !restoring && !noRestoreModel) {
-    const stage = stageFor('face_restore', 'face', 'Faces', options.faceModel);
-    if (stage) stages.push(stage);
+  if (settings.task === 'video' && !options.usingTemporalVideo && settings.deflicker) {
+    stages.push({
+      kind: 'deflicker',
+      role: 'step',
+      label: 'De-flicker',
+      installed: true,
+      canDownload: false,
+      needsFile: false,
+      sizeBytes: 0,
+    });
   }
 
   // Frame interpolation is a frame-by-frame video stage; the plan lists it where it runs.
@@ -341,8 +689,13 @@ export function resolvePlan(
       needsFile: !interpolation.installed && !interpolation.automated_download_allowed,
       sizeBytes: interpolation.installed ? 0 : interpolation.total_size_bytes,
     };
-    if (settings.video_interpolation_order === 'before_upscale') stages.unshift(stage);
+    if (settings.video_interpolation_order === 'before_upscale')
+      stages.splice(leadingSteps, 0, stage);
     else stages.push(stage);
+  }
+
+  for (const { step, selection, placement } of stepStages) {
+    if (placement === 'after_primary') stages.push(stepStageRow(step, selection));
   }
 
   // Audio cleanup runs before video processing when the source has an audio track.
@@ -351,6 +704,7 @@ export function resolvePlan(
     settings.task === 'video' &&
     settings.video_clean_audio &&
     options.hasAudio !== false &&
+    !slowMotionApplies(settings, options.usingTemporalVideo) &&
     audioModel
   ) {
     stages.unshift({
@@ -365,6 +719,42 @@ export function resolvePlan(
     });
   }
   return stages;
+}
+
+/** The photo bundle (Kandinsky ImageSR) named `modelId`, or undefined for any other model. */
+export function photoModel(
+  snapshot: Pick<AppSnapshot, 'catalog'>,
+  modelId: string,
+): CatalogVideoModel | undefined {
+  return snapshot.catalog.photo_models?.find((model) => model.model_id === modelId);
+}
+
+/** Whether a photo bundle has a mode of its own at the same size (Kandinsky ImageSR's x1), so
+ * Upscale at 1× still runs it. Mirrors `photo_model_runs_at_1x` in catalog.rs. */
+export function photoModelRunsAt1x(model: CatalogVideoModel | undefined): boolean {
+  return Boolean(model?.scales?.includes(1));
+}
+
+/** Slow motion counts only as 2x or 4x added frames on the frame-by-frame engine; the engine
+ * leaves out the sound then, so no audio step is planned either. */
+export function slowMotionApplies(settings: UiSettings, usingTemporalVideo: boolean): boolean {
+  return (
+    settings.task === 'video' &&
+    !usingTemporalVideo &&
+    Boolean(settings.video_slow_motion) &&
+    (settings.video_interpolation === 'x2' || settings.video_interpolation === 'x4')
+  );
+}
+
+/** A finished result at least 1.5 times as long as its original is slow motion: the two cannot
+ * be played on one clock, so the viewer shows the result alone. */
+export function isSlowMotionResult(
+  result: { output_duration_seconds?: number; partial?: boolean } | undefined,
+  media: { duration_seconds: number } | undefined,
+): boolean {
+  const original = media?.duration_seconds ?? 0;
+  const length = result?.output_duration_seconds ?? 0;
+  return !result?.partial && original > 0 && length >= original * 1.5;
 }
 
 /** Selected audio cleanup model, falling back to the catalog default for empty or unknown ids. */
@@ -386,6 +776,12 @@ const INTERPOLATION_RATES: Record<Exclude<InterpolationTarget, 'off'>, [number, 
   fps120: [0, 120],
 };
 
+export function resultFps(target: Exclude<InterpolationTarget, 'off'>, fps: number): number | null {
+  if (!(fps > 0)) return null;
+  const [multiplier, rate] = INTERPOLATION_RATES[target];
+  return multiplier ? fps * multiplier : fps >= rate * 0.99 ? fps : rate;
+}
+
 /** The plan row's name for an interpolation target. */
 export function interpolationLabel(target: Exclude<InterpolationTarget, 'off'>): string {
   const [multiplier, rate] = INTERPOLATION_RATES[target];
@@ -404,22 +800,97 @@ export function frameRateChange(target: Exclude<InterpolationTarget, 'off'>, fps
   return `${format(fps)} → ${format(multiplier ? fps * multiplier : rate)} fps`;
 }
 
-/** Stages LocalSR can fetch itself before the job, and their total size. */
-export function pendingDownloads(stages: PlanStage[]): { stages: PlanStage[]; bytes: number } {
-  const seen = new Set<string>();
+export interface PendingDownloads {
+  stages: PlanStage[];
+  /** Bytes still to fetch for all of them. */
+  bytes: number;
+  /** Bytes still to fetch per model id: its size less a part kept from an earlier try. */
+  left: Record<string, number>;
+}
+
+export type StageTarget = CatalogModel | CatalogVideoModel | EditModel;
+
+export function stagePrimaryTarget(stage: PlanStage): StageTarget | undefined {
+  return (
+    stage.model ??
+    stage.videoModel ??
+    stage.interpolationModel ??
+    stage.audioModel ??
+    stage.photoModel ??
+    stage.editModel
+  );
+}
+
+export function stageTargets(stage: PlanStage): StageTarget[] {
+  const primary = stagePrimaryTarget(stage);
+  return [...(primary ? [primary] : []), ...(stage.downloads ?? [])];
+}
+
+/**
+ * Stages LocalSR can fetch itself before the job, and what is left to fetch for them.
+ * `kept` holds the bytes an interrupted or cancelled download left behind per model id;
+ * the next download continues from there.
+ */
+export function pendingDownloads(
+  stages: PlanStage[],
+  kept: Record<string, number> = {},
+): PendingDownloads {
+  const left: Record<string, number> = {};
   const pending = stages.filter((stage) => {
-    const id = (
-      stage.model ??
-      stage.videoModel ??
-      stage.interpolationModel ??
-      stage.audioModel ??
-      stage.editModel
-    )?.model_id;
-    if (!stage.canDownload || !id || seen.has(id)) return false;
-    seen.add(id);
-    return true;
+    if (!stage.canDownload) return false;
+    const downloads = stage.downloads ?? [];
+    const primary = stagePrimaryTarget(stage);
+    const detectorBytes = downloads.reduce(
+      (sum, file) => sum + (file.installed ? 0 : file.size_bytes),
+      0,
+    );
+    let added = false;
+    if (primary && !primary.installed && primary.automated_download_allowed) {
+      const id = primary.model_id;
+      if (!(id in left)) {
+        const primaryBytes = Math.max(0, stage.sizeBytes - detectorBytes);
+        left[id] = Math.max(0, primaryBytes - Math.max(0, kept[id] ?? 0));
+        added = true;
+      }
+    }
+    for (const file of downloads) {
+      if (file.installed || !file.automated_download_allowed) continue;
+      const id = file.model_id;
+      if (id in left) continue;
+      left[id] = Math.max(0, file.size_bytes - Math.max(0, kept[id] ?? 0));
+      added = true;
+    }
+    return added;
   });
-  return { stages: pending, bytes: pending.reduce((total, stage) => total + stage.sizeBytes, 0) };
+  const bytes = Object.values(left).reduce((total, size) => total + size, 0);
+  return { stages: pending, bytes, left };
+}
+
+/**
+ * `kept` once a download of `id` has ended with `downloaded` bytes on disk. A completed
+ * download sends none and leaves nothing to subtract.
+ */
+export function withKeptBytes(
+  kept: Record<string, number>,
+  id: string,
+  downloaded: unknown,
+): Record<string, number> {
+  const bytes = Number(downloaded);
+  const next = { ...kept };
+  if (Number.isFinite(bytes) && bytes > 0) next[id] = bytes;
+  else delete next[id];
+  return next;
+}
+
+/**
+ * A model that only a step uses (background removal, the Dust & scratches fill, Low light, Faces,
+ * or Photo Check for Suggestions): never an upscaler, a fix or Restore's model. Mirrors
+ * `validate_model_for_task` in commands.rs.
+ */
+export function isStepModel(model: CatalogModel): boolean {
+  return ['background', 'inpaint', 'lowlight', 'face_recovery', 'diagnosis'].some((purpose) =>
+    model.purposes.includes(purpose),
+  );
 }
 
 export function modelsForTask(
@@ -429,12 +900,13 @@ export function modelsForTask(
 ): CatalogModel[] {
   if (task === 'denoise' || (task === 'video' && videoTask === 'denoise')) {
     return snapshot.catalog.models.filter(
-      (model) => model.native_scale === 1 && !model.purposes.includes('face'),
+      (model) =>
+        model.native_scale === 1 && !model.purposes.includes('face') && !isStepModel(model),
     );
   }
   if (task === 'upscale' || task === 'video') {
     return snapshot.catalog.models.filter(
-      (model) => model.native_scale > 1 && !model.purposes.includes('face'),
+      (model) => model.native_scale > 1 && !model.purposes.includes('face') && !isStepModel(model),
     );
   }
   return [];
@@ -454,27 +926,27 @@ export function libraryModelsForTask(
       (model) =>
         model.native_scale === 1 &&
         !model.purposes.includes('face') &&
+        !isStepModel(model) &&
         (!fix || fixesOf(model).includes(fix)),
     );
   if (task !== 'upscale' && task !== 'video') return [];
   return models
     .filter((model) => {
-      if (model.native_scale <= 1 || model.purposes.includes('face')) return false;
-      return content === 'illustration'
-        ? model.purposes.some((purpose) => ['illustration', 'anime', 'general'].includes(purpose))
-        : model.purposes.some((purpose) => ['photo', 'general'].includes(purpose));
+      if (model.native_scale <= 1 || model.purposes.includes('face') || isStepModel(model))
+        return false;
+      if (content === 'illustration') {
+        return model.purposes.some((purpose) =>
+          ['illustration', 'anime', 'general'].includes(purpose),
+        );
+      }
+      if (content === 'film' || content === 'old_video') {
+        return model.purposes.some((purpose) => [content, 'photo', 'general'].includes(purpose));
+      }
+      return model.purposes.some((purpose) => ['photo', 'general'].includes(purpose));
     })
     .sort((left, right) => {
-      const matches = (model: CatalogModel) =>
-        content === 'illustration'
-          ? model.purposes.some((purpose) => ['illustration', 'anime'].includes(purpose))
-            ? 2
-            : 1
-          : model.purposes.includes('photo')
-            ? 2
-            : 1;
       return (
-        matches(right) - matches(left) ||
+        contentMatch(right, content) - contentMatch(left, content) ||
         right.quality_tier - left.quality_tier ||
         right.speed_tier - left.speed_tier
       );
@@ -501,6 +973,7 @@ export function choosePresetModel(
   content: ContentKind = 'photo',
   pins: Record<string, string> = {},
   videoTask: 'upscale' | 'denoise' = 'upscale',
+  device?: DeviceInfo,
 ): CatalogModel | undefined {
   const restoring = task === 'denoise' || (task === 'video' && videoTask === 'denoise');
   const candidates = modelsForTask(snapshot, task, videoTask);
@@ -515,10 +988,12 @@ export function choosePresetModel(
   );
   if (task === 'video' && videoTask === 'denoise') return undefined;
   if (restoring) return rankForQuality(eligible, quality)[0];
-  const ranked = rankForQuality(eligible, quality);
-  return ranked.sort(
-    (left, right) => contentMatch(right, content) - contentMatch(left, content),
-  )[0];
+  const bestMatch = Math.max(0, ...eligible.map((model) => contentMatch(model, content)));
+  const topMatched = eligible.filter((model) => contentMatch(model, content) === bestMatch);
+  const ranked = device
+    ? rankUpscalersForHardware(topMatched, quality, device)
+    : rankForQuality(topMatched, quality);
+  return ranked[0];
 }
 
 /** Download size for a preset, counting each model once. */
@@ -526,6 +1001,7 @@ export function presetDownload(
   quality: 'quick' | 'best',
   current: AppSnapshot,
   ui: UiSettings,
+  device?: DeviceInfo,
 ): string {
   const task = ui.task;
   if (!task || task === 'edit') return '';
@@ -534,12 +1010,20 @@ export function presetDownload(
     task === 'video' && !restoring && ui.selected_video_model_id !== 'frame_by_frame';
   const fixes = (
     !temporal && (task === 'upscale' || task === 'video' || restoring) ? ui.fix_stages : []
-  ).map((selection) => chooseFixModel(current, selection.fix, quality, ui.preset_pins));
+  ).map((selection) => chooseFixModel(current, selection.fix, quality, ui.preset_pins, device));
   // At Same size no upscaler runs, so only the chosen fixes are counted.
   const primary =
     restoring || skipsUpscaleModel(ui)
       ? undefined
-      : choosePresetModel(current, task, quality, ui.content, ui.preset_pins, ui.video_task);
+      : choosePresetModel(
+          current,
+          task,
+          quality,
+          ui.content,
+          ui.preset_pins,
+          ui.video_task,
+          device,
+        );
   const models = new Map(
     [primary, ...fixes]
       .filter((model): model is CatalogModel => model !== undefined)

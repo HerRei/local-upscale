@@ -509,3 +509,67 @@ def test_real_dpdfnet_onnx_denoises_speech_and_lowers_gap_noise(tmp_path: Path) 
     in_gap_energy = float(np.mean(noisy[inner] ** 2))
     out_gap_energy = float(np.mean(out[0, inner] ** 2))
     assert out_gap_energy < 0.05 * in_gap_energy
+
+
+def test_denoise_video_audio_cleans_all_audio_tracks_without_crashing(tmp_path: Path) -> None:
+    src = tmp_path / "dual_audio.mkv"
+    cleaned = tmp_path / "cleaned.mkv"
+    with av.open(str(src), mode="w", format="matroska") as container:
+        vstream = container.add_stream("ffv1", rate=12)
+        vstream.width, vstream.height, vstream.pix_fmt = 32, 24, "yuv420p"
+        a0 = container.add_stream("flac", rate=48_000)
+        a0.codec_context.layout = "mono"
+        a0.metadata["language"] = "eng"
+        a1 = container.add_stream("flac", rate=44_100)
+        a1.codec_context.layout = "stereo"
+        a1.metadata["language"] = "deu"
+
+        for i in range(6):
+            vf = av.VideoFrame.from_ndarray(
+                np.full((24, 32, 3), i * 30, dtype=np.uint8), format="rgb24"
+            )
+            for pkt in vstream.encode(vf):
+                container.mux(pkt)
+
+        t0 = np.arange(24_000, dtype=np.float32) / 48_000.0
+        pcm0 = (np.sin(2 * np.pi * 440.0 * t0) * 12_000).astype(np.int16)[None, :]
+        af0 = av.AudioFrame.from_ndarray(pcm0, format="s16", layout="mono")
+        af0.sample_rate = 48_000
+        af0.pts = 0
+        for pkt in a0.encode(af0):
+            container.mux(pkt)
+
+        t1 = np.arange(22_050, dtype=np.float32) / 44_100.0
+        wave1 = (np.sin(2 * np.pi * 880.0 * t1) * 10_000).astype(np.int16)
+        pcm1 = np.stack([wave1, -wave1], axis=0)
+        af1 = av.AudioFrame.from_ndarray(pcm1, format="s16p", layout="stereo")
+        af1.sample_rate = 44_100
+        af1.pts = 0
+        for pkt in a1.encode(af1):
+            container.mux(pkt)
+
+        for stream in (vstream, a0, a1):
+            for pkt in stream.encode(None):
+                container.mux(pkt)
+
+    stub = _ToneKeepingStubDenoiser()
+    assert denoise_video_audio(src, cleaned, stub) is True
+    assert stub.calls >= 2
+
+    with av.open(str(cleaned)) as out:
+        audio_streams = [s for s in out.streams if s.type == "audio"]
+        assert len(audio_streams) == 2
+        assert audio_streams[0].rate == 48_000
+        assert audio_streams[0].codec_context.channels == 1
+        assert audio_streams[0].metadata.get("language") == "eng"
+        assert audio_streams[1].rate == 44_100
+        assert audio_streams[1].codec_context.channels == 2
+        assert audio_streams[1].metadata.get("language") == "deu"
+
+        for idx, st in enumerate(audio_streams):
+            if idx > 0:
+                out.seek(0)
+            decoded = [f.to_ndarray() for f in out.decode(st) if f.samples > 0]
+            assert decoded, f"track {idx} had no audio frames"
+            total_samples = sum(arr.shape[-1] for arr in decoded)
+            assert total_samples > 15_000
