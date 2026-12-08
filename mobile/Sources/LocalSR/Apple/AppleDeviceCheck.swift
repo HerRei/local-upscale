@@ -72,18 +72,40 @@ public final class AppleDeviceCheck: @unchecked Sendable {
         return "LocalSR.deviceCheck." + DeviceCheck.cacheKey(deviceModel: deviceModel(), osVersion: osVersion, appBuild: build, modelKey: model)
     }
 
+    public static func cacheKey(variant: ModelVariant) -> String {
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        let osVersion = "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
+        let build = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "dev"
+        return "LocalSR.deviceCheck.v2." + DeviceCheck.cacheKey(deviceModel: deviceModel(), osVersion: osVersion, appBuild: build, variant: variant)
+    }
+
     public func cachedVerdict(model: ModelKey) -> DeviceVerdict? {
         guard let data = defaults.data(forKey: Self.cacheKey(model: model)) else { return nil }
         guard let verdict = try? JSONDecoder().decode(DeviceVerdict.self, from: data), !verdict.reason.contains("its output did not pass validation") else { return nil }
         return verdict
     }
 
+    public func cachedVerdict(variant: ModelVariant) -> DeviceVerdict? {
+        guard let data = defaults.data(forKey: Self.cacheKey(variant: variant)) else { return nil }
+        guard let verdict = try? JSONDecoder().decode(DeviceVerdict.self, from: data), !verdict.reason.contains("its output did not pass validation") else { return nil }
+        return verdict.variant == nil ? verdict.withVariant(variant) : verdict
+    }
+
     public func clearCache(model: ModelKey) {
         defaults.removeObject(forKey: Self.cacheKey(model: model))
     }
 
+    public func clearCache(variant: ModelVariant) {
+        defaults.removeObject(forKey: Self.cacheKey(variant: variant))
+    }
+
     private func store(_ verdict: DeviceVerdict, model: ModelKey) {
         if let data = try? JSONEncoder().encode(verdict) { defaults.set(data, forKey: Self.cacheKey(model: model)) }
+    }
+
+    private func store(_ verdict: DeviceVerdict, variant: ModelVariant) {
+        let tagged = verdict.withVariant(variant)
+        if let data = try? JSONEncoder().encode(tagged) { defaults.set(data, forKey: Self.cacheKey(variant: variant)) }
     }
 
     // MARK: Check
@@ -93,18 +115,36 @@ public final class AppleDeviceCheck: @unchecked Sendable {
         if !force, let cached = cachedVerdict(model: model) {
             return Report(verdict: cached, cpu: nil, gpu: nil, npu: nil, placement: "cached", fromCache: true, cached: true)
         }
-        var report = try await measure(model: model)
+        var report = try await measure(variant: model.defaultVariant)
         // A watchdog timeout is "use the GPU for this session and retry later": do not cache it.
         let timedOut = report.npu?.timedOut ?? false
-        if !timedOut { store(report.verdict, model: model) }
+        if !timedOut {
+            store(report.verdict, model: model)
+            store(report.verdict, variant: model.defaultVariant)
+        }
+        report.cached = !timedOut
+        return report
+    }
+
+    public func verdict(for variant: ModelVariant, force: Bool = false) async throws -> Report {
+        if !force, let cached = cachedVerdict(variant: variant) {
+            return Report(verdict: cached, cpu: nil, gpu: nil, npu: nil, placement: "cached", fromCache: true, cached: true)
+        }
+        var report = try await measure(variant: variant)
+        let timedOut = report.npu?.timedOut ?? false
+        if !timedOut { store(report.verdict, variant: variant) }
         report.cached = !timedOut
         return report
     }
 
     /// Runs all stages without touching the cache.
     public func measure(model: ModelKey) async throws -> Report {
+        try await measure(variant: model.defaultVariant)
+    }
+
+    public func measure(variant: ModelVariant) async throws -> Report {
         let probe = try Self.loadProbe()
-        let url = try AppleResources.modelURL(model)
+        let url = try AppleResources.variantURL(variant)
 
         // 1. Placement.
         let placement = await Self.placement(url: url)
@@ -112,7 +152,7 @@ public final class AppleDeviceCheck: @unchecked Sendable {
         // 2. CPU reference.
         let cpuEngine = CoreMLEngine()
         let cpuStart = Date()
-        try cpuEngine.load(model: model, unit: .cpu)
+        try cpuEngine.load(variant: variant, unit: .cpu)
         let cpuLoad = Date().timeIntervalSince(cpuStart) * 1000
         let cpuRun = try Self.measureRun(engine: cpuEngine, probe: probe, timedRuns: 0)
         let reference = cpuRun.output
@@ -124,7 +164,7 @@ public final class AppleDeviceCheck: @unchecked Sendable {
         do {
             let engine = CoreMLEngine()
             let start = Date()
-            try engine.load(model: model, unit: .gpu)
+            try engine.load(variant: variant, unit: .gpu)
             let loadMs = Date().timeIntervalSince(start) * 1000
             let run = try Self.measureRun(engine: engine, probe: probe, timedRuns: 3)
             gpu = Self.measurement(loadMs: loadMs, run: run, reference: reference, probe: probe)
@@ -140,8 +180,8 @@ public final class AppleDeviceCheck: @unchecked Sendable {
         } else {
             let engine = CoreMLEngine()
             let start = Date()
-            let key = Box(model)
-            let loadTask = Task { try await engine.loadAsync(model: key.value, unit: .npu) }
+            let v = Box(variant)
+            let loadTask = Task { try await engine.loadAsync(variant: v.value, unit: .npu) }
             let outcome = await Self.race(loadTask, timeoutSeconds: watchdogSeconds)
             let loadMs = Date().timeIntervalSince(start) * 1000
             switch outcome {
@@ -159,7 +199,7 @@ public final class AppleDeviceCheck: @unchecked Sendable {
             }
         }
 
-        guard let verdict = DeviceCheck.decide(cpu: cpu, gpu: gpu, npu: npu) else {
+        guard let verdict = DeviceCheck.decide(cpu: cpu, gpu: gpu, npu: npu)?.withVariant(variant) else {
             throw NSError(domain: "LocalSR", code: 1, userInfo: [NSLocalizedDescriptionKey: "This device produced invalid output; upscaling is disabled."])
         }
         return Report(verdict: verdict, cpu: cpu, gpu: gpu, npu: npu, placement: placement.summary, fromCache: false, cached: false)

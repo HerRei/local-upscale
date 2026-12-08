@@ -78,5 +78,10 @@ tools/.venv-litert/
 
 Models/ios-tablet/
 Models/android-tablet/
+Models/candidates-src/
+Models/ios-candidates/
+Models/android-candidates/
+Models/candidates-manifest.json
+Models/bench/
 tools/tablet-export.json
 tools/tablet-check.json

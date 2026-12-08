@@ -70,3 +70,11 @@ The existing LiteRT environment is read from `mobile/tools/.venv-litert`, or the
 `LocalSR-mobile/mobile/tools/.venv-litert` if it is absent here. No dependencies are installed by
 the tablet command. The Core ML desktop export preparation is read from the `LocalSR-coreml`
 checkout, and PULSE registration from `localsr-train`; neither source tree is modified.
+
+## Candidate models (measurement only)
+
+`export_models.py --set candidates` exports the XS, S and M checkpoints of the next release with the same pipeline
+(FP16 Core ML and LiteRT, no INT8) into the git-ignored `Models/ios-candidates` and `Models/android-candidates`;
+`--set candidates --check` verifies them. They are never bundled in the app. `bench_candidates.py` and
+`mac_bench/main.swift` measure them on the Mac; the on-device benchmark is the `LocalSR Bench` scheme and
+`ModelBenchInstrumentedTest`. See [../docs/model-candidates-2026-11.md](../docs/model-candidates-2026-11.md).

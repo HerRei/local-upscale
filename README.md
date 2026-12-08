@@ -16,11 +16,14 @@ Get it from the [download page](https://localsr.com/download/), or
 | --- | --- |
 | <img src="docs/assets/marseille-detail-input.png" alt="Original crop of apartment balconies in Marseille" width="480"> | <img src="docs/assets/marseille-detail-output.webp" alt="The same balconies after a 4× upscale in LocalSR" width="480"> |
 
-*A real result from SPAN NomosUni, with no added sharpening. Photo by
+*A real result from LocalSR Photo S, the Quick model for photos, with no added sharpening. Photo by
 [Tim Ziegelbaum](https://unsplash.com/photos/modern-apartment-building-with-colorful-balconies-against-blue-sky-n4bofMDUS_Y).
 [Image credits and processing details](docs/assets/README.md).*
 
-![The LocalSR window: a photo of Marseille balconies compared before and after a 4× upscale, with the media list on the left and the task, quality and model settings on the right](docs/assets/localsr-window.webp)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/localsr-window-dark.webp">
+  <img src="docs/assets/localsr-window-light.webp" alt="The LocalSR window: a noisy photo of a painted ceiling ready for a 4× upscale with Best and the Noise fix, with the input list on the left and the Enhance panel with preset, size, model and clean-up steps on the right">
+</picture>
 
 ## Why I built it
 
@@ -63,9 +66,10 @@ also HEIC, and a camera RAW photo also as a DNG that Lightroom, Capture One or d
 keep editing. Videos can be MP4, MOV, MKV, WebM and other common formats, and are
 saved as AV1, VP9 or FFV1, or on the Mac also as HEVC or ProRes. [Video support](docs/video-support.md).
 
-Quick uses SPAN NomosUni and Best uses RealPLKSR NomosWebPhoto, both by Philip
-Hofmann. The library also has HAT, Real-ESRGAN, SwinIR, NAFNet, SCUNet, FBCNN
-and DDColor, and each model shows its size, licence and source before you download it.
+Quick uses LocalSR Photo S, my own model, or Photo M on graphics cards with 6 GB
+or more. Best uses RealPLKSR NomosWebPhoto by Philip Hofmann, or Photo M when
+LocalSR runs on the processor alone. The library also has SPAN NomosUni, HAT,
+Real-ESRGAN, SwinIR, NAFNet, SCUNet, FBCNN and DDColor, and each model shows its size, licence and source before you download it.
 The [model guide](docs/models/README.md) describes them, and
 [model licences](docs/model-licenses.md) lists each licence.
 

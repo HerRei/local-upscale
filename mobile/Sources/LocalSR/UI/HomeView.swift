@@ -261,7 +261,7 @@ struct HomeView: View {
                             .multilineTextAlignment(.center)
                             .accessibilityIdentifier("homeEmptyLabel")
 
-                        Text("Choose photos to enlarge them up to 4\u{00D7} with more detail. Everything stays on this device.")
+                        Text("Choose photos or anime to enlarge them up to 4\u{00D7}. Everything stays on this device.")
                             .font(.body)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -482,39 +482,59 @@ struct HomeView: View {
 
         let menuContent = Menu {
             #if SKIP
-            Button {
-                selectedModel = .best
-            } label: {
-                if selectedModel == .best {
-                    Label("Best — Most detail", systemImage: "checkmark")
-                } else {
-                    Text("Best — Most detail")
+            Section("Photos") {
+                ForEach(ModelKey.photoModels, id: \.self) { model in
+                    Button {
+                        selectedModel = model
+                    } label: {
+                        let text = "\(model.displayName) — \(model.menuSubtitle)"
+                        if selectedModel == model {
+                            Label(text, systemImage: "checkmark")
+                        } else {
+                            Text(text)
+                        }
+                    }
                 }
             }
-            Button {
-                selectedModel = .fast
-            } label: {
-                if selectedModel == .fast {
-                    Label("Fast — Quicker", systemImage: "checkmark")
-                } else {
-                    Text("Fast — Quicker")
+            Section("Specialized") {
+                ForEach(ModelKey.specializedModels, id: \.self) { model in
+                    Button {
+                        selectedModel = model
+                    } label: {
+                        let text = "\(model.displayName) — \(model.menuSubtitle)"
+                        if selectedModel == model {
+                            Label(text, systemImage: "checkmark")
+                        } else {
+                            Text(text)
+                        }
+                    }
                 }
             }
             #else
-            Picker("Model", selection: $selectedModel) {
-                VStack(alignment: .leading) {
-                    Text("Best")
-                    Text("Most detail")
+            Section("Photos") {
+                Picker("Photos", selection: $selectedModel) {
+                    ForEach(ModelKey.photoModels, id: \.self) { model in
+                        VStack(alignment: .leading) {
+                            Text(model.displayName)
+                            Text(model.menuSubtitle)
+                        }
+                        .tag(model)
+                    }
                 }
-                .tag(ModelKey.best)
-
-                VStack(alignment: .leading) {
-                    Text("Fast")
-                    Text("Quicker")
-                }
-                .tag(ModelKey.fast)
+                .pickerStyle(.inline)
             }
-            .pickerStyle(.inline)
+            Section("Specialized") {
+                Picker("Specialized", selection: $selectedModel) {
+                    ForEach(ModelKey.specializedModels, id: \.self) { model in
+                        VStack(alignment: .leading) {
+                            Text(model.displayName)
+                            Text(model.menuSubtitle)
+                        }
+                        .tag(model)
+                    }
+                }
+                .pickerStyle(.inline)
+            }
             #endif
         } label: {
             label
