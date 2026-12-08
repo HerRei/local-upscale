@@ -246,9 +246,13 @@ def ffmpeg_configure_args(
             args.append(f"--enable-{option}={','.join(selected[kind])}")
     if system == "Darwin":
         flag = f"-mmacosx-version-min={MACOS_DEPLOYMENT_TARGET}"
+        arch_flag = " -arch x86_64" if platform.machine().lower() == "x86_64" else ""
         # -dead_strip_dylibs drops CoreFoundation/CoreMedia/CoreVideo, which configure
         # links into libavutil unconditionally although no Apple media API is enabled.
-        args += [f"--extra-cflags={flag}", f"--extra-ldflags={flag} -Wl,-dead_strip_dylibs"]
+        args += [
+            f"--extra-cflags={flag}{arch_flag}",
+            f"--extra-ldflags={flag}{arch_flag} -Wl,-dead_strip_dylibs",
+        ]
     if system == "Windows":
         # MinGW-w64 UCRT build: FFmpeg's own Win32 threads instead of winpthreads, the
         # static codec libraries resolved through pkg-config --static, and libgcc linked
@@ -545,6 +549,7 @@ class Builder:
             "sha256": self.sources["dav1d"]["sha256"],
             "target": MACOS_DEPLOYMENT_TARGET,
             "system": self.system,
+            "machine": self.machine,
         }
         if self.stamp_ok("dav1d", signature):
             return
@@ -555,6 +560,23 @@ class Builder:
         lp = self.logs / "dav1d.log"
         # On Windows the codec libraries are linked statically into FFmpeg's DLLs.
         library = "static" if self.windows else "shared"
+        cross_args: list[str] = []
+        if self.system == "Darwin" and self.machine == "x86_64":
+            # Homebrew's meson and ninja are arm64 binaries, so meson's native probe
+            # would target aarch64 under Rosetta unless given an explicit x86_64 file.
+            cross = self.work / "meson-darwin-x86_64.ini"
+            cross.write_text(
+                "[binaries]\n"
+                "c = ['clang', '-arch', 'x86_64']\n"
+                "ar = 'ar'\n"
+                "strip = 'strip'\n\n"
+                "[host_machine]\n"
+                "system = 'darwin'\n"
+                "cpu_family = 'x86_64'\n"
+                "cpu = 'x86_64'\n"
+                "endian = 'little'\n"
+            )
+            cross_args = ["--cross-file", self.path(cross)]
         self.sh(
             [
                 "meson",
@@ -568,6 +590,7 @@ class Builder:
                 "-Denable_tests=false",
                 "-Denable_examples=false",
                 "-Denable_docs=false",
+                *cross_args,
             ],
             cwd=src,
             env=env,
@@ -677,11 +700,11 @@ class Builder:
         if self.system == "Darwin":
             flag = f"-mmacosx-version-min={MACOS_DEPLOYMENT_TARGET}"
             options += [f"--extra-cflags={flag}", f"--extra-cxxflags={flag}"]
-            if platform.machine() == "arm64":
+            if platform.machine() in {"arm64", "x86_64"}:
                 # libvpx 1.16 knows Darwin up to 25; on a newer macOS its guess falls back to
                 # generic-gnu and links with GNU ld options. The deployment target above still
                 # decides the oldest macOS the library runs on.
-                options.append("--target=arm64-darwin25-gcc")
+                options.append(f"--target={platform.machine()}-darwin25-gcc")
         signature = {"sha256": self.sources["libvpx"]["sha256"], "options": options}
         if self.stamp_ok("libvpx", signature):
             return

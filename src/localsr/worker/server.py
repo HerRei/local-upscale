@@ -3214,14 +3214,36 @@ DEFERRED_IMPORTS = (
 # Model code a job imports on its first use, outside this file: Kandinsky ImageSR's engine and
 # the Diffusers, gguf and safetensors modules it loads the bundle with. A packaged worker without
 # them would fail only when the model first runs.
-MODEL_IMPORTS = (
-    "diffusers.models.autoencoders.autoencoder_kl",
-    "gguf",
-    "localsr.core.diagnosis",
-    "localsr.core.diagnosis_measures",
-    "localsr.image_models.kandinsky_sr",
-    "safetensors",
-)
+def _kandinsky_imports_supported() -> bool:
+    """Check with stdlib metadata only so importing server.py keeps numpy/torch deferred."""
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        torch_version = tuple(int(part) for part in version("torch").split(".")[:2])
+    except (PackageNotFoundError, ValueError):
+        return False
+    return torch_version >= (2, 5)
+
+
+def _model_imports() -> tuple[str, ...]:
+    if not _kandinsky_imports_supported():
+        return (
+            "gguf",
+            "localsr.core.diagnosis",
+            "localsr.core.diagnosis_measures",
+            "safetensors",
+        )
+    return (
+        "diffusers.models.autoencoders.autoencoder_kl",
+        "gguf",
+        "localsr.core.diagnosis",
+        "localsr.core.diagnosis_measures",
+        "localsr.image_models.kandinsky_sr",
+        "safetensors",
+    )
+
+
+MODEL_IMPORTS = _model_imports()
 
 
 def import_check(modules: tuple[str, ...] = DEFERRED_IMPORTS + MODEL_IMPORTS) -> int:

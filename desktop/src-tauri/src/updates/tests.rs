@@ -457,6 +457,19 @@ fn the_installed_smoke_report_states_the_compiled_update_identity() {
     assert_eq!(identity(&configured("", "cuda"), false)["enabled"], false);
 }
 
+#[test]
+fn update_status_without_public_key_shows_unavailable_instead_of_error() {
+    let root = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(crate::paths::AppPaths::under(root.path())).unwrap();
+    let mut config = configured("", "cpu");
+    config.engine_id = "macos-x86_64-cpu-legacy".into();
+    let status = update_status_for(&state, &config).unwrap();
+    assert!(!status.configured);
+    assert_eq!(status.stage, "idle");
+    assert!(!checks_feed(&config, false));
+    assert!(status.message.contains("Updates are not published"));
+}
+
 fn part(name: &str, size: u64) -> DownloadFile {
     DownloadFile {
         name: name.into(),

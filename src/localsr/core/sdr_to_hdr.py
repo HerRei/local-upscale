@@ -389,7 +389,11 @@ class SdrToHdr:
 
     def display_light(self, rgb: np.ndarray) -> torch.Tensor:
         """HDR display light in cd/m2 (BT.2020 RGB) of one HxWx3 SDR frame."""
-        pixels = torch.from_numpy(np.ascontiguousarray(rgb)).to(self._device)
+        source = np.ascontiguousarray(rgb)
+        if source.dtype == np.uint16 and not hasattr(torch, "uint16"):
+            # PyTorch < 2.3 has no uint16 tensor dtype; int32 holds 0..65535 losslessly.
+            source = source.astype(np.int32)
+        pixels = torch.from_numpy(source).to(self._device)
         if rgb.dtype == np.uint8:
             light = self._levels[pixels.long()]
         else:

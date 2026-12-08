@@ -117,7 +117,7 @@ fn device_kind(device_id: &str, neural_engine: bool) -> &'static str {
 impl CrashReport {
     pub fn new(source: &str, message: &str) -> Self {
         Self {
-            app_version: env!("CARGO_PKG_VERSION").into(),
+            app_version: crate::types::APP_VERSION.into(),
             build_target: format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
             os: std::env::consts::OS.into(),
             os_version: os_version(),

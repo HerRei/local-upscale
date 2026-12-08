@@ -267,12 +267,12 @@ def test_the_analysis_size_follows_the_device_budget(monkeypatch):
     assert lowlight.analysis_size(900, 1200, lowlight.ANALYSIS_PIXELS) == (900, 1200)
 
     # The Apple GPU: the allocator cap of the engine, a share of the recommended working set.
-    monkeypatch.setattr(torch.mps, "recommended_max_memory", lambda: 12_713_115_648)
+    monkeypatch.setattr(torch.mps, "recommended_max_memory", lambda: 12_713_115_648, raising=False)
     mps = torch.device("mps")
     full, small = lowlight.ANALYSIS_PIXELS, lowlight.SMALL_ANALYSIS_PIXELS
     assert lowlight.analysis_pixels(mps, safe_memory=False) == full  # 7.9 GB
     assert lowlight.analysis_pixels(mps, safe_memory=True) == small  # 6.6 GB
-    monkeypatch.setattr(torch.mps, "recommended_max_memory", lambda: 22_906_503_168)
+    monkeypatch.setattr(torch.mps, "recommended_max_memory", lambda: 22_906_503_168, raising=False)
     assert lowlight.analysis_pixels(mps, safe_memory=True) == full
 
     # A CUDA or ROCm GPU: the engine's headroom of its total memory.

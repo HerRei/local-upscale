@@ -362,6 +362,9 @@ fn build_menu<R: Runtime, M: Manager<R>>(
                 }
                 LayoutEntry::Separator => builder.separator(),
                 LayoutEntry::About => builder.about(Some(tauri::menu::AboutMetadata {
+                    version: option_env!("LOCALSR_DISPLAY_VERSION")
+                        .filter(|version| !version.is_empty())
+                        .map(str::to_owned),
                     credits: Some(about_credits(crate::portable_copy::current().is_some())),
                     ..Default::default()
                 })),

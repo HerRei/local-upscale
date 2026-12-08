@@ -998,7 +998,9 @@ def write_windows_installer_hooks() -> Path:
     return hooks
 
 
-def write_bundle_overlay(*, require_signing: bool = False, payload: Path | None = None) -> None:
+def write_bundle_overlay(
+    *, require_signing: bool = False, payload: Path | None = None, target: str | None = None
+) -> None:
     if not ENGINE_DIR.is_dir():
         raise SystemExit(f"missing worker engine directory: {ENGINE_DIR}")
     CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -1022,9 +1024,11 @@ def write_bundle_overlay(*, require_signing: bool = False, payload: Path | None 
     if sys.platform == "darwin":
         from importlib.metadata import version
 
-        # Torch 2.13 and later ARM wheels have a macOS 14 deployment floor.
+        # Torch 2.13 and later ARM wheels, plus the x86_64 OpenCV and media helper
+        # builds, have a macOS 14 deployment floor.
         release = tuple(int(part) for part in re.findall(r"\d+", version("torch"))[:2])
-        if release >= (2, 13):
+        target_arch = worker_target_arch(target)
+        if release >= (2, 13) or target_arch == "x86_64":
             bundle["macOS"] = {"minimumSystemVersion": "14.0"}
         apple_signing = os.environ.get("APPLE_SIGNING_IDENTITY") or os.environ.get(
             "APPLE_CERTIFICATE"
@@ -1038,9 +1042,11 @@ def write_bundle_overlay(*, require_signing: bool = False, payload: Path | None 
         )
         if require_signing and not (apple_signing and (apple_id_notary or api_notary)):
             raise SystemExit("production macOS signing and notarization credentials are required")
-        if not apple_signing:
+        if not apple_signing and target_arch != "x86_64":
             # Tauri recommends a final ad-hoc seal for credential-free Apple
             # Silicon previews. A real identity supplied by CI overrides this.
+            # Intel builds remain unsigned because ld does not ad-hoc sign
+            # auxiliary binaries (engine-chunks) on x86_64.
             bundle.setdefault("macOS", {}).update({"signingIdentity": "-"})
     if os.name == "nt":
         thumbprint = os.environ.get("WINDOWS_CERTIFICATE_THUMBPRINT", "").strip()
@@ -1140,7 +1146,7 @@ def main() -> int:
             protocol_version=protocol_version(),
             engine_id=eid,
         )
-    write_bundle_overlay(require_signing=args.require_signing, payload=payload)
+    write_bundle_overlay(require_signing=args.require_signing, payload=payload, target=args.target)
 
     if not (DESKTOP / "node_modules").is_dir():
         run([npm_executable(), "ci"], cwd=DESKTOP)

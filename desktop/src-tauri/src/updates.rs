@@ -662,8 +662,7 @@ fn publish(state: &AppState, app: &AppHandle, status: &mut UpdateStatus) {
     }
     let _ = app.emit("update-status", status.clone());
 }
-#[tauri::command]
-pub fn update_status(state: State<'_, Arc<AppState>>) -> AppResult<UpdateStatus> {
+fn update_status_for(state: &AppState, config: &UpdateConfig) -> AppResult<UpdateStatus> {
     if crate::distribution::managed_by_store() {
         return Ok(UpdateStatus {
             managed_by_store: true,
@@ -675,7 +674,6 @@ pub fn update_status(state: State<'_, Arc<AppState>>) -> AppResult<UpdateStatus>
             ..Default::default()
         });
     }
-    let config = UpdateConfig::load();
     let mut status = lock(&state.updates.status)?.clone();
     status.configured = config.enabled();
     status.managed_by_package_manager = config.installed_by_package_manager();
@@ -684,7 +682,7 @@ pub fn update_status(state: State<'_, Arc<AppState>>) -> AppResult<UpdateStatus>
     status.settings_recovery = crate::settings::needs_recovery(&state.paths);
     status.recovery_restart_required = swap_recovery_pending(&state.paths);
     if status.channel.is_empty() {
-        status.channel = channel(&state);
+        status.channel = channel(state);
         status.target = config.target();
         status.stage = "idle".into();
     }
@@ -692,6 +690,10 @@ pub fn update_status(state: State<'_, Arc<AppState>>) -> AppResult<UpdateStatus>
         status.message = "Updates are not published for this preview yet. This build needs a signed update feed and a matching backend package.".into();
     }
     Ok(status)
+}
+#[tauri::command]
+pub fn update_status(state: State<'_, Arc<AppState>>) -> AppResult<UpdateStatus> {
+    update_status_for(&state, &UpdateConfig::load())
 }
 
 /// The release notes, generated with every release (the old whats-new page was not).
