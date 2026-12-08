@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.7.1-beta] - Unreleased
+## [0.7.1-beta] - 2026-12-08
 
 - **Smaller updates, for the first time.** 0.7.1 is the first release that an updater with chunk
   support (0.7.0) updates to, so engines and the Mac app now download only changed chunks; the
