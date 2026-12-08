@@ -8,6 +8,7 @@
     editExpertChanges,
     editRecommendedSize,
     editRunsOnCpu,
+    editSizeAssessment,
     editSizeFor,
     editVramOptions,
   } from './lib/editing';
@@ -34,6 +35,7 @@
   /** Resolves true when the host took the request, false when it refused (and said so). */
   export let refreshCapabilities: () => Promise<boolean>;
   export let features: string[] = [];
+  export let liveAvailableRam = 0;
 
   let advanced = false;
   let expertOpen = false;
@@ -51,6 +53,25 @@
     quick ? addon : undefined,
   );
   $: editSizeShown = editSizeFor(settings.edit_max_dimension, editRecommended, expert);
+  $: sizeAssessments = [512, 768, 1024].map((size) =>
+    editSizeAssessment(
+      editModel,
+      capabilities,
+      editingDevice,
+      size,
+      expert,
+      quick ? addon : undefined,
+      liveAvailableRam,
+    ),
+  );
+  $: shownAssessment =
+    sizeAssessments.find((item) => item.size === editSizeShown) ?? sizeAssessments[0];
+  $: blockedSystemAssessment = sizeAssessments.find(
+    (item) =>
+      item.reason === 'cannot_system' ||
+      item.reason === 'may_not_fit_now' ||
+      item.reason === 'needs_more_system',
+  );
   $: hasPlacement = Boolean(editingDevice) && features.includes('edit_placement');
   $: hasExpert = Boolean(editingDevice) && features.includes('edit_expert');
   $: isMac = editingDevice?.id === 'mps';
@@ -88,17 +109,51 @@
           value={editSizeShown}
           on:change={(event) =>
             updateSettings({ edit_max_dimension: Number(event.currentTarget.value) })}
-          >{#each [512, 768, 1024] as size}<option
-              value={size}
-              disabled={!expert.allowAnySize && size > editRecommended}
-              >{size} px{size > editRecommended
+          >{#each sizeAssessments as item (item.size)}<option
+              value={item.size}
+              disabled={!expert.allowAnySize && item.size > editRecommended}
+              >{item.size} px{item.size > editRecommended
                 ? expert.allowAnySize
-                  ? ' · may not fit'
-                  : ' · longest edge · needs more memory'
-                : ' · longest edge'}</option
+                  ? item.reason === 'may_not_fit_now'
+                    ? ' · may not fit right now'
+                    : item.reason === 'cannot_system' || item.reason === 'needs_more_system'
+                      ? ' · may not fit system memory'
+                      : ' · may not fit'
+                  : item.reason === 'may_not_fit_now'
+                    ? ' · longest edge · may not fit right now'
+                    : item.reason === 'cannot_system' || item.reason === 'needs_more_system'
+                      ? ' · longest edge · needs more system memory'
+                      : ' · longest edge · needs more memory'
+                : item.reason === 'may_not_fit_now'
+                  ? ' · may not fit right now'
+                  : item.reason === 'cannot_system'
+                    ? ' · needs more system memory'
+                    : ' · longest edge'}</option
             >{/each}</select
         >
       </div>
+      {#if shownAssessment.reason === 'cannot_system' || shownAssessment.reason === 'needs_more_system'}
+        <p class="inline-warning" role="status">
+          {shownAssessment.size} px needs about {shownAssessment.system.neededGb} GB of system memory;
+          this computer has {shownAssessment.system.totalGb} GB.
+        </p>
+      {:else if shownAssessment.reason === 'may_not_fit_now'}
+        <p class="inline-warning" role="status">
+          {shownAssessment.size} px may not fit right now: needs about {shownAssessment.system
+            .neededGb} GB of system memory; about {shownAssessment.system.availableGbText} GB is available.
+        </p>
+      {:else if blockedSystemAssessment}
+        <p class="model-description">
+          {#if blockedSystemAssessment.reason === 'may_not_fit_now'}
+            {blockedSystemAssessment.size} px may not fit right now: needs about {blockedSystemAssessment
+              .system.neededGb} GB of system memory; about {blockedSystemAssessment.system
+              .availableGbText} GB is available.
+          {:else}
+            {blockedSystemAssessment.size} px needs about {blockedSystemAssessment.system.neededGb} GB
+            of system memory; this computer has {blockedSystemAssessment.system.totalGb} GB.
+          {/if}
+        </p>
+      {/if}
       <div class="field-grid">
         <div>
           <label for="edit-steps">Steps</label><HelpTip

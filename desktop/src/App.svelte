@@ -106,6 +106,7 @@
     editSpeed,
     editSpeedAddon,
     editStepsFor,
+    editSystemMemoryState,
     recommendAnyEditModel,
   } from './lib/editing';
   import {
@@ -1014,7 +1015,14 @@
   $: editSpeedNow = editSpeed(settings, editModel, editAddon);
   // Quick holds the add-on in memory too, so its fit is judged with the add-on's peak.
   $: editFit = editModel
-    ? editFitFor(editModel, snapshot.capabilities, editingDevice, editSpeedNow === 'lightning')
+    ? editFitFor(
+        editModel,
+        snapshot.capabilities,
+        editingDevice,
+        editSpeedNow === 'lightning',
+        editExpertState,
+        editSpeedNow === 'lightning' ? editAddon : undefined,
+      )
     : 'unknown';
   $: editExpertState = editExpert(
     settings,
@@ -1035,6 +1043,18 @@
     editExpertState,
     editSpeedNow === 'lightning' ? editAddon : undefined,
   );
+  $: editSizeShown = editSizeFor(settings.edit_max_dimension, editSizeAllowed, editExpertState);
+  $: editSysState = editModel
+    ? editSystemMemoryState(
+        editModel,
+        snapshot.capabilities,
+        editingDevice,
+        editSizeShown,
+        editExpertState,
+        editSpeedNow === 'lightning' ? editAddon : undefined,
+        snapshot.runtime.live_system_ram_available,
+      )
+    : undefined;
   $: editRuntime = editRuntimeOverride || snapshot.edit.runtime_path;
   $: editSupported = snapshot.engine?.features.includes(stepFeature('edit')) === true;
   $: editBlockReason =
@@ -1050,14 +1070,30 @@
               ? 'Choose an editing model.'
               : settings.edit_model_id === '__custom__' && !editModel.installed
                 ? 'Choose your custom edit model files again under Change….'
-                : editFit === 'too_heavy' && !editOverMinimum
-                  ? `${editModel.name} needs ${editNeedsText(editModel, editingDevice)} and ${editHardwareLabel(snapshot.capabilities, editingDevice, editModel)}. ${editModels.some((model) => editModelFits(model, snapshot.capabilities, editingDevice)) ? 'Pick a smaller model under Change….' : 'No listed model fits this computer yet.'}`
+                : (editFit === 'too_heavy' && !editOverMinimum) ||
+                    (editOverMinimum && Boolean(editSysState?.minimumExceedsTotal))
+                  ? editBlockMemoryMessage(editModel, editingDevice, editSysState)
                   : '';
-  // Where a model's memory need is: a Mac's unified memory, system memory (CPU-only), a card's.
+  // Where a model's memory need is: a Mac's unified memory, system memory (CPU-only or CPU offload), a card's.
   function editNeedsText(model: EditModel, device: DeviceInfo): string {
-    const need = editNeededMemory(model, device);
+    const need = editNeededMemory(model, device, snapshot.capabilities, editExpertState);
     if (need.where === 'unified') return `${need.gb} GB of unified memory`;
     return need.where === 'system' ? `${need.gb} GB of memory` : `a GPU with ${need.gb} GB`;
+  }
+  function editBlockMemoryMessage(
+    model: EditModel,
+    device: DeviceInfo,
+    sysState?: ReturnType<typeof editSystemMemoryState>,
+  ): string {
+    const pickLine = editModels.some((candidate) =>
+      editModelFits(candidate, snapshot.capabilities, device),
+    )
+      ? 'Pick a smaller model under Change….'
+      : 'No listed model fits this computer yet.';
+    if (sysState?.minimumExceedsTotal) {
+      return `${model.name} needs about ${sysState.neededGb} GB of system memory; this computer has ${sysState.totalGb} GB. ${pickLine}`;
+    }
+    return `${model.name} needs ${editNeedsText(model, device)} and ${editHardwareLabel(snapshot.capabilities, device, model)}. ${pickLine}`;
   }
   // The instruction Start sends: 1 to 4000 characters once trimmed.
   $: editInstructionReady = editPrompt.trim().length > 0 && editPrompt.length <= 4000;
@@ -9494,6 +9530,11 @@
 {#if customEditOpen}
   <CustomEditModelModal
     initial={settings.custom_edit_model}
+    customModel={snapshot.edit.custom_model ?? undefined}
+    capabilities={snapshot.capabilities}
+    device={editingDevice}
+    expert={editExpertState}
+    liveAvailableRam={snapshot.runtime.live_system_ram_available}
     {editRuntime}
     chooseRuntime={chooseEditRuntime}
     saved={async () => {

@@ -1169,6 +1169,137 @@ describe('Edit task', () => {
     expect(within(stages).getByText('Qwen Image 2.1')).toBeTruthy();
     expect(within(stages).getByText('Custom')).toBeTruthy();
   });
+
+  it('flags custom edit model system memory limits before saving and before starting on a 4 GB / 16 GB laptop', async () => {
+    const GIB = 1024 ** 3;
+    const laptopSnapshot = (): AppSnapshot => {
+      const snapshot = readySnapshot([image('photo', true)]);
+      snapshot.capabilities.system_ram_total = 16 * GIB;
+      snapshot.capabilities.system_ram_available = Math.round(8.9 * GIB);
+      snapshot.capabilities.devices = [
+        {
+          id: 'cuda:0',
+          type: 'cuda',
+          name: 'NVIDIA GeForce RTX 3050 Laptop',
+          total_memory: 4 * GIB,
+          free_memory: Math.round(3.5 * GIB),
+          supports_fp16: true,
+          is_integrated: false,
+          recommended_tile_sizes: [256],
+        },
+        ...snapshot.capabilities.devices.filter((d) => d.id === 'cpu'),
+      ];
+      snapshot.engine!.features.push('image_edit', 'edit_placement', 'edit_expert');
+      snapshot.edit.runtime_path = '/engine/edit/sd-cli';
+      snapshot.settings.task = 'edit';
+      snapshot.settings.device_id = 'cuda:0';
+      snapshot.settings.edit_allow_over_minimum = true;
+      return snapshot;
+    };
+
+    // 1. Choosing custom Qwen 2.1 Q4_K_S (29B-class) files in the modal flags system memory before saving.
+    const user = await mountWith(laptopSnapshot());
+    await user.click(screen.getByRole('button', { name: 'Change the edit model' }));
+    const library = screen.getByRole('dialog', { name: 'Model library' });
+    await user.click(within(library).getByRole('button', { name: 'Use your own edit model…' }));
+    const modal = screen.getByRole('dialog', { name: 'Use your own edit model' });
+
+    api.chooseEditModelFile
+      .mockResolvedValueOnce({
+        path: '/local/qwen21-q4ks.gguf',
+        size_bytes: 14 * GIB,
+        detected_family: 'qwen-image-2.1',
+      })
+      .mockResolvedValueOnce({ path: '/local/te.gguf', size_bytes: 5 * GIB })
+      .mockResolvedValueOnce({ path: '/local/mmproj.gguf', size_bytes: GIB })
+      .mockResolvedValueOnce({ path: '/local/vae.safetensors', size_bytes: 256 * 1024 ** 2 });
+    for (let i = 0; i < 4; i += 1) {
+      await user.click(within(modal).getAllByRole('button', { name: 'Choose…' })[0]);
+    }
+    expect(within(modal).getByRole('status').textContent?.replace(/\s+/g, ' ')).toContain(
+      'Too heavy for this computer · needs about 21 GB of system memory; this computer has 16 GB.',
+    );
+
+    // 2. Switching to custom FLUX.2 klein with an 8B text encoder flags available RAM right now.
+    await user.selectOptions(within(modal).getByLabelText('Model family'), 'flux2-klein');
+    api.chooseEditModelFile
+      .mockResolvedValueOnce({ path: '/local/klein4b.gguf', size_bytes: Math.round(2.4 * GIB) })
+      .mockResolvedValueOnce({ path: '/local/qwen3-8b-q8.gguf', size_bytes: Math.round(8.1 * GIB) })
+      .mockResolvedValueOnce({
+        path: '/local/flux2-vae.safetensors',
+        size_bytes: Math.round(0.32 * GIB),
+      });
+    for (let i = 0; i < 3; i += 1) {
+      await user.click(within(modal).getAllByRole('button', { name: 'Change…' })[i]);
+    }
+    expect(within(modal).getByRole('status').textContent?.replace(/\s+/g, ' ')).toContain(
+      'May not fit right now · 512 px needs about 13 GB of system memory; about 8.9 GB is available.',
+    );
+
+    // 3. A saved custom 29B-class Qwen 2.1 model blocks starting with the system memory message even when allowOverMinimum is on.
+    cleanup();
+    const blocked = laptopSnapshot();
+    blocked.settings.edit_model_id = '__custom__';
+    blocked.settings.custom_edit_model = {
+      family: 'qwen-image-2.1',
+      diffusion_path: '/local/qwen21-q4ks.gguf',
+      text_encoder_path: '/local/te.gguf',
+      vision_path: '/local/mmproj.gguf',
+      vae_path: '/local/vae.safetensors',
+    };
+    blocked.edit.custom_model = {
+      model_id: '__custom__',
+      name: 'Your edit model',
+      family: 'qwen-image-2.1',
+      quantization: 'Custom',
+      files: [
+        {
+          role: 'diffusion',
+          filename: 'diffusion',
+          size_bytes: 14 * GIB,
+          sha256: '',
+          download_url: '',
+        },
+        {
+          role: 'text_encoder',
+          filename: 'text_encoder',
+          size_bytes: 5 * GIB,
+          sha256: '',
+          download_url: '',
+        },
+        { role: 'vision', filename: 'vision', size_bytes: GIB, sha256: '', download_url: '' },
+        { role: 'vae', filename: 'vae', size_bytes: 256 * 1024 ** 2, sha256: '', download_url: '' },
+      ],
+      min_unified_memory_gb: 32,
+      min_vram_gb: 20,
+      default_steps: 40,
+      cfg_scale: 6,
+      license_name: 'Your own file',
+      license_url: '',
+      source_url: '',
+      terms_acceptance_required: false,
+      automated_download_allowed: false,
+      installed: true,
+      total_size_bytes: 20 * GIB + 256 * 1024 ** 2,
+    };
+    const userBlocked = await mountWith(blocked);
+    await userBlocked.type(screen.getByLabelText('What to change'), 'Add snow');
+    expect(screen.getByRole('status').textContent?.replace(/\s+/g, ' ')).toContain(
+      'Your edit model needs about 21 GB of system memory; this computer has 16 GB.',
+    );
+    expect(
+      (screen.getByRole('button', { name: 'Edit selected' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+
+    // Re-opening the custom modal pre-populates the saved file sizes and memory warning.
+    await userBlocked.click(screen.getByRole('button', { name: 'Change the edit model' }));
+    const library2 = screen.getByRole('dialog', { name: 'Model library' });
+    await userBlocked.click(within(library2).getByRole('button', { name: 'Choose files…' }));
+    const modal2 = screen.getByRole('dialog', { name: 'Use your own edit model' });
+    expect(within(modal2).getByRole('status').textContent?.replace(/\s+/g, ' ')).toContain(
+      'Too heavy for this computer · needs about 21 GB of system memory; this computer has 16 GB.',
+    );
+  });
 });
 
 /**

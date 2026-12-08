@@ -10,6 +10,15 @@
   (with PNG-only image codec support using bundled `libpng` and `zlib`, and no video codecs), and
   every release build now checks that all OpenCV functions LocalSR calls exist in the packaged
   environment.
+- **Edit sizes count system memory (#219).** Edit models that run on the CPU, like
+  Mage-Flow-Edit-Turbo, and edits whose text encoder or VAE moves to the CPU on 4 and 6 GB
+  graphics cards now check each edit size against the computer's memory. A size that needs more
+  than the computer has says so, for example "1024 px needs about 14 GB of system memory; this
+  computer has 12 GB", and the suggested size fits. When less memory is free right now, the
+  size shows "may not fit right now" instead.
+- **Your own edit model gets a memory estimate before it starts (#219).** **Use your own edit
+  model** estimates the graphics and system memory your files need as soon as you choose them,
+  so a model too large for the card or the computer is flagged before the first run.
 
 ## [0.7.1-beta] - Unreleased
 

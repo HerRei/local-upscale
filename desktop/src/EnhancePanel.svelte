@@ -28,7 +28,10 @@
     editExpertChanges,
     editFamilyLabel,
     editFitFor,
+    editRecommendedSize,
     editRunsQuick,
+    editSizeFor,
+    editSystemMemoryState,
     editVariantName,
   } from './lib/editing';
   import {
@@ -391,9 +394,32 @@
       step_stages: withStepStage(settings.step_stages, SCAN_STEP, scanStage(choice)),
     });
   }
-  $: expertChanges = editExpertChanges(
-    editExpert(settings, editModel, editingDevice, snapshot.engine?.features ?? []),
+  $: editExpertState = editExpert(
+    settings,
+    editModel,
+    editingDevice,
+    snapshot.engine?.features ?? [],
   );
+  $: editRecommended = editRecommendedSize(
+    editModel,
+    snapshot.capabilities,
+    editingDevice,
+    editExpertState,
+    editSpeed === 'lightning' ? editAddon : undefined,
+  );
+  $: editSizeShown = editSizeFor(settings.edit_max_dimension, editRecommended, editExpertState);
+  $: editSysState = editModel
+    ? editSystemMemoryState(
+        editModel,
+        snapshot.capabilities,
+        editingDevice,
+        editSizeShown,
+        editExpertState,
+        editSpeed === 'lightning' ? editAddon : undefined,
+        snapshot.runtime.live_system_ram_available,
+      )
+    : undefined;
+  $: expertChanges = editExpertChanges(editExpertState);
   $: facts = mediaFacts(selectedMedia);
 
   $: taskTip =
@@ -2043,14 +2069,22 @@
                         (model) => model.path === settings.custom_model_path,
                       )?.name ?? 'Checkpoint')
                     : ''}
+                {@const fitLabel =
+                  editFit === 'too_heavy' && (!editOverMinimum || editSysState?.minimumExceedsTotal)
+                    ? EDIT_FIT_LABELS.too_heavy
+                    : editOverMinimum && editSysState?.exceedsAvailable
+                      ? 'May not fit your GPU · May not fit right now'
+                      : editOverMinimum
+                        ? 'May not fit your GPU'
+                        : editSysState?.exceedsTotal
+                          ? 'Needs more system memory'
+                          : editSysState?.exceedsAvailable
+                            ? 'May not fit right now'
+                            : editFit !== 'unknown' && editFit !== 'runs'
+                              ? EDIT_FIT_LABELS[editFit]
+                              : ''}
                 {@const baseMeta = stage.editModel
-                  ? `${editVariantName(stage.editModel)}${
-                      editOverMinimum
-                        ? ' · May not fit your GPU'
-                        : editFit !== 'unknown' && editFit !== 'runs'
-                          ? ` · ${EDIT_FIT_LABELS[editFit]}`
-                          : ''
-                    }`
+                  ? `${editVariantName(stage.editModel)}${fitLabel ? ` · ${fitLabel}` : ''}`
                   : ''}
                 {@const meta = baseMeta
                   ? `${baseMeta}${expertChanges.length ? ' · Expert settings' : ''}`
@@ -2132,6 +2166,7 @@
             speed={editSpeed}
             addon={editAddon}
             capabilities={snapshot.capabilities}
+            liveAvailableRam={snapshot.runtime.live_system_ram_available}
             features={snapshot.engine?.features ?? []}
             updateSettings={chooseInAdvanced}
             defaults={defaultSettings}
@@ -2243,8 +2278,24 @@
               on:click={chooseEditRuntime}>Choose runtime…</button
             >{/if}
         </p>
+      {:else if settings.task === 'edit' && editOverMinimum && editSysState?.exceedsAvailable}
+        <p class="inline-warning" role="status">
+          May not fit your GPU. {editSizeShown} px needs about {editSysState.neededGb} GB of system memory;
+          about {editSysState.availableGbText} GB is available right now.
+        </p>
       {:else if settings.task === 'edit' && editOverMinimum}
         <p class="inline-warning" role="status">May not fit your GPU.</p>
+      {:else if settings.task === 'edit' && editSysState?.exceedsTotal}
+        <p class="inline-warning" role="status">
+          {editSizeShown} px needs about {editSysState.neededGb} GB of system memory; this computer has
+          {editSysState.totalGb}
+          GB.
+        </p>
+      {:else if settings.task === 'edit' && editSysState?.exceedsAvailable}
+        <p class="inline-warning" role="status">
+          May not fit right now: {editSizeShown} px needs about {editSysState.neededGb} GB of system memory;
+          about {editSysState.availableGbText} GB is available.
+        </p>
       {/if}{#if planState.status === 'error'}
         <p class="inline-warning" role="status" title={planState.message}>
           Could not work out the plan.

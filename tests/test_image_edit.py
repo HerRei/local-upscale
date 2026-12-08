@@ -2375,6 +2375,12 @@ def test_allow_over_minimum_plans_cpu_offload_512_and_keeps_oom_errors(
             plan_edit(model("Q8_0", "qwen-image-edit-2511"), mac_24, 512, allow_over_minimum=True)
     assert "edit_allow_over_minimum" in caplog.text
 
+    # Over-minimum on a 4 GB card still refuses when system RAM cannot hold the offloaded diffusion.
+    qwen_q4 = model("Q4_K_M", "qwen-image-edit-2511")
+    gpu_4_16g = EditMemory(16 * GIB, 11 * GIB, gpu_total=4 * GIB, gpu_free=int(3.5 * GIB))
+    with pytest.raises(MemoryError, match="available"):
+        plan_edit(qwen_q4, gpu_4_16g, 512, allow_over_minimum=True)
+
     # Request validation checks edit_allow_over_minimum boolean and forwards it to planning.
     bad_req = {
         "model_id": qwen_q2["model_id"],

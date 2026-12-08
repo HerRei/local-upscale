@@ -340,4 +340,61 @@ describe('AdvancedSettings for Edit', () => {
     expect((screen.getByLabelText('VAE') as HTMLSelectElement).disabled).toBe(false);
     expect(screen.getByLabelText('GPU memory')).toBeTruthy();
   });
+
+  it('marks Mage-Flow 768 and 1024 px with system memory warnings on a 4 GB / 16 GB PC', async () => {
+    const rtx3050Caps: CapabilityInfo = {
+      ...cudaCaps,
+      system_ram_total: 16 * GIB,
+      system_ram_available: Math.round(8.9 * GIB),
+      devices: [
+        cudaCaps.devices[0],
+        {
+          ...cudaCaps.devices[1],
+          name: 'NVIDIA GeForce RTX 3050 Laptop',
+          total_memory: 4 * GIB,
+          free_memory: Math.round(3.5 * GIB),
+        },
+      ],
+    };
+    await open({ device_id: 'cuda:0', edit_max_dimension: 1024 }, rtx3050Caps, vi.fn(), vi.fn(), {
+      model: mageFlow,
+      features: EXPERT_FEATURES,
+    });
+    const size = screen.getByLabelText('Edit size') as HTMLSelectElement;
+    expect(size.value).toBe('512');
+    expect(size.querySelector<HTMLOptionElement>('option[value="768"]')?.disabled).toBe(true);
+    expect(size.querySelector<HTMLOptionElement>('option[value="1024"]')?.disabled).toBe(true);
+    expect(size.querySelector('option[value="768"]')?.textContent).toBe(
+      '768 px · longest edge · may not fit right now',
+    );
+    expect(size.querySelector('option[value="1024"]')?.textContent).toBe(
+      '1024 px · longest edge · may not fit right now',
+    );
+    const statuses = () =>
+      screen
+        .getAllByRole('status')
+        .map((node) => node.textContent?.replace(/\s+/g, ' ').trim())
+        .join(' ');
+    expect(statuses()).toContain(
+      '512 px may not fit right now: needs about 9 GB of system memory; about 8.9 GB is available.',
+    );
+
+    cleanup();
+    const roomy16: CapabilityInfo = { ...rtx3050Caps, system_ram_available: 15 * GIB };
+    await open(
+      { device_id: 'cuda:0', edit_max_dimension: 1024, edit_allow_any_size: true },
+      roomy16,
+      vi.fn(),
+      vi.fn(),
+      { model: mageFlow, features: EXPERT_FEATURES },
+    );
+    const unlocked = screen.getByLabelText('Edit size') as HTMLSelectElement;
+    expect(unlocked.value).toBe('1024');
+    expect(unlocked.querySelector('option[value="1024"]')?.textContent).toBe(
+      '1024 px · may not fit system memory',
+    );
+    expect(statuses()).toContain(
+      '1024 px needs about 14 GB of system memory; this computer has 16 GB.',
+    );
+  });
 });

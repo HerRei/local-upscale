@@ -4,7 +4,14 @@ import { describe, expect, it } from 'vitest';
 import rawCatalog from '../../../src/localsr/core/edit_catalog.json';
 import { dereflectSizeFit } from './dereflect';
 import { demoSnapshot } from './demo';
-import { EDIT_GIB, editFitFor, editHostMemoryGb, editPeakEstimate, editReserve } from './editing';
+import {
+  EDIT_GIB,
+  customEditPreviewModel,
+  editFitFor,
+  editHostMemoryGb,
+  editPeakEstimate,
+  editReserve,
+} from './editing';
 import type { Fit } from './plan';
 import type { DeviceInfo, EditModel } from './types';
 
@@ -19,6 +26,13 @@ interface Cases {
   fits: { model_id: string; ram_gb: number; quick: boolean; fit: Fit }[];
   host_needs_gb: Record<string, number>;
   host_fits: { model_id: string; ram_gb: number; fit: Fit }[];
+  custom: {
+    id: string;
+    files: { role: string; size_bytes: number }[];
+    peak_unified_bytes: number;
+    min_unified_memory_gb: number;
+    min_vram_gb: number;
+  }[];
 }
 
 const FIXTURE_PATH = path.resolve(__dirname, '../../../tests/fixtures/edit_memory_cases.json');
@@ -128,5 +142,16 @@ describe("the window reads the engine's edit memory numbers", () => {
       2,
     );
     expect(editPeakEstimate(byId.get('windowseat_q2')!) / EDIT_GIB).toBeCloseTo(4.2, 2);
+  });
+
+  it('estimates custom file tiers and 512 px peaks identically to the engine and Rust host', () => {
+    expect(cases.custom.length).toBeGreaterThanOrEqual(10);
+    for (const entry of cases.custom) {
+      const sizes = Object.fromEntries(entry.files.map((f) => [f.role, f.size_bytes]));
+      const model = customEditPreviewModel('qwen-image-edit-2511', sizes);
+      expect(model.peak_unified_bytes, entry.id).toBe(entry.peak_unified_bytes);
+      expect(model.min_unified_memory_gb, entry.id).toBe(entry.min_unified_memory_gb);
+      expect(model.min_vram_gb, entry.id).toBe(entry.min_vram_gb);
+    }
   });
 });

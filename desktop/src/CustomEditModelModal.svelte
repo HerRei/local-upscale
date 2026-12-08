@@ -1,23 +1,59 @@
 <script lang="ts">
   import HelpTip from './HelpTip.svelte';
   import { chooseEditModelFile, saveCustomEditModel } from './lib/api';
-  import { CUSTOM_EDIT_FAMILIES, customEditFamilySpec, editFamilyLabel } from './lib/editing';
+  import {
+    CUSTOM_EDIT_FAMILIES,
+    EDIT_FIT_LABELS,
+    customEditFamilySpec,
+    customEditPreviewModel,
+    editFamilyLabel,
+    editFitFor,
+    editHardwareLabel,
+    editModelOverMinimum,
+    editNeededMemory,
+    editRecommendedSize,
+    editRunsOnCpu,
+    editSystemMemoryState,
+    type EditExpertState,
+  } from './lib/editing';
   import { formatBytes } from './lib/format';
   import { modal } from './lib/modal';
-  import type { CustomEditModel } from './lib/types';
+  import type { CapabilityInfo, CustomEditModel, DeviceInfo, EditModel } from './lib/types';
 
   export let initial: CustomEditModel | undefined = undefined;
+  export let customModel: EditModel | undefined = undefined;
+  export let capabilities: CapabilityInfo | undefined = undefined;
+  export let device: DeviceInfo | undefined = undefined;
+  export let expert: EditExpertState | undefined = undefined;
+  export let liveAvailableRam = 0;
   export let editRuntime = '';
   export let chooseRuntime: () => Promise<void>;
   export let saved: () => Promise<void>;
   export let close: () => void;
+
+  function initialSizes(): Record<string, number> {
+    if (!initial || !customModel || initial.family !== customModel.family) return {};
+    const paths: Record<string, string> = {
+      diffusion: initial.diffusion_path,
+      text_encoder: initial.text_encoder_path,
+      vision: initial.vision_path,
+      vae: initial.vae_path,
+    };
+    const out: Record<string, number> = {};
+    for (const file of customModel.files) {
+      if (file.size_bytes > 0 && paths[file.role]) {
+        out[file.role] = file.size_bytes;
+      }
+    }
+    return out;
+  }
 
   let family = initial?.family || CUSTOM_EDIT_FAMILIES[0].id;
   let diffusionPath = initial?.diffusion_path || '';
   let textEncoderPath = initial?.text_encoder_path || '';
   let visionPath = initial?.vision_path || '';
   let vaePath = initial?.vae_path || '';
-  let sizes: Record<string, number> = {};
+  let sizes: Record<string, number> = initialSizes();
   let detectedNote = '';
   let errorMessage = '';
   let checking = false;
@@ -26,6 +62,47 @@
   $: allPicked = Boolean(
     diffusionPath && textEncoderPath && vaePath && (!spec.needsVision || visionPath),
   );
+  $: previewReady =
+    allPicked &&
+    (sizes.diffusion ?? 0) > 0 &&
+    (sizes.text_encoder ?? 0) > 0 &&
+    (sizes.vae ?? 0) > 0 &&
+    (!spec.needsVision || (sizes.vision ?? 0) > 0);
+  $: previewModel = previewReady ? customEditPreviewModel(spec.id, sizes) : undefined;
+  $: previewExpert = expert ?? {
+    textEncoder: 'auto' as const,
+    vae: 'auto' as const,
+    vramLimitMb: 0,
+    allowAnySize: false,
+    allowOverMinimum: false,
+  };
+  $: previewFit =
+    previewModel && capabilities
+      ? editFitFor(previewModel, capabilities, device, false, previewExpert)
+      : 'unknown';
+  $: previewOverMinimum =
+    previewModel && capabilities
+      ? editModelOverMinimum(previewModel, capabilities, device, previewExpert)
+      : false;
+  $: previewRecommended =
+    previewModel && capabilities
+      ? editRecommendedSize(previewModel, capabilities, device, previewExpert, undefined)
+      : 512;
+  $: previewSys =
+    previewModel && capabilities
+      ? editSystemMemoryState(
+          previewModel,
+          capabilities,
+          device,
+          previewRecommended,
+          previewExpert,
+          undefined,
+          liveAvailableRam,
+        )
+      : undefined;
+  $: previewNeeds = previewModel
+    ? editNeededMemory(previewModel, device, capabilities, previewExpert)
+    : undefined;
 
   function fileName(path: string): string {
     return path.split(/[/\\]/).pop() || path;
@@ -198,6 +275,61 @@
         </div>
       </div>
     </div>
+
+    {#if previewModel}
+      {@const sysTooHeavy = Boolean(previewSys?.minimumExceedsTotal)}
+      {@const gpuTooHeavy = previewFit === 'too_heavy' && !previewOverMinimum && !sysTooHeavy}
+      {#if sysTooHeavy && previewSys}
+        <p class="inline-warning" role="status">
+          Too heavy for this computer · needs about {previewSys.neededGb} GB of system memory; this computer
+          has {previewSys.totalGb} GB.
+        </p>
+      {:else if gpuTooHeavy && capabilities && previewNeeds}
+        <p class="inline-warning" role="status">
+          Too heavy for this computer · needs {previewNeeds.where === 'unified'
+            ? `${previewNeeds.gb} GB of unified memory`
+            : `a GPU with ${previewNeeds.gb} GB`}; {editHardwareLabel(
+            capabilities,
+            device,
+            previewModel,
+          )}.
+        </p>
+      {:else if previewOverMinimum && previewSys?.exceedsAvailable}
+        <p class="inline-warning" role="status">
+          May not fit your GPU · {previewRecommended} px needs about {previewSys.neededGb} GB of system
+          memory; about {previewSys.availableGbText} GB is available right now.
+        </p>
+      {:else if previewOverMinimum && capabilities}
+        <p class="inline-warning" role="status">
+          May not fit your GPU · {editHardwareLabel(capabilities, device, previewModel)}.
+        </p>
+      {:else if previewSys?.exceedsAvailable}
+        <p class="inline-warning" role="status">
+          May not fit right now · {previewRecommended} px needs about {previewSys.neededGb} GB of system
+          memory; about {previewSys.availableGbText} GB is available.
+        </p>
+      {:else if previewFit !== 'unknown' && capabilities}
+        <div class="fit" role="status">
+          <i class:warn={previewFit !== 'runs'}></i>{EDIT_FIT_LABELS[previewFit]} · {editHardwareLabel(
+            capabilities,
+            device,
+            previewModel,
+            previewNeeds?.where,
+          )}{!editRunsOnCpu(previewModel) && previewSys && previewSys.neededGb > 0
+            ? ` · about ${previewSys.neededGb} GB of system memory`
+            : ''} · up to {previewRecommended} px
+        </div>
+      {:else if previewNeeds}
+        <p class="custom-edit-meta">
+          Estimated memory: {formatBytes(previewModel.total_size_bytes)} on disk · {previewNeeds.gb}
+          GB {previewNeeds.where === 'unified'
+            ? 'unified memory'
+            : previewNeeds.where === 'system'
+              ? 'system memory'
+              : 'GPU memory'}
+        </p>
+      {/if}
+    {/if}
 
     {#if !editRuntime}
       <p class="inline-warning" role="status">

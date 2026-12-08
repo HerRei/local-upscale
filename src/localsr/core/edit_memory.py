@@ -593,7 +593,9 @@ def plan_edit(
         limit = ALLOWED_EDIT_DIMENSIONS[-1]
         activations = activation_memory(False, limit)
         process_limit = int(total_bytes * 1.1 + activations)
-        required = estimate_edit_memory(model, False, limit, text_encoder="cpu", vae="cpu")
+        # When diffusion weights exceed the GPU's minimum, --offload-to-cpu stages the
+        # transformer in system memory alongside the CPU VAE and working buffers.
+        required = int(max(encoder_bytes, diffusion_bytes + vae_bytes + activations) * 1.1)
         if memory.free_ram - reserve < required:
             raise MemoryError(
                 f"Editing needs about {required / GIB:.1f} GiB available plus "
