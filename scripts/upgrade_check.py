@@ -66,6 +66,7 @@ OLDER_RELEASES = (
     "v0.6.3-beta",
     "v0.6.4-beta",
     "v0.7.0-beta",
+    "v0.7.1-beta",
 )
 NEW_HOST_TEST = (
     "updates::tests::"
