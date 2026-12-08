@@ -233,6 +233,20 @@ degraded by us as its own notes say. CC0 pictures need no credit; they are liste
 - **View of Braga Street in Bandung 2, 13 June 2024** — Jeromi Mikhael, CC0-1.0. <https://commons.wikimedia.org/wiki/File:View_of_Braga_Street_in_Bandung_2,_13_June_2024.webm>
 - **Designer apparel in retail store window with reflection of photographer** — Tomwsulcer, CC0-1.0. <https://commons.wikimedia.org/wiki/File:Designer_apparel_in_retail_store_window_with_reflection_of_photographer.jpg>
 
+## Documentation images
+
+`docs/assets/` holds the images of the README and this documentation. All of them are by Hermes
+Reisner except this one, which keeps its author's licence:
+
+- **Unité d’Habitation, Marseille** (`marseille-detail-input.png`, `marseille-detail-output.webp`) —
+  Tim Ziegelbaum, [Unsplash License](https://unsplash.com/license).
+  <https://unsplash.com/photos/modern-apartment-building-with-colorful-balconies-against-blue-sky-n4bofMDUS_Y>
+
+The letters of the LocalSR wordmark (`localsr-wordmark-*.svg`) and the labels in `cliffs-split.webp`
+are set in **Host Grotesk**, Copyright 2023 The Host Grotesk Project Authors
+(<https://github.com/Element-Type/HostGrotesk>), under the SIL Open Font License 1.1. The images hold
+the letter shapes as outlines, and no font file is included.
+
 ## AMD ROCm MIT notice
 
 Copyright (C) Advanced Micro Devices, Inc.

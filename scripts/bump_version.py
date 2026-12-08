@@ -9,8 +9,8 @@ packages of a candidate are not out yet, so the release plan marks every target
 
 ``bump_version.py --mark-published`` runs after the packages are live: targets become
 ``published``, the CHANGELOG section gets its date and the candidate notices go away.
-Prose that describes published packages (README downloads, docs/platforms.md,
-KNOWN_LIMITATIONS.md) is listed for a human to update; this script never invents test
+Prose that describes published packages (README downloads, docs/download.md,
+docs/platforms.md, KNOWN_LIMITATIONS.md) is listed for a human to update; this script never invents test
 results.
 """
 
@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BETA = re.compile(r"(\d+)\.(\d+)\.(\d+)-beta(?:\.(\d+))?")
 CANDIDATE_START = "<!-- release-candidate -->"
 CANDIDATE_END = "<!-- /release-candidate -->"
-PROSE_FILES = ("README.md", "docs/platforms.md", "KNOWN_LIMITATIONS.md")
+PROSE_FILES = ("README.md", "docs/download.md", "docs/platforms.md", "KNOWN_LIMITATIONS.md")
 
 
 def parse(version: str) -> tuple[int, int, int, int]:
