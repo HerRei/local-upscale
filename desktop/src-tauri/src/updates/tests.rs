@@ -2298,6 +2298,8 @@ fn every_engine_start_rejects_same_size_changes_to_code_files() {
         fs::write(engine.join("model.safetensors"), b"data").unwrap();
         fs::write(engine.join("data.zip"), b"data").unwrap();
         assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
+        // Past one tick of the file clock (about 15 ms on NTFS), as a later edit would be.
+        std::thread::sleep(Duration::from_millis(20));
         fs::write(engine.join(name), b"edit").unwrap();
         assert_eq!(
             verify_active_engine_at_start(&paths, &mut failed).as_deref(),
