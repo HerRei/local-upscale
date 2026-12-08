@@ -66,9 +66,10 @@ also HEIC, and a camera RAW photo also as a DNG that Lightroom, Capture One or d
 keep editing. Videos can be MP4, MOV, MKV, WebM and other common formats, and are
 saved as AV1, VP9 or FFV1, or on the Mac also as HEVC or ProRes. [Video support](docs/video-support.md).
 
-Quick uses SPAN NomosUni and Best uses RealPLKSR NomosWebPhoto, both by Philip
-Hofmann. The library also has HAT, Real-ESRGAN, SwinIR, NAFNet, SCUNet, FBCNN
-and DDColor, and each model shows its size, licence and source before you download it.
+Quick uses LocalSR Photo S, my own model, or Photo M on graphics cards with 6 GB
+or more. Best uses RealPLKSR NomosWebPhoto by Philip Hofmann, or Photo M when
+LocalSR runs on the processor alone. The library also has SPAN NomosUni, HAT,
+Real-ESRGAN, SwinIR, NAFNet, SCUNet, FBCNN and DDColor, and each model shows its size, licence and source before you download it.
 The [model guide](docs/models/README.md) describes them, and
 [model licences](docs/model-licenses.md) lists each licence.
 
