@@ -7,6 +7,7 @@ New here? Start with the [project README](../README.md) and the
 
 | Guide | What it covers |
 | --- | --- |
+| [Downloading and installing](download.md) | Every file of a release, offline and portable installs, checking a download, uninstalling |
 | [Models](models/README.md) | The catalog, Quick and Best, licenses, importing your own checkpoints |
 | [Comparing results](comparing-results.md) | Saved image pairs, result history and trying 2–4 installed models |
 | [Image editing](image-editing.md) | The Edit task, the Qwen and FLUX.2 bundles, memory needs per platform and the memory guards |
