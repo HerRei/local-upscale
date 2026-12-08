@@ -7,9 +7,11 @@
   </a>
 </h1>
 
+<p>
 <a href="docs/assets/README.md">
   <img src="docs/assets/cliffs-split.webp" width="100%" alt="A detail of sea cliffs with a lighthouse. Left of a thin line are the original pixels, only enlarged. Right of the line is the same detail after a 4× upscale in LocalSR">
 </a>
+</p>
 
 *One 330 × 165 pixel detail of my own photo. Left of the line it is only enlarged. Right of the line is a
 real result from LocalSR Photo S, the Quick model for photos, with no added sharpening.
