@@ -73,6 +73,11 @@ Real-ESRGAN, SwinIR, NAFNet, SCUNet, FBCNN and DDColor, and each model shows its
 The [model guide](docs/models/README.md) describes them, and
 [model licences](docs/model-licenses.md) lists each licence.
 
+<!-- release-candidate -->
+v0.7.2-beta is in preparation; the downloads below are still v0.7.1-beta.
+[Draft release notes](docs/releases/v0.7.2-beta.md).
+<!-- /release-candidate -->
+
 ## Download
 
 ### Which file do I need?
