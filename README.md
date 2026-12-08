@@ -16,11 +16,14 @@ Get it from the [download page](https://localsr.com/download/), or
 | --- | --- |
 | <img src="docs/assets/marseille-detail-input.png" alt="Original crop of apartment balconies in Marseille" width="480"> | <img src="docs/assets/marseille-detail-output.webp" alt="The same balconies after a 4× upscale in LocalSR" width="480"> |
 
-*A real result from SPAN NomosUni, with no added sharpening. Photo by
+*A real result from LocalSR Photo S, the Quick model for photos, with no added sharpening. Photo by
 [Tim Ziegelbaum](https://unsplash.com/photos/modern-apartment-building-with-colorful-balconies-against-blue-sky-n4bofMDUS_Y).
 [Image credits and processing details](docs/assets/README.md).*
 
-![The LocalSR window: a photo of Marseille balconies compared before and after a 4× upscale, with the media list on the left and the task, quality and model settings on the right](docs/assets/localsr-window.webp)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/localsr-window-dark.webp">
+  <img src="docs/assets/localsr-window-light.webp" alt="The LocalSR window: a noisy photo of a painted ceiling ready for a 4× upscale with Best and the Noise fix, with the input list on the left and the Enhance panel with preset, size, model and clean-up steps on the right">
+</picture>
 
 ## Why I built it
 
