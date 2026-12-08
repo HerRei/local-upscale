@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.7.2-beta] - Unreleased
+
+- **Painted Dust & scratches repair and 16-bit PNG files work again on every system.**
+  The OpenCV build shipped with LocalSR 0.7.0 and 0.7.1 on macOS, Windows and Linux left out the
+  inpainting and image-codec modules (`photo` and `imgcodecs`), so painted scratch repair
+  (thin marks in **Dust & scratches** and **Remove objects**) and opening or saving 16-bit PNG
+  photos and sequences failed at runtime. Both modules are now built into the shipped OpenCV
+  (with PNG-only image codec support using bundled `libpng` and `zlib`, and no video codecs), and
+  every release build now checks that all OpenCV functions LocalSR calls exist in the packaged
+  environment.
+
 ## [0.7.1-beta] - Unreleased
 
 - **Smaller updates, for the first time.** 0.7.1 is the first release that an updater with chunk

@@ -133,6 +133,8 @@ jobs:
         run: |
           python packaging/ffmpeg/install_media_runtime.py \
             --work-dir /mnt/lsr/lgpl-media/linux-x86_64 --source-cache /mnt/lsr/lgpl-media/sources --jobs 4
+          python scripts/verify_opencv_api.py \
+            --python-env /mnt/lsr/venv/bin/python --output /mnt/lsr/out/opencv-api.json
 
       - name: Install the Vulkan SDK for the CUDA and ROCm editing runtime
         if: matrix.backend != 'CPU'

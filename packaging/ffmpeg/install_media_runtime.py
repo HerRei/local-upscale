@@ -103,27 +103,30 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--work-dir", type=Path, default=ROOT / "build" / "lgpl-media")
     parser.add_argument("--source-cache", type=Path, help="defaults to <work-dir>/sources")
     parser.add_argument("--jobs", type=int, default=8)
+    parser.add_argument("--skip-ffmpeg", action="store_true")
     parser.add_argument("--skip-opencv", action="store_true")
     arguments = parser.parse_args(argv)
     work = arguments.work_dir.resolve()
     sources = (arguments.source_cache or work / "sources").resolve()
     python = str(arguments.python.absolute())
 
-    run(
-        [
-            sys.executable,
-            str(ROOT / "packaging" / "ffmpeg" / "build_lgpl_media.py"),
-            "--work-dir",
-            str(work / "work"),
-            "--output-dir",
-            str(work / "dist"),
-            "--source-cache",
-            str(sources),
-            "--jobs",
-            str(arguments.jobs),
-        ]
-    )
-    wheels = [newest("av-*.whl", work / "dist")]
+    wheels: list[Path] = []
+    if not arguments.skip_ffmpeg:
+        run(
+            [
+                sys.executable,
+                str(ROOT / "packaging" / "ffmpeg" / "build_lgpl_media.py"),
+                "--work-dir",
+                str(work / "work"),
+                "--output-dir",
+                str(work / "dist"),
+                "--source-cache",
+                str(sources),
+                "--jobs",
+                str(arguments.jobs),
+            ]
+        )
+        wheels.append(newest("av-*.whl", work / "dist"))
 
     if not arguments.skip_opencv:
         build_env = work / "opencv" / "buildenv"
@@ -158,8 +161,21 @@ def main(argv: list[str] | None = None) -> int:
         ):
             if item.is_file():
                 shutil.copy2(item, corresponding / item.name)
+        (corresponding / "README.md").write_text(
+            "# OpenCV corresponding source\n\n"
+            "LocalSR builds `opencv-python-headless` 4.10.0.84 from the pinned upstream\n"
+            "archive (`opencv-python-headless-4.10.0.84.tar.gz`) using\n"
+            "`build_macos_face_runtime.py` and `opencv-disabled-module-typing.patch`.\n\n"
+            "The build includes `core`, `imgproc`, `video`, `dnn`, `objdetect`, `calib3d`,\n"
+            "`photo`, `imgcodecs` (PNG only), and `python3`. Video/camera/GUI backends and all\n"
+            "other image codecs are disabled. OpenCV's bundled `libpng` (1.6.43, PNG Reference\n"
+            "Library License v2) and `zlib` (1.3.1, zlib License) are built statically from\n"
+            "`opencv/3rdparty/libpng` and `opencv/3rdparty/zlib` inside the archive above.\n",
+            encoding="utf-8",
+        )
 
-    pip_install(python, "--no-deps", "--force-reinstall", *map(str, wheels))
+    if wheels:
+        pip_install(python, "--no-deps", "--force-reinstall", *map(str, wheels))
     run(
         [
             sys.executable,

@@ -139,6 +139,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           python packaging/ffmpeg/install_media_runtime.py --work-dir C:\lm --source-cache C:\lm\sources --jobs 4
+          python scripts/verify_opencv_api.py --python-env "$env:LSR\venv\Scripts\python.exe" --output "$env:LSR\out\opencv-api.json"
 
       - name: Build, verify and smoke-test the installer
         run: |

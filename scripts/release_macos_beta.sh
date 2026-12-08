@@ -47,6 +47,7 @@ echo "commit $COMMIT engine $LOCALSR_ENGINE_ID"
 
 step "verify licensing-clean media runtime"
 python scripts/verify_codec_allowlist.py --python-env "$(command -v python)" > "$OUT/runtime-policy.json"
+python scripts/verify_opencv_api.py --python-env "$(command -v python)" > "$OUT/opencv-api.json"
 # Wheels for a newer macOS than the app's minimum (the installer picks the newest one for
 # the release Mac) would ship native files older Macs cannot load (#183, MLX in 0.6.0).
 python scripts/verify_macos_deployment.py --minimum 14.0 \

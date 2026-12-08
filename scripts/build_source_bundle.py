@@ -434,6 +434,13 @@ def build(arguments: argparse.Namespace) -> dict:
         # from a lock file in the repository; this records the exact package versions.
         shutil.copy2(arguments.environment, output / "build-environment.txt")
         report["components"]["build-environment"] = "build-environment.txt"
+    opencv_note = (
+        "`opencv/` holds the pinned `opencv-python-headless` source archive (including its bundled\n"
+        "`3rdparty/libpng` and `3rdparty/zlib` sources), `opencv-disabled-module-typing.patch`, and\n"
+        "`build_macos_face_runtime.py`.\n"
+        if "opencv" in report["components"]
+        else ""
+    )
     (output / "README.md").write_text(
         "# LocalSR corresponding source and notices\n\n"
         "This archive accompanies one LocalSR binary download. LocalSR is free software under\n"
@@ -444,7 +451,8 @@ def build(arguments: argparse.Namespace) -> dict:
         "with its build and packaging scripts and the lock files that pin its dependencies. The\n"
         "archive also holds the exact sources and build instructions of its LGPL media runtime\n"
         "and other components that require them, and the license texts of bundled components.\n"
-        "This software uses libraries from the FFmpeg project under the LGPLv2.1; LocalSR does\n"
+        + opencv_note
+        + "This software uses libraries from the FFmpeg project under the LGPLv2.1; LocalSR does\n"
         "not own FFmpeg. To relink the media runtime, rebuild it with `media-runtime/README.md`\n"
         "and replace the bundled `libav*`/`libsw*` shared libraries.\n",
         encoding="utf-8",

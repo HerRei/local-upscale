@@ -1,10 +1,11 @@
 """Build the OpenCV operations used by LocalSR without a second video stack.
 
 Video decoding/encoding remains in PyAV. This private build supplies the face detector
-networks (TFLite files read by the dnn module; the alignment's fit is written in numpy, as the
-module that has OpenCV's own is not built) and SeedVR2's drawing operations from a pinned source archive. A small
-packaging patch omits type aliases and SDK files for disabled modules. This recipe does not
-install packages or modify a shared Python environment.
+networks (TFLite files read by the dnn module), image filtering/resampling, optical flow
+and geometry, Telea inpainting (`photo`), 16-bit PNG I/O (`imgcodecs` with PNG only via
+OpenCV's bundled libpng and zlib), and SeedVR2's drawing operations from a pinned source
+archive. A small packaging patch omits type aliases and SDK files for disabled modules.
+This recipe does not install packages or modify a shared Python environment.
 
 Despite the historical file name, the recipe runs on macOS (arm64/x86_64), Linux and
 Windows: only the Apple-specific CMake options are conditional. Pass a Python that already
@@ -26,7 +27,7 @@ from pathlib import Path
 SOURCE_SHA256 = "f2017c6101d7c2ef8d7bc3b414c37ff7f54d64413a1847d89970b6b7069b4e1a"
 SOURCE_DIRECTORY = "opencv-python-headless-4.10.0.84"
 OPTIONS = [
-    "-DBUILD_LIST=core,imgproc,video,dnn,objdetect,python3",
+    "-DBUILD_LIST=core,imgproc,video,dnn,objdetect,calib3d,photo,imgcodecs,python3",
     "-DBUILD_SHARED_LIBS=OFF",
     "-DBUILD_TESTS=OFF",
     "-DBUILD_PERF_TESTS=OFF",
@@ -52,9 +53,18 @@ OPTIONS = [
     "-DWITH_JASPER=OFF",
     "-DWITH_OPENJPEG=OFF",
     "-DWITH_JPEG=OFF",
-    "-DWITH_PNG=OFF",
+    "-DWITH_PNG=ON",
+    "-DBUILD_PNG=ON",
+    "-DWITH_SPNG=OFF",
     "-DWITH_TIFF=OFF",
     "-DWITH_WEBP=OFF",
+    "-DWITH_AVIF=OFF",
+    "-DWITH_GDAL=OFF",
+    "-DWITH_GDCM=OFF",
+    "-DWITH_IMGCODEC_HDR=OFF",
+    "-DWITH_IMGCODEC_SUNRASTER=OFF",
+    "-DWITH_IMGCODEC_PXM=OFF",
+    "-DWITH_IMGCODEC_PFM=OFF",
     "-DBUILD_ZLIB=ON",
     "-DBUILD_PROTOBUF=ON",
 ]
