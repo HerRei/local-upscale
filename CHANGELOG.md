@@ -19,6 +19,11 @@
 - **Your own edit model gets a memory estimate before it starts (#219).** **Use your own edit
   model** estimates the graphics and system memory your files need as soon as you choose them,
   so a model too large for the card or the computer is flagged before the first run.
+- **Expert: a text encoder or VAE you put on the graphics card stays there (#194).** LocalSR
+  refused when all the parts together did not fit the card, but the editor loads each part for its
+  own step, so a part now only has to fit beside its working memory. On a 12 GB card FLUX.2 klein
+  4B Q8_0 at 1024 px no longer drops to 512 px with the text encoder on the card. Automatic
+  placement is unchanged.
 
 ## [0.7.1-beta] - Unreleased
 

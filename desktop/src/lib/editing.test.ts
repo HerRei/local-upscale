@@ -105,9 +105,18 @@ describe('Qwen memory recommendations', () => {
       editRecommendedSize(qwenQ3, capabilities, card12, { ...autoExpert, vramLimitMb: 11264 }),
     ).toBe(768);
     expect(editRecommendedSize(fluxQ8, capabilities, card12, autoExpert)).toBe(1024);
+    // #194: a text encoder chosen for the GPU only has to fit its own phase (3.99 GiB + 4 GiB
+    // working at 1024 px), so 1024 px stays; the reporter measured a 7.3 GB peak.
     expect(
       editRecommendedSize(fluxQ8, capabilities, card12, { ...autoExpert, textEncoder: 'gpu' }),
-    ).toBe(512);
+    ).toBe(1024);
+    expect(
+      editRecommendedSize(fluxQ8, capabilities, card12, {
+        ...autoExpert,
+        textEncoder: 'gpu',
+        vae: 'gpu',
+      }),
+    ).toBe(1024);
   });
 
   it('keeps the Mac tier recommendations and defaults to 512 with no device', () => {

@@ -378,12 +378,18 @@ def _choose_discrete_placement(
 ) -> tuple[str, str, bool]:
     vae_need = diffusion_bytes + vae_bytes + activations
     vae_fits = vae_need <= budget
+    # A part the user puts on the GPU only has to fit beside the working buffers: when the
+    # weights do not all fit, --offload-to-cpu keeps them in RAM and the runtime loads each
+    # part into VRAM for its own phase, within --max-vram (#194: FLUX.2 klein 4B Q8_0 at
+    # 1024 px peaked at 7.3 GB with every part on a 12 GB card, against a summed 12.3 GiB).
+    # Automatic placement keeps the summed rule, which avoids the reloads.
+    vae_staged = vae_bytes + activations
     if vae == "cpu":
         vae_place = "cpu"
     elif vae == "gpu":
-        if not vae_fits:
+        if not vae_fits and vae_staged > budget:
             raise MemoryError(
-                f"Keeping the VAE on the GPU needs about {vae_need / GIB:.1f} GiB of VRAM, "
+                f"Keeping the VAE on the GPU needs about {vae_staged / GIB:.1f} GiB of VRAM, "
                 f"but only {budget / GIB:.1f} GiB is budgeted."
             )
         vae_place = "gpu"
@@ -394,13 +400,14 @@ def _choose_discrete_placement(
         diffusion_bytes + (vae_bytes if vae_place == "gpu" else 0) + encoder_bytes + activations
     )
     te_fits = te_need <= budget
+    te_staged = encoder_bytes + activations
     if text_encoder == "cpu":
         te_place = "cpu"
     elif text_encoder == "gpu":
-        if not te_fits:
+        if not te_fits and te_staged > budget:
             raise MemoryError(
-                f"Keeping the text encoder on the GPU needs about {te_need / GIB:.1f} GiB of VRAM, "
-                f"but only {budget / GIB:.1f} GiB is budgeted."
+                f"Keeping the text encoder on the GPU needs about {te_staged / GIB:.1f} GiB of "
+                f"VRAM, but only {budget / GIB:.1f} GiB is budgeted."
             )
         te_place = "gpu"
     else:

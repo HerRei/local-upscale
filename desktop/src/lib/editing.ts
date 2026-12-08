@@ -678,11 +678,15 @@ function discretePlacementsForSize(
   const textEncoderOnCpu =
     expert?.textEncoder === 'cpu' ||
     (expert?.textEncoder !== 'gpu' && !((expert?.vae === 'cpu' || vaeOnGpu) && teFits));
+  // A part chosen for the GPU fits its own phase: the runtime stages weights in RAM and loads
+  // each part for its phase (`edit_memory._choose_discrete_placement`, #194).
+  const vaeStagedFits = vae + working <= budget;
+  const teStagedFits = encoders + working <= budget;
   const gpuFits =
     device.total_memory + EDIT_GIB / 4 >= model.min_vram_gb * EDIT_GIB &&
     gpuFitsBase &&
-    !(expert?.vae === 'gpu' && !vaeFits) &&
-    !(expert?.textEncoder === 'gpu' && !teFits);
+    !(expert?.vae === 'gpu' && !vaeFits && !vaeStagedFits) &&
+    !(expert?.textEncoder === 'gpu' && !teFits && !teStagedFits);
   return { gpuFits, vaeOnCpu, textEncoderOnCpu };
 }
 

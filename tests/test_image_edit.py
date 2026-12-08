@@ -1806,14 +1806,19 @@ def test_plan_edit_placement_overrides_and_refusals():
     p_both_cpu = plan_edit(flux_q4, gpu_24, text_encoder="cpu", vae="cpu")
     assert (p_both_cpu.text_encoder, p_both_cpu.vae, p_both_cpu.offload) == ("cpu", "cpu", True)
 
-    # Forced GPU that does not fit refuses clearly.
+    # A part forced onto the GPU only has to fit its own phase: with offload the runtime loads
+    # each part for its phase (#194), so these run with every weight staged in RAM.
     qwen_q2 = model("Q2_K", "qwen-image-edit-2511")
     gpu_8 = EditMemory(64 * GIB, 60 * GIB, gpu_total=8 * GIB, gpu_free=8 * GIB)
-    with pytest.raises(MemoryError, match="VAE"):
-        plan_edit(qwen_q2, gpu_8, vae="gpu")
+    staged_vae = plan_edit(qwen_q2, gpu_8, vae="gpu")
+    assert (staged_vae.vae, staged_vae.offload) == ("gpu", True)
     gpu_12 = EditMemory(64 * GIB, 60 * GIB, gpu_total=12 * GIB, gpu_free=12 * GIB)
+    staged_te = plan_edit(qwen_q2, gpu_12, text_encoder="gpu", vae="gpu")
+    assert (staged_te.text_encoder, staged_te.vae, staged_te.offload) == ("gpu", "gpu", True)
+    # A part that does not fit even on its own still refuses clearly: 2.81 + 0.79 GiB of text
+    # encoder and 1 GiB of working buffers against a 1 GiB limit.
     with pytest.raises(MemoryError, match="text encoder"):
-        plan_edit(qwen_q2, gpu_12, text_encoder="gpu")
+        plan_edit(qwen_q2, gpu_12, 512, text_encoder="gpu", vram_limit_mb=1024)
 
     # Mage-Flow runs on the CPU (blank output on Metal): a GPU placement is not used.
     mage = model("Q6_K", "mage-flow-edit-turbo")
@@ -1881,6 +1886,8 @@ def test_run_edit_job_refuses_forced_gpu_before_run_and_emits_placement_notes(
         "image_path": str(image_path),
         "output_path": str(tmp_path / "refused.png"),
         "edit_vae": "gpu",
+        # The VAE (0.24 GiB) and 1 GiB of working buffers do not fit a 1 GiB limit.
+        "edit_vram_limit_mb": 1024,
     }
     mem_8g = EditMemory(64 * GIB, 60 * GIB, gpu_total=8 * GIB, gpu_free=8 * GIB)
     with pytest.raises(MemoryError, match="VAE"):
@@ -2006,12 +2013,15 @@ def test_vram_limit_override_used_bounds_checked_and_ignored_on_unified(caplog):
     assert plan_75_768.max_dimension == 768
     assert (plan_75_768.text_encoder, plan_75_768.vae, plan_75_768.offload) == ("gpu", "gpu", False)
 
-    # Forced GPU placement that cannot fit at 1024/768 drops to 512 when 512 fits.
+    # #194: FLUX.2 klein 4B Q8_0 at 1024 px with the text encoder on a 12 GB card. Summed, the
+    # parts need 12.3 GiB; staged, the text encoder needs 3.99 GiB + 4 GiB working, so it stays
+    # at 1024 px with offload (the reporter measured a 7.3 GB peak, 11 s instead of 20 s).
     flux_q8 = model("Q8_0", "flux2-klein-4b")
     assert plan_edit(flux_q8, gpu_12, 1024).max_dimension == 1024
     te_gpu_flux_q8 = plan_edit(flux_q8, gpu_12, 1024, text_encoder="gpu")
-    assert te_gpu_flux_q8.max_dimension == 512
+    assert te_gpu_flux_q8.max_dimension == 1024
     assert (te_gpu_flux_q8.text_encoder, te_gpu_flux_q8.vae) == ("gpu", "gpu")
+    assert te_gpu_flux_q8.offload
 
     # 0 keeps automatic rule 1.
     auto_plan = plan_edit(flux_q4, gpu_12, 1024, vram_limit_mb=0)
