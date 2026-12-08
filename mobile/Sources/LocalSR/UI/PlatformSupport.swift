@@ -52,6 +52,38 @@ public enum PlatformSupport {
         #endif
     }
 
+    public static func initialPerformanceTier() -> DevicePerformanceTier {
+        #if SKIP
+        return .standard
+        #else
+        return DevicePerformanceTier.estimateFromAppleModel(
+            AppleDeviceCheck.deviceModel(),
+            physicalMemoryBytes: Int64(min(ProcessInfo.processInfo.physicalMemory, UInt64(Int64.max)))
+        )
+        #endif
+    }
+
+    public static func cachedVerdicts(defaults: UserDefaults) -> [ModelKey: DeviceVerdict] {
+        #if SKIP
+        return [:]
+        #else
+        let checker = AppleDeviceCheck(defaults: defaults)
+        var out: [ModelKey: DeviceVerdict] = [:]
+        let preferM = defaults.bool(forKey: "preferPhotoMForBest")
+        let cachedM = checker.cachedVerdict(variant: .photoM)
+        let cachedS = checker.cachedVerdict(variant: .photoS)
+        if cachedM != nil || cachedS != nil {
+            let bestVariant = DevicePerformanceTier.chooseBestVariant(photoS: cachedS, photoM: cachedM, preferPhotoM: preferM)
+            if bestVariant == .photoM, let v = cachedM { out[.best] = v }
+            else if let v = cachedS { out[.best] = v }
+            else if let v = cachedM { out[.best] = v }
+        }
+        if let v = checker.cachedVerdict(variant: .photoXS) { out[.fast] = v }
+        if let v = checker.cachedVerdict(variant: .animeS) { out[.anime] = v }
+        return out
+        #endif
+    }
+
     public static func requestNotificationPermissionIfNeeded() async {
         #if SKIP
         if android.os.Build.VERSION.SDK_INT >= 33 {

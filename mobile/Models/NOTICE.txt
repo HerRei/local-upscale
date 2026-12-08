@@ -1,12 +1,16 @@
 LocalSR model notices
 =====================
 
-Best (localsr_photo_pulse48_v1_x4): PULSE-48 v1
-----------------------------------------------
-Fine-tuned from Phips/PULSE 4x_pulse pretrain (https://huggingface.co/Phips/PULSE), MIT License, Copyright (c) 2026 Philip Hofmann; see PULSE-pretrain-LICENSE.txt
+LocalSR Photo XS, Photo S, Photo M, and Anime S (localsr-models)
+----------------------------------------------------------------
+LocalSR models by Hermes Reisner (https://github.com/HerRei/localsr-models), CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/).
 
-Training chain: Phips/PULSE 4x_pulse pretrain (MIT, Copyright (c) 2026 Philip Hofmann) -> Stage 2 a (bicubic L1, lucid-cc0-v2-hc, 30k) -> Stage 3a (phone degradations L1, lucid-cc0-v2-hc, 300k) -> Stage 3b (L1, lucid-cc0-v2-hc-512, HR192, 150k) -> Stage 3c GAN 0.01 (80k) -> blend 0.3 x 3b + 0.7 x 3c
-Training data: lucid-cc0-v2-hc, lucid-cc0-v2-hc-512 (CC0 only).
+- Fast / Photo XS (xs_pulse48_lens_dino_gan_s100_flat_x4, PULSE 48x8, 0.35M params): trained on CC0 lucid-cc0-v2-hc-512 photographs.
+- Best / Photo S (4xLocalSRPhoto_PULSE-64x8, PULSE 64x8, 0.62M params): trained on CC0 lucid-cc0-v2-hc photographs.
+- Best / Photo M (4xLocalSRPhoto_PULSE-96x12, PULSE 96x12, 2.03M params): trained on CC0 lucid-cc0-v2-hc photographs with lens-blur degradations.
+- Anime / Anime S (4xLocalSRAnime_PULSE-64x8, PULSE 64x8, 0.62M params): trained on CC0/PD art (Openclipart, Cleveland Museum of Art, Met Museum Open Access, Nina Paley) and CC BY animation frames (Blender Foundation Big Buck Bunny and Sintel CC BY 3.0, Blender Studio Sprite Fright CC BY 4.0, Morevna Project 2012 demo CC BY 3.0).
+
+Architecture credit: the PULSE network layout follows Philip Hofmann's PULSE specification (https://huggingface.co/Phips/PULSE), MIT License, Copyright (c) 2026 Philip Hofmann; independent reimplementation with weights trained by LocalSR.
 
 PULSE-pretrain-LICENSE.txt:
 
@@ -32,17 +36,24 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+Tablet models
+=============
+
+LocalSR includes the legacy tablet models and third-party models below; the tablet layout on iPad and Android tablets uses them. Changes made by LocalSR for third-party models, the same for each: the upstream checkpoint was converted to Core ML (FP16, iPad) and LiteRT (FP16 weights, Android) with a fixed input window. The weights were not retrained, fine-tuned or merged. None of the authors endorses LocalSR.
+
+Best (localsr_photo_pulse48_v1_x4): PULSE-48 v1
+----------------------------------------------
+Fine-tuned from Phips/PULSE 4x_pulse pretrain (https://huggingface.co/Phips/PULSE), MIT License, Copyright (c) 2026 Philip Hofmann; see PULSE-pretrain-LICENSE.txt above.
+
+Training chain: Phips/PULSE 4x_pulse pretrain (MIT, Copyright (c) 2026 Philip Hofmann) -> Stage 2 a (bicubic L1, lucid-cc0-v2-hc, 30k) -> Stage 3a (phone degradations L1, lucid-cc0-v2-hc, 300k) -> Stage 3b (L1, lucid-cc0-v2-hc-512, HR192, 150k) -> Stage 3c GAN 0.01 (80k) -> blend 0.3 x 3b + 0.7 x 3c
+Training data: lucid-cc0-v2-hc, lucid-cc0-v2-hc-512 (CC0 only).
+
 Fast (localsr_photo_span28_v1_x4): SPAN-28 v1
 ---------------------------------------------
 Trained by the LocalSR project from scratch (no upstream weights).
 Training chain: Stage 2 b (SPAN-28 from scratch, bicubic L1, lucid-cc0-v2-hc, 30k) -> Stage 3a (phone degradations L1, lucid-cc0-v2-hc, 300k) -> Stage 3b (L1, lucid-cc0-v2-hc-512, HR192, 100k) -> Stage 3c GAN 0.01 (80k) -> blend 0.2 x 3b + 0.8 x 3c
 Training data: lucid-cc0-v2-hc, lucid-cc0-v2-hc-512 (CC0 only).
 Licence note: trained only on CC0 lucid-cc0-v2-hc-512, blend of stage3b_span28_512_x4.safetensors and stage3c_span28_gan01_x4.safetensors.
-
-Tablet models
-=============
-
-LocalSR includes the third-party models below; the tablet layout on iPad and Android tablets uses them. Changes made by LocalSR, the same for each: the upstream checkpoint was converted to Core ML (FP16, iPad) and LiteRT (FP16 weights, Android) with a fixed input window. The weights were not retrained, fine-tuned or merged. None of the authors endorses LocalSR.
 
 Finest (nomos_realplksr): 4xNomosWebPhoto_RealPLKSR
 ---------------------------------------------------

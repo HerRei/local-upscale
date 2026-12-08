@@ -40,6 +40,21 @@ final class LocalSRUITests: XCTestCase {
 
         XCTAssertTrue(app.staticTexts["homeEmptyLabel"].waitForExistence(timeout: 5))
         saveShot("ios_home_empty_\(suffix).png", app: app)
+
+        // Verify the 3-choice model picker (Best / Fast / Anime) opens and updates selection
+        let modelPicker = app.buttons["homeModelPicker"]
+        XCTAssertTrue(modelPicker.waitForExistence(timeout: 4))
+        modelPicker.tap()
+        let animeOption = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Anime'")).firstMatch
+        XCTAssertTrue(animeOption.waitForExistence(timeout: 4), "Anime option missing from model picker")
+        animeOption.tap()
+        Thread.sleep(forTimeInterval: 0.3)
+        modelPicker.tap()
+        let bestOption = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Best'")).firstMatch
+        XCTAssertTrue(bestOption.waitForExistence(timeout: 4), "Best option missing from model picker")
+        bestOption.tap()
+        Thread.sleep(forTimeInterval: 0.2)
+
         app.swipeUp()
         saveShot("ios_home_empty_scrolled_\(suffix).png", app: app)
         app.swipeDown()
@@ -52,6 +67,9 @@ final class LocalSRUITests: XCTestCase {
         let offlineFact = app.staticTexts["Works offline"]
         for _ in 0..<6 where !offlineFact.waitForExistence(timeout: 2) { app.swipeUp() }
         XCTAssertTrue(offlineFact.waitForExistence(timeout: 5))
+        let tierRow = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Performance Tier'")).firstMatch
+        for _ in 0..<6 where !tierRow.waitForExistence(timeout: 1) { app.swipeDown() }
+        XCTAssertTrue(tierRow.waitForExistence(timeout: 4), "Performance Tier row missing from Settings")
         for _ in 0..<6 where !app.switches["fullScaleToggle"].waitForExistence(timeout: 1) { app.swipeDown() }
         XCTAssertTrue(app.switches["fullScaleToggle"].waitForExistence(timeout: 4))
         Thread.sleep(forTimeInterval: 0.4)
@@ -207,8 +225,14 @@ final class LocalSRUITests: XCTestCase {
         saveShot("ios_home_6results_\(suffix).png", app: app)
 
         // Capture Delete All confirmation dialog (then dismiss)
-        app.buttons["homeMoreMenu"].tap()
-        let deleteAllMenu = app.buttons["deleteAllMenuButton"]
+        let moreMenu = app.buttons["homeMoreMenu"]
+        XCTAssertTrue(moreMenu.waitForExistence(timeout: 4))
+        moreMenu.tap()
+        let deleteAllMenu = app.buttons.matching(NSPredicate(format: "identifier == 'deleteAllMenuButton' OR label BEGINSWITH 'Delete All'")).firstMatch
+        if !deleteAllMenu.waitForExistence(timeout: 3) {
+            Thread.sleep(forTimeInterval: 0.4)
+            moreMenu.tap()
+        }
         XCTAssertTrue(deleteAllMenu.waitForExistence(timeout: 4))
         deleteAllMenu.tap()
         let deleteAllConfirm = app.buttons["Delete All"]
@@ -269,6 +293,7 @@ final class LocalSRUITests: XCTestCase {
         let batchDay = ["November 19", "19 November", "Nov 19", "19. November"]
 
         app.launchEnvironment["LOCALSR_STORE_SHOTS"] = "1"
+        app.launchArguments += ["-preferPhotoMForBest", "YES"]
         app.launch()
         let choose = app.buttons["choosePhotosButton"]
         XCTAssertTrue(choose.waitForExistence(timeout: 20))

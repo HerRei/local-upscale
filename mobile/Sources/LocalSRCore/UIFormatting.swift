@@ -5,6 +5,36 @@ extension ModelKey {
         switch self {
         case .best: return "Best"
         case .fast: return "Fast"
+        case .anime: return "Anime"
+        }
+    }
+
+    public var menuSubtitle: String {
+        switch self {
+        case .best: return "Most detail"
+        case .fast: return "Quicker"
+        case .anime: return "Anime and cartoons"
+        }
+    }
+}
+
+extension DevicePerformanceTier {
+    public var displayName: String {
+        switch self {
+        case .high: return "High"
+        case .standard: return "Standard"
+        case .compact: return "Compact"
+        }
+    }
+
+    public var summary: String {
+        switch self {
+        case .high:
+            return "Fast chip detected: Best uses Photo M automatically."
+        case .standard:
+            return "Balanced for this device: Best uses Photo S."
+        case .compact:
+            return "Tuned for speed on this device: Best uses Photo S."
         }
     }
 }

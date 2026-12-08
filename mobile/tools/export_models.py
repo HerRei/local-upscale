@@ -3,6 +3,8 @@
 
     export_models.py            convert both checkpoints, write mobile/Models/
     export_models.py --check    verify the files in mobile/Models/ numerically
+    export_models.py --set candidates [--check]
+                                export / verify the XS, S and M candidates (never bundled; see below)
 
 Run it with the model-library Python (torch, coremltools, spandrel):
 
@@ -45,6 +47,25 @@ OUT_SIDE = SIDE * SCALE
 MODELS = {
     "best": ("Best", "localsr_photo_pulse48_v1_x4", "PULSE-48"),
     "fast": ("Fast", "localsr_photo_span28_v1_x4", "SPAN-28"),
+}
+
+# Candidate models for the next release (measurement only, not shipped). The checkpoints are copied
+# into a git-ignored staging folder first (the originals stay untouched); the output goes to
+# Models/ios-candidates and Models/android-candidates (git-ignored) with the same I/O contract
+# and the same FP16 pipeline as the shipped models.
+CANDIDATE_STAGE = MODELS_DIR / "candidates-src"
+CANDIDATE_IOS = MODELS_DIR / "ios-candidates"
+CANDIDATE_ANDROID = MODELS_DIR / "android-candidates"
+_HOME = Path.home()
+CANDIDATES_SET = {
+    "xs": ("XS", "xs_pulse48_lens_dino_gan_s100_flat_x4", "PULSE-48x8",
+           WORKSPACE / "timing" / "xs" / "xs_pulse48_lens_dino_gan_s100_flat_x4.safetensors"),
+    "s": ("S", "4xLocalSRPhoto_PULSE-64x8", "PULSE-64x8",
+          _HOME / "Library/Application Support/LocalSR/models/4xLocalSRPhoto_PULSE-64x8.safetensors"),
+    "m": ("M", "4xLocalSRPhoto_PULSE-96x12", "PULSE-96x12",
+          _HOME / "Library/Application Support/LocalSR/models/4xLocalSRPhoto_PULSE-96x12.safetensors"),
+    "anime": ("Anime", "4xLocalSRAnime_PULSE-64x8", "PULSE-64x8",
+              _HOME / "Library/Application Support/LocalSR/models/4xLocalSRAnime_PULSE-64x8.safetensors"),
 }
 
 # Thresholds from DESIGN.md "Device check" and the task: CPU paths must be near-exact,
@@ -115,6 +136,12 @@ def psnr(ref, test) -> float:
     return float("inf") if mse == 0 else float(10 * np.log10(1.0 / mse))
 
 
+def checkpoint_path(key: str) -> Path:
+    if key in CANDIDATES_SET:
+        return CANDIDATE_STAGE / f"{CANDIDATES_SET[key][1]}.safetensors"
+    return CANDIDATES / f"{MODELS[key][1]}.safetensors"
+
+
 def load_torch_model(key: str):
     """Spandrel model on CPU, FP32, branch-fused for export (prepare_export_model)."""
     sys.path.insert(0, str(TRAIN_SRC))
@@ -124,7 +151,7 @@ def load_torch_model(key: str):
     from localsr_train.spandrel_pulse import register
 
     register()
-    desc = spandrel.ModelLoader().load_from_file(CANDIDATES / f"{MODELS[key][1]}.safetensors")
+    desc = spandrel.ModelLoader().load_from_file(checkpoint_path(key))
     model = desc.model.cpu().float().eval()
     prepare_export_model(model, desc.architecture.name)
     return model
@@ -422,26 +449,62 @@ def do_export() -> None:
     print("wrote", MODELS_DIR)
 
 
-def do_check() -> int:
+def do_check(keys=tuple(MODELS), ios_dir: Path = MODELS_DIR / "ios",
+             android_dir: Path = MODELS_DIR / "android") -> int:
     probe = MODELS_DIR / "probe.png"
     if not probe.exists():
         sys.exit("mobile/Models/probe.png missing: run export_models.py first")
     tile = load_probe(probe)
     rows = []
-    for key in MODELS:
+    for key in keys:
         print(f"[{key}] PyTorch FP32 reference (CPU) ...", flush=True)
         ref = torch_reference(key, tile)
-        rows += check_coreml(key, MODELS_DIR / "ios" / f"localsr_{key}.mlmodelc", tile, ref)
+        rows += check_coreml(key, ios_dir / f"localsr_{key}.mlmodelc", tile, ref)
         del ref
         with tempfile.TemporaryDirectory(prefix="localsr-check-") as tmp:
             out = Path(tmp) / "rows.json"
-            call_worker("check", key, str(MODELS_DIR / "android" / f"localsr_{key}.tflite"), str(out))
+            call_worker("check", key, str(android_dir / f"localsr_{key}.tflite"), str(out))
             rows += json.loads(out.read_text())
     print()
     print_table(rows)
     bad = [r for r in rows if r["floor"] is not None and not r["ok"]]
     print("\nCHECK", "FAILED" if bad else "PASSED")
     return 1 if bad else 0
+
+
+def stage_candidates() -> None:
+    """Copy the candidate checkpoints into the git-ignored staging folder (originals stay read only)."""
+    CANDIDATE_STAGE.mkdir(parents=True, exist_ok=True)
+    for key, (_, _, _, src) in CANDIDATES_SET.items():
+        dst = checkpoint_path(key)
+        if dst.exists():
+            continue
+        if not src.exists():
+            sys.exit(f"candidate {key}: checkpoint not found at {src}; copy it to {dst}")
+        shutil.copyfile(src, dst)
+        print(f"staged {key}: {src.name}", flush=True)
+
+
+def do_export_candidates() -> None:
+    stage_candidates()
+    CANDIDATE_IOS.mkdir(parents=True, exist_ok=True)
+    CANDIDATE_ANDROID.mkdir(parents=True, exist_ok=True)
+    models = {}
+    for key, (ui, _, arch, _) in CANDIDATES_SET.items():
+        print(f"[{key}] Core ML ...", flush=True)
+        ios = CANDIDATE_IOS / f"localsr_{key}.mlmodelc"
+        export_coreml(key, ios)
+        print(f"[{key}] LiteRT ...", flush=True)
+        andr = CANDIDATE_ANDROID / f"localsr_{key}.tflite"
+        call_worker("export", key, str(andr))
+        ckpt = checkpoint_path(key)
+        models[key] = {"name": ui, "arch": arch, "source_checkpoint": ckpt.name,
+                       "source_sha256": sha256_file(ckpt),
+                       "ios": {"file": f"ios-candidates/{ios.name}", "sha256": sha256_tree(ios)},
+                       "android": {"file": f"android-candidates/{andr.name}", "sha256": sha256_file(andr)}}
+    manifest = {"tile": SIDE, "scale": SCALE, "tools": tool_versions(), "models": models}
+    (MODELS_DIR / "candidates-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    print("wrote", CANDIDATE_IOS, "and", CANDIDATE_ANDROID)
 
 
 def main() -> None:
@@ -454,11 +517,16 @@ def main() -> None:
         return
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--check", action="store_true", help="verify mobile/Models against PyTorch FP32")
-    ap.add_argument("--set", choices=("phone", "tablet"), default="phone")
+    ap.add_argument("--set", choices=("phone", "tablet", "candidates"), default="phone")
     args = ap.parse_args()
     if args.set == "tablet":
         import tablet_models
         sys.exit(tablet_models.run(args.check))
+    if args.set == "candidates":
+        stage_candidates()
+        if args.check:
+            sys.exit(do_check(tuple(CANDIDATES_SET), CANDIDATE_IOS, CANDIDATE_ANDROID))
+        sys.exit(do_export_candidates() or 0)
     sys.exit(do_check() if args.check else (do_export() or 0))
 
 
