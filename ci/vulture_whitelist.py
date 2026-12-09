@@ -253,3 +253,6 @@ VIDEO_DEFECT_KEYS
 IGPU_LARGE
 # Called by the system codec tests (the one-track form of _master_audios).
 _master_audio
+# The Python side's record of the desktop's EDIT_MASK_SOFTER_RATIO (lib/maskPaint.ts), which
+# decides when Edit shows the softer-mask note; the engine itself does not use it.
+MASK_SOFTER_RATIO

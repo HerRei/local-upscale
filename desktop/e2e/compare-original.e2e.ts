@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { contrastOnPage, openApp } from './app';
+import { classicScrollbars, contrastOnPage, openApp } from './app';
 import { withOutputs } from './fixtures';
 
 async function box(locator: Locator) {
@@ -17,6 +17,9 @@ async function openMedia(page: Page) {
 
 async function openThreeInBoxes(page: Page, width: number, height: number) {
   await page.setViewportSize({ width, height });
+  // Scrollbars that take room, as on Windows and Linux, so the sizes below hold on every
+  // platform (on a Mac they overlay, and the inspector's scrollbar would not narrow the canvas).
+  await classicScrollbars(page);
   await openApp(page, { ...withOutputs, worker: 'ready' });
   const notNow = page.getByRole('button', { name: 'Not now' });
   if (await notNow.isVisible()) await notNow.click();
@@ -56,8 +59,8 @@ test.describe('Compare on small windows: hide the original', () => {
     {
       width: 1280,
       height: 800,
-      canvas: { width: 664, height: 579 },
-      before: { width: 319, height: 213 },
+      canvas: { width: 649, height: 579 },
+      before: { width: 312, height: 208 },
       after: { width: 376, height: 251 },
       stacked: true,
     },
