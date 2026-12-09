@@ -282,4 +282,38 @@ describe('EditComposer', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Clear the mask' }));
     expect(clearMask).toHaveBeenCalledTimes(1);
   });
+
+  it('opens shelf with drop hint when files hover and shows stacked edge for several photos', () => {
+    const { container, rerender } = render(EditComposer, {
+      value: '',
+      features: ['edit_references'],
+      model: qwenModel,
+      limit: 2,
+      photo,
+      several: true,
+      dropCount: 1,
+      dropping: true,
+    });
+    expect(container.querySelector('.composer.dropping')).not.toBeNull();
+    expect(container.querySelector('.ref-tile.stack')?.getAttribute('title')).toBe(
+      'image 1 · each selected photo in turn',
+    );
+    expect(container.querySelector('.shelf-hint')?.textContent?.trim()).toBe(
+      'Drop to add as image 2',
+    );
+
+    void rerender({
+      value: '',
+      features: ['edit_references'],
+      model: qwenModel,
+      limit: 2,
+      photo,
+      dropCount: 2,
+      dropping: false,
+    });
+    expect(container.querySelector('.composer.dropping')).toBeNull();
+    expect(container.querySelector('.shelf-hint')?.textContent?.trim()).toBe(
+      'Drop to add 2 references',
+    );
+  });
 });

@@ -200,10 +200,11 @@ pub(crate) fn runtime_preview_urls(runtime: &RuntimeStatus) -> Vec<&str> {
     urls
 }
 
-pub(crate) fn referenced_paths(
+pub(crate) fn referenced_paths_with_extras(
     preview_root: &Path,
     db: &Database,
     runtime: Option<&RuntimeStatus>,
+    extra_urls: &[String],
 ) -> AppResult<HashSet<PathBuf>> {
     let mut referenced = HashSet::new();
     for (_, url) in db.list_media_previews()? {
@@ -218,19 +219,25 @@ pub(crate) fn referenced_paths(
             }
         }
     }
+    for url in extra_urls {
+        if let Some(path) = confined_preview_path(preview_root, url) {
+            referenced.insert(path);
+        }
+    }
     Ok(referenced)
 }
 
-pub(crate) fn remove_if_unreferenced(
+pub(crate) fn remove_if_unreferenced_with_extras(
     preview_root: &Path,
     db: &Database,
     runtime: Option<&RuntimeStatus>,
+    extra_urls: &[String],
     urls: &[&str],
 ) -> AppResult<()> {
     if urls.is_empty() {
         return Ok(());
     }
-    let referenced = referenced_paths(preview_root, db, runtime)?;
+    let referenced = referenced_paths_with_extras(preview_root, db, runtime, extra_urls)?;
     for url in urls {
         if let Some(path) = confined_preview_path(preview_root, url) {
             if !referenced.contains(&path) {
@@ -241,10 +248,28 @@ pub(crate) fn remove_if_unreferenced(
     Ok(())
 }
 
+pub(crate) fn remove_if_unreferenced(
+    preview_root: &Path,
+    db: &Database,
+    runtime: Option<&RuntimeStatus>,
+    urls: &[&str],
+) -> AppResult<()> {
+    remove_if_unreferenced_with_extras(preview_root, db, runtime, &[], urls)
+}
+
 pub(crate) fn sweep_unreferenced(
     preview_root: &Path,
     db: &Database,
     runtime: Option<&RuntimeStatus>,
+) -> AppResult<usize> {
+    sweep_unreferenced_with_extras(preview_root, db, runtime, &[])
+}
+
+pub(crate) fn sweep_unreferenced_with_extras(
+    preview_root: &Path,
+    db: &Database,
+    runtime: Option<&RuntimeStatus>,
+    extra_urls: &[String],
 ) -> AppResult<usize> {
     match fs::symlink_metadata(preview_root) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
@@ -258,7 +283,7 @@ pub(crate) fn sweep_unreferenced(
         Ok(_) => {}
     }
     let root = fs::canonicalize(preview_root)?;
-    let referenced = referenced_paths(&root, db, runtime)?;
+    let referenced = referenced_paths_with_extras(&root, db, runtime, extra_urls)?;
     let mut removed = 0;
     for entry in fs::read_dir(&root)? {
         let entry = entry?;

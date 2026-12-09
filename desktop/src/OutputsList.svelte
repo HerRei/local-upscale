@@ -98,12 +98,22 @@
         ? `${result.prompt.slice(0, 120)}…`
         : result.prompt
       : '';
+  const editDetails = (result: ResultSummary | null) => {
+    if (!result) return '';
+    const refs = result.references ?? 0;
+    return [
+      result.masked ? 'Mask' : '',
+      refs > 0 ? `${refs} ${refs === 1 ? 'reference' : 'references'}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  };
   /** What a click on a row does: it shows the result (or the original) in the centre. */
   const rowTip = (result: ResultSummary | null) =>
     [
       result ? 'Show this result' : 'Show the original',
       promptTip(result),
-      result?.masked ? 'Mask' : '',
+      editDetails(result),
       result?.kind === 'video' && result.elapsed_seconds
         ? `Took ${formatDuration(result.elapsed_seconds)}`
         : '',

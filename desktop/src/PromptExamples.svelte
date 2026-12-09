@@ -12,16 +12,37 @@
   export let examples: PromptExample[];
   export let textarea: HTMLTextAreaElement | undefined;
   export let value: string;
+  export let referenceFirst = false;
   export let onClose: () => void;
 
   const undoKey = detectPlatform() === 'macos' ? '⌘Z' : 'Ctrl+Z';
   let activeCategory: 'all' | PromptCategory = 'all';
 
-  $: availableCategories = PROMPT_CATEGORIES.filter((cat) =>
+  $: orderedCategories = referenceFirst
+    ? [
+        ...PROMPT_CATEGORIES.filter((cat) => cat.id === 'reference'),
+        ...PROMPT_CATEGORIES.filter((cat) => cat.id !== 'reference'),
+      ]
+    : PROMPT_CATEGORIES;
+  $: availableCategories = orderedCategories.filter((cat) =>
     examples.some((ex) => ex.category === cat.id),
   );
+  $: if (
+    activeCategory !== 'all' &&
+    !availableCategories.some((cat) => cat.id === activeCategory)
+  ) {
+    activeCategory = 'all';
+  }
+  $: orderedExamples = referenceFirst
+    ? [
+        ...examples.filter((ex) => ex.category === 'reference'),
+        ...examples.filter((ex) => ex.category !== 'reference'),
+      ]
+    : examples;
   $: filtered =
-    activeCategory === 'all' ? examples : examples.filter((ex) => ex.category === activeCategory);
+    activeCategory === 'all'
+      ? orderedExamples
+      : orderedExamples.filter((ex) => ex.category === activeCategory);
   $: replacesText = value.trim() !== '' && !isExampleText(value);
 
   function promptParts(raw: string): { text: string; slot: boolean }[] {

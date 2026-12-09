@@ -1827,6 +1827,7 @@ fn granted_request(kind: &str, root: &Path) -> Value {
             "image_path": photos.join("p.png"), "output_path": out.join("p.png"),
             "bundle_dir": "", "runtime_path": runtime, "speed": "full",
             "mask_path": mask,
+            "reference_paths": [photos.join("ref.png")],
             "custom_files": {"diffusion": models.join("own").join("diffusion.gguf"),
                              "vae": models.join("own").join("vae.safetensors")}
         }}),
@@ -1862,7 +1863,7 @@ fn queued_in_granted_folders(root: &Path, request: &Value) -> Arc<AppState> {
     drop(db);
     *lock(&state.engine).unwrap() = Some(
         serde_json::from_value(json!({"protocol_version": 1, "minimum_protocol_version": 1,
-            "engine_id": "e", "engine_version": "1", "features": ["image", "image_edit", "edit_mask"],
+            "engine_id": "e", "engine_version": "1", "features": ["image", "image_edit", "edit_mask", "edit_references"],
             "model_formats": [], "video_engines": []}))
         .unwrap(),
     );
@@ -1890,6 +1891,7 @@ fn a_queued_job_naming_a_file_outside_what_localsr_may_use_now_fails_unsent() {
         ("edit_job_request", "/data/image_path", away),
         ("edit_job_request", "/data/custom_files/vae", away),
         ("edit_job_request", "/data/mask_path", away),
+        ("edit_job_request", "/data/reference_paths/0", away),
     ];
     #[cfg(unix)]
     cases.push(("job_request", "/data/stages/0/mask_path", |root| {

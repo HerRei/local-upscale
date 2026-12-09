@@ -167,6 +167,7 @@ export function demoSnapshot(): AppSnapshot {
       step_models: structuredClone(editStepModels),
       runtime_path: '',
       custom_model: null,
+      references: [],
     },
     default_model_directory: '~/Library/Application Support/LocalSR/models',
     model_directory_missing: false,

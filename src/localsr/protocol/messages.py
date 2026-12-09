@@ -136,6 +136,8 @@ class EditJobRequest:
     lightning_lora_path: str | None = None
     # The painted area of an edit, a mask the size of the photo: only that area changes.
     mask_path: str | None = None
+    # Reference images, in order: each one is passed as a further -r after the photo.
+    reference_paths: list[str] | None = None
 
     def to_json(self) -> str:
         # An optional field left at None is left out: the schema takes its absence, and

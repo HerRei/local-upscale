@@ -265,6 +265,7 @@ fn edit_profile(message: &Value, width: u32, height: u32) -> (String, f64) {
         "edit_vram_limit_mb": if on_cpu { 0 } else { data["edit_vram_limit_mb"].as_u64().unwrap_or(0) },
         "edit_allow_any_size": data["edit_allow_any_size"].as_bool().unwrap_or(false),
         "edit_allow_over_minimum": if on_cpu { false } else { data["edit_allow_over_minimum"].as_bool().unwrap_or(false) },
+        "references": data["reference_paths"].as_array().map_or(0, Vec::len),
     });
     (key.to_string(), 1.0)
 }

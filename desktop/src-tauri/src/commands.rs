@@ -237,6 +237,7 @@ pub(crate) fn start_edit_checked(
             mask_paths.insert(media.id.clone(), mask.to_string_lossy().into_owned());
         }
     }
+    let reference_paths = resolve_edit_reference_paths(state, &input.reference_ids, &model)?;
     let mut admitted = Vec::with_capacity(photos.len());
     let photo_ids: Vec<&str> = photos.iter().map(|media| media.id.as_str()).collect();
     // One job per photo in list order, each with its own id and output name, in one
@@ -278,6 +279,7 @@ pub(crate) fn start_edit_checked(
                     edit_allow_over_minimum,
                     lightning_lora.as_deref(),
                     mask_paths.get(&media.id).cloned(),
+                    reference_paths.clone(),
                 );
                 if let crate::protocol::WorkerJobRequest::Edit(ref mut edit) = request {
                     edit.expected_output_dir_identity =
@@ -423,9 +425,10 @@ pub(crate) fn estimate_edit_checked(
             _ => return Ok(None),
         }
     }
-    // The work profile reads only the model, speed, steps, device and size; the placeholders
-    // never run. Each photo's size is its own work: a batch is the sum, under the rule of a
-    // photo batch (`estimate_requests_seconds`).
+    // The work profile reads only the model, speed, steps, device, size and reference count;
+    // the placeholders never run. Each photo's size is its own work: a batch is the sum, under
+    // the rule of a photo batch (`estimate_requests_seconds`).
+    let reference_placeholders = vec!["reference".to_owned(); input.reference_ids.len()];
     let request = build_edit_request(
         "estimate",
         "",
@@ -440,6 +443,7 @@ pub(crate) fn estimate_edit_checked(
         false,
         None,
         None,
+        reference_placeholders,
     );
     let request = serde_json::to_string(&request)?;
     let items: Vec<(String, &crate::types::MediaItem)> = photos
@@ -464,6 +468,7 @@ fn build_edit_request(
     edit_allow_over_minimum: bool,
     lightning_lora: Option<&Path>,
     mask_path: Option<String>,
+    reference_paths: Vec<String>,
 ) -> crate::protocol::WorkerJobRequest {
     crate::protocol::WorkerJobRequest::Edit(crate::protocol::EditJobRequest {
         job_id: job_id.to_owned(),
@@ -493,6 +498,7 @@ fn build_edit_request(
         speed: input.speed.parse().unwrap_or_default(),
         lightning_lora_path: lightning_lora.map(|path| path.to_string_lossy().into_owned()),
         mask_path,
+        reference_paths,
     })
 }
 
@@ -529,12 +535,235 @@ pub(crate) fn lightning_lora_path(state: &AppState, family: &str) -> AppResult<P
 pub(crate) const EDIT_LIGHTNING_FEATURE: &str = "edit_lightning";
 /// The engine feature for `mask_path` on an edit request.
 pub(crate) const EDIT_MASK_FEATURE: &str = "edit_mask";
+/// The engine feature for `reference_paths` on an edit request.
+pub(crate) const EDIT_REFERENCES_FEATURE: &str = "edit_references";
 
 const EDIT_PLACEMENT_FEATURE: &str = "edit_placement";
 const EDIT_EXPERT_FEATURE: &str = "edit_expert";
 const EDIT_PLACEMENT_UNSUPPORTED: &str = "This engine does not support choosing where the text encoder or VAE run. Update LocalSR or leave them on Auto.";
 const EDIT_EXPERT_UNSUPPORTED: &str = "This engine does not support edit memory or size overrides. Update LocalSR or leave them on automatic.";
 const EDIT_MASK_UNSUPPORTED: &str = "This engine cannot run a masked edit. Update LocalSR.";
+const EDIT_REFERENCES_UNSUPPORTED: &str =
+    "This engine cannot use reference images. Update LocalSR.";
+
+#[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
+pub struct AddEditReferencesResult {
+    pub added: usize,
+    pub skipped: usize,
+}
+
+fn resolve_edit_reference_paths(
+    state: &AppState,
+    reference_ids: &[String],
+    model: &crate::editing::EditModel,
+) -> AppResult<Vec<String>> {
+    if reference_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !lock(&state.engine)?
+        .as_ref()
+        .is_some_and(|engine| engine.features.iter().any(|f| f == EDIT_REFERENCES_FEATURE))
+    {
+        return Err(AppError::Validation(EDIT_REFERENCES_UNSUPPORTED.into()));
+    }
+    let limit = crate::editing::model_reference_limit(model);
+    if reference_ids.len() > limit {
+        let message = if limit == 0 {
+            "This model takes no references. Remove them first.".to_string()
+        } else {
+            let phrase = if limit == 1 {
+                "1 reference".to_string()
+            } else {
+                format!("{limit} references")
+            };
+            format!("This model takes {phrase}. Remove one first.")
+        };
+        return Err(AppError::Validation(message));
+    }
+    let refs = lock(&state.edit_references)?;
+    let mut paths = Vec::with_capacity(reference_ids.len());
+    for (index, id) in reference_ids.iter().enumerate() {
+        let Some(entry) = refs.iter().find(|entry| &entry.id == id) else {
+            return Err(AppError::Validation(
+                "A chosen reference image is no longer available. Add it again.".into(),
+            ));
+        };
+        if entry.status == "failed" {
+            return Err(AppError::Validation(format!(
+                "Image {} could not be read. Remove it first.",
+                index + 2
+            )));
+        }
+        if entry.status != "ready" {
+            return Err(AppError::Validation("A reference is still loading.".into()));
+        }
+        state.grants.check_media_input(Path::new(&entry.path))?;
+        if !Path::new(&entry.path).is_file() {
+            return Err(AppError::Validation(format!(
+                "{} is no longer where it was. Remove it or add it again.",
+                entry.name
+            )));
+        }
+        paths.push(entry.path.clone());
+    }
+    Ok(paths)
+}
+
+pub(crate) fn add_edit_references_checked(
+    state: &AppState,
+    paths: Vec<String>,
+) -> AppResult<(AddEditReferencesResult, Vec<String>)> {
+    crate::updates::ensure_not_installing(state)?;
+    if lock(&state.database)?.has_inflight_jobs()? {
+        return Err(AppError::Validation(
+            "Wait for the current queue to finish before changing reference images.".into(),
+        ));
+    }
+    if paths.len() > MAX_MEDIA_ITEMS {
+        return Err(AppError::Validation(
+            "too many media files were selected".into(),
+        ));
+    }
+    let normalized = normalize_media_paths_checked(paths, &state.grants)?;
+    if !normalized.is_empty() && normalized.iter().all(|(_, kind)| *kind != "image") {
+        return Err(AppError::Validation(
+            "Reference images must be photos.".into(),
+        ));
+    }
+    let max_refs = crate::editing::max_catalog_references();
+    let mut refs = lock(&state.edit_references)?;
+    let mut added = 0;
+    let mut skipped = 0;
+    let mut granted = Vec::new();
+    let mut to_probe = Vec::new();
+    for (path, kind) in normalized {
+        if kind != "image" {
+            skipped += 1;
+            continue;
+        }
+        let encoded = path.to_string_lossy().into_owned();
+        if refs.iter().any(|existing| existing.path == encoded) || refs.len() >= max_refs {
+            skipped += 1;
+            continue;
+        }
+        let name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("Reference")
+            .to_owned();
+        refs.push(crate::editing::StoredEditReference {
+            id: Uuid::new_v4().to_string(),
+            path: encoded.clone(),
+            name,
+            width: 0,
+            height: 0,
+            preview_data_url: String::new(),
+            status: "pending".into(),
+            error: String::new(),
+        });
+        granted.push(path);
+        to_probe.push(encoded);
+        added += 1;
+    }
+    state.grants.grant_media_files(&granted);
+    Ok((AddEditReferencesResult { added, skipped }, to_probe))
+}
+
+pub(crate) fn remove_edit_references_checked(state: &AppState, ids: &[String]) -> AppResult<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let id_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let mut stale = Vec::new();
+    {
+        let mut refs = lock(&state.edit_references)?;
+        refs.retain(|entry| {
+            if id_set.contains(entry.id.as_str()) {
+                if !entry.preview_data_url.is_empty() {
+                    stale.push(entry.preview_data_url.clone());
+                }
+                false
+            } else {
+                true
+            }
+        });
+    }
+    crate::worker::cleanup_stale_previews(state, stale)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn add_edit_references(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    paths: Vec<String>,
+) -> AppResult<AddEditReferencesResult> {
+    let (result, to_probe) = add_edit_references_checked(&state, paths)?;
+    for encoded in to_probe {
+        let _ = worker::send(&state, &worker::media_probe_request(&state, &encoded));
+    }
+    emit_state_changed(&app);
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn remove_edit_references(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    ids: Vec<String>,
+) -> AppResult<()> {
+    remove_edit_references_checked(&state, &ids)?;
+    emit_state_changed(&app);
+    Ok(())
+}
+
+fn photo_dialog_extensions() -> Vec<&'static str> {
+    IMAGE_EXTENSIONS
+        .iter()
+        .chain(SYSTEM_IMAGE_EXTENSIONS.iter())
+        .copied()
+        .collect()
+}
+
+#[tauri::command]
+pub async fn choose_edit_references(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> AppResult<()> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let extensions = photo_dialog_extensions();
+    let dialog = app
+        .dialog()
+        .file()
+        .set_title("Add reference images")
+        .add_filter("Photos", &extensions);
+    let picked = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_files())
+        .await
+        .map_err(|error| AppError::Config(format!("the file dialog failed: {error}")))?;
+    let Some(picked) = picked else {
+        return Ok(());
+    };
+    let mut paths = Vec::with_capacity(picked.len());
+    for entry in picked {
+        paths.push(
+            entry.into_path().map_err(|error| {
+                AppError::Validation(format!("that is not a file path: {error}"))
+            })?,
+        );
+    }
+    state.grants.grant_media_files(&paths);
+    let encoded: Vec<String> = paths
+        .into_iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    let (_, to_probe) = add_edit_references_checked(&state, encoded)?;
+    for path in to_probe {
+        let _ = worker::send(&state, &worker::media_probe_request(&state, &path));
+    }
+    emit_state_changed(&app);
+    Ok(())
+}
 
 fn validate_edit_placement_engine(
     input: &crate::editing::StartEditInput,
@@ -1199,7 +1428,13 @@ pub(crate) fn clear_results_checked(state: &AppState) -> AppResult<()> {
         runtime.last_output_path.clear();
         runtime.result_preview_data_url.clear();
     }
-    crate::preview_cache::sweep_unreferenced(&state.paths.preview_root, &database, Some(&runtime))?;
+    let extra = state.edit_reference_preview_urls();
+    crate::preview_cache::sweep_unreferenced_with_extras(
+        &state.paths.preview_root,
+        &database,
+        Some(&runtime),
+        &extra,
+    )?;
     Ok(())
 }
 
@@ -1489,7 +1724,13 @@ fn clear_all_media_and_previews(state: &AppState) -> AppResult<()> {
     runtime.compare.slots.clear();
     crate::step_results::release_locked(&mut runtime, None, false);
     clear_completed_result_locked(&mut runtime);
-    crate::preview_cache::sweep_unreferenced(&state.paths.preview_root, &database, Some(&runtime))?;
+    let extra = state.edit_reference_preview_urls();
+    crate::preview_cache::sweep_unreferenced_with_extras(
+        &state.paths.preview_root,
+        &database,
+        Some(&runtime),
+        &extra,
+    )?;
     Ok(())
 }
 
@@ -2970,6 +3211,11 @@ fn relocate_portable_request_paths(state: &AppState, request: &mut Value) {
                 relocate(slot);
             }
         }
+        if let Some(refs) = job.get_mut("reference_paths").and_then(Value::as_array_mut) {
+            for slot in refs.iter_mut() {
+                relocate(slot);
+            }
+        }
     };
     if request["type"] == "image_batch_request" {
         if let Some(jobs) = request["data"]
@@ -3017,6 +3263,13 @@ fn queued_engine_refusal(state: &AppState, request: &Value) -> Option<&'static s
                 && !has(EDIT_MASK_FEATURE)
             {
                 return Some(EDIT_MASK_UNSUPPORTED);
+            }
+            if data["reference_paths"]
+                .as_array()
+                .is_some_and(|paths| !paths.is_empty())
+                && !has(EDIT_REFERENCES_FEATURE)
+            {
+                return Some(EDIT_REFERENCES_UNSUPPORTED);
             }
             let placed = |key: &str| data[key].as_str().is_some_and(|value| value != "auto");
             if (placed("edit_text_encoder") || placed("edit_vae")) && !has(EDIT_PLACEMENT_FEATURE) {
@@ -3120,7 +3373,13 @@ fn queued_paths_allowed(state: &AppState, request: &Value) -> bool {
     )
     .filter_map(named)
     .all(|path| state.grants.check_model_path(&path).is_ok());
-    inputs && masks && models
+    let references = data["reference_paths"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(named)
+        .all(|path| state.grants.check_media_input(&path).is_ok());
+    inputs && masks && models && references
 }
 
 /// A stage mask the host drew for a photo (`step_mask_path`), or media the user added.

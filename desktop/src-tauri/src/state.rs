@@ -110,6 +110,8 @@ pub struct AppState {
     pub latest_benchmark: Mutex<Option<BenchmarkResult>>,
     /// The native editing executable for the current engine, or empty.
     pub edit_runtime: Mutex<String>,
+    /// Session-only reference images attached to the Edit composer.
+    pub edit_references: Mutex<Vec<crate::editing::StoredEditReference>>,
     pub bundled_engine_path: Mutex<Option<PathBuf>>,
     pub worker: WorkerControl,
     pub scheduler: Mutex<()>,
@@ -267,6 +269,7 @@ impl AppState {
             }),
             latest_benchmark: Mutex::new(latest_benchmark),
             edit_runtime: Mutex::new(String::new()),
+            edit_references: Mutex::new(Vec::new()),
             bundled_engine_path: Mutex::new(None),
             worker,
             scheduler: Mutex::new(()),
@@ -318,6 +321,18 @@ impl AppState {
             .unwrap_or_default()
     }
 
+    pub(crate) fn edit_reference_preview_urls(&self) -> Vec<String> {
+        self.edit_references
+            .lock()
+            .map(|refs| {
+                refs.iter()
+                    .map(|entry| entry.preview_data_url.clone())
+                    .filter(|url| !url.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn snapshot(&self) -> AppResult<AppSnapshot> {
         // Keep every guard in a short, explicit scope. In particular, do not
         // lock `database` twice inside one struct literal: Rust extends those
@@ -365,6 +380,10 @@ impl AppState {
             step_models: edit_step_models,
             runtime_path: lock(&self.edit_runtime)?.clone(),
             custom_model: crate::editing::custom_edit_model(&settings.custom_edit_model),
+            references: lock(&self.edit_references)?
+                .iter()
+                .map(crate::editing::StoredEditReference::to_public)
+                .collect(),
         };
         // A portable copy does not offer to add itself to this account's menu; the
         // switch in Settings still can.

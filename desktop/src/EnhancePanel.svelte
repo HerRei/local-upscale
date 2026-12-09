@@ -112,7 +112,7 @@
   export let editPrompt: string;
   let promptField: HTMLTextAreaElement | undefined;
   let examplesOpen = false;
-  $: promptExamples = examplesFor(editModel?.family);
+  $: promptExamples = examplesFor(editModel?.family, hasEditRefs && editRefModelLimit > 0);
   export let recipeName: string;
   export let recipeEditorOpen: boolean;
   export let termsAccepted: Record<string, boolean>;
@@ -154,6 +154,8 @@
     paintEditMask,
     clearEditMask,
     showEditMask,
+    addEditReferences,
+    removeEditReferences,
     setSequenceRate,
     setSize,
     resetPicks,
@@ -267,6 +269,9 @@
     editMaskPainting,
     editMaskBounds,
     editSeveral,
+    editReferences,
+    editDropCount,
+    editDropping,
     contentAuto,
     contentAutoReason,
     compactLayout,
@@ -1346,6 +1351,7 @@
                     examples={promptExamples}
                     textarea={promptField}
                     value={editPrompt}
+                    referenceFirst={Boolean(editReferences?.length)}
                     onClose={() => close(false)}
                   />
                 </Popover>
@@ -1356,15 +1362,20 @@
               bind:field={promptField}
               features={engineFeatures}
               model={editModel}
+              references={editReferences ?? []}
               limit={editRefModelLimit}
               photo={selectedMedia?.kind === 'image' ? selectedMedia : undefined}
               several={Boolean(editSeveral)}
               masked={Boolean(editMasked)}
               painting={Boolean(editMaskPainting)}
               locked={settingsLocked}
+              dropCount={editDropCount ?? 0}
+              dropping={Boolean(editDropping)}
               paintMask={() => paintEditMask?.()}
               clearMask={() => clearEditMask?.()}
               showMask={(on) => showEditMask?.(on)}
+              addReferences={() => addEditReferences?.()}
+              removeReferences={(ids) => removeEditReferences?.(ids)}
             />
             {#if editSpeed !== null}
               <div class="edit-lightning-row">

@@ -100,6 +100,12 @@
               "mask_path": {
                 "type": ["string", "null"], "minLength": 1,
                 "description": "An 8-bit grey mask at the photo's size: edit a window around the painted part and keep unpainted pixels identical to the photo."
+              },
+              "reference_paths": {
+                "type": ["array", "null"],
+                "items": { "type": "string", "minLength": 1 },
+                "maxItems": 8,
+                "description": "Additional reference image paths passed after the photo in order."
               }
             },
             "additionalProperties": false

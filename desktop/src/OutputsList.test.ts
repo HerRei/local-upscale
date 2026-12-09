@@ -126,6 +126,34 @@ it('shows the photo size and Mask in the tooltip for a masked Edit result', () =
   expect(tip).toBe('Show this result\nWarm up the sky\nMask');
 });
 
+it('shows reference counts and Mask · references in the tooltip for Edit results', () => {
+  mount([
+    result('e1', {
+      kind: 'edit',
+      model_label: 'Qwen Image Edit 2511',
+      scale: 0,
+      max_dimension: 512,
+      references: 1,
+      prompt: 'Sky from image 2',
+    }),
+    result('e2', {
+      kind: 'edit',
+      model_label: 'Qwen Image Edit 2511',
+      scale: 0,
+      max_dimension: 512,
+      masked: true,
+      references: 2,
+      prompt: 'Sky and jacket',
+    }),
+  ]);
+  const list = screen.getByRole('group', { name: 'Outputs' });
+  const rows = list.querySelectorAll<HTMLElement>('.media-row > .media-select');
+  expect(rows[1]?.getAttribute('title')).toBe('Show this result\nSky from image 2\n1 reference');
+  expect(rows[2]?.getAttribute('title')).toBe(
+    'Show this result\nSky and jacket\nMask · 2 references',
+  );
+});
+
 const histories = (...ids: string[]) =>
   [{ media_id: 'a', results: ids.map((id) => result(id)) }] as MediaResults[];
 const props = (ids: string[]) => ({

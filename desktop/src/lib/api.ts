@@ -2,6 +2,7 @@ import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { join } from '@tauri-apps/api/path';
 import { demoSnapshot } from './demo';
+import { systemPlatform } from './platform';
 import type {
   AppSnapshot,
   CustomEditModel,
@@ -313,6 +314,18 @@ export const planJob = (
 
 export const startJobs = (input: StartBatchInput): Promise<void> => invoke('start_jobs', { input });
 export const startEdit = (input: StartEditInput): Promise<void> => invoke('start_edit', { input });
+export interface AddEditReferencesResult {
+  added: number;
+  skipped: number;
+}
+export async function chooseEditReferences(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke('choose_edit_references');
+}
+export const addEditReferences = (paths: string[]): Promise<AddEditReferencesResult> =>
+  invoke('add_edit_references', { paths });
+export const removeEditReferences = (ids: string[]): Promise<void> =>
+  invoke('remove_edit_references', { ids });
 export const openEditLink = (modelId: string, link: 'license' | 'source'): Promise<void> =>
   invoke('open_edit_link', { modelId, link });
 /** The host's own file dialog for the editing runtime; the host remembers the pick. */
@@ -658,20 +671,38 @@ export async function listenForNativeMenu(handler: (action: string) => void): Pr
   return listen<string>('native-menu-action', (event) => handler(event.payload));
 }
 
+export interface FileDropPosition {
+  x: number;
+  y: number;
+}
+
 /** Files dragged from Finder, Explorer or a file manager onto the LocalSR window. */
 export async function listenForFileDrops(handlers: {
-  hover: (active: boolean) => void;
-  drop: (paths: string[]) => void;
+  hover: (active: boolean, position?: FileDropPosition, paths?: string[]) => void;
+  drop: (paths: string[], position?: FileDropPosition) => void;
 }): Promise<UnlistenFn> {
   if (!isTauri()) return () => {};
   const { getCurrentWebview } = await import('@tauri-apps/api/webview');
+  const toCssPosition = (position?: { x: number; y: number }): FileDropPosition | undefined => {
+    if (!position || !Number.isFinite(position.x) || !Number.isFinite(position.y)) return undefined;
+    // WebView2 (Windows) passes physical pixels from ScreenToClient; WKWebView (macOS) and
+    // WebKitGTK (Linux) pass logical points/pixels in wry even though Tauri wraps them as PhysicalPosition.
+    const scale = systemPlatform() === 'windows' ? window.devicePixelRatio || 1 : 1;
+    return { x: position.x / scale, y: position.y / scale };
+  };
   return getCurrentWebview().onDragDropEvent((event) => {
     const payload = event.payload;
-    if (payload.type === 'enter' || payload.type === 'over') handlers.hover(true);
-    else if (payload.type === 'leave') handlers.hover(false);
-    else if (payload.type === 'drop') {
+    if (payload.type === 'enter' || payload.type === 'over') {
+      handlers.hover(
+        true,
+        toCssPosition(payload.position),
+        'paths' in payload ? payload.paths : undefined,
+      );
+    } else if (payload.type === 'leave') {
       handlers.hover(false);
-      if (payload.paths.length) handlers.drop(payload.paths);
+    } else if (payload.type === 'drop') {
+      handlers.hover(false);
+      if (payload.paths.length) handlers.drop(payload.paths, toCssPosition(payload.position));
     }
   });
 }

@@ -538,6 +538,9 @@ pub struct EditJobRequest {
     /// Soft-edged area mask at the photo's size; absent for an unmasked edit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask_path: Option<String>,
+    /// Reference image paths passed after the photo in order (`-r`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reference_paths: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]

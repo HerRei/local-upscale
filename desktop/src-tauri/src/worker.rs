@@ -2278,7 +2278,10 @@ fn leave_batch(
     vec![stale]
 }
 
-fn apply_job_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppResult<()> {
+pub(crate) fn apply_job_envelope(
+    state: &Arc<AppState>,
+    envelope: &WorkerEnvelope,
+) -> AppResult<()> {
     let data = &envelope.data;
     if matches!(
         envelope.message_type.as_str(),
@@ -2369,7 +2372,15 @@ fn apply_job_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppRe
                 send(state, &request)?;
             }
             let pending = lock(&state.database)?.pending_probe_paths()?;
+            let pending_refs: Vec<String> = lock(&state.edit_references)?
+                .iter()
+                .filter(|entry| entry.status == "pending")
+                .map(|entry| entry.path.clone())
+                .collect();
             for path in pending {
+                send(state, &media_probe_request(state, &path))?;
+            }
+            for path in pending_refs {
                 send(state, &media_probe_request(state, &path))?;
             }
         }
@@ -2397,6 +2408,9 @@ fn apply_job_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppRe
         }
         "media_info" => {
             let path = string(data, "media_path");
+            let media_kind = string(data, "media_kind");
+            let width = count32(data, "width");
+            let height = count32(data, "height");
             let encoded = string(data, "jpeg_base64");
             let preview = if encoded.is_empty() {
                 String::new()
@@ -2413,9 +2427,9 @@ fn apply_job_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppRe
             }
             lock(&state.database)?.update_media_probe(
                 &path,
-                &string(data, "media_kind"),
-                count32(data, "width"),
-                count32(data, "height"),
+                &media_kind,
+                width,
+                height,
                 integer(data, "frame_count"),
                 number(data, "fps"),
                 number(data, "duration_seconds"),
@@ -2427,21 +2441,51 @@ fn apply_job_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppRe
                     .unwrap_or(true),
                 &string(data, "field_order"),
             )?;
+            let mut used_by_ref = false;
+            {
+                let mut edit_refs = lock(&state.edit_references)?;
+                for entry in edit_refs.iter_mut() {
+                    if entry.path == path {
+                        if !entry.preview_data_url.is_empty() && entry.preview_data_url != preview {
+                            stale.push(entry.preview_data_url.clone());
+                        }
+                        if media_kind != "image" {
+                            entry.status = "failed".into();
+                            entry.error = "Reference images must be photos.".into();
+                            entry.preview_data_url.clear();
+                        } else {
+                            entry.width = width;
+                            entry.height = height;
+                            entry.preview_data_url = preview.clone();
+                            entry.status = "ready".into();
+                            entry.error.clear();
+                            used_by_ref = true;
+                        }
+                    }
+                }
+            }
             if lock(&state.database)?.get_media_by_path(&path)?.is_none() && !preview.is_empty() {
                 let mut runtime = lock(&state.runtime)?;
                 if runtime.active_job_id.is_empty() && runtime.last_output_path == path {
                     let old =
                         std::mem::replace(&mut runtime.result_preview_data_url, preview.clone());
                     stale.push(old);
-                } else {
+                } else if !used_by_ref {
                     stale.push(preview);
                 }
             }
             cleanup_stale_previews(state, stale)?;
         }
         "media_probe_failed" => {
-            lock(&state.database)?
-                .fail_media_probe(&string(data, "media_path"), &string(data, "error_message"))?;
+            let path = string(data, "media_path");
+            let error_message = string(data, "error_message");
+            lock(&state.database)?.fail_media_probe(&path, &error_message)?;
+            for entry in lock(&state.edit_references)?.iter_mut() {
+                if entry.path == path {
+                    entry.status = "failed".into();
+                    entry.error = error_message.clone();
+                }
+            }
         }
         "model_speeds" => state.model_speeds.deliver(data)?,
         "scan_check" => state.scan_checks.deliver(data)?,
@@ -3341,13 +3385,15 @@ pub(crate) fn cleanup_stale_previews(state: &AppState, stale: Vec<String>) -> Ap
     if stale.iter().all(String::is_empty) {
         return Ok(());
     }
+    let extra = state.edit_reference_preview_urls();
     let database = lock(&state.database)?;
     let runtime = lock(&state.runtime)?;
     let refs: Vec<&str> = stale.iter().map(String::as_str).collect();
-    crate::preview_cache::remove_if_unreferenced(
+    crate::preview_cache::remove_if_unreferenced_with_extras(
         &state.paths.preview_root,
         &database,
         Some(&runtime),
+        &extra,
         &refs,
     )
 }
@@ -3362,6 +3408,13 @@ fn attach_preview_url_to_envelope(state: &AppState, envelope: &mut WorkerEnvelop
                 .ok()
                 .and_then(|db| db.get_media_preview_by_path(&path).ok().flatten())
                 .filter(|url| !url.is_empty())
+                .or_else(|| {
+                    state.edit_references.lock().ok().and_then(|refs| {
+                        refs.iter()
+                            .find(|entry| entry.path == path && !entry.preview_data_url.is_empty())
+                            .map(|entry| entry.preview_data_url.clone())
+                    })
+                })
                 .or_else(|| {
                     state.runtime.lock().ok().and_then(|runtime| {
                         (runtime.last_output_path == path

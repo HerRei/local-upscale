@@ -109,6 +109,7 @@
     editSystemMemoryState,
     recommendAnyEditModel,
   } from './lib/editing';
+  import { referenceBlockReason, referenceLimit } from './lib/editReferences';
   import {
     activeStepStages,
     choosePresetModel,
@@ -1100,10 +1101,17 @@
     return `${model.name} needs ${editNeedsText(model, device)} and ${editHardwareLabel(snapshot.capabilities, device, model)}. ${pickLine}`;
   }
   // The instruction Start sends: 1 to 4000 characters once trimmed.
+  $: editReferences = snapshot.edit.references ?? [];
+  $: editRefLimit = referenceLimit(editModel);
+  $: editReferenceReason =
+    settings.task === 'edit' && snapshot.engine?.features.includes('edit_references')
+      ? referenceBlockReason(editReferences, editRefLimit)
+      : '';
   $: editInstructionReady = editPrompt.trim().length > 0 && editPrompt.length <= 4000;
   $: editReady =
     settings.task !== 'edit' ||
     (!editBlockReason &&
+      !editReferenceReason &&
       Boolean(editModel?.installed) &&
       (editSpeedNow !== 'lightning' || Boolean(editAddon?.installed)) &&
       editInstructionReady &&
@@ -2160,12 +2168,14 @@
   const editEstimate = createEditEstimate();
   const editSeconds = editEstimate.seconds;
   $: editEstimate.want(
-    (void [editSpeedNow, editAddon, editSizeAllowed, editExpertState, editRuntime], !booting) &&
+    (void [editSpeedNow, editAddon, editSizeAllowed, editExpertState, editRuntime, editReferences],
+    !booting) &&
       settings.task === 'edit' &&
       $planState.status === 'ready' &&
       !snapshot.runtime.active_job_id &&
       !startingJob &&
       !movingModels &&
+      !editReferenceReason &&
       editInstructionReady &&
       queueSelection.length > 0 &&
       queueSelection.every((media) => media.kind === 'image' && media.probe_status === 'ready') &&
@@ -2730,6 +2740,7 @@
                   : '';
   $: tailBlockReason =
     editBlockReason ||
+    editReferenceReason ||
     videoFormatBlockReason ||
     (settings.task === 'edit' && !editInstructionReady
       ? 'Write what to change first.'
@@ -2900,8 +2911,18 @@
           ),
           subscribe(() =>
             api.listenForFileDrops({
-              hover: (active) => (filesDragging = active),
-              drop: (paths) => void addDroppedMedia(paths),
+              hover: (active, position, paths) => {
+                filesDragging = active;
+                if (!active) {
+                  dropPathsCount = 0;
+                  droppingOverComposer = false;
+                } else {
+                  if (paths !== undefined) dropPathsCount = paths.length || 1;
+                  else if (dropPathsCount === 0) dropPathsCount = 1;
+                  droppingOverComposer = pointOverComposer(position);
+                }
+              },
+              drop: (paths, position) => void addDroppedMedia(paths, position),
             }),
           ),
         ]);
@@ -4772,8 +4793,53 @@
   }
 
   let filesDragging = false;
+  let dropPathsCount = 0;
+  let droppingOverComposer = false;
 
-  async function addDroppedMedia(paths: string[]): Promise<void> {
+  $: canDropEditReference =
+    settings.task === 'edit' &&
+    Boolean(snapshot.engine?.features.includes('edit_references')) &&
+    !settingsLocked &&
+    editRefLimit > 0 &&
+    editReferences.length < editRefLimit;
+
+  function pointOverComposer(position?: api.FileDropPosition): boolean {
+    if (!position || typeof document === 'undefined') return false;
+    return Boolean(document.elementFromPoint(position.x, position.y)?.closest('.composer'));
+  }
+
+  async function addEditReferences(): Promise<void> {
+    if (!api.isTauri()) return;
+    try {
+      await api.chooseEditReferences();
+    } catch (error) {
+      showModal('Could not add reference images', errorMessageText(error));
+      return;
+    }
+    await refresh();
+  }
+
+  async function removeEditReferences(ids: string[]): Promise<void> {
+    try {
+      await api.removeEditReferences(ids);
+    } catch (error) {
+      showModal('Could not remove reference images', errorMessageText(error));
+      return;
+    }
+    await refresh();
+  }
+
+  async function addDroppedMedia(paths: string[], position?: api.FileDropPosition): Promise<void> {
+    if (canDropEditReference && pointOverComposer(position)) {
+      try {
+        await api.addEditReferences(paths);
+      } catch (error) {
+        showModal('Could not add reference images', errorMessageText(error));
+        return;
+      }
+      await refresh();
+      return;
+    }
     try {
       await api.addMedia(paths, false);
     } catch (error) {
@@ -7292,6 +7358,7 @@
       edit_vram_limit_mb: editExpertState.vramLimitMb,
       edit_allow_any_size: editExpertState.allowAnySize,
       edit_allow_over_minimum: editExpertState.allowOverMinimum,
+      ...(editReferences.length ? { reference_ids: editReferences.map((ref) => ref.id) } : {}),
     };
   }
 
@@ -8677,6 +8744,8 @@
     },
     clearEditMask: () => void clearArea(EDIT_MASK_STEP),
     showEditMask,
+    addEditReferences: () => void addEditReferences(),
+    removeEditReferences: (ids) => void removeEditReferences(ids),
     setSize,
     openLibrary,
     moveFix,
@@ -8788,6 +8857,9 @@
     editMaskPainting: Boolean(paintTarget && targetStep(paintTarget) === EDIT_MASK_STEP),
     editMaskBounds,
     editSeveral: queueSelection.length > 1,
+    editReferences,
+    editDropCount: canDropEditReference ? dropPathsCount : 0,
+    editDropping: canDropEditReference && droppingOverComposer,
     patchOffered: Boolean(
       settings.task !== 'edit' && !shownView.singleFrame && patchAvailable && patchMedia,
     ),
@@ -9135,7 +9207,7 @@
           compactHidden={page !== 'preview'}
           addFiles={() => void addFiles()}
           {openWorkflows}
-          dropping={filesDragging}
+          dropping={filesDragging && !(canDropEditReference && droppingOverComposer)}
           {sectionOffered}
           sectionBlocked={otherJobBusy}
           {sectionState}
