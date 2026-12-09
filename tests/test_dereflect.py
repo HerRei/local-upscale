@@ -911,3 +911,21 @@ def test_the_handler_shows_the_tiles_on_the_photo_and_returns_the_same_picture(
         assert 0 <= x and x + width <= 1200 and 0 <= y and y + height <= 700
         if phase == "completed":
             assert pixels.dtype == np.uint8 and pixels.shape[0] == 3
+
+
+def test_the_catalog_has_the_generators_reference_limits():
+    """A refresh writes each editor's reference limit (image 2, 3, ...): Qwen Image Edit 2511
+    takes two, FLUX.2 klein three, every other editor none. Step models take no references."""
+    refresh = _script("refresh_edit_catalog")
+    raw = json.loads((ROOT / "src/localsr/core/edit_catalog.json").read_text(encoding="utf-8"))
+    editors = [entry for entry in raw if entry.get("kind") != "step_model"]
+    expected = json.loads(json.dumps(editors))
+    refresh.apply_reference_limits(expected)
+    assert editors == expected
+    assert {e["family"]: e["max_references"] for e in editors} == {
+        "qwen-image-edit-2511": 2,
+        "flux2-klein-4b": 3,
+        "mage-flow-edit-turbo": 0,
+        "flux-3-image-klein": 0,
+    }
+    assert all("max_references" not in e for e in raw if e.get("kind") == "step_model")
