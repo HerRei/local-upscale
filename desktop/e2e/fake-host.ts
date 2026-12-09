@@ -70,6 +70,7 @@ export interface Scenario {
     scale?: number;
     keptFrames?: number;
     keptSeconds?: number;
+    sequence?: boolean;
   }[];
   /** Extra `/__e2e_fixture__/<name>` -> disk file path mappings served with HTTP byte-range support. */
   routeFiles?: Record<string, string>;
@@ -269,6 +270,8 @@ export interface Scenario {
   marks?: Record<number, { mode: 'paint' | 'erase'; size: number; points: number[] }[]>;
   /** Remove objects painted on photo n: the strokes the host keeps, kept per media in the page. */
   removeMarks?: Record<number, { mode: 'paint' | 'erase'; size: number; points: number[] }[]>;
+  /** How `save_result_as` answers: `{ name }` (default `Cliffs at dusk.png`), `null` (cancelled), or `{ fail }`. */
+  saveAs?: null | { name?: string; fail?: string; delayMs?: number };
 }
 
 export interface HostCall {
@@ -864,8 +867,8 @@ function hostScript(scenario: Scenario): void {
                   completed_at: 10 + idx,
                   status: 'completed',
                   kind: 'video',
-                  output_path: `/fixture/${entry.id}.mp4`,
-                  output_name: `${entry.id}.mp4`,
+                  output_path: `/fixture/${entry.id}.${entry.sequence ? 'frames' : 'mp4'}`,
+                  output_name: `${entry.id}.${entry.sequence ? 'frames' : 'mp4'}`,
                   available: true,
                   model_id: entry.id,
                   model_label: entry.label,
@@ -1255,8 +1258,8 @@ function hostScript(scenario: Scenario): void {
                 completed_at: 10 + idx,
                 status: 'completed',
                 kind: 'video',
-                output_path: `/fixture/${entry.id}.mp4`,
-                output_name: `${entry.id}.mp4`,
+                output_path: `/fixture/${entry.id}.${entry.sequence ? 'frames' : 'mp4'}`,
+                output_name: `${entry.id}.${entry.sequence ? 'frames' : 'mp4'}`,
                 available: true,
                 model_id: entry.id,
                 model_label: entry.label,
@@ -1299,8 +1302,8 @@ function hostScript(scenario: Scenario): void {
                   completed_at: 10 + idx,
                   status: 'completed',
                   kind: 'video',
-                  output_path: `/fixture/${entry.id}.mp4`,
-                  output_name: `${entry.id}.mp4`,
+                  output_path: `/fixture/${entry.id}.${entry.sequence ? 'frames' : 'mp4'}`,
+                  output_name: `${entry.id}.${entry.sequence ? 'frames' : 'mp4'}`,
                   available: true,
                   model_id: entry.id,
                   model_label: entry.label,
@@ -1344,8 +1347,8 @@ function hostScript(scenario: Scenario): void {
                   completed_at: 20 + idx,
                   status: 'completed',
                   kind: 'video',
-                  output_path: `/fixture/${entry.id}.mp4`,
-                  output_name: `${entry.id}.mp4`,
+                  output_path: `/fixture/${entry.id}.${entry.sequence ? 'frames' : 'mp4'}`,
+                  output_name: `${entry.id}.${entry.sequence ? 'frames' : 'mp4'}`,
                   available: true,
                   model_id: entry.id,
                   model_label: entry.label,
@@ -2555,6 +2558,16 @@ function hostScript(scenario: Scenario): void {
         for (const item of snapshot.media) item.selected = item.id === media.id;
         return media.id;
       }
+      case 'save_result_as': {
+        if (scenario.saveAs && scenario.saveAs.delayMs) {
+          await new Promise((resolve) => setTimeout(resolve, scenario.saveAs?.delayMs));
+        }
+        if (scenario.saveAs === null) return null;
+        if (scenario.saveAs?.fail) throw new Error(scenario.saveAs.fail);
+        return { name: scenario.saveAs?.name ?? 'Cliffs at dusk.png' };
+      }
+      case 'reveal_saved_copy':
+        return null;
       case 'select_media':
         for (const media of snapshot.media) media.selected = media.id === args.id;
         return null;

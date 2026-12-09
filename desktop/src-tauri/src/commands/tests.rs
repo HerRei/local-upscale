@@ -14675,3 +14675,152 @@ fn preview_output_name_renders_and_refuses_invalid_patterns() {
         "{name}_{date}"
     );
 }
+
+#[test]
+fn save_result_as_copies_authorized_file_adds_missing_extension_and_remembers_copy() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let state = AppState::from_paths(crate::paths::AppPaths::under(&root.join("app"))).unwrap();
+    let output_dir = root.join("outputs");
+    let copy_dir = root.join("copies");
+    fs::create_dir_all(&output_dir).unwrap();
+    fs::create_dir_all(&copy_dir).unwrap();
+    let result_path = output_dir.join("Cliffs_upscaled_4x.png");
+    fs::write(&result_path, b"png-bytes").unwrap();
+    lock(&state.runtime).unwrap().last_output_path = result_path.to_string_lossy().into_owned();
+
+    let source = authorize_result_for_copy(&state, &result_path.to_string_lossy()).unwrap();
+    let saved = save_result_copy(&state, &source, copy_dir.join("Cliffs at dusk")).unwrap();
+    assert_eq!(saved.name, "Cliffs at dusk.png");
+    let copied_path = copy_dir.join("Cliffs at dusk.png");
+    assert_eq!(fs::read(&copied_path).unwrap(), b"png-bytes");
+    assert_eq!(fs::read(&result_path).unwrap(), b"png-bytes");
+    assert_eq!(reveal_saved_copy_target(&state).unwrap(), copy_dir);
+
+    // Dotted stems without the result extension still keep the stem and append the extension.
+    let dotted = save_result_copy(&state, &source, copy_dir.join("Cliffs 1.2")).unwrap();
+    assert_eq!(dotted.name, "Cliffs 1.2.png");
+    assert!(copy_dir.join("Cliffs 1.2.png").is_file());
+
+    // Matching extensions (any case) are kept without doubling, and existing non-result files can be replaced.
+    let existing = copy_dir.join("Replace.PNG");
+    fs::write(&existing, b"old").unwrap();
+    let replaced = save_result_copy(&state, &source, existing.clone()).unwrap();
+    assert_eq!(replaced.name, "Replace.PNG");
+    assert_eq!(fs::read(&existing).unwrap(), b"png-bytes");
+
+    // If the saved copy is removed later, reveal_saved_copy_target reports it clearly.
+    fs::remove_file(&existing).unwrap();
+    assert_eq!(
+        reveal_saved_copy_target(&state).unwrap_err().to_string(),
+        "The saved copy is no longer where it was saved."
+    );
+}
+
+#[test]
+fn save_result_as_refuses_unauthorized_missing_sequence_and_self_paths() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let state = AppState::from_paths(crate::paths::AppPaths::under(&root.join("app"))).unwrap();
+
+    // Nothing saved yet.
+    assert!(reveal_saved_copy_target(&state).is_err());
+
+    // Unauthorized file is refused.
+    let outsider = root.join("private.png");
+    fs::write(&outsider, b"secret").unwrap();
+    assert_eq!(
+        authorize_result_for_copy(&state, &outsider.to_string_lossy())
+            .unwrap_err()
+            .to_string(),
+        "output path was not authorized"
+    );
+
+    // Recorded output that was deleted reports the user-facing missing message.
+    let missing = root.join("gone.png");
+    {
+        let database = lock(&state.database).unwrap();
+        database
+            .insert_media("m", "/in/photo.png", "photo.png", "image")
+            .unwrap();
+        database.insert_job("j1", "m", "{}").unwrap();
+        database
+            .finish_job("j1", "completed", &missing.to_string_lossy(), "")
+            .unwrap();
+    }
+    assert_eq!(
+        authorize_result_for_copy(&state, &missing.to_string_lossy())
+            .unwrap_err()
+            .to_string(),
+        "The result is no longer where it was saved."
+    );
+
+    // Image-sequence folders are refused.
+    let sequence = root.join("clip.frames");
+    fs::create_dir_all(&sequence).unwrap();
+    lock(&state.runtime).unwrap().last_output_path = sequence.to_string_lossy().into_owned();
+    assert!(authorize_result_for_copy(&state, &sequence.to_string_lossy()).is_err());
+
+    // Saving over the result itself (directly or via '..') is refused.
+    let output_dir = root.join("out");
+    fs::create_dir_all(&output_dir).unwrap();
+    let result_path = output_dir.join("Cliffs.png");
+    fs::write(&result_path, b"data").unwrap();
+    lock(&state.runtime).unwrap().last_output_path = result_path.to_string_lossy().into_owned();
+    let source = authorize_result_for_copy(&state, &result_path.to_string_lossy()).unwrap();
+
+    assert_eq!(
+        save_result_copy(&state, &source, result_path.clone())
+            .unwrap_err()
+            .to_string(),
+        "That is the result itself. Choose another name or folder."
+    );
+    let via_parent = output_dir.join("sub").join("..").join("Cliffs.png");
+    fs::create_dir_all(output_dir.join("sub")).unwrap();
+    assert_eq!(
+        save_result_copy(&state, &source, via_parent)
+            .unwrap_err()
+            .to_string(),
+        "That is the result itself. Choose another name or folder."
+    );
+
+    // Missing destination folder maps to the write permission / folder sentence.
+    let missing_folder = root.join("no-such-folder").join("copy.png");
+    assert_eq!(
+        save_result_copy(&state, &source, missing_folder)
+            .unwrap_err()
+            .to_string(),
+        "LocalSR may not write to that folder."
+    );
+
+    // Disk-full errors map to the room sentence.
+    assert_eq!(
+        map_save_copy_io_error(
+            std::io::Error::from(std::io::ErrorKind::StorageFull),
+            &source
+        )
+        .to_string(),
+        "There is not enough room on that disk."
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn save_result_as_refuses_symlink_to_result_itself() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let state = AppState::from_paths(crate::paths::AppPaths::under(&root.join("app"))).unwrap();
+    let result_path = root.join("Cliffs.png");
+    fs::write(&result_path, b"data").unwrap();
+    lock(&state.runtime).unwrap().last_output_path = result_path.to_string_lossy().into_owned();
+    let source = authorize_result_for_copy(&state, &result_path.to_string_lossy()).unwrap();
+
+    let link_path = root.join("alias.png");
+    std::os::unix::fs::symlink(&result_path, &link_path).unwrap();
+    assert_eq!(
+        save_result_copy(&state, &source, link_path)
+            .unwrap_err()
+            .to_string(),
+        "That is the result itself. Choose another name or folder."
+    );
+}

@@ -3987,6 +3987,12 @@ select {
 .status-actions .start:not(.scope-one) {
   min-width: 150px;
 }
+/* ---- Finished result: the result's buttons stand a little apart from the run buttons ---- */
+@media (min-width: 1024px) {
+  .status-actions .result-last {
+    margin-right: 8px;
+  }
+}
 .pop.preview-menu {
   padding: 4px;
   border-radius: var(--radius);

@@ -616,6 +616,9 @@ export const setImageSequenceFps = (mediaId: string, fps: number | null): Promis
   invoke('set_image_sequence_fps', { mediaId, fps });
 export const openResult = (path: string): Promise<void> => invoke('open_result', { path });
 export const revealResult = (path: string): Promise<void> => invoke('reveal_result', { path });
+export const saveResultAs = (path: string): Promise<{ name: string } | null> =>
+  invoke('save_result_as', { path });
+export const revealSavedCopy = (): Promise<void> => invoke('reveal_saved_copy');
 /** Adds a finished result as an input and selects it; the host checks the path like Reveal does. */
 export const useResultAsInput = (path: string): Promise<string> =>
   invoke('use_result_as_input', { path });

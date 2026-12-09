@@ -5978,6 +5978,192 @@ pub(crate) fn reveal_result_path(state: &AppState, path: &str) -> AppResult<()> 
         .map_err(|error| AppError::Config(format!("could not reveal the output: {error}")))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct SavedCopy {
+    pub name: String,
+}
+
+fn authorize_result_for_copy(state: &AppState, requested: &str) -> AppResult<PathBuf> {
+    let authorized = match authorized_result(state, requested) {
+        Ok(path) => path,
+        Err(AppError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(AppError::Validation(
+                "The result is no longer where it was saved.".into(),
+            ));
+        }
+        Err(other) => return Err(other),
+    };
+    if crate::results::is_sequence_result(&authorized) {
+        return Err(AppError::Validation(
+            "image sequences cannot be saved as a single file".into(),
+        ));
+    }
+    Ok(authorized)
+}
+
+fn ensure_result_extension(destination: PathBuf, source: &Path) -> PathBuf {
+    let Some(ext) = source.extension().and_then(|value| value.to_str()) else {
+        return destination;
+    };
+    if destination
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|existing| existing.eq_ignore_ascii_case(ext))
+    {
+        return destination;
+    }
+    let mut os = destination.into_os_string();
+    if !os.to_string_lossy().ends_with('.') {
+        os.push(".");
+    }
+    os.push(ext);
+    PathBuf::from(os)
+}
+
+fn is_disk_full_io(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::StorageFull {
+        return true;
+    }
+    #[cfg(unix)]
+    if matches!(error.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT)) {
+        return true;
+    }
+    #[cfg(windows)]
+    if matches!(error.raw_os_error(), Some(39 | 112)) {
+        return true;
+    }
+    false
+}
+
+fn map_save_copy_io_error(error: std::io::Error, source: &Path) -> AppError {
+    if is_disk_full_io(&error) {
+        return AppError::Validation("There is not enough room on that disk.".into());
+    }
+    if error.kind() == std::io::ErrorKind::NotFound
+        && fs::symlink_metadata(source).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+    {
+        return AppError::Validation("The result is no longer where it was saved.".into());
+    }
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied
+            | std::io::ErrorKind::ReadOnlyFilesystem
+            | std::io::ErrorKind::NotFound
+            | std::io::ErrorKind::IsADirectory
+    ) {
+        return AppError::Validation("LocalSR may not write to that folder.".into());
+    }
+    AppError::Io(error)
+}
+
+pub(crate) fn save_result_copy(
+    state: &AppState,
+    source: &Path,
+    destination: PathBuf,
+) -> AppResult<SavedCopy> {
+    if fs::symlink_metadata(source).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) {
+        return Err(AppError::Validation(
+            "The result is no longer where it was saved.".into(),
+        ));
+    }
+    let destination = ensure_result_extension(destination, source);
+    if destination == source
+        || fs::canonicalize(&destination).is_ok_and(|canonical| canonical == source)
+    {
+        return Err(AppError::Validation(
+            "That is the result itself. Choose another name or folder.".into(),
+        ));
+    }
+    let parent = destination
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .ok_or_else(|| AppError::Validation("LocalSR may not write to that folder.".into()))?;
+    let name = destination
+        .file_name()
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| AppError::Validation("LocalSR may not write to that folder.".into()))?
+        .to_owned();
+    let temporary = parent.join(format!(".localsr-copy-{}.tmp", Uuid::new_v4()));
+    let result = reflink_copy::reflink_or_copy(source, &temporary)
+        .and_then(|_| fs::rename(&temporary, &destination))
+        .map_err(|error| map_save_copy_io_error(error, source));
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result?;
+    *lock(&state.last_saved_copy)? = Some(destination);
+    Ok(SavedCopy { name })
+}
+
+#[tauri::command]
+pub async fn save_result_as(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    path: String,
+) -> AppResult<Option<SavedCopy>> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let state_arc = state.inner().clone();
+    let source =
+        tauri::async_runtime::spawn_blocking(move || authorize_result_for_copy(&state_arc, &path))
+            .await
+            .map_err(|error| AppError::Config(format!("could not check the result: {error}")))??;
+
+    let mut dialog = app.dialog().file().set_title("Save a copy");
+    if let Some(file_name) = source.file_name().and_then(|value| value.to_str()) {
+        dialog = dialog.set_file_name(file_name);
+    }
+    if let Some(ext) = source.extension().and_then(|value| value.to_str()) {
+        dialog = dialog.add_filter(ext.to_ascii_uppercase(), &[ext]);
+    }
+    let picked = tauri::async_runtime::spawn_blocking(move || dialog.blocking_save_file())
+        .await
+        .map_err(|error| AppError::Config(format!("the save dialog failed: {error}")))?;
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let destination = picked
+        .into_path()
+        .map_err(|error| AppError::Validation(format!("that is not a file path: {error}")))?;
+    let state_arc = state.inner().clone();
+    let saved = tauri::async_runtime::spawn_blocking(move || {
+        save_result_copy(&state_arc, &source, destination)
+    })
+    .await
+    .map_err(|error| AppError::Config(format!("could not save the copy: {error}")))??;
+    Ok(Some(saved))
+}
+
+pub(crate) fn reveal_saved_copy_target(state: &AppState) -> AppResult<PathBuf> {
+    let saved = lock(&state.last_saved_copy)?
+        .clone()
+        .ok_or_else(|| AppError::Validation("no saved copy is available to show".into()))?;
+    let meta = fs::symlink_metadata(&saved).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            AppError::Validation("The saved copy is no longer where it was saved.".into())
+        } else {
+            AppError::Io(error)
+        }
+    })?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(AppError::Validation(
+            "The saved copy is no longer where it was saved.".into(),
+        ));
+    }
+    saved
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| AppError::Validation("saved copy folder is unavailable".into()))
+}
+
+#[tauri::command]
+pub fn reveal_saved_copy(state: State<'_, Arc<AppState>>) -> AppResult<()> {
+    let parent = reveal_saved_copy_target(&state)?;
+    open::that_detached(parent)
+        .map_err(|error| AppError::Config(format!("could not show the saved copy: {error}")))
+}
+
 #[tauri::command]
 pub fn open_output_directory(state: State<'_, Arc<AppState>>) -> AppResult<()> {
     let requested = lock(&state.settings)?.output_directory.clone();

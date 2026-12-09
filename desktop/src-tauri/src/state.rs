@@ -165,6 +165,8 @@ pub struct AppState {
     /// A portable copy's Save to folder that is not on this computer: the default folder
     /// stands in for it until LocalSR quits, and the settings file keeps it.
     output_fallback: Option<crate::portable_copy::OutputFallback>,
+    /// The last copy saved through Save as, for `reveal_saved_copy` during this session.
+    pub last_saved_copy: Mutex<Option<PathBuf>>,
 }
 
 impl AppState {
@@ -297,6 +299,7 @@ impl AppState {
             found_marks: crate::found_marks::FoundBook::default(),
             text_detect: crate::found_marks::FoundBook::default(),
             output_fallback,
+            last_saved_copy: Mutex::new(None),
         })
     }
 

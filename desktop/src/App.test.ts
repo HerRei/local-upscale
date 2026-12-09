@@ -331,6 +331,10 @@ const api = vi.hoisted(() => ({
   openUserGuide: vi.fn(async () => undefined),
   useResultAsInput: vi.fn(async (): Promise<string> => 'new-input'),
   revealResult: vi.fn(async () => undefined),
+  saveResultAs: vi.fn(async (_path: string): Promise<{ name: string } | null> => ({
+    name: 'Cliffs at dusk.png',
+  })),
+  revealSavedCopy: vi.fn(async () => undefined),
   diagnosticSummary: vi.fn(async () => 'LocalSR diagnostics'),
   openBugReport: vi.fn(async (_url: string) => undefined),
   openOutputDirectory: vi.fn(async () => undefined),
@@ -1688,6 +1692,8 @@ beforeEach(() => {
   api.cancelJobsForMedia.mockReset().mockResolvedValue(undefined);
   api.retryEngine.mockReset().mockResolvedValue(undefined);
   api.retryJobOnCpu.mockReset().mockResolvedValue(undefined);
+  api.saveResultAs.mockReset().mockResolvedValue({ name: 'Cliffs at dusk.png' });
+  api.revealSavedCopy.mockReset().mockResolvedValue(undefined);
   api.listCrashReports.mockReset().mockResolvedValue([]);
   api.deleteCrashReport.mockReset().mockResolvedValue(undefined);
   api.deleteAllCrashReports.mockReset().mockResolvedValue(undefined);
@@ -8120,6 +8126,151 @@ describe('Comparing saved results', () => {
       const dialog = await screen.findByRole('dialog');
       expect(within(dialog).getByText('Could not use the result as input')).toBeTruthy();
       expect(within(dialog).getByText(/output path was not authorized/)).toBeTruthy();
+    });
+  });
+
+  describe('Save as', () => {
+    const saveAsButton = () => screen.queryByRole('button', { name: 'Save as…' });
+
+    it('is offered after Open for a file result and absent for a .frames sequence', async () => {
+      const snapshot = pairHost(readySnapshot([image('photo', true)]));
+      await mountWith(snapshot);
+      expect(saveAsButton()).toBeNull();
+      cleanup();
+
+      const finished = pairHost(readySnapshot([image('photo', true)]));
+      finished.jobs = [completedJob('a1')];
+      api.listMediaResults.mockResolvedValue(historyOf('photo', [row('a1')]));
+      await mountWith(finished);
+      const button = await screen.findByRole('button', { name: 'Save as…' });
+      expect(button.getAttribute('title')).toBe(
+        'Save a copy of a1.png under another name or in another folder',
+      );
+      const labels = [...document.querySelectorAll('.status-actions button')].map((node) =>
+        node.textContent?.trim(),
+      );
+      expect(labels.slice(0, 4)).toEqual(['Reveal', 'Open', 'Save as…', 'Use as input']);
+      expect(document.querySelector('.status-actions .result-last')?.textContent?.trim()).toBe(
+        'Use as input',
+      );
+      cleanup();
+
+      const seq = pairHost(readySnapshot([video('clip', true)]));
+      seq.settings.task = 'video';
+      seq.jobs = [
+        {
+          ...completedJob('seq1', 'clip'),
+          media_kind: 'video',
+          output_path: '/out/clip_x4.frames',
+        },
+      ];
+      const seqHistory = historyOf('clip', [
+        row('seq1', {
+          kind: 'video',
+          output_path: '/out/clip_x4.frames',
+          output_name: 'clip_x4.frames',
+          output_fps: 24,
+          output_duration_seconds: 10,
+        }),
+      ]);
+      api.listMediaResults.mockResolvedValue(seqHistory);
+      api.listAllMediaResults.mockResolvedValue([seqHistory]);
+      await mountWith(seq);
+      expect(await screen.findByRole('button', { name: 'Open folder' })).toBeTruthy();
+      expect(saveAsButton()).toBeNull();
+    });
+
+    it('shows Saving… while busy, then the status line with Show, and clears on cancel/change/20s', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const snapshot = pairHost(readySnapshot([image('photo', true), image('other')]));
+        snapshot.jobs = [completedJob('a1'), completedJob('b1')];
+        api.listMediaResults.mockImplementation(async (id: string) =>
+          id === 'photo' ? historyOf('photo', [row('a1'), row('b1')]) : historyOf('other', []),
+        );
+        api.listAllMediaResults.mockResolvedValue([historyOf('photo', [row('a1'), row('b1')])]);
+        const user = await mountWith(snapshot);
+
+        // Cancel leaves nothing changed.
+        api.saveResultAs.mockResolvedValueOnce(null);
+        await user.click(await screen.findByRole('button', { name: 'Save as…' }));
+        expect(screen.queryByText(/Saved a copy as/)).toBeNull();
+
+        // Next save shows busy state first, then the saved-copy line.
+        let resolveSave!: (value: { name: string } | null) => void;
+        api.saveResultAs.mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveSave = resolve;
+            }),
+        );
+        await user.click(await screen.findByRole('button', { name: 'Save as…' }));
+        const busy = await screen.findByRole('button', { name: 'Saving…' });
+        expect((busy as HTMLButtonElement).disabled).toBe(true);
+        expect(busy.getAttribute('aria-busy')).toBe('true');
+
+        resolveSave({ name: 'Cliffs at dusk.png' });
+        const status = await screen.findByText(/Saved a copy as Cliffs at dusk\.png/);
+        expect(status.getAttribute('role')).toBe('status');
+        expect(document.querySelector('.app-shell')?.classList.contains('status-extra')).toBe(true);
+
+        const show = within(status).getByRole('button', { name: 'Show' });
+        expect(show.getAttribute('title')).toMatch(/^Show it in /);
+        await user.click(show);
+        expect(api.revealSavedCopy).toHaveBeenCalledTimes(1);
+
+        // 20 seconds later the note disappears.
+        await vi.advanceTimersByTimeAsync(20_000);
+        await waitFor(() => expect(screen.queryByText(/Saved a copy as/)).toBeNull());
+
+        // Switching to another result clears the note early.
+        api.saveResultAs.mockResolvedValueOnce({ name: 'Second copy.png' });
+        await user.click(screen.getByRole('button', { name: 'Save as…' }));
+        expect(await screen.findByText(/Saved a copy as Second copy\.png/)).toBeTruthy();
+
+        await user.click(screen.getByRole('tab', { name: /Outputs/ }));
+        await user.click(await screen.findByRole('button', { name: /^Show b1/ }));
+        await waitFor(() => expect(screen.queryByText(/Saved a copy as/)).toBeNull());
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('clears the saved-copy note when a job starts and handles failures and menu actions', async () => {
+      const snapshot = pairHost(readySnapshot([image('photo', true)]));
+      snapshot.settings.task = 'upscale';
+      snapshot.jobs = [completedJob('a1')];
+      api.listMediaResults.mockResolvedValue(historyOf('photo', [row('a1')]));
+      const user = await mountWith(snapshot);
+
+      // Menu event starts Save as…
+      expect(nativeMenu).toBeDefined();
+      nativeMenu?.('file.save-result-as');
+      await waitFor(() => expect(api.saveResultAs).toHaveBeenCalledWith('/out/a1.png'));
+      expect(await screen.findByText(/Saved a copy as Cliffs at dusk\.png/)).toBeTruthy();
+
+      // Starting a job clears the note.
+      await user.click(screen.getByRole('button', { name: 'Upscale selected' }));
+      await waitFor(() => expect(screen.queryByText(/Saved a copy as/)).toBeNull());
+
+      // Host failure opens the Could not save the copy dialog.
+      api.saveResultAs.mockRejectedValueOnce(
+        'That is the result itself. Choose another name or folder.',
+      );
+      await user.click(screen.getByRole('button', { name: 'Save as…' }));
+      const dialog = await screen.findByRole('dialog');
+      expect(within(dialog).getByText('Could not save the copy')).toBeTruthy();
+      expect(
+        within(dialog).getByText(/That is the result itself\. Choose another name or folder\./),
+      ).toBeTruthy();
+    });
+
+    it('ignores file.save-result-as when no eligible result is on screen', async () => {
+      const snapshot = pairHost(readySnapshot([image('photo', true)]));
+      await mountWith(snapshot);
+      nativeMenu?.('file.save-result-as');
+      await tick();
+      expect(api.saveResultAs).not.toHaveBeenCalled();
     });
   });
 

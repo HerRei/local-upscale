@@ -1952,6 +1952,17 @@
       ? 'An image sequence is shown by its first frame.'
       : '';
   $: resultActions = resultActionLabels(selectedOutputPath, fileManagerName(systemPlatform()));
+  $: resultActionsVisible = Boolean(
+    selectedOutputPath &&
+    !selectedCancelled &&
+    !latestJobFailed &&
+    !(
+      snapshot.runtime.active_job_id &&
+      selectedMedia?.id === activeJobMediaId &&
+      !pairChoices[selectedMedia.id]?.pinned
+    ),
+  );
+  $: canSaveResultAs = Boolean(resultActionsVisible && !isSequenceName(selectedOutputPath));
   $: selectedOutputPath = (() => {
     if (selectedMedia?.kind === 'video') {
       return selectedMedia.id === activeJobMediaId && !videoChoice.pinned
@@ -2394,6 +2405,31 @@
     Boolean(failedMediaId && (!selectedMedia || selectedMedia.id !== failedMediaId)) ||
     Boolean(selectedLatestJob && selectedLatestJob.status !== 'failed');
   let resumedQueueNote = '';
+  let savingResultCopy = false;
+  let savedCopyNote = '';
+  let savedCopyContext = '';
+  let savedCopyTimer: ReturnType<typeof setTimeout> | undefined;
+  let prevActiveJobId = '';
+
+  function clearSavedCopyNote(): void {
+    if (savedCopyTimer) {
+      clearTimeout(savedCopyTimer);
+      savedCopyTimer = undefined;
+    }
+    savedCopyNote = '';
+    savedCopyContext = '';
+  }
+
+  $: if (savedCopyNote && `${selectedMedia?.id ?? ''}|${selectedOutputPath}` !== savedCopyContext) {
+    clearSavedCopyNote();
+  }
+  $: {
+    const activeId = snapshot.runtime.active_job_id;
+    if (activeId && !prevActiveJobId && savedCopyNote) {
+      clearSavedCopyNote();
+    }
+    prevActiveJobId = activeId;
+  }
   $: if (
     resumedQueueNote &&
     (cancelling ||
@@ -2883,6 +2919,7 @@
       if (runtimePulseTimer) clearTimeout(runtimePulseTimer);
       if (skippedStepTimer) clearTimeout(skippedStepTimer);
       if (autoStartTimer) clearTimeout(autoStartTimer);
+      if (savedCopyTimer) clearTimeout(savedCopyTimer);
       for (const timer of Object.values(patchTimers)) if (timer) clearTimeout(timer);
       if (etaTimer) clearInterval(etaTimer);
       // A pending run-time request must not reach the host once the window is gone.
@@ -4026,6 +4063,7 @@
   async function runTrials(modelIds: string[]): Promise<void> {
     if (!trialBase || !trialMedia) return;
     const media = trialMedia;
+    clearSavedCopyNote();
     startingJob = true;
     try {
       await api.startModelTrials(media.id, modelIds, trialBase);
@@ -7112,6 +7150,7 @@
     if (!ids.length) return;
     downloadedNote = '';
     resumedQueueNote = '';
+    clearSavedCopyNote();
     if (settings.task === 'edit') {
       await startEdit(ids, false, launchIds, editPromptOverride);
       return;
@@ -7187,6 +7226,7 @@
     if (!editModel || !editingDevice || !ids.length) return;
     rememberedFailureIds = [];
     resumedQueueNote = '';
+    clearSavedCopyNote();
     startingJob = true;
     const before = new Set(snapshot.jobs.map((job) => job.id));
     try {
@@ -8065,6 +8105,9 @@
         case 'file.open-output':
           await api.openOutputDirectory();
           break;
+        case 'file.save-result-as':
+          if (canSaveResultAs && !savingResultCopy) await saveResultAs();
+          break;
         case 'file.clear':
           askClearMedia();
           break;
@@ -8289,6 +8332,27 @@
       await run();
     } catch (error) {
       showModal(title, String(error));
+    }
+  }
+
+  /** Saves a copy of the shown result under a chosen name and folder via the native save panel. */
+  async function saveResultAs(): Promise<void> {
+    if (!canSaveResultAs || savingResultCopy) return;
+    const path = selectedOutputPath;
+    const context = `${selectedMedia?.id ?? ''}|${path}`;
+    savingResultCopy = true;
+    try {
+      const saved = await api.saveResultAs(path);
+      if (saved && `${selectedMedia?.id ?? ''}|${selectedOutputPath}` === context) {
+        clearSavedCopyNote();
+        savedCopyNote = saved.name;
+        savedCopyContext = context;
+        savedCopyTimer = setTimeout(clearSavedCopyNote, 20_000);
+      }
+    } catch (error) {
+      showModal('Could not save the copy', String(error));
+    } finally {
+      savingResultCopy = false;
     }
   }
 
@@ -8651,7 +8715,7 @@
   class:booting
   class:mac={isMac}
   class:queue-timing-visible={Boolean(queueEta)}
-  class:status-extra={Boolean(hardwareNote || hardwareHint || allBlockedNote)}
+  class:status-extra={Boolean(hardwareNote || hardwareHint || allBlockedNote || savedCopyNote)}
   style={`--ui-scale:${settings.interface_scale / 100}`}
 >
   {#if settings.appearance === 'christmas' && (settings.festive_snow ?? true)}
@@ -9112,6 +9176,18 @@
         {#if allBlockedNote}<span class="status-note" role="status" title={allBlockedNote}
             >{allBlockedNote}</span
           >{/if}
+        {#if savedCopyNote}<span
+            class="status-note"
+            role="status"
+            title={`Saved a copy as ${savedCopyNote}`}
+            >Saved a copy as {savedCopyNote}{' '}<button
+              class="link-button"
+              type="button"
+              title={`Show it in ${fileManagerName(systemPlatform())}`}
+              on:click={() => attempt('Could not show the saved copy', () => api.revealSavedCopy())}
+              >Show</button
+            ></span
+          >{/if}
         {#if settings.low_priority}<span class="status-note">Low priority</span>{/if}
         {#if hardwareNote}<span class="status-note" title={hardwareNote}>{hardwareNote}</span>{/if}
         {#if hardwareHint}<span class="status-note" title={hardwareHint.text}
@@ -9174,7 +9250,7 @@
           title="Start the inference engine again"
           on:click={() => void retryEngine()}>Try again</button
         >{/if}
-      {#if selectedOutputPath && !selectedCancelled && !latestJobFailed && !(snapshot.runtime.active_job_id && selectedMedia?.id === activeJobMediaId && !pairChoices[selectedMedia.id]?.pinned)}<button
+      {#if resultActionsVisible}<button
           class="button"
           title={`Show ${selectedOutputName} in its folder`}
           on:click={() =>
@@ -9186,8 +9262,14 @@
           on:click={() =>
             attempt('Could not open the result', () => api.openResult(selectedOutputPath))}
           >{resultActions.open}</button
-        ><button
-          class="button"
+        >{#if canSaveResultAs}<button
+            class="button"
+            disabled={savingResultCopy}
+            aria-busy={savingResultCopy ? 'true' : undefined}
+            title={`Save a copy of ${selectedOutputName} under another name or in another folder`}
+            on:click={() => void saveResultAs()}>{savingResultCopy ? 'Saving…' : 'Save as…'}</button
+          >{/if}<button
+          class="button result-last"
           title="Add this result to Inputs so it can be processed again"
           on:click={() => void useResultAsInput()}>Use as input</button
         >{/if}

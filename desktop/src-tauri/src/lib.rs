@@ -560,6 +560,8 @@ fn build_application(
             commands::open_custom_model_tutorial,
             commands::open_privacy_page,
             commands::reveal_result,
+            commands::save_result_as,
+            commands::reveal_saved_copy,
             commands::use_result_as_input,
             commands::open_output_directory,
             commands::detect_external_ffmpeg,
