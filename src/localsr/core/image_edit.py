@@ -353,6 +353,7 @@ def custom_edit_model(data: dict) -> dict:
         "files": files,
         "default_steps": spec["default_steps"],
         "cfg_scale": spec["cfg_scale"],
+        "max_references": 0,
         "terms_acceptance_required": False,
     }
     if spec.get("cpu_only"):
@@ -360,6 +361,12 @@ def custom_edit_model(data: dict) -> dict:
     model["min_unified_memory_gb"] = minimum_unified_memory_gb(model)
     model["min_vram_gb"] = minimum_vram_gb(model)
     return model
+
+
+def model_max_references(model: dict) -> int:
+    if model.get("model_id") == CUSTOM_EDIT_MODEL_ID:
+        return 0
+    return max(0, int(model.get("max_references", 0)))
 
 
 def validate_request(data: dict) -> dict:
@@ -412,6 +419,18 @@ def validate_request(data: dict) -> dict:
         raise ValueError("edit_allow_any_size must be true or false.")
     if not isinstance(data.get("edit_allow_over_minimum", False), bool):
         raise ValueError("edit_allow_over_minimum must be true or false.")
+    reference_paths = data.get("reference_paths")
+    if reference_paths is not None:
+        if not isinstance(reference_paths, list) or any(
+            not isinstance(p, str) or not p.strip() or "\0" in p for p in reference_paths
+        ):
+            raise ValueError("reference_paths must be a list of file paths.")
+        limit = model_max_references(model)
+        if len(reference_paths) > limit:
+            if limit <= 0:
+                raise ValueError(f"{model['name']} takes no reference images.")
+            noun = "reference" if limit == 1 else "references"
+            raise ValueError(f"{model['name']} takes at most {limit} {noun}.")
     return model
 
 
@@ -708,6 +727,7 @@ def build_edit_command(
     backend="",
     gpu_override=None,
     cfg_scale=None,
+    extra_references=(),
 ):
     """The sd-cli command line. A "lora" entry in `files` applies that speed LoRA, with
     `cfg_scale` (its guidance) in place of the model's own."""
@@ -740,6 +760,7 @@ def build_edit_command(
         str(files["vae"]),
         "-r",
         str(reference),
+        *[arg for extra in extra_references for arg in ("-r", str(extra))],
         "-o",
         str(output),
         "-p",
@@ -901,6 +922,55 @@ def run_guarded(
         process.stdout.close()
 
 
+def _open_oriented_srgb(
+    path: str,
+    *,
+    expected_source_file_identity: Any = None,
+    too_large_message: str = "The source image is too large for a safe edit.",
+) -> Image.Image:
+    source_ctx = open_photo(path, expected_source_file_identity=expected_source_file_identity)
+    with source_ctx as source:
+        if source.width * source.height > 100_000_000:
+            raise ValueError(too_large_message)
+        bits = getattr(source, "tag_v2", {}).get(258, 16)
+        bits = bits[0] if isinstance(bits, tuple) else bits
+        bits = bits if isinstance(bits, int) and 8 < bits <= 16 else 16
+        orientation = int(source.getexif().get(274, 1) or 1)
+        if (
+            source.format == "TIFF"
+            and source.mode.startswith("I;16")
+            and orientation in (5, 6, 7, 8)
+            and not is_system_decoded(path)
+        ):
+            verified = (
+                open_verified_source_bytes(path, expected_source_file_identity)
+                if expected_source_file_identity is not None
+                else path
+            )
+            pixels = apply_exif_orientation(read_tiff_16(verified, sample_bits=bits), orientation)
+            image = Image.fromarray(pixels)
+            image.info.update(source.info)
+            bits = 16
+        else:
+            image = ImageOps.exif_transpose(source)
+            if image is source:
+                source.load()
+                image = source.copy()
+        profile = image.info.get("icc_profile")
+        if profile:
+            try:
+                image = _to_srgb(
+                    image,
+                    ImageCms.ImageCmsProfile(io.BytesIO(profile)),
+                    ImageCms.createProfile("sRGB"),
+                )
+            except (ImageCms.PyCMSError, OSError, ValueError) as error:
+                warnings.warn(f"Invalid ICC profile: {error}", RuntimeWarning, stacklevel=2)
+        if image.mode in WIDE_GREY_MODES:
+            image = _narrow_wide_grey(image, bits, in_strips=True)
+        return image
+
+
 def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit_memory):
     started = time.monotonic()
     model = validate_request(data)
@@ -1022,74 +1092,54 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
     with tempfile.TemporaryDirectory(prefix="localsr-edit-") as work_dir:
         work = Path(work_dir)
         reference, result = work / "reference.png", work / "result.png"
+        extra_references: list[Path] = []
         mask_alpha: np.ndarray | None = None
         masked_box: tuple[int, int, int, int] | None = None
         kept_original: Image.Image | None = None
-        source_ctx = open_photo(
-            data["image_path"], expected_source_file_identity=expected_source_identity
+        image = _open_oriented_srgb(
+            data["image_path"],
+            expected_source_file_identity=expected_source_identity,
         )
         try:
-            with source_ctx as source:
-                if source.width * source.height > 100_000_000:
-                    raise ValueError("The source image is too large for a safe edit.")
-                bits = getattr(source, "tag_v2", {}).get(258, 16)
-                bits = bits[0] if isinstance(bits, tuple) else bits
-                bits = bits if isinstance(bits, int) and 8 < bits <= 16 else 16
-                orientation = int(source.getexif().get(274, 1) or 1)
-                if (
-                    source.format == "TIFF"
-                    and source.mode.startswith("I;16")
-                    and orientation in (5, 6, 7, 8)
-                    and not is_system_decoded(data["image_path"])
-                ):
-                    verified = (
-                        open_verified_source_bytes(data["image_path"], expected_source_identity)
-                        if expected_source_identity is not None
-                        else data["image_path"]
-                    )
-                    pixels = apply_exif_orientation(
-                        read_tiff_16(verified, sample_bits=bits), orientation
-                    )
-                    image = Image.fromarray(pixels)
-                    image.info.update(source.info)
-                    bits = 16
-                else:
-                    image = ImageOps.exif_transpose(source)
-                profile = image.info.get("icc_profile")
-                if profile:
-                    try:
-                        image = _to_srgb(
-                            image,
-                            ImageCms.ImageCmsProfile(io.BytesIO(profile)),
-                            ImageCms.createProfile("sRGB"),
-                        )
-                    except (ImageCms.PyCMSError, OSError, ValueError) as error:
-                        warnings.warn(f"Invalid ICC profile: {error}", RuntimeWarning, stacklevel=2)
-                if image.mode in WIDE_GREY_MODES:
-                    image = _narrow_wide_grey(image, bits, in_strips=True)
-                mask_path = data.get("mask_path")
-                if mask_path:
-                    loaded_mask = load_mask(mask_path, image.width, image.height)
-                    masked_box = mask_window(loaded_mask, plan.max_dimension)
-                    if masked_box is not None:
-                        mask_alpha = loaded_mask
+            mask_path = data.get("mask_path")
+            if mask_path:
+                loaded_mask = load_mask(mask_path, image.width, image.height)
+                masked_box = mask_window(loaded_mask, plan.max_dimension)
                 if masked_box is not None:
-                    require_room([(stage_parent, encoded_bound("png", image.width, image.height))])
-                    win_w = masked_box[2] - masked_box[0]
-                    win_h = masked_box[3] - masked_box[1]
-                    dimensions = edit_dimensions(win_w, win_h, plan.max_dimension)
-                    window_crop = image.crop(masked_box)
-                    small = window_crop.resize(dimensions, Image.Resampling.LANCZOS).convert("RGB")
-                    window_crop.close()
-                    small.save(reference)
-                    small.close()
-                    kept_original = image
-                else:
-                    dimensions = edit_dimensions(image.width, image.height, plan.max_dimension)
-                    small = image.resize(dimensions, Image.Resampling.LANCZOS).convert("RGB")
-                    small.save(reference)
-                    small.close()
-                    image.close()
+                    mask_alpha = loaded_mask
+            if masked_box is not None:
+                require_room([(stage_parent, encoded_bound("png", image.width, image.height))])
+                win_w = masked_box[2] - masked_box[0]
+                win_h = masked_box[3] - masked_box[1]
+                dimensions = edit_dimensions(win_w, win_h, plan.max_dimension)
+                window_crop = image.crop(masked_box)
+                small = window_crop.resize(dimensions, Image.Resampling.LANCZOS).convert("RGB")
+                window_crop.close()
+                small.save(reference)
+                small.close()
+                kept_original = image
+            else:
+                dimensions = edit_dimensions(image.width, image.height, plan.max_dimension)
+                small = image.resize(dimensions, Image.Resampling.LANCZOS).convert("RGB")
+                small.save(reference)
+                small.close()
+                image.close()
+            for index, ref_path in enumerate(data.get("reference_paths") or []):
+                ref_img = _open_oriented_srgb(
+                    ref_path,
+                    too_large_message="A reference image is too large for a safe edit.",
+                )
+                try:
+                    ref_dims = edit_dimensions(ref_img.width, ref_img.height, plan.max_dimension)
+                    small_ref = ref_img.resize(ref_dims, Image.Resampling.LANCZOS).convert("RGB")
+                    try:
+                        ref_file = work / f"ref_{index + 2}.png"
+                        small_ref.save(ref_file)
+                        extra_references.append(ref_file)
+                    finally:
+                        small_ref.close()
+                finally:
+                    ref_img.close()
             metadata = runtime.parent / "runtime.json"
             backend = (
                 json.loads(metadata.read_text(encoding="utf-8")).get("backend", "")
@@ -1114,6 +1164,7 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                     None if runs_on_cpu(model) else resolve_edit_gpu(runtime, device, backend)
                 ),
                 cfg_scale=addon["cfg_scale"] if addon else None,
+                extra_references=extra_references,
             )
             run_guarded(
                 command,

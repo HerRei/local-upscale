@@ -258,6 +258,9 @@ const api = vi.hoisted(() => ({
   removeModel: vi.fn(async () => undefined),
   importCatalogModel: vi.fn(async () => undefined),
   startEdit: vi.fn(async () => undefined),
+  chooseEditReferences: vi.fn(async () => undefined),
+  addEditReferences: vi.fn(async () => ({ added: 0, skipped: 0 })),
+  removeEditReferences: vi.fn(async () => undefined),
   openEditLink: vi.fn(async () => undefined),
   chooseEditRuntime: vi.fn(async (): Promise<string | null> => null),
   chooseEditModelFile: vi.fn(
@@ -357,7 +360,10 @@ const api = vi.hoisted(() => ({
   ),
   revealDataFolder: vi.fn(async () => undefined),
   listenForFileDrops: vi.fn(
-    async (_handlers: { hover: (active: boolean) => void; drop: (paths: string[]) => void }) =>
+    async (_handlers: {
+      hover: (active: boolean, position?: { x: number; y: number }, paths?: string[]) => void;
+      drop: (paths: string[], position?: { x: number; y: number }) => void;
+    }) =>
       () =>
         undefined,
   ),
@@ -1686,6 +1692,9 @@ beforeEach(() => {
   api.estimateModelTrials.mockReset().mockResolvedValue([]);
   api.estimateStart.mockReset().mockResolvedValue(null);
   api.estimateEdit.mockReset().mockResolvedValue(null);
+  api.chooseEditReferences.mockReset().mockResolvedValue(undefined);
+  api.addEditReferences.mockReset().mockResolvedValue({ added: 0, skipped: 0 });
+  api.removeEditReferences.mockReset().mockResolvedValue(undefined);
   api.cancelJobsForMedia.mockReset().mockResolvedValue(undefined);
   api.retryEngine.mockReset().mockResolvedValue(undefined);
   api.retryJobOnCpu.mockReset().mockResolvedValue(undefined);
@@ -1758,7 +1767,9 @@ describe('Prompt examples', () => {
         .map((tab) => tab.textContent),
     ).toEqual(['All', 'Restore', 'Light', 'Scene', 'Subject']);
     const buttons = within(list).getAllByRole('button');
-    expect(buttons).toHaveLength(PROMPT_EXAMPLES.length);
+    expect(buttons).toHaveLength(
+      PROMPT_EXAMPLES.filter((example) => example.category !== 'reference').length,
+    );
     expect(buttons.some((button) => /^Colourise B&W/.test(button.textContent ?? ''))).toBe(true);
     expect(
       within(list).getByText('Repaints the photo. To only add colour, use Fix \u203a Colour.'),
@@ -23674,5 +23685,135 @@ describe('Edit mask', () => {
         'The mask is larger than the edit size, so the edited part comes out softer than the rest.',
       ),
     );
+  });
+});
+
+describe('Edit references', () => {
+  const refSnapshot = (
+    refs: AppSnapshot['edit']['references'] = [],
+    modelId = 'qwen_edit_2511_q2_k',
+  ): AppSnapshot => {
+    const snapshot = editSnapshot(36);
+    snapshot.settings.task = 'edit';
+    snapshot.settings.edit_model_id = modelId;
+    snapshot.engine!.features.push('edit_references');
+    snapshot.edit.references = refs;
+    return snapshot;
+  };
+
+  const readyRef = (id: string, name: string) => ({
+    id,
+    name,
+    width: 1200,
+    height: 800,
+    preview_data_url: `data:image/png;base64,${id}`,
+    status: 'ready' as const,
+    error: '',
+  });
+
+  it('sends reference_ids in order on startEdit and estimateEdit', async () => {
+    const snapshot = refSnapshot([
+      readyRef('r-first', 'Sky.jpg'),
+      readyRef('r-second', 'Coat.png'),
+    ]);
+    const user = await mountWith(snapshot);
+    await user.type(screen.getByLabelText('What to change'), 'Wear the coat from image 3');
+    await waitFor(() =>
+      expect(api.estimateEdit).toHaveBeenCalledWith(
+        expect.objectContaining({ reference_ids: ['r-first', 'r-second'] }),
+      ),
+    );
+    await user.click(screen.getByRole('button', { name: 'Edit selected' }));
+    expect(api.startEdit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        reference_ids: ['r-first', 'r-second'],
+      }),
+    );
+  });
+
+  it('blocks Start for pending, failed, and over-limit references and removes extras via the note', async () => {
+    const pendingSnap = refSnapshot([
+      {
+        id: 'r1',
+        name: 'A.jpg',
+        width: 0,
+        height: 0,
+        preview_data_url: '',
+        status: 'pending',
+        error: '',
+      },
+    ]);
+    const user = await mountWith(pendingSnap);
+    await user.type(screen.getByLabelText('What to change'), 'Edit');
+    const startBtn = screen.getByRole('button', { name: 'Edit selected' }) as HTMLButtonElement;
+    expect(startBtn.disabled).toBe(true);
+    expect(startBtn.title).toBe('A reference is still loading.');
+
+    const failedSnap = refSnapshot([
+      readyRef('r1', 'A.jpg'),
+      {
+        id: 'r2',
+        name: 'Bad.jpg',
+        width: 0,
+        height: 0,
+        preview_data_url: '',
+        status: 'failed',
+        error: 'Bad',
+      },
+    ]);
+    api.refreshSnapshot.mockResolvedValueOnce(structuredClone(failedSnap));
+    (api.listenForStateChange.mock.calls[0][0] as () => void)();
+    await waitFor(() =>
+      expect(
+        (screen.getByRole('button', { name: 'Edit selected' }) as HTMLButtonElement).title,
+      ).toBe('Image 3 could not be read. Remove it first.'),
+    );
+
+    const overSnap = refSnapshot([
+      readyRef('r1', 'A.jpg'),
+      readyRef('r2', 'B.jpg'),
+      readyRef('r3', 'C.jpg'),
+    ]);
+    api.refreshSnapshot.mockResolvedValueOnce(structuredClone(overSnap));
+    (api.listenForStateChange.mock.calls[0][0] as () => void)();
+    await waitFor(() =>
+      expect(
+        (screen.getByRole('button', { name: 'Edit selected' }) as HTMLButtonElement).title,
+      ).toBe('This model takes 2 references. Remove one first.'),
+    );
+    await user.click(screen.getByRole('button', { name: 'Remove image 4' }));
+    expect(api.removeEditReferences).toHaveBeenCalledWith(['r3']);
+  });
+
+  it('routes drops onto the composer to addEditReferences and drops elsewhere to addMedia', async () => {
+    const snapshot = refSnapshot();
+    await mountWith(snapshot);
+    const composer = document.querySelector('.composer')!;
+    const dropHandler = api.listenForFileDrops.mock.calls[0][0].drop;
+
+    const origElementFromPoint = document.elementFromPoint;
+    document.elementFromPoint = vi.fn((x: number) => (x > 500 ? composer : document.body));
+    try {
+      await dropHandler(['/refs/sky.jpg'], { x: 600, y: 200 });
+      await waitFor(() => expect(api.addEditReferences).toHaveBeenCalledWith(['/refs/sky.jpg']));
+      expect(api.addMedia).not.toHaveBeenCalled();
+
+      await dropHandler(['/photos/cliff.jpg'], { x: 100, y: 200 });
+      await waitFor(() => expect(api.addMedia).toHaveBeenCalledWith(['/photos/cliff.jpg'], false));
+    } finally {
+      document.elementFromPoint = origElementFromPoint;
+    }
+  });
+
+  it('shows the Reference category in Examples only when supported and puts it first when a reference is attached', async () => {
+    const snapshot = refSnapshot([readyRef('r1', 'Sky.jpg')]);
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('button', { name: 'Examples' }));
+    const list = screen.getByRole('group', { name: 'Prompt examples' });
+    expect(
+      within(list)
+        .getAllByRole('tab')
+        .map((tab) => tab.textContent),
+    ).toEqual(['All', 'Reference', 'Restore', 'Light', 'Scene', 'Subject']);
   });
 });

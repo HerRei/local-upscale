@@ -232,6 +232,20 @@ export interface Scenario {
   systemAccent?: { light: string; dark: string };
   /** Pre-set edit.runtime_path so Edit plans can start without picking the runtime interactively. */
   editRuntime?: string;
+  /** Reference images and dialog pick list for Edit references. */
+  editReferences?: {
+    picked?: string[];
+    references?: {
+      id: string;
+      name: string;
+      path?: string;
+      width?: number;
+      height?: number;
+      preview_data_url?: string;
+      status?: 'pending' | 'ready' | 'failed';
+      error?: string;
+    }[];
+  };
   /**
    * What `model_speeds` answers: the speeds the engine measured (`model_id`, `unit`, `seconds`,
    * `backend`, `updated`) and the typical time of finished video, interpolation and edit jobs.
@@ -612,6 +626,32 @@ function hostScript(scenario: Scenario): void {
     reject: (error: string) => void;
   };
   const activeDownloads: DownloadEntry[] = [];
+  const refPaths = new Map<string, string>();
+  let nextRefId = 1;
+  const makeRef = (
+    path: string,
+    overrides: {
+      id?: string;
+      name?: string;
+      width?: number;
+      height?: number;
+      preview_data_url?: string;
+      status?: 'pending' | 'ready' | 'failed';
+      error?: string;
+    } = {},
+  ) => {
+    const id = overrides.id ?? `ref-${nextRefId++}`;
+    refPaths.set(id, path);
+    return {
+      id,
+      name: overrides.name ?? path.split('/').pop() ?? 'Reference.jpg',
+      width: overrides.width ?? 1500,
+      height: overrides.height ?? 1000,
+      preview_data_url: overrides.preview_data_url ?? '',
+      status: overrides.status ?? 'ready',
+      error: overrides.error ?? '',
+    };
+  };
   const syncDownloads = () => {
     if (!snapshot) return;
     snapshot.runtime.downloads = activeDownloads.map((item) => ({
@@ -930,6 +970,12 @@ function hostScript(scenario: Scenario): void {
       s.default_model_directory = `${dataDirectory}${dataDirectory.includes('\\') ? '\\' : '/'}models`;
     }
     if (scenario.editRuntime) s.edit.runtime_path = scenario.editRuntime;
+    s.edit.references = (scenario.editReferences?.references ?? []).map((entry) =>
+      makeRef(entry.path ?? `/fixture/refs/${entry.name}`, {
+        preview_data_url: photo(1).preview_data_url,
+        ...entry,
+      }),
+    );
     s.runtime.worker = scenario.worker ?? 'unavailable';
     if (scenario.running) {
       const rows = scenario.rows ?? {};
@@ -1759,8 +1805,10 @@ function hostScript(scenario: Scenario): void {
         const same = (call: HostCall) => {
           const a = (call.args as { input: Json }).input;
           const b = args.input as Json;
-          return ['model_id', 'speed', 'steps', 'max_dimension', 'device'].every(
-            (key) => a[key] === b[key],
+          return (
+            ['model_id', 'speed', 'steps', 'max_dimension', 'device'].every(
+              (key) => a[key] === b[key],
+            ) && (a.reference_ids?.length ?? 0) === (b.reference_ids?.length ?? 0)
           );
         };
         const runs = calls.filter((call) => call.command === 'start_edit' && same(call));
@@ -2373,6 +2421,53 @@ function hostScript(scenario: Scenario): void {
         emit('state-changed', null);
         return null;
       }
+      case 'choose_edit_references': {
+        const picked = (answers.choose_edit_references ??
+          scenario.editReferences?.picked ??
+          []) as string[];
+        const maxRefs = Math.max(
+          0,
+          ...snapshot.edit.models.map((m: Json) => Number(m.max_references ?? 0)),
+        );
+        for (const path of picked) {
+          if (snapshot.edit.references.length >= maxRefs) break;
+          if ([...refPaths.values()].includes(path)) continue;
+          snapshot.edit.references.push(
+            makeRef(path, { preview_data_url: snapshot.media[0]?.preview_data_url ?? '' }),
+          );
+        }
+        emit('state-changed', null);
+        return null;
+      }
+      case 'add_edit_references': {
+        const maxRefs = Math.max(
+          0,
+          ...snapshot.edit.models.map((m: Json) => Number(m.max_references ?? 0)),
+        );
+        let added = 0;
+        let skipped = 0;
+        for (const path of args.paths as string[]) {
+          if (snapshot.edit.references.length >= maxRefs || [...refPaths.values()].includes(path)) {
+            skipped += 1;
+            continue;
+          }
+          snapshot.edit.references.push(
+            makeRef(path, { preview_data_url: snapshot.media[0]?.preview_data_url ?? '' }),
+          );
+          added += 1;
+        }
+        emit('state-changed', null);
+        return { added, skipped };
+      }
+      case 'remove_edit_references': {
+        const drop = new Set(args.ids as string[]);
+        for (const id of drop) refPaths.delete(id);
+        snapshot.edit.references = snapshot.edit.references.filter(
+          (entry: Json) => !drop.has(entry.id),
+        );
+        emit('state-changed', null);
+        return null;
+      }
       case 'add_media': {
         const known = new Set(snapshot.media.map((media: Json) => media.path));
         let next = snapshot.media.length;
@@ -2704,7 +2799,7 @@ function hostScript(scenario: Scenario): void {
     invoke: async (command: string, args: Json = {}) => {
       calls.push({ command, args: structuredClone(args) });
       if (command in failures) throw failures[command];
-      if (command in answers) return answers[command];
+      if (command in answers && command !== 'choose_edit_references') return answers[command];
       return handle(command, args);
     },
   };
@@ -2921,3 +3016,10 @@ export async function emit(page: Page, event: string, payload: unknown): Promise
 /** Files dropped on the window, as the operating system delivers them. */
 export const dropFiles = (page: Page, paths: string[]): Promise<void> =>
   emit(page, 'tauri://drag-drop', { paths, position: { x: 5, y: 5 } });
+
+/** Files dropped on the window at a specific CSS position. */
+export const dropFilesAt = (
+  page: Page,
+  paths: string[],
+  position: { x: number; y: number },
+): Promise<void> => emit(page, 'tauri://drag-drop', { paths, position });

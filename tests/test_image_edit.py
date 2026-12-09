@@ -2785,3 +2785,270 @@ def test_validate_edit_job_checks_mask_path(tmp_path):
     for bad in ("", "   ", "/bad\0path.png"):
         with pytest.raises(InvalidRequest):
             validate_edit_job({**base, "mask_path": bad})
+
+
+def test_edit_catalog_max_references():
+    raw = image_edit._catalog_entries()
+    for entry in raw:
+        family = entry["family"]
+        if family == "qwen-image-edit-2511":
+            assert entry["max_references"] == 2
+        elif family == "flux2-klein-4b":
+            assert entry["max_references"] == 3
+        else:
+            assert entry.get("max_references", 0) == 0
+    assert (
+        image_edit.model_max_references(
+            {"model_id": image_edit.CUSTOM_EDIT_MODEL_ID, "max_references": 2}
+        )
+        == 0
+    )
+
+
+def test_engine_features_advertise_edit_references():
+    from localsr.worker.server import _engine_features
+
+    assert "edit_references" in _engine_features([])
+
+
+def test_validate_edit_job_checks_reference_paths(tmp_path):
+    from localsr.worker.request_validation import InvalidRequest, validate_edit_job
+
+    base = _sample_edit_request()
+    ref1 = tmp_path / "ref1.png"
+    ref1.write_bytes(b"png")
+    validate_edit_job({**base, "reference_paths": [str(ref1)]})
+    validate_edit_job({**base, "reference_paths": None})
+
+    for bad in ("not-a-list", [""], ["/bad\0ref.png"]):
+        with pytest.raises(InvalidRequest):
+            validate_edit_job({**base, "reference_paths": bad})
+
+
+def test_stub_runtime_receives_photo_then_references_in_order(monkeypatch, tmp_path):
+    from PIL import Image
+
+    src_path = tmp_path / "photo.png"
+    ref1_path = tmp_path / "ref1.jpg"
+    ref2_path = tmp_path / "ref2.png"
+    out_path = tmp_path / "out.png"
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+
+    Image.new("RGB", (800, 600), (10, 20, 30)).save(src_path)
+    # Give ref1 EXIF orientation 6 (90 CW -> 1200x600 becomes 600x1200) and distinct color.
+    ref1_img = Image.new("RGB", (1200, 600), (40, 200, 60))
+    exif = ref1_img.getexif()
+    exif[274] = 6
+    ref1_img.save(ref1_path, exif=exif)
+    Image.new("RGB", (1024, 512), (200, 80, 40)).save(ref2_path)
+
+    selected = model("Q2_K", "qwen-image-edit-2511")
+    request = {
+        "job_id": "refs-in-order",
+        "model_id": selected["model_id"],
+        "prompt": "Put the jacket from image 2 and colors from image 3 on the photo.",
+        "device": "mps",
+        "max_dimension": 512,
+        "runtime_path": str(tmp_path / "sd-cli"),
+        "bundle_dir": str(tmp_path),
+        "image_path": str(src_path),
+        "reference_paths": [str(ref1_path), str(ref2_path)],
+        "output_path": str(out_path),
+        "scratch_directory": str(scratch),
+    }
+
+    monkeypatch.setattr(image_edit, "check_runtime", lambda _: tmp_path / "sd-cli")
+    monkeypatch.setattr(
+        image_edit,
+        "verify_bundle",
+        lambda *_: {entry["role"]: Path(entry["filename"]) for entry in selected["files"]},
+    )
+    captured_cmds: list[list[str]] = []
+    captured_ref_details: list[tuple[str, tuple[int, int], tuple[int, int, int]]] = []
+
+    class FixtureProcess:
+        def __init__(self, command, **_kwargs):
+            native = json.loads(Path(command[-1]).read_text())["command"]
+            captured_cmds.append(native)
+            for idx, token in enumerate(native):
+                if token == "-r":
+                    path = Path(native[idx + 1])
+                    with Image.open(path) as img:
+                        captured_ref_details.append((path.name, img.size, img.getpixel((0, 0))))
+            w = int(native[native.index("-W") + 1])
+            h = int(native[native.index("-H") + 1])
+            Image.new("RGB", (w, h), (100, 110, 120)).save(native[native.index("-o") + 1])
+            self.stdin = io.BytesIO()
+            self.stdout = io.BytesIO(b"")
+            self.returncode = 0
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr(image_edit.subprocess, "Popen", FixtureProcess)
+    memory = EditMemory(64 * GIB, 56 * GIB, unified=True)
+    image_edit.run_edit_job(request, threading.Event(), lambda _: None, sampler=lambda _: memory)
+
+    native = captured_cmds[0]
+    assert "--increase-ref-index" not in native
+    r_paths = [native[i + 1] for i, tok in enumerate(native) if tok == "-r"]
+    assert len(r_paths) == 3
+    assert [name for name, _, _ in captured_ref_details] == [
+        "reference.png",
+        "ref_2.png",
+        "ref_3.png",
+    ]
+    # Photo 800x600 -> 512x384; rotated ref1 600x1200 -> 256x512; ref2 1024x512 -> 512x256.
+    assert captured_ref_details[0][1] == image_edit.edit_dimensions(800, 600, 512)
+    assert captured_ref_details[1][1] == image_edit.edit_dimensions(600, 1200, 512)
+    assert captured_ref_details[2][1] == image_edit.edit_dimensions(1024, 512, 512)
+    assert captured_ref_details[0][2] == (10, 20, 30)
+    assert captured_ref_details[2][2] == (200, 80, 40)
+
+
+def test_masked_edit_passes_window_as_image_1_and_whole_references(monkeypatch, tmp_path):
+    from PIL import Image
+
+    src_path = tmp_path / "photo.png"
+    mask_path = tmp_path / "mask.png"
+    ref_path = tmp_path / "ref.png"
+    out_path = tmp_path / "out.png"
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+
+    # Photo: left half red, right half blue; mask only covers left corner so window is red.
+    source = np.zeros((1000, 1600, 3), dtype=np.uint8)
+    source[:, :800] = (200, 10, 10)
+    source[:, 800:] = (10, 10, 200)
+    Image.fromarray(source, mode="RGB").save(src_path)
+
+    mask = np.zeros((1000, 1600), dtype=np.uint8)
+    mask[100:220, 100:260] = 255
+    Image.fromarray(mask, mode="L").save(mask_path)
+
+    # Whole reference: left half green, right half yellow.
+    ref_arr = np.zeros((1000, 1000, 3), dtype=np.uint8)
+    ref_arr[:, :500] = (10, 220, 10)
+    ref_arr[:, 500:] = (220, 220, 10)
+    Image.fromarray(ref_arr, mode="RGB").save(ref_path)
+
+    selected = model("Q2_K", "qwen-image-edit-2511")
+    request = {
+        "job_id": "masked-with-ref",
+        "model_id": selected["model_id"],
+        "prompt": "Replace the painted area with the object from image 2.",
+        "device": "mps",
+        "max_dimension": 512,
+        "runtime_path": str(tmp_path / "sd-cli"),
+        "bundle_dir": str(tmp_path),
+        "image_path": str(src_path),
+        "mask_path": str(mask_path),
+        "reference_paths": [str(ref_path)],
+        "output_path": str(out_path),
+        "scratch_directory": str(scratch),
+    }
+    monkeypatch.setattr(image_edit, "check_runtime", lambda _: tmp_path / "sd-cli")
+    monkeypatch.setattr(
+        image_edit,
+        "verify_bundle",
+        lambda *_: {entry["role"]: Path(entry["filename"]) for entry in selected["files"]},
+    )
+    seen_refs: list[tuple[tuple[int, int], tuple[int, int, int], tuple[int, int, int]]] = []
+
+    class FixtureProcess:
+        def __init__(self, command, **_kwargs):
+            native = json.loads(Path(command[-1]).read_text())["command"]
+            for idx, token in enumerate(native):
+                if token == "-r":
+                    with Image.open(native[idx + 1]) as img:
+                        seen_refs.append(
+                            (
+                                img.size,
+                                img.getpixel((0, 0)),
+                                img.getpixel((img.width - 1, img.height - 1)),
+                            )
+                        )
+            w = int(native[native.index("-W") + 1])
+            h = int(native[native.index("-H") + 1])
+            Image.new("RGB", (w, h), (90, 90, 90)).save(native[native.index("-o") + 1])
+            self.stdin = io.BytesIO()
+            self.stdout = io.BytesIO(b"")
+            self.returncode = 0
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr(image_edit.subprocess, "Popen", FixtureProcess)
+    memory = EditMemory(64 * GIB, 56 * GIB, unified=True)
+    image_edit.run_edit_job(request, threading.Event(), lambda _: None, sampler=lambda _: memory)
+
+    assert len(seen_refs) == 2
+    # Image 1 is the cropped red window; image 2 is the whole reference (green on left, yellow on right).
+    assert seen_refs[0][1] == (200, 10, 10)
+    assert seen_refs[0][2] == (200, 10, 10)
+    assert seen_refs[1][0] == (512, 512)
+    assert seen_refs[1][1] == (10, 220, 10)
+    assert seen_refs[1][2] == (220, 220, 10)
+
+
+def test_more_references_than_model_takes_is_refused(tmp_path):
+    qwen = model("Q2_K", "qwen-image-edit-2511")
+    klein = model("Q4_0", "flux2-klein-4b")
+    mage = model("Q6_K", "mage-flow-edit-turbo")
+
+    base = {
+        "prompt": "Change sky",
+        "max_dimension": 512,
+        "steps": 4,
+        "seed": 42,
+        "accepted_terms": True,
+    }
+    image_edit.validate_request(
+        {**base, "model_id": qwen["model_id"], "reference_paths": ["/a.png", "/b.png"]}
+    )
+    with pytest.raises(ValueError, match="at most 2 references"):
+        image_edit.validate_request(
+            {
+                **base,
+                "model_id": qwen["model_id"],
+                "reference_paths": ["/a.png", "/b.png", "/c.png"],
+            }
+        )
+
+    image_edit.validate_request(
+        {
+            **base,
+            "model_id": klein["model_id"],
+            "reference_paths": ["/a.png", "/b.png", "/c.png"],
+        }
+    )
+    with pytest.raises(ValueError, match="at most 3 references"):
+        image_edit.validate_request(
+            {
+                **base,
+                "model_id": klein["model_id"],
+                "reference_paths": ["/a.png", "/b.png", "/c.png", "/d.png"],
+            }
+        )
+
+    with pytest.raises(ValueError, match="takes no reference images"):
+        image_edit.validate_request(
+            {**base, "model_id": mage["model_id"], "reference_paths": ["/a.png"]}
+        )
+
+    custom_files = {}
+    for role in ("diffusion", "text_encoder", "vae"):
+        p = tmp_path / f"{role}.gguf"
+        p.write_bytes(b"x" * 16)
+        custom_files[role] = str(p)
+    with pytest.raises(ValueError, match="takes no reference images"):
+        image_edit.validate_request(
+            {
+                **base,
+                "model_id": image_edit.CUSTOM_EDIT_MODEL_ID,
+                "family": "flux2-klein",
+                "custom_files": custom_files,
+                "reference_paths": ["/a.png"],
+            }
+        )

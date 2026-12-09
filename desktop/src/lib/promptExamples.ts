@@ -1,10 +1,11 @@
-export type PromptCategory = 'restore' | 'light' | 'scene' | 'subject';
+export type PromptCategory = 'reference' | 'restore' | 'light' | 'scene' | 'subject';
 
 export const PROMPT_CATEGORIES: { id: PromptCategory; label: string }[] = [
   { id: 'restore', label: 'Restore' },
   { id: 'light', label: 'Light' },
   { id: 'scene', label: 'Scene' },
   { id: 'subject', label: 'Subject' },
+  { id: 'reference', label: 'Reference' },
 ];
 
 export interface PromptExample {
@@ -103,6 +104,30 @@ export const PROMPT_EXAMPLES: PromptExample[] = [
     prompt:
       'Place [the product] on a clean matte surface with soft studio lighting and gentle shadow. Keep labels and text exact.',
   },
+  {
+    title: 'Sky from image 2',
+    category: 'reference',
+    prompt:
+      'Replace the sky with the sky from image 2. Keep everything below the horizon unchanged.',
+  },
+  {
+    title: 'Wear it',
+    category: 'reference',
+    prompt:
+      'Dress [the person] in [the jacket] from image 2. Keep the face, the pose and the background unchanged.',
+  },
+  {
+    title: 'Place an object',
+    category: 'reference',
+    prompt:
+      'Put [the lamp] from image 2 on [the table]. Match the light and the shadows of the photo.',
+  },
+  {
+    title: 'Borrow the look',
+    category: 'reference',
+    prompt:
+      'Give the photo the colours and the mood of image 2. Keep what is in the photo unchanged.',
+  },
 ];
 
 export const PROMPT_EXAMPLE_FAMILIES: string[] = [
@@ -114,10 +139,12 @@ export const PROMPT_EXAMPLE_FAMILIES: string[] = [
   'mage-flow-edit-turbo',
 ];
 
-export function examplesFor(family: string | undefined): PromptExample[] {
+export function examplesFor(family: string | undefined, includeReferences = true): PromptExample[] {
   if (!family) return [];
-  return PROMPT_EXAMPLES.filter((example) =>
-    (example.families ?? PROMPT_EXAMPLE_FAMILIES).includes(family),
+  return PROMPT_EXAMPLES.filter(
+    (example) =>
+      (includeReferences || example.category !== 'reference') &&
+      (example.families ?? PROMPT_EXAMPLE_FAMILIES).includes(family),
   );
 }
 

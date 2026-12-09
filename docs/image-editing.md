@@ -29,6 +29,18 @@ than 1.5×), a note warns that the edit inside the mask will be softer. Hovering
 the mask so the edit covers the whole photo again. In a batch, each photo keeps its own
 mask and photos without paint are edited whole.
 
+Use **+ Reference** (or drop photos onto the prompt box) to attach extra reference images
+that the edit can draw from—such as a sky, clothing, an object or a colour mood. The photo
+being edited is numbered **image 1** and attached references follow in order as **image 2**
+and up; name them that way in the prompt, or start from the **Reference** category in
+**Examples**. Each model sets how many references it takes: **Qwen Image Edit 2511**
+(including Small and Lightning) takes up to 2, **FLUX.2 klein 4B** takes up to 3, and
+**Mage-Flow-Edit-Turbo**, **FLUX.3 Image Klein** and custom models take none (0). Switching
+to a model with a lower limit keeps the extra tiles marked with a note and a button to remove
+the extras. References stay for the current session only, apply to every photo in a batch, and
+when combined with a painted mask the cropped mask window is passed as image 1 while references
+are passed whole.
+
 `Recipes ▾ › Save current as recipe…` saves an Edit as a recipe: the instruction, the
 exact edit model, Quality (when the model offers it), Steps, the edit size and the seed.
 The Expert settings, Save to and the hardware are not saved. Applying an Edit recipe

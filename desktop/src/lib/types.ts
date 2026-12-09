@@ -164,6 +164,7 @@ export interface EditSetup {
   step_models?: EditModel[];
   runtime_path: string;
   custom_model?: EditModel | null;
+  references?: EditReference[];
 }
 
 export type EditPlacement = 'auto' | 'gpu' | 'cpu';
@@ -190,6 +191,8 @@ export interface StartEditInput {
   edit_allow_over_minimum?: boolean;
   /** `full` when absent. */
   speed?: EditSpeed;
+  /** Reference image ids for this edit, in order. */
+  reference_ids?: string[];
 }
 
 export interface CatalogVideoModel {
@@ -1245,6 +1248,8 @@ export interface ResultSummary {
   max_dimension: number;
   /** Whether an Edit ran on a painted mask. */
   masked?: boolean;
+  /** How many reference images an Edit used; 0 or absent for edits without references. */
+  references?: number;
   stages: ResultStage[];
   notes: string;
   /** Run time including loading and saving; 0 when unknown. */

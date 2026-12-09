@@ -4170,6 +4170,7 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
                     edit_allow_any_size: None,
                     edit_allow_over_minimum: None,
                     speed: "full".into(),
+                    reference_ids: Vec::new(),
                 },
             ),
         ),
@@ -4196,6 +4197,7 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
                     edit_allow_any_size: None,
                     edit_allow_over_minimum: None,
                     speed: "full".into(),
+                    reference_ids: Vec::new(),
                 },
             ),
         ),
@@ -4880,6 +4882,7 @@ fn custom_edit_model_requires_grants_checks_sd_cli_and_persists_paths_in_place()
             edit_allow_any_size: None,
             edit_allow_over_minimum: None,
             speed: "full".into(),
+            reference_ids: Vec::new(),
         },
     )
     .unwrap();
@@ -4968,6 +4971,7 @@ fn edit_placement_overrides_are_gated_by_engine_feature() {
         edit_allow_any_size: None,
         edit_allow_over_minimum: None,
         speed: "full".into(),
+        reference_ids: Vec::new(),
     };
 
     // Old engine without edit_placement: auto succeeds and omits placement fields from the wire.
@@ -5122,6 +5126,7 @@ fn a_quick_edit_queues_only_with_the_engine_feature_and_the_installed_lightning_
         edit_allow_any_size: None,
         edit_allow_over_minimum: None,
         speed: speed.into(),
+        reference_ids: Vec::new(),
     };
     let queued = || lock(&state.database).unwrap().next_queued_job().unwrap();
 
@@ -5269,6 +5274,7 @@ fn your_own_edit_model_starts_in_best_and_never_in_quick() {
         edit_allow_any_size: None,
         edit_allow_over_minimum: None,
         speed: speed.into(),
+        reference_ids: Vec::new(),
     };
     let queued = || lock(&state.database).unwrap().next_queued_job().unwrap();
 
@@ -5516,6 +5522,7 @@ fn edit_expert_settings_validate_and_flow_from_settings_to_request() {
         edit_allow_any_size: None,
         edit_allow_over_minimum: None,
         speed: "full".into(),
+        reference_ids: Vec::new(),
     };
 
     // Old engine without edit_expert refuses non-default settings overrides.
@@ -7454,6 +7461,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         peak_unified_quick_bytes: None,
         default_steps: 40,
         cfg_scale: 2.5,
+        max_references: 2,
         author: String::new(),
         license_name: String::new(),
         license_url: String::new(),
@@ -7484,6 +7492,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         edit_allow_any_size: None,
         edit_allow_over_minimum: None,
         speed: "full".into(),
+        reference_ids: Vec::new(),
     };
     let custom_edit_model = crate::editing::EditModel {
         model_id: "__custom__".into(),
@@ -7509,6 +7518,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         edit_allow_any_size: None,
         edit_allow_over_minimum: None,
         speed: "full".into(),
+        reference_ids: Vec::new(),
     };
     let custom_files = std::collections::BTreeMap::from([
         ("diffusion".into(), "/custom/flux.gguf".into()),
@@ -7630,6 +7640,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
                 false,
                 None,
                 None,
+                Vec::new(),
             ))
             .unwrap(),
         ),
@@ -7654,6 +7665,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
                     "/models/qwen-image-edit-2511/Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors",
                 )),
                 None,
+                Vec::new(),
             ))
             .unwrap(),
         ),
@@ -7673,6 +7685,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
                 false,
                 None,
                 None,
+                Vec::new(),
             ))
             .unwrap(),
         ),
@@ -8350,6 +8363,7 @@ fn estimate_edit_needs_two_runs() {
         edit_allow_any_size: None,
         edit_allow_over_minimum: None,
         speed: speed.into(),
+        reference_ids: Vec::new(),
     };
     let ask =
         |speed: &str, steps: u32| estimate_edit_checked(&state, &input(speed, steps)).unwrap();
@@ -10125,6 +10139,7 @@ pub(crate) mod edit_batches {
             edit_allow_any_size: None,
             edit_allow_over_minimum: None,
             speed: "full".into(),
+            reference_ids: Vec::new(),
         }
     }
 
@@ -14235,4 +14250,189 @@ fn hipc_hiding_menu_bar_unpauses_queue_so_queued_jobs_are_not_stranded() {
         "disabling the menu bar icon must unpause the queue so jobs are not stranded"
     );
     assert!(!lock(&state.runtime).unwrap().queue_paused);
+}
+
+#[test]
+fn edit_references_add_probe_remove_start_refusals_and_estimate() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = Arc::new(edit_batches::edit_state(dir.path()));
+    lock(&state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .push(EDIT_REFERENCES_FEATURE.into());
+
+    let ref_dir = dir.path().join("refs");
+    fs::create_dir_all(&ref_dir).unwrap();
+    let sky = ref_dir.join("Evening sky.jpg");
+    let jacket = ref_dir.join("Jacket.png");
+    let lamp = ref_dir.join("Lamp.jpg");
+    let extra = ref_dir.join("Extra.png");
+    let bad_txt = ref_dir.join("notes.txt");
+    let video = ref_dir.join("clip.mp4");
+    for file in [&sky, &jacket, &lamp, &extra, &bad_txt, &video] {
+        fs::write(file, b"bytes").unwrap();
+    }
+    state
+        .grants
+        .grant_media_files(&[&sky, &jacket, &lamp, &extra, &bad_txt, &video]);
+
+    // Unsupported extension and direct video are refused just like add_media.
+    assert!(add_edit_references_checked(&state, vec![bad_txt.to_string_lossy().into()]).is_err());
+    assert!(add_edit_references_checked(&state, vec![video.to_string_lossy().into()]).is_err());
+
+    // Dropping 4 photos when catalog max is 3 adds 3 and skips 1; re-adding skips duplicates.
+    let (res, to_probe) = add_edit_references_checked(
+        &state,
+        vec![
+            sky.to_string_lossy().into(),
+            jacket.to_string_lossy().into(),
+            lamp.to_string_lossy().into(),
+            extra.to_string_lossy().into(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        res,
+        AddEditReferencesResult {
+            added: 3,
+            skipped: 1
+        }
+    );
+    assert_eq!(to_probe.len(), 3);
+    let (dup_res, dup_probe) =
+        add_edit_references_checked(&state, vec![sky.to_string_lossy().into()]).unwrap();
+    assert_eq!(
+        dup_res,
+        AddEditReferencesResult {
+            added: 0,
+            skipped: 1
+        }
+    );
+    assert!(dup_probe.is_empty());
+
+    let ids: Vec<String> = state
+        .snapshot()
+        .unwrap()
+        .edit
+        .references
+        .iter()
+        .map(|r| r.id.clone())
+        .collect();
+    assert_eq!(ids.len(), 3);
+
+    // Pending reference blocks start with the exact spec sentence.
+    let mut input = edit_batches::edit_input(&["a"]);
+    input.reference_ids = vec![ids[0].clone()];
+    let err = start_edit_checked(&state, input.clone())
+        .unwrap_err()
+        .to_string();
+    assert_eq!(err, "A reference is still loading.");
+
+    // Probe failure marks the reference failed and blocks start.
+    crate::worker::apply_job_envelope(
+        &state,
+        &crate::types::WorkerEnvelope {
+            message_type: "media_probe_failed".into(),
+            data: json!({"media_path": to_probe[0], "error_message": "Corrupt header"}),
+        },
+    )
+    .unwrap();
+    let snap = state.snapshot().unwrap();
+    assert_eq!(snap.edit.references[0].status, "failed");
+    assert_eq!(snap.edit.references[0].error, "Corrupt header");
+    let err = start_edit_checked(&state, input.clone())
+        .unwrap_err()
+        .to_string();
+    assert_eq!(err, "Image 2 could not be read. Remove it first.");
+
+    // Probe success sets dimensions, preview, and ready status.
+    for path in &to_probe {
+        crate::worker::apply_job_envelope(
+            &state,
+            &crate::types::WorkerEnvelope {
+                message_type: "media_info".into(),
+                data: json!({
+                    "media_path": path,
+                    "media_kind": "image",
+                    "width": 1500,
+                    "height": 1000,
+                    "frame_count": 1,
+                    "fps": 0.0,
+                    "duration_seconds": 0.0,
+                    "jpeg_base64": "",
+                    "hdr_format": "",
+                    "audio_warning": "",
+                    "has_audio": false,
+                    "field_order": ""
+                }),
+            },
+        )
+        .unwrap();
+    }
+    let snap = state.snapshot().unwrap();
+    assert!(snap
+        .edit
+        .references
+        .iter()
+        .all(|r| r.status == "ready" && r.width == 1500));
+
+    // More than Qwen's 2 references is refused with the exact sentence.
+    input.reference_ids = ids.clone();
+    let err = start_edit_checked(&state, input.clone())
+        .unwrap_err()
+        .to_string();
+    assert_eq!(err, "This model takes 2 references. Remove one first.");
+    assert!(estimate_edit_checked(&state, &input).is_err());
+
+    // Mage-Flow takes no references.
+    let mage = crate::editing::catalog_in(&state.model_root())
+        .unwrap()
+        .into_iter()
+        .find(|m| m.family == "mage-flow-edit-turbo")
+        .unwrap();
+    let folder = state.paths.model_root.join(&mage.family);
+    fs::create_dir_all(&folder).unwrap();
+    for f in &mage.files {
+        fs::File::create(folder.join(&f.filename))
+            .unwrap()
+            .set_len(f.size_bytes)
+            .unwrap();
+    }
+    input.model_id = mage.model_id;
+    input.reference_ids = vec![ids[0].clone()];
+    let err = start_edit_checked(&state, input.clone())
+        .unwrap_err()
+        .to_string();
+    assert_eq!(err, "This model takes no references. Remove them first.");
+
+    // Missing reference file on disk produces the exact sentence with filename.
+    input.model_id = "qwen_edit_2511_q2_k".into();
+    input.reference_ids = vec![ids[0].clone(), ids[1].clone()];
+    fs::remove_file(&sky).unwrap();
+    let err = start_edit_checked(&state, input.clone())
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        err,
+        "Evening sky.jpg is no longer where it was. Remove it or add it again."
+    );
+
+    // Removing the missing reference allows start with remaining references in order, and
+    // queues reference_paths in order; estimate_edit counts reference count.
+    remove_edit_references_checked(&state, &[ids[0].clone()]).unwrap();
+    assert_eq!(state.snapshot().unwrap().edit.references.len(), 2);
+    input.reference_ids = vec![ids[2].clone(), ids[1].clone()];
+    start_edit_checked(&state, input.clone()).unwrap();
+    let job = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let wire: Value = serde_json::from_str(&job.request_json).unwrap();
+    let sent_refs = wire["data"]["reference_paths"].as_array().unwrap();
+    assert_eq!(sent_refs.len(), 2);
+    assert!(sent_refs[0].as_str().unwrap().ends_with("Lamp.jpg"));
+    assert!(sent_refs[1].as_str().unwrap().ends_with("Jacket.png"));
 }

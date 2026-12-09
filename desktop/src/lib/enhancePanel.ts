@@ -23,6 +23,7 @@ import type {
   CatalogVideoModel,
   DeviceInfo,
   EditModel,
+  EditReference,
   EditSpeed,
   FixKind,
   FixStageSelection,
@@ -292,11 +293,14 @@ export interface EnhancePanelView {
   textFacts: MediaFacts;
   /** The area line of the rows' popovers: offered by the host, a photo open, its painted areas. */
   areaFacts: AreaFacts;
-  /** Edit composer mask state for the open photo. */
+  /** Edit composer mask and reference state. */
   editMasked?: boolean;
   editMaskPainting?: boolean;
   editMaskBounds?: PaintBounds | null;
   editSeveral?: boolean;
+  editReferences?: readonly EditReference[];
+  editDropCount?: number;
+  editDropping?: boolean;
   /** One-square preview button next to Upscale (works for photos and frame-by-frame videos). */
   patchOffered?: boolean;
   patchShown?: boolean;
@@ -360,6 +364,8 @@ export interface EnhancePanelActions {
   paintEditMask?: () => void;
   clearEditMask?: () => void;
   showEditMask?: (on: boolean) => void;
+  addEditReferences?: () => void;
+  removeEditReferences?: (ids: string[]) => void;
   setSize: (scale: 1 | 2 | 3 | 4) => void;
   openLibrary: (
     slot: 'primary' | 'fix' | 'face' | 'browse' | 'edit' | 'try',
