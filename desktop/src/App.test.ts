@@ -968,9 +968,9 @@ describe('Edit task', () => {
     );
 
     await userAllowed.click(screen.getByRole('button', { name: /Advanced/ }));
-    await userAllowed.click(screen.getByRole('button', { name: /Expert/ }));
+    await userAllowed.click(screen.getByRole('button', { name: /^Expert/ }));
     await userAllowed.click(
-      screen.getByRole('checkbox', { name: "Let me try edit models above my GPU's size" }),
+      screen.getByRole('checkbox', { name: 'Allow models larger than the GPU' }),
     );
     const statuses = screen
       .getAllByRole('status')
