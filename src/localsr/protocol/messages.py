@@ -134,6 +134,8 @@ class EditJobRequest:
     # resolves from the installed catalog item when it sends the job.
     speed: str = "full"
     lightning_lora_path: str | None = None
+    # The painted area of an edit, a mask the size of the photo: only that area changes.
+    mask_path: str | None = None
 
     def to_json(self) -> str:
         # An optional field left at None is left out: the schema takes its absence, and
