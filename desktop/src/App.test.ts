@@ -952,8 +952,11 @@ describe('Edit task', () => {
     cleanup();
     const userAllowed = await mountWith(fourGbCard('qwen_edit_2511_q2_k', true));
     const stages = screen.getByRole('list', { name: 'Stages' });
-    await waitFor(() => expect(stages.textContent).toContain('May not fit your GPU'));
-    expect(screen.getByRole('status').textContent).toContain('May not fit your GPU.');
+    await waitFor(() => expect(stages.textContent).toContain('Larger than this GPU'));
+    expect(stages.textContent).not.toContain('May not fit right now');
+    expect(screen.getByRole('status').textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Larger than this GPU: needs 8 GB, the card has 4 GB. The edit may be very slow or run out of memory.',
+    );
     await userAllowed.type(screen.getByLabelText('What to change'), 'Add snow');
     const start = screen.getByRole('button', { name: 'Edit selected' }) as HTMLButtonElement;
     expect(start.disabled).toBe(false);
@@ -977,9 +980,37 @@ describe('Edit task', () => {
       .map((node) => node.textContent?.replace(/\s+/g, ' ').trim())
       .join(' ');
     expect(statuses).toContain(
-      'Qwen Image Edit 2511 · Q2_K needs a GPU with 8 GB and NVIDIA GeForce RTX 3050 Laptop has 4 GB.',
+      'Qwen Image Edit 2511 · Q2_K needs a GPU with 8 GB and NVIDIA GeForce RTX 3050 Laptop has 4 GB. Choose a smaller model.',
     );
     expect(start.disabled).toBe(true);
+
+    // Free memory short on the 4 GB card keeps Larger than this GPU in the Model note and shows the free-memory note above Start.
+    cleanup();
+    const shortCard = fourGbCard('qwen_edit_2511_q2_k', true);
+    shortCard.capabilities.system_ram_total = 16 * 1024 ** 3;
+    shortCard.capabilities.system_ram_available = Math.round(5.9 * 1024 ** 3);
+    await mountWith(shortCard);
+    const shortStages = screen.getByRole('list', { name: 'Stages' });
+    await waitFor(() => expect(shortStages.textContent).toContain('Larger than this GPU'));
+    expect(shortStages.textContent).not.toContain('May not fit right now');
+    expect(screen.getByRole('status').textContent?.replace(/\s+/g, ' ').trim()).toMatch(
+      /^512 px needs about \d+ GB of system memory and about 5 GB is free right now\. Close other apps, or start anyway\.$/,
+    );
+
+    // Mage-Flow 1024 px on a 16 GB PC with Allow any edit size reports the system memory warning above Start only.
+    cleanup();
+    const magePc = fourGbCard('mage_flow_edit_turbo_q6_k', false);
+    magePc.capabilities.system_ram_total = 16 * 1024 ** 3;
+    magePc.capabilities.system_ram_available = 15 * 1024 ** 3;
+    magePc.settings.edit_allow_any_size = true;
+    magePc.settings.edit_max_dimension = 1024;
+    await mountWith(magePc);
+    const mageStages = screen.getByRole('list', { name: 'Stages' });
+    await waitFor(() => expect(mageStages.textContent).toContain('Expert settings'));
+    expect(mageStages.textContent).not.toContain('Needs more system memory');
+    expect(screen.getByRole('status').textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      '1024 px needs about 14 GB of system memory; this computer has 16 GB. The edit may be very slow or run out of memory.',
+    );
   });
 
   it('shows Expert settings on the Model line and surfaces the edit out-of-memory error', async () => {
@@ -1221,8 +1252,8 @@ describe('Edit task', () => {
     for (let i = 0; i < 4; i += 1) {
       await user.click(within(modal).getAllByRole('button', { name: 'Choose…' })[0]);
     }
-    expect(within(modal).getByRole('status').textContent?.replace(/\s+/g, ' ')).toContain(
-      'Too heavy for this computer · needs about 21 GB of system memory; this computer has 16 GB.',
+    expect(within(modal).getByRole('status').textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Too heavy for this computer · needs about 21 GB of system memory, this computer has 16 GB',
     );
 
     // 2. Switching to custom FLUX.2 klein with an 8B text encoder flags available RAM right now.
@@ -1237,8 +1268,8 @@ describe('Edit task', () => {
     for (let i = 0; i < 3; i += 1) {
       await user.click(within(modal).getAllByRole('button', { name: 'Change…' })[i]);
     }
-    expect(within(modal).getByRole('status').textContent?.replace(/\s+/g, ' ')).toContain(
-      'May not fit right now · 512 px needs about 13 GB of system memory; about 8.9 GB is available.',
+    expect(within(modal).getByRole('status').textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Needs most of the memory · needs about 13 GB of system memory, this computer has 16 GB · edits at 512 px · about 8 GB free right now',
     );
 
     // 3. A saved custom 29B-class Qwen 2.1 model blocks starting with the system memory message even when allowOverMinimum is on.
@@ -1289,8 +1320,8 @@ describe('Edit task', () => {
     };
     const userBlocked = await mountWith(blocked);
     await userBlocked.type(screen.getByLabelText('What to change'), 'Add snow');
-    expect(screen.getByRole('status').textContent?.replace(/\s+/g, ' ')).toContain(
-      'Your edit model needs about 21 GB of system memory; this computer has 16 GB.',
+    expect(screen.getByRole('status').textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Your edit model needs about 21 GB of system memory; this computer has 16 GB. Choose a smaller model.',
     );
     expect(
       (screen.getByRole('button', { name: 'Edit selected' }) as HTMLButtonElement).disabled,
@@ -1301,8 +1332,8 @@ describe('Edit task', () => {
     const library2 = screen.getByRole('dialog', { name: 'Model library' });
     await userBlocked.click(within(library2).getByRole('button', { name: 'Choose files…' }));
     const modal2 = screen.getByRole('dialog', { name: 'Use your own edit model' });
-    expect(within(modal2).getByRole('status').textContent?.replace(/\s+/g, ' ')).toContain(
-      'Too heavy for this computer · needs about 21 GB of system memory; this computer has 16 GB.',
+    expect(within(modal2).getByRole('status').textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Too heavy for this computer · needs about 21 GB of system memory, this computer has 16 GB',
     );
   });
 });

@@ -478,9 +478,9 @@ describe('Mage-Flow-Edit-Turbo on a PC', () => {
     );
   });
 
-  it('keeps over-minimum edit models selectable in the library when enabled', async () => {
-    const setupCard = (snapshot: AppSnapshot, allowOverMinimum: boolean) => {
-      pc(snapshot, 32);
+  it('keeps over-minimum edit models selectable in the library when enabled and labels sizes Larger than this GPU or Too heavy', async () => {
+    const setupCard = (snapshot: AppSnapshot, allowOverMinimum: boolean, ramGb = 16) => {
+      pc(snapshot, ramGb);
       snapshot.capabilities.devices[0].total_memory = 4 * 1024 ** 3;
       snapshot.capabilities.devices[0].free_memory = Math.round(3.5 * 1024 ** 3);
       snapshot.settings.edit_model_id = 'flux2_klein_4b_q4_0';
@@ -488,7 +488,7 @@ describe('Mage-Flow-Edit-Turbo on a PC', () => {
     };
 
     const user = userEvent.setup();
-    renderLibrary((snapshot) => setupCard(snapshot, false), { slot: 'edit', task: 'edit' });
+    renderLibrary((snapshot) => setupCard(snapshot, false, 32), { slot: 'edit', task: 'edit' });
     await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
     await user.click(
       screen.getByRole('button', { name: /^Show \d+ more models? that needs? more memory/ }),
@@ -499,18 +499,51 @@ describe('Mage-Flow-Edit-Turbo on a PC', () => {
     ).toBe(true);
 
     cleanup();
-    renderLibrary((snapshot) => setupCard(snapshot, true), { slot: 'edit', task: 'edit' });
+    renderLibrary((snapshot) => setupCard(snapshot, true, 16), { slot: 'edit', task: 'edit' });
     await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
     await user.click(screen.getByRole('button', { name: /^Qwen Image Edit 2511/ }));
     const detail = screen.getByLabelText('Model details');
-    expect(text(detail)).toContain('May not fit your GPU');
+    expect(detail.querySelector('.fit')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Larger than this GPU · needs 8 GB, the card has 4 GB',
+    );
+    const quantisations = within(detail).getByRole('list', { name: 'Quantisations' });
+    const q2Btn = within(quantisations).getByRole('button', { name: /Q2_K,/ });
+    expect(q2Btn.textContent).toContain('Larger than this GPU');
+    expect(q2Btn.classList.contains('heavy')).toBe(false);
+    const q4Btn = within(quantisations).getByRole('button', { name: /Q4_K_M,/ });
+    expect(q4Btn.textContent).toContain('Too heavy');
+    expect(q4Btn.classList.contains('heavy')).toBe(true);
     expect(
       (within(detail).getByRole('button', { name: 'Use for this job' }) as HTMLButtonElement)
         .disabled,
     ).toBe(false);
+
+    await user.click(q4Btn);
+    expect(
+      (within(detail).getByRole('button', { name: 'Use for this job' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+
+    cleanup();
+    renderLibrary(
+      (snapshot) => {
+        setupCard(snapshot, true, 16);
+        snapshot.capabilities.system_ram_available = Math.round(5.9 * 1024 ** 3);
+      },
+      { slot: 'edit', task: 'edit' },
+    );
+    await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
+    await user.click(screen.getByRole('button', { name: /^Qwen Image Edit 2511/ }));
+    expect(
+      screen
+        .getByLabelText('Model details')
+        .querySelector('.fit')
+        ?.textContent?.replace(/\s+/g, ' ')
+        .trim(),
+    ).toBe('Larger than this GPU · about 5 GB of system memory free right now');
   });
 
-  it('shows May not fit right now when available system memory is short for Mage-Flow', async () => {
+  it('shows Fits this computer with rounded-down free memory when available RAM is short for Mage-Flow', async () => {
     const user = userEvent.setup();
     renderLibrary((snapshot) => {
       pc(snapshot, 16);
@@ -519,8 +552,10 @@ describe('Mage-Flow-Edit-Turbo on a PC', () => {
     await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
     await user.click(screen.getByRole('button', { name: /^Mage-Flow-Edit-Turbo/ }));
     const detail = screen.getByLabelText('Model details');
+    const fitEl = detail.querySelector('.fit');
+    expect(fitEl?.querySelector('i')?.classList.contains('warn')).toBe(true);
     expect(text(detail)).toContain(
-      'May not fit right now · needs about 9 GB of system memory (8.9 GB available)',
+      'Fits this computer · needs about 9 GB of system memory, about 8 GB free right now',
     );
   });
 

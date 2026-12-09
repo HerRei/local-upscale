@@ -515,7 +515,7 @@ describe('AdvancedSettings for Edit', () => {
     ).toBe('true');
   });
 
-  it('marks Mage-Flow 768 and 1024 px with system memory warnings on a 4 GB / 16 GB PC', async () => {
+  it('gives each Edit size one lasting ending, ignores free memory, and shows no notes under Edit size', async () => {
     const rtx3050Caps: CapabilityInfo = {
       ...cudaCaps,
       system_ram_total: 16 * GIB,
@@ -538,21 +538,19 @@ describe('AdvancedSettings for Edit', () => {
     expect(size.value).toBe('512');
     expect(size.querySelector<HTMLOptionElement>('option[value="768"]')?.disabled).toBe(true);
     expect(size.querySelector<HTMLOptionElement>('option[value="1024"]')?.disabled).toBe(true);
+    expect(size.querySelector('option[value="512"]')?.textContent).toBe('512 px · longest edge');
     expect(size.querySelector('option[value="768"]')?.textContent).toBe(
-      '768 px · longest edge · may not fit right now',
+      '768 px · needs more system memory',
     );
     expect(size.querySelector('option[value="1024"]')?.textContent).toBe(
-      '1024 px · longest edge · may not fit right now',
+      '1024 px · needs more system memory',
     );
-    const statuses = () =>
-      screen
-        .getAllByRole('status')
-        .map((node) => node.textContent?.replace(/\s+/g, ' ').trim())
-        .join(' ');
-    expect(statuses()).toContain(
-      '512 px may not fit right now: needs about 9 GB of system memory; about 8.9 GB is available.',
+    expect(document.querySelector('.advanced-controls .inline-warning')).toBeNull();
+    expect(size.closest('.field-row')?.nextElementSibling?.classList.contains('field-grid')).toBe(
+      true,
     );
 
+    // Free memory short or roomy keeps the exact same size list; GPU limit uses GPU wording; Mac uses memory.
     cleanup();
     const roomy16: CapabilityInfo = { ...rtx3050Caps, system_ram_available: 15 * GIB };
     await open(
@@ -564,11 +562,42 @@ describe('AdvancedSettings for Edit', () => {
     );
     const unlocked = screen.getByLabelText('Edit size') as HTMLSelectElement;
     expect(unlocked.value).toBe('1024');
+    expect(unlocked.querySelector('option[value="768"]')?.textContent).toBe('768 px · may not fit');
     expect(unlocked.querySelector('option[value="1024"]')?.textContent).toBe(
-      '1024 px · may not fit system memory',
+      '1024 px · may not fit',
     );
-    expect(statuses()).toContain(
-      '1024 px needs about 14 GB of system memory; this computer has 16 GB.',
+    expect(document.querySelector('.advanced-controls .inline-warning')).toBeNull();
+
+    cleanup();
+    await open({ device_id: 'cuda:0', edit_max_dimension: 512 }, cudaCaps, vi.fn(), vi.fn(), {
+      model: qwenQ3,
+      features: EXPERT_FEATURES,
+    });
+    const gpuLimited = screen.getByLabelText('Edit size') as HTMLSelectElement;
+    expect(gpuLimited.querySelector('option[value="512"]')?.textContent).toBe(
+      '512 px · longest edge',
+    );
+    expect(gpuLimited.querySelector('option[value="768"]')?.textContent).toBe(
+      '768 px · needs more GPU memory',
+    );
+    expect(gpuLimited.querySelector('option[value="1024"]')?.textContent).toBe(
+      '1024 px · needs more GPU memory',
+    );
+
+    cleanup();
+    await open({ device_id: 'mps', edit_max_dimension: 512 }, macCaps, vi.fn(), vi.fn(), {
+      model: qwenQ3,
+      features: EXPERT_FEATURES,
+    });
+    const macLimited = screen.getByLabelText('Edit size') as HTMLSelectElement;
+    expect(macLimited.querySelector('option[value="512"]')?.textContent).toBe(
+      '512 px · longest edge',
+    );
+    expect(macLimited.querySelector('option[value="768"]')?.textContent).toBe(
+      '768 px · needs more memory',
+    );
+    expect(macLimited.querySelector('option[value="1024"]')?.textContent).toBe(
+      '1024 px · needs more memory',
     );
   });
 });

@@ -839,7 +839,7 @@ export function editSystemMemoryState(
     neededGb: displayGbAbove(totalNeeded, ceiling),
     totalGb: Math.round(totalRam / EDIT_GIB),
     availableBytes,
-    availableGbText: (availableBytes / EDIT_GIB).toFixed(1),
+    availableGbText: String(Math.floor(availableBytes / EDIT_GIB)),
     exceedsTotal,
     exceedsAvailable,
     exceedsShare,
@@ -875,7 +875,7 @@ export function editSizeAssessment(
         neededGb: 0,
         totalGb: 0,
         availableBytes: 0,
-        availableGbText: '0.0',
+        availableGbText: '0',
         exceedsTotal: false,
         exceedsAvailable: false,
         exceedsShare: false,
@@ -1051,4 +1051,66 @@ export function editNeededMemory(
 export function editRuntimeLabel(device?: DeviceInfo, model?: Pick<EditModel, 'cpu_only'>): string {
   if (model && editRunsOnCpu(model)) return 'CPU';
   return device?.id === 'mps' ? 'Metal' : 'CUDA, ROCm or Vulkan';
+}
+
+export interface EditStartNote {
+  text: string;
+  chooseRuntime?: boolean;
+}
+
+/**
+ * The single status note shown above Start for Edit, in priority order: first match wins.
+ * Keeping the order in one list makes it straightforward to insert additional Edit notes.
+ */
+export function editStartNote(params: {
+  blockReason: string;
+  canChooseRuntime?: boolean;
+  model: EditModel | undefined;
+  capabilities: CapabilityInfo;
+  device: DeviceInfo | undefined;
+  expert: Pick<EditExpertState, 'textEncoder' | 'vae' | 'vramLimitMb' | 'allowOverMinimum'>;
+  overMinimum: boolean;
+  sizeShown: number;
+  sysState: EditSystemMemoryState | undefined;
+}): EditStartNote | null {
+  const {
+    blockReason,
+    canChooseRuntime,
+    model,
+    capabilities,
+    device,
+    expert,
+    overMinimum,
+    sizeShown,
+    sysState,
+  } = params;
+  const rules: { when: boolean; note: () => EditStartNote }[] = [
+    {
+      when: Boolean(blockReason),
+      note: () => ({ text: blockReason, chooseRuntime: Boolean(canChooseRuntime) }),
+    },
+    {
+      when: Boolean(sysState?.exceedsAvailable),
+      note: () => ({
+        text: `${sizeShown} px needs about ${sysState!.neededGb} GB of system memory and about ${sysState!.availableGbText} GB is free right now. Close other apps, or start anyway.`,
+      }),
+    },
+    {
+      when: Boolean(sysState?.exceedsTotal || sysState?.exceedsShare),
+      note: () => ({
+        text: `${sizeShown} px needs about ${sysState!.neededGb} GB of system memory; this computer has ${sysState!.totalGb} GB. The edit may be very slow or run out of memory.`,
+      }),
+    },
+    {
+      when: Boolean(overMinimum && model),
+      note: () => {
+        const need = editNeededMemory(model!, device, capabilities, expert);
+        const cardGb = Math.round(editCapacity(capabilities, device, model) / EDIT_GIB);
+        return {
+          text: `Larger than this GPU: needs ${need.gb} GB, the card has ${cardGb} GB. The edit may be very slow or run out of memory.`,
+        };
+      },
+    },
+  ];
+  return rules.find((rule) => rule.when)?.note() ?? null;
 }
