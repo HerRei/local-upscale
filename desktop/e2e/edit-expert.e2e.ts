@@ -348,3 +348,80 @@ test.describe('Edit Expert settings', () => {
     await expect(page.locator('#edit-expert')).toBeFocused();
   });
 });
+
+test.describe('Edit memory notes', () => {
+  test('shows Larger than this GPU in the panel and library on a 4 GB card with larger models allowed', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...CUDA_EDIT,
+      memoryGb: 4,
+      installed: ['flux2_klein_4b_q4_0', 'qwen_edit_2511_q2_k'],
+      settings: {
+        edit_model_id: 'qwen_edit_2511_q2_k',
+        edit_max_dimension: 512,
+        edit_allow_over_minimum: true,
+      },
+    });
+    await showPane(page, 'enhance');
+    await expect(page.locator('.plan-note')).toHaveText(
+      'Compact · Larger than this GPU · Expert settings',
+    );
+    await expect(page.locator('.panel-foot [role="status"]')).toHaveText(
+      'Larger than this GPU: needs 8 GB, the card has 4 GB. The edit may be very slow or run out of memory.',
+    );
+
+    await page.getByRole('button', { name: /^Advanced/ }).click();
+    await expect(page.locator('#edit-size option[value="512"]')).toHaveText(
+      '512 px · longest edge',
+    );
+    await expect(page.locator('#edit-size option[value="768"]')).toHaveText(
+      '768 px · needs more GPU memory',
+    );
+    await expect(page.locator('#edit-size option[value="1024"]')).toHaveText(
+      '1024 px · needs more system memory',
+    );
+    await expect(page.locator('.advanced-controls .inline-warning')).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'Change the edit model' }).click();
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await expect(library).toBeVisible();
+    await expect(library.locator('.detail .fit')).toHaveText(
+      'Larger than this GPU · needs 8 GB, the card has 4 GB',
+    );
+    const quantisations = library.getByRole('list', { name: 'Quantisations' });
+    await expect(quantisations.getByRole('button', { name: /Q2_K,/ })).toContainText(
+      'Larger than this GPU',
+    );
+    await expect(quantisations.getByRole('button', { name: /Q4_K_M,/ })).toContainText('Too heavy');
+  });
+
+  test('marks Mage-Flow 768 and 1024 px by system memory and shows the Start note when Any edit size is on', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...CUDA_EDIT,
+      memoryGb: 4,
+      installed: ['mage_flow_edit_turbo_q6_k'],
+      settings: {
+        edit_model_id: 'mage_flow_edit_turbo_q6_k',
+        edit_max_dimension: 1024,
+        edit_allow_any_size: true,
+      },
+    });
+    await showPane(page, 'enhance');
+    await expect(page.locator('.plan-note')).toHaveText('High detail · Expert settings');
+    await expect(page.locator('.panel-foot [role="status"]')).toHaveText(
+      '1024 px needs about 14 GB of system memory; this computer has 16 GB. The edit may be very slow or run out of memory.',
+    );
+
+    await page.getByRole('button', { name: /^Advanced/ }).click();
+    await expect(page.locator('#edit-size option[value="512"]')).toHaveText(
+      '512 px · longest edge',
+    );
+    await expect(page.locator('#edit-size option[value="768"]')).toHaveText('768 px · may not fit');
+    await expect(page.locator('#edit-size option[value="1024"]')).toHaveText(
+      '1024 px · may not fit',
+    );
+  });
+});

@@ -29,6 +29,7 @@ import {
   editSizeFor,
   editSpeed,
   editSpeedAddon,
+  editStartNote,
   editStepsFor,
   editSystemMemoryNeededForSize,
   editSystemMemoryState,
@@ -819,5 +820,103 @@ describe('System memory sizing for CPU edit parts and custom edit models (#219)'
     expect(editSizeAssessment(fluxQ4, laptop(16, 7.5), gpu8, 1024, autoExpert).reason).toBe(
       'may_not_fit_now',
     );
+  });
+
+  it('rounds availableGbText down to whole GB and picks the single Start note in priority order', () => {
+    const qwenQ2 = models.find((model) => model.model_id === 'qwen_edit_2511_q2_k')!;
+    const mage = models.find((model) => model.model_id === 'mage_flow_edit_turbo_q6_k')!;
+    const gpu4 = rtx3050();
+    const capsShort = laptop(16, 8.9);
+    const sysShort = editSystemMemoryState(mage, capsShort, gpu4, 512, autoExpert);
+    expect(sysShort.availableGbText).toBe('8');
+    expect(
+      editSystemMemoryState(mage, laptop(16, 5.9), gpu4, 512, autoExpert).availableGbText,
+    ).toBe('5');
+
+    const capsRoomy = laptop(32, 24);
+    const allowed = { ...autoExpert, allowOverMinimum: true };
+    const sysOk = editSystemMemoryState(qwenQ2, capsRoomy, gpu4, 512, allowed);
+
+    // 1. Blocked wins over everything else.
+    expect(
+      editStartNote({
+        blockReason: 'Blocked message.',
+        canChooseRuntime: true,
+        model: qwenQ2,
+        capabilities: capsShort,
+        device: gpu4,
+        expert: allowed,
+        overMinimum: true,
+        sizeShown: 512,
+        sysState: sysShort,
+      }),
+    ).toEqual({ text: 'Blocked message.', chooseRuntime: true });
+
+    // 2. Free memory short wins over system memory and over-GPU.
+    const qwenShort = editSystemMemoryState(qwenQ2, laptop(16, 5.9), gpu4, 512, allowed);
+    expect(
+      editStartNote({
+        blockReason: '',
+        model: qwenQ2,
+        capabilities: laptop(16, 5.9),
+        device: gpu4,
+        expert: allowed,
+        overMinimum: true,
+        sizeShown: 512,
+        sysState: qwenShort,
+      }),
+    ).toEqual({
+      text: `512 px needs about ${qwenShort.neededGb} GB of system memory and about 5 GB is free right now. Close other apps, or start anyway.`,
+    });
+
+    // 3. Chosen size above system memory (Mage-Flow 1024 px on 16 GB PC with roomy free RAM).
+    const anySize = { ...autoExpert, allowAnySize: true };
+    const mage1024 = editSystemMemoryState(mage, laptop(16, 15), gpu4, 1024, anySize);
+    expect(
+      editStartNote({
+        blockReason: '',
+        model: mage,
+        capabilities: laptop(16, 15),
+        device: gpu4,
+        expert: anySize,
+        overMinimum: false,
+        sizeShown: 1024,
+        sysState: mage1024,
+      }),
+    ).toEqual({
+      text: '1024 px needs about 14 GB of system memory; this computer has 16 GB. The edit may be very slow or run out of memory.',
+    });
+
+    // 4. Model larger than the GPU when memory is otherwise fine.
+    expect(
+      editStartNote({
+        blockReason: '',
+        model: qwenQ2,
+        capabilities: capsRoomy,
+        device: gpu4,
+        expert: allowed,
+        overMinimum: true,
+        sizeShown: 512,
+        sysState: sysOk,
+      }),
+    ).toEqual({
+      text: 'Larger than this GPU: needs 8 GB, the card has 4 GB. The edit may be very slow or run out of memory.',
+    });
+
+    // Owner decision: no Case 5 note for a GPU-limited size let through by Allow any edit size.
+    const fluxQ4 = models.find((model) => model.model_id === 'flux2_klein_4b_q4_0')!;
+    const flux1024 = editSystemMemoryState(fluxQ4, capsRoomy, gpu4, 1024, anySize);
+    expect(
+      editStartNote({
+        blockReason: '',
+        model: fluxQ4,
+        capabilities: capsRoomy,
+        device: gpu4,
+        expert: anySize,
+        overMinimum: false,
+        sizeShown: 1024,
+        sysState: flux1024,
+      }),
+    ).toBeNull();
   });
 });

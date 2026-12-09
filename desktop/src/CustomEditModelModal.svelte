@@ -4,8 +4,10 @@
   import {
     CUSTOM_EDIT_FAMILIES,
     EDIT_FIT_LABELS,
+    EDIT_GIB,
     customEditFamilySpec,
     customEditPreviewModel,
+    editCapacity,
     editFamilyLabel,
     editFitFor,
     editHardwareLabel,
@@ -15,7 +17,9 @@
     editRunsOnCpu,
     editSystemMemoryState,
     type EditExpertState,
+    type EditSystemMemoryState,
   } from './lib/editing';
+  import type { Fit } from './lib/plan';
   import { formatBytes } from './lib/format';
   import { modal } from './lib/modal';
   import type { CapabilityInfo, CustomEditModel, DeviceInfo, EditModel } from './lib/types';
@@ -103,6 +107,99 @@
   $: previewNeeds = previewModel
     ? editNeededMemory(previewModel, device, capabilities, previewExpert)
     : undefined;
+  $: previewFitLine =
+    previewModel && capabilities
+      ? buildFitLine(
+          previewModel,
+          capabilities,
+          device,
+          previewFit,
+          previewOverMinimum,
+          previewRecommended,
+          previewSys,
+          previewNeeds,
+        )
+      : null;
+
+  function buildFitLine(
+    model: EditModel,
+    caps: CapabilityInfo,
+    dev: DeviceInfo | undefined,
+    fit: Fit | 'unknown',
+    overMinimum: boolean,
+    recommended: number,
+    sys: EditSystemMemoryState | undefined,
+    needs: { gb: number; where: 'unified' | 'system' | 'gpu' } | undefined,
+  ): { warn: boolean; text: string } {
+    const isMac = dev?.id === 'mps';
+    const hostLabel = isMac ? 'this Mac' : 'the card';
+    const memoryKind = isMac ? 'memory' : 'GPU memory';
+    const sysTooHeavy = Boolean(sys?.minimumExceedsTotal);
+    const cardGb = Math.round(editCapacity(caps, dev, model) / EDIT_GIB);
+
+    if (sysTooHeavy && sys) {
+      return {
+        warn: true,
+        text: isMac
+          ? `Too heavy for this computer · needs about ${sys.neededGb} GB of memory, this Mac has ${sys.totalGb} GB`
+          : `Too heavy for this computer · needs about ${sys.neededGb} GB of system memory, this computer has ${sys.totalGb} GB`,
+      };
+    }
+    if (fit === 'too_heavy' && !overMinimum) {
+      if (!dev) {
+        return {
+          warn: true,
+          text: `Too heavy for this computer · ${editHardwareLabel(caps, dev, model)}`,
+        };
+      }
+      const needGb = needs?.gb ?? 0;
+      return {
+        warn: true,
+        text: isMac
+          ? `Too heavy for this computer · needs about ${needGb} GB of memory, this Mac has ${cardGb} GB`
+          : `Too heavy for this computer · needs about ${needGb} GB, the card has ${cardGb} GB`,
+      };
+    }
+
+    const freeSuffix = sys?.exceedsAvailable
+      ? ` · about ${sys.availableGbText} GB free right now`
+      : '';
+
+    if (overMinimum) {
+      const needGb = needs?.gb ?? 0;
+      return {
+        warn: true,
+        text: `Larger than this GPU · needs about ${needGb} GB, ${hostLabel} has ${cardGb} GB · edits at ${recommended} px${freeSuffix}`,
+      };
+    }
+    if (fit === 'heavy') {
+      const systemTight =
+        !isMac &&
+        sys &&
+        (editRunsOnCpu(model) || sys.neededBytes > caps.system_ram_total * (2 / 3));
+      const needsPart = systemTight
+        ? `needs about ${sys.neededGb} GB of system memory, this computer has ${sys.totalGb} GB`
+        : `needs about ${needs?.gb ?? 0} GB, ${hostLabel} has ${cardGb} GB`;
+      return {
+        warn: true,
+        text: `${EDIT_FIT_LABELS.heavy} · ${needsPart} · edits at ${recommended} px${freeSuffix}`,
+      };
+    }
+    if (fit === 'runs') {
+      const needsPart =
+        !isMac && needs?.where === 'system'
+          ? `needs about ${sys?.neededGb ?? needs.gb} GB of system memory`
+          : `needs about ${needs?.gb ?? 0} GB of ${memoryKind}`;
+      return {
+        warn: Boolean(sys?.exceedsAvailable),
+        text: `${EDIT_FIT_LABELS.runs} · ${needsPart} · edits at ${recommended} px${freeSuffix}`,
+      };
+    }
+    return {
+      warn: true,
+      text: editHardwareLabel(caps, dev, model),
+    };
+  }
 
   function fileName(path: string): string {
     return path.split(/[/\\]/).pop() || path;
@@ -277,47 +374,9 @@
     </div>
 
     {#if previewModel}
-      {@const sysTooHeavy = Boolean(previewSys?.minimumExceedsTotal)}
-      {@const gpuTooHeavy = previewFit === 'too_heavy' && !previewOverMinimum && !sysTooHeavy}
-      {#if sysTooHeavy && previewSys}
-        <p class="inline-warning" role="status">
-          Too heavy for this computer · needs about {previewSys.neededGb} GB of system memory; this computer
-          has {previewSys.totalGb} GB.
-        </p>
-      {:else if gpuTooHeavy && capabilities && previewNeeds}
-        <p class="inline-warning" role="status">
-          Too heavy for this computer · needs {previewNeeds.where === 'unified'
-            ? `${previewNeeds.gb} GB of unified memory`
-            : `a GPU with ${previewNeeds.gb} GB`}; {editHardwareLabel(
-            capabilities,
-            device,
-            previewModel,
-          )}.
-        </p>
-      {:else if previewOverMinimum && previewSys?.exceedsAvailable}
-        <p class="inline-warning" role="status">
-          May not fit your GPU · {previewRecommended} px needs about {previewSys.neededGb} GB of system
-          memory; about {previewSys.availableGbText} GB is available right now.
-        </p>
-      {:else if previewOverMinimum && capabilities}
-        <p class="inline-warning" role="status">
-          May not fit your GPU · {editHardwareLabel(capabilities, device, previewModel)}.
-        </p>
-      {:else if previewSys?.exceedsAvailable}
-        <p class="inline-warning" role="status">
-          May not fit right now · {previewRecommended} px needs about {previewSys.neededGb} GB of system
-          memory; about {previewSys.availableGbText} GB is available.
-        </p>
-      {:else if previewFit !== 'unknown' && capabilities}
+      {#if previewFitLine}
         <div class="fit" role="status">
-          <i class:warn={previewFit !== 'runs'}></i>{EDIT_FIT_LABELS[previewFit]} · {editHardwareLabel(
-            capabilities,
-            device,
-            previewModel,
-            previewNeeds?.where,
-          )}{!editRunsOnCpu(previewModel) && previewSys && previewSys.neededGb > 0
-            ? ` · about ${previewSys.neededGb} GB of system memory`
-            : ''} · up to {previewRecommended} px
+          <i class:warn={previewFitLine.warn}></i>{previewFitLine.text}
         </div>
       {:else if previewNeeds}
         <p class="custom-edit-meta">

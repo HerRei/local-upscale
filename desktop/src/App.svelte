@@ -1093,7 +1093,7 @@
     const pickLine = editModels.some((candidate) =>
       editModelFits(candidate, snapshot.capabilities, device),
     )
-      ? 'Pick a smaller model under Change….'
+      ? 'Choose a smaller model.'
       : 'No listed model fits this computer yet.';
     if (sysState?.minimumExceedsTotal) {
       return `${model.name} needs about ${sysState.neededGb} GB of system memory; this computer has ${sysState.totalGb} GB. ${pickLine}`;

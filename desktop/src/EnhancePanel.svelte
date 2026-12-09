@@ -32,6 +32,7 @@
     editRecommendedSize,
     editRunsQuick,
     editSizeFor,
+    editStartNote,
     editSystemMemoryState,
     editVariantName,
   } from './lib/editing';
@@ -434,6 +435,20 @@
       )
     : undefined;
   $: expertChanges = editExpertChanges(editExpertState);
+  $: editNote =
+    settings.task === 'edit'
+      ? editStartNote({
+          blockReason: editBlockReason,
+          canChooseRuntime: !editRuntime && Boolean(editingDevice) && editSupported,
+          model: editModel,
+          capabilities: snapshot.capabilities,
+          device: editingDevice,
+          expert: editExpertState,
+          overMinimum: editOverMinimum,
+          sizeShown: editSizeShown,
+          sysState: editSysState,
+        })
+      : null;
   $: facts = mediaFacts(selectedMedia);
   $: hasEditMask = engineFeatures.includes('edit_mask');
   $: hasEditRefs = engineFeatures.includes('edit_references');
@@ -2162,17 +2177,11 @@
                 {@const fitLabel =
                   editFit === 'too_heavy' && (!editOverMinimum || editSysState?.minimumExceedsTotal)
                     ? EDIT_FIT_LABELS.too_heavy
-                    : editOverMinimum && editSysState?.exceedsAvailable
-                      ? 'May not fit your GPU · May not fit right now'
-                      : editOverMinimum
-                        ? 'May not fit your GPU'
-                        : editSysState?.exceedsTotal
-                          ? 'Needs more system memory'
-                          : editSysState?.exceedsAvailable
-                            ? 'May not fit right now'
-                            : editFit !== 'unknown' && editFit !== 'runs'
-                              ? EDIT_FIT_LABELS[editFit]
-                              : ''}
+                    : editOverMinimum
+                      ? 'Larger than this GPU'
+                      : editFit !== 'unknown' && editFit !== 'runs'
+                        ? EDIT_FIT_LABELS[editFit]
+                        : ''}
                 {@const baseMeta = stage.editModel
                   ? `${editVariantName(stage.editModel)}${fitLabel ? ` · ${fitLabel}` : ''}`
                   : ''}
@@ -2359,33 +2368,15 @@
         <p class="inline-warning" role="status">
           This engine runs one fix at a time. Update LocalSR to run several.
         </p>
-      {/if}{#if settings.task === 'edit' && editBlockReason}
+      {/if}{#if editNote}
         <p class="inline-warning" role="status">
-          {editBlockReason}
-          {#if !editRuntime && editingDevice && editSupported}<button
+          {editNote.text}
+          {#if editNote.chooseRuntime}<button
               class="link-button"
               type="button"
               disabled={settingsLocked}
               on:click={chooseEditRuntime}>Choose runtime…</button
             >{/if}
-        </p>
-      {:else if settings.task === 'edit' && editOverMinimum && editSysState?.exceedsAvailable}
-        <p class="inline-warning" role="status">
-          May not fit your GPU. {editSizeShown} px needs about {editSysState.neededGb} GB of system memory;
-          about {editSysState.availableGbText} GB is available right now.
-        </p>
-      {:else if settings.task === 'edit' && editOverMinimum}
-        <p class="inline-warning" role="status">May not fit your GPU.</p>
-      {:else if settings.task === 'edit' && editSysState?.exceedsTotal}
-        <p class="inline-warning" role="status">
-          {editSizeShown} px needs about {editSysState.neededGb} GB of system memory; this computer has
-          {editSysState.totalGb}
-          GB.
-        </p>
-      {:else if settings.task === 'edit' && editSysState?.exceedsAvailable}
-        <p class="inline-warning" role="status">
-          May not fit right now: {editSizeShown} px needs about {editSysState.neededGb} GB of system memory;
-          about {editSysState.availableGbText} GB is available.
         </p>
       {/if}{#if editMaskSofter}
         <p class="inline-warning" role="status">

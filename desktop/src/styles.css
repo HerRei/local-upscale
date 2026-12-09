@@ -6271,6 +6271,10 @@ select {
   font-size: calc(11px * var(--ui-scale));
   color: var(--secondary);
 }
+/* Your own edit model: the verdict is the library's fit line */
+.custom-edit-modal .fit {
+  margin: 12px 0 0;
+}
 .row .right {
   color: var(--secondary);
   font-size: calc(11px * var(--ui-scale));
@@ -6452,6 +6456,7 @@ select {
   font-size: calc(11px * var(--ui-scale));
 }
 .fit i {
+  flex: none;
   width: 7px;
   height: 7px;
   border-radius: 50%;

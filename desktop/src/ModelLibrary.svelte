@@ -90,8 +90,10 @@
   import { estimateModelTrials, openCustomModelTutorial } from './lib/api';
   import {
     EDIT_FAMILIES,
+    EDIT_GIB,
     EDIT_LIGHTNING_FEATURE,
     EDIT_FIT_LABELS,
+    editCapacity,
     editDevice,
     editExpert,
     editFamilyLabel,
@@ -1000,7 +1002,10 @@
   $: familyContext = {
     onMac,
     imageFit: fitOf,
-    editFit,
+    editFit: (model: EditModel) => {
+      const fit = editFit(model);
+      return fit === 'too_heavy' && !editCannotUse(model) ? 'over_gpu' : fit;
+    },
     reflectionFit: (model: EditModel) => dereflectSizeFit(model, snapshot.capabilities, editGpu),
     reflections: reflectionSizes,
     videoUnavailable,
@@ -1037,7 +1042,9 @@
 
   async function selectSize(modelId: string): Promise<void> {
     const line = sizeLines.find((entry) => entry.model_id === modelId);
-    if (line?.kind === 'edit' && line.fit === 'too_heavy') showHeavyEdit = true;
+    if (line?.kind === 'edit' && (line.fit === 'too_heavy' || line.fit === 'over_gpu')) {
+      showHeavyEdit = true;
+    }
     selectRow({ model_id: modelId });
     await tick();
     listEl?.querySelector('.row.selected')?.scrollIntoView?.({ block: 'nearest' });
@@ -2807,14 +2814,16 @@
             {@const overMinimum = !isReflection && editOverMinimum(selectedEdit)}
             {@const sysState = !isReflection ? editSysStateFor(selectedEdit) : undefined}
             {@const systemTooHeavy = Boolean(sysState?.minimumExceedsTotal)}
-            {@const needWhere = systemTooHeavy
-              ? 'system'
-              : editNeededMemory(
-                  selectedEdit,
-                  editGpu,
-                  snapshot.capabilities,
-                  editExpertFor(selectedEdit),
-                ).where}
+            {@const need = editNeededMemory(
+              selectedEdit,
+              editGpu,
+              snapshot.capabilities,
+              editExpertFor(selectedEdit),
+            )}
+            {@const cardGb = Math.round(
+              editCapacity(snapshot.capabilities, editGpu, selectedEdit) / EDIT_GIB,
+            )}
+            {@const needWhere = systemTooHeavy ? 'system' : need.where}
             <div class="fit">
               <i
                 class:warn={fit !== 'runs' || Boolean(sysState?.exceedsAvailable) || systemTooHeavy}
@@ -2826,16 +2835,13 @@
                   'system',
                 )} (needs about {sysState?.neededGb} GB of system memory)
               {:else if overMinimum && sysState?.exceedsAvailable}
-                May not fit your GPU · May not fit right now ({sysState.availableGbText} GB available)
+                Larger than this GPU · about {sysState.availableGbText} GB of system memory free right
+                now
               {:else if overMinimum}
-                May not fit your GPU · {editHardwareLabel(
-                  snapshot.capabilities,
-                  editGpu,
-                  selectedEdit,
-                )}
-              {:else if fit === 'runs' && sysState?.exceedsAvailable}
-                May not fit right now · needs about {sysState.neededGb} GB of system memory ({sysState.availableGbText}
-                GB available)
+                Larger than this GPU · needs {need.gb} GB, the card has {cardGb} GB
+              {:else if (fit === 'runs' || fit === 'heavy') && sysState?.exceedsAvailable}
+                {EDIT_FIT_LABELS[fit]} · needs about {sysState.neededGb} GB of system memory, about {sysState.availableGbText}
+                GB free right now
               {:else}
                 {EDIT_FIT_LABELS[fit]} · {editHardwareLabel(
                   snapshot.capabilities,

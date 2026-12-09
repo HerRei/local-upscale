@@ -14,8 +14,8 @@ export interface SizeLine {
   download: number;
   /** `needs 16 GB` for a model that is a bundle; empty for a classic model. */
   need: string;
-  /** How it fits the selected device; `unavailable` for a video model the engine cannot use. */
-  fit: Fit | 'unavailable';
+  /** How it fits the selected device; `over_gpu` when allowed above the card; `unavailable` for a video model the engine cannot use. */
+  fit: Fit | 'over_gpu' | 'unavailable';
   /** Which kind of model, so the caller can look up its time. */
   kind: 'image' | 'video' | 'edit' | 'reflection' | 'photo_bundle';
 }
@@ -26,7 +26,7 @@ export interface FamilyContext {
   onMac: boolean;
   /** How a classic model fits the selected device. */
   imageFit: (model: CatalogModel) => Fit;
-  editFit: (model: EditModel) => Fit;
+  editFit: (model: EditModel) => Fit | 'over_gpu';
   reflectionFit: (model: EditModel) => Fit;
   /** The sizes Reflections comes in (`dereflectModels`). */
   reflections: EditModel[];
