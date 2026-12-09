@@ -632,7 +632,7 @@ export function editExpertChanges(expert: EditExpertState): string[] {
     changes.push('Any edit size');
   }
   if (expert.allowOverMinimum) {
-    changes.push('Models above GPU size');
+    changes.push('Models larger than the GPU');
   }
   return changes;
 }

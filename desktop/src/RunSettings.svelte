@@ -205,6 +205,7 @@
         text="Takes a smaller share of GPU memory and clears cache after every tile, which is a bit slower and helps when the computer stalls or runs out of memory."
       />
     </div>{/if}
+  <slot />
   <div class="hardware-card">
     <span class="label-with-tip"
       >{capabilities.system_memory_pressure_level === 'unknown'

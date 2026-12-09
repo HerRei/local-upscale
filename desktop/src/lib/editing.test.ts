@@ -227,7 +227,7 @@ describe('Qwen memory recommendations', () => {
       'VAE on the GPU',
       'GPU memory up to 11 GB',
       'Any edit size',
-      'Models above GPU size',
+      'Models larger than the GPU',
     ]);
     expect(editSizeFor(1024, 512, { allowAnySize: false })).toBe(512);
     expect(editSizeFor(1024, 512, { allowAnySize: true })).toBe(1024);

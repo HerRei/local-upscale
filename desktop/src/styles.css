@@ -3174,15 +3174,104 @@ select {
   color: var(--secondary);
   font-weight: 400;
 }
-.advanced-controls,
-.expert-controls {
+.advanced-controls {
   padding-top: 8px;
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
-.expert-controls .link-button {
-  align-self: flex-start;
+/* Edit's Expert: a card in the grammar of Save to and Name */
+.expert-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--recess);
+}
+.expert-card > .directory-field {
+  border: 0;
+  background: transparent;
+}
+.expert-card .expert-summary {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+.expert-card .expert-summary.changed {
+  color: var(--text);
+}
+.expert-editor {
+  display: grid;
+  gap: 8px;
+  padding: 7px 9px 9px;
+}
+.expert-card .name-editor-head .link-button {
+  color: var(--text);
+}
+.expert-grid {
+  display: grid;
+  grid-template-columns: minmax(82px, max-content) minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+}
+.expert-row {
+  position: relative;
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: center;
+}
+.expert-grid .label-with-tip {
+  color: var(--secondary);
+  font-size: calc(11px * var(--ui-scale));
+  white-space: nowrap;
+}
+.expert-grid .help-tip-text {
+  white-space: normal;
+}
+.expert-grid .field-label {
+  margin: 0;
+  font-size: inherit;
+}
+.expert-grid select {
+  background-color: var(--base);
+}
+.seg-inline.placement {
+  grid-template-columns: 1.5fr 1fr 1fr;
+  background: var(--base);
+}
+.seg-inline.placement button {
+  min-height: 28px;
+  padding: 0 4px;
+  font-size: calc(11.5px * var(--ui-scale));
+}
+.seg-inline.placement button:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+.expert-checks {
+  display: grid;
+  gap: 2px;
+  padding-top: 7px;
+  border-top: 1px solid var(--border);
+}
+.expert-checks .check-row {
+  margin: 3px 0;
+}
+.expert-foot {
+  display: flex;
+  justify-content: flex-end;
+  margin: 0;
+  min-height: 16px;
+}
+.expert-card .expert-foot .link-button {
+  color: var(--secondary);
+  font-size: calc(11px * var(--ui-scale));
+}
+.expert-card .expert-foot .link-button:where(:not(:disabled)):hover {
+  color: var(--text);
+}
+/* Every ticked row: the ? sits on the middle of its one-line label */
+.check-line > .check-row {
+  align-items: center;
 }
 .field-row {
   position: relative;

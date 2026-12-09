@@ -73,6 +73,7 @@ const variants: Variant[] = [
       'Save to',
       'Name',
       'Memory pressure',
+      'Expert',
       'Text encoder',
       'VAE',
     ],
@@ -89,6 +90,7 @@ const variants: Variant[] = [
       'Save to',
       'Name',
       'Memory pressure',
+      'Expert',
       'Text encoder',
       'VAE',
     ],
@@ -109,7 +111,8 @@ const variants: Variant[] = [
       'VAE',
       'GPU memory',
       'Allow any edit size',
-      "Let me try edit models above my GPU's size",
+      'Allow models larger than the GPU',
+      'Expert',
     ],
   },
   {
@@ -135,12 +138,12 @@ async function open(variant: Variant): Promise<HTMLElement> {
     refreshCapabilities: async () => true,
   });
   await fireEvent.click(screen.getByRole('button', { name: /Advanced/ }));
-  const expert = screen.queryByRole('button', { name: /Expert/ });
+  const expert = screen.queryByRole('button', { name: /^Expert/ });
   if (expert) await fireEvent.click(expert);
   return document.querySelector('.advanced-controls') as HTMLElement;
 }
 
-/** Every labelled control: fields, checkboxes, the folder button and the memory line. */
+/** Every labelled control: fields, checkboxes, radio groups, the folder/card rows and the memory line. */
 function controls(root: HTMLElement): { label: string; row: Element }[] {
   const found: { label: string; row: Element }[] = [];
   for (const field of root.querySelectorAll<HTMLInputElement | HTMLSelectElement>(
@@ -153,11 +156,18 @@ function controls(root: HTMLElement): { label: string; row: Element }[] {
     expect(name, `an unlabelled ${field.tagName} (${field.id || field.type})`).not.toBe('');
     const row =
       field.closest('.check-line') ??
-      field.closest('.field-row, .range-row, .field-grid > div, label.check-row') ??
+      field.closest('.field-row, .expert-row, .range-row, .field-grid > div, label.check-row') ??
       field;
     found.push({ label: name, row });
   }
-  for (const field of root.querySelectorAll('.directory-field')) {
+  for (const group of root.querySelectorAll<HTMLElement>('[role=radiogroup]')) {
+    const labelId = group.getAttribute('aria-labelledby');
+    const name = (labelId ? document.getElementById(labelId)?.textContent : '')?.trim() ?? '';
+    expect(name, `an unlabelled radiogroup (${group.id})`).not.toBe('');
+    const row = group.closest('.expert-row, .field-row') ?? group;
+    found.push({ label: name, row });
+  }
+  for (const field of root.querySelectorAll('.directory-field, .name-editor-head')) {
     const label = field.querySelector('small')?.textContent?.trim();
     if (label) found.push({ label, row: field });
   }
@@ -270,7 +280,7 @@ describe('while a job runs, the whole Advanced section is locked', () => {
         },
       });
       await fireEvent.click(screen.getByRole('button', { name: /Advanced/ }));
-      const expert = screen.queryByRole('button', { name: /Expert/ });
+      const expert = screen.queryByRole('button', { name: /^Expert/ });
       if (expert) await fireEvent.click(expert);
       fieldset.disabled = true;
       const interactive = [
