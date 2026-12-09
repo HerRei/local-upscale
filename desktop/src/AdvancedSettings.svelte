@@ -1,7 +1,7 @@
 <script lang="ts">
   import HelpTip from './HelpTip.svelte';
   import RunSettings from './RunSettings.svelte';
-  import SaveToField from './SaveToField.svelte';
+  import SaveDestination from './SaveDestination.svelte';
   import {
     editDevice,
     editExpert,
@@ -36,6 +36,7 @@
   export let refreshCapabilities: () => Promise<boolean>;
   export let features: string[] = [];
   export let liveAvailableRam = 0;
+  export let mediaId: string | null = null;
 
   let advanced = false;
   let expertOpen = false;
@@ -205,7 +206,13 @@
           steps take longer.{/if}
         The same seed with the same prompt and image repeats a result.
       </p>
-      <SaveToField outputDirectory={settings.output_directory} {chooseOutput} />
+      <SaveDestination
+        outputDirectory={settings.output_directory}
+        {chooseOutput}
+        {settings}
+        {updateSettings}
+        {mediaId}
+      />
       <RunSettings
         {settings}
         selectedModel={undefined}

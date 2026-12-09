@@ -35,6 +35,7 @@ mod macos_window;
 mod media_server;
 mod model_speeds;
 mod model_storage;
+mod name_pattern;
 mod native_menu;
 mod output_names;
 mod patch_preview;
@@ -481,6 +482,7 @@ fn build_application(
             commands::choose_media_files,
             commands::choose_media_folder,
             commands::choose_output_directory,
+            commands::preview_output_name,
             commands::choose_model_directory,
             commands::set_model_directory,
             commands::reset_model_directory,

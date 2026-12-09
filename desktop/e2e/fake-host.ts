@@ -1660,6 +1660,164 @@ function hostScript(scenario: Scenario): void {
     suggestion.applied = null;
     suggestion.seq += 1;
   }
+  function previewOutputName(pattern: string, mediaId: string | null): { name: string } {
+    const s = snapshot!.settings;
+    const task = s.task || 'upscale';
+    const media = mediaId ? snapshot!.media.find((item: Json) => item.id === mediaId) : undefined;
+    const stem = media?.name
+      ? String(media.name).replace(/\.[^.]+$/, '') || 'output'
+      : task === 'video'
+        ? 'Video'
+        : 'Photo';
+    const modelSlug = (id: string): string => {
+      let slug = '';
+      for (const ch of id) {
+        if (/[a-zA-Z0-9]/.test(ch)) slug += ch.toLowerCase();
+        else if (slug && !slug.endsWith('-')) slug += '-';
+        if (slug.length === 24) break;
+      }
+      slug = slug.replace(/-+$/, '');
+      return slug || 'model';
+    };
+    const steps: Json[] = s.step_stages ?? [];
+    const hasAlpha = task !== 'video' && steps.some((st: Json) => st.step === 'remove_background');
+    let ext = s.output_format || 'png';
+    if (hasAlpha && (ext === 'jpg' || ext === 'heic' || ext === 'dng')) ext = 'png';
+    if (task === 'video')
+      ext = s.video_container === 'sequence' ? 'frames' : s.video_container || 'mp4';
+    if (task === 'edit') ext = 'png';
+
+    if (!pattern) {
+      if (task === 'edit') return { name: `${stem}_localsr_edit_….png` };
+      let ending = `_upscaled_${s.output_scale || 4}x`;
+      if (task === 'denoise') {
+        if (hasAlpha && !s.fix_stages?.length) ending = '_cutout';
+        else ending = '_denoised';
+      } else if (task === 'video') {
+        if (s.video_task === 'denoise') ending = '_video_restored';
+        else if (s.video_model_id !== 'frame_by_frame' && (s.video_target_resolution ?? 0) > 0)
+          ending = `_video_${s.video_target_resolution}px`;
+        else if (s.video_slow_motion && ['x2', 'x4'].includes(s.video_interpolation ?? 'off'))
+          ending = `_video_${s.output_scale || 4}x_slow`;
+        else ending = `_video_${s.output_scale || 4}x`;
+      } else if (s.target_size) {
+        const ts = s.target_size;
+        if (ts.kind === 'width') ending = `_w${ts.pixels}px`;
+        else if (ts.kind === 'height') ending = `_h${ts.pixels}px`;
+        else if (ts.kind === 'print') ending = `_${ts.width}x${ts.height}${ts.unit}`;
+        else ending = `_${ts.pixels}px`;
+      }
+      return { name: `${stem}${ending}.${ext}` };
+    }
+
+    for (const ch of pattern) {
+      if ('/\\:*?"<>|'.includes(ch)) throw new Error(`A file name can't contain ${ch}`);
+      if (ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127)
+        throw new Error("A file name can't contain control characters.");
+    }
+    const parts: ({ type: 'lit'; text: string } | { type: 'part'; key: string })[] = [];
+    let i = 0;
+    while (i < pattern.length) {
+      if (pattern[i] === '}') throw new Error('A part needs both braces, like {name}.');
+      if (pattern[i] === '{') {
+        const end = pattern.indexOf('}', i + 1);
+        const nested = pattern.indexOf('{', i + 1);
+        if (end === -1 || (nested !== -1 && nested < end))
+          throw new Error('A part needs both braces, like {name}.');
+        const key = pattern.slice(i + 1, end);
+        if (!key) throw new Error('A part needs both braces, like {name}.');
+        if (!['name', 'task', 'scale', 'model', 'date', 'seed'].includes(key))
+          throw new Error(`{${key}} is not a part.`);
+        parts.push({ type: 'part', key });
+        i = end + 1;
+      } else {
+        const offset = pattern.slice(i).search(/[{}]/);
+        const seg = offset === -1 ? pattern.slice(i) : pattern.slice(i, i + offset);
+        parts.push({ type: 'lit', text: seg });
+        i += seg.length;
+      }
+    }
+    if (pattern.endsWith('.') || pattern.endsWith(' '))
+      throw new Error("A name can't end with a dot or a space.");
+
+    const now = new Date();
+    const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const taskWord =
+      task === 'edit'
+        ? 'edit'
+        : task === 'video'
+          ? s.video_task === 'denoise'
+            ? 'video_restored'
+            : 'video'
+          : task === 'denoise'
+            ? hasAlpha && !s.fix_stages?.length
+              ? 'cutout'
+              : 'denoised'
+            : 'upscaled';
+    const scaleWord =
+      task === 'edit' || task === 'denoise' || (task === 'video' && s.video_task === 'denoise')
+        ? ''
+        : task === 'video'
+          ? s.video_model_id !== 'frame_by_frame' && (s.video_target_resolution ?? 0) > 0
+            ? `${s.video_target_resolution}px`
+            : s.video_slow_motion && ['x2', 'x4'].includes(s.video_interpolation ?? 'off')
+              ? `${s.output_scale || 4}x_slow`
+              : `${s.output_scale || 4}x`
+          : s.target_size
+            ? s.target_size.kind === 'width'
+              ? `w${s.target_size.pixels}px`
+              : s.target_size.kind === 'height'
+                ? `h${s.target_size.pixels}px`
+                : s.target_size.kind === 'print'
+                  ? `${s.target_size.width}x${s.target_size.height}${s.target_size.unit}`
+                  : `${s.target_size.pixels}px`
+            : `${s.output_scale || 4}x`;
+    const modelId =
+      task === 'edit'
+        ? s.edit_model_id || ''
+        : task === 'video' && s.video_model_id !== 'frame_by_frame'
+          ? s.video_model_id || ''
+          : s.selected_model_id || '';
+    const values: Record<string, string> = {
+      name: stem,
+      task: taskWord,
+      scale: scaleWord,
+      model: modelSlug(modelId),
+      date,
+      seed: task === 'edit' ? String(s.edit_seed ?? 42) : '',
+    };
+    const isSep = (c: string) => c === '_' || c === '-' || c === ' ' || c === '.';
+    let out = '';
+    let dropLead = false;
+    for (const seg of parts) {
+      if (seg.type === 'lit') {
+        let text = seg.text;
+        if (dropLead && text && isSep(text[0])) text = text.slice(1);
+        dropLead = false;
+        out += text;
+      } else {
+        const val = values[seg.key] ?? '';
+        if (!val) {
+          if (out && isSep(out[out.length - 1])) out = out.slice(0, -1);
+          else dropLead = true;
+        } else {
+          dropLead = false;
+          out += val;
+        }
+      }
+    }
+    const base = out.replace(/^[_\- .]+|[_\- .]+$/g, '') || 'output';
+    const firstSeg = base.split('.')[0].replace(/ +$/, '').toUpperCase();
+    if (
+      /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$)$/.test(firstSeg) ||
+      /^(COM|LPT)[0-9¹²³]$/.test(firstSeg)
+    ) {
+      throw new Error(`${firstSeg} is a reserved name on Windows.`);
+    }
+    const full = `${base}.${ext}`;
+    if (full.length > 255) throw new Error('This name is too long.');
+    return { name: full };
+  }
   function refreshAutopilot(): void {
     if (!snapshot) return;
     const plan = autopilotPlan();
@@ -2440,6 +2598,8 @@ function hostScript(scenario: Scenario): void {
       case 'choose_edit_runtime':
       case 'choose_edit_model_file':
         return null;
+      case 'preview_output_name':
+        return previewOutputName(String(args.pattern ?? ''), args.mediaId ?? null);
       case 'save_custom_edit_model':
         return null;
       case 'take_launch_intents':

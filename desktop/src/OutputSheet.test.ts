@@ -978,3 +978,18 @@ describe('AV1 film-grain synthesis option in OutputSheet', () => {
     expect(update).toHaveBeenCalledWith({ video_av1_film_grain: true });
   });
 });
+
+describe('SaveDestination in OutputSheet', () => {
+  it('renders Save to and Name inside the joined card and triggers chooseOutput', async () => {
+    const chooseOutput = vi.fn(async () => undefined);
+    renderSheet({ task: 'upscale', output_directory: '/Users/demo/Desktop' }, base, {
+      chooseOutput,
+    });
+    const saveTo = screen.getByRole('button', { name: 'Save to /Users/demo/Desktop' });
+    const card = saveTo.closest('.destination');
+    expect(card).toBeTruthy();
+    expect(card?.contains(screen.getByRole('button', { name: /Name: .*Change/ }))).toBe(true);
+    await fireEvent.click(saveTo);
+    expect(chooseOutput).toHaveBeenCalledTimes(1);
+  });
+});

@@ -544,6 +544,8 @@ pub struct UiSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_size: Option<crate::target_size::TargetSizeSetting>,
     pub output_directory: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub output_name_pattern: String,
     pub output_format: String,
     #[serde(default = "default_output_bit_depth")]
     pub output_bit_depth: u8,
@@ -890,6 +892,7 @@ impl Default for UiSettings {
             output_scale: steps.param_default_u32("upscale", "output_scale"),
             target_size: None,
             output_directory: String::new(),
+            output_name_pattern: String::new(),
             output_format: "png".into(),
             output_bit_depth: default_output_bit_depth(),
             preserve_metadata: true,

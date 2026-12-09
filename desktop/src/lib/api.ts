@@ -193,8 +193,13 @@ export const getRepairStrokes = (mediaId: string): Promise<RepairStroke[]> =>
 export const setRepairStrokes = (mediaId: string, strokes: RepairStroke[]): Promise<void> =>
   setStepStrokes(mediaId, 'repair', strokes);
 export const clearResults = (): Promise<void> => invoke('clear_results');
-export const saveSettings = (settings: UiSettings): Promise<void> =>
-  invoke('save_settings', { settings });
+let pendingSave: Promise<unknown> = Promise.resolve();
+
+export const saveSettings = (settings: UiSettings): Promise<void> => {
+  const next = invoke<void>('save_settings', { settings });
+  pendingSave = next.catch(() => undefined);
+  return next;
+};
 
 export type PreferenceName =
   | 'check_updates_at_launch'
@@ -617,6 +622,13 @@ export const useResultAsInput = (path: string): Promise<string> =>
 export const openBugReport = (url: string): Promise<void> => invoke('open_bug_report', { url });
 export const diagnosticSummary = (): Promise<string> => invoke('diagnostic_summary');
 export const openOutputDirectory = (): Promise<void> => invoke('open_output_directory');
+export const previewOutputName = async (
+  pattern: string,
+  mediaId: string | null,
+): Promise<{ name: string }> => {
+  await pendingSave;
+  return invoke<{ name: string }>('preview_output_name', { pattern, mediaId });
+};
 export const takeLaunchIntents = (): Promise<LaunchIntent[]> => invoke('take_launch_intents');
 export const integrationStatus = (): Promise<IntegrationStatus> => invoke('integration_status');
 export const installIntegrations = (): Promise<IntegrationStatus> => invoke('install_integrations');

@@ -14185,3 +14185,493 @@ fn hipc_hiding_menu_bar_unpauses_queue_so_queued_jobs_are_not_stranded() {
     );
     assert!(!lock(&state.runtime).unwrap().queue_paused);
 }
+
+#[test]
+fn empty_pattern_keeps_every_output_name_byte_for_byte() {
+    let directory = tempfile::tempdir().unwrap();
+    let date = "2026-12-08";
+
+    let upscale = input("upscale");
+    let mut video = input("video");
+    video.video_container = "mp4".into();
+    let mut frames = input("video");
+    frames.video_container = "sequence".into();
+    let mut section = video.clone();
+    section.video_range = Some(crate::types::VideoRange {
+        start_frame: 0,
+        end_frame: 24,
+    });
+    let mut denoise = input("denoise");
+    denoise.model_id.clear();
+    denoise.step_stages = vec![crate::types::StepStageSelection {
+        step: "remove_background".into(),
+        params: None,
+        mask_path: None,
+        model_id: None,
+    }];
+
+    for (source, batch) in [
+        ("/in/Cliffs.jpg", &upscale),
+        ("/in/Cliffs.jpg", &denoise),
+        ("/in/Clip.mov", &video),
+        ("/in/Clip.mov", &frames),
+    ] {
+        let mut r1 = ReservedOutputs::default();
+        let mut r2 = ReservedOutputs::default();
+        assert_eq!(
+            unique_output_path_with_pattern(directory.path(), source, batch, &mut r1, "", date),
+            unique_output_path(directory.path(), source, batch, &mut r2),
+        );
+        assert_eq!(
+            unique_output_path_with_pattern(directory.path(), source, batch, &mut r1, "", date),
+            unique_output_path(directory.path(), source, batch, &mut r2),
+        );
+    }
+
+    let mut r1 = ReservedOutputs::default();
+    let mut r2 = ReservedOutputs::default();
+    assert_eq!(
+        section_output_path_with_pattern(
+            directory.path(),
+            "/in/Clip.mov",
+            &section,
+            &mut r1,
+            "1a2b3c4d-0000",
+            "",
+            date,
+        ),
+        section_output_path(
+            directory.path(),
+            "/in/Clip.mov",
+            &section,
+            &mut r2,
+            "1a2b3c4d-0000",
+        ),
+    );
+
+    let edit_values = crate::name_pattern::PatternValues {
+        task: "edit",
+        scale: "",
+        model: "qwen-edit-2511-q4-k-m",
+        date,
+        seed: "42",
+    };
+    let mut r_edit = ReservedOutputs::default();
+    assert_eq!(
+        edit_output_path_with_pattern(
+            directory.path(),
+            "/in/Cliffs.jpg",
+            "1a2b3c4d-0000",
+            "",
+            &edit_values,
+            &mut r_edit,
+            Some(WINDOWS_PATH_LIMIT),
+        ),
+        edit_output_path(
+            directory.path(),
+            "/in/Cliffs.jpg",
+            "1a2b3c4d-0000",
+            Some(WINDOWS_PATH_LIMIT),
+        ),
+    );
+}
+
+#[test]
+fn pattern_renders_every_part_across_tasks_and_frames_folders() {
+    let directory = tempfile::tempdir().unwrap();
+    let date = "2026-12-08";
+    let pattern = "{name}_{task}_{scale}_{model}_{date}_{seed}";
+
+    // Upscale with factor
+    let mut upscale = input("upscale");
+    upscale.model_id = "localsr_quick_x4_v1".into();
+    let mut reserved = ReservedOutputs::default();
+    let p1 = unique_output_path_with_pattern(
+        directory.path(),
+        "/in/Cliffs.jpg",
+        &upscale,
+        &mut reserved,
+        pattern,
+        date,
+    );
+    assert_eq!(
+        p1.file_name().unwrap().to_str().unwrap(),
+        "Cliffs_upscaled_4x_localsr-quick-x4-v1_2026-12-08.png"
+    );
+    let p2 = unique_output_path_with_pattern(
+        directory.path(),
+        "/in/Cliffs.jpg",
+        &upscale,
+        &mut reserved,
+        pattern,
+        date,
+    );
+    assert_eq!(
+        p2.file_name().unwrap().to_str().unwrap(),
+        "Cliffs_upscaled_4x_localsr-quick-x4-v1_2026-12-08_1.png"
+    );
+
+    // Upscale with target_size
+    let mut sized = upscale.clone();
+    sized.target_size = Some(crate::target_size::TargetSizeSetting {
+        kind: "width".into(),
+        pixels: 3000,
+        width: 0.0,
+        height: 0.0,
+        unit: String::new(),
+        ppi: None,
+    });
+    let sized_path = unique_output_path_with_pattern(
+        directory.path(),
+        "/in/Cliffs.jpg",
+        &sized,
+        &mut ReservedOutputs::default(),
+        "{name}_{scale}",
+        date,
+    );
+    assert_eq!(
+        sized_path.file_name().unwrap().to_str().unwrap(),
+        "Cliffs_w3000px.png"
+    );
+
+    // Kandinsky 1x enhances at same size (empty scale)
+    let mut kandinsky = upscale.clone();
+    kandinsky.model_id = "kandinsky_imagesr_2_bf16".into();
+    kandinsky.output_scale = 1;
+    let kandinsky_path = unique_output_path_with_pattern(
+        directory.path(),
+        "/in/Cliffs.jpg",
+        &kandinsky,
+        &mut ReservedOutputs::default(),
+        "{name}_{task}_{scale}",
+        date,
+    );
+    assert_eq!(
+        kandinsky_path.file_name().unwrap().to_str().unwrap(),
+        "Cliffs_enhanced.png"
+    );
+
+    // Restore cutout
+    let mut cutout = input("denoise");
+    cutout.model_id.clear();
+    cutout.step_stages = vec![crate::types::StepStageSelection {
+        step: "remove_background".into(),
+        params: None,
+        mask_path: None,
+        model_id: None,
+    }];
+    let cutout_path = unique_output_path_with_pattern(
+        directory.path(),
+        "/in/Cliffs.jpg",
+        &cutout,
+        &mut ReservedOutputs::default(),
+        "{name}_{task}_{scale}_{seed}",
+        date,
+    );
+    assert_eq!(
+        cutout_path.file_name().unwrap().to_str().unwrap(),
+        "Cliffs_cutout.png"
+    );
+
+    // Video sequence (.frames) with section tag and slow-motion scale
+    let mut frames = input("video");
+    frames.video_container = "sequence".into();
+    frames.video_slow_motion = true;
+    frames.video_range = Some(crate::types::VideoRange {
+        start_frame: 0,
+        end_frame: 24,
+    });
+    let frames_path = section_output_path_with_pattern(
+        directory.path(),
+        "/in/Clip.mov",
+        &frames,
+        &mut ReservedOutputs::default(),
+        "abcdef12-3456",
+        "{name}_{task}_{scale}",
+        date,
+    );
+    assert_eq!(
+        frames_path.file_name().unwrap().to_str().unwrap(),
+        "Clip_video_4x_slow_section_abcdef12.frames"
+    );
+
+    // Video restore & target resolution
+    let mut temporal = input("video");
+    temporal.video_model_id = "seedvr2_3b".into();
+    temporal.video_target_resolution = 1080;
+    let temporal_path = unique_output_path_with_pattern(
+        directory.path(),
+        "/in/Clip.mov",
+        &temporal,
+        &mut ReservedOutputs::default(),
+        "{name}_{task}_{scale}_{model}",
+        date,
+    );
+    assert_eq!(
+        temporal_path.file_name().unwrap().to_str().unwrap(),
+        "Clip_video_1080px_seedvr2-3b.mp4"
+    );
+
+    // Edit with counter
+    let edit_values = crate::name_pattern::PatternValues {
+        task: "edit",
+        scale: "",
+        model: "qwen-edit-2511-q4-k-m",
+        date,
+        seed: "42",
+    };
+    let mut edit_reserved = ReservedOutputs::default();
+    let e1 = edit_output_path_with_pattern(
+        directory.path(),
+        "/in/Cliffs.jpg",
+        "11111111-0000",
+        pattern,
+        &edit_values,
+        &mut edit_reserved,
+        None,
+    );
+    let e2 = edit_output_path_with_pattern(
+        directory.path(),
+        "/in/Cliffs.jpg",
+        "22222222-0000",
+        pattern,
+        &edit_values,
+        &mut edit_reserved,
+        None,
+    );
+    assert_eq!(
+        e1.file_name().unwrap().to_str().unwrap(),
+        "Cliffs_edit_qwen-edit-2511-q4-k-m_2026-12-08_42.png"
+    );
+    assert_eq!(
+        e2.file_name().unwrap().to_str().unwrap(),
+        "Cliffs_edit_qwen-edit-2511-q4-k-m_2026-12-08_42_1.png"
+    );
+}
+
+#[test]
+fn pattern_with_name_by_model_appends_model_only_when_omitted() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut trial = input("upscale");
+    trial.model_id = "hat_s_x4".into();
+    trial.name_by_model = true;
+
+    let without_model = unique_output_path_with_pattern(
+        directory.path(),
+        "/in/Cliffs.jpg",
+        &trial,
+        &mut ReservedOutputs::default(),
+        "{name}_{task}",
+        "2026-12-08",
+    );
+    assert_eq!(
+        without_model.file_name().unwrap().to_str().unwrap(),
+        "Cliffs_upscaled_hat-s-x4.png"
+    );
+
+    let with_model = unique_output_path_with_pattern(
+        directory.path(),
+        "/in/Cliffs.jpg",
+        &trial,
+        &mut ReservedOutputs::default(),
+        "{name}_{model}_{task}",
+        "2026-12-08",
+    );
+    assert_eq!(
+        with_model.file_name().unwrap().to_str().unwrap(),
+        "Cliffs_hat-s-x4_upscaled.png"
+    );
+}
+
+#[test]
+fn pattern_respects_windows_path_limit_and_shortens_name_first() {
+    let mut deep = String::from("C:\\Users\\hermes\\Pictures");
+    while deep.len() < 150 {
+        deep.push_str("\\Holiday");
+    }
+    let directory = PathBuf::from(deep);
+    let source = format!("/in/{}.png", "a".repeat(200));
+    let mut reserved = ReservedOutputs::default();
+    let mut task = input("upscale");
+    task.model_id = "localsr_quick_x4_v1".into();
+    let owned_values = batch_pattern_owned_values(&task, "2026-12-08");
+    let values = owned_values.as_ref();
+    let segments = crate::name_pattern::parse_pattern("{date}_{name}_{model}").unwrap();
+    let room = path_room(&directory, WINDOWS_PATH_LIMIT);
+    let file_name = crate::name_pattern::render_fitted(
+        &segments,
+        &"a".repeat(200),
+        &values,
+        &crate::name_pattern::RenderOptions {
+            model_id: &task.model_id,
+            name_by_model: false,
+            task: "upscale",
+            suffix_after_base: ".png",
+            room_units: Some(room),
+            sanitize_reserved: true,
+        },
+    );
+    let full = directory.join(file_name);
+    assert!(path_units(&full) < WINDOWS_PATH_LIMIT, "{}", full.display());
+    let leaf = full.file_name().unwrap().to_str().unwrap();
+    assert!(leaf.starts_with("2026-12-08_"), "{leaf}");
+    assert!(leaf.ends_with("_localsr-quick-x4-v1.png"), "{leaf}");
+
+    // `check_output_room_with_pattern` refuses a folder too deep for a pattern without {name}.
+    let cramped = PathBuf::from(format!("C:\\{}", "d".repeat(210)));
+    assert!(check_output_room_with_pattern(
+        &cramped,
+        &task,
+        &"x".repeat(40),
+        "2026-12-08",
+        Some(WINDOWS_PATH_LIMIT),
+    )
+    .is_err());
+
+    // Empty pattern stays untouched.
+    let auto_path = unique_output_path_within(
+        &directory,
+        &source,
+        &task,
+        &mut reserved,
+        Some(WINDOWS_PATH_LIMIT),
+    );
+    assert!(path_units(&auto_path) < WINDOWS_PATH_LIMIT);
+}
+
+#[test]
+fn preview_output_name_renders_and_refuses_invalid_patterns() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(AppPaths::under(directory.path())).unwrap();
+    let photo_path = directory.path().join("Cliffs.jpg");
+    std::fs::write(&photo_path, b"not-used").unwrap();
+    let media_id = "media-cliffs";
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_media(
+            media_id,
+            photo_path.to_str().unwrap(),
+            "Cliffs.jpg",
+            "image",
+        )
+        .unwrap();
+    }
+
+    // Stand-in Photo when media_id is None, and real Cliffs when media_id is Some.
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.task = "upscale".into();
+        settings.output_scale = 4;
+        settings.output_format = "png".into();
+        settings.selected_model_id = "localsr_quick_x4_v1".into();
+    }
+    assert_eq!(
+        preview_output_name_with_date(&state, "", None, "2026-12-08", None)
+            .unwrap()
+            .name,
+        "Photo_upscaled_4x.png"
+    );
+    assert_eq!(
+        preview_output_name_with_date(&state, "", Some(media_id), "2026-12-08", None)
+            .unwrap()
+            .name,
+        "Cliffs_upscaled_4x.png"
+    );
+    assert_eq!(
+        preview_output_name_with_date(
+            &state,
+            "{name}_{scale}_{model}_{date}",
+            Some(media_id),
+            "2026-12-08",
+            None,
+        )
+        .unwrap()
+        .name,
+        "Cliffs_4x_localsr-quick-x4-v1_2026-12-08.png"
+    );
+
+    // Edit preview: automatic has ellipsis, pattern expands seed.
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.task = "edit".into();
+        settings.edit_model_id = "qwen_edit_2511_q4_k_m".into();
+        settings.edit_seed = 42;
+    }
+    assert_eq!(
+        preview_output_name_with_date(&state, "", Some(media_id), "2026-12-08", None)
+            .unwrap()
+            .name,
+        "Cliffs_localsr_edit_\u{2026}.png"
+    );
+    assert_eq!(
+        preview_output_name_with_date(
+            &state,
+            "{name}_{task}_{seed}",
+            Some(media_id),
+            "2026-12-08",
+            None,
+        )
+        .unwrap()
+        .name,
+        "Cliffs_edit_42.png"
+    );
+
+    // Refusals
+    assert_eq!(
+        preview_output_name_with_date(&state, "{name}_{feature}/{date}", None, "2026-12-08", None)
+            .unwrap_err()
+            .to_string(),
+        "A file name can't contain /"
+    );
+    assert_eq!(
+        preview_output_name_with_date(&state, "{name}_{feature}", None, "2026-12-08", None)
+            .unwrap_err()
+            .to_string(),
+        "{feature} is not a part."
+    );
+    assert_eq!(
+        preview_output_name_with_date(&state, "{name", None, "2026-12-08", None)
+            .unwrap_err()
+            .to_string(),
+        "A part needs both braces, like {name}."
+    );
+    assert_eq!(
+        preview_output_name_with_date(&state, "{name}.", None, "2026-12-08", None)
+            .unwrap_err()
+            .to_string(),
+        "A name can't end with a dot or a space."
+    );
+    assert_eq!(
+        preview_output_name_with_date(&state, "CON", None, "2026-12-08", None)
+            .unwrap_err()
+            .to_string(),
+        "CON is a reserved name on Windows."
+    );
+    assert_eq!(
+        preview_output_name_with_date(&state, &"a".repeat(252), None, "2026-12-08", None)
+            .unwrap_err()
+            .to_string(),
+        "This name is too long."
+    );
+
+    // save_settings_checked refuses invalid patterns and stores valid ones.
+    let invalid = UiSettings {
+        output_name_pattern: "{name}/bad".into(),
+        ..UiSettings::default()
+    };
+    assert!(save_settings_checked(&state, invalid).is_err());
+    assert!(lock(&state.settings)
+        .unwrap()
+        .output_name_pattern
+        .is_empty());
+
+    let valid = UiSettings {
+        output_name_pattern: "{name}_{date}".into(),
+        ..UiSettings::default()
+    };
+    save_settings_checked(&state, valid).unwrap();
+    assert_eq!(
+        lock(&state.settings).unwrap().output_name_pattern,
+        "{name}_{date}"
+    );
+}

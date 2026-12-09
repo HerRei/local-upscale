@@ -66,14 +66,32 @@ const variants: Variant[] = [
     capabilities: mac,
     features: EXPERT_FEATURES,
     quality: 'lightning',
-    expected: ['Edit size', 'Steps', 'Seed', 'Save to', 'Memory pressure', 'Text encoder', 'VAE'],
+    expected: [
+      'Edit size',
+      'Steps',
+      'Seed',
+      'Save to',
+      'Name',
+      'Memory pressure',
+      'Text encoder',
+      'VAE',
+    ],
   },
   {
     name: 'edit on a Mac',
     settings: { task: 'edit', device_id: 'mps' },
     capabilities: mac,
     features: EXPERT_FEATURES,
-    expected: ['Edit size', 'Steps', 'Seed', 'Save to', 'Memory pressure', 'Text encoder', 'VAE'],
+    expected: [
+      'Edit size',
+      'Steps',
+      'Seed',
+      'Save to',
+      'Name',
+      'Memory pressure',
+      'Text encoder',
+      'VAE',
+    ],
   },
   {
     name: 'edit on CUDA',
@@ -85,6 +103,7 @@ const variants: Variant[] = [
       'Steps',
       'Seed',
       'Save to',
+      'Name',
       'Memory pressure',
       'Text encoder',
       'VAE',
@@ -97,7 +116,7 @@ const variants: Variant[] = [
     name: 'edit elsewhere',
     settings: { task: 'edit' },
     capabilities: other,
-    expected: ['Edit size', 'Steps', 'Seed', 'Save to', 'Memory pressure'],
+    expected: ['Edit size', 'Steps', 'Seed', 'Save to', 'Name', 'Memory pressure'],
   },
 ];
 
@@ -212,15 +231,16 @@ describe('the wording of the help tips', () => {
       cleanup();
     }
     expect(texts.size).toBeGreaterThanOrEqual(6);
-    const expertIds = new Set([
+    const longerIds = new Set([
       'help-text-encoder',
       'help-vae',
       'help-gpu-memory',
       'help-allow-any-edit-size',
+      'help-name',
     ]);
     for (const [text, id] of texts) {
       const words = text.trim().split(/\s+/).length;
-      expect(words, text).toBeLessThanOrEqual(expertIds.has(id) ? 75 : 46);
+      expect(words, text).toBeLessThanOrEqual(longerIds.has(id) ? 75 : 46);
       expect(text, text).not.toMatch(/!|\b(simply|just|easily)\b/i);
       expect(text, text).not.toMatch(/colour/);
     }

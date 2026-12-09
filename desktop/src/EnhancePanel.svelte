@@ -2173,6 +2173,7 @@
             onUseDefaults={useDefaultsForSession}
             {chooseOutput}
             {refreshCapabilities}
+            mediaId={selectedMedia?.id ?? null}
           />
         {/if}
       {/if}

@@ -113,6 +113,7 @@ const api = vi.hoisted(() => ({
     async (): Promise<{ paths: string[]; outputDirectory: string } | null> => null,
   ),
   chooseOutputDirectory: vi.fn(async () => null),
+  previewOutputName: vi.fn(async () => ({ name: 'Photo_upscaled_4x.png' })),
   chooseModelDirectory: vi.fn(async (): Promise<string | null> => null),
   setModelDirectory: vi.fn(async (_path: string): Promise<void> => undefined),
   resetModelDirectory: vi.fn(async (): Promise<void> => undefined),

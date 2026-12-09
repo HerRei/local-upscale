@@ -158,9 +158,13 @@ describe('AdvancedSettings for Edit', () => {
     expect(updateSettings).toHaveBeenLastCalledWith({ edit_seed: 0 });
   });
 
-  it('renders Save to and RunSettings inside Advanced', async () => {
+  it('renders Save to and Name inside the destination card alongside RunSettings', async () => {
     const { chooseOutput } = await open({ output_directory: '/Users/demo/Desktop' });
-    await fireEvent.click(screen.getByRole('button', { name: 'Save to /Users/demo/Desktop' }));
+    const saveTo = screen.getByRole('button', { name: 'Save to /Users/demo/Desktop' });
+    const card = saveTo.closest('.destination');
+    expect(card).toBeTruthy();
+    expect(card?.contains(screen.getByRole('button', { name: /Name: .*Change/ }))).toBe(true);
+    await fireEvent.click(saveTo);
     expect(chooseOutput).toHaveBeenCalledTimes(1);
     expect(screen.getByLabelText('Hardware')).toBeTruthy();
     expect(screen.getByRole('checkbox', { name: 'Run at low priority' })).toBeTruthy();

@@ -514,6 +514,7 @@ export interface UiSettings {
   festive_snow?: boolean;
   accent?: 'system' | 'localsr';
   interface_scale: 100 | 110 | 125;
+  output_name_pattern?: string;
   batch_mode: boolean;
   task: TaskKind | '';
   video_task?: 'upscale' | 'denoise';
