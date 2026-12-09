@@ -15075,3 +15075,29 @@ fn edit_references_add_probe_remove_start_refusals_and_estimate() {
     assert!(sent_refs[0].as_str().unwrap().ends_with("Lamp.jpg"));
     assert!(sent_refs[1].as_str().unwrap().ends_with("Jacket.png"));
 }
+
+#[test]
+fn save_as_panel_starts_in_the_last_copy_folder_then_the_result_folder() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let output_dir = root.join("outputs");
+    let copy_dir = root.join("copies");
+    fs::create_dir_all(&output_dir).unwrap();
+    fs::create_dir_all(&copy_dir).unwrap();
+    let result = output_dir.join("Cliffs_upscaled_4x.png");
+
+    // No copy saved yet: the result's own folder, never the working folder (an AppImage's is read-only).
+    assert_eq!(
+        save_as_start_folder(None, &result),
+        Some(output_dir.clone())
+    );
+    // After a copy: the folder it went to.
+    let copy = copy_dir.join("Cliffs at dusk.png");
+    assert_eq!(
+        save_as_start_folder(Some(&copy), &result),
+        Some(copy_dir.clone())
+    );
+    // That folder is gone: back to the result's.
+    fs::remove_dir_all(&copy_dir).unwrap();
+    assert_eq!(save_as_start_folder(Some(&copy), &result), Some(output_dir));
+}

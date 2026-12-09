@@ -6389,6 +6389,16 @@ pub(crate) fn save_result_copy(
     Ok(SavedCopy { name })
 }
 
+/// The folder the Save as panel starts in where the system keeps none (Linux): the folder of
+/// the last copy while it is there, otherwise the result's own folder.
+fn save_as_start_folder(last_copy: Option<&Path>, result: &Path) -> Option<PathBuf> {
+    last_copy
+        .and_then(Path::parent)
+        .filter(|folder| folder.is_dir())
+        .or_else(|| result.parent())
+        .map(Path::to_path_buf)
+}
+
 #[tauri::command]
 pub async fn save_result_as(
     app: AppHandle,
@@ -6406,6 +6416,14 @@ pub async fn save_result_as(
     let mut dialog = app.dialog().file().set_title("Save a copy");
     if let Some(file_name) = source.file_name().and_then(|value| value.to_str()) {
         dialog = dialog.set_file_name(file_name);
+    }
+    // The macOS and Windows panels open in the folder used last. GTK's keeps no such folder
+    // and opens in the working folder, which for the AppImage is its read-only mount.
+    if cfg!(target_os = "linux") {
+        let last = lock(&state.last_saved_copy)?.clone();
+        if let Some(folder) = save_as_start_folder(last.as_deref(), &source) {
+            dialog = dialog.set_directory(folder);
+        }
     }
     if let Some(ext) = source.extension().and_then(|value| value.to_str()) {
         dialog = dialog.add_filter(ext.to_ascii_uppercase(), &[ext]);
