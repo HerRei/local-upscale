@@ -11,6 +11,8 @@ file-name pattern, Save as after a run) and decides #223 for this release.
 Mockups are in `docs/design/072-edit-and-save/`, dark and light. They are screenshots of the
 running window (fake host) with the proposed markup and CSS put in, so sizes, fonts and colours
 are the app's own. The edited sky in `06` is an illustration made by hand, not a model result.
+The photos in them are by Hermes Reisner and are not under the repository's licence: all rights
+reserved (`LICENSE-EXCEPTIONS`).
 
 | File | Shows |
 | --- | --- |
