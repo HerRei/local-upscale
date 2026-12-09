@@ -190,6 +190,8 @@ Intel, Microsoft and AMD GPU runtimes under their own terms, and no rights to th
 LocalSR name or logo. Versions up to 0.6.4 stay under the MIT licence, and so do
 the phone app in [mobile/](mobile/LICENSE) and the Lightroom Classic and Photoshop
 plugins in [integrations/](integrations/LICENSE).
+My photos in the docs, and the screenshots and mockups that show them, are not
+under any of these licences: all rights reserved.
 
 Models are not part of LocalSR and keep their authors' licences, which the app
 shows before each download. Most are under Apache-2.0, MIT, BSD-3-Clause or

@@ -35,9 +35,15 @@ used under the [Unsplash License](https://unsplash.com/license).
 
 ## Rights
 
-The photos, screenshots and the wordmark here are by Hermes Reisner, except the Marseille photo. They
-fall under the repository's licence terms, [LICENSE](../../LICENSE) and
-[LICENSE-EXCEPTIONS](../../LICENSE-EXCEPTIONS). Those terms give no rights to the LocalSR name or
-logo (section 7(e)), and so none to the wordmark files either. The Marseille photo stays under the
-Unsplash License. Host Grotesk is by The Host Grotesk Project Authors, under the SIL Open Font
-License 1.1, as [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) says.
+The sea cliffs photo is by Hermes Reisner, and so are the photos in the design mockups in
+[docs/design/](../design/). They are not under the repository's licence: © Hermes Reisner, all
+rights reserved. This covers `cliffs-split.webp`, `localsr-window-light.webp` and
+`localsr-window-dark.webp`, which show the photo, and every mockup that shows one of these photos.
+[LICENSE-EXCEPTIONS](../../LICENSE-EXCEPTIONS) says the same.
+
+The wordmark files are by Hermes Reisner and fall under the repository's licence terms,
+[LICENSE](../../LICENSE) and [LICENSE-EXCEPTIONS](../../LICENSE-EXCEPTIONS). Those terms give no
+rights to the LocalSR name or logo (section 7(e)), and so none to the wordmark files either. The
+Marseille photo stays under the Unsplash License. Host Grotesk is by The Host Grotesk Project
+Authors, under the SIL Open Font License 1.1, as [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md)
+says.
