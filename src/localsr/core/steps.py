@@ -273,6 +273,7 @@ STEPS: tuple[StepDefinition, ...] = (
         phase="primary",
         order=40,
         needs_model=True,
+        supports_mask=True,
         stage_kind="edit",
         role="primary",
         label="Edit",

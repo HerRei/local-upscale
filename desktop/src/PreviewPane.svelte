@@ -36,8 +36,11 @@
     brushLimits,
     brushModes,
     commit,
+    EDIT_MASK_STEP,
+    EDIT_MASK_TIP,
     emptyHistory,
     inverted,
+    paintBounds,
     paintMarks,
     redo,
     removeTip,
@@ -196,6 +199,11 @@
   export let hideSectionToggle = false;
   /** Use GPU WebGL shaders for synchronized split video comparison. */
   export let useWebgl = true;
+  /** Strokes shown by the read-only mask peek layer and whether it is visible. */
+  export let peekMask = false;
+  export let peekStrokes: readonly RepairStroke[] = [];
+  /** Saved strokes of the open photo's edit mask (used to clip the running shimmer). */
+  export let editMaskStrokes: readonly RepairStroke[] = [];
   /** Why a pair is shown as a single result, for example a different framing. */
   export let comparisonNote = '';
   export let completedVideoOutput: string;
@@ -1857,6 +1865,32 @@
     return { x: event.clientX - box.left, y: event.clientY - box.top };
   }
 
+  /** The shimmer's clip box around the painted edit mask; inverted masks stay unclipped. */
+  $: editSweepBounds =
+    editing &&
+    processing &&
+    selectedMedia?.kind === 'image' &&
+    selectedMedia.width > 0 &&
+    selectedMedia.height > 0 &&
+    editMaskStrokes.length > 0
+      ? paintBounds(editMaskStrokes, {
+          width: selectedMedia.width,
+          height: selectedMedia.height,
+        })
+      : null;
+  $: sweepClip = (() => {
+    if (!editSweepBounds || editSweepBounds.inverted || !selectedMedia) return '';
+    const imgLeft = canvasWidth / 2 + panX - (stageWidth * zoom) / 2;
+    const imgTop = canvasHeight / 2 + panY - (stageHeight * zoom) / 2;
+    const sx = (stageWidth * zoom) / Math.max(1, selectedMedia.width);
+    const sy = (stageHeight * zoom) / Math.max(1, selectedMedia.height);
+    const top = Math.max(0, Math.round(imgTop + editSweepBounds.top * sy));
+    const left = Math.max(0, Math.round(imgLeft + editSweepBounds.left * sx));
+    const right = Math.max(0, Math.round(canvasWidth - (imgLeft + editSweepBounds.right * sx)));
+    const bottom = Math.max(0, Math.round(canvasHeight - (imgTop + editSweepBounds.bottom * sy)));
+    return `clip-path:inset(${top}px ${right}px ${bottom}px ${left}px)`;
+  })();
+
   /** The area's strokes swapped, as one step; null when the host would not take the list. */
   $: invertedArea = paintTarget.kind === 'area' ? inverted(paintHistory.strokes, paintImage) : null;
 
@@ -2589,7 +2623,12 @@
           {comparisonNote}
         </p>{/if}
       <!-- Always mounted: showing and hiding it must never restart its animation. -->
-      <div class="edit-sweep" class:on={processing && editing} aria-hidden="true"></div>
+      <div
+        class="edit-sweep"
+        class:on={processing && editing}
+        style={sweepClip}
+        aria-hidden="true"
+      ></div>
       {#if videoComparison && !patchBar}
         {#key videoComparisonKey}
           <VideoComparison
@@ -2772,7 +2811,9 @@
                 ? removeTip(removeModelMissing, Boolean(onRemovePreview))
                 : paintTarget.kind === 'text'
                   ? textTip(mac, true)
-                  : areaTip(paintTarget.label)}
+                  : paintTarget.step === EDIT_MASK_STEP
+                    ? EDIT_MASK_TIP
+                    : areaTip(paintTarget.label)}
           >
             {#if paintTarget.kind === 'text'}
               <TextFind
@@ -2804,6 +2845,18 @@
               <RemoveFill method={removeMethod} blocked={removeBlocked} choose={onRemoveMethod} />
             {/if}
           </PaintBar>
+        {:else if editing && selectedMedia?.kind === 'image' && sourcePreview && peekStrokes.length > 0}
+          <div class="mask-peek" class:on={peekMask} aria-hidden="true">
+            <MaskPaint
+              readonly
+              media={{ width: selectedMedia.width, height: selectedMedia.height }}
+              stageStyle={`width:${stageWidth}px;height:${stageHeight}px;left:50%;top:50%;transform:translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})`}
+              stage={{ width: stageWidth, height: stageHeight }}
+              {zoom}
+              pan={{ x: panX, y: panY }}
+              strokes={peekStrokes}
+            />
+          </div>
         {/if}
         {@render patchView()}
         {#if patchBar && selectedMedia?.kind === 'video'}
@@ -3187,10 +3240,26 @@
       background: var(--retry-hover-bg);
     }
   }
+  .mask-peek {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 160ms ease-out;
+  }
+  .mask-peek.on {
+    opacity: 1;
+    transition: opacity 100ms ease-in;
+  }
   @media (prefers-reduced-motion: reduce) {
     .active-tile,
     .edit-sweep::before {
       animation: none;
+    }
+    .mask-peek,
+    .mask-peek.on {
+      transition: none;
     }
   }
 </style>

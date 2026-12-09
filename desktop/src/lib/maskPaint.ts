@@ -18,8 +18,14 @@ export type PaintTarget =
   /** `step` is the step's id; `label` the row's name. */
   | { kind: 'area'; step: string; label: string };
 
-/** Colour takes a mask in the engine, but not in 0.7.0: owner decision on the spec's open question 3. */
-const NO_AREA = ['colour'];
+/** The step id the host keeps an Edit's painted mask under. */
+export const EDIT_MASK_STEP = 'edit';
+
+/** Mask bounding box wider than this share of the Edit size shows the softer-output note. */
+export const EDIT_MASK_SOFTER_RATIO = 1.5;
+
+/** Colour takes a mask in the engine, but not in 0.7.0; Edit paints its mask in the composer. */
+const NO_AREA = ['colour', EDIT_MASK_STEP];
 
 /**
  * The step takes an area: a photo step that takes a mask without needing one (Dust & scratches and
@@ -125,7 +131,9 @@ export function areaTip(label: string): string {
   return `Paint where ${label} applies, with a soft edge and the rest of the photo left untouched. An unpainted photo runs ${label} everywhere. B paints, E erases, [ and ] resize the brush, and holding M hides paint.`;
 }
 
-/** The `?` of the bar for Text. */
+/** The `?` of the bar while an Edit mask is painted. */
+export const EDIT_MASK_TIP =
+  'Paint where the edit applies, with a soft edge. Everything left unpainted stays exactly as it is. With no paint the edit covers the whole photo. B paints, E erases, [ and ] resize the brush, and holding M hides paint.';
 export function textTip(mac: boolean, stops = false): string {
   const alt = mac ? 'Option' : 'Alt';
   return `Outlines show the text LocalSR found to rebuild from the original photo instead of letting the upscaler redraw it. Paint Text on missed lettering, hold ${alt} for Not text on false matches like fences, and press E to erase.${stops ? ' Careful, Normal, and Thorough set how readily lettering is found.' : ''}`;
@@ -202,7 +210,9 @@ export function strokePath(stroke: RepairStroke): string {
 /** The initial brush size when painting opens for a target on an image. */
 export function defaultBrushSize(target: PaintTarget, image: Size): number {
   const limits = brushLimits(image);
-  return target.kind === 'text' ? Math.min(limits.max, limits.first * 4) : limits.first;
+  return target.kind === 'text' || (target.kind === 'area' && target.step === EDIT_MASK_STEP)
+    ? Math.min(limits.max, limits.first * 4)
+    : limits.first;
 }
 
 /** The marks the photo has: its paint strokes, as the host counts them. */
@@ -330,4 +340,82 @@ export function inverted(strokes: readonly RepairStroke[], image: Size): RepairS
   const next = [cover, ...strokes.map(swapMode)];
   const numbers = next.reduce((total, entry) => total + entry.points.length, 0);
   return next.length <= MAX_STROKES && numbers <= MAX_NUMBERS ? next : null;
+}
+
+export interface PaintBounds {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  inverted: boolean;
+}
+
+function pointNearStroke(stroke: RepairStroke, x: number, y: number): boolean {
+  const r = stroke.size / 2;
+  const pts = stroke.points;
+  if (pts.length < 2) return false;
+  if (pts.length === 2) return Math.hypot(x - pts[0], y - pts[1]) <= r;
+  for (let i = 0; i + 3 < pts.length; i += 2) {
+    const x0 = pts[i];
+    const y0 = pts[i + 1];
+    const x1 = pts[i + 2];
+    const y1 = pts[i + 3];
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const len2 = dx * dx + dy * dy;
+    const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((x - x0) * dx + (y - y0) * dy) / len2));
+    if (Math.hypot(x - (x0 + t * dx), y - (y0 + t * dy)) <= r) return true;
+  }
+  return false;
+}
+
+function strokeCoversCanvas(stroke: RepairStroke, image: Size): boolean {
+  if (
+    stroke.mode !== 'paint' ||
+    stroke.points.length < 2 ||
+    image.width <= 0 ||
+    image.height <= 0
+  ) {
+    return false;
+  }
+  return (
+    pointNearStroke(stroke, 0.5, 0.5) &&
+    pointNearStroke(stroke, image.width - 0.5, 0.5) &&
+    pointNearStroke(stroke, 0.5, image.height - 0.5) &&
+    pointNearStroke(stroke, image.width - 0.5, image.height - 0.5) &&
+    pointNearStroke(stroke, image.width / 2, image.height / 2)
+  );
+}
+
+/** Source-pixel bounds of painted strokes clipped to `image`, noting whether the mask is inverted. */
+export function paintBounds(strokes: readonly RepairStroke[], image: Size): PaintBounds | null {
+  const width = Math.max(0, image.width);
+  const height = Math.max(0, image.height);
+  if (width <= 0 || height <= 0) return null;
+  if (strokes.some((stroke) => strokeCoversCanvas(stroke, image))) {
+    return { left: 0, top: 0, right: width, bottom: height, inverted: true };
+  }
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+  for (const stroke of strokes) {
+    if (stroke.mode !== 'paint' || stroke.points.length < 2) continue;
+    const r = stroke.size / 2;
+    for (let i = 0; i + 1 < stroke.points.length; i += 2) {
+      const x = stroke.points[i];
+      const y = stroke.points[i + 1];
+      if (x - r < left) left = x - r;
+      if (y - r < top) top = y - r;
+      if (x + r > right) right = x + r;
+      if (y + r > bottom) bottom = y + r;
+    }
+  }
+  if (!Number.isFinite(left)) return null;
+  const cl = Math.max(0, left);
+  const ct = Math.max(0, top);
+  const cr = Math.min(width, right);
+  const cb = Math.min(height, bottom);
+  if (cl >= cr || ct >= cb) return null;
+  return { left: cl, top: ct, right: cr, bottom: cb, inverted: false };
 }

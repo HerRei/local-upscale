@@ -7629,6 +7629,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
                 false,
                 false,
                 None,
+                None,
             ))
             .unwrap(),
         ),
@@ -7652,6 +7653,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
                 Some(Path::new(
                     "/models/qwen-image-edit-2511/Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors",
                 )),
+                None,
             ))
             .unwrap(),
         ),
@@ -7669,6 +7671,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
                 0,
                 false,
                 false,
+                None,
                 None,
             ))
             .unwrap(),
@@ -10305,6 +10308,54 @@ pub(crate) mod edit_batches {
     }
 
     #[test]
+    fn start_edit_uses_each_photos_edit_strokes_and_requires_edit_mask_feature() {
+        use crate::repair_mask::{RepairStroke, StrokeMode};
+
+        let directory = tempfile::tempdir().unwrap();
+        let state = edit_state(directory.path());
+        let stroke = RepairStroke {
+            mode: StrokeMode::Paint,
+            size: 60.0,
+            points: vec![100.0, 100.0, 200.0, 100.0],
+        };
+        let off_canvas = RepairStroke {
+            mode: StrokeMode::Paint,
+            size: 10.0,
+            points: vec![2000.0, 2000.0],
+        };
+        set_step_strokes_checked(&state, "a", "edit", &[stroke]).unwrap();
+        set_step_strokes_checked(&state, "c", "edit", &[off_canvas]).unwrap();
+
+        let media = lock(&state.database).unwrap().list_media().unwrap();
+        let a_media = media.iter().find(|item| item.id == "a").unwrap();
+        let c_media = media.iter().find(|item| item.id == "c").unwrap();
+        assert_eq!(a_media.step_areas.get("edit"), Some(&1));
+        assert!(!c_media.step_areas.contains_key("edit"));
+
+        // Without edit_mask feature, a painted edit is refused and queues nothing.
+        let error = start_edit_checked(&state, edit_input(&["a", "b"]))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("cannot run"), "{error}");
+        assert!(queued(&state).is_empty());
+
+        // With edit_mask feature, only photo "a" gets mask_path; "b" and "c" stay unmasked.
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .push(EDIT_MASK_FEATURE.into());
+        start_edit_checked(&state, edit_input(&["a", "b", "c"])).unwrap();
+        let jobs = queued(&state);
+        assert_eq!(jobs.len(), 3);
+        let mask_a = jobs[0].1["data"]["mask_path"].as_str().unwrap();
+        assert!(Path::new(mask_a).is_file());
+        assert!(jobs[1].1["data"].get("mask_path").is_none());
+        assert!(jobs[2].1["data"].get("mask_path").is_none());
+    }
+
+    #[test]
     fn the_estimate_of_a_batch_is_the_sum_once_every_size_was_measured_twice() {
         let directory = tempfile::tempdir().unwrap();
         let state = edit_state(directory.path());
@@ -12101,7 +12152,7 @@ mod step_areas {
         let (_directory, state) = areas_state();
         for step in [
             "noise", "blur", "jpeg", "colour", "lowlight", "dehalo", "text", "sharpen", "grain",
-            "repair", "remove",
+            "repair", "remove", "edit",
         ] {
             set_step_strokes_checked(&state, "a", step, &[paint(10.0, 10.0)])
                 .unwrap_or_else(|error| panic!("{step}: {error}"));

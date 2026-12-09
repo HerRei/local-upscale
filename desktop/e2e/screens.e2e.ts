@@ -725,7 +725,7 @@ test.describe('screens @visual', () => {
     });
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
-    await page.getByLabel('What to change').fill('Add snow');
+    await page.getByLabel('What to change', { exact: true }).fill('Add snow');
     await page.getByRole('button', { name: 'Download 5.3 GB, then edit' }).click();
     for (let pct = 5; pct <= 9; pct += 1) {
       await progressDownload(page, 'flux2_klein_4b_q4_0', pct);
@@ -763,7 +763,7 @@ test.describe('screens @visual', () => {
     });
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
-    await page.getByLabel('What to change').fill('Add snow');
+    await page.getByLabel('What to change', { exact: true }).fill('Add snow');
     await page.getByRole('button', { name: 'Download 5.3 GB, then edit' }).click();
     await progressDownload(page, 'flux2_klein_4b_q4_0', 24);
     await failDownload(page, 'flux2_klein_4b_q4_0', 'network timeout', { reason: 'offline' });
@@ -931,7 +931,7 @@ test.describe('screens @visual', () => {
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
     await page
-      .getByLabel('What to change')
+      .getByLabel('What to change', { exact: true })
       .fill('Add natural colour to this black-and-white photo');
     await expect(page.getByRole('radio', { name: 'Quick' })).toHaveAttribute(
       'aria-checked',
@@ -950,7 +950,7 @@ test.describe('screens @visual', () => {
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
     await page
-      .getByLabel('What to change')
+      .getByLabel('What to change', { exact: true })
       .fill('Add natural colour to this black-and-white photo');
     await expect(page.getByRole('radio', { name: 'Quick' })).toBeDisabled();
     await page.mouse.move(0, 0);
@@ -967,7 +967,7 @@ test.describe('screens @visual', () => {
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
     await page
-      .getByLabel('What to change')
+      .getByLabel('What to change', { exact: true })
       .fill('Add natural colour to this black-and-white photo');
     await page.getByRole('button', { name: /^Advanced/ }).click();
     await expect(page.locator('#edit-steps')).toBeDisabled();
@@ -1104,7 +1104,7 @@ test.describe('screens @visual', () => {
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
     await page
-      .getByLabel('What to change')
+      .getByLabel('What to change', { exact: true })
       .fill('Add natural colour to this black-and-white photo');
     await expect(page.locator('.foot-cost')).toHaveText('about 28 min for 12 edits');
     await page.mouse.move(0, 0);
@@ -1117,7 +1117,7 @@ test.describe('screens @visual', () => {
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
     await page
-      .getByLabel('What to change')
+      .getByLabel('What to change', { exact: true })
       .fill('Add natural colour to this black-and-white photo');
     await page.getByRole('button', { name: 'Edit all 12' }).click();
     await expect(page.locator('.status-bar strong')).toHaveText('Editing · 38% · 10 queued');
@@ -1146,7 +1146,9 @@ test.describe('screens @visual', () => {
     await page.getByRole('button', { name: 'Not now' }).click();
     await page.getByRole('button', { name: 'Recipes', exact: true }).click();
     await page.getByRole('button', { name: /^Colourise prints/ }).click();
-    await expect(page.getByLabel('What to change')).toHaveValue(/^Add natural colour/);
+    await expect(page.getByLabel('What to change', { exact: true })).toHaveValue(
+      /^Add natural colour/,
+    );
     await page.getByRole('button', { name: 'Recipes', exact: true }).click();
     await expect(page.getByRole('button', { name: /^Colourise prints/ })).toHaveAttribute(
       'aria-pressed',

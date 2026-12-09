@@ -206,6 +206,21 @@ pub(crate) fn start_edit_checked(
     ) {
         check_room_for_ending(folder, EDIT_NAME_ENDING.len() + 8, platform_path_limit())?;
     }
+    let has_edit_mask = lock(&state.engine)?
+        .as_ref()
+        .is_some_and(|engine| engine.features.iter().any(|f| f == EDIT_MASK_FEATURE));
+    let mut mask_paths = std::collections::HashMap::with_capacity(photos.len());
+    for media in &photos {
+        if let Some(mask) = step_mask_path(state, &media.id, "edit", true)? {
+            if !has_edit_mask {
+                return Err(AppError::Validation(format!(
+                    "{} has a painted edit mask, which this engine cannot run. Update LocalSR.",
+                    media.name
+                )));
+            }
+            mask_paths.insert(media.id.clone(), mask.to_string_lossy().into_owned());
+        }
+    }
     let mut admitted = Vec::with_capacity(photos.len());
     let photo_ids: Vec<&str> = photos.iter().map(|media| media.id.as_str()).collect();
     // One job per photo in list order, each with its own id and output name, in one
@@ -238,6 +253,7 @@ pub(crate) fn start_edit_checked(
                     edit_allow_any_size,
                     edit_allow_over_minimum,
                     lightning_lora.as_deref(),
+                    mask_paths.get(&media.id).cloned(),
                 );
                 if let crate::protocol::WorkerJobRequest::Edit(ref mut edit) = request {
                     edit.expected_output_dir_identity =
@@ -399,6 +415,7 @@ pub(crate) fn estimate_edit_checked(
         false,
         false,
         None,
+        None,
     );
     let request = serde_json::to_string(&request)?;
     let items: Vec<(String, &crate::types::MediaItem)> = photos
@@ -422,6 +439,7 @@ fn build_edit_request(
     edit_allow_any_size: bool,
     edit_allow_over_minimum: bool,
     lightning_lora: Option<&Path>,
+    mask_path: Option<String>,
 ) -> crate::protocol::WorkerJobRequest {
     crate::protocol::WorkerJobRequest::Edit(crate::protocol::EditJobRequest {
         job_id: job_id.to_owned(),
@@ -450,6 +468,7 @@ fn build_edit_request(
         edit_allow_over_minimum,
         speed: input.speed.parse().unwrap_or_default(),
         lightning_lora_path: lightning_lora.map(|path| path.to_string_lossy().into_owned()),
+        mask_path,
     })
 }
 
@@ -484,11 +503,14 @@ pub(crate) fn lightning_lora_path(state: &AppState, family: &str) -> AppResult<P
 
 /// The engine feature for `speed` and `lightning_lora_path` on an edit request.
 pub(crate) const EDIT_LIGHTNING_FEATURE: &str = "edit_lightning";
+/// The engine feature for `mask_path` on an edit request.
+pub(crate) const EDIT_MASK_FEATURE: &str = "edit_mask";
 
 const EDIT_PLACEMENT_FEATURE: &str = "edit_placement";
 const EDIT_EXPERT_FEATURE: &str = "edit_expert";
 const EDIT_PLACEMENT_UNSUPPORTED: &str = "This engine does not support choosing where the text encoder or VAE run. Update LocalSR or leave them on Auto.";
 const EDIT_EXPERT_UNSUPPORTED: &str = "This engine does not support edit memory or size overrides. Update LocalSR or leave them on automatic.";
+const EDIT_MASK_UNSUPPORTED: &str = "This engine cannot run a masked edit. Update LocalSR.";
 
 fn validate_edit_placement_engine(
     input: &crate::editing::StartEditInput,
@@ -1408,11 +1430,14 @@ pub(crate) fn step_mask_path(
         .iter()
         .filter_map(|request| serde_json::from_str::<Value>(request).ok())
         .flat_map(|request| {
-            request["data"]["stages"]
+            let stage_masks = request["data"]["stages"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|stage| stage["mask_path"].as_str())
+                .filter_map(|stage| stage["mask_path"].as_str());
+            let edit_mask = request["data"]["mask_path"].as_str().into_iter();
+            stage_masks
+                .chain(edit_mask)
                 .filter_map(|mask| Path::new(mask).file_name()?.to_str().map(str::to_owned))
                 .collect::<Vec<_>>()
         })
@@ -2874,6 +2899,7 @@ fn relocate_portable_request_paths(state: &AppState, request: &mut Value) {
             "bundle_dir",
             "interpolation_bundle_dir",
             "audio_denoise_bundle_dir",
+            "mask_path",
         ] {
             if let Some(slot) = job.get_mut(key) {
                 relocate(slot);
@@ -2934,6 +2960,13 @@ fn queued_engine_refusal(state: &AppState, request: &Value) -> Option<&'static s
             && !has(SLOW_MOTION_FEATURE))
         .then_some(SLOW_MOTION_UNSUPPORTED),
         Some("edit_job_request") => {
+            if data["mask_path"]
+                .as_str()
+                .is_some_and(|mask| !mask.is_empty())
+                && !has(EDIT_MASK_FEATURE)
+            {
+                return Some(EDIT_MASK_UNSUPPORTED);
+            }
             let placed = |key: &str| data[key].as_str().is_some_and(|value| value != "auto");
             if (placed("edit_text_encoder") || placed("edit_vae")) && !has(EDIT_PLACEMENT_FEATURE) {
                 return Some(EDIT_PLACEMENT_UNSUPPORTED);
@@ -3016,6 +3049,7 @@ fn queued_paths_allowed(state: &AppState, request: &Value) -> bool {
     let masks = stages
         .iter()
         .filter_map(|stage| named(&stage["mask_path"]))
+        .chain(named(&data["mask_path"]))
         .all(|path| mask_allowed(state, &path));
     let models = [
         "model_path",

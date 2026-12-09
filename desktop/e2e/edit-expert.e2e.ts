@@ -176,7 +176,7 @@ test.describe('Edit Expert settings', () => {
     await page.locator('#edit-any-size').check();
     await expect(page.locator('#edit-size option[value="1024"]')).toBeEnabled();
     await page.locator('#edit-size').selectOption('1024');
-    await page.getByLabel('What to change').fill('Brighten the sky');
+    await page.getByLabel('What to change', { exact: true }).fill('Brighten the sky');
     await page.getByRole('button', { name: 'Edit selected' }).click();
 
     const start = (await hostCalls(page, 'start_edit')).at(-1);

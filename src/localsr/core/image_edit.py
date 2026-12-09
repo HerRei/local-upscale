@@ -19,10 +19,11 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from PIL import Image, ImageCms, ImageOps
 
 from localsr.core.child_processes import native_environment, stop_process_tree, track
-from localsr.core.disk_space import edit_bytes, format_size, require_room
+from localsr.core.disk_space import edit_bytes, encoded_bound, format_size, require_room
 from localsr.core.edit_memory import (
     GIB,
     PLACEMENT_CHOICES,
@@ -36,6 +37,7 @@ from localsr.core.edit_memory import (
     runs_on_cpu,
     with_addon,
 )
+from localsr.core.face_compositing import load_mask
 from localsr.core.image_formats import PILLOW_INPUT_FORMATS, is_system_decoded
 from localsr.core.image_io import WIDE_GREY_MODES, _narrow_wide_grey, _to_srgb, open_photo
 from localsr.core.image_io_16bit import apply_exif_orientation, read_tiff_16
@@ -621,6 +623,63 @@ def edit_dimensions(width: int, height: int, limit: int) -> tuple[int, int]:
     )
 
 
+# A masked edit crops a window around the paint, padded by this share of the mask's own
+# span (and at least a quarter of the Edit size) on each side. Masks wider than
+# MASK_SOFTER_RATIO * edit_size show the softer-output note in the desktop panel.
+MASK_WINDOW_MARGIN = 0.25
+MASK_SOFTER_RATIO = 1.5
+
+
+def mask_window(mask: np.ndarray, max_dimension: int) -> tuple[int, int, int, int] | None:
+    """The crop ``(left, top, right, bottom)`` around ``mask > 0`` to edit at
+    ``max_dimension``, or ``None`` when the mask is empty.
+    """
+    ys, xs = np.nonzero(mask > 0)
+    if not len(ys):
+        return None
+    height, width = mask.shape
+    x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+    box_w, box_h = x1 - x0, y1 - y0
+    pad_x = max(max_dimension // 4, int(math.ceil(box_w * MASK_WINDOW_MARGIN)))
+    pad_y = max(max_dimension // 4, int(math.ceil(box_h * MASK_WINDOW_MARGIN)))
+    win_w = min(width, max(max_dimension, box_w + 2 * pad_x))
+    win_h = min(height, max(max_dimension, box_h + 2 * pad_y))
+    cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
+    left = max(0, min(width - win_w, cx - win_w // 2))
+    top = max(0, min(height - win_h, cy - win_h // 2))
+    return left, top, left + win_w, top + win_h
+
+
+def apply_edit_mask(
+    original: Image.Image,
+    edited_window: Image.Image,
+    mask: np.ndarray,
+    box: tuple[int, int, int, int],
+) -> Image.Image:
+    """Composite ``edited_window`` back into ``original`` at ``box`` through ``mask``,
+    keeping every pixel where ``mask <= 0`` identical to ``original``.
+    """
+    from localsr.core.remove_objects import paste, resize
+
+    left, top, right, bottom = box
+    win_w, win_h = right - left, bottom - top
+    keep_alpha = original.mode == "RGBA"
+    base_rgb = original.convert("RGB")
+    orig_u8 = np.asarray(base_rgb, dtype=np.uint8)
+    picture = orig_u8.astype(np.float32) / 255.0
+    fill_raw = np.asarray(edited_window.convert("RGB"), dtype=np.float32) / 255.0
+    fill = resize(fill_raw, win_w, win_h)
+    weight = mask[top:bottom, left:right].astype(np.float32, copy=False)
+    paste(picture, fill, box, weight)
+    out_u8 = np.rint(np.clip(picture, 0.0, 1.0) * 255.0).astype(np.uint8)
+    outside = mask <= 0
+    out_u8[outside] = orig_u8[outside]
+    if keep_alpha:
+        alpha = np.asarray(original.getchannel("A"), dtype=np.uint8)
+        return Image.fromarray(np.dstack((out_u8, alpha)), mode="RGBA")
+    return Image.fromarray(out_u8, mode="RGB")
+
+
 def placement_note(model: dict, plan: EditPlan, device: str) -> str:
     if runs_on_cpu(model):
         return "Diffusion model, text encoder, and VAE ran on the CPU."
@@ -963,90 +1022,126 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
     with tempfile.TemporaryDirectory(prefix="localsr-edit-") as work_dir:
         work = Path(work_dir)
         reference, result = work / "reference.png", work / "result.png"
+        mask_alpha: np.ndarray | None = None
+        masked_box: tuple[int, int, int, int] | None = None
+        kept_original: Image.Image | None = None
         source_ctx = open_photo(
             data["image_path"], expected_source_file_identity=expected_source_identity
         )
-        with source_ctx as source:
-            if source.width * source.height > 100_000_000:
-                raise ValueError("The source image is too large for a safe edit.")
-            bits = getattr(source, "tag_v2", {}).get(258, 16)
-            bits = bits[0] if isinstance(bits, tuple) else bits
-            bits = bits if isinstance(bits, int) and 8 < bits <= 16 else 16
-            orientation = int(source.getexif().get(274, 1) or 1)
-            if (
-                source.format == "TIFF"
-                and source.mode.startswith("I;16")
-                and orientation in (5, 6, 7, 8)
-                and not is_system_decoded(data["image_path"])
-            ):
-                verified = (
-                    open_verified_source_bytes(data["image_path"], expected_source_identity)
-                    if expected_source_identity is not None
-                    else data["image_path"]
-                )
-                pixels = apply_exif_orientation(
-                    read_tiff_16(verified, sample_bits=bits), orientation
-                )
-                image = Image.fromarray(pixels)
-                image.info.update(source.info)
-                bits = 16
-            else:
-                image = ImageOps.exif_transpose(source)
-            profile = image.info.get("icc_profile")
-            if profile:
-                try:
-                    image = _to_srgb(
-                        image,
-                        ImageCms.ImageCmsProfile(io.BytesIO(profile)),
-                        ImageCms.createProfile("sRGB"),
+        try:
+            with source_ctx as source:
+                if source.width * source.height > 100_000_000:
+                    raise ValueError("The source image is too large for a safe edit.")
+                bits = getattr(source, "tag_v2", {}).get(258, 16)
+                bits = bits[0] if isinstance(bits, tuple) else bits
+                bits = bits if isinstance(bits, int) and 8 < bits <= 16 else 16
+                orientation = int(source.getexif().get(274, 1) or 1)
+                if (
+                    source.format == "TIFF"
+                    and source.mode.startswith("I;16")
+                    and orientation in (5, 6, 7, 8)
+                    and not is_system_decoded(data["image_path"])
+                ):
+                    verified = (
+                        open_verified_source_bytes(data["image_path"], expected_source_identity)
+                        if expected_source_identity is not None
+                        else data["image_path"]
                     )
-                except (ImageCms.PyCMSError, OSError, ValueError) as error:
-                    warnings.warn(f"Invalid ICC profile: {error}", RuntimeWarning, stacklevel=2)
-            if image.mode in WIDE_GREY_MODES:
-                image = _narrow_wide_grey(image, bits, in_strips=True)
-            dimensions = edit_dimensions(image.width, image.height, plan.max_dimension)
-            small = image.resize(dimensions, Image.Resampling.LANCZOS).convert("RGB")
-            small.save(reference)
-            small.close()
-            image.close()
-        metadata = runtime.parent / "runtime.json"
-        backend = (
-            json.loads(metadata.read_text(encoding="utf-8")).get("backend", "")
-            if metadata.is_file()
-            else ""
-        )
-        command = build_edit_command(
-            runtime,
-            model,
-            files,
-            reference,
-            result,
-            prompt,
-            plan,
-            device,
-            steps,
-            data.get("seed", 42),
-            dimensions,
-            backend=backend,
-            # A CPU-only bundle needs no GPU, nor a Vulkan listing that names one.
-            gpu_override=None if runs_on_cpu(model) else resolve_edit_gpu(runtime, device, backend),
-            cfg_scale=addon["cfg_scale"] if addon else None,
-        )
-        run_guarded(
-            command,
-            plan,
-            initial,
-            work,
-            cancel,
-            on_line=tracker.feed,
-            on_wait=lambda: report(force=True),
-            log=lambda message: emit(LogMessage(level="warning", message=message)),
-        )
-        if not result.is_file():
-            raise RuntimeError("The editing runtime returned no image.")
-        result_bytes = result.read_bytes()
-        with Image.open(io.BytesIO(result_bytes), formats=PILLOW_INPUT_FORMATS) as image:
-            image.verify()
+                    pixels = apply_exif_orientation(
+                        read_tiff_16(verified, sample_bits=bits), orientation
+                    )
+                    image = Image.fromarray(pixels)
+                    image.info.update(source.info)
+                    bits = 16
+                else:
+                    image = ImageOps.exif_transpose(source)
+                profile = image.info.get("icc_profile")
+                if profile:
+                    try:
+                        image = _to_srgb(
+                            image,
+                            ImageCms.ImageCmsProfile(io.BytesIO(profile)),
+                            ImageCms.createProfile("sRGB"),
+                        )
+                    except (ImageCms.PyCMSError, OSError, ValueError) as error:
+                        warnings.warn(f"Invalid ICC profile: {error}", RuntimeWarning, stacklevel=2)
+                if image.mode in WIDE_GREY_MODES:
+                    image = _narrow_wide_grey(image, bits, in_strips=True)
+                mask_path = data.get("mask_path")
+                if mask_path:
+                    loaded_mask = load_mask(mask_path, image.width, image.height)
+                    masked_box = mask_window(loaded_mask, plan.max_dimension)
+                    if masked_box is not None:
+                        mask_alpha = loaded_mask
+                if masked_box is not None:
+                    require_room([(stage_parent, encoded_bound("png", image.width, image.height))])
+                    win_w = masked_box[2] - masked_box[0]
+                    win_h = masked_box[3] - masked_box[1]
+                    dimensions = edit_dimensions(win_w, win_h, plan.max_dimension)
+                    window_crop = image.crop(masked_box)
+                    small = window_crop.resize(dimensions, Image.Resampling.LANCZOS).convert("RGB")
+                    window_crop.close()
+                    small.save(reference)
+                    small.close()
+                    kept_original = image
+                else:
+                    dimensions = edit_dimensions(image.width, image.height, plan.max_dimension)
+                    small = image.resize(dimensions, Image.Resampling.LANCZOS).convert("RGB")
+                    small.save(reference)
+                    small.close()
+                    image.close()
+            metadata = runtime.parent / "runtime.json"
+            backend = (
+                json.loads(metadata.read_text(encoding="utf-8")).get("backend", "")
+                if metadata.is_file()
+                else ""
+            )
+            command = build_edit_command(
+                runtime,
+                model,
+                files,
+                reference,
+                result,
+                prompt,
+                plan,
+                device,
+                steps,
+                data.get("seed", 42),
+                dimensions,
+                backend=backend,
+                # A CPU-only bundle needs no GPU, nor a Vulkan listing that names one.
+                gpu_override=(
+                    None if runs_on_cpu(model) else resolve_edit_gpu(runtime, device, backend)
+                ),
+                cfg_scale=addon["cfg_scale"] if addon else None,
+            )
+            run_guarded(
+                command,
+                plan,
+                initial,
+                work,
+                cancel,
+                on_line=tracker.feed,
+                on_wait=lambda: report(force=True),
+                log=lambda message: emit(LogMessage(level="warning", message=message)),
+            )
+            if not result.is_file():
+                raise RuntimeError("The editing runtime returned no image.")
+            result_bytes = result.read_bytes()
+            with Image.open(io.BytesIO(result_bytes), formats=PILLOW_INPUT_FORMATS) as edited_img:
+                edited_img.verify()
+            if masked_box is not None and mask_alpha is not None and kept_original is not None:
+                with Image.open(
+                    io.BytesIO(result_bytes), formats=PILLOW_INPUT_FORMATS
+                ) as edited_img:
+                    composed = apply_edit_mask(kept_original, edited_img, mask_alpha, masked_box)
+                encoded = io.BytesIO()
+                composed.save(encoded, format="PNG")
+                composed.close()
+                result_bytes = encoded.getvalue()
+        finally:
+            if kept_original is not None:
+                kept_original.close()
         # Publish without overwriting an existing result, even in a filename race.
         publish_kw: dict[str, Any] = {}
         if expected_dir_identity is not None:

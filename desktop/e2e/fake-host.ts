@@ -147,7 +147,7 @@ export interface Scenario {
       quality?: string;
       seconds?: number;
       /** An Edit result, saved at its own pixel size (the engine rounds it down to 32s). */
-      edit?: { width: number; height: number };
+      edit?: { width: number; height: number; masked?: boolean };
       /** The models that ran, in order, and the fixes chosen for the job. */
       stages?: string[];
       fixes?: string[];
@@ -1098,6 +1098,7 @@ function hostScript(scenario: Scenario): void {
           scale: entry.edit ? 0 : 4,
           prompt: entry.edit ? 'Make it dusk' : '',
           max_dimension: entry.edit ? Math.max(entry.edit.width, entry.edit.height) : 0,
+          masked: Boolean(entry.edit?.masked),
           stages: (entry.stages ?? []).map((label) => ({
             kind: 'upscale',
             model_id: label,
@@ -1168,6 +1169,7 @@ function hostScript(scenario: Scenario): void {
         scale: isEdit ? 0 : 4,
         prompt: '',
         max_dimension: 0,
+        masked: isEdit && (stepStrokes[`edit|${job.media_id}`]?.length ?? 0) > 0,
         stages: [],
         notes: '',
         elapsed_seconds: job.elapsed_seconds ?? 1,

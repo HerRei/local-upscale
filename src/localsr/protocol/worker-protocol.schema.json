@@ -96,6 +96,10 @@
               "lightning_lora_path": {
                 "type": "string", "minLength": 1,
                 "description": "The installed Lightning LoRA file, resolved by the host when it sends the job. Required with speed lightning."
+              },
+              "mask_path": {
+                "type": ["string", "null"], "minLength": 1,
+                "description": "An 8-bit grey mask at the photo's size: edit a window around the painted part and keep unpainted pixels identical to the photo."
               }
             },
             "additionalProperties": false

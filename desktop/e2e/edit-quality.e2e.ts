@@ -50,7 +50,7 @@ test.describe('Edit quality', () => {
 
     await openPanel(page, qwenMac16);
     const task = await box(page.getByRole('group', { name: 'Task' }));
-    const promptBox = await box(page.getByLabel('What to change'));
+    const promptBox = await box(page.locator('.composer'));
     const row = await box(lightningRow(page));
     expect(promptBox.y).toBeGreaterThan(task.y);
     expect(row.y).toBeGreaterThanOrEqual(promptBox.y + promptBox.height - 0.5);
@@ -94,7 +94,7 @@ test.describe('Edit quality', () => {
     browserName,
   }) => {
     await openPanel(page, qwenMac16);
-    await page.getByLabel('What to change').focus();
+    await page.getByLabel('What to change', { exact: true }).focus();
     await page.keyboard.press(tabKey(browserName));
     // The row follows What to change; its tip comes first, then the switch.
     await expect(page.getByRole('button', { name: 'About Lightning' })).toBeFocused();
@@ -173,7 +173,7 @@ test.describe('Edit quality', () => {
     page,
   }) => {
     await openPanel(page, qwenMac16);
-    await page.getByLabel('What to change').fill('Add snow');
+    await page.getByLabel('What to change', { exact: true }).fill('Add snow');
     await expect(lightningRow(page).locator('.edit-lightning-meta')).toContainText(
       '850 MB download',
     );
@@ -195,7 +195,7 @@ test.describe('Edit quality', () => {
   }) => {
     await openPanel(page, qwenCard);
     await expect(lightning(page)).toBeChecked();
-    await page.getByLabel('What to change').fill('Add snow');
+    await page.getByLabel('What to change', { exact: true }).fill('Add snow');
     await lightning(page).click();
     await expect(page.locator('.foot-cost')).toHaveCount(0);
     await page.getByRole('button', { name: 'Edit selected' }).click();
@@ -235,7 +235,7 @@ test.describe('Edit quality', () => {
 
   test('the cost line shows a time once two edits of the same kind have run', async ({ page }) => {
     await openPanel(page, { ...qwenCard, estimateEditSeconds: 140 });
-    await page.getByLabel('What to change').fill('Add snow');
+    await page.getByLabel('What to change', { exact: true }).fill('Add snow');
     const start = page.getByRole('button', { name: 'Edit selected' });
     await start.click();
     await expect.poll(() => startsEdits(page)).toBe(1);

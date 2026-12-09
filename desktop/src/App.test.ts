@@ -1332,7 +1332,9 @@ describe('Edit Lightning toggle', () => {
     const textarea = screen.getByLabelText('What to change');
     const sw = lightningSwitch();
     expect(promptSection.contains(sw)).toBe(true);
-    expect(sw.closest('.edit-lightning-row')!.previousElementSibling).toBe(textarea);
+    expect(sw.closest('.edit-lightning-row')!.previousElementSibling).toBe(
+      textarea.closest('.composer'),
+    );
     expect(sw.checked).toBe(true);
     await user.click(screen.getByRole('button', { name: 'About Lightning' }));
     const tip = screen.getByRole('tooltip').textContent ?? '';
@@ -23530,5 +23532,147 @@ describe('Status line and row state after stops and damaged batches', () => {
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel queue' })).toBeTruthy());
     expect(screen.queryByRole('button', { name: /Only this one/i })).toBeNull();
+  });
+});
+
+describe('Edit mask', () => {
+  const maskedEditSnapshot = (width = 2400, height = 1800, unifiedGb = 16): AppSnapshot => {
+    const snapshot = qualitySnapshot(unifiedGb, ['model', 'file']);
+    snapshot.engine!.features.push('edit_mask');
+    snapshot.media[0] = { ...image('photo', true), width, height };
+    return snapshot;
+  };
+
+  async function setupCanvas(width = 2400, height = 1800) {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      width: 800,
+      height: 600,
+      top: 0,
+      left: 0,
+      right: 800,
+      bottom: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+    const picture = await waitFor(() => {
+      const element = document.querySelector<HTMLImageElement>('.source-image');
+      expect(element).toBeTruthy();
+      return element!;
+    });
+    Object.defineProperty(picture, 'naturalWidth', { value: width, configurable: true });
+    Object.defineProperty(picture, 'naturalHeight', { value: height, configurable: true });
+    await fireEvent.load(picture);
+    return screen.getByRole('application', { name: 'Media comparison canvas' });
+  }
+
+  async function drag(canvas: HTMLElement, points: [number, number][]) {
+    const [first, ...rest] = points;
+    await fireEvent.pointerDown(canvas, {
+      pointerId: 1,
+      button: 0,
+      clientX: first[0],
+      clientY: first[1],
+    });
+    for (const [x, y] of rest) {
+      await fireEvent.pointerMove(canvas, { pointerId: 1, clientX: x, clientY: y });
+    }
+    const last = points.at(-1)!;
+    await fireEvent.pointerUp(canvas, { pointerId: 1, clientX: last[0], clientY: last[1] });
+  }
+
+  it('opens Edit: area from Paint mask…, lingers the peek after Done while focusing Painted area, and clears strokes', async () => {
+    const user = await mountWith(maskedEditSnapshot());
+    const canvas = await setupCanvas();
+
+    const paintBtn = screen.getByRole('button', { name: 'Paint mask…' });
+    await user.click(paintBtn);
+
+    const toolbar = await screen.findByRole('toolbar', { name: 'Edit: area' });
+    expect(toolbar).toBeTruthy();
+    expect(paintBtn.getAttribute('aria-pressed')).toBe('true');
+
+    await drag(canvas, [
+      [300, 260],
+      [420, 320],
+    ]);
+    await user.click(within(toolbar).getByRole('button', { name: 'Done' }));
+
+    const paintedBtn = await screen.findByRole('button', { name: 'Painted area' });
+    expect(document.activeElement).toBe(paintedBtn);
+    expect(document.querySelector('.mask-peek.on')).toBeTruthy();
+
+    await waitFor(() => expect(document.querySelector('.mask-peek.on')).toBeNull(), {
+      timeout: 1500,
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Clear the mask' }));
+    await waitFor(() => expect(api.setStepStrokes).toHaveBeenCalledWith('photo', 'edit', []));
+    expect(screen.getByRole('button', { name: 'Paint mask…' })).toBeTruthy();
+  });
+
+  it('shows the photo size in outputDimensions when masked and flushes savePaints before start_edit', async () => {
+    const snapshot = maskedEditSnapshot(2400, 1800);
+    snapshot.media[0].step_areas = { edit: 1 };
+    api.getStepStrokes.mockImplementation(async (id, step) =>
+      id === 'photo' && step === 'edit'
+        ? [{ mode: 'paint', size: 40, points: [200, 200, 300, 280] }]
+        : [],
+    );
+
+    const user = await mountWith(snapshot);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Painted area' })).toBeTruthy());
+
+    const canvas = await setupCanvas();
+    await user.click(screen.getByRole('button', { name: 'Painted area' }));
+    await screen.findByRole('toolbar', { name: 'Edit: area' });
+    await drag(canvas, [
+      [350, 250],
+      [410, 290],
+    ]);
+
+    await user.type(screen.getByLabelText('What to change'), 'Remove sign');
+    expect(document.body.textContent).toContain('2400 × 1800 → 2400 × 1800 · edited');
+    api.setStepStrokes.mockClear();
+    api.startEdit.mockClear();
+    const order: string[] = [];
+    api.setStepStrokes.mockImplementation(async () => {
+      order.push('save');
+    });
+    api.startEdit.mockImplementation(async () => {
+      order.push('start_edit');
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Edit selected' }));
+    await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(1));
+    expect(order[0]).toBe('save');
+    expect(order[1]).toBe('start_edit');
+  });
+
+  it('shows the softer-mask warning when painted bounds exceed Edit size × 1.5 and hides it at larger size', async () => {
+    const snapshot = maskedEditSnapshot(2400, 1800, 64);
+    snapshot.media[0].step_areas = { edit: 1 };
+    snapshot.settings.edit_max_dimension = 512;
+    api.getStepStrokes.mockImplementation(async (id, step) =>
+      id === 'photo' && step === 'edit'
+        ? [{ mode: 'paint', size: 40, points: [100, 100, 1100, 100] }]
+        : [],
+    );
+
+    const user = await mountWith(snapshot);
+    await waitFor(() =>
+      expect(document.body.textContent).toContain(
+        'The mask is larger than the edit size, so the edited part comes out softer than the rest.',
+      ),
+    );
+
+    await user.click(screen.getByRole('button', { name: /^Advanced/ }));
+    const editSizeSelect = screen.getByLabelText('Edit size') as HTMLSelectElement;
+    await user.selectOptions(editSizeSelect, '1024');
+    await waitFor(() =>
+      expect(document.body.textContent).not.toContain(
+        'The mask is larger than the edit size, so the edited part comes out softer than the rest.',
+      ),
+    );
   });
 });

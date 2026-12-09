@@ -17,17 +17,19 @@
   export let zoom = 1;
   export let pan: Point = { x: 0, y: 0 };
   /** The canvas the pointer is read against. */
-  export let well: HTMLElement | undefined;
+  export let well: HTMLElement | undefined = undefined;
   export let strokes: readonly RepairStroke[] = [];
   /** Brush width in source pixels. */
-  export let size: number;
+  export let size = 12;
   export let mode: RepairStroke['mode'] = 'paint';
   export let allowExclude = false;
   /** `M` is held: the paint hides. */
   export let hidden = false;
+  /** Read-only peek layer: no brush ring and no stroke input. */
+  export let readonly = false;
   /** Where the ring is, in canvas pixels; null hides it (the pointer is elsewhere, or Space is held). */
   export let ring: Point | null = null;
-  export let onStroke: (stroke: RepairStroke) => void;
+  export let onStroke: (stroke: RepairStroke) => void = () => {};
   /** The marks the engine found, as a PNG data URL the photo's size (white where a mark is). */
   export let found = '';
   /** Found lines of text (`[[x0, y0, ...], ...]`), drawn as closed outlines. */
@@ -70,6 +72,7 @@
 
   /** A press starts a stroke; Alt held erases (or swaps Text ↔ Not text when exclude is allowed). */
   export function begin(event: PointerEvent): void {
+    if (readonly) return;
     const point = toSource(event);
     current = addPoint(
       { mode: strokeMode(mode, event.altKey, allowExclude), size, points: [] },
@@ -80,7 +83,7 @@
   }
 
   export function extend(event: PointerEvent): void {
-    if (!current) return;
+    if (readonly || !current) return;
     const point = toSource(event);
     const next = addPoint(current, point.x, point.y, image);
     if (next !== current && roomFor(strokes, next)) current = next;
@@ -88,6 +91,7 @@
 
   /** The stroke is done: it goes to the photo's list when the host can still take it. */
   export function end(): void {
+    if (readonly) return;
     const stroke = current;
     current = null;
     if (stroke && roomFor(strokes, stroke)) onStroke(stroke);
@@ -248,7 +252,7 @@
     </g>
   {/if}
 </svg>
-{#if ring}
+{#if ring && !readonly}
   {#if ringWidth < RING_MIN}
     <div
       class="brush-ring crosshair"

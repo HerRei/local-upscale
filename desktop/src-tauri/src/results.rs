@@ -139,6 +139,9 @@ pub struct ResultSummary {
     pub prompt: String,
     /// The longest output edge an Edit was asked for; 0 for other kinds.
     pub max_dimension: u64,
+    /// Whether an Edit ran on a painted mask.
+    #[serde(default)]
+    pub masked: bool,
     /// Every recorded stage, the primary model included.
     pub stages: Vec<ResultStage>,
     /// Completion notes (such as a skipped fix) or the failure reason.
@@ -699,6 +702,9 @@ pub fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResultSumma
             value.as_str().map(str::to_owned)
         }),
         max_dimension: edit_field(&request, "max_dimension", Value::as_u64),
+        masked: edit_field(&request, "mask_path", |value| {
+            value.as_str().map(|path| !path.is_empty())
+        }),
         stages: if resized_only {
             Vec::new()
         } else {
@@ -1082,6 +1088,37 @@ mod tests {
             .unwrap();
         assert!(!complete.partial);
         assert_eq!(complete.kept_seconds, 0.0);
+    }
+
+    #[test]
+    fn masked_edit_results_set_masked_flag_only_when_mask_path_is_present() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let masked_req = json!({
+            "type": "edit_job_request",
+            "data": {"model_id": "qwen_edit", "mask_path": "/masks/paint-a-edit-1.png"}
+        })
+        .to_string();
+        let plain_req = json!({
+            "type": "edit_job_request",
+            "data": {"model_id": "qwen_edit"}
+        })
+        .to_string();
+        let masked = db
+            .query_row(
+                "SELECT 'job-m', 1, 'completed', '/out/a.png', '', 5.0, ?1, '', NULL, NULL",
+                [&masked_req],
+                super::summary_from_row,
+            )
+            .unwrap();
+        let plain = db
+            .query_row(
+                "SELECT 'job-p', 1, 'completed', '/out/b.png', '', 5.0, ?1, '', NULL, NULL",
+                [&plain_req],
+                super::summary_from_row,
+            )
+            .unwrap();
+        assert!(masked.masked);
+        assert!(!plain.masked);
     }
 
     #[test]

@@ -2,6 +2,7 @@
   import { onDestroy } from 'svelte';
   import AdvancedSettings from './AdvancedSettings.svelte';
   import CreativityRow from './CreativityRow.svelte';
+  import EditComposer from './EditComposer.svelte';
   import FileName from './FileName.svelte';
   import FinishList from './FinishList.svelte';
   import FixList from './FixList.svelte';
@@ -98,6 +99,7 @@
     withStepStage,
     type ScanChoice,
   } from './lib/stepRows';
+  import { EDIT_MASK_SOFTER_RATIO } from './lib/maskPaint';
   import { examplesFor } from './lib/promptExamples';
   import { detectPlatform } from './lib/platform';
   import { firstTarget, resultFormatWarning, targetOnlyResizes } from './lib/targetSize';
@@ -149,6 +151,9 @@
     paintText,
     paintArea,
     clearArea,
+    paintEditMask,
+    clearEditMask,
+    showEditMask,
     setSequenceRate,
     setSize,
     resetPicks,
@@ -258,6 +263,10 @@
     removeFacts,
     textFacts,
     areaFacts,
+    editMasked,
+    editMaskPainting,
+    editMaskBounds,
+    editSeveral,
     contentAuto,
     contentAutoReason,
     compactLayout,
@@ -421,6 +430,64 @@
     : undefined;
   $: expertChanges = editExpertChanges(editExpertState);
   $: facts = mediaFacts(selectedMedia);
+  $: hasEditMask = engineFeatures.includes('edit_mask');
+  $: hasEditRefs = engineFeatures.includes('edit_references');
+  $: editRefModelLimit =
+    editModel && editModel.model_id !== '__custom__' ? (editModel.max_references ?? 0) : 0;
+  $: whatToChangeTip = (() => {
+    const parts = ['Say what should change, in plain words. Examples has prompts to start from.'];
+    if (hasEditMask) {
+      parts.push(
+        'Paint mask… limits the edit to the part you paint. The rest of the photo stays exactly as it is, at its full size. Without a mask the edit covers the whole photo, at the Edit size.',
+      );
+    }
+    if (hasEditRefs && editModel) {
+      const name =
+        editModel.model_id === '__custom__'
+          ? 'Your own model'
+          : editFamilyLabel(editModel.family) || editModel.name.split(' · ')[0];
+      if (editRefModelLimit > 0) {
+        parts.push(
+          `Reference adds an image the edit can take things from, like a sky, a jacket or a look. The photo is image 1 and the references are image 2 and up: name them like that in the prompt. ${name} takes ${editRefModelLimit}.`,
+        );
+      } else {
+        const refFamilies = Array.from(
+          new Set(
+            snapshot.edit.models
+              .filter((candidate) => (candidate.max_references ?? 0) > 0)
+              .map((candidate) => editFamilyLabel(candidate.family)),
+          ),
+        );
+        const refList =
+          refFamilies.length > 1
+            ? `${refFamilies.slice(0, -1).join(', ')} and ${refFamilies.at(-1)} do.`
+            : refFamilies.length === 1
+              ? `${refFamilies[0]} does.`
+              : '';
+        parts.push(`${name} takes no reference images.${refList ? ` ${refList}` : ''}`);
+      }
+    }
+    if (hasEditMask && hasEditRefs) {
+      parts.push(
+        'With several photos selected, each uses its own mask and all use the same references.',
+      );
+    } else if (hasEditMask) {
+      parts.push('With several photos selected, each uses its own mask.');
+    } else if (hasEditRefs) {
+      parts.push('With several photos selected, all use the same references.');
+    }
+    return parts.join('\n\n');
+  })();
+  $: editMaskSofter = Boolean(
+    settings.task === 'edit' &&
+    editMasked &&
+    editMaskBounds &&
+    Math.max(
+      editMaskBounds.right - editMaskBounds.left,
+      editMaskBounds.bottom - editMaskBounds.top,
+    ) >
+      editSizeShown * EDIT_MASK_SOFTER_RATIO,
+  );
 
   $: taskTip =
     selectedMedia?.kind === 'video' || settings.task === 'video'
@@ -1245,7 +1312,12 @@
         {#if settings.task === 'edit'}
           <section class="control-section" aria-label="Edit prompt">
             <div class="panel-head eyebrow-row">
-              <span class="panel-head-title">What to change</span>
+              <span class="panel-head-key">
+                <span class="panel-head-title">What to change</span><HelpTip
+                  label="What to change"
+                  text={whatToChangeTip}
+                />
+              </span>
               {#if promptExamples.length > 0}
                 <Popover
                   bind:open={examplesOpen}
@@ -1279,14 +1351,21 @@
                 </Popover>
               {/if}
             </div>
-            <textarea
-              bind:this={promptField}
-              class="edit-prompt"
-              aria-label="What to change"
-              rows="4"
-              maxlength="4000"
-              placeholder="Replace the background with a sunset beach. Keep the person and their clothing unchanged."
-              bind:value={editPrompt}></textarea>
+            <EditComposer
+              bind:value={editPrompt}
+              bind:field={promptField}
+              features={engineFeatures}
+              model={editModel}
+              limit={editRefModelLimit}
+              photo={selectedMedia?.kind === 'image' ? selectedMedia : undefined}
+              several={Boolean(editSeveral)}
+              masked={Boolean(editMasked)}
+              painting={Boolean(editMaskPainting)}
+              locked={settingsLocked}
+              paintMask={() => paintEditMask?.()}
+              clearMask={() => clearEditMask?.()}
+              showMask={(on) => showEditMask?.(on)}
+            />
             {#if editSpeed !== null}
               <div class="edit-lightning-row">
                 <div class="edit-lightning-key">
@@ -2295,6 +2374,11 @@
         <p class="inline-warning" role="status">
           May not fit right now: {editSizeShown} px needs about {editSysState.neededGb} GB of system memory;
           about {editSysState.availableGbText} GB is available.
+        </p>
+      {/if}{#if editMaskSofter}
+        <p class="inline-warning" role="status">
+          The mask is larger than the edit size, so the edited part comes out softer than the rest.
+          A larger Edit size keeps it sharper.
         </p>
       {/if}{#if planState.status === 'error'}
         <p class="inline-warning" role="status" title={planState.message}>

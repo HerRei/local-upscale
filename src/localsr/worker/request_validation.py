@@ -391,6 +391,17 @@ def _check_paths(source: str, output: str) -> None:
         raise InvalidRequest(str(error)) from None
 
 
+def _check_mask_path(mask_path: Any, label: str) -> None:
+    if mask_path is None:
+        return
+    if not isinstance(mask_path, str) or not mask_path.strip() or "\0" in mask_path:
+        raise InvalidRequest(f'The request has an invalid {label} "mask_path".')
+    try:
+        require_ordinary_source(mask_path)
+    except ValueError as error:
+        raise InvalidRequest(str(error)) from None
+
+
 def _check_stage_masks(data: dict[str, Any]) -> None:
     stages = data.get("stages")
     if not isinstance(stages, list):
@@ -398,15 +409,7 @@ def _check_stage_masks(data: dict[str, Any]) -> None:
     for item in stages:
         if not isinstance(item, dict):
             continue
-        mask_path = item.get("mask_path")
-        if mask_path is None:
-            continue
-        if not isinstance(mask_path, str) or not mask_path.strip() or "\0" in mask_path:
-            raise InvalidRequest('The request has an invalid stage "mask_path".')
-        try:
-            require_ordinary_source(mask_path)
-        except ValueError as error:
-            raise InvalidRequest(str(error)) from None
+        _check_mask_path(item.get("mask_path"), "stage")
 
 
 def _check_output_bit_depth(data: dict[str, Any]) -> None:
@@ -438,6 +441,7 @@ def validate_video_job(data: Any) -> None:
 def validate_edit_job(data: Any) -> None:
     _validate_object(data, _EDIT_JOB_SPEC, "edit job request")
     _check_paths(data["image_path"], data["output_path"])
+    _check_mask_path(data.get("mask_path"), "edit job request")
     if data.get("speed", "full") == "lightning" and "lightning_lora_path" not in data:
         raise InvalidRequest(
             'The edit job request has "speed" lightning but no "lightning_lora_path".'
