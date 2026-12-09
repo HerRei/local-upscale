@@ -535,6 +535,9 @@ pub struct EditJobRequest {
     /// The installed Lightning LoRA; resolved again from the catalog when the job is sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lightning_lora_path: Option<String>,
+    /// Soft-edged area mask at the photo's size; absent for an unmasked edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_path: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]

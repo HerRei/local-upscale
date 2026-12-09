@@ -17,6 +17,18 @@ as the instruction, the settings and the list are unchanged (in this session onl
 cost line reads "about 28 min for 12 edits" once this computer has measured two edits of
 every photo size in the batch.
 
+Use **Paint mask…** below the instruction when only part of a photo should change. It
+opens the **Edit: area** brush bar in the preview pane (paint, erase, **Invert**, `B`/`E`/`[`/`]`
+shortcuts, and holding `M` to hide paint), and typing in the instruction box works while
+the bar stays open. When a photo has a painted mask, LocalSR edits a padded window around
+the mask at the chosen **Edit size**, blends a soft edge, keeps every unpainted pixel
+identical to the original, and saves the result at the photo's original pixel dimensions
+regardless of **Edit size**; if the painted bounds are much wider than **Edit size** (more
+than 1.5×), a note warns that the edit inside the mask will be softer. Hovering or focusing
+**Painted area** highlights the mask in the preview, and the clear button beside it removes
+the mask so the edit covers the whole photo again. In a batch, each photo keeps its own
+mask and photos without paint are edited whole.
+
 `Recipes ▾ › Save current as recipe…` saves an Edit as a recipe: the instruction, the
 exact edit model, Quality (when the model offers it), Steps, the edit size and the seed.
 The Expert settings, Save to and the hardware are not saved. Applying an Edit recipe

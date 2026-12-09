@@ -182,10 +182,13 @@
   import {
     commit,
     defaultBrushSize,
+    EDIT_MASK_STEP,
     emptyHistory,
     lastPaintCentre,
+    paintBounds,
     paintKey,
     paintMarks,
+    stepMarks,
     targetStep,
     type AreaFacts,
     type PaintHistory,
@@ -2050,7 +2053,7 @@
   $: videoResultId = completedVideoOutput ? videoChoice.showing : '';
   $: outputDimensions = selectedMedia
     ? settings.task === 'edit'
-      ? `${editDimensions(selectedMedia.width, selectedMedia.height, editSizeFor(settings.edit_max_dimension, editSizeAllowed, editExpertState)).join(' × ')} · edited`
+      ? `${(editMasked ? [selectedMedia.width, selectedMedia.height] : editDimensions(selectedMedia.width, selectedMedia.height, editSizeFor(settings.edit_max_dimension, editSizeAllowed, editExpertState))).join(' × ')} · edited`
       : restoring
         ? `${selectedMedia.width} × ${selectedMedia.height} · original size`
         : sizeTarget &&
@@ -6753,6 +6756,67 @@
     photos: photosInQueue.length,
     open: Boolean(selectedImage) && (settings.task === 'upscale' || settings.task === 'denoise'),
   };
+  const editMaskTarget: PaintTarget = { kind: 'area', step: EDIT_MASK_STEP, label: 'Edit' };
+  $: editMaskOpen = Boolean(
+    selectedImage && settings.task === 'edit' && snapshot.engine?.features.includes('edit_mask'),
+  );
+  $: editMaskHistory = selectedImage
+    ? paintHistories[paintKey(editMaskTarget, selectedImage.id)]
+    : undefined;
+  $: editMaskStrokes = editMaskHistory ? editMaskHistory.strokes : [];
+  $: editMasked = Boolean(
+    selectedImage &&
+    settings.task === 'edit' &&
+    (editMaskHistory
+      ? stepMarks(EDIT_MASK_STEP, editMaskHistory.strokes) > 0
+      : (selectedImage.step_areas?.edit ?? 0) > 0),
+  );
+  $: editMaskBounds =
+    editMasked && selectedImage
+      ? paintBounds(editMaskStrokes, {
+          width: selectedImage.width,
+          height: selectedImage.height,
+        })
+      : null;
+  $: if (editMaskOpen && selectedImage && (selectedImage.step_areas?.edit ?? 0) > 0) {
+    void loadPaint(editMaskTarget, selectedImage.id);
+  }
+  let editMaskHover = false;
+  let editMaskLinger = false;
+  let editMaskLingerTimer: ReturnType<typeof setTimeout> | undefined;
+  let suppressEditMaskFocus = false;
+  let lastEditMaskMediaId = '';
+  $: if (
+    (selectedImage?.id ?? '') !== lastEditMaskMediaId ||
+    settings.task !== 'edit' ||
+    !editMasked
+  ) {
+    lastEditMaskMediaId = selectedImage?.id ?? '';
+    editMaskHover = false;
+    if (settings.task !== 'edit' || !editMasked) {
+      editMaskLinger = false;
+      clearTimeout(editMaskLingerTimer);
+    }
+  }
+  function flashEditMask(): void {
+    clearTimeout(editMaskLingerTimer);
+    editMaskLinger = true;
+    editMaskLingerTimer = setTimeout(() => {
+      editMaskLinger = false;
+    }, 900);
+  }
+  function showEditMask(on: boolean): void {
+    if (on) {
+      if (suppressEditMaskFocus) return;
+      editMaskHover = true;
+      if (selectedImage?.step_areas?.edit) void loadPaint(editMaskTarget, selectedImage.id);
+    } else {
+      editMaskHover = false;
+    }
+  }
+  $: peekEditMask = Boolean(
+    settings.task === 'edit' && !paintingRepair && editMasked && (editMaskHover || editMaskLinger),
+  );
   $: openPaint =
     selectedImage && paintTarget
       ? (paintHistories[paintKey(paintTarget, selectedImage.id)] ?? NO_PAINT)
@@ -6760,9 +6824,10 @@
   // The row of the target is ticked: unticking it, a job and a task that paints nothing end it.
   $: paintTicked =
     paintTarget !== null &&
-    ((settings.step_stages ?? []).some(
-      (selection) => selection.step === targetStep(paintTarget!),
-    ) ||
+    ((targetStep(paintTarget) === EDIT_MASK_STEP && editMaskOpen) ||
+      (settings.step_stages ?? []).some(
+        (selection) => selection.step === targetStep(paintTarget!),
+      ) ||
       settings.fix_stages.some((selection) => selection.fix === targetStep(paintTarget!)));
   // The area of a step: the host feature, an open photo and the strokes of each painted area.
   let areaFacts: AreaFacts;
@@ -6824,7 +6889,12 @@
     await tick();
     previewPane?.showPatchStep(REMOVE_STEP, centre);
   }
-  $: if (paintTarget && (!paintTicked || settingsLocked || !repairFacts.open)) {
+  $: if (
+    paintTarget &&
+    (!paintTicked ||
+      settingsLocked ||
+      (targetStep(paintTarget) === EDIT_MASK_STEP ? !editMaskOpen : !repairFacts.open))
+  ) {
     void endPainting(false);
   }
   $: if (paintTarget) followPaintedPhoto(selectedImage?.id ?? '', snapshot.media);
@@ -6835,7 +6905,8 @@
    */
   async function paint(target: PaintTarget): Promise<void> {
     const photo = selectedImage;
-    if (!photo || settingsLocked || !repairFacts.open) return;
+    const allowed = targetStep(target) === EDIT_MASK_STEP ? editMaskOpen : repairFacts.open;
+    if (!photo || settingsLocked || !allowed) return;
     if (paintTarget && targetStep(paintTarget) !== targetStep(target)) await endPainting(false);
     const step = targetStep(target);
     if (!paintBrushes[step]) {
@@ -7103,12 +7174,22 @@
     paintTarget = null;
     paintingId = '';
     const saved = savePaints();
+    if (ended === EDIT_MASK_STEP && editMasked) {
+      flashEditMask();
+    }
     if (focusValue) {
       await tick();
-      (
+      const focusTarget =
+        document.querySelector<HTMLElement>(`.composer-tool[data-paints="${ended}"]`) ??
         document.querySelector<HTMLElement>(`.fix-value[data-paints="${ended}"]`) ??
-        document.querySelector<HTMLElement>(`.fix-row[data-step="${ended}"] .fix-value`)
-      )?.focus();
+        document.querySelector<HTMLElement>(`.fix-row[data-step="${ended}"] .fix-value`);
+      if (ended === EDIT_MASK_STEP) {
+        suppressEditMaskFocus = true;
+        focusTarget?.focus();
+        suppressEditMaskFocus = false;
+      } else {
+        focusTarget?.focus();
+      }
     }
     await saved;
   }
@@ -7231,6 +7312,7 @@
     startingJob = true;
     const before = new Set(snapshot.jobs.map((job) => job.id));
     try {
+      await savePaints();
       await api.startEdit({
         ...makeEditInput(ids[0], editModel, editingDevice.id, promptOverride),
         media_ids: ids,
@@ -8586,6 +8668,15 @@
     paintText: () => void paintText(),
     paintArea: (step, label) => void paintArea(step, label),
     clearArea: (step) => void clearArea(step),
+    paintEditMask: () => {
+      if (paintTarget && targetStep(paintTarget) === EDIT_MASK_STEP) {
+        void endPainting(true);
+      } else {
+        void paintArea(EDIT_MASK_STEP, 'Edit');
+      }
+    },
+    clearEditMask: () => void clearArea(EDIT_MASK_STEP),
+    showEditMask,
     setSize,
     openLibrary,
     moveFix,
@@ -8693,6 +8784,10 @@
     removeFacts,
     textFacts,
     areaFacts,
+    editMasked,
+    editMaskPainting: Boolean(paintTarget && targetStep(paintTarget) === EDIT_MASK_STEP),
+    editMaskBounds,
+    editSeveral: queueSelection.length > 1,
     patchOffered: Boolean(
       settings.task !== 'edit' && !shownView.singleFrame && patchAvailable && patchMedia,
     ),
@@ -8945,6 +9040,9 @@
           painting={paintingRepair}
           paintTarget={paintTarget ?? { kind: 'repair' }}
           paintHistory={openPaint}
+          peekMask={peekEditMask}
+          peekStrokes={editMaskStrokes}
+          editMaskStrokes={editMasked ? editMaskStrokes : []}
           paintSize={paintBrush}
           onPaint={paintChanged}
           onPaintSize={(size) => {

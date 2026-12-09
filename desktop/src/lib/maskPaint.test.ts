@@ -6,10 +6,12 @@ import {
   brushModes,
   commit,
   defaultBrushSize,
+  EDIT_MASK_STEP,
   emptyHistory,
   inverted,
   MAX_NUMBERS,
   MAX_STROKES,
+  paintBounds,
   paintKey,
   paintMarks,
   lastPaintCentre,
@@ -193,6 +195,7 @@ describe('the area of a step', () => {
       'upscale',
       'stabilise',
       'deflicker',
+      EDIT_MASK_STEP,
       'nope',
     ]) {
       expect(takesArea(step), step).toBe(false);
@@ -321,5 +324,27 @@ describe('the area of a step', () => {
     expect(textTip(false, false)).not.toContain('Careful, Normal, and Thorough');
     expect(textTip(true, true)).toContain('hold Option for Not text');
     expect(textTip(true, true)).toContain('Careful, Normal, and Thorough');
+  });
+
+  it('gives the edit mask target a medium brush by default and clamps painted bounds', () => {
+    expect(defaultBrushSize({ kind: 'area', step: EDIT_MASK_STEP, label: 'Edit' }, big)).toBe(96);
+    expect(paintBounds([], small)).toBeNull();
+    expect(paintBounds([stroke('erase', [100, 100])], small)).toBeNull();
+    expect(paintBounds([stroke('paint', [-50, 100])], small)).toBeNull();
+    expect(paintBounds([{ mode: 'paint', size: 40, points: [10, 20, 795, 595] }], small)).toEqual({
+      left: 0,
+      top: 0,
+      right: 800,
+      bottom: 600,
+      inverted: false,
+    });
+    const inv = inverted([{ mode: 'paint', size: 20, points: [100, 100, 120, 120] }], small)!;
+    expect(paintBounds(inv, small)).toEqual({
+      left: 0,
+      top: 0,
+      right: 800,
+      bottom: 600,
+      inverted: true,
+    });
   });
 });

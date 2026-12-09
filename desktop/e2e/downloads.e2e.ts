@@ -30,7 +30,7 @@ const box = async (locator: Locator) => (await locator.boundingBox())!;
 
 async function prepareEditDownload(page: Page): Promise<void> {
   await showPane(page, 'enhance');
-  await page.getByLabel('What to change').fill('Add snow');
+  await page.getByLabel('What to change', { exact: true }).fill('Add snow');
   await page.getByRole('button', { name: 'Download 5.3 GB, then edit' }).click();
 }
 
@@ -87,7 +87,7 @@ test.describe('downloads', () => {
   }) => {
     await openApp(page, qwenMac16);
     await showPane(page, 'enhance');
-    await page.getByLabel('What to change').fill('Add snow');
+    await page.getByLabel('What to change', { exact: true }).fill('Add snow');
     await page.getByRole('button', { name: 'Download 12.4 GB, then edit' }).click();
     await progressDownload(page, 'qwen_edit_2511_q2_k', 9);
     await progressDownload(page, 'qwen_edit_2511_lightning_4step', 9);
@@ -114,7 +114,7 @@ test.describe('downloads', () => {
       await page.setViewportSize(viewport);
       await openApp(page, EDIT_SCENARIO);
       await showPane(page, 'enhance');
-      await page.getByLabel('What to change').fill('Add snow');
+      await page.getByLabel('What to change', { exact: true }).fill('Add snow');
 
       const rows = page.locator('.inspector-scroll .panel-row');
       const count = await rows.count();

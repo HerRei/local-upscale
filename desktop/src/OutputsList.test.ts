@@ -104,6 +104,28 @@ it('starts an Edit result with its quality, Quick or Best, and says nothing for 
   ]);
 });
 
+it('shows the photo size and Mask in the tooltip for a masked Edit result', () => {
+  mount([
+    result('em', {
+      kind: 'edit',
+      model_label: 'Qwen Image Edit 2511',
+      scale: 0,
+      max_dimension: 512,
+      masked: true,
+      elapsed_seconds: 55,
+      prompt: 'Warm up the sky',
+      ui: null,
+    }),
+  ]);
+  const list = screen.getByRole('group', { name: 'Outputs' });
+  const rows = [...list.querySelectorAll<HTMLElement>('.media-copy')];
+  expect(rows[1]?.children[1]?.textContent).toBe('1600 × 1067 · PNG · 55 s');
+  const tip = list
+    .querySelectorAll<HTMLElement>('.media-row > .media-select')[1]
+    ?.getAttribute('title');
+  expect(tip).toBe('Show this result\nWarm up the sky\nMask');
+});
+
 const histories = (...ids: string[]) =>
   [{ media_id: 'a', results: ids.map((id) => result(id)) }] as MediaResults[];
 const props = (ids: string[]) => ({

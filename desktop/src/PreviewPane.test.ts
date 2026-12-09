@@ -4598,3 +4598,105 @@ describe('Unreadable media empty state and header', () => {
     expect(view.container.querySelector('.preview-error .play')).not.toBeNull();
   });
 });
+
+describe('Edit mask paint bar, read-only peek, and clipped sweep', () => {
+  const readyPhoto: MediaItem = {
+    id: 'edit-photo',
+    path: '/fixture/edit-photo.png',
+    name: 'edit-photo.png',
+    kind: 'image',
+    width: 800,
+    height: 600,
+    frame_count: 1,
+    fps: 0,
+    duration_seconds: 0,
+    preview_data_url:
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    probe_status: 'ready',
+    error: '',
+    selected: true,
+  };
+
+  it('shows the Edit: area tip and Invert while painting the edit mask', async () => {
+    const view = render(PreviewPane, {
+      selectedMedia: readyPhoto,
+      resultPreview: '',
+      completedVideoOutput: '',
+      painting: true,
+      paintTarget: { kind: 'area', step: 'edit', label: 'Edit' },
+      paintHistory: { strokes: [], undone: [], past: [] },
+    });
+    const bar = view.getByRole('toolbar', { name: 'Edit: area' });
+    expect(bar).toBeTruthy();
+    const tipButton = view.container.querySelector('.paint-bar .help-tip') as HTMLElement | null;
+    expect(tipButton).toBeTruthy();
+    await fireEvent.mouseEnter(tipButton!);
+    expect(view.getByRole('tooltip').textContent).toContain(
+      'Paint where the edit applies, with a soft edge. Everything left unpainted stays exactly as it is.',
+    );
+    expect(view.getByRole('button', { name: 'Invert' })).toBeTruthy();
+  });
+
+  it('shows the read-only mask peek without a brush ring when peekMask is true', () => {
+    const view = render(PreviewPane, {
+      selectedMedia: readyPhoto,
+      resultPreview: '',
+      completedVideoOutput: '',
+      editing: true,
+      peekMask: true,
+      peekStrokes: [{ mode: 'paint', size: 40, points: [200, 150, 240, 180] }],
+    });
+    const peek = view.container.querySelector('.mask-peek.on');
+    expect(peek).toBeTruthy();
+    expect(peek?.querySelector('svg.mask-paint')).toBeTruthy();
+    expect(peek?.querySelector('.brush-ring')).toBeNull();
+    expect(view.container.querySelector('.paint-bar')).toBeNull();
+  });
+
+  it('clips the edit processing sweep to a normal mask and leaves an inverted mask unclipped', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      width: 800,
+      height: 600,
+      top: 0,
+      left: 0,
+      right: 800,
+      bottom: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+
+    const view = render(PreviewPane, {
+      selectedMedia: readyPhoto,
+      resultPreview: '',
+      completedVideoOutput: '',
+      processing: true,
+      editing: true,
+      editMaskStrokes: [{ mode: 'paint', size: 40, points: [200, 150, 300, 250] }],
+    });
+
+    const picture = view.container.querySelector('.source-image') as HTMLImageElement;
+    Object.defineProperty(picture, 'naturalWidth', { value: 800, configurable: true });
+    Object.defineProperty(picture, 'naturalHeight', { value: 600, configurable: true });
+    await fireEvent.load(picture);
+
+    await waitFor(() => {
+      const sweep = view.container.querySelector('.edit-sweep.on') as HTMLElement | null;
+      expect(sweep?.style.clipPath).toContain('inset(');
+    });
+
+    await view.rerender({
+      selectedMedia: readyPhoto,
+      resultPreview: '',
+      completedVideoOutput: '',
+      processing: true,
+      editing: true,
+      editMaskStrokes: [{ mode: 'paint', size: 600, points: [0, 300, 800, 300] }],
+    });
+
+    await waitFor(() => {
+      const sweep = view.container.querySelector('.edit-sweep.on') as HTMLElement | null;
+      expect(sweep?.style.clipPath ?? '').toBe('');
+    });
+  });
+});

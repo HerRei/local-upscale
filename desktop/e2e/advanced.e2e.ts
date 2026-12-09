@@ -254,7 +254,7 @@ test('chooses the editing runtime through the host and sends that path to Start 
   await page.getByRole('button', { name: 'Choose runtime…' }).click();
   await expect(page.getByRole('button', { name: 'Choose runtime…' })).toHaveCount(0);
   expect((await hostCalls(page, 'choose_edit_runtime')).length).toBe(1);
-  await page.getByLabel('What to change').fill('Add snow');
+  await page.getByLabel('What to change', { exact: true }).fill('Add snow');
   await page.getByRole('button', { name: 'Edit selected' }).click();
   const start = (await hostCalls(page, 'start_edit')).at(-1);
   expect((start?.args as { input: { runtime_path: string } }).input.runtime_path).toBe(

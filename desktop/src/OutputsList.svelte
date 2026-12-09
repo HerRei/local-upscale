@@ -62,9 +62,11 @@
   /** What a result row says under its model: settings for an upscale, the edit size for an Edit. */
   function detail(result: ResultSummary, source: MediaItem): string {
     const [width, height] =
-      result.kind === 'edit' && result.max_dimension
-        ? editDimensions(source.width, source.height, result.max_dimension)
-        : [0, 0];
+      result.kind === 'edit' && result.masked && source.width && source.height
+        ? [source.width, source.height]
+        : result.kind === 'edit' && result.max_dimension
+          ? editDimensions(source.width, source.height, result.max_dimension)
+          : [0, 0];
     const unfinished = unfinishedLabel(result, source.duration_seconds, source.fps);
     return [
       unfinished,
@@ -101,6 +103,7 @@
     [
       result ? 'Show this result' : 'Show the original',
       promptTip(result),
+      result?.masked ? 'Mask' : '',
       result?.kind === 'video' && result.elapsed_seconds
         ? `Took ${formatDuration(result.elapsed_seconds)}`
         : '',

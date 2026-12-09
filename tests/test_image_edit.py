@@ -10,6 +10,7 @@ import threading
 from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from localsr.core import image_edit
@@ -2607,3 +2608,180 @@ def test_a_mage_edit_on_a_vulkan_pc_runs_on_the_cpu_without_picking_a_gpu(monkey
     completed = json.loads(messages[-1].to_json())
     assert completed["type"] == "job_completed"
     assert completed["data"]["notes"].startswith("Diffusion model, text encoder, and VAE ran on")
+
+
+def _run_stub_edit(
+    monkeypatch,
+    tmp_path: Path,
+    source_pixels: np.ndarray,
+    mask_pixels: np.ndarray | None,
+    *,
+    max_dimension: int = 512,
+    custom: bool = False,
+) -> tuple[Path, list[list[str]]]:
+    from PIL import Image
+
+    src_path = tmp_path / "source.png"
+    out_path = tmp_path / "output.png"
+    scratch = tmp_path / "scratch"
+    scratch.mkdir(exist_ok=True)
+    Image.fromarray(source_pixels, mode="RGB").save(src_path)
+
+    mask_path: Path | None = None
+    if mask_pixels is not None:
+        mask_path = tmp_path / "mask.png"
+        Image.fromarray(mask_pixels, mode="L").save(mask_path)
+
+    selected = model()
+    if custom:
+        custom_files = {}
+        for role in ("diffusion", "text_encoder", "vae"):
+            path = tmp_path / f"custom-{role}.gguf"
+            path.write_bytes(b"x" * 1024)
+            custom_files[role] = str(path)
+        request = {
+            "job_id": "masked-custom-edit",
+            "model_id": image_edit.CUSTOM_EDIT_MODEL_ID,
+            "family": "flux2-klein",
+            "custom_files": custom_files,
+            "prompt": "Change the painted part.",
+            "device": "mps",
+            "max_dimension": max_dimension,
+            "runtime_path": str(tmp_path / "sd-cli"),
+            "bundle_dir": "",
+            "image_path": str(src_path),
+            "output_path": str(out_path),
+            "scratch_directory": str(scratch),
+        }
+    else:
+        request = {
+            "job_id": "masked-edit",
+            "model_id": selected["model_id"],
+            "prompt": "Change the painted part.",
+            "device": "mps",
+            "max_dimension": max_dimension,
+            "runtime_path": str(tmp_path / "sd-cli"),
+            "bundle_dir": str(tmp_path),
+            "image_path": str(src_path),
+            "output_path": str(out_path),
+            "scratch_directory": str(scratch),
+        }
+    if mask_path is not None:
+        request["mask_path"] = str(mask_path)
+
+    monkeypatch.setattr(image_edit, "check_runtime", lambda _: tmp_path / "sd-cli")
+    monkeypatch.setattr(
+        image_edit,
+        "verify_bundle",
+        lambda *_: {entry["role"]: Path(entry["filename"]) for entry in selected["files"]},
+    )
+    captured: list[list[str]] = []
+
+    class FixtureProcess:
+        def __init__(self, command, **_kwargs):
+            native = json.loads(Path(command[-1]).read_text())["command"]
+            captured.append(native)
+            w = int(native[native.index("-W") + 1])
+            h = int(native[native.index("-H") + 1])
+            Image.new("RGB", (w, h), (220, 40, 80)).save(native[native.index("-o") + 1])
+            self.stdin = io.BytesIO()
+            self.stdout = io.BytesIO(b"")
+            self.returncode = 0
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr(image_edit.subprocess, "Popen", FixtureProcess)
+    memory = EditMemory(64 * GIB, 56 * GIB, unified=True)
+    image_edit.run_edit_job(request, threading.Event(), lambda _: None, sampler=lambda _: memory)
+    return out_path, captured
+
+
+@pytest.mark.parametrize("custom", [False, True], ids=["catalog", "custom"])
+def test_a_masked_edit_keeps_photo_size_and_exact_original_pixels_outside_the_mask(
+    monkeypatch, tmp_path, custom
+):
+    from PIL import Image
+
+    height, width = 900, 1200
+    rng = np.random.default_rng(7)
+    source = rng.integers(0, 256, size=(height, width, 3), dtype=np.uint8)
+    mask = np.zeros((height, width), dtype=np.uint8)
+    mask[320:480, 420:620] = 255
+    # Soft band around the solid centre.
+    mask[310:320, 420:620] = 128
+
+    out_path, captured = _run_stub_edit(monkeypatch, tmp_path, source, mask, custom=custom)
+    with Image.open(out_path) as out_img:
+        assert out_img.size == (width, height)
+        out_arr = np.asarray(out_img)
+
+    # Every unpainted pixel equals the source byte for byte.
+    outside = mask == 0
+    assert np.array_equal(out_arr[outside], source[outside])
+    # Solid painted centre got the model's fill (220, 40, 80).
+    inside = mask == 255
+    assert np.array_equal(out_arr[inside], np.broadcast_to((220, 40, 80), out_arr[inside].shape))
+    # Soft edge sits strictly between original and fill on at least some pixels.
+    assert not np.array_equal(out_arr[315, 500], source[315, 500])
+    # The window edited at 512 px rather than shrinking the whole 1200 x 900 photo to 512 x 384.
+    native = captured[0]
+    w_sent = int(native[native.index("-W") + 1])
+    h_sent = int(native[native.index("-H") + 1])
+    assert max(w_sent, h_sent) <= 512
+
+
+def test_a_masked_edit_at_the_photo_border_keeps_border_pixels_edited_and_outside_exact(
+    monkeypatch, tmp_path
+):
+    from PIL import Image
+
+    height, width = 800, 1000
+    rng = np.random.default_rng(13)
+    source = rng.integers(0, 256, size=(height, width, 3), dtype=np.uint8)
+    mask = np.zeros((height, width), dtype=np.uint8)
+    # Touch top, left, and bottom-right corner borders.
+    mask[0:120, 0:200] = 255
+    mask[700:800, 850:1000] = 255
+
+    out_path, _ = _run_stub_edit(monkeypatch, tmp_path, source, mask)
+    with Image.open(out_path) as out_img:
+        assert out_img.size == (width, height)
+        out_arr = np.asarray(out_img)
+
+    outside = mask == 0
+    assert np.array_equal(out_arr[outside], source[outside])
+    assert tuple(out_arr[0, 0]) == (220, 40, 80)
+    assert tuple(out_arr[799, 999]) == (220, 40, 80)
+
+
+def test_an_empty_mask_behaves_like_no_mask(monkeypatch, tmp_path):
+    from PIL import Image
+
+    height, width = 900, 1200
+    source = np.full((height, width, 3), 64, dtype=np.uint8)
+    empty_mask = np.zeros((height, width), dtype=np.uint8)
+
+    out_path, _ = _run_stub_edit(monkeypatch, tmp_path, source, empty_mask, max_dimension=512)
+    with Image.open(out_path) as out_img:
+        assert out_img.size == image_edit.edit_dimensions(width, height, 512)
+
+
+def test_engine_features_advertise_edit_mask():
+    from localsr.worker.server import _engine_features
+
+    assert "edit_mask" in _engine_features([])
+
+
+def test_validate_edit_job_checks_mask_path(tmp_path):
+    from localsr.worker.request_validation import InvalidRequest, validate_edit_job
+
+    base = _sample_edit_request()
+    mask = tmp_path / "mask.png"
+    mask.write_bytes(b"png")
+    validate_edit_job({**base, "mask_path": str(mask)})
+    validate_edit_job({**base, "mask_path": None})
+
+    for bad in ("", "   ", "/bad\0path.png"):
+        with pytest.raises(InvalidRequest):
+            validate_edit_job({**base, "mask_path": bad})

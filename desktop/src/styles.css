@@ -5390,6 +5390,274 @@ select {
   outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
+
+.panel-head-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* ---- Edit composer: the prompt, its images and its tools in one field ---- */
+.composer {
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--recess);
+  transition: border-color 0.12s ease;
+}
+.composer:has(> .edit-prompt:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.composer > .edit-prompt {
+  border: 0;
+  background: transparent;
+  resize: none;
+  field-sizing: content;
+  max-height: calc(12 * 1.45em + 18px);
+  overflow-y: auto;
+}
+.composer > .edit-prompt:focus-visible {
+  outline: 0;
+}
+.composer.dropping {
+  border-color: var(--accent);
+}
+.composer-shelf {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  list-style: none;
+  padding: 0 10px 9px;
+}
+.ref-tile {
+  position: relative;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--raised);
+}
+.ref-tile > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 1px;
+  object-fit: cover;
+}
+.ref-tile > .slot-number {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.28);
+}
+.ref-tile.stack {
+  box-shadow:
+    2px 2px 0 -1px var(--recess),
+    2px 2px 0 0 var(--control-hover),
+    4px 4px 0 -1px var(--recess),
+    4px 4px 0 0 var(--border);
+  margin-right: 4px;
+}
+.ref-remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--thumb-badge-bg);
+  color: var(--text);
+  opacity: 0;
+  transition: opacity 100ms ease-out;
+}
+.ref-tile:hover .ref-remove,
+.ref-remove:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .ref-remove {
+    opacity: 1;
+  }
+}
+.shelf-rule {
+  flex: none;
+  width: 1px;
+  height: 28px;
+  margin: 0 3px;
+  background: var(--border);
+}
+.ref-tile.over,
+.ref-tile.failed {
+  border-color: var(--warning);
+}
+.ref-tile.over > img {
+  opacity: 0.32;
+  filter: grayscale(1);
+}
+.ref-tile.over::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(135deg, transparent 0 5px, var(--control-hover) 5px 6px);
+}
+.ref-tile.over > .slot-number,
+.ref-tile.failed > .slot-number {
+  background: var(--warning);
+  color: var(--base);
+}
+.ref-tile.failed {
+  display: grid;
+  place-items: center;
+  padding-top: 12px;
+  background: var(--recess);
+  color: var(--warning);
+}
+.ref-tile.loading {
+  background: linear-gradient(100deg, var(--raised) 40%, var(--hover) 50%, var(--raised) 60%);
+  background-size: 200% 100%;
+  animation: ref-load 1.2s linear infinite;
+}
+@keyframes ref-load {
+  to {
+    background-position: -200% 0;
+  }
+}
+.ref-slot {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px dashed var(--control-hover);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--tertiary);
+}
+.ref-slot:hover {
+  border-color: var(--secondary);
+  background: var(--row-hover);
+  color: var(--text);
+}
+.composer.dropping .ref-slot {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent-text);
+}
+.shelf-hint {
+  color: var(--secondary);
+  font-size: calc(11px * var(--ui-scale));
+}
+.composer-note {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0;
+  padding: 0 10px 8px;
+  color: var(--warning-text-muted);
+  font-size: calc(11px * var(--ui-scale));
+  line-height: 1.4;
+}
+.composer-note .link-button {
+  flex: none;
+  font-size: inherit;
+}
+.composer-foot {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 32px;
+  padding: 3px 4px;
+  border-top: 1px solid var(--border);
+}
+.composer-foot > .gap {
+  flex: 1;
+}
+.composer-tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 24px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--secondary);
+  font-size: calc(12px * var(--ui-scale));
+  white-space: nowrap;
+}
+.composer-tool > svg {
+  flex: none;
+}
+.composer-tool:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+.composer-tool[aria-pressed='true'] {
+  background: var(--control-active);
+  color: var(--text);
+}
+.composer-tool.painted {
+  color: var(--accent-text);
+}
+.composer-tool.painted > .area-mark {
+  border-color: currentColor;
+}
+.composer-tool.icon {
+  width: 24px;
+  padding: 0;
+  justify-content: center;
+}
+.composer-tool:disabled {
+  color: var(--tertiary);
+  opacity: 0.55;
+}
+@keyframes composer-shelf-in {
+  from {
+    opacity: 0;
+    max-height: 0;
+  }
+  to {
+    opacity: 1;
+    max-height: 60px;
+  }
+}
+@keyframes ref-tile-in {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .composer-shelf {
+    animation: composer-shelf-in 160ms ease-out;
+  }
+  .ref-tile {
+    animation: ref-tile-in 140ms ease-out;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .composer,
+  .ref-remove {
+    transition: none;
+  }
+  .ref-tile.loading {
+    animation: none;
+  }
+}
 .field-grid input[type='number'] {
   margin-top: 4px;
 }

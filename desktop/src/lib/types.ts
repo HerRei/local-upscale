@@ -124,6 +124,8 @@ export interface EditModel {
   peak_unified_quick_bytes?: number;
   default_steps: number;
   cfg_scale: number;
+  /** How many reference images this model accepts (absent or 0 means none). */
+  max_references?: number;
   author?: string;
   license_name: string;
   license_url: string;
@@ -142,6 +144,16 @@ export interface CustomEditModel {
   text_encoder_path: string;
   vision_path: string;
   vae_path: string;
+}
+
+export interface EditReference {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  preview_data_url: string;
+  status: 'pending' | 'ready' | 'failed';
+  error: string;
 }
 
 export interface EditSetup {
@@ -1232,6 +1244,8 @@ export interface ResultSummary {
   prompt: string;
   /** The longest output edge an Edit was asked for; 0 for other kinds. */
   max_dimension: number;
+  /** Whether an Edit ran on a painted mask. */
+  masked?: boolean;
   stages: ResultStage[];
   notes: string;
   /** Run time including loading and saving; 0 when unknown. */
