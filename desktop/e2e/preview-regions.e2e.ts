@@ -1,6 +1,6 @@
 import { expect, test, type Locator } from '@playwright/test';
 import { openApp, showPane } from './app';
-import { hostCalls } from './fake-host';
+import { hostCalls, refuseOnce } from './fake-host';
 import { ready } from './fixtures';
 
 async function box(locator: Locator) {
@@ -115,5 +115,30 @@ test.describe('main preview zoom detail', () => {
       'src',
       /^data:image\//,
     );
+  });
+
+  test('a refused crop request is tried again, so the zoom still sharpens (#230)', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1380, height: 860 });
+    await openApp(page, {
+      ...ready,
+      photos: 1,
+      features: ['image_multi_fix', 'video_interpolation', 'compare_regions', 'preview_regions'],
+    });
+    await showPane(page, 'preview');
+    await expect(page.locator('.source-image')).toBeVisible();
+    // On Windows the host could refuse a crop (a file still in use) and the zoom stayed soft.
+    await refuseOnce(page, 'request_preview_regions', 'The process cannot access the file');
+
+    const plus = page.getByRole('button', { name: 'Zoom in' });
+    for (let i = 0; i < 6; i++) {
+      await plus.click({ force: true });
+    }
+
+    await expect
+      .poll(async () => (await hostCalls(page, 'request_preview_regions')).length)
+      .toBe(2);
+    await expect(page.locator('.image-stage .region-image')).toHaveCount(1);
   });
 });

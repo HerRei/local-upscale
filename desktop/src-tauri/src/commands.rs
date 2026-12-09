@@ -4601,6 +4601,15 @@ pub fn request_compare_regions(
     Ok(())
 }
 
+/// Removes crops the new request replaces. A crop file Windows still holds open (the viewer, an
+/// antivirus scan) cannot be removed yet, and that must not cost the new crop, which left the
+/// zoomed preview soft (#230); the startup sweep removes the file later.
+fn cleanup_stale_crops(state: &AppState, stale: Vec<String>) {
+    if let Err(error) = worker::cleanup_stale_previews(state, stale) {
+        eprintln!("LocalSR could not remove an earlier preview crop: {error}");
+    }
+}
+
 pub(crate) fn request_compare_regions_checked(
     state: &AppState,
     generation: u64,
@@ -4627,7 +4636,7 @@ pub(crate) fn request_compare_regions_checked(
         let requests = crate::compare::plan_regions(&database, &mut runtime.compare, regions)?;
         (requests, stale)
     };
-    worker::cleanup_stale_previews(state, stale)?;
+    cleanup_stale_crops(state, stale);
     for request in requests {
         if worker::send(state, &request).is_err() {
             let database = lock(&state.database)?;
@@ -4739,7 +4748,7 @@ pub(crate) fn request_preview_regions_checked(
         )?;
         (requests, stale)
     };
-    worker::cleanup_stale_previews(state, stale)?;
+    cleanup_stale_crops(state, stale);
     for request in requests {
         if worker::send(state, &request).is_err() {
             let database = lock(&state.database)?;
@@ -4785,7 +4794,7 @@ pub(crate) fn clear_preview_regions_checked(state: &AppState) -> AppResult<()> {
         crate::compare::clear_pair_regions(comparison_pair, preview_original);
         stale
     };
-    worker::cleanup_stale_previews(state, stale)?;
+    cleanup_stale_crops(state, stale);
     if has_preview_regions_feature(state)? {
         let _ = worker::send(state, &json!({"type":"region_clear", "data":{}}));
     }

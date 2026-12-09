@@ -8193,6 +8193,84 @@ fn preview_regions_go_only_to_an_engine_that_has_them() {
     assert_eq!(sent["data"]["slot"], "original");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_crop_that_cannot_be_removed_does_not_cost_the_next_one() {
+    // #230: on Windows a crop file still held open could not be deleted, and that error ended
+    // the request before the new crop was asked for, so the zoom stayed soft without a word.
+    let directory = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let state = AppState::from_paths(AppPaths::under(&root.join("app"))).unwrap();
+    let photo = root.join("photo.png");
+    fs::write(&photo, b"png").unwrap();
+    state.grants.grant_media_file(&photo);
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_media("m", photo.to_str().unwrap(), "photo.png", "image")
+            .unwrap();
+        db.update_media_probe(
+            photo.to_str().unwrap(),
+            "image",
+            3264,
+            4896,
+            1,
+            0.0,
+            0.0,
+            "thumb",
+            "",
+            "",
+            true,
+            "",
+        )
+        .unwrap();
+    }
+    let (sender, receiver) = std::sync::mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    let region = crate::compare::Region {
+        x: 0,
+        y: 0,
+        width: 100,
+        height: 100,
+        target_width: 200,
+        target_height: 200,
+    };
+    let regions = crate::compare::PairRegions {
+        original: Some(region),
+        showing: None,
+        against: None,
+    };
+    let engine = |features: &[&str]| crate::types::EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "test".into(),
+        engine_version: "1".into(),
+        features: features.iter().map(|f| (*f).to_string()).collect(),
+        model_formats: vec![],
+        video_engines: vec![],
+    };
+
+    *lock(&state.engine).unwrap() = Some(engine(&["compare_regions", "preview_regions"]));
+    let old_crop =
+        crate::preview_cache::save_png_base64(&state.paths.preview_root, "iVBORw0K").unwrap();
+    {
+        let mut runtime = lock(&state.runtime).unwrap();
+        runtime.preview_original.media_id = "m".into();
+        runtime.preview_original.region = Some(crate::compare::RegionResult {
+            bounds: region,
+            data_url: old_crop,
+            has_alpha: false,
+        });
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let locked = fs::Permissions::from_mode(0o555);
+    fs::set_permissions(&state.paths.preview_root, locked).unwrap();
+    let result = request_preview_regions_checked(&state, "m", 0, &regions);
+    fs::set_permissions(&state.paths.preview_root, fs::Permissions::from_mode(0o755)).unwrap();
+    result.unwrap();
+    let sent: serde_json::Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    assert_eq!(sent["data"]["slot"], "original");
+}
+
 #[test]
 fn background_models_cannot_be_used_for_primary_or_fix_tasks() {
     // MI-GAN, the Dust & scratches model, is a 1x model that Restore must not take either.

@@ -34,6 +34,12 @@
   it ("CDM Kill timeout") or cancelled LocalSR's work ("Impacting Interactivity"). The long
   launches now run as pieces of a few dozen milliseconds; the output is bit-identical, and the
   pieces are also faster.
+- **Zoomed previews keep their full-resolution detail on Windows (#230).** When you zoom in,
+  LocalSR draws a full-resolution crop of the visible area over the preview, which is at most
+  2048 px. On Windows a crop could fail without a word while an earlier crop file was still open
+  (in the viewer or an antivirus scan), and the zoom then showed the soft preview. Removing old
+  crops no longer stops the new one, a crop whose file name is still taken is saved under a fresh
+  name, and a refused crop is asked for once more.
 - **Painted Dust & scratches, Remove objects and 16-bit PNG files work again on every system.**
   The OpenCV build shipped with LocalSR 0.7.0 and 0.7.1 on macOS, Windows and Linux left out the
   inpainting and image-codec modules (`photo` and `imgcodecs`), so repairing marks painted in

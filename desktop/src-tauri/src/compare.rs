@@ -474,14 +474,17 @@ fn apply_region_answer(
     if let Some(bounds) = requested.take() {
         if !failed {
             if let Some(encoded) = data["png_base64"].as_str().filter(|s| !s.is_empty()) {
-                if let Ok(url) = crate::preview_cache::save_png_base64(preview_root, encoded) {
-                    if !url.is_empty() {
-                        *result = Some(RegionResult {
-                            bounds,
-                            data_url: url,
-                            has_alpha: crate::preview_cache::png_base64_has_alpha(encoded),
-                        });
-                    }
+                let url = crate::preview_cache::save_png_base64(preview_root, encoded)
+                    .unwrap_or_else(|error| {
+                        eprintln!("LocalSR could not store a preview crop: {error}");
+                        String::new()
+                    });
+                if !url.is_empty() {
+                    *result = Some(RegionResult {
+                        bounds,
+                        data_url: url,
+                        has_alpha: crate::preview_cache::png_base64_has_alpha(encoded),
+                    });
                 }
             }
         }

@@ -483,6 +483,7 @@ function hostScript(scenario: Scenario): void {
   // Tests make the host refuse a command (failures), answer one with a fixed value
   // (answers), or deliver an event the way Tauri does (emit).
   const failures: Record<string, string> = {};
+  const failOnce: Record<string, string> = {};
   const answers: Record<string, unknown> = {};
   const listeners: Record<string, number[]> = {};
   const emit = (event: string, payload: unknown) => {
@@ -766,6 +767,7 @@ function hostScript(scenario: Scenario): void {
   win.__fakeHost = {
     calls,
     failures,
+    failOnce,
     answers,
     emit,
     finishDownload,
@@ -2972,6 +2974,11 @@ function hostScript(scenario: Scenario): void {
     invoke: async (command: string, args: Json = {}) => {
       calls.push({ command, args: structuredClone(args) });
       if (command in failures) throw failures[command];
+      if (command in failOnce) {
+        const text = failOnce[command];
+        delete failOnce[command];
+        throw text;
+      }
       if (command in answers && command !== 'choose_edit_references') return answers[command];
       return handle(command, args);
     },
@@ -3101,6 +3108,7 @@ export async function hostCalls(page: Page, command: string): Promise<HostCall[]
 
 type FakeHostControls = {
   failures: Record<string, string>;
+  failOnce: Record<string, string>;
   answers: Record<string, unknown>;
   emit: (event: string, payload: unknown) => void;
   finishDownload: (modelId: string) => void;
@@ -3163,6 +3171,15 @@ export async function refuse(page: Page, command: string, message: string): Prom
   await page.evaluate(
     ([name, text]) =>
       ((window as unknown as { __fakeHost: FakeHostControls }).__fakeHost.failures[name] = text),
+    [command, message],
+  );
+}
+
+/** The host refuses the next `command` with this message, then answers it again. */
+export async function refuseOnce(page: Page, command: string, message: string): Promise<void> {
+  await page.evaluate(
+    ([name, text]) =>
+      ((window as unknown as { __fakeHost: FakeHostControls }).__fakeHost.failOnce[name] = text),
     [command, message],
   );
 }

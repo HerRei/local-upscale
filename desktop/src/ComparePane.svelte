@@ -817,10 +817,18 @@
     regionKey = key;
     clearTimeout(regionTimer);
     regionTimer = setTimeout(() => {
+      const send = () => (destroyed ? undefined : requestRegions(currentGeneration, regions));
       regionQueue = regionQueue
         .catch(() => {})
-        .then(() => (destroyed ? undefined : requestRegions(currentGeneration, regions)))
-        .catch(() => {});
+        .then(send)
+        // A refused crop request left the zoom soft without a word (#230): say so, try once more.
+        .catch((error) => {
+          console.warn('LocalSR: the full-resolution crop was refused, trying again', error);
+          return new Promise((resolve) => setTimeout(resolve, 400)).then(() =>
+            regionKey === key ? send() : undefined,
+          );
+        })
+        .catch((error) => console.warn('LocalSR: no full-resolution crop', error));
     }, 160);
   }
 
