@@ -29,6 +29,7 @@
   import UnfinishedTiles from './UnfinishedTiles.svelte';
   import { comparisonFromKey, comparisonFromPointer } from './lib/comparison';
   import { boxColumns, detailLines, sliderBlock, type CompareItem } from './lib/compareOutputs';
+  import { alignedFraming } from './lib/results';
   import { formatMediaTime } from './lib/video-sync';
   import {
     clampPan,
@@ -871,15 +872,57 @@
       .catch(() => {});
   });
 
+  let originalHidden = false;
+  let holdingOriginal = false;
+  let lastOriginalKey = '';
   $: block = sliderBlock(
     items.map((item) => item.pick),
     videos ? 'video' : 'image',
   );
   $: shownLayout =
     (videos && items.length > 2) || (layout === 'slider' && block) ? 'boxes' : layout;
+  $: originalItems = items.filter((item) => item.pick.kind === 'original');
+  $: originalItem = originalItems.length === 1 ? originalItems[0] : undefined;
+  $: originalSlotIndex = originalItem ? items.indexOf(originalItem) : -1;
+  $: canHideOriginal = Boolean(originalItem) && items.length >= 2;
+  $: if (shownLayout !== 'boxes' || !canHideOriginal || originalItem?.key !== lastOriginalKey) {
+    lastOriginalKey = originalItem?.key ?? '';
+    originalHidden = false;
+    holdingOriginal = false;
+  }
+  $: if (!originalHidden || videos || compactHidden) holdingOriginal = false;
+  $: canPeekBox = (item: CompareItem) =>
+    Boolean(
+      originalItem &&
+      item.key !== originalItem.key &&
+      item.pick.media_id === originalItem.pick.media_id &&
+      alignedFraming(item, originalItem, item.framing_rounding ?? 1),
+    );
   $: inputs = [...new Set(items.map((item) => item.media_name))];
-  $: boxes = shownLayout === 'boxes' ? items : items.slice(0, 2);
-  $: cols = shownLayout === 'boxes' ? boxColumns(boxes.length, canvasWidth, canvasHeight) : 1;
+  $: boxes =
+    shownLayout === 'boxes'
+      ? originalHidden && originalItem
+        ? items.filter((item) => item.key !== originalItem.key)
+        : items
+      : items.slice(0, 2);
+  $: canPeekAny =
+    shownLayout === 'boxes' &&
+    originalHidden &&
+    !videos &&
+    Boolean(originalItem) &&
+    boxes.some((item) => canPeekBox(item));
+  $: main = boxes[0] ?? items[0];
+  $: mainIndex = main ? Math.max(0, items.indexOf(main)) : 0;
+  $: mainSize = slotSize(main, mainIndex, videoState.slots, videos);
+  $: cols =
+    shownLayout === 'boxes'
+      ? boxColumns(
+          boxes.length,
+          canvasWidth,
+          canvasHeight,
+          mainSize.width / Math.max(1, mainSize.height),
+        )
+      : 1;
   $: rows = Math.max(1, Math.ceil(boxes.length / cols));
   $: cell =
     shownLayout === 'boxes'
@@ -897,15 +940,14 @@
     const fallback = { width: item?.width || 1, height: item?.height || 1 };
     return isVideo ? slotFrameSize(videoSlots[index], fallback) : fallback;
   }
-  $: main = items[0];
-  $: mainSize = slotSize(main, 0, videoState.slots, videos);
   $: fitted = fitSize(cell, mainSize, shownLayout === 'boxes' ? 12 : 56);
   // Pan uses the first item's fitted coordinate system; each box clamps its own view.
   $: bounds =
     shownLayout === 'boxes'
       ? boxes.reduce(
-          (acc, item, index) => {
-            const fit = fitSize(cell, slotSize(item, index, videoState.slots, videos), 12);
+          (acc, item) => {
+            const slotIndex = items.indexOf(item);
+            const fit = fitSize(cell, slotSize(item, slotIndex, videoState.slots, videos), 12);
             const b = panBounds(cell, fit, zoom);
             return {
               x: Math.max(acc.x, (b.x * fitted.width) / fit.width),
@@ -934,7 +976,7 @@
   $: desiredRegions = regionsFor(items, shownLayout, cell, fitted, zoom, panX, panY);
   $: desiredKey = JSON.stringify([generation, desiredRegions]);
   $: if (!videos) scheduleRegions(desiredKey, generation, desiredRegions);
-  $: (shownLayout, items.length, tick().then(measure));
+  $: (shownLayout, items.length, originalHidden, tick().then(measure));
 
   onMount(() => {
     const observer =
@@ -1025,7 +1067,10 @@
     if (!rect) return;
     const index = box ? Array.from(well!.querySelectorAll('.box-well')).indexOf(box) : -1;
     const item = boxes[index];
-    const fit = item ? fitSize(cell, slotSize(item, index, videoState.slots, videos), 12) : fitted;
+    const slotIndex = item ? items.indexOf(item) : -1;
+    const fit = item
+      ? fitSize(cell, slotSize(item, slotIndex, videoState.slots, videos), 12)
+      : fitted;
     const kx = fit.width / fitted.width,
       ky = fit.height / fitted.height;
     const pointer = {
@@ -1131,6 +1176,25 @@
 
   function windowKey(event: KeyboardEvent): void {
     if (compactHidden) return;
+    if (
+      canPeekAny &&
+      !event.defaultPrevented &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      event.key.toLowerCase() === 'm'
+    ) {
+      const target = event.target instanceof Element ? event.target : null;
+      if (
+        !target?.closest(
+          'input, textarea, select, [contenteditable], [aria-modal="true"], [role="listbox"], [role="combobox"], [role="menu"]',
+        )
+      ) {
+        holdingOriginal = true;
+        event.preventDefault();
+        return;
+      }
+    }
     if (videos && !event.defaultPrevented && !event.metaKey && !event.ctrlKey && !event.altKey) {
       const target = event.target instanceof Element ? event.target : null;
       // Also with the focus nowhere: WebKit leaves it there after a click on a button.
@@ -1166,6 +1230,9 @@
     }
     close();
   }
+  function windowKeyUp(event: KeyboardEvent): void {
+    if (event.key.toLowerCase() === 'm') holdingOriginal = false;
+  }
   /** A list kept open by a click on More closes with a click anywhere else. */
   function windowPointerDown(event: PointerEvent): void {
     if (!detailsPinned) return;
@@ -1174,7 +1241,12 @@
   }
 </script>
 
-<svelte:window on:keydown={windowKey} on:pointerdown={windowPointerDown} />
+<svelte:window
+  on:keydown={windowKey}
+  on:keyup={windowKeyUp}
+  on:blur={() => (holdingOriginal = false)}
+  on:pointerdown={windowPointerDown}
+/>
 
 <section class="preview-pane compare-pane" class:compact-hidden={compactHidden}>
   <div class="preview-header compare-header" data-tauri-drag-region>
@@ -1187,7 +1259,7 @@
               >{/if}<FileName {name} />{/each}{/if}</span
       ><HelpTip
         label="Compare"
-        text="Slider compares slot 1 against slot 2, and Boxes shows every slot with shared zoom and pan."
+        text="Slider compares slot 1 against slot 2, and Boxes shows every slot with shared zoom and pan. Hide the original with the eye on its slot; hold M to look at it."
       /></span
     >
     <div class="compare-tools">
@@ -1225,7 +1297,8 @@
       <span
         class="compare-slot"
         role="listitem"
-        class:resting={shownLayout === 'slider' && index > 1}
+        class:resting={(shownLayout === 'slider' && index > 1) ||
+          (originalHidden && item.key === originalItem?.key)}
       >
         <b class="slot-number">{index + 1}</b>
         <span class="slot-label">{item.label}</span>
@@ -1251,6 +1324,54 @@
             title="Move to slider slot 2"
             on:click={() => swapItems(1, index)}>↥</button
           >{/if}
+        {#if canHideOriginal && shownLayout === 'boxes' && item.key === originalItem?.key}<button
+            type="button"
+            class="slot-remove slot-rest"
+            aria-pressed={originalHidden}
+            aria-label={originalHidden
+              ? 'Show the original in the boxes'
+              : 'Hide the original from the boxes'}
+            title={originalHidden
+              ? 'Show the original · hold M to look at it'
+              : 'Hide the original, so the results get its room'}
+            on:click={() => (originalHidden = !originalHidden)}
+          >
+            {#if originalHidden}
+              <svg
+                viewBox="0 0 24 24"
+                width="13"
+                height="13"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path
+                  d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"
+                />
+                <path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61" />
+                <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" />
+                <path d="M3 3l18 18" />
+              </svg>
+            {:else}
+              <svg
+                viewBox="0 0 24 24"
+                width="13"
+                height="13"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+                <circle cx="12" cy="12" r="3" />
+              </svg>
+            {/if}
+          </button>{/if}
         <button
           type="button"
           class="slot-remove"
@@ -1462,50 +1583,65 @@
         >
       {:else}
         <div class="boxes" style={`grid-template-columns: repeat(${cols}, minmax(0, 1fr));`}>
-          {#each boxes as item, index (item.key)}
+          {#each boxes as item (item.key)}
+            {@const slotIndex = items.indexOf(item)}
+            {@const peeking = holdingOriginal && canPeekBox(item)}
+            {@const shown = peeking && originalItem ? originalItem : item}
+            {@const shownIndex = peeking && originalItem ? originalSlotIndex : slotIndex}
             <div class="box">
               <div class="box-bar">
-                <b class="slot-number">{index + 1}</b>
+                <b class="slot-number">{slotIndex + 1}</b>
                 <strong>{item.label}</strong>
                 <span>{item.meta}{inputs.length > 1 ? ` · ${item.media_name}` : ''}</span>
               </div>
               <div class="box-well" on:scroll={unscroll}>
                 {#if videos}
-                  {@const overlay = slotOverlayMessage(item, index, videoState)}
+                  {@const overlay = slotOverlayMessage(item, slotIndex, videoState)}
                   {#if overlay}<div class="slot-state" role="status">{overlay}</div>{/if}
-                {:else if item.status !== 'ready'}
+                {:else if shown.status !== 'ready'}
                   <div class="slot-state" role="status">
-                    {item.status === 'loading'
+                    {shown.status === 'loading'
                       ? 'Loading…'
-                      : item.status === 'missing'
+                      : shown.status === 'missing'
                         ? 'File missing'
-                        : item.error || 'Preview unavailable'}
+                        : shown.error || 'Preview unavailable'}
                   </div>
                 {/if}
                 <div
                   class="image-stage"
                   class:video-stage={videos}
-                  style={boxStyle(item, index, fitted, panX, panY, zoom, cell, videoState.slots)}
+                  style={boxStyle(
+                    shown,
+                    shownIndex,
+                    fitted,
+                    panX,
+                    panY,
+                    zoom,
+                    cell,
+                    videoState.slots,
+                  )}
                 >
                   {#if videos}
-                    <canvas use:videoCanvas={index} aria-label={`${index + 1}: ${item.label}`}
+                    <canvas
+                      use:videoCanvas={slotIndex}
+                      aria-label={`${slotIndex + 1}: ${item.label}`}
                     ></canvas>
                   {:else}
                     <img
-                      style={clipAroundCrop(item, index, desiredRegions, '', {
+                      style={clipAroundCrop(shown, shownIndex, desiredRegions, '', {
                         left: 0,
                         right: 100,
                       }) || undefined}
-                      src={item.preview_data_url}
-                      alt={`${index + 1}: ${item.label}`}
+                      src={shown.preview_data_url}
+                      alt={`${slotIndex + 1}: ${shown.label}`}
                       decoding="async"
                       draggable="false"
                     />
-                    {#if currentCrop(item, index, desiredRegions)}
+                    {#if currentCrop(shown, shownIndex, desiredRegions)}
                       <img
                         class="region-image"
-                        style={cropStyle(item)}
-                        src={item.region?.data_url}
+                        style={cropStyle(shown)}
+                        src={shown.region?.data_url}
                         alt=""
                         decoding="async"
                         draggable="false"
@@ -1513,9 +1649,9 @@
                     {/if}
                   {/if}
                 </div>
-                {#if !videos && item.unfinished?.tiles && item.status === 'ready'}<UnfinishedTiles
+                {#if !videos && !peeking && item.unfinished?.tiles && item.status === 'ready'}<UnfinishedTiles
                     {...item.unfinished.tiles}
-                    {...boxView(item, index, fitted, panX, panY, zoom, cell, videoState.slots)}
+                    {...boxView(item, slotIndex, fitted, panX, panY, zoom, cell, videoState.slots)}
                     {zoom}
                     lit={tilesLit(item.key)}
                   />{/if}
@@ -1548,6 +1684,9 @@
           <BackgroundSwitch value={viewerBackground} set={setViewerBackground} />
         </div>
       {/if}
+      <span class="visually-hidden" role="status"
+        >{holdingOriginal && canPeekAny ? 'Showing the original' : ''}</span
+      >
     </div>
     {#if videos}
       <div class="video-hud">
@@ -1567,15 +1706,16 @@
           {#if hasAudioTrack}
             <div class="transport-audio" role="radiogroup" aria-label="Audio">
               <span aria-hidden="true">Audio</span>
-              {#each boxes as item, index (item.key)}
+              {#each boxes as item (item.key)}
+                {@const slotIndex = items.indexOf(item)}
                 <button
                   type="button"
                   role="radio"
                   aria-checked={audioKey === item.key}
                   class:active={audioKey === item.key}
-                  aria-label={`Audio of slot ${index + 1}: ${item.label}`}
-                  title={`Play the audio of slot ${index + 1}: ${item.label}`}
-                  on:click={() => chooseAudio(item.key)}>{index + 1}</button
+                  aria-label={`Audio of slot ${slotIndex + 1}: ${item.label}`}
+                  title={`Play the audio of slot ${slotIndex + 1}: ${item.label}`}
+                  on:click={() => chooseAudio(item.key)}>{slotIndex + 1}</button
                 >
               {/each}
               <button
@@ -1619,7 +1759,8 @@
       class="compare-details"
       style={`grid-template-columns: repeat(${boxes.length}, minmax(0, 1fr));`}
     >
-      {#each boxes as item, index (item.key)}
+      {#each boxes as item, boxIndex (item.key)}
+        {@const slotIndex = items.indexOf(item)}
         {@const facts = item.details ?? []}
         {@const mark = item.unfinished}
         {@const open = clipped[item.key] && [detailsHovered, detailsPinned].includes(item.key)}
@@ -1627,20 +1768,20 @@
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
           class="details-column"
-          class:end={index > 0 && index >= boxes.length / 2}
+          class:end={boxIndex > 0 && boxIndex >= boxes.length / 2}
           use:clipWatch={{ key: item.key, facts, mark, label: item.label }}
           on:pointerenter={() => hoverDetails(item.key)}
           on:pointerleave={() => hoverDetails('')}
         >
-          <div role="group" aria-label={`Slot ${index + 1} details`}>
+          <div role="group" aria-label={`Slot ${slotIndex + 1} details`}>
             <div class="details-title">
-              <b class="slot-number">{index + 1}</b>
+              <b class="slot-number">{slotIndex + 1}</b>
               <strong data-clip>{item.label}</strong>
               {#if clipped[item.key]}<button
                   type="button"
                   class="link-button details-more"
                   aria-expanded={open}
-                  aria-label={`All details of slot ${index + 1}`}
+                  aria-label={`All details of slot ${slotIndex + 1}`}
                   on:focus={(event) => {
                     if (event.currentTarget.matches(':focus-visible')) detailsHovered = item.key;
                   }}

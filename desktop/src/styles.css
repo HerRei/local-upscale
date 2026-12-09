@@ -8645,3 +8645,13 @@ label.setting-label {
   gap: 8px;
   margin-top: 4px;
 }
+
+/* Compare: the original can rest in Boxes */
+.compare-slot .slot-rest {
+  display: grid;
+  place-items: center;
+}
+.compare-slot .slot-rest[aria-pressed='true'] {
+  background: transparent;
+  color: var(--text);
+}
