@@ -23778,11 +23778,6 @@ describe('Edit mask', () => {
     const canvas = await setupCanvas();
     await user.click(screen.getByRole('button', { name: 'Painted area' }));
     await screen.findByRole('toolbar', { name: 'Edit: area' });
-    await drag(canvas, [
-      [350, 250],
-      [410, 290],
-    ]);
-
     await user.type(screen.getByLabelText('What to change'), 'Remove sign');
     expect(document.body.textContent).toContain('2400 × 1800 → 2400 × 1800 · edited');
     api.setStepStrokes.mockClear();
@@ -23795,10 +23790,17 @@ describe('Edit mask', () => {
       order.push('start_edit');
     });
 
+    // The stroke's save waits PAINT_SAVE_DELAY; Start right after it must not overtake it.
+    // On a slow runner the delayed save may already have run: either way the strokes are
+    // saved before the edit starts.
+    await drag(canvas, [
+      [350, 250],
+      [410, 290],
+    ]);
     await user.click(screen.getByRole('button', { name: 'Edit selected' }));
     await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(1));
-    expect(order[0]).toBe('save');
-    expect(order[1]).toBe('start_edit');
+    expect(order).toContain('save');
+    expect(order.lastIndexOf('save')).toBeLessThan(order.indexOf('start_edit'));
   });
 
   it('shows the softer-mask warning when painted bounds exceed Edit size × 1.5 and hides it at larger size', async () => {
