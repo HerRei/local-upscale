@@ -272,6 +272,16 @@ pub fn reserved_windows_name(base: &str) -> Option<String> {
     is_reserved.then_some(stem)
 }
 
+/// Marks a reserved Windows device name right after its stem: `con.edit` becomes `con_.edit`.
+/// A mark at the end (`con.edit_`) would leave `con` before the first dot, which Windows
+/// still opens as the device instead of a file.
+fn mark_reserved(base: &mut String) {
+    if reserved_windows_name(base).is_some() {
+        let at = base.find('.').unwrap_or(base.len());
+        base.insert(at, '_');
+    }
+}
+
 fn nfd_utf16_units(text: &str) -> usize {
     use unicode_normalization::UnicodeNormalization;
     text.nfd().map(char::len_utf16).sum()
@@ -309,8 +319,8 @@ pub fn render_fitted(
 
     let make_candidate = |stem_slice: &str| {
         let mut base = render_base(segments, stem_slice, values);
-        if options.sanitize_reserved && reserved_windows_name(&base).is_some() {
-            base.push('_');
+        if options.sanitize_reserved {
+            mark_reserved(&mut base);
         }
         format!("{base}{full_tail}")
     };
@@ -346,8 +356,8 @@ pub fn render_fitted(
     // Without `{name}` (or when fixed parts alone exceed the limit), truncate the base
     // rather than producing an OS-invalid filename at job-creation time.
     let mut base = render_base(segments, "", values);
-    if options.sanitize_reserved && reserved_windows_name(&base).is_some() {
-        base.push('_');
+    if options.sanitize_reserved {
+        mark_reserved(&mut base);
     }
     let trimmed = fit_stem(&base, MAX_FILE_NAME_BYTES.saturating_sub(full_tail.len()));
     let trimmed = match options.room_units {
@@ -580,6 +590,50 @@ mod tests {
             .unwrap_err(),
             "This name is too long."
         );
+    }
+
+    #[test]
+    fn reserved_device_names_are_marked_before_the_first_dot() {
+        let render = |pattern: &str, stem: &str, scale: &str| {
+            let values = PatternValues {
+                scale,
+                ..sample_values()
+            };
+            render_fitted(
+                &parse_pattern(pattern).unwrap(),
+                stem,
+                &values,
+                &RenderOptions {
+                    model_id: "hat_s_x4",
+                    name_by_model: false,
+                    task: "upscale",
+                    suffix_after_base: ".png",
+                    room_units: None,
+                    sanitize_reserved: true,
+                },
+            )
+        };
+        // `con.upscaled_.png` would still open the console on Windows.
+        assert_eq!(render("{name}.{task}", "con", "4x"), "con_.upscaled.png");
+        assert_eq!(render("{name}", "NUL", "4x"), "NUL_.png");
+        assert_eq!(render("{name}", "com1.1", "4x"), "com1_.1.png");
+        // An empty part can leave a reserved stem that the saved pattern did not show.
+        assert_eq!(
+            render("con {scale}.{date}", "Cliffs", ""),
+            "con_.2026-12-08.png"
+        );
+        assert_eq!(
+            render("con {scale}.{date}", "Cliffs", "4x"),
+            "con 4x.2026-12-08.png"
+        );
+        for name in [
+            "con_.upscaled.png",
+            "NUL_.png",
+            "com1_.1.png",
+            "con_.2026-12-08.png",
+        ] {
+            assert!(reserved_windows_name(name).is_none(), "{name}");
+        }
     }
 
     #[test]

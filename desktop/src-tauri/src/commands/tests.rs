@@ -14846,6 +14846,32 @@ fn save_result_as_copies_authorized_file_adds_missing_extension_and_remembers_co
     assert_eq!(dotted.name, "Cliffs 1.2.png");
     assert!(copy_dir.join("Cliffs 1.2.png").is_file());
 
+    // A name typed without the ending must not replace the file that has it: the system panel
+    // only asked about the typed name.
+    let kept = copy_dir.join("Kept.png");
+    fs::write(&kept, b"theirs").unwrap();
+    assert_eq!(
+        save_result_copy(&state, &source, copy_dir.join("Kept"))
+            .unwrap_err()
+            .to_string(),
+        "Kept.png is already there. Choose another name."
+    );
+    assert_eq!(fs::read(&kept).unwrap(), b"theirs");
+    let dotted_kept = copy_dir.join("Kept.v2.png");
+    fs::write(&dotted_kept, b"theirs too").unwrap();
+    assert!(save_result_copy(&state, &source, copy_dir.join("Kept.v2")).is_err());
+    assert_eq!(fs::read(&dotted_kept).unwrap(), b"theirs too");
+    assert!(save_result_copy(&state, &source, copy_dir.join("Kept.")).is_err());
+    assert_eq!(fs::read(&kept).unwrap(), b"theirs");
+    assert!(
+        fs::read_dir(&copy_dir).unwrap().all(|entry| !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".tmp")),
+        "a refused copy leaves no temporary file"
+    );
+
     // Matching extensions (any case) are kept without doubling, and existing non-result files can be replaced.
     let existing = copy_dir.join("Replace.PNG");
     fs::write(&existing, b"old").unwrap();

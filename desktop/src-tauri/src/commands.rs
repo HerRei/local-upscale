@@ -6368,13 +6368,25 @@ pub(crate) fn save_result_copy(
             "The result is no longer where it was saved.".into(),
         ));
     }
-    let destination = ensure_result_extension(destination, source);
+    let typed = destination;
+    let destination = ensure_result_extension(typed.clone(), source);
     if destination == source
         || fs::canonicalize(&destination).is_ok_and(|canonical| canonical == source)
     {
         return Err(AppError::Validation(
             "That is the result itself. Choose another name or folder.".into(),
         ));
+    }
+    // The system panel asked before replacing only the name typed there. With the file ending
+    // added, a file under the longer name was never asked about, so it is not replaced.
+    if destination != typed && fs::symlink_metadata(&destination).is_ok() {
+        let shown = destination
+            .file_name()
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        return Err(AppError::Validation(format!(
+            "{shown} is already there. Choose another name."
+        )));
     }
     let parent = destination
         .parent()
