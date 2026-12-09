@@ -73,6 +73,14 @@ from system memory when the card holds no Qwen or FLUX.2 klein bundle. A saved c
 long as it fits (or when nothing else fits); if nothing fits anywhere, the smallest bundle by
 download size (FLUX.2 klein Q4_0) is shown with the reason it cannot start.
 
+**Expert** is a card under **Run at low priority**. Closed, it lists the settings that differ
+from automatic; open, it holds **Text encoder** and **VAE** (**Automatic · GPU · CPU** each;
+Mage-Flow-Edit-Turbo shows **CPU** and "Runs on the CPU"), **GPU memory**, **Allow any edit
+size**, **Allow models larger than the GPU** and **Reset to automatic**. A model that only that
+last tick lets through says **Larger than this GPU** on its model line and in the model library.
+Each memory reason is said once: lasting ones on the model line and in the edit size's ending,
+and what is short right now (in whole GB) in one note above the start button.
+
 While an edit runs, the canvas and the status bar name its phase (checking the
 model files, loading, reading the photo, reading your instruction, the sampling
 steps, finishing the image in parts, saving) with an overall percentage. Phases

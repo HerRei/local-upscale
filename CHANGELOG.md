@@ -2,6 +2,38 @@
 
 ## [0.7.2-beta] - Unreleased
 
+- **Edit with a mask and reference images (#227).** The Edit prompt sits in one box with its
+  tools. **Paint mask…** limits an edit to a painted area: LocalSR edits a window around the mask
+  at the edit size and blends the result into the full-size photo through the soft mask, so
+  everything outside the mask stays as it was, pixel for pixel. **+ Reference**, or dropping
+  images on the box, adds reference images numbered from 2 after the photo, which the prompt can
+  name as "image 2", "image 3": up to two with Qwen Image Edit 2511 and up to three with
+  FLUX.2 klein 4B. A mask much larger than the edit size gets a note that the edited part will
+  come out softer than the rest.
+- **Name results by a pattern (#227).** The Output sheet and Edit's **Advanced** section take a
+  name pattern of parts (`{name}`, `{task}`, `{scale}`, `{model}`, `{date}`, `{seed}`) and your own
+  text, with a live example. **Automatic** keeps the names LocalSR has always used.
+- **Save as (#227).** **Save as…** in the status bar, or **File → Save Result As…**
+  (`Cmd+Shift+S` / `Ctrl+Shift+S`), saves a copy of the result on screen under another name or in
+  another folder; the result in the **Save to** folder stays where it is, and a line with **Show**
+  confirms the copy. On Linux the save panel starts in the folder of the last copy, otherwise in
+  the result's folder.
+- **Compare on small windows.** In **Boxes**, the eye on the original's slot hides it so the
+  results get its room, and holding `M` shows it inside each box at the same zoom and position.
+  Two results stack when that makes them larger.
+- **Expert settings for Edit as one card.** **Expert** is a card under **Run at low priority**.
+  Closed, it lists what is changed; open, **Text encoder** and **VAE** are joined
+  **Automatic · GPU · CPU** choices, and the tick reads **Allow models larger than the GPU**.
+- **Memory notes said once, in the right place.** The model line says **Larger than this GPU**
+  when that tick lets a model through, each **Edit size** keeps one short ending that does not
+  change with free memory, and one note above Start says what is short right now, in whole GB.
+  The model library and **Use your own edit model** use the same words.
+- **FlashVSR on Macs no longer makes macOS restart the graphics card (#216).** On Macs with a
+  lot of memory, FlashVSR ran a 960p video as one large tile, and single GPU launches then took
+  several seconds. When the display or the Photos analysis needed the GPU, macOS either restarted
+  it ("CDM Kill timeout") or cancelled LocalSR's work ("Impacting Interactivity"). The long
+  launches now run as pieces of a few dozen milliseconds; the output is bit-identical, and the
+  pieces are also faster.
 - **Painted Dust & scratches, Remove objects and 16-bit PNG files work again on every system.**
   The OpenCV build shipped with LocalSR 0.7.0 and 0.7.1 on macOS, Windows and Linux left out the
   inpainting and image-codec modules (`photo` and `imgcodecs`), so repairing marks painted in
@@ -15,7 +47,7 @@
   graphics cards now check each edit size against the computer's memory. A size that needs more
   than the computer has says so, for example "1024 px needs about 14 GB of system memory; this
   computer has 12 GB", and the suggested size fits. When less memory is free right now, the
-  size shows "may not fit right now" instead.
+  note above Start says so.
 - **Your own edit model gets a memory estimate before it starts (#219).** **Use your own edit
   model** estimates the graphics and system memory your files need as soon as you choose them,
   so a model too large for the card or the computer is flagged before the first run.

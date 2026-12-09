@@ -29,6 +29,12 @@ slot's arrow to move slot 3 or 4 into slot 2. Items from different inputs can
 be compared in boxes; the slider requires its first two slots to belong to the
 same input.
 
+In **Boxes**, the eye button on the original's slot hides the original, and the
+results share its room; on a small window this makes each result larger. Two
+landscape results stack when that shows them larger than side by side. While the
+original is hidden, hold `M` to see it inside each result box at the same zoom
+and position; let go to see the results again.
+
 Below the comparison, each visible slot lists the available job details: models and
 fixes in order, scale, output dimensions, time, requested device and completion date.
 The device is the requested setting; the engine can use a different route. Older jobs
