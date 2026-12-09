@@ -983,7 +983,7 @@ def test_v7_hybrid_reading_on_fixed_crops_and_photos(tmp_path):
         hybrid = diagnosis.check_photo(photo, model_path=model_path, model_sha256=sha256)
         assert hybrid["defects"]["jpeg"] == rules["defects"]["jpeg"]
         assert [r["jpeg"] for r in hybrid["regions"]] == [r["jpeg"] for r in rules["regions"]]
-        assert hybrid["model_id"] == "localsr_diagnosis_v1"
+        assert hybrid["model_id"] == PENDING_DIAGNOSIS_MODEL.model_id
 
     clean_hybrid = diagnosis.check_photo(clean, model_path=model_path, model_sha256=sha256)
     noisy_hybrid = diagnosis.check_photo(noisy_photo, model_path=model_path, model_sha256=sha256)
