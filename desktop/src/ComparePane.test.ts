@@ -1049,3 +1049,160 @@ it('hides the Audio 1 2 Off controls when none of the compared videos have an au
     load.mockRestore();
   }
 });
+
+const originalItem = (id: string, media: string, width = 150, height = 100): CompareItem => ({
+  ...item(id, media),
+  pick: { kind: 'original', media_id: media },
+  label: 'Original',
+  width,
+  height,
+});
+
+it('offers the show/hide button only in Boxes with an original, keeps slot numbers, and shows again in Slider', async () => {
+  const entries = [
+    originalItem('orig', 'a'),
+    { ...item('span', 'a'), label: 'SPAN ×4', width: 600, height: 400, details: ['Model: SPAN'] },
+    { ...item('hat', 'a'), label: 'HAT-S ×4', width: 600, height: 400, details: ['Model: HAT-S'] },
+  ];
+  // In Slider, no hide button is shown.
+  const view = render(ComparePane, { ...props, layout: 'slider', items: entries });
+  expect(screen.queryByRole('button', { name: /(Hide|Show) the original/i })).toBeNull();
+
+  // In Boxes without an original, no hide button is shown.
+  await view.rerender({ ...props, layout: 'boxes', items: entries.slice(1) });
+  expect(screen.queryByRole('button', { name: /(Hide|Show) the original/i })).toBeNull();
+
+  // In Boxes with an original and at least one result, the button sits before ×.
+  await view.rerender({ ...props, layout: 'boxes', items: entries });
+  const chip = view.container.querySelector('.compare-slot')!;
+  const hideBtn = screen.getByRole('button', { name: 'Hide the original from the boxes' });
+  expect(hideBtn.getAttribute('aria-pressed')).toBe('false');
+  expect(hideBtn.getAttribute('title')).toBe('Hide the original, so the results get its room');
+  const buttonsInChip = [...chip.querySelectorAll('button')];
+  expect(buttonsInChip.indexOf(hideBtn as HTMLButtonElement)).toBe(buttonsInChip.length - 2);
+
+  // Hiding removes its box and details column, dims its chip with .resting, and keeps slot numbers 2 and 3.
+  await fireEvent.click(hideBtn);
+  const showBtn = screen.getByRole('button', { name: 'Show the original in the boxes' });
+  expect(showBtn.getAttribute('aria-pressed')).toBe('true');
+  expect(showBtn.getAttribute('title')).toBe('Show the original · hold M to look at it');
+  expect(chip.classList.contains('resting')).toBe(true);
+  const boxBars = [...view.container.querySelectorAll('.box-bar')].map((el) =>
+    el.textContent?.replace(/\s+/g, ' ').trim(),
+  );
+  expect(boxBars).toEqual(['2 SPAN ×4', '3 HAT-S ×4']);
+  expect(screen.queryByRole('group', { name: 'Slot 1 details' })).toBeNull();
+  expect(screen.getByRole('group', { name: 'Slot 2 details' })).toBeTruthy();
+  expect(screen.getByRole('group', { name: 'Slot 3 details' })).toBeTruthy();
+
+  // Switching to Slider shows the original again, even if returning to Boxes.
+  await view.rerender({ ...props, layout: 'slider', items: entries });
+  await view.rerender({ ...props, layout: 'boxes', items: entries });
+  expect(
+    screen
+      .getByRole('button', { name: 'Hide the original from the boxes' })
+      .getAttribute('aria-pressed'),
+  ).toBe('false');
+  expect(view.container.querySelectorAll('.box')).toHaveLength(3);
+  view.unmount();
+});
+
+it('shows the original in matching boxes while M is held, announces status, and skips inputs or different framing', async () => {
+  const entries = [
+    originalItem('orig', 'a', 150, 100),
+    { ...item('span', 'a'), label: 'SPAN ×4', width: 600, height: 400 },
+    { ...item('hat', 'a'), label: 'HAT-S ×4', width: 600, height: 400 },
+  ];
+  const view = render(ComparePane, { ...props, layout: 'boxes', items: entries });
+  await fireEvent.click(screen.getByRole('button', { name: 'Hide the original from the boxes' }));
+
+  const boxSrcs = () =>
+    [...view.container.querySelectorAll('.box-well img')].map((img) => img.getAttribute('src'));
+  expect(boxSrcs()).toEqual(['data:image/png;base64,span', 'data:image/png;base64,hat']);
+
+  // Holding M while a text field has focus does nothing.
+  const input = document.createElement('input');
+  document.body.append(input);
+  input.focus();
+  await fireEvent.keyDown(input, { key: 'm' });
+  expect(boxSrcs()).toEqual(['data:image/png;base64,span', 'data:image/png;base64,hat']);
+  input.remove();
+
+  // Holding M on the compare view shows the original in every box and announces status.
+  await fireEvent.keyDown(document.body, { key: 'm' });
+  expect(boxSrcs()).toEqual(['data:image/png;base64,orig', 'data:image/png;base64,orig']);
+  expect(screen.getByRole('status').textContent).toBe('Showing the original');
+
+  await fireEvent.keyUp(document.body, { key: 'm' });
+  expect(boxSrcs()).toEqual(['data:image/png;base64,span', 'data:image/png;base64,hat']);
+  expect(screen.getByRole('status').textContent).toBe('');
+
+  // Different framing: M does nothing there.
+  view.unmount();
+  const croppedView = render(ComparePane, {
+    ...props,
+    layout: 'boxes',
+    items: [
+      originalItem('orig', 'a', 150, 100),
+      { ...item('crop', 'a'), label: 'Cropped', width: 100, height: 200 },
+    ],
+  });
+  await fireEvent.click(screen.getByRole('button', { name: 'Hide the original from the boxes' }));
+  await fireEvent.keyDown(document.body, { key: 'm' });
+  expect(
+    [...croppedView.container.querySelectorAll('.box-well img')].map((img) =>
+      img.getAttribute('src'),
+    ),
+  ).toEqual(['data:image/png;base64,crop']);
+  expect(screen.getByRole('status').textContent).toBe('');
+  croppedView.unmount();
+});
+
+it('removes the hide button when the original leaves and resets when the last result leaves', async () => {
+  const entries = [
+    originalItem('orig', 'a'),
+    { ...item('span', 'a'), label: 'SPAN ×4' },
+    { ...item('hat', 'a'), label: 'HAT-S ×4' },
+  ];
+  const view = render(ComparePane, { ...props, layout: 'boxes', items: entries });
+  await fireEvent.click(screen.getByRole('button', { name: 'Hide the original from the boxes' }));
+  // Removing one of two results leaves one box taking the whole canvas.
+  await view.rerender({ ...props, layout: 'boxes', items: entries.slice(0, 2) });
+  expect(view.container.querySelectorAll('.box')).toHaveLength(1);
+  // Removing the last result shows the original again and removes the button.
+  await view.rerender({ ...props, layout: 'boxes', items: entries.slice(0, 1) });
+  expect(screen.queryByRole('button', { name: /(Hide|Show) the original/i })).toBeNull();
+  await view.rerender({ ...props, layout: 'boxes', items: entries.slice(0, 2) });
+  expect(view.container.querySelectorAll('.box')).toHaveLength(2);
+  // Removing the original leaves only results and no button.
+  await view.rerender({ ...props, layout: 'boxes', items: entries.slice(1) });
+  expect(screen.queryByRole('button', { name: /(Hide|Show) the original/i })).toBeNull();
+  view.unmount();
+});
+
+it('allows hiding the original in video Boxes, keeping M inactive', async () => {
+  const restore = mockPlayers();
+  try {
+    const orig = {
+      ...clip('orig'),
+      pick: { kind: 'original' as const, media_id: 'v' },
+      label: 'Original',
+    };
+    const entries = [orig, clip('one'), clip('two')];
+    const view = render(ComparePane, {
+      ...props,
+      layout: 'boxes',
+      items: entries,
+      generation: 1,
+      prepareVideo: async () => makeCombinedDescriptor(3),
+      cancelVideo: async () => {},
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Hide the original from the boxes' }));
+    expect(view.container.querySelectorAll('.boxes canvas')).toHaveLength(2);
+    await fireEvent.keyDown(document.body, { key: 'm' });
+    expect(screen.queryByText('Showing the original')).toBeNull();
+    view.unmount();
+  } finally {
+    restore();
+  }
+});

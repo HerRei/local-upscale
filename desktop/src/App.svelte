@@ -356,6 +356,7 @@
       media_kind: media?.kind,
       fps: result?.output_fps || media?.fps || 30,
       has_audio: media?.has_audio,
+      framing_rounding: framingRounding(result),
       pick,
       media_name: media?.name ?? 'Image',
       label: pick.kind === 'original' ? 'Original' : result?.model_label || 'Earlier result',
