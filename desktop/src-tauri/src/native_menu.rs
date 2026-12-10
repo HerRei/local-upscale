@@ -204,6 +204,11 @@ fn menu_layout(recipes: &[Recipe], pins: &[String]) -> Vec<SubmenuLayout> {
             "Open Output Folder",
             Some("CmdOrCtrl+E"),
         ),
+        entry(
+            "file.save-result-as",
+            "Save Result As…",
+            Some("CmdOrCtrl+Shift+S"),
+        ),
         LayoutEntry::Separator,
         entry("file.clear", "Clear Media Queue", None),
         LayoutEntry::Separator,
@@ -555,6 +560,30 @@ mod tests {
         let ids = collect_menu_ids(&submenus);
         let unique: std::collections::BTreeSet<&String> = ids.iter().collect();
         assert_eq!(unique.len(), ids.len(), "a menu id is used twice");
+    }
+
+    #[test]
+    fn the_file_menu_includes_save_result_as_after_open_output() {
+        let submenus = menu_layout(&[], &[]);
+        let file_menu = submenus.iter().find(|s| s.title == "File").unwrap();
+        let at = |id: &str| {
+            file_menu
+                .items
+                .iter()
+                .position(|item| matches!(item, LayoutEntry::Item { id: found, .. } if found == id))
+                .unwrap_or_else(|| panic!("the File menu has no {id}"))
+        };
+        let open_output = at("file.open-output");
+        let save_as = at("file.save-result-as");
+        assert_eq!(save_as, open_output + 1);
+        assert_eq!(
+            file_menu.items[save_as],
+            entry(
+                "file.save-result-as",
+                "Save Result As…",
+                Some("CmdOrCtrl+Shift+S")
+            )
+        );
     }
 
     #[test]

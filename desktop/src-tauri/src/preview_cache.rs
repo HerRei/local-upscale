@@ -78,13 +78,12 @@ fn save_bytes(preview_root: &Path, bytes: &[u8], extension: &str) -> AppResult<S
     }
     let root = ensure_real_directory(preview_root)?;
     let digest = Sha256::digest(bytes);
-    let mut name = String::with_capacity(64 + extension.len());
+    let mut stem = String::with_capacity(64);
     for byte in digest {
         use std::fmt::Write as _;
-        let _ = write!(&mut name, "{byte:02x}");
+        let _ = write!(&mut stem, "{byte:02x}");
     }
-    name.push_str(extension);
-    let destination = root.join(&name);
+    let destination = root.join(format!("{stem}{extension}"));
     match fs::symlink_metadata(&destination) {
         Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
             return Err(AppError::Validation(format!(
@@ -97,11 +96,12 @@ fn save_bytes(preview_root: &Path, bytes: &[u8], extension: &str) -> AppResult<S
         }
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
+        // Windows cannot look at a file that is being deleted; the fresh name below takes over.
+        Err(_) => {}
     }
 
     let temporary = root.join(format!(".tmp-{}{extension}", Uuid::new_v4()));
-    let write_result = (|| -> AppResult<()> {
+    let write_result = (|| -> AppResult<PathBuf> {
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -109,14 +109,37 @@ fn save_bytes(preview_root: &Path, bytes: &[u8], extension: &str) -> AppResult<S
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&temporary, &destination)?;
-        Ok(())
+        if rename_with_retries(&temporary, &destination).is_ok() {
+            return Ok(destination.clone());
+        }
+        // On Windows the name can stay taken by a file still in use or being deleted (the
+        // viewer, an antivirus scan). The same picture under a fresh name serves as well; the
+        // sweep removes it once nothing refers to it. Before, the crop was dropped and the
+        // zoomed preview stayed soft (#230).
+        let fresh = root.join(format!("{stem}-{}{extension}", Uuid::new_v4().simple()));
+        fs::rename(&temporary, &fresh)?;
+        Ok(fresh)
     })();
     if write_result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
-    write_result?;
-    asset_url_for_file(&destination)
+    asset_url_for_file(&write_result?)
+}
+
+/// Windows refuses a rename for a moment while another process has either file open (an
+/// antivirus scan of the file just written, the viewer still reading the one it replaces), so a
+/// refused rename is tried again a few times, about a quarter second in all (#230).
+fn rename_with_retries(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut attempt = 0;
+    loop {
+        match fs::rename(from, to) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound && attempt < 4 => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(25 * attempt));
+            }
+            result => return result,
+        }
+    }
 }
 
 /// Resolves a preview URL to a single `.jpg` or `.png` file directly inside `preview_root`,
@@ -200,10 +223,11 @@ pub(crate) fn runtime_preview_urls(runtime: &RuntimeStatus) -> Vec<&str> {
     urls
 }
 
-pub(crate) fn referenced_paths(
+pub(crate) fn referenced_paths_with_extras(
     preview_root: &Path,
     db: &Database,
     runtime: Option<&RuntimeStatus>,
+    extra_urls: &[String],
 ) -> AppResult<HashSet<PathBuf>> {
     let mut referenced = HashSet::new();
     for (_, url) in db.list_media_previews()? {
@@ -218,19 +242,25 @@ pub(crate) fn referenced_paths(
             }
         }
     }
+    for url in extra_urls {
+        if let Some(path) = confined_preview_path(preview_root, url) {
+            referenced.insert(path);
+        }
+    }
     Ok(referenced)
 }
 
-pub(crate) fn remove_if_unreferenced(
+pub(crate) fn remove_if_unreferenced_with_extras(
     preview_root: &Path,
     db: &Database,
     runtime: Option<&RuntimeStatus>,
+    extra_urls: &[String],
     urls: &[&str],
 ) -> AppResult<()> {
     if urls.is_empty() {
         return Ok(());
     }
-    let referenced = referenced_paths(preview_root, db, runtime)?;
+    let referenced = referenced_paths_with_extras(preview_root, db, runtime, extra_urls)?;
     for url in urls {
         if let Some(path) = confined_preview_path(preview_root, url) {
             if !referenced.contains(&path) {
@@ -241,10 +271,28 @@ pub(crate) fn remove_if_unreferenced(
     Ok(())
 }
 
+pub(crate) fn remove_if_unreferenced(
+    preview_root: &Path,
+    db: &Database,
+    runtime: Option<&RuntimeStatus>,
+    urls: &[&str],
+) -> AppResult<()> {
+    remove_if_unreferenced_with_extras(preview_root, db, runtime, &[], urls)
+}
+
 pub(crate) fn sweep_unreferenced(
     preview_root: &Path,
     db: &Database,
     runtime: Option<&RuntimeStatus>,
+) -> AppResult<usize> {
+    sweep_unreferenced_with_extras(preview_root, db, runtime, &[])
+}
+
+pub(crate) fn sweep_unreferenced_with_extras(
+    preview_root: &Path,
+    db: &Database,
+    runtime: Option<&RuntimeStatus>,
+    extra_urls: &[String],
 ) -> AppResult<usize> {
     match fs::symlink_metadata(preview_root) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
@@ -258,7 +306,7 @@ pub(crate) fn sweep_unreferenced(
         Ok(_) => {}
     }
     let root = fs::canonicalize(preview_root)?;
-    let referenced = referenced_paths(&root, db, runtime)?;
+    let referenced = referenced_paths_with_extras(&root, db, runtime, extra_urls)?;
     let mut removed = 0;
     for entry in fs::read_dir(&root)? {
         let entry = entry?;
@@ -451,6 +499,34 @@ fn hex_nibble(byte: u8) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_crop_whose_name_is_held_open_is_saved_under_a_fresh_name() {
+        // #230: Windows refuses to replace a file another process has open (the viewer, an
+        // antivirus scan). The crop was dropped and the zoomed preview stayed soft.
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let preview_root = fs::canonicalize(dir.path()).unwrap();
+        let bytes = b"\x89PNG-crop";
+        let mut stem = String::new();
+        for byte in Sha256::digest(bytes) {
+            use std::fmt::Write as _;
+            let _ = write!(&mut stem, "{byte:02x}");
+        }
+        let held = preview_root.join(format!("{stem}{PATCH_EXTENSION}"));
+        fs::write(&held, b"an older, shorter file").unwrap();
+        let _open = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&held)
+            .unwrap();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let url = save_png_base64(&preview_root, &encoded).unwrap();
+        let saved = confined_preview_path(&preview_root, &url).unwrap();
+        assert_ne!(saved, held);
+        assert_eq!(fs::read(saved).unwrap(), bytes);
+    }
 
     #[test]
     fn png_alpha_is_read_from_the_header() {

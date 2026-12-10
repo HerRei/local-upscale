@@ -9,6 +9,8 @@ from typing import Tuple
 
 import mlx.core as mx
 
+from . import launches
+
 _BLOCK_SIZE = 128
 _HEAD_DIM = 128
 _BQ = 32
@@ -156,13 +158,18 @@ const uint simd_lane_id = thread_index_in_simdgroup;
 const uint simd_group_id = simdgroup_index_in_threadgroup;
 const uint lid_flat = simd_group_id * 32 + simd_lane_id;
 
-const int q_tile_idx = int(threadgroup_position_in_grid.x);
-const int bh_idx = int(threadgroup_position_in_grid.y);
-
 const int n_qb = q_shape[2] / {_BLOCK_SIZE};
 const int n_kb = k_shape[2] / {_BLOCK_SIZE};
 const int l_q = q_shape[2];
 const int l_kv = k_shape[2];
+
+// One launch covers the 32-row q tiles [tile_offset, tile_offset + grid.x) of the flattened
+// (batch * head, q tile) index, so a long attention can be split over several short launches.
+const int n_q_tiles = l_q / BQ;
+const int local_tile = int(threadgroup_position_in_grid.x);
+const int global_tile = tile_offset[0] + local_tile;
+const int q_tile_idx = global_tile % n_q_tiles;
+const int bh_idx = global_tile / n_q_tiles;
 
 const int q_row_start = q_tile_idx * BQ;
 const int qb = q_row_start / {_BLOCK_SIZE};
@@ -171,7 +178,7 @@ const int sel_row_idx = bh_idx * n_qb + qb;
 const int count = counts[sel_row_idx];
 
 const size_t qo_head_off = size_t(bh_idx) * size_t(l_q) * size_t(BD);
-device T* O_tile = out + qo_head_off + size_t(q_row_start) * size_t(BD);
+device T* O_tile = out + size_t(local_tile) * size_t(BQ) * size_t(BD);
 
 if (count <= 0) {{
   for (int idx = int(lid_flat); idx < BQ * BD; idx += TGP_SIZE) {{
@@ -353,7 +360,7 @@ def _get_kernel():
     if _KERNEL is None:
         _KERNEL = mx.fast.metal_kernel(
             name="flashvsr_block_sparse_attn",
-            input_names=["q", "k", "v", "selected_kb", "counts"],
+            input_names=["q", "k", "v", "selected_kb", "counts", "tile_offset"],
             output_names=["out"],
             header=_METAL_HEADER,
             source=_METAL_SOURCE,
@@ -398,6 +405,9 @@ def block_sparse_attention_metal(
 ) -> mx.array:
     """Metal block-sparse flash attention for 128x128 blocks and head_dim=128.
 
+    The work is split over launches of at most launches.MAX_LAUNCH_FLOPS each (counting every
+    kv block as selected), each sent as its own command buffer; the output does not change.
+
     Args:
         q: Query tensor [B, H, L_q, 128] in bfloat16 or float16 (L_q % 128 == 0).
         k: Key tensor [B, H, L_kv, 128] matching q.dtype (L_kv % 128 == 0).
@@ -430,13 +440,25 @@ def block_sparse_attention_metal(
         return mx.zeros_like(q)
 
     selected_kb, counts = compact_block_mask(mask)
-    n_q_tiles = l_q // _BQ
+    # Copy once here (the kernel needs row-contiguous inputs) instead of once per launch.
+    q, k, v, selected_kb, counts = (mx.contiguous(a) for a in (q, k, v, selected_kb, counts))
+    total_tiles = b * h * (l_q // _BQ)
+    # Worst case per 32-row q tile: every kv block selected (QK^T and PV, 2 FLOP per MAC).
+    tile_flops = 4.0 * _BQ * n_kb * _BLOCK_SIZE * _HEAD_DIM
+    ranges = launches.chunk_ranges(total_tiles, tile_flops)
     kernel = _get_kernel()
-    return kernel(
-        inputs=[q, k, v, selected_kb, counts],
-        template=[("T", q.dtype)],
-        grid=(n_q_tiles * _THREADGROUP_SIZE, b * h, 1),
-        threadgroup=(_THREADGROUP_SIZE, 1, 1),
-        output_shapes=[q.shape],
-        output_dtypes=[q.dtype],
-    )[0]
+    outs = []
+    for start, stop in ranges:
+        part = kernel(
+            inputs=[q, k, v, selected_kb, counts, mx.array([start], dtype=mx.int32)],
+            template=[("T", q.dtype)],
+            grid=((stop - start) * _THREADGROUP_SIZE, 1, 1),
+            threadgroup=(_THREADGROUP_SIZE, 1, 1),
+            output_shapes=[((stop - start) * _BQ, _HEAD_DIM)],
+            output_dtypes=[q.dtype],
+        )[0]
+        if len(ranges) > 1:
+            launches.submit_launch(part)
+        outs.append(part)
+    out = outs[0] if len(outs) == 1 else mx.concatenate(outs, axis=0)
+    return out.reshape(b, h, l_q, d)

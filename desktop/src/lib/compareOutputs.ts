@@ -133,8 +133,27 @@ export function sliderBlock(picks: readonly ComparePick[], kind = 'image'): stri
     return `The slider needs two versions of the same ${kind}; boxes can hold different ${kind}s`;
   return '';
 }
-export function boxColumns(count: number, stageWidth: number, stageHeight: number): number {
-  if (count <= 2) return Math.max(1, count);
+const BOX_BAR = 26;
+const BOX_GAP = 2;
+const BOX_PAD = 12;
+
+export function boxColumns(
+  count: number,
+  stageWidth: number,
+  stageHeight: number,
+  aspect = 1,
+): number {
+  if (count <= 1) return 1;
+  if (count === 2) {
+    const ratio = Number.isFinite(aspect) && aspect > 0 ? aspect : 1;
+    const fit = (cols: number) => {
+      const rows = Math.ceil(count / cols);
+      const w = Math.max(1, (stageWidth - BOX_GAP * (cols - 1)) / cols - BOX_PAD);
+      const h = Math.max(1, (stageHeight - BOX_GAP * (rows - 1)) / rows - BOX_BAR - BOX_PAD);
+      return Math.min(w / ratio, h);
+    };
+    return fit(1) >= fit(2) * 1.15 ? 1 : 2;
+  }
   return stageWidth / Math.max(1, stageHeight) >= 2.6 ? count : 2;
 }
 export interface CompareItem {
@@ -142,6 +161,7 @@ export interface CompareItem {
   media_kind?: string;
   fps?: number;
   has_audio?: boolean;
+  framing_rounding?: number;
   pick: ComparePick;
   media_name: string;
   label: string;

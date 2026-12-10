@@ -17,7 +17,7 @@ async function ready(page: Page, scenario = editBatch): Promise<void> {
   await openApp(page, scenario);
   await showPane(page, 'enhance');
   await page.getByRole('button', { name: 'Not now' }).click();
-  await page.getByLabel('What to change').fill(INSTRUCTION);
+  await page.getByLabel('What to change', { exact: true }).fill(INSTRUCTION);
 }
 
 const startEdits = (page: Page): Promise<string[][]> =>

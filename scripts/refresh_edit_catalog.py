@@ -269,6 +269,17 @@ def qwen_small_entry(base: dict) -> dict:
     }
 
 
+# How many reference images (image 2, image 3, ...) each editor family takes after the photo.
+# Families not listed take none; step models (WindowSeat) take none and carry no field.
+MAX_REFERENCES = {"qwen-image-edit-2511": 2, "flux2-klein-4b": 3}
+
+
+def apply_reference_limits(entries: list[dict]) -> None:
+    for entry in entries:
+        if entry.get("kind") != "step_model":
+            entry["max_references"] = MAX_REFERENCES.get(entry["family"], 0)
+
+
 def windowseat_entries(vae: dict) -> list[dict]:
     """The three sizes of Reflections (step `dereflect`), each with the Qwen VAE of the edit
     bundles and the conditioning file; entries of kind `step_model`, never models to edit with.
@@ -707,6 +718,7 @@ def main():
             lfs = uploaded.get(f"{folder}/{name}")
             if not lfs or (lfs.get("size"), lfs.get("sha256")) != (size, sha256):
                 raise ValueError(f"{LOCALSR_MODELS_REPO}: {name} differs from the pinned file")
+    apply_reference_limits(models + addons)
     write_catalog(models + addons + step_models)
     print(
         f"Pinned {len(models)} editing bundles, {len(addons)} add-ons and {len(step_models)} "

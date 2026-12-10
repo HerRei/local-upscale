@@ -17,6 +17,30 @@ as the instruction, the settings and the list are unchanged (in this session onl
 cost line reads "about 28 min for 12 edits" once this computer has measured two edits of
 every photo size in the batch.
 
+Use **Paint mask…** below the instruction when only part of a photo should change. It
+opens the **Edit: area** brush bar in the preview pane (paint, erase, **Invert**, `B`/`E`/`[`/`]`
+shortcuts, and holding `M` to hide paint), and typing in the instruction box works while
+the bar stays open. When a photo has a painted mask, LocalSR edits a padded window around
+the mask at the chosen **Edit size**, blends a soft edge, keeps every unpainted pixel
+identical to the original, and saves the result at the photo's original pixel dimensions
+regardless of **Edit size**; if the painted bounds are much wider than **Edit size** (more
+than 1.5×), a note warns that the edit inside the mask will be softer. Hovering or focusing
+**Painted area** highlights the mask in the preview, and the clear button beside it removes
+the mask so the edit covers the whole photo again. In a batch, each photo keeps its own
+mask and photos without paint are edited whole.
+
+Use **+ Reference** (or drop photos onto the prompt box) to attach extra reference images
+that the edit can draw from—such as a sky, clothing, an object or a colour mood. The photo
+being edited is numbered **image 1** and attached references follow in order as **image 2**
+and up; name them that way in the prompt, or start from the **Reference** category in
+**Examples**. Each model sets how many references it takes: **Qwen Image Edit 2511**
+(including Small and Lightning) takes up to 2, **FLUX.2 klein 4B** takes up to 3, and
+**Mage-Flow-Edit-Turbo**, **FLUX.3 Image Klein** and custom models take none (0). Switching
+to a model with a lower limit keeps the extra tiles marked with a note and a button to remove
+the extras. References stay for the current session only, apply to every photo in a batch, and
+when combined with a painted mask the cropped mask window is passed as image 1 while references
+are passed whole.
+
 `Recipes ▾ › Save current as recipe…` saves an Edit as a recipe: the instruction, the
 exact edit model, Quality (when the model offers it), Steps, the edit size and the seed.
 The Expert settings, Save to and the hardware are not saved. Applying an Edit recipe
@@ -48,6 +72,14 @@ Mage-Flow-Edit-Turbo) and picks the largest fitting bundle in the first family t
 from system memory when the card holds no Qwen or FLUX.2 klein bundle. A saved choice is kept as
 long as it fits (or when nothing else fits); if nothing fits anywhere, the smallest bundle by
 download size (FLUX.2 klein Q4_0) is shown with the reason it cannot start.
+
+**Expert** is a card under **Run at low priority**. Closed, it lists the settings that differ
+from automatic; open, it holds **Text encoder** and **VAE** (**Automatic · GPU · CPU** each;
+Mage-Flow-Edit-Turbo shows **CPU** and "Runs on the CPU"), **GPU memory**, **Allow any edit
+size**, **Allow models larger than the GPU** and **Reset to automatic**. A model that only that
+last tick lets through says **Larger than this GPU** on its model line and in the model library.
+Each memory reason is said once: lasting ones on the model line and in the edit size's ending,
+and what is short right now (in whole GB) in one note above the start button.
 
 While an edit runs, the canvas and the status bar name its phase (checking the
 model files, loading, reading the photo, reading your instruction, the sampling

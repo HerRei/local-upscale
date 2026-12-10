@@ -44,7 +44,8 @@ The FFmpeg libraries are built by
 [`packaging/ffmpeg/build_lgpl_media.py`](../packaging/ffmpeg/build_lgpl_media.py)
 with `--disable-everything --disable-autodetect` and an explicit allowlist,
 without `--enable-gpl`, `--enable-nonfree` or `--enable-version3`, as replaceable
-shared libraries. OpenCV is built without FFmpeg. Linux AppImages keep only the
+shared libraries. OpenCV is built without FFmpeg and with only PNG enabled in
+`imgcodecs` (using OpenCV's bundled `libpng` and `zlib`). Linux AppImages keep only the
 GStreamer plugins in `LINUX_GSTREAMER_PLUGIN_ALLOWLIST`.
 
 ## System codecs on macOS

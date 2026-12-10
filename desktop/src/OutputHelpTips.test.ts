@@ -55,7 +55,7 @@ interface Variant {
 }
 
 const IMAGE = ['Format', 'Preserve safe metadata and colour profile'];
-const TAIL = ['Save to'];
+const TAIL = ['Save to', 'Name'];
 const VIDEO = ['Container', 'Video format', 'Video quality · CRF'];
 
 const variants: Variant[] = [
@@ -192,8 +192,10 @@ describe('the wording of the help tips in OutputSheet', () => {
     expect(texts.size).toBeGreaterThanOrEqual(7);
     for (const [text, id] of texts) {
       const words = text.trim().split(/\s+/).length;
-      // The Format tip also explains DNG, and the Bit depth tip says what 10-bit costs and locks.
-      const limit = id === 'help-format' ? 75 : id === 'help-bit-depth' ? 58 : 46;
+      // The Format tip also explains DNG, the Name tip explains Automatic, parts and uniqueness,
+      // and the Bit depth tip says what 10-bit costs and locks.
+      const limit =
+        id === 'help-format' ? 75 : id === 'help-name' ? 65 : id === 'help-bit-depth' ? 58 : 46;
       expect(words, text).toBeLessThanOrEqual(limit);
       expect(text, text).not.toMatch(/!|\b(simply|just|easily)\b/i);
       // The metadata tip says "colour profile" to match the sheet's British spelling.

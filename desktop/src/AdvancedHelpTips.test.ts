@@ -66,14 +66,34 @@ const variants: Variant[] = [
     capabilities: mac,
     features: EXPERT_FEATURES,
     quality: 'lightning',
-    expected: ['Edit size', 'Steps', 'Seed', 'Save to', 'Memory pressure', 'Text encoder', 'VAE'],
+    expected: [
+      'Edit size',
+      'Steps',
+      'Seed',
+      'Save to',
+      'Name',
+      'Memory pressure',
+      'Expert',
+      'Text encoder',
+      'VAE',
+    ],
   },
   {
     name: 'edit on a Mac',
     settings: { task: 'edit', device_id: 'mps' },
     capabilities: mac,
     features: EXPERT_FEATURES,
-    expected: ['Edit size', 'Steps', 'Seed', 'Save to', 'Memory pressure', 'Text encoder', 'VAE'],
+    expected: [
+      'Edit size',
+      'Steps',
+      'Seed',
+      'Save to',
+      'Name',
+      'Memory pressure',
+      'Expert',
+      'Text encoder',
+      'VAE',
+    ],
   },
   {
     name: 'edit on CUDA',
@@ -85,19 +105,21 @@ const variants: Variant[] = [
       'Steps',
       'Seed',
       'Save to',
+      'Name',
       'Memory pressure',
       'Text encoder',
       'VAE',
       'GPU memory',
       'Allow any edit size',
-      "Let me try edit models above my GPU's size",
+      'Allow models larger than the GPU',
+      'Expert',
     ],
   },
   {
     name: 'edit elsewhere',
     settings: { task: 'edit' },
     capabilities: other,
-    expected: ['Edit size', 'Steps', 'Seed', 'Save to', 'Memory pressure'],
+    expected: ['Edit size', 'Steps', 'Seed', 'Save to', 'Name', 'Memory pressure'],
   },
 ];
 
@@ -116,12 +138,12 @@ async function open(variant: Variant): Promise<HTMLElement> {
     refreshCapabilities: async () => true,
   });
   await fireEvent.click(screen.getByRole('button', { name: /Advanced/ }));
-  const expert = screen.queryByRole('button', { name: /Expert/ });
+  const expert = screen.queryByRole('button', { name: /^Expert/ });
   if (expert) await fireEvent.click(expert);
   return document.querySelector('.advanced-controls') as HTMLElement;
 }
 
-/** Every labelled control: fields, checkboxes, the folder button and the memory line. */
+/** Every labelled control: fields, checkboxes, radio groups, the folder/card rows and the memory line. */
 function controls(root: HTMLElement): { label: string; row: Element }[] {
   const found: { label: string; row: Element }[] = [];
   for (const field of root.querySelectorAll<HTMLInputElement | HTMLSelectElement>(
@@ -134,11 +156,18 @@ function controls(root: HTMLElement): { label: string; row: Element }[] {
     expect(name, `an unlabelled ${field.tagName} (${field.id || field.type})`).not.toBe('');
     const row =
       field.closest('.check-line') ??
-      field.closest('.field-row, .range-row, .field-grid > div, label.check-row') ??
+      field.closest('.field-row, .expert-row, .range-row, .field-grid > div, label.check-row') ??
       field;
     found.push({ label: name, row });
   }
-  for (const field of root.querySelectorAll('.directory-field')) {
+  for (const group of root.querySelectorAll<HTMLElement>('[role=radiogroup]')) {
+    const labelId = group.getAttribute('aria-labelledby');
+    const name = (labelId ? document.getElementById(labelId)?.textContent : '')?.trim() ?? '';
+    expect(name, `an unlabelled radiogroup (${group.id})`).not.toBe('');
+    const row = group.closest('.expert-row, .field-row') ?? group;
+    found.push({ label: name, row });
+  }
+  for (const field of root.querySelectorAll('.directory-field, .name-editor-head')) {
     const label = field.querySelector('small')?.textContent?.trim();
     if (label) found.push({ label, row: field });
   }
@@ -212,15 +241,16 @@ describe('the wording of the help tips', () => {
       cleanup();
     }
     expect(texts.size).toBeGreaterThanOrEqual(6);
-    const expertIds = new Set([
+    const longerIds = new Set([
       'help-text-encoder',
       'help-vae',
       'help-gpu-memory',
       'help-allow-any-edit-size',
+      'help-name',
     ]);
     for (const [text, id] of texts) {
       const words = text.trim().split(/\s+/).length;
-      expect(words, text).toBeLessThanOrEqual(expertIds.has(id) ? 75 : 46);
+      expect(words, text).toBeLessThanOrEqual(longerIds.has(id) ? 75 : 46);
       expect(text, text).not.toMatch(/!|\b(simply|just|easily)\b/i);
       expect(text, text).not.toMatch(/colour/);
     }
@@ -250,7 +280,7 @@ describe('while a job runs, the whole Advanced section is locked', () => {
         },
       });
       await fireEvent.click(screen.getByRole('button', { name: /Advanced/ }));
-      const expert = screen.queryByRole('button', { name: /Expert/ });
+      const expert = screen.queryByRole('button', { name: /^Expert/ });
       if (expert) await fireEvent.click(expert);
       fieldset.disabled = true;
       const interactive = [

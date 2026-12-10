@@ -5,11 +5,14 @@ import type {
   EditModel,
   EditPlacement,
   EditSpeed,
+  ModelFile,
   UiSettings,
 } from './types';
 
 export const EDIT_GIB = 1024 ** 3;
 const EDIT_MIB = 1024 ** 2;
+const MAC_TIERS = [16, 24, 32, 36, 48, 64, 96, 128];
+const GPU_TIERS = [4, 6, 8, 12, 16, 20, 24, 32, 48];
 
 /** The model families in the editing catalog, in the order they are shown and preferred. */
 export const EDIT_FAMILIES: { id: string; label: string; summary: string }[] = [
@@ -44,6 +47,7 @@ export interface CustomEditFamilySpec {
   needsVision: boolean;
   defaultSteps: number;
   cfgScale: number;
+  cpuOnly?: boolean;
 }
 
 /** Families the bundled stable-diffusion.cpp revision supports for local custom files. */
@@ -55,6 +59,7 @@ export const CUSTOM_EDIT_FAMILIES: CustomEditFamilySpec[] = [
     needsVision: true,
     defaultSteps: 40,
     cfgScale: 2.5,
+    cpuOnly: false,
   },
   {
     id: 'qwen-image-2.1',
@@ -63,6 +68,7 @@ export const CUSTOM_EDIT_FAMILIES: CustomEditFamilySpec[] = [
     needsVision: true,
     defaultSteps: 40,
     cfgScale: 6.0,
+    cpuOnly: false,
   },
   {
     id: 'flux2-klein',
@@ -71,6 +77,7 @@ export const CUSTOM_EDIT_FAMILIES: CustomEditFamilySpec[] = [
     needsVision: false,
     defaultSteps: 4,
     cfgScale: 1.0,
+    cpuOnly: false,
   },
   {
     id: 'flux3-klein',
@@ -79,6 +86,7 @@ export const CUSTOM_EDIT_FAMILIES: CustomEditFamilySpec[] = [
     needsVision: false,
     defaultSteps: 16,
     cfgScale: 1.0,
+    cpuOnly: false,
   },
   {
     id: 'mage-flow-edit-turbo',
@@ -87,11 +95,110 @@ export const CUSTOM_EDIT_FAMILIES: CustomEditFamilySpec[] = [
     needsVision: true,
     defaultSteps: 4,
     cfgScale: 1.0,
+    cpuOnly: true,
   },
 ];
 
 export function customEditFamilySpec(family: string): CustomEditFamilySpec {
   return CUSTOM_EDIT_FAMILIES.find((item) => item.id === family) ?? CUSTOM_EDIT_FAMILIES[0];
+}
+
+export type CustomEditRole = 'diffusion' | 'text_encoder' | 'vision' | 'vae';
+
+/**
+ * Working buffers for one edit at `limit` px, matching `edit_memory.activation_memory` and
+ * `editing.rs::activation_memory` (1.5 GiB on unified/CPU-only, 1.0 GiB on discrete GPU host,
+ * scaled by `(limit / 512)^2`).
+ */
+export function editActivationMemory(unified: boolean, limit: number): number {
+  const base = (unified ? 1.5 : 1.0) * EDIT_GIB;
+  return Math.floor(base * (limit / 512) ** 2);
+}
+
+function roleBytes(files: readonly Pick<ModelFile, 'role' | 'size_bytes'>[], role: string): number {
+  return files.filter((file) => file.role === role).reduce((sum, file) => sum + file.size_bytes, 0);
+}
+
+/**
+ * Host memory peak (without OS reserve) from custom file sizes, matching
+ * `edit_memory.estimate_edit_memory` and `editing.rs::estimate_edit_memory`.
+ */
+function estimateCustomFilesMemory(
+  files: readonly Pick<ModelFile, 'role' | 'size_bytes'>[],
+  unified: boolean,
+  limit: number,
+): number {
+  const conditioning = roleBytes(files, 'text_encoder') + roleBytes(files, 'vision');
+  const sampling =
+    roleBytes(files, 'vae') +
+    editActivationMemory(unified, limit) +
+    (unified ? roleBytes(files, 'diffusion') : 0);
+  return Math.floor(Math.max(conditioning, sampling) * 1.1);
+}
+
+/**
+ * Build a synthetic `EditModel` from chosen custom file sizes before saving, using the exact
+ * tier and 512 px peak rules of `editing.rs::custom_edit_model` and `edit_memory.py`.
+ */
+export function customEditPreviewModel(
+  family: string,
+  sizes: Partial<Record<CustomEditRole, number>>,
+): EditModel {
+  const spec = customEditFamilySpec(family);
+  const roles: CustomEditRole[] = spec.needsVision
+    ? ['diffusion', 'text_encoder', 'vision', 'vae']
+    : ['diffusion', 'text_encoder', 'vae'];
+  const files: ModelFile[] = roles.map((role) => ({
+    role,
+    filename: role,
+    size_bytes: Math.max(0, Math.floor(sizes[role] ?? 0)),
+    sha256: '',
+    download_url: '',
+  }));
+  const diffusion = roleBytes(files, 'diffusion');
+  const vae = roleBytes(files, 'vae');
+  const needed = estimateCustomFilesMemory(files, true, 512);
+  const sampling = diffusion + vae + editActivationMemory(true, 512);
+
+  let minUnified = MAC_TIERS.find((tier) => {
+    const bytes = tier * EDIT_GIB;
+    return (
+      needed + editReserve(bytes, true) <= Math.floor(bytes * 0.7) &&
+      sampling <= Math.floor(bytes * 0.6)
+    );
+  });
+  if (minUnified === undefined) {
+    const a = Math.ceil((needed + 2 * EDIT_GIB) / 0.7 / EDIT_GIB);
+    const b = Math.ceil(sampling / 0.6 / EDIT_GIB);
+    const c = Math.ceil(needed / 0.6 / EDIT_GIB);
+    minUnified = Math.max(MAC_TIERS[MAC_TIERS.length - 1], a, b, c);
+  }
+
+  let minVram = GPU_TIERS.find((tier) => diffusion <= Math.floor(tier * EDIT_GIB * 0.87));
+  if (minVram === undefined) {
+    minVram = Math.max(GPU_TIERS[GPU_TIERS.length - 1], Math.ceil(diffusion / (0.87 * EDIT_GIB)));
+  }
+
+  return {
+    model_id: '__custom__',
+    name: 'Your edit model',
+    family: spec.id,
+    quantization: 'Custom',
+    files,
+    min_unified_memory_gb: minUnified,
+    min_vram_gb: minVram,
+    cpu_only: Boolean(spec.cpuOnly),
+    peak_unified_bytes: needed,
+    default_steps: spec.defaultSteps,
+    cfg_scale: spec.cfgScale,
+    license_name: 'Your own file',
+    license_url: '',
+    source_url: '',
+    terms_acceptance_required: false,
+    automated_download_allowed: false,
+    installed: true,
+    total_size_bytes: files.reduce((sum, file) => sum + file.size_bytes, 0),
+  };
 }
 
 export const EDIT_FIT_LABELS: Record<Fit, string> = {
@@ -207,6 +314,8 @@ export function editModelFits(
   model: EditModel,
   capabilities: CapabilityInfo,
   device?: DeviceInfo,
+  expert?: Pick<EditExpertState, 'textEncoder' | 'vae' | 'vramLimitMb'>,
+  addon?: EditModel,
 ): boolean {
   if (!device) return false;
   const peak = editPeakEstimate(model);
@@ -214,7 +323,21 @@ export function editModelFits(
     const total = capabilities.system_ram_total;
     return total > 0 && peak + editReserve(total, false) <= total;
   }
-  return editCapacity(capabilities, device, model) >= editRequirement(model, device);
+  const primaryFits = editCapacity(capabilities, device, model) >= editRequirement(model, device);
+  if (!primaryFits) return false;
+  if (device.id !== 'mps' && capabilities.system_ram_total > 0 && model.files.length > 0) {
+    const sys = editSystemMemoryNeededForSize(
+      model,
+      capabilities,
+      device,
+      512,
+      expert,
+      addon,
+      false,
+    );
+    return sys.totalNeeded <= capabilities.system_ram_total;
+  }
+  return true;
 }
 
 /**
@@ -226,16 +349,32 @@ export function editFitFor(
   capabilities: CapabilityInfo,
   device?: DeviceInfo,
   quick = false,
+  expert?: Pick<EditExpertState, 'textEncoder' | 'vae' | 'vramLimitMb'>,
+  addon?: EditModel,
 ): Fit {
   if (!device || !editCapacity(capabilities, device, model)) return 'unknown';
-  if (!editModelFits(model, capabilities, device)) return 'too_heavy';
+  if (!editModelFits(model, capabilities, device, expert, addon)) return 'too_heavy';
   // On a Mac, and for a CPU-only bundle in system memory, the bundle's peak plus the engine's
   // reserve for other apps is what has to be free; above two thirds of the memory the edit
-  // starts only when little else is open.
+  // starts only when little else is open. On a discrete GPU, the same applies when CPU parts
+  // (text encoder / VAE) use over two thirds of system memory.
   const hostMemory = editInHostMemory(model, device);
   if (device.id === 'mps' || hostMemory) {
     const total = capabilities.system_ram_total;
     if (editPeakEstimate(model, quick) + editReserve(total, !hostMemory) > total * HEAVY_SHARE) {
+      return 'heavy';
+    }
+  } else if (capabilities.system_ram_total > 0 && model.files.length > 0) {
+    const sys = editSystemMemoryNeededForSize(
+      model,
+      capabilities,
+      device,
+      512,
+      expert,
+      quick ? addon : undefined,
+      false,
+    );
+    if (sys.totalNeeded > capabilities.system_ram_total * HEAVY_SHARE) {
       return 'heavy';
     }
   }
@@ -474,7 +613,7 @@ export function editModelOverMinimum(
 ): boolean {
   if (!model || !device || device.id === 'mps' || !expert.allowOverMinimum) return false;
   if (editInHostMemory(model, device) || !editCapacity(capabilities, device, model)) return false;
-  return !editModelFits(model, capabilities, device);
+  return device.total_memory + EDIT_GIB / 4 < model.min_vram_gb * EDIT_GIB;
 }
 
 /** Human-readable phrases for each active expert override, in display order. */
@@ -493,14 +632,292 @@ export function editExpertChanges(expert: EditExpertState): string[] {
     changes.push('Any edit size');
   }
   if (expert.allowOverMinimum) {
-    changes.push('Models above GPU size');
+    changes.push('Models larger than the GPU');
   }
   return changes;
 }
 
+export function editAvailableSystemRam(
+  capabilities: Pick<CapabilityInfo, 'system_ram_available'>,
+  liveAvailableRam = 0,
+): number {
+  return liveAvailableRam > 0 ? liveAvailableRam : capabilities.system_ram_available || 0;
+}
+
+function editDiscreteGpuBudget(
+  device: DeviceInfo,
+  expert?: Pick<EditExpertState, 'vramLimitMb'>,
+): number {
+  const total = device.total_memory;
+  const free = device.free_memory || total;
+  const reserve = Math.max(EDIT_GIB, Math.floor(total * 0.08));
+  return expert && expert.vramLimitMb > 0
+    ? expert.vramLimitMb * EDIT_MIB
+    : Math.min(Math.floor(total * 0.9), free - reserve);
+}
+
+function discretePlacementsForSize(
+  model: EditModel,
+  device: DeviceInfo,
+  limit: number,
+  expert?: Pick<EditExpertState, 'textEncoder' | 'vae' | 'vramLimitMb'>,
+  addon?: EditModel,
+): { gpuFits: boolean; vaeOnCpu: boolean; textEncoderOnCpu: boolean } {
+  const budget = editDiscreteGpuBudget(device, expert);
+  const diffusion =
+    roleBytes(model.files, 'diffusion') +
+    (addon?.files ?? []).reduce((sum, file) => sum + file.size_bytes, 0);
+  const vae = roleBytes(model.files, 'vae');
+  const encoders = roleBytes(model.files, 'text_encoder') + roleBytes(model.files, 'vision');
+  const working = editActivationMemory(false, limit);
+  const gpuFitsBase = diffusion + working <= budget;
+  const vaeFits = diffusion + vae + working <= budget;
+  const vaeOnCpu = expert?.vae === 'cpu' || (expert?.vae !== 'gpu' && !vaeFits);
+  const vaeOnGpu = !vaeOnCpu;
+  const teFits = diffusion + (vaeOnGpu ? vae : 0) + encoders + working <= budget;
+  const textEncoderOnCpu =
+    expert?.textEncoder === 'cpu' ||
+    (expert?.textEncoder !== 'gpu' && !((expert?.vae === 'cpu' || vaeOnGpu) && teFits));
+  // A part chosen for the GPU fits its own phase: the runtime stages weights in RAM and loads
+  // each part for its phase (`edit_memory._choose_discrete_placement`, #194).
+  const vaeStagedFits = vae + working <= budget;
+  const teStagedFits = encoders + working <= budget;
+  const gpuFits =
+    device.total_memory + EDIT_GIB / 4 >= model.min_vram_gb * EDIT_GIB &&
+    gpuFitsBase &&
+    !(expert?.vae === 'gpu' && !vaeFits && !vaeStagedFits) &&
+    !(expert?.textEncoder === 'gpu' && !teFits && !teStagedFits);
+  return { gpuFits, vaeOnCpu, textEncoderOnCpu };
+}
+
+/**
+ * System memory (in bytes) an edit needs at `limit` px (512, 768, or 1024), including the
+ * engine's OS/apps reserve, when parts run on the CPU or in unified memory.
+ *
+ * Formula sources (`src/localsr/core/edit_memory.py` and `src/localsr/core/edit_catalog.json`):
+ * - Working buffers (`activation_memory`):
+ *   - Unified memory or CPU-only (`runs_on_cpu` / `_plan_on_host`): `1.5 GiB * (limit / 512)^2`
+ *     (1.5 GiB at 512 px, 3.375 GiB at 768 px, 6.0 GiB at 1024 px).
+ *   - Discrete GPU host side (`unified = False`): `1.0 GiB * (limit / 512)^2`
+ *     (1.0 GiB at 512 px, 2.25 GiB at 768 px, 4.0 GiB at 1024 px).
+ * - Phase peak (`estimate_edit_memory`): weights are memory-mapped and freed between phases, so
+ *   host RAM holds `max(conditioning, sampling) * 1.1` (10% runtime overhead), where
+ *   `conditioning = text_encoder + vision` when on CPU, and
+ *   `sampling = (vae when on CPU) + working + (diffusion when in host RAM or offloaded above
+ *   the GPU's minimum)`.
+ * - Catalog 512 px peaks (`peak_unified_bytes` / `peak_unified_quick_bytes`, measured on M1 Pro
+ *   for Q2_K/Small * 1.02 `MEASURED_MARGIN`, phase-model for others): for unified or CPU-only
+ *   runs above 512 px, scales by `1.1 * (activations(limit) - activations(512))` when sampling
+ *   is the limiting phase.
+ * - Host reserve (`reserve_for`): `max(2 GiB, floor(total * 0.10))` on unified memory (macOS),
+ *   `max(4 GiB, floor(total * 0.10))` on Windows/Linux (`unified = false`).
+ */
+export function editSystemMemoryNeededForSize(
+  model: EditModel,
+  capabilities: Pick<CapabilityInfo, 'system_ram_total'>,
+  device: DeviceInfo | undefined,
+  limit: number,
+  expert?: Pick<EditExpertState, 'textEncoder' | 'vae' | 'vramLimitMb'>,
+  addon?: EditModel,
+  overMinimum?: boolean,
+): { required: number; reserve: number; totalNeeded: number } {
+  if (!device) return { required: 0, reserve: 0, totalNeeded: 0 };
+  const totalRam = capabilities.system_ram_total;
+  const hostMemory = editInHostMemory(model, device);
+
+  if (device.id === 'mps' || hostMemory) {
+    const reserve = editReserve(totalRam, device.id === 'mps');
+    const encoders = roleBytes(model.files, 'text_encoder') + roleBytes(model.files, 'vision');
+    const diffusion = roleBytes(model.files, 'diffusion');
+    const vae = roleBytes(model.files, 'vae');
+    const working = editActivationMemory(true, limit);
+    const peak512 = editPeakEstimate(model, Boolean(addon));
+    let required = 0;
+    if (peak512 > 0 && model.files.length === 0) {
+      const larger = Math.max(0, working - editActivationMemory(true, 512));
+      required = Math.floor(peak512 + larger * 1.1);
+    } else if (peak512 > 0) {
+      const fileSampling512 = diffusion + vae + editActivationMemory(true, 512);
+      if (encoders > fileSampling512) {
+        required = Math.floor(Math.max(encoders, diffusion + vae + working) * 1.1);
+      } else {
+        const larger = Math.max(0, working - editActivationMemory(true, 512));
+        required = Math.max(Math.floor(encoders * 1.1), Math.floor(peak512 + larger * 1.1));
+      }
+    } else if (model.files.length > 0) {
+      required = Math.floor(Math.max(encoders, diffusion + vae + working) * 1.1);
+    } else {
+      return { required: 0, reserve: 0, totalNeeded: 0 };
+    }
+    return { required, reserve, totalNeeded: required + reserve };
+  }
+
+  const reserve = editReserve(totalRam, false);
+  const diffusion = roleBytes(model.files, 'diffusion');
+  const addonSize = (addon?.files ?? []).reduce((sum, file) => sum + file.size_bytes, 0);
+  const vae = roleBytes(model.files, 'vae');
+  const encoders = roleBytes(model.files, 'text_encoder') + roleBytes(model.files, 'vision');
+  const working = editActivationMemory(false, limit);
+  const isOverMin =
+    overMinimum ?? device.total_memory + EDIT_GIB / 4 < model.min_vram_gb * EDIT_GIB;
+
+  let required = 0;
+  if (isOverMin) {
+    // When the transformer exceeds the GPU's minimum, --offload-to-cpu places the text
+    // encoder and VAE on the CPU and stages the transformer in host RAM.
+    required = Math.floor(Math.max(encoders, diffusion + addonSize + vae + working) * 1.1);
+  } else {
+    const { vaeOnCpu, textEncoderOnCpu } = discretePlacementsForSize(
+      model,
+      device,
+      limit,
+      expert,
+      addon,
+    );
+    const conditioning = textEncoderOnCpu ? encoders : 0;
+    const sampling = (vaeOnCpu ? vae : 0) + working;
+    required = Math.floor(Math.max(conditioning, sampling) * 1.1);
+  }
+  return { required, reserve, totalNeeded: required + reserve };
+}
+
+function displayGbAbove(bytes: number, ceilingBytes = 0): number {
+  const rounded = Math.round(bytes / EDIT_GIB);
+  if (ceilingBytes > 0 && bytes > ceilingBytes && rounded * EDIT_GIB <= ceilingBytes) {
+    return Math.max(rounded + 1, Math.ceil(bytes / EDIT_GIB));
+  }
+  return rounded;
+}
+
+export interface EditSystemMemoryState {
+  neededBytes: number;
+  neededGb: number;
+  totalGb: number;
+  availableBytes: number;
+  availableGbText: string;
+  exceedsTotal: boolean;
+  exceedsAvailable: boolean;
+  exceedsShare: boolean;
+  minimumExceedsTotal: boolean;
+}
+
+export function editSystemMemoryState(
+  model: EditModel,
+  capabilities: Pick<CapabilityInfo, 'system_ram_total' | 'system_ram_available'>,
+  device: DeviceInfo | undefined,
+  limit: number,
+  expert?: Pick<EditExpertState, 'textEncoder' | 'vae' | 'vramLimitMb' | 'allowOverMinimum'>,
+  addon?: EditModel,
+  liveAvailableRam = 0,
+): EditSystemMemoryState {
+  const totalRam = capabilities.system_ram_total;
+  const availableBytes = editAvailableSystemRam(capabilities, liveAvailableRam);
+  const { totalNeeded } = editSystemMemoryNeededForSize(
+    model,
+    capabilities,
+    device,
+    limit,
+    expert,
+    addon,
+  );
+  const min512 =
+    limit === 512
+      ? totalNeeded
+      : editSystemMemoryNeededForSize(model, capabilities, device, 512, expert, addon).totalNeeded;
+  const exceedsTotal = totalRam > 0 && totalNeeded > 0 && totalNeeded > totalRam;
+  const minimumExceedsTotal = totalRam > 0 && min512 > 0 && min512 > totalRam;
+  const exceedsAvailable =
+    availableBytes > 0 && totalNeeded > 0 && totalNeeded > availableBytes && !exceedsTotal;
+  const exceedsShare =
+    Boolean(device && editInHostMemory(model, device)) &&
+    totalRam > 0 &&
+    totalNeeded > totalRam * HEAVY_SHARE &&
+    !exceedsTotal;
+  const ceiling = exceedsTotal ? totalRam : exceedsAvailable ? availableBytes : 0;
+  return {
+    neededBytes: totalNeeded,
+    neededGb: displayGbAbove(totalNeeded, ceiling),
+    totalGb: Math.round(totalRam / EDIT_GIB),
+    availableBytes,
+    availableGbText: String(Math.floor(availableBytes / EDIT_GIB)),
+    exceedsTotal,
+    exceedsAvailable,
+    exceedsShare,
+    minimumExceedsTotal,
+  };
+}
+
+export interface EditSizeAssessment {
+  size: number;
+  fits: boolean;
+  gpuFits: boolean;
+  reason: 'fits' | 'cannot_system' | 'may_not_fit_now' | 'needs_more_system' | 'needs_more_gpu';
+  system: EditSystemMemoryState;
+}
+
+export function editSizeAssessment(
+  model: EditModel | undefined,
+  capabilities: Pick<CapabilityInfo, 'system_ram_total' | 'system_ram_available'>,
+  device: DeviceInfo | undefined,
+  size: number,
+  expert: EditExpertState,
+  addon?: EditModel,
+  liveAvailableRam = 0,
+): EditSizeAssessment {
+  if (!model || !device) {
+    return {
+      size,
+      fits: size === 512,
+      gpuFits: true,
+      reason: 'fits',
+      system: {
+        neededBytes: 0,
+        neededGb: 0,
+        totalGb: 0,
+        availableBytes: 0,
+        availableGbText: '0',
+        exceedsTotal: false,
+        exceedsAvailable: false,
+        exceedsShare: false,
+        minimumExceedsTotal: false,
+      },
+    };
+  }
+  const system = editSystemMemoryState(
+    model,
+    capabilities,
+    device,
+    size,
+    expert,
+    addon,
+    liveAvailableRam,
+  );
+  const gpuFits =
+    device.id === 'mps' || editRunsOnCpu(model)
+      ? true
+      : discretePlacementsForSize(model, device, size, expert, addon).gpuFits;
+  if (system.exceedsTotal) {
+    return { size, fits: false, gpuFits, reason: 'cannot_system', system };
+  }
+  if (system.exceedsAvailable) {
+    return { size, fits: false, gpuFits, reason: 'may_not_fit_now', system };
+  }
+  if (system.exceedsShare) {
+    return { size, fits: false, gpuFits, reason: 'needs_more_system', system };
+  }
+  if (!gpuFits) {
+    return { size, fits: false, gpuFits, reason: 'needs_more_gpu', system };
+  }
+  return { size, fits: true, gpuFits, reason: 'fits', system };
+}
+
 /**
  * The longest edit edge recommended for this model, computer and expert settings,
- * matching the engine's size fit on discrete cards and Mac memory tiers on Apple Silicon.
+ * matching the engine's size fit on discrete cards and Mac memory tiers on Apple Silicon,
+ * and the computer's total system memory for CPU parts. Memory that is free right now only
+ * adds a "may not fit right now" warning (`editSizeAssessment`): the reading is taken when
+ * the engine starts, so it must not lock sizes, and the engine checks free memory itself
+ * before an edit starts.
  */
 export function editRecommendedSize(
   model: EditModel | undefined,
@@ -518,34 +935,24 @@ export function editRecommendedSize(
         : 1024;
   }
   if (!model) return 512;
-  if (editInHostMemory(model, device)) return editHostRecommendedSize(model, capabilities);
-  const total = device.total_memory;
-  const free = device.free_memory || total;
-  const reserve = Math.max(EDIT_GIB, Math.floor(total * 0.08));
-  const budget =
-    expert.vramLimitMb > 0
-      ? expert.vramLimitMb * EDIT_MIB
-      : Math.min(Math.floor(total * 0.9), free - reserve);
-  const size = (role: string): number =>
-    model.files
-      .filter((file) => file.role === role)
-      .reduce((sum, file) => sum + file.size_bytes, 0);
-  // The engine holds the Lightning LoRA with the transformer on a card (`lora_footprint`).
-  const diffusion =
-    size('diffusion') + (addon?.files ?? []).reduce((sum, file) => sum + file.size_bytes, 0);
-  const vae = size('vae');
-  const encoders = size('text_encoder') + size('vision');
+  if (editInHostMemory(model, device)) {
+    return editHostRecommendedSize(model, capabilities, device, addon);
+  }
+  const totalRam = capabilities.system_ram_total;
   for (const candidate of [1024, 768] as const) {
-    const working = EDIT_GIB * (candidate / 512) ** 2;
-    if (diffusion + working > budget) continue;
-    const vaeFits = diffusion + vae + working <= budget;
-    if (expert.vae === 'gpu' && !vaeFits) continue;
-    const vaeOnGpu = expert.vae === 'gpu' || (expert.vae === 'auto' && vaeFits);
-    if (
-      expert.textEncoder === 'gpu' &&
-      diffusion + (vaeOnGpu ? vae : 0) + encoders + working > budget
-    ) {
-      continue;
+    const { gpuFits } = discretePlacementsForSize(model, device, candidate, expert, addon);
+    if (!gpuFits) continue;
+    if (model.files.length > 0) {
+      const { totalNeeded } = editSystemMemoryNeededForSize(
+        model,
+        capabilities,
+        device,
+        candidate,
+        expert,
+        addon,
+        false,
+      );
+      if (totalRam > 0 && totalNeeded > totalRam) continue;
     }
     return candidate;
   }
@@ -555,17 +962,27 @@ export function editRecommendedSize(
 /**
  * The longest edit edge recommended for a CPU-only bundle held in system memory: the largest
  * size whose estimate (the 512 px peak plus the engine's larger working buffers) and the
- * host's reserve stay within two thirds of the memory, so it starts with a few apps open. The
- * engine itself takes the largest size that fits what is free, unless any size is allowed.
+ * host's reserve stay within two thirds of total memory and within available memory when reported.
  */
-function editHostRecommendedSize(model: EditModel, capabilities: CapabilityInfo): number {
+function editHostRecommendedSize(
+  model: EditModel,
+  capabilities: CapabilityInfo,
+  device: DeviceInfo,
+  addon?: EditModel,
+): number {
   const total = capabilities.system_ram_total;
-  const peak = editPeakEstimate(model);
-  if (!total || !peak) return 512;
-  const activations = (limit: number): number => 1.5 * EDIT_GIB * (limit / 512) ** 2;
+  if (!total) return 512;
   for (const candidate of [1024, 768] as const) {
-    const needed = peak + 1.1 * (activations(candidate) - activations(512));
-    if (needed + editReserve(total, false) <= total * HEAVY_SHARE) return candidate;
+    const { totalNeeded } = editSystemMemoryNeededForSize(
+      model,
+      capabilities,
+      device,
+      candidate,
+      undefined,
+      addon,
+    );
+    if (!totalNeeded) return 512;
+    if (totalNeeded <= total * HEAVY_SHARE) return candidate;
   }
   return 512;
 }
@@ -591,8 +1008,13 @@ export function editHardwareLabel(
   capabilities: CapabilityInfo,
   device?: DeviceInfo,
   model?: Pick<EditModel, 'cpu_only'>,
+  where?: 'unified' | 'system' | 'gpu',
 ): string {
   if (!device) return 'No Apple Silicon or CUDA/ROCm GPU was detected';
+  if (where === 'system') {
+    const sysGb = Math.round(capabilities.system_ram_total / EDIT_GIB);
+    return `this computer has ${sysGb} GB of memory`;
+  }
   const gb = Math.round(editCapacity(capabilities, device, model) / EDIT_GIB);
   if (device.id === 'mps') return `this Mac has ${gb} GB of unified memory`;
   return model && editInHostMemory(model, device)
@@ -608,10 +1030,20 @@ export function editHardwareLabel(
 export function editNeededMemory(
   model: EditModel,
   device?: DeviceInfo,
+  capabilities?: Pick<CapabilityInfo, 'system_ram_total' | 'system_ram_available'>,
+  expert?: Pick<EditExpertState, 'textEncoder' | 'vae' | 'vramLimitMb' | 'allowOverMinimum'>,
+  addon?: EditModel,
 ): { gb: number; where: 'unified' | 'system' | 'gpu' } {
   if (device?.id === 'mps') return { gb: model.min_unified_memory_gb, where: 'unified' };
   if (editInHostMemory(model, device)) {
     return { gb: Math.round(editRequirement(model, device) / EDIT_GIB), where: 'system' };
+  }
+  if (device && capabilities && capabilities.system_ram_total > 0 && model.files.length > 0) {
+    const gpuFits = device.total_memory + EDIT_GIB / 4 >= model.min_vram_gb * EDIT_GIB;
+    const sys = editSystemMemoryState(model, capabilities, device, 512, expert, addon);
+    if ((gpuFits || expert?.allowOverMinimum) && sys.exceedsTotal) {
+      return { gb: sys.neededGb, where: 'system' };
+    }
   }
   return { gb: model.min_vram_gb, where: 'gpu' };
 }
@@ -619,4 +1051,66 @@ export function editNeededMemory(
 export function editRuntimeLabel(device?: DeviceInfo, model?: Pick<EditModel, 'cpu_only'>): string {
   if (model && editRunsOnCpu(model)) return 'CPU';
   return device?.id === 'mps' ? 'Metal' : 'CUDA, ROCm or Vulkan';
+}
+
+export interface EditStartNote {
+  text: string;
+  chooseRuntime?: boolean;
+}
+
+/**
+ * The single status note shown above Start for Edit, in priority order: first match wins.
+ * Keeping the order in one list makes it straightforward to insert additional Edit notes.
+ */
+export function editStartNote(params: {
+  blockReason: string;
+  canChooseRuntime?: boolean;
+  model: EditModel | undefined;
+  capabilities: CapabilityInfo;
+  device: DeviceInfo | undefined;
+  expert: Pick<EditExpertState, 'textEncoder' | 'vae' | 'vramLimitMb' | 'allowOverMinimum'>;
+  overMinimum: boolean;
+  sizeShown: number;
+  sysState: EditSystemMemoryState | undefined;
+}): EditStartNote | null {
+  const {
+    blockReason,
+    canChooseRuntime,
+    model,
+    capabilities,
+    device,
+    expert,
+    overMinimum,
+    sizeShown,
+    sysState,
+  } = params;
+  const rules: { when: boolean; note: () => EditStartNote }[] = [
+    {
+      when: Boolean(blockReason),
+      note: () => ({ text: blockReason, chooseRuntime: Boolean(canChooseRuntime) }),
+    },
+    {
+      when: Boolean(sysState?.exceedsAvailable),
+      note: () => ({
+        text: `${sizeShown} px needs about ${sysState!.neededGb} GB of system memory and about ${sysState!.availableGbText} GB is free right now. Close other apps, or start anyway.`,
+      }),
+    },
+    {
+      when: Boolean(sysState?.exceedsTotal || sysState?.exceedsShare),
+      note: () => ({
+        text: `${sizeShown} px needs about ${sysState!.neededGb} GB of system memory; this computer has ${sysState!.totalGb} GB. The edit may be very slow or run out of memory.`,
+      }),
+    },
+    {
+      when: Boolean(overMinimum && model),
+      note: () => {
+        const need = editNeededMemory(model!, device, capabilities, expert);
+        const cardGb = Math.round(editCapacity(capabilities, device, model) / EDIT_GIB);
+        return {
+          text: `Larger than this GPU: needs ${need.gb} GB, the card has ${cardGb} GB. The edit may be very slow or run out of memory.`,
+        };
+      },
+    },
+  ];
+  return rules.find((rule) => rule.when)?.note() ?? null;
 }

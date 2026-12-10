@@ -478,9 +478,9 @@ describe('Mage-Flow-Edit-Turbo on a PC', () => {
     );
   });
 
-  it('keeps over-minimum edit models selectable in the library when enabled', async () => {
-    const setupCard = (snapshot: AppSnapshot, allowOverMinimum: boolean) => {
-      pc(snapshot, 32);
+  it('keeps over-minimum edit models selectable in the library when enabled and labels sizes Larger than this GPU or Too heavy', async () => {
+    const setupCard = (snapshot: AppSnapshot, allowOverMinimum: boolean, ramGb = 16) => {
+      pc(snapshot, ramGb);
       snapshot.capabilities.devices[0].total_memory = 4 * 1024 ** 3;
       snapshot.capabilities.devices[0].free_memory = Math.round(3.5 * 1024 ** 3);
       snapshot.settings.edit_model_id = 'flux2_klein_4b_q4_0';
@@ -488,7 +488,7 @@ describe('Mage-Flow-Edit-Turbo on a PC', () => {
     };
 
     const user = userEvent.setup();
-    renderLibrary((snapshot) => setupCard(snapshot, false), { slot: 'edit', task: 'edit' });
+    renderLibrary((snapshot) => setupCard(snapshot, false, 32), { slot: 'edit', task: 'edit' });
     await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
     await user.click(
       screen.getByRole('button', { name: /^Show \d+ more models? that needs? more memory/ }),
@@ -499,15 +499,135 @@ describe('Mage-Flow-Edit-Turbo on a PC', () => {
     ).toBe(true);
 
     cleanup();
-    renderLibrary((snapshot) => setupCard(snapshot, true), { slot: 'edit', task: 'edit' });
+    renderLibrary((snapshot) => setupCard(snapshot, true, 16), { slot: 'edit', task: 'edit' });
     await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
     await user.click(screen.getByRole('button', { name: /^Qwen Image Edit 2511/ }));
     const detail = screen.getByLabelText('Model details');
-    expect(text(detail)).toContain('May not fit your GPU');
+    expect(detail.querySelector('.fit')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Larger than this GPU · needs 8 GB, the card has 4 GB',
+    );
+    const quantisations = within(detail).getByRole('list', { name: 'Quantisations' });
+    const q2Btn = within(quantisations).getByRole('button', { name: /Q2_K,/ });
+    expect(q2Btn.textContent).toContain('Larger than this GPU');
+    expect(q2Btn.classList.contains('heavy')).toBe(false);
+    const q4Btn = within(quantisations).getByRole('button', { name: /Q4_K_M,/ });
+    expect(q4Btn.textContent).toContain('Too heavy');
+    expect(q4Btn.classList.contains('heavy')).toBe(true);
     expect(
       (within(detail).getByRole('button', { name: 'Use for this job' }) as HTMLButtonElement)
         .disabled,
     ).toBe(false);
+
+    await user.click(q4Btn);
+    expect(
+      (within(detail).getByRole('button', { name: 'Use for this job' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+
+    cleanup();
+    renderLibrary(
+      (snapshot) => {
+        setupCard(snapshot, true, 16);
+        snapshot.capabilities.system_ram_available = Math.round(5.9 * 1024 ** 3);
+      },
+      { slot: 'edit', task: 'edit' },
+    );
+    await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
+    await user.click(screen.getByRole('button', { name: /^Qwen Image Edit 2511/ }));
+    expect(
+      screen
+        .getByLabelText('Model details')
+        .querySelector('.fit')
+        ?.textContent?.replace(/\s+/g, ' ')
+        .trim(),
+    ).toBe('Larger than this GPU · about 5 GB of system memory free right now');
+  });
+
+  it('shows Fits this computer with rounded-down free memory when available RAM is short for Mage-Flow', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => {
+      pc(snapshot, 16);
+      snapshot.capabilities.system_ram_available = Math.round(8.9 * 1024 ** 3);
+    });
+    await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
+    await user.click(screen.getByRole('button', { name: /^Mage-Flow-Edit-Turbo/ }));
+    const detail = screen.getByLabelText('Model details');
+    const fitEl = detail.querySelector('.fit');
+    expect(fitEl?.querySelector('i')?.classList.contains('warn')).toBe(true);
+    expect(text(detail)).toContain(
+      'Fits this computer · needs about 9 GB of system memory, about 8 GB free right now',
+    );
+  });
+
+  it('keeps a 29B-class custom model blocked on a 4 GB / 16 GB PC even with over-minimum enabled', async () => {
+    const user = userEvent.setup();
+    renderLibrary(
+      (snapshot) => {
+        pc(snapshot, 16);
+        snapshot.capabilities.devices[0].total_memory = 4 * 1024 ** 3;
+        snapshot.capabilities.devices[0].free_memory = Math.round(3.5 * 1024 ** 3);
+        snapshot.settings.edit_allow_over_minimum = true;
+        snapshot.settings.edit_model_id = '__custom__';
+        snapshot.edit.custom_model = {
+          model_id: '__custom__',
+          name: 'Your edit model',
+          family: 'qwen-image-2.1',
+          quantization: 'Custom',
+          files: [
+            {
+              role: 'diffusion',
+              filename: 'diffusion',
+              size_bytes: 14 * 1024 ** 3,
+              sha256: '',
+              download_url: '',
+            },
+            {
+              role: 'text_encoder',
+              filename: 'text_encoder',
+              size_bytes: 5 * 1024 ** 3,
+              sha256: '',
+              download_url: '',
+            },
+            {
+              role: 'vision',
+              filename: 'vision',
+              size_bytes: 1024 ** 3,
+              sha256: '',
+              download_url: '',
+            },
+            {
+              role: 'vae',
+              filename: 'vae',
+              size_bytes: 256 * 1024 ** 2,
+              sha256: '',
+              download_url: '',
+            },
+          ],
+          min_unified_memory_gb: 32,
+          min_vram_gb: 20,
+          default_steps: 40,
+          cfg_scale: 6,
+          license_name: 'Your own file',
+          license_url: '',
+          source_url: '',
+          terms_acceptance_required: false,
+          automated_download_allowed: false,
+          installed: true,
+          total_size_bytes: 20 * 1024 ** 3 + 256 * 1024 ** 2,
+        };
+      },
+      { slot: 'edit', task: 'edit' },
+    );
+    await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
+    await user.click(screen.getByRole('button', { name: /^Qwen Image 2\.1\s*Custom/ }));
+    const detail = screen.getByLabelText('Model details');
+    expect(text(detail)).toContain(
+      'Too heavy for this computer · this computer has 16 GB of memory (needs about 21 GB of system memory)',
+    );
+    expect(
+      (within(detail).getByRole('button', { name: 'Use for this job' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
   });
 });
 

@@ -1145,7 +1145,7 @@ mod tests {
     fn the_steps_that_keep_paint_are_the_ones_that_take_a_mask() {
         for step in [
             "repair", "remove", "noise", "blur", "jpeg", "colour", "dehalo", "text", "sharpen",
-            "grain",
+            "grain", "edit",
         ] {
             assert!(keeps_paint(step), "{step}");
         }

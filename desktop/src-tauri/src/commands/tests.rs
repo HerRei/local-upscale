@@ -4170,6 +4170,7 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
                     edit_allow_any_size: None,
                     edit_allow_over_minimum: None,
                     speed: "full".into(),
+                    reference_ids: Vec::new(),
                 },
             ),
         ),
@@ -4196,6 +4197,7 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
                     edit_allow_any_size: None,
                     edit_allow_over_minimum: None,
                     speed: "full".into(),
+                    reference_ids: Vec::new(),
                 },
             ),
         ),
@@ -4880,6 +4882,7 @@ fn custom_edit_model_requires_grants_checks_sd_cli_and_persists_paths_in_place()
             edit_allow_any_size: None,
             edit_allow_over_minimum: None,
             speed: "full".into(),
+            reference_ids: Vec::new(),
         },
     )
     .unwrap();
@@ -4968,6 +4971,7 @@ fn edit_placement_overrides_are_gated_by_engine_feature() {
         edit_allow_any_size: None,
         edit_allow_over_minimum: None,
         speed: "full".into(),
+        reference_ids: Vec::new(),
     };
 
     // Old engine without edit_placement: auto succeeds and omits placement fields from the wire.
@@ -5122,6 +5126,7 @@ fn a_quick_edit_queues_only_with_the_engine_feature_and_the_installed_lightning_
         edit_allow_any_size: None,
         edit_allow_over_minimum: None,
         speed: speed.into(),
+        reference_ids: Vec::new(),
     };
     let queued = || lock(&state.database).unwrap().next_queued_job().unwrap();
 
@@ -5269,6 +5274,7 @@ fn your_own_edit_model_starts_in_best_and_never_in_quick() {
         edit_allow_any_size: None,
         edit_allow_over_minimum: None,
         speed: speed.into(),
+        reference_ids: Vec::new(),
     };
     let queued = || lock(&state.database).unwrap().next_queued_job().unwrap();
 
@@ -5516,6 +5522,7 @@ fn edit_expert_settings_validate_and_flow_from_settings_to_request() {
         edit_allow_any_size: None,
         edit_allow_over_minimum: None,
         speed: "full".into(),
+        reference_ids: Vec::new(),
     };
 
     // Old engine without edit_expert refuses non-default settings overrides.
@@ -7454,6 +7461,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         peak_unified_quick_bytes: None,
         default_steps: 40,
         cfg_scale: 2.5,
+        max_references: 2,
         author: String::new(),
         license_name: String::new(),
         license_url: String::new(),
@@ -7484,6 +7492,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         edit_allow_any_size: None,
         edit_allow_over_minimum: None,
         speed: "full".into(),
+        reference_ids: Vec::new(),
     };
     let custom_edit_model = crate::editing::EditModel {
         model_id: "__custom__".into(),
@@ -7509,6 +7518,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         edit_allow_any_size: None,
         edit_allow_over_minimum: None,
         speed: "full".into(),
+        reference_ids: Vec::new(),
     };
     let custom_files = std::collections::BTreeMap::from([
         ("diffusion".into(), "/custom/flux.gguf".into()),
@@ -7629,6 +7639,8 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
                 false,
                 false,
                 None,
+                None,
+                Vec::new(),
             ))
             .unwrap(),
         ),
@@ -7652,6 +7664,8 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
                 Some(Path::new(
                     "/models/qwen-image-edit-2511/Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors",
                 )),
+                None,
+                Vec::new(),
             ))
             .unwrap(),
         ),
@@ -7670,6 +7684,8 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
                 false,
                 false,
                 None,
+                None,
+                Vec::new(),
             ))
             .unwrap(),
         ),
@@ -8177,6 +8193,84 @@ fn preview_regions_go_only_to_an_engine_that_has_them() {
     assert_eq!(sent["data"]["slot"], "original");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_crop_that_cannot_be_removed_does_not_cost_the_next_one() {
+    // #230: on Windows a crop file still held open could not be deleted, and that error ended
+    // the request before the new crop was asked for, so the zoom stayed soft without a word.
+    let directory = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let state = AppState::from_paths(AppPaths::under(&root.join("app"))).unwrap();
+    let photo = root.join("photo.png");
+    fs::write(&photo, b"png").unwrap();
+    state.grants.grant_media_file(&photo);
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_media("m", photo.to_str().unwrap(), "photo.png", "image")
+            .unwrap();
+        db.update_media_probe(
+            photo.to_str().unwrap(),
+            "image",
+            3264,
+            4896,
+            1,
+            0.0,
+            0.0,
+            "thumb",
+            "",
+            "",
+            true,
+            "",
+        )
+        .unwrap();
+    }
+    let (sender, receiver) = std::sync::mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    let region = crate::compare::Region {
+        x: 0,
+        y: 0,
+        width: 100,
+        height: 100,
+        target_width: 200,
+        target_height: 200,
+    };
+    let regions = crate::compare::PairRegions {
+        original: Some(region),
+        showing: None,
+        against: None,
+    };
+    let engine = |features: &[&str]| crate::types::EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "test".into(),
+        engine_version: "1".into(),
+        features: features.iter().map(|f| (*f).to_string()).collect(),
+        model_formats: vec![],
+        video_engines: vec![],
+    };
+
+    *lock(&state.engine).unwrap() = Some(engine(&["compare_regions", "preview_regions"]));
+    let old_crop =
+        crate::preview_cache::save_png_base64(&state.paths.preview_root, "iVBORw0K").unwrap();
+    {
+        let mut runtime = lock(&state.runtime).unwrap();
+        runtime.preview_original.media_id = "m".into();
+        runtime.preview_original.region = Some(crate::compare::RegionResult {
+            bounds: region,
+            data_url: old_crop,
+            has_alpha: false,
+        });
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let locked = fs::Permissions::from_mode(0o555);
+    fs::set_permissions(&state.paths.preview_root, locked).unwrap();
+    let result = request_preview_regions_checked(&state, "m", 0, &regions);
+    fs::set_permissions(&state.paths.preview_root, fs::Permissions::from_mode(0o755)).unwrap();
+    result.unwrap();
+    let sent: serde_json::Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    assert_eq!(sent["data"]["slot"], "original");
+}
+
 #[test]
 fn background_models_cannot_be_used_for_primary_or_fix_tasks() {
     // MI-GAN, the Dust & scratches model, is a 1x model that Restore must not take either.
@@ -8347,6 +8441,7 @@ fn estimate_edit_needs_two_runs() {
         edit_allow_any_size: None,
         edit_allow_over_minimum: None,
         speed: speed.into(),
+        reference_ids: Vec::new(),
     };
     let ask =
         |speed: &str, steps: u32| estimate_edit_checked(&state, &input(speed, steps)).unwrap();
@@ -10122,6 +10217,7 @@ pub(crate) mod edit_batches {
             edit_allow_any_size: None,
             edit_allow_over_minimum: None,
             speed: "full".into(),
+            reference_ids: Vec::new(),
         }
     }
 
@@ -10302,6 +10398,54 @@ pub(crate) mod edit_batches {
             "{error}"
         );
         assert_eq!(queued(&state).len(), 1);
+    }
+
+    #[test]
+    fn start_edit_uses_each_photos_edit_strokes_and_requires_edit_mask_feature() {
+        use crate::repair_mask::{RepairStroke, StrokeMode};
+
+        let directory = tempfile::tempdir().unwrap();
+        let state = edit_state(directory.path());
+        let stroke = RepairStroke {
+            mode: StrokeMode::Paint,
+            size: 60.0,
+            points: vec![100.0, 100.0, 200.0, 100.0],
+        };
+        let off_canvas = RepairStroke {
+            mode: StrokeMode::Paint,
+            size: 10.0,
+            points: vec![2000.0, 2000.0],
+        };
+        set_step_strokes_checked(&state, "a", "edit", &[stroke]).unwrap();
+        set_step_strokes_checked(&state, "c", "edit", &[off_canvas]).unwrap();
+
+        let media = lock(&state.database).unwrap().list_media().unwrap();
+        let a_media = media.iter().find(|item| item.id == "a").unwrap();
+        let c_media = media.iter().find(|item| item.id == "c").unwrap();
+        assert_eq!(a_media.step_areas.get("edit"), Some(&1));
+        assert!(!c_media.step_areas.contains_key("edit"));
+
+        // Without edit_mask feature, a painted edit is refused and queues nothing.
+        let error = start_edit_checked(&state, edit_input(&["a", "b"]))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("cannot run"), "{error}");
+        assert!(queued(&state).is_empty());
+
+        // With edit_mask feature, only photo "a" gets mask_path; "b" and "c" stay unmasked.
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .push(EDIT_MASK_FEATURE.into());
+        start_edit_checked(&state, edit_input(&["a", "b", "c"])).unwrap();
+        let jobs = queued(&state);
+        assert_eq!(jobs.len(), 3);
+        let mask_a = jobs[0].1["data"]["mask_path"].as_str().unwrap();
+        assert!(Path::new(mask_a).is_file());
+        assert!(jobs[1].1["data"].get("mask_path").is_none());
+        assert!(jobs[2].1["data"].get("mask_path").is_none());
     }
 
     #[test]
@@ -12101,7 +12245,7 @@ mod step_areas {
         let (_directory, state) = areas_state();
         for step in [
             "noise", "blur", "jpeg", "colour", "lowlight", "dehalo", "text", "sharpen", "grain",
-            "repair", "remove",
+            "repair", "remove", "edit",
         ] {
             set_step_strokes_checked(&state, "a", step, &[paint(10.0, 10.0)])
                 .unwrap_or_else(|error| panic!("{step}: {error}"));
@@ -14184,4 +14328,880 @@ fn hipc_hiding_menu_bar_unpauses_queue_so_queued_jobs_are_not_stranded() {
         "disabling the menu bar icon must unpause the queue so jobs are not stranded"
     );
     assert!(!lock(&state.runtime).unwrap().queue_paused);
+}
+
+#[test]
+fn empty_pattern_keeps_every_output_name_byte_for_byte() {
+    let directory = tempfile::tempdir().unwrap();
+    let date = "2026-12-08";
+
+    let upscale = input("upscale");
+    let mut video = input("video");
+    video.video_container = "mp4".into();
+    let mut frames = input("video");
+    frames.video_container = "sequence".into();
+    let mut section = video.clone();
+    section.video_range = Some(crate::types::VideoRange {
+        start_frame: 0,
+        end_frame: 24,
+    });
+    let mut denoise = input("denoise");
+    denoise.model_id.clear();
+    denoise.step_stages = vec![crate::types::StepStageSelection {
+        step: "remove_background".into(),
+        params: None,
+        mask_path: None,
+        model_id: None,
+    }];
+
+    for (source, batch) in [
+        ("/in/Cliffs.jpg", &upscale),
+        ("/in/Cliffs.jpg", &denoise),
+        ("/in/Clip.mov", &video),
+        ("/in/Clip.mov", &frames),
+    ] {
+        let mut r1 = ReservedOutputs::default();
+        let mut r2 = ReservedOutputs::default();
+        assert_eq!(
+            unique_output_path_with_pattern(directory.path(), source, batch, &mut r1, "", date),
+            unique_output_path(directory.path(), source, batch, &mut r2),
+        );
+        assert_eq!(
+            unique_output_path_with_pattern(directory.path(), source, batch, &mut r1, "", date),
+            unique_output_path(directory.path(), source, batch, &mut r2),
+        );
+    }
+
+    let mut r1 = ReservedOutputs::default();
+    let mut r2 = ReservedOutputs::default();
+    assert_eq!(
+        section_output_path_with_pattern(
+            directory.path(),
+            "/in/Clip.mov",
+            &section,
+            &mut r1,
+            "1a2b3c4d-0000",
+            "",
+            date,
+        ),
+        section_output_path(
+            directory.path(),
+            "/in/Clip.mov",
+            &section,
+            &mut r2,
+            "1a2b3c4d-0000",
+        ),
+    );
+
+    let edit_values = crate::name_pattern::PatternValues {
+        task: "edit",
+        scale: "",
+        model: "qwen-edit-2511-q4-k-m",
+        date,
+        seed: "42",
+    };
+    let mut r_edit = ReservedOutputs::default();
+    assert_eq!(
+        edit_output_path_with_pattern(
+            directory.path(),
+            "/in/Cliffs.jpg",
+            "1a2b3c4d-0000",
+            "",
+            &edit_values,
+            &mut r_edit,
+            Some(WINDOWS_PATH_LIMIT),
+        ),
+        edit_output_path(
+            directory.path(),
+            "/in/Cliffs.jpg",
+            "1a2b3c4d-0000",
+            Some(WINDOWS_PATH_LIMIT),
+        ),
+    );
+}
+
+#[test]
+fn pattern_renders_every_part_across_tasks_and_frames_folders() {
+    let directory = tempfile::tempdir().unwrap();
+    let date = "2026-12-08";
+    let pattern = "{name}_{task}_{scale}_{model}_{date}_{seed}";
+
+    // Upscale with factor
+    let mut upscale = input("upscale");
+    upscale.model_id = "localsr_quick_x4_v1".into();
+    let mut reserved = ReservedOutputs::default();
+    let p1 = unique_output_path_with_pattern(
+        directory.path(),
+        "/in/Cliffs.jpg",
+        &upscale,
+        &mut reserved,
+        pattern,
+        date,
+    );
+    assert_eq!(
+        p1.file_name().unwrap().to_str().unwrap(),
+        "Cliffs_upscaled_4x_localsr-quick-x4-v1_2026-12-08.png"
+    );
+    let p2 = unique_output_path_with_pattern(
+        directory.path(),
+        "/in/Cliffs.jpg",
+        &upscale,
+        &mut reserved,
+        pattern,
+        date,
+    );
+    assert_eq!(
+        p2.file_name().unwrap().to_str().unwrap(),
+        "Cliffs_upscaled_4x_localsr-quick-x4-v1_2026-12-08_1.png"
+    );
+
+    // Upscale with target_size
+    let mut sized = upscale.clone();
+    sized.target_size = Some(crate::target_size::TargetSizeSetting {
+        kind: "width".into(),
+        pixels: 3000,
+        width: 0.0,
+        height: 0.0,
+        unit: String::new(),
+        ppi: None,
+    });
+    let sized_path = unique_output_path_with_pattern(
+        directory.path(),
+        "/in/Cliffs.jpg",
+        &sized,
+        &mut ReservedOutputs::default(),
+        "{name}_{scale}",
+        date,
+    );
+    assert_eq!(
+        sized_path.file_name().unwrap().to_str().unwrap(),
+        "Cliffs_w3000px.png"
+    );
+
+    // Kandinsky 1x enhances at same size (empty scale)
+    let mut kandinsky = upscale.clone();
+    kandinsky.model_id = "kandinsky_imagesr_2_bf16".into();
+    kandinsky.output_scale = 1;
+    let kandinsky_path = unique_output_path_with_pattern(
+        directory.path(),
+        "/in/Cliffs.jpg",
+        &kandinsky,
+        &mut ReservedOutputs::default(),
+        "{name}_{task}_{scale}",
+        date,
+    );
+    assert_eq!(
+        kandinsky_path.file_name().unwrap().to_str().unwrap(),
+        "Cliffs_enhanced.png"
+    );
+
+    // Restore cutout
+    let mut cutout = input("denoise");
+    cutout.model_id.clear();
+    cutout.step_stages = vec![crate::types::StepStageSelection {
+        step: "remove_background".into(),
+        params: None,
+        mask_path: None,
+        model_id: None,
+    }];
+    let cutout_path = unique_output_path_with_pattern(
+        directory.path(),
+        "/in/Cliffs.jpg",
+        &cutout,
+        &mut ReservedOutputs::default(),
+        "{name}_{task}_{scale}_{seed}",
+        date,
+    );
+    assert_eq!(
+        cutout_path.file_name().unwrap().to_str().unwrap(),
+        "Cliffs_cutout.png"
+    );
+
+    // Video sequence (.frames) with section tag and slow-motion scale
+    let mut frames = input("video");
+    frames.video_container = "sequence".into();
+    frames.video_slow_motion = true;
+    frames.video_range = Some(crate::types::VideoRange {
+        start_frame: 0,
+        end_frame: 24,
+    });
+    let frames_path = section_output_path_with_pattern(
+        directory.path(),
+        "/in/Clip.mov",
+        &frames,
+        &mut ReservedOutputs::default(),
+        "abcdef12-3456",
+        "{name}_{task}_{scale}",
+        date,
+    );
+    assert_eq!(
+        frames_path.file_name().unwrap().to_str().unwrap(),
+        "Clip_video_4x_slow_section_abcdef12.frames"
+    );
+
+    // Video restore & target resolution
+    let mut temporal = input("video");
+    temporal.video_model_id = "seedvr2_3b".into();
+    temporal.video_target_resolution = 1080;
+    let temporal_path = unique_output_path_with_pattern(
+        directory.path(),
+        "/in/Clip.mov",
+        &temporal,
+        &mut ReservedOutputs::default(),
+        "{name}_{task}_{scale}_{model}",
+        date,
+    );
+    assert_eq!(
+        temporal_path.file_name().unwrap().to_str().unwrap(),
+        "Clip_video_1080px_seedvr2-3b.mp4"
+    );
+
+    // Edit with counter
+    let edit_values = crate::name_pattern::PatternValues {
+        task: "edit",
+        scale: "",
+        model: "qwen-edit-2511-q4-k-m",
+        date,
+        seed: "42",
+    };
+    let mut edit_reserved = ReservedOutputs::default();
+    let e1 = edit_output_path_with_pattern(
+        directory.path(),
+        "/in/Cliffs.jpg",
+        "11111111-0000",
+        pattern,
+        &edit_values,
+        &mut edit_reserved,
+        None,
+    );
+    let e2 = edit_output_path_with_pattern(
+        directory.path(),
+        "/in/Cliffs.jpg",
+        "22222222-0000",
+        pattern,
+        &edit_values,
+        &mut edit_reserved,
+        None,
+    );
+    assert_eq!(
+        e1.file_name().unwrap().to_str().unwrap(),
+        "Cliffs_edit_qwen-edit-2511-q4-k-m_2026-12-08_42.png"
+    );
+    assert_eq!(
+        e2.file_name().unwrap().to_str().unwrap(),
+        "Cliffs_edit_qwen-edit-2511-q4-k-m_2026-12-08_42_1.png"
+    );
+}
+
+#[test]
+fn pattern_with_name_by_model_appends_model_only_when_omitted() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut trial = input("upscale");
+    trial.model_id = "hat_s_x4".into();
+    trial.name_by_model = true;
+
+    let without_model = unique_output_path_with_pattern(
+        directory.path(),
+        "/in/Cliffs.jpg",
+        &trial,
+        &mut ReservedOutputs::default(),
+        "{name}_{task}",
+        "2026-12-08",
+    );
+    assert_eq!(
+        without_model.file_name().unwrap().to_str().unwrap(),
+        "Cliffs_upscaled_hat-s-x4.png"
+    );
+
+    let with_model = unique_output_path_with_pattern(
+        directory.path(),
+        "/in/Cliffs.jpg",
+        &trial,
+        &mut ReservedOutputs::default(),
+        "{name}_{model}_{task}",
+        "2026-12-08",
+    );
+    assert_eq!(
+        with_model.file_name().unwrap().to_str().unwrap(),
+        "Cliffs_hat-s-x4_upscaled.png"
+    );
+}
+
+#[test]
+fn pattern_respects_windows_path_limit_and_shortens_name_first() {
+    let mut deep = String::from("C:\\Users\\hermes\\Pictures");
+    while deep.len() < 150 {
+        deep.push_str("\\Holiday");
+    }
+    let directory = PathBuf::from(deep);
+    let source = format!("/in/{}.png", "a".repeat(200));
+    let mut reserved = ReservedOutputs::default();
+    let mut task = input("upscale");
+    task.model_id = "localsr_quick_x4_v1".into();
+    let owned_values = batch_pattern_owned_values(&task, "2026-12-08");
+    let values = owned_values.as_ref();
+    let segments = crate::name_pattern::parse_pattern("{date}_{name}_{model}").unwrap();
+    let room = path_room(&directory, WINDOWS_PATH_LIMIT);
+    let file_name = crate::name_pattern::render_fitted(
+        &segments,
+        &"a".repeat(200),
+        &values,
+        &crate::name_pattern::RenderOptions {
+            model_id: &task.model_id,
+            name_by_model: false,
+            task: "upscale",
+            suffix_after_base: ".png",
+            room_units: Some(room),
+            sanitize_reserved: true,
+        },
+    );
+    let full = directory.join(file_name);
+    assert!(path_units(&full) < WINDOWS_PATH_LIMIT, "{}", full.display());
+    let leaf = full.file_name().unwrap().to_str().unwrap();
+    assert!(leaf.starts_with("2026-12-08_"), "{leaf}");
+    assert!(leaf.ends_with("_localsr-quick-x4-v1.png"), "{leaf}");
+
+    // `check_output_room_with_pattern` refuses a folder too deep for a pattern without {name}.
+    let cramped = PathBuf::from(format!("C:\\{}", "d".repeat(210)));
+    assert!(check_output_room_with_pattern(
+        &cramped,
+        &task,
+        &"x".repeat(40),
+        "2026-12-08",
+        Some(WINDOWS_PATH_LIMIT),
+    )
+    .is_err());
+
+    // Empty pattern stays untouched.
+    let auto_path = unique_output_path_within(
+        &directory,
+        &source,
+        &task,
+        &mut reserved,
+        Some(WINDOWS_PATH_LIMIT),
+    );
+    assert!(path_units(&auto_path) < WINDOWS_PATH_LIMIT);
+}
+
+#[test]
+fn preview_output_name_renders_and_refuses_invalid_patterns() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(AppPaths::under(directory.path())).unwrap();
+    let photo_path = directory.path().join("Cliffs.jpg");
+    std::fs::write(&photo_path, b"not-used").unwrap();
+    let media_id = "media-cliffs";
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_media(
+            media_id,
+            photo_path.to_str().unwrap(),
+            "Cliffs.jpg",
+            "image",
+        )
+        .unwrap();
+    }
+
+    // Stand-in Photo when media_id is None, and real Cliffs when media_id is Some.
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.task = "upscale".into();
+        settings.output_scale = 4;
+        settings.output_format = "png".into();
+        settings.selected_model_id = "localsr_quick_x4_v1".into();
+    }
+    assert_eq!(
+        preview_output_name_with_date(&state, "", None, "2026-12-08", None)
+            .unwrap()
+            .name,
+        "Photo_upscaled_4x.png"
+    );
+    assert_eq!(
+        preview_output_name_with_date(&state, "", Some(media_id), "2026-12-08", None)
+            .unwrap()
+            .name,
+        "Cliffs_upscaled_4x.png"
+    );
+    assert_eq!(
+        preview_output_name_with_date(
+            &state,
+            "{name}_{scale}_{model}_{date}",
+            Some(media_id),
+            "2026-12-08",
+            None,
+        )
+        .unwrap()
+        .name,
+        "Cliffs_4x_localsr-quick-x4-v1_2026-12-08.png"
+    );
+
+    // Edit preview: automatic has ellipsis, pattern expands seed.
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.task = "edit".into();
+        settings.edit_model_id = "qwen_edit_2511_q4_k_m".into();
+        settings.edit_seed = 42;
+    }
+    assert_eq!(
+        preview_output_name_with_date(&state, "", Some(media_id), "2026-12-08", None)
+            .unwrap()
+            .name,
+        "Cliffs_localsr_edit_\u{2026}.png"
+    );
+    assert_eq!(
+        preview_output_name_with_date(
+            &state,
+            "{name}_{task}_{seed}",
+            Some(media_id),
+            "2026-12-08",
+            None,
+        )
+        .unwrap()
+        .name,
+        "Cliffs_edit_42.png"
+    );
+
+    // Refusals
+    assert_eq!(
+        preview_output_name_with_date(&state, "{name}_{feature}/{date}", None, "2026-12-08", None)
+            .unwrap_err()
+            .to_string(),
+        "A file name can't contain /"
+    );
+    assert_eq!(
+        preview_output_name_with_date(&state, "{name}_{feature}", None, "2026-12-08", None)
+            .unwrap_err()
+            .to_string(),
+        "{feature} is not a part."
+    );
+    assert_eq!(
+        preview_output_name_with_date(&state, "{name", None, "2026-12-08", None)
+            .unwrap_err()
+            .to_string(),
+        "A part needs both braces, like {name}."
+    );
+    assert_eq!(
+        preview_output_name_with_date(&state, "{name}.", None, "2026-12-08", None)
+            .unwrap_err()
+            .to_string(),
+        "A name can't end with a dot or a space."
+    );
+    assert_eq!(
+        preview_output_name_with_date(&state, "CON", None, "2026-12-08", None)
+            .unwrap_err()
+            .to_string(),
+        "CON is a reserved name on Windows."
+    );
+    assert_eq!(
+        preview_output_name_with_date(&state, &"a".repeat(252), None, "2026-12-08", None)
+            .unwrap_err()
+            .to_string(),
+        "This name is too long."
+    );
+
+    // save_settings_checked refuses invalid patterns and stores valid ones.
+    let invalid = UiSettings {
+        output_name_pattern: "{name}/bad".into(),
+        ..UiSettings::default()
+    };
+    assert!(save_settings_checked(&state, invalid).is_err());
+    assert!(lock(&state.settings)
+        .unwrap()
+        .output_name_pattern
+        .is_empty());
+
+    let valid = UiSettings {
+        output_name_pattern: "{name}_{date}".into(),
+        ..UiSettings::default()
+    };
+    save_settings_checked(&state, valid).unwrap();
+    assert_eq!(
+        lock(&state.settings).unwrap().output_name_pattern,
+        "{name}_{date}"
+    );
+}
+
+#[test]
+fn save_result_as_copies_authorized_file_adds_missing_extension_and_remembers_copy() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let state = AppState::from_paths(crate::paths::AppPaths::under(&root.join("app"))).unwrap();
+    let output_dir = root.join("outputs");
+    let copy_dir = root.join("copies");
+    fs::create_dir_all(&output_dir).unwrap();
+    fs::create_dir_all(&copy_dir).unwrap();
+    let result_path = output_dir.join("Cliffs_upscaled_4x.png");
+    fs::write(&result_path, b"png-bytes").unwrap();
+    lock(&state.runtime).unwrap().last_output_path = result_path.to_string_lossy().into_owned();
+
+    let source = authorize_result_for_copy(&state, &result_path.to_string_lossy()).unwrap();
+    let saved = save_result_copy(&state, &source, copy_dir.join("Cliffs at dusk")).unwrap();
+    assert_eq!(saved.name, "Cliffs at dusk.png");
+    let copied_path = copy_dir.join("Cliffs at dusk.png");
+    assert_eq!(fs::read(&copied_path).unwrap(), b"png-bytes");
+    assert_eq!(fs::read(&result_path).unwrap(), b"png-bytes");
+    assert_eq!(reveal_saved_copy_target(&state).unwrap(), copy_dir);
+
+    // Dotted stems without the result extension still keep the stem and append the extension.
+    let dotted = save_result_copy(&state, &source, copy_dir.join("Cliffs 1.2")).unwrap();
+    assert_eq!(dotted.name, "Cliffs 1.2.png");
+    assert!(copy_dir.join("Cliffs 1.2.png").is_file());
+
+    // A name typed without the ending must not replace the file that has it: the system panel
+    // only asked about the typed name.
+    let kept = copy_dir.join("Kept.png");
+    fs::write(&kept, b"theirs").unwrap();
+    assert_eq!(
+        save_result_copy(&state, &source, copy_dir.join("Kept"))
+            .unwrap_err()
+            .to_string(),
+        "Kept.png is already there. Choose another name."
+    );
+    assert_eq!(fs::read(&kept).unwrap(), b"theirs");
+    let dotted_kept = copy_dir.join("Kept.v2.png");
+    fs::write(&dotted_kept, b"theirs too").unwrap();
+    assert!(save_result_copy(&state, &source, copy_dir.join("Kept.v2")).is_err());
+    assert_eq!(fs::read(&dotted_kept).unwrap(), b"theirs too");
+    assert!(save_result_copy(&state, &source, copy_dir.join("Kept.")).is_err());
+    assert_eq!(fs::read(&kept).unwrap(), b"theirs");
+    assert!(
+        fs::read_dir(&copy_dir).unwrap().all(|entry| !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".tmp")),
+        "a refused copy leaves no temporary file"
+    );
+
+    // Matching extensions (any case) are kept without doubling, and existing non-result files can be replaced.
+    let existing = copy_dir.join("Replace.PNG");
+    fs::write(&existing, b"old").unwrap();
+    let replaced = save_result_copy(&state, &source, existing.clone()).unwrap();
+    assert_eq!(replaced.name, "Replace.PNG");
+    assert_eq!(fs::read(&existing).unwrap(), b"png-bytes");
+
+    // If the saved copy is removed later, reveal_saved_copy_target reports it clearly.
+    fs::remove_file(&existing).unwrap();
+    assert_eq!(
+        reveal_saved_copy_target(&state).unwrap_err().to_string(),
+        "The saved copy is no longer where it was saved."
+    );
+}
+
+#[test]
+fn save_result_as_refuses_unauthorized_missing_sequence_and_self_paths() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let state = AppState::from_paths(crate::paths::AppPaths::under(&root.join("app"))).unwrap();
+
+    // Nothing saved yet.
+    assert!(reveal_saved_copy_target(&state).is_err());
+
+    // Unauthorized file is refused.
+    let outsider = root.join("private.png");
+    fs::write(&outsider, b"secret").unwrap();
+    assert_eq!(
+        authorize_result_for_copy(&state, &outsider.to_string_lossy())
+            .unwrap_err()
+            .to_string(),
+        "output path was not authorized"
+    );
+
+    // Recorded output that was deleted reports the user-facing missing message.
+    let missing = root.join("gone.png");
+    {
+        let database = lock(&state.database).unwrap();
+        database
+            .insert_media("m", "/in/photo.png", "photo.png", "image")
+            .unwrap();
+        database.insert_job("j1", "m", "{}").unwrap();
+        database
+            .finish_job("j1", "completed", &missing.to_string_lossy(), "")
+            .unwrap();
+    }
+    assert_eq!(
+        authorize_result_for_copy(&state, &missing.to_string_lossy())
+            .unwrap_err()
+            .to_string(),
+        "The result is no longer where it was saved."
+    );
+
+    // Image-sequence folders are refused.
+    let sequence = root.join("clip.frames");
+    fs::create_dir_all(&sequence).unwrap();
+    lock(&state.runtime).unwrap().last_output_path = sequence.to_string_lossy().into_owned();
+    assert!(authorize_result_for_copy(&state, &sequence.to_string_lossy()).is_err());
+
+    // Saving over the result itself (directly or via '..') is refused.
+    let output_dir = root.join("out");
+    fs::create_dir_all(&output_dir).unwrap();
+    let result_path = output_dir.join("Cliffs.png");
+    fs::write(&result_path, b"data").unwrap();
+    lock(&state.runtime).unwrap().last_output_path = result_path.to_string_lossy().into_owned();
+    let source = authorize_result_for_copy(&state, &result_path.to_string_lossy()).unwrap();
+
+    assert_eq!(
+        save_result_copy(&state, &source, result_path.clone())
+            .unwrap_err()
+            .to_string(),
+        "That is the result itself. Choose another name or folder."
+    );
+    let via_parent = output_dir.join("sub").join("..").join("Cliffs.png");
+    fs::create_dir_all(output_dir.join("sub")).unwrap();
+    assert_eq!(
+        save_result_copy(&state, &source, via_parent)
+            .unwrap_err()
+            .to_string(),
+        "That is the result itself. Choose another name or folder."
+    );
+
+    // Missing destination folder maps to the write permission / folder sentence.
+    let missing_folder = root.join("no-such-folder").join("copy.png");
+    assert_eq!(
+        save_result_copy(&state, &source, missing_folder)
+            .unwrap_err()
+            .to_string(),
+        "LocalSR may not write to that folder."
+    );
+
+    // Disk-full errors map to the room sentence.
+    assert_eq!(
+        map_save_copy_io_error(
+            std::io::Error::from(std::io::ErrorKind::StorageFull),
+            &source
+        )
+        .to_string(),
+        "There is not enough room on that disk."
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn save_result_as_refuses_symlink_to_result_itself() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let state = AppState::from_paths(crate::paths::AppPaths::under(&root.join("app"))).unwrap();
+    let result_path = root.join("Cliffs.png");
+    fs::write(&result_path, b"data").unwrap();
+    lock(&state.runtime).unwrap().last_output_path = result_path.to_string_lossy().into_owned();
+    let source = authorize_result_for_copy(&state, &result_path.to_string_lossy()).unwrap();
+
+    let link_path = root.join("alias.png");
+    std::os::unix::fs::symlink(&result_path, &link_path).unwrap();
+    assert_eq!(
+        save_result_copy(&state, &source, link_path)
+            .unwrap_err()
+            .to_string(),
+        "That is the result itself. Choose another name or folder."
+    );
+}
+
+#[test]
+fn edit_references_add_probe_remove_start_refusals_and_estimate() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = Arc::new(edit_batches::edit_state(dir.path()));
+    lock(&state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .push(EDIT_REFERENCES_FEATURE.into());
+
+    let ref_dir = dir.path().join("refs");
+    fs::create_dir_all(&ref_dir).unwrap();
+    let sky = ref_dir.join("Evening sky.jpg");
+    let jacket = ref_dir.join("Jacket.png");
+    let lamp = ref_dir.join("Lamp.jpg");
+    let extra = ref_dir.join("Extra.png");
+    let bad_txt = ref_dir.join("notes.txt");
+    let video = ref_dir.join("clip.mp4");
+    for file in [&sky, &jacket, &lamp, &extra, &bad_txt, &video] {
+        fs::write(file, b"bytes").unwrap();
+    }
+    state
+        .grants
+        .grant_media_files(&[&sky, &jacket, &lamp, &extra, &bad_txt, &video]);
+
+    // Unsupported extension and direct video are refused just like add_media.
+    assert!(add_edit_references_checked(&state, vec![bad_txt.to_string_lossy().into()]).is_err());
+    assert!(add_edit_references_checked(&state, vec![video.to_string_lossy().into()]).is_err());
+
+    // Dropping 4 photos when catalog max is 3 adds 3 and skips 1; re-adding skips duplicates.
+    let (res, to_probe) = add_edit_references_checked(
+        &state,
+        vec![
+            sky.to_string_lossy().into(),
+            jacket.to_string_lossy().into(),
+            lamp.to_string_lossy().into(),
+            extra.to_string_lossy().into(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        res,
+        AddEditReferencesResult {
+            added: 3,
+            skipped: 1
+        }
+    );
+    assert_eq!(to_probe.len(), 3);
+    let (dup_res, dup_probe) =
+        add_edit_references_checked(&state, vec![sky.to_string_lossy().into()]).unwrap();
+    assert_eq!(
+        dup_res,
+        AddEditReferencesResult {
+            added: 0,
+            skipped: 1
+        }
+    );
+    assert!(dup_probe.is_empty());
+
+    let ids: Vec<String> = state
+        .snapshot()
+        .unwrap()
+        .edit
+        .references
+        .iter()
+        .map(|r| r.id.clone())
+        .collect();
+    assert_eq!(ids.len(), 3);
+
+    // Pending reference blocks start with the exact spec sentence.
+    let mut input = edit_batches::edit_input(&["a"]);
+    input.reference_ids = vec![ids[0].clone()];
+    let err = start_edit_checked(&state, input.clone())
+        .unwrap_err()
+        .to_string();
+    assert_eq!(err, "A reference is still loading.");
+
+    // Probe failure marks the reference failed and blocks start.
+    crate::worker::apply_job_envelope(
+        &state,
+        &crate::types::WorkerEnvelope {
+            message_type: "media_probe_failed".into(),
+            data: json!({"media_path": to_probe[0], "error_message": "Corrupt header"}),
+        },
+    )
+    .unwrap();
+    let snap = state.snapshot().unwrap();
+    assert_eq!(snap.edit.references[0].status, "failed");
+    assert_eq!(snap.edit.references[0].error, "Corrupt header");
+    let err = start_edit_checked(&state, input.clone())
+        .unwrap_err()
+        .to_string();
+    assert_eq!(err, "Image 2 could not be read. Remove it first.");
+
+    // Probe success sets dimensions, preview, and ready status.
+    for path in &to_probe {
+        crate::worker::apply_job_envelope(
+            &state,
+            &crate::types::WorkerEnvelope {
+                message_type: "media_info".into(),
+                data: json!({
+                    "media_path": path,
+                    "media_kind": "image",
+                    "width": 1500,
+                    "height": 1000,
+                    "frame_count": 1,
+                    "fps": 0.0,
+                    "duration_seconds": 0.0,
+                    "jpeg_base64": "",
+                    "hdr_format": "",
+                    "audio_warning": "",
+                    "has_audio": false,
+                    "field_order": ""
+                }),
+            },
+        )
+        .unwrap();
+    }
+    let snap = state.snapshot().unwrap();
+    assert!(snap
+        .edit
+        .references
+        .iter()
+        .all(|r| r.status == "ready" && r.width == 1500));
+
+    // More than Qwen's 2 references is refused with the exact sentence.
+    input.reference_ids = ids.clone();
+    let err = start_edit_checked(&state, input.clone())
+        .unwrap_err()
+        .to_string();
+    assert_eq!(err, "This model takes 2 references. Remove one first.");
+    assert!(estimate_edit_checked(&state, &input).is_err());
+
+    // Mage-Flow takes no references.
+    let mage = crate::editing::catalog_in(&state.model_root())
+        .unwrap()
+        .into_iter()
+        .find(|m| m.family == "mage-flow-edit-turbo")
+        .unwrap();
+    let folder = state.paths.model_root.join(&mage.family);
+    fs::create_dir_all(&folder).unwrap();
+    for f in &mage.files {
+        fs::File::create(folder.join(&f.filename))
+            .unwrap()
+            .set_len(f.size_bytes)
+            .unwrap();
+    }
+    input.model_id = mage.model_id;
+    input.reference_ids = vec![ids[0].clone()];
+    let err = start_edit_checked(&state, input.clone())
+        .unwrap_err()
+        .to_string();
+    assert_eq!(err, "This model takes no references. Remove them first.");
+
+    // Missing reference file on disk produces the exact sentence with filename.
+    input.model_id = "qwen_edit_2511_q2_k".into();
+    input.reference_ids = vec![ids[0].clone(), ids[1].clone()];
+    fs::remove_file(&sky).unwrap();
+    let err = start_edit_checked(&state, input.clone())
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        err,
+        "Evening sky.jpg is no longer where it was. Remove it or add it again."
+    );
+
+    // Removing the missing reference allows start with remaining references in order, and
+    // queues reference_paths in order; estimate_edit counts reference count.
+    remove_edit_references_checked(&state, &[ids[0].clone()]).unwrap();
+    assert_eq!(state.snapshot().unwrap().edit.references.len(), 2);
+    input.reference_ids = vec![ids[2].clone(), ids[1].clone()];
+    start_edit_checked(&state, input.clone()).unwrap();
+    let job = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let wire: Value = serde_json::from_str(&job.request_json).unwrap();
+    let sent_refs = wire["data"]["reference_paths"].as_array().unwrap();
+    assert_eq!(sent_refs.len(), 2);
+    assert!(sent_refs[0].as_str().unwrap().ends_with("Lamp.jpg"));
+    assert!(sent_refs[1].as_str().unwrap().ends_with("Jacket.png"));
+}
+
+#[test]
+fn save_as_panel_starts_in_the_last_copy_folder_then_the_result_folder() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let output_dir = root.join("outputs");
+    let copy_dir = root.join("copies");
+    fs::create_dir_all(&output_dir).unwrap();
+    fs::create_dir_all(&copy_dir).unwrap();
+    let result = output_dir.join("Cliffs_upscaled_4x.png");
+
+    // No copy saved yet: the result's own folder, never the working folder (an AppImage's is read-only).
+    assert_eq!(
+        save_as_start_folder(None, &result),
+        Some(output_dir.clone())
+    );
+    // After a copy: the folder it went to.
+    let copy = copy_dir.join("Cliffs at dusk.png");
+    assert_eq!(
+        save_as_start_folder(Some(&copy), &result),
+        Some(copy_dir.clone())
+    );
+    // That folder is gone: back to the result's.
+    fs::remove_dir_all(&copy_dir).unwrap();
+    assert_eq!(save_as_start_folder(Some(&copy), &result), Some(output_dir));
 }

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, render } from '@testing-library/svelte';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import MaskPaint from './MaskPaint.svelte';
 import type { RepairStroke } from './lib/maskPaint';
 
@@ -180,5 +180,24 @@ describe('the found layer of MaskPaint', () => {
     const svg = document.querySelector('svg.mask-paint')!;
     expect(svg.classList.contains('hidden')).toBe(true);
     expect(svg.querySelector('.text-outlines .text-line-outline')).not.toBeNull();
+  });
+
+  it('readonly adds no strokes and renders no brush ring', () => {
+    const onStroke = vi.fn();
+    const { component } = render(
+      MaskPaint,
+      props({
+        readonly: true,
+        strokes: [paint([10, 10, 40, 40])],
+        ring: { x: 100, y: 100 },
+        onStroke,
+      }),
+    );
+    expect(document.querySelector('.brush-ring')).toBeNull();
+    const ev = { clientX: 20, clientY: 20, altKey: false } as PointerEvent;
+    component.begin(ev);
+    component.extend(ev);
+    component.end();
+    expect(onStroke).not.toHaveBeenCalled();
   });
 });

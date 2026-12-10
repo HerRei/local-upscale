@@ -50,6 +50,7 @@ class Field:
     min_items: int | None = None
     max_items: int | None = None
     item_spec: ObjectSpec | None = None
+    item_field: Field | None = None
     value_field: Field | None = None
 
 
@@ -179,7 +180,18 @@ def _field_from_schema(
         )
     if json_type == "array":
         items = prop.get("items")
-        item_spec = _compile_object_spec(schema, items) if isinstance(items, dict) else None
+        is_object_item = isinstance(items, dict) and (
+            items.get("type") == "object"
+            or "properties" in items
+            or "$ref" in items
+            or "allOf" in items
+        )
+        item_spec = _compile_object_spec(schema, items) if is_object_item else None
+        item_field = (
+            _field_from_schema(schema, f"{name} entry", items, required=True)
+            if isinstance(items, dict) and not is_object_item
+            else None
+        )
         return Field(
             name,
             "array",
@@ -188,6 +200,7 @@ def _field_from_schema(
             min_items=prop.get("minItems"),
             max_items=prop.get("maxItems"),
             item_spec=item_spec,
+            item_field=item_field,
         )
     if json_type == "object":
         extra = prop.get("additionalProperties")
@@ -314,7 +327,11 @@ def _acceptable(field: Field, value: Any) -> bool:
             return False
         if field.min_items is not None and len(value) < field.min_items:
             return False
-        return field.max_items is None or len(value) <= field.max_items
+        if field.max_items is not None and len(value) > field.max_items:
+            return False
+        if field.item_field is not None:
+            return all(_acceptable(field.item_field, item) for item in value)
+        return True
     if field.kind == "object":
         if not isinstance(value, dict):
             return False
@@ -391,6 +408,17 @@ def _check_paths(source: str, output: str) -> None:
         raise InvalidRequest(str(error)) from None
 
 
+def _check_mask_path(mask_path: Any, label: str) -> None:
+    if mask_path is None:
+        return
+    if not isinstance(mask_path, str) or not mask_path.strip() or "\0" in mask_path:
+        raise InvalidRequest(f'The request has an invalid {label} "mask_path".')
+    try:
+        require_ordinary_source(mask_path)
+    except ValueError as error:
+        raise InvalidRequest(str(error)) from None
+
+
 def _check_stage_masks(data: dict[str, Any]) -> None:
     stages = data.get("stages")
     if not isinstance(stages, list):
@@ -398,15 +426,7 @@ def _check_stage_masks(data: dict[str, Any]) -> None:
     for item in stages:
         if not isinstance(item, dict):
             continue
-        mask_path = item.get("mask_path")
-        if mask_path is None:
-            continue
-        if not isinstance(mask_path, str) or not mask_path.strip() or "\0" in mask_path:
-            raise InvalidRequest('The request has an invalid stage "mask_path".')
-        try:
-            require_ordinary_source(mask_path)
-        except ValueError as error:
-            raise InvalidRequest(str(error)) from None
+        _check_mask_path(item.get("mask_path"), "stage")
 
 
 def _check_output_bit_depth(data: dict[str, Any]) -> None:
@@ -435,9 +455,25 @@ def validate_video_job(data: Any) -> None:
     _check_stage_masks(data)
 
 
+def _check_reference_paths(reference_paths: Any) -> None:
+    if reference_paths is None:
+        return
+    if not isinstance(reference_paths, list):
+        raise InvalidRequest('The edit job request has an invalid "reference_paths".')
+    for path in reference_paths:
+        if not isinstance(path, str) or not path.strip() or "\0" in path:
+            raise InvalidRequest('The edit job request has an invalid "reference_paths" entry.')
+        try:
+            require_ordinary_source(path)
+        except ValueError as error:
+            raise InvalidRequest(str(error)) from None
+
+
 def validate_edit_job(data: Any) -> None:
     _validate_object(data, _EDIT_JOB_SPEC, "edit job request")
     _check_paths(data["image_path"], data["output_path"])
+    _check_mask_path(data.get("mask_path"), "edit job request")
+    _check_reference_paths(data.get("reference_paths"))
     if data.get("speed", "full") == "lightning" and "lightning_lora_path" not in data:
         raise InvalidRequest(
             'The edit job request has "speed" lightning but no "lightning_lora_path".'

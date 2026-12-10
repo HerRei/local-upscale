@@ -24,7 +24,11 @@ them, except:
 - third-party code and data that carry their own licence, as listed in
   THIRD_PARTY_NOTICES.md and in the LICENSE and NOTICE files beside that code;
 - models, which are not part of LocalSR and keep their authors' licences
-  (docs/model-licenses.md).
+  (docs/model-licenses.md);
+- the photos by Hermes Reisner in docs/assets/ and docs/design/, and the
+  screenshots and mockups there that show them, which are not under any
+  licence: copyright Hermes Reisner, all rights reserved
+  (docs/assets/README.md lists them).
 
 
 Earlier versions

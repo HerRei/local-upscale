@@ -179,6 +179,8 @@ pub struct EditModel {
     #[serde(default = "default_cfg_scale")]
     pub cfg_scale: f64,
     #[serde(default)]
+    pub max_references: u32,
+    #[serde(default)]
     pub author: String,
     #[serde(default)]
     pub license_name: String,
@@ -208,6 +210,43 @@ fn default_cfg_scale() -> f64 {
     2.5
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct EditReference {
+    pub id: String,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub preview_data_url: String,
+    pub status: String,
+    pub error: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct StoredEditReference {
+    pub id: String,
+    pub path: String,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub preview_data_url: String,
+    pub status: String,
+    pub error: String,
+}
+
+impl StoredEditReference {
+    pub fn to_public(&self) -> EditReference {
+        EditReference {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            width: self.width,
+            height: self.height,
+            preview_data_url: self.preview_data_url.clone(),
+            status: self.status.clone(),
+            error: self.error.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct EditSetup {
     /// The editing bundles a user can choose.
@@ -222,6 +261,8 @@ pub struct EditSetup {
     pub runtime_path: String,
     #[serde(default)]
     pub custom_model: Option<EditModel>,
+    #[serde(default)]
+    pub references: Vec<EditReference>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -256,6 +297,9 @@ pub struct StartEditInput {
     /// `full` (the default) or `lightning`.
     #[serde(default = "default_edit_speed")]
     pub speed: String,
+    /// Reference image ids for this edit, in order (`image 2`, `image 3`, ...).
+    #[serde(default)]
+    pub reference_ids: Vec<String>,
 }
 
 impl StartEditInput {
@@ -613,6 +657,7 @@ pub fn custom_edit_model(custom: &CustomEditModel) -> Option<EditModel> {
         peak_unified_quick_bytes: None,
         default_steps: spec.default_steps,
         cfg_scale: spec.cfg_scale,
+        max_references: 0,
         author: String::new(),
         license_name: "Your own file".into(),
         license_url: String::new(),
@@ -1094,6 +1139,27 @@ pub fn runtime_path(paths: &AppPaths, engine_root: Option<&Path>) -> String {
     .unwrap_or_default()
 }
 
+pub fn max_catalog_references() -> usize {
+    bundled_entries()
+        .map(|entries| {
+            entries
+                .iter()
+                .filter(|model| model.kind.is_none())
+                .map(|model| model.max_references as usize)
+                .max()
+                .unwrap_or(0)
+        })
+        .unwrap_or(0)
+}
+
+pub fn model_reference_limit(model: &EditModel) -> usize {
+    if model.model_id == CUSTOM_EDIT_MODEL_ID {
+        0
+    } else {
+        model.max_references as usize
+    }
+}
+
 pub fn validate(input: &StartEditInput, model: &EditModel) -> Result<(), String> {
     if input.prompt.trim().is_empty()
         || input.prompt.chars().count() > 4000
@@ -1143,6 +1209,18 @@ pub fn validate(input: &StartEditInput, model: &EditModel) -> Result<(), String>
         if limit_mb != 0 && limit_mb < 1024 {
             return Err("Edit VRAM limit must be 0 (automatic) or at least 1024 MiB.".into());
         }
+    }
+    let max_refs = model_reference_limit(model);
+    if input.reference_ids.len() > max_refs {
+        if max_refs == 0 {
+            return Err("This model takes no references. Remove them first.".into());
+        }
+        let phrase = if max_refs == 1 {
+            "1 reference".to_string()
+        } else {
+            format!("{max_refs} references")
+        };
+        return Err(format!("This model takes {phrase}. Remove one first."));
     }
     Ok(())
 }
@@ -1587,6 +1665,7 @@ mod tests {
             edit_allow_any_size: None,
             edit_allow_over_minimum: None,
             speed: "full".into(),
+            reference_ids: Vec::new(),
         };
         assert!(validate(&input, model).unwrap_err().contains("license"));
         input.accepted_terms = true;
@@ -2020,6 +2099,7 @@ mod tests {
                 step_models: step_models_in(root).unwrap(),
                 runtime_path: String::new(),
                 custom_model: None,
+                references: Vec::new(),
             })
             .unwrap()
         };
@@ -2064,5 +2144,27 @@ mod tests {
             .models
             .iter()
             .any(|m| m.model_id == bundle.model_id && m.installed));
+    }
+
+    #[test]
+    fn catalog_sets_max_references_per_family_and_custom_is_zero() {
+        let entries = bundled_entries().unwrap();
+        for entry in entries {
+            match entry.family.as_str() {
+                "qwen-image-edit-2511" => assert_eq!(entry.max_references, 2, "{}", entry.model_id),
+                "flux2-klein-4b" => assert_eq!(entry.max_references, 3, "{}", entry.model_id),
+                _ => assert_eq!(entry.max_references, 0, "{}", entry.model_id),
+            }
+        }
+        assert_eq!(max_catalog_references(), 3);
+        let custom = custom_edit_model(&CustomEditModel {
+            family: "qwen-image-edit-2511".into(),
+            diffusion_path: String::new(),
+            text_encoder_path: String::new(),
+            vision_path: String::new(),
+            vae_path: String::new(),
+        })
+        .unwrap();
+        assert_eq!(model_reference_limit(&custom), 0);
     }
 }

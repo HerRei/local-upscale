@@ -1,7 +1,7 @@
 import type { DownloadFailure } from './downloadProgress';
 import type { MediaFacts } from './fixRows';
 import { formatDuration } from './format';
-import type { AreaFacts } from './maskPaint';
+import type { AreaFacts, PaintBounds } from './maskPaint';
 import type { PlanState } from './jobPlanClient';
 import { containerLabel, imageQualityName, isRawName } from './outputFormats';
 import type { ChangedPick } from './picks';
@@ -23,6 +23,7 @@ import type {
   CatalogVideoModel,
   DeviceInfo,
   EditModel,
+  EditReference,
   EditSpeed,
   FixKind,
   FixStageSelection,
@@ -292,6 +293,14 @@ export interface EnhancePanelView {
   textFacts: MediaFacts;
   /** The area line of the rows' popovers: offered by the host, a photo open, its painted areas. */
   areaFacts: AreaFacts;
+  /** Edit composer mask and reference state. */
+  editMasked?: boolean;
+  editMaskPainting?: boolean;
+  editMaskBounds?: PaintBounds | null;
+  editSeveral?: boolean;
+  editReferences?: readonly EditReference[];
+  editDropCount?: number;
+  editDropping?: boolean;
   /** One-square preview button next to Upscale (works for photos and frame-by-frame videos). */
   patchOffered?: boolean;
   patchShown?: boolean;
@@ -352,6 +361,11 @@ export interface EnhancePanelActions {
   paintArea: (step: string, label: string) => void;
   /** Takes the open photo's area of a step off: the step works on the whole photo again. */
   clearArea: (step: string) => void;
+  paintEditMask?: () => void;
+  clearEditMask?: () => void;
+  showEditMask?: (on: boolean) => void;
+  addEditReferences?: () => void;
+  removeEditReferences?: (ids: string[]) => void;
   setSize: (scale: 1 | 2 | 3 | 4) => void;
   openLibrary: (
     slot: 'primary' | 'fix' | 'face' | 'browse' | 'edit' | 'try',

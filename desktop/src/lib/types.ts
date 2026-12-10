@@ -124,6 +124,8 @@ export interface EditModel {
   peak_unified_quick_bytes?: number;
   default_steps: number;
   cfg_scale: number;
+  /** How many reference images this model accepts (absent or 0 means none). */
+  max_references?: number;
   author?: string;
   license_name: string;
   license_url: string;
@@ -144,6 +146,16 @@ export interface CustomEditModel {
   vae_path: string;
 }
 
+export interface EditReference {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  preview_data_url: string;
+  status: 'pending' | 'ready' | 'failed';
+  error: string;
+}
+
 export interface EditSetup {
   models: EditModel[];
   /** Speed add-ons (the Lightning LoRA) with their install state; absent from older hosts. */
@@ -152,6 +164,7 @@ export interface EditSetup {
   step_models?: EditModel[];
   runtime_path: string;
   custom_model?: EditModel | null;
+  references?: EditReference[];
 }
 
 export type EditPlacement = 'auto' | 'gpu' | 'cpu';
@@ -178,6 +191,8 @@ export interface StartEditInput {
   edit_allow_over_minimum?: boolean;
   /** `full` when absent. */
   speed?: EditSpeed;
+  /** Reference image ids for this edit, in order. */
+  reference_ids?: string[];
 }
 
 export interface CatalogVideoModel {
@@ -514,6 +529,7 @@ export interface UiSettings {
   festive_snow?: boolean;
   accent?: 'system' | 'localsr';
   interface_scale: 100 | 110 | 125;
+  output_name_pattern?: string;
   batch_mode: boolean;
   task: TaskKind | '';
   video_task?: 'upscale' | 'denoise';
@@ -1231,6 +1247,10 @@ export interface ResultSummary {
   prompt: string;
   /** The longest output edge an Edit was asked for; 0 for other kinds. */
   max_dimension: number;
+  /** Whether an Edit ran on a painted mask. */
+  masked?: boolean;
+  /** How many reference images an Edit used; 0 or absent for edits without references. */
+  references?: number;
   stages: ResultStage[];
   notes: string;
   /** Run time including loading and saving; 0 when unknown. */

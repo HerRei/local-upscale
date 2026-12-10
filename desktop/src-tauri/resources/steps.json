@@ -492,7 +492,7 @@
       "short_name": "",
       "stage_kind": "edit",
       "stage_label": "Preparing edit",
-      "supports_mask": false
+      "supports_mask": true
     },
     {
       "dev_only": false,

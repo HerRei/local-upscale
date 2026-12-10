@@ -271,6 +271,10 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         "edit_expert",
         # `speed` and `lightning_lora_path` on an edit_job_request.
         "edit_lightning",
+        # `mask_path` on an edit_job_request: edit a window around the mask and keep the rest as is.
+        "edit_mask",
+        # `reference_paths` on an edit_job_request: extra reference images passed as -r after the photo.
+        "edit_references",
         "precision_auto",
         # stage_picture_max_dimension on a photo job and the stage_result message.
         "stage_results",

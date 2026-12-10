@@ -1,6 +1,6 @@
 <script lang="ts">
   import HelpTip from './HelpTip.svelte';
-  import SaveToField from './SaveToField.svelte';
+  import SaveDestination from './SaveDestination.svelte';
   import { savedPhotoFormat, setsAlpha } from './lib/enhancePanel';
   import { detectedFfmpeg, systemCodecs } from './lib/ffmpeg';
   import { formatOptionLimit, resultEdge } from './lib/targetSize';
@@ -426,5 +426,12 @@
       {/if}
     {/if}
   {/if}
-  <SaveToField outputDirectory={settings.output_directory} {chooseOutput} {disabled} />
+  <SaveDestination
+    outputDirectory={settings.output_directory}
+    {chooseOutput}
+    {disabled}
+    {settings}
+    {updateSettings}
+    mediaId={selectedMedia?.id ?? null}
+  />
 </div>

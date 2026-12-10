@@ -13,6 +13,7 @@
 
   const FIT_TEXT: Record<string, string> = {
     heavy: 'Heavy here',
+    over_gpu: 'Larger than this GPU',
     too_heavy: 'Too heavy',
     unavailable: 'Unavailable',
   };

@@ -90,8 +90,10 @@
   import { estimateModelTrials, openCustomModelTutorial } from './lib/api';
   import {
     EDIT_FAMILIES,
+    EDIT_GIB,
     EDIT_LIGHTNING_FEATURE,
     EDIT_FIT_LABELS,
+    editCapacity,
     editDevice,
     editExpert,
     editFamilyLabel,
@@ -106,6 +108,7 @@
     editSpeed,
     editRunsQuick,
     editSpeedAddon,
+    editSystemMemoryState,
     editVariantName,
   } from './lib/editing';
   import {
@@ -344,6 +347,8 @@
   $: runningDownloadCount = downloads.filter((item) => item.status === 'downloading').length;
   $: queuedDownloadCount = downloads.filter((item) => item.status === 'queued').length;
   $: editGpu = editDevice(snapshot.capabilities, settings);
+  $: editExpertFor = (model: EditModel) =>
+    editExpert(settings, model, editGpu, snapshot.engine?.features ?? []);
   $: editLimit = editRecommendedSize(
     selectedEdit,
     snapshot.capabilities,
@@ -351,31 +356,45 @@
     editExpert(settings, selectedEdit, editGpu, snapshot.engine?.features ?? []),
     quickApplies && chosenEdit?.family === selectedEdit?.family ? chosenAddon : undefined,
   );
+  $: editSysStateFor = (model: EditModel) =>
+    editSystemMemoryState(
+      model,
+      snapshot.capabilities,
+      editGpu,
+      512,
+      editExpertFor(model),
+      editRunsQuick(settings, model, editAddons, snapshot.engine?.features ?? [])
+        ? editAddons.find((addon) => addon.family === model.family)
+        : undefined,
+      snapshot.runtime.live_system_ram_available,
+    );
   // A model's fit counts the speed add-on's memory when its edits run Quick.
-  $: editFit = (model: EditModel) =>
-    editFitFor(
+  $: editFit = (model: EditModel) => {
+    const quick = editRunsQuick(settings, model, editAddons, snapshot.engine?.features ?? []);
+    return editFitFor(
       model,
       snapshot.capabilities,
       editGpu,
-      editRunsQuick(settings, model, editAddons, snapshot.engine?.features ?? []),
+      quick,
+      editExpertFor(model),
+      quick ? editAddons.find((addon) => addon.family === model.family) : undefined,
     );
+  };
   $: editOverMinimum = (model: EditModel) =>
-    editModelOverMinimum(
-      model,
-      snapshot.capabilities,
-      editGpu,
-      editExpert(settings, model, editGpu, snapshot.engine?.features ?? []),
-    );
-  // What a bundle needs here: a Mac's memory, system memory for a CPU-only bundle, or a card's.
+    editModelOverMinimum(model, snapshot.capabilities, editGpu, editExpertFor(model));
+  $: editBlockedBySystem = (model: EditModel) => editSysStateFor(model).minimumExceedsTotal;
+  $: editCannotUse = (model: EditModel) =>
+    editFit(model) === 'too_heavy' && (!editOverMinimum(model) || editBlockedBySystem(model));
+  // What a bundle needs here: a Mac's memory, system memory for a CPU-only bundle or CPU offload, or a card's.
   $: editNeedsLine = (model: EditModel, tooHeavy: boolean): string => {
-    const need = editNeededMemory(model, editGpu);
+    const need = editNeededMemory(model, editGpu, snapshot.capabilities, editExpertFor(model));
     if (need.where === 'gpu') return `Needs ${need.gb} GB of GPU memory`;
     return tooHeavy && need.where === 'unified'
       ? `Needs a Mac with ${need.gb} GB`
       : `Needs ${need.gb} GB of memory`;
   };
   $: editNeedsFact = (model: EditModel): string => {
-    const need = editNeededMemory(model, editGpu);
+    const need = editNeededMemory(model, editGpu, snapshot.capabilities, editExpertFor(model));
     if (need.where === 'gpu') return `${need.gb} GB GPU memory`;
     return need.gb ? `${need.gb} GB memory` : 'Not on a Mac';
   };
@@ -393,12 +412,8 @@
   $: onMac = editGpu?.id === 'mps';
   $: editFamilies = EDIT_FAMILIES.map((family) => {
     const members = editModels.filter((model) => model.family === family.id);
-    const fitting = members.filter(
-      (model) => editFit(model) !== 'too_heavy' || editOverMinimum(model),
-    );
-    const heavy = members.filter(
-      (model) => editFit(model) === 'too_heavy' && !editOverMinimum(model),
-    );
+    const fitting = members.filter((model) => !editCannotUse(model));
+    const heavy = members.filter((model) => editCannotUse(model));
     const addons = editAddons.filter((addon) => addon.family === family.id);
     return {
       ...family,
@@ -987,7 +1002,10 @@
   $: familyContext = {
     onMac,
     imageFit: fitOf,
-    editFit,
+    editFit: (model: EditModel) => {
+      const fit = editFit(model);
+      return fit === 'too_heavy' && !editCannotUse(model) ? 'over_gpu' : fit;
+    },
     reflectionFit: (model: EditModel) => dereflectSizeFit(model, snapshot.capabilities, editGpu),
     reflections: reflectionSizes,
     videoUnavailable,
@@ -1024,7 +1042,9 @@
 
   async function selectSize(modelId: string): Promise<void> {
     const line = sizeLines.find((entry) => entry.model_id === modelId);
-    if (line?.kind === 'edit' && line.fit === 'too_heavy') showHeavyEdit = true;
+    if (line?.kind === 'edit' && (line.fit === 'too_heavy' || line.fit === 'over_gpu')) {
+      showHeavyEdit = true;
+    }
     selectRow({ model_id: modelId });
     await tick();
     listEl?.querySelector('.row.selected')?.scrollIntoView?.({ block: 'nearest' });
@@ -1826,8 +1846,7 @@
                   {#if family.members.length > 1}
                     <div class="quant-strip" aria-hidden="true">
                       {#each sortedMembers as member (member.model_id)}
-                        {@const heavyMember =
-                          editFit(member) === 'too_heavy' && !editOverMinimum(member)}
+                        {@const heavyMember = editCannotUse(member)}
                         <!-- svelte-ignore a11y_click_events_have_key_events -->
                         <!-- svelte-ignore a11y_no_static_element_interactions -->
                         <span
@@ -2793,14 +2812,44 @@
           </dl>
           {#if fit !== 'unknown' && !isAddon}
             {@const overMinimum = !isReflection && editOverMinimum(selectedEdit)}
+            {@const sysState = !isReflection ? editSysStateFor(selectedEdit) : undefined}
+            {@const systemTooHeavy = Boolean(sysState?.minimumExceedsTotal)}
+            {@const need = editNeededMemory(
+              selectedEdit,
+              editGpu,
+              snapshot.capabilities,
+              editExpertFor(selectedEdit),
+            )}
+            {@const cardGb = Math.round(
+              editCapacity(snapshot.capabilities, editGpu, selectedEdit) / EDIT_GIB,
+            )}
+            {@const needWhere = systemTooHeavy ? 'system' : need.where}
             <div class="fit">
-              <i class:warn={fit !== 'runs'}></i>{overMinimum
-                ? 'May not fit your GPU'
-                : EDIT_FIT_LABELS[fit]} · {editHardwareLabel(
-                snapshot.capabilities,
-                editGpu,
-                selectedEdit,
-              )}
+              <i
+                class:warn={fit !== 'runs' || Boolean(sysState?.exceedsAvailable) || systemTooHeavy}
+              ></i>{#if systemTooHeavy}
+                Too heavy for this computer · {editHardwareLabel(
+                  snapshot.capabilities,
+                  editGpu,
+                  selectedEdit,
+                  'system',
+                )} (needs about {sysState?.neededGb} GB of system memory)
+              {:else if overMinimum && sysState?.exceedsAvailable}
+                Larger than this GPU · about {sysState.availableGbText} GB of system memory free right
+                now
+              {:else if overMinimum}
+                Larger than this GPU · needs {need.gb} GB, the card has {cardGb} GB
+              {:else if (fit === 'runs' || fit === 'heavy') && sysState?.exceedsAvailable}
+                {EDIT_FIT_LABELS[fit]} · needs about {sysState.neededGb} GB of system memory, about {sysState.availableGbText}
+                GB free right now
+              {:else}
+                {EDIT_FIT_LABELS[fit]} · {editHardwareLabel(
+                  snapshot.capabilities,
+                  editGpu,
+                  selectedEdit,
+                  needWhere,
+                )}
+              {/if}
             </div>
           {/if}
           {#if timed && editEst}
@@ -2955,9 +3004,7 @@
                   <button
                     class="button primary"
                     type="button"
-                    disabled={busy ||
-                      !selectedEdit.installed ||
-                      (fit === 'too_heavy' && !editOverMinimum(selectedEdit))}
+                    disabled={busy || !selectedEdit.installed || editCannotUse(selectedEdit)}
                     on:click={() => useEditModel(selectedEdit)}>Use for this job</button
                   >
                 {/if}
@@ -2996,7 +3043,7 @@
                   <button
                     class="button"
                     type="button"
-                    disabled={busy || (fit === 'too_heavy' && !editOverMinimum(selectedEdit))}
+                    disabled={busy || editCannotUse(selectedEdit)}
                     on:click={() => useEditModel(selectedEdit)}>Use for this job</button
                   >
                 {/if}

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { createRawSnippet } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import RunSettings from './RunSettings.svelte';
@@ -255,4 +256,38 @@ describe('help tips in RunSettings', () => {
       }
     },
   );
+});
+
+describe('slot before the memory line', () => {
+  it('draws slot content before .hardware-card and draws nothing without it', () => {
+    const { container, unmount } = render(RunSettings, {
+      settings: { ...demoSnapshot().settings, task: 'edit' },
+      selectedModel: undefined,
+      capabilities: base,
+      usingTemporalVideo: false,
+      updateSettings: vi.fn(),
+      refreshCapabilities: async () => true,
+    });
+    const memory = container.querySelector('.hardware-card')!;
+    const prev = memory.previousElementSibling!;
+    expect(prev.classList.contains('check-line')).toBe(true);
+    unmount();
+
+    const child = createRawSnippet(() => ({
+      render: () => '<div data-testid="expert-slot">Slot content</div>',
+    }));
+    const withSlot = render(RunSettings, {
+      settings: { ...demoSnapshot().settings, task: 'edit' },
+      selectedModel: undefined,
+      capabilities: base,
+      usingTemporalVideo: false,
+      updateSettings: vi.fn(),
+      refreshCapabilities: async () => true,
+      children: child,
+      $$slots: { default: true },
+    } as Record<string, unknown>);
+    const slot = withSlot.getByTestId('expert-slot');
+    const card = withSlot.container.querySelector('.hardware-card')!;
+    expect(slot.nextElementSibling).toBe(card);
+  });
 });

@@ -76,6 +76,11 @@ Real-ESRGAN, SwinIR, NAFNet, SCUNet, FBCNN and DDColor, and each model shows its
 size, licence and source before you download it. The
 [model guide](docs/models/README.md) describes them.
 
+<!-- release-candidate -->
+v0.7.2-beta is in preparation; the downloads below are still v0.7.1-beta.
+[Draft release notes](docs/releases/v0.7.2-beta.md).
+<!-- /release-candidate -->
+
 ## Download
 
 The [download page](https://localsr.com/download/) and

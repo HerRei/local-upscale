@@ -32,7 +32,7 @@ const editStepModels = editEntries.filter((model) => model.kind === 'step_model'
 
 export function demoSnapshot(): AppSnapshot {
   return {
-    app_version: '0.7.1-beta',
+    app_version: '0.7.2-beta',
     protocol_version: 1,
     catalog,
     media: [],
@@ -167,6 +167,7 @@ export function demoSnapshot(): AppSnapshot {
       step_models: structuredClone(editStepModels),
       runtime_path: '',
       custom_model: null,
+      references: [],
     },
     default_model_directory: '~/Library/Application Support/LocalSR/models',
     model_directory_missing: false,

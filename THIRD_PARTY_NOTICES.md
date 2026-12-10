@@ -74,10 +74,19 @@ notice, not a replacement for their license texts.
   WebM additional IP rights grant) and Opus (BSD-3-Clause with its royalty-free patent licenses).
   The exact source archives, configure line, patches (none) and rebuild/relinking instructions
   are published with every download as corresponding source.
-- **OpenCV runtime** — OpenCV is Apache-2.0 and is used only by the optional CPU face detector and
-  SeedVR2's drawing helpers. It is built from the pinned opencv-python-headless source by
-  `scripts/build_macos_face_runtime.py` with FFmpeg, GStreamer, camera and window-system backends
-  disabled, so it contains no video codecs. Windows packages never include OpenCV's FFmpeg plugin.
+- **OpenCV runtime** — OpenCV 4.10.0 (`opencv-python-headless` 4.10.0.84) is Apache-2.0 and is
+  used for CPU face detection, SeedVR2's drawing helpers, image filtering/resampling, optical flow
+  and stabilisation, Telea inpainting (`photo`), and 16-bit PNG I/O (`imgcodecs`). It is built from
+  the pinned `opencv-python-headless` source archive by `scripts/build_macos_face_runtime.py` with
+  FFmpeg, GStreamer, camera and window-system backends disabled, and with every image codec except
+  PNG (JPEG, TIFF, WebP, OpenJPEG, JasPer, OpenEXR, AVIF, HDR, Sun raster, PxM, PFM, GDAL, GDCM)
+  disabled, so it contains no video codecs. Its PNG support statically bundles OpenCV's third-party
+  **libpng** (`1.6.43`, PNG Reference Library License version 2) and **zlib** (`1.3.1`, zlib
+  License), alongside its bundled protobuf (BSD-3-Clause), flatbuffers (Apache-2.0) and ittnotify.
+  Their upstream license texts ship in `cv2/LICENSE-3RD-PARTY.txt` (and
+  `opencv_python_headless-*.dist-info/licenses/LICENSE-3RD-PARTY.txt`), and their source lives inside
+  the pinned OpenCV source archive in the corresponding-source bundle (`opencv/`). Windows packages
+  never include OpenCV's FFmpeg plugin.
 - **Linux AppImage media playback** — WebKitGTK plays media through GStreamer. Only the plugins
   listed in `scripts/build_tauri_preview.py` (`LINUX_GSTREAMER_PLUGIN_ALLOWLIST`) are distributed;
   the GStreamer libav, x264, openh264 and AAC plugins and their host FFmpeg libraries are removed.

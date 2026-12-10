@@ -215,7 +215,7 @@ describe('visible compare regions', () => {
   });
 });
 
-import { pickKindBlock } from './compareOutputs';
+import { boxColumns, pickKindBlock } from './compareOutputs';
 it('keeps video and image slots homogeneous, resets after clearing and names video slider restrictions', () => {
   const media = [
     { id: 'v', kind: 'video' },
@@ -228,4 +228,23 @@ it('keeps video and image slots homogeneous, resets after clearing and names vid
   expect(toggleSlot([v], a, media)).toEqual([v]);
   expect(toggleSlot([], a, media)).toEqual([a]);
   expect(sliderBlock([v, a], 'video')).toContain('same video');
+});
+
+describe('boxColumns', () => {
+  it('stacks two landscape pictures only when stacking makes them at least 15 % larger', () => {
+    // Two 3:2 pictures in the measured window canvases at 1280, 1024, and 880 px.
+    expect(boxColumns(2, 664, 579, 1.5)).toBe(1);
+    expect(boxColumns(2, 748, 427, 1.5)).toBe(2);
+    expect(boxColumns(2, 880, 367, 1.5)).toBe(2);
+    // Square pictures in 664 x 579 stay side by side.
+    expect(boxColumns(2, 664, 579, 1)).toBe(2);
+    expect(boxColumns(1, 664, 579, 1.5)).toBe(1);
+  });
+
+  it('keeps three and four slots unchanged', () => {
+    expect(boxColumns(3, 664, 579, 1.5)).toBe(2);
+    expect(boxColumns(4, 664, 579, 1.5)).toBe(2);
+    expect(boxColumns(3, 1200, 400, 1.5)).toBe(3);
+    expect(boxColumns(4, 1200, 400, 1.5)).toBe(4);
+  });
 });

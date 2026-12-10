@@ -139,6 +139,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           python packaging/ffmpeg/install_media_runtime.py --work-dir C:\lm --source-cache C:\lm\sources --jobs 4
+          python scripts/verify_opencv_api.py --python-env "$env:LSR\venv\Scripts\python.exe" --output "$env:LSR\out\opencv-api.json"
 
       - name: Build, verify and smoke-test the installer
         run: |
@@ -258,8 +259,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if ("${{ matrix.backend }}" -eq "CUDA") {
+            # On D:, the runner's larger drive: C: (82 GB free) filled up in 0.7.1 once the
+            # chunked update from 0.7.0 joined the plain updates; the re-check on D: used ~32 GB.
             python scripts/upgrade_check.py --target "${{ matrix.id }}" --payload "$env:LSR\out" `
-              --work "$env:LSR\upgrade-check" --cargo-target "$env:LSR\cargo-old" `
+              --work "D:\lsr-upgrade\upgrade-check" --cargo-target "D:\lsr-upgrade\cargo-old" `
               --fetch-delta-seed
             if ($LASTEXITCODE -ne 0) { throw "An older release cannot update to this one" }
           } else {
@@ -268,7 +271,7 @@ jobs:
             $older = "$env:LSR\older-installers"
             New-Item -ItemType Directory -Force -Path $older | Out-Null
             $installers = @{}
-            foreach ($tag in @("v0.6.4-beta", "v0.7.0-beta")) {
+            foreach ($tag in @("v0.6.4-beta", "v0.7.0-beta", "v0.7.1-beta")) {
               $name = "LocalSR-$tag-${{ matrix.suffix }}"
               gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern $name --dir $older --clobber
               if ($LASTEXITCODE -ne 0) { throw "Could not download $name" }
@@ -281,6 +284,9 @@ jobs:
             python scripts/smoke_tauri_installer.py --artifact-glob $artifact --timeout 1800 `
               --update-from $installers["v0.6.4-beta"] --update-from $installers["v0.7.0-beta"]
             if ($LASTEXITCODE -ne 0) { throw "A copy updated from 0.6.4 through 0.7.0 does not uninstall cleanly" }
+            python scripts/smoke_tauri_installer.py --artifact-glob $artifact --timeout 1800 `
+              --update-from $installers["v0.7.1-beta"]
+            if ($LASTEXITCODE -ne 0) { throw "A copy updated from 0.7.1 does not uninstall cleanly" }
           }
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

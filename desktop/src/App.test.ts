@@ -113,6 +113,7 @@ const api = vi.hoisted(() => ({
     async (): Promise<{ paths: string[]; outputDirectory: string } | null> => null,
   ),
   chooseOutputDirectory: vi.fn(async () => null),
+  previewOutputName: vi.fn(async () => ({ name: 'Photo_upscaled_4x.png' })),
   chooseModelDirectory: vi.fn(async (): Promise<string | null> => null),
   setModelDirectory: vi.fn(async (_path: string): Promise<void> => undefined),
   resetModelDirectory: vi.fn(async (): Promise<void> => undefined),
@@ -258,6 +259,9 @@ const api = vi.hoisted(() => ({
   removeModel: vi.fn(async () => undefined),
   importCatalogModel: vi.fn(async () => undefined),
   startEdit: vi.fn(async () => undefined),
+  chooseEditReferences: vi.fn(async () => undefined),
+  addEditReferences: vi.fn(async () => ({ added: 0, skipped: 0 })),
+  removeEditReferences: vi.fn(async () => undefined),
   openEditLink: vi.fn(async () => undefined),
   chooseEditRuntime: vi.fn(async (): Promise<string | null> => null),
   chooseEditModelFile: vi.fn(
@@ -330,6 +334,10 @@ const api = vi.hoisted(() => ({
   openUserGuide: vi.fn(async () => undefined),
   useResultAsInput: vi.fn(async (): Promise<string> => 'new-input'),
   revealResult: vi.fn(async () => undefined),
+  saveResultAs: vi.fn(async (_path: string): Promise<{ name: string } | null> => ({
+    name: 'Cliffs at dusk.png',
+  })),
+  revealSavedCopy: vi.fn(async () => undefined),
   diagnosticSummary: vi.fn(async () => 'LocalSR diagnostics'),
   openBugReport: vi.fn(async (_url: string) => undefined),
   openOutputDirectory: vi.fn(async () => undefined),
@@ -357,7 +365,10 @@ const api = vi.hoisted(() => ({
   ),
   revealDataFolder: vi.fn(async () => undefined),
   listenForFileDrops: vi.fn(
-    async (_handlers: { hover: (active: boolean) => void; drop: (paths: string[]) => void }) =>
+    async (_handlers: {
+      hover: (active: boolean, position?: { x: number; y: number }, paths?: string[]) => void;
+      drop: (paths: string[], position?: { x: number; y: number }) => void;
+    }) =>
       () =>
         undefined,
   ),
@@ -947,8 +958,11 @@ describe('Edit task', () => {
     cleanup();
     const userAllowed = await mountWith(fourGbCard('qwen_edit_2511_q2_k', true));
     const stages = screen.getByRole('list', { name: 'Stages' });
-    await waitFor(() => expect(stages.textContent).toContain('May not fit your GPU'));
-    expect(screen.getByRole('status').textContent).toContain('May not fit your GPU.');
+    await waitFor(() => expect(stages.textContent).toContain('Larger than this GPU'));
+    expect(stages.textContent).not.toContain('May not fit right now');
+    expect(screen.getByRole('status').textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Larger than this GPU: needs 8 GB, the card has 4 GB. The edit may be very slow or run out of memory.',
+    );
     await userAllowed.type(screen.getByLabelText('What to change'), 'Add snow');
     const start = screen.getByRole('button', { name: 'Edit selected' }) as HTMLButtonElement;
     expect(start.disabled).toBe(false);
@@ -963,18 +977,46 @@ describe('Edit task', () => {
     );
 
     await userAllowed.click(screen.getByRole('button', { name: /Advanced/ }));
-    await userAllowed.click(screen.getByRole('button', { name: /Expert/ }));
+    await userAllowed.click(screen.getByRole('button', { name: /^Expert/ }));
     await userAllowed.click(
-      screen.getByRole('checkbox', { name: "Let me try edit models above my GPU's size" }),
+      screen.getByRole('checkbox', { name: 'Allow models larger than the GPU' }),
     );
     const statuses = screen
       .getAllByRole('status')
       .map((node) => node.textContent?.replace(/\s+/g, ' ').trim())
       .join(' ');
     expect(statuses).toContain(
-      'Qwen Image Edit 2511 · Q2_K needs a GPU with 8 GB and NVIDIA GeForce RTX 3050 Laptop has 4 GB.',
+      'Qwen Image Edit 2511 · Q2_K needs a GPU with 8 GB and NVIDIA GeForce RTX 3050 Laptop has 4 GB. Choose a smaller model.',
     );
     expect(start.disabled).toBe(true);
+
+    // Free memory short on the 4 GB card keeps Larger than this GPU in the Model note and shows the free-memory note above Start.
+    cleanup();
+    const shortCard = fourGbCard('qwen_edit_2511_q2_k', true);
+    shortCard.capabilities.system_ram_total = 16 * 1024 ** 3;
+    shortCard.capabilities.system_ram_available = Math.round(5.9 * 1024 ** 3);
+    await mountWith(shortCard);
+    const shortStages = screen.getByRole('list', { name: 'Stages' });
+    await waitFor(() => expect(shortStages.textContent).toContain('Larger than this GPU'));
+    expect(shortStages.textContent).not.toContain('May not fit right now');
+    expect(screen.getByRole('status').textContent?.replace(/\s+/g, ' ').trim()).toMatch(
+      /^512 px needs about \d+ GB of system memory and about 5 GB is free right now\. Close other apps, or start anyway\.$/,
+    );
+
+    // Mage-Flow 1024 px on a 16 GB PC with Allow any edit size reports the system memory warning above Start only.
+    cleanup();
+    const magePc = fourGbCard('mage_flow_edit_turbo_q6_k', false);
+    magePc.capabilities.system_ram_total = 16 * 1024 ** 3;
+    magePc.capabilities.system_ram_available = 15 * 1024 ** 3;
+    magePc.settings.edit_allow_any_size = true;
+    magePc.settings.edit_max_dimension = 1024;
+    await mountWith(magePc);
+    const mageStages = screen.getByRole('list', { name: 'Stages' });
+    await waitFor(() => expect(mageStages.textContent).toContain('Expert settings'));
+    expect(mageStages.textContent).not.toContain('Needs more system memory');
+    expect(screen.getByRole('status').textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      '1024 px needs about 14 GB of system memory; this computer has 16 GB. The edit may be very slow or run out of memory.',
+    );
   });
 
   it('shows Expert settings on the Model line and surfaces the edit out-of-memory error', async () => {
@@ -1169,6 +1211,137 @@ describe('Edit task', () => {
     expect(within(stages).getByText('Qwen Image 2.1')).toBeTruthy();
     expect(within(stages).getByText('Custom')).toBeTruthy();
   });
+
+  it('flags custom edit model system memory limits before saving and before starting on a 4 GB / 16 GB laptop', async () => {
+    const GIB = 1024 ** 3;
+    const laptopSnapshot = (): AppSnapshot => {
+      const snapshot = readySnapshot([image('photo', true)]);
+      snapshot.capabilities.system_ram_total = 16 * GIB;
+      snapshot.capabilities.system_ram_available = Math.round(8.9 * GIB);
+      snapshot.capabilities.devices = [
+        {
+          id: 'cuda:0',
+          type: 'cuda',
+          name: 'NVIDIA GeForce RTX 3050 Laptop',
+          total_memory: 4 * GIB,
+          free_memory: Math.round(3.5 * GIB),
+          supports_fp16: true,
+          is_integrated: false,
+          recommended_tile_sizes: [256],
+        },
+        ...snapshot.capabilities.devices.filter((d) => d.id === 'cpu'),
+      ];
+      snapshot.engine!.features.push('image_edit', 'edit_placement', 'edit_expert');
+      snapshot.edit.runtime_path = '/engine/edit/sd-cli';
+      snapshot.settings.task = 'edit';
+      snapshot.settings.device_id = 'cuda:0';
+      snapshot.settings.edit_allow_over_minimum = true;
+      return snapshot;
+    };
+
+    // 1. Choosing custom Qwen 2.1 Q4_K_S (29B-class) files in the modal flags system memory before saving.
+    const user = await mountWith(laptopSnapshot());
+    await user.click(screen.getByRole('button', { name: 'Change the edit model' }));
+    const library = screen.getByRole('dialog', { name: 'Model library' });
+    await user.click(within(library).getByRole('button', { name: 'Use your own edit model…' }));
+    const modal = screen.getByRole('dialog', { name: 'Use your own edit model' });
+
+    api.chooseEditModelFile
+      .mockResolvedValueOnce({
+        path: '/local/qwen21-q4ks.gguf',
+        size_bytes: 14 * GIB,
+        detected_family: 'qwen-image-2.1',
+      })
+      .mockResolvedValueOnce({ path: '/local/te.gguf', size_bytes: 5 * GIB })
+      .mockResolvedValueOnce({ path: '/local/mmproj.gguf', size_bytes: GIB })
+      .mockResolvedValueOnce({ path: '/local/vae.safetensors', size_bytes: 256 * 1024 ** 2 });
+    for (let i = 0; i < 4; i += 1) {
+      await user.click(within(modal).getAllByRole('button', { name: 'Choose…' })[0]);
+    }
+    expect(within(modal).getByRole('status').textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Too heavy for this computer · needs about 21 GB of system memory, this computer has 16 GB',
+    );
+
+    // 2. Switching to custom FLUX.2 klein with an 8B text encoder flags available RAM right now.
+    await user.selectOptions(within(modal).getByLabelText('Model family'), 'flux2-klein');
+    api.chooseEditModelFile
+      .mockResolvedValueOnce({ path: '/local/klein4b.gguf', size_bytes: Math.round(2.4 * GIB) })
+      .mockResolvedValueOnce({ path: '/local/qwen3-8b-q8.gguf', size_bytes: Math.round(8.1 * GIB) })
+      .mockResolvedValueOnce({
+        path: '/local/flux2-vae.safetensors',
+        size_bytes: Math.round(0.32 * GIB),
+      });
+    for (let i = 0; i < 3; i += 1) {
+      await user.click(within(modal).getAllByRole('button', { name: 'Change…' })[i]);
+    }
+    expect(within(modal).getByRole('status').textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Needs most of the memory · needs about 13 GB of system memory, this computer has 16 GB · edits at 512 px · about 8 GB free right now',
+    );
+
+    // 3. A saved custom 29B-class Qwen 2.1 model blocks starting with the system memory message even when allowOverMinimum is on.
+    cleanup();
+    const blocked = laptopSnapshot();
+    blocked.settings.edit_model_id = '__custom__';
+    blocked.settings.custom_edit_model = {
+      family: 'qwen-image-2.1',
+      diffusion_path: '/local/qwen21-q4ks.gguf',
+      text_encoder_path: '/local/te.gguf',
+      vision_path: '/local/mmproj.gguf',
+      vae_path: '/local/vae.safetensors',
+    };
+    blocked.edit.custom_model = {
+      model_id: '__custom__',
+      name: 'Your edit model',
+      family: 'qwen-image-2.1',
+      quantization: 'Custom',
+      files: [
+        {
+          role: 'diffusion',
+          filename: 'diffusion',
+          size_bytes: 14 * GIB,
+          sha256: '',
+          download_url: '',
+        },
+        {
+          role: 'text_encoder',
+          filename: 'text_encoder',
+          size_bytes: 5 * GIB,
+          sha256: '',
+          download_url: '',
+        },
+        { role: 'vision', filename: 'vision', size_bytes: GIB, sha256: '', download_url: '' },
+        { role: 'vae', filename: 'vae', size_bytes: 256 * 1024 ** 2, sha256: '', download_url: '' },
+      ],
+      min_unified_memory_gb: 32,
+      min_vram_gb: 20,
+      default_steps: 40,
+      cfg_scale: 6,
+      license_name: 'Your own file',
+      license_url: '',
+      source_url: '',
+      terms_acceptance_required: false,
+      automated_download_allowed: false,
+      installed: true,
+      total_size_bytes: 20 * GIB + 256 * 1024 ** 2,
+    };
+    const userBlocked = await mountWith(blocked);
+    await userBlocked.type(screen.getByLabelText('What to change'), 'Add snow');
+    expect(screen.getByRole('status').textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Your edit model needs about 21 GB of system memory; this computer has 16 GB. Choose a smaller model.',
+    );
+    expect(
+      (screen.getByRole('button', { name: 'Edit selected' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+
+    // Re-opening the custom modal pre-populates the saved file sizes and memory warning.
+    await userBlocked.click(screen.getByRole('button', { name: 'Change the edit model' }));
+    const library2 = screen.getByRole('dialog', { name: 'Model library' });
+    await userBlocked.click(within(library2).getByRole('button', { name: 'Choose files…' }));
+    const modal2 = screen.getByRole('dialog', { name: 'Use your own edit model' });
+    expect(within(modal2).getByRole('status').textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Too heavy for this computer · needs about 21 GB of system memory, this computer has 16 GB',
+    );
+  });
 });
 
 /**
@@ -1201,7 +1374,9 @@ describe('Edit Lightning toggle', () => {
     const textarea = screen.getByLabelText('What to change');
     const sw = lightningSwitch();
     expect(promptSection.contains(sw)).toBe(true);
-    expect(sw.closest('.edit-lightning-row')!.previousElementSibling).toBe(textarea);
+    expect(sw.closest('.edit-lightning-row')!.previousElementSibling).toBe(
+      textarea.closest('.composer'),
+    );
     expect(sw.checked).toBe(true);
     await user.click(screen.getByRole('button', { name: 'About Lightning' }));
     const tip = screen.getByRole('tooltip').textContent ?? '';
@@ -1553,9 +1728,14 @@ beforeEach(() => {
   api.estimateModelTrials.mockReset().mockResolvedValue([]);
   api.estimateStart.mockReset().mockResolvedValue(null);
   api.estimateEdit.mockReset().mockResolvedValue(null);
+  api.chooseEditReferences.mockReset().mockResolvedValue(undefined);
+  api.addEditReferences.mockReset().mockResolvedValue({ added: 0, skipped: 0 });
+  api.removeEditReferences.mockReset().mockResolvedValue(undefined);
   api.cancelJobsForMedia.mockReset().mockResolvedValue(undefined);
   api.retryEngine.mockReset().mockResolvedValue(undefined);
   api.retryJobOnCpu.mockReset().mockResolvedValue(undefined);
+  api.saveResultAs.mockReset().mockResolvedValue({ name: 'Cliffs at dusk.png' });
+  api.revealSavedCopy.mockReset().mockResolvedValue(undefined);
   api.listCrashReports.mockReset().mockResolvedValue([]);
   api.deleteCrashReport.mockReset().mockResolvedValue(undefined);
   api.deleteAllCrashReports.mockReset().mockResolvedValue(undefined);
@@ -1625,7 +1805,9 @@ describe('Prompt examples', () => {
         .map((tab) => tab.textContent),
     ).toEqual(['All', 'Restore', 'Light', 'Scene', 'Subject']);
     const buttons = within(list).getAllByRole('button');
-    expect(buttons).toHaveLength(PROMPT_EXAMPLES.length);
+    expect(buttons).toHaveLength(
+      PROMPT_EXAMPLES.filter((example) => example.category !== 'reference').length,
+    );
     expect(buttons.some((button) => /^Colourise B&W/.test(button.textContent ?? ''))).toBe(true);
     expect(
       within(list).getByText('Repaints the photo. To only add colour, use Fix \u203a Colour.'),
@@ -7988,6 +8170,151 @@ describe('Comparing saved results', () => {
       const dialog = await screen.findByRole('dialog');
       expect(within(dialog).getByText('Could not use the result as input')).toBeTruthy();
       expect(within(dialog).getByText(/output path was not authorized/)).toBeTruthy();
+    });
+  });
+
+  describe('Save as', () => {
+    const saveAsButton = () => screen.queryByRole('button', { name: 'Save as…' });
+
+    it('is offered after Open for a file result and absent for a .frames sequence', async () => {
+      const snapshot = pairHost(readySnapshot([image('photo', true)]));
+      await mountWith(snapshot);
+      expect(saveAsButton()).toBeNull();
+      cleanup();
+
+      const finished = pairHost(readySnapshot([image('photo', true)]));
+      finished.jobs = [completedJob('a1')];
+      api.listMediaResults.mockResolvedValue(historyOf('photo', [row('a1')]));
+      await mountWith(finished);
+      const button = await screen.findByRole('button', { name: 'Save as…' });
+      expect(button.getAttribute('title')).toBe(
+        'Save a copy of a1.png under another name or in another folder',
+      );
+      const labels = [...document.querySelectorAll('.status-actions button')].map((node) =>
+        node.textContent?.trim(),
+      );
+      expect(labels.slice(0, 4)).toEqual(['Reveal', 'Open', 'Save as…', 'Use as input']);
+      expect(document.querySelector('.status-actions .result-last')?.textContent?.trim()).toBe(
+        'Use as input',
+      );
+      cleanup();
+
+      const seq = pairHost(readySnapshot([video('clip', true)]));
+      seq.settings.task = 'video';
+      seq.jobs = [
+        {
+          ...completedJob('seq1', 'clip'),
+          media_kind: 'video',
+          output_path: '/out/clip_x4.frames',
+        },
+      ];
+      const seqHistory = historyOf('clip', [
+        row('seq1', {
+          kind: 'video',
+          output_path: '/out/clip_x4.frames',
+          output_name: 'clip_x4.frames',
+          output_fps: 24,
+          output_duration_seconds: 10,
+        }),
+      ]);
+      api.listMediaResults.mockResolvedValue(seqHistory);
+      api.listAllMediaResults.mockResolvedValue([seqHistory]);
+      await mountWith(seq);
+      expect(await screen.findByRole('button', { name: 'Open folder' })).toBeTruthy();
+      expect(saveAsButton()).toBeNull();
+    });
+
+    it('shows Saving… while busy, then the status line with Show, and clears on cancel/change/20s', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const snapshot = pairHost(readySnapshot([image('photo', true), image('other')]));
+        snapshot.jobs = [completedJob('a1'), completedJob('b1')];
+        api.listMediaResults.mockImplementation(async (id: string) =>
+          id === 'photo' ? historyOf('photo', [row('a1'), row('b1')]) : historyOf('other', []),
+        );
+        api.listAllMediaResults.mockResolvedValue([historyOf('photo', [row('a1'), row('b1')])]);
+        const user = await mountWith(snapshot);
+
+        // Cancel leaves nothing changed.
+        api.saveResultAs.mockResolvedValueOnce(null);
+        await user.click(await screen.findByRole('button', { name: 'Save as…' }));
+        expect(screen.queryByText(/Saved a copy as/)).toBeNull();
+
+        // Next save shows busy state first, then the saved-copy line.
+        let resolveSave!: (value: { name: string } | null) => void;
+        api.saveResultAs.mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveSave = resolve;
+            }),
+        );
+        await user.click(await screen.findByRole('button', { name: 'Save as…' }));
+        const busy = await screen.findByRole('button', { name: 'Saving…' });
+        expect((busy as HTMLButtonElement).disabled).toBe(true);
+        expect(busy.getAttribute('aria-busy')).toBe('true');
+
+        resolveSave({ name: 'Cliffs at dusk.png' });
+        const status = await screen.findByText(/Saved a copy as Cliffs at dusk\.png/);
+        expect(status.getAttribute('role')).toBe('status');
+        expect(document.querySelector('.app-shell')?.classList.contains('status-extra')).toBe(true);
+
+        const show = within(status).getByRole('button', { name: 'Show' });
+        expect(show.getAttribute('title')).toMatch(/^Show it in /);
+        await user.click(show);
+        expect(api.revealSavedCopy).toHaveBeenCalledTimes(1);
+
+        // 20 seconds later the note disappears.
+        await vi.advanceTimersByTimeAsync(20_000);
+        await waitFor(() => expect(screen.queryByText(/Saved a copy as/)).toBeNull());
+
+        // Switching to another result clears the note early.
+        api.saveResultAs.mockResolvedValueOnce({ name: 'Second copy.png' });
+        await user.click(screen.getByRole('button', { name: 'Save as…' }));
+        expect(await screen.findByText(/Saved a copy as Second copy\.png/)).toBeTruthy();
+
+        await user.click(screen.getByRole('tab', { name: /Outputs/ }));
+        await user.click(await screen.findByRole('button', { name: /^Show b1/ }));
+        await waitFor(() => expect(screen.queryByText(/Saved a copy as/)).toBeNull());
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('clears the saved-copy note when a job starts and handles failures and menu actions', async () => {
+      const snapshot = pairHost(readySnapshot([image('photo', true)]));
+      snapshot.settings.task = 'upscale';
+      snapshot.jobs = [completedJob('a1')];
+      api.listMediaResults.mockResolvedValue(historyOf('photo', [row('a1')]));
+      const user = await mountWith(snapshot);
+
+      // Menu event starts Save as…
+      expect(nativeMenu).toBeDefined();
+      nativeMenu?.('file.save-result-as');
+      await waitFor(() => expect(api.saveResultAs).toHaveBeenCalledWith('/out/a1.png'));
+      expect(await screen.findByText(/Saved a copy as Cliffs at dusk\.png/)).toBeTruthy();
+
+      // Starting a job clears the note.
+      await user.click(screen.getByRole('button', { name: 'Upscale selected' }));
+      await waitFor(() => expect(screen.queryByText(/Saved a copy as/)).toBeNull());
+
+      // Host failure opens the Could not save the copy dialog.
+      api.saveResultAs.mockRejectedValueOnce(
+        'That is the result itself. Choose another name or folder.',
+      );
+      await user.click(screen.getByRole('button', { name: 'Save as…' }));
+      const dialog = await screen.findByRole('dialog');
+      expect(within(dialog).getByText('Could not save the copy')).toBeTruthy();
+      expect(
+        within(dialog).getByText(/That is the result itself\. Choose another name or folder\./),
+      ).toBeTruthy();
+    });
+
+    it('ignores file.save-result-as when no eligible result is on screen', async () => {
+      const snapshot = pairHost(readySnapshot([image('photo', true)]));
+      await mountWith(snapshot);
+      nativeMenu?.('file.save-result-as');
+      await tick();
+      expect(api.saveResultAs).not.toHaveBeenCalled();
     });
   });
 
@@ -23399,5 +23726,279 @@ describe('Status line and row state after stops and damaged batches', () => {
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel queue' })).toBeTruthy());
     expect(screen.queryByRole('button', { name: /Only this one/i })).toBeNull();
+  });
+});
+
+describe('Edit mask', () => {
+  const maskedEditSnapshot = (width = 2400, height = 1800, unifiedGb = 16): AppSnapshot => {
+    const snapshot = qualitySnapshot(unifiedGb, ['model', 'file']);
+    snapshot.engine!.features.push('edit_mask');
+    snapshot.media[0] = { ...image('photo', true), width, height };
+    return snapshot;
+  };
+
+  async function setupCanvas(width = 2400, height = 1800) {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      width: 800,
+      height: 600,
+      top: 0,
+      left: 0,
+      right: 800,
+      bottom: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+    const picture = await waitFor(() => {
+      const element = document.querySelector<HTMLImageElement>('.source-image');
+      expect(element).toBeTruthy();
+      return element!;
+    });
+    Object.defineProperty(picture, 'naturalWidth', { value: width, configurable: true });
+    Object.defineProperty(picture, 'naturalHeight', { value: height, configurable: true });
+    await fireEvent.load(picture);
+    return screen.getByRole('application', { name: 'Media comparison canvas' });
+  }
+
+  async function drag(canvas: HTMLElement, points: [number, number][]) {
+    const [first, ...rest] = points;
+    await fireEvent.pointerDown(canvas, {
+      pointerId: 1,
+      button: 0,
+      clientX: first[0],
+      clientY: first[1],
+    });
+    for (const [x, y] of rest) {
+      await fireEvent.pointerMove(canvas, { pointerId: 1, clientX: x, clientY: y });
+    }
+    const last = points.at(-1)!;
+    await fireEvent.pointerUp(canvas, { pointerId: 1, clientX: last[0], clientY: last[1] });
+  }
+
+  it('opens Edit: area from Paint mask…, lingers the peek after Done while focusing Painted area, and clears strokes', async () => {
+    const user = await mountWith(maskedEditSnapshot());
+    const canvas = await setupCanvas();
+
+    const paintBtn = screen.getByRole('button', { name: 'Paint mask…' });
+    await user.click(paintBtn);
+
+    const toolbar = await screen.findByRole('toolbar', { name: 'Edit: area' });
+    expect(toolbar).toBeTruthy();
+    expect(paintBtn.getAttribute('aria-pressed')).toBe('true');
+
+    await drag(canvas, [
+      [300, 260],
+      [420, 320],
+    ]);
+    await user.click(within(toolbar).getByRole('button', { name: 'Done' }));
+
+    const paintedBtn = await screen.findByRole('button', { name: 'Painted area' });
+    expect(document.activeElement).toBe(paintedBtn);
+    expect(document.querySelector('.mask-peek.on')).toBeTruthy();
+
+    await waitFor(() => expect(document.querySelector('.mask-peek.on')).toBeNull(), {
+      timeout: 1500,
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Clear the mask' }));
+    await waitFor(() => expect(api.setStepStrokes).toHaveBeenCalledWith('photo', 'edit', []));
+    expect(screen.getByRole('button', { name: 'Paint mask…' })).toBeTruthy();
+  });
+
+  it('shows the photo size in outputDimensions when masked and flushes savePaints before start_edit', async () => {
+    const snapshot = maskedEditSnapshot(2400, 1800);
+    snapshot.media[0].step_areas = { edit: 1 };
+    api.getStepStrokes.mockImplementation(async (id, step) =>
+      id === 'photo' && step === 'edit'
+        ? [{ mode: 'paint', size: 40, points: [200, 200, 300, 280] }]
+        : [],
+    );
+
+    const user = await mountWith(snapshot);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Painted area' })).toBeTruthy());
+
+    const canvas = await setupCanvas();
+    await user.click(screen.getByRole('button', { name: 'Painted area' }));
+    await screen.findByRole('toolbar', { name: 'Edit: area' });
+    await user.type(screen.getByLabelText('What to change'), 'Remove sign');
+    expect(document.body.textContent).toContain('2400 × 1800 → 2400 × 1800 · edited');
+    api.setStepStrokes.mockClear();
+    api.startEdit.mockClear();
+    const order: string[] = [];
+    api.setStepStrokes.mockImplementation(async () => {
+      order.push('save');
+    });
+    api.startEdit.mockImplementation(async () => {
+      order.push('start_edit');
+    });
+
+    // The stroke's save waits PAINT_SAVE_DELAY; Start right after it must not overtake it.
+    // On a slow runner the delayed save may already have run: either way the strokes are
+    // saved before the edit starts.
+    await drag(canvas, [
+      [350, 250],
+      [410, 290],
+    ]);
+    await user.click(screen.getByRole('button', { name: 'Edit selected' }));
+    await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(1));
+    expect(order).toContain('save');
+    expect(order.lastIndexOf('save')).toBeLessThan(order.indexOf('start_edit'));
+  });
+
+  it('shows the softer-mask warning when painted bounds exceed Edit size × 1.5 and hides it at larger size', async () => {
+    const snapshot = maskedEditSnapshot(2400, 1800, 64);
+    snapshot.media[0].step_areas = { edit: 1 };
+    snapshot.settings.edit_max_dimension = 512;
+    api.getStepStrokes.mockImplementation(async (id, step) =>
+      id === 'photo' && step === 'edit'
+        ? [{ mode: 'paint', size: 40, points: [100, 100, 1100, 100] }]
+        : [],
+    );
+
+    const user = await mountWith(snapshot);
+    await waitFor(() =>
+      expect(document.body.textContent).toContain(
+        'The mask is larger than the edit size, so the edited part comes out softer than the rest.',
+      ),
+    );
+
+    await user.click(screen.getByRole('button', { name: /^Advanced/ }));
+    const editSizeSelect = screen.getByLabelText('Edit size') as HTMLSelectElement;
+    await user.selectOptions(editSizeSelect, '1024');
+    await waitFor(() =>
+      expect(document.body.textContent).not.toContain(
+        'The mask is larger than the edit size, so the edited part comes out softer than the rest.',
+      ),
+    );
+  });
+});
+
+describe('Edit references', () => {
+  const refSnapshot = (
+    refs: AppSnapshot['edit']['references'] = [],
+    modelId = 'qwen_edit_2511_q2_k',
+  ): AppSnapshot => {
+    const snapshot = editSnapshot(36);
+    snapshot.settings.task = 'edit';
+    snapshot.settings.edit_model_id = modelId;
+    snapshot.engine!.features.push('edit_references');
+    snapshot.edit.references = refs;
+    return snapshot;
+  };
+
+  const readyRef = (id: string, name: string) => ({
+    id,
+    name,
+    width: 1200,
+    height: 800,
+    preview_data_url: `data:image/png;base64,${id}`,
+    status: 'ready' as const,
+    error: '',
+  });
+
+  it('sends reference_ids in order on startEdit and estimateEdit', async () => {
+    const snapshot = refSnapshot([
+      readyRef('r-first', 'Sky.jpg'),
+      readyRef('r-second', 'Coat.png'),
+    ]);
+    const user = await mountWith(snapshot);
+    await user.type(screen.getByLabelText('What to change'), 'Wear the coat from image 3');
+    await waitFor(() =>
+      expect(api.estimateEdit).toHaveBeenCalledWith(
+        expect.objectContaining({ reference_ids: ['r-first', 'r-second'] }),
+      ),
+    );
+    await user.click(screen.getByRole('button', { name: 'Edit selected' }));
+    expect(api.startEdit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        reference_ids: ['r-first', 'r-second'],
+      }),
+    );
+  });
+
+  it('blocks Start for pending, failed, and over-limit references and removes extras via the note', async () => {
+    const pendingSnap = refSnapshot([
+      {
+        id: 'r1',
+        name: 'A.jpg',
+        width: 0,
+        height: 0,
+        preview_data_url: '',
+        status: 'pending',
+        error: '',
+      },
+    ]);
+    const user = await mountWith(pendingSnap);
+    await user.type(screen.getByLabelText('What to change'), 'Edit');
+    const startBtn = screen.getByRole('button', { name: 'Edit selected' }) as HTMLButtonElement;
+    expect(startBtn.disabled).toBe(true);
+    expect(startBtn.title).toBe('A reference is still loading.');
+
+    const failedSnap = refSnapshot([
+      readyRef('r1', 'A.jpg'),
+      {
+        id: 'r2',
+        name: 'Bad.jpg',
+        width: 0,
+        height: 0,
+        preview_data_url: '',
+        status: 'failed',
+        error: 'Bad',
+      },
+    ]);
+    api.refreshSnapshot.mockResolvedValueOnce(structuredClone(failedSnap));
+    (api.listenForStateChange.mock.calls[0][0] as () => void)();
+    await waitFor(() =>
+      expect(
+        (screen.getByRole('button', { name: 'Edit selected' }) as HTMLButtonElement).title,
+      ).toBe('Image 3 could not be read. Remove it first.'),
+    );
+
+    const overSnap = refSnapshot([
+      readyRef('r1', 'A.jpg'),
+      readyRef('r2', 'B.jpg'),
+      readyRef('r3', 'C.jpg'),
+    ]);
+    api.refreshSnapshot.mockResolvedValueOnce(structuredClone(overSnap));
+    (api.listenForStateChange.mock.calls[0][0] as () => void)();
+    await waitFor(() =>
+      expect(
+        (screen.getByRole('button', { name: 'Edit selected' }) as HTMLButtonElement).title,
+      ).toBe('This model takes 2 references. Remove one first.'),
+    );
+    await user.click(screen.getByRole('button', { name: 'Remove image 4' }));
+    expect(api.removeEditReferences).toHaveBeenCalledWith(['r3']);
+  });
+
+  it('routes drops onto the composer to addEditReferences and drops elsewhere to addMedia', async () => {
+    const snapshot = refSnapshot();
+    await mountWith(snapshot);
+    const composer = document.querySelector('.composer')!;
+    const dropHandler = api.listenForFileDrops.mock.calls[0][0].drop;
+
+    const origElementFromPoint = document.elementFromPoint;
+    document.elementFromPoint = vi.fn((x: number) => (x > 500 ? composer : document.body));
+    try {
+      await dropHandler(['/refs/sky.jpg'], { x: 600, y: 200 });
+      await waitFor(() => expect(api.addEditReferences).toHaveBeenCalledWith(['/refs/sky.jpg']));
+      expect(api.addMedia).not.toHaveBeenCalled();
+
+      await dropHandler(['/photos/cliff.jpg'], { x: 100, y: 200 });
+      await waitFor(() => expect(api.addMedia).toHaveBeenCalledWith(['/photos/cliff.jpg'], false));
+    } finally {
+      document.elementFromPoint = origElementFromPoint;
+    }
+  });
+
+  it('shows the Reference category in Examples only when supported and puts it first when a reference is attached', async () => {
+    const snapshot = refSnapshot([readyRef('r1', 'Sky.jpg')]);
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('button', { name: 'Examples' }));
+    const list = screen.getByRole('group', { name: 'Prompt examples' });
+    expect(
+      within(list)
+        .getAllByRole('tab')
+        .map((tab) => tab.textContent),
+    ).toEqual(['All', 'Reference', 'Restore', 'Light', 'Scene', 'Subject']);
   });
 });

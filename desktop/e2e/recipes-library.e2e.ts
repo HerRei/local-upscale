@@ -391,7 +391,7 @@ test.describe('Edit recipes', () => {
     await expect(save).toBeDisabled();
     await expect(save).toHaveAttribute('title', 'Write what to change first.');
     await page.keyboard.press('Escape');
-    await page.getByLabel('What to change').fill('Warmer light, softer shadows.');
+    await page.getByLabel('What to change', { exact: true }).fill('Warmer light, softer shadows.');
     await page.getByRole('button', { name: 'Recipes', exact: true }).click();
     await page.getByRole('button', { name: 'Save current as recipe…' }).click();
     await page.getByRole('textbox', { name: 'Recipe name' }).fill('Warm');

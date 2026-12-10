@@ -106,8 +106,10 @@
     editSpeed,
     editSpeedAddon,
     editStepsFor,
+    editSystemMemoryState,
     recommendAnyEditModel,
   } from './lib/editing';
+  import { referenceBlockReason, referenceLimit } from './lib/editReferences';
   import {
     activeStepStages,
     choosePresetModel,
@@ -181,10 +183,13 @@
   import {
     commit,
     defaultBrushSize,
+    EDIT_MASK_STEP,
     emptyHistory,
     lastPaintCentre,
+    paintBounds,
     paintKey,
     paintMarks,
+    stepMarks,
     targetStep,
     type AreaFacts,
     type PaintHistory,
@@ -355,6 +360,7 @@
       media_kind: media?.kind,
       fps: result?.output_fps || media?.fps || 30,
       has_audio: media?.has_audio,
+      framing_rounding: framingRounding(result),
       pick,
       media_name: media?.name ?? 'Image',
       label: pick.kind === 'original' ? 'Original' : result?.model_label || 'Earlier result',
@@ -1014,7 +1020,14 @@
   $: editSpeedNow = editSpeed(settings, editModel, editAddon);
   // Quick holds the add-on in memory too, so its fit is judged with the add-on's peak.
   $: editFit = editModel
-    ? editFitFor(editModel, snapshot.capabilities, editingDevice, editSpeedNow === 'lightning')
+    ? editFitFor(
+        editModel,
+        snapshot.capabilities,
+        editingDevice,
+        editSpeedNow === 'lightning',
+        editExpertState,
+        editSpeedNow === 'lightning' ? editAddon : undefined,
+      )
     : 'unknown';
   $: editExpertState = editExpert(
     settings,
@@ -1035,6 +1048,18 @@
     editExpertState,
     editSpeedNow === 'lightning' ? editAddon : undefined,
   );
+  $: editSizeShown = editSizeFor(settings.edit_max_dimension, editSizeAllowed, editExpertState);
+  $: editSysState = editModel
+    ? editSystemMemoryState(
+        editModel,
+        snapshot.capabilities,
+        editingDevice,
+        editSizeShown,
+        editExpertState,
+        editSpeedNow === 'lightning' ? editAddon : undefined,
+        snapshot.runtime.live_system_ram_available,
+      )
+    : undefined;
   $: editRuntime = editRuntimeOverride || snapshot.edit.runtime_path;
   $: editSupported = snapshot.engine?.features.includes(stepFeature('edit')) === true;
   $: editBlockReason =
@@ -1050,20 +1075,43 @@
               ? 'Choose an editing model.'
               : settings.edit_model_id === '__custom__' && !editModel.installed
                 ? 'Choose your custom edit model files again under Change….'
-                : editFit === 'too_heavy' && !editOverMinimum
-                  ? `${editModel.name} needs ${editNeedsText(editModel, editingDevice)} and ${editHardwareLabel(snapshot.capabilities, editingDevice, editModel)}. ${editModels.some((model) => editModelFits(model, snapshot.capabilities, editingDevice)) ? 'Pick a smaller model under Change….' : 'No listed model fits this computer yet.'}`
+                : (editFit === 'too_heavy' && !editOverMinimum) ||
+                    (editOverMinimum && Boolean(editSysState?.minimumExceedsTotal))
+                  ? editBlockMemoryMessage(editModel, editingDevice, editSysState)
                   : '';
-  // Where a model's memory need is: a Mac's unified memory, system memory (CPU-only), a card's.
+  // Where a model's memory need is: a Mac's unified memory, system memory (CPU-only or CPU offload), a card's.
   function editNeedsText(model: EditModel, device: DeviceInfo): string {
-    const need = editNeededMemory(model, device);
+    const need = editNeededMemory(model, device, snapshot.capabilities, editExpertState);
     if (need.where === 'unified') return `${need.gb} GB of unified memory`;
     return need.where === 'system' ? `${need.gb} GB of memory` : `a GPU with ${need.gb} GB`;
   }
+  function editBlockMemoryMessage(
+    model: EditModel,
+    device: DeviceInfo,
+    sysState?: ReturnType<typeof editSystemMemoryState>,
+  ): string {
+    const pickLine = editModels.some((candidate) =>
+      editModelFits(candidate, snapshot.capabilities, device),
+    )
+      ? 'Choose a smaller model.'
+      : 'No listed model fits this computer yet.';
+    if (sysState?.minimumExceedsTotal) {
+      return `${model.name} needs about ${sysState.neededGb} GB of system memory; this computer has ${sysState.totalGb} GB. ${pickLine}`;
+    }
+    return `${model.name} needs ${editNeedsText(model, device)} and ${editHardwareLabel(snapshot.capabilities, device, model)}. ${pickLine}`;
+  }
   // The instruction Start sends: 1 to 4000 characters once trimmed.
+  $: editReferences = snapshot.edit.references ?? [];
+  $: editRefLimit = referenceLimit(editModel);
+  $: editReferenceReason =
+    settings.task === 'edit' && snapshot.engine?.features.includes('edit_references')
+      ? referenceBlockReason(editReferences, editRefLimit)
+      : '';
   $: editInstructionReady = editPrompt.trim().length > 0 && editPrompt.length <= 4000;
   $: editReady =
     settings.task !== 'edit' ||
     (!editBlockReason &&
+      !editReferenceReason &&
       Boolean(editModel?.installed) &&
       (editSpeedNow !== 'lightning' || Boolean(editAddon?.installed)) &&
       editInstructionReady &&
@@ -1916,6 +1964,17 @@
       ? 'An image sequence is shown by its first frame.'
       : '';
   $: resultActions = resultActionLabels(selectedOutputPath, fileManagerName(systemPlatform()));
+  $: resultActionsVisible = Boolean(
+    selectedOutputPath &&
+    !selectedCancelled &&
+    !latestJobFailed &&
+    !(
+      snapshot.runtime.active_job_id &&
+      selectedMedia?.id === activeJobMediaId &&
+      !pairChoices[selectedMedia.id]?.pinned
+    ),
+  );
+  $: canSaveResultAs = Boolean(resultActionsVisible && !isSequenceName(selectedOutputPath));
   $: selectedOutputPath = (() => {
     if (selectedMedia?.kind === 'video') {
       return selectedMedia.id === activeJobMediaId && !videoChoice.pinned
@@ -2002,7 +2061,7 @@
   $: videoResultId = completedVideoOutput ? videoChoice.showing : '';
   $: outputDimensions = selectedMedia
     ? settings.task === 'edit'
-      ? `${editDimensions(selectedMedia.width, selectedMedia.height, editSizeFor(settings.edit_max_dimension, editSizeAllowed, editExpertState)).join(' × ')} · edited`
+      ? `${(editMasked ? [selectedMedia.width, selectedMedia.height] : editDimensions(selectedMedia.width, selectedMedia.height, editSizeFor(settings.edit_max_dimension, editSizeAllowed, editExpertState))).join(' × ')} · edited`
       : restoring
         ? `${selectedMedia.width} × ${selectedMedia.height} · original size`
         : sizeTarget &&
@@ -2109,12 +2168,14 @@
   const editEstimate = createEditEstimate();
   const editSeconds = editEstimate.seconds;
   $: editEstimate.want(
-    (void [editSpeedNow, editAddon, editSizeAllowed, editExpertState, editRuntime], !booting) &&
+    (void [editSpeedNow, editAddon, editSizeAllowed, editExpertState, editRuntime, editReferences],
+    !booting) &&
       settings.task === 'edit' &&
       $planState.status === 'ready' &&
       !snapshot.runtime.active_job_id &&
       !startingJob &&
       !movingModels &&
+      !editReferenceReason &&
       editInstructionReady &&
       queueSelection.length > 0 &&
       queueSelection.every((media) => media.kind === 'image' && media.probe_status === 'ready') &&
@@ -2358,6 +2419,31 @@
     Boolean(failedMediaId && (!selectedMedia || selectedMedia.id !== failedMediaId)) ||
     Boolean(selectedLatestJob && selectedLatestJob.status !== 'failed');
   let resumedQueueNote = '';
+  let savingResultCopy = false;
+  let savedCopyNote = '';
+  let savedCopyContext = '';
+  let savedCopyTimer: ReturnType<typeof setTimeout> | undefined;
+  let prevActiveJobId = '';
+
+  function clearSavedCopyNote(): void {
+    if (savedCopyTimer) {
+      clearTimeout(savedCopyTimer);
+      savedCopyTimer = undefined;
+    }
+    savedCopyNote = '';
+    savedCopyContext = '';
+  }
+
+  $: if (savedCopyNote && `${selectedMedia?.id ?? ''}|${selectedOutputPath}` !== savedCopyContext) {
+    clearSavedCopyNote();
+  }
+  $: {
+    const activeId = snapshot.runtime.active_job_id;
+    if (activeId && !prevActiveJobId && savedCopyNote) {
+      clearSavedCopyNote();
+    }
+    prevActiveJobId = activeId;
+  }
   $: if (
     resumedQueueNote &&
     (cancelling ||
@@ -2654,6 +2740,7 @@
                   : '';
   $: tailBlockReason =
     editBlockReason ||
+    editReferenceReason ||
     videoFormatBlockReason ||
     (settings.task === 'edit' && !editInstructionReady
       ? 'Write what to change first.'
@@ -2824,8 +2911,18 @@
           ),
           subscribe(() =>
             api.listenForFileDrops({
-              hover: (active) => (filesDragging = active),
-              drop: (paths) => void addDroppedMedia(paths),
+              hover: (active, position, paths) => {
+                filesDragging = active;
+                if (!active) {
+                  dropPathsCount = 0;
+                  droppingOverComposer = false;
+                } else {
+                  if (paths !== undefined) dropPathsCount = paths.length || 1;
+                  else if (dropPathsCount === 0) dropPathsCount = 1;
+                  droppingOverComposer = pointOverComposer(position);
+                }
+              },
+              drop: (paths, position) => void addDroppedMedia(paths, position),
             }),
           ),
         ]);
@@ -2847,6 +2944,7 @@
       if (runtimePulseTimer) clearTimeout(runtimePulseTimer);
       if (skippedStepTimer) clearTimeout(skippedStepTimer);
       if (autoStartTimer) clearTimeout(autoStartTimer);
+      if (savedCopyTimer) clearTimeout(savedCopyTimer);
       for (const timer of Object.values(patchTimers)) if (timer) clearTimeout(timer);
       if (etaTimer) clearInterval(etaTimer);
       // A pending run-time request must not reach the host once the window is gone.
@@ -3990,6 +4088,7 @@
   async function runTrials(modelIds: string[]): Promise<void> {
     if (!trialBase || !trialMedia) return;
     const media = trialMedia;
+    clearSavedCopyNote();
     startingJob = true;
     try {
       await api.startModelTrials(media.id, modelIds, trialBase);
@@ -4694,8 +4793,53 @@
   }
 
   let filesDragging = false;
+  let dropPathsCount = 0;
+  let droppingOverComposer = false;
 
-  async function addDroppedMedia(paths: string[]): Promise<void> {
+  $: canDropEditReference =
+    settings.task === 'edit' &&
+    Boolean(snapshot.engine?.features.includes('edit_references')) &&
+    !settingsLocked &&
+    editRefLimit > 0 &&
+    editReferences.length < editRefLimit;
+
+  function pointOverComposer(position?: api.FileDropPosition): boolean {
+    if (!position || typeof document === 'undefined') return false;
+    return Boolean(document.elementFromPoint(position.x, position.y)?.closest('.composer'));
+  }
+
+  async function addEditReferences(): Promise<void> {
+    if (!api.isTauri()) return;
+    try {
+      await api.chooseEditReferences();
+    } catch (error) {
+      showModal('Could not add reference images', errorMessageText(error));
+      return;
+    }
+    await refresh();
+  }
+
+  async function removeEditReferences(ids: string[]): Promise<void> {
+    try {
+      await api.removeEditReferences(ids);
+    } catch (error) {
+      showModal('Could not remove reference images', errorMessageText(error));
+      return;
+    }
+    await refresh();
+  }
+
+  async function addDroppedMedia(paths: string[], position?: api.FileDropPosition): Promise<void> {
+    if (canDropEditReference && pointOverComposer(position)) {
+      try {
+        await api.addEditReferences(paths);
+      } catch (error) {
+        showModal('Could not add reference images', errorMessageText(error));
+        return;
+      }
+      await refresh();
+      return;
+    }
     try {
       await api.addMedia(paths, false);
     } catch (error) {
@@ -6678,6 +6822,67 @@
     photos: photosInQueue.length,
     open: Boolean(selectedImage) && (settings.task === 'upscale' || settings.task === 'denoise'),
   };
+  const editMaskTarget: PaintTarget = { kind: 'area', step: EDIT_MASK_STEP, label: 'Edit' };
+  $: editMaskOpen = Boolean(
+    selectedImage && settings.task === 'edit' && snapshot.engine?.features.includes('edit_mask'),
+  );
+  $: editMaskHistory = selectedImage
+    ? paintHistories[paintKey(editMaskTarget, selectedImage.id)]
+    : undefined;
+  $: editMaskStrokes = editMaskHistory ? editMaskHistory.strokes : [];
+  $: editMasked = Boolean(
+    selectedImage &&
+    settings.task === 'edit' &&
+    (editMaskHistory
+      ? stepMarks(EDIT_MASK_STEP, editMaskHistory.strokes) > 0
+      : (selectedImage.step_areas?.edit ?? 0) > 0),
+  );
+  $: editMaskBounds =
+    editMasked && selectedImage
+      ? paintBounds(editMaskStrokes, {
+          width: selectedImage.width,
+          height: selectedImage.height,
+        })
+      : null;
+  $: if (editMaskOpen && selectedImage && (selectedImage.step_areas?.edit ?? 0) > 0) {
+    void loadPaint(editMaskTarget, selectedImage.id);
+  }
+  let editMaskHover = false;
+  let editMaskLinger = false;
+  let editMaskLingerTimer: ReturnType<typeof setTimeout> | undefined;
+  let suppressEditMaskFocus = false;
+  let lastEditMaskMediaId = '';
+  $: if (
+    (selectedImage?.id ?? '') !== lastEditMaskMediaId ||
+    settings.task !== 'edit' ||
+    !editMasked
+  ) {
+    lastEditMaskMediaId = selectedImage?.id ?? '';
+    editMaskHover = false;
+    if (settings.task !== 'edit' || !editMasked) {
+      editMaskLinger = false;
+      clearTimeout(editMaskLingerTimer);
+    }
+  }
+  function flashEditMask(): void {
+    clearTimeout(editMaskLingerTimer);
+    editMaskLinger = true;
+    editMaskLingerTimer = setTimeout(() => {
+      editMaskLinger = false;
+    }, 900);
+  }
+  function showEditMask(on: boolean): void {
+    if (on) {
+      if (suppressEditMaskFocus) return;
+      editMaskHover = true;
+      if (selectedImage?.step_areas?.edit) void loadPaint(editMaskTarget, selectedImage.id);
+    } else {
+      editMaskHover = false;
+    }
+  }
+  $: peekEditMask = Boolean(
+    settings.task === 'edit' && !paintingRepair && editMasked && (editMaskHover || editMaskLinger),
+  );
   $: openPaint =
     selectedImage && paintTarget
       ? (paintHistories[paintKey(paintTarget, selectedImage.id)] ?? NO_PAINT)
@@ -6685,9 +6890,10 @@
   // The row of the target is ticked: unticking it, a job and a task that paints nothing end it.
   $: paintTicked =
     paintTarget !== null &&
-    ((settings.step_stages ?? []).some(
-      (selection) => selection.step === targetStep(paintTarget!),
-    ) ||
+    ((targetStep(paintTarget) === EDIT_MASK_STEP && editMaskOpen) ||
+      (settings.step_stages ?? []).some(
+        (selection) => selection.step === targetStep(paintTarget!),
+      ) ||
       settings.fix_stages.some((selection) => selection.fix === targetStep(paintTarget!)));
   // The area of a step: the host feature, an open photo and the strokes of each painted area.
   let areaFacts: AreaFacts;
@@ -6749,7 +6955,12 @@
     await tick();
     previewPane?.showPatchStep(REMOVE_STEP, centre);
   }
-  $: if (paintTarget && (!paintTicked || settingsLocked || !repairFacts.open)) {
+  $: if (
+    paintTarget &&
+    (!paintTicked ||
+      settingsLocked ||
+      (targetStep(paintTarget) === EDIT_MASK_STEP ? !editMaskOpen : !repairFacts.open))
+  ) {
     void endPainting(false);
   }
   $: if (paintTarget) followPaintedPhoto(selectedImage?.id ?? '', snapshot.media);
@@ -6760,7 +6971,8 @@
    */
   async function paint(target: PaintTarget): Promise<void> {
     const photo = selectedImage;
-    if (!photo || settingsLocked || !repairFacts.open) return;
+    const allowed = targetStep(target) === EDIT_MASK_STEP ? editMaskOpen : repairFacts.open;
+    if (!photo || settingsLocked || !allowed) return;
     if (paintTarget && targetStep(paintTarget) !== targetStep(target)) await endPainting(false);
     const step = targetStep(target);
     if (!paintBrushes[step]) {
@@ -7028,12 +7240,22 @@
     paintTarget = null;
     paintingId = '';
     const saved = savePaints();
+    if (ended === EDIT_MASK_STEP && editMasked) {
+      flashEditMask();
+    }
     if (focusValue) {
       await tick();
-      (
+      const focusTarget =
+        document.querySelector<HTMLElement>(`.composer-tool[data-paints="${ended}"]`) ??
         document.querySelector<HTMLElement>(`.fix-value[data-paints="${ended}"]`) ??
-        document.querySelector<HTMLElement>(`.fix-row[data-step="${ended}"] .fix-value`)
-      )?.focus();
+        document.querySelector<HTMLElement>(`.fix-row[data-step="${ended}"] .fix-value`);
+      if (ended === EDIT_MASK_STEP) {
+        suppressEditMaskFocus = true;
+        focusTarget?.focus();
+        suppressEditMaskFocus = false;
+      } else {
+        focusTarget?.focus();
+      }
     }
     await saved;
   }
@@ -7076,6 +7298,7 @@
     if (!ids.length) return;
     downloadedNote = '';
     resumedQueueNote = '';
+    clearSavedCopyNote();
     if (settings.task === 'edit') {
       await startEdit(ids, false, launchIds, editPromptOverride);
       return;
@@ -7135,6 +7358,7 @@
       edit_vram_limit_mb: editExpertState.vramLimitMb,
       edit_allow_any_size: editExpertState.allowAnySize,
       edit_allow_over_minimum: editExpertState.allowOverMinimum,
+      ...(editReferences.length ? { reference_ids: editReferences.map((ref) => ref.id) } : {}),
     };
   }
 
@@ -7151,9 +7375,11 @@
     if (!editModel || !editingDevice || !ids.length) return;
     rememberedFailureIds = [];
     resumedQueueNote = '';
+    clearSavedCopyNote();
     startingJob = true;
     const before = new Set(snapshot.jobs.map((job) => job.id));
     try {
+      await savePaints();
       await api.startEdit({
         ...makeEditInput(ids[0], editModel, editingDevice.id, promptOverride),
         media_ids: ids,
@@ -8029,6 +8255,9 @@
         case 'file.open-output':
           await api.openOutputDirectory();
           break;
+        case 'file.save-result-as':
+          if (canSaveResultAs && !savingResultCopy) await saveResultAs();
+          break;
         case 'file.clear':
           askClearMedia();
           break;
@@ -8253,6 +8482,27 @@
       await run();
     } catch (error) {
       showModal(title, String(error));
+    }
+  }
+
+  /** Saves a copy of the shown result under a chosen name and folder via the native save panel. */
+  async function saveResultAs(): Promise<void> {
+    if (!canSaveResultAs || savingResultCopy) return;
+    const path = selectedOutputPath;
+    const context = `${selectedMedia?.id ?? ''}|${path}`;
+    savingResultCopy = true;
+    try {
+      const saved = await api.saveResultAs(path);
+      if (saved && `${selectedMedia?.id ?? ''}|${selectedOutputPath}` === context) {
+        clearSavedCopyNote();
+        savedCopyNote = saved.name;
+        savedCopyContext = context;
+        savedCopyTimer = setTimeout(clearSavedCopyNote, 20_000);
+      }
+    } catch (error) {
+      showModal('Could not save the copy', String(error));
+    } finally {
+      savingResultCopy = false;
     }
   }
 
@@ -8485,6 +8735,17 @@
     paintText: () => void paintText(),
     paintArea: (step, label) => void paintArea(step, label),
     clearArea: (step) => void clearArea(step),
+    paintEditMask: () => {
+      if (paintTarget && targetStep(paintTarget) === EDIT_MASK_STEP) {
+        void endPainting(true);
+      } else {
+        void paintArea(EDIT_MASK_STEP, 'Edit');
+      }
+    },
+    clearEditMask: () => void clearArea(EDIT_MASK_STEP),
+    showEditMask,
+    addEditReferences: () => void addEditReferences(),
+    removeEditReferences: (ids) => void removeEditReferences(ids),
     setSize,
     openLibrary,
     moveFix,
@@ -8592,6 +8853,13 @@
     removeFacts,
     textFacts,
     areaFacts,
+    editMasked,
+    editMaskPainting: Boolean(paintTarget && targetStep(paintTarget) === EDIT_MASK_STEP),
+    editMaskBounds,
+    editSeveral: queueSelection.length > 1,
+    editReferences,
+    editDropCount: canDropEditReference ? dropPathsCount : 0,
+    editDropping: canDropEditReference && droppingOverComposer,
     patchOffered: Boolean(
       settings.task !== 'edit' && !shownView.singleFrame && patchAvailable && patchMedia,
     ),
@@ -8615,7 +8883,7 @@
   class:booting
   class:mac={isMac}
   class:queue-timing-visible={Boolean(queueEta)}
-  class:status-extra={Boolean(hardwareNote || hardwareHint || allBlockedNote)}
+  class:status-extra={Boolean(hardwareNote || hardwareHint || allBlockedNote || savedCopyNote)}
   style={`--ui-scale:${settings.interface_scale / 100}`}
 >
   {#if settings.appearance === 'christmas' && (settings.festive_snow ?? true)}
@@ -8844,6 +9112,9 @@
           painting={paintingRepair}
           paintTarget={paintTarget ?? { kind: 'repair' }}
           paintHistory={openPaint}
+          peekMask={peekEditMask}
+          peekStrokes={editMaskStrokes}
+          editMaskStrokes={editMasked ? editMaskStrokes : []}
           paintSize={paintBrush}
           onPaint={paintChanged}
           onPaintSize={(size) => {
@@ -8936,7 +9207,7 @@
           compactHidden={page !== 'preview'}
           addFiles={() => void addFiles()}
           {openWorkflows}
-          dropping={filesDragging}
+          dropping={filesDragging && !(canDropEditReference && droppingOverComposer)}
           {sectionOffered}
           sectionBlocked={otherJobBusy}
           {sectionState}
@@ -9076,6 +9347,18 @@
         {#if allBlockedNote}<span class="status-note" role="status" title={allBlockedNote}
             >{allBlockedNote}</span
           >{/if}
+        {#if savedCopyNote}<span
+            class="status-note"
+            role="status"
+            title={`Saved a copy as ${savedCopyNote}`}
+            >Saved a copy as {savedCopyNote}{' '}<button
+              class="link-button"
+              type="button"
+              title={`Show it in ${fileManagerName(systemPlatform())}`}
+              on:click={() => attempt('Could not show the saved copy', () => api.revealSavedCopy())}
+              >Show</button
+            ></span
+          >{/if}
         {#if settings.low_priority}<span class="status-note">Low priority</span>{/if}
         {#if hardwareNote}<span class="status-note" title={hardwareNote}>{hardwareNote}</span>{/if}
         {#if hardwareHint}<span class="status-note" title={hardwareHint.text}
@@ -9138,7 +9421,7 @@
           title="Start the inference engine again"
           on:click={() => void retryEngine()}>Try again</button
         >{/if}
-      {#if selectedOutputPath && !selectedCancelled && !latestJobFailed && !(snapshot.runtime.active_job_id && selectedMedia?.id === activeJobMediaId && !pairChoices[selectedMedia.id]?.pinned)}<button
+      {#if resultActionsVisible}<button
           class="button"
           title={`Show ${selectedOutputName} in its folder`}
           on:click={() =>
@@ -9150,8 +9433,14 @@
           on:click={() =>
             attempt('Could not open the result', () => api.openResult(selectedOutputPath))}
           >{resultActions.open}</button
-        ><button
-          class="button"
+        >{#if canSaveResultAs}<button
+            class="button"
+            disabled={savingResultCopy}
+            aria-busy={savingResultCopy ? 'true' : undefined}
+            title={`Save a copy of ${selectedOutputName} under another name or in another folder`}
+            on:click={() => void saveResultAs()}>{savingResultCopy ? 'Saving…' : 'Save as…'}</button
+          >{/if}<button
+          class="button result-last"
           title="Add this result to Inputs so it can be processed again"
           on:click={() => void useResultAsInput()}>Use as input</button
         >{/if}
@@ -9494,6 +9783,11 @@
 {#if customEditOpen}
   <CustomEditModelModal
     initial={settings.custom_edit_model}
+    customModel={snapshot.edit.custom_model ?? undefined}
+    capabilities={snapshot.capabilities}
+    device={editingDevice}
+    expert={editExpertState}
+    liveAvailableRam={snapshot.runtime.live_system_ram_available}
     {editRuntime}
     chooseRuntime={chooseEditRuntime}
     saved={async () => {

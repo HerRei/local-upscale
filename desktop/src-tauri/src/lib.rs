@@ -35,6 +35,7 @@ mod macos_window;
 mod media_server;
 mod model_speeds;
 mod model_storage;
+mod name_pattern;
 mod native_menu;
 mod output_names;
 mod patch_preview;
@@ -481,6 +482,7 @@ fn build_application(
             commands::choose_media_files,
             commands::choose_media_folder,
             commands::choose_output_directory,
+            commands::preview_output_name,
             commands::choose_model_directory,
             commands::set_model_directory,
             commands::reset_model_directory,
@@ -517,6 +519,9 @@ fn build_application(
             commands::start_jobs,
             commands::open_edit_link,
             commands::start_edit,
+            commands::choose_edit_references,
+            commands::add_edit_references,
+            commands::remove_edit_references,
             commands::start_benchmark,
             commands::export_benchmark,
             commands::fetch_benchmark_leaderboard,
@@ -558,6 +563,8 @@ fn build_application(
             commands::open_custom_model_tutorial,
             commands::open_privacy_page,
             commands::reveal_result,
+            commands::save_result_as,
+            commands::reveal_saved_copy,
             commands::use_result_as_input,
             commands::open_output_directory,
             commands::detect_external_ffmpeg,

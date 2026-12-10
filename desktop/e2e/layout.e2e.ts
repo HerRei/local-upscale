@@ -274,6 +274,7 @@ test.describe('status bar start buttons', () => {
         const buttons = bar.locator('.status-actions button');
         await expect(buttons.getByText('Only this one')).toBeVisible();
         await expect(bar.getByRole('button', { name: 'Reveal' })).toBeVisible();
+        await expect(bar.getByRole('button', { name: 'Save as…' })).toBeVisible();
         await expect(bar.getByRole('button', { name: 'Use as input' })).toBeVisible();
         const barBox = await box(bar);
         const text = await box(bar.locator('.status-copy'));
@@ -291,24 +292,39 @@ test.describe('status bar start buttons', () => {
           // The status text ends before the first button starts.
           expect(text.x + text.width).toBeLessThanOrEqual(rects[0].x + 0.5);
         }
-        // Use as input follows Open in the same group.
+        // Save as… sits between Open and Use as input.
         const open2 = await box(bar.getByRole('button', { name: 'Open', exact: true }));
+        const saveAs = await box(bar.getByRole('button', { name: 'Save as…' }));
         const use = await box(bar.getByRole('button', { name: 'Use as input' }));
-        expect(use.x).toBeGreaterThanOrEqual(open2.x + open2.width);
+        expect(saveAs.x).toBeGreaterThanOrEqual(open2.x + open2.width);
+        expect(use.x).toBeGreaterThanOrEqual(saveAs.x + saveAs.width);
         // One row of equal height; the primary is the rightmost.
         expect(new Set(rects.map((rect) => Math.round(rect.height))).size).toBe(1);
         const last = await buttons.last().textContent();
         expect(last).toMatch(/all 7$/);
-        // The gap between the two starts is the gap between Reveal and Open.
+        // The gap between the two starts is the gap between Reveal and Open;
+        // from 1024 px Use as input keeps 8 px of extra room before the start buttons.
         const reveal = await box(bar.getByRole('button', { name: 'Reveal' }));
         const open = await box(bar.getByRole('button', { name: 'Open', exact: true }));
         const one = await box(bar.getByRole('button', { name: 'Only this one' }));
         const all = rects[rects.length - 1];
-        expect(Math.round(all.x - (one.x + one.width))).toBe(
-          Math.round(open.x - (reveal.x + reveal.width)),
+        const baseGap = Math.round(open.x - (reveal.x + reveal.width));
+        expect(Math.round(all.x - (one.x + one.width))).toBe(baseGap);
+        expect(Math.round(one.x - (use.x + use.width))).toBe(
+          size.width >= 1024 ? baseGap + 8 : baseGap,
         );
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
           size.width,
+        );
+        // Saving a copy at 880 px keeps the note inside the bar without overlapping buttons.
+        await bar.getByRole('button', { name: 'Save as…' }).click();
+        const note = bar.getByRole('status').filter({ hasText: 'Saved a copy as' });
+        await expect(note).toBeVisible();
+        const noteBox = await box(note);
+        const afterBarBox = await box(bar);
+        expect(noteBox.x + noteBox.width).toBeLessThanOrEqual(rects[0].x + 0.5);
+        expect(noteBox.y + noteBox.height).toBeLessThanOrEqual(
+          afterBarBox.y + afterBarBox.height + 0.5,
         );
       });
     }

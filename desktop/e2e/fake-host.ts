@@ -70,6 +70,7 @@ export interface Scenario {
     scale?: number;
     keptFrames?: number;
     keptSeconds?: number;
+    sequence?: boolean;
   }[];
   /** Extra `/__e2e_fixture__/<name>` -> disk file path mappings served with HTTP byte-range support. */
   routeFiles?: Record<string, string>;
@@ -147,7 +148,7 @@ export interface Scenario {
       quality?: string;
       seconds?: number;
       /** An Edit result, saved at its own pixel size (the engine rounds it down to 32s). */
-      edit?: { width: number; height: number };
+      edit?: { width: number; height: number; masked?: boolean };
       /** The models that ran, in order, and the fixes chosen for the job. */
       stages?: string[];
       fixes?: string[];
@@ -232,6 +233,20 @@ export interface Scenario {
   systemAccent?: { light: string; dark: string };
   /** Pre-set edit.runtime_path so Edit plans can start without picking the runtime interactively. */
   editRuntime?: string;
+  /** Reference images and dialog pick list for Edit references. */
+  editReferences?: {
+    picked?: string[];
+    references?: {
+      id: string;
+      name: string;
+      path?: string;
+      width?: number;
+      height?: number;
+      preview_data_url?: string;
+      status?: 'pending' | 'ready' | 'failed';
+      error?: string;
+    }[];
+  };
   /**
    * What `model_speeds` answers: the speeds the engine measured (`model_id`, `unit`, `seconds`,
    * `backend`, `updated`) and the typical time of finished video, interpolation and edit jobs.
@@ -269,6 +284,8 @@ export interface Scenario {
   marks?: Record<number, { mode: 'paint' | 'erase'; size: number; points: number[] }[]>;
   /** Remove objects painted on photo n: the strokes the host keeps, kept per media in the page. */
   removeMarks?: Record<number, { mode: 'paint' | 'erase'; size: number; points: number[] }[]>;
+  /** How `save_result_as` answers: `{ name }` (default `Cliffs at dusk.png`), `null` (cancelled), or `{ fail }`. */
+  saveAs?: null | { name?: string; fail?: string; delayMs?: number };
 }
 
 export interface HostCall {
@@ -466,6 +483,7 @@ function hostScript(scenario: Scenario): void {
   // Tests make the host refuse a command (failures), answer one with a fixed value
   // (answers), or deliver an event the way Tauri does (emit).
   const failures: Record<string, string> = {};
+  const failOnce: Record<string, string> = {};
   const answers: Record<string, unknown> = {};
   const listeners: Record<string, number[]> = {};
   const emit = (event: string, payload: unknown) => {
@@ -612,6 +630,32 @@ function hostScript(scenario: Scenario): void {
     reject: (error: string) => void;
   };
   const activeDownloads: DownloadEntry[] = [];
+  const refPaths = new Map<string, string>();
+  let nextRefId = 1;
+  const makeRef = (
+    path: string,
+    overrides: {
+      id?: string;
+      name?: string;
+      width?: number;
+      height?: number;
+      preview_data_url?: string;
+      status?: 'pending' | 'ready' | 'failed';
+      error?: string;
+    } = {},
+  ) => {
+    const id = overrides.id ?? `ref-${nextRefId++}`;
+    refPaths.set(id, path);
+    return {
+      id,
+      name: overrides.name ?? path.split('/').pop() ?? 'Reference.jpg',
+      width: overrides.width ?? 1500,
+      height: overrides.height ?? 1000,
+      preview_data_url: overrides.preview_data_url ?? '',
+      status: overrides.status ?? 'ready',
+      error: overrides.error ?? '',
+    };
+  };
   const syncDownloads = () => {
     if (!snapshot) return;
     snapshot.runtime.downloads = activeDownloads.map((item) => ({
@@ -723,6 +767,7 @@ function hostScript(scenario: Scenario): void {
   win.__fakeHost = {
     calls,
     failures,
+    failOnce,
     answers,
     emit,
     finishDownload,
@@ -864,8 +909,8 @@ function hostScript(scenario: Scenario): void {
                   completed_at: 10 + idx,
                   status: 'completed',
                   kind: 'video',
-                  output_path: `/fixture/${entry.id}.mp4`,
-                  output_name: `${entry.id}.mp4`,
+                  output_path: `/fixture/${entry.id}.${entry.sequence ? 'frames' : 'mp4'}`,
+                  output_name: `${entry.id}.${entry.sequence ? 'frames' : 'mp4'}`,
                   available: true,
                   model_id: entry.id,
                   model_label: entry.label,
@@ -930,6 +975,12 @@ function hostScript(scenario: Scenario): void {
       s.default_model_directory = `${dataDirectory}${dataDirectory.includes('\\') ? '\\' : '/'}models`;
     }
     if (scenario.editRuntime) s.edit.runtime_path = scenario.editRuntime;
+    s.edit.references = (scenario.editReferences?.references ?? []).map((entry) =>
+      makeRef(entry.path ?? `/fixture/refs/${entry.name}`, {
+        preview_data_url: photo(1).preview_data_url,
+        ...entry,
+      }),
+    );
     s.runtime.worker = scenario.worker ?? 'unavailable';
     if (scenario.running) {
       const rows = scenario.rows ?? {};
@@ -1098,6 +1149,7 @@ function hostScript(scenario: Scenario): void {
           scale: entry.edit ? 0 : 4,
           prompt: entry.edit ? 'Make it dusk' : '',
           max_dimension: entry.edit ? Math.max(entry.edit.width, entry.edit.height) : 0,
+          masked: Boolean(entry.edit?.masked),
           stages: (entry.stages ?? []).map((label) => ({
             kind: 'upscale',
             model_id: label,
@@ -1168,6 +1220,7 @@ function hostScript(scenario: Scenario): void {
         scale: isEdit ? 0 : 4,
         prompt: '',
         max_dimension: 0,
+        masked: isEdit && (stepStrokes[`edit|${job.media_id}`]?.length ?? 0) > 0,
         stages: [],
         notes: '',
         elapsed_seconds: job.elapsed_seconds ?? 1,
@@ -1255,8 +1308,8 @@ function hostScript(scenario: Scenario): void {
                 completed_at: 10 + idx,
                 status: 'completed',
                 kind: 'video',
-                output_path: `/fixture/${entry.id}.mp4`,
-                output_name: `${entry.id}.mp4`,
+                output_path: `/fixture/${entry.id}.${entry.sequence ? 'frames' : 'mp4'}`,
+                output_name: `${entry.id}.${entry.sequence ? 'frames' : 'mp4'}`,
                 available: true,
                 model_id: entry.id,
                 model_label: entry.label,
@@ -1299,8 +1352,8 @@ function hostScript(scenario: Scenario): void {
                   completed_at: 10 + idx,
                   status: 'completed',
                   kind: 'video',
-                  output_path: `/fixture/${entry.id}.mp4`,
-                  output_name: `${entry.id}.mp4`,
+                  output_path: `/fixture/${entry.id}.${entry.sequence ? 'frames' : 'mp4'}`,
+                  output_name: `${entry.id}.${entry.sequence ? 'frames' : 'mp4'}`,
                   available: true,
                   model_id: entry.id,
                   model_label: entry.label,
@@ -1344,8 +1397,8 @@ function hostScript(scenario: Scenario): void {
                   completed_at: 20 + idx,
                   status: 'completed',
                   kind: 'video',
-                  output_path: `/fixture/${entry.id}.mp4`,
-                  output_name: `${entry.id}.mp4`,
+                  output_path: `/fixture/${entry.id}.${entry.sequence ? 'frames' : 'mp4'}`,
+                  output_name: `${entry.id}.${entry.sequence ? 'frames' : 'mp4'}`,
                   available: true,
                   model_id: entry.id,
                   model_label: entry.label,
@@ -1660,6 +1713,164 @@ function hostScript(scenario: Scenario): void {
     suggestion.applied = null;
     suggestion.seq += 1;
   }
+  function previewOutputName(pattern: string, mediaId: string | null): { name: string } {
+    const s = snapshot!.settings;
+    const task = s.task || 'upscale';
+    const media = mediaId ? snapshot!.media.find((item: Json) => item.id === mediaId) : undefined;
+    const stem = media?.name
+      ? String(media.name).replace(/\.[^.]+$/, '') || 'output'
+      : task === 'video'
+        ? 'Video'
+        : 'Photo';
+    const modelSlug = (id: string): string => {
+      let slug = '';
+      for (const ch of id) {
+        if (/[a-zA-Z0-9]/.test(ch)) slug += ch.toLowerCase();
+        else if (slug && !slug.endsWith('-')) slug += '-';
+        if (slug.length === 24) break;
+      }
+      slug = slug.replace(/-+$/, '');
+      return slug || 'model';
+    };
+    const steps: Json[] = s.step_stages ?? [];
+    const hasAlpha = task !== 'video' && steps.some((st: Json) => st.step === 'remove_background');
+    let ext = s.output_format || 'png';
+    if (hasAlpha && (ext === 'jpg' || ext === 'heic' || ext === 'dng')) ext = 'png';
+    if (task === 'video')
+      ext = s.video_container === 'sequence' ? 'frames' : s.video_container || 'mp4';
+    if (task === 'edit') ext = 'png';
+
+    if (!pattern) {
+      if (task === 'edit') return { name: `${stem}_localsr_edit_….png` };
+      let ending = `_upscaled_${s.output_scale || 4}x`;
+      if (task === 'denoise') {
+        if (hasAlpha && !s.fix_stages?.length) ending = '_cutout';
+        else ending = '_denoised';
+      } else if (task === 'video') {
+        if (s.video_task === 'denoise') ending = '_video_restored';
+        else if (s.video_model_id !== 'frame_by_frame' && (s.video_target_resolution ?? 0) > 0)
+          ending = `_video_${s.video_target_resolution}px`;
+        else if (s.video_slow_motion && ['x2', 'x4'].includes(s.video_interpolation ?? 'off'))
+          ending = `_video_${s.output_scale || 4}x_slow`;
+        else ending = `_video_${s.output_scale || 4}x`;
+      } else if (s.target_size) {
+        const ts = s.target_size;
+        if (ts.kind === 'width') ending = `_w${ts.pixels}px`;
+        else if (ts.kind === 'height') ending = `_h${ts.pixels}px`;
+        else if (ts.kind === 'print') ending = `_${ts.width}x${ts.height}${ts.unit}`;
+        else ending = `_${ts.pixels}px`;
+      }
+      return { name: `${stem}${ending}.${ext}` };
+    }
+
+    for (const ch of pattern) {
+      if ('/\\:*?"<>|'.includes(ch)) throw new Error(`A file name can't contain ${ch}`);
+      if (ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127)
+        throw new Error("A file name can't contain control characters.");
+    }
+    const parts: ({ type: 'lit'; text: string } | { type: 'part'; key: string })[] = [];
+    let i = 0;
+    while (i < pattern.length) {
+      if (pattern[i] === '}') throw new Error('A part needs both braces, like {name}.');
+      if (pattern[i] === '{') {
+        const end = pattern.indexOf('}', i + 1);
+        const nested = pattern.indexOf('{', i + 1);
+        if (end === -1 || (nested !== -1 && nested < end))
+          throw new Error('A part needs both braces, like {name}.');
+        const key = pattern.slice(i + 1, end);
+        if (!key) throw new Error('A part needs both braces, like {name}.');
+        if (!['name', 'task', 'scale', 'model', 'date', 'seed'].includes(key))
+          throw new Error(`{${key}} is not a part.`);
+        parts.push({ type: 'part', key });
+        i = end + 1;
+      } else {
+        const offset = pattern.slice(i).search(/[{}]/);
+        const seg = offset === -1 ? pattern.slice(i) : pattern.slice(i, i + offset);
+        parts.push({ type: 'lit', text: seg });
+        i += seg.length;
+      }
+    }
+    if (pattern.endsWith('.') || pattern.endsWith(' '))
+      throw new Error("A name can't end with a dot or a space.");
+
+    const now = new Date();
+    const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const taskWord =
+      task === 'edit'
+        ? 'edit'
+        : task === 'video'
+          ? s.video_task === 'denoise'
+            ? 'video_restored'
+            : 'video'
+          : task === 'denoise'
+            ? hasAlpha && !s.fix_stages?.length
+              ? 'cutout'
+              : 'denoised'
+            : 'upscaled';
+    const scaleWord =
+      task === 'edit' || task === 'denoise' || (task === 'video' && s.video_task === 'denoise')
+        ? ''
+        : task === 'video'
+          ? s.video_model_id !== 'frame_by_frame' && (s.video_target_resolution ?? 0) > 0
+            ? `${s.video_target_resolution}px`
+            : s.video_slow_motion && ['x2', 'x4'].includes(s.video_interpolation ?? 'off')
+              ? `${s.output_scale || 4}x_slow`
+              : `${s.output_scale || 4}x`
+          : s.target_size
+            ? s.target_size.kind === 'width'
+              ? `w${s.target_size.pixels}px`
+              : s.target_size.kind === 'height'
+                ? `h${s.target_size.pixels}px`
+                : s.target_size.kind === 'print'
+                  ? `${s.target_size.width}x${s.target_size.height}${s.target_size.unit}`
+                  : `${s.target_size.pixels}px`
+            : `${s.output_scale || 4}x`;
+    const modelId =
+      task === 'edit'
+        ? s.edit_model_id || ''
+        : task === 'video' && s.video_model_id !== 'frame_by_frame'
+          ? s.video_model_id || ''
+          : s.selected_model_id || '';
+    const values: Record<string, string> = {
+      name: stem,
+      task: taskWord,
+      scale: scaleWord,
+      model: modelSlug(modelId),
+      date,
+      seed: task === 'edit' ? String(s.edit_seed ?? 42) : '',
+    };
+    const isSep = (c: string) => c === '_' || c === '-' || c === ' ' || c === '.';
+    let out = '';
+    let dropLead = false;
+    for (const seg of parts) {
+      if (seg.type === 'lit') {
+        let text = seg.text;
+        if (dropLead && text && isSep(text[0])) text = text.slice(1);
+        dropLead = false;
+        out += text;
+      } else {
+        const val = values[seg.key] ?? '';
+        if (!val) {
+          if (out && isSep(out[out.length - 1])) out = out.slice(0, -1);
+          else dropLead = true;
+        } else {
+          dropLead = false;
+          out += val;
+        }
+      }
+    }
+    const base = out.replace(/^[_\- .]+|[_\- .]+$/g, '') || 'output';
+    const firstSeg = base.split('.')[0].replace(/ +$/, '').toUpperCase();
+    if (
+      /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$)$/.test(firstSeg) ||
+      /^(COM|LPT)[0-9¹²³]$/.test(firstSeg)
+    ) {
+      throw new Error(`${firstSeg} is a reserved name on Windows.`);
+    }
+    const full = `${base}.${ext}`;
+    if (full.length > 255) throw new Error('This name is too long.');
+    return { name: full };
+  }
   function refreshAutopilot(): void {
     if (!snapshot) return;
     const plan = autopilotPlan();
@@ -1757,8 +1968,10 @@ function hostScript(scenario: Scenario): void {
         const same = (call: HostCall) => {
           const a = (call.args as { input: Json }).input;
           const b = args.input as Json;
-          return ['model_id', 'speed', 'steps', 'max_dimension', 'device'].every(
-            (key) => a[key] === b[key],
+          return (
+            ['model_id', 'speed', 'steps', 'max_dimension', 'device'].every(
+              (key) => a[key] === b[key],
+            ) && (a.reference_ids?.length ?? 0) === (b.reference_ids?.length ?? 0)
           );
         };
         const runs = calls.filter((call) => call.command === 'start_edit' && same(call));
@@ -2371,6 +2584,53 @@ function hostScript(scenario: Scenario): void {
         emit('state-changed', null);
         return null;
       }
+      case 'choose_edit_references': {
+        const picked = (answers.choose_edit_references ??
+          scenario.editReferences?.picked ??
+          []) as string[];
+        const maxRefs = Math.max(
+          0,
+          ...snapshot.edit.models.map((m: Json) => Number(m.max_references ?? 0)),
+        );
+        for (const path of picked) {
+          if (snapshot.edit.references.length >= maxRefs) break;
+          if ([...refPaths.values()].includes(path)) continue;
+          snapshot.edit.references.push(
+            makeRef(path, { preview_data_url: snapshot.media[0]?.preview_data_url ?? '' }),
+          );
+        }
+        emit('state-changed', null);
+        return null;
+      }
+      case 'add_edit_references': {
+        const maxRefs = Math.max(
+          0,
+          ...snapshot.edit.models.map((m: Json) => Number(m.max_references ?? 0)),
+        );
+        let added = 0;
+        let skipped = 0;
+        for (const path of args.paths as string[]) {
+          if (snapshot.edit.references.length >= maxRefs || [...refPaths.values()].includes(path)) {
+            skipped += 1;
+            continue;
+          }
+          snapshot.edit.references.push(
+            makeRef(path, { preview_data_url: snapshot.media[0]?.preview_data_url ?? '' }),
+          );
+          added += 1;
+        }
+        emit('state-changed', null);
+        return { added, skipped };
+      }
+      case 'remove_edit_references': {
+        const drop = new Set(args.ids as string[]);
+        for (const id of drop) refPaths.delete(id);
+        snapshot.edit.references = snapshot.edit.references.filter(
+          (entry: Json) => !drop.has(entry.id),
+        );
+        emit('state-changed', null);
+        return null;
+      }
       case 'add_media': {
         const known = new Set(snapshot.media.map((media: Json) => media.path));
         let next = snapshot.media.length;
@@ -2397,6 +2657,16 @@ function hostScript(scenario: Scenario): void {
         for (const item of snapshot.media) item.selected = item.id === media.id;
         return media.id;
       }
+      case 'save_result_as': {
+        if (scenario.saveAs && scenario.saveAs.delayMs) {
+          await new Promise((resolve) => setTimeout(resolve, scenario.saveAs?.delayMs));
+        }
+        if (scenario.saveAs === null) return null;
+        if (scenario.saveAs?.fail) throw new Error(scenario.saveAs.fail);
+        return { name: scenario.saveAs?.name ?? 'Cliffs at dusk.png' };
+      }
+      case 'reveal_saved_copy':
+        return null;
       case 'select_media':
         for (const media of snapshot.media) media.selected = media.id === args.id;
         return null;
@@ -2440,6 +2710,8 @@ function hostScript(scenario: Scenario): void {
       case 'choose_edit_runtime':
       case 'choose_edit_model_file':
         return null;
+      case 'preview_output_name':
+        return previewOutputName(String(args.pattern ?? ''), args.mediaId ?? null);
       case 'save_custom_edit_model':
         return null;
       case 'take_launch_intents':
@@ -2702,7 +2974,12 @@ function hostScript(scenario: Scenario): void {
     invoke: async (command: string, args: Json = {}) => {
       calls.push({ command, args: structuredClone(args) });
       if (command in failures) throw failures[command];
-      if (command in answers) return answers[command];
+      if (command in failOnce) {
+        const text = failOnce[command];
+        delete failOnce[command];
+        throw text;
+      }
+      if (command in answers && command !== 'choose_edit_references') return answers[command];
       return handle(command, args);
     },
   };
@@ -2831,6 +3108,7 @@ export async function hostCalls(page: Page, command: string): Promise<HostCall[]
 
 type FakeHostControls = {
   failures: Record<string, string>;
+  failOnce: Record<string, string>;
   answers: Record<string, unknown>;
   emit: (event: string, payload: unknown) => void;
   finishDownload: (modelId: string) => void;
@@ -2897,6 +3175,15 @@ export async function refuse(page: Page, command: string, message: string): Prom
   );
 }
 
+/** The host refuses the next `command` with this message, then answers it again. */
+export async function refuseOnce(page: Page, command: string, message: string): Promise<void> {
+  await page.evaluate(
+    ([name, text]) =>
+      ((window as unknown as { __fakeHost: FakeHostControls }).__fakeHost.failOnce[name] = text),
+    [command, message],
+  );
+}
+
 /** From now on the host answers `command` with this value, whatever the arguments. */
 export async function answer(page: Page, command: string, value: unknown): Promise<void> {
   await page.evaluate(
@@ -2919,3 +3206,10 @@ export async function emit(page: Page, event: string, payload: unknown): Promise
 /** Files dropped on the window, as the operating system delivers them. */
 export const dropFiles = (page: Page, paths: string[]): Promise<void> =>
   emit(page, 'tauri://drag-drop', { paths, position: { x: 5, y: 5 } });
+
+/** Files dropped on the window at a specific CSS position. */
+export const dropFilesAt = (
+  page: Page,
+  paths: string[],
+  position: { x: number; y: number },
+): Promise<void> => emit(page, 'tauri://drag-drop', { paths, position });

@@ -2,6 +2,7 @@
   import { onDestroy } from 'svelte';
   import AdvancedSettings from './AdvancedSettings.svelte';
   import CreativityRow from './CreativityRow.svelte';
+  import EditComposer from './EditComposer.svelte';
   import FileName from './FileName.svelte';
   import FinishList from './FinishList.svelte';
   import FixList from './FixList.svelte';
@@ -28,7 +29,11 @@
     editExpertChanges,
     editFamilyLabel,
     editFitFor,
+    editRecommendedSize,
     editRunsQuick,
+    editSizeFor,
+    editStartNote,
+    editSystemMemoryState,
     editVariantName,
   } from './lib/editing';
   import {
@@ -95,6 +100,7 @@
     withStepStage,
     type ScanChoice,
   } from './lib/stepRows';
+  import { EDIT_MASK_SOFTER_RATIO } from './lib/maskPaint';
   import { examplesFor } from './lib/promptExamples';
   import { detectPlatform } from './lib/platform';
   import { firstTarget, resultFormatWarning, targetOnlyResizes } from './lib/targetSize';
@@ -107,7 +113,7 @@
   export let editPrompt: string;
   let promptField: HTMLTextAreaElement | undefined;
   let examplesOpen = false;
-  $: promptExamples = examplesFor(editModel?.family);
+  $: promptExamples = examplesFor(editModel?.family, hasEditRefs && editRefModelLimit > 0);
   export let recipeName: string;
   export let recipeEditorOpen: boolean;
   export let termsAccepted: Record<string, boolean>;
@@ -146,6 +152,11 @@
     paintText,
     paintArea,
     clearArea,
+    paintEditMask,
+    clearEditMask,
+    showEditMask,
+    addEditReferences,
+    removeEditReferences,
     setSequenceRate,
     setSize,
     resetPicks,
@@ -255,6 +266,13 @@
     removeFacts,
     textFacts,
     areaFacts,
+    editMasked,
+    editMaskPainting,
+    editMaskBounds,
+    editSeveral,
+    editReferences,
+    editDropCount,
+    editDropping,
     contentAuto,
     contentAutoReason,
     compactLayout,
@@ -391,10 +409,105 @@
       step_stages: withStepStage(settings.step_stages, SCAN_STEP, scanStage(choice)),
     });
   }
-  $: expertChanges = editExpertChanges(
-    editExpert(settings, editModel, editingDevice, snapshot.engine?.features ?? []),
+  $: editExpertState = editExpert(
+    settings,
+    editModel,
+    editingDevice,
+    snapshot.engine?.features ?? [],
   );
+  $: editRecommended = editRecommendedSize(
+    editModel,
+    snapshot.capabilities,
+    editingDevice,
+    editExpertState,
+    editSpeed === 'lightning' ? editAddon : undefined,
+  );
+  $: editSizeShown = editSizeFor(settings.edit_max_dimension, editRecommended, editExpertState);
+  $: editSysState = editModel
+    ? editSystemMemoryState(
+        editModel,
+        snapshot.capabilities,
+        editingDevice,
+        editSizeShown,
+        editExpertState,
+        editSpeed === 'lightning' ? editAddon : undefined,
+        snapshot.runtime.live_system_ram_available,
+      )
+    : undefined;
+  $: expertChanges = editExpertChanges(editExpertState);
+  $: editNote =
+    settings.task === 'edit'
+      ? editStartNote({
+          blockReason: editBlockReason,
+          canChooseRuntime: !editRuntime && Boolean(editingDevice) && editSupported,
+          model: editModel,
+          capabilities: snapshot.capabilities,
+          device: editingDevice,
+          expert: editExpertState,
+          overMinimum: editOverMinimum,
+          sizeShown: editSizeShown,
+          sysState: editSysState,
+        })
+      : null;
   $: facts = mediaFacts(selectedMedia);
+  $: hasEditMask = engineFeatures.includes('edit_mask');
+  $: hasEditRefs = engineFeatures.includes('edit_references');
+  $: editRefModelLimit =
+    editModel && editModel.model_id !== '__custom__' ? (editModel.max_references ?? 0) : 0;
+  $: whatToChangeTip = (() => {
+    const parts = ['Say what should change, in plain words. Examples has prompts to start from.'];
+    if (hasEditMask) {
+      parts.push(
+        'Paint mask… limits the edit to the part you paint. The rest of the photo stays exactly as it is, at its full size. Without a mask the edit covers the whole photo, at the Edit size.',
+      );
+    }
+    if (hasEditRefs && editModel) {
+      const name =
+        editModel.model_id === '__custom__'
+          ? 'Your own model'
+          : editFamilyLabel(editModel.family) || editModel.name.split(' · ')[0];
+      if (editRefModelLimit > 0) {
+        parts.push(
+          `Reference adds an image the edit can take things from, like a sky, a jacket or a look. The photo is image 1 and the references are image 2 and up: name them like that in the prompt. ${name} takes ${editRefModelLimit}.`,
+        );
+      } else {
+        const refFamilies = Array.from(
+          new Set(
+            snapshot.edit.models
+              .filter((candidate) => (candidate.max_references ?? 0) > 0)
+              .map((candidate) => editFamilyLabel(candidate.family)),
+          ),
+        );
+        const refList =
+          refFamilies.length > 1
+            ? `${refFamilies.slice(0, -1).join(', ')} and ${refFamilies.at(-1)} do.`
+            : refFamilies.length === 1
+              ? `${refFamilies[0]} does.`
+              : '';
+        parts.push(`${name} takes no reference images.${refList ? ` ${refList}` : ''}`);
+      }
+    }
+    if (hasEditMask && hasEditRefs) {
+      parts.push(
+        'With several photos selected, each uses its own mask and all use the same references.',
+      );
+    } else if (hasEditMask) {
+      parts.push('With several photos selected, each uses its own mask.');
+    } else if (hasEditRefs) {
+      parts.push('With several photos selected, all use the same references.');
+    }
+    return parts.join('\n\n');
+  })();
+  $: editMaskSofter = Boolean(
+    settings.task === 'edit' &&
+    editMasked &&
+    editMaskBounds &&
+    Math.max(
+      editMaskBounds.right - editMaskBounds.left,
+      editMaskBounds.bottom - editMaskBounds.top,
+    ) >
+      editSizeShown * EDIT_MASK_SOFTER_RATIO,
+  );
 
   $: taskTip =
     selectedMedia?.kind === 'video' || settings.task === 'video'
@@ -1219,7 +1332,12 @@
         {#if settings.task === 'edit'}
           <section class="control-section" aria-label="Edit prompt">
             <div class="panel-head eyebrow-row">
-              <span class="panel-head-title">What to change</span>
+              <span class="panel-head-key">
+                <span class="panel-head-title">What to change</span><HelpTip
+                  label="What to change"
+                  text={whatToChangeTip}
+                />
+              </span>
               {#if promptExamples.length > 0}
                 <Popover
                   bind:open={examplesOpen}
@@ -1248,19 +1366,32 @@
                     examples={promptExamples}
                     textarea={promptField}
                     value={editPrompt}
+                    referenceFirst={Boolean(editReferences?.length)}
                     onClose={() => close(false)}
                   />
                 </Popover>
               {/if}
             </div>
-            <textarea
-              bind:this={promptField}
-              class="edit-prompt"
-              aria-label="What to change"
-              rows="4"
-              maxlength="4000"
-              placeholder="Replace the background with a sunset beach. Keep the person and their clothing unchanged."
-              bind:value={editPrompt}></textarea>
+            <EditComposer
+              bind:value={editPrompt}
+              bind:field={promptField}
+              features={engineFeatures}
+              model={editModel}
+              references={editReferences ?? []}
+              limit={editRefModelLimit}
+              photo={selectedMedia?.kind === 'image' ? selectedMedia : undefined}
+              several={Boolean(editSeveral)}
+              masked={Boolean(editMasked)}
+              painting={Boolean(editMaskPainting)}
+              locked={settingsLocked}
+              dropCount={editDropCount ?? 0}
+              dropping={Boolean(editDropping)}
+              paintMask={() => paintEditMask?.()}
+              clearMask={() => clearEditMask?.()}
+              showMask={(on) => showEditMask?.(on)}
+              addReferences={() => addEditReferences?.()}
+              removeReferences={(ids) => removeEditReferences?.(ids)}
+            />
             {#if editSpeed !== null}
               <div class="edit-lightning-row">
                 <div class="edit-lightning-key">
@@ -2043,14 +2174,16 @@
                         (model) => model.path === settings.custom_model_path,
                       )?.name ?? 'Checkpoint')
                     : ''}
+                {@const fitLabel =
+                  editFit === 'too_heavy' && (!editOverMinimum || editSysState?.minimumExceedsTotal)
+                    ? EDIT_FIT_LABELS.too_heavy
+                    : editOverMinimum
+                      ? 'Larger than this GPU'
+                      : editFit !== 'unknown' && editFit !== 'runs'
+                        ? EDIT_FIT_LABELS[editFit]
+                        : ''}
                 {@const baseMeta = stage.editModel
-                  ? `${editVariantName(stage.editModel)}${
-                      editOverMinimum
-                        ? ' · May not fit your GPU'
-                        : editFit !== 'unknown' && editFit !== 'runs'
-                          ? ` · ${EDIT_FIT_LABELS[editFit]}`
-                          : ''
-                    }`
+                  ? `${editVariantName(stage.editModel)}${fitLabel ? ` · ${fitLabel}` : ''}`
                   : ''}
                 {@const meta = baseMeta
                   ? `${baseMeta}${expertChanges.length ? ' · Expert settings' : ''}`
@@ -2132,12 +2265,14 @@
             speed={editSpeed}
             addon={editAddon}
             capabilities={snapshot.capabilities}
+            liveAvailableRam={snapshot.runtime.live_system_ram_available}
             features={snapshot.engine?.features ?? []}
             updateSettings={chooseInAdvanced}
             defaults={defaultSettings}
             onUseDefaults={useDefaultsForSession}
             {chooseOutput}
             {refreshCapabilities}
+            mediaId={selectedMedia?.id ?? null}
           />
         {/if}
       {/if}
@@ -2233,18 +2368,21 @@
         <p class="inline-warning" role="status">
           This engine runs one fix at a time. Update LocalSR to run several.
         </p>
-      {/if}{#if settings.task === 'edit' && editBlockReason}
+      {/if}{#if editNote}
         <p class="inline-warning" role="status">
-          {editBlockReason}
-          {#if !editRuntime && editingDevice && editSupported}<button
+          {editNote.text}
+          {#if editNote.chooseRuntime}<button
               class="link-button"
               type="button"
               disabled={settingsLocked}
               on:click={chooseEditRuntime}>Choose runtime…</button
             >{/if}
         </p>
-      {:else if settings.task === 'edit' && editOverMinimum}
-        <p class="inline-warning" role="status">May not fit your GPU.</p>
+      {/if}{#if editMaskSofter}
+        <p class="inline-warning" role="status">
+          The mask is larger than the edit size, so the edited part comes out softer than the rest.
+          A larger Edit size keeps it sharper.
+        </p>
       {/if}{#if planState.status === 'error'}
         <p class="inline-warning" role="status" title={planState.message}>
           Could not work out the plan.

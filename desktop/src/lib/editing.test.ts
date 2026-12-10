@@ -8,6 +8,7 @@ import {
   EDIT_FIT_LABELS,
   EDIT_GIB,
   customEditFamilySpec,
+  customEditPreviewModel,
   editDevice,
   editDimensions,
   editExpert,
@@ -24,10 +25,14 @@ import {
   editReserve,
   editRunsOnCpu,
   editRuntimeLabel,
+  editSizeAssessment,
   editSizeFor,
   editSpeed,
   editSpeedAddon,
+  editStartNote,
   editStepsFor,
+  editSystemMemoryNeededForSize,
+  editSystemMemoryState,
   editVariantName,
   editVramOptions,
   recommendAnyEditModel,
@@ -101,9 +106,18 @@ describe('Qwen memory recommendations', () => {
       editRecommendedSize(qwenQ3, capabilities, card12, { ...autoExpert, vramLimitMb: 11264 }),
     ).toBe(768);
     expect(editRecommendedSize(fluxQ8, capabilities, card12, autoExpert)).toBe(1024);
+    // #194: a text encoder chosen for the GPU only has to fit its own phase (3.99 GiB + 4 GiB
+    // working at 1024 px), so 1024 px stays; the reporter measured a 7.3 GB peak.
     expect(
       editRecommendedSize(fluxQ8, capabilities, card12, { ...autoExpert, textEncoder: 'gpu' }),
-    ).toBe(512);
+    ).toBe(1024);
+    expect(
+      editRecommendedSize(fluxQ8, capabilities, card12, {
+        ...autoExpert,
+        textEncoder: 'gpu',
+        vae: 'gpu',
+      }),
+    ).toBe(1024);
   });
 
   it('keeps the Mac tier recommendations and defaults to 512 with no device', () => {
@@ -214,7 +228,7 @@ describe('Qwen memory recommendations', () => {
       'VAE on the GPU',
       'GPU memory up to 11 GB',
       'Any edit size',
-      'Models above GPU size',
+      'Models larger than the GPU',
     ]);
     expect(editSizeFor(1024, 512, { allowAnySize: false })).toBe(512);
     expect(editSizeFor(1024, 512, { allowAnySize: true })).toBe(1024);
@@ -657,5 +671,252 @@ describe('Quick quality and the Lightning add-on', () => {
     expect(editStepsFor({ edit_steps: 25 }, qwen, 'full', lightning)).toBe(25);
     expect(editStepsFor({ edit_steps: 0 }, qwen, 'full', lightning)).toBe(40);
     expect(editStepsFor({ edit_steps: 0 }, flux, null, undefined)).toBe(4);
+  });
+});
+
+describe('System memory sizing for CPU edit parts and custom edit models (#219)', () => {
+  const rtx3050 = (): DeviceInfo => ({
+    id: 'cuda:0',
+    type: 'cuda',
+    name: 'NVIDIA GeForce RTX 3050 Laptop',
+    total_memory: 4 * EDIT_GIB,
+    free_memory: Math.round(3.5 * EDIT_GIB),
+    supports_fp16: true,
+    is_integrated: false,
+    recommended_tile_sizes: [256],
+  });
+
+  const laptop = (totalGb: number, availableGb = 0) => {
+    const capabilities = demoSnapshot().capabilities;
+    capabilities.system_ram_total = totalGb * EDIT_GIB;
+    capabilities.system_ram_available = Math.round(availableGb * EDIT_GIB);
+    return capabilities;
+  };
+
+  it('sizes Mage-Flow (catalog and custom) per edit size by total system memory, and warns by free memory', () => {
+    // Reporter's Mage-Flow-Edit-Turbo Q6_K files on RTX 3050 4 GB + 16 GB RAM (~8.9 GB free).
+    const customMage = customEditPreviewModel('mage-flow-edit-turbo', {
+      diffusion: 3387311156,
+      text_encoder: 2497281664,
+      vision: 453974304,
+      vae: 345053056,
+    });
+    expect(customMage.cpu_only).toBe(true);
+    const gpu4 = rtx3050();
+    const tight16 = laptop(16, 8.9);
+
+    // 512 px needs ~9.47 GiB (5.47 GiB peak + 4 GiB reserve); 768 needs ~11.54 GiB; 1024 needs ~14.42 GiB.
+    const need512 = editSystemMemoryNeededForSize(customMage, tight16, gpu4, 512);
+    const need768 = editSystemMemoryNeededForSize(customMage, tight16, gpu4, 768);
+    const need1024 = editSystemMemoryNeededForSize(customMage, tight16, gpu4, 1024);
+    expect(need512.totalNeeded / EDIT_GIB).toBeCloseTo(9.47, 1);
+    expect(need768.totalNeeded / EDIT_GIB).toBeCloseTo(11.54, 1);
+    expect(need1024.totalNeeded / EDIT_GIB).toBeCloseTo(14.42, 1);
+
+    // The recommendation follows total RAM (768 px is over two thirds of 16 GB); with 8.9 GB
+    // free, every size carries the softer "may not fit right now" warning.
+    expect(editRecommendedSize(customMage, tight16, gpu4, autoExpert)).toBe(512);
+    expect(editSizeAssessment(customMage, tight16, gpu4, 512, autoExpert).reason).toBe(
+      'may_not_fit_now',
+    );
+    expect(editSizeAssessment(customMage, tight16, gpu4, 768, autoExpert).reason).toBe(
+      'may_not_fit_now',
+    );
+    expect(editSizeAssessment(customMage, tight16, gpu4, 1024, autoExpert).reason).toBe(
+      'may_not_fit_now',
+    );
+
+    // On a 24 GB machine the recommendation follows total memory, even with only 8.9 GB free
+    // (a reading from when the engine started): free memory warns, it does not lock sizes.
+    expect(editRecommendedSize(customMage, laptop(24, 8.9), gpu4, autoExpert)).toBe(1024);
+    expect(editSizeAssessment(customMage, laptop(24, 8.9), gpu4, 1024, autoExpert).reason).toBe(
+      'may_not_fit_now',
+    );
+    // On a 12 GB machine, 1024 px (~14.4 GiB) cannot fit total RAM even with nothing else open.
+    const sys1024On12 = editSizeAssessment(customMage, laptop(12, 0), gpu4, 1024, autoExpert);
+    expect(sys1024On12.reason).toBe('cannot_system');
+    expect(sys1024On12.system.neededGb).toBe(14);
+    expect(sys1024On12.system.totalGb).toBe(12);
+    // On a 16 GB machine with 12 GB free, 512 fits cleanly while 768/1024 exceed the 2/3 share.
+    const roomy16 = laptop(16, 12);
+    expect(editRecommendedSize(customMage, roomy16, gpu4, autoExpert)).toBe(512);
+    expect(editSizeAssessment(customMage, roomy16, gpu4, 512, autoExpert).reason).toBe('fits');
+    expect(editSizeAssessment(customMage, roomy16, gpu4, 768, autoExpert).reason).toBe(
+      'needs_more_system',
+    );
+  });
+
+  it('flags custom Qwen Image 2.1 Q4_K_S (29B-class) on a 4 GB card / 16 GB RAM even with over-minimum allowed', () => {
+    const qwen21 = customEditPreviewModel('qwen-image-2.1', {
+      diffusion: 14 * EDIT_GIB,
+      text_encoder: 5 * EDIT_GIB,
+      vision: 1 * EDIT_GIB,
+      vae: 256 * 1024 ** 2,
+    });
+    const gpu4 = rtx3050();
+    const pc16 = laptop(16, 8.9);
+    const allowed = { ...autoExpert, allowOverMinimum: true };
+
+    expect(qwen21.min_vram_gb).toBe(20);
+    expect(editModelFits(qwen21, pc16, gpu4)).toBe(false);
+    expect(editFitFor(qwen21, pc16, gpu4)).toBe('too_heavy');
+    expect(editModelOverMinimum(qwen21, pc16, gpu4, allowed)).toBe(true);
+
+    // Offloaded 14 GiB diffusion + VAE + working + 4 GiB reserve exceeds 16 GB system memory.
+    const sys = editSystemMemoryState(qwen21, pc16, gpu4, 512, allowed);
+    expect(sys.exceedsTotal).toBe(true);
+    expect(sys.minimumExceedsTotal).toBe(true);
+    expect(sys.neededGb).toBeGreaterThan(16);
+    expect(sys.totalGb).toBe(16);
+
+    // With 32 GB RAM and 24 GB free, system memory fits so allowOverMinimum can try it.
+    const sys32 = editSystemMemoryState(qwen21, laptop(32, 24), gpu4, 512, allowed);
+    expect(sys32.exceedsTotal).toBe(false);
+    expect(sys32.exceedsAvailable).toBe(false);
+  });
+
+  it('flags a custom FLUX.2 klein fine-tune with an 8B text encoder on a 4 GB card / 16 GB RAM', () => {
+    // 4B Q4 diffusion fits 4 GB VRAM, while the 8B Q8_0 text encoder (~8.1 GiB) runs on CPU.
+    const klein8b = customEditPreviewModel('flux2-klein', {
+      diffusion: Math.round(2.4 * EDIT_GIB),
+      text_encoder: Math.round(8.1 * EDIT_GIB),
+      vae: Math.round(0.32 * EDIT_GIB),
+    });
+    const gpu4 = rtx3050();
+    const pc16 = laptop(16, 8.9);
+
+    expect(klein8b.min_vram_gb).toBe(4);
+    expect(editModelFits(klein8b, pc16, gpu4)).toBe(true);
+    // 8.1 * 1.1 + 4 = 12.91 GiB > 2/3 of 16 GB -> Needs most of the memory, and > 8.9 GB available.
+    expect(editFitFor(klein8b, pc16, gpu4)).toBe('heavy');
+    const sys = editSystemMemoryState(klein8b, pc16, gpu4, 512, autoExpert);
+    expect(sys.exceedsTotal).toBe(false);
+    expect(sys.exceedsAvailable).toBe(true);
+    expect(sys.neededGb).toBe(13);
+
+    // An unquantized 8B text encoder (~15 GiB) cannot fit 16 GB system memory at all.
+    const kleinFp16Te = customEditPreviewModel('flux2-klein', {
+      diffusion: Math.round(2.4 * EDIT_GIB),
+      text_encoder: 15 * EDIT_GIB,
+      vae: Math.round(0.32 * EDIT_GIB),
+    });
+    expect(editModelFits(kleinFp16Te, pc16, gpu4)).toBe(false);
+    expect(editFitFor(kleinFp16Te, pc16, gpu4)).toBe('too_heavy');
+    expect(editNeededMemory(kleinFp16Te, gpu4, pc16, autoExpert).where).toBe('system');
+  });
+
+  it('recommends by GPU and total system memory; free system memory only warns', () => {
+    const fluxQ4 = models.find((model) => model.model_id === 'flux2_klein_4b_q4_0')!;
+    const gpu8: DeviceInfo = {
+      ...rtx3050(),
+      total_memory: 8 * EDIT_GIB,
+      free_memory: 8 * EDIT_GIB,
+    };
+    // 8 GB GPU holds diffusion + 1024 working, and 16 GB RAM / 12 GB free fits 1024 CPU working.
+    expect(editRecommendedSize(fluxQ4, laptop(16, 12), gpu8, autoExpert)).toBe(1024);
+    // With only 7.5 GB system RAM free, 1024 px CPU working + VAE + 4 GiB reserve (~8.7 GiB) may
+    // not fit right now: the size stays 1024 px and is flagged instead of being locked.
+    expect(editRecommendedSize(fluxQ4, laptop(16, 7.5), gpu8, autoExpert)).toBe(1024);
+    expect(editSizeAssessment(fluxQ4, laptop(16, 7.5), gpu8, 1024, autoExpert).reason).toBe(
+      'may_not_fit_now',
+    );
+  });
+
+  it('rounds availableGbText down to whole GB and picks the single Start note in priority order', () => {
+    const qwenQ2 = models.find((model) => model.model_id === 'qwen_edit_2511_q2_k')!;
+    const mage = models.find((model) => model.model_id === 'mage_flow_edit_turbo_q6_k')!;
+    const gpu4 = rtx3050();
+    const capsShort = laptop(16, 8.9);
+    const sysShort = editSystemMemoryState(mage, capsShort, gpu4, 512, autoExpert);
+    expect(sysShort.availableGbText).toBe('8');
+    expect(
+      editSystemMemoryState(mage, laptop(16, 5.9), gpu4, 512, autoExpert).availableGbText,
+    ).toBe('5');
+
+    const capsRoomy = laptop(32, 24);
+    const allowed = { ...autoExpert, allowOverMinimum: true };
+    const sysOk = editSystemMemoryState(qwenQ2, capsRoomy, gpu4, 512, allowed);
+
+    // 1. Blocked wins over everything else.
+    expect(
+      editStartNote({
+        blockReason: 'Blocked message.',
+        canChooseRuntime: true,
+        model: qwenQ2,
+        capabilities: capsShort,
+        device: gpu4,
+        expert: allowed,
+        overMinimum: true,
+        sizeShown: 512,
+        sysState: sysShort,
+      }),
+    ).toEqual({ text: 'Blocked message.', chooseRuntime: true });
+
+    // 2. Free memory short wins over system memory and over-GPU.
+    const qwenShort = editSystemMemoryState(qwenQ2, laptop(16, 5.9), gpu4, 512, allowed);
+    expect(
+      editStartNote({
+        blockReason: '',
+        model: qwenQ2,
+        capabilities: laptop(16, 5.9),
+        device: gpu4,
+        expert: allowed,
+        overMinimum: true,
+        sizeShown: 512,
+        sysState: qwenShort,
+      }),
+    ).toEqual({
+      text: `512 px needs about ${qwenShort.neededGb} GB of system memory and about 5 GB is free right now. Close other apps, or start anyway.`,
+    });
+
+    // 3. Chosen size above system memory (Mage-Flow 1024 px on 16 GB PC with roomy free RAM).
+    const anySize = { ...autoExpert, allowAnySize: true };
+    const mage1024 = editSystemMemoryState(mage, laptop(16, 15), gpu4, 1024, anySize);
+    expect(
+      editStartNote({
+        blockReason: '',
+        model: mage,
+        capabilities: laptop(16, 15),
+        device: gpu4,
+        expert: anySize,
+        overMinimum: false,
+        sizeShown: 1024,
+        sysState: mage1024,
+      }),
+    ).toEqual({
+      text: '1024 px needs about 14 GB of system memory; this computer has 16 GB. The edit may be very slow or run out of memory.',
+    });
+
+    // 4. Model larger than the GPU when memory is otherwise fine.
+    expect(
+      editStartNote({
+        blockReason: '',
+        model: qwenQ2,
+        capabilities: capsRoomy,
+        device: gpu4,
+        expert: allowed,
+        overMinimum: true,
+        sizeShown: 512,
+        sysState: sysOk,
+      }),
+    ).toEqual({
+      text: 'Larger than this GPU: needs 8 GB, the card has 4 GB. The edit may be very slow or run out of memory.',
+    });
+
+    // Owner decision: no Case 5 note for a GPU-limited size let through by Allow any edit size.
+    const fluxQ4 = models.find((model) => model.model_id === 'flux2_klein_4b_q4_0')!;
+    const flux1024 = editSystemMemoryState(fluxQ4, capsRoomy, gpu4, 1024, anySize);
+    expect(
+      editStartNote({
+        blockReason: '',
+        model: fluxQ4,
+        capabilities: capsRoomy,
+        device: gpu4,
+        expert: anySize,
+        overMinimum: false,
+        sizeShown: 1024,
+        sysState: flux1024,
+      }),
+    ).toBeNull();
   });
 });

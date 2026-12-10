@@ -61,6 +61,11 @@ pub fn load_at_start(paths: &AppPaths) -> (UiSettings, Vec<Recipe>, Option<Strin
         keep_runnable_step_stages(&mut document.ui, &catalog);
         keep_valid_recipe_lists(&mut document.ui);
         keep_valid_target_sizes(&mut document.ui, &mut document.recipes);
+        if !document.ui.output_name_pattern.is_empty()
+            && crate::name_pattern::validate_for_settings(&document.ui.output_name_pattern).is_err()
+        {
+            document.ui.output_name_pattern.clear();
+        }
         for_portable_folders(paths, &mut document.ui, crate::portable_copy::resolved_path);
         return (document.ui, document.recipes, faces_notice);
     }

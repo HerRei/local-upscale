@@ -198,19 +198,51 @@ pub(crate) fn start_edit_checked(
     } else {
         None
     };
+    let output_name_pattern = lock(&state.settings)?.output_name_pattern.clone();
+    let edit_date = crate::name_pattern::local_date_yyyy_mm_dd();
+    let edit_model_slug = model_slug(&input.model_id);
+    let edit_seed = input.seed.to_string();
+    let edit_values = crate::name_pattern::PatternValues {
+        task: "edit",
+        scale: "",
+        model: &edit_model_slug,
+        date: &edit_date,
+        seed: &edit_seed,
+    };
     for folder in directory.iter().chain(
         launch_bindings
             .values()
             .filter_map(|binding| binding.folder.as_ref())
             .map(|verified| &verified.path),
     ) {
-        check_room_for_ending(folder, EDIT_NAME_ENDING.len() + 8, platform_path_limit())?;
+        check_edit_room_with_pattern(
+            folder,
+            &output_name_pattern,
+            &edit_values,
+            platform_path_limit(),
+        )?;
     }
+    let has_edit_mask = lock(&state.engine)?
+        .as_ref()
+        .is_some_and(|engine| engine.features.iter().any(|f| f == EDIT_MASK_FEATURE));
+    let mut mask_paths = std::collections::HashMap::with_capacity(photos.len());
+    for media in &photos {
+        if let Some(mask) = step_mask_path(state, &media.id, "edit", true)? {
+            if !has_edit_mask {
+                return Err(AppError::Validation(format!(
+                    "{} has a painted edit mask, which this engine cannot run. Update LocalSR.",
+                    media.name
+                )));
+            }
+            mask_paths.insert(media.id.clone(), mask.to_string_lossy().into_owned());
+        }
+    }
+    let reference_paths = resolve_edit_reference_paths(state, &input.reference_ids, &model)?;
     let mut admitted = Vec::with_capacity(photos.len());
     let photo_ids: Vec<&str> = photos.iter().map(|media| media.id.as_str()).collect();
     // One job per photo in list order, each with its own id and output name, in one
     // transaction: all of them are queued or none.
-    lock(&state.database)?.admit_jobs(&photo_ids, |_reserved| {
+    lock(&state.database)?.admit_jobs(&photo_ids, |reserved| {
         photos
             .iter()
             .map(|media| -> AppResult<NewJob> {
@@ -224,7 +256,15 @@ pub(crate) fn start_edit_checked(
                     .ok_or_else(|| {
                         AppError::Validation("This photo has no output folder.".into())
                     })?;
-                let output = edit_output_path(folder, &media.path, &id, platform_path_limit());
+                let output = edit_output_path_with_pattern(
+                    folder,
+                    &media.path,
+                    &id,
+                    &output_name_pattern,
+                    &edit_values,
+                    reserved,
+                    platform_path_limit(),
+                );
                 let mut request = build_edit_request(
                     &id,
                     &media.path,
@@ -238,6 +278,8 @@ pub(crate) fn start_edit_checked(
                     edit_allow_any_size,
                     edit_allow_over_minimum,
                     lightning_lora.as_deref(),
+                    mask_paths.get(&media.id).cloned(),
+                    reference_paths.clone(),
                 );
                 if let crate::protocol::WorkerJobRequest::Edit(ref mut edit) = request {
                     edit.expected_output_dir_identity =
@@ -383,9 +425,10 @@ pub(crate) fn estimate_edit_checked(
             _ => return Ok(None),
         }
     }
-    // The work profile reads only the model, speed, steps, device and size; the placeholders
-    // never run. Each photo's size is its own work: a batch is the sum, under the rule of a
-    // photo batch (`estimate_requests_seconds`).
+    // The work profile reads only the model, speed, steps, device, size and reference count;
+    // the placeholders never run. Each photo's size is its own work: a batch is the sum, under
+    // the rule of a photo batch (`estimate_requests_seconds`).
+    let reference_placeholders = vec!["reference".to_owned(); input.reference_ids.len()];
     let request = build_edit_request(
         "estimate",
         "",
@@ -399,6 +442,8 @@ pub(crate) fn estimate_edit_checked(
         false,
         false,
         None,
+        None,
+        reference_placeholders,
     );
     let request = serde_json::to_string(&request)?;
     let items: Vec<(String, &crate::types::MediaItem)> = photos
@@ -422,6 +467,8 @@ fn build_edit_request(
     edit_allow_any_size: bool,
     edit_allow_over_minimum: bool,
     lightning_lora: Option<&Path>,
+    mask_path: Option<String>,
+    reference_paths: Vec<String>,
 ) -> crate::protocol::WorkerJobRequest {
     crate::protocol::WorkerJobRequest::Edit(crate::protocol::EditJobRequest {
         job_id: job_id.to_owned(),
@@ -450,6 +497,8 @@ fn build_edit_request(
         edit_allow_over_minimum,
         speed: input.speed.parse().unwrap_or_default(),
         lightning_lora_path: lightning_lora.map(|path| path.to_string_lossy().into_owned()),
+        mask_path,
+        reference_paths,
     })
 }
 
@@ -484,11 +533,237 @@ pub(crate) fn lightning_lora_path(state: &AppState, family: &str) -> AppResult<P
 
 /// The engine feature for `speed` and `lightning_lora_path` on an edit request.
 pub(crate) const EDIT_LIGHTNING_FEATURE: &str = "edit_lightning";
+/// The engine feature for `mask_path` on an edit request.
+pub(crate) const EDIT_MASK_FEATURE: &str = "edit_mask";
+/// The engine feature for `reference_paths` on an edit request.
+pub(crate) const EDIT_REFERENCES_FEATURE: &str = "edit_references";
 
 const EDIT_PLACEMENT_FEATURE: &str = "edit_placement";
 const EDIT_EXPERT_FEATURE: &str = "edit_expert";
 const EDIT_PLACEMENT_UNSUPPORTED: &str = "This engine does not support choosing where the text encoder or VAE run. Update LocalSR or leave them on Auto.";
 const EDIT_EXPERT_UNSUPPORTED: &str = "This engine does not support edit memory or size overrides. Update LocalSR or leave them on automatic.";
+const EDIT_MASK_UNSUPPORTED: &str = "This engine cannot run a masked edit. Update LocalSR.";
+const EDIT_REFERENCES_UNSUPPORTED: &str =
+    "This engine cannot use reference images. Update LocalSR.";
+
+#[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
+pub struct AddEditReferencesResult {
+    pub added: usize,
+    pub skipped: usize,
+}
+
+fn resolve_edit_reference_paths(
+    state: &AppState,
+    reference_ids: &[String],
+    model: &crate::editing::EditModel,
+) -> AppResult<Vec<String>> {
+    if reference_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !lock(&state.engine)?
+        .as_ref()
+        .is_some_and(|engine| engine.features.iter().any(|f| f == EDIT_REFERENCES_FEATURE))
+    {
+        return Err(AppError::Validation(EDIT_REFERENCES_UNSUPPORTED.into()));
+    }
+    let limit = crate::editing::model_reference_limit(model);
+    if reference_ids.len() > limit {
+        let message = if limit == 0 {
+            "This model takes no references. Remove them first.".to_string()
+        } else {
+            let phrase = if limit == 1 {
+                "1 reference".to_string()
+            } else {
+                format!("{limit} references")
+            };
+            format!("This model takes {phrase}. Remove one first.")
+        };
+        return Err(AppError::Validation(message));
+    }
+    let refs = lock(&state.edit_references)?;
+    let mut paths = Vec::with_capacity(reference_ids.len());
+    for (index, id) in reference_ids.iter().enumerate() {
+        let Some(entry) = refs.iter().find(|entry| &entry.id == id) else {
+            return Err(AppError::Validation(
+                "A chosen reference image is no longer available. Add it again.".into(),
+            ));
+        };
+        if entry.status == "failed" {
+            return Err(AppError::Validation(format!(
+                "Image {} could not be read. Remove it first.",
+                index + 2
+            )));
+        }
+        if entry.status != "ready" {
+            return Err(AppError::Validation("A reference is still loading.".into()));
+        }
+        state.grants.check_media_input(Path::new(&entry.path))?;
+        if !Path::new(&entry.path).is_file() {
+            return Err(AppError::Validation(format!(
+                "{} is no longer where it was. Remove it or add it again.",
+                entry.name
+            )));
+        }
+        paths.push(entry.path.clone());
+    }
+    Ok(paths)
+}
+
+pub(crate) fn add_edit_references_checked(
+    state: &AppState,
+    paths: Vec<String>,
+) -> AppResult<(AddEditReferencesResult, Vec<String>)> {
+    crate::updates::ensure_not_installing(state)?;
+    if lock(&state.database)?.has_inflight_jobs()? {
+        return Err(AppError::Validation(
+            "Wait for the current queue to finish before changing reference images.".into(),
+        ));
+    }
+    if paths.len() > MAX_MEDIA_ITEMS {
+        return Err(AppError::Validation(
+            "too many media files were selected".into(),
+        ));
+    }
+    let normalized = normalize_media_paths_checked(paths, &state.grants)?;
+    if !normalized.is_empty() && normalized.iter().all(|(_, kind)| *kind != "image") {
+        return Err(AppError::Validation(
+            "Reference images must be photos.".into(),
+        ));
+    }
+    let max_refs = crate::editing::max_catalog_references();
+    let mut refs = lock(&state.edit_references)?;
+    let mut added = 0;
+    let mut skipped = 0;
+    let mut granted = Vec::new();
+    let mut to_probe = Vec::new();
+    for (path, kind) in normalized {
+        if kind != "image" {
+            skipped += 1;
+            continue;
+        }
+        let encoded = path.to_string_lossy().into_owned();
+        if refs.iter().any(|existing| existing.path == encoded) || refs.len() >= max_refs {
+            skipped += 1;
+            continue;
+        }
+        let name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("Reference")
+            .to_owned();
+        refs.push(crate::editing::StoredEditReference {
+            id: Uuid::new_v4().to_string(),
+            path: encoded.clone(),
+            name,
+            width: 0,
+            height: 0,
+            preview_data_url: String::new(),
+            status: "pending".into(),
+            error: String::new(),
+        });
+        granted.push(path);
+        to_probe.push(encoded);
+        added += 1;
+    }
+    state.grants.grant_media_files(&granted);
+    Ok((AddEditReferencesResult { added, skipped }, to_probe))
+}
+
+pub(crate) fn remove_edit_references_checked(state: &AppState, ids: &[String]) -> AppResult<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let id_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let mut stale = Vec::new();
+    {
+        let mut refs = lock(&state.edit_references)?;
+        refs.retain(|entry| {
+            if id_set.contains(entry.id.as_str()) {
+                if !entry.preview_data_url.is_empty() {
+                    stale.push(entry.preview_data_url.clone());
+                }
+                false
+            } else {
+                true
+            }
+        });
+    }
+    crate::worker::cleanup_stale_previews(state, stale)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn add_edit_references(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    paths: Vec<String>,
+) -> AppResult<AddEditReferencesResult> {
+    let (result, to_probe) = add_edit_references_checked(&state, paths)?;
+    for encoded in to_probe {
+        let _ = worker::send(&state, &worker::media_probe_request(&state, &encoded));
+    }
+    emit_state_changed(&app);
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn remove_edit_references(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    ids: Vec<String>,
+) -> AppResult<()> {
+    remove_edit_references_checked(&state, &ids)?;
+    emit_state_changed(&app);
+    Ok(())
+}
+
+fn photo_dialog_extensions() -> Vec<&'static str> {
+    IMAGE_EXTENSIONS
+        .iter()
+        .chain(SYSTEM_IMAGE_EXTENSIONS.iter())
+        .copied()
+        .collect()
+}
+
+#[tauri::command]
+pub async fn choose_edit_references(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> AppResult<()> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let extensions = photo_dialog_extensions();
+    let dialog = app
+        .dialog()
+        .file()
+        .set_title("Add reference images")
+        .add_filter("Photos", &extensions);
+    let picked = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_files())
+        .await
+        .map_err(|error| AppError::Config(format!("the file dialog failed: {error}")))?;
+    let Some(picked) = picked else {
+        return Ok(());
+    };
+    let mut paths = Vec::with_capacity(picked.len());
+    for entry in picked {
+        paths.push(
+            entry.into_path().map_err(|error| {
+                AppError::Validation(format!("that is not a file path: {error}"))
+            })?,
+        );
+    }
+    state.grants.grant_media_files(&paths);
+    let encoded: Vec<String> = paths
+        .into_iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    let (_, to_probe) = add_edit_references_checked(&state, encoded)?;
+    for path in to_probe {
+        let _ = worker::send(&state, &worker::media_probe_request(&state, &path));
+    }
+    emit_state_changed(&app);
+    Ok(())
+}
 
 fn validate_edit_placement_engine(
     input: &crate::editing::StartEditInput,
@@ -1153,7 +1428,13 @@ pub(crate) fn clear_results_checked(state: &AppState) -> AppResult<()> {
         runtime.last_output_path.clear();
         runtime.result_preview_data_url.clear();
     }
-    crate::preview_cache::sweep_unreferenced(&state.paths.preview_root, &database, Some(&runtime))?;
+    let extra = state.edit_reference_preview_urls();
+    crate::preview_cache::sweep_unreferenced_with_extras(
+        &state.paths.preview_root,
+        &database,
+        Some(&runtime),
+        &extra,
+    )?;
     Ok(())
 }
 
@@ -1408,11 +1689,14 @@ pub(crate) fn step_mask_path(
         .iter()
         .filter_map(|request| serde_json::from_str::<Value>(request).ok())
         .flat_map(|request| {
-            request["data"]["stages"]
+            let stage_masks = request["data"]["stages"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|stage| stage["mask_path"].as_str())
+                .filter_map(|stage| stage["mask_path"].as_str());
+            let edit_mask = request["data"]["mask_path"].as_str().into_iter();
+            stage_masks
+                .chain(edit_mask)
                 .filter_map(|mask| Path::new(mask).file_name()?.to_str().map(str::to_owned))
                 .collect::<Vec<_>>()
         })
@@ -1440,7 +1724,13 @@ fn clear_all_media_and_previews(state: &AppState) -> AppResult<()> {
     runtime.compare.slots.clear();
     crate::step_results::release_locked(&mut runtime, None, false);
     clear_completed_result_locked(&mut runtime);
-    crate::preview_cache::sweep_unreferenced(&state.paths.preview_root, &database, Some(&runtime))?;
+    let extra = state.edit_reference_preview_urls();
+    crate::preview_cache::sweep_unreferenced_with_extras(
+        &state.paths.preview_root,
+        &database,
+        Some(&runtime),
+        &extra,
+    )?;
     Ok(())
 }
 
@@ -2375,6 +2665,8 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     // A deliberate catalog refresh belongs on a background maintenance path,
     // never in this latency-sensitive command.
 
+    let output_name_pattern = lock(&state.settings)?.output_name_pattern.clone();
+    let batch_date = crate::name_pattern::local_date_yyyy_mm_dd();
     // Files that a launch (a plugin) asked to be saved in a folder of their own go there.
     let (launch_bindings, launch_media_paths) =
         validate_launch_outputs(state, &input.media_ids, &input.launch_ids)?;
@@ -2382,7 +2674,13 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
         .values()
         .filter_map(|binding| binding.folder.as_ref())
     {
-        check_output_room(&folder.path, &input, platform_path_limit())?;
+        check_output_room_with_pattern(
+            &folder.path,
+            &input,
+            &output_name_pattern,
+            &batch_date,
+            platform_path_limit(),
+        )?;
     }
     let selection = resolve_model_selection(state, &input)?;
     validate_checkpoint_engine(&selection, lock(&state.engine)?.as_ref())?;
@@ -2525,7 +2823,13 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     // Otherwise, the saved output folder is prepared and checked only when a job writes there.
     let output_directory = if input.video_range.is_some() {
         let directory = prepare_section_directory(state)?;
-        check_output_room(&directory, &input, platform_path_limit())?;
+        check_output_room_with_pattern(
+            &directory,
+            &input,
+            &output_name_pattern,
+            &batch_date,
+            platform_path_limit(),
+        )?;
         Some(directory)
     } else if runnable.iter().any(|(item, ..)| {
         launch_bindings
@@ -2534,7 +2838,13 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
             .is_none()
     }) {
         let directory = prepare_output_directory(state, &input.output_directory)?;
-        check_output_room(&directory, &input, platform_path_limit())?;
+        check_output_room_with_pattern(
+            &directory,
+            &input,
+            &output_name_pattern,
+            &batch_date,
+            platform_path_limit(),
+        )?;
         Some(directory)
     } else {
         None
@@ -2581,8 +2891,15 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
                         launch_binding.and_then(|binding| binding.folder.as_ref())
                     };
                     let directory = destination(&item.id)?;
-                    let output =
-                        section_output_path(directory, &item.path, photo_input, reserved, &job_id);
+                    let output = section_output_path_with_pattern(
+                        directory,
+                        &item.path,
+                        photo_input,
+                        reserved,
+                        &job_id,
+                        &output_name_pattern,
+                        &batch_date,
+                    );
                     let mut request = build_job_request(
                         &job_id,
                         item,
@@ -2874,6 +3191,7 @@ fn relocate_portable_request_paths(state: &AppState, request: &mut Value) {
             "bundle_dir",
             "interpolation_bundle_dir",
             "audio_denoise_bundle_dir",
+            "mask_path",
         ] {
             if let Some(slot) = job.get_mut(key) {
                 relocate(slot);
@@ -2890,6 +3208,11 @@ fn relocate_portable_request_paths(state: &AppState, request: &mut Value) {
         }
         if let Some(files) = job.get_mut("custom_files").and_then(Value::as_object_mut) {
             for slot in files.values_mut() {
+                relocate(slot);
+            }
+        }
+        if let Some(refs) = job.get_mut("reference_paths").and_then(Value::as_array_mut) {
+            for slot in refs.iter_mut() {
                 relocate(slot);
             }
         }
@@ -2934,6 +3257,20 @@ fn queued_engine_refusal(state: &AppState, request: &Value) -> Option<&'static s
             && !has(SLOW_MOTION_FEATURE))
         .then_some(SLOW_MOTION_UNSUPPORTED),
         Some("edit_job_request") => {
+            if data["mask_path"]
+                .as_str()
+                .is_some_and(|mask| !mask.is_empty())
+                && !has(EDIT_MASK_FEATURE)
+            {
+                return Some(EDIT_MASK_UNSUPPORTED);
+            }
+            if data["reference_paths"]
+                .as_array()
+                .is_some_and(|paths| !paths.is_empty())
+                && !has(EDIT_REFERENCES_FEATURE)
+            {
+                return Some(EDIT_REFERENCES_UNSUPPORTED);
+            }
             let placed = |key: &str| data[key].as_str().is_some_and(|value| value != "auto");
             if (placed("edit_text_encoder") || placed("edit_vae")) && !has(EDIT_PLACEMENT_FEATURE) {
                 return Some(EDIT_PLACEMENT_UNSUPPORTED);
@@ -3016,6 +3353,7 @@ fn queued_paths_allowed(state: &AppState, request: &Value) -> bool {
     let masks = stages
         .iter()
         .filter_map(|stage| named(&stage["mask_path"]))
+        .chain(named(&data["mask_path"]))
         .all(|path| mask_allowed(state, &path));
     let models = [
         "model_path",
@@ -3035,7 +3373,13 @@ fn queued_paths_allowed(state: &AppState, request: &Value) -> bool {
     )
     .filter_map(named)
     .all(|path| state.grants.check_model_path(&path).is_ok());
-    inputs && masks && models
+    let references = data["reference_paths"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(named)
+        .all(|path| state.grants.check_media_input(&path).is_ok());
+    inputs && masks && models && references
 }
 
 /// A stage mask the host drew for a photo (`step_mask_path`), or media the user added.
@@ -3884,9 +4228,17 @@ fn admit_model_trials(
             "Pick 2 to 4 different installed models.".into(),
         ));
     }
+    let output_name_pattern = lock(&state.settings)?.output_name_pattern.clone();
+    let trial_date = crate::name_pattern::local_date_yyyy_mm_dd();
     let candidates = trial_candidates(state, media_id, model_ids, base, true)?;
     let directory = prepare_output_directory(state, &base.output_directory)?;
-    check_output_room(&directory, base, platform_path_limit())?;
+    check_output_room_with_pattern(
+        &directory,
+        base,
+        &output_name_pattern,
+        &trial_date,
+        platform_path_limit(),
+    )?;
     let database = lock(&state.database)?;
     let media = database
         .get_media(media_id)?
@@ -3910,8 +4262,14 @@ fn admit_model_trials(
             .iter()
             .map(|candidate| -> AppResult<NewJob> {
                 let id = Uuid::new_v4().to_string();
-                let output =
-                    unique_output_path(&directory, &media.path, &candidate.input, reserved);
+                let output = unique_output_path_with_pattern(
+                    &directory,
+                    &media.path,
+                    &candidate.input,
+                    reserved,
+                    &output_name_pattern,
+                    &trial_date,
+                );
                 let message = build_job_message_for_engine(
                     &id,
                     &media,
@@ -4243,6 +4601,15 @@ pub fn request_compare_regions(
     Ok(())
 }
 
+/// Removes crops the new request replaces. A crop file Windows still holds open (the viewer, an
+/// antivirus scan) cannot be removed yet, and that must not cost the new crop, which left the
+/// zoomed preview soft (#230); the startup sweep removes the file later.
+fn cleanup_stale_crops(state: &AppState, stale: Vec<String>) {
+    if let Err(error) = worker::cleanup_stale_previews(state, stale) {
+        eprintln!("LocalSR could not remove an earlier preview crop: {error}");
+    }
+}
+
 pub(crate) fn request_compare_regions_checked(
     state: &AppState,
     generation: u64,
@@ -4269,7 +4636,7 @@ pub(crate) fn request_compare_regions_checked(
         let requests = crate::compare::plan_regions(&database, &mut runtime.compare, regions)?;
         (requests, stale)
     };
-    worker::cleanup_stale_previews(state, stale)?;
+    cleanup_stale_crops(state, stale);
     for request in requests {
         if worker::send(state, &request).is_err() {
             let database = lock(&state.database)?;
@@ -4381,7 +4748,7 @@ pub(crate) fn request_preview_regions_checked(
         )?;
         (requests, stale)
     };
-    worker::cleanup_stale_previews(state, stale)?;
+    cleanup_stale_crops(state, stale);
     for request in requests {
         if worker::send(state, &request).is_err() {
             let database = lock(&state.database)?;
@@ -4427,7 +4794,7 @@ pub(crate) fn clear_preview_regions_checked(state: &AppState) -> AppResult<()> {
         crate::compare::clear_pair_regions(comparison_pair, preview_original);
         stale
     };
-    worker::cleanup_stale_previews(state, stale)?;
+    cleanup_stale_crops(state, stale);
     if has_preview_regions_feature(state)? {
         let _ = worker::send(state, &json!({"type":"region_clear", "data":{}}));
     }
@@ -5913,6 +6280,222 @@ pub(crate) fn reveal_result_path(state: &AppState, path: &str) -> AppResult<()> 
         .map_err(|error| AppError::Config(format!("could not reveal the output: {error}")))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct SavedCopy {
+    pub name: String,
+}
+
+fn authorize_result_for_copy(state: &AppState, requested: &str) -> AppResult<PathBuf> {
+    let authorized = match authorized_result(state, requested) {
+        Ok(path) => path,
+        Err(AppError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(AppError::Validation(
+                "The result is no longer where it was saved.".into(),
+            ));
+        }
+        Err(other) => return Err(other),
+    };
+    if crate::results::is_sequence_result(&authorized) {
+        return Err(AppError::Validation(
+            "image sequences cannot be saved as a single file".into(),
+        ));
+    }
+    Ok(authorized)
+}
+
+fn ensure_result_extension(destination: PathBuf, source: &Path) -> PathBuf {
+    let Some(ext) = source.extension().and_then(|value| value.to_str()) else {
+        return destination;
+    };
+    if destination
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|existing| existing.eq_ignore_ascii_case(ext))
+    {
+        return destination;
+    }
+    let mut os = destination.into_os_string();
+    if !os.to_string_lossy().ends_with('.') {
+        os.push(".");
+    }
+    os.push(ext);
+    PathBuf::from(os)
+}
+
+fn is_disk_full_io(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::StorageFull {
+        return true;
+    }
+    #[cfg(unix)]
+    if matches!(error.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT)) {
+        return true;
+    }
+    #[cfg(windows)]
+    if matches!(error.raw_os_error(), Some(39 | 112)) {
+        return true;
+    }
+    false
+}
+
+fn map_save_copy_io_error(error: std::io::Error, source: &Path) -> AppError {
+    if is_disk_full_io(&error) {
+        return AppError::Validation("There is not enough room on that disk.".into());
+    }
+    if error.kind() == std::io::ErrorKind::NotFound
+        && fs::symlink_metadata(source).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+    {
+        return AppError::Validation("The result is no longer where it was saved.".into());
+    }
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied
+            | std::io::ErrorKind::ReadOnlyFilesystem
+            | std::io::ErrorKind::NotFound
+            | std::io::ErrorKind::IsADirectory
+    ) {
+        return AppError::Validation("LocalSR may not write to that folder.".into());
+    }
+    AppError::Io(error)
+}
+
+pub(crate) fn save_result_copy(
+    state: &AppState,
+    source: &Path,
+    destination: PathBuf,
+) -> AppResult<SavedCopy> {
+    if fs::symlink_metadata(source).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) {
+        return Err(AppError::Validation(
+            "The result is no longer where it was saved.".into(),
+        ));
+    }
+    let typed = destination;
+    let destination = ensure_result_extension(typed.clone(), source);
+    if destination == source
+        || fs::canonicalize(&destination).is_ok_and(|canonical| canonical == source)
+    {
+        return Err(AppError::Validation(
+            "That is the result itself. Choose another name or folder.".into(),
+        ));
+    }
+    // The system panel asked before replacing only the name typed there. With the file ending
+    // added, a file under the longer name was never asked about, so it is not replaced.
+    if destination != typed && fs::symlink_metadata(&destination).is_ok() {
+        let shown = destination
+            .file_name()
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        return Err(AppError::Validation(format!(
+            "{shown} is already there. Choose another name."
+        )));
+    }
+    let parent = destination
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .ok_or_else(|| AppError::Validation("LocalSR may not write to that folder.".into()))?;
+    let name = destination
+        .file_name()
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| AppError::Validation("LocalSR may not write to that folder.".into()))?
+        .to_owned();
+    let temporary = parent.join(format!(".localsr-copy-{}.tmp", Uuid::new_v4()));
+    let result = reflink_copy::reflink_or_copy(source, &temporary)
+        .and_then(|_| fs::rename(&temporary, &destination))
+        .map_err(|error| map_save_copy_io_error(error, source));
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result?;
+    *lock(&state.last_saved_copy)? = Some(destination);
+    Ok(SavedCopy { name })
+}
+
+/// The folder the Save as panel starts in where the system keeps none (Linux): the folder of
+/// the last copy while it is there, otherwise the result's own folder.
+fn save_as_start_folder(last_copy: Option<&Path>, result: &Path) -> Option<PathBuf> {
+    last_copy
+        .and_then(Path::parent)
+        .filter(|folder| folder.is_dir())
+        .or_else(|| result.parent())
+        .map(Path::to_path_buf)
+}
+
+#[tauri::command]
+pub async fn save_result_as(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    path: String,
+) -> AppResult<Option<SavedCopy>> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let state_arc = state.inner().clone();
+    let source =
+        tauri::async_runtime::spawn_blocking(move || authorize_result_for_copy(&state_arc, &path))
+            .await
+            .map_err(|error| AppError::Config(format!("could not check the result: {error}")))??;
+
+    let mut dialog = app.dialog().file().set_title("Save a copy");
+    if let Some(file_name) = source.file_name().and_then(|value| value.to_str()) {
+        dialog = dialog.set_file_name(file_name);
+    }
+    // The macOS and Windows panels open in the folder used last. GTK's keeps no such folder
+    // and opens in the working folder, which for the AppImage is its read-only mount.
+    if cfg!(target_os = "linux") {
+        let last = lock(&state.last_saved_copy)?.clone();
+        if let Some(folder) = save_as_start_folder(last.as_deref(), &source) {
+            dialog = dialog.set_directory(folder);
+        }
+    }
+    if let Some(ext) = source.extension().and_then(|value| value.to_str()) {
+        dialog = dialog.add_filter(ext.to_ascii_uppercase(), &[ext]);
+    }
+    let picked = tauri::async_runtime::spawn_blocking(move || dialog.blocking_save_file())
+        .await
+        .map_err(|error| AppError::Config(format!("the save dialog failed: {error}")))?;
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let destination = picked
+        .into_path()
+        .map_err(|error| AppError::Validation(format!("that is not a file path: {error}")))?;
+    let state_arc = state.inner().clone();
+    let saved = tauri::async_runtime::spawn_blocking(move || {
+        save_result_copy(&state_arc, &source, destination)
+    })
+    .await
+    .map_err(|error| AppError::Config(format!("could not save the copy: {error}")))??;
+    Ok(Some(saved))
+}
+
+pub(crate) fn reveal_saved_copy_target(state: &AppState) -> AppResult<PathBuf> {
+    let saved = lock(&state.last_saved_copy)?
+        .clone()
+        .ok_or_else(|| AppError::Validation("no saved copy is available to show".into()))?;
+    let meta = fs::symlink_metadata(&saved).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            AppError::Validation("The saved copy is no longer where it was saved.".into())
+        } else {
+            AppError::Io(error)
+        }
+    })?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(AppError::Validation(
+            "The saved copy is no longer where it was saved.".into(),
+        ));
+    }
+    saved
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| AppError::Validation("saved copy folder is unavailable".into()))
+}
+
+#[tauri::command]
+pub fn reveal_saved_copy(state: State<'_, Arc<AppState>>) -> AppResult<()> {
+    let parent = reveal_saved_copy_target(&state)?;
+    open::that_detached(parent)
+        .map_err(|error| AppError::Config(format!("could not show the saved copy: {error}")))
+}
+
 #[tauri::command]
 pub fn open_output_directory(state: State<'_, Arc<AppState>>) -> AppResult<()> {
     let requested = lock(&state.settings)?.output_directory.clone();
@@ -6154,6 +6737,220 @@ pub async fn choose_output_directory(
         state.grants.grant_output_folder(folder);
     }
     Ok(picked.map(|path| path.to_string_lossy().into_owned()))
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct OutputNamePreview {
+    pub name: String,
+}
+
+#[tauri::command]
+pub fn preview_output_name(
+    state: State<'_, Arc<AppState>>,
+    pattern: String,
+    media_id: Option<String>,
+) -> AppResult<OutputNamePreview> {
+    preview_output_name_checked(&state, &pattern, media_id.as_deref())
+}
+
+pub(crate) fn preview_output_name_checked(
+    state: &AppState,
+    pattern: &str,
+    media_id: Option<&str>,
+) -> AppResult<OutputNamePreview> {
+    let date = crate::name_pattern::local_date_yyyy_mm_dd();
+    preview_output_name_with_date(state, pattern, media_id, &date, platform_path_limit())
+}
+
+pub(crate) fn preview_output_name_with_date(
+    state: &AppState,
+    pattern: &str,
+    media_id: Option<&str>,
+    date: &str,
+    path_limit: Option<usize>,
+) -> AppResult<OutputNamePreview> {
+    let settings = lock(&state.settings)?.clone();
+    let media = match media_id.filter(|id| !id.is_empty()) {
+        Some(id) => lock(&state.database)?.get_media(id)?,
+        None => None,
+    };
+    let effective_task = if settings.task.is_empty() {
+        "upscale"
+    } else {
+        settings.task.as_str()
+    };
+    let stem = match media.as_ref() {
+        Some(item) => Path::new(&item.path)
+            .file_stem()
+            .and_then(|value| value.to_str())
+            .filter(|value| !value.is_empty())
+            .unwrap_or("output"),
+        None if effective_task == "video" => "Video",
+        None => "Photo",
+    };
+    let room = crate::name_pattern::preview_room(&settings.output_directory, path_limit);
+
+    if effective_task == "edit" {
+        if pattern.is_empty() {
+            let ending = "_localsr_edit_\u{2026}.png";
+            let fitted = fit_stem(stem, MAX_FILE_NAME_BYTES.saturating_sub(ending.len()));
+            let fitted = match room {
+                Some(room) => {
+                    fit_stem_units(fitted, room.saturating_sub(ending.encode_utf16().count()))
+                }
+                None => fitted,
+            };
+            return Ok(OutputNamePreview {
+                name: format!("{fitted}{ending}"),
+            });
+        }
+        let model = model_slug(&settings.edit_model_id);
+        let seed = settings.edit_seed.to_string();
+        let values = crate::name_pattern::PatternValues {
+            task: "edit",
+            scale: "",
+            model: &model,
+            date,
+            seed: &seed,
+        };
+        let name = crate::name_pattern::preview_render(pattern, stem, &values, ".png", room)
+            .map_err(AppError::Validation)?;
+        return Ok(OutputNamePreview { name });
+    }
+
+    let mut batch_input = preview_batch_input(state, &settings, media.as_ref(), effective_task)?;
+    let (_, extension) = output_ending(&batch_input);
+    if pattern.is_empty() {
+        let (suffix, extension) = output_ending(&batch_input);
+        let ending = format!("{suffix}.{extension}");
+        let fitted = fit_stem(stem, MAX_FILE_NAME_BYTES.saturating_sub(ending.len()));
+        let fitted = match room {
+            Some(room) => {
+                fit_stem_units(fitted, room.saturating_sub(ending.encode_utf16().count()))
+            }
+            None => fitted,
+        };
+        return Ok(OutputNamePreview {
+            name: format!("{fitted}{ending}"),
+        });
+    }
+    let tag_and_extension = format!(".{extension}");
+    // `batch_pattern_values` borrows from `batch_input`, so compute before borrowing `extension`.
+    batch_input.output_format = extension.to_owned();
+    let owned_values = batch_pattern_owned_values(&batch_input, date);
+    let values = owned_values.as_ref();
+    let name =
+        crate::name_pattern::preview_render(pattern, stem, &values, &tag_and_extension, room)
+            .map_err(AppError::Validation)?;
+    Ok(OutputNamePreview { name })
+}
+
+fn preview_batch_input(
+    state: &AppState,
+    settings: &UiSettings,
+    media: Option<&crate::types::MediaItem>,
+    effective_task: &str,
+) -> AppResult<StartBatchInput> {
+    let restoring = effective_task == "denoise"
+        || (effective_task == "video" && settings.video_task == "denoise");
+    let using_temporal_video = effective_task == "video"
+        && !restoring
+        && settings.selected_video_model_id != "frame_by_frame";
+    let fix_stages = if using_temporal_video {
+        Vec::new()
+    } else {
+        settings.fix_stages.clone()
+    };
+    let no_restore_model =
+        restoring && fix_stages.is_empty() && settings.selected_model_id != "__custom__";
+    let mut step_stages = if using_temporal_video {
+        Vec::new()
+    } else {
+        settings.step_stages.clone()
+    };
+    if let Some(item) = media {
+        if item.kind != "video" {
+            let steps = crate::steps::registry();
+            let mut kept = Vec::with_capacity(step_stages.len());
+            for selection in step_stages {
+                if steps
+                    .step(&selection.step)
+                    .is_some_and(|step| step.requires_mask)
+                    && step_mask_path(state, &item.id, &selection.step, false)?.is_none()
+                {
+                    continue;
+                }
+                kept.push(selection);
+            }
+            step_stages = kept;
+        }
+    }
+    let slow_motion = effective_task == "video"
+        && !using_temporal_video
+        && settings.video_slow_motion
+        && matches!(settings.video_interpolation.as_str(), "x2" | "x4");
+    let mut input = StartBatchInput {
+        name_by_model: false,
+        ui: None,
+        media_ids: Vec::new(),
+        launch_ids: Vec::new(),
+        batch_mode: settings.batch_mode,
+        task: effective_task.to_owned(),
+        video_task: settings.video_task.clone(),
+        model_id: if no_restore_model {
+            String::new()
+        } else {
+            settings.selected_model_id.clone()
+        },
+        video_model_id: settings.selected_video_model_id.clone(),
+        fix_stages,
+        step_stages,
+        primary_params: settings.primary_params.clone(),
+        custom_model_path: settings.custom_model_path.clone(),
+        output_directory: settings.output_directory.clone(),
+        output_format: settings.output_format.clone(),
+        output_bit_depth: settings.output_bit_depth,
+        output_scale: settings.output_scale,
+        target_size: if effective_task == "upscale" {
+            settings.target_size.clone()
+        } else {
+            None
+        },
+        preserve_metadata: settings.preserve_metadata,
+        jpeg_quality: settings.jpeg_quality,
+        device: settings.device_id.clone(),
+        tile_size: settings.tile_size,
+        halo: settings.halo,
+        precision: settings.precision.clone(),
+        safe_memory: settings.safe_memory,
+        deflicker: settings.deflicker,
+        deflicker_window: settings.deflicker_window,
+        video_container: settings.video_container.clone(),
+        video_codec: settings.video_codec.clone(),
+        video_bit_depth: settings.video_bit_depth,
+        video_av1_film_grain: settings.video_av1_film_grain,
+        external_ffmpeg_path: settings.external_ffmpeg_path.clone(),
+        video_hdr_mode: settings.video_hdr_mode.clone(),
+        video_target_resolution: settings.video_target_resolution,
+        video_low_memory: settings.video_low_memory,
+        video_crf: settings.video_crf,
+        neural_engine: settings.neural_engine,
+        enable_live_preview: settings.enable_live_preview,
+        allow_unsafe_pickle_model: settings.allow_unsafe_pickle_model,
+        video_interpolation: settings.video_interpolation.clone(),
+        video_interpolation_order: settings.video_interpolation_order.clone(),
+        video_slow_motion: slow_motion,
+        video_clean_audio: settings.video_clean_audio,
+        video_audio_model: settings.video_audio_model.clone(),
+        video_range: None,
+    };
+    keep_alpha_output_format(&mut input);
+    if let Some(item) = media {
+        if item.kind != "video" && input.output_format == "dng" && !is_raw_photo(&item.path) {
+            input.output_format = crate::job_plan::NOT_RAW_FORMAT.into();
+        }
+    }
+    Ok(input)
 }
 
 #[tauri::command]
@@ -7517,6 +8314,8 @@ fn validate_settings(settings: &UiSettings) -> AppResult<()> {
         ));
     }
     validate_custom_edit_model(&settings.custom_edit_model)?;
+    crate::name_pattern::validate_for_settings(&settings.output_name_pattern)
+        .map_err(AppError::Validation)?;
     for (list, limit, name) in [
         (
             &settings.recipe_pins,
@@ -9776,6 +10575,7 @@ fn prepare_output_directory(state: &AppState, requested: &str) -> AppResult<Path
     Ok(canonical)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn unique_output_path(
     directory: &Path,
     input_path: &str,
@@ -9788,6 +10588,26 @@ fn unique_output_path(
         input,
         reserved,
         platform_path_limit(),
+    )
+}
+
+fn unique_output_path_with_pattern(
+    directory: &Path,
+    input_path: &str,
+    input: &StartBatchInput,
+    reserved: &mut ReservedOutputs,
+    pattern: &str,
+    date: &str,
+) -> PathBuf {
+    unique_output_path_named(
+        directory,
+        input_path,
+        input,
+        reserved,
+        platform_path_limit(),
+        "",
+        pattern,
+        date,
     )
 }
 
@@ -9899,6 +10719,7 @@ fn output_ending(input: &StartBatchInput) -> (String, &str) {
 }
 
 /// `unique_output_path` for a given limit on the whole path (see `path_room`).
+#[cfg_attr(not(test), allow(dead_code))]
 fn unique_output_path_within(
     directory: &Path,
     input_path: &str,
@@ -9912,6 +10733,7 @@ fn unique_output_path_within(
 /// A name for a video section's clip: the job's id (its first 8 characters) is in it, so a clip
 /// whose file was cleaned away never gives its name to the next section (a result row names its
 /// clip by path).
+#[cfg_attr(not(test), allow(dead_code))]
 fn section_output_path(
     directory: &Path,
     input_path: &str,
@@ -9919,23 +10741,134 @@ fn section_output_path(
     reserved: &mut ReservedOutputs,
     job_id: &str,
 ) -> PathBuf {
+    section_output_path_with_pattern(directory, input_path, input, reserved, job_id, "", "")
+}
+
+fn section_output_path_with_pattern(
+    directory: &Path,
+    input_path: &str,
+    input: &StartBatchInput,
+    reserved: &mut ReservedOutputs,
+    job_id: &str,
+    pattern: &str,
+    date: &str,
+) -> PathBuf {
     let tag = if input.video_range.is_some() {
         format!("_{}", job_id.chars().take(8).collect::<String>())
     } else {
         String::new()
     };
-    unique_output_path_tagged(
+    unique_output_path_named(
         directory,
         input_path,
         input,
         reserved,
         platform_path_limit(),
         &tag,
+        pattern,
+        date,
     )
+}
+
+struct OwnedPatternValues {
+    task: String,
+    scale: String,
+    model: String,
+    date: String,
+    seed: String,
+}
+
+impl OwnedPatternValues {
+    fn as_ref(&self) -> crate::name_pattern::PatternValues<'_> {
+        crate::name_pattern::PatternValues {
+            task: &self.task,
+            scale: &self.scale,
+            model: &self.model,
+            date: &self.date,
+            seed: &self.seed,
+        }
+    }
+}
+
+fn batch_pattern_owned_values(input: &StartBatchInput, date: &str) -> OwnedPatternValues {
+    let task = match input.task.as_str() {
+        "denoise" if is_cutout_alone(input) => "cutout",
+        "denoise" if is_removal_alone(input) => "removed",
+        "denoise" if is_repair_alone(input) => "repaired",
+        "denoise" if is_dereflect_alone(input) => "dereflected",
+        "denoise" if is_brightening_alone(input) => "brightened",
+        "denoise" => "denoised",
+        "video" if input.video_task == "denoise" => "video_restored",
+        "video" => "video",
+        "upscale"
+            if input.target_size.is_none()
+                && input.output_scale == 1
+                && crate::catalog::photo_model_runs_at_1x(&input.model_id) =>
+        {
+            "enhanced"
+        }
+        _ => "upscaled",
+    }
+    .to_owned();
+
+    let scale = match input.task.as_str() {
+        "denoise" => String::new(),
+        "video" if input.video_task == "denoise" => String::new(),
+        "video"
+            if input.video_model_id != "frame_by_frame" && input.video_target_resolution > 0 =>
+        {
+            format!("{}px", input.video_target_resolution)
+        }
+        "video" if input.video_slow_motion => format!("{}x_slow", input.output_scale),
+        "video" => format!("{}x", input.output_scale),
+        "upscale" if input.target_size.is_some() => input
+            .target_size
+            .as_ref()
+            .map(|target| target.name_suffix().trim_start_matches('_').to_owned())
+            .unwrap_or_default(),
+        "upscale"
+            if input.output_scale == 1
+                && crate::catalog::photo_model_runs_at_1x(&input.model_id) =>
+        {
+            String::new()
+        }
+        _ => format!("{}x", input.output_scale),
+    };
+
+    let raw_model_id = if input.task == "video"
+        && input.video_task != "denoise"
+        && input.video_model_id != "frame_by_frame"
+        && !input.video_model_id.is_empty()
+    {
+        input.video_model_id.as_str()
+    } else if !input.model_id.is_empty() {
+        input.model_id.as_str()
+    } else if let Some(last) = input
+        .fix_stages
+        .last()
+        .filter(|stage| !stage.model_id.is_empty())
+    {
+        last.model_id.as_str()
+    } else {
+        input
+            .step_stages
+            .iter()
+            .find_map(crate::types::StepStageSelection::chosen_model)
+            .unwrap_or_default()
+    };
+
+    OwnedPatternValues {
+        task,
+        scale,
+        model: model_slug(raw_model_id),
+        date: date.to_owned(),
+        seed: String::new(),
+    }
 }
 
 /// `unique_output_path_within` with `tag` after the name's ending (and before the number that
 /// keeps it unique).
+#[cfg_attr(not(test), allow(dead_code))]
 fn unique_output_path_tagged(
     directory: &Path,
     input_path: &str,
@@ -9944,13 +10877,67 @@ fn unique_output_path_tagged(
     path_limit: Option<usize>,
     tag: &str,
 ) -> PathBuf {
+    unique_output_path_named(
+        directory, input_path, input, reserved, path_limit, tag, "", "",
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn unique_output_path_named(
+    directory: &Path,
+    input_path: &str,
+    input: &StartBatchInput,
+    reserved: &mut ReservedOutputs,
+    path_limit: Option<usize>,
+    tag: &str,
+    pattern: &str,
+    date: &str,
+) -> PathBuf {
     let stem = Path::new(input_path)
         .file_stem()
         .and_then(|value| value.to_str())
         .unwrap_or("output");
     let (mut suffix, extension) = output_ending(input);
-    suffix.push_str(tag);
     let room = path_limit.map(|limit| path_room(directory, limit));
+    if !pattern.is_empty() {
+        if let Ok(segments) = crate::name_pattern::parse_pattern(pattern) {
+            let owned_values = batch_pattern_owned_values(input, date);
+            let values = owned_values.as_ref();
+            let section = if input.video_range.is_some() {
+                format!("_section{tag}")
+            } else {
+                tag.to_owned()
+            };
+            let mut counter = 0_u32;
+            loop {
+                let numbered = if counter == 0 {
+                    String::new()
+                } else {
+                    format!("_{counter}")
+                };
+                let tail = format!("{section}{numbered}.{extension}");
+                let file_name = crate::name_pattern::render_fitted(
+                    &segments,
+                    stem,
+                    &values,
+                    &crate::name_pattern::RenderOptions {
+                        model_id: &input.model_id,
+                        name_by_model: input.name_by_model,
+                        task: &input.task,
+                        suffix_after_base: &tail,
+                        room_units: room,
+                        sanitize_reserved: true,
+                    },
+                );
+                let candidate = directory.join(file_name);
+                if !path_occupied(&candidate) && reserved.insert(&candidate) {
+                    return candidate;
+                }
+                counter = counter.saturating_add(1);
+            }
+        }
+    }
+    suffix.push_str(tag);
     let mut counter = 0_u32;
     loop {
         let numbered = if counter == 0 {
@@ -9988,6 +10975,7 @@ const EDIT_NAME_ENDING: &str = "_localsr_edit_.png";
 /// An Edit result: the source's stem, cut as Start cuts it so that the name and the whole
 /// path fit (`unique_output_path_within`), then `_localsr_edit_` and the job id's first
 /// 8 characters, which keep it unique.
+#[cfg_attr(not(test), allow(dead_code))]
 fn edit_output_path(
     directory: &Path,
     input_path: &str,
@@ -10007,13 +10995,62 @@ fn edit_output_path(
     directory.join(format!("{stem}{ending}"))
 }
 
+fn edit_output_path_with_pattern(
+    directory: &Path,
+    input_path: &str,
+    id: &str,
+    pattern: &str,
+    values: &crate::name_pattern::PatternValues<'_>,
+    reserved: &mut ReservedOutputs,
+    path_limit: Option<usize>,
+) -> PathBuf {
+    if pattern.is_empty() {
+        return edit_output_path(directory, input_path, id, path_limit);
+    }
+    let Ok(segments) = crate::name_pattern::parse_pattern(pattern) else {
+        return edit_output_path(directory, input_path, id, path_limit);
+    };
+    let stem = Path::new(input_path)
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("output");
+    let room = path_limit.map(|limit| path_room(directory, limit));
+    let mut counter = 0_u32;
+    loop {
+        let numbered = if counter == 0 {
+            String::new()
+        } else {
+            format!("_{counter}")
+        };
+        let tail = format!("{numbered}.png");
+        let file_name = crate::name_pattern::render_fitted(
+            &segments,
+            stem,
+            values,
+            &crate::name_pattern::RenderOptions {
+                model_id: "",
+                name_by_model: false,
+                task: "edit",
+                suffix_after_base: &tail,
+                room_units: room,
+                sanitize_reserved: true,
+            },
+        );
+        let candidate = directory.join(file_name);
+        if !path_occupied(&candidate) && reserved.insert(&candidate) {
+            return candidate;
+        }
+        counter = counter.saturating_add(1);
+    }
+}
+
 /// The longest file name file systems accept (APFS, ext4, NTFS and exFAT all allow 255
 /// bytes or characters). A name in UTF-8 that fits is short enough for each.
-const MAX_FILE_NAME_BYTES: usize = 255;
+pub(crate) const MAX_FILE_NAME_BYTES: usize = 255;
 
 /// `stem` cut to at most `limit` UTF-8 bytes and `limit` NFD UTF-16 units (HFS+), on a
 /// character boundary.
-fn fit_stem(stem: &str, limit: usize) -> &str {
+pub(crate) fn fit_stem(stem: &str, limit: usize) -> &str {
     use unicode_normalization::UnicodeNormalization;
 
     let mut end = limit.min(stem.len());
@@ -10032,7 +11069,7 @@ fn fit_stem(stem: &str, limit: usize) -> &str {
 }
 
 /// `stem` cut to at most `limit` UTF-16 units, on a character boundary.
-fn fit_stem_units(stem: &str, limit: usize) -> &str {
+pub(crate) fn fit_stem_units(stem: &str, limit: usize) -> &str {
     let mut units = 0;
     for (index, character) in stem.char_indices() {
         units += character.len_utf16();
@@ -10058,7 +11095,7 @@ fn platform_path_limit() -> Option<usize> {
 const ENGINE_PATH_BELOW_FOLDER: usize = 49 + 1 + 30;
 
 /// The fewest characters of the source's name worth keeping in the result's.
-const MIN_STEM_UNITS: usize = 16;
+pub(crate) const MIN_STEM_UNITS: usize = 16;
 
 /// The length of `directory` the way another tool sees it: the extended-length prefix
 /// (`\\?\`, `\\?\UNC\`) that `canonicalize` adds on Windows is not part of it.
@@ -10076,12 +11113,13 @@ fn path_units_without_prefix(directory: &Path) -> usize {
 
 /// How many UTF-16 units a file name in `directory` may have so that the whole path
 /// stays under `limit`: the terminating NUL, the folder and a separator come off.
-fn path_room(directory: &Path, limit: usize) -> usize {
+pub(crate) fn path_room(directory: &Path, limit: usize) -> usize {
     limit.saturating_sub(path_units_without_prefix(directory) + 2)
 }
 
 /// Refuse a folder whose path leaves no room for a sensible result name and for what the
 /// engine makes below it, instead of failing after the work is done.
+#[cfg_attr(not(test), allow(dead_code))]
 fn check_output_room(
     directory: &Path,
     input: &StartBatchInput,
@@ -10089,6 +11127,85 @@ fn check_output_room(
 ) -> AppResult<()> {
     let (suffix, extension) = output_ending(input);
     check_room_for_ending(directory, suffix.len() + 1 + extension.len(), path_limit)
+}
+
+fn check_output_room_with_pattern(
+    directory: &Path,
+    input: &StartBatchInput,
+    pattern: &str,
+    date: &str,
+    path_limit: Option<usize>,
+) -> AppResult<()> {
+    if pattern.is_empty() {
+        return check_output_room(directory, input, path_limit);
+    }
+    let (_, extension) = output_ending(input);
+    let tag_and_extension = if input.video_range.is_some() {
+        format!("_section.{extension}")
+    } else {
+        format!(".{extension}")
+    };
+    let owned_values = batch_pattern_owned_values(input, date);
+    let values = owned_values.as_ref();
+    let has_name = crate::name_pattern::parse_pattern(pattern).is_ok_and(|segments| {
+        crate::name_pattern::has_part(&segments, crate::name_pattern::PatternPart::Name)
+    });
+    let ending = crate::name_pattern::room_check_ending_units(
+        pattern,
+        &values,
+        &input.model_id,
+        input.name_by_model,
+        &input.task,
+        &tag_and_extension,
+    );
+    if has_name {
+        check_room_for_ending(directory, ending, path_limit)
+    } else {
+        let Some(limit) = path_limit else {
+            return Ok(());
+        };
+        let name = ending + 4;
+        if path_room(directory, limit) < name.max(ENGINE_PATH_BELOW_FOLDER) {
+            return Err(AppError::Validation(format!(
+                "The folder {} has too long a path for LocalSR to save results in it: Windows limits a full path to {} characters. Choose a shorter output folder.",
+                directory.display(),
+                limit - 1
+            )));
+        }
+        Ok(())
+    }
+}
+
+fn check_edit_room_with_pattern(
+    directory: &Path,
+    pattern: &str,
+    values: &crate::name_pattern::PatternValues<'_>,
+    path_limit: Option<usize>,
+) -> AppResult<()> {
+    if pattern.is_empty() {
+        return check_room_for_ending(directory, EDIT_NAME_ENDING.len() + 8, path_limit);
+    }
+    let has_name = crate::name_pattern::parse_pattern(pattern).is_ok_and(|segments| {
+        crate::name_pattern::has_part(&segments, crate::name_pattern::PatternPart::Name)
+    });
+    let ending =
+        crate::name_pattern::room_check_ending_units(pattern, values, "", false, "edit", ".png");
+    if has_name {
+        check_room_for_ending(directory, ending, path_limit)
+    } else {
+        let Some(limit) = path_limit else {
+            return Ok(());
+        };
+        let name = ending + 4;
+        if path_room(directory, limit) < name.max(ENGINE_PATH_BELOW_FOLDER) {
+            return Err(AppError::Validation(format!(
+                "The folder {} has too long a path for LocalSR to save results in it: Windows limits a full path to {} characters. Choose a shorter output folder.",
+                directory.display(),
+                limit - 1
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// `check_output_room` for a result name that ends in `ending` characters after the stem.
@@ -10112,7 +11229,7 @@ fn check_room_for_ending(
     Ok(())
 }
 
-fn model_slug(id: &str) -> String {
+pub(crate) fn model_slug(id: &str) -> String {
     let mut slug = String::new();
     for character in id.chars() {
         if character.is_ascii_alphanumeric() {
