@@ -42,10 +42,15 @@ async function sampleFrames(canvases: Locator): Promise<number[]> {
       const glRow = ctx.getImageData(0, 55, 128, 1).data;
       const glLeft = decodeBits(glRow, 0, 4);
       const glRight = decodeBits(glRow, 4, 8);
-      ctx.drawImage(video, 0, 0, 128, 72, 0, 0, 128, 72);
-      const f0 = decodeBits(ctx.getImageData(0, 55, 128, 1).data);
-      ctx.drawImage(video, 0, 76, 128, 72, 0, 0, 128, 72);
-      const f1 = decodeBits(ctx.getImageData(0, 55, 128, 1).data);
+      // One copy of the frame for both slots: two drawImage calls on a playing video can
+      // land on different frames in WebKit on Linux (GStreamer).
+      const both = document.createElement('canvas');
+      both.width = 128;
+      both.height = 148;
+      const bothCtx = both.getContext('2d')!;
+      bothCtx.drawImage(video, 0, 0, 128, 148, 0, 0, 128, 148);
+      const f0 = decodeBits(bothCtx.getImageData(0, 55, 128, 1).data);
+      const f1 = decodeBits(bothCtx.getImageData(0, 76 + 55, 128, 1).data);
       return ((f0 >> 4) & 0x0f) === glLeft && (f1 & 0x0f) === glRight ? [f0, f1] : [-1, -1];
     }
     return nodes.map((node) => readCanvas(node as HTMLCanvasElement));
@@ -132,10 +137,15 @@ test.describe('video Compare sync (real PyAV clips)', () => {
                   const row = ctx.getImageData(0, 55, 128, 1).data;
                   const glL = decode(row, 0, 4);
                   const glR = decode(row, 4, 8);
-                  ctx.drawImage(v, 0, 0, 128, 72, 0, 0, 128, 72);
-                  const f0 = decode(ctx.getImageData(0, 55, 128, 1).data);
-                  ctx.drawImage(v, 0, 76, 128, 72, 0, 0, 128, 72);
-                  const f1 = decode(ctx.getImageData(0, 55, 128, 1).data);
+                  // One copy of the frame for both slots: two drawImage calls on a playing video can
+                  // land on different frames in WebKit on Linux (GStreamer).
+                  const both = document.createElement('canvas');
+                  both.width = 128;
+                  both.height = 148;
+                  const bothCtx = both.getContext('2d')!;
+                  bothCtx.drawImage(v, 0, 0, 128, 148, 0, 0, 128, 148);
+                  const f0 = decode(bothCtx.getImageData(0, 55, 128, 1).data);
+                  const f1 = decode(bothCtx.getImageData(0, 76 + 55, 128, 1).data);
                   return ((f0 >> 4) & 0x0f) === glL && (f1 & 0x0f) === glR ? [f0, f1] : [-1, -1];
                 }
                 const readOne = (c: HTMLCanvasElement) => {
@@ -329,10 +339,15 @@ test.describe('video Compare sync (real PyAV clips)', () => {
               const row = ctx.getImageData(0, 55, 128, 1).data;
               const glL = decode(row, 0, 4);
               const glR = decode(row, 4, 8);
-              ctx.drawImage(v, 0, 0, 128, 72, 0, 0, 128, 72);
-              const f0 = decode(ctx.getImageData(0, 55, 128, 1).data);
-              ctx.drawImage(v, 0, 76, 128, 72, 0, 0, 128, 72);
-              const f1 = decode(ctx.getImageData(0, 55, 128, 1).data);
+              // One copy of the frame for both slots: two drawImage calls on a playing video can
+              // land on different frames in WebKit on Linux (GStreamer).
+              const both = document.createElement('canvas');
+              both.width = 128;
+              both.height = 148;
+              const bothCtx = both.getContext('2d')!;
+              bothCtx.drawImage(v, 0, 0, 128, 148, 0, 0, 128, 148);
+              const f0 = decode(bothCtx.getImageData(0, 55, 128, 1).data);
+              const f1 = decode(bothCtx.getImageData(0, 76 + 55, 128, 1).data);
               return ((f0 >> 4) & 0x0f) === glL && (f1 & 0x0f) === glR ? [f0, f1] : [-1, -1];
             }
             const readOne = (c: HTMLCanvasElement) => {
