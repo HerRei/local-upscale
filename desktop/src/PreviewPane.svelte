@@ -134,6 +134,11 @@
     regions: PreviewRegions,
   ) => Promise<void> = async () => {};
   export let clearRegions: () => Promise<void> = async () => {};
+  /** Records a crop that did not load or did not come, for a problem report (#230). */
+  export let noteCrop: (
+    kind: 'pane_load_failed' | 'pane_missing',
+    detail: string,
+  ) => Promise<void> = async () => {};
   /** Showing alone in its own framing (an Edit result that does not match the source). */
   /** The result a pair is still waiting for: the picture stays as it was, no divider or view options. */
   export let loadingLabel = '';
@@ -326,6 +331,11 @@
   let regionKey = '';
   let regionQueue = Promise.resolve();
   let hadRegionRequest = false;
+  /** How long a crop may take before the pane records it as missing. */
+  const CROP_WATCH_MS = 10_000;
+  let cropWatch: ReturnType<typeof setTimeout> | undefined;
+  /** The view whose crop failed to load and was asked for again: once per view. */
+  let cropRetryKey = '';
   // The divider keeps its place on screen and its size at every zoom; both
   // images move under it, so a deep zoom still shows before and after.
   $: comparison = comparisonGeometry(
@@ -1318,6 +1328,7 @@
       stagePreviewTimer = undefined;
       dismissHoldMHint();
       clearTimeout(regionTimer);
+      clearTimeout(cropWatch);
       regionKey = '';
       hadRegionRequest = false;
       regionQueue = regionQueue
@@ -1329,6 +1340,7 @@
 
   function clearScheduledRegions(notifyHost: boolean): void {
     clearTimeout(regionTimer);
+    clearTimeout(cropWatch);
     regionKey = '';
     if (notifyHost && hadRegionRequest) {
       hadRegionRequest = false;
@@ -1346,6 +1358,7 @@
     regions: PreviewRegions,
   ): void {
     if (!mediaId || key === regionKey) return;
+    if (key !== cropRetryKey) cropRetryKey = '';
     const anyRequested = Boolean(regions.original || regions.showing || regions.against);
     if (!anyRequested && !hadRegionRequest) {
       regionKey = key;
@@ -1353,6 +1366,7 @@
     }
     regionKey = key;
     clearTimeout(regionTimer);
+    clearTimeout(cropWatch);
     regionTimer = setTimeout(() => {
       hadRegionRequest = anyRequested;
       const send = () => (disposed ? undefined : requestRegions(mediaId, generation, regions));
@@ -1366,8 +1380,46 @@
             regionKey === key ? send() : undefined,
           );
         })
+        .then(() => {
+          if (anyRequested && regionKey === key && !disposed) watchCrops(key);
+        })
         .catch((error) => console.warn('LocalSR: no full-resolution crop', error));
     }, 160);
+  }
+
+  /** The sides whose crop the view asks for but does not show. */
+  function missingCrops(): string[] {
+    return [
+      desiredRegions.original && !currentOriginalRegion ? 'original' : '',
+      desiredRegions.showing && !currentShowingRegion ? 'showing' : '',
+      desiredRegions.against && !currentReferenceRegion ? 'against' : '',
+    ].filter(Boolean);
+  }
+
+  // A crop that has not come long after it was asked for is recorded for a problem report,
+  // and not asked for again: a large result's crop can take that long, and asking again
+  // would start it over (#230).
+  function watchCrops(key: string): void {
+    clearTimeout(cropWatch);
+    cropWatch = setTimeout(() => {
+      if (regionKey !== key || disposed) return;
+      const missing = missingCrops();
+      if (missing.length > 0)
+        void noteCrop(
+          'pane_missing',
+          `${missing.join(', ')} after ${CROP_WATCH_MS / 1000} s`,
+        ).catch(() => {});
+    }, CROP_WATCH_MS);
+  }
+
+  // A crop image that does not load leaves its side soft: the host is asked for this view
+  // once more, which stores the crop again (#230).
+  function cropFailed(): void {
+    void noteCrop('pane_load_failed', missingCrops().join(', ') || 'crop image').catch(() => {});
+    if (!canRequestRegions || !selectedMedia || cropRetryKey === desiredRegionKey) return;
+    cropRetryKey = desiredRegionKey;
+    regionKey = '';
+    scheduleRegions(desiredRegionKey, selectedMedia.id, pairGeneration, desiredRegions);
   }
 
   export function actualSize(): void {
@@ -2694,6 +2746,7 @@
           dividerMove={comparisonPointerMove}
           dividerUp={comparisonPointerUp}
           dividerKey={compareKeyDown}
+          {cropFailed}
         >
           <img
             bind:this={sourceImg}
@@ -2756,6 +2809,7 @@
                 alt=""
                 decoding="async"
                 draggable="false"
+                on:error={cropFailed}
               />
             </div>
           {/if}
