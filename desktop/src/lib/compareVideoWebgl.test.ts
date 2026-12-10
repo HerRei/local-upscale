@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createCompareWebglRenderer } from './compareVideoWebgl';
+import { createCompareWebglRenderer, isAppleWebKit } from './compareVideoWebgl';
 
 describe('createCompareWebglRenderer (Apple WebKit IOSurface path)', () => {
   const originalUa = navigator.userAgent;
@@ -70,5 +70,52 @@ describe('createCompareWebglRenderer (Apple WebKit IOSurface path)', () => {
 
     renderer!.destroy();
     expect(stage.querySelectorAll('canvas')).toHaveLength(1);
+  });
+});
+
+describe('isAppleWebKit', () => {
+  const original = { ua: navigator.userAgent, platform: navigator.platform };
+  const set = (ua: string, platform: string) => {
+    Object.defineProperty(navigator, 'userAgent', { value: ua, configurable: true });
+    Object.defineProperty(navigator, 'platform', { value: platform, configurable: true });
+  };
+  const macSafari =
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.6 Safari/605.1.15';
+
+  afterEach(() => set(original.ua, original.platform));
+
+  it('is true for WebKit on a Mac, an iPad and an iPhone', () => {
+    set(macSafari, 'MacIntel');
+    expect(isAppleWebKit()).toBe(true);
+    set(macSafari, 'iPad');
+    expect(isAppleWebKit()).toBe(true);
+    set(
+      macSafari.replace(
+        'Macintosh; Intel Mac OS X 10_15_7',
+        'iPhone; CPU iPhone OS 18_0 like Mac OS X',
+      ),
+      'iPhone',
+    );
+    expect(isAppleWebKit()).toBe(true);
+  });
+
+  it('is false for WebKit on Linux even with a Macintosh user agent (Playwright WebKit)', () => {
+    set(macSafari, 'Linux x86_64');
+    expect(isAppleWebKit()).toBe(false);
+    set(
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
+      'Linux x86_64',
+    );
+    expect(isAppleWebKit()).toBe(false);
+  });
+
+  it('falls back to the user agent when the platform is empty, and is false for Chromium', () => {
+    set(macSafari, '');
+    expect(isAppleWebKit()).toBe(true);
+    set(
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36',
+      'MacIntel',
+    );
+    expect(isAppleWebKit()).toBe(false);
   });
 });

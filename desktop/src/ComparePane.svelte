@@ -519,17 +519,23 @@
   function repaintAfterSeek(): void {
     stopSeekRepaint();
     if (destroyed || sync?.playing || !combinedVideo) return;
-    if (combinedVideo.requestVideoFrameCallback) {
+    const frameCallbacks = typeof combinedVideo.requestVideoFrameCallback === 'function';
+    if (frameCallbacks) {
       seekFrameId = combinedVideo.requestVideoFrameCallback((_now, metadata) => {
         seekFrameId = undefined;
         if (!destroyed && !sync?.playing) paintAll(true, metadata?.presentedFrames);
       });
-    } else {
-      seekTimer = setTimeout(() => {
+    }
+    // GStreamer can still hand drawImage the previous frame when the frame callback runs, and a
+    // seek that lands on the frame already shown presents no new frame at all: paint once more
+    // after the seek has settled, so a paused comparison never keeps a stale frame.
+    seekTimer = setTimeout(
+      () => {
         seekTimer = undefined;
         if (!destroyed && !sync?.playing) paintAll(true);
-      }, 120);
-    }
+      },
+      frameCallbacks ? 250 : 120,
+    );
   }
   function combinedPlayer(video: HTMLVideoElement) {
     const stalled = () => {
