@@ -284,6 +284,38 @@ def test_region_service_accepts_preview_slots_and_preserves_identity(tmp_path):
         service.close()
 
 
+def test_region_service_keeps_rendering_after_an_answer_fails_to_send(tmp_path, capsys):
+    """One answer that cannot be sent must not end every later crop (#230): the thread
+    reports the error on stderr and renders the next request."""
+    import queue
+
+    path = tmp_path / "source.png"
+    Image.new("RGB", (8, 8), "green").save(path)
+    emitted = queue.Queue()
+    calls = []
+
+    def emit(result):
+        calls.append(result)
+        if len(calls) == 1:
+            raise OSError("the pipe refused the answer")
+        emitted.put(result)
+
+    service = RegionService(emit)
+    try:
+        first = {**_region(path, "original"), "request_id": 1}
+        service.submit(first)
+        for _ in range(100):
+            if calls:
+                break
+            threading.Event().wait(0.05)
+        service.submit({**_region(path, "original"), "request_id": 2})
+        reply = emitted.get(timeout=5)
+        assert reply.request_id == 2 and reply.png_base64
+    finally:
+        service.close()
+    assert "the pipe refused the answer" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("cached", [True, False])
 def test_a_crop_of_a_picture_with_transparency_keeps_it(tmp_path, cached):
     """A cut-out's crop keeps its alpha: the viewer shows its background through it, not black."""

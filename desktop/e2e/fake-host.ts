@@ -2224,6 +2224,8 @@ function hostScript(scenario: Scenario): void {
         emit('state-changed', null);
         return null;
       }
+      case 'note_preview_crop':
+        return null;
       case 'clear_preview_regions': {
         snapshot.runtime.preview_original = { media_id: '', region: null };
         if (snapshot.runtime.comparison_pair) {

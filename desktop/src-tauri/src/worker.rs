@@ -481,8 +481,11 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
     let stderr_tail = engine_stderr.clone();
     let stderr_drained = Arc::new(AtomicBool::new(false));
     let stderr_reader_drained = stderr_drained.clone();
+    let stderr_state = state.clone();
     thread::spawn(move || {
-        drain_engine_stderr(stderr, &stderr_tail);
+        drain_engine_stderr(stderr, &stderr_tail, |line| {
+            stderr_state.crop_trace.engine_error_line(line)
+        });
         stderr_reader_drained.store(true, Ordering::SeqCst);
     });
 
@@ -1794,7 +1797,19 @@ impl StderrTail {
     }
 }
 
-fn drain_engine_stderr<R: std::io::Read>(stderr: R, tail: &std::sync::Mutex<StderrTail>) {
+/// Whether an engine stderr line reports an error: a Python traceback, its exception, or a
+/// thread that stopped on one. The crop trace keeps these (#230).
+fn is_engine_error_line(text: &str) -> bool {
+    ["Traceback", "Error", "Exception", "error:"]
+        .iter()
+        .any(|word| text.contains(word))
+}
+
+fn drain_engine_stderr<R: std::io::Read>(
+    stderr: R,
+    tail: &std::sync::Mutex<StderrTail>,
+    mut on_error_line: impl FnMut(&str),
+) {
     let mut reader = BufReader::new(stderr);
     let mut line = Vec::new();
     loop {
@@ -1813,6 +1828,9 @@ fn drain_engine_stderr<R: std::io::Read>(stderr: R, tail: &std::sync::Mutex<Stde
         if !text.trim().is_empty() {
             if let Ok(mut guard) = tail.lock() {
                 guard.push(&text);
+            }
+            if is_engine_error_line(&text) {
+                on_error_line(&text);
             }
         }
         if cfg!(debug_assertions) {
@@ -2503,10 +2521,10 @@ pub(crate) fn apply_job_envelope(
             crate::autopilot::apply_message(state, envelope)?;
         }
         "region_ready" | "region_failed" => {
-            let stale = {
+            let failed = envelope.message_type == "region_failed";
+            let (stale, outcome) = {
                 let database = lock(&state.database)?;
                 let mut runtime = lock(&state.runtime)?;
-                let failed = envelope.message_type == "region_failed";
                 match data["slot"].as_str() {
                     Some("original" | "showing" | "against") => {
                         let before = crate::compare::pair_region_urls(
@@ -2519,7 +2537,7 @@ pub(crate) fn apply_job_envelope(
                             last_steps,
                             ..
                         } = &mut *runtime;
-                        crate::compare::apply_pair_region(
+                        let outcome = crate::compare::apply_pair_region(
                             &database,
                             last_steps.as_ref(),
                             comparison_pair,
@@ -2528,22 +2546,28 @@ pub(crate) fn apply_job_envelope(
                             data,
                             failed,
                         )?;
-                        before
+                        (before, outcome)
                     }
                     _ => {
                         let before = crate::compare::compare_region_urls(&runtime.compare);
-                        crate::compare::apply_region(
+                        let outcome = crate::compare::apply_region(
                             &database,
                             &mut runtime.compare,
                             &state.paths.preview_root,
                             data,
                             failed,
                         )?;
-                        before
+                        (before, outcome)
                     }
                 }
             };
-            cleanup_stale_previews(state, stale)?;
+            trace_region_answer(&state.crop_trace, data, failed, &outcome);
+            // A crop file Windows still holds cannot be removed yet. That must not stop the
+            // engine: the error used to mark it unavailable. The startup sweep removes it.
+            if let Err(error) = cleanup_stale_previews(state, stale) {
+                eprintln!("LocalSR could not remove an earlier preview crop: {error}");
+                state.crop_trace.note("cleanup_failed", &error.to_string());
+            }
         }
         "preview_ready" => {
             let path = string(data, "image_path");
@@ -3379,6 +3403,37 @@ fn apply_pair_preview(
     slot.preview_width = u32::try_from(integer(data, "preview_width")).unwrap_or_default();
     slot.preview_height = u32::try_from(integer(data, "preview_height")).unwrap_or_default();
     vec![stale]
+}
+
+/// Records what became of an engine's crop answer (#230): routine outcomes are counted, the
+/// ones that leave the zoom soft are kept with their detail.
+fn trace_region_answer(
+    trace: &crate::crop_trace::CropTrace,
+    data: &Value,
+    failed: bool,
+    outcome: &crate::compare::RegionOutcome,
+) {
+    use crate::compare::RegionOutcome;
+    let slot = data["slot"].as_str().unwrap_or("?");
+    if failed {
+        trace.note(
+            "engine_failed",
+            &format!("{slot}: {}", data["error_message"].as_str().unwrap_or("")),
+        );
+    } else {
+        trace.count("engine_ready");
+    }
+    match outcome {
+        RegionOutcome::Applied => trace.count("applied"),
+        RegionOutcome::Old => trace.count("answer_old"),
+        RegionOutcome::NotWaiting => trace.count("answer_not_waiting"),
+        RegionOutcome::EngineFailed => {}
+        RegionOutcome::Changed => trace.note("answer_file_changed", slot),
+        RegionOutcome::Empty => trace.note("answer_empty", slot),
+        RegionOutcome::StoreFailed(error) => {
+            trace.note("store_failed", &format!("{slot}: {error}"))
+        }
+    }
 }
 
 pub(crate) fn cleanup_stale_previews(state: &AppState, stale: Vec<String>) -> AppResult<()> {

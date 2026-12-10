@@ -814,6 +814,11 @@ export const requestPatchPreview = (request: {
 export const cancelPatchPreview = (slot: 'a' | 'b'): Promise<void> =>
   invoke('cancel_patch_preview', { slot });
 export const clearPreviewRegions = (): Promise<void> => invoke('clear_preview_regions');
+/** A crop that did not load or did not come, for the problem report's crop trace (#230). */
+export const notePreviewCrop = (
+  kind: 'pane_load_failed' | 'pane_missing',
+  detail: string,
+): Promise<void> => invoke('note_preview_crop', { kind, detail });
 
 export interface StoredCrashReport {
   id: string;

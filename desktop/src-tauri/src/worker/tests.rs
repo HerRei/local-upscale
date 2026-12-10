@@ -3491,7 +3491,18 @@ fn drain_engine_stderr_keeps_bounded_tail_under_flood_and_long_lines() {
     input.push_str("Fatal Python error: Aborted\n");
 
     let tail = std::sync::Mutex::new(StderrTail::default());
-    drain_engine_stderr(Cursor::new(input.as_bytes()), &tail);
+    let mut error_lines = Vec::new();
+    drain_engine_stderr(Cursor::new(input.as_bytes()), &tail, |line| {
+        error_lines.push(line.to_owned())
+    });
+    // The crop trace gets the error lines only: the traceback's start and its error.
+    assert_eq!(
+        error_lines,
+        [
+            "Traceback (most recent call last):",
+            "Fatal Python error: Aborted"
+        ]
+    );
 
     let guard = tail.lock().unwrap();
     let text = guard.text();
@@ -7148,4 +7159,34 @@ fn hipc_late_events_after_cancel_and_unknown_job_id_are_rejected() {
         );
     }
     assert_eq!(status(&state, "a"), "cancelled");
+}
+
+#[test]
+fn crop_answers_that_leave_the_zoom_soft_are_kept_for_a_report() {
+    use crate::compare::RegionOutcome;
+    let trace = crate::crop_trace::CropTrace::default();
+    let data =
+        json!({"slot": "original", "error_message": "Image exceeds the Compare cache budget"});
+    trace_region_answer(&trace, &data, false, &RegionOutcome::Applied);
+    trace_region_answer(&trace, &data, false, &RegionOutcome::Old);
+    trace_region_answer(&trace, &data, true, &RegionOutcome::EngineFailed);
+    trace_region_answer(
+        &trace,
+        &json!({"slot": "showing"}),
+        false,
+        &RegionOutcome::StoreFailed("access denied".into()),
+    );
+    let summary = trace.summary();
+    assert_eq!(summary["counts"]["engine_ready"], 3);
+    assert_eq!(summary["counts"]["applied"], 1);
+    assert_eq!(summary["counts"]["answer_old"], 1);
+    let recent: Vec<&str> = summary["recent"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| line.as_str().unwrap())
+        .collect();
+    assert_eq!(recent.len(), 2, "{recent:?}");
+    assert!(recent[0].ends_with("engine_failed: original: Image exceeds the Compare cache budget"));
+    assert!(recent[1].ends_with("store_failed: showing: access denied"));
 }

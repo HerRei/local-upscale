@@ -9,6 +9,7 @@ mod checkpoint_approvals;
 mod commands;
 mod compare;
 mod crash_reports;
+mod crop_trace;
 mod database;
 mod dereflect;
 mod disk_room;
@@ -540,6 +541,7 @@ fn build_application(
             autopilot::use_suggestion,
             autopilot::undo_suggestion,
             commands::clear_preview_regions,
+            commands::note_preview_crop,
             commands::retry_engine,
             commands::retry_job_on_cpu,
             commands::cancel_jobs,
