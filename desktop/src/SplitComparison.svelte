@@ -29,6 +29,8 @@
   export let dividerMove: (event: PointerEvent) => void;
   export let dividerUp: (event: PointerEvent) => void;
   export let dividerKey: (event: KeyboardEvent) => void;
+  /** A crop image that did not load: the pane asks for it again (#230). */
+  export let cropFailed: () => void = () => {};
 
   $: referenceLabel = reference?.label ?? 'Original';
   $: showingLabel = showing.label || 'enhanced';
@@ -97,6 +99,7 @@
             alt=""
             decoding="async"
             draggable="false"
+            on:error={cropFailed}
           />
         </div>
       {/if}
@@ -127,6 +130,7 @@
           alt=""
           decoding="async"
           draggable="false"
+          on:error={cropFailed}
         />
       </div>
     {/if}
