@@ -9191,6 +9191,8 @@
               ? api.requestPreviewRegions(mediaId, generation, regions)
               : Promise.resolve()}
           clearRegions={() => (api.isTauri() ? api.clearPreviewRegions() : Promise.resolve())}
+          noteCrop={(kind, detail) =>
+            api.isTauri() ? api.notePreviewCrop(kind, detail) : Promise.resolve()}
           singleFrame={shownView.singleFrame}
           showingUnfinished={shownView.showingUnfinished}
           referenceUnfinished={shownView.referenceUnfinished}

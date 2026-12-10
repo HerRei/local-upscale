@@ -153,6 +153,8 @@ pub struct AppState {
     /// is only the default. None follows the default.
     pub run_low_priority: Mutex<Option<bool>>,
     pub stay_awake: crate::stay_awake::StayAwake,
+    /// What happened to the preview's full-resolution crops, for a problem report.
+    pub crop_trace: crate::crop_trace::CropTrace,
     /// What the host knows about each preview patch slot beyond the snapshot.
     pub patch: Mutex<crate::patch_preview::PatchBook>,
     /// Suggestions' checks, findings and what `Use` applied; in memory only.
@@ -295,6 +297,7 @@ impl AppState {
             tray_state: Mutex::new(None),
             run_low_priority: Mutex::new(None),
             stay_awake: crate::stay_awake::StayAwake::default(),
+            crop_trace: crate::crop_trace::CropTrace::default(),
             patch: Mutex::new(crate::patch_preview::PatchBook::default()),
             autopilot: Mutex::new(crate::autopilot::AutopilotBook::default()),
             model_speeds: crate::model_speeds::SpeedsBook::default(),

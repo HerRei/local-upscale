@@ -4,7 +4,9 @@ import base64
 import contextlib
 import io
 import os
+import sys
 import threading
+import traceback
 from collections import OrderedDict
 
 from PIL import Image, ImageCms
@@ -209,18 +211,30 @@ class RegionService:
 
     def _run(self):
         while True:
-            with self.condition:
-                self.condition.wait_for(lambda: self.closed or self.clearing or self.pending)
-                if self.closed:
-                    self.cache.clear()
+            try:
+                if not self._step():
                     return
-                if self.clearing:
-                    self.cache.clear()
-                    self.clearing = False
-                    continue
-                slot = next(iter(self.pending))
-                epoch, data = self.pending.pop(slot)
-            result = self.cache.render(data)
-            with self.condition:
-                if epoch == self.epoch and not self.closed:
-                    self.emit(result)
+            except Exception:  # noqa: BLE001 - one bad answer must not end every later crop
+                # A thread that stopped here left every zoom soft for the rest of the run
+                # without a word (#230); the error goes to stderr, which the app keeps.
+                traceback.print_exc(file=sys.stderr)
+                sys.stderr.flush()
+
+    def _step(self):
+        """Render one waiting crop; False once the service is closed."""
+        with self.condition:
+            self.condition.wait_for(lambda: self.closed or self.clearing or self.pending)
+            if self.closed:
+                self.cache.clear()
+                return False
+            if self.clearing:
+                self.clearing = False
+                self.cache.clear()
+                return True
+            slot = next(iter(self.pending))
+            epoch, data = self.pending.pop(slot)
+        result = self.cache.render(data)
+        with self.condition:
+            if epoch == self.epoch and not self.closed:
+                self.emit(result)
+        return True

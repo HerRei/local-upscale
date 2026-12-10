@@ -464,29 +464,54 @@ fn region_request_message(
     })
 }
 
+/// What became of an engine's crop answer, for the crop trace (#230).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RegionOutcome {
+    /// Stored and in the state: the window shows it.
+    Applied,
+    /// For an earlier request or another pair: dropped, as zooming on makes many.
+    Old,
+    /// The file changed or is no longer the side's: dropped and the side's crop cleared.
+    Changed,
+    /// No request waits for this side any more (an answer that came twice).
+    NotWaiting,
+    /// The engine could not make the crop.
+    EngineFailed,
+    /// The engine sent no picture.
+    Empty,
+    /// The crop could not be stored in the preview folder.
+    StoreFailed(String),
+}
+
 fn apply_region_answer(
     requested: &mut Option<Region>,
     result: &mut Option<RegionResult>,
     preview_root: &Path,
     data: &Value,
     failed: bool,
-) {
-    if let Some(bounds) = requested.take() {
-        if !failed {
-            if let Some(encoded) = data["png_base64"].as_str().filter(|s| !s.is_empty()) {
-                let url = crate::preview_cache::save_png_base64(preview_root, encoded)
-                    .unwrap_or_else(|error| {
-                        eprintln!("LocalSR could not store a preview crop: {error}");
-                        String::new()
-                    });
-                if !url.is_empty() {
-                    *result = Some(RegionResult {
-                        bounds,
-                        data_url: url,
-                        has_alpha: crate::preview_cache::png_base64_has_alpha(encoded),
-                    });
-                }
-            }
+) -> RegionOutcome {
+    let Some(bounds) = requested.take() else {
+        return RegionOutcome::NotWaiting;
+    };
+    if failed {
+        return RegionOutcome::EngineFailed;
+    }
+    let Some(encoded) = data["png_base64"].as_str().filter(|s| !s.is_empty()) else {
+        return RegionOutcome::Empty;
+    };
+    match crate::preview_cache::save_png_base64(preview_root, encoded) {
+        Ok(url) if !url.is_empty() => {
+            *result = Some(RegionResult {
+                bounds,
+                data_url: url,
+                has_alpha: crate::preview_cache::png_base64_has_alpha(encoded),
+            });
+            RegionOutcome::Applied
+        }
+        Ok(_) => RegionOutcome::Empty,
+        Err(error) => {
+            eprintln!("LocalSR could not store a preview crop: {error}");
+            RegionOutcome::StoreFailed(error.to_string())
         }
     }
 }
@@ -542,33 +567,32 @@ pub fn apply_region(
     preview_root: &Path,
     data: &Value,
     failed: bool,
-) -> AppResult<()> {
+) -> AppResult<RegionOutcome> {
     let Some(index) = parse_slot_index(data) else {
-        return Ok(());
+        return Ok(RegionOutcome::Old);
     };
     if data["generation"].as_u64() != Some(compare.generation)
         || data["request_id"].as_u64() != Some(compare.region_request_id)
     {
-        return Ok(());
+        return Ok(RegionOutcome::Old);
     }
     refresh(db, compare)?;
     let Some(slot) = compare.slots.get_mut(index) else {
-        return Ok(());
+        return Ok(RegionOutcome::Old);
     };
     if slot.status != CompareStatus::Ready
         || data["target_id"].as_str() != Some(slot.pick.target_id())
         || data["image_path"].as_str() != Some(slot.path.as_str())
     {
-        return Ok(());
+        return Ok(RegionOutcome::Changed);
     }
-    apply_region_answer(
+    Ok(apply_region_answer(
         &mut slot.requested_region,
         &mut slot.region,
         preview_root,
         data,
         failed,
-    );
-    Ok(())
+    ))
 }
 
 /// The file a side of the comparison pair shows: `"original"` has none here (the caller
@@ -636,12 +660,16 @@ pub fn plan_pair_regions(
     if media.kind != "image" {
         return Ok(Vec::new());
     }
-    if pair_generation > 0 && (pair.media_id != media_id || pair.generation != pair_generation) {
-        return Ok(Vec::new());
-    }
-    if pair_generation == 0 && (regions.showing.is_some() || regions.against.is_some()) {
-        return Ok(Vec::new());
-    }
+    // The result sides belong to one pair: a request for another (the window has not seen
+    // the newest yet) leaves them alone. The Original does not depend on the pair, and its
+    // crop was dropped with them, which left the zoom soft on both sides (#230).
+    let pair_current =
+        pair_generation > 0 && pair.media_id == media_id && pair.generation == pair_generation;
+    let regions = &PairRegions {
+        original: regions.original,
+        showing: regions.showing.filter(|_| pair_current),
+        against: regions.against.filter(|_| pair_current),
+    };
 
     let orig_identity = if let Some(r) = regions.original {
         validate_region(r, media.width, media.height)?;
@@ -699,7 +727,7 @@ pub fn plan_pair_regions(
         ));
     }
 
-    if pair_generation > 0 && pair.media_id == media_id && pair.generation == pair_generation {
+    if pair_current {
         pair.region_request_id = pair
             .region_request_id
             .checked_add(1)
@@ -745,7 +773,7 @@ pub fn apply_pair_region(
     preview_root: &Path,
     data: &Value,
     failed: bool,
-) -> AppResult<()> {
+) -> AppResult<RegionOutcome> {
     match data["slot"].as_str() {
         Some("original") => {
             if original.generation == 0
@@ -753,7 +781,7 @@ pub fn apply_pair_region(
                 || data["generation"].as_u64() != Some(original.generation)
                 || data["request_id"].as_u64() != Some(original.request_id)
             {
-                return Ok(());
+                return Ok(RegionOutcome::Old);
             }
             let valid = db.get_media(&original.media_id)?.is_some_and(|media| {
                 media.kind == "image"
@@ -763,20 +791,20 @@ pub fn apply_pair_region(
             if !valid {
                 original.region = None;
                 original.requested_region = None;
-                return Ok(());
+                return Ok(RegionOutcome::Changed);
             }
             if data["target_id"].as_str() != Some(original.media_id.as_str())
                 || data["image_path"].as_str() != Some(original.path.as_str())
             {
-                return Ok(());
+                return Ok(RegionOutcome::Changed);
             }
-            apply_region_answer(
+            Ok(apply_region_answer(
                 &mut original.requested_region,
                 &mut original.region,
                 preview_root,
                 data,
                 failed,
-            );
+            ))
         }
         Some(slot_name @ ("showing" | "against")) => {
             if pair.generation == 0
@@ -784,7 +812,7 @@ pub fn apply_pair_region(
                 || data["generation"].as_u64() != Some(pair.generation)
                 || data["request_id"].as_u64() != Some(pair.region_request_id)
             {
-                return Ok(());
+                return Ok(RegionOutcome::Old);
             }
             let slot = if slot_name == "showing" {
                 &mut pair.showing
@@ -809,24 +837,23 @@ pub fn apply_pair_region(
             else {
                 slot.region = None;
                 slot.requested_region = None;
-                return Ok(());
+                return Ok(RegionOutcome::Changed);
             };
             if data["target_id"].as_str() != Some(slot.target_id.as_str())
                 || data["image_path"].as_str() != Some(path.as_str())
             {
-                return Ok(());
+                return Ok(RegionOutcome::Changed);
             }
-            apply_region_answer(
+            Ok(apply_region_answer(
                 &mut slot.requested_region,
                 &mut slot.region,
                 preview_root,
                 data,
                 failed,
-            );
+            ))
         }
-        _ => {}
+        _ => Ok(RegionOutcome::Old),
     }
-    Ok(())
 }
 
 pub fn clear_pair_regions(pair: &mut ComparisonPair, original: &mut PreviewOriginalRegion) {
@@ -1393,6 +1420,188 @@ mod tests {
         let sent = plan_regions(&db, &mut compare, &[Some(region), None]).unwrap();
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0]["data"]["slot"], "slot1");
+    }
+
+    #[test]
+    fn original_crop_is_planned_when_the_window_asks_for_an_older_pair() {
+        // The window can ask with the pair it last saw while the host already shows a newer
+        // one. The result sides wait for the window's next request; the Original does not
+        // depend on the pair, and dropping it too left the whole zoom soft (#230).
+        let dir = tempfile::tempdir().unwrap();
+        let dir_root = std::fs::canonicalize(dir.path()).unwrap();
+        let db = Database::open(&dir_root.join("queue.db")).unwrap();
+        let source = dir_root.join("source.png");
+        let output = dir_root.join("output.png");
+        std::fs::write(&source, "source").unwrap();
+        std::fs::write(&output, "output").unwrap();
+        db.insert_media("m1", source.to_str().unwrap(), "source.png", "image")
+            .unwrap();
+        db.update_media_probe(
+            source.to_str().unwrap(),
+            "image",
+            1536,
+            2752,
+            1,
+            0.0,
+            0.0,
+            "thumb",
+            "",
+            "",
+            true,
+            "",
+        )
+        .unwrap();
+        db.insert_job("job-a", "m1", "{}").unwrap();
+        db.finish_job("job-a", "completed", output.to_str().unwrap(), "")
+            .unwrap();
+        let mut pair = crate::types::ComparisonPair {
+            media_id: "m1".into(),
+            generation: 3,
+            showing: crate::types::ComparisonSlot {
+                target_id: "job-a".into(),
+                output_path: output.to_string_lossy().into_owned(),
+                preview_data_url: "asset://a".into(),
+                width: 3072,
+                height: 5504,
+                preview_width: 1143,
+                preview_height: 2048,
+                ..Default::default()
+            },
+            against: crate::types::ComparisonSlot {
+                target_id: "original".into(),
+                ..Default::default()
+            },
+            region_request_id: 5,
+        };
+        let region = Region {
+            x: 100,
+            y: 200,
+            width: 300,
+            height: 400,
+            target_width: 600,
+            target_height: 800,
+        };
+        for asked in [2, 0] {
+            let mut original = crate::types::PreviewOriginalRegion::default();
+            let requests = plan_pair_regions(
+                &db,
+                None,
+                &mut pair,
+                &mut original,
+                "m1",
+                asked,
+                &PairRegions {
+                    original: Some(region),
+                    showing: Some(region),
+                    against: None,
+                },
+            )
+            .unwrap();
+            assert_eq!(requests.len(), 1, "asked for pair {asked}");
+            assert_eq!(requests[0]["data"]["slot"], "original");
+            assert_eq!(original.requested_region, Some(region));
+            // The result side is left as it was, for the request with the current pair.
+            assert_eq!(pair.region_request_id, 5);
+            assert_eq!(pair.showing.requested_region, None);
+        }
+    }
+
+    #[test]
+    fn crop_answers_report_what_became_of_them() {
+        use base64::Engine;
+        let dir = tempfile::tempdir().unwrap();
+        let dir_root = std::fs::canonicalize(dir.path()).unwrap();
+        let db = Database::open(&dir_root.join("queue.db")).unwrap();
+        let source = dir_root.join("source.png");
+        std::fs::write(&source, "source").unwrap();
+        db.insert_media("m1", source.to_str().unwrap(), "source.png", "image")
+            .unwrap();
+        db.update_media_probe(
+            source.to_str().unwrap(),
+            "image",
+            1536,
+            2752,
+            1,
+            0.0,
+            0.0,
+            "thumb",
+            "",
+            "",
+            true,
+            "",
+        )
+        .unwrap();
+        let region = Region {
+            x: 0,
+            y: 0,
+            width: 2,
+            height: 2,
+            target_width: 2,
+            target_height: 2,
+        };
+        let encoded = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG-crop");
+        let plan = |original: &mut crate::types::PreviewOriginalRegion| {
+            let mut pair = crate::types::ComparisonPair::default();
+            let requests = plan_pair_regions(
+                &db,
+                None,
+                &mut pair,
+                original,
+                "m1",
+                0,
+                &PairRegions {
+                    original: Some(region),
+                    showing: None,
+                    against: None,
+                },
+            )
+            .unwrap();
+            let mut data = requests[0]["data"].clone();
+            data["png_base64"] = json!(encoded);
+            (pair, data)
+        };
+        let answer = |pair: &mut crate::types::ComparisonPair,
+                      original: &mut crate::types::PreviewOriginalRegion,
+                      root: &Path,
+                      data: &Value,
+                      failed: bool| {
+            apply_pair_region(&db, None, pair, original, root, data, failed).unwrap()
+        };
+
+        let preview_root = dir_root.join("previews");
+        let mut original = crate::types::PreviewOriginalRegion::default();
+        let (mut pair, data) = plan(&mut original);
+        let mut older = data.clone();
+        older["request_id"] = json!(data["request_id"].as_u64().unwrap() - 1);
+        assert_eq!(
+            answer(&mut pair, &mut original, &preview_root, &older, false),
+            RegionOutcome::Old
+        );
+        assert_eq!(
+            answer(&mut pair, &mut original, &preview_root, &data, false),
+            RegionOutcome::Applied
+        );
+        assert!(original.region.is_some());
+        assert_eq!(
+            answer(&mut pair, &mut original, &preview_root, &data, false),
+            RegionOutcome::NotWaiting
+        );
+
+        let (mut pair, data) = plan(&mut original);
+        assert_eq!(
+            answer(&mut pair, &mut original, &preview_root, &data, true),
+            RegionOutcome::EngineFailed
+        );
+
+        // A preview folder that is a file cannot take the crop: the error is reported.
+        let blocked = dir_root.join("blocked");
+        std::fs::write(&blocked, "not a folder").unwrap();
+        let (mut pair, data) = plan(&mut original);
+        assert!(matches!(
+            answer(&mut pair, &mut original, &blocked, &data, false),
+            RegionOutcome::StoreFailed(_)
+        ));
+        assert!(original.region.is_none());
     }
 
     #[test]
