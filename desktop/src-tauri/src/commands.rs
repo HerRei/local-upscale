@@ -4607,7 +4607,33 @@ pub fn request_compare_regions(
 fn cleanup_stale_crops(state: &AppState, stale: Vec<String>) {
     if let Err(error) = worker::cleanup_stale_previews(state, stale) {
         eprintln!("LocalSR could not remove an earlier preview crop: {error}");
+        state.crop_trace.note("cleanup_failed", &error.to_string());
     }
+}
+
+/// Sends the planned crop requests. One the engine cannot take is answered as failed at
+/// once, so its side does not wait.
+fn send_region_requests(
+    state: &AppState,
+    requests: Vec<Value>,
+    mut answer_failed: impl FnMut(&Value) -> AppResult<()>,
+) -> AppResult<()> {
+    state
+        .crop_trace
+        .count_by("requested", requests.len() as u64);
+    for request in requests {
+        if let Err(error) = worker::send(state, &request) {
+            state.crop_trace.note(
+                "send_failed",
+                &format!(
+                    "{}: {error}",
+                    request["data"]["slot"].as_str().unwrap_or("?")
+                ),
+            );
+            answer_failed(&request["data"])?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn request_compare_regions_checked(
@@ -4637,20 +4663,18 @@ pub(crate) fn request_compare_regions_checked(
         (requests, stale)
     };
     cleanup_stale_crops(state, stale);
-    for request in requests {
-        if worker::send(state, &request).is_err() {
-            let database = lock(&state.database)?;
-            let mut runtime = lock(&state.runtime)?;
-            crate::compare::apply_region(
-                &database,
-                &mut runtime.compare,
-                &state.paths.preview_root,
-                &request["data"],
-                true,
-            )?;
-        }
-    }
-    Ok(())
+    send_region_requests(state, requests, |data| {
+        let database = lock(&state.database)?;
+        let mut runtime = lock(&state.runtime)?;
+        crate::compare::apply_region(
+            &database,
+            &mut runtime.compare,
+            &state.paths.preview_root,
+            data,
+            true,
+        )?;
+        Ok(())
+    })
 }
 
 #[tauri::command]
@@ -4679,8 +4703,27 @@ pub fn request_preview_regions(
     generation: u64,
     regions: crate::compare::PairRegions,
 ) -> AppResult<()> {
-    request_preview_regions_checked(&state, &media_id, generation, &regions)?;
+    if let Err(error) = request_preview_regions_checked(&state, &media_id, generation, &regions) {
+        state.crop_trace.note("refused", &error.to_string());
+        return Err(error);
+    }
     emit_state_changed(&app);
+    Ok(())
+}
+
+/// The window's side of the crop trace: a crop that did not load, or did not come (#230).
+#[tauri::command]
+pub fn note_preview_crop(
+    state: State<'_, Arc<AppState>>,
+    kind: String,
+    detail: String,
+) -> AppResult<()> {
+    let kind = match kind.as_str() {
+        "pane_load_failed" => "pane_load_failed",
+        "pane_missing" => "pane_missing",
+        _ => return Err(AppError::Validation("Unknown preview crop event".into())),
+    };
+    state.crop_trace.note(kind, &detail);
     Ok(())
 }
 
@@ -4697,6 +4740,20 @@ pub(crate) fn request_preview_regions_checked(
         let pair = &runtime.comparison_pair;
         let pair_matches =
             generation > 0 && pair.media_id == media_id && pair.generation == generation;
+        if !pair_matches && (regions.showing.is_some() || regions.against.is_some()) {
+            state.crop_trace.note(
+                "pair_moved",
+                &format!(
+                    "asked for pair {generation}, the host shows pair {}{}",
+                    pair.generation,
+                    if pair.media_id == media_id {
+                        ""
+                    } else {
+                        " of another file"
+                    }
+                ),
+            );
+        }
         let needs_original = regions.original.is_some()
             || (pair_matches
                 && ((regions.showing.is_some() && pair.showing.target_id == "original")
@@ -4749,28 +4806,26 @@ pub(crate) fn request_preview_regions_checked(
         (requests, stale)
     };
     cleanup_stale_crops(state, stale);
-    for request in requests {
-        if worker::send(state, &request).is_err() {
-            let database = lock(&state.database)?;
-            let mut runtime = lock(&state.runtime)?;
-            let crate::types::RuntimeStatus {
-                comparison_pair,
-                preview_original,
-                last_steps,
-                ..
-            } = &mut *runtime;
-            crate::compare::apply_pair_region(
-                &database,
-                last_steps.as_ref(),
-                comparison_pair,
-                preview_original,
-                &state.paths.preview_root,
-                &request["data"],
-                true,
-            )?;
-        }
-    }
-    Ok(())
+    send_region_requests(state, requests, |data| {
+        let database = lock(&state.database)?;
+        let mut runtime = lock(&state.runtime)?;
+        let crate::types::RuntimeStatus {
+            comparison_pair,
+            preview_original,
+            last_steps,
+            ..
+        } = &mut *runtime;
+        crate::compare::apply_pair_region(
+            &database,
+            last_steps.as_ref(),
+            comparison_pair,
+            preview_original,
+            &state.paths.preview_root,
+            data,
+            true,
+        )?;
+        Ok(())
+    })
 }
 
 #[tauri::command]
@@ -7983,7 +8038,8 @@ pub fn diagnostic_summary(state: State<'_, Arc<AppState>>) -> AppResult<String> 
         "media_count": snapshot.media.len(),
         "job_status_counts": jobs,
         "memory_pressure": snapshot.capabilities.system_memory_pressure_level,
-        "devices": devices
+        "devices": devices,
+        "preview_crops": state.crop_trace.summary()
     });
     Ok(serde_json::to_string_pretty(&summary)?)
 }

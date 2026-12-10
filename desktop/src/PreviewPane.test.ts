@@ -1655,6 +1655,95 @@ it('debounces region requests on zoom for both sides, aligns crops, and clears o
   }
 });
 
+it('asks once more for a crop that did not load, and records a crop that never came (#230)', async () => {
+  vi.useFakeTimers();
+  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+    width: 600,
+    height: 600,
+    top: 0,
+    left: 0,
+    right: 600,
+    bottom: 600,
+    x: 0,
+    y: 0,
+    toJSON: () => ({}),
+  } as DOMRect);
+  const requestRegions = vi.fn().mockResolvedValue(undefined);
+  const noteCrop = vi.fn().mockResolvedValue(undefined);
+  const largePhoto: MediaItem = {
+    id: 'large',
+    path: '/large.jpg',
+    name: 'large.jpg',
+    kind: 'image',
+    width: 3264,
+    height: 4896,
+    frame_count: 1,
+    fps: 0,
+    duration_seconds: 0,
+    preview_data_url: 'data:image/jpeg;base64,orig',
+    probe_status: 'ready',
+    error: '',
+    selected: true,
+  };
+  try {
+    const view = render(PreviewPane, {
+      selectedMedia: largePhoto,
+      resultPreview: 'data:image/jpeg;base64,res',
+      completedVideoOutput: '',
+      pairGeneration: 3,
+      showingWidth: 13056,
+      showingHeight: 19584,
+      showingPreviewWidth: 1365,
+      showingPreviewHeight: 2048,
+      requestRegions,
+      noteCrop,
+    });
+    const sourceImg = view.container.querySelector('.source-image') as HTMLImageElement;
+    Object.defineProperty(sourceImg, 'naturalWidth', { value: 1365, configurable: true });
+    Object.defineProperty(sourceImg, 'naturalHeight', { value: 2048, configurable: true });
+    await fireEvent.load(sourceImg);
+    await vi.advanceTimersByTimeAsync(20);
+    const canvas = screen.getByRole('application', { name: 'Media comparison canvas' });
+    for (let step = 0; step < 14; step++) {
+      await fireEvent.wheel(canvas, { deltaY: -100, clientX: 300, clientY: 300 });
+    }
+    await vi.advanceTimersByTimeAsync(160);
+    expect(requestRegions).toHaveBeenCalledTimes(1);
+    const [, , asked] = requestRegions.mock.calls[0];
+
+    // No crop came: after a while the pane records which sides are missing, and does not
+    // ask again (a large result's crop can take that long; asking would start it over).
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(noteCrop).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(noteCrop).toHaveBeenCalledWith('pane_missing', 'original, showing after 10 s');
+    expect(requestRegions).toHaveBeenCalledTimes(1);
+
+    // The crops come, and one does not load: the pane asks for this view once more.
+    await view.rerender({
+      originalRegion: { bounds: asked.original, data_url: 'http://asset.localhost/o.png' },
+      showingRegion: { bounds: asked.showing, data_url: 'http://asset.localhost/s.png' },
+    });
+    const crops = [...view.container.querySelectorAll<HTMLImageElement>('.region-image')];
+    expect(crops).toHaveLength(2);
+    await fireEvent.error(crops[1]);
+    expect(noteCrop).toHaveBeenLastCalledWith('pane_load_failed', 'crop image');
+    await vi.advanceTimersByTimeAsync(160);
+    expect(requestRegions).toHaveBeenCalledTimes(2);
+    expect(requestRegions.mock.calls[1]).toEqual(requestRegions.mock.calls[0]);
+
+    // Only once for the same view: a crop that keeps failing is not asked for in a loop.
+    await fireEvent.error(crops[0]);
+    await vi.advanceTimersByTimeAsync(160);
+    expect(requestRegions).toHaveBeenCalledTimes(2);
+    expect(noteCrop).toHaveBeenCalledTimes(3);
+    view.unmount();
+  } finally {
+    rect.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
 describe('Viewer between steps', () => {
   const photo: MediaItem = {
     id: 'step-photo',
