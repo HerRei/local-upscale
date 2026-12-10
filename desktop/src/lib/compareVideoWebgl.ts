@@ -74,14 +74,21 @@ function compileShader(
 export function isAppleWebKit(): boolean {
   if (typeof navigator === 'undefined') return false;
   const ua = navigator.userAgent || '';
+  const platform = navigator.platform || '';
   // In macOS WKWebView / Safari, WebGL `texSubImage2D(HTMLVideoElement)` performs a ~30 ms
   // synchronous CPU YUV->RGBA readback per frame, whereas CoreGraphics/Metal-backed 2D
   // `ctx.drawImage(video, ...)` blits the decoded IOSurface directly on the GPU in ~0.05 ms.
+  // The platform names the system when it is known: WebKit on Linux can send a Macintosh user
+  // agent (Playwright's does) but decodes video through GStreamer, where two `drawImage(video)`
+  // calls in a row can land on different frames, so it needs the single-copy path.
+  const applePlatform = platform
+    ? /^(Mac|iPhone|iPad|iPod)/i.test(platform)
+    : /Macintosh|Mac OS X|iPhone|iPad/i.test(ua);
   return (
     /AppleWebKit/i.test(ua) &&
     !/Chrome\/|Chromium\/|Edg\/|OPR\//i.test(ua) &&
     !/jsdom/i.test(ua) &&
-    (/Macintosh|Mac OS X|iPhone|iPad/i.test(ua) || navigator.platform === 'MacIntel')
+    applePlatform
   );
 }
 
