@@ -456,11 +456,15 @@ fn apply_snapshot<R: Runtime>(app: &AppHandle<R>, snapshot: &TraySnapshot) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         // The icon style changes rarely: only swap the image when it did.
         if ICON_MONOCHROME.swap(snapshot.monochrome, Ordering::SeqCst) != snapshot.monochrome {
+            // The monochrome icon is a macOS template image, so it follows the menu bar's
+            // colour; on Linux and Windows `set_icon_templated` is the same as `set_icon`.
             if let Some(icon) = tray_icon_image(app, snapshot.monochrome) {
-                let _ = tray.set_icon(Some(icon));
+                let _ = if snapshot.monochrome {
+                    tray.set_icon_templated(Some(icon))
+                } else {
+                    tray.set_icon(Some(icon))
+                };
             }
-            #[cfg(target_os = "macos")]
-            let _ = tray.set_icon_as_template(snapshot.monochrome);
         }
         let kept = shown.as_ref().is_some_and(|(cached, menu)| {
             *cached == shape
@@ -489,11 +493,11 @@ fn apply_snapshot<R: Runtime>(app: &AppHandle<R>, snapshot: &TraySnapshot) {
         .show_menu_on_left_click(true);
     ICON_MONOCHROME.store(snapshot.monochrome, Ordering::SeqCst);
     if let Some(icon) = tray_icon_image(app, snapshot.monochrome) {
-        builder = builder.icon(icon);
-        #[cfg(target_os = "macos")]
-        {
-            builder = builder.icon_as_template(snapshot.monochrome);
-        }
+        builder = if snapshot.monochrome {
+            builder.icon_templated(icon)
+        } else {
+            builder.icon(icon)
+        };
     }
     #[cfg(target_os = "macos")]
     if let Some(title) = snapshot.title.as_deref() {
