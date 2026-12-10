@@ -6,6 +6,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 import torch
+import torch.nn.functional as F
 from torch import nn
 
 from localsr.core.inference import (
@@ -123,7 +124,8 @@ def test_unrecoverable_region_fails_instead_of_saving_clipped_garbage(mode):
     network = CropSensitiveNetwork(mode)
     with pytest.raises(UnstableRestorationError, match="No damaged output was saved"):
         render(network)
-    assert 1 < len(network.shapes) <= 5
+    # The first try, up to four wider contexts, then the mirrored and the rotated copy.
+    assert 1 < len(network.shapes) <= 7
     assert not network._forward_hooks
 
 
@@ -170,3 +172,117 @@ def test_span_rejects_extreme_raw_values_before_a_descriptor_can_hide_them():
     assert not _span_output_is_unstable(torch.tensor([-0.2, 0.5, 1.2]))
     assert _span_output_is_unstable(torch.tensor([float("nan")]))
     assert _span_output_is_unstable(torch.tensor([-1356.4, 1139.1]))
+
+
+class OrientationSensitiveNetwork(nn.Module):
+    """Fails on a region in its original orientation, whatever the context around it.
+
+    The source rises along x and y, so a mirrored copy falls along x and a rotated one along
+    both. ``stable`` names the orientations it accepts. A stable result is not mirror
+    symmetric (a ramp along x is added), so a result put back at the wrong place shows.
+    ``raises`` fails by exception instead of by an extreme value, which scaled models need:
+    the NAFNet range check compares the output with the input pixel by pixel.
+    """
+
+    def __init__(self, stable, scale=1, raises=False):
+        super().__init__()
+        self.stable, self.scale, self.raises = stable, scale, raises
+        self.orientations = []
+
+    def forward(self, value):
+        along_x = float(value[..., :, -1].mean() - value[..., :, 0].mean())
+        along_y = float(value[..., -1, :].mean() - value[..., 0, :].mean())
+        orientation = ("rotated" if along_y < 0 else "mirrored") if along_x < 0 else "original"
+        self.orientations.append(orientation)
+        if orientation not in self.stable:
+            if self.raises:
+                raise UnstableRestorationError("test: unstable in this orientation")
+            return value * 0 + 30
+        return self.result(value)
+
+    def result(self, value):
+        value = F.interpolate(value, scale_factor=self.scale) if self.scale > 1 else value
+        return value + 0.02 * torch.linspace(0, 1, value.shape[-1])
+
+
+MIRROR_IMAGE = (1000, 700)  # tiles of 256: interior, last (cut and padded), first (padded)
+MIRROR_TILES = {"interior": (256, 256), "last": (768, 512), "first": (0, 0)}
+
+
+def mirror_case(network, tile_name, *, scale=1):
+    width, height = MIRROR_IMAGE
+    tile = next(
+        tile
+        for tile in generate_tiles(width, height, 256, 16, scale)
+        if (tile.core_x, tile.core_y) == MIRROR_TILES[tile_name]
+    )
+    source = 0.9 * torch.linspace(0, 1, width * height).reshape(1, height, width).repeat(3, 1, 1)
+    output = InferenceEngine(None).run_tile(
+        tile,
+        source,
+        # The NAFNet range check is for the scale 1 model; a scaled one fails by exception.
+        replace(INFO, scale=scale, architecture="NAFNet" if scale == 1 else "Other"),
+        torch.device("cpu"),
+        torch.float32,
+        16,
+        ClippingDescriptor(network),
+        float_output=True,
+    )
+    return tile, source, output
+
+
+def reference(network, tile, source, axes, scale):
+    """The tile cut out with its halo and edge padding, mirrored, run, and mirrored back."""
+    window = source[
+        :, tile.halo_y : tile.halo_y + tile.halo_h, tile.halo_x : tile.halo_x + tile.halo_w
+    ]
+    padded = F.pad(
+        window, (tile.pad_left, tile.pad_right, tile.pad_top, tile.pad_bottom), mode="reflect"
+    )
+    with torch.no_grad():
+        result = network.result(padded.flip(axes).unsqueeze(0)).clamp(0, 1)[0].flip(axes)
+    top, left = 16 * scale, 16 * scale
+    return result[:, top : top + tile.out_h, left : left + tile.out_w].numpy()
+
+
+@pytest.mark.parametrize("scale", [1, 2, 4])
+@pytest.mark.parametrize("tile_name", ["interior", "last", "first"])
+@pytest.mark.parametrize(
+    ("stable", "axes", "last"),
+    [("mirrored", (-1,), "mirrored"), ("rotated", (-2, -1), "rotated")],
+)
+def test_region_unstable_at_every_context_is_recovered_mirrored_or_rotated(
+    stable, axes, last, tile_name, scale
+):
+    network = OrientationSensitiveNetwork({stable}, scale=scale, raises=scale > 1)
+    tile, source, output = mirror_case(network, tile_name, scale=scale)
+    assert network.orientations[0] == "original"
+    assert network.orientations.count("original") >= 2  # wider contexts were tried first
+    assert network.orientations[-1] == last
+    assert output.shape == (3, tile.core_h * scale, tile.core_w * scale)
+    np.testing.assert_allclose(output, reference(network, tile, source, axes, scale), atol=1e-6)
+    # Not the same picture as the unmirrored result, so a wrong place would show.
+    unmirrored = reference(network, tile, source, (), scale)
+    assert np.abs(output - unmirrored).max() > 1e-3
+    assert not network._forward_hooks
+
+
+def test_mirrored_copy_is_tried_before_the_rotated_one_and_a_failure_is_unchanged():
+    network = OrientationSensitiveNetwork({"mirrored"})
+    mirror_case(network, "interior")
+    assert "rotated" not in network.orientations
+    network = OrientationSensitiveNetwork(set())
+    with pytest.raises(UnstableRestorationError, match="No damaged output was saved"):
+        mirror_case(network, "interior")
+    assert network.orientations[-2:] == ["mirrored", "rotated"]
+    assert not network._forward_hooks
+
+
+def test_mirrored_retry_is_logged(caplog):
+    network = OrientationSensitiveNetwork({"mirrored"})
+    with caplog.at_level("WARNING", logger="localsr.core.inference"):
+        mirror_case(network, "interior")
+    assert any(
+        "Recovered NAFNet region (256, 256) mirrored left-right" in record.getMessage()
+        for record in caplog.records
+    )

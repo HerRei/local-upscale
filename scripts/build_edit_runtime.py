@@ -14,28 +14,33 @@ import urllib.request
 import zipfile
 from pathlib import Path, PurePosixPath
 
-REVISION = "3f8527a46c54ecf4cb4ed6003da8e8982283c73c"
+REVISION = "f036d778c08c8dc7173adda072848cd89f22e47f"
 ROOT = Path(__file__).resolve().parents[1]
-TAG = "master-929-3f8527a"
+TAG = "master-1195-f036d77"
 RELEASE_BASE = f"https://github.com/leejet/stable-diffusion.cpp/releases/download/{TAG}/"
 PREBUILT = {
     ("win32", "CPU"): (
-        "sd-master-3f8527a-bin-win-cpu-x64.zip",
-        "5e7caca2080321b25a12c1fa4175cb7d953f2b182309f8f73bfc9c725231d26c",
+        "sd-master-f036d77-bin-win-cpu-x64.zip",
+        "8b6446e99c00d800a109c2d47ef3ffb2b9ac8c9478a219ddef4e67770bc00c23",
     ),
     ("win32", "CUDA"): (
-        "sd-master-3f8527a-bin-win-cuda12-x64.zip",
-        "217d6dead9abd3f827fc338268555cc179234e7e6330ef21ecb1c985e19d2dc7",
+        "sd-master-f036d77-bin-win-cuda12-x64.zip",
+        "3a30181439cd144d99e59fe4cfe9ea818634a0da5a3427291bbb8763c5774993",
     ),
     ("win32", "ROCM"): (
-        "sd-master-3f8527a-bin-win-rocm-7.14.0-x64.zip",
-        "13fd3a7f159a73b6ff6b046665db4009fc4f253eef8c14d93f0e9612818606e3",
+        "sd-master-f036d77-bin-win-rocm-10.1.0-x64.zip",
+        "3dfdb311d50ee4a98408ec2bd4546aee00d49b53f0393aefbc1a24265c752a43",
     ),
 }
 WINDOWS_CUDA_RUNTIME = (
     "cudart-sd-bin-win-cu12-x64.zip",
     "fe20366827d357c00797eebb58244dddab7fd9a348d70090c3871004c320f38d",
 )
+# LocalSR's change to the pinned source: the --cond-file and --one-step options that Remove
+# reflections (WindowSeat) runs with. Applied to the runtimes built here (Metal, Linux CPU and
+# Vulkan); the prebuilt Windows archives are upstream's own and do not have them.
+SOURCE_PATCH = ROOT / "packaging/patches/stable-diffusion-cpp-cond-file-one-step.patch"
+SOURCE_PATCH_SHA256 = "2061a14b6d419482559b378ddd77eb18a8796859f43e83ebd76ea45e8ce2684b"
 
 
 def unpack_verified_release(asset, destination: Path):
@@ -87,6 +92,48 @@ def run(args):
     subprocess.run([str(arg) for arg in args], check=True)
 
 
+def patched_files(patch: bytes) -> set[str]:
+    """The source files a patch changes, from its ``diff --git a/PATH b/PATH`` lines."""
+    return {
+        line.split(" b/", 1)[1]
+        for line in patch.decode("utf-8").splitlines()
+        if line.startswith("diff --git a/")
+    }
+
+
+def apply_source_patch(source: Path) -> str:
+    """Apply LocalSR's reviewed patch to the pinned source once and return its digest.
+
+    A checkout that already carries it is used as it is; one with any other change to the
+    tracked files is refused, so the runtime is always the pinned revision plus this patch.
+    """
+    patch = SOURCE_PATCH.read_bytes()
+    digest = hashlib.sha256(patch).hexdigest()
+    if digest != SOURCE_PATCH_SHA256:
+        raise ValueError("The editing runtime patch does not match the reviewed digest")
+
+    def git_apply(*options: str) -> bool:
+        command = ["git", "-C", str(source), "apply", *options, "-"]
+        return subprocess.run(command, input=patch, capture_output=True).returncode == 0
+
+    if git_apply("--check"):
+        if not git_apply():
+            raise RuntimeError("The editing runtime patch could not be applied")
+    elif not git_apply("--check", "--reverse"):
+        raise ValueError(
+            "The editing runtime source has other changes. Remove .cache/sd-src and build again."
+        )
+    status = subprocess.check_output(
+        ["git", "-C", str(source), "status", "--porcelain", "--untracked-files=no"], text=True
+    )
+    changed = {line[3:] for line in status.splitlines() if line.strip()}
+    if changed != patched_files(patch):
+        raise ValueError(
+            "The editing runtime source has other changes. Remove .cache/sd-src and build again."
+        )
+    return digest
+
+
 def build(backend: str, destination: Path, source: Path | None = None, arch: str | None = None):
     if backend not in {"MPS", "CUDA", "ROCM", "CPU", "XPU"}:
         raise ValueError("Unsupported editing backend")
@@ -130,6 +177,7 @@ def build(backend: str, destination: Path, source: Path | None = None, arch: str
         write_notices(source, destination, revision, actual_backend)
         print(f"Prepared pinned editing runtime ({actual_backend}); no models were loaded.")
         return
+    patch_digest = apply_source_patch(source)
     build_dir = ROOT / ".cache" / f"sd-build-{backend.lower()}"
     options = [
         "-DCMAKE_BUILD_TYPE=Release",
@@ -138,6 +186,7 @@ def build(backend: str, destination: Path, source: Path | None = None, arch: str
         "-DGGML_NATIVE=OFF",
         "-DSD_WEBP=OFF",
         "-DSD_WEBM=OFF",
+        "-DSD_OPENSSL=OFF",
         "-DGGML_METAL_EMBED_LIBRARY=ON",
     ]
     # Linux CUDA/ROCm editions use the native Vulkan backend, built here like the CPU edition: the
@@ -196,11 +245,11 @@ def build(backend: str, destination: Path, source: Path | None = None, arch: str
     for file in executable.parent.iterdir():
         if file.suffix in {".dll", ".dylib", ".so", ".metallib"}:
             shutil.copy2(file, destination / file.name)
-    write_notices(source, destination, revision, actual_backend)
+    write_notices(source, destination, revision, actual_backend, patch_digest)
     print(f"Built editing runtime ({actual_backend}); no models were loaded.")
 
 
-def write_notices(source, destination, revision, backend):
+def write_notices(source, destination, revision, backend, patch_digest=None):
     for relative in (
         "LICENSE",
         "ggml/LICENSE",
@@ -215,15 +264,23 @@ def write_notices(source, destination, revision, backend):
         "Their retained license notices are in the corresponding source files.\n"
         f"Source and submodule revisions: https://github.com/leejet/stable-diffusion.cpp/tree/{revision}\n"
     )
+    if patch_digest:
+        # The MIT license asks for the notice to stay with the software; the change is LocalSR's.
+        notice += (
+            f"Modified by LocalSR with {SOURCE_PATCH.name} (SHA-256 {patch_digest}), which adds\n"
+            "the --cond-file and --one-step options: "
+            "https://github.com/HerRei/local-upscale/tree/main/packaging/patches\n"
+        )
     (destination / "SOURCE-NOTICES.txt").write_text(notice, encoding="utf-8")
     # Preserve embedded third-party license texts in their original source files.
     headers = destination / "third-party-notices"
     headers.mkdir(exist_ok=True)
     for filename in ("miniz.h", "zip.h", "zip.c", "stb_image.h", "stb_image_write.h", "json.hpp"):
         shutil.copy2(source / "thirdparty" / filename, headers / filename)
-    (destination / "runtime.json").write_text(
-        json.dumps({"revision": revision, "backend": backend}) + "\n"
-    )
+    metadata = {"revision": revision, "backend": backend}
+    if patch_digest:
+        metadata["patch_sha256"] = patch_digest
+    (destination / "runtime.json").write_text(json.dumps(metadata) + "\n")
 
 
 def main():

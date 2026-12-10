@@ -92,8 +92,13 @@ def test_late_result_reaches_the_hook():
 
 def test_status_is_repeated_with_elapsed_time_and_the_way_out():
     release, messages = threading.Event(), []
-    threading.Timer(0.45, release.set).start()
-    call(release.wait, limit=5.0, status=messages.append)
+
+    def status(message):
+        messages.append(message)
+        if len(messages) == 3:
+            release.set()
+
+    call(release.wait, limit=5.0, status=status)
     assert len(messages) >= 4
     assert messages[0] == "Preparing X. 0 s so far; going on in 5 s if it is not ready."
     assert messages[-1] == ""
@@ -113,6 +118,10 @@ ALLOWED_WAITS = {
     ("core/video_pipeline.py", "worker.join()"): "the frame producer stops with its consumer",
     ("desktop_launcher.py", "return subprocess.run("): "the app's launcher, not the engine",
     ("worker/edit_guard.py", "return process.wait()"): "the guarded process ends with the job",
+    (
+        "worker/image_job.py",
+        "thread.join()",
+    ): "the save thread exits after the active save finishes and _closed is set",
 }
 BOUNDED_CALLS = {"join", "wait", "communicate"}
 SUBPROCESS_CALLS = {"run", "check_output", "check_call", "call"}
@@ -176,6 +185,37 @@ def test_a_checkpoint_that_cannot_be_read_stops_the_job_with_a_sentence(monkeypa
         time.sleep(0.01)
 
 
+def test_a_read_a_cancelled_preview_left_behind_delays_the_next_read_instead_of_failing_it(
+    tmp_path,
+):
+    from localsr.core import model_adapter
+
+    path = tmp_path / "model.pth"
+    path.write_bytes(b"x")
+    release = threading.Event()
+    first = model_adapter.ModelAdapter(allow_unverified_checkpoints=True)
+    first.loader = SimpleNamespace(load_from_file=lambda _path: release.wait(5))
+    first.cancel_event = threading.Event()
+    threading.Timer(0.1, first.cancel_event.set).start()
+    with pytest.raises(InterruptedError):
+        first.inspect(str(path))
+    assert preparation.busy_slot("model-read")
+
+    second = model_adapter.ModelAdapter(allow_unverified_checkpoints=True)
+
+    def unreadable(_path):
+        raise ValueError("not a checkpoint")
+
+    second.loader = SimpleNamespace(load_from_file=unreadable)
+    threading.Timer(0.3, release.set).start()
+    started = time.monotonic()
+    # The second read runs once the first one ends: its own error, not "still running".
+    with pytest.raises(RuntimeError, match=r"model\.pth is not a model file LocalSR can read"):
+        second.inspect(str(path))
+    assert time.monotonic() - started >= 0.15
+    assert not preparation.busy_slot("model-read")
+
+
 def test_the_face_detector_download_before_a_job_has_a_short_limit(monkeypatch, tmp_path):
     from localsr.core import face_detection
 
@@ -187,7 +227,7 @@ def test_the_face_detector_download_before_a_job_has_a_short_limit(monkeypatch, 
 
     monkeypatch.setattr(face_detection, "download_model", download)
     store = SimpleNamespace(
-        path_for=lambda model: tmp_path / "yunet.onnx", is_installed=lambda model: False
+        path_for=lambda model: tmp_path / "face_landmarker.task", is_installed=lambda model: False
     )
     with pytest.raises(face_detection.FaceDetectionUnavailable, match="offline"):
         face_detection._detector_model_path(store=store, cancel_event=None, allow_download=True)
@@ -203,7 +243,10 @@ def test_a_worker_that_ends_while_abandoned_work_still_runs_exits_without_finali
     with pytest.raises(PreparationTimeout):
         call(release.wait, limit=0.1)
     exits = []
-    monkeypatch.setattr(server_module, "WorkerServer", lambda: SimpleNamespace(run=lambda: None))
+    monkeypatch.setattr(server_module, "detach_request_stream", lambda: None)
+    monkeypatch.setattr(
+        server_module, "WorkerServer", lambda **_: SimpleNamespace(run=lambda: None)
+    )
     monkeypatch.setattr(server_module.os, "_exit", exits.append)
     monkeypatch.setattr(server_module.sys, "argv", ["worker"])
     server_module.main()

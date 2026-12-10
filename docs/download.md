@@ -1,0 +1,114 @@
+# Downloading and installing LocalSR
+
+The [download page](https://localsr.com/download/) has the installer for each computer. This page
+lists every file of a release, for offline installs, portable copies and checking a download by hand.
+
+## Which file do I need?
+
+Download one file for your computer; it is all you need. The Mac version includes everything. On Windows and Linux, LocalSR checks your graphics card when it first starts and offers the faster engine for it (NVIDIA CUDA, DirectML for AMD and Intel graphics on Windows, AMD ROCm on Linux), then downloads and installs that engine itself.
+
+| Computer | Download |
+|---|---|
+| Mac (M1 or newer) | `LocalSR-v0.7.2-beta-macOS-arm64.dmg` |
+| Windows | `LocalSR-v0.7.2-beta-Windows-CPU-x86_64.exe` |
+| Linux | `LocalSR-v0.7.2-beta-Linux-CPU-x86_64.AppImage`, or `LocalSR-v0.7.2-beta-Linux-CPU-amd64.deb` on Ubuntu and Debian |
+
+## Offline and advanced downloads
+
+Only for a computer without internet access, or to install the GPU edition in one go. Everyone else can skip this.
+
+| Computer | Download |
+|---|---|
+| Windows, AMD or Intel graphics | `LocalSR-v0.7.2-beta-Windows-DirectML-x86_64.exe` |
+| Windows, NVIDIA | `LocalSR-v0.7.2-beta-Windows-CUDA-x86_64.exe` and all `LocalSR-v0.7.2-beta-Windows-CUDA-x86_64.engine.tar.gz.part-*` files in the same folder |
+| Linux, AMD | all `LocalSR-v0.7.2-beta-Linux-ROCm-x86_64.AppImage.part-*` files, joined |
+| Linux, NVIDIA | all `LocalSR-v0.7.2-beta-Linux-CUDA-x86_64.AppImage.part-*` files, joined |
+
+To import an engine offline, download the `*.engine-payload.json` manifest, its `*.engine-files.json` file list, its `.engine.tar.gz.part-*` files and their `.sig` signature files into one folder, then open **Advanced -> Engine -> Change… -> Import engine from file…** and choose the `*.engine-payload.json` file.
+
+## Portable version
+
+A zip that runs from its own folder, also from a USB stick (exFAT or NTFS). LocalSR keeps its settings, queue, models and engines in the folder `LocalSR-Data` beside the app. It does not update itself: unpack the new zip and move `LocalSR-Data` into it.
+
+| Computer | Download | Engine |
+|---|---|---|
+| Windows | `LocalSR-v0.7.2-beta-Windows-CPU-x86_64-portable.zip` | downloads the engine for your graphics card |
+| Windows, AMD or Intel graphics | `LocalSR-v0.7.2-beta-Windows-DirectML-x86_64-portable.zip` | the engine is inside |
+| Windows, NVIDIA | `LocalSR-v0.7.2-beta-Windows-CUDA-x86_64-portable.zip` | downloads the CUDA engine, or imports the `.engine.tar.gz.part-*` files above |
+| Linux | `LocalSR-v0.7.2-beta-Linux-CPU-x86_64-portable.zip` | downloads the CUDA or ROCm engine |
+| Mac (M1 or newer) | `LocalSR-v0.7.2-beta-macOS-arm64-portable.zip` | the engine is inside |
+
+### What are all the other files?
+
+- `*.engine-payload.json`, `*.engine-update.json`, `*.engine-files.json` and `*.engine.tar.gz.part-*`: the GPU engines that the app downloads by itself.
+- `*.app.tar.gz` and `*.sig`: update files and their signatures, which the app checks before it installs an update.
+- `*.sha256` and `SHA256SUMS`: checksums to check a download by hand.
+- `*source-and-notices.tar.gz`: the source code and licence notices for each package.
+
+Portable copies have their own [known limitations](../KNOWN_LIMITATIONS.md#portable-copies-from-v070-beta).
+
+## Mac
+
+LocalSR needs a Mac with Apple Silicon (M1 or newer) and macOS 14 or later. Intel Macs are not
+supported. The app is signed and notarized, and it updates itself. It takes about 1.2 GB, because it
+brings its own Python and PyTorch.
+
+You can also install it with [Homebrew](https://brew.sh/):
+
+```bash
+brew install --cask herrei/tap/localsr
+```
+
+## Windows
+
+LocalSR needs Windows 10 or 11 on x86-64. The standard installer offers the GPU engine after setup,
+and the DirectML and CUDA installers are for offline use. The installers are unsigned, so SmartScreen
+warns first: choose **More info**, then **Run anyway**.
+
+Setup installs LocalSR for your account (Just me, no administrator rights) or for everyone on the
+computer. You can choose a folder, add a desktop shortcut and start LocalSR when setup is done.
+Uninstalling keeps downloaded models and settings by default.
+
+The CUDA edition needs an NVIDIA RTX 20 series card or newer and driver 580 or newer. Older NVIDIA
+cards can use DirectML.
+
+## Linux
+
+LocalSR comes as an AppImage for x86-64. The CPU AppImage offers the CUDA or ROCm engine after setup,
+and the CUDA and ROCm AppImages are for offline use. The CPU AppImage also runs Intel graphics through
+OpenVINO once Intel's compute driver (`intel-opencl-icd`) is installed. After the first setup it offers
+once to add LocalSR to your applications menu, and you can remove that entry again from the Help menu.
+
+On Ubuntu 22.04+ and Debian 12+ you can install the CPU edition as a .deb instead:
+
+```bash
+sudo apt install ./LocalSR-v<version>-Linux-CPU-amd64.deb
+```
+
+The .deb adds its own menu entry and downloads the CUDA or ROCm engine inside the app. It tells you
+about new versions, and you install the new .deb with apt the same way.
+
+The CUDA edition needs an NVIDIA RTX 20 series card or newer and driver 580 or newer.
+
+## Models and disk space
+
+Models download when you choose them. Quick is 4.5 MB, most others are under 500 MB, and the editing
+models are 5 to 26 GB. To keep models on another drive, change the model folder under Advanced
+settings.
+
+## Checking a download
+
+LocalSR is only published on [GitHub Releases](https://github.com/HerRei/local-upscale/releases), on
+[localsr.com](https://localsr.com/) and through the Homebrew cask, and all three use the same files.
+Each file has a SHA-256 next to it, and `SHA256SUMS` lists them all. The Mac app is signed as
+`Developer ID Application: Hermes Reisner (Z2TU844D84)`, and `spctl -a -vv /Applications/LocalSR.app`
+shows it.
+
+## Uninstalling
+
+- **Mac:** move LocalSR to the Trash, then delete `~/Library/Application Support/LocalSR` and
+  `~/Library/Caches/LocalSR`.
+- **Windows:** uninstall LocalSR under Apps, then delete `%LOCALAPPDATA%\LocalSR`.
+- **Linux:** delete the AppImage or run `sudo apt remove localsr`, then delete
+  `${XDG_DATA_HOME:-~/.local/share}/LocalSR`.
+- **Portable copy:** delete its folder. Its settings, models and engines are in `LocalSR-Data` inside it.

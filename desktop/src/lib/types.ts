@@ -1,5 +1,6 @@
 export type TaskKind = 'upscale' | 'denoise' | 'edit' | 'video';
-export type SettingsSection = 'general' | 'appearance' | 'performance' | 'storage' | 'privacy';
+export type SettingsSection =
+  'general' | 'appearance' | 'performance' | 'benchmark' | 'storage' | 'privacy' | 'labs';
 export type MediaKind = 'image' | 'video' | 'unknown';
 export type JobStatus =
   | 'queued'
@@ -25,6 +26,7 @@ export interface CatalogModel {
   quality_tier: number;
   speed_tier: number;
   recommended_halo: number;
+  shared_tile_statistics?: boolean;
   source_url: string;
   license_name: string;
   license_url: string;
@@ -38,6 +40,11 @@ export interface CatalogModel {
   commercial_use_allowed: boolean | null;
   /** False: the library offers it, but no preset picks it on its own. */
   preset_eligible?: boolean;
+  /** Models that are sizes of one design share a family; `variant` names the size. */
+  family?: string;
+  variant?: string;
+  /** Seconds per megapixel relative to Real-ESRGAN ×4 (1.0), measured by us; 0 or missing: not measured. */
+  relative_time?: number;
   automated_download_allowed: boolean;
   redistribution_allowed: boolean;
   attribution_required: boolean;
@@ -57,9 +64,9 @@ export interface CatalogModel {
 }
 
 export type Quality = 'quick' | 'best' | 'custom';
-export type ContentKind = 'photo' | 'illustration' | 'face';
+export type ContentKind = 'photo' | 'illustration' | 'film' | 'old_video' | 'face';
 export type FixKind = 'noise' | 'jpeg' | 'blur' | 'colour' | 'faces';
-export type StageKind = 'upscale' | 'deblock' | 'restore' | 'face_restore';
+export type StageKind = 'upscale' | 'deblock' | 'restore' | 'face_recovery';
 export type RightsStatus = 'verified' | 'attribution' | 'unresolved' | 'non_commercial';
 
 export interface ModelFile {
@@ -70,16 +77,55 @@ export interface ModelFile {
   download_url: string;
 }
 
+/** How an edit samples (the engine's words): `lightning` is Quick, `full` is Best. */
+export type EditSpeed = 'full' | 'lightning';
+
+/** An editing bundle, or with `kind` a speed add-on of its family (`EditSetup.addons`). */
 export interface EditModel {
   model_id: string;
+  /**
+   * Set on a speed add-on and on a pipeline step's model (Reflections' sizes); neither is a
+   * model to edit with.
+   */
+  kind?: 'speed_addon' | 'step_model';
+  /** The speed an add-on gives. */
+  speed?: EditSpeed;
+  /** A step model's task: the `model_task` of the step it serves (`dereflect`). */
+  task?: string;
   name: string;
   family: string;
   quantization: string;
+  /** The library's name for this size where the quantization gives none (`Small`). */
+  variant_name?: string;
+  /**
+   * The model id of the size this one is an alternative to. It is never the default; the engine
+   * suggests it when the free memory fits it but not that size (Qwen Image Edit 2511 Small
+   * beside Q2_K).
+   */
+  alternative_to?: string;
   files: ModelFile[];
+  /** 0 on a step model that has not been measured on a Mac: it does not run there. */
   min_unified_memory_gb: number;
   min_vram_gb: number;
+  /**
+   * The bundle runs on the CPU backend on every computer (Mage-Flow-Edit-Turbo: its GPU output
+   * was blank on Metal and noise under Vulkan). The engine keeps all of it in system memory
+   * and ignores the GPU placement; `peak_unified_bytes` is then what it needs free beside a
+   * dedicated GPU too. Absent otherwise.
+   */
+  cpu_only?: boolean;
+  /**
+   * What a 512 px edit (a Reflections tile, on a step model) needs free on a Mac without the
+   * reserve for other apps, as the engine admits it; the catalog carries it. 0 on a step model
+   * not measured on a Mac.
+   */
+  peak_unified_bytes?: number;
+  /** The same with the speed add-on applied (Quick); absent where the family has none. */
+  peak_unified_quick_bytes?: number;
   default_steps: number;
   cfg_scale: number;
+  /** How many reference images this model accepts (absent or 0 means none). */
+  max_references?: number;
   author?: string;
   license_name: string;
   license_url: string;
@@ -100,14 +146,35 @@ export interface CustomEditModel {
   vae_path: string;
 }
 
+export interface EditReference {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  preview_data_url: string;
+  status: 'pending' | 'ready' | 'failed';
+  error: string;
+}
+
 export interface EditSetup {
   models: EditModel[];
+  /** Speed add-ons (the Lightning LoRA) with their install state; absent from older hosts. */
+  addons?: EditModel[];
+  /** The bundles pipeline steps run (Reflections), with their install state; absent from older hosts. */
+  step_models?: EditModel[];
   runtime_path: string;
   custom_model?: EditModel | null;
+  references?: EditReference[];
 }
+
+export type EditPlacement = 'auto' | 'gpu' | 'cpu';
 
 export interface StartEditInput {
   media_id: string;
+  /** The photos of a batch, edited one after another in this order; absent is `[media_id]`. */
+  media_ids?: string[];
+  /** The launches whose own automatic start this is (`LaunchIntent.launch_id`). */
+  launch_ids?: string[];
   model_id: string;
   prompt: string;
   runtime_path: string;
@@ -117,6 +184,15 @@ export interface StartEditInput {
   seed: number;
   accepted_terms: boolean;
   output_directory: string;
+  edit_text_encoder?: EditPlacement;
+  edit_vae?: EditPlacement;
+  edit_vram_limit_mb?: number;
+  edit_allow_any_size?: boolean;
+  edit_allow_over_minimum?: boolean;
+  /** `full` when absent. */
+  speed?: EditSpeed;
+  /** Reference image ids for this edit, in order. */
+  reference_ids?: string[];
 }
 
 export interface CatalogVideoModel {
@@ -135,6 +211,8 @@ export interface CatalogVideoModel {
   temporal_window: number;
   temporal_overlap: number;
   summary?: string;
+  /** The size in plain words when the family has several members. */
+  variant?: string;
   /** The library's dots, rated for video models only: quality 1–4, speed 0–3. */
   quality_tier?: number;
   speed_tier?: number;
@@ -148,6 +226,28 @@ export interface CatalogVideoModel {
   total_size_bytes: number;
   installed: boolean;
   installed_path?: string;
+  /** Photo bundles: the factors the model runs at natively (Kandinsky ImageSR: 1, 2, 4). */
+  scales?: number[];
+  /** Photo bundles: the `upscale` step parameters its stage takes (`creativity`). */
+  parameters?: string[];
+  /** Photo bundles: Q8_0 weights, about half the memory of the BF16 ones. */
+  quantized?: boolean;
+  /** Photo bundles: too slow on the CPU to offer there (measured); the engine refuses it. */
+  gpu_only?: boolean;
+  /** Photo bundles: the peak the engine admits a job from on Apple GPUs (measured). */
+  peak_memory_bytes?: number;
+  /** Photo bundles: the free graphics memory the engine needs on CUDA and ROCm. */
+  peak_vram_bytes?: number;
+  /** The licence of each part of a bundle whose parts have different ones. */
+  licenses?: ComponentLicense[];
+}
+
+/** The licence of one part of a bundle (Kandinsky ImageSR: MIT transformer, Apache-2.0 VAE). */
+export interface ComponentLicense {
+  part: string;
+  license_name: string;
+  holder: string;
+  url: string;
 }
 
 export interface CatalogManifest {
@@ -159,6 +259,11 @@ export interface CatalogManifest {
   interpolation_models: CatalogVideoModel[];
   /** Optional speech audio denoising stages. */
   audio_models?: CatalogVideoModel[];
+  /** Photo models that come as several files (Kandinsky ImageSR 2.0, Labs): a photo job's main
+   * model in Upscale, at 1× too. */
+  photo_models?: CatalogVideoModel[];
+  /** Files that pipeline steps fetch for themselves (detectors listed under StepDefinition.downloads). */
+  step_downloads?: CatalogModel[];
 }
 
 export interface MediaItem {
@@ -170,12 +275,28 @@ export interface MediaItem {
   height: number;
   frame_count: number;
   fps: number;
+  /** A numbered PNG/TIFF sequence opened as one video; sequence_fps overrides its sidecar or 24. */
+  image_sequence?: boolean;
+  sequence_fps?: number | null;
   duration_seconds: number;
   preview_data_url: string;
   probe_status: 'pending' | 'ready' | 'failed';
   hdr_format?: '' | 'HLG' | 'PQ';
   audio_warning?: string;
   has_audio?: boolean;
+  /** What the probe says about interlacing; empty for a photo and for a file probed by an older build. */
+  field_order?: '' | 'progressive' | 'tff' | 'bff' | 'unknown';
+  /** Marks Dust & scratches will fill on this photo: the strokes that paint (they stay in the host) and the marks the engine found. */
+  repair_marks?: number;
+  /** How many of `repair_marks` the engine found by itself (`find_marks`). */
+  repair_found?: number;
+  /** Counts each save of the paint, so a view can tell when it changed. */
+  repair_rev?: number;
+  /** The same two for the paint of Remove objects, kept apart from Dust & scratches'. */
+  remove_marks?: number;
+  remove_rev?: number;
+  /** How many strokes paint the area of each other step that takes one on this photo (Noise, Natural sharpen, ...); a step without paint is not listed and runs on the whole photo. Dust & scratches and Remove objects have their own counts above. Present with the host feature `step_areas`. */
+  step_areas?: Record<string, number>;
   probe_stage?: string;
   probe_started_at?: number;
   error: string;
@@ -255,6 +376,46 @@ export interface EngineInfo {
   video_engines: string[];
 }
 
+/**
+ * A photo's output size in pixels or as a print size (`target_size.rs`); when set it replaces
+ * the factor `output_scale`, which stays saved for when it is cleared. Photos only.
+ */
+export interface TargetSizeSetting {
+  /** `long_edge`, `width` and `height` use `pixels`; `print` uses `width` x `height` in `unit`. */
+  kind: 'long_edge' | 'width' | 'height' | 'print';
+  pixels?: number;
+  width?: number;
+  height?: number;
+  unit?: 'cm' | 'in';
+  /** Written into the file; needed for a print size, optional otherwise. */
+  ppi?: number | null;
+}
+
+/** The box of one found mark: left, top, right, bottom, kind and area (`found_marks.rs`). */
+export type FoundMark = [number, number, number, number, number, number];
+
+/** What a search for dust and scratches found (`find_marks`). */
+export interface FoundSummary {
+  /** How many marks the engine found. */
+  count: number;
+  /** The boxes of the marks, top to bottom, at most 5000. */
+  marks: FoundMark[];
+  seconds: number;
+  /** The photo's paint revision after the search. */
+  rev: number;
+  marks_per_megapixel: number;
+  /** So many for the photo's size that stars, glints, sand or small text are probably marked. */
+  many: boolean;
+}
+
+/** The lines of text the engine found on a photo, in source pixels (`text_detect`). */
+export interface TextLines {
+  /** Four corners of each line `[x0, y0, x1, y1, x2, y2, x3, y3]`, top to bottom. */
+  lines: number[][];
+  width: number;
+  height: number;
+}
+
 export interface Recipe {
   id: string;
   name: string;
@@ -262,13 +423,16 @@ export interface Recipe {
   video_task?: 'upscale' | 'denoise' | '';
   model_id: string;
   output_scale: number;
+  /** A photo's output size instead of `output_scale`. */
+  target_size?: TargetSizeSetting | null;
   tile_size: number;
   halo: number;
   precision: string;
   safe_memory: boolean;
   video_model_id?: string;
   custom_model_path?: string;
-  output_format?: 'png' | 'jpg' | 'tif' | 'webp' | 'heic';
+  output_format?: 'png' | 'jpg' | 'tif' | 'webp' | 'heic' | 'dng';
+  output_bit_depth?: 8 | 16;
   preserve_metadata?: boolean;
   jpeg_quality?: number;
   deflicker?: boolean;
@@ -276,29 +440,54 @@ export interface Recipe {
   video_hdr_mode?: 'tone_map' | 'preserve';
   video_target_resolution?: number;
   video_low_memory?: boolean;
-  video_container?: 'mp4' | 'mkv' | 'mov';
+  video_container?: 'mp4' | 'mkv' | 'mov' | 'sequence';
   video_codec?: VideoCodec | '';
   video_crf?: number;
-  enable_face_model?: boolean;
-  face_fidelity?: number;
   stages?: RecipeStage[];
+  step_stages?: StepStageSelection[];
   quality?: Quality | '';
   content?: Exclude<ContentKind, 'face'> | '';
   fixes?: FixKind[];
   video_interpolation?: InterpolationTarget | '';
   video_interpolation_order?: InterpolationOrder | '';
+  video_slow_motion?: boolean;
   video_clean_audio?: boolean;
   video_audio_model?: string;
+  // An Edit recipe (`task: 'edit'`) stores what decides the picture; the fields above then
+  // carry neutral values and are not read.
+  /** The instruction, 1 to 4000 characters, trimmed. */
+  edit_prompt?: string;
+  /** The exact editing bundle, or `__custom__`. */
+  edit_model_id?: string;
+  /** Only when the model had the Quality row. */
+  edit_speed?: EditSpeed;
+  /** The saved number; 0 is the model's own. */
+  edit_steps?: number;
+  /** The saved size, not the one this computer allows. */
+  edit_max_dimension?: number;
+  edit_seed?: number;
 }
 
 /** AV1/VP9/FFV1 are bundled and royalty-free; H.264/HEVC use the user's own FFmpeg. */
-export type VideoCodec = 'auto' | 'av1' | 'vp9' | 'ffv1' | 'h264' | 'hevc' | 'prores';
+export type VideoCodec =
+  'auto' | 'av1' | 'vp9' | 'ffv1' | 'h264' | 'hevc' | 'prores' | 'prores_hq' | 'png16' | 'tiff16';
 
 /** One fix in run order; in Restore the last one is the model itself. */
 export interface FixStageSelection {
   fix: Exclude<FixKind, 'faces'>;
   /** Empty while no catalog model fixes this problem; Start then waits. */
   model_id: string;
+  params?: Record<string, unknown>;
+  mask_path?: string;
+}
+
+/** A registry step the job adds by id beside its fixes (`steps.ts` `stepStage`). */
+export interface StepStageSelection {
+  step: string;
+  params?: Record<string, unknown>;
+  mask_path?: string;
+  /** The catalog model of a step that needs one; absent while none is chosen. */
+  model_id?: string;
 }
 
 /** Frame interpolation: a frame-rate multiplier or a fixed output rate. */
@@ -308,29 +497,61 @@ export type InterpolationOrder = 'after_upscale' | 'before_upscale';
 export interface RecipeStage {
   /** The problem a restoration stage fixes; recipes saved before several fixes omit it. */
   fix?: Exclude<FixKind, 'faces'>;
-  kind: 'deblock' | 'restore' | 'upscale' | 'face_restore' | 'video';
+  kind: 'deblock' | 'restore' | 'upscale' | 'video';
   model_id: string;
   fidelity?: number;
+  params?: Record<string, unknown>;
+  mask_path?: string;
 }
 
 export interface UiSettings {
-  appearance: 'dark' | 'light' | 'system';
+  appearance: 'dark' | 'light' | 'system' | 'christmas';
   colour_blind_palette: boolean;
   contrast?: 'system' | 'standard' | 'high';
   viewer_background?: 'checker' | 'black' | 'grey' | 'white';
+  /** When the preview patch updates; host-owned like `viewer_background`. */
+  preview_patch?: PreviewPatchSetting;
+  /** The remembered on/off of the viewer's Preview button. */
+  preview_patch_shown?: boolean;
+  /** Suggestions (Settings › Labs), off by default; host-owned like `preview_patch`. */
+  suggestions?: boolean;
+  /** Automatically guess Content (Photo/Illustration/Film/Old video) when opening media. */
+  auto_detect_content?: boolean;
+  /** Scale Quick & Best presets according to the active CPU/NPU/iGPU/dGPU tier. */
+  hardware_aware_presets?: boolean;
+  /** Use WebGL shaders for synchronized split video comparison (off forces 2D canvas). */
+  video_compare_webgl?: boolean;
+  /** Automatically reveal finished output files in the file manager. */
+  open_output_on_finish?: boolean;
+  /** Automatically run Auto recipe when opening a photo or video (when Suggestions is on). */
+  auto_recipe_on_open?: boolean;
+  /** Show subtle falling snow while the Christmas theme is active. */
+  festive_snow?: boolean;
+  accent?: 'system' | 'localsr';
   interface_scale: 100 | 110 | 125;
+  output_name_pattern?: string;
   batch_mode: boolean;
   task: TaskKind | '';
   video_task?: 'upscale' | 'denoise';
   selected_model_id: string;
   selected_video_model_id: string;
   fix_stages: FixStageSelection[];
+  step_stages?: StepStageSelection[];
+  /**
+   * Parameters of the main model's stage that its model declares (a photo bundle's
+   * `parameters`: Kandinsky ImageSR's `creativity`, 0 to 8, default 4). Kept while another
+   * model is chosen; only a model that declares them gets them.
+   */
+  primary_params?: Record<string, number>;
   custom_model_path: string;
   custom_models?: { path: string; name: string }[];
   trusted_checkpoint_sha256?: string[];
   output_scale: number;
+  /** A photo's output size instead of the factor `output_scale` (which stays for when it is cleared). */
+  target_size?: TargetSizeSetting | null;
   output_directory: string;
-  output_format: 'png' | 'jpg' | 'tif' | 'webp' | 'heic';
+  output_format: 'png' | 'jpg' | 'tif' | 'webp' | 'heic' | 'dng';
+  output_bit_depth?: 8 | 16;
   preserve_metadata: boolean;
   jpeg_quality: number;
   device_id: string;
@@ -344,8 +565,12 @@ export interface UiSettings {
   video_hdr_mode?: 'tone_map' | 'preserve';
   video_target_resolution?: number;
   video_low_memory?: boolean;
-  video_container: 'mp4' | 'mkv' | 'mov';
+  video_container: 'mp4' | 'mkv' | 'mov' | 'sequence';
   video_codec: VideoCodec;
+  /** SDR video bit depth; 10 needs HEVC, AV1, VP9, FFV1 or ProRes 422 HQ. */
+  video_bit_depth?: 8 | 10;
+  /** Signal Film grain via AV1 film-grain synthesis parameters instead of pixel noise. */
+  video_av1_film_grain?: boolean;
   /** Set once the old AV1 default moved to 'auto'; kept so it is not repeated. */
   automatic_video_format?: boolean;
   external_ffmpeg_path: string;
@@ -353,6 +578,8 @@ export interface UiSettings {
   /** Off by default; the host fills both in for settings saved before 0.3.7. */
   video_interpolation?: InterpolationTarget;
   video_interpolation_order?: InterpolationOrder;
+  /** Plays the added frames over 2 or 4 times the length, without sound. */
+  video_slow_motion?: boolean;
   video_clean_audio?: boolean;
   video_audio_model?: string;
   /** Direct builds send version, platform and channel after an update check. Off unless turned on. */
@@ -362,8 +589,6 @@ export interface UiSettings {
   privacy_choice_made?: boolean;
   crash_reports?: boolean;
   skipped_update_version?: string;
-  enable_face_model: boolean;
-  face_fidelity: number;
   enable_live_preview: boolean;
   low_priority?: boolean;
   allow_unsafe_pickle_model: boolean;
@@ -374,12 +599,21 @@ export interface UiSettings {
   content: Exclude<ContentKind, 'face'>;
   fixes: FixKind[];
   preset_pins: Record<string, string>;
+  recipe_pins?: string[];
+  recipe_recent?: string[];
   // Image editing: the chosen Qwen bundle, the longest output edge in pixels
   // and the sampler settings. The prompt is kept in memory only.
   edit_model_id: string;
   edit_max_dimension: number;
   edit_steps: number;
   edit_seed: number;
+  edit_text_encoder?: EditPlacement;
+  edit_vae?: EditPlacement;
+  edit_vram_limit_mb?: number;
+  edit_allow_any_size?: boolean;
+  edit_allow_over_minimum?: boolean;
+  /** The quality the user chose for Qwen edits; absent until then (see `editSpeed`). */
+  edit_speed?: EditSpeed;
   custom_edit_model?: CustomEditModel;
   model_directory?: string;
   gpu_download_notice_dismissed?: boolean;
@@ -388,6 +622,7 @@ export interface UiSettings {
   notify_on_finish?: boolean;
   menu_bar_icon_monochrome?: boolean;
   auto_cache_cleanup?: boolean;
+  keep_awake?: boolean;
   stopped_job_result?: 'ask' | 'keep' | 'discard';
 }
 
@@ -430,10 +665,173 @@ export interface ModelDownloadStatus {
   progress: number;
   downloaded_bytes?: number;
   total_bytes?: number;
+  /** Sent by 0.7.0 hosts; older hosts leave it out. */
+  phase?: 'downloading' | 'verifying';
+  /** Bytes that arrived over the network in this run, without a resumed part. */
+  received_bytes?: number;
+}
+
+/** One step of the running photo job, as the host fills it (`types.rs`, `JobStep`). */
+export interface JobStep {
+  kind: string;
+  fix: string;
+  model_id: string;
+  state: 'waiting' | 'running' | 'done' | 'skipped';
+  /** Why the engine skipped the step. */
+  note: string;
+  /** The step's finished picture; empty until it arrived. */
+  preview_url: string;
+  /** A full-size file of the step's picture exists. */
+  kept: boolean;
+}
+
+export interface LastSteps {
+  job_id: string;
+  media_id: string;
+  steps: JobStep[];
+}
+
+export type PreviewPatchSetting = 'auto' | 'live' | 'manual' | 'off';
+
+/** A square of the source picture, in source pixels. */
+export interface PatchRegion {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface PatchStep {
+  kind: string;
+  fix: string;
+  model_id: string;
+  state: 'waiting' | 'running' | 'done' | 'skipped' | 'missing';
+  /** The picture's address in the preview folder; empty until the step is done. */
+  url: string;
+  width: number;
+  height: number;
+  seconds: number;
+  /** The engine's reason for a skipped step, or a completion note. */
+  note: string;
+  /** Fill windows finished and in all while running. */
+  done?: number;
+  total?: number;
+}
+
+/** A reason code and its values; the window turns it into words (docs/design/autopilot.md, 8.3). */
+export interface AutopilotReason {
+  code: string;
+  args: Record<string, number | string | string[]>;
+}
+
+/** One defect the photo check looked for. Only a sure `clear` or `strong` reaches the planner. */
+export interface AutopilotFinding {
+  defect: 'noise' | 'jpeg' | string;
+  level: 'none' | 'slight' | 'clear' | 'strong';
+  severity: number;
+  sure: boolean;
+  /** `iso`, `crops_over`, `table_quality`, `grid_crops`: the sentences behind `?`. */
+  evidence: Record<string, unknown>;
+}
+
+/** One place the check looked at, in source pixels; the preview square opens on the strongest. */
+export interface AutopilotRegion {
+  x: number;
+  y: number;
+  size: number;
+  noise: number;
+  jpeg: number;
+}
+
+/** One fix stage proposed by `use_suggestion`. */
+export interface AutopilotFixChange {
+  fix: Exclude<FixKind, 'faces'>;
+  model_id: string;
+  strength: number;
+  held_by?: string;
+}
+
+/** What `use_suggestion` writes: either a single fix or a full 0.7.0 multi-field recipe. */
+export interface AutopilotChange {
+  fix: string;
+  model_id: string;
+  strength: number;
+  held_by?: string;
+  content?: ContentKind;
+  output_scale?: number;
+  upscaler_model_id?: string;
+  fixes?: AutopilotFixChange[];
+  steps?: StepStageSelection[];
+  video_deflicker?: boolean;
+}
+
+/** What `Use` wrote, for whichever photo; `undo_suggestion` reverts it. */
+export interface AutopilotApplied {
+  media_id: string;
+  plan_id: string;
+  fields: Record<string, unknown>;
+}
+
+/** Suggestions for the selected photo; `RuntimeStatus.autopilot` while they are switched on. */
+export interface AutopilotPlan {
+  plan_id: string;
+  media_id: string;
+  quality: string;
+  data_version: string;
+  /** False for the pilot table: every plan then carries the note `not_measured`. */
+  measured: boolean;
+  check:
+    | 'not_offered'
+    | 'not_checked'
+    | 'checking'
+    | 'checked'
+    | 'failed'
+    | 'unsupported'
+    | 'model_missing'
+    | 'unavailable';
+  findings: AutopilotFinding[];
+  regions: AutopilotRegion[];
+  state: 'suggest' | 'matches' | 'nothing_at_quality' | 'none';
+  change?: AutopilotChange;
+  reason: AutopilotReason;
+  notes: AutopilotReason[];
+  /** Catalog units (`relative_time` × megapixels); the window turns them into time. */
+  added_cost: number;
+  download_bytes: number;
+  applied?: AutopilotApplied;
+}
+
+export interface PatchState {
+  state: 'idle' | 'running' | 'ready' | 'stale' | 'busy' | 'failed';
+  media_id: string;
+  region: PatchRegion | null;
+  /** Video frame index the patch was rendered for (-1 for photos). */
+  frame_index?: number;
+  /** 0 when unknown. */
+  estimate_seconds: number;
+  /** Estimated seconds for an active run (0 when unknown). */
+  run_estimate_seconds?: number;
+  error: string;
+  steps: PatchStep[];
+}
+
+/**
+ * Variant A is the plan as it stands; B swaps one slot's model for comparison.
+ * @public Sent by the two-model comparison (task P7).
+ */
+export interface PatchReplace {
+  slot: 'a' | 'b';
+  fix: string;
+  model_id: string;
 }
 
 export interface RuntimeStatus {
+  /** Sent when the engine lists `patch_preview`. */
+  patches?: { a: PatchState; b: PatchState };
+  /** Suggestions for the selected photo; absent while they are switched off. */
+  autopilot?: AutopilotPlan;
   comparison_pair?: ComparisonPair;
+  preview_original?: PreviewOriginalRegion;
   compare?: CompareState;
   video_memory?: VideoMemoryStatus;
   worker: 'starting' | 'negotiating' | 'ready' | 'unavailable' | 'failed';
@@ -468,18 +866,30 @@ export interface RuntimeStatus {
   hardware_note: string;
   /** How long a cancelled job may take to stop before the engine is restarted. */
   cancel_grace_seconds?: number;
+  /** Queued jobs left from before LocalSR closed that this start-up continues. */
+  resumed_queued_jobs?: number;
   queue_paused?: boolean;
   frames_processed?: number;
   total_frames?: number;
   /** Tiles of the running photo stage that are finished, counted here from its progress. */
   tiles_completed?: number;
   tiles_total?: number;
+  /**
+   * Where the running photo job is with its main model: 'waiting' (a step before it runs),
+   * 'running' or 'done' (a step after it runs); '' or absent when the engine does not say.
+   * Only the main model's tiles can be kept, and once it is done, all of it.
+   */
+  main_model?: string;
   can_keep_partial?: boolean;
+  /** The running photo job's steps; empty outside a job of two or more steps. */
+  job_steps?: JobStep[];
+  last_steps?: LastSteps | null;
 }
 
 export interface BenchmarkRender {
   device: string;
   scene_id: string;
+  model_name?: string;
   input_width: number;
   input_height: number;
   output_width: number;
@@ -501,6 +911,7 @@ export interface BenchmarkSceneResult {
   p95_ms: number;
   cv_percent: number | null;
   megapixels_per_second: number;
+  seconds_per_input_mp?: number | null;
   encode_ms?: number | null;
   preview?: BenchmarkRender | null;
 }
@@ -510,6 +921,9 @@ export interface BenchmarkDeviceResult {
   device: string;
   device_type: string;
   device_name: string;
+  preset?: string;
+  model_id?: string;
+  model_name?: string;
   thermal_state: string;
   warmup_iterations: number;
   peak_memory_bytes?: number | null;
@@ -517,7 +931,42 @@ export interface BenchmarkDeviceResult {
   stable: boolean;
   cv_percent: number | null;
   score: number;
+  seconds_per_input_mp?: number | null;
+  matched_cpu?: boolean | null;
+  psnr_db?: number | null;
+  status?: string;
+  status_note?: string | null;
+  recommended?: boolean;
   scenes: BenchmarkSceneResult[];
+}
+
+export interface CpuThreadBenchmark {
+  physical_cores: number;
+  logical_cores: number;
+  recommended_threads: number;
+  tested?: boolean;
+  physical_seconds_per_input_mp?: number | null;
+  logical_seconds_per_input_mp?: number | null;
+  model_id?: string | null;
+  model_name?: string | null;
+}
+
+export interface MissingPresetModel {
+  preset: string;
+  preset_label: string;
+  model_id: string;
+  model_name: string;
+}
+
+export interface BenchmarkedModelSummary {
+  preset: string;
+  preset_label: string;
+  model_id: string;
+  model_name: string;
+  scale: number;
+  recommended_device?: string | null;
+  recommended_device_name?: string | null;
+  recommended_seconds_per_input_mp?: number | null;
 }
 
 export interface BenchmarkResult {
@@ -548,6 +997,16 @@ export interface BenchmarkResult {
   thermal_state?: string;
   reference_label?: string | null;
   reference_ratio?: number | null;
+  recommended_device?: string | null;
+  recommended_device_name?: string | null;
+  recommended_device_seconds_per_input_mp?: number | null;
+  recommended_cpu_threads?: number | null;
+  cpu_threads?: CpuThreadBenchmark | null;
+  cpu_avx2?: boolean | null;
+  cpu_memory_format?: string | null;
+  missing_presets?: MissingPresetModel[];
+  completed_at_unix?: number;
+  benchmarked_models?: BenchmarkedModelSummary[];
 }
 
 export interface VideoComparisonProgress {
@@ -564,6 +1023,28 @@ export interface VideoComparisonSources {
   original_url: string;
   /** Empty while the video has no finished result; only the source plays. */
   enhanced_url: string;
+  /** Frame-paired single combined video for zero-drift Original/Enhanced playback. */
+  combined?: CompareVideoSources;
+}
+
+export interface CompareVideoSlot {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  fps: number;
+  duration: number;
+  frames: number;
+  audio_url: string;
+}
+
+export interface CompareVideoSources {
+  playback_note?: string;
+  video_url: string;
+  width: number;
+  height: number;
+  duration: number;
+  slots: CompareVideoSlot[];
 }
 
 export interface InstalledEngine {
@@ -573,11 +1054,18 @@ export interface InstalledEngine {
   active: boolean;
   path: string;
   needs_reinstall?: boolean;
+  /** Installed by an earlier version; not started until its signed file list is kept. */
+  awaiting_file_list?: boolean;
+  /** Why the last read of the update feed did not give it its list. */
+  file_list_error?: string | null;
+  /** A waiting engine the host was told to use; it keeps it and refuses Remove. */
+  selected?: boolean;
 }
 
 export interface EngineRecommendation {
   backend: string;
   adapter_name?: string | null;
+  cuda_unavailable_reason?: string | null;
 }
 
 export interface EngineCatalogEntry {
@@ -612,6 +1100,11 @@ export interface EngineManagerSnapshot {
   catalog: EngineCatalogEntry[];
   catalog_error?: string | null;
   download: EngineDownloadStatus;
+  /**
+   * The kind of graphics engine a portable copy's data folder brought from another version:
+   * this version's engine of that kind is offered until it is installed or turned down.
+   */
+  offer_after_move?: string | null;
 }
 
 export interface AppSnapshot {
@@ -634,6 +1127,16 @@ export interface AppSnapshot {
   linux_menu_installed?: boolean;
   linux_menu_available?: boolean;
   engines?: EngineManagerSnapshot;
+  /** A portable copy: its data folder beside the app. Null or absent for an installed copy. */
+  portable?: PortableInfo | null;
+}
+
+/** What the window shows of a portable copy; the host gives the folder's real path and name. */
+export interface PortableInfo {
+  data_directory: string;
+  folder_name: string;
+  /** Free space on the data folder's drive; null when the host cannot read it. */
+  free_bytes: number | null;
 }
 
 export interface WorkerEnvelope {
@@ -644,16 +1147,24 @@ export interface WorkerEnvelope {
 export interface StartBatchInput {
   ui?: ResultUi;
   media_ids: string[];
+  /** The launches whose own automatic start this is (`LaunchIntent.launch_id`). */
+  launch_ids?: string[];
   batch_mode: boolean;
   task: TaskKind;
   video_task?: 'upscale' | 'denoise';
   model_id: string;
   video_model_id: string;
   fix_stages: FixStageSelection[];
+  step_stages?: StepStageSelection[];
+  /** The main model's stage parameters in Upscale (`UiSettings.primary_params`). */
+  primary_params?: Record<string, number>;
   custom_model_path: string;
   output_directory: string;
   output_format: string;
+  output_bit_depth?: 8 | 16;
   output_scale: number;
+  /** Photos only; the engine is then sent this instead of `output_scale`. */
+  target_size?: TargetSizeSetting | null;
   preserve_metadata: boolean;
   jpeg_quality: number;
   device: string;
@@ -669,16 +1180,26 @@ export interface StartBatchInput {
   video_low_memory?: boolean;
   video_container: string;
   video_codec: string;
+  video_bit_depth?: number;
+  video_av1_film_grain?: boolean;
   external_ffmpeg_path: string;
   video_crf: number;
-  enable_face_model: boolean;
-  face_fidelity: number;
   enable_live_preview: boolean;
   allow_unsafe_pickle_model: boolean;
   video_interpolation?: InterpolationTarget;
   video_interpolation_order?: InterpolationOrder;
+  /** Plays the added frames over 2 or 4 times the length, without sound. */
+  video_slow_motion?: boolean;
   video_clean_audio?: boolean;
   video_audio_model?: string;
+  /** Run only this part of the single video chosen (frames of the source, `end_frame` after the last one). Its result is a short clip in LocalSR's cache; `ResultSummary.section` is true for it. */
+  video_range?: VideoRange | null;
+}
+
+/** A part of a video in frames of the source; the end is exclusive. */
+export interface VideoRange {
+  start_frame: number;
+  end_frame: number;
 }
 
 /** The plan card's labels when a job was queued; host-only, never sent to the worker. */
@@ -705,6 +1226,8 @@ export interface ResultSummary {
   size_bytes?: number;
   output_duration_seconds?: number;
   output_fps?: number;
+  /** The clip of a run of a part of a video (`StartBatchInput.video_range`): a preview in LocalSR's cache, not a result of the video. The host leaves it out of a media's `completed_count`, `available_count` and `default_result_id`. */
+  section?: boolean;
   /** Stopped before the end and kept: a video's first frames, or a photo's finished tiles. */
   partial?: boolean;
   /** Video: seconds kept (0.074 for two frames). */
@@ -724,6 +1247,10 @@ export interface ResultSummary {
   prompt: string;
   /** The longest output edge an Edit was asked for; 0 for other kinds. */
   max_dimension: number;
+  /** Whether an Edit ran on a painted mask. */
+  masked?: boolean;
+  /** How many reference images an Edit used; 0 or absent for edits without references. */
+  references?: number;
   stages: ResultStage[];
   notes: string;
   /** Run time including loading and saving; 0 when unknown. */
@@ -755,7 +1282,7 @@ export interface CompareSlot {
   height: number;
   preview_width: number;
   preview_height: number;
-  region?: { bounds: import('./compareRegions').Region; data_url: string } | null;
+  region?: import('./compareRegions').RegionResult | null;
 }
 export interface CompareState {
   generation: number;
@@ -769,6 +1296,10 @@ export interface PairChoice {
   /** A manual choice; it holds through later completions for this session. */
   pinned: boolean;
 }
+export interface PreviewOriginalRegion {
+  media_id: string;
+  region?: import('./compareRegions').RegionResult | null;
+}
 export interface ComparisonSlot {
   target_id: string;
   preview_data_url: string;
@@ -777,6 +1308,7 @@ export interface ComparisonSlot {
   height?: number;
   preview_width?: number;
   preview_height?: number;
+  region?: import('./compareRegions').RegionResult | null;
 }
 export interface ComparisonPair {
   media_id: string;
@@ -795,6 +1327,19 @@ export interface LaunchIntent {
   preset: 'quick' | 'best' | null;
   recipe: string | null;
   auto_start: boolean;
+  // Host-side only: where the results go and where the progress file is written.
+  result_file?: string | null;
+  output_dir?: string | null;
+  /** A request file without LocalSR's plugin token was opened: files await user consent. */
+  untrusted_run_file?: boolean;
+  /** Host-issued token for approving or dismissing an untrusted request file's candidates. */
+  untrusted_request_id?: string | null;
+  /** Names the launch whose own automatic start may use the folders it asked for. */
+  launch_id?: string | null;
+  /** The request came from a request file: its files go through the photos-only path. */
+  from_request_file?: boolean;
+  /** Why the host did not take a signed request (an output folder it refuses). */
+  refused?: string | null;
 }
 
 export interface IntegrationStatus {

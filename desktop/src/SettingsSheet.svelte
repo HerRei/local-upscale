@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from 'svelte';
+  import BenchmarkPanel from './BenchmarkPanel.svelte';
   import FileName from './FileName.svelte';
   import HelpTip from './HelpTip.svelte';
   import ThemePicker from './ThemePicker.svelte';
@@ -12,11 +13,13 @@
   import { tabFromKey } from './lib/keyboard';
   import { modal } from './lib/modal';
   import { hardwareChoices, hardwarePatch, selectedHardware } from './lib/neuralEngine';
-  import { detectPlatform } from './lib/platform';
+  import { detectPlatform, fileManagerName, systemPlatform } from './lib/platform';
   import type {
+    AppSnapshot,
     CapabilityInfo,
     EngineManagerSnapshot,
     ModelMoveProgress,
+    PortableInfo,
     SettingsSection,
     UiSettings,
   } from './lib/types';
@@ -24,11 +27,27 @@
 
   export let settings: UiSettings;
   export let capabilities: CapabilityInfo;
+  export let snapshot: AppSnapshot | undefined = undefined;
+  export let benchmarkRunning = false;
+  export let benchmarkBusy = false;
+  export let benchmarkBlockReason = '';
+  export let benchmarkError = '';
+  export let onRunBenchmark: () => Promise<void> | void = () => undefined;
+  export let onCancelBenchmark: () => Promise<void> | void = () => undefined;
+  export let onExportBenchmark: () => Promise<void> | void = () => undefined;
+  export let onFetchBenchmarkLeaderboard: () => Promise<api.LeaderboardFetchResponse> = () =>
+    api.fetchBenchmarkLeaderboard();
+  export let onSubmitBenchmarkLeaderboard: (
+    payload: unknown,
+  ) => Promise<api.LeaderboardSubmitResponse> = (payload) =>
+    api.submitBenchmarkLeaderboard(payload);
   export let engines: EngineManagerSnapshot | undefined = undefined;
   export let updateStatus: api.UpdateStatus | undefined = undefined;
   export let section: SettingsSection = 'general';
   export let focusTarget: 'hardware' | 'ffmpeg' | null = null;
   export let settingsLocked = false;
+  /** The engine lists the photo check (feature `diagnosis`): Labs offers Suggestions. */
+  export let suggestionsAvailable = false;
   export let defaultModelDirectory = '';
   export let modelDirectoryMissing = false;
   export let movingModels = false;
@@ -39,6 +58,8 @@
   export let linuxMenuOffer = false;
   export let linuxMenuInstalled = false;
   export let linuxMenuBusy = false;
+  /** A portable copy's data folder (the snapshot's `portable`); null for an installed copy. */
+  export let portable: PortableInfo | null = null;
   export let setPreference: (
     name: api.PreferenceName,
     value:
@@ -47,6 +68,8 @@
       | UiSettings['interface_scale']
       | NonNullable<UiSettings['contrast']>
       | NonNullable<UiSettings['viewer_background']>
+      | NonNullable<UiSettings['preview_patch']>
+      | NonNullable<UiSettings['accent']>
       | NonNullable<UiSettings['stopped_job_result']>,
   ) => void;
   export let updateSettings: (patch: Partial<UiSettings>) => void;
@@ -54,6 +77,9 @@
   export let resetModelFolder: () => Promise<void> = async () => undefined;
   export let clearCache: () => Promise<void> = async () => undefined;
   export let loadCacheSize: () => void = () => undefined;
+  /** Reads the data folder's free space again; called when Storage opens, as the cache size. */
+  export let loadDataFolder: () => void = () => undefined;
+  export let revealDataFolder: () => Promise<void> = async () => undefined;
   export let refreshCapabilities: () => Promise<boolean> = async () => true;
   export let onOpenEngineManager: () => void = () => undefined;
   export let onOpenIntegrations: () => void = () => undefined;
@@ -64,6 +90,7 @@
 
   const isMac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
   const platform = detectPlatform();
+  const revealLabel = `Show the data folder in ${fileManagerName(systemPlatform())}`;
 
   let panelEl: HTMLElement | undefined;
   let tabButtons: HTMLButtonElement[] = [];
@@ -76,12 +103,19 @@
 
   $: activeUpdateStatus = updateStatus ?? $updateState;
   $: storeBuild = Boolean(activeUpdateStatus.managed_by_store);
+  // A switch left on by another engine stays reachable, so it can be turned off. Once the page is
+  // open the section stays, also after the switch went off.
+  let labsKept = false;
+  $: if (section === 'labs' && (suggestionsAvailable || settings.suggestions)) labsKept = true;
+  $: labsShown = suggestionsAvailable || Boolean(settings.suggestions) || labsKept;
   $: sections = [
     { id: 'general' as const, label: 'General' },
     { id: 'appearance' as const, label: 'Appearance' },
     { id: 'performance' as const, label: 'Performance' },
+    { id: 'benchmark' as const, label: 'Benchmark' },
     { id: 'storage' as const, label: 'Storage' },
     { id: 'privacy' as const, label: storeBuild ? 'Privacy' : 'Privacy & updates' },
+    ...(labsShown ? [{ id: 'labs' as const, label: 'Labs' }] : []),
   ];
 
   $: hardwareGroups = groupedHardware(hardwareChoices(capabilities));
@@ -100,6 +134,7 @@
   $: if (section === 'storage' && !cacheLoadedForVisit) {
     cacheLoadedForVisit = true;
     loadCacheSize();
+    if (portable) loadDataFolder();
   } else if (section !== 'storage') {
     cacheLoadedForVisit = false;
   }
@@ -142,8 +177,8 @@
     const nextIndex = tabFromKey(event.key, index, sections.length, 'vertical');
     if (nextIndex === null) return;
     event.preventDefault();
+    tabButtons[nextIndex]?.focus({ focusVisible: true } as FocusOptions);
     await selectSection(sections[nextIndex].id);
-    tabButtons[nextIndex]?.focus();
   }
 
   async function refresh(): Promise<void> {
@@ -330,6 +365,73 @@
 
           <div class="setting-row">
             <div class="setting-copy">
+              <label class="setting-label" for="settings-auto-content"
+                >Auto-detect content type</label
+              >
+              <p class="setting-desc" id="settings-auto-content-desc">
+                Automatically guesses Photo, Illustration, Film, or Old video from metadata,
+                filename, and a quick thumbnail scan when you open a file. Manual choices always
+                win.
+              </p>
+            </div>
+            <input
+              id="settings-auto-content"
+              class="switch"
+              type="checkbox"
+              role="switch"
+              aria-describedby="settings-auto-content-desc"
+              checked={settings.auto_detect_content ?? true}
+              on:change={(event) =>
+                setPreference('auto_detect_content', event.currentTarget.checked)}
+            />
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-copy">
+              <label class="setting-label" for="settings-preserve-metadata"
+                >Preserve photo metadata by default</label
+              >
+              <p class="setting-desc" id="settings-preserve-metadata-desc">
+                Keeps date, artist and copyright tags plus the colour profile when saving enhanced
+                photos. GPS coordinates and camera serial numbers are never copied.
+              </p>
+            </div>
+            <input
+              id="settings-preserve-metadata"
+              class="switch"
+              type="checkbox"
+              role="switch"
+              aria-describedby={lockDescribed('settings-preserve-metadata-desc')}
+              disabled={settingsLocked}
+              checked={settings.preserve_metadata}
+              on:change={(event) =>
+                updateSettings({ preserve_metadata: event.currentTarget.checked })}
+            />
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-copy">
+              <label class="setting-label" for="settings-open-output-finish"
+                >Reveal finished files in {fileManagerName(systemPlatform())}</label
+              >
+              <p class="setting-desc" id="settings-open-output-finish-desc">
+                Opens the output folder automatically when a file finishes processing.
+              </p>
+            </div>
+            <input
+              id="settings-open-output-finish"
+              class="switch"
+              type="checkbox"
+              role="switch"
+              aria-describedby="settings-open-output-finish-desc"
+              checked={settings.open_output_on_finish ?? false}
+              on:change={(event) =>
+                setPreference('open_output_on_finish', event.currentTarget.checked)}
+            />
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-copy">
               <label class="setting-label" for="settings-live-preview"
                 >Show previews while a job runs</label
               >
@@ -349,6 +451,37 @@
               on:change={(event) =>
                 updateSettings({ enable_live_preview: event.currentTarget.checked })}
             />
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-copy">
+              <label class="setting-label" for="settings-preview-patch">Preview on photo</label>
+              <p class="setting-desc" id="settings-preview-patch-desc">
+                Shows what the ticked fixes and the size do on a part of the open photo before you
+                start. Automatic updates the square by itself when that takes about 5 seconds or
+                less on this computer. It waits for a click when it takes longer, and for
+                Reflections and Kandinsky ImageSR until they have been timed here.
+              </p>
+            </div>
+            <div class="setting-control">
+              <!-- A stored `off` reads as When I click and `live` as Automatic: the window
+                   writes them once at start, and until then it shows what they now mean. -->
+              <select
+                id="settings-preview-patch"
+                aria-describedby="settings-preview-patch-desc"
+                value={settings.preview_patch === 'manual' || settings.preview_patch === 'off'
+                  ? 'manual'
+                  : 'auto'}
+                on:change={(event) =>
+                  setPreference(
+                    'preview_patch',
+                    event.currentTarget.value as NonNullable<UiSettings['preview_patch']>,
+                  )}
+              >
+                <option value="auto">Automatic</option>
+                <option value="manual">When I click</option>
+              </select>
+            </div>
           </div>
 
           <div class="setting-row">
@@ -421,7 +554,7 @@
           <div class="setting-block settings-block">
             <span class="setting-label" id="settings-theme-heading">Theme</span>
             <p class="setting-desc" id="settings-theme-desc">
-              Match System follows your computer's light or dark mode.
+              Match system follows your computer's light or dark mode.
             </p>
             <ThemePicker
               appearance={settings.appearance}
@@ -430,6 +563,27 @@
               on:choose={(event) => setPreference('appearance', event.detail)}
             />
           </div>
+
+          {#if settings.appearance === 'christmas'}
+            <div class="setting-row">
+              <div class="setting-copy">
+                <label class="setting-label" for="settings-festive-snow">Gentle snowfall</label>
+                <p class="setting-desc" id="settings-festive-snow-desc">
+                  Soft drifting snow over the window while the Christmas theme is active. Pauses
+                  automatically when Reduce Motion is enabled.
+                </p>
+              </div>
+              <input
+                id="settings-festive-snow"
+                class="switch"
+                type="checkbox"
+                role="switch"
+                aria-describedby="settings-festive-snow-desc"
+                checked={settings.festive_snow ?? true}
+                on:change={(event) => setPreference('festive_snow', event.currentTarget.checked)}
+              />
+            </div>
+          {/if}
 
           <div class="setting-row">
             <div class="setting-copy">
@@ -474,6 +628,27 @@
 
           <div class="setting-row">
             <div class="setting-copy">
+              <label class="setting-label" for="settings-accent">Use the system accent colour</label
+              >
+              <p class="setting-desc" id="settings-accent-desc">
+                Buttons and ticks follow your operating system's accent colour when available. Off
+                uses blue.
+              </p>
+            </div>
+            <input
+              id="settings-accent"
+              class="switch"
+              type="checkbox"
+              role="switch"
+              aria-describedby="settings-accent-desc"
+              checked={(settings.accent ?? 'system') === 'system'}
+              on:change={(event) =>
+                setPreference('accent', event.currentTarget.checked ? 'system' : 'localsr')}
+            />
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-copy">
               <label class="setting-label" for="settings-interface-scale">Interface text</label>
               <p class="setting-desc" id="settings-interface-scale-desc">
                 Enlarges the app's text and controls. Your pictures are not affected.
@@ -505,7 +680,7 @@
                 >
                 <HelpTip
                   label="Viewer background"
-                  text="What is shown behind the picture in the viewer and in Compare. Grey is the neutral 18 % grey used to judge brightness and colour. Black and White show how edges and transparent areas hold up. Checkerboard shows where a picture is transparent. Saved files are not changed."
+                  text="Background behind pictures in the viewer and Compare. Grey is 18% neutral grey for judging brightness and colour, Black and White check edges, and Checkerboard shows transparency. Saved files are unchanged."
                 />
               </span>
             </div>
@@ -531,7 +706,7 @@
                   <label class="setting-label" for="settings-device">Hardware</label>
                   <HelpTip
                     label="Hardware"
-                    text="Which processor runs the model. A GPU is much faster than the CPU. On a Mac, Neural Engine runs the models it supports, such as Quick, on Apple's AI chip; for other models only the Apple GPU and the CPU are listed, and your choice is kept for the next model that supports it."
+                    text="Processor that runs the model, where GPUs are much faster than the CPU. On a Mac, Neural Engine runs supported models like Quick, and your pick returns on the next model that supports it."
                   />
                 </span>
                 <p class="setting-desc" id="settings-hardware-desc">
@@ -607,6 +782,71 @@
 
           <div class="setting-row">
             <div class="setting-copy">
+              <label class="setting-label" for="settings-hardware-presets"
+                >Tune Quick &amp; Best presets for your hardware</label
+              >
+              <p class="setting-desc" id="settings-hardware-presets-desc">
+                Scales Quick and Best model picks for CPU, NPU, integrated GPU, or discrete GPU so
+                presets stay responsive. Turn off to always pick the catalog's default models.
+              </p>
+            </div>
+            <input
+              id="settings-hardware-presets"
+              class="switch"
+              type="checkbox"
+              role="switch"
+              aria-describedby="settings-hardware-presets-desc"
+              checked={settings.hardware_aware_presets ?? true}
+              on:change={(event) =>
+                setPreference('hardware_aware_presets', event.currentTarget.checked)}
+            />
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-copy">
+              <label class="setting-label" for="settings-video-webgl"
+                >GPU-accelerated video split comparison</label
+              >
+              <p class="setting-desc" id="settings-video-webgl-desc">
+                Uses WebGL shaders for smooth Before/After video playback. Turn off to force 2D
+                canvas rendering if a GPU driver flickers.
+              </p>
+            </div>
+            <input
+              id="settings-video-webgl"
+              class="switch"
+              type="checkbox"
+              role="switch"
+              aria-describedby="settings-video-webgl-desc"
+              checked={settings.video_compare_webgl ?? true}
+              on:change={(event) =>
+                setPreference('video_compare_webgl', event.currentTarget.checked)}
+            />
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-copy">
+              <label class="setting-label" for="settings-safe-memory"
+                >Safe-memory tiling by default</label
+              >
+              <p class="setting-desc" id="settings-safe-memory-desc">
+                Uses smaller tiles to keep peak GPU and RAM usage low on large photos and videos.
+              </p>
+            </div>
+            <input
+              id="settings-safe-memory"
+              class="switch"
+              type="checkbox"
+              role="switch"
+              aria-describedby={lockDescribed('settings-safe-memory-desc')}
+              disabled={settingsLocked}
+              checked={settings.safe_memory}
+              on:change={(event) => updateSettings({ safe_memory: event.currentTarget.checked })}
+            />
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-copy">
               <label class="setting-label" for="settings-low-priority">Run at low priority</label>
               <p class="setting-desc" id="settings-low-priority-desc">
                 {#if isMac}
@@ -629,12 +869,87 @@
               on:change={(event) => setPreference('low_priority', event.currentTarget.checked)}
             />
           </div>
+
+          <div class="setting-row">
+            <div class="setting-copy">
+              <label class="setting-label" for="settings-keep-awake"
+                >Keep the computer awake while working</label
+              >
+              <p class="setting-desc" id="settings-keep-awake-desc">
+                Prevents idle sleep until the queue finishes. The display can still sleep, and
+                closing the lid still sleeps.
+              </p>
+            </div>
+            <input
+              id="settings-keep-awake"
+              class="switch"
+              type="checkbox"
+              role="switch"
+              aria-describedby="settings-keep-awake-desc"
+              checked={settings.keep_awake ?? true}
+              on:change={(event) => setPreference('keep_awake', event.currentTarget.checked)}
+            />
+          </div>
+        {:else if section === 'benchmark'}
+          <h3 class="settings-section-heading">Benchmark</h3>
+          {#if snapshot}
+            <BenchmarkPanel
+              {snapshot}
+              running={benchmarkRunning}
+              busy={benchmarkBusy}
+              blockReason={benchmarkBlockReason}
+              error={benchmarkError}
+              onRun={onRunBenchmark}
+              onCancel={onCancelBenchmark}
+              onExport={onExportBenchmark}
+              onFetchLeaderboard={onFetchBenchmarkLeaderboard}
+              onSubmitLeaderboard={onSubmitBenchmarkLeaderboard}
+            />
+          {:else}
+            <div class="setting-block">
+              <div class="setting-label">Hardware benchmark</div>
+              <p class="setting-desc">
+                Measures CPU, GPU, and Neural Engine throughput across LocalSR's upscaling and
+                cleanup tasks.
+              </p>
+            </div>
+          {/if}
         {:else if section === 'storage'}
           <h3 class="settings-section-heading">Storage</h3>
+          {#if portable}
+            <!-- Showing the folder changes nothing, so it is not locked while a job runs. -->
+            <div class="setting-block settings-block">
+              <span class="setting-label">Data folder</span>
+              <p class="setting-desc" id="settings-data-folder-desc">
+                This is a portable copy. LocalSR keeps its settings, recipes, queue, models,
+                engines, logs and caches in this folder beside the app. Results are saved where you
+                choose.
+              </p>
+              <div class="directory-field">
+                <button
+                  type="button"
+                  class="directory-hit"
+                  title={revealLabel}
+                  aria-label={revealLabel}
+                  aria-describedby="settings-data-folder-desc"
+                  on:click={() => void revealDataFolder()}
+                ></button>
+                <div class="directory-text">
+                  <span class="directory-path"><FileName name={portable.data_directory} /></span>
+                </div>
+                <b>Reveal</b>
+              </div>
+              {#if portable.free_bytes !== null}
+                <p class="settings-note">{formatBytes(portable.free_bytes)} free on this drive</p>
+              {/if}
+            </div>
+          {/if}
           <div class="setting-block settings-block">
             <span class="setting-label">Model folder</span>
             <p class="setting-desc" id="settings-model-folder-desc">
-              Where downloaded models are stored. Changing it moves installed models there.
+              Where downloaded models are stored. Changing it moves installed models there.{portable
+                ? ' A folder outside the data folder does not travel with this copy.'
+                : ''}
             </p>
             <div class="directory-field">
               <button
@@ -821,7 +1136,8 @@
                   >Send an anonymous count with each update check</label
                 >
                 <p class="setting-desc" id="settings-anonymous-count-desc">
-                  Sends app version, platform and channel. No ID, files or settings.
+                  Sends app version, platform and channel, at most once a day. No ID, files or
+                  settings.
                 </p>
               </div>
               <input
@@ -854,7 +1170,9 @@
                   >Software update</span
                 >
                 <p class="setting-desc" id="settings-software-update-desc">
-                  Opens the updater, where you also choose the release channel.
+                  {portable
+                    ? 'Checks for a new version. A portable copy is updated by hand with the new zip from the download page.'
+                    : 'Opens the updater, where you also choose the release channel.'}
                 </p>
               </div>
               <button
@@ -883,6 +1201,53 @@
               aria-describedby="settings-crash-reports-desc"
               checked={settings.crash_reports ?? false}
               on:change={(event) => setPreference('crash_reports', event.currentTarget.checked)}
+            />
+          </div>
+        {:else if section === 'labs' && labsShown}
+          <h3 class="settings-section-heading">Labs</h3>
+          <div class="setting-row">
+            <div class="setting-copy">
+              <label class="setting-label" for="settings-suggestions">Suggestions</label>
+              <p class="setting-desc" id="settings-suggestions-desc">
+                Inspects photos and videos for content domain, scale, faces, noise, compression,
+                blur, low light, and video scan or shake to suggest a full recipe. Nothing changes
+                until you press Use.
+              </p>
+            </div>
+            <input
+              id="settings-suggestions"
+              class="switch"
+              type="checkbox"
+              role="switch"
+              aria-label="Suggestions"
+              aria-describedby="settings-suggestions-desc"
+              checked={settings.suggestions ?? false}
+              on:change={(event) => setPreference('suggestions', event.currentTarget.checked)}
+            />
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-copy">
+              <label class="setting-label" for="settings-auto-recipe-open"
+                >Run Suggest automatically on open</label
+              >
+              <p class="setting-desc" id="settings-auto-recipe-open-desc">
+                {settings.suggestions
+                  ? 'Automatically inspects each newly opened photo or video without clicking Suggest first. Still waits for Use before changing settings.'
+                  : 'Turn on Suggestions above to inspect newly opened files automatically.'}
+              </p>
+            </div>
+            <input
+              id="settings-auto-recipe-open"
+              class="switch"
+              type="checkbox"
+              role="switch"
+              aria-label="Run Suggest automatically on open"
+              aria-describedby="settings-auto-recipe-open-desc"
+              disabled={!settings.suggestions}
+              checked={Boolean(settings.suggestions && settings.auto_recipe_on_open)}
+              on:change={(event) =>
+                setPreference('auto_recipe_on_open', event.currentTarget.checked)}
             />
           </div>
         {/if}

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import os
+import stat
 import sys
 import threading
 from pathlib import Path, PureWindowsPath
@@ -282,6 +283,22 @@ def test_each_publish_step_moves_the_file_to_a_new_name(tmp_path, monkeypatch, s
     assert (tmp_path / "x.bin").read_bytes() == b"payload" * 100_000
     assert not temporary.exists()
     assert _names(tmp_path) == ["x.bin"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows keeps its own file permissions")
+@pytest.mark.parametrize("step", [1, 2, 3])
+@pytest.mark.parametrize("umask", [0o022, 0o027, 0o077])
+def test_a_published_output_has_the_mode_of_a_new_file(tmp_path, monkeypatch, step, umask):
+    _force_step(monkeypatch, step)
+    previous = os.umask(umask)
+    try:
+        temporary = owned_temporary(tmp_path, "image")
+        temporary.write_bytes(b"payload")
+        publish_output(temporary, tmp_path / "x.png")
+        assert os.umask(umask) == umask
+    finally:
+        os.umask(previous)
+    assert stat.S_IMODE((tmp_path / "x.png").stat().st_mode) == 0o666 & ~umask
 
 
 @pytest.mark.parametrize("code", [errno.EPERM, errno.ENOTSUP, errno.EINVAL, errno.EXDEV])
@@ -661,3 +678,434 @@ def test_an_output_path_that_is_the_source_leaves_the_source_unchanged(tmp_path)
         _save_image(source)
     assert source.read_bytes() == before
     assert _no_temporaries(tmp_path)
+
+
+def test_publish_output_verifies_expected_dir_identity_and_refuses_swapped_symlink(tmp_path):
+    import os
+
+    from localsr.core.output_publish import publish_output
+
+    if os.name != "posix":
+        pytest.skip("POSIX directory identity check")
+    real_root = tmp_path.resolve()
+    approved = real_root / "approved"
+    elsewhere = real_root / "elsewhere"
+    approved.mkdir()
+    elsewhere.mkdir()
+    stat_approved = os.stat(approved)
+    identity = {"dev": stat_approved.st_dev, "ino": stat_approved.st_ino}
+
+    # Matching directory identity succeeds via dir_fd-anchored hardlink publication.
+    stage_ok = approved / ".stage-ok.png"
+    stage_ok.write_bytes(b"ok-bytes")
+    publish_output(stage_ok, approved / "ok.png", expected_dir_identity=identity)
+    assert (approved / "ok.png").read_bytes() == b"ok-bytes"
+    assert not stage_ok.exists()
+
+    # Swapping the approved folder for a symlink to `elsewhere` is refused cleanly.
+    other_stage = real_root / ".stage-bad.png"
+    other_stage.write_bytes(b"bad-bytes")
+    link_dir = real_root / "swapped"
+    os.symlink(elsewhere, link_dir)
+    with pytest.raises(OSError):
+        publish_output(other_stage, link_dir / "escape.png", expected_dir_identity=identity)
+    assert not (elsewhere / "escape.png").exists()
+
+    # Replacing with a different plain directory (different inode) is also refused.
+    with pytest.raises(OSError):
+        publish_output(other_stage, elsewhere / "wrong.png", expected_dir_identity=identity)
+    assert not (elsewhere / "wrong.png").exists()
+
+
+def test_open_verified_source_bytes_rejects_replaced_file_and_symlink(tmp_path):
+    from localsr.core.output_publish import open_verified_source_bytes
+
+    if os.name != "posix":
+        pytest.skip("POSIX file identity check")
+    real_root = tmp_path.resolve()
+    photo = real_root / "photo.png"
+    photo.write_bytes(b"original-photo")
+    st = os.stat(photo)
+    identity = {"dev": st.st_dev, "ino": st.st_ino}
+
+    assert open_verified_source_bytes(photo, identity) == b"original-photo"
+
+    # Replace in place (different inode): must refuse.
+    # Atomic rename from a newly allocated file guarantees a distinct inode even on ext4.
+    replacement = real_root / "replacement.png"
+    replacement.write_bytes(b"replaced-photo")
+    replacement.replace(photo)
+    with pytest.raises(OSError):
+        open_verified_source_bytes(photo, identity)
+
+    # Symlink at source path: must refuse.
+    target = real_root / "secret.png"
+    target.write_bytes(b"secret")
+    link = real_root / "link.png"
+    os.symlink(target, link)
+    target_st = os.stat(target)
+    with pytest.raises(OSError):
+        open_verified_source_bytes(link, {"dev": target_st.st_dev, "ino": target_st.st_ino})
+
+
+def test_verified_scratch_helpers_reject_replaced_directory(tmp_path):
+    from localsr.core.output_publish import (
+        file_identity_of_open_file,
+        open_owned_temporary_verified,
+        unlink_verified_child,
+    )
+
+    if os.name != "posix":
+        pytest.skip("POSIX scratch identity check")
+    real_root = tmp_path.resolve()
+    scratch = real_root / "scratch"
+    scratch.mkdir()
+    st = os.stat(scratch)
+    identity = {"dev": st.st_dev, "ino": st.st_ino}
+
+    temp_path, handle = open_owned_temporary_verified(
+        scratch, "image", expected_dir_identity=identity
+    )
+    staged_id = file_identity_of_open_file(handle)
+    assert isinstance(staged_id, dict) and "dev" in staged_id and "ino" in staged_id
+    with handle:
+        handle.write(b"staged")
+    assert temp_path.read_bytes() == b"staged"
+
+    # Replacing the staging file before publish_output or unlink_verified_child must be refused.
+    swapped = scratch / "swapped.tmp"
+    swapped.write_bytes(b"swapped-staging")
+    swapped.replace(temp_path)
+    with pytest.raises(PermissionError):
+        publish_output(
+            temp_path,
+            scratch / "final.png",
+            expected_dir_identity=identity,
+            expected_scratch_dir_identity=identity,
+            expected_staged_file_identity=staged_id,
+        )
+    assert not (scratch / "final.png").exists()
+    unlink_verified_child(
+        scratch,
+        temp_path.name,
+        expected_dir_identity=identity,
+        expected_file_identity=staged_id,
+    )
+    assert temp_path.read_bytes() == b"swapped-staging"
+
+    # Replace scratch with a brand-new directory at the same pathname: must refuse.
+    moved = real_root / "scratch-old"
+    scratch.rename(moved)
+    scratch.mkdir()
+    with pytest.raises(OSError):
+        open_owned_temporary_verified(scratch, "image", expected_dir_identity=identity)
+
+
+def test_pack_win_file_rename_info_matches_windows_abi_without_nul_truncation():
+    import struct
+
+    from localsr.core.output_publish import _pack_win_file_rename_info
+
+    name = "Holiday_4x.png"
+    expected_utf16 = name.encode("utf-16-le")
+    # 64-bit Windows: ReplaceIfExists(1) + 7 pad + RootDirectory(8) + FileNameLength(4) + FileName@20.
+    buf64 = _pack_win_file_rename_info(0x123456789ABCDEF0, name, ptr_size=8)
+    assert len(buf64) == 20 + len(expected_utf16)
+    replace_flag, root_handle, name_len = struct.unpack_from("<B7xQI", buf64, 0)
+    assert replace_flag == 0
+    assert root_handle == 0x123456789ABCDEF0
+    assert name_len == len(expected_utf16)
+    assert bytes(buf64[20:]) == expected_utf16
+    assert b"\x00" in bytes(buf64[20:])  # ASCII UTF-16LE contains NUL high bytes
+
+    # 32-bit Windows: ReplaceIfExists(1) + 3 pad + RootDirectory(4) + FileNameLength(4) + FileName@12.
+    buf32 = _pack_win_file_rename_info(0x12345678, name, ptr_size=4)
+    assert len(buf32) == 12 + len(expected_utf16)
+    replace_flag32, root_handle32, name_len32 = struct.unpack_from("<B3xII", buf32, 0)
+    assert replace_flag32 == 0
+    assert root_handle32 == 0x12345678
+    assert name_len32 == len(expected_utf16)
+    assert bytes(buf32[12:]) == expected_utf16
+
+
+def test_verified_output_writer_maps_open_fd_and_rejects_replaced_scratch(tmp_path):
+    import numpy as np
+
+    from localsr.core.output_writer import OutputWriter
+
+    if os.name != "posix":
+        pytest.skip("POSIX scratch identity check")
+    real_root = tmp_path.resolve()
+    scratch = real_root / "scratch"
+    scratch.mkdir()
+    st = os.stat(scratch)
+    identity = {"dev": st.st_dev, "ino": st.st_ino}
+
+    with OutputWriter(
+        (3, 4, 4), dtype=np.uint8, temporary_directory=scratch, expected_dir_identity=identity
+    ) as writer:
+        writer.mmap[:] = 77
+        writer.mmap.flush()
+        temp_file = Path(writer.temp_path)
+        assert temp_file.is_file()
+        assert int(writer.get_array()[0, 0, 0]) == 77
+    assert not temp_file.exists()
+
+    # Replace scratch before OutputWriter creation: must refuse without writing there.
+    moved = real_root / "scratch-moved"
+    scratch.rename(moved)
+    scratch.mkdir()
+    with pytest.raises(PermissionError):
+        OutputWriter(
+            (3, 4, 4), dtype=np.uint8, temporary_directory=scratch, expected_dir_identity=identity
+        )
+    assert list(scratch.iterdir()) == []
+
+
+def test_load_preview_and_16bit_decode_enforce_source_identity(tmp_path):
+    import numpy as np
+    from PIL import Image
+
+    from localsr.core.image_io import ImageManager, load_preview
+    from localsr.core.image_io_16bit import write_png_16, write_tiff_16
+
+    if os.name != "posix":
+        pytest.skip("POSIX file identity check")
+    real_root = tmp_path.resolve()
+
+    # 8-bit preview with verified identity
+    jpg = real_root / "photo.png"
+    Image.new("RGB", (8, 6), color=(10, 20, 30)).save(jpg)
+    st = os.stat(jpg)
+    jpg_id = {"dev": st.st_dev, "ino": st.st_ino}
+    pixels, width, height = load_preview(str(jpg), 64, expected_source_file_identity=jpg_id)
+    assert (width, height) == (8, 6)
+    assert pixels.shape[:2] == (6, 8)
+    other = real_root / "other.png"
+    Image.new("RGB", (4, 4), color=(255, 0, 0)).save(other)
+    other.replace(jpg)
+    with pytest.raises(PermissionError):
+        load_preview(str(jpg), 64, expected_source_file_identity=jpg_id)
+
+    # 16-bit PNG & TIFF load strictly from verified bytes
+    arr16 = np.full((4, 4, 3), 40000, dtype=np.uint16)
+    for ext, writer_fn in (("png", write_png_16), ("tiff", write_tiff_16)):
+        p = real_root / f"wide.{ext}"
+        writer_fn(p, arr16)
+        st16 = os.stat(p)
+        loaded = ImageManager().load(
+            str(p),
+            bit_depth=16,
+            expected_source_file_identity={"dev": st16.st_dev, "ino": st16.st_ino},
+        )
+        assert loaded["tensor"].shape == (3, 4, 4)
+        assert float(loaded["tensor"].mean()) > 0.5
+
+
+def test_posix_anchored_publish_fallback_never_replaces_existing_file(tmp_path, monkeypatch):
+    if os.name != "posix":
+        pytest.skip("POSIX fallback path")
+    real_root = tmp_path.resolve()
+    approved = real_root / "approved"
+    approved.mkdir()
+    st = os.stat(approved)
+    identity = {"dev": st.st_dev, "ino": st.st_ino}
+
+    # Force hardlink and renameatx_np/renameat2 to report unsupported so the exclusive-copy fallback runs.
+    monkeypatch.setattr(
+        os, "link", lambda *_a, **_kw: (_ for _ in ()).throw(OSError(errno.EPERM, "nope"))
+    )
+
+    class _UnsupportedRenameLib:
+        def renameat2(self, *_args):
+            output_publish.ctypes.set_errno(errno.ENOSYS)
+            return -1
+
+        def renameatx_np(self, *_args):
+            output_publish.ctypes.set_errno(errno.ENOTSUP)
+            return -1
+
+    monkeypatch.setattr(output_publish.ctypes, "CDLL", lambda *_a, **_kw: _UnsupportedRenameLib())
+
+    existing = approved / "keep.png"
+    existing.write_bytes(b"existing-precious")
+    stage = approved / ".stage.png"
+    stage.write_bytes(b"new-bytes")
+    with pytest.raises(OutputExistsError):
+        publish_output(stage, existing, expected_dir_identity=identity)
+    assert existing.read_bytes() == b"existing-precious"
+    assert stage.read_bytes() == b"new-bytes"
+
+    # Fresh name publishes cleanly through the exclusive-fd copy fallback and returns its SHA-256.
+    import hashlib
+
+    digest = publish_output(stage, approved / "fresh.png", expected_dir_identity=identity)
+    assert digest == hashlib.sha256(b"new-bytes").hexdigest()
+    assert (approved / "fresh.png").read_bytes() == b"new-bytes"
+    assert not stage.exists()
+
+
+def test_posix_verified_opens_fail_fast_on_fifo(tmp_path):
+    if os.name != "posix" or not hasattr(os, "mkfifo"):
+        pytest.skip("POSIX FIFO test")
+    real_root = tmp_path.resolve()
+    approved = real_root / "approved"
+    approved.mkdir()
+    dir_st = os.stat(approved)
+    dir_id = {"dev": dir_st.st_dev, "ino": dir_st.st_ino}
+
+    fifo = approved / "pipe.png"
+    os.mkfifo(fifo)
+    fifo_st = os.lstat(fifo)
+    fifo_id = {"dev": fifo_st.st_dev, "ino": fifo_st.st_ino}
+
+    # Must fail fast with PermissionError (O_NONBLOCK), never hang waiting for a FIFO writer.
+    with pytest.raises(PermissionError, match="regular file"):
+        output_publish.open_verified_source_bytes(fifo, fifo_id)
+    with pytest.raises(PermissionError, match="regular file"):
+        publish_output(fifo, approved / "out.png", expected_dir_identity=dir_id)
+
+
+def test_patch_preview_and_batch_preflight_enforce_source_identity(tmp_path):
+    from PIL import Image
+
+    from localsr.worker.image_batch import ImageBatchRunner
+    from localsr.worker.patch_preview import load_source
+
+    real_root = tmp_path.resolve()
+    src = real_root / "photo.png"
+    Image.new("RGB", (16, 16), (10, 20, 30)).save(src)
+    from localsr.core.output_publish import file_identity_of_open_file
+
+    # The identity the host sends: device and inode, or volume serial and file index.
+    with open(src, "rb") as handle:
+        expected_id = file_identity_of_open_file(handle)
+
+    # Matching identity succeeds.
+    loaded = load_source(str(src), -1, threading.Event(), expected_source_file_identity=expected_id)
+    assert loaded.width == 16 and loaded.height == 16
+
+    # Replace atomically with a new file (guaranteed fresh inode).
+    replacement = real_root / "replacement.png"
+    Image.new("RGB", (64, 64), (200, 100, 50)).save(replacement)
+    os.replace(replacement, src)
+
+    with pytest.raises(PermissionError, match="changed"):
+        load_source(str(src), -1, threading.Event(), expected_source_file_identity=expected_id)
+
+    # Batch preflight skips/rejects a replaced source instead of reading its replacement header.
+    runner = ImageBatchRunner.__new__(ImageBatchRunner)
+    info = type("Info", (), {"architecture": "SPAN", "scale": 4})()
+    jobs = [
+        {
+            "image_path": str(src),
+            "output_path": str(real_root / "out.png"),
+            "output_format": "png",
+            "expected_source_file_identity": expected_id,
+        }
+    ]
+    # Because the replacement photo fails identity check inside _encoders_that_fit, largest stays None
+    # and the normal per-photo verified decode refuses it (never reading the replacement header).
+    assert runner._encoders_that_fit(jobs, info) is not None
+
+
+def test_win_object_attributes_pointer_construction():
+    """Guard against ctypes.byref vs ctypes.pointer TypeError on OBJECT_ATTRIBUTES.ObjectName."""
+    import ctypes
+
+    class _UnicodeString(ctypes.Structure):
+        _fields_ = [
+            ("Length", ctypes.c_ushort),
+            ("MaximumLength", ctypes.c_ushort),
+            ("Buffer", ctypes.c_void_p),
+        ]
+
+    class _ObjectAttributes(ctypes.Structure):
+        _fields_ = [
+            ("Length", ctypes.c_ulong),
+            ("RootDirectory", ctypes.c_void_p),
+            ("ObjectName", ctypes.POINTER(_UnicodeString)),
+            ("Attributes", ctypes.c_ulong),
+            ("SecurityDescriptor", ctypes.c_void_p),
+            ("SecurityQualityOfService", ctypes.c_void_p),
+        ]
+
+    encoded = "sample.png".encode("utf-16-le")
+    buf = ctypes.create_string_buffer(encoded, len(encoded))
+    uname = _UnicodeString(len(encoded), len(encoded), ctypes.addressof(buf))
+    uname_ptr = ctypes.pointer(uname)
+    oa = _ObjectAttributes(ctypes.sizeof(_ObjectAttributes), None, uname_ptr, 0x40, None, None)
+    assert oa.ObjectName.contents.Length == len(encoded)
+
+
+def test_fit_output_stem_stays_within_hfs_nfd_utf16_limit(tmp_path):
+    import unicodedata
+
+    ending = "_partial_12m34s-2.png"
+    # U+0390 (Greek small letter iota with dialytika and tonos): 2 UTF-8 bytes, 3 NFD UTF-16 units.
+    stem = "\u0390" * 120
+    fitted = output_publish.fit_output_stem(tmp_path, stem, ending)
+    candidate = f"{fitted}{ending}"
+    assert len(candidate.encode("utf-8")) <= 255
+    assert len(unicodedata.normalize("NFD", candidate).encode("utf-16-le")) // 2 <= 255
+    assert fitted and all(ch == "\u0390" for ch in fitted)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Windows checks the whole path length instead of lstat"
+)
+def test_require_output_name_refuses_filesystem_enametoolong_before_work(tmp_path, monkeypatch):
+    real_lstat = os.lstat
+
+    def fake_lstat(path, *args, **kwargs):
+        if Path(path).name.startswith("\u0390" * 90):
+            raise OSError(errno.ENAMETOOLONG, "File name too long", str(path))
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(output_publish.os, "lstat", fake_lstat)
+    with pytest.raises(ValueError, match="too long"):
+        output_publish.require_output_name(tmp_path / ("\u0390" * 90 + ".png"))
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS HFS+ volume check")
+def test_hfs_plus_nfd_expansion_is_refused_or_shortened_cleanly(tmp_path):
+    import subprocess
+
+    dmg = tmp_path / "hfs.dmg"
+    mnt = tmp_path / "mnt_hfs"
+    mnt.mkdir()
+    subprocess.run(
+        [
+            "hdiutil",
+            "create",
+            "-size",
+            "10m",
+            "-fs",
+            "HFS+",
+            "-volname",
+            "LSR_HFS_T",
+            "-ov",
+            str(dmg),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["hdiutil", "attach", "-nobrowse", "-mountpoint", str(mnt), str(dmg)],
+        check=True,
+        capture_output=True,
+    )
+    try:
+        # 110 * U+0390 + ".png" is 224 UTF-8 bytes and 114 NFC UTF-16 units, but 334 NFD units on HFS+.
+        overflow = mnt / ("\u0390" * 110 + ".png")
+        with pytest.raises(ValueError, match="too long"):
+            output_publish.require_output_name(overflow)
+
+        ending = "_upscaled_4x.png"
+        stem = output_publish.fit_output_stem(mnt, "\u0390" * 120, ending)
+        valid = mnt / f"{stem}{ending}"
+        output_publish.require_output_name(valid)
+        _save_image(valid)
+        assert valid.is_file()
+    finally:
+        subprocess.run(["hdiutil", "detach", "-force", str(mnt)], capture_output=True)

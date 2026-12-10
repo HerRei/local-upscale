@@ -13,7 +13,40 @@ use crate::{
     types::{JobRecord, MediaItem},
 };
 
-const MEDIA_COLUMNS: &str = "id, path, name, kind, width, height, frame_count, fps, duration_seconds, preview_data_url, probe_status, error, selected, hdr_format, audio_warning, has_audio";
+/// The paint columns are read from `step_paint` (one row per photo and step), under the names the
+/// media item has always had.
+const MEDIA_COLUMNS: &str = "id, path, name, kind, width, height, frame_count, fps, duration_seconds, preview_data_url, probe_status, error, selected, hdr_format, audio_warning, has_audio, field_order, \
+    COALESCE((SELECT marks FROM step_paint WHERE media_id = media.id AND step = 'repair'), 0), \
+    COALESCE((SELECT rev FROM step_paint WHERE media_id = media.id AND step = 'repair'), 0), \
+    COALESCE((SELECT marks FROM step_paint WHERE media_id = media.id AND step = 'remove'), 0), \
+    COALESCE((SELECT rev FROM step_paint WHERE media_id = media.id AND step = 'remove'), 0), \
+    image_sequence, sequence_fps, repair_found";
+
+/// A job that is not a video section: only a section sends a frame range
+/// (`results::is_section_request`). For queries that pick a photo's newest result.
+const NOT_A_SECTION: &str = "NOT (json_valid(request_json) AND COALESCE(\
+    json_type(request_json, '$.data.start_frame') IN ('integer', 'real') \
+    OR json_type(request_json, '$.data.end_frame') IN ('integer', 'real'), 0))";
+
+/// The paint of one photo for one step (`Database::step_paint`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StepPaint {
+    /// The strokes as JSON; empty when the photo has none.
+    pub strokes: String,
+    /// How many of the strokes paint.
+    pub marks: u32,
+    /// Counts each change of the paint, so a mask file can be named for its state.
+    pub rev: u32,
+}
+
+/// Completed video output path and frame trim metadata queried atomically (`Database::media_video_result`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VideoResultSelection {
+    pub output_path: String,
+    pub start_frame: Option<u64>,
+    pub end_frame: Option<u64>,
+    pub kept_frames: Option<u64>,
+}
 
 /// A job that `admit_jobs` inserts. `ui_json` is host-only metadata.
 #[derive(Clone, Debug)]
@@ -22,6 +55,18 @@ pub struct NewJob {
     pub media_id: String,
     pub request_json: String,
     pub ui_json: String,
+}
+
+/// A completed job as the model library reads it: the request, its source's size and
+/// frame count, and the seconds it took.
+#[derive(Clone, Debug)]
+pub struct FinishedRun {
+    pub request_json: String,
+    pub width: u32,
+    pub height: u32,
+    pub frame_count: u64,
+    pub hdr: String,
+    pub elapsed_seconds: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -45,6 +90,19 @@ pub struct ScratchRecord {
     pub id: String,
     pub output: PathBuf,
     pub scratch: PathBuf,
+    pub scratch_identity: Option<crate::verified_dir::FileIdentity>,
+}
+
+/// How one job stands, for a launch's report (`Database::jobs_by_id`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunJob {
+    pub status: String,
+    pub progress: f64,
+    pub output_path: String,
+    pub output_sha256: String,
+    pub error: String,
+    /// The job was stopped and kept its finished part (`partial_json`).
+    pub partial: bool,
 }
 
 pub struct Database {
@@ -58,6 +116,54 @@ const ENDED_STATES: [&str; 4] = ["completed", "failed", "cancelled", "interrupte
 
 /// How many set-aside copies of damaged queue files are kept; older ones are removed.
 const KEPT_DAMAGED_FILES: usize = 3;
+
+/// Whether a job's `partial_json` records a kept part. A whole video stores only its
+/// written length there (`output_duration_seconds`), which is not a kept part.
+fn kept_part(raw: &str) -> bool {
+    if raw.is_empty() {
+        return false;
+    }
+    match serde_json::from_str::<serde_json::Value>(raw) {
+        Ok(serde_json::Value::Object(fields)) => {
+            fields.keys().any(|key| key != "output_duration_seconds")
+        }
+        _ => true,
+    }
+}
+
+fn backfill_pre_identity_scratch(connection: &Connection) -> AppResult<()> {
+    let mut statement = connection.prepare(
+        "SELECT id, request_json, scratch_path FROM jobs WHERE scratch_path != ''
+         AND status IN ('queued', 'starting', 'running', 'cancelling', 'interrupted')",
+    )?;
+    let candidates: Vec<(String, String, String)> = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .filter_map(Result::ok)
+        .collect();
+    drop(statement);
+    for (id, request_raw, scratch_raw) in candidates {
+        let Some(output) = serde_json::from_str::<serde_json::Value>(&request_raw)
+            .ok()
+            .and_then(|req| request_output(&req).map(PathBuf::from))
+        else {
+            continue;
+        };
+        let scratch = PathBuf::from(&scratch_raw);
+        if !crate::cancellation::provably_ours_paths(&output, &scratch) {
+            continue;
+        }
+        if let Some(identity_json) = crate::verified_dir::VerifiedDirHandle::open_existing(&scratch)
+            .ok()
+            .and_then(|handle| serde_json::to_string(&handle.identity()).ok())
+        {
+            connection.execute(
+                "UPDATE jobs SET scratch_identity_json=?2 WHERE id=?1",
+                params![id, identity_json],
+            )?;
+        }
+    }
+    Ok(())
+}
 
 impl Database {
     /// Open the queue. A file SQLite cannot use (not a database, corrupt, a table
@@ -132,10 +238,17 @@ impl Database {
                 updated_at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS jobs_queue_idx ON jobs(status, created_at);
+            CREATE TABLE IF NOT EXISTS patch_timings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                model_id TEXT NOT NULL,
+                device TEXT NOT NULL,
+                elapsed_seconds REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS patch_timings_idx ON patch_timings(model_id, device, id);
             ",
         )?;
         // Existing queues predate HDR metadata; preserve every media/job row.
-        for column in ["hdr_format", "audio_warning"] {
+        for column in ["hdr_format", "audio_warning", "field_order"] {
             let present: bool = connection.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('media') WHERE name=?1)",
                 [column],
@@ -147,6 +260,45 @@ impl Database {
                     [],
                 )?;
             }
+        }
+        for (column, definition) in [
+            ("image_sequence", "INTEGER NOT NULL DEFAULT 0"),
+            ("sequence_fps", "REAL"),
+            // How many marks the engine found on its own (found_marks.rs); the person's strokes
+            // are kept apart, in `step_paint`.
+            ("repair_found", "INTEGER NOT NULL DEFAULT 0"),
+        ] {
+            let present: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('media') WHERE name=?1)",
+                [column],
+                |row| row.get(0),
+            )?;
+            if !present {
+                connection.execute(
+                    &format!("ALTER TABLE media ADD COLUMN {column} {definition}"),
+                    [],
+                )?;
+            }
+        }
+        // The paint of every step that takes any, one row per photo and step: the strokes as
+        // JSON, how many of them paint, and a counter that names the mask file of each state.
+        connection.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS step_paint (
+                media_id TEXT NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+                step TEXT NOT NULL,
+                strokes TEXT NOT NULL DEFAULT '',
+                marks INTEGER NOT NULL DEFAULT 0,
+                rev INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (media_id, step)
+            );
+            ",
+        )?;
+        // The copy is a convenience for builds that kept paint in the old columns. If it fails
+        // (it rolls back), the queue stays where it is and is used without that paint: a failing
+        // statement must never be taken for a damaged file (`is_damage`).
+        if let Err(error) = copy_paint_to_step_paint(&connection) {
+            eprintln!("LocalSR could not copy the paint of an older build: {error}");
         }
         let has_audio_col: bool = connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('media') WHERE name='has_audio')",
@@ -203,6 +355,31 @@ impl Database {
                 [],
             )?;
         }
+        let has_scratch_identity: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name='scratch_identity_json')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_scratch_identity {
+            connection.execute(
+                "ALTER TABLE jobs ADD COLUMN scratch_identity_json TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+            if let Err(error) = backfill_pre_identity_scratch(&connection) {
+                eprintln!("LocalSR could not record earlier scratch identities: {error}");
+            }
+        }
+        let has_output_sha256: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name='output_sha256')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_output_sha256 {
+            connection.execute(
+                "ALTER TABLE jobs ADD COLUMN output_sha256 TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
         // What a job stopped with its finished part kept left behind (results.rs reads it).
         let has_partial: bool = connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name='partial_json')",
@@ -220,6 +397,32 @@ impl Database {
             "CREATE INDEX IF NOT EXISTS jobs_media_results_idx ON jobs(media_id, updated_at)",
             [],
         )?;
+        // Saved model run speeds survive media/job clearing forever, with paths and prompts
+        // scrubbed before storage.
+        connection.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS saved_model_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id TEXT UNIQUE,
+                request_json TEXT NOT NULL,
+                width INTEGER NOT NULL DEFAULT 0,
+                height INTEGER NOT NULL DEFAULT 0,
+                frame_count INTEGER NOT NULL DEFAULT 0,
+                hdr_format TEXT NOT NULL DEFAULT '',
+                elapsed_seconds REAL NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS saved_model_runs_idx ON saved_model_runs(created_at DESC, id DESC);
+            CREATE TABLE IF NOT EXISTS saved_engine_speeds (
+                profile_key TEXT PRIMARY KEY,
+                speeds_json TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            ",
+        )?;
+        if let Err(error) = backfill_saved_model_runs(&connection) {
+            eprintln!("LocalSR could not copy earlier job speeds: {error}");
+        }
         let mut database = Self {
             connection,
             interrupted_scratch: Vec::new(),
@@ -241,7 +444,7 @@ impl Database {
     /// made and no engine of this run can be using.
     fn interrupt_stale_jobs(&self) -> AppResult<Vec<ScratchRecord>> {
         let mut statement = self.connection.prepare(
-            "SELECT id, request_json, scratch_path FROM jobs WHERE scratch_path != ''
+            "SELECT id, request_json, scratch_path, scratch_identity_json FROM jobs WHERE scratch_path != ''
              AND status IN ('queued', 'starting', 'running', 'cancelling', 'interrupted')",
         )?;
         let records = statement
@@ -250,15 +453,22 @@ impl Database {
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
                 ))
             })?
             .filter_map(Result::ok)
-            .filter_map(|(id, request, scratch)| {
+            .filter_map(|(id, request, scratch, identity_json)| {
                 let request = serde_json::from_str::<serde_json::Value>(&request).ok()?;
+                let scratch_identity = if identity_json.is_empty() {
+                    None
+                } else {
+                    serde_json::from_str::<crate::verified_dir::FileIdentity>(&identity_json).ok()
+                };
                 Some(ScratchRecord {
                     id,
                     output: PathBuf::from(request_output(&request)?),
                     scratch: PathBuf::from(scratch),
+                    scratch_identity,
                 })
             })
             .collect();
@@ -275,20 +485,40 @@ impl Database {
         std::mem::take(&mut self.interrupted_scratch)
     }
 
-    /// Remember the scratch folder made for a job, so a later run removes that folder
-    /// and no other.
-    pub fn record_scratch(&self, id: &str, scratch: &Path) -> AppResult<()> {
+    /// Remember the scratch folder and its verified directory identity made for a job, so a
+    /// later crash-recovery run removes that exact directory and never a replacement.
+    pub fn record_scratch_with_identity(
+        &self,
+        id: &str,
+        scratch: &Path,
+        identity: Option<crate::verified_dir::FileIdentity>,
+    ) -> AppResult<()> {
+        let identity_json = identity
+            .as_ref()
+            .and_then(|value| serde_json::to_string(value).ok())
+            .unwrap_or_default();
         self.connection.execute(
-            "UPDATE jobs SET scratch_path=?2 WHERE id=?1",
-            params![id, scratch.to_string_lossy()],
+            "UPDATE jobs SET scratch_path=?2, scratch_identity_json=?3 WHERE id=?1",
+            params![id, scratch.to_string_lossy(), identity_json],
         )?;
         Ok(())
     }
 
+    /// Remember the scratch folder made for a job, capturing its directory identity when present.
+    #[cfg(test)]
+    pub fn record_scratch(&self, id: &str, scratch: &Path) -> AppResult<()> {
+        let identity = crate::verified_dir::VerifiedDirHandle::open_existing(scratch)
+            .ok()
+            .map(|handle| handle.identity());
+        self.record_scratch_with_identity(id, scratch, identity)
+    }
+
     /// The recorded folder is gone or removed; it needs no more attention.
     pub fn forget_scratch(&self, id: &str) -> AppResult<()> {
-        self.connection
-            .execute("UPDATE jobs SET scratch_path='' WHERE id=?1", [id])?;
+        self.connection.execute(
+            "UPDATE jobs SET scratch_path='', scratch_identity_json='' WHERE id=?1",
+            [id],
+        )?;
         Ok(())
     }
 
@@ -297,29 +527,47 @@ impl Database {
             "SELECT {MEDIA_COLUMNS} FROM media ORDER BY created_at, rowid"
         ))?;
         let rows = statement.query_map([], media_from_row)?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        let mut media = rows.collect::<Result<Vec<_>, _>>()?;
+        let mut areas = self.step_areas(None)?;
+        for item in &mut media {
+            item.step_areas = areas.remove(&item.id).unwrap_or_default();
+        }
+        Ok(media)
     }
 
     pub fn get_media(&self, id: &str) -> AppResult<Option<MediaItem>> {
-        Ok(self
+        let item = self
             .connection
             .query_row(
                 &format!("SELECT {MEDIA_COLUMNS} FROM media WHERE id = ?1"),
                 [id],
                 media_from_row,
             )
-            .optional()?)
+            .optional()?;
+        self.with_step_areas(item)
     }
 
     pub fn get_media_by_path(&self, path: &str) -> AppResult<Option<MediaItem>> {
-        Ok(self
+        let item = self
             .connection
             .query_row(
                 &format!("SELECT {MEDIA_COLUMNS} FROM media WHERE path = ?1"),
                 [path],
                 media_from_row,
             )
-            .optional()?)
+            .optional()?;
+        self.with_step_areas(item)
+    }
+
+    fn with_step_areas(&self, item: Option<MediaItem>) -> AppResult<Option<MediaItem>> {
+        let Some(mut item) = item else {
+            return Ok(None);
+        };
+        item.step_areas = self
+            .step_areas(Some(&item.id))?
+            .remove(&item.id)
+            .unwrap_or_default();
+        Ok(Some(item))
     }
 
     pub fn pending_probe_paths(&self) -> AppResult<Vec<String>> {
@@ -338,6 +586,140 @@ impl Database {
         )? != 0)
     }
 
+    pub fn get_media_preview_by_path(&self, path: &str) -> AppResult<Option<String>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT preview_data_url FROM media WHERE path=?1",
+                [path],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn list_media_previews(&self) -> AppResult<Vec<(String, String)>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id, preview_data_url FROM media WHERE preview_data_url != ''")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn clear_media_preview(&self, id: &str) -> AppResult<()> {
+        self.connection
+            .execute("UPDATE media SET preview_data_url='' WHERE id=?1", [id])?;
+        Ok(())
+    }
+
+    /// The strokes of one step's paint on a photo as JSON (empty when it has none); `None`
+    /// for an unknown id.
+    pub fn step_strokes(&self, id: &str, step: &str) -> AppResult<Option<String>> {
+        Ok(self.step_paint(id, step)?.map(|paint| paint.strokes))
+    }
+
+    /// The paint of one step on a photo; `None` for an unknown id, the empty paint for a photo
+    /// that has none.
+    pub fn step_paint(&self, id: &str, step: &str) -> AppResult<Option<StepPaint>> {
+        let known: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM media WHERE id=?1)",
+            [id],
+            |row| row.get(0),
+        )?;
+        if !known {
+            return Ok(None);
+        }
+        Ok(Some(
+            self.connection
+                .query_row(
+                    "SELECT strokes, marks, rev FROM step_paint WHERE media_id=?1 AND step=?2",
+                    params![id, step],
+                    |row| {
+                        Ok(StepPaint {
+                            strokes: row.get(0)?,
+                            marks: u32::try_from(row.get::<_, i64>(1)?).unwrap_or_default(),
+                            rev: u32::try_from(row.get::<_, i64>(2)?).unwrap_or_default(),
+                        })
+                    },
+                )
+                .optional()?
+                .unwrap_or_default(),
+        ))
+    }
+
+    /// How many strokes paint, for each step beside Dust & scratches and Remove objects (which
+    /// have their own counts on the media item) that has paint on a photo: the area the step
+    /// works on. All photos, or the one `only` names.
+    fn step_areas(
+        &self,
+        only: Option<&str>,
+    ) -> AppResult<HashMap<String, std::collections::BTreeMap<String, u32>>> {
+        let mut statement = self.connection.prepare(
+            "SELECT media_id, step, marks FROM step_paint
+             WHERE marks > 0 AND step NOT IN ('repair', 'remove') AND (?1 IS NULL OR media_id = ?1)",
+        )?;
+        let rows = statement.query_map([only], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                u32::try_from(row.get::<_, i64>(2)?).unwrap_or_default(),
+            ))
+        })?;
+        let mut areas: HashMap<String, std::collections::BTreeMap<String, u32>> = HashMap::new();
+        for row in rows {
+            let (media, step, marks) = row?;
+            areas.entry(media).or_default().insert(step, marks);
+        }
+        Ok(areas)
+    }
+
+    /// Stores how many marks the engine found on a photo (zero clears them) and a new revision
+    /// of the paint, which names the mask file. Returns the revision, or `None` for an unknown id.
+    pub fn set_found_marks(&self, id: &str, found: u32) -> AppResult<Option<u32>> {
+        let transaction = self.connection.unchecked_transaction()?;
+        let changed = transaction.execute(
+            "UPDATE media SET repair_found=?2 WHERE id=?1",
+            params![id, found],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        let revision = transaction.query_row(
+            "INSERT INTO step_paint (media_id, step, rev) VALUES (?1, 'repair', 1)
+             ON CONFLICT(media_id, step) DO UPDATE SET rev = rev + 1
+             RETURNING rev",
+            [id],
+            |row| row.get(0),
+        )?;
+        transaction.commit()?;
+        Ok(Some(revision))
+    }
+
+    /// Stores one step's strokes on a photo, their count of marks, and a new revision of that
+    /// paint. Returns the revision, or `None` for an unknown id.
+    pub fn set_step_strokes(
+        &self,
+        id: &str,
+        step: &str,
+        strokes: &str,
+        marks: u32,
+    ) -> AppResult<Option<u32>> {
+        let known: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM media WHERE id=?1)",
+            [id],
+            |row| row.get(0),
+        )?;
+        if !known {
+            return Ok(None);
+        }
+        Ok(Some(self.connection.query_row(
+            "INSERT INTO step_paint (media_id, step, strokes, marks, rev) VALUES (?1, ?2, ?3, ?4, 1)
+             ON CONFLICT(media_id, step) DO UPDATE SET strokes = ?3, marks = ?4, rev = rev + 1
+             RETURNING rev",
+            params![id, step, strokes, marks],
+            |row| row.get(0),
+        )?))
+    }
+
     pub fn clear_media(&self) -> AppResult<()> {
         self.connection.execute("DELETE FROM media", [])?;
         Ok(())
@@ -354,6 +736,84 @@ impl Database {
             params![id, path, name, kind, selected, now_millis()],
         )?;
         Ok(changed == 1)
+    }
+
+    /// Insert or look up many media files in one transaction so large batches avoid thousands of
+    /// individual autocommit syncs.
+    pub fn insert_media_batch(
+        &self,
+        items: &[(String, String, String, &'static str)],
+    ) -> AppResult<(Vec<String>, Vec<String>)> {
+        if items.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let transaction = self.connection.unchecked_transaction()?;
+        let mut any_existing: bool =
+            transaction.query_row("SELECT EXISTS(SELECT 1 FROM media)", [], |row| row.get(0))?;
+        let mut insert_stmt = transaction.prepare(
+            "INSERT OR IGNORE INTO media (id, path, name, kind, selected, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )?;
+        let mut lookup_stmt = transaction.prepare("SELECT id FROM media WHERE path = ?1")?;
+        let now = now_millis();
+        let mut to_probe = Vec::new();
+        let mut ids = Vec::with_capacity(items.len());
+        for (id, path, name, kind) in items {
+            let selected = i64::from(!any_existing);
+            let changed = insert_stmt.execute(params![id, path, name, kind, selected, now])?;
+            if changed == 1 {
+                any_existing = true;
+                to_probe.push(path.clone());
+                ids.push(id.clone());
+            } else if let Some(existing_id) = lookup_stmt
+                .query_row([path], |row| row.get::<_, String>(0))
+                .optional()?
+            {
+                ids.push(existing_id);
+            }
+        }
+        drop(insert_stmt);
+        drop(lookup_stmt);
+        transaction.commit()?;
+        Ok((to_probe, ids))
+    }
+
+    pub fn insert_image_sequence(
+        &self,
+        id: &str,
+        path: &str,
+        name: &str,
+        fps: Option<f64>,
+    ) -> AppResult<()> {
+        let inserted = self.connection.execute(
+            "INSERT OR IGNORE INTO media (id, path, name, kind, selected, created_at, image_sequence, sequence_fps, has_audio)
+             VALUES (?1, ?2, ?3, 'video', NOT EXISTS(SELECT 1 FROM media), ?4, 1, ?5, 0)",
+            params![id, path, name, now_millis(), fps],
+        )?;
+        if inserted == 0 {
+            return Err(AppError::Validation(
+                "This source is already in the media queue.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn set_image_sequence_fps(&self, id: &str, fps: Option<f64>) -> AppResult<MediaItem> {
+        let media = self
+            .get_media(id)?
+            .filter(|item| item.image_sequence)
+            .ok_or_else(|| {
+                AppError::Validation("Choose an image sequence from the media queue.".into())
+            })?;
+        if media.probe_status == "pending" {
+            return Err(AppError::Validation(
+                "Wait for the image sequence to finish opening.".into(),
+            ));
+        }
+        self.connection.execute(
+            "UPDATE media SET sequence_fps=?2, probe_status='pending', error='' WHERE id=?1",
+            params![id, fps],
+        )?;
+        Ok(media)
     }
 
     pub fn select_media(&self, id: &str) -> AppResult<()> {
@@ -387,19 +847,30 @@ impl Database {
         if working {
             return Err(AppError::Validation(CANNOT_REMOVE_RUNNING.into()));
         }
-        let was_selected = transaction
-            .query_row("SELECT selected FROM media WHERE id=?1", [id], |row| {
-                row.get::<_, bool>(0)
-            })
-            .optional()?
-            .unwrap_or(false);
+        let removed = transaction
+            .query_row(
+                "SELECT selected, kind, created_at, rowid FROM media WHERE id=?1",
+                [id],
+                |row| {
+                    Ok((
+                        row.get::<_, bool>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
         transaction.execute("DELETE FROM media WHERE id = ?1", [id])?;
-        if was_selected {
+        if let Some((true, kind, created_at, row_id)) = removed {
             transaction.execute(
                 "UPDATE media SET selected = 1 WHERE id = COALESCE(
                    (SELECT media_id FROM jobs WHERE status IN ('starting','running','cancelling') ORDER BY rowid LIMIT 1),
-                   (SELECT id FROM media ORDER BY created_at, rowid LIMIT 1))",
-                [],
+                   (SELECT id FROM media WHERE kind = ?1 AND (created_at > ?2 OR (created_at = ?2 AND rowid > ?3)) ORDER BY created_at ASC, rowid ASC LIMIT 1),
+                   (SELECT id FROM media WHERE kind = ?1 ORDER BY created_at DESC, rowid DESC LIMIT 1),
+                   (SELECT id FROM media WHERE created_at > ?2 OR (created_at = ?2 AND rowid > ?3) ORDER BY created_at ASC, rowid ASC LIMIT 1),
+                   (SELECT id FROM media ORDER BY created_at DESC, rowid DESC LIMIT 1))",
+                params![kind, created_at, row_id],
             )?;
         }
         transaction.commit()?;
@@ -420,9 +891,18 @@ impl Database {
         hdr_format: &str,
         audio_warning: &str,
         has_audio: bool,
+        field_order: &str,
     ) -> AppResult<()> {
-        self.connection.execute(
-            "UPDATE media SET kind=?2, width=?3, height=?4, frame_count=?5, fps=?6, duration_seconds=?7, preview_data_url=?8, hdr_format=?9, audio_warning=?10, has_audio=?11, probe_status='ready', error='' WHERE path=?1",
+        let transaction = self.connection.unchecked_transaction()?;
+        // A photo whose size changed (replaced on disk, probed again) must not reuse a mask drawn
+        // for the old size: every paint's revision moves on, which names a new mask file.
+        transaction.execute(
+            "UPDATE step_paint SET rev = rev + 1
+             WHERE media_id = (SELECT id FROM media WHERE path=?1 AND (width != ?2 OR height != ?3))",
+            params![path, width, height],
+        )?;
+        transaction.execute(
+            "UPDATE media SET kind=?2, width=?3, height=?4, frame_count=?5, fps=?6, duration_seconds=?7, preview_data_url=?8, hdr_format=?9, audio_warning=?10, has_audio=?11, field_order=?12, probe_status='ready', error='' WHERE path=?1",
             params![
                 path,
                 kind,
@@ -434,9 +914,11 @@ impl Database {
                 preview_data_url,
                 hdr_format,
                 audio_warning,
-                i64::from(has_audio)
+                i64::from(has_audio),
+                field_order
             ],
         )?;
+        transaction.commit()?;
         Ok(())
     }
 
@@ -456,6 +938,9 @@ impl Database {
         Ok(())
     }
 
+    /// Queues one job as it is, without the checks of a start: a test's way to fill the queue.
+    /// Every start queues through `admit_jobs`.
+    #[cfg(test)]
     pub fn insert_job(&self, id: &str, media_id: &str, request_json: &str) -> AppResult<()> {
         let now = now_millis();
         self.connection.execute(
@@ -466,13 +951,13 @@ impl Database {
     }
 
     pub fn list_jobs(&self) -> AppResult<Vec<JobRecord>> {
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare(&format!(
             "SELECT jobs.id, jobs.media_id, media.name, media.kind, jobs.status, jobs.progress, jobs.output_path, jobs.error, jobs.created_at, jobs.request_json, media.width, media.height, media.frame_count, media.hdr_format, jobs.elapsed_seconds FROM jobs JOIN media ON media.id = jobs.media_id
              WHERE jobs.status IN ('queued','starting','running','cancelling')
                 OR jobs.rowid IN (SELECT rowid FROM jobs ORDER BY created_at DESC, rowid DESC LIMIT 200)
-                OR jobs.rowid IN (SELECT MAX(rowid) FROM jobs WHERE status='completed' GROUP BY media_id)
+                OR jobs.rowid IN (SELECT MAX(rowid) FROM jobs WHERE status='completed' AND {NOT_A_SECTION} GROUP BY media_id)
              ORDER BY jobs.created_at DESC, jobs.rowid DESC",
-        )?;
+        ))?;
         let rows = statement.query_map([], |row| {
             let (work_key, work_units) = crate::queue_timing::work_profile(
                 &row.get::<_, String>(9)?,
@@ -505,6 +990,34 @@ impl Database {
         })?;
         let mut jobs = rows.collect::<Result<Vec<_>, _>>()?;
         crate::queue_timing::attach_typical_speeds(&mut jobs);
+        Ok(jobs)
+    }
+
+    /// The jobs with `ids`, by id (a launch's report, `run_report::RunJobs`).
+    pub fn jobs_by_id(&self, ids: &[String]) -> AppResult<HashMap<String, RunJob>> {
+        let mut statement = self.connection.prepare(
+            "SELECT status, progress, output_path, output_sha256, error, partial_json FROM jobs WHERE id = ?1",
+        )?;
+        let mut jobs = HashMap::new();
+        for id in ids {
+            let job = statement.query_row([id], |row| {
+                Ok(RunJob {
+                    status: row.get(0)?,
+                    progress: row.get(1)?,
+                    output_path: row.get(2)?,
+                    output_sha256: row.get(3)?,
+                    error: row.get(4)?,
+                    partial: kept_part(&row.get::<_, String>(5)?),
+                })
+            });
+            match job {
+                Ok(job) => {
+                    jobs.insert(id.clone(), job);
+                }
+                Err(rusqlite::Error::QueryReturnedNoRows) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
         Ok(jobs)
     }
 
@@ -573,14 +1086,28 @@ impl Database {
         };
         // Whether a file exists is checked now, over the whole history, so the
         // chooser and the default do not depend on which page was loaded.
+        // The clips of video sections are previews, not results of the video: they are not counted
+        // and never the default.
         let mut completed = self.connection.prepare(
-            "SELECT id, output_path FROM jobs WHERE media_id=?1 AND hidden=0 AND status='completed' ORDER BY updated_at DESC, rowid DESC",
+            "SELECT id, output_path, request_json FROM jobs WHERE media_id=?1 AND hidden=0 AND status='completed' ORDER BY updated_at DESC, rowid DESC",
         )?;
         let completed = completed
             .query_map([media_id], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
             })?
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|(_, _, request)| {
+                !crate::results::is_section_request(
+                    &serde_json::from_str(request).unwrap_or_default(),
+                )
+            })
+            .map(|(id, path, _)| (id, path))
+            .collect::<Vec<_>>();
         let available: Vec<&String> = completed
             .iter()
             .filter(|(_, path)| !path.is_empty() && Path::new(path).is_file())
@@ -637,10 +1164,10 @@ impl Database {
             if let Some(index) = indices.get(&id) {
                 let group = &mut groups[*index];
                 group.total_count += 1;
-                if result.status == "completed" {
+                if result.status == "completed" && !result.section {
                     group.completed_count += 1;
                 }
-                if result.available {
+                if result.available && !result.section {
                     group.available_count += 1;
                     if group.default_result_id.is_none() {
                         group.default_result_id = Some(result.job_id.clone());
@@ -704,6 +1231,91 @@ impl Database {
         Ok(path)
     }
 
+    pub fn media_result_kept_frames(&self, media_id: &str, job_id: &str) -> AppResult<Option<u64>> {
+        let raw: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT partial_json FROM jobs WHERE id=?1 AND media_id=?2 AND hidden=0 AND status='completed'",
+                params![job_id, media_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(raw) = raw.filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            return Ok(None);
+        };
+        Ok(value["kept_frames"].as_u64().filter(|&n| n > 0))
+    }
+
+    /// Output path and frame trim (`start_frame`, `end_frame`, inclusive as sent to the
+    /// worker) plus `kept_frames` for one completed video job, queried atomically with
+    /// `hidden = 0` so Preview's output path and timing metadata always describe the same job.
+    pub fn media_video_result(
+        &self,
+        media_id: &str,
+        job_id: Option<&str>,
+    ) -> AppResult<Option<VideoResultSelection>> {
+        let row: Option<(String, String, String)> = match job_id {
+            Some("") => return Ok(None),
+            Some(id) => {
+                let found: Option<(String, String, String)> = self
+                    .connection
+                    .query_row(
+                        "SELECT output_path, request_json, partial_json FROM jobs WHERE id=?1 AND media_id=?2 AND hidden=0 AND status='completed' AND output_path != ''",
+                        params![id, media_id],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    )
+                    .optional()?;
+                let Some((path, request_raw, partial_raw)) = found else {
+                    return Err(AppError::Validation(
+                        "choose a completed result of this video".into(),
+                    ));
+                };
+                let replaced = std::fs::symlink_metadata(&path).is_err()
+                    || crate::results::ensure_not_linked(Path::new(&path)).is_err();
+                if !replaced && crate::results::is_sequence_result(Path::new(&path)) {
+                    return Err(AppError::Validation(
+                        "Image sequence results are saved as frame folders and cannot be played as a video comparison."
+                            .into(),
+                    ));
+                }
+                if replaced || !Path::new(&path).is_file() {
+                    return Err(AppError::Validation(
+                        "this result's file is no longer available".into(),
+                    ));
+                }
+                Some((path, request_raw, partial_raw))
+            }
+            None => self
+                .connection
+                .query_row(
+                    &format!("SELECT output_path, request_json, partial_json FROM jobs WHERE media_id=?1 AND hidden=0 AND status='completed' AND output_path != '' AND {NOT_A_SECTION} ORDER BY updated_at DESC, rowid DESC LIMIT 1"),
+                    [media_id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()?,
+        };
+        let Some((output_path, request_raw, partial_raw)) = row else {
+            return Ok(None);
+        };
+        let req = serde_json::from_str::<serde_json::Value>(&request_raw).ok();
+        let start_frame = req.as_ref().and_then(|v| v["data"]["start_frame"].as_u64());
+        let end_frame = req.as_ref().and_then(|v| v["data"]["end_frame"].as_u64());
+        let kept_frames = (!partial_raw.is_empty())
+            .then(|| serde_json::from_str::<serde_json::Value>(&partial_raw).ok())
+            .flatten()
+            .and_then(|v| v["kept_frames"].as_u64())
+            .filter(|&n| n > 0);
+        Ok(Some(VideoResultSelection {
+            output_path,
+            start_frame,
+            end_frame,
+            kept_frames,
+        }))
+    }
+
     /// Cancel the queued jobs of one media and mark its active job as
     /// cancelling. Returns that active job, which the caller signals.
     pub fn cancel_jobs_for_media(&self, media_id: &str) -> AppResult<Option<String>> {
@@ -731,21 +1343,132 @@ impl Database {
     /// A run time for a request that is not queued yet: the typical speed of recent
     /// completed jobs with the same work profile, scaled to this media. None until two
     /// such jobs were measured.
+    #[cfg(test)]
     pub fn estimate_request_seconds(
         &self,
         request: &str,
         media: &MediaItem,
     ) -> AppResult<Option<f64>> {
-        let (key, units) = crate::queue_timing::work_profile(
-            request,
-            media.width,
-            media.height,
-            media.frame_count,
-            &media.hdr_format,
-        );
-        if key.is_empty() || units <= 0.0 {
+        let runs = self.completed_runs()?;
+        Ok(estimate_from_runs(&runs, request, media))
+    }
+
+    /// `estimate_request_seconds` for each request of one media, in order. The measured
+    /// runs are read once for all of them, not once per request.
+    pub fn estimate_each_seconds(
+        &self,
+        requests: &[String],
+        media: &MediaItem,
+    ) -> AppResult<Vec<Option<f64>>> {
+        if requests.is_empty() {
+            return Ok(Vec::new());
+        }
+        let runs = self.completed_runs()?;
+        Ok(requests
+            .iter()
+            .map(|request| estimate_from_runs(&runs, request, media))
+            .collect())
+    }
+
+    /// The time of everything one Start would queue: the sum of each item's estimate, or
+    /// None when any item has none (a total with a hole in it would be too small). The
+    /// measured runs are read once for the whole batch.
+    pub fn estimate_requests_seconds(
+        &self,
+        items: &[(String, &MediaItem)],
+    ) -> AppResult<Option<f64>> {
+        if items.is_empty() {
             return Ok(None);
         }
+        let runs = self.completed_runs()?;
+        let mut total = 0.0;
+        for (request, media) in items {
+            match estimate_from_runs(&runs, request, media) {
+                Some(seconds) => total += seconds,
+                None => return Ok(None),
+            }
+        }
+        Ok(Some(total))
+    }
+
+    /// The newest completed, measured jobs with what the model library reads of them, newest
+    /// first: the request, the source's size and frame count, and the seconds it took.
+    pub fn finished_runs(&self, limit: u32) -> AppResult<Vec<FinishedRun>> {
+        let mut statement = self.connection.prepare(
+            "SELECT jobs.request_json, media.width, media.height, media.frame_count, media.hdr_format, jobs.elapsed_seconds
+               FROM jobs JOIN media ON media.id = jobs.media_id
+              WHERE jobs.status='completed' AND jobs.elapsed_seconds > 0
+              ORDER BY jobs.updated_at DESC, jobs.rowid DESC LIMIT ?1",
+        )?;
+        let rows = statement.query_map([limit], |row| {
+            Ok(FinishedRun {
+                request_json: row.get(0)?,
+                width: row.get(1)?,
+                height: row.get(2)?,
+                frame_count: u64::try_from(row.get::<_, i64>(3)?).unwrap_or_default(),
+                hdr: row.get(4)?,
+                elapsed_seconds: row.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Saved completed runs across all sessions, newest first, unaffected by clearing inputs.
+    pub fn saved_finished_runs(&self, limit: u32) -> AppResult<Vec<FinishedRun>> {
+        let mut statement = self.connection.prepare(
+            "SELECT request_json, width, height, frame_count, hdr_format, elapsed_seconds
+               FROM saved_model_runs
+              WHERE elapsed_seconds > 0
+              ORDER BY created_at DESC, id DESC LIMIT ?1",
+        )?;
+        let rows = statement.query_map([limit], |row| {
+            Ok(FinishedRun {
+                request_json: row.get(0)?,
+                width: row.get(1)?,
+                height: row.get(2)?,
+                frame_count: u64::try_from(row.get::<_, i64>(3)?).unwrap_or_default(),
+                hdr: row.get(4)?,
+                elapsed_seconds: row.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn save_engine_speeds(
+        &self,
+        profile_key: &str,
+        speeds: &[serde_json::Value],
+    ) -> AppResult<()> {
+        if profile_key.is_empty() || speeds.is_empty() {
+            return Ok(());
+        }
+        let raw = serde_json::to_string(speeds)
+            .map_err(|err| AppError::Config(format!("could not encode speeds: {err}")))?;
+        self.connection.execute(
+            "INSERT INTO saved_engine_speeds (profile_key, speeds_json, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(profile_key) DO UPDATE SET speeds_json = ?2, updated_at = ?3",
+            params![profile_key, raw, now_millis()],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_engine_speeds(&self, profile_key: &str) -> AppResult<Vec<serde_json::Value>> {
+        let raw: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT speeds_json FROM saved_engine_speeds WHERE profile_key = ?1",
+                [profile_key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(raw
+            .and_then(|text| serde_json::from_str::<Vec<serde_json::Value>>(&text).ok())
+            .unwrap_or_default())
+    }
+
+    /// Every completed, measured job as (work profile, units, seconds), newest first.
+    fn completed_runs(&self) -> AppResult<Vec<(String, f64, f64)>> {
         let mut statement = self.connection.prepare(
             "SELECT jobs.request_json, media.width, media.height, media.frame_count, media.hdr_format, jobs.elapsed_seconds
                FROM jobs JOIN media ON media.id = jobs.media_id
@@ -755,25 +1478,60 @@ impl Database {
         let mut rows = statement.query([])?;
         let mut runs = Vec::new();
         while let Some(row) = rows.next()? {
-            let (candidate, measured_units) = crate::queue_timing::work_profile(
+            let (key, units) = crate::queue_timing::work_profile(
                 &row.get::<_, String>(0)?,
                 row.get(1)?,
                 row.get(2)?,
                 u64::try_from(row.get::<_, i64>(3)?).unwrap_or_default(),
                 &row.get::<_, String>(4)?,
             );
-            if candidate == key && measured_units > 0.0 {
-                runs.push((measured_units, row.get::<_, f64>(5)?));
+            if !key.is_empty() && units > 0.0 {
+                runs.push((key, units, row.get::<_, f64>(5)?));
             }
         }
-        Ok(crate::queue_timing::typical_seconds_per_unit(&runs).map(|speed| speed * units))
+        Ok(runs)
+    }
+
+    /// A step of a preview patch that ran (was not answered from the cache). A patch is a
+    /// cold load and a small crop, so these never feed `estimate_request_seconds`.
+    pub fn record_patch_seconds(
+        &self,
+        model_id: &str,
+        device: &str,
+        elapsed_seconds: f64,
+    ) -> AppResult<()> {
+        if model_id.is_empty() || !elapsed_seconds.is_finite() || elapsed_seconds <= 0.0 {
+            return Ok(());
+        }
+        self.connection.execute(
+            "INSERT INTO patch_timings(model_id, device, elapsed_seconds) VALUES (?1, ?2, ?3)",
+            rusqlite::params![model_id, device, elapsed_seconds],
+        )?;
+        self.connection.execute(
+            "DELETE FROM patch_timings WHERE model_id=?1 AND device=?2 AND id NOT IN
+               (SELECT id FROM patch_timings WHERE model_id=?1 AND device=?2 ORDER BY id DESC LIMIT 20)",
+            rusqlite::params![model_id, device],
+        )?;
+        Ok(())
+    }
+
+    /// The mean of the last three measured seconds of a model on a device, or None when
+    /// it was never measured there.
+    pub fn patch_seconds(&self, model_id: &str, device: &str) -> AppResult<Option<f64>> {
+        Ok(self.connection.query_row(
+            "SELECT AVG(elapsed_seconds) FROM
+               (SELECT elapsed_seconds FROM patch_timings WHERE model_id=?1 AND device=?2
+                 ORDER BY id DESC LIMIT 3)",
+            rusqlite::params![model_id, device],
+            |row| row.get::<_, Option<f64>>(0),
+        )?)
     }
 
     pub fn latest_completed_output_for_media(&self, media_id: &str) -> AppResult<Option<String>> {
         Ok(self
             .connection
             .query_row(
-                "SELECT output_path FROM jobs WHERE media_id=?1 AND status='completed' AND output_path != '' ORDER BY updated_at DESC, rowid DESC LIMIT 1",
+                &format!("SELECT output_path FROM jobs WHERE media_id=?1 AND status='completed' AND output_path != '' AND {NOT_A_SECTION} ORDER BY updated_at DESC, rowid DESC LIMIT 1"),
                 [media_id],
                 |row| row.get(0),
             )
@@ -845,6 +1603,96 @@ impl Database {
         }))
     }
 
+    pub fn unfinished_job_needs_bundle(
+        &self,
+        model_id: &str,
+        bundle_dir: &Path,
+        unshared_files: &[std::path::PathBuf],
+    ) -> AppResult<bool> {
+        let bundle_str = bundle_dir.to_string_lossy();
+        let unshared_strs: Vec<String> = unshared_files
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        Ok(self.unfinished_requests()?.iter().any(|request| {
+            let jobs: Vec<&serde_json::Value> = if request["type"] == "image_batch_request" {
+                request["data"]["jobs"]
+                    .as_array()
+                    .map(|items| items.iter().collect())
+                    .unwrap_or_default()
+            } else {
+                vec![&request["data"]]
+            };
+            jobs.into_iter().any(|data| {
+                let id_matches = data["model_id"].as_str() == Some(model_id)
+                    || data["video_model_id"].as_str() == Some(model_id)
+                    || data["interpolation_model_id"].as_str() == Some(model_id)
+                    || data["audio_model_id"].as_str() == Some(model_id)
+                    || data["stages"].as_array().is_some_and(|stages| {
+                        stages
+                            .iter()
+                            .any(|stage| stage["model_id"].as_str() == Some(model_id))
+                    });
+                if id_matches {
+                    return true;
+                }
+                let file_matches = unshared_strs.iter().any(|file_path| {
+                    data["model_path"].as_str() == Some(file_path.as_str())
+                        || data["face_model_path"].as_str() == Some(file_path.as_str())
+                        || data["lightning_lora_path"].as_str() == Some(file_path.as_str())
+                        || data["stages"].as_array().is_some_and(|stages| {
+                            stages.iter().any(|stage| {
+                                stage["model_path"].as_str() == Some(file_path.as_str())
+                            })
+                        })
+                });
+                if file_matches {
+                    return true;
+                }
+                if unshared_strs.is_empty() {
+                    return false;
+                }
+                let interp_matches = data["interpolation_bundle_dir"].as_str()
+                    == Some(bundle_str.as_ref())
+                    && data["interpolation_model_id"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .is_none_or(|id| id == model_id);
+                let audio_matches = data["audio_denoise_bundle_dir"].as_str()
+                    == Some(bundle_str.as_ref())
+                    && data["audio_model_id"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .is_none_or(|id| id == model_id);
+                let unnamed_bundle_matches = data["bundle_dir"].as_str()
+                    == Some(bundle_str.as_ref())
+                    && data["model_id"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .is_none()
+                    && data["video_model_id"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .is_none();
+                interp_matches || audio_matches || unnamed_bundle_matches
+            })
+        }))
+    }
+
+    pub fn unfinished_job_needs_step_download(&self, download_id: &str) -> AppResult<bool> {
+        let steps = crate::steps::registry();
+        Ok(self.unfinished_requests()?.iter().any(|request| {
+            request["data"]["stages"].as_array().is_some_and(|stages| {
+                stages.iter().any(|stage| {
+                    stage["step"]
+                        .as_str()
+                        .and_then(|id| steps.step(id))
+                        .is_some_and(|step| step.downloads.iter().any(|dl| dl.id == download_id))
+                })
+            })
+        }))
+    }
+
     pub fn next_queued_job(&self) -> AppResult<Option<PendingJob>> {
         Ok(self
             .connection
@@ -863,6 +1711,24 @@ impl Database {
             |row| row.get(0),
         )?;
         Ok(usize::try_from(count.max(0)).unwrap_or(0))
+    }
+
+    pub fn has_unfinished_jobs(&self) -> AppResult<bool> {
+        let active: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM jobs WHERE status IN ('queued','starting','running','cancelling'))",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(active)
+    }
+
+    pub fn job_media_id(&self, id: &str) -> AppResult<Option<String>> {
+        Ok(self
+            .connection
+            .query_row("SELECT media_id FROM jobs WHERE id=?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?)
     }
 
     pub fn job_media_name(&self, id: &str) -> AppResult<Option<String>> {
@@ -923,12 +1789,34 @@ impl Database {
     }
 
     /// A job that started is now stopping; one that never started stays as it is.
+    #[cfg(test)]
     pub fn mark_cancelling(&self, id: &str) -> AppResult<()> {
         self.connection.execute(
             "UPDATE jobs SET status='cancelling', updated_at=?2 WHERE id=?1 AND status IN ('starting','running')",
             params![id, now_millis()],
         )?;
         Ok(())
+    }
+
+    /// A job already dispatched to the engine (including a batch member) is now stopping.
+    pub fn mark_batch_cancelling(&self, id: &str) -> AppResult<()> {
+        self.connection.execute(
+            "UPDATE jobs SET status='cancelling', updated_at=?2 WHERE id=?1 AND status IN ('queued','starting','running')",
+            params![id, now_millis()],
+        )?;
+        Ok(())
+    }
+
+    /// Whether the engine has not started the job yet. A batch photo that started before
+    /// the one on screen is saving its result, which a stop lets finish.
+    pub fn job_is_queued(&self, id: &str) -> AppResult<bool> {
+        let status: Option<String> = self
+            .connection
+            .query_row("SELECT status FROM jobs WHERE id=?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(status.as_deref() == Some("queued"))
     }
 
     /// Whether the job has reached a final state, after which nothing may change it.
@@ -972,6 +1860,20 @@ impl Database {
             .optional()?)
     }
 
+    /// The stored requests of a photo's jobs that still need the files they name: the failed
+    /// ones (each can be retried on CPU) and the unfinished ones (queued, starting, running,
+    /// cancelling, interrupted).
+    pub fn retained_job_requests(&self, media_id: &str) -> AppResult<Vec<String>> {
+        let mut statement = self.connection.prepare(
+            "SELECT request_json FROM jobs WHERE media_id=?1
+             AND status IN ('failed','queued','starting','running','cancelling','interrupted')",
+        )?;
+        let requests = statement
+            .query_map([media_id], |row| row.get(0))?
+            .collect::<Result<Vec<String>, _>>()?;
+        Ok(requests)
+    }
+
     pub fn update_job_progress(&self, id: &str, progress: f64) -> AppResult<()> {
         self.connection.execute(
             "UPDATE jobs SET status=CASE WHEN status='cancelling' THEN status ELSE 'running' END,
@@ -983,11 +1885,32 @@ impl Database {
     }
 
     pub fn finish_job(&self, id: &str, status: &str, output: &str, error: &str) -> AppResult<()> {
+        self.finish_job_with_sha256(id, status, output, error, "")
+    }
+
+    pub fn finish_job_with_sha256(
+        &self,
+        id: &str,
+        status: &str,
+        output: &str,
+        error: &str,
+        sha256: &str,
+    ) -> AppResult<()> {
         let progress = if status == "completed" { 100.0 } else { 0.0 };
+        let valid_sha = if status == "completed"
+            && sha256.len() == 64
+            && sha256
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            sha256
+        } else {
+            ""
+        };
         self.connection.execute(
-            "UPDATE jobs SET status=?2, progress=?3, output_path=?4, error=?5, updated_at=?6 WHERE id=?1
+            "UPDATE jobs SET status=?2, progress=?3, output_path=?4, error=?5, output_sha256=?6, updated_at=?7 WHERE id=?1
              AND status NOT IN ('completed','failed','cancelled','interrupted')",
-            params![id, status, progress, output, error, now_millis()],
+            params![id, status, progress, output, error, valid_sha, now_millis()],
         )?;
         Ok(())
     }
@@ -1003,16 +1926,73 @@ impl Database {
 
     pub fn record_job_duration(&self, id: &str, seconds: f64) -> AppResult<()> {
         if seconds.is_finite() && seconds > 0.0 {
-            self.connection.execute(
+            let changed = self.connection.execute(
                 "UPDATE jobs SET elapsed_seconds=?2 WHERE id=?1 AND status='completed'",
                 params![id, seconds],
             )?;
+            if changed > 0 {
+                self.save_completed_job_speed(id, seconds)?;
+            }
         }
         Ok(())
     }
 
+    fn save_completed_job_speed(&self, id: &str, seconds: f64) -> AppResult<()> {
+        let found: Option<(String, u32, u32, i64, String, i64)> = self
+            .connection
+            .query_row(
+                "SELECT jobs.request_json, media.width, media.height, media.frame_count, media.hdr_format, jobs.updated_at
+                   FROM jobs JOIN media ON media.id = jobs.media_id
+                  WHERE jobs.id = ?1 AND jobs.status = 'completed'",
+                [id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((request_json, width, height, frame_count, hdr_format, updated_at)) = found else {
+            return Ok(());
+        };
+        let Some(scrubbed) = scrub_request_for_speed(&request_json) else {
+            return Ok(());
+        };
+        self.connection.execute(
+            "INSERT INTO saved_model_runs (job_id, request_json, width, height, frame_count, hdr_format, elapsed_seconds, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(job_id) DO UPDATE SET elapsed_seconds = ?7",
+            params![
+                id,
+                scrubbed,
+                width,
+                height,
+                frame_count,
+                hdr_format,
+                seconds,
+                updated_at
+            ],
+        )?;
+        self.connection.execute(
+            "DELETE FROM saved_model_runs WHERE id NOT IN
+               (SELECT id FROM saved_model_runs ORDER BY created_at DESC, id DESC LIMIT 600)",
+            [],
+        )?;
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub fn cancel_queued_jobs(&self) -> AppResult<()> {
         self.stop_queued_jobs("Cancelled before starting.")
+    }
+
+    pub fn cancel_queued_jobs_except(&self, exclude: &[String]) -> AppResult<()> {
+        self.stop_queued_jobs_except("Cancelled before starting.", exclude)
     }
 
     /// End every queued job as cancelled with `reason`; finished ones are not touched.
@@ -1024,6 +2004,31 @@ impl Database {
         Ok(())
     }
 
+    /// End every queued job as cancelled with `reason`, leaving jobs in `exclude` open
+    /// so the engine's terminal replies settle them cleanly.
+    pub fn stop_queued_jobs_except(&self, reason: &str, exclude: &[String]) -> AppResult<()> {
+        if exclude.is_empty() {
+            return self.stop_queued_jobs(reason);
+        }
+        let now = now_millis();
+        let transaction = self.connection.unchecked_transaction()?;
+        let mut statement = transaction.prepare("SELECT id FROM jobs WHERE status='queued'")?;
+        let queued: Vec<String> = statement
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(statement);
+        for id in queued {
+            if !exclude.iter().any(|member| member == &id) {
+                transaction.execute(
+                    "UPDATE jobs SET status='cancelled', error=?2, updated_at=?1 WHERE id=?3 AND status='queued'",
+                    params![now, reason, id],
+                )?;
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
     pub fn interrupt_active_job(&self, id: &str, reason: &str) -> AppResult<()> {
         self.connection.execute(
             "UPDATE jobs SET status='interrupted', error=?2, updated_at=?3 WHERE id=?1 AND status IN ('starting','running','cancelling')",
@@ -1031,6 +2036,29 @@ impl Database {
         )?;
         Ok(())
     }
+}
+
+fn estimate_from_runs(
+    runs: &[(String, f64, f64)],
+    request: &str,
+    media: &MediaItem,
+) -> Option<f64> {
+    let (key, units) = crate::queue_timing::work_profile(
+        request,
+        media.width,
+        media.height,
+        media.frame_count,
+        &media.hdr_format,
+    );
+    if key.is_empty() || units <= 0.0 {
+        return None;
+    }
+    let same: Vec<(f64, f64)> = runs
+        .iter()
+        .filter(|(candidate, _, _)| *candidate == key)
+        .map(|(_, measured_units, seconds)| (*measured_units, *seconds))
+        .collect();
+    crate::queue_timing::typical_seconds_per_unit(&same).map(|speed| speed * units)
 }
 
 /// Where a saved job request writes its result: an image or edit output, or a video.
@@ -1065,7 +2093,76 @@ fn media_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaItem> {
         hdr_format: row.get(13)?,
         audio_warning: row.get(14)?,
         has_audio: row.get::<_, i64>(15)? != 0,
+        field_order: row.get(16)?,
+        // The window counts every mark Dust & scratches will fill, the engine's finds and the
+        // person's strokes alike; `repair_found` is the part the engine found.
+        repair_found: u32::try_from(row.get::<_, i64>(23)?).unwrap_or_default(),
+        repair_marks: u32::try_from(row.get::<_, i64>(17)?)
+            .unwrap_or_default()
+            .saturating_add(u32::try_from(row.get::<_, i64>(23)?).unwrap_or_default()),
+        repair_rev: u32::try_from(row.get::<_, i64>(18)?).unwrap_or_default(),
+        remove_marks: u32::try_from(row.get::<_, i64>(19)?).unwrap_or_default(),
+        remove_rev: u32::try_from(row.get::<_, i64>(20)?).unwrap_or_default(),
+        image_sequence: row.get(21)?,
+        sequence_fps: row.get(22)?,
+        step_areas: Default::default(),
     })
+}
+
+/// Whether `table` has a column of that name.
+fn has_column(connection: &Connection, table: &str, column: &str) -> AppResult<bool> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+        [table, column],
+        |row| row.get(0),
+    )?)
+}
+
+/// Older (test) builds kept the paint of Dust & scratches and of Remove objects in three columns
+/// each on the media table. Copies every photo's paint to `step_paint` with strokes, mark count
+/// and revision as they were (the revision names the mask file), and leaves the old columns where
+/// they are, so a build that still reads them keeps working. A photo that already has a row keeps
+/// it: paint made in an older build after this copy is not carried over, and the copy never
+/// overwrites newer paint. All or nothing; a database without the columns is left alone.
+fn copy_paint_to_step_paint(connection: &Connection) -> AppResult<()> {
+    let steps: Vec<&str> = ["repair", "remove"]
+        .into_iter()
+        .filter(|step| {
+            ["strokes", "marks", "rev"].iter().any(|part| {
+                has_column(connection, "media", &format!("{step}_{part}")).unwrap_or(false)
+            })
+        })
+        .collect();
+    if steps.is_empty() {
+        return Ok(());
+    }
+    let transaction = connection.unchecked_transaction()?;
+    for step in steps {
+        let column = |part: &str, empty: &str| -> AppResult<String> {
+            let name = format!("{step}_{part}");
+            Ok(if has_column(connection, "media", &name)? {
+                format!("COALESCE({name}, {empty})")
+            } else {
+                empty.to_owned()
+            })
+        };
+        let (strokes, marks, rev) = (
+            column("strokes", "''")?,
+            column("marks", "0")?,
+            column("rev", "0")?,
+        );
+        transaction.execute(
+            &format!(
+                "INSERT INTO step_paint (media_id, step, strokes, marks, rev)
+                 SELECT id, '{step}', {strokes}, {marks}, {rev} FROM media
+                 WHERE {strokes} != '' OR {marks} > 0 OR {rev} > 0
+                 ON CONFLICT(media_id, step) DO NOTHING"
+            ),
+            [],
+        )?;
+    }
+    transaction.commit()?;
+    Ok(())
 }
 
 /// A failure that says the file's content is unusable, as opposed to the file being
@@ -1140,13 +2237,99 @@ fn set_aside(path: &Path) -> AppResult<PathBuf> {
 pub const CANNOT_REMOVE_RUNNING: &str =
     "Cannot remove while it is running. Cancel the run instead.";
 
-fn now_millis() -> i64 {
+pub(crate) fn now_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis()
         .try_into()
         .unwrap_or(i64::MAX)
+}
+
+fn scrub_request_for_speed(request_json: &str) -> Option<String> {
+    let mut request: serde_json::Value = serde_json::from_str(request_json).ok()?;
+    let data = request.get_mut("data")?.as_object_mut()?;
+    for private_key in [
+        "job_id",
+        "image_path",
+        "video_path",
+        "output_path",
+        "output_video_path",
+        "scratch_directory",
+        "temporary_directory",
+        "output_temporary_directory",
+        "expected_output_dir_identity",
+        "expected_scratch_dir_identity",
+        "expected_source_file_identity",
+        "prompt",
+        "negative_prompt",
+        "bundle_dir",
+    ] {
+        data.remove(private_key);
+    }
+    for path_key in ["model_path", "face_model_path"] {
+        if data
+            .get(path_key)
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|text| !text.is_empty())
+        {
+            data.insert(path_key.into(), serde_json::Value::String("_".into()));
+        }
+    }
+    if let Some(stages) = data
+        .get_mut("stages")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for stage in stages
+            .iter_mut()
+            .filter_map(serde_json::Value::as_object_mut)
+        {
+            stage.remove("mask_path");
+            if stage
+                .get("model_path")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|text| !text.is_empty())
+            {
+                stage.insert("model_path".into(), serde_json::Value::String("_".into()));
+            }
+        }
+    }
+    serde_json::to_string(&request).ok()
+}
+
+fn backfill_saved_model_runs(connection: &Connection) -> AppResult<()> {
+    let mut statement = connection.prepare(
+        "SELECT jobs.id, jobs.request_json, media.width, media.height, media.frame_count, media.hdr_format, jobs.elapsed_seconds, jobs.updated_at
+           FROM jobs JOIN media ON media.id = jobs.media_id
+          WHERE jobs.status = 'completed' AND jobs.elapsed_seconds > 0
+            AND NOT EXISTS(SELECT 1 FROM saved_model_runs WHERE job_id = jobs.id)
+          ORDER BY jobs.updated_at ASC, jobs.rowid ASC LIMIT 600",
+    )?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, u32>(2)?,
+                row.get::<_, u32>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, f64>(6)?,
+                row.get::<_, i64>(7)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(statement);
+    for (id, request_json, width, height, frame_count, hdr_format, seconds, updated_at) in rows {
+        if let Some(scrubbed) = scrub_request_for_speed(&request_json) {
+            connection.execute(
+                "INSERT OR IGNORE INTO saved_model_runs (job_id, request_json, width, height, frame_count, hdr_format, elapsed_seconds, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![id, scrubbed, width, height, frame_count, hdr_format, seconds, updated_at],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

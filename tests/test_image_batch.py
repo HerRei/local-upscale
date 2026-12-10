@@ -487,7 +487,8 @@ def test_a_corrupt_first_photo_fails_and_the_next_one_supplies_the_gate_tile(tmp
     [
         {"device": "cpu"},
         {"neural_engine": False},
-        {"face_model_path": "face.pth"},
+        # Each photo resolves its own size from its own pixels: the normal runner does that.
+        {"target_size": {"max_width": 40}, "output_scale": None},
         {
             "stages": [
                 {"kind": "restore", "model_id": "fix", "model_path": "fix.pth"},
@@ -496,7 +497,7 @@ def test_a_corrupt_first_photo_fails_and_the_next_one_supplies_the_gate_tile(tmp
         },
     ],
 )
-def test_fixes_faces_and_other_routes_keep_the_normal_runner(tmp_path, change):
+def test_fixes_and_other_routes_keep_the_normal_runner(tmp_path, change):
     data = job(tmp_path, 0)
     assert batch_settings(data) is not None
     data.update(change)
@@ -610,3 +611,192 @@ def test_a_photo_saved_without_a_tag_that_was_too_big_for_a_jpeg_says_so(tmp_pat
     assert "artist text was too long to fit a JPEG" in done["0"]["notes"]
     assert all(done[str(index)]["notes"] == "" for index in (1, 2, 3))
     assert Image.open(tmp_path / "out-0.jpg").getexif().get(315) is None
+
+
+def test_photos_whose_output_format_cannot_work_are_refused_before_inference(tmp_path, monkeypatch):
+    from localsr.core import target_size
+
+    # A JPEG/PNG batch asked for DNG fails every photo before loading or inferring.
+    dng_setup = Setup(tmp_path / "dng")
+    (tmp_path / "dng").mkdir()
+    dng_jobs = [
+        {
+            **job(tmp_path / "dng", index),
+            "output_format": "dng",
+            "output_bit_depth": 16,
+            "output_path": str(tmp_path / "dng" / f"out-{index}.dng"),
+        }
+        for index in range(3)
+    ]
+    assert dng_setup.run(dng_jobs) == []
+    assert dng_setup.calls == []
+    assert "load" not in dng_setup.order
+    assert dng_setup.terminal() == [(str(index), "job_failed") for index in range(3)]
+    assert "camera RAW" in dng_setup.of("job_failed", "0")[0]["error_message"]
+
+    # An unsupported bit depth for the format also fails before any inference.
+    jpg16_setup = Setup(tmp_path / "jpg16")
+    (tmp_path / "jpg16").mkdir()
+    jpg16_jobs = [
+        {
+            **job(tmp_path / "jpg16", index),
+            "output_format": "jpg",
+            "output_bit_depth": 16,
+            "output_path": str(tmp_path / "jpg16" / f"out-{index}.jpg"),
+        }
+        for index in range(2)
+    ]
+    assert jpg16_setup.run(jpg16_jobs) == []
+    assert jpg16_setup.calls == []
+    assert jpg16_setup.terminal() == [(str(index), "job_failed") for index in range(2)]
+    assert "16-bit" in jpg16_setup.of("job_failed", "0")[0]["error_message"]
+
+    # When only one photo in a batch exceeds the format's dimension limit, that photo is
+    # refused before its tiles run while the valid photo finishes on the lanes.
+    monkeypatch.setitem(target_size.FORMAT_MAX_EDGE, "webp", 50)
+    edge_setup = Setup(tmp_path / "webp")
+    (tmp_path / "webp").mkdir()
+    edge_jobs = [
+        {
+            **job(tmp_path / "webp", 0, size=(19, 17)),
+            "output_format": "webp",
+            "output_path": str(tmp_path / "webp" / "out-0.webp"),
+        },
+        {
+            **job(tmp_path / "webp", 1, size=(30, 20)),
+            "output_format": "webp",
+            "output_path": str(tmp_path / "webp" / "out-1.webp"),
+        },
+    ]
+    assert edge_setup.run(edge_jobs) == []
+    assert len(edge_setup.calls) == 1
+    assert edge_setup.terminal() == [("0", "job_completed"), ("1", "job_failed")]
+    assert "WebP" in edge_setup.of("job_failed", "1")[0]["error_message"]
+    # Photo 1 failed before starting, so it does not emit JobStarted over a running photo.
+    assert edge_setup.of("job_started", "1") == []
+
+    # In a mixed RAW + raster batch asked for DNG, the RAW photo saves a DNG while the
+    # raster photo is refused before any tile of it runs.
+    from tests.test_dng_output import make_bayer_dng
+
+    raw_dir = tmp_path / "mixed_dng"
+    raw_dir.mkdir()
+    raw_path = make_bayer_dng(raw_dir / "0.dng", width=128, height=128)
+    mixed_setup = Setup(raw_dir)
+    mixed_jobs = [
+        {
+            **job(raw_dir, 0),
+            "image_path": str(raw_path),
+            "output_format": "dng",
+            "output_bit_depth": 16,
+            "output_path": str(raw_dir / "out-0.dng"),
+        },
+        {
+            **job(raw_dir, 1),
+            "output_format": "dng",
+            "output_bit_depth": 16,
+            "output_path": str(raw_dir / "out-1.dng"),
+        },
+    ]
+    assert mixed_setup.run(mixed_jobs) == []
+    assert len(mixed_setup.calls) == 1
+    assert mixed_setup.terminal() == [("0", "job_completed"), ("1", "job_failed")]
+    assert (raw_dir / "out-0.dng").is_file()
+    assert "camera RAW" in mixed_setup.of("job_failed", "1")[0]["error_message"]
+
+
+def test_interrupted_first_photo_decode_cancels_the_batch_instead_of_failing(tmp_path, monkeypatch):
+    def interrupted_load(_self, _path, **_kwargs):
+        raise InterruptedError("cancelled inside load")
+
+    monkeypatch.setattr(image_batch.ImageManager, "load", interrupted_load)
+    setup = Setup(tmp_path)
+    jobs = [job(tmp_path, index) for index in range(3)]
+    assert setup.run(jobs) == []
+    assert setup.calls == []
+    assert setup.terminal() == [(str(index), "job_cancelled") for index in range(3)]
+
+
+def test_a_stop_for_one_photo_of_a_batch_that_cannot_run_hands_the_others_back(tmp_path):
+    """No photo can be saved as a 16-bit JPEG. A stop for photo 1 while photo 0 fails cancels
+    only photo 1; photo 2 goes back to the normal runner, which reports it."""
+    setup = Setup(tmp_path)
+    jobs = [
+        {**job(tmp_path, index), "output_format": "jpg", "output_bit_depth": 16}
+        for index in range(3)
+    ]
+    emit = setup.runner.emit
+
+    def emit_and_stop(message):
+        emit(message)
+        if message.__class__.__name__ == "JobFailed":
+            setup.cancel.set()
+
+    setup.runner.emit = emit_and_stop
+    setup.runner.stopped = lambda job_id: job_id == "1"
+    assert setup.run(jobs) == [jobs[2]]
+    assert setup.calls == []
+    assert setup.terminal() == [("0", "job_failed"), ("1", "job_cancelled")]
+
+
+def test_overlapping_photo_preview_warning_keeps_its_own_job_id(tmp_path, monkeypatch):
+    """A live-preview failure on photo 0 after photo 1 has announced still warns for photo 0."""
+    import localsr.core.live_preview as live_preview
+
+    job1_started = threading.Event()
+    warning_emitted = threading.Event()
+    photo0_tile_started = threading.Event()
+
+    # Photo 0 has 2 tiles (width > core=352); hold its second tile until photo 1 starts,
+    # and make live preview encoding fail on photo 0 after photo 1 has taken focus.
+    tile_index = itertools.count()
+
+    def slow_for_overlap(output, _image):
+        if next(tile_index) == 0:
+            photo0_tile_started.set()
+            job1_started.wait(timeout=5)
+        return output
+
+    setup = Setup(tmp_path, behaviour=slow_for_overlap)
+    orig_emit = setup.runner.emit
+
+    def watch_emit(message):
+        orig_emit(message)
+        if message.__class__.__name__ == "JobStarted" and message.job_id == "1":
+            job1_started.set()
+        elif message.__class__.__name__ == "LivePreviewWarning":
+            warning_emitted.set()
+
+    setup.runner.emit = watch_emit
+
+    orig_encode = live_preview.encode_preview_jpeg
+
+    def failing_encode(pixels, max_dimension, quality):
+        # Photo 0 has height 100 -> 2x tile height 200; photo 1 has height 17 -> 34.
+        if pixels.shape[1] == 200:
+            job1_started.wait(timeout=5)
+            raise ValueError("broken preview frame")
+        return orig_encode(pixels, max_dimension, quality)
+
+    monkeypatch.setattr(live_preview, "encode_preview_jpeg", failing_encode)
+
+    orig_save = image_batch.save_output
+
+    def wait_for_warning_then_save(manager, writer, image, info, data, cancel):
+        if str(data["job_id"]) == "0":
+            warning_emitted.wait(timeout=5)
+        return orig_save(manager, writer, image, info, data, cancel)
+
+    monkeypatch.setattr(image_batch, "save_output", wait_for_warning_then_save)
+
+    jobs = [
+        {**job(tmp_path, 0, size=(700, 100)), "preview_enabled": True},
+        {**job(tmp_path, 1, size=(19, 17)), "preview_enabled": True},
+    ]
+    assert setup.run(jobs) == []
+    assert setup.terminal() == [("0", "job_completed"), ("1", "job_completed")]
+    warnings = [m["data"] for m in setup.messages if m["type"] == "live_preview_warning"]
+    assert warnings, "expected a live_preview_warning from photo 0"
+    assert all(w["job_id"] == "0" and "broken preview frame" in w["message"] for w in warnings), (
+        warnings
+    )

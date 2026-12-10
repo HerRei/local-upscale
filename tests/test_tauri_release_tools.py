@@ -3,12 +3,16 @@ from __future__ import annotations
 import base64
 import hashlib
 import importlib.util
+import io
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
 import sys
+import tarfile
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
@@ -218,10 +222,16 @@ def test_updater_file_names_follow_the_published_package_names() -> None:
         "engine_prefix": "LocalSR-v1.2.3-beta-Windows-CUDA-x86_64.engine.tar.gz",
         "engine_manifest": "LocalSR-v1.2.3-beta-Windows-CUDA-x86_64.engine-payload.json",
         "engine_update_manifest": "LocalSR-v1.2.3-beta-Windows-CUDA-x86_64.engine-update.json",
+        "engine_files": "LocalSR-v1.2.3-beta-Windows-CUDA-x86_64.engine-files.json",
+        "engine_chunks": "LocalSR-v1.2.3-beta-Windows-CUDA-x86_64.engine-chunks.json.zst",
+        "engine_chunks_pack_prefix": "LocalSR-v1.2.3-beta-Windows-CUDA-x86_64.engine-chunks.pack-",
         "payload_backend": "CUDA",
         "worker": "localsr-worker.exe",
+        # Not an updater file: a portable copy only reports new versions.
+        "portable_zip": "LocalSR-v1.2.3-beta-Windows-CUDA-x86_64-portable.zip",
     }
     rocm = release_targets.update_files(release_targets.target("linux-x86_64-rocm"), "1.2.3-beta")
+    assert "portable_zip" not in rocm
     assert rocm["update_package"] == "LocalSR-v1.2.3-beta-Linux-ROCm-x86_64.AppImage"
     assert rocm["payload_backend"] == "ROCM"
     assert rocm["worker"] == "localsr-worker"
@@ -237,6 +247,282 @@ def fake_engine(root: Path, worker: str) -> Path:
     (engine / worker).write_bytes(b"worker")
     (engine / "lib" / "model.bin").write_bytes(bytes(range(256)) * 8)
     return engine
+
+
+def test_an_engine_package_lists_every_file_it_unpacks(tmp_path: Path) -> None:
+    engine = fake_engine(tmp_path, "localsr-worker")
+    output = tmp_path / "out"
+    output.mkdir()
+    manifest_path = engine_payload.prepare_for_target(
+        "linux-x86_64-cpu", output, engine=engine, release_version="1.2.3-beta", commit=COMMIT
+    )
+    names = release_targets.update_files(release_targets.target("linux-x86_64-cpu"), "1.2.3-beta")
+    listed = json.loads((output / names["engine_files"]).read_bytes())
+    manifest = json.loads(manifest_path.read_bytes())
+    assert listed == {
+        "schema_version": 1,
+        "engine_id": manifest["engine_id"],
+        "version": "1.2.3-beta",
+        "os": "linux",
+        "arch": "x86_64",
+        "backend": "CPU",
+        "protocol_version": manifest["protocol_version"],
+        "parts": manifest["parts"],
+        "files": [
+            {
+                "path": "lib/model.bin",
+                "size": 2048,
+                "sha256": hashlib.sha256(bytes(range(256)) * 8).hexdigest(),
+            },
+            {"path": "localsr-worker", "size": 6, "sha256": hashlib.sha256(b"worker").hexdigest()},
+        ],
+    }
+    # Adopting the same payload writes the same list, from the archive itself.
+    reused = tmp_path / "reused"
+    reused.mkdir()
+    for part in manifest["parts"]:
+        shutil.copyfile(output / part["filename"], reused / part["filename"])
+    shutil.copyfile(manifest_path, reused / "engine-payload.json")
+    engine_payload.prepare_for_target(
+        "linux-x86_64-cpu",
+        reused,
+        reuse=reused / "engine-payload.json",
+        release_version="1.2.3-beta",
+        commit=COMMIT,
+    )
+    assert (reused / names["engine_files"]).read_bytes() == (
+        output / names["engine_files"]
+    ).read_bytes()
+
+
+def test_the_feed_names_each_engine_file_list_and_the_check_refuses_a_changed_one(
+    tmp_path: Path,
+) -> None:
+    downloads = platform_downloads(tmp_path)
+    feed_path = tmp_path / "beta.json"
+    mac, _ = mac_feed(tmp_path)
+    signatures = update_signing.add_platforms(
+        downloads, feed_path, COMMIT, release_version="1.2.3-beta", sign=fake_sign
+    )
+    feed = json.loads(feed_path.read_text())
+    for key, entry in feed["platforms"].items():
+        listed = entry["localsr"]["engine"]["files"]
+        assert listed["name"].endswith(".engine-files.json"), key
+    cpu = feed["platforms"]["linux-x86_64-cpu-native"]["localsr"]["engine"]["files"]
+    path = downloads / "linux-x86_64-cpu" / cpu["name"]
+    assert path.with_name(path.name + ".sig") in signatures
+    assert verify_prepared.minisign_verify(
+        TEST_KEY.public_key, cpu["signature"], [path.read_bytes()]
+    )
+    verify_feed(feed_path, [downloads, mac])
+
+    # A list that names other files, even signed and described by the feed, is refused.
+    document = json.loads(path.read_bytes())
+    document["files"][0]["sha256"] = "0" * 64
+    path.write_bytes(json.dumps(document).encode())
+    fake_sign(path)
+    cpu.update(
+        size=path.stat().st_size,
+        sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        signature=path.with_name(path.name + ".sig").read_text(),
+    )
+    feed_path.write_text(json.dumps(feed))
+    with pytest.raises(ValueError, match="file list"):
+        verify_feed(feed_path, [downloads, mac])
+    # A feed without the list is refused as well.
+    del feed["platforms"]["linux-x86_64-cpu-native"]["localsr"]["engine"]["files"]
+    feed_path.write_text(json.dumps(feed))
+    with pytest.raises(ValueError, match="file list"):
+        verify_feed(feed_path, [downloads, mac])
+
+
+def _change(path: str, data: bytes | None) -> Callable[[Path], None]:
+    def change(engine: Path) -> None:
+        if data is None:
+            (engine / path).unlink()
+        else:
+            (engine / path).write_bytes(data)
+
+    return change
+
+
+def _link(engine: Path) -> None:
+    (engine / "lib" / "model.bin").unlink()
+    (engine / "lib" / "model.bin").symlink_to("../localsr-worker")
+
+
+def _make_read_only(engine: Path) -> None:
+    # A read-only file differs in its mode on every system; Windows has no execute bits,
+    # so chmod(0o755) changes nothing there.
+    (engine / "localsr-worker").chmod(0o444)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (_change("lib/model.bin", bytes(range(256)) * 7 + bytes(255) + b"x"), "not the engine"),
+        (_change("lib/model.bin", None), "not the engine"),
+        (_change("lib/extra.dylib", b"extra"), "not the engine"),
+        (_link, "link or special file"),
+        (_make_read_only, "other file modes"),
+    ],
+    ids=["changed", "missing", "extra", "link", "mode"],
+)
+def test_the_feed_check_refuses_a_mac_app_archive_whose_engine_is_not_the_listed_one(
+    tmp_path: Path, change: Callable[[Path], None], message: str
+) -> None:
+    """The app would take the parts then, which works, but every Mac update would download
+    the engine twice: the release must not ship that."""
+    downloads = platform_downloads(tmp_path)
+    feed_path = tmp_path / "beta.json"
+    mac, _ = mac_feed(tmp_path, change_app_engine=change)
+    update_signing.add_platforms(
+        downloads, feed_path, COMMIT, release_version="1.2.3-beta", sign=fake_sign
+    )
+    with pytest.raises(ValueError, match=message):
+        verify_feed(feed_path, [downloads, mac])
+
+
+def test_the_feed_check_reads_the_mac_app_archives_engine_as_the_app_does(tmp_path: Path) -> None:
+    engine = fake_engine(tmp_path / "engine", "localsr-worker")
+    archive = tmp_path / "app.tar.gz"
+    write_app_archive(archive, engine)
+    assert [file[:3] for file in verify_prepared.app_archive_engine(archive)] == [
+        (
+            "lib/model.bin",
+            2048,
+            hashlib.sha256(bytes(range(256)) * 8).hexdigest(),
+        ),
+        ("localsr-worker", 6, hashlib.sha256(b"worker").hexdigest()),
+    ]
+    assert [file[3] for file in verify_prepared.app_archive_engine(archive)] == [
+        (engine / "lib" / "model.bin").stat().st_mode & 0o777,
+        (engine / "localsr-worker").stat().st_mode & 0o777,
+    ]
+
+    def written(add: Callable[[tarfile.TarFile], None]) -> Path:
+        path = tmp_path / "other.tar.gz"
+        with tarfile.open(path, "w:gz") as tar:
+            tar.add(str(engine), arcname="LocalSR.app/Contents/Resources/engine")
+            add(tar)
+        return path
+
+    def hard_link(tar: tarfile.TarFile) -> None:
+        info = tarfile.TarInfo("LocalSR.app/Contents/Resources/engine/lib/copy.bin")
+        info.type = tarfile.LNKTYPE
+        info.linkname = "LocalSR.app/Contents/MacOS/LocalSR"
+        tar.addfile(info)
+
+    def second_bundle(tar: tarfile.TarFile) -> None:
+        info = tarfile.TarInfo("Other.app/Contents/Resources/engine/x")
+        tar.addfile(info, io.BytesIO(b""))
+
+    def twice(tar: tarfile.TarFile) -> None:
+        info = tarfile.TarInfo("LocalSR.app/Contents/Resources/engine/LIB/MODEL.BIN")
+        tar.addfile(info, io.BytesIO(b""))
+
+    def climbing(tar: tarfile.TarFile) -> None:
+        info = tarfile.TarInfo("LocalSR.app/Contents/Resources/engine/../engine/x")
+        tar.addfile(info, io.BytesIO(b""))
+
+    def parent_dir_case_alias(tar: tarfile.TarFile) -> None:
+        info = tarfile.TarInfo("LocalSR.app/Contents/Resources/engine/LIB/other.bin")
+        tar.addfile(info, io.BytesIO(b""))
+
+    def unicode_nfd_alias(tar: tarfile.TarFile) -> None:
+        nfc = tarfile.TarInfo("LocalSR.app/Contents/Resources/engine/lib/caf\u00e9.bin")
+        tar.addfile(nfc, io.BytesIO(b"a"))
+        nfd = tarfile.TarInfo("LocalSR.app/Contents/Resources/engine/lib/cafe\u0301.bin")
+        tar.addfile(nfd, io.BytesIO(b"b"))
+
+    for add, message in [
+        (hard_link, "link or special file"),
+        (second_bundle, "more than one bundle"),
+        (twice, "twice"),
+        (climbing, "unsafe path"),
+        (parent_dir_case_alias, "conflicting directory spellings"),
+        (unicode_nfd_alias, "twice"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            verify_prepared.app_archive_engine(written(add))
+
+
+def _app_archive_with(tmp_path: Path, add: Callable[[tarfile.TarFile], None]) -> Path:
+    engine = fake_engine(tmp_path / "engine", "localsr-worker")
+    path = tmp_path / "other.tar.gz"
+    with tarfile.open(path, "w:gz") as tar:
+        tar.add(str(engine), arcname="LocalSR.app/Contents/Resources/engine")
+        add(tar)
+    return path
+
+
+def _typed_entry(kind: bytes) -> Callable[[tarfile.TarFile], None]:
+    def add(tar: tarfile.TarFile) -> None:
+        info = tarfile.TarInfo("LocalSR.app/Contents/Resources/engine/lib/other.bin")
+        info.type = kind
+        info.size = 4
+        tar.addfile(info, io.BytesIO(b"data"))
+
+    return add
+
+
+def _pax_sparse_entry(tar: tarfile.TarFile) -> None:
+    """What bsdtar writes for a sparse file by default (`--read-sparse`): a regular entry
+    under a made-up name, whose PAX header gives the real name and the sparse map. Python
+    decodes it to the real file; the app (tar crate) reads it under the made-up name."""
+    prefix = "LocalSR.app/Contents/Resources/engine"
+    info = tarfile.TarInfo(f"{prefix}/GNUSparseFile.0/sparse.bin")
+    info.pax_headers = {
+        "GNU.sparse.major": "1",
+        "GNU.sparse.minor": "0",
+        "GNU.sparse.name": f"{prefix}/lib/sparse.bin",
+        "GNU.sparse.realsize": "4",
+    }
+    body = b"1\n0\n4\n".ljust(512, b"\0") + b"data"
+    info.size = len(body)
+    tar.addfile(info, io.BytesIO(body))
+
+
+@pytest.mark.parametrize(
+    "add",
+    [_typed_entry(tarfile.CONTTYPE), _typed_entry(tarfile.GNUTYPE_SPARSE), _pax_sparse_entry],
+    ids=["contiguous", "gnu-sparse", "pax-sparse"],
+)
+def test_the_feed_check_refuses_sparse_and_contiguous_engine_entries_as_the_app_does(
+    tmp_path: Path, add: Callable[[tarfile.TarFile], None]
+) -> None:
+    """The app reads only plain regular files; Python's tarfile also takes these, so the
+    gate would pass an archive from which every Mac update then downloads the engine twice."""
+    with pytest.raises(ValueError, match="sparse or contiguous"):
+        verify_prepared.app_archive_engine(_app_archive_with(tmp_path, add))
+
+
+def test_the_release_script_writes_the_app_archive_without_sparse_entries() -> None:
+    """bsdtar reads sparse files as sparse by default and writes them under a made-up name."""
+    script = (ROOT / "scripts" / "release_macos_beta.sh").read_text()
+    archives = [line for line in script.splitlines() if '-czf "$UPDATE"' in line]
+    assert archives and all("--no-read-sparse" in line for line in archives)
+
+
+@pytest.mark.parametrize("tag", ["v0.3.0-beta", *load_script("upgrade_check").OLDER_RELEASES])
+def test_older_updaters_accept_the_engine_file_list_in_the_feed(tag: str) -> None:
+    """The feed's engine object names the file list (`files`), which older updaters do not
+    know: every released updater must read the feed types without refusing unknown fields."""
+    shown = subprocess.run(
+        ["git", "show", f"{tag}:desktop/src-tauri/src/updates.rs"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if shown.returncode:
+        pytest.skip(f"{tag} is not in this clone")
+    for name in ("DownloadFile", "EngineUpdate", "ReleaseContract"):
+        found = re.search(rf"((?:#\[[^\n]*\]\s*)*)pub struct {name}\b", shown.stdout)
+        if found is None:
+            assert name == "EngineUpdate" and tag == "v0.3.0-beta", (tag, name)
+            continue
+        assert "deny_unknown_fields" not in found.group(1), (tag, name)
 
 
 def test_engine_payload_cli_names_the_payload_for_its_edition(tmp_path: Path) -> None:
@@ -412,17 +698,48 @@ def platform_downloads(tmp_path: Path, release_version: str = "1.2.3-beta") -> P
     return downloads
 
 
-def mac_feed(tmp_path: Path, release_version: str = "1.2.3-beta") -> tuple[Path, dict]:
-    """The files and the feed release_macos_beta.sh writes, with its signed statement."""
+def write_app_archive(archive: Path, engine: Path) -> None:
+    """The Mac app archive as release_macos_beta.sh writes it: the bundle, its host and the
+    engine it was built with in Contents/Resources/engine."""
+    with tarfile.open(archive, "w:gz") as tar:
+        app = tar.gettarinfo(str(engine), arcname="LocalSR.app")
+        tar.addfile(app)
+        for folder in ("Contents", "Contents/MacOS", "Contents/Resources"):
+            tar.addfile(tar.gettarinfo(str(engine), arcname=f"LocalSR.app/{folder}"))
+        host = tarfile.TarInfo("LocalSR.app/Contents/MacOS/LocalSR")
+        host.size = 4
+        host.mode = 0o755
+        tar.addfile(host, io.BytesIO(b"host"))
+        plist = tarfile.TarInfo("LocalSR.app/Contents/Info.plist")
+        plist_bytes = b"<plist/>"
+        plist.size = len(plist_bytes)
+        plist.mode = 0o644
+        tar.addfile(plist, io.BytesIO(plist_bytes))
+        tar.add(str(engine), arcname="LocalSR.app/Contents/Resources/engine")
+
+
+def mac_feed(
+    tmp_path: Path,
+    release_version: str = "1.2.3-beta",
+    change_app_engine: Callable[[Path], None] | None = None,
+) -> tuple[Path, dict]:
+    """The files and the feed release_macos_beta.sh writes, with its signed statement. With
+    `change_app_engine`, the app archive holds a changed copy of the engine package's engine."""
     mac = tmp_path / "mac"
     mac.mkdir()
     base = f"https://github.com/HerRei/local-upscale/releases/download/v{release_version}"
     stem = f"LocalSR-v{release_version}-macOS-arm64"
     archive = mac / f"{stem}.app.tar.gz"
-    archive.write_bytes(b"mac app archive" * 32)
+    engine = fake_engine(tmp_path / "mac-engine", "localsr-worker")
+    app_engine = engine
+    if change_app_engine:
+        app_engine = tmp_path / "mac-app-engine"
+        shutil.copytree(engine, app_engine, symlinks=True)
+        change_app_engine(app_engine)
+    write_app_archive(archive, app_engine)
     identity = release_targets.engine_id(release_targets.target("macos-arm64-mps"), COMMIT)
     written = engine_payload.prepare(
-        fake_engine(tmp_path / "mac-engine", "localsr-worker"),
+        engine,
         mac,
         f"{stem}.engine.tar.gz",
         backend="MPS",
@@ -433,6 +750,7 @@ def mac_feed(tmp_path: Path, release_version: str = "1.2.3-beta") -> tuple[Path,
         engine_id=identity,
     )
     manifest = written.rename(mac / f"{stem}.engine-payload.json")
+    listed = (mac / "engine-files.json").rename(mac / f"{stem}.engine-files.json")
     update = mac / f"{stem}.engine-update.json"
     update.write_bytes(engine_payload.legacy_update_manifest(json.loads(manifest.read_bytes())))
     for path in mac.iterdir():
@@ -469,6 +787,7 @@ def mac_feed(tmp_path: Path, release_version: str = "1.2.3-beta") -> tuple[Path,
                         "id": identity,
                         "manifest": file(update),
                         "parts": [file(mac / part["filename"]) for part in payload["parts"]],
+                        "files": file(listed),
                     },
                 },
             }
@@ -895,7 +1214,7 @@ def test_round2_signer_rejects_uninstallable_archives(tmp_path: Path, failure: s
         ],
     }
     with pytest.raises(ValueError):
-        engine_payload.validate_payload(manifest, tmp_path, "engine", "CPU", "localsr-worker")
+        engine_payload.inspect_payload(manifest, tmp_path, "engine", "CPU", "localsr-worker")
 
 
 def test_round2_identity_key_cannot_forge_minisign() -> None:
@@ -1248,8 +1567,10 @@ def test_engine_identity_survives_app_releases_but_tracks_engine_inputs(
         "src/localsr/__init__.py",
         # Scripts the worker build runs choose the native executables it bundles.
         "scripts/build_edit_runtime.py",
+        "packaging/patches/stable-diffusion-cpp-cond-file-one-step.patch",
         "scripts/build_media_helper.py",
         "scripts/thin_macho_binaries.py",
+        "scripts/collapse_engine_links.py",
         "scripts/build_source_bundle.py",
     ]
     recipe.append(
@@ -1397,7 +1718,7 @@ def test_round3_hard_linked_engine_files_are_archived_whole(tmp_path: Path) -> N
     output = tmp_path / "out"
     written = engine_payload.prepare(engine, output, "p", backend="CPU", worker="localsr-worker")
     manifest = json.loads(written.read_text())
-    engine_payload.validate_payload(manifest, output, "p", "CPU", "localsr-worker")
+    engine_payload.inspect_payload(manifest, output, "p", "CPU", "localsr-worker")
 
 
 linux_symlinks = pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges")
@@ -1414,7 +1735,13 @@ def test_engine_payload_archives_an_internal_file_link_as_a_regular_file(tmp_pat
     output = tmp_path / "out"
     written = engine_payload.prepare(engine, output, "p", backend="CPU", worker="localsr-worker")
     manifest = json.loads(written.read_text())
-    engine_payload.validate_payload(manifest, output, "p", "CPU", "localsr-worker")
+    _, unpacked = engine_payload.inspect_payload(manifest, output, "p", "CPU", "localsr-worker")
+    # The list written while archiving names what the archive holds, links as their files.
+    listed = json.loads((output / "engine-files.json").read_bytes())["files"]
+    assert listed == unpacked
+    assert {f["path"]: f["sha256"] for f in listed}["lib/libfoo.so"] == hashlib.sha256(
+        b"shared-library"
+    ).hexdigest()
     regular = [p for p in engine.rglob("*") if not p.is_dir()]
     assert manifest["file_count"] == len(regular)
     assert manifest["unpacked_bytes"] == sum(p.stat().st_size for p in regular)
@@ -1488,7 +1815,7 @@ def test_round3_engine_parts_are_numbered_from_one_and_names_are_canonical(
         ],
     }
     with pytest.raises(ValueError):
-        engine_payload.validate_payload(manifest, tmp_path, "engine", "CPU", "localsr-worker")
+        engine_payload.inspect_payload(manifest, tmp_path, "engine", "CPU", "localsr-worker")
 
 
 def test_round3_checksum_file_lines_are_unique_and_well_formed() -> None:
@@ -1703,6 +2030,12 @@ def test_upgrade_check_feed_is_one_older_updaters_read_and_as_in_052_is_not(
     assert verify_prepared.minisign_verify(
         key.public_key, named["engine"]["manifest"]["signature"], [manifest.read_bytes()]
     )
+    # The feed names the signed file list as a release does, for the new host's half.
+    listed = files / named["engine"]["files"]["name"]
+    assert listed.name.endswith(".engine-files.json")
+    assert verify_prepared.minisign_verify(
+        key.public_key, named["engine"]["files"]["signature"], [listed.read_bytes()]
+    )
 
     broken, files_052, contract_052 = upgrade_check.candidate_feed(
         "linux-x86_64-cpu",
@@ -1750,3 +2083,366 @@ def test_upgrade_check_orders_releases_like_semver() -> None:
     assert not upgrade_check._older("v0.5.2-beta", "0.5.2-beta")
     assert upgrade_check._older("v0.5.2-beta", "0.5.2")
     assert not upgrade_check._older("v0.6.0", "0.6.0-beta")
+
+
+def test_upgrade_check_includes_070_and_detects_chunk_releases() -> None:
+    assert "v0.7.0-beta" in upgrade_check.OLDER_RELEASES
+    assert not upgrade_check._has_chunks("v0.6.4-beta")
+    assert upgrade_check._has_chunks("v0.7.0-beta")
+    assert upgrade_check._has_chunks("v0.7.1-beta")
+    assert upgrade_check._has_chunks("v0.7.0")
+
+
+def test_upgrade_check_seed_delta_install_matches_070_disk_layout(tmp_path: Path) -> None:
+    seed_dir = tmp_path / "seed"
+    seed_dir.mkdir()
+    engine = fake_engine(tmp_path / "seed-engine", "localsr-worker")
+    engine_payload.prepare_for_target(
+        "linux-x86_64-cpu",
+        seed_dir,
+        engine=engine,
+        release_version="0.7.0-beta",
+        commit=COMMIT,
+    )
+    seed_files = next(seed_dir.glob("*.engine-files.json"))
+    key = upgrade_check.SigningKey()
+    entry = release_targets.target("linux-x86_64-cpu")
+    profile = tmp_path / "profile"
+    next_root, old_id, copied_app = upgrade_check.seed_delta_install(
+        profile,
+        "v0.7.0-beta",
+        entry,
+        key,
+        seed_engine=engine,
+        seed_files=seed_files,
+    )
+    assert copied_app is None
+    assert (next_root / "active-engine.txt").read_text(encoding="utf-8") == old_id
+    installed_root = next_root / "engines" / old_id
+    assert (installed_root / "engine" / "localsr-worker").is_file()
+    meta = json.loads((installed_root / "meta.json").read_text(encoding="utf-8"))
+    assert meta["id"] == old_id
+    assert meta["handshake_passed"] is True
+    assert meta["verified_install"] is True
+    assert meta["version"] == "0.7.0-beta"
+    signed_list = json.loads((installed_root / "engine-files.signed.json").read_text())
+    assert verify_prepared.minisign_verify(
+        key.public_key,
+        signed_list["signature"],
+        [signed_list["document"].encode("utf-8")],
+    )
+
+
+def test_upgrade_check_candidate_feed_includes_app_chunks_when_present(tmp_path: Path) -> None:
+    engine = fake_engine(tmp_path / "mac-engine", "localsr-worker")
+    mac_dir = tmp_path / "mac-release"
+    mac_dir.mkdir()
+    mac_target = release_targets.target("macos-arm64-mps")
+    mac_files = release_targets.update_files(mac_target, "9.0.0-beta")
+    app_archive = mac_dir / mac_files["update_package"]
+    with tarfile.open(app_archive, "w:gz") as tar:
+        tar.add(str(engine), arcname="LocalSR.app/Contents/Resources/engine")
+    (mac_dir / mac_files["app_chunks"]).write_bytes(b"zst-app-index")
+    (mac_dir / f"{mac_files['app_chunks_pack_prefix']}0001").write_bytes(b"app-pack")
+
+    key = upgrade_check.SigningKey()
+    feed, folder, contract = upgrade_check.candidate_feed(
+        "macos-arm64-mps",
+        "9.0.0-beta",
+        tmp_path / "work",
+        key,
+        engine=engine,
+        payload=None,
+        app_archive=app_archive,
+    )
+    entry = json.loads(feed.read_text())["platforms"][contract["feed_key"]]["localsr"]
+    assert entry["size"] == app_archive.stat().st_size
+    assert entry["app_chunks"]["name"] == mac_files["app_chunks"]
+    assert [p["name"] for p in entry["app_packs"]] == [f"{mac_files['app_chunks_pack_prefix']}0001"]
+    assert verify_prepared.minisign_verify(
+        key.public_key,
+        entry["app_chunks"]["signature"],
+        [(folder / mac_files["app_chunks"]).read_bytes()],
+    )
+
+
+def test_upgrade_check_delta_from_rejects_full_archive_or_zero_reuse(
+    tmp_path: Path, monkeypatch
+) -> None:
+    engine = fake_engine(tmp_path / "engine", "localsr-worker")
+    key = upgrade_check.SigningKey()
+    feed, files, contract = upgrade_check.candidate_feed(
+        "linux-x86_64-cpu", "9.0.0-beta", tmp_path / "cand", key, engine=engine, payload=None
+    )
+
+    monkeypatch.setattr(
+        upgrade_check,
+        "_checkout",
+        lambda tag, dest: (dest / "desktop/src-tauri/src").mkdir(parents=True),
+    )
+    monkeypatch.setattr(upgrade_check, "_inject_probe", lambda src, probe: None)
+
+    def run_with_result(result_payload: dict) -> list[str]:
+        monkeypatch.setattr(
+            upgrade_check,
+            "_run",
+            lambda *a, **kw: "LSR_DELTA_PROBE_RESULT=" + json.dumps(result_payload) + "\n",
+        )
+        problems, _ = upgrade_check.check_delta_from(
+            "v0.7.0-beta",
+            "linux-x86_64-cpu",
+            feed,
+            files,
+            contract,
+            key,
+            tmp_path / "work",
+            tmp_path / "cargo",
+            seed_engine=engine,
+        )
+        return problems
+
+    good = {
+        "engine_delta": {
+            "bytes_downloaded": 50_000,
+            "meta_bytes": 10_000,
+            "pack_range_bytes": 40_000,
+            "full_archive_size": 500_000,
+            "chunks_total": 100,
+            "chunks_fetched": 5,
+            "chunks_reused": 95,
+            "packs_fetched": 1,
+            "range_requests": 2,
+            "full_archive_requests": 0,
+            "verified": True,
+            "handshake": "skipped",
+        }
+    }
+    assert run_with_result(good) == []
+    assert any(
+        "full archive" in p
+        for p in run_with_result(
+            {"engine_delta": good["engine_delta"] | {"full_archive_requests": 1}}
+        )
+    )
+    assert any(
+        "reused 0 chunks" in p
+        for p in run_with_result({"engine_delta": good["engine_delta"] | {"chunks_reused": 0}})
+    )
+    assert any(
+        "did not verify" in p
+        for p in run_with_result({"engine_delta": good["engine_delta"] | {"verified": False}})
+    )
+    assert any(
+        ">=" in p
+        for p in run_with_result(
+            {"engine_delta": good["engine_delta"] | {"bytes_downloaded": 500_000}}
+        )
+    )
+
+
+def test_app_archive_engine_rejects_excess_trailing_data(tmp_path: Path) -> None:
+    import gzip
+
+    engine = fake_engine(tmp_path / "engine", "localsr-worker")
+    tar_buf = io.BytesIO()
+    with tarfile.open(fileobj=tar_buf, mode="w") as tar:
+        tar.add(str(engine), arcname="LocalSR.app/Contents/Resources/engine")
+    archive = tmp_path / "trailing.app.tar.gz"
+    with gzip.open(archive, "wb") as gz:
+        gz.write(tar_buf.getvalue())
+        gz.write(b"\0" * (1024 * 1024 + 512))
+    with pytest.raises(ValueError, match="excess data"):
+        verify_prepared.app_archive_engine(archive)
+
+
+def test_platform_tool_signs_and_verifies_engine_chunk_stores(tmp_path: Path, monkeypatch) -> None:
+    downloads = platform_downloads(tmp_path)
+    feed_path = tmp_path / "beta.json"
+    mac, _ = mac_feed(tmp_path)
+    target = release_targets.target("linux-x86_64-cpu")
+    files = release_targets.update_files(target, "1.2.3-beta")
+    cpu_dir = downloads / "linux-x86_64-cpu"
+    binary = verify_prepared._find_engine_chunks_binary()
+    if binary is not None:
+        stem = files["engine_chunks"].removesuffix(".engine-chunks.json.zst")
+        subprocess.run(
+            [
+                str(binary),
+                "build",
+                "--engine-dir",
+                str(tmp_path / "linux-x86_64-cpu" / "engine"),
+                "--engine-files",
+                str(cpu_dir / files["engine_files"]),
+                "--out-dir",
+                str(cpu_dir),
+                "--stem",
+                stem,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    else:
+        (cpu_dir / files["engine_chunks"]).write_bytes(b"synthetic-zstd-index")
+        (cpu_dir / f"{files['engine_chunks_pack_prefix']}0001").write_bytes(b"pack-bytes")
+    signatures = update_signing.add_platforms(
+        downloads, feed_path, COMMIT, release_version="1.2.3-beta", sign=fake_sign
+    )
+    feed = json.loads(feed_path.read_text())
+    cpu_engine = feed["platforms"]["linux-x86_64-cpu-native"]["localsr"]["engine"]
+    assert cpu_engine["chunks"]["name"] == files["engine_chunks"]
+    assert [p["name"] for p in cpu_engine["packs"]] == [f"{files['engine_chunks_pack_prefix']}0001"]
+    assert (cpu_dir / f"{files['engine_chunks']}.sig") in signatures
+    verify_feed(feed_path, [downloads, mac])
+
+    # Missing packs alongside chunks must be rejected.
+    broken = json.loads(feed_path.read_text())
+    del broken["platforms"]["linux-x86_64-cpu-native"]["localsr"]["engine"]["packs"]
+    feed_path.write_text(json.dumps(broken))
+    with pytest.raises(ValueError, match="appear together"):
+        verify_feed(feed_path, [downloads, mac])
+
+    # Requiring the Rust verifier fails closed when the binary cannot be found.
+    feed_path.write_text(json.dumps(feed))
+    monkeypatch.setenv("LOCALSR_REQUIRE_ENGINE_CHUNKS", "1")
+    monkeypatch.setattr(verify_prepared, "_find_engine_chunks_binary", lambda: None)
+    with pytest.raises(ValueError, match="verifier binary is required"):
+        verify_feed(feed_path, [downloads, mac])
+
+
+def test_fetch_release_platforms_includes_engine_chunk_assets(tmp_path: Path) -> None:
+    fetch_platforms = load_script("fetch_release_platforms")
+    folder = tmp_path / "windows-x86_64-cuda"
+    folder.mkdir()
+    stem = "LocalSR-v0.7.0-beta-Windows-CUDA-x86_64"
+    (folder / f"{stem}.engine-files.json").write_text("{}")
+    (folder / f"{stem}.engine-chunks.report.json").write_text("{}")
+    assert fetch_platforms.package_stems(folder) == {stem}
+    assets = [
+        {"name": f"{stem}.engine-chunks.json.zst"},
+        {"name": f"{stem}.engine-chunks.json.zst.sig"},
+        {"name": f"{stem}.engine-chunks.pack-0001"},
+        {"name": f"{stem}.engine-chunks.pack-0002"},
+        {"name": "LocalSR-v0.7.0-beta-Windows-CPU-x86_64.engine-chunks.json.zst"},
+    ]
+    names = [item["name"] for item in fetch_platforms.assets_for({stem}, assets)]
+    assert names == [
+        f"{stem}.engine-chunks.json.zst",
+        f"{stem}.engine-chunks.pack-0001",
+        f"{stem}.engine-chunks.pack-0002",
+    ]
+
+
+def test_macos_app_bundle_chunk_store_build_verify_and_feed_gate(
+    tmp_path: Path, monkeypatch
+) -> None:
+    downloads = platform_downloads(tmp_path)
+    feed_path = tmp_path / "beta.json"
+    mac, _ = mac_feed(tmp_path)
+    update_signing.add_platforms(
+        downloads, feed_path, COMMIT, release_version="1.2.3-beta", sign=fake_sign
+    )
+    mac_target = release_targets.target("macos-arm64-mps")
+    mac_files = release_targets.update_files(mac_target, "1.2.3-beta")
+    assert mac_files["app_chunks"].endswith(".app-chunks.json.zst")
+    assert mac_files["app_chunks_pack_prefix"].endswith(".app-chunks.pack-")
+
+    # LOCALSR_REQUIRE_APP_CHUNKS=1 refuses a macOS feed entry lacking app_chunks/app_packs.
+    monkeypatch.setenv("LOCALSR_REQUIRE_APP_CHUNKS", "1")
+    with pytest.raises(ValueError, match="missing required app_chunks/app_packs"):
+        verify_feed(feed_path, [downloads, mac])
+    monkeypatch.delenv("LOCALSR_REQUIRE_APP_CHUNKS")
+
+    # Extract the real macOS .app bundle from mac_feed's .app.tar.gz so archive equivalence matches.
+    archive_path = mac / mac_files["update_package"]
+    extracted_root = tmp_path / "extracted_app"
+    extracted_root.mkdir()
+    with tarfile.open(archive_path, "r:gz") as tar:
+        for member in tar.getmembers():
+            dest = extracted_root / member.name
+            if member.isdir():
+                dest.mkdir(parents=True, exist_ok=True)
+            elif member.isfile():
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                extracted = tar.extractfile(member)
+                assert extracted is not None
+                dest.write_bytes(extracted.read())
+                dest.chmod(0o755 if (member.mode & 0o111) else 0o644)
+    app_dir = extracted_root / "LocalSR.app"
+
+    binary = verify_prepared._find_engine_chunks_binary()
+    stem = mac_files["app_chunks"].removesuffix(".app-chunks.json.zst")
+    mac_identity = release_targets.expected_update_identity(mac_target, COMMIT)
+    if binary is not None:
+        subprocess.run(
+            [
+                str(binary),
+                "build-app",
+                "--app",
+                str(app_dir),
+                "--archive",
+                str(archive_path),
+                "--engine-files",
+                str(mac / mac_files["engine_files"]),
+                "--out-dir",
+                str(mac),
+                "--stem",
+                stem,
+                "--version",
+                "1.2.3-beta",
+                "--channel",
+                "beta",
+                "--target",
+                mac_identity["target"],
+                "--backend",
+                "mps",
+                "--kind",
+                "native",
+                "--engine-id",
+                mac_identity["engine_id"],
+                "--executable-relpath",
+                "Contents/MacOS/LocalSR",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    else:
+        (mac / mac_files["app_chunks"]).write_bytes(b"synthetic-app-chunks")
+        (mac / f"{mac_files['app_chunks_pack_prefix']}0001").write_bytes(b"synthetic-pack")
+
+    app_chunks_path = mac / mac_files["app_chunks"]
+    fake_sign(app_chunks_path)
+    feed = json.loads(feed_path.read_text())
+    mac_contract = feed["platforms"]["darwin-aarch64-mps-native"]["localsr"]
+    host = feed["platforms"]["darwin-aarch64-mps-native"]["url"].rsplit("/", 1)[0]
+    mac_contract["app_chunks"] = {
+        "name": mac_files["app_chunks"],
+        "url": f"{host}/{mac_files['app_chunks']}",
+        "size": app_chunks_path.stat().st_size,
+        "sha256": hashlib.sha256(app_chunks_path.read_bytes()).hexdigest(),
+        "signature": app_chunks_path.with_name(app_chunks_path.name + ".sig").read_text(),
+    }
+    pack_name = f"{mac_files['app_chunks_pack_prefix']}0001"
+    mac_contract["app_packs"] = [{"name": pack_name, "url": f"{host}/{pack_name}"}]
+    feed_path.write_text(json.dumps(feed))
+
+    monkeypatch.setenv("LOCALSR_REQUIRE_APP_CHUNKS", "1")
+    verify_feed(feed_path, [downloads, mac])
+
+    # Missing app_packs alongside app_chunks must be rejected.
+    broken = json.loads(feed_path.read_text())
+    del broken["platforms"]["darwin-aarch64-mps-native"]["localsr"]["app_packs"]
+    feed_path.write_text(json.dumps(broken))
+    with pytest.raises(ValueError, match="appear together"):
+        verify_feed(feed_path, [downloads, mac])
+
+    # Tampered pack bytes fail Rust verify-app when the verifier binary is present.
+    if binary is not None:
+        feed_path.write_text(json.dumps(feed))
+        pack_path = mac / pack_name
+        data = bytearray(pack_path.read_bytes())
+        data[len(data) // 2] ^= 0xFF
+        pack_path.write_bytes(bytes(data))
+        with pytest.raises(ValueError, match="macOS app chunks"):
+            verify_feed(feed_path, [downloads, mac])

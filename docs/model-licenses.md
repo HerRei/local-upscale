@@ -6,17 +6,59 @@ otherwise it accepts an exact user-supplied file after size and SHA-256 verifica
 
 ## Detector and restoration checkpoints
 
-### YuNet face detector (`yunet_face_detector_2023mar`)
+### Face Landmarker bundle (`face_landmarker_bundle`)
 
-- Exact upstream asset: `face_detection_yunet_2023mar.onnx` from the official
-  [OpenCV Zoo YuNet directory](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet).
-- Size: `232,589` bytes.
-- SHA-256: `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4`.
-- Code/checkpoint terms: the model directory's
-  [MIT license](https://github.com/opencv/opencv_zoo/blob/main/models/face_detection_yunet/LICENSE)
-  expressly covers every file in that directory. The headless OpenCV runtime is Apache-2.0.
-- Policy: this is a detector, not a selectable restoration model. It is downloaded on first
-  face-aware use through the same HTTPS, size, digest, and atomic-install checks as catalog models.
+Finds and aligns the faces that Faces restores: a BlazeFace short-range detector and the
+478-point face mesh, both inside one zip that is read in place (no extraction, no conversion).
+
+- Exact upstream asset: `face_landmarker.task` from Google's pinned
+  [`float16/1`](https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task)
+  path, 3,758,596 bytes, SHA-256 `64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff`.
+  Inside: `face_detector.tflite` (229,746 bytes, SHA-256
+  `b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f`) and
+  `face_landmarks_detector.tflite` (2,553,590 bytes, SHA-256
+  `c7d54204ce0448474c7f3fa9af494787c0965cbdd6f20fc72867e43046bd43d5`); the bundle's blendshape
+  network is not used.
+- Licence: Apache-2.0 on the model cards of the
+  [BlazeFace short-range detector](https://storage.googleapis.com/mediapipe-assets/MediaPipe%20BlazeFace%20Model%20Card%20(Short%20Range).pdf)
+  ("Licensed under Apache License, Version 2.0") and the
+  [Face Mesh V2](https://storage.googleapis.com/mediapipe-assets/Model%20Card%20MediaPipe%20Face%20Mesh%20V2.pdf)
+  mesh, which is the network in the bundle (it lists the 478 points).
+- Training data, as the model cards state it: images captured with smartphone cameras in a
+  mobile AR application, "consented images of people", from a diverse set of front- and back-facing
+  cameras, with 17 geographic subregions evaluated. No third-party face dataset is named.
+- Runtime: OpenCV's `cv2.dnn` reads the two TFLite networks (OpenCV 4.9 and later), which the
+  engine already ships; the pre- and post-processing (anchors, box decoding, the rotated crop, the
+  projection of the mesh) is LocalSR's own implementation of the published contract
+  (`core/faces/landmarks.py`). No MediaPipe wheel is installed.
+- Replaces: the YuNet detector (OpenCV Zoo, MIT) that earlier builds fetched. YuNet's weights are
+  trained on WIDER FACE, whose images are Flickr photographs under non-commercial terms
+  (the dataset card lists CC BY-NC-ND 4.0), so its training-data rights are not clear.
+- Policy: a detector, not a selectable model. It is downloaded on first use through the same
+  HTTPS, size, digest and atomic-install checks as catalog models.
+
+### PP-OCRv4 text detector (`ppocrv4_text_detector`)
+
+- Exact upstream asset: `PP-OCRv4/ch_PP-OCRv4_det_infer.onnx` from
+  [SWHL/RapidOCR](https://huggingface.co/SWHL/RapidOCR) on Hugging Face, pinned to revision
+  `1cfba2e90fc938db55889873735088de210cc173`. It is PaddleOCR's PP-OCRv4 mobile DBNet text
+  detector converted to ONNX by the RapidOCR project.
+- Size: `4,745,517` bytes.
+- SHA-256: `d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9`.
+- Code/checkpoint terms: the repository's model card states `license: apache-2.0`, and
+  [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR), whose model this is, is Apache-2.0
+  (GitHub licence field read 2026-11-30). The OpenCV Zoo hosts the PP-OCRv3 detector with an Apache-2.0
+  LICENSE file in its directory, but not the v4 one; v4 was chosen because it found small lettering
+  better in our measurement.
+- Training data: PaddleOCR trains on its own sets and public text datasets (ICDAR-type sets) that its
+  repository does not list per model, so the data terms are not verified here. The weights are
+  distributed under Apache-2.0 by their authors; the open point is recorded, as for the other
+  weights whose data is not enumerated.
+- Policy: this is a detector, not a selectable model. The Text step fetches it on first use through the
+  same HTTPS, size, digest and atomic-install checks as catalog models. The post-processing that turns its
+  probability map into boxes is our own implementation of the published DB algorithm; no PaddleOCR or
+  RapidOCR code is copied. Development measurements used PaddleOCR's recogniser through the
+  Apache-2.0 `rapidocr_onnxruntime` package as a metric only; no recogniser is shipped.
 
 ### Real-ESRGAN ×2 (`realesrgan_x2plus`)
 
@@ -92,36 +134,36 @@ otherwise it accepts an exact user-supplied file after size and SHA-256 verifica
   0.4.2 as `SCUNet` (17.9M parameters), finite 64×64 output at native 1× on CPU. The GAN variant
   was not added: same license and size, but it invents texture and duplicates the slot.
 
-### HAT-S Face (`hat_s_x4_face`)
+### LocalSR Faces (`localsr_faces_x1`)
 
-- Exact file: `base_95k_interp_a0p1.pth`, produced by the private HAT-S face fine-tune. Its
-  public release asset was withdrawn on 17 September 2026 because the training-data rights are
-  unresolved; the catalog keeps only its size and digest so a user-supplied copy can be verified.
-- Size: `40,484,805` bytes.
-- SHA-256: `92277daf002214307bea6f1e06b4fa745acdb7690728a0a9a619076e7bc8d7f2`.
-- The HAT implementation has Apache-2.0 source terms, but neither the asset release nor the private
-  fine-tuning repository establishes independent redistribution/use rights for this checkpoint and
-  its training data.
-- Policy: rights unresolved; no trusted automatic download and no commercial-use claim. A user may
-  import only an exact matching checkpoint they are independently permitted to use.
+Restores the faces of a photo for the Faces step: each face is aligned to a 512 px square, restored
+and pasted back as the change only.
 
-### HAT-L Face (`hat_l_x4_face`)
+- File: `localsr_faces_x1.safetensors` (`faces_a_nafnet32_s1.safetensors`, NAFNet width 32,
+  17,111,907 parameters, 40,000 training steps, pretrained from pilot A), `68,510,420` bytes,
+  SHA-256 `bd27f3bc34bd04a9b8b15435e4530947aa201ac8481cd131f0696ec71b689527`, published in
+  [`HerRei/localsr-app-models` `v1`](https://github.com/HerRei/localsr-app-models/releases/tag/v1).
+- Weights and licence: [PolyForm Shield License 1.0.0](https://github.com/HerRei/localsr-app-models/blob/main/LICENSE)
+  with the media output clarifications and required notice in
+  [`NOTICE.md`](https://github.com/HerRei/localsr-app-models/blob/main/NOTICE.md) (commercial rights
+  in user photos and videos processed through LocalSR are unrestricted; competing apps, plugins,
+  hosted APIs, and model distillation are not permitted). The NAFNet architecture code is MIT.
+- Training data: public-domain photographs of long-dead sitters (`pd-v1`, 50 % weight) and synthetic
+  faces generated with Z-Image-Turbo (Apache-2.0, `synth-v1`, 50 % weight); no FFHQ, CelebA or
+  other face dataset with research-only terms, and no face-recognition model. DINOv2 ViT-S/14
+  (Apache-2.0, trained on LVD-142M) was a training loss only and is not part of the weights.
+- Evaluation and measurements: `Notes/070-work/faces/s1` (blind test 24:5 against pilot A; strength
+  sweep across 0.5–1.0 setting the default strength to 0.7; peak MPS driver memory 3,171 MiB /
+  3.33 GB at batch 4 and 1,123 MiB / 1.18 GB at batch 1, median MPS fp32 time 0.25 s at batch 1
+  and 0.83 s at batch 4).
 
-- Exact file: `hat_l_x4_face_task4.pth`, produced by the private HAT-L face fine-tune
-  (Task 4 selection pipeline, September 2026).
-- Size: `165,676,233` bytes.
-- SHA-256: `8a5548208310fcc7195abd4e1cf17ed87faaf3e5c38e2edeb63a45ac5b9c2af4`.
-- Provenance: a linear weight interpolation at α = 0.25 (75% ImageNet-pretrained base HAT-L,
-  25% face-tuned final checkpoint of refinement run 3). The face tuning was L1-only (no GAN, no
-  perceptual loss) on a research-only face corpus; the interpolation back toward the base keeps
-  general-image fidelity close to stock HAT-L.
-- Evaluation summary (512-pair recovery buckets, Y-PSNR): clean 32.58 dB vs base 32.78
-  (−0.19), mild 29.13 vs 28.69 (+0.44), hard 25.97 vs 25.72 (+0.25). It is a face-restoration
-  model, not a general upgrade; on clean or non-face images stock HAT-L remains the better choice.
-- Rights: same unresolved status as `hat_s_x4_face` — Apache-2.0 code terms, no independent
-  checkpoint/training-data rights established. No trusted automatic download, no commercial-use
-  claim; a user may import only an exact matching checkpoint they are independently permitted
-  to use.
+### HAT-S Face and HAT-L Face (removed in 0.7.0)
+
+`hat_s_x4_face` and `hat_l_x4_face` were face-tuned HAT checkpoints made by a private fine-tune.
+The HAT code is Apache-2.0, but no independent right to the checkpoints or their training data was
+ever established, so they are no longer in the catalog: not listed, not downloaded, not paired with
+a stock HAT model. A copy a user downloaded earlier stays on disk untouched, and LocalSR ignores
+it. The Faces step uses LocalSR's own face model (`localsr_faces_x1`) instead.
 
 RestoreFormer was considered for this role, but no exact checkpoint with independently verified
 redistribution and training-data terms was established for this release. It is therefore not in the
@@ -164,6 +206,33 @@ checkpoint rights.
   [PULSE](https://huggingface.co/Phips/PULSE) specification (`src/localsr/image_models/pulse/NOTICE.md`).
   The weights come from LocalSR's own training runs, not Philip Hofmann's checkpoints.
 
+### LocalSR Anime S, Illustration S, Film S/M, and Old Video S/M by Hermes Reisner (`localsr_anime_x4_v1`, `localsr_illustration_x4_v1`, `localsr_film_x4_v1`, `localsr_film_m_x4_v1`, `localsr_old_video_x4_v1`, `localsr_old_video_m_x4_v1`)
+
+- Published assets in [`HerRei/localsr-models` `v2`](https://github.com/HerRei/localsr-models/releases/tag/v2):
+  - `4xLocalSRAnime_PULSE-64x8.safetensors`: `2,480,144` bytes, SHA-256 `ed1e2362b26ac17daa45fcf38b4dbe6681140692eace712e0a0e32debc62212a`.
+  - `4xLocalSRIllustration_PULSE-64x8.safetensors`: `2,480,120` bytes, SHA-256 `841e1355950dee94b32d2bd1eb1d43e424f95f14ab4ce368987a6114b2d3630a`.
+- Staged candidates, not offered in 0.7.0: they join the catalog once `LOCALSR_VINTAGE_MODELS_RELEASE` names their release, after their blind tests (`HELD_VINTAGE_MODELS` in `src/localsr/core/model_catalog.py`). Until then Film and Old video content use the photo models:
+  - `4xLocalSRFilm_PULSE-64x8.safetensors`: `2,479,984` bytes, SHA-256 `6a0a4145cf8fc4019f00b66fa5d652cec2183cdaf025ea4172375167b944308b`.
+  - `4xLocalSRFilm_PULSE-96x12.safetensors`: `8,142,824` bytes, SHA-256 `787244c8102a71bfd7100b3f0a3273cdcccdabb73a8f97ffd6ea5264775c12ec`.
+  - `4xLocalSROldVideo_PULSE-64x8.safetensors`: `2,480,016` bytes, SHA-256 `decd03429f6993dc746f7ab1a4db0089f6642de14482ba59739742ae10fa0ea1`.
+  - `4xLocalSROldVideo_PULSE-96x12.safetensors`: `8,142,856` bytes, SHA-256 `f3a6c907a5db96b94a91f0135efa8885b104e4ddc708e0d18a5c87e79a0f8250`.
+- Weights: [CC BY 4.0](https://github.com/HerRei/localsr-models/blob/main/LICENSE-WEIGHTS); commercial use allowed with attribution: *LocalSR models by Hermes Reisner (https://github.com/HerRei/localsr-models), CC BY 4.0*.
+- Training data: Film S/M and Old Video S/M were trained exclusively on CC0 `lucid-cc0-v2-hc-512` photographs with domain-specific film and analog/SD video degradations (`cc0_only: true`). Illustration S was trained only on CC0/PD art (`illus-v1`, 28,141 tiles: Openclipart, Cleveland Museum of Art, Met Museum Open Access, PD12M art, Nina Paley, OpenGameArt). Anime S was trained on CC0/PD art plus CC BY animation frames (`anime-v1`, 19,179 tiles: Blender Open Movies CC BY 3.0/4.0 and Morevna Project CC BY 3.0).
+
+### LocalSR Photo Check v2 (`localsr_diagnosis_v2`)
+
+- Exact asset: `localsr_diagnosis_v2.onnx` (1,713,541 parameters, opset 17, fp32), `6,958,397`
+  bytes, SHA-256 `6dc4be40432b1f9f165e893b3f3981bdd5571f092225330e9e983ac3663f4d69`, published in
+  [`HerRei/localsr-app-models` `v1`](https://github.com/HerRei/localsr-app-models/releases/tag/v1).
+- Weights: [PolyForm Shield License 1.0.0](https://github.com/HerRei/localsr-app-models/blob/main/LICENSE)
+  with the media output clarifications and required notice in
+  [`NOTICE.md`](https://github.com/HerRei/localsr-app-models/blob/main/NOTICE.md).
+- Training data: `Phips/lucid-cc0-v2-hc` CC0 photographs with simulated ISP noise and
+  JPEG/WebP/HEIC/AVIF compression (`cc0_only: true`, no pretrained weights, no upstream checkpoints,
+  no loss networks), calibrated in `src/localsr/core/diagnosis_calibration.json`.
+- Use in LocalSR: runs on CPU via ONNX Runtime (`CPUExecutionProvider`) across nine native-pixel
+  crops alongside pixel/table rules for Suggestions.
+
 ### SPAN NomosUni and RealPLKSR Denoise (`span_photo_x4`, `denoise_realplksr_1x`)
 
 - Exact assets: `4xNomosUni_span_multijpg.pth` and `1xDeNoise_realplksr_otf.pth` from Philip
@@ -194,6 +263,30 @@ checkpoint rights.
   compare against. The mirror's `NAFNet-REDS-width64.pth` is byte-identical to the co-author's copy,
   which suggests unchanged files, but that is supporting evidence, not proof. A direct copy from the
   official Drive folder should replace this route when one can be pinned.
+
+### NAFNet REDS (`nafnet_reds_deblur`)
+
+- Checkpoint: `NAFNet-REDS-width64.pth` from
+  [megvii-research/NAFNet](https://github.com/megvii-research/NAFNet) (MIT), the video-deblurring
+  checkpoint of the same family as the GoPro one above. LocalSR downloads the copy that Qualcomm
+  hosts for its AI Hub model
+  [NAFNet-DeBlur](https://huggingface.co/qualcomm/NAFNet-DeBlur) (its card says "Model
+  checkpoint: NAFNet-REDS-width64", licence MIT, and its LICENSE file points to the NAFNet
+  repository's MIT licence; Qualcomm's own export code is BSD-3-Clause and is not used here):
+  `https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/models/nafnet_deblur/v1/NAFNet-REDS-width64.pth`.
+- Size and SHA-256: `271,756,689` bytes,
+  `175fe8b3cdf3abedfbc87769779c3d9f491e05bb2e73ea9d627883f90a4b2df3`. Checked on 2026-11-30: the
+  Qualcomm copy is byte-identical to `NAFNet-REDS-width64.pth` in the third-party mirror
+  [`mikestealth/nafnet-models`](https://huggingface.co/mikestealth/nafnet-models) (commit
+  `9526c38b626f6e8ca0c02e4a282859ac84d240a2`, the one the GoPro file comes from), so unlike the
+  GoPro file this one has a source run by a company that states the licence.
+- Training data: REDS (Nah et al., NTIRE 2019), which its
+  [page](https://seungjunnah.github.io/Datasets/reds.html) releases under CC BY 4.0. Nothing here
+  is non-commercial.
+- Measured against the GoPro checkpoint on 2026-11-30 (see `docs/design/sharpen-and-dehalo.md`):
+  REDS keeps a sharp picture as it is and adds less texture on real motion-blurred photos, and is
+  better on curved and long streaks; GoPro is better on a clean straight streak of 9 to 31 px.
+  Both are offered under Blur; the default pick is unchanged.
 
 ### NomosWebPhoto and HFA2k (`realplksr_nomoswebphoto_x4`, `realplksr_hfa2k_anime_x4`)
 
@@ -253,6 +346,91 @@ they take about ten times as long as Best. A model pinned to Best by the user is
   saturation change `+0.20%` / `+0.05%` (HSV) and `-0.28%` / `+0.17%` (Lab), and `100%` QR module
   correctness from 1 to 6 px/module.
 
+### BiRefNet (`birefnet_general`)
+
+- Source: [ZhengPeng7/BiRefNet](https://github.com/ZhengPeng7/BiRefNet), MIT code and
+  [MIT weights](https://huggingface.co/ZhengPeng7/BiRefNet).
+- Asset: `model.safetensors`, revision `e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4`,
+  saved as `birefnet_general.safetensors`, size `444,473,596` bytes.
+- SHA-256: `9ab37426bf4de0567af6b5d21b16151357149139362e6e8992021b8ce356a154`.
+- The inference code and license notice are in `src/localsr/image_models/birefnet/NOTICE.md`.
+  The developer-only photo step computes an alpha matte and permits commercial use.
+
+### MI-GAN (`migan`)
+
+- Source: [Picsart-AI-Research/MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN), weights under
+  its [LICENSE-WEIGHTS](https://github.com/Picsart-AI-Research/MI-GAN/blob/main/LICENSE-WEIGHTS)
+  (MIT, copyright 2024 Picsart AI Research). The ONNX pipeline is the first author's conversion
+  in [andraniksargsyan/migan](https://huggingface.co/andraniksargsyan/migan) (model card: MIT).
+- Asset: `migan_pipeline_v2.onnx` (MI-GAN-512-Places2 pipeline), revision
+  `406830d0fa60666da0071c342ad2fbc8f30c5c64`, size `28,079,181` bytes.
+- SHA-256: `6f1f3530a1a2324b19752018ce756088b07973cda8d7d890034ace5c8a48c40b`.
+- Dust & scratches runs it on ONNX Runtime (CPU) for painted marks wider than a hairline, and
+  Remove objects for its GAN fill (a window around each object reduced to 512 px); it is
+  never a fix, an upscaler or a preset choice. Places2, its training set, was not re-checked.
+- Remove objects' Classic fill uses no model: it is LocalSR's own implementation of the
+  published exemplar fill of Wexler, Shechtman and Irani (2007) with the PatchMatch search of
+  Barnes et al. (2009) (`src/localsr/core/exemplar_fill.py`); no code of another
+  implementation is used.
+
+### Dust and scratch search (no model)
+
+- `core/dust_detect.py` is LocalSR's own classical image processing (median residual, size and shape
+  rules); it has no weights, no training data and no download. Published learned scratch detectors
+  were checked and not used: "Bringing Old Photos Back to Life" lists MIT for its code and
+  pretrained model, but its scratch detector's training data is unreleased and a mirror of the
+  weights says academic use only, so its rights cannot be established. See docs/dust-detection.md.
+
+### HVI-CIDNet (`cidnet_lowlight`)
+
+- Source: [Fediory/HVI-CIDNet](https://github.com/Fediory/HVI-CIDNet), code under the MIT License
+  (copyright 2024 Fediory Feng); weights from
+  [Fediory/HVI-CIDNet-Generalization](https://huggingface.co/Fediory/HVI-CIDNet-Generalization)
+  (model card: `license: mit`). Paper: Yan, Feng et al., "HVI: A New Color Space for Low-light
+  Image Enhancement" (CVPR 2025, arXiv:2502.20272).
+- Asset: `model.safetensors`, revision `51481ef2546f870060c43eb6d6525399f5b3d2d3`, saved as
+  `cidnet_lowlight.safetensors`, size `7,920,332` bytes.
+- SHA-256: `2291407125e809cc9c0614cc2d010d21d309a66eb3da33e1ee2386a68fa05894`.
+- Loaded by Spandrel 0.4.2 (architecture `HVI-CIDNet`) from the safetensors file; no pickle is
+  read. The Low light step (Labs) runs it once per photo on a reduced copy; it is never a fix, an
+  upscaler or a preset choice. Its training data (the generalization set of the paper's
+  repository) was not re-checked.
+
+### Kandinsky ImageSR 2.0 (`kandinsky_imagesr_2_q8`, `kandinsky_imagesr_2_bf16`) · Labs
+
+- Source: [kandinskylab/kandinsky-image-sr](https://github.com/kandinskylab/kandinsky-image-sr)
+  (commit `968896e3842cfba27ec459ece48091fb9d698d5c`), code under the MIT License, "Copyright
+  (c) 2026 kandinskylab" and "Copyright (c) 2026 gen-ai-team". The model cards of both weight
+  repositories declare `license: mit`; the BF16 card says: "The transformer and pipeline use the
+  MIT License. The bundled VAE comes from the Apache-2.0-licensed
+  `black-forest-labs/FLUX.1-schnell` release." The GGUF repository ships the MIT text in its
+  `LICENSE` file (copyright 2026 gen-ai-team).
+- Assets, each pinned by revision, size and SHA-256 (Hugging Face LFS metadata, checked against
+  the downloaded bytes):
+  - BF16 transformer: `transformer/diffusion_pytorch_model.safetensors` of
+    [kandinskylab/Kandinsky-ImageSR-2.0](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0)
+    at `7b97cf49816622f60b1b5282dab0e1d24b553171`, saved as
+    `kandinsky_imagesr_2_transformer_bf16.safetensors`, `7,929,931,224` bytes, SHA-256
+    `ec04f8d456b197bb0281d0ea7bb263f096d4ba3899233fa5c2ff8aceea8796af`. It carries the
+    precomputed zero-text conditioning and visual modulation for 26 timesteps.
+  - Q8_0 transformer: `Kandinsky-ImageSR-2.0-x1-Q8_0.gguf` of
+    [kandinskylab/Kandinsky-ImageSR-2.0-GGUF](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-GGUF)
+    at `c81ed13a3095b61319473e1c32ae620e0a68db9d`, `4,243,504,000` bytes, SHA-256
+    `4e56a9da4e37f0114283d2a62bdcf240a7047a3e2252d9fd73568b8f4aff5ac7`.
+  - VAE (both variants, one file): `vae/diffusion_pytorch_model.safetensors` of the BF16
+    repository at the revision above (the GGUF repository has the same bytes), saved as
+    `flux1_schnell_vae.safetensors`, `167,666,902` bytes, SHA-256
+    `f5b59a26851551b67ae1fe58d32e76486e1e812def4696a4bea97f16604d40a3`. It is the AutoencoderKL
+    of [black-forest-labs/FLUX.1-schnell](https://huggingface.co/black-forest-labs/FLUX.1-schnell),
+    Apache-2.0, copyright Black Forest Labs.
+- The configuration files of the release (`model_index.json`, `transformer/config.json`,
+  `vae/config.json`) are not downloaded: their values are built into
+  `src/localsr/image_models/kandinsky_sr`, which vendors the pipeline under MIT (see its
+  `NOTICE.md`). Safetensors and GGUF files only; no pickle is read.
+- Labs photo model in Upscale (×1 enhancement at the same size, ×2 and ×4, with Creativity
+  0 to 8); never a fix or a preset choice. Its training data is not described in the release and
+  was not checked.
+
 ### DDColor (`ddcolor_modelscope`)
 
 - Exact upstream asset: `pytorch_model.bin` from
@@ -302,6 +480,65 @@ Spandrel 0.4.2 (MIT) loads most own checkpoints. Two newer architectures by Phil
 
 The architecture code licence says nothing about a checkpoint's terms: each checkpoint's
 author sets those.
+
+## Video restoration (Labs)
+
+### SeedVR2-3B FP16, FP8 and Q4 (`seedvr2_3b`, `seedvr2_3b_fp8`, `seedvr2_3b_q4`)
+
+- Model: SeedVR2 by ByteDance Seed ([ByteDance-Seed/SeedVR2-3B](https://huggingface.co/ByteDance-Seed/SeedVR2-3B)),
+  Apache-2.0. The FP16 and FP8 checkpoints and the VAE are
+  [numz/SeedVR2_comfyUI](https://huggingface.co/numz/SeedVR2_comfyUI) at commit
+  `09ced71023636e9bc8cdf9cdecfb2625d1e691e8`.
+- Q4 (`seedvr2_ema_3b-Q4_K_M.gguf`): a GGUF quantisation by cmeka
+  ([cmeka/SeedVR2-GGUF](https://huggingface.co/cmeka/SeedVR2-GGUF), Apache-2.0), downloaded from
+  [AInVFX/SeedVR2_comfyUI](https://huggingface.co/AInVFX/SeedVR2_comfyUI) at commit
+  `d815ba1097e3bb6afb121f961545782ae0bbdaa8`, whose card states "The code and model weights are
+  released under the Apache 2.0 License". Size: `1,995,344,224` bytes; SHA-256:
+  `e665e3909de1a8c88a69c609bca9d43ff5a134647face2ce4497640cc3597f0e`.
+- The three sizes share one VAE (`ema_vae_fp16.safetensors`) in one folder, so it is downloaded once.
+  Every file is checked by size and SHA-256 before it is used; the weights are not part of the installers.
+
+### SeedVR2-7B Q4 and 7B Sharp Q4 (`seedvr2_7b_q4`, `seedvr2_7b_sharp_q4`)
+
+- Model: SeedVR2 7B by ByteDance Seed ([ByteDance-Seed/SeedVR2-7B](https://huggingface.co/ByteDance-Seed/SeedVR2-7B),
+  Apache-2.0, which publishes both the 7B and the 7B Sharp checkpoint). The Q4_K_M GGUF quantisations
+  are by cmeka ([cmeka/SeedVR2-GGUF](https://huggingface.co/cmeka/SeedVR2-GGUF), Apache-2.0),
+  downloaded from [AInVFX/SeedVR2_comfyUI](https://huggingface.co/AInVFX/SeedVR2_comfyUI) at commit
+  `d815ba1097e3bb6afb121f961545782ae0bbdaa8`, the same repository and commit as the 3B Q4 and
+  with the same Apache-2.0 statement on its card.
+- 7B Q4 (`seedvr2_ema_7b-Q4_K_M.gguf`): `4,758,306,592` bytes; SHA-256:
+  `db9cb2ad90ebd40d2e8c29da2b3fc6fd03ba87cd58cbadceccca13ad27162789`.
+- 7B Sharp Q4 (`seedvr2_ema_7b_sharp-Q4_K_M.gguf`): `4,758,306,592` bytes; SHA-256:
+  `7aed800ac4eb8e0d18569a954c0ff35f5a1caa3ed5d920e66cc31405f75b6e69`.
+- Size and SHA-256 are the Hugging Face LFS metadata of that commit. Both models use the 3B's
+  VAE (`ema_vae_fp16.safetensors`, [numz/SeedVR2_comfyUI](https://huggingface.co/numz/SeedVR2_comfyUI)
+  at `09ced71023636e9bc8cdf9cdecfb2625d1e691e8`); the two 7B models are a family of their own,
+  so their folder holds a second copy of it. Every file is checked by size and SHA-256 before it is
+  used; the weights are not part of the installers.
+
+## Temporal denoise (no model)
+
+Temporal denoise (`temporal_denoise`, 0.7.0) runs no model: it is LocalSR's own motion-compensated
+average over neighbouring frames, written from the published method (Dubois and Sabri, 1984, with
+the match weighting of non-local means, Buades et al., 2005) on OpenCV's DIS optical flow
+(Apache-2.0; Kroeger et al., ECCV 2016). It adds no download and no licence.
+
+Considered and **not shipped**, with the reason:
+
+- **FastDVDnet** (Tassano, Delon, Veit, CVPR 2020; code and the weights in the repository are MIT).
+  The weights were trained on the 2017 DAVIS training videos, which are licensed CC BY-NC 4.0
+  (`davischallenge.org`, non-commercial), so the weights do not have clear commercial rights.
+  Measured only as a reference in the bake-off (`Notes/070-work/vtemp`). Retraining the same
+  network on clear-rights clips would remove the objection.
+- **DVDnet** (same author): GPL-3.0 code.
+- **VRT and RVRT** (Liang et al.): GitHub detects no standard licence in either repository, and
+  their video-denoising weights were trained on DAVIS as well, per the papers.
+- **FFmpeg `hqdn3d`, `vaguedenoiser`, `owdenoise`, `pp7`, `spp`, `fspp`, `uspp`**: GPL-gated in
+  FFmpeg's `configure` (`*_filter_deps="gpl"`), so they cannot be in the LGPL media runtime.
+  `nlmeans`, `atadenoise`, `bm3d`, `fftdnoiz` and `dctdnoiz` are LGPL, but none is in the runtime's
+  filter allowlist (`packaging/ffmpeg/codec-policy.json`: buffer, scale, format, bwdif); adding one means
+  rebuilding the runtime on every platform, and the own filter measured better than `fftdnoiz`,
+  the best of them, at 10 and 20 noise levels.
 
 ## Frame interpolation
 
@@ -371,6 +608,26 @@ describes the bundles and what they need.
 - **Qwen Image Edit 2511** — [Qwen](https://huggingface.co/Qwen/Qwen-Image-Edit-2511),
   Apache-2.0, with GGUF diffusion quantizations by Unsloth, the matching Qwen2.5-VL text and
   vision encoders and the Qwen Image VAE.
+- **Qwen Image Edit 2511 Small** (`qwen_edit_2511_small`) — LocalSR's own quantisation of
+  [Qwen-Image-Edit-2511](https://huggingface.co/Qwen/Qwen-Image-Edit-2511) by Qwen,
+  Apache-2.0 (Qwen's [LICENSE](https://huggingface.co/Qwen/Qwen-Image-Edit-2511/blob/main/LICENSE)).
+  Made by LocalSR from Unsloth's Q8_0 GGUF
+  ([unsloth/Qwen-Image-Edit-2511-GGUF](https://huggingface.co/unsloth/Qwen-Image-Edit-2511-GGUF),
+  revision `52838251db242ddd8e8d0118de36c71006d7c397`) with `sd-cli -M convert` into a Q2_K mix
+  and an importance matrix; file `qwen16-M-imat.gguf`, 6,861,712,576 bytes, SHA-256
+  `137c641553f851362b23871680a339540df287fe44f86321c275056058273fba`. It uses the same text
+  encoder, vision projector and VAE as the Q2_K size. Hosted in the `qwen-image-edit-2511/` folder
+  of [HerRei/localsr-models](https://huggingface.co/HerRei/localsr-models) at the revision named
+  by `QWEN_SMALL_REVISION` in `scripts/refresh_edit_catalog.py`, with the Apache-2.0 text and a
+  NOTICE that names Qwen's work and Unsloth's file and states that the file was quantised by
+  LocalSR. Attribution is required, commercial use is allowed. *Credit line: Qwen Image Edit
+  2511 by Qwen (Apache-2.0), quantised by LocalSR.*
+- **Qwen Image Edit 2511 Lightning 4-step** — a LoRA by
+  [LightX2V](https://huggingface.co/lightx2v/Qwen-Image-Edit-2511-Lightning), Apache-2.0 (the
+  model card's `license: apache-2.0`; the companion repository
+  [ModelTC/Qwen-Image-Lightning](https://github.com/ModelTC/Qwen-Image-Lightning) carries the
+  Apache-2.0 text). A speed add-on of the Qwen Image Edit 2511 bundles, pinned at revision
+  `107d238d68b8387e32843d0b4a2e24ceb0d3ad86`.
 - **FLUX.2 klein 4B** — [Black Forest Labs](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B),
   Apache-2.0, with GGUF diffusion quantizations by leejet, the Qwen3-4B text encoder (Qwen,
   Apache-2.0, GGUF by Unsloth) and the FLUX.2 autoencoder as published by Comfy-Org (Apache-2.0).
@@ -383,8 +640,73 @@ describes the bundles and what they need.
   MIT), paired with Qwen3-VL-4B-Instruct text and vision encoders
   ([Qwen/Qwen3-VL-4B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF),
   Apache-2.0).
-- **Qwen Image 2.1** is not offered: its Qwen Research License permits research and evaluation
-  only.
+- **FLUX.3 Image Klein** (`flux3_image_klein_q4_k_m`, `flux3_image_klein_q8_0`) —
+  [Black Forest Labs](https://huggingface.co/black-forest-labs/flux-3-image-klein),
+  [FLUX Kommunity License v1.0](https://huggingface.co/black-forest-labs/flux-3-image-klein/blob/main/LICENSE.md).
+  Pinned to Unsloth's ungated GGUF quantizations
+  ([unsloth/flux-3-image-klein-GGUF](https://huggingface.co/unsloth/flux-3-image-klein-GGUF),
+  commit `12ef13ce920d53f45fe805093910c899668b9e76`: `flux-3-image-klein-Q4_K_M.gguf`,
+  `3,666,908,064` bytes, SHA-256 `a0fe17e27da7660832a3ae3fe35b9c5cd0d81566a4ea5ec7bb4a26421d4f8542`;
+  `flux-3-image-klein-Q8_0.gguf`, `6,092,755,872` bytes, SHA-256
+  `af562de40a975439a0f55340221bf48c951e2fc5ad0e11df0bdd73c8091eefcf`, distributed with the
+  upstream `LICENSE.md` and `NOTICE.md`), paired with Qwen3-VL-4B-Instruct text encoders
+  ([Qwen/Qwen3-VL-4B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF),
+  Apache-2.0, commit `1cd86afb9a95c410a6038ab3b40d8b578c892266`) and the FLUX.2 autoencoder
+  ([Comfy-Org/vae-text-encorder-for-flux-klein-4b](https://huggingface.co/Comfy-Org/vae-text-encorder-for-flux-klein-4b),
+  Apache-2.0, commit `5f526678002e43af5551dadb73ce2e8c91b43afe`). Because FLUX Kommunity License
+  v1.0 restricts weight redistribution to non-commercial purposes and caps commercial output use
+  at Qualifying Users under US$5,000,000 annual gross revenue (including affiliates) alongside the
+  Acceptable Use Policy, LocalSR never mirrors these weights on `HerRei/localsr-models`, never
+  auto-selects them as a default (`recommendAnyEditModel` keeps `FLUX.2 klein 4B` and `Qwen Image
+  Edit 2511` under Apache-2.0 as defaults), and gates both download and inference behind explicit
+  `terms_acceptance_required: true` confirmation (`commercial_use_allowed: false`). Required
+  Section 3(b) notice:
+  > This FLUX Model is licensed by Black Forest Labs Inc. under the FLUX Kommunity License. Copyright Black Forest Labs Inc. IN NO EVENT SHALL BLACK FOREST LABS INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.
+- **Qwen Image 2.1** is not offered in the built-in download catalog (supported only via **Your own
+  file**): its Qwen Research License permits research and evaluation only.
+
+### WindowSeat (`windowseat_q4`, `windowseat_q3`, `windowseat_q2`)
+
+The models of the Reflections step (Labs) are entries of kind `step_model` in the same catalog,
+never models to edit with. They are LocalSR's own files, a modified derivative of two
+Apache-2.0 works:
+
+- [WindowSeat reflection removal v1.0](https://huggingface.co/huawei-bayerlab/windowseat-reflection-removal-v1-0)
+  by Daniyar Zakarin, Thiemo Wandel, Anton Obukhov and Dengxin Dai (HUAWEI Bayer Lab), a LoRA
+  and a text embedding, Apache-2.0, revision `c1f59ca02bff68535c976e5e17147b3d9323309e`. Paper:
+  "Reflection Removal through Efficient Adaptation of Diffusion Transformers" (CVPR 2026
+  Workshops, arXiv:2512.05000). Code: [huawei-bayerlab/windowseat-reflection-removal](https://github.com/huawei-bayerlab/windowseat-reflection-removal)
+  (Apache-2.0).
+- [Qwen-Image-Edit-2509](https://huggingface.co/Qwen/Qwen-Image-Edit-2509) by Qwen,
+  Apache-2.0, revision `d3968ef930e841f4c73640fb8afa3b306a78167e`.
+
+LocalSR merged the LoRA into the base transformer in 32-bit float
+(W + (128 / 128) · B · A for its 723 modules) and quantised the result to three GGUF mixes:
+
+| Model | File | Size | SHA-256 |
+| --- | --- | --- | --- |
+| `windowseat_q4` | `windowseat-2509-Q4_K_M-mix.gguf` | 13,217,361,824 | `3f46d2562e7cc6cdd18f68d79ffd03a52d3a1237b9d691eb5210bbf784f622bc` |
+| `windowseat_q3` | `windowseat-2509-Q3_K-mix-imat.gguf` | 9,947,672,032 | `f5e6f026a226ad77d1316b7fef0683a5dee94ccb034ac81f26e9e69328d43c68` |
+| `windowseat_q2` | `windowseat-2509-Q2_K-mix-imat.gguf` | 7,682,452,576 | `6d039a753bbe5c5056e6de4da36e567082cd6f2b0b5404c2fc0fbe7042e42dff` |
+
+Each mix starts from a Q8_0 GGUF of the merge and is converted with `sd-cli -M convert` and
+tensor-type rules: Q4 is Q4_K with the value projections, the last feed-forward layer and blocks
+0 and 59 at Q6_K and blocks 1 and 58 at Q5_K; Q3 (Q3_K) and Q2 (Q2_K) keep those two or one
+steps lower and use an importance matrix collected on eight CC0 photo tiles (not the test
+photos). `norm_out`, `proj_out` and the time embedding stay BF16 in all three. The authors' text embedding (`prompt_embeds`, 338 tokens of 3584 values) is stored as
+`windowseat_prompt_embeds.sdcond` (4,845,592 bytes, SHA-256
+`0f6d8ac1e6c26a5da3563173280ccf1b31f9e51a8f09b76f05e2bfdd29745e5b`; magic `SDCOND1\0`, the two
+sizes as 64-bit integers, then the values as little-endian float32, token by token). Every size
+also uses the Qwen Image VAE of the edit bundles (Comfy-Org, Apache-2.0).
+
+The files are hosted in the `windowseat/` folder of
+[HerRei/localsr-models](https://huggingface.co/HerRei/localsr-models) at the revision named by
+`LOCALSR_MODELS_REVISION` in `scripts/refresh_edit_catalog.py`, with both Apache-2.0 license
+texts and a NOTICE that names the two works, their authors and revisions, and states that the
+files were merged and quantised by LocalSR. Attribution is required, commercial use is allowed.
+According to the paper, WindowSeat was trained on the authors' own rendered scenes together
+with photos from COCO and academic reflection-removal datasets, which carry their own terms;
+LocalSR has not re-checked those.
 
 Editing weights are optional downloads, verified like every other model and never included in
 installers.

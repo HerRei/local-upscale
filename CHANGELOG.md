@@ -1,5 +1,635 @@
 # Changelog
 
+## [0.7.2-beta] - 2026-12-10
+
+- **Edit with a mask and reference images (#227).** The Edit prompt sits in one box with its
+  tools. **Paint mask…** limits an edit to a painted area: LocalSR edits a window around the mask
+  at the edit size and blends the result into the full-size photo through the soft mask, so
+  everything outside the mask stays as it was, pixel for pixel. **+ Reference**, or dropping
+  images on the box, adds reference images numbered from 2 after the photo, which the prompt can
+  name as "image 2", "image 3": up to two with Qwen Image Edit 2511 and up to three with
+  FLUX.2 klein 4B. A mask much larger than the edit size gets a note that the edited part will
+  come out softer than the rest.
+- **Name results by a pattern (#227).** The Output sheet and Edit's **Advanced** section take a
+  name pattern of parts (`{name}`, `{task}`, `{scale}`, `{model}`, `{date}`, `{seed}`) and your own
+  text, with a live example. **Automatic** keeps the names LocalSR has always used.
+- **Save as (#227).** **Save as…** in the status bar, or **File → Save Result As…**
+  (`Cmd+Shift+S` / `Ctrl+Shift+S`), saves a copy of the result on screen under another name or in
+  another folder; the result in the **Save to** folder stays where it is, and a line with **Show**
+  confirms the copy. On Linux the save panel starts in the folder of the last copy, otherwise in
+  the result's folder.
+- **Compare on small windows.** In **Boxes**, the eye on the original's slot hides it so the
+  results get its room, and holding `M` shows it inside each box at the same zoom and position.
+  Two results stack when that makes them larger.
+- **Expert settings for Edit as one card.** **Expert** is a card under **Run at low priority**.
+  Closed, it lists what is changed; open, **Text encoder** and **VAE** are joined
+  **Automatic · GPU · CPU** choices, and the tick reads **Allow models larger than the GPU**.
+- **Memory notes said once, in the right place.** The model line says **Larger than this GPU**
+  when that tick lets a model through, each **Edit size** keeps one short ending that does not
+  change with free memory, and one note above Start says what is short right now, in whole GB.
+  The model library and **Use your own edit model** use the same words.
+- **FlashVSR on Macs no longer makes macOS restart the graphics card (#216).** On Macs with a
+  lot of memory, FlashVSR ran a 960p video as one large tile, and single GPU launches then took
+  several seconds. When the display or the Photos analysis needed the GPU, macOS either restarted
+  it ("CDM Kill timeout") or cancelled LocalSR's work ("Impacting Interactivity"). The long
+  launches now run as pieces of a few dozen milliseconds; the output is bit-identical, and the
+  pieces are also faster.
+- **Zoomed previews keep their full-resolution detail on Windows (#230).** When you zoom in,
+  LocalSR draws a full-resolution crop of the visible area over the preview, which is at most
+  2048 px. On Windows a crop could fail without a word while an earlier crop file was still open
+  (in the viewer or an antivirus scan), and the zoom then showed the soft preview. Removing old
+  crops no longer stops the new one, a crop whose file name is still taken is saved under a fresh
+  name, and a refused crop is asked for once more.
+- **Painted Dust & scratches, Remove objects and 16-bit PNG files work again on every system.**
+  The OpenCV build shipped with LocalSR 0.7.0 and 0.7.1 on macOS, Windows and Linux left out the
+  inpainting and image-codec modules (`photo` and `imgcodecs`), so repairing marks painted in
+  **Dust & scratches**, **Remove objects** (both fills) and opening or saving 16-bit PNG photos
+  and sequences failed at runtime. Both modules are now built into the shipped OpenCV
+  (with PNG-only image codec support using bundled `libpng` and `zlib`, and no video codecs), and
+  every release build now checks that all OpenCV functions LocalSR calls exist in the packaged
+  environment.
+- **Edit sizes count system memory (#219).** Edit models that run on the CPU, like
+  Mage-Flow-Edit-Turbo, and edits whose text encoder or VAE moves to the CPU on 4 and 6 GB
+  graphics cards now check each edit size against the computer's memory. A size that needs more
+  than the computer has says so, for example "1024 px needs about 14 GB of system memory; this
+  computer has 12 GB", and the suggested size fits. When less memory is free right now, the
+  note above Start says so.
+- **Your own edit model gets a memory estimate before it starts (#219).** **Use your own edit
+  model** estimates the graphics and system memory your files need as soon as you choose them,
+  so a model too large for the card or the computer is flagged before the first run.
+- **Expert: a text encoder or VAE you put on the graphics card stays there (#194).** LocalSR
+  refused when all the parts together did not fit the card, but the editor loads each part for its
+  own step, so a part now only has to fit beside its working memory. On a 12 GB card FLUX.2 klein
+  4B Q8_0 at 1024 px no longer drops to 512 px with the text encoder on the card. Automatic
+  placement is unchanged.
+
+## [0.7.1-beta] - 2026-12-08
+
+- **Smaller updates, for the first time.** 0.7.1 is the first release that an updater with chunk
+  support (0.7.0) updates to, so engines and the Mac app now download only changed chunks; the
+  Windows and Linux app packages stay whole.
+  `scripts/upgrade_check.py` proves it before a release: v0.7.0-beta joins `OLDER_RELEASES`, and a
+  delta probe seeds the older release's own installed engine (and Mac app), runs its updater over
+  a local HTTP range server, counts the bytes and fails if the full archive is fetched again or the
+  result does not verify against the signed file list.
+- **Windows uninstall after an update from 0.6.x (#212).** In-app updates overwrite the engine but
+  leave files that the new release no longer ships, which made the per-user uninstall exit 2. The
+  uninstaller now removes, through a pinned handle of the install folder and never through a
+  junction, only paths that a published Windows release placed in `engine\` and this build does
+  not ship (`packaging/windows/previous-engine-files.txt`, kept by
+  `scripts/previous_engine_files.py`); a folder holding user files stays and no longer fails the
+  uninstall. CI now uninstalls CPU and DirectML copies updated 0.6.4 → new and 0.6.4 → 0.7.0 → new.
+- **FlashVSR memory on large Macs (#216).** On large tiles the MLX TCDecoder built its 27-layer
+  graph before evaluating it, the DiT key/value and LQ caches lived through decoding, and MLX's
+  buffer cache could grow to about 95 % of RAM. The decoder now evaluates layer by layer and clears
+  the cache per frame, the caches are released before decoding, and the MLX cache is capped at
+  2 GiB per tile. Output is bit-identical.
+- **Image editing on 4 and 6 GB cards (#219).** The GPU sizes start at 4 GB: FLUX.2 klein 4B Q4_0,
+  FLUX.3 Image Klein Q4_K_M and Mage-Flow-Edit-Turbo Q6_K need 4 GB, FLUX.2 klein 4B Q8_0 needs 6 GB. Below 8 GB the text
+  encoder and VAE run on the CPU with offload. The new setting `edit_allow_over_minimum` (Advanced
+  settings, off by default) plans a model above the card's minimum with everything possible on the
+  CPU and the smallest edit size.
+- **Usage counter.** The repository now holds the hash-free collector that has run on the server
+  since the 0.7.0 release (`packaging/hosting/stats`).
+
+## [0.7.0-beta] - 2026-12-07
+
+- **Licence: GNU AGPL v3 for the desktop app.** From 0.7.0 on, LocalSR's own code is under the
+  GNU Affero General Public License, version 3 only (`LICENSE`), with the section 7 terms in
+  `LICENSE-EXCEPTIONS`: permission to ship the NVIDIA, Intel, Microsoft and AMD GPU runtimes under
+  their own terms, changed versions marked as changed, and no rights to the LocalSR name or logo.
+  Versions up to 0.6.4 and copies of the 0.7.0 release candidate published before the change stay
+  under the MIT licence, and so do the phone app (`mobile/`) and the Adobe plugins
+  (`integrations/`). The About window and Software Update name the licence, every package and
+  source bundle carries `LICENSE-EXCEPTIONS`, and contributions need the contributor licence
+  agreement (`docs/legal/CLA.md`).
+- **New LocalSR models in the library.** The model library now downloads `LocalSR Anime S` and
+  `LocalSR Illustration S` (`HerRei/localsr-models` `v2`, CC BY 4.0) alongside `LocalSR Faces`
+  (`localsr_faces_x1`) and `LocalSR Photo Check v2` (`localsr_diagnosis_v2`)
+  (`HerRei/localsr-app-models` `v1`, PolyForm Shield 1.0.0; commercial rights in your own processed
+  photos and videos stay unrestricted).
+- **Adobe Photoshop & Lightroom Classic plugins.** Two MIT-licensed plugins under `integrations/`
+  send photos to LocalSR and bring the finished results back on macOS and Windows. In Lightroom
+  Classic (**Edit in LocalSR…**), selected originals or 16-bit TIFF copies with edits are sent
+  with your chosen preset or saved recipe, saved beside each original, and imported and stacked
+  with it as each photo finishes. In Photoshop (**Window > Plug-ins > LocalSR**), the UXP panel
+  sends the active document and brings the result back as a new document or a placed smart-object
+  layer. Requests travel as local `.localsr-run` files authenticated with a per-user plugin token
+  from LocalSR's settings folder (unsigned files never auto-start or choose an output folder),
+  and outputs are checked against their recorded SHA-256 before completion is reported.
+- **Smaller in-app updates.** From 0.7.0 on, updates no longer re-download unchanged engine files
+  every release: each build publishes a signed FastCDC/zstd chunk index and pack files beside the
+  full archives, so Windows and Linux engine updates fetch only the chunks not already on disk
+  before checking every rebuilt file against the signed engine file list. On macOS, app updates
+  use the same signed chunk store to rebuild `LocalSR.app` from the installed bundle and swap it
+  atomically with rollback and crash recovery, falling back to the full `.app.tar.gz` archive (and
+  taking a changed engine straight from that archive instead of a second download) if needed.
+- **Windows custom-folder updates and clean uninstall (#212).** In-app Windows updates now target
+  the running executable's validated installation folder rather than falling back to
+  `%LOCALAPPDATA%\LocalSR`, relaunch from that folder, and defer engine activation until the new
+  version confirms completion. Uninstalling a CurrentUser copy now removes LocalSR's managed
+  engine payloads, staged updates, and caches from `%LOCALAPPDATA%\LocalSR` while keeping
+  settings, the queue, downloaded models, and output folders unless "Remove downloaded models and
+  settings" is ticked (and leaves shared user data untouched when an All Users copy is still
+  installed).
+- **A smaller size of Qwen Image Edit 2511.** The model library lists **Small** beside Compact
+  (Q2_K): our own quantisation of the same model, with the same picture quality in our blind
+  comparison and about 0.5 GB less memory while it edits. Compact stays the starting 2-bit Qwen
+  size (never Small). Small shares the text encoder, vision file and VAE with it, so it adds a
+  single 6.9 GB download, and Quick works with it. If an edit with Compact cannot start because too
+  little memory is free but Small would fit, the message says so and points to **Change…**.
+- **Paint the area of a step.** Noise, Blur, JPEG, Low light,
+  Dehalo, Natural sharpen and Film grain can take a painted area: the step works there, with a soft
+  edge, and the rest of the photo stays as it was before the step. The paint bar adds **Invert** and
+  the step's popover offers **Whole photo**. Each photo keeps its own paint per step, and a photo
+  without paint for a step runs it on the whole photo. The preview on the photo shows the step
+  inside its area too. Measured on tiny test models and edge photos: inside the area the result
+  equals the step's unmasked result, outside it is the input, and in the soft edge it is the
+  linear mix, all within one 8-bit level. The paint of Dust & scratches and Remove objects is
+  copied into one table when the queue file is opened, unchanged.
+- **Preview a part of a video.** In the viewer for a video, **Preview section** lets you mark a
+  1 to 60 s range with the timeline handles or the `I` and `O` keys, run it (`start_jobs` with a
+  frame range), and compare the looped result beside the original (**Original**, **Split**,
+  **Result**). The clip goes to LocalSR's cache (with its own cache budget so it does not evict
+  compiled Core ML models), not the output folder, and is cleared with the cache.
+- **A smaller Mac download.** The Mac engine held PyTorch's and NumPy's largest libraries twice
+  (once where the package keeps them and once at the top of the engine folder), so every
+  installed copy took about 500 MB more disk and every download about 150 MB more. Each
+  library is now one file. Nothing else about the engine changes.
+- **Intel NPUs in every Windows and Linux download.** The NVIDIA (CUDA), AMD (ROCm) and Windows
+  CPU downloads now carry the OpenVINO plugin as well, so a computer with a graphics card and a
+  Core Ultra processor can pick its NPU under **Advanced > Hardware** too. The graphics card stays
+  the default. These downloads now use ONNX Runtime 1.31.1 (before: 1.32.0), the version the Linux
+  CPU download already ships with the plugin. Linux still needs Intel's NPU compiler beside the
+  driver.
+- **DirectML fallback for older NVIDIA cards.** When LocalSR detects only older NVIDIA
+  cards, such as the GTX 10 series, it skips the CUDA engine and recommends DirectML
+  on Windows, ROCm beside an AMD card on Linux, or the CPU on Linux. The answer is kept,
+  so a slow `nvidia-smi` at a later start (a cold boot, a laptop waking its graphics
+  card) gives the same one; the check runs in the background and never holds up the
+  window. An NVIDIA driver older than 580 gets an "update your NVIDIA driver" message
+  instead of a CUDA engine that cannot start, and an older card is no longer offered as
+  `cuda:0` beside a newer one.
+- **CPU fallback when Direct3D 12 is missing.** Windows GPUs and drivers without Direct3D 12 (such as Fermi, Kepler without a D3D12 driver, or older AMD/Intel graphics) now recommend the CPU engine with a reason instead of offering DirectML.
+- **Face models with unclear rights are gone.** The two face-tuned HAT checkpoints (HAT-S Face and
+  HAT-L Face) are no longer in the model library, are never downloaded and no longer pair with a
+  stock HAT model, because we could not verify the rights to their weights. A copy you downloaded
+  earlier stays where it is, untouched, and is ignored. A face model with clear rights will return
+  later.
+- **Text keeps lettering as it was.** Under **Finish**, **Text** (Labs) finds the lines of text
+  in a photo (a small PP-OCRv4 detector that downloads on first use before the main model starts,
+  4.7 MB, and runs on the CPU; photos larger than 2500 px are also scanned in 1920 px tiles so
+  small lettering is not missed) and, after the main model, puts the photo's own lettering back
+  into the result, enlarged by plain resampling, so a model that redraws the picture (Kandinsky
+  ImageSR at Creative) cannot turn "903-A" into "9035A". It stays off at Same size and for a
+  resize-only target, keeps Colour's hue when Colour runs as the main step, blends in bands with
+  per-box feathering, and leaves everything outside the mask unchanged. The mask can be edited
+  (text added or taken out) in the engine, and a strength mixes the lettering back toward the main
+  model's result. In our measurement every upscaler of the model library read back worse than
+  plain resampling on lettering enlarged four times from a small size, which is why the step uses
+  resampling and no model.
+- **Save a camera RAW photo as a DNG.** Under Output, DNG saves a RAW photo (CR2, CR3, NEF,
+  ARW, RAF, ORF, RW2 and the other RAW files LocalSR opens) as a Linear DNG, 16-bit, in the
+  camera's own colours with its white balance, designed so RAW editors (Lightroom, Capture One or
+  darktable) keep editing the enhanced photo as a RAW file: exposure, white balance and tone stay
+  free. The file carries valid dates, camera, lens, exposure, author and copyright (never GPS or
+  serial numbers; non-ASCII author, copyright and lens text stay UTF-8 in XMP beside ASCII-safe
+  TIFF tags), is uncompressed (about 6 bytes per pixel, 145 MB for 24 megapixels) and holds at
+  most 4 GB. A photo that is not a camera RAW is saved as a 16-bit TIFF instead, and a result
+  with a transparent background is saved as a 16-bit PNG. Compare shows DNG results up to 179 MP
+  at full size and says so above that. What the DNG keeps is the picture LocalSR
+  worked on, so the highlights LibRaw clipped when it brightened the photo (about 1 % of the
+  pixels) and colours outside sRGB are not in it. `localsr process --format dng` does the same
+  from the command line.
+- **RAW photos keep their date and author.** A CR3, ARW, RAF, ORF or RW2 photo now keeps its
+  date, author and copyright in every output format, as a DNG always did; they were lost before.
+- **Trained LocalSR Faces model (`localsr_faces_x1`).** Replaces the pilot face stand-in with
+  the trained 17.1 M NAFNet width-32 checkpoint (68.5 MB, PolyForm Shield 1.0.0 on
+  `HerRei/localsr-app-models` `v1`, trained on public-domain portraits of long-dead sitters and
+  Z-Image-Turbo Apache-2.0 synthetic faces, measured at 3.33 GB driver memory in batches of four
+  512 px crops on an Apple M1 Pro GPU), keeping the 70 % default strength after a sweep across
+  0.5–1.0 and adding its library example picture.
+- **A clearly licensed face detector and a new Faces step.** The face detector earlier builds
+  downloaded on first use (YuNet) was trained on a dataset with non-commercial terms. It is
+  replaced by Google's BlazeFace detector and 478-point face mesh (Apache-2.0, trained on consented
+  smartphone images, 3.8 MB), read with the OpenCV that LocalSR already ships. It finds faces
+  down to about 40 px across, follows them from frame to frame in a video, and gives the five
+  points a face is aligned by. The old face companion of an upscaler (a switch and a fidelity
+  stored in the settings and in recipes) is gone: settings and recipes saved with it load and run
+  without it. In its place, **Faces** is now a row of the **Finish** list (after Text, with a
+  strength slider, a Labs tag and the face model named in its popover; 3.8 MB face detector
+  downloaded on first use, not for HDR video) and runs with LocalSR's own face model
+  (`localsr_faces_x1`).
+- **Preview on your photo.** Under the viewer's header (or with `P` and `Esc`), **Preview on photo**
+  shows what the ticked fixes and the upscale will do on a square of the open photo, before you
+  start. A bar at the top of the viewer holds chips for **Original** and each step, **Show square**,
+  **Zoom to N%** (one result pixel per screen pixel), **Inside the square** when zoomed past the
+  frame, and **Back to …** on narrow screens. Click anywhere on the photo to place the square
+  (drag to pan), or move it with the arrow keys while **Show square** is focused. The preview
+  follows your ticks, models and size, runs by itself when it is quick (about 5 seconds or less),
+  and otherwise waits for **Update preview** (with the time it expects). In **Settings > General**,
+  **Preview on photo** can be **Automatic** or **When I click**. A fix's or upscaler's popover has
+  **See it on this photo**. It downloads a model only when you click **Download … and preview**,
+  and pauses while a job runs or waits. In the Model library, **Try on this photo** puts a second
+  model on the same square: the bar shows **A** and **B**, `X` flips between them, and **Use B**
+  takes the second one over. For a video with a frame-by-frame engine, the same preview works on
+  the first frame (**This frame**), without de-flicker, added frames or audio.
+- **Remove a photo's background.** Under Result, the new Backgr. row has Keep and
+  Remove. Remove makes everything behind the main subject transparent, using BiRefNet,
+  which downloads (444 MB) the first time you start. The subject is found after Dust &
+  scratches, Reflections and Low light, before the other fixes and the upscale, and its
+  outline is enlarged with the picture. The result is a PNG (TIFF and WebP keep transparency too);
+  a JPEG, HEIC or DNG choice is saved as PNG (16-bit for DNG), and the Output line says so. With
+  Same size and nothing ticked, the cut-out is the whole job and the file ends in `_cutout`. In the
+  preview patch the Background chip is struck through, because the patch cannot show transparency.
+- **Quick or Best for Qwen edits.** Edit has a Quality row under the model, Quick and
+  Best. Quick runs Qwen Image Edit 2511 in 4 steps with the Lightning add-on (850 MB,
+  downloaded with the first Quick edit or from the Model library) and takes about a
+  ninth of the time: 24 s instead of 161 s on a 16 GB graphics card, 2.3 minutes instead
+  of 20.6 on a 16 GB Mac. Best runs the model's own 40 steps. The Steps field reads 4 in
+  Quick, and a result says Quick or Best first on its Outputs line. Qwen Compact (Q2_K)
+  now runs on 16 GB Macs. The cost line shows a time once two edits of the same kind
+  have finished.
+- **Mage-Flow runs on the CPU on NVIDIA and AMD graphics too.** Mage-Flow-Edit-Turbo now
+  runs on the CPU on every computer, as it already did on a Mac, because its GPU output was
+  wrong on an AMD card (a collage of noise instead of the edited photo). It uses system
+  memory instead of graphics memory, and an edit takes longer.
+- **Edit recipes and Edit batches.** Recipes › Save current as recipe… now saves an
+  Edit: the instruction, the exact model, Quality, Steps, edit size and seed (never
+  Expert settings, Save to or hardware). Applying one switches to Edit and replaces the
+  instruction; ⌘Z brings the old text back. With several photos, Edit offers Only this
+  one and Edit all 12: one edit per photo in list order, the same instruction and seed
+  for each, run one after another, with the queue, rows, times and Cancel queue of a
+  photo batch. The cost line says "about 28 min for 12 edits" once each photo size has
+  been measured twice. After a stop or a failed photo, Edit the other 3 edits only the
+  photos that have no result yet (#199).
+- **Remove objects.** A photo gets a **Remove objects** row in the Fix list (`Paint…` or the area
+  count), which opens a paint bar with a **Fill** selector (**Automatic**, **Classic**, **GAN**)
+  and fills the painted places with what could be behind them before Dust & scratches, the other
+  fixes and the upscale. Each object is filled in a window about twice its size around it and
+  faded into the photo, which keeps its full resolution everywhere else. Methods: Classic (no model:
+  patches copied from the photo at full resolution, for thin objects such as cables and posts), GAN
+  (MI-GAN, the 28 MB Dust & scratches model, at 512 px) and Automatic (Classic up to about 48 px
+  thick, the learned fill above). The engine also carries code for a generative fill with up to
+  three variations, but no fill model is in the catalog for 0.7.0. Each photo keeps its Remove
+  objects paint apart from its Dust & scratches paint. With nothing else ticked at Same size the
+  file ends in `_removed`, and the preview patch chip is struck through.
+- **Dust & scratches on photos.** A photo gets a Dust & scratches row, first in the Fix
+  list. Its value, `Paint…` or the number of marks, opens a paint bar in the viewer:
+  paint over each speck, scratch or spot (Paint and Erase, a brush size, Undo, Clear,
+  Done), and LocalSR fills the painted places from the picture around them before the
+  other fixes and the upscale: hairlines and specks with OpenCV inpainting, wider marks
+  with MI-GAN (28 MB, downloaded with the first start that has marks). Each photo keeps
+  its own marks; the host keeps the strokes, draws the mask and gives it only to that
+  photo's job, and a photo without marks is left as it is. With nothing else ticked at
+  Same size, only painted photos are started and the file ends in `_repaired`. The
+  preview patch shows the repair on its region, and Start shows how long it will take.
+  A mark across a face, lettering or other fine detail can still come out wrong. Marks
+  are not saved in recipes.
+- **Dust & scratches can find the marks itself.** The **Find marks** control in the Dust &
+  scratches paint bar looks for dust, hairs, fibres and scratches on a photo (`find_marks`),
+  cancellable with **Stop** and running off the engine's main loop, and keeps what it finds apart
+  from your own strokes in a two-tone outline. `N` and `Shift+N` step through the found marks at
+  full size, and **Remove found marks** clears them while keeping your strokes. Searching again
+  replaces the found marks and keeps your strokes; the step fills the found marks with your
+  strokes drawn over them, so you can paint what was missed and erase what should stay. There is no
+  model to download: the search is classical image processing that takes seconds on a 24 megapixel
+  scan. Its sensitivity stops are **Careful** (0.15), **Default** (0.35) and **Thorough** (0.6). On
+  ten photos with composited marks the default found 0.54 of the marks that change the picture by
+  25 grey levels or more on smooth photos with about 16 false marks per megapixel, and 0.10 on fine
+  texture, where it stays quiet on purpose; a star looks like dust to it, and **Many marks. Check
+  them first.** warns above 50 marks per megapixel (from 20 marks on).
+- **Remove reflections (Labs).** A photo gets a Reflections row in the Fix list, after
+  Dust & scratches. Tick it for a photo taken through glass (a shop window, a car window,
+  a museum case, a picture frame): what the glass reflects is removed before Low light,
+  the other fixes and the upscale, with WindowSeat. It needs no prompt. The model comes in
+  three sizes, Small, Medium and Large (7.9, 10.2 and 13.5 GB), chosen in the row;
+  LocalSR picks the largest one you already have that fits, else Medium where it fits,
+  else Small, and downloads it with the first start that uses it. It needs a graphics card
+  with 8, 12 or 16 GB of memory, or a Mac with 16 GB (Small and Medium); Large is
+  not offered on a Mac. The model works on tiles of the photo at 768 px (most photos take
+  two), so LocalSR keeps the photo's own pixels wherever the model changed little: on
+  five test photos 77 to 101 % of the original's fine detail stays there, against 24 to
+  91 % from the model alone. Where a reflection was removed the picture is softer (21 to
+  70 %). A tile takes 11 to 15 seconds on a 16 GB RX 9060 XT and about 2 minutes 40
+  seconds on a 16 GB M1 Pro. The brightness changes a little, by up to about 15 levels
+  darker (mostly under 6), Small can leave part of a strong reflection, and a photo of a
+  reflection itself, in a mirror or on water, is left mostly as it is. The preview patch
+  has a Reflections chip that updates when you click Update preview. Mac and Linux only
+  for now. Photos only, and not saved in recipes.
+- **Brighten dark photos (Labs).** A photo gets a Low light row in the Fix list, after
+  Dust & scratches. Tick it for a photo taken in too little light: it is brightened
+  before the background, the other fixes and the upscale, with HVI-CIDNet (8 MB,
+  downloaded with the first start that uses it), which looks at the whole photo once and
+  carries brightness and colour to every pixel without tiles. The row's value is the
+  strength, 50 % at first; click it for a slider from 10 to 100 %. At 50 % a night photo
+  stays a night photo, at 100 % it looks lit by day, and a photo that is already bright
+  changes little. The preview patch has a Low light chip and follows the slider without
+  running the model again. Brightening brings out some grain: tick Noise if it shows. It
+  needs about 7.8 GB of graphics memory (a Mac with 16 GB), or about 10 GB of RAM where
+  it runs on the CPU (also for DirectML and OpenVINO devices), and is not offered on a
+  device with less; on the CPU a 12 MP photo takes about 7 s. Not for video, and not
+  saved in recipes.
+- **Kandinsky ImageSR 2.0 (Labs).** A new kind of upscale model for photos, under
+  Generative · Labs in the Model library (Models…). It redraws the photo in one step and
+  adds fine detail of its own (hairs, skin, fabric) at 2× or 4× (3× is made at 4× and
+  resized), or at Same size, where the file ends in `_enhanced`. The detail is made up to fit
+  the photo, so the result is less true to the original than the other upscalers' are. Under
+  the model's name, Creativity has three stops: Faithful, Balanced (the start) and Creative.
+  At 4× the model redraws faces at every stop, so they are not the real people, and at
+  Creative they look older. Clear lettering stays exact; at Creative, damaged lettering can
+  turn into other letters (in one test "903-A" became "9035A"). Two variants: Q8 (4.4 GB; a
+  Mac with 16 GB of memory or a graphics card with 10 GB) and BF16 (8.1 GB; a Mac with 24 GB
+  or a card with 16 GB). It works in tiles of 1024 pixels of the result and is much slower
+  than the other upscalers: on an M1 Pro with 16 GB (Q8) about 1 minute for a 1 MP photo at
+  Same size, 3 minutes at 2× and 13 minutes at 4×. Not on the CPU, DirectML, Intel or OpenVINO
+  devices, and not for video. Quick and Best never choose it. Recipes save the model and its
+  creativity, the preview waits for Update preview until your computer has timed the model,
+  and a Mac that cannot hold a variant says what it needs.
+- **An exact output size for a photo.** Besides Same size, 2×, 3× and 4×, a photo can be asked
+  for a size in pixels: its long edge, its width or its height, or a print size (width and
+  height in cm or inches) at a PPI. The photo keeps its shape and is never cropped, so it ends
+  exactly on the side that reaches the size first, and each photo of a batch gets its own size
+  from its own pixels: a long edge of 3000 px gives a portrait and a landscape photo 3000 px
+  on their long side, while a width of 3000 px makes a portrait photo taller than that. A print
+  size turns to follow the photo, so 30 × 20 cm is 3543 × 2362 px at 300 PPI for a landscape
+  photo and 2362 × 3543 px for a portrait one. The PPI is written into the file whether or not
+  its metadata is kept: JPEG, PNG, TIFF (8 and 16 bit), WebP and HEIC. A size that is not
+  larger than the photo, or under 5 % above it, only resizes it, with no model (and no model to
+  download); a larger one
+  runs the model at its own scale (a model with an x2 and an x4 mode, like Kandinsky ImageSR,
+  takes the smallest that reaches the size) and resizes the result to the exact pixels with
+  Lanczos, down from a larger result or up from a smaller one. The Upscale row names what a
+  photo gets, for example `Upscale ×3.2 to 3200 × 2400 px`, or `Resize to 3000 × 2250 px`
+  when no model is needed, and the finished job says the scale it used. The most a photo is
+  enlarged is 16 times. A size the output format cannot store (WebP above 16383 pixels on a
+  side, JPEG above 65500) or a save that would not fit in the computer's memory (about 70 % of
+  it; 16-bit saves need five times the memory of 8-bit ones) is refused before the model runs,
+  with a sentence, for a size in pixels and for ×2, ×3 and ×4 alike; a photo past the pixel
+  limit says so instead of showing Pillow's error. The file's name ends in the size (`_3000px`, `_w3000px`, `_h2000px`,
+  `_30x20cm`). It is for photos only; a video is sized by its model's factor or its target
+  resolution. A model that enlarges less than the size asks for (a ×2 model for 3×) gives a
+  softer result than a ×4 model, which keeps more detail when the picture is reduced.
+- **Fix strength and a second Blur model.** A ticked Blur, JPEG artifacts (Compression on a video)
+  or Noise row now shows how strongly its fix is applied: Full, Medium or Light. Click the value to
+  choose. Light and Medium mix the fixed picture with the picture before the fix, so
+  more of its grain and texture stays. Full, the default, is the whole fix and changes
+  nothing for existing recipes and workflows. The plan line names it (`Noise (light)`),
+  recipes keep it, and the preview patch mixes again without running the model. The
+  model you use is in the same popover, under the three choices; Blur adds **NAFNet REDS Deblur**
+  (271.8 MB, MIT) beside NAFNet GoPro Deblur.
+- **Dehalo and Natural sharpen.** Under **Finish** for photos and frame-by-frame video (after Text
+  and Faces, at the final output size; SDR only, refused on preserved HDR video). **Dehalo**
+  (`Light`, `Medium`, `Full`) removes bright and dark edge rims; **Natural sharpen** (`Light`,
+  `Medium`, `Full`, default `Medium`) crisps edges without adding halos while leaving noise alone.
+- **Deinterlace and inverse telecine (Film) for video.** A video whose file says it is
+  interlaced, or does not say, gets a Scan row between Content and Fix. Automatic keeps
+  the frame rate; Double rate makes a frame from every half-picture, so 25 fps becomes
+  50 and motion is as smooth as on a TV (twice the frames to process). For 29.97 and 30 fps
+  video, **Film** undoes 3:2 pulldown to 23.976 fps and **Find out when it starts** checks the
+  first 120 frames to choose Film, deinterlacing or pass-through. When stripes remain, or motion
+  jumps back and forth, set the field order by hand. Scan is not saved in recipes and is left out
+  of the preview patch.
+- **Stabilise shaky video (Labs).** A video on the frame-by-frame engine gets a
+  Stabilise row, first in the Fix list. It follows how the camera moves from frame to
+  frame, evens that path out over 0.5 s (Light), 1 s (Medium) or 2 s (Strong), and
+  enlarges the picture by the amount that keeps the edges that move in and out hidden:
+  3, 5 or 8 % is cut off each edge. The video keeps its size, length, frame times and
+  sound. While the row's choice is open, the viewer dims the band the crop removes.
+  Stabilise runs after Scan and before the other fixes, so they work on the steadied
+  picture. It is not available while HDR is kept, is not saved in recipes, and is left
+  out of the preview patch. Wobble from a rolling shutter and blur that the shake left
+  in single frames stay.
+- **Temporal denoise for video.** A video on the frame-by-frame engine can have the noise
+  taken out over time: each frame is averaged with the frames around it, lined up by the
+  motion between them, so the noise drops without softening the picture inside a frame and
+  without the flicker a per-frame denoiser leaves (the Noise fix cleans each frame on its
+  own, so what it removes changes from frame to frame). It measures the noise from the
+  footage, runs on the decoded frames before the fixes and the upscale, and keeps pixels
+  that moved or were uncovered as they are. The strength (0 to 100, 75 at first) sets how
+  many frames count on each side, from 1 up to 4. It holds back a few frames while it looks
+  ahead, never averages across a cut (and measures noise per shot, past duplicated frames,
+  choosing neighbours by time under a variable frame rate), is not available while HDR is kept,
+  and is left out of the preview patch, which shows one picture.
+- **Film grain for photos and video.** Under **Finish**, **Film grain** runs after the main model
+  (and after De-flicker and added frames on video) at the final output size. Amount (5 to 100 %),
+  size (1 to 8 px) and mono or colour grain are set per job; photos preview changes live while
+  dragging, videos get a fresh grain pattern with the same strength on every frame, and preserved
+  HDR video refuses it.
+- **10-bit SDR export, ProRes 422 HQ and image sequences.** Video Output adds a **Bit depth** row
+  (8-bit or 10-bit SDR for HEVC, AV1, VP9 and FFV1 on the frame-by-frame engine; 10-bit locks
+  De-flicker, added frames and Colour), **Apple ProRes 422 HQ** (10-bit in MOV via macOS or a
+  user-installed FFmpeg), and **PNG / TIFF 16-bit image sequences** (`.frames` folder with
+  `sequence.json` and 48 kHz PCM WAV audio). **File > Open image sequence…** (and
+  `localsr process --image-sequence`) opens a numbered PNG or TIFF sequence as a video with a
+  **Source rate** row.
+- **SDR to HDR conversion for video.** Under Video Output, **Colour output** offers **HDR10 (PQ)**
+  and **HLG** for SDR video on the frame-by-frame engine (Report ITU-R BT.2446-1 Method C, in
+  10-bit HEVC, AV1, VP9 or FFV1), with an **HDR strength** slider from 0 to 100 (default 50,
+  about 330 to 1000 nits).
+- **Slow motion for video.** Under Result, the Frames select has a new group, Slow
+  motion (no sound), with 2× slower and 4× slower and the length your clip then has. It
+  adds the same frames as 2× and 4× after upscaling, but plays them at the clip's own
+  rate, so the video becomes two or four times as long. It is saved without sound and
+  subtitles: the Output line says no sound, Clean up audio is off while it is chosen,
+  and the file name ends in `_slow`. A slow-motion result opens in Enhanced only,
+  because it cannot play on one clock with the original.
+- **SeedVR2 Light and 7B sizes (Labs).** SeedVR2-3B has a third size, Light, the Q4_K_M GGUF of
+  the model: a 2.0 GB download, against the FP8 size's 3.4 GB, that needs 8 GB of graphics
+  memory or a Mac with 16 GB, the least of the three, and shares the other sizes' VAE, so
+  that file is downloaded once. SeedVR2-7B Q4 and 7B Sharp Q4 (4.8 GB each, listed for 24 GB Macs
+  or 8 GB graphics cards) join as the larger SeedVR2 family. All run on NVIDIA, AMD and Apple GPUs;
+  3B Light gave the same result as Full detail in our tests. On a 5-frame 1080p clip 3B Light
+  peaked at 6.6 GiB on a 16 GB M1 Pro, at about 59 seconds per frame, and took about 22 seconds per
+  new frame on a 16 GB RX 9060 XT with 5.6 GiB of graphics memory and 6.6 GiB of system memory
+  (Full detail 15.4 GiB, FP8 9.1 GiB of system memory there; 7B Q4 took 5.8 GiB VRAM and 11.3 GiB
+  system memory at 22.4 s per new frame on a 29-frame 1080p clip, and ran out of memory at 1080p
+  on the 16 GB M1 Pro). Those are single measurements of one clip length and output size. Video
+  jobs can still take hours, and on AMD the first run at a new size compiles GPU kernels for
+  several minutes. SDR output only.
+- **Videos start right away on a Mac.** H.264, HEVC and ProRes videos that macOS decodes
+  are read as they are decoded instead of being copied to a lossless file first, so the
+  first frame is enhanced within seconds (a 1-minute 1080p clip used to wait about 2
+  minutes) and no disk space is needed for the copy (about 1.4 GB per minute of 1080p).
+  The result is the same, frame for frame.
+- **Every step is visible while a job runs and after it.** A job with several steps no
+  longer drops to a small, soft picture between steps. The viewer keeps the sharp photo
+  until the next step's picture is ready, labels it Step 2 of 4 · Colour, and the status
+  bar and the plan line name the running step. Hold M to see the original during a job.
+  After a single-photo job, chips above the viewer show the picture after each step. The
+  picture of each step is kept until the next job starts, you remove the photo or you
+  quit.
+- **Recipes library and four recommended workflows.** Recipes now shows at most six
+  entries: your pinned recipes, then the ones you used last. Browse recipes… (⇧⌘R on a
+  Mac, also in the Presets menu) opens a library with search, My recipes, Recommended,
+  Photo and Video lists, and a detail view with Apply, Pin, Duplicate, Rename and
+  Delete. A pinned recipe gets a shortcut in the Presets menu, ⌘3 to ⌘9 in pin order.
+  When you change an applied recipe, Recipes offers Update "name" so you do not save
+  near-duplicates. Each recipe shows its plan line, for example JPEG, Noise, Upscale 4×.
+  Recommended holds four read-only workflows: Old scan, Low-light phone photo, Drawing
+  or anime and Web image (JPEG). Use workflow sets the panel the way you would by hand,
+  with the models your Quality choice picks, and starts nothing. Pin one to keep it in
+  the menu, or Duplicate it to My recipes. The empty start screen links to them with "or
+  start from a workflow…".
+- **Example pictures in the Model library.** Every photo, fix, video (3B and FlashVSR), frame
+  interpolation, editing and Reflections model shows a before and after picture, made with the
+  model itself from a CC0 or public-domain source. Before and After switch between them (hold the
+  picture for Before). A model that comes in several sizes, such as HAT-S and HAT-L or LocalSR
+  Photo S and M, gets a third button that flips to the other size on the same picture. Colour, Low
+  light and Remove background also show the whole photo, with Whole and Detail; a cut-out lies
+  on the checkered background. About this picture names the source, author and licence, the
+  settings, and what we did to the picture; Source opens its page. Larger Qwen and Kandinsky sizes
+  and NAFNet REDS Deblur borrow a matching size's or fix's picture; SeedVR2 7B, the pilot Faces
+  model and the audio models have no picture yet. The recommended workflows show theirs on their
+  card. The sources are credited in THIRD_PARTY_NOTICES.md.
+- **Ratings that say what a model takes on your computer.** The Model library no longer shows
+  Quality and Speed dots. A row says what the model is for, how long one job takes here, and
+  whether it fits: a time such as `≈ 25 s`, with `measured here` when it comes from your own
+  jobs or the Benchmark, and `estimate` when LocalSR scaled it from another model's speed on
+  the same device. The list head names the job (a 1 MP photo enlarged by the model's own
+  scale, a 12 MP photo for a fix, or the open photo when you came from a job). Video and Edit
+  rows show the typical time of your own finished jobs per frame or per edit, after two. A
+  model nothing was measured for has an empty cell, and its details say how a time appears.
+  The details open on Time here with the memory need against what your computer has, a line
+  saying where the time comes from, and, for a model that comes in several sizes (HAT, LocalSR
+  Photo, SeedVR2-3B, the Qwen and FLUX edit sizes), Sizes of this model: name, download, time
+  and fit side by side, one click to switch.
+- **Prompt examples for Edit.** With FLUX.2 klein 4B and Qwen Image Edit 2511, Examples
+  beside What to change offers the prompts that passed our tests on them; today that is
+  Colour. Choosing one replaces your text, and ⌘Z brings it back.
+- **A clearer Enhance panel.** **Quality** sits second under **Task** (for photos, video and in
+  Edit, greyed with a reason when an edit model has one step count), pick fixes in a list (ticked
+  rows name their model and strength, with a model picker inside the popover), see the
+  **Upscaler** row's model and short picker (**All … models…**), reset session model overrides with
+  **N changed by you · Reset**, configure post-upscale steps under **Finish**, and see the plan and
+  output at a glance. Once the same kind of job has run twice, the panel shows about how long
+  Start will take. The new blue accent follows your Mac’s accent colour, and the colour-blind
+  palette is easier to distinguish.
+- **Suggestions (Labs).** Turn on **Suggestions** under **Settings > Labs** to add **Check this
+  photo** (**Found** and **Suggested** under Content): LocalSR checks up to nine 224 px crops of
+  a photo for noise and JPEG damage and suggests at most one fix (**Use** applies it, **Undo**
+  reverts it; currently rule-based, with a catalog slot ready for a check model).
+- **Downloads show in one place, with size and time left.** Model downloads live in the
+  status bar (and the library’s tray) with how much has arrived and how long is left,
+  without repeating percentages across the panel. Interrupted downloads stay in the
+  status bar with what was kept, and Start retries with only the rest to fetch, also
+  after Cancel.
+- **Edit uses more graphics memory and adds Expert controls.** On graphics cards with
+  their own memory, Edit now fits the largest size and places the text encoder and VAE
+  on the GPU when they fit; a new Expert section under Advanced lets you override
+  placement, set a GPU memory limit, or allow larger edit sizes.
+- **Stopping a batch of photos keeps what is done.** Stop now saves the photos that were
+  only waiting to be written, lets a photo that is saving finish, and keeps the finished
+  part of every photo of the batch, not only the first.
+- **Time left follows each step's real work.** For photos, each step's share of the bar
+  follows how long it takes on your computer, which LocalSR learns as it works. The time
+  left counts the steps still to come, and the save says what it writes.
+- **Zooming shows real pixels.** Zoomed in past the preview's size, the viewer fetches
+  the visible area of the original and of each result at full resolution, so a large
+  photo's result looks as sharp as it is.
+- **The computer stays awake while jobs run.** Settings has "Keep the computer awake
+  while working", on by default. It stops idle sleep until the queue finishes; the
+  display can still sleep.
+- **Faster photos and starts.** The engine is ready about 0.1 s after launch instead of
+  1.7 s, restarts skip checks of files it has already verified, and a second job with
+  the same model starts warm. In a batch of photos, one photo is saved while the next is
+  processed, on every device. Previews of photos decode only what they need, so a 24 MP
+  JPEG opens about four times as fast and large RAW files open faster, and HEIC export
+  takes 0.3 s instead of 1.6 s for a 24 MP photo. With Precision on Auto, Apple GPUs use
+  half precision for the ESRGAN, PULSE and SPAN models, after a measured check passed
+  for them. The release builds are smaller.
+- **Engines are checked against a signed file list.** A downloaded engine is checked
+  against a file list signed with the release key when it is installed and at every
+  start; an engine whose files differ shows Needs reinstall. An engine installed by an
+  earlier version gets its list the next time LocalSR checks for updates. Approvals of
+  your own model files are sealed with a key kept in the system's key store.
+- **Portable version (#200).** Each Windows edition, the Linux AppImage and the Mac app
+  also come as a zip that runs from its own folder, also from a USB stick. The file
+  `LocalSR-portable.txt` beside the app makes LocalSR keep its settings, recipes, queue,
+  models, engines, logs and caches in the folder `LocalSR-Data` beside it. Settings >
+  Storage shows that folder first, with Reveal and the free space on its drive. A portable
+  copy does not update itself: the update notice and Check for Updates… say how to move
+  `LocalSR-Data` into the new zip and open the download page. A model folder or Save to
+  folder inside the portable folder moves with it; a Save to folder that is not on this
+  computer gives way to the Desktop until LocalSR quits. After the move, a graphics engine
+  downloaded by the earlier version is offered again in this version's form. The Windows
+  CUDA zip carries no engine and offers to download or import it on its first start. A
+  copy that cannot write to its folder, or a `LocalSR.exe` started from inside the zip,
+  says so before any window opens.
+- **Fixes.** Comparing videos keeps both sides on the same frame (#176). A result shown
+  without its result list is no longer labelled Original. The hardware line shows no
+  memory meter when there is no reading. Models can be chosen while Start waits for a
+  download; only the model folder stays locked. Start right after a step's model has
+  downloaded (Dust & scratches, Backgr.) starts the job. Saved results get the usual
+  permissions of a new file instead of being readable only by your account. On Windows,
+  the engine no longer waits on a blocked input pipe when it loads a library for the
+  first time. On the command line, `localsr process` with the DDColor model keeps its
+  colour on a black-and-white picture. On Linux and Windows, Edit no longer stops with
+  "the system swapped 0.5 GiB" while plenty of memory is free; it stops when memory
+  really runs short or the system stalls on it, and a stopped edit says why instead of
+  "Not enough memory for this size". RealPLKSR Denoise now shares its group-norm statistics
+  across photo tiles so noisy photos no longer show a tone step at tile borders, and the engine
+  clears its device memory cache before step models and after jobs so Remove background fits
+  after Low light on a 16 GB Mac.
+- **NAFNet and SPAN retry a failing region mirrored.** NAFNet can produce wrong values on
+  a few pixels of a region, depending on how the picture is cut and turned. When a wider
+  crop does not help, LocalSR now runs the region mirrored left-right, then turned 180
+  degrees, and puts the result back in place; SPAN gets the same retries. A noisy
+  5-megapixel photo that the NAFNet SIDD Width64 noise fix refused now finishes on the
+  Apple GPU and on the CPU. A region that fails every time is still refused, and nothing
+  damaged is saved.
+
+## [0.6.4-beta] - 2026-11-30
+
+A hotfix for 0.6.3.
+
+- **Mac exports with sound no longer fail at the end (#202).** Saving a whole clip as
+  HEVC or H.264 MP4 with its sound failed at the very end with "template stream of type
+  video has no codec context". The video and sound are now copied without needing a
+  decoder; QuickTime (MOV) files get uncompressed sound where it cannot hold the
+  original, a stopped export keeps its part with sound, and HEVC files keep the tag
+  Apple players need.
+- **The Linux AppImage starts again on systems where it crashed (#203).** The AppImage
+  no longer carries its own copies of the ncurses and terminfo libraries, which clashed
+  with the system's. If the LocalSR that was already open quits while a new launch
+  hands its files over to it, the new launch now starts again by itself instead of
+  crashing. If the open one keeps refusing the files, the new launch says so and quits
+  rather than opening a second copy on the same queue.
+
+## [0.6.3-beta] - 2026-11-27
+
+A hotfix for 0.6.2.
+
+- **Stopping a batch of photos no longer blocks the queue (Mac).** When you stopped a
+  batch while a photo was being processed, the photos that had not started stayed
+  waiting, and the next job never began until you restarted the engine or the app.
+  Those photos are now marked as stopped, and the next job starts right away.
+
+## [0.6.2-beta] - 2026-11-26
+
+A small speed and responsiveness update. Nothing changes in the results.
+
+- **Editing is much faster on NVIDIA and other GPUs (#194).** LocalSR started the
+  editing engine with only 2 CPU threads, a setting meant for Macs with little memory.
+  It now uses all of them, which a user measured at about twice as fast on a CUDA PC.
+  Where the text encoder and the decoder run (GPU or CPU) will be chosen by the
+  graphics memory in 0.7.0.
+- **Edits start sooner.** Every edit checked the whole 8 to 21 GB editing model again
+  before it began. LocalSR now checks it once per session and again only when a file
+  has changed.
+- **Large photos finish faster.** The result was written to disk after every tile;
+  it is now written once at the end.
+- **A calmer app while downloading and adding files.** A model download refreshed the
+  whole app state about 12 times a second, and every engine event copied all photo
+  previews. Downloads now only update their progress bar, and events copy only what
+  they change, so adding a large folder no longer freezes the window.
+- **Less work while idle.** The animation on the empty start screen stops while the
+  window is hidden, an invisible animation no longer runs, and progress bars no longer
+  animate their width on every update.
+- **Faster start when offline.** The update check at launch no longer delays drag and
+  drop or "Open with LocalSR".
+- **Faster engine restarts** after you stop a job or switch the engine (no 1 s pause).
+
 ## [0.6.1-beta] - 2026-11-25
 
 A hotfix for 0.6.0.

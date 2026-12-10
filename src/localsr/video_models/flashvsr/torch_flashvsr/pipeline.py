@@ -20,6 +20,7 @@ from safetensors.torch import load_file as load_safetensors_file
 
 from .flow_match import FlowMatchScheduler
 from .lq_proj import Causal_LQ4x_Proj
+from .rocm_attention import cpu_sdpa_compute_dtype
 from .tcdecoder import TAEHV, build_tcdecoder
 from .wan_video_dit import WAN_1_3B_CONFIG, WanModel, sinusoidal_embedding_1d
 
@@ -280,6 +281,7 @@ class FlashVSRTinyPipeline:
         rocm_cache_release: bool = True,
     ) -> "FlashVSRTinyPipeline":
         """Load WanModel, Causal_LQ4x_Proj, and TCDecoder from a FlashVSR-v1.1 directory."""
+        dtype = cpu_sdpa_compute_dtype(dtype, torch.device(device))
         root = Path(model_dir)
         dit_path = root / "diffusion_pytorch_model_streaming_dmd.safetensors"
         lq_path = root / "LQ_proj_in.ckpt"

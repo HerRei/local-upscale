@@ -62,6 +62,8 @@ def test_store_identity_and_manifest_preview(tmp_path: Path) -> None:
     ]
     for logo in msix.LOGOS:
         assert (output / "layout/Assets" / logo).is_file()
+    for name in ("LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md"):
+        assert (output / "layout" / name).read_bytes() == (msix.ROOT / name).read_bytes()
     assert result["package_family_name"] == "HerRei.LocalSR_tvsg0jvwy7150"
     assert result["store_id"] == "9NTG848ZQTCQ"
     assert result["has_binaries"] is False

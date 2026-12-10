@@ -188,6 +188,8 @@ def test_validate_video_job_accepts_flashvsr():
             "video_path": "in.mp4",
             "model_path": "",
             "output_video_path": "out.mp4",
+            "container": "mp4",
+            "crf": 18,
             "device": "mps",
             "tile_size": 128,
             "halo": 16,
@@ -960,3 +962,239 @@ def test_memmap_temp_files_removed_on_error_and_cancel(tmp_path, monkeypatch):
             temporary_directory=tmp_path,
         )
     assert list(tmp_path.iterdir()) == []
+
+
+def _to_bf16_zeros(module) -> None:
+    import mlx.core as mx
+    from mlx.utils import tree_flatten, tree_unflatten
+
+    flat = tree_flatten(module.parameters())
+    converted = []
+    for k, v in flat:
+        arr = mx.zeros(v.shape, dtype=mx.bfloat16)
+        mx.eval(arr)
+        converted.append((k, arr))
+    module.update(tree_unflatten(converted))
+    mx.clear_cache()
+
+
+def _build_tiny_mlx_pipeline():
+    import mlx.core as mx
+
+    from localsr.video_models.flashvsr.mlx_flashvsr.dit import WAN_1_3B_CONFIG
+    from localsr.video_models.flashvsr.mlx_flashvsr.lq_proj import Causal_LQ4x_Proj
+    from localsr.video_models.flashvsr.mlx_flashvsr.model import WanModel
+    from localsr.video_models.flashvsr.mlx_flashvsr.pipeline import FlashVSRTinyPipeline
+    from localsr.video_models.flashvsr.mlx_flashvsr.tcdecoder import build_tcdecoder
+
+    dit = WanModel(
+        dim=128,
+        in_dim=WAN_1_3B_CONFIG["in_dim"],
+        ffn_dim=256,
+        out_dim=WAN_1_3B_CONFIG["out_dim"],
+        text_dim=WAN_1_3B_CONFIG["text_dim"],
+        freq_dim=WAN_1_3B_CONFIG["freq_dim"],
+        num_heads=1,
+        num_layers=2,
+    )
+    _to_bf16_zeros(dit)
+    lq_proj = Causal_LQ4x_Proj(in_dim=3, out_dim=128, layer_num=1)
+    _to_bf16_zeros(lq_proj)
+    dit.LQ_proj_in = lq_proj
+    tcdecoder = build_tcdecoder(
+        new_channels=(32, 16, 16, 16),
+        dtype=mx.bfloat16,
+        new_latent_channels=16 + 768,
+    )
+    _to_bf16_zeros(tcdecoder)
+
+    pipe = FlashVSRTinyPipeline(dit=dit, tcdecoder=tcdecoder, dtype=mx.bfloat16)
+    pipe.init_cross_kv()
+    mx.eval(pipe.dit.freqs, pipe.prompt_emb_posi)
+    return pipe
+
+
+def test_tcdecoder_streaming_decode_bounds_peak_and_cache_memory():
+    if not video_engines.mlx_installed():
+        pytest.skip("MLX is only available on Apple Silicon (macOS arm64)")
+    if not video_engines.mlx_usable():
+        pytest.skip("MLX is not usable on this Mac")
+
+    import gc
+
+    import mlx.core as mx
+
+    from localsr.video_models.flashvsr.mlx_flashvsr.tcdecoder import build_tcdecoder
+
+    tcd = build_tcdecoder(
+        new_channels=(512, 256, 128, 128),
+        dtype=mx.bfloat16,
+        new_latent_channels=16 + 768,
+    )
+    _to_bf16_zeros(tcd)
+    tiny_tcd = build_tcdecoder(
+        new_channels=(32, 16, 16, 16),
+        dtype=mx.bfloat16,
+        new_latent_channels=16 + 768,
+    )
+    try:
+        lat = mx.zeros((1, 2, 16, 256 // 8, 256 // 8), dtype=mx.bfloat16)
+        cond = mx.zeros((1, 3, 8, 256, 256), dtype=mx.bfloat16)
+        mx.eval(lat, cond)
+        base_act = mx.get_active_memory()
+        mx.reset_peak_memory()
+
+        out = tcd.decode_video(lat, parallel=False, show_progress_bar=False, cond=cond)
+        mx.eval(out)
+        peak_delta = mx.get_peak_memory() - base_act
+        cache_bytes = mx.get_cache_memory()
+
+        assert tuple(out.shape) == (1, 5, 3, 256, 256)
+        assert peak_delta < 600 * 1024 * 1024, f"TCDecoder peak delta too high: {peak_delta}"
+        assert cache_bytes < 600 * 1024 * 1024, f"TCDecoder cache too high: {cache_bytes}"
+
+        # Per-conv/per-layer evaluation in streaming mode must match parallel mode exactly.
+        mx.eval(tiny_tcd.parameters())
+        tiny_lat = mx.random.normal((1, 2, 16, 16, 16), dtype=mx.bfloat16, key=mx.random.key(0))
+        tiny_cond = mx.random.normal((1, 3, 8, 128, 128), dtype=mx.bfloat16, key=mx.random.key(1))
+        mx.eval(tiny_lat, tiny_cond)
+        out_parallel = tiny_tcd.decode_video(tiny_lat, parallel=True, cond=tiny_cond)
+        tiny_tcd.clean_mem()
+        out_stream = tiny_tcd.decode_video(tiny_lat, parallel=False, cond=tiny_cond)
+        mx.eval(out_parallel, out_stream)
+        diff = float(
+            mx.max(mx.abs(out_parallel.astype(mx.float32) - out_stream.astype(mx.float32))).item()
+        )
+        assert diff == 0.0
+    finally:
+        tcd.clean_mem()
+        tiny_tcd.clean_mem()
+        del tcd, tiny_tcd
+        gc.collect()
+        mx.clear_cache()
+
+
+def test_mlx_pipeline_releases_dit_caches_before_tcdecoder_and_cleans_mem(monkeypatch):
+    if not video_engines.mlx_installed():
+        pytest.skip("MLX is only available on Apple Silicon (macOS arm64)")
+    if not video_engines.mlx_usable():
+        pytest.skip("MLX is not usable on this Mac")
+
+    import gc
+    import weakref
+
+    import mlx.core as mx
+
+    from localsr.video_models.flashvsr.mlx_flashvsr import pipeline as pipe_mod
+
+    pipe = _build_tiny_mlx_pipeline()
+    lq_proj = pipe.dit.LQ_proj_in
+    tcdecoder = pipe.TCDecoder
+
+    kv_refs: list[weakref.ref] = []
+    orig_wan = pipe_mod.model_fn_wan_video
+
+    def spy_wan(*args, **kwargs):
+        res = orig_wan(*args, **kwargs)
+        for arr in (res[1] or []) + (res[2] or []):
+            if arr is not None:
+                kv_refs.append(weakref.ref(arr))
+        return res
+
+    monkeypatch.setattr(pipe_mod, "model_fn_wan_video", spy_wan)
+
+    observed_during_decode: dict[str, object] = {}
+    orig_decode = tcdecoder.decode_video
+
+    def spy_decode(*args, _lq=lq_proj, **kwargs):
+        gc.collect()
+        observed_during_decode["lq_cache"] = dict(_lq.cache)
+        observed_during_decode["kv_alive"] = sum(1 for r in kv_refs if r() is not None)
+        observed_during_decode["cache_bytes"] = mx.get_cache_memory()
+        return orig_decode(*args, **kwargs)
+
+    monkeypatch.setattr(tcdecoder, "decode_video", spy_decode)
+
+    try:
+        lq = mx.zeros((1, 3, 25, 128, 128), dtype=mx.bfloat16)
+        mx.eval(lq)
+        out = pipe(
+            height=128,
+            width=128,
+            num_frames=25,
+            seed=42,
+            LQ_video=lq,
+            is_full_block=False,
+            if_buffer=True,
+            topk_ratio=2.0,
+            kv_ratio=3.0,
+            local_range=11,
+            color_fix=True,
+        )
+        mx.eval(out)
+        assert kv_refs, "Expected DiT KV caches during streaming forward"
+        assert observed_during_decode["kv_alive"] == 0
+        assert observed_during_decode["lq_cache"] == {"conv1": None, "conv2": None}
+        assert observed_during_decode["cache_bytes"] == 0
+        assert all(m is None for m in tcdecoder.mem)
+    finally:
+        del pipe, lq_proj, tcdecoder
+        gc.collect()
+        mx.clear_cache()
+
+
+def test_flashvsr_engine_bounds_mlx_cache_limit_and_no_multiwindow_growth():
+    if not video_engines.mlx_installed():
+        pytest.skip("MLX is only available on Apple Silicon (macOS arm64)")
+    if not video_engines.mlx_usable():
+        pytest.skip("MLX is not usable on this Mac")
+
+    import gc
+
+    import mlx.core as mx
+
+    pipe = _build_tiny_mlx_pipeline()
+
+    observed_limits: list[int] = []
+    orig_pipe_call = pipe.__call__
+
+    def spy_pipe(**kwargs):
+        cur = mx.set_cache_limit(1024**3)
+        mx.set_cache_limit(cur)
+        observed_limits.append(cur)
+        return orig_pipe_call(**kwargs)
+
+    engine = FlashVSREngine.__new__(FlashVSREngine)
+    engine.bundle_dir = Path("/stub")
+    engine.device = "mps"
+    engine._backend = "mps"
+    engine.max_temporal_window = flashvsr_engine.MAX_TEMPORAL_WINDOW
+    engine._budget_bytes_override = 10_800_000_000
+    engine._tile_size_override = None
+    engine._upscale_resample = Image.Resampling.BICUBIC
+    engine.temporary_directory = None
+    engine.pipeline = spy_pipe
+
+    before_limit = mx.set_cache_limit(1024**3)
+    mx.set_cache_limit(before_limit)
+
+    try:
+        active_after_window: list[int] = []
+        frames = _synthetic_frames(21, width=32, height=32)
+        for _ in range(3):
+            out = engine.process_frames(frames)
+            assert len(out) == 21
+            del out
+            gc.collect()
+            active_after_window.append(mx.get_active_memory())
+
+        assert all(lim <= 2 * 1024**3 for lim in observed_limits)
+        after_limit = mx.set_cache_limit(1024**3)
+        mx.set_cache_limit(after_limit)
+        assert after_limit == before_limit
+        assert active_after_window[2] <= active_after_window[0]
+    finally:
+        engine.pipeline = pipe
+        engine.close()
+        gc.collect()
+        mx.clear_cache()

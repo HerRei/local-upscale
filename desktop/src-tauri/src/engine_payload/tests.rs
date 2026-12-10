@@ -152,6 +152,31 @@ fn installs_multiple_verified_parts_and_replaces_previous_engine() {
     assert!(!destination.join("old.exe").exists());
 }
 
+/// Two names one volume holds as one file (the composed and decomposed forms of an accent,
+/// as APFS does) must not let the second entry replace the first after it was hashed.
+#[test]
+fn a_second_name_for_a_file_already_unpacked_does_not_replace_it() {
+    let root = tempfile::tempdir().unwrap();
+    let (composed, decomposed) = ("caf\u{e9}.txt", "cafe\u{301}.txt");
+    fs::write(root.path().join(composed), b"").unwrap();
+    if !root.path().join(decomposed).exists() {
+        eprintln!("skipped: this volume keeps the two forms apart");
+        return;
+    }
+    fs::remove_file(root.path().join(composed)).unwrap();
+    let manifest = payload_files(
+        root.path(),
+        &[
+            ("localsr-worker.exe", b"exe"),
+            (composed, b"first"),
+            (decomposed, b"second"),
+        ],
+    );
+    let destination = root.path().join("engine");
+    assert!(install(&manifest, root.path(), &destination).is_err());
+    assert!(!destination.exists());
+}
+
 /// The engine folder after a failure or a crash: missing, or a whole engine; never
 /// the unpacked half of one. Returns the worker's content.
 fn engine_content(folder: &Path) -> Option<Vec<u8>> {
@@ -1016,4 +1041,44 @@ proptest::proptest! {
         });
         let _ = parse_manifest(&serde_json::to_vec(&doc).unwrap());
     }
+}
+
+/// The installer's `--install-engine` names the engine it unpacked inside the engine folder,
+/// so the host can tell its own engine from one an earlier version left there. Installs
+/// into versioned engine folders (updates, the engine manager) stay exactly their list.
+#[test]
+fn the_installer_names_the_engine_it_installs_and_a_later_install_drops_the_name() {
+    let root = tempfile::tempdir().unwrap();
+    let base = payload_files(root.path(), &[("localsr-worker.exe", b"worker")]);
+    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&base).unwrap()).unwrap();
+    json["schema_version"] = 2.into();
+    json["version"] = "0.7.0-beta".into();
+    json["os"] = "windows".into();
+    json["arch"] = "x86_64".into();
+    json["protocol_version"] = 1.into();
+    json["engine_id"] = "windows-x86_64-cuda-070".into();
+    let v2 = root.path().join("v2.engine-payload.json");
+    fs::write(&v2, serde_json::to_vec(&json).unwrap()).unwrap();
+    let destination = root.path().join("app").join("engine");
+    fs::create_dir_all(destination.parent().unwrap()).unwrap();
+    let marker = destination.join("localsr-engine-id.txt");
+
+    install(&v2, root.path(), &destination).unwrap();
+    assert_eq!(
+        fs::read_to_string(&marker).unwrap(),
+        "windows-x86_64-cuda-070"
+    );
+
+    // A schema 1 manifest names no engine: whatever the folder said before is gone.
+    install(&base, root.path(), &destination).unwrap();
+    assert!(!marker.exists());
+
+    // The versioned installs never add a file their signed list does not name.
+    let versioned = root.path().join("engines").join("id").join("engine");
+    fs::create_dir_all(versioned.parent().unwrap()).unwrap();
+    let files =
+        install_manifest_with_files(&serde_json::to_vec(&json).unwrap(), root.path(), &versioned)
+            .unwrap();
+    assert!(!versioned.join("localsr-engine-id.txt").exists());
+    assert_eq!(files.len(), 1);
 }

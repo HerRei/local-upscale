@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import os
@@ -12,29 +13,68 @@ import sys
 import tempfile
 import threading
 import time
+import warnings
 from collections import deque
 from dataclasses import asdict
 from pathlib import Path
+from typing import Any
 
-from PIL import Image, ImageOps
+import numpy as np
+from PIL import Image, ImageCms, ImageOps
 
-from localsr.core.child_processes import native_environment, stop_process, track
-from localsr.core.disk_space import edit_bytes, require_room
+from localsr.core.child_processes import native_environment, stop_process_tree, track
+from localsr.core.disk_space import edit_bytes, encoded_bound, format_size, require_room
 from localsr.core.edit_memory import (
     GIB,
+    PLACEMENT_CHOICES,
+    EditMemory,
+    EditPlan,
+    mapped_size,
     minimum_unified_memory_gb,
     minimum_vram_gb,
     plan_edit,
     read_edit_memory,
+    runs_on_cpu,
+    with_addon,
 )
-from localsr.core.image_formats import PILLOW_INPUT_FORMATS
-from localsr.core.image_io import open_photo
-from localsr.core.output_publish import publish_output, require_output_name
-from localsr.protocol.messages import JobCompleted, ProgressUpdate, StageStarted
+from localsr.core.face_compositing import load_mask
+from localsr.core.image_formats import PILLOW_INPUT_FORMATS, is_system_decoded
+from localsr.core.image_io import WIDE_GREY_MODES, _narrow_wide_grey, _to_srgb, open_photo
+from localsr.core.image_io_16bit import apply_exif_orientation, read_tiff_16
+from localsr.core.memory_errors import (
+    EDIT_OUT_OF_MEMORY_MESSAGE,
+    DeviceOutOfMemoryError,
+    EditMemoryStop,
+    is_edit_out_of_memory,
+)
+from localsr.core.model_catalog import verify_file_checksum
+from localsr.core.output_publish import (
+    file_identity_of_open_file,
+    open_owned_temporary_verified,
+    open_verified_source_bytes,
+    owned_temporary,
+    publish_output,
+    require_output_name,
+    unlink_verified_child,
+)
+from localsr.protocol.messages import JobCompleted, LogMessage, ProgressUpdate, StageStarted
 
 CATALOG_PATH = Path(__file__).with_name("edit_catalog.json")
 REQUIRED_FLAGS = ("--max-vram", "--mmap", "--model-args", "--backend", "--vae-tiling")
+# A Lightning edit also needs the runtime to apply a LoRA from a folder.
+LORA_FLAGS = ("--lora-model-dir", "--lora-apply-mode")
+# Reflections runs a one-step model on a conditioning file (LocalSR's runtime patch).
+ONE_STEP_FLAGS = ("--cond-file", "--one-step")
+# The catalog kind of a pipeline step's bundle (Reflections' WindowSeat sizes).
+STEP_MODEL_KIND = "step_model"
+# "full" runs the bundle's own steps and guidance; "lightning" adds the family's 4-step
+# LoRA from the catalog and runs its steps and guidance instead.
+EDIT_SPEEDS = ("full", "lightning")
 CUSTOM_EDIT_MODEL_ID = "__custom__"
+# The runtime loads every <lora:NAME:WEIGHT> in a prompt, from its LoRA folder or from
+# an absolute path, so an instruction never carries one, closed or not.
+LORA_TAG = re.compile(r"<lora:[^>]*>", re.IGNORECASE)
+LORA_TAG_START = re.compile(r"<lora:", re.IGNORECASE)
 CUSTOM_EDIT_FAMILIES: dict[str, dict] = {
     "qwen-image-edit-2511": {
         "roles": ("diffusion", "text_encoder", "vision", "vae"),
@@ -51,17 +91,28 @@ CUSTOM_EDIT_FAMILIES: dict[str, dict] = {
         "default_steps": 4,
         "cfg_scale": 1.0,
     },
+    "flux3-klein": {
+        "roles": ("diffusion", "text_encoder", "vae"),
+        "default_steps": 16,
+        "cfg_scale": 1.0,
+    },
     "mage-flow-edit-turbo": {
         "roles": ("diffusion", "text_encoder", "vision", "vae"),
         "default_steps": 4,
         "cfg_scale": 1.0,
+        # As the catalog's bundle (edit_memory.runs_on_cpu).
+        "cpu_only": True,
     },
 }
 
 
 PROBE_TIMEOUTS = {"--help": 90, "--list-devices": 120}
-# Runtimes whose --help already passed, keyed by path, size and modification time.
+# Runtimes whose --help already passed, keyed by path, size and modification time, and
+# those of them that also list the LoRA options.
 _CHECKED_RUNTIMES: set[tuple[str, int, int]] = set()
+_LORA_RUNTIMES: set[tuple[str, int, int]] = set()
+_ONE_STEP_RUNTIMES: set[tuple[str, int, int]] = set()
+_MASK_RUNTIMES: set[tuple[str, int, int]] = set()
 
 
 def probe_runtime(runtime: Path, option: str):
@@ -165,8 +216,107 @@ def resolve_edit_gpu(runtime: Path, device: str, backend: str) -> str:
     return f"{'ROCm' if torch.version.hip else 'CUDA'}{index}"
 
 
-def edit_catalog() -> list[dict]:
+def _catalog_entries() -> list[dict]:
     return json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+
+
+def edit_catalog() -> list[dict]:
+    """The editing bundles a user can choose. Entries with a `kind` are add-ons."""
+    return [entry for entry in _catalog_entries() if "kind" not in entry]
+
+
+def step_models(task: str) -> list[dict]:
+    """The catalog's bundles for a pipeline step (kind `step_model`, Reflections' WindowSeat
+    sizes) whose `task` is the step's `model_task`. They are never models to edit with."""
+    return [
+        entry
+        for entry in _catalog_entries()
+        if entry.get("kind") == STEP_MODEL_KIND and entry.get("task") == task
+    ]
+
+
+def speed_addon(family: str, speed: str) -> dict | None:
+    """The catalog's speed add-on for a model family, or None when the family has none."""
+    return next(
+        (
+            entry
+            for entry in _catalog_entries()
+            if entry.get("kind") == "speed_addon"
+            and entry["family"] == family
+            and entry.get("speed") == speed
+        ),
+        None,
+    )
+
+
+def lighter_alternative(model: dict) -> dict | None:
+    """The catalog's size that stands in for ``model`` where memory is short, or None: the
+    entry whose `alternative_to` names it (Qwen Image Edit 2511 Small for the Q2_K size)."""
+    return next(
+        (e for e in edit_catalog() if e.get("alternative_to") == model.get("model_id")), None
+    )
+
+
+def plan_or_suggest_alternative(
+    model: dict,
+    addon: dict | None,
+    memory: EditMemory,
+    data: dict,
+    *,
+    bundle_dir: str | None = None,
+) -> EditPlan:
+    """``plan_edit`` for the run, with the one hint the refusal can carry. When the free memory
+    is too low for the model but its lighter alternative (`alternative_to`) would be admitted
+    now, with the same speed add-on, placement and size, the refusal says so and whether that
+    size is already downloaded; the model library's other sizes are not suggested. Nothing
+    changes for a model without an alternative or when the alternative would fail as well."""
+    settings = {
+        "text_encoder": str(data.get("edit_text_encoder", "auto")),
+        "vae": str(data.get("edit_vae", "auto")),
+        "vram_limit_mb": int(data.get("edit_vram_limit_mb", 0)),
+        "allow_any_size": bool(data.get("edit_allow_any_size", False)),
+        "allow_over_minimum": bool(data.get("edit_allow_over_minimum", False)),
+    }
+    dimension = data.get("max_dimension", 512)
+    try:
+        return plan_edit(
+            with_addon(model, addon) if addon else model, memory, dimension, **settings
+        )
+    except MemoryError as refusal:
+        alternative = lighter_alternative(model)
+        if alternative is None:
+            raise
+        try:
+            planned = plan_edit(
+                with_addon(alternative, addon) if addon else alternative,
+                memory,
+                dimension,
+                **settings,
+            )
+        except (MemoryError, ValueError):
+            raise refusal from None
+        label = alternative.get("variant_name") or alternative["name"]
+        file = next(entry for entry in alternative["files"] if entry["role"] == "diffusion")
+        have = (
+            bundle_dir is not None
+            and (Path(bundle_dir) / file["filename"]).is_file()
+            and (Path(bundle_dir) / file["filename"]).stat().st_size == file["size_bytes"]
+        )
+        state = "already downloaded" if have else f"a {format_size(file['size_bytes'])} download"
+        raise MemoryError(
+            f"{refusal} The {label} size of {model['name'].split(' · ')[0]} would fit: it needs "
+            f"about {planned.required_ram / GIB:.1f} GiB ({state}). Pick it under Change…, "
+            "then retry."
+        ) from refusal
+
+
+def strip_lora_tags(prompt: str) -> str:
+    """The instruction without any <lora:...> tag or unclosed start of one."""
+    while True:
+        cleaned = LORA_TAG_START.sub("", LORA_TAG.sub("", prompt))
+        if cleaned == prompt:
+            return cleaned
+        prompt = cleaned
 
 
 def custom_edit_model(data: dict) -> dict:
@@ -203,11 +353,20 @@ def custom_edit_model(data: dict) -> dict:
         "files": files,
         "default_steps": spec["default_steps"],
         "cfg_scale": spec["cfg_scale"],
+        "max_references": 0,
         "terms_acceptance_required": False,
     }
+    if spec.get("cpu_only"):
+        model["cpu_only"] = True
     model["min_unified_memory_gb"] = minimum_unified_memory_gb(model)
     model["min_vram_gb"] = minimum_vram_gb(model)
     return model
+
+
+def model_max_references(model: dict) -> int:
+    if model.get("model_id") == CUSTOM_EDIT_MODEL_ID:
+        return 0
+    return max(0, int(model.get("max_references", 0)))
 
 
 def validate_request(data: dict) -> dict:
@@ -218,8 +377,23 @@ def validate_request(data: dict) -> dict:
     if model is None:
         raise ValueError("Unknown editing model.")
     prompt = data.get("prompt", "")
-    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 4000 or "\0" in prompt:
+    if (
+        not isinstance(prompt, str)
+        or not strip_lora_tags(prompt).strip()
+        or len(prompt) > 4000
+        or "\0" in prompt
+    ):
         raise ValueError("Describe the edit in 1–4000 characters.")
+    speed = data.get("speed", "full")
+    if speed not in EDIT_SPEEDS:
+        raise ValueError("speed must be full or lightning.")
+    if speed == "lightning":
+        # The family's Lightning file is made for the catalog's bundles, not for own files.
+        if model["model_id"] == CUSTOM_EDIT_MODEL_ID or speed_addon(model["family"], speed) is None:
+            raise ValueError(f"Quick is not available for {model['name']}. Choose Best.")
+        lora_path = data.get("lightning_lora_path")
+        if not isinstance(lora_path, str) or not lora_path.strip() or "\0" in lora_path:
+            raise ValueError("Quick needs the Lightning file, which is not downloaded.")
     if data.get("max_dimension", 512) not in (512, 768, 1024):
         raise ValueError("Edit size must be 512, 768 or 1024 pixels.")
     steps = data.get("steps") or model.get("default_steps", 40)
@@ -230,6 +404,33 @@ def validate_request(data: dict) -> dict:
         raise ValueError("Seed must be between 0 and 2147483647.")
     if model["terms_acceptance_required"] and data.get("accepted_terms") is not True:
         raise ValueError("Review and accept this model's license before editing.")
+    for key in ("edit_text_encoder", "edit_vae"):
+        if data.get(key, "auto") not in PLACEMENT_CHOICES:
+            raise ValueError(f"{key} must be auto, gpu or cpu.")
+    vram_limit = data.get("edit_vram_limit_mb", 0)
+    if (
+        isinstance(vram_limit, bool)
+        or not isinstance(vram_limit, int)
+        or vram_limit < 0
+        or 0 < vram_limit < 1024
+    ):
+        raise ValueError("edit_vram_limit_mb must be 0 or at least 1024 MiB.")
+    if not isinstance(data.get("edit_allow_any_size", False), bool):
+        raise ValueError("edit_allow_any_size must be true or false.")
+    if not isinstance(data.get("edit_allow_over_minimum", False), bool):
+        raise ValueError("edit_allow_over_minimum must be true or false.")
+    reference_paths = data.get("reference_paths")
+    if reference_paths is not None:
+        if not isinstance(reference_paths, list) or any(
+            not isinstance(p, str) or not p.strip() or "\0" in p for p in reference_paths
+        ):
+            raise ValueError("reference_paths must be a list of file paths.")
+        limit = model_max_references(model)
+        if len(reference_paths) > limit:
+            if limit <= 0:
+                raise ValueError(f"{model['name']} takes no reference images.")
+            noun = "reference" if limit == 1 else "references"
+            raise ValueError(f"{model['name']} takes at most {limit} {noun}.")
     return model
 
 
@@ -252,10 +453,14 @@ class EditProgress:
     # Log markers that start each phase after the first two.
     MARKERS = (
         (2, "loading tensors completed"),
+        (2, "VAE weights:"),
         (3, "encode_first_stage completed"),
         (4, "get_learned_condition completed"),
+        (4, "computing condition graph completed"),
+        (4, "sampling started:"),
         (5, "sampling completed"),
         (6, "decode_first_stage completed"),
+        (6, "computing vae decode graph completed"),
     )
 
     def __init__(self, steps: int, clock=time.monotonic):
@@ -340,19 +545,65 @@ def verify_bundle(
             raise FileNotFoundError(
                 "The editing model is incomplete. Download all components again."
             )
-        digest = hashlib.sha256()
-        with path.open("rb") as stream:
-            while block := stream.read(1024**2):
-                if cancel.is_set():
-                    raise InterruptedError("Editing cancelled.")
-                digest.update(block)
-                hashed += len(block)
-                if progress is not None:
-                    progress(hashed / total)
-        if digest.hexdigest() != entry["sha256"]:
+        if cancel.is_set():
+            raise InterruptedError("Editing cancelled.")
+        read = 0
+
+        def count(block: int) -> None:
+            nonlocal hashed, read
+            if cancel.is_set():
+                raise InterruptedError("Editing cancelled.")
+            hashed += block
+            read += block
+            if progress is not None and block:
+                progress(hashed / total)
+
+        # The catalog's checksum cache: keyed by the resolved path, reused only for a settled
+        # file with the same stamp, safe across threads (and hashes a shared file once).
+        if not verify_file_checksum(path, entry["sha256"], on_block=count):
             raise ValueError(f"Editing model checksum failed: {path.name}. Download it again.")
+        if read == 0:
+            # Verified earlier in this worker: no bytes were read.
+            hashed += entry["size_bytes"]
+            if progress is not None:
+                progress(hashed / total)
         paths[entry["role"]] = path
     return paths
+
+
+def verify_speed_addon(addon: dict, path: Path, cancel: threading.Event, progress=None) -> Path:
+    """Check the add-on file the host named against the catalog's name, size and SHA-256."""
+    expected = addon["files"][0]
+    if path.name != expected["filename"]:
+        raise ValueError("The Lightning file is not the catalog's. Download it again.")
+    try:
+        return verify_bundle(addon, path.parent, cancel, progress)[expected["role"]]
+    except FileNotFoundError as error:
+        raise FileNotFoundError(
+            "The Lightning file is missing or incomplete. Download it again in the model library."
+        ) from error
+
+
+def require_lora_support(runtime: Path) -> None:
+    """Refuse a runtime whose --help did not list the LoRA options (see check_runtime)."""
+    stat = runtime.stat()
+    if (str(runtime), stat.st_size, stat.st_mtime_ns) not in _LORA_RUNTIMES:
+        raise ValueError(
+            "This editing runtime cannot run Quick. Choose Best, or reinstall LocalSR to get "
+            "its own runtime back."
+        )
+
+
+def supports_one_step(runtime: Path) -> bool:
+    """Whether the runtime's --help listed the conditioning-file and one-step options (see
+    check_runtime): the runtimes LocalSR builds from source with its patch."""
+    stat = runtime.stat()
+    return (str(runtime), stat.st_size, stat.st_mtime_ns) in _ONE_STEP_RUNTIMES
+
+
+def supports_mask(runtime: Path) -> bool:
+    stat = runtime.stat()
+    return (str(runtime), stat.st_size, stat.st_mtime_ns) in _MASK_RUNTIMES
 
 
 def check_runtime(path: str) -> Path:
@@ -370,10 +621,15 @@ def check_runtime(path: str) -> Path:
             "The editing runtime did not answer in time. Try the edit again; if it keeps "
             "happening, use Help > Report a problem."
         ) from error
-    if help_result.returncode != 0 or any(
-        flag not in help_result.stdout + help_result.stderr for flag in REQUIRED_FLAGS
-    ):
+    listed = help_result.stdout + help_result.stderr
+    if help_result.returncode != 0 or any(flag not in listed for flag in REQUIRED_FLAGS):
         raise ValueError("The editing runtime is too old. Reinstall LocalSR to restore it.")
+    if all(flag in listed for flag in LORA_FLAGS):
+        _LORA_RUNTIMES.add(key)
+    if all(flag in listed for flag in ONE_STEP_FLAGS):
+        _ONE_STEP_RUNTIMES.add(key)
+    if re.search(r"(?<![\w-])--mask(?![\w-])", listed):
+        _MASK_RUNTIMES.add(key)
     _CHECKED_RUNTIMES.add(key)
     return runtime
 
@@ -384,6 +640,75 @@ def edit_dimensions(width: int, height: int, limit: int) -> tuple[int, int]:
         max(32, math.floor(width * ratio / 32) * 32),
         max(32, math.floor(height * ratio / 32) * 32),
     )
+
+
+# A masked edit crops a window around the paint, padded by this share of the mask's own
+# span (and at least a quarter of the Edit size) on each side. Masks wider than
+# MASK_SOFTER_RATIO * edit_size show the softer-output note in the desktop panel.
+MASK_WINDOW_MARGIN = 0.25
+MASK_SOFTER_RATIO = 1.5
+
+
+def mask_window(mask: np.ndarray, max_dimension: int) -> tuple[int, int, int, int] | None:
+    """The crop ``(left, top, right, bottom)`` around ``mask > 0`` to edit at
+    ``max_dimension``, or ``None`` when the mask is empty.
+    """
+    ys, xs = np.nonzero(mask > 0)
+    if not len(ys):
+        return None
+    height, width = mask.shape
+    x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+    box_w, box_h = x1 - x0, y1 - y0
+    pad_x = max(max_dimension // 4, int(math.ceil(box_w * MASK_WINDOW_MARGIN)))
+    pad_y = max(max_dimension // 4, int(math.ceil(box_h * MASK_WINDOW_MARGIN)))
+    win_w = min(width, max(max_dimension, box_w + 2 * pad_x))
+    win_h = min(height, max(max_dimension, box_h + 2 * pad_y))
+    cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
+    left = max(0, min(width - win_w, cx - win_w // 2))
+    top = max(0, min(height - win_h, cy - win_h // 2))
+    return left, top, left + win_w, top + win_h
+
+
+def apply_edit_mask(
+    original: Image.Image,
+    edited_window: Image.Image,
+    mask: np.ndarray,
+    box: tuple[int, int, int, int],
+) -> Image.Image:
+    """Composite ``edited_window`` back into ``original`` at ``box`` through ``mask``,
+    keeping every pixel where ``mask <= 0`` identical to ``original``.
+    """
+    from localsr.core.remove_objects import paste, resize
+
+    left, top, right, bottom = box
+    win_w, win_h = right - left, bottom - top
+    keep_alpha = original.mode == "RGBA"
+    base_rgb = original.convert("RGB")
+    orig_u8 = np.asarray(base_rgb, dtype=np.uint8)
+    picture = orig_u8.astype(np.float32) / 255.0
+    fill_raw = np.asarray(edited_window.convert("RGB"), dtype=np.float32) / 255.0
+    fill = resize(fill_raw, win_w, win_h)
+    weight = mask[top:bottom, left:right].astype(np.float32, copy=False)
+    paste(picture, fill, box, weight)
+    out_u8 = np.rint(np.clip(picture, 0.0, 1.0) * 255.0).astype(np.uint8)
+    outside = mask <= 0
+    out_u8[outside] = orig_u8[outside]
+    if keep_alpha:
+        alpha = np.asarray(original.getchannel("A"), dtype=np.uint8)
+        return Image.fromarray(np.dstack((out_u8, alpha)), mode="RGBA")
+    return Image.fromarray(out_u8, mode="RGB")
+
+
+def placement_note(model: dict, plan: EditPlan, device: str) -> str:
+    if runs_on_cpu(model):
+        return "Diffusion model, text encoder, and VAE ran on the CPU."
+    if plan.text_encoder == "gpu" and plan.vae == "gpu":
+        return "Text encoder and VAE ran on the GPU."
+    if plan.text_encoder == "gpu":
+        return "Text encoder ran on the GPU; VAE ran on the CPU."
+    if plan.vae == "gpu":
+        return "VAE ran on the GPU; text encoder ran on the CPU."
+    return "Text encoder and VAE ran on the CPU."
 
 
 def build_edit_command(
@@ -401,15 +726,28 @@ def build_edit_command(
     rocm=False,
     backend="",
     gpu_override=None,
+    cfg_scale=None,
+    extra_references=(),
 ):
+    """The sd-cli command line. A "lora" entry in `files` applies that speed LoRA, with
+    `cfg_scale` (its guidance) in place of the model's own."""
+    # The runtime reads <lora:...> tags from the prompt; only LocalSR's own may reach it.
+    prompt = strip_lora_tags(prompt)
+    lora = files.get("lora")
+    if lora is not None:
+        # The full file name matches that one file in --lora-model-dir and nothing else.
+        prompt = f"{prompt} <lora:{Path(lora).name}:1>"
+    guidance = model.get("cfg_scale", 2.5) if cfg_scale is None else cfg_scale
     gpu_kind = "Vulkan" if backend == "VULKAN" else "ROCm" if rocm else "CUDA"
     gpu = gpu_override or (
         "MTL0" if device == "mps" else f"{gpu_kind}{device.partition(':')[2] or '0'}"
     )
-    # The pinned Metal backend produces blank white output for Mage-Flow's
-    # diffusion transformer on Apple Silicon, whereas full CPU with default
-    # physical-core threading finishes a 512 px edit in ~96 s.
-    use_cpu = model["family"] == "mage-flow-edit-turbo" and device == "mps"
+    # A CPU-only bundle (Mage-Flow: blank output on Metal, noise on Vulkan) runs entirely on
+    # the CPU backend; with default physical-core threading a 512 px Mage-Flow edit takes
+    # about 96 s on an M1 Pro.
+    use_cpu = runs_on_cpu(model)
+    te_backend = gpu if plan.text_encoder == "gpu" else "cpu"
+    vae_backend = gpu if plan.vae == "gpu" else "cpu"
     width, height = dimensions
     args = [
         str(runtime),
@@ -422,6 +760,7 @@ def build_edit_command(
         str(files["vae"]),
         "-r",
         str(reference),
+        *[arg for extra in extra_references for arg in ("-r", str(extra))],
         "-o",
         str(output),
         "-p",
@@ -436,23 +775,25 @@ def build_edit_command(
         str(height),
         "--sampling-method",
         "euler",
-        "--offload-to-cpu",
+        *(["--offload-to-cpu"] if plan.offload else []),
         "--mmap",
         "--disable-prefetch",
         "--fa",
         "--vae-tiling",
         "--vae-tile-size",
         "256",
-        *([] if use_cpu else ["--threads", "2"]),
         "--conditioning-cache-size",
         "0",
         "--backend",
-        "cpu" if use_cpu else f"diffusion={gpu},te=cpu,vae=cpu",
+        "cpu" if use_cpu else f"diffusion={gpu},te={te_backend},vae={vae_backend}",
         "--max-vram",
         f"{plan.gpu_budget / GIB:.2f}",
         "--cfg-scale",
-        f"{model.get('cfg_scale', 2.5):g}",
+        f"{guidance:g}",
     ]
+    if lora is not None:
+        # "auto" applies the LoRA at run time to quantized weights instead of merging it.
+        args += ["--lora-model-dir", str(Path(lora).parent), "--lora-apply-mode", "auto"]
     if model["family"] == "qwen-image-edit-2511":
         args += ["--flow-shift", "3", "--model-args", "qwen_image_zero_cond_t=true"]
     elif model["family"] == "qwen-image-2.1":
@@ -461,17 +802,222 @@ def build_edit_command(
     return args
 
 
+def run_guarded(
+    command: list[str],
+    plan: EditPlan,
+    memory: EditMemory,
+    work: Path,
+    cancel: threading.Event,
+    *,
+    on_line,
+    on_wait,
+    step: str = "edit",
+    what: str = "Editing",
+    log=None,
+    deadline_seconds: float | None = None,
+) -> None:
+    """Run one native sd-cli command under the edit guard (worker/edit_guard.py).
+
+    The guard runs exactly the plan written to ``work``: it checks memory again just before
+    it starts the command, watches it while it runs, and stops it when memory runs short,
+    when this worker's pipe closes, or on ``cancel``. ``on_line`` gets every log line,
+    ``on_wait`` is called about twice a second while the command runs. Raises
+    InterruptedError on cancel, EditMemoryStop or DeviceOutOfMemoryError when memory ran
+    short, and RuntimeError on any other failure; ``what`` starts those messages. The
+    runtime's last lines, which name files and folders, go to ``log`` and the error's cause,
+    never into its message.
+    """
+    specification = work / "guard.json"
+    payload = json.dumps(
+        {
+            "command": command,
+            "plan": asdict(plan),
+            "unified": memory.unified,
+            "swap_used": memory.swap_used,
+        }
+    ).encode("utf-8")
+    specification.write_bytes(payload)
+    guard_command = [sys.executable]
+    if not getattr(sys, "frozen", False):
+        guard_command += ["-m", "localsr.worker"]
+    guard_command += [
+        "--edit-guard",
+        hashlib.sha256(payload).hexdigest(),
+        str(specification),
+    ]
+    logs = deque(maxlen=12)
+    process = track(
+        subprocess.Popen(
+            guard_command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            creationflags=0x08000000 if os.name == "nt" else 0,
+        )
+    )
+
+    def read_logs():
+        buffer = ""
+        while chunk := process.stdout.read(1):
+            character = chunk.decode("utf-8", errors="replace")
+            if character in "\r\n":
+                if buffer:
+                    logs.append(buffer[-400:])
+                    on_line(buffer)
+                buffer = ""
+            elif len(buffer) < 4096:
+                buffer += character
+
+    reader = threading.Thread(target=read_logs, daemon=True)
+    reader.start()
+    device_type = "cpu" if memory.unified else "cuda"
+    deadline = time.monotonic() + deadline_seconds if deadline_seconds is not None else None
+    try:
+        while process.poll() is None:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError(f"{what} timed out. Try again.")
+            if cancel.wait(0.5):
+                process.stdin.close()
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    stop_process_tree(process)
+                raise InterruptedError(f"{what} cancelled.")
+            on_wait()
+        reader.join(timeout=1)
+        if process.returncode == 130 or cancel.is_set():
+            raise InterruptedError(f"{what} cancelled.")
+        if process.returncode != 0:
+            detail = "\n".join(logs)
+            # The guard uses exit 75 when memory runs short. A stop while the editor ran
+            # says what the guard saw; sd-cli's own out-of-memory failures, and the
+            # guard's check before loading, get the edit size/placement advice.
+            guard = [line for line in logs if line.startswith("Editing stopped")]
+            if process.returncode == 75 and guard:
+                raise EditMemoryStop(guard[-1], device_type=device_type, step=step)
+            if process.returncode == 75:
+                cause = MemoryError(detail)
+                raise DeviceOutOfMemoryError(
+                    EDIT_OUT_OF_MEMORY_MESSAGE, device_type=device_type, step=step
+                ) from cause
+            if is_edit_out_of_memory(detail):
+                raise DeviceOutOfMemoryError(
+                    EDIT_OUT_OF_MEMORY_MESSAGE, device_type=device_type, step=step
+                ) from RuntimeError(f"{what} stopped (exit {process.returncode}). {detail}")
+            failure = f"{what} stopped (exit {process.returncode}). Last runtime output:\n{detail}"
+            if log is not None:
+                log(failure)
+            raise RuntimeError(
+                f"{what} stopped unexpectedly (exit {process.returncode}). Try again; if it "
+                "keeps happening, use Help > Report a problem."
+            ) from RuntimeError(failure)
+    finally:
+        if process.stdin and not process.stdin.closed:
+            process.stdin.close()
+        if process.poll() is None:
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                stop_process_tree(process)
+        process.stdout.close()
+
+
+def _open_oriented_srgb(
+    path: str,
+    *,
+    expected_source_file_identity: Any = None,
+    too_large_message: str = "The source image is too large for a safe edit.",
+) -> Image.Image:
+    source_ctx = open_photo(path, expected_source_file_identity=expected_source_file_identity)
+    with source_ctx as source:
+        if source.width * source.height > 100_000_000:
+            raise ValueError(too_large_message)
+        bits = getattr(source, "tag_v2", {}).get(258, 16)
+        bits = bits[0] if isinstance(bits, tuple) else bits
+        bits = bits if isinstance(bits, int) and 8 < bits <= 16 else 16
+        orientation = int(source.getexif().get(274, 1) or 1)
+        if (
+            source.format == "TIFF"
+            and source.mode.startswith("I;16")
+            and orientation in (5, 6, 7, 8)
+            and not is_system_decoded(path)
+        ):
+            verified = (
+                open_verified_source_bytes(path, expected_source_file_identity)
+                if expected_source_file_identity is not None
+                else path
+            )
+            pixels = apply_exif_orientation(read_tiff_16(verified, sample_bits=bits), orientation)
+            image = Image.fromarray(pixels)
+            image.info.update(source.info)
+            bits = 16
+        else:
+            image = ImageOps.exif_transpose(source)
+            if image is source:
+                source.load()
+                image = source.copy()
+        profile = image.info.get("icc_profile")
+        if profile:
+            try:
+                image = _to_srgb(
+                    image,
+                    ImageCms.ImageCmsProfile(io.BytesIO(profile)),
+                    ImageCms.createProfile("sRGB"),
+                )
+            except (ImageCms.PyCMSError, OSError, ValueError) as error:
+                warnings.warn(f"Invalid ICC profile: {error}", RuntimeWarning, stacklevel=2)
+        if image.mode in WIDE_GREY_MODES:
+            image = _narrow_wide_grey(image, bits, in_strips=True)
+        return image
+
+
 def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit_memory):
     started = time.monotonic()
     model = validate_request(data)
-    steps = int(data.get("steps") or model.get("default_steps", 40))
+    addon = speed_addon(model["family"], "lightning") if data.get("speed") == "lightning" else None
+    requested_steps = int(data.get("steps") or model.get("default_steps", 40))
+    # Lightning is distilled for its own step count and guidance; the request's steps
+    # (the model's own or an Expert choice) do not apply to it.
+    steps = int(addon["default_steps"]) if addon else requested_steps
+    if addon and requested_steps != steps:
+        emit(
+            LogMessage(
+                level="info",
+                message=(
+                    f"Lightning runs {steps} steps at guidance {addon['cfg_scale']:g}; "
+                    f"the {requested_steps} steps set for this edit are not used."
+                ),
+            )
+        )
+    prompt = strip_lora_tags(data["prompt"]).strip()
+    if prompt != data["prompt"].strip():
+        emit(
+            LogMessage(
+                level="info",
+                message="LoRA tags were removed from the instruction; LocalSR adds its own.",
+            )
+        )
+    # The plan counts the add-on's file with the bundle it runs with.
+    planned = with_addon(model, addon) if addon else model
     device = str(data.get("device", "mps"))
+    edit_vram_limit_mb = int(data.get("edit_vram_limit_mb", 0))
     initial = sampler(device)
-    plan = plan_edit(model, initial, data.get("max_dimension", 512))
+    if initial.unified and edit_vram_limit_mb:
+        emit(
+            LogMessage(
+                level="info",
+                message=f"Ignoring edit_vram_limit_mb={edit_vram_limit_mb} MiB on unified memory.",
+            )
+        )
+    plan = plan_or_suggest_alternative(
+        model, addon, initial, data, bundle_dir=data.get("bundle_dir")
+    )
     if cancel.is_set():
         raise InterruptedError("Editing cancelled.")
     require_output_name(data["output_path"])
     runtime = check_runtime(str(data.get("runtime_path", "")))
+    if addon:
+        require_lora_support(runtime)
     job_id = str(data["job_id"])
     emit(StageStarted(job_id, 0, 1, "edit", model["name"]))
     tracker = EditProgress(steps)
@@ -504,133 +1050,193 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
         tracker.checked(fraction)
         report()
 
+    # The bundle and the add-on share one checking bar, by size.
+    share = mapped_size(model) / mapped_size(planned) if addon else 1.0
     files = (
-        verify_custom_files(model, checked)
+        verify_custom_files(model, lambda fraction: checked(fraction * share))
         if model["model_id"] == CUSTOM_EDIT_MODEL_ID
-        else verify_bundle(model, Path(data["bundle_dir"]), cancel, checked)
+        else verify_bundle(
+            model, Path(data["bundle_dir"]), cancel, lambda fraction: checked(fraction * share)
+        )
     )
+    if addon:
+        files["lora"] = verify_speed_addon(
+            addon,
+            Path(data["lightning_lora_path"]),
+            cancel,
+            lambda fraction: checked(share + fraction * (1 - share)),
+        )
     tracker.enter(1)
     # Re-admit after the potentially long checksum pass, without trusting stale free RAM.
     initial = sampler(device)
-    plan = plan_edit(model, initial, data.get("max_dimension", 512))
+    plan = plan_or_suggest_alternative(
+        model, addon, initial, data, bundle_dir=data.get("bundle_dir")
+    )
     output = Path(data["output_path"])
     if output.exists():
         raise FileExistsError("The edit result already exists; choose a new output filename.")
-    output.parent.mkdir(parents=True, exist_ok=True)
+    expected_dir_identity = data.get("expected_output_dir_identity")
+    expected_scratch_identity = data.get("expected_scratch_dir_identity")
+    expected_source_identity = data.get("expected_source_file_identity")
+    if expected_dir_identity is None:
+        output.parent.mkdir(parents=True, exist_ok=True)
     scratch = data.get("output_temporary_directory") or data.get("scratch_directory")
-    require_room([(scratch or output.parent, edit_bytes(plan.max_dimension))])
-    with tempfile.TemporaryDirectory(prefix="localsr-edit-", dir=scratch or output.parent) as work:
-        work = Path(work)
+    stage_parent = scratch or output.parent
+    stage_parent_identity = (
+        expected_scratch_identity if scratch is not None else expected_dir_identity
+    )
+    require_room([(stage_parent, edit_bytes(plan.max_dimension))])
+    # Run the native runtime and its `guard.json` inside a private 0700 OS temp directory
+    # (never inside a replaceable scratch folder), then stream the verified result bytes into
+    # a handle-anchored staging file inside `stage_parent` for atomic publication.
+    with tempfile.TemporaryDirectory(prefix="localsr-edit-") as work_dir:
+        work = Path(work_dir)
         reference, result = work / "reference.png", work / "result.png"
-        with open_photo(data["image_path"]) as source:
-            if source.width * source.height > 100_000_000:
-                raise ValueError("The source image is too large for a safe edit.")
-            image = ImageOps.exif_transpose(source)
-            dimensions = edit_dimensions(image.width, image.height, plan.max_dimension)
-            small = image.resize(dimensions, Image.Resampling.LANCZOS).convert("RGB")
-            small.save(reference)
-            small.close()
-            image.close()
-        metadata = runtime.parent / "runtime.json"
-        backend = (
-            json.loads(metadata.read_text(encoding="utf-8")).get("backend", "")
-            if metadata.is_file()
-            else ""
+        extra_references: list[Path] = []
+        mask_alpha: np.ndarray | None = None
+        masked_box: tuple[int, int, int, int] | None = None
+        kept_original: Image.Image | None = None
+        image = _open_oriented_srgb(
+            data["image_path"],
+            expected_source_file_identity=expected_source_identity,
         )
-        command = build_edit_command(
-            runtime,
-            model,
-            files,
-            reference,
-            result,
-            data["prompt"].strip(),
-            plan,
-            device,
-            steps,
-            data.get("seed", 42),
-            dimensions,
-            backend=backend,
-            gpu_override=resolve_edit_gpu(runtime, device, backend),
-        )
-        specification = work / "guard.json"
-        specification.write_text(
-            json.dumps(
-                {
-                    "command": command,
-                    "plan": asdict(plan),
-                    "unified": initial.unified,
-                    "swap_used": initial.swap_used,
-                }
-            ),
-            encoding="utf-8",
-        )
-        guard_command = [sys.executable]
-        if not getattr(sys, "frozen", False):
-            guard_command += ["-m", "localsr.worker"]
-        guard_command += ["--edit-guard", str(specification)]
-        logs = deque(maxlen=12)
-        process = track(
-            subprocess.Popen(
-                guard_command,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                creationflags=0x08000000 if os.name == "nt" else 0,
-            )
-        )
-
-        def read_logs():
-            buffer = ""
-            while chunk := process.stdout.read(1):
-                character = chunk.decode("utf-8", errors="replace")
-                if character in "\r\n":
-                    if buffer:
-                        logs.append(buffer[-400:])
-                        tracker.feed(buffer)
-                    buffer = ""
-                elif len(buffer) < 4096:
-                    buffer += character
-
-        reader = threading.Thread(target=read_logs, daemon=True)
-        reader.start()
         try:
-            while process.poll() is None:
-                if cancel.wait(0.5):
-                    process.stdin.close()
+            mask_path = data.get("mask_path")
+            if mask_path:
+                loaded_mask = load_mask(mask_path, image.width, image.height)
+                masked_box = mask_window(loaded_mask, plan.max_dimension)
+                if masked_box is not None:
+                    mask_alpha = loaded_mask
+            if masked_box is not None:
+                require_room([(stage_parent, encoded_bound("png", image.width, image.height))])
+                win_w = masked_box[2] - masked_box[0]
+                win_h = masked_box[3] - masked_box[1]
+                dimensions = edit_dimensions(win_w, win_h, plan.max_dimension)
+                window_crop = image.crop(masked_box)
+                small = window_crop.resize(dimensions, Image.Resampling.LANCZOS).convert("RGB")
+                window_crop.close()
+                small.save(reference)
+                small.close()
+                kept_original = image
+            else:
+                dimensions = edit_dimensions(image.width, image.height, plan.max_dimension)
+                small = image.resize(dimensions, Image.Resampling.LANCZOS).convert("RGB")
+                small.save(reference)
+                small.close()
+                image.close()
+            for index, ref_path in enumerate(data.get("reference_paths") or []):
+                ref_img = _open_oriented_srgb(
+                    ref_path,
+                    too_large_message="A reference image is too large for a safe edit.",
+                )
+                try:
+                    ref_dims = edit_dimensions(ref_img.width, ref_img.height, plan.max_dimension)
+                    small_ref = ref_img.resize(ref_dims, Image.Resampling.LANCZOS).convert("RGB")
                     try:
-                        process.wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        stop_process(process)
-                    raise InterruptedError("Editing cancelled.")
-                report(force=True)
-            reader.join(timeout=1)
-            if process.returncode == 130 or cancel.is_set():
-                raise InterruptedError("Editing cancelled.")
-            if process.returncode != 0:
-                # The guard explains a memory stop in its last line; show that, not
-                # the runtime's log, which only says where the model had got to.
-                guard = [line for line in logs if line.startswith("Editing stopped")]
-                if process.returncode == 75 and guard:
-                    raise MemoryError(guard[-1])
-                detail = "\n".join(logs)
-                raise RuntimeError(f"Editing stopped (exit {process.returncode}). {detail}")
+                        ref_file = work / f"ref_{index + 2}.png"
+                        small_ref.save(ref_file)
+                        extra_references.append(ref_file)
+                    finally:
+                        small_ref.close()
+                finally:
+                    ref_img.close()
+            metadata = runtime.parent / "runtime.json"
+            backend = (
+                json.loads(metadata.read_text(encoding="utf-8")).get("backend", "")
+                if metadata.is_file()
+                else ""
+            )
+            command = build_edit_command(
+                runtime,
+                model,
+                files,
+                reference,
+                result,
+                prompt,
+                plan,
+                device,
+                steps,
+                data.get("seed", 42),
+                dimensions,
+                backend=backend,
+                # A CPU-only bundle needs no GPU, nor a Vulkan listing that names one.
+                gpu_override=(
+                    None if runs_on_cpu(model) else resolve_edit_gpu(runtime, device, backend)
+                ),
+                cfg_scale=addon["cfg_scale"] if addon else None,
+                extra_references=extra_references,
+            )
+            run_guarded(
+                command,
+                plan,
+                initial,
+                work,
+                cancel,
+                on_line=tracker.feed,
+                on_wait=lambda: report(force=True),
+                log=lambda message: emit(LogMessage(level="warning", message=message)),
+            )
             if not result.is_file():
                 raise RuntimeError("The editing runtime returned no image.")
-            with Image.open(result, formats=PILLOW_INPUT_FORMATS) as image:
-                image.verify()
-            # Publish without overwriting an existing result, even in a filename race.
-            publish_output(result, output, cancel)
+            result_bytes = result.read_bytes()
+            with Image.open(io.BytesIO(result_bytes), formats=PILLOW_INPUT_FORMATS) as edited_img:
+                edited_img.verify()
+            if masked_box is not None and mask_alpha is not None and kept_original is not None:
+                with Image.open(
+                    io.BytesIO(result_bytes), formats=PILLOW_INPUT_FORMATS
+                ) as edited_img:
+                    composed = apply_edit_mask(kept_original, edited_img, mask_alpha, masked_box)
+                encoded = io.BytesIO()
+                composed.save(encoded, format="PNG")
+                composed.close()
+                result_bytes = encoded.getvalue()
         finally:
-            if process.stdin and not process.stdin.closed:
-                process.stdin.close()
-            if process.poll() is None:
+            if kept_original is not None:
+                kept_original.close()
+        # Publish without overwriting an existing result, even in a filename race.
+        publish_kw: dict[str, Any] = {}
+        if expected_dir_identity is not None:
+            publish_kw["expected_dir_identity"] = expected_dir_identity
+        published_sha256: str | None = None
+        if stage_parent_identity is not None:
+            publish_kw["expected_scratch_dir_identity"] = stage_parent_identity
+            staged_path, staged_handle = open_owned_temporary_verified(
+                stage_parent, "edit", expected_dir_identity=stage_parent_identity
+            )
+            staged_id = file_identity_of_open_file(staged_handle)
+            if staged_id is not None:
+                publish_kw["expected_staged_file_identity"] = staged_id
+            try:
+                with staged_handle:
+                    staged_handle.write(result_bytes)
+                    staged_handle.flush()
+                published_sha256 = publish_output(staged_path, output, cancel, **publish_kw)
+            except BaseException:
+                unlink_verified_child(
+                    stage_parent,
+                    staged_path.name,
+                    expected_dir_identity=stage_parent_identity,
+                    expected_file_identity=staged_id,
+                )
+                raise
+        else:
+            staged_path = owned_temporary(stage_parent, "edit")
+            try:
+                staged_path.write_bytes(result_bytes)
+                published_sha256 = publish_output(staged_path, output, cancel, **publish_kw)
+            except BaseException:
                 try:
-                    process.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    stop_process(process)
-            process.stdout.close()
+                    staged_path.unlink()
+                except OSError:
+                    pass
+                raise
         emit(
             JobCompleted(
-                job_id, elapsed_seconds=time.monotonic() - started, output_path=str(output)
+                job_id,
+                elapsed_seconds=time.monotonic() - started,
+                output_path=str(output),
+                notes=placement_note(model, plan, device)
+                + (f" Lightning: {steps} steps." if addon else ""),
+                output_sha256=published_sha256 or "",
             )
         )

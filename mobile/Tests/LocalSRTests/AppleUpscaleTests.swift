@@ -94,22 +94,33 @@ final class AppleUpscaleTests: XCTestCase {
 
     func testEngineMatchesCPU() throws {
         let probe = try AppleDeviceCheck.loadProbe()
-        for model in [ModelKey.best, ModelKey.fast] {
+        for variant in ModelVariant.allCases {
             let cpu = CoreMLEngine()
-            try cpu.load(model: model, unit: .cpu)
+            try cpu.load(variant: variant, unit: .cpu)
             let reference = try cpu.run(tile: probe.floats)
             XCTAssertEqual(reference.count, 3 * 1536 * 1536)
             XCTAssertFalse(PixelMath.hasNonFinite(reference))
             let down = PixelMath.psnr(PixelMath.downsample4x(reference, width: 1536, height: 1536), probe.floats)
-            XCTAssertGreaterThanOrEqual(down, 26, "\(model) CPU output is not a plausible 4x of the probe")
+            XCTAssertGreaterThanOrEqual(down, 26, "\(variant) CPU output is not a plausible 4x of the probe")
 
             let npu = CoreMLEngine()
-            try npu.load(model: model, unit: .npu)
+            try npu.load(variant: variant, unit: .npu)
             let out = try npu.run(tile: probe.floats)
             let psnr = PixelMath.psnr(out, reference)
-            print("engine \(model.rawValue): NPU vs CPU PSNR \(psnr) dB, CPU 4x-downsample vs input \(down) dB")
-            XCTAssertGreaterThanOrEqual(psnr, 45, "\(model) NPU output differs from the CPU reference")
+            print("engine \(variant.rawValue) (\(variant.displayName)): NPU vs CPU PSNR \(psnr) dB, CPU 4x-downsample vs input \(down) dB")
+            XCTAssertGreaterThanOrEqual(psnr, 45, "\(variant) NPU output differs from the CPU reference")
         }
+    }
+
+    func testBestAutomaticallySelectsPhotoMOnFastANE() async throws {
+        let (service, _, _) = makeService()
+        let verdict = try await service.prepare(model: .best)
+        #if targetEnvironment(simulator)
+        XCTAssertEqual(verdict.variant, .photoS)
+        #else
+        XCTAssertEqual(verdict.unit, .npu)
+        XCTAssertEqual(verdict.variant, .photoM)
+        #endif
     }
 
     func testEngineTileTimes() throws {
@@ -313,10 +324,11 @@ final class AppleUpscaleTests: XCTestCase {
 
         // Progress is monotonic and ends at 1.
         let seen = values.snapshot()
+        let variant = verdict.variant ?? ModelKey.best.defaultVariant
         XCTAssertEqual(seen.first, 0)
         XCTAssertEqual(seen.last, 1)
         XCTAssertEqual(seen, seen.sorted())
-        XCTAssertEqual(seen.count, TilePlanner.plan(width: 1000, height: 750).count + 2)
+        XCTAssertEqual(seen.count, TilePlanner.plan(width: 1000, height: 750, halo: variant.halo).count + 2)
     }
 
     func testLargePhotoScaleTwoMetadata() async throws {

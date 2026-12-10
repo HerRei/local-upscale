@@ -1,12 +1,26 @@
 import type { ComparePick, MediaItem, MediaResults, ResultSummary } from './types';
 import { formatDuration } from './format';
+import { optionLabel, type HardwareGroup } from './hardwareRoutes';
+import { NEURAL_ENGINE_ID } from './neuralEngine';
 import type { UnfinishedMark } from './unfinished';
 
 /** Only facts saved with the job or read from the output itself. */
-export function resultDetails(result: ResultSummary, width = 0, height = 0): string[] {
+export function resultDetails(
+  result: ResultSummary,
+  width = 0,
+  height = 0,
+  hardware: HardwareGroup[] = [],
+): string[] {
+  const noFacesFound = Boolean(result.notes && /no faces were found/i.test(result.notes));
   const labels = (result.stages ?? [])
-    .map((stage) => stage.model_label)
-    .filter((label) => label && label !== 'Unknown model');
+    .map((stage) => {
+      const label = stage.model_label;
+      if (!label || label === 'Unknown model') return '';
+      if (noFacesFound && (stage.kind === 'faces' || stage.kind === 'face_restore'))
+        return `${label} (no faces found)`;
+      return label;
+    })
+    .filter(Boolean);
   if (!labels.length && result.model_label && result.model_label !== 'Unknown model')
     labels.push(result.model_label);
   const fixNames: Record<string, string> = {
@@ -16,17 +30,26 @@ export function resultDetails(result: ResultSummary, width = 0, height = 0): str
     colour: 'Colour',
     faces: 'Faces',
   };
-  const fixes = (result.ui?.fixes ?? []).map((fix) => fixNames[fix]).filter(Boolean);
+  const fixes = (result.ui?.fixes ?? [])
+    .map((fix) => {
+      const name = fixNames[fix];
+      if (!name) return '';
+      return noFacesFound && fix === 'faces' ? `${name} (no faces found)` : name;
+    })
+    .filter(Boolean);
+  const deviceId =
+    result.device === 'mps' && result.neural_engine ? NEURAL_ENGINE_ID : (result.device ?? '');
+  // The name the Hardware setting shows; an id the engine no longer lists stays as recorded.
+  const device =
+    optionLabel(hardware, deviceId) || optionLabel(hardware, result.device ?? '') || result.device;
   const date = result.completed_at > 0 ? new Date(result.completed_at) : null;
   return [
-    labels.length ? `Models: ${labels.join(' → ')}` : '',
+    labels.length ? `${labels.length === 1 ? 'Model' : 'Models'}: ${labels.join(' → ')}` : '',
     fixes.length ? `Fixes: ${fixes.join(' → ')}` : '',
     result.scale ? `Scale: ${result.scale}×` : '',
     width > 0 && height > 0 ? `Output: ${width} × ${height}` : '',
     result.elapsed_seconds > 0 ? `Time: ${formatDuration(result.elapsed_seconds)}` : '',
-    result.device
-      ? `Requested device: ${result.device}${result.device === 'mps' && result.neural_engine ? ' · Neural Engine enabled' : ''}`
-      : '',
+    device ? `Device: ${device}` : '',
     date && !Number.isNaN(date.getTime()) ? `Date: ${date.toLocaleDateString()}` : '',
   ].filter(Boolean);
 }
@@ -36,7 +59,7 @@ export function resultDetails(result: ResultSummary, width = 0, height = 0): str
  * long, take a line each; the short facts share what is left, in their order.
  */
 export function detailLines(facts: string[], lines = 4): string[][] {
-  const long = facts.filter((fact) => /^(Models|Fixes):/.test(fact)).slice(0, lines - 1);
+  const long = facts.filter((fact) => /^(Models?|Fixes):/.test(fact)).slice(0, lines - 1);
   const short = facts.filter((fact) => !long.includes(fact));
   const each = Math.max(1, Math.ceil(short.length / Math.max(1, lines - long.length)));
   const packed: string[][] = long.map((fact) => [fact]);
@@ -110,14 +133,35 @@ export function sliderBlock(picks: readonly ComparePick[], kind = 'image'): stri
     return `The slider needs two versions of the same ${kind}; boxes can hold different ${kind}s`;
   return '';
 }
-export function boxColumns(count: number, stageWidth: number, stageHeight: number): number {
-  if (count <= 2) return Math.max(1, count);
+const BOX_BAR = 26;
+const BOX_GAP = 2;
+const BOX_PAD = 12;
+
+export function boxColumns(
+  count: number,
+  stageWidth: number,
+  stageHeight: number,
+  aspect = 1,
+): number {
+  if (count <= 1) return 1;
+  if (count === 2) {
+    const ratio = Number.isFinite(aspect) && aspect > 0 ? aspect : 1;
+    const fit = (cols: number) => {
+      const rows = Math.ceil(count / cols);
+      const w = Math.max(1, (stageWidth - BOX_GAP * (cols - 1)) / cols - BOX_PAD);
+      const h = Math.max(1, (stageHeight - BOX_GAP * (rows - 1)) / rows - BOX_BAR - BOX_PAD);
+      return Math.min(w / ratio, h);
+    };
+    return fit(1) >= fit(2) * 1.15 ? 1 : 2;
+  }
   return stageWidth / Math.max(1, stageHeight) >= 2.6 ? count : 2;
 }
 export interface CompareItem {
   key: string;
   media_kind?: string;
   fps?: number;
+  has_audio?: boolean;
+  framing_rounding?: number;
   pick: ComparePick;
   media_name: string;
   label: string;
@@ -128,7 +172,7 @@ export interface CompareItem {
   preview_data_url: string;
   preview_width?: number;
   preview_height?: number;
-  region?: { bounds: import('./compareRegions').Region; data_url: string } | null;
+  region?: import('./compareRegions').RegionResult | null;
   width: number;
   height: number;
   status: 'loading' | 'ready' | 'error' | 'missing';

@@ -12,6 +12,10 @@ localsr process photo.png clip.mkv --output ./enhanced --model span_photo_x4 \
   --device auto --scale 4 --format png --video-container mkv --json
 ```
 
+`--format dng` saves a camera RAW photo as a 16-bit Linear DNG that a RAW editor keeps editing; a
+file that is not a camera RAW is refused in that run, so point it at RAW files (a `watch` folder of
+RAW photos works the same way). See [metadata](metadata.md#dng-output).
+
 Run the fixed local benchmark:
 
 ```bash

@@ -39,7 +39,7 @@ export function createThemeController(
           : 'standard'
         : contrast;
     document.documentElement.dataset.viewerBg = viewerBackground;
-    document.documentElement.style.colorScheme = theme;
+    document.documentElement.style.colorScheme = theme === 'light' ? 'light' : 'dark';
   };
   media.addEventListener('change', render);
   for (const q of systemContrast) q.addEventListener('change', render);
@@ -52,7 +52,7 @@ export function createThemeController(
       render();
       if (appearance !== lastNative) {
         lastNative = appearance;
-        nativeTheme?.(appearance === 'system' ? null : appearance);
+        nativeTheme?.(appearance === 'system' ? null : appearance === 'light' ? 'light' : 'dark');
       }
     },
     dispose: () => {

@@ -1,17 +1,78 @@
 <script lang="ts">
   import { themeColor } from './lib/themeColor';
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, type Snippet } from 'svelte';
   import VideoComparison from './VideoComparison.svelte';
+  import VideoTransport from './VideoTransport.svelte';
   import EmptyStage from './EmptyStage.svelte';
+  import CropGuide from './CropGuide.svelte';
+  import MaskPaint from './MaskPaint.svelte';
+  import FindMarks from './FindMarks.svelte';
+  import PaintBar from './PaintBar.svelte';
+  import RemoveFill from './RemoveFill.svelte';
+  import TextFind from './TextFind.svelte';
   import FileName from './FileName.svelte';
   import MediaIllustration from './MediaIllustration.svelte';
   import PreviewActivity from './PreviewActivity.svelte';
   import SplitComparison from './SplitComparison.svelte';
   import UnfinishedTiles from './UnfinishedTiles.svelte';
   import BackgroundSwitch from './BackgroundSwitch.svelte';
+  import StepChips from './StepChips.svelte';
+  import HelpTip from './HelpTip.svelte';
+  import PreviewPatch from './PreviewPatch.svelte';
+  import { claimHoldMHint } from './lib/holdMHint';
+  import { isSequenceName } from './lib/outputFormats';
+  import {
+    centreRegion,
+    clampPatchPan,
+    openingZoom,
+    patchCentrePan,
+    patchPanBounds,
+    pickPatchRegion,
+    placeRegion,
+    type PatchPlanEntry,
+  } from './lib/previewPatch';
+  import {
+    areaTip,
+    brushLimits,
+    brushModes,
+    commit,
+    EDIT_MASK_STEP,
+    EDIT_MASK_TIP,
+    emptyHistory,
+    inverted,
+    paintBounds,
+    paintMarks,
+    redo,
+    removeTip,
+    repairTip,
+    stepBrush,
+    targetName,
+    targetStep,
+    textTip,
+    undo,
+    type PaintHistory,
+    type PaintTarget,
+    type RepairStroke,
+  } from './lib/maskPaint';
+  import { detectPlatform } from './lib/platform';
+  import SectionBar from './SectionBar.svelte';
+  import { openingRange, type SectionPhase, type SectionRange } from './lib/videoSection';
+  import type { RemoveMethod } from './lib/fixRows';
+  import { markCentre, nextMark } from './lib/foundMarks';
+  import type { FoundMark } from './lib/types';
+  import type { StepChip } from './lib/jobSteps';
   import type { ViewerBackground } from './lib/viewerBackground';
   import type { PaneUnfinished } from './lib/unfinished';
   import type { ComparisonSide } from './lib/results';
+  import {
+    clipUnderCrop,
+    cropStyle,
+    regionHasAlpha,
+    previewRegionsFor,
+    sameRegion,
+    type PreviewRegions,
+    type RegionResult,
+  } from './lib/compareRegions';
   import * as api from './lib/api';
   import { comparisonFromKey, comparisonFromPointer } from './lib/comparison';
   import {
@@ -27,15 +88,19 @@
     fitSize,
     panBounds,
     pointerCenteredPan,
+    unscroll,
     zoomLimits,
   } from './lib/viewport';
   import type {
     MediaItem,
+    PatchRegion,
+    PatchState,
     VideoComparisonSources,
     VideoComparisonProgress,
     WorkerEnvelope,
   } from './lib/types';
 
+  export let tabs: Snippet | undefined = undefined;
   export let selectedMedia: MediaItem | undefined;
   /** The Showing side: a saved result's preview, '' while there is none to compare. */
   export let resultPreview: string;
@@ -51,6 +116,24 @@
   export let referenceState: ComparisonSide['state'] = 'ready';
   export let showingError = '';
   export let referenceError = '';
+  export let pairGeneration = 0;
+  export let showingWidth = 0;
+  export let showingHeight = 0;
+  export let showingPreviewWidth = 0;
+  export let showingPreviewHeight = 0;
+  export let showingRegion: RegionResult | null = null;
+  export let referenceWidth = 0;
+  export let referenceHeight = 0;
+  export let referencePreviewWidth = 0;
+  export let referencePreviewHeight = 0;
+  export let referenceRegion: RegionResult | null = null;
+  export let originalRegion: RegionResult | null = null;
+  export let requestRegions: (
+    mediaId: string,
+    generation: number,
+    regions: PreviewRegions,
+  ) => Promise<void> = async () => {};
+  export let clearRegions: () => Promise<void> = async () => {};
   /** Showing alone in its own framing (an Edit result that does not match the source). */
   /** The result a pair is still waiting for: the picture stays as it was, no divider or view options. */
   export let loadingLabel = '';
@@ -64,9 +147,70 @@
   export let showLiveTiles = true;
   /** Full-image result from an earlier stage (for example colour before upscaling). */
   export let stagePreview = '';
+  /** Current step label shown in the corner for multi-step jobs. */
+  export let stepLabel = '';
+  /** Result chips shown in the header after a multi-step photo job. */
+  export let stepChips: StepChip[] = [];
+  export let selectStepChip: (id: string) => void = () => {};
+  /** The preview patch (section 3 of the build spec). The app decides availability and asks the host. */
+  export let patchAvailable = false;
+  export let patchShown = false;
+  export let setPatchShown: (shown: boolean) => void = () => {};
+  /** A job runs or waits: the button is disabled and the patch hides. */
+  export let patchJobBusy = false;
+  export let patch: PatchState | null = null;
+  /** Two models: variant B's state, the two names, and which side the frame shows. */
+  export let patchB: PatchState | null = null;
+  export let patchCompare: {
+    kind?: 'model' | 'plan';
+    label?: string;
+    groupLabel?: string;
+    aName: string;
+    bName: string;
+    /** The plan slot B replaces (`noise`, `upscale`) and the model it runs there. */
+    fix?: string;
+    modelId?: string;
+    bEntries?: PatchPlanEntry[];
+  } | null = null;
+  export let patchSide: 'a' | 'b' = 'a';
+  /** The picture on a slot is of settings that have since changed; its new run is not reported yet. */
+  export let patchPending: { a: boolean; b: boolean } = { a: false, b: false };
+  export let useCandidate: () => void = () => {};
+  /** The plan line's names, one per step; empty when nothing would run. */
+  export let patchPlan: PatchPlanEntry[] = [];
+  export let patchDownloadSize = '';
+  export let patchEstimateSeconds = 0;
+  /** The panel's line for a plan with nothing in it. */
+  export let patchEmptyReason = '';
+  /** The row that opened the preview, when the Enhance panel is a page of its own (`Noise`). */
+  export let patchBackTo = '';
+  export let patchBack: () => void = () => {};
+  /** The Enhance panel is a page of its own: a step that needs a file can lead there. */
+  export let patchOpenEnhanceOffered = false;
+  export let patchOpenEnhance: () => void = () => {};
+  /** The patch moved (and once for a file's first position): ask for a new preview. */
+  export let patchMoved: (mediaId: string, region: PatchRegion) => void = () => {};
+  export let patchFrame = -1;
+  export let patchFrameChanged: (mediaId: string, frame: number) => void = () => {};
+  export let updatePatch: () => void = () => {};
+  export let downloadPatchModel: () => void = () => {};
+  /** Hide the viewer-header Preview toggle when the Enhance panel foot already owns it. */
+  export let hidePatchToggle = false;
+  export let hideSectionToggle = false;
+  /** Use GPU WebGL shaders for synchronized split video comparison. */
+  export let useWebgl = true;
+  /** Strokes shown by the read-only mask peek layer and whether it is visible. */
+  export let peekMask = false;
+  export let peekStrokes: readonly RepairStroke[] = [];
+  /** Saved strokes of the open photo's edit mask (used to clip the running shimmer). */
+  export let editMaskStrokes: readonly RepairStroke[] = [];
   /** Why a pair is shown as a single result, for example a different framing. */
   export let comparisonNote = '';
   export let completedVideoOutput: string;
+  /** The result is slow motion: it plays on its own clock, so only Enhanced is offered. */
+  export let slowResult = false;
+  /** The video result ran Stabilise, which crops and shifts moving edges relative to the source. */
+  export let stabilisedVideoResult = false;
   export let videoResultId = '';
   export let compactHidden = false;
   export let viewerBackground: ViewerBackground = 'checker';
@@ -76,9 +220,76 @@
   $: liveFrame = progressiveFrame;
   export let editing = false;
   export let processing = false;
+  /** The fraction Stabilise's open popover crops off each edge, drawn over a video's still picture. */
+  export let cropGuide: number | null = null;
+  /**
+   * Dust & scratches: painting on the open photo. The app keeps each photo's history and the
+   * brush size for the session; the pane draws the paint, the bar and the keys.
+   */
+  export let painting = false;
+  /** What is painted: the bar's name and tip follow it. */
+  export let paintTarget: PaintTarget = { kind: 'repair' };
+  export let paintHistory: PaintHistory = emptyHistory();
+  /** Brush width in source pixels; held to the open photo's limits here. */
+  export let paintSize = 0;
+  export let onPaint: (history: PaintHistory) => void = () => {};
+  export let onPaintSize: (size: number) => void = () => {};
+  export let onPaintDone: () => void = () => {};
+  /** A model fills the wider marks (MI-GAN); its formatted size while it is not downloaded yet, for the bar's tip. */
+  export let repairModel = false;
+  export let repairModelMissing = '';
+  /** Remove objects: the Fill list in the bar, and the MI-GAN download the first start fetches. */
+  export let removeMethod: RemoveMethod = 'auto';
+  export let removeBlocked: (method: RemoveMethod) => string = () => '';
+  export let onRemoveMethod: (method: RemoveMethod) => void = () => {};
+  export let removeModelMissing = '';
+  export let onRemovePreview: (() => void) | undefined = undefined;
+  export let removePreviewBlocked = '';
+  /** Find marks (`dust_find`): the popover of Dust & scratches' bar. */
+  export let findOffered = false;
+  /** The found marks as a PNG data URL, drawn over the photo while painting; empty for none. */
+  export let found = '';
+  /** The boxes of the found marks, top to bottom: `N` steps through them. */
+  export let foundMarks: FoundMark[] = [];
+  export let findFound = 0;
+  export let findStatus: 'idle' | 'searching' | 'failed' = 'idle';
+  export let findMany = false;
+  export let findSearched = false;
+  export let findMessage = '';
+  export let findSensitivity = 0.35;
+  export let onFindSensitivity: (value: number) => void = () => {};
+  export let onFind: () => void = () => {};
+  export let onStopFind: () => void = () => {};
+  export let onClearFound: () => void = () => {};
+  /** Text detection (`text_detect`): outlines and status/sensitivity in the Text paint bar. */
+  export let textLines: readonly number[][] = [];
+  export let textFindStatus: 'idle' | 'searching' | 'found' | 'failed' = 'idle';
+  export let textFindMessage = '';
+  export let textSensitivity = 0.5;
+  export let onTextSensitivity: (value: number) => void = () => {};
+  export let onRetryTextFind: () => void = () => {};
   export let videoEngineBusy = false;
+  export let videoWaiting = false;
+  export let videoPlayerReady = false;
+  /** The section preview of a video: the host can run a range of this one (a frame count and rate are known). */
+  export let sectionOffered = false;
+  /** A job runs or waits. */
+  export let sectionBlocked = false;
+  /** The panel has nothing to run. */
+  export let sectionEmpty = false;
+  export let sectionShown = false;
+  export let setSectionShown: (shown: boolean) => void = () => {};
+  /** The range of a file changed (seconds), for the app that starts the run. */
+  export let sectionMoved: (mediaId: string, range: SectionRange) => void = () => {};
+  /** What the bar says: ready, running, a clip, a failure or nothing to run. */
+  export let sectionState: SectionPhase = { kind: 'ready', seconds: null };
+  /** The clip of the last section run of a video, and where in the video it starts (seconds). */
+  export let sectionClip: { mediaId: string; jobId: string; offset: number } | null = null;
+  export let onSectionRun: () => void = () => {};
+  export let onSectionStop: () => void = () => {};
   export let activeTileSize = 0;
   export let addFiles: () => void = () => {};
+  export let openWorkflows: () => void = () => {};
   export let dropping = false;
 
   let videoRequestId = '';
@@ -101,12 +312,20 @@
   let panStartY = 0;
   let canvasWell: HTMLDivElement | undefined;
   let progressiveCanvas: HTMLCanvasElement | undefined;
+  let sourceImg: HTMLImageElement | undefined;
   let canvasWidth = 1;
   let canvasHeight = 1;
   let previewNaturalWidth = 1;
   let previewNaturalHeight = 1;
+  let sourcePreviewWidth = 0;
+  let sourcePreviewHeight = 0;
+  let lastSourceUrl = '';
   let stageWidth = 1;
   let stageHeight = 1;
+  let regionTimer: ReturnType<typeof setTimeout> | undefined;
+  let regionKey = '';
+  let regionQueue = Promise.resolve();
+  let hadRegionRequest = false;
   // The divider keeps its place on screen and its size at every zoom; both
   // images move under it, so a deep zoom still shows before and after.
   $: comparison = comparisonGeometry(
@@ -116,7 +335,7 @@
     { x: panX, y: panY },
     compare,
   );
-  // The header switch keeps a view; holding M peeks at the original from any of them.
+  // The header switch keeps a view; holding M peeks at the other side from any of them.
   // With a saved result as the reference the views are Reference / Split /
   // Showing, and M still shows the real Original, not the reference.
   type ComparisonView = 'original' | 'split' | 'enhanced';
@@ -126,32 +345,70 @@
           {
             id: 'original',
             label: 'Reference',
-            title: 'Show only the reference · hold M to peek at the original',
+            title: 'Show only the reference · hold M for the original',
           },
           {
             id: 'split',
             label: 'Split',
             title: 'Reference left, Showing right · drag the divider',
           },
-          { id: 'enhanced', label: 'Showing', title: 'Show only the Showing result' },
+          {
+            id: 'enhanced',
+            label: 'Showing',
+            title: 'Show only the Showing result · hold M for the original',
+          },
         ]
       : [
-          { id: 'original', label: 'Original', title: 'Show only the original · hold M to peek' },
-          { id: 'split', label: 'Split', title: 'Original left, result right · drag the divider' },
-          { id: 'enhanced', label: 'Enhanced', title: 'Show only the result' },
+          {
+            id: 'original',
+            label: 'Original',
+            title: 'Show only the original · hold M for the result',
+          },
+          {
+            id: 'split',
+            label: 'Split',
+            title: 'Original left, result right · drag the divider',
+          },
+          {
+            id: 'enhanced',
+            label: 'Enhanced',
+            title: 'Show only the result · hold M for the original',
+          },
         ]
   ) as { id: ComparisonView; label: string; title: string }[];
   let comparisonView: ComparisonView = 'split';
   let holdingOriginal = false;
+  $: if (slowResult && comparisonView !== 'enhanced') comparisonView = 'enhanced';
   // Two saved sides compare even while one of them is still decoding.
   $: loading = loadingLabel !== '';
   $: pairShown = referenceIsResult && !singleFrame && selectedMedia?.kind === 'image' && !loading;
+  $: hasLiveTiles = progressiveVisible && !resultPreview && showLiveTiles && !pairShown;
   $: canCompare =
     !loading &&
-    Boolean((resultPreview && !singleFrame) || pairShown || videoComparison?.enhanced_url);
-  $: canPeek = canCompare || Boolean(singleFrame && resultPreview);
-  $: if (!canPeek) holdingOriginal = false;
-  $: shownView = holdingOriginal ? 'original' : comparisonView;
+    Boolean(
+      (resultPreview && !singleFrame && (referenceIsResult || showingLabel !== 'Original')) ||
+      pairShown ||
+      (selectedMedia?.kind === 'video' && videoComparison?.enhanced_url),
+    );
+  $: canPeek =
+    painting ||
+    canCompare ||
+    patchVisible ||
+    Boolean(singleFrame && resultPreview) ||
+    Boolean(processing && (committedStagePreview || hasLiveTiles || videoSourcePreview));
+  $: if (!canPeek) {
+    holdingOriginal = false;
+  }
+  // Painting shows the Original; the chosen view comes back when it ends.
+  $: activeView = painting ? 'original' : comparisonView;
+  $: peekSwapsView = holdingOriginal && !slowResult && !painting && !patchVisible;
+  $: shownView = !peekSwapsView
+    ? activeView
+    : pairShown || !canCompare
+      ? 'original'
+      : activeView === 'original'
+        ? 'enhanced'
+        : 'original';
   $: resultClip = loading
     ? 0
     : singleFrame
@@ -163,17 +420,132 @@
         : shownView === 'enhanced'
           ? 0
           : comparison.imagePercent;
+  // Where a result is drawn, the layers under it are not: a cut-out (a picture with
+  // transparency) shows the viewer's background there, not the picture below it.
+  $: sourceRight =
+    showingSide?.src && resultClip < 100
+      ? referenceSide?.src && !(holdingOriginal && !painting)
+        ? 0
+        : resultClip
+      : 100;
+  $: sourceClip = sourceRight < 100 ? `clip-path: inset(0 ${100 - sourceRight}% 0 0)` : '';
   $: splitActive = canCompare && !videoComparison;
+  $: canRequestRegions = Boolean(
+    selectedMedia?.kind === 'image' &&
+    selectedMedia.probe_status === 'ready' &&
+    selectedMedia.width > 0 &&
+    selectedMedia.height > 0 &&
+    sourcePreview &&
+    !videoComparison &&
+    !loading &&
+    !liveTilesShown,
+  );
+  $: showingPreviewSize =
+    showingPreviewWidth > 0 && showingPreviewHeight > 0
+      ? { width: showingPreviewWidth, height: showingPreviewHeight }
+      : resultPreview === sourcePreview && sourcePreviewWidth > 0 && sourcePreviewHeight > 0
+        ? { width: sourcePreviewWidth, height: sourcePreviewHeight }
+        : null;
+  $: desiredRegions = canRequestRegions
+    ? previewRegionsFor({
+        cell: { width: canvasWidth, height: canvasHeight },
+        fit: { width: stageWidth, height: stageHeight },
+        zoom,
+        pan: { x: panX, y: panY },
+        pixelRatio: typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1,
+        comparisonView:
+          activeView === 'original' && shownView === 'enhanced' ? 'enhanced' : activeView,
+        peeking: holdingOriginal && !painting,
+        singleFrame: Boolean(singleFrame),
+        referenceIsResult: pairShown,
+        original:
+          sourcePreviewWidth > 0 && sourcePreviewHeight > 0 && selectedMedia
+            ? {
+                image: { width: selectedMedia.width, height: selectedMedia.height },
+                preview: { width: sourcePreviewWidth, height: sourcePreviewHeight },
+              }
+            : null,
+        showing:
+          resultPreview &&
+          showingState === 'ready' &&
+          showingWidth > 0 &&
+          showingHeight > 0 &&
+          showingPreviewSize
+            ? {
+                image: { width: showingWidth, height: showingHeight },
+                preview: showingPreviewSize,
+              }
+            : null,
+        against:
+          pairShown &&
+          referencePreview &&
+          referenceState === 'ready' &&
+          referenceWidth > 0 &&
+          referenceHeight > 0 &&
+          referencePreviewWidth > 0 &&
+          referencePreviewHeight > 0
+            ? {
+                image: { width: referenceWidth, height: referenceHeight },
+                preview: { width: referencePreviewWidth, height: referencePreviewHeight },
+              }
+            : null,
+      })
+    : { original: null, showing: null, against: null };
+  $: currentOriginalRegion =
+    originalRegion && sameRegion(originalRegion.bounds, desiredRegions.original)
+      ? originalRegion
+      : null;
+  $: currentShowingRegion =
+    showingRegion && sameRegion(showingRegion.bounds, desiredRegions.showing)
+      ? showingRegion
+      : null;
+  $: originalCropShown = Boolean(
+    currentOriginalRegion && !liveTilesShown && (!singleFrame || holdingOriginal),
+  );
+  // Not drawn under its own crop, or a cut-out's crop shows it twice. A contained
+  // Original (in a result's framing) does not fill the stage, so it keeps its clip.
+  $: sourceImageClip = clipUnderCrop(
+    sourceClip,
+    { left: 0, right: sourceRight },
+    originalCropShown && currentOriginalRegion && selectedMedia && !singleFrame
+      ? {
+          bounds: currentOriginalRegion.bounds,
+          image: { width: selectedMedia.width, height: selectedMedia.height },
+          alpha: regionHasAlpha(currentOriginalRegion),
+        }
+      : null,
+  );
+  $: currentReferenceRegion =
+    referenceRegion && sameRegion(referenceRegion.bounds, desiredRegions.against)
+      ? referenceRegion
+      : null;
+  $: desiredRegionKey = canRequestRegions
+    ? JSON.stringify([selectedMedia?.id ?? '', pairGeneration, desiredRegions])
+    : '';
+  $: if (canRequestRegions && selectedMedia) {
+    scheduleRegions(desiredRegionKey, selectedMedia.id, pairGeneration, desiredRegions);
+  }
   let showingSide: ComparisonSide;
   $: showingSide = {
     src: resultPreview,
     label: showingLabel,
     state: pairShown ? showingState : 'ready',
     error: showingError,
+    width: showingWidth,
+    height: showingHeight,
+    region: currentShowingRegion,
   };
   let referenceSide: ComparisonSide | undefined;
   $: referenceSide = pairShown
-    ? { src: referencePreview, label: referenceLabel, state: referenceState, error: referenceError }
+    ? {
+        src: referencePreview,
+        label: referenceLabel,
+        state: referenceState,
+        error: referenceError,
+        width: referenceWidth,
+        height: referenceHeight,
+        region: currentReferenceRegion,
+      }
     : undefined;
   $: dividerPercent = Math.round(100 - comparison.enhancedPercent);
   // A mark shows while its side does. Hovering it, or focusing it with the keyboard, shows
@@ -184,7 +556,7 @@
   $: marks = (
     [
       ['reference', referenceIsResult && shownView !== 'enhanced' ? referenceUnfinished : null],
-      ['showing', shownView !== 'original' ? showingUnfinished : null],
+      ['showing', !sectionClipShown && shownView !== 'original' ? showingUnfinished : null],
     ] as [MarkSide, PaneUnfinished | null][]
   ).flatMap(([side, mark]) => (mark && resultShown && !holdingOriginal ? [{ side, mark }] : []));
   let tilesPinned: Record<MarkSide, string> = { reference: '', showing: '' };
@@ -194,7 +566,29 @@
     tilesPinned[side] === mark.id || tilesHovered === side || tilesFocused === side;
   $: if (tilesHovered && !marks.some((entry) => entry.side === tilesHovered)) tilesHovered = '';
   $: if (tilesFocused && !marks.some((entry) => entry.side === tilesFocused)) tilesFocused = '';
-  $: liveTilesShown = progressiveVisible && !resultPreview && showLiveTiles && !pairShown;
+  $: liveTilesShown = hasLiveTiles && !holdingOriginal;
+  let holdMHintVisible = false;
+  let holdMHintTimer: ReturnType<typeof setTimeout> | undefined;
+  let wasMainHoldMReady = false;
+  $: mainHoldMReady = canCompare && !slowResult && !painting && !processing && !patchBar;
+  function dismissHoldMHint(): void {
+    holdMHintVisible = false;
+    clearTimeout(holdMHintTimer);
+    holdMHintTimer = undefined;
+  }
+  $: if (mainHoldMReady && !wasMainHoldMReady) {
+    wasMainHoldMReady = true;
+    if (claimHoldMHint()) {
+      holdMHintVisible = true;
+      clearTimeout(holdMHintTimer);
+      holdMHintTimer = setTimeout(() => {
+        holdMHintVisible = false;
+      }, 4000);
+    }
+  } else if (!mainHoldMReady && wasMainHoldMReady) {
+    wasMainHoldMReady = false;
+    dismissHoldMHint();
+  }
   $: frameKey = singleFrame ? `${singleFrame.width}x${singleFrame.height}` : '';
   let laidOutFrame = '';
   $: if (frameKey !== laidOutFrame) {
@@ -211,10 +605,18 @@
   let progressiveJobId = '';
   let progressiveFrame = -1;
   let progressiveStage = 0;
-  let stageBasePreview = '';
-  let stageBaseStage = -1;
+  let committedStagePreview = '';
+  // The newest tile the worker started, until it completes: a step picture that clears the
+  // canvas puts its outline back.
+  let startedTile: { data: WorkerEnvelope['data']; jobId: string } | null = null;
+  let decodingStagePreview = '';
+  let stagePreviewGeneration = 0;
+  let stageDecodeWork: Promise<void> = Promise.resolve();
+  let awaitingStagePreview = false;
+  let stagePreviewTimer: ReturnType<typeof setTimeout> | undefined;
+  let pendingStepClear = false;
+  let pendingStepTiles: { data: WorkerEnvelope['data']; jobId: string }[] = [];
   let stageTilesDrawn = 0;
-  let progressiveGridTile: OutputTile | null = null;
   let videoSourceFrame = -1;
   let videoSourcePreview = '';
   let progressiveOutputWidth = 0;
@@ -230,16 +632,595 @@
   let activeTileHeight = 0;
   let videoComparison: VideoComparisonSources | null = null;
   let videoPlayer: VideoComparison | undefined;
+  $: videoPlayerReady = Boolean(videoPlayer);
   let videoComparisonKey = '';
   let videoComparisonError = '';
+  const isDeferredPlayback = (error: unknown): boolean =>
+    String(error).includes('current video is done');
   let disposed = false;
 
   $: sourcePreview = selectedMedia?.preview_data_url ?? '';
-  $: activeStagePreview = stageBasePreview || stagePreview;
+  $: if (sourcePreview !== lastSourceUrl) {
+    lastSourceUrl = sourcePreview;
+    sourcePreviewWidth = 0;
+    sourcePreviewHeight = 0;
+  }
+  // The preview patch. Its position is kept per file for the session; the picture comes from
+  // the host through `patch`.
+  let patchPositions: Record<string, PatchRegion> = {};
+  let patchPicked: string | null = null;
+  let patchVideoEl: HTMLVideoElement | undefined;
+  let patchVideoReady = false;
+  let patchVideoPlaying = false;
+  let patchPlaybackRate = 1;
+  const PATCH_RATES = [0.5, 1, 1.5, 2];
+  let patchScrubFrame = 0;
+  let patchScrubbing = false;
+  $: patchVideoFps =
+    selectedMedia?.kind === 'video' && selectedMedia.fps > 0 ? selectedMedia.fps : 24;
+  $: patchMaxFrame =
+    selectedMedia?.kind === 'video' ? Math.max(0, (selectedMedia.frame_count ?? 1) - 1) : 0;
+  $: if (
+    !patchScrubbing &&
+    !patchVideoPlaying &&
+    patchFrame >= 0 &&
+    selectedMedia?.kind === 'video'
+  ) {
+    patchScrubFrame = Math.max(0, Math.min(patchMaxFrame, patchFrame));
+  }
+  function seekPatchVideo(frame: number): void {
+    if (!patchVideoEl || !selectedMedia || selectedMedia.kind !== 'video') return;
+    const fps = patchVideoFps;
+    const clamped = Math.max(0, Math.min(patchMaxFrame, frame));
+    const target = (clamped + 0.01) / fps;
+    if (Number.isFinite(target) && Math.abs(patchVideoEl.currentTime - target) > 0.002) {
+      try {
+        patchVideoEl.currentTime = target;
+      } catch {
+        // Ignore seek before metadata loads; on:loadedmetadata re-seeks.
+      }
+    }
+  }
+  $: if (patchBar && patchVideoEl && !patchVideoPlaying && selectedMedia?.kind === 'video') {
+    seekPatchVideo(patchScrubFrame);
+  }
+  function commitPatchFrame(frame: number): void {
+    if (!selectedMedia || selectedMedia.kind !== 'video') return;
+    if (patchVideoEl && !patchVideoEl.paused) patchVideoEl.pause();
+    patchVideoPlaying = false;
+    const clamped = Math.max(0, Math.min(patchMaxFrame, Math.round(frame)));
+    patchScrubFrame = clamped;
+    patchScrubbing = false;
+    seekPatchVideo(clamped);
+    patchFrameChanged(selectedMedia.id, clamped);
+  }
+  function togglePatchVideoPlay(): void {
+    if (!patchVideoEl || !selectedMedia || selectedMedia.kind !== 'video') return;
+    if (patchVideoPlaying) {
+      patchVideoEl.pause();
+      patchVideoPlaying = false;
+      commitPatchFrame(Math.round(patchVideoEl.currentTime * patchVideoFps));
+    } else {
+      patchVideoEl.playbackRate = patchPlaybackRate;
+      void patchVideoEl.play().then(
+        () => {
+          patchVideoPlaying = true;
+        },
+        () => {
+          patchVideoPlaying = false;
+        },
+      );
+    }
+  }
+  function nextPatchPlaybackRate(): void {
+    patchPlaybackRate =
+      PATCH_RATES[(PATCH_RATES.indexOf(patchPlaybackRate) + 1) % PATCH_RATES.length];
+    if (patchVideoEl) patchVideoEl.playbackRate = patchPlaybackRate;
+  }
+  // Offered for a photo or frame-by-frame video (the still first frame takes the player's place
+  // while the square is open). Not offered while two saved results are compared, or for a single-
+  // frame result in its own framing.
+  $: patchOffered =
+    patchAvailable &&
+    !editing &&
+    (selectedMedia?.kind === 'image' || selectedMedia?.kind === 'video') &&
+    !pairShown &&
+    !singleFrame;
+  $: patchEmpty = patchPlan.length === 0 && !patchCompare?.bEntries?.length;
+  $: patchBlocked = processing || patchJobBusy;
+  $: patchUnreadyReason =
+    selectedMedia && selectedMedia.probe_status !== 'ready'
+      ? selectedMedia.probe_status === 'failed'
+        ? `“${selectedMedia.name}” cannot be processed: ${selectedMedia.error}`
+        : `Preparing preview… Wait for “${selectedMedia.name}” before starting.`
+      : '';
+  // Pressed exactly while the bar is on screen.
+  $: patchPressed = patchBar;
+  $: patchButtonTitle = patchBlocked
+    ? 'Available when the job finishes.'
+    : patchPressed
+      ? 'Close the preview (P or Esc)'
+      : patchUnreadyReason
+        ? patchUnreadyReason
+        : patchEmpty
+          ? 'Tick a tool or choose a larger size first.'
+          : selectedMedia?.kind === 'video'
+            ? 'Place one square on the video frame to inspect the final output (P)'
+            : 'Place one square on this photo to inspect the final output (P)';
+  $: patchRegion = selectedMedia ? (patchPositions[selectedMedia.id] ?? null) : null;
+  $: patchState = patch && selectedMedia && patch.media_id === selectedMedia.id ? patch : null;
+  $: patchStateB = patchB && selectedMedia && patchB.media_id === selectedMedia.id ? patchB : null;
+  // The bar is there whenever the preview is on; the frame only when its picture can be placed.
+  $: patchBar = Boolean(
+    patchOffered && patchShown && !patchBlocked && !painting && selectedMedia && patchRegion,
+  );
+  $: patchLoading = loading || !sourcePreview || selectedMedia?.probe_status !== 'ready';
+  $: patchVisible = Boolean(
+    patchBar &&
+    !pairShown &&
+    !patchLoading &&
+    (!canCompare || comparisonView === 'original') &&
+    patch?.state !== 'busy',
+  );
+  // The preview ends by itself where the photo it is cut from is not what the viewer shows: a
+  // result view (Split, Enhanced), two saved results, or a mode that has no preview. It does
+  // not come back, and the user's choice is what shows.
+  $: if (
+    patchShown &&
+    (!patchOffered || (canCompare && comparisonView !== 'original') || pairShown)
+  ) {
+    setPatchShown(false);
+  }
+  // A remembered "on" has no position yet for a file opened later.
+  $: if (patchOffered && patchShown && selectedMedia && !patchPositions[selectedMedia.id]) {
+    const first = startingPatchPosition(selectedMedia);
+    if (first) {
+      patchPositions = { ...patchPositions, [selectedMedia.id]: first };
+      patchMoved(selectedMedia.id, first);
+    }
+  }
+
+  function sourcePixels(media: MediaItem) {
+    const img = sourceImg;
+    if (!img || !img.complete || img.naturalWidth < 2 || img.naturalHeight < 2) return null;
+    // The element is shared by every file: while it still holds the picture of another one, its
+    // pixels say nothing about this photo.
+    if (img.getAttribute('src') !== displayedSourcePreview) return null;
+    if (Math.abs(img.naturalWidth / img.naturalHeight / (media.width / media.height) - 1) > 0.02) {
+      return null;
+    }
+    try {
+      const factor = Math.min(1, 128 / Math.max(img.naturalWidth, img.naturalHeight));
+      const width = Math.max(2, Math.round(img.naturalWidth * factor));
+      const height = Math.max(2, Math.round(img.naturalHeight * factor));
+      const surface = document.createElement('canvas');
+      surface.width = width;
+      surface.height = height;
+      const context = surface.getContext('2d', { willReadFrequently: true });
+      if (!context) return null;
+      context.drawImage(img, 0, 0, width, height);
+      return { width, height, data: context.getImageData(0, 0, width, height).data };
+    } catch {
+      // A picture the canvas may not read: the patch starts in the middle.
+      return null;
+    }
+  }
+
+  function startingPatchPosition(media: MediaItem): PatchRegion | null {
+    if (media.width <= 0 || media.height <= 0) return null;
+    const image = { width: media.width, height: media.height };
+    const pixels = sourcePixels(media);
+    return pixels ? pickPatchRegion(pixels, image) : centreRegion(image);
+  }
+
+  function movePatchTo(region: PatchRegion): void {
+    if (!selectedMedia) return;
+    patchPositions = { ...patchPositions, [selectedMedia.id]: region };
+    patchMoved(selectedMedia.id, region);
+  }
+
+  // Room above the square for its pill (Move, On/Off, A/B, Close): the pill sits 32 px above
+  // the square and keeps 10 px from the canvas edge, so a square at the photo's top edge does
+  // not get its pill drawn over its picture.
+  const PILL_ROOM = 42;
+
+  function patchTopInset(): number {
+    if (!patchBar) return 0;
+    const bar = paneRoot?.querySelector<HTMLElement>('.patch-bar');
+    if (!bar || bar.offsetHeight <= 0) return PILL_ROOM;
+    return bar.offsetTop + bar.offsetHeight + 8;
+  }
+
+  /**
+   * The view the preview opens with: the zoom at which the whole square is in view (one source
+   * pixel per screen pixel, or lower; see `openingZoom`), centred below the preview bar.
+   */
+  function openingView(region: PatchRegion): void {
+    if (!selectedMedia) return;
+    const topInset = patchTopInset();
+    centreSquare(
+      region,
+      openingZoom(
+        { width: Math.max(1, selectedMedia.width), height: Math.max(1, selectedMedia.height) },
+        { width: stageWidth, height: stageHeight },
+        { width: canvasWidth, height: canvasHeight },
+        region.width,
+        topInset,
+      ),
+    );
+  }
+
+  /** The viewer at `next` (relative to Fit), centred on the square below the preview bar. */
+  function centreSquare(region: PatchRegion, next: number): void {
+    if (!selectedMedia) return;
+    zoom = next;
+    const bounded = patchCentrePan(
+      region,
+      { width: Math.max(1, selectedMedia.width), height: Math.max(1, selectedMedia.height) },
+      { width: stageWidth, height: stageHeight },
+      next,
+      { width: canvasWidth, height: canvasHeight },
+      patchTopInset(),
+    );
+    panX = bounded.x;
+    panY = bounded.y;
+  }
+
+  async function settleOpeningView(region: PatchRegion, session: number): Promise<void> {
+    await tick();
+    if (disposed || session !== patchSession || !patchBar) return;
+    if (patchTopInset() <= 0) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (disposed || session !== patchSession || !patchBar) return;
+    }
+    if (patchTopInset() > 0) openingView(region);
+  }
+
+  /** Moves focus to the square's Move handle after `Use B` ends a comparison. */
+  export function focusPatchSquare(): void {
+    patchLayer?.focusSquare();
+  }
+
+  // What to put back when the user closes the preview: the file, its zoom and pan, the
+  // comparison view, and the element that had focus. A close the app makes does not use it.
+  let patchReturn: {
+    mediaId: string;
+    zoom: number;
+    panX: number;
+    panY: number;
+    view: ComparisonView;
+    focus: Element | null;
+  } | null = null;
+  let paneRoot: HTMLElement | undefined;
+  $: if (!patchShown) patchReturn = null;
+  // Each time the preview opens is a session; a callback queued for one does not act on the next.
+  let patchSession = 0;
+  let patchWasShown = false;
+  $: if (patchShown !== patchWasShown) {
+    patchWasShown = patchShown;
+    if (patchShown) patchSession += 1;
+  }
+
+  let wasPatchBar = false;
+  $: if (patchBar !== wasPatchBar) {
+    wasPatchBar = patchBar;
+    if (!patchBar && canvasWell) {
+      const bounded = clampPatchPan({ x: panX, y: panY }, currentPanBounds());
+      panX = bounded.x;
+      panY = bounded.y;
+    }
+  }
+
+  /** Turning it on shows the Original, with the whole square in view, and focus on its chip. */
+  export function showPatch(point?: { x: number; y: number } | null): void {
+    if (
+      !patchOffered ||
+      patchBlocked ||
+      patchEmpty ||
+      painting ||
+      !selectedMedia ||
+      selectedMedia.probe_status !== 'ready'
+    )
+      return;
+    let region: PatchRegion | null = patchPositions[selectedMedia.id] ?? null;
+    if (!patchPressed && point) {
+      region = placeRegion(point, { width: selectedMedia.width, height: selectedMedia.height });
+      patchPositions = { ...patchPositions, [selectedMedia.id]: region };
+      patchMoved(selectedMedia.id, region);
+    } else if (!region) {
+      region = startingPatchPosition(selectedMedia);
+      if (region) {
+        patchPositions = { ...patchPositions, [selectedMedia.id]: region };
+        patchMoved(selectedMedia.id, region);
+      }
+    }
+    // A photo whose size is not known has no place for the square yet: nothing opens.
+    if (!region) return;
+    const expectedSession = patchPressed ? patchSession : patchSession + 1;
+    const shouldCentre = !patchPressed || point !== undefined;
+    if (!patchPressed) {
+      updateViewport(false);
+      if (selectedMedia.kind === 'video') {
+        const fps = selectedMedia.fps > 0 ? selectedMedia.fps : 24;
+        const maxFrame = Math.max(0, (selectedMedia.frame_count ?? 1) - 1);
+        const initialTime = videoPlayer ? videoPlayer.frameTime() : Math.max(0, patchFrame) / fps;
+        const initialFrame = Math.max(0, Math.min(maxFrame, Math.round(initialTime * fps)));
+        patchScrubFrame = initialFrame;
+        patchFrameChanged(selectedMedia.id, initialFrame);
+      }
+      patchReturn = {
+        mediaId: selectedMedia.id,
+        zoom,
+        panX,
+        panY,
+        view: comparisonView,
+        focus: document.activeElement,
+      };
+      comparisonView = 'original';
+      if (selectedMedia.kind === 'video' && point === undefined) {
+        zoom = 1;
+        panX = 0;
+        panY = 0;
+      } else {
+        openingView(region);
+      }
+    } else if (point !== undefined) {
+      updateViewport(false);
+      openingView(region);
+    }
+    setPatchShown(true);
+    if (shouldCentre && (selectedMedia.kind !== 'video' || point !== undefined)) {
+      void settleOpeningView(region, expectedSession);
+    }
+    // Every preview, a comparison too, opens with the focus on the square's Move handle.
+    void focusPatchTarget('.patch-move-handle');
+  }
+
+  async function focusPatchTarget(selector: string): Promise<void> {
+    const focus = (): boolean => {
+      const target = paneRoot?.querySelector<HTMLElement>(selector);
+      target?.focus();
+      return Boolean(target);
+    };
+    await tick();
+    if (!focus()) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      focus();
+    }
+  }
+
+  /**
+   * The user closes the preview (✕, Esc, P or the head button): the zoom, pan and view from
+   * before come back if the same file is still shown, and focus goes back to where it was.
+   */
+  function closeByUser(): void {
+    const back = patchReturn;
+    patchReturn = null;
+    setPatchShown(false);
+    if (back && selectedMedia?.id === back.mediaId) {
+      zoom = back.zoom;
+      panX = back.panX;
+      panY = back.panY;
+      comparisonView = back.view;
+      if (selectedMedia.kind === 'video') {
+        returnTo = { time: patchScrubFrame / patchVideoFps, rate: 1 };
+      }
+    }
+    void restoreFocus(back?.focus ?? null, patchSession);
+  }
+
+  async function restoreFocus(opener: Element | null, session: number): Promise<void> {
+    // The head draws another button once the preview is off: look for it after that.
+    await tick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (disposed || session !== patchSession) return;
+    if (opener instanceof HTMLElement && opener !== document.body && opener.isConnected) {
+      opener.focus();
+    } else if (!document.activeElement || document.activeElement === document.body) {
+      (
+        paneRoot?.querySelector<HTMLElement>('.patch-toggle') ??
+        document.querySelector<HTMLElement>('.foot-preview-btn')
+      )?.focus();
+    }
+  }
+
+  /** Shows the patch with this step's chip pressed (the fix popover's link or Remove objects' Preview). */
+  export function showPatchStep(key: string, point?: { x: number; y: number } | null): void {
+    if (point && selectedMedia?.width && selectedMedia?.height) {
+      const region = placeRegion(point, {
+        width: selectedMedia.width,
+        height: selectedMedia.height,
+      });
+      patchPositions = { ...patchPositions, [selectedMedia.id]: region };
+      patchMoved(selectedMedia.id, region);
+    }
+    patchPicked = patchCompare ? key : null;
+    showPatch(point);
+  }
+
+  function togglePatch(): void {
+    if (patchPressed) closeByUser();
+    else showPatch();
+  }
+
+  // The section preview of a video. The range is kept per file for the session; the player
+  // keeps the time and rate it had when the bar opened, and gets them back when the user closes it.
+  let sectionRanges: Record<string, SectionRange> = {};
+  let sectionReturn: { mediaId: string; time: number; rate: number; focus: Element | null } | null =
+    null;
+  let sectionFor = '';
+  $: sectionAvailable = sectionOffered && !editing && selectedMedia?.kind === 'video';
+  $: sectionRange = selectedMedia ? (sectionRanges[selectedMedia.id] ?? null) : null;
+  // Pressed exactly while the bar is on screen.
+  $: sectionPressed = Boolean(
+    sectionAvailable &&
+    sectionShown &&
+    !sectionBlocked &&
+    sectionRange &&
+    sectionFor === selectedMedia?.id,
+  );
+  $: sectionButtonTitle = sectionBlocked
+    ? 'Available when the job finishes.'
+    : sectionPressed
+      ? 'Close the preview (P or Esc)'
+      : sectionEmpty
+        ? 'Tick a fix or choose a larger size first.'
+        : 'Runs the plan on a few seconds of this video (P)';
+  // With a clip the viewer plays it against the same part of the original, starting on Split;
+  // Original shows the whole video again, with the marked part, to change it.
+  let sectionView: 'original' | 'split' | 'enhanced' = 'split';
+  let sectionClipId = '';
+  $: if ((sectionClip?.jobId ?? '') !== sectionClipId) {
+    sectionClipId = sectionClip?.jobId ?? '';
+    sectionView = 'split';
+  }
+  $: sectionClipShown = Boolean(
+    sectionPressed &&
+    sectionClip &&
+    sectionClip.mediaId === selectedMedia?.id &&
+    sectionView !== 'original',
+  );
+  // The preview ends by itself where the file it is for is not the one shown, or the job starts.
+  $: if (
+    sectionShown &&
+    (!sectionAvailable || sectionBlocked || (selectedMedia && sectionFor !== selectedMedia.id))
+  ) {
+    sectionReturn = null;
+    setSectionShown(false);
+  }
+  $: if (!sectionShown) sectionReturn = null;
+
+  // Where the player of the video starts after the clip's player closes.
+  let returnTo: { time: number; rate: number } | null = null;
+  $: if (returnTo && selectedMedia?.id !== sectionFor) returnTo = null;
+
+  function setRange(range: SectionRange): void {
+    if (!selectedMedia) return;
+    sectionRanges = { ...sectionRanges, [selectedMedia.id]: range };
+    sectionMoved(selectedMedia.id, range);
+  }
+
+  /** Turning it on pauses the player at its frame and marks five seconds from there. */
+  export function showSection(): void {
+    if (!sectionAvailable || sectionBlocked || !selectedMedia || !videoPlayer) return;
+    if (sectionPressed) return;
+    if (sectionEmpty) return;
+    const id = selectedMedia.id;
+    const state = videoPlayer.playerState();
+    const duration = state.duration > 0 ? state.duration : selectedMedia.duration_seconds;
+    const kept = sectionRanges[id];
+    let range: SectionRange | null = kept && kept.end <= duration + 1e-6 ? kept : null;
+    if (!range) {
+      range = openingRange(videoPlayer.frameTime(), duration, selectedMedia.fps);
+      if (!range) return;
+    }
+    sectionReturn = {
+      mediaId: id,
+      time: state.time,
+      rate: state.rate,
+      focus: document.activeElement,
+    };
+    returnTo = null;
+    videoPlayer.pausePlayer();
+    sectionFor = id;
+    if (range !== kept) setRange(range);
+    setSectionShown(true);
+  }
+
+  /** The user closes it (✕, Esc, P or the head button): the player goes back to its time and rate. */
+  function closeSectionByUser(): void {
+    const back = sectionReturn;
+    const remounts = sectionClipShown;
+    sectionReturn = null;
+    setSectionShown(false);
+    if (back && selectedMedia?.id === back.mediaId) {
+      if (remounts) {
+        // The clip's player gives way to the video's: the new one starts where this one was.
+        returnTo = { time: back.time, rate: back.rate };
+      } else if (videoPlayer) {
+        videoPlayer.goTo(back.time);
+        videoPlayer.setRate(back.rate);
+      }
+    }
+    void restoreSectionFocus(back?.focus ?? null);
+  }
+
+  async function restoreSectionFocus(opener: Element | null): Promise<void> {
+    await tick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (disposed) return;
+    if (opener instanceof HTMLElement && opener !== document.body && opener.isConnected) {
+      opener.focus();
+    } else if (!document.activeElement || document.activeElement === document.body) {
+      (
+        paneRoot?.querySelector<HTMLElement>('.patch-toggle') ??
+        document.querySelector<HTMLElement>('.foot-preview-btn')
+      )?.focus();
+    }
+  }
+
+  export function toggleSection(): void {
+    if (sectionPressed) closeSectionByUser();
+    else showSection();
+  }
+
+  /**
+   * P opens and closes the section preview, Esc closes it, I and O mark its ends (with Shift
+   * they go to them). P and Esc work while focus is in the viewer or on nothing, also on the
+   * timeline; I and O while the bar is on. None of them in a text field.
+   */
+  function sectionKey(event: KeyboardEvent): boolean {
+    if (selectedMedia?.kind !== 'video' || !sectionAvailable) return false;
+    if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return false;
+    if (event.defaultPrevented) return false;
+    const key = event.key.toLowerCase();
+    if (event.key !== 'Escape' && key !== 'p' && key !== 'i' && key !== 'o') return false;
+    if (paneRoot && getComputedStyle(paneRoot).display === 'none') return false;
+    const target = event.target instanceof Element ? event.target : null;
+    const marking = key === 'i' || key === 'o';
+    if (
+      target &&
+      target !== document.body &&
+      target !== document.documentElement &&
+      (target.closest(
+        'textarea, select, [contenteditable], [aria-modal="true"], [role="listbox"], [role="combobox"], [role="menu"]',
+      ) ||
+        target.closest('input:not(.transport-scrubber)') ||
+        // P and Esc work where the viewer has the focus; I and O wherever the bar is on.
+        (!marking &&
+          target.closest(
+            '.preview-pane, nav[aria-label="Workspace"], .foot-preview-btn, .preview-menu, .media-list',
+          ) === null))
+    ) {
+      return false;
+    }
+    if (event.key === 'Escape') {
+      if (!sectionPressed) return false;
+      // A tip, a popover or a dialog takes its own Escape first: judge it once all have run.
+      setTimeout(() => {
+        if (!event.defaultPrevented && sectionPressed) closeSectionByUser();
+      }, 0);
+      return false;
+    }
+    if (key === 'p') {
+      toggleSection();
+      event.preventDefault();
+      return true;
+    }
+    if (!sectionPressed || !videoPlayer) return false;
+    const handle = key === 'i' ? 'start' : 'end';
+    if (event.shiftKey) videoPlayer.jumpToSection(handle);
+    else videoPlayer.markSection(handle);
+    event.preventDefault();
+    return true;
+  }
+
+  $: handleStagePreviewChange(stagePreview);
   $: displayedSourcePreview =
     (processing &&
+      !holdingOriginal &&
       (videoSourcePreview ||
-        (showLiveTiles && !resultPreview && !pairShown ? activeStagePreview : ''))) ||
+        (showLiveTiles && !resultPreview && !pairShown ? committedStagePreview : ''))) ||
     sourcePreview;
   $: deferredPreview = Boolean(
     videoEngineBusy &&
@@ -258,11 +1239,18 @@
   $: desiredVideoComparisonKey =
     selectedMedia?.kind !== 'video'
       ? ''
-      : completedVideoOutput
-        ? `${selectedMedia.id}:${completedVideoOutput}`
-        : processing || selectedMedia.probe_status !== 'ready'
+      : sectionClipShown && sectionClip && !processing
+        ? `${selectedMedia.id}:section:${sectionClip.jobId}`
+        : // A folder of frames is no file the player can open: its first frame stands in.
+          selectedMedia.image_sequence
           ? ''
-          : `${selectedMedia.id}:source`;
+          : completedVideoOutput
+            ? isSequenceName(completedVideoOutput)
+              ? ''
+              : `${selectedMedia.id}:${completedVideoOutput}`
+            : processing || selectedMedia.probe_status !== 'ready'
+              ? ''
+              : `${selectedMedia.id}:source`;
   $: if (desiredVideoComparisonKey !== videoComparisonKey) {
     void loadVideoComparison(desiredVideoComparisonKey);
   }
@@ -270,20 +1258,25 @@
   $: if (videoWasBusy !== videoEngineBusy) {
     videoWasBusy = videoEngineBusy;
     if (videoEngineBusy) previewRetryMediaId = '';
-    if (
-      !videoEngineBusy &&
-      videoComparisonKey &&
-      videoComparisonError.includes('current video is done')
-    )
+    if (!videoEngineBusy && videoComparisonKey && videoWaiting)
       void loadVideoComparison(videoComparisonKey, playbackFallbackUsed);
   }
 
   $: if ((selectedMedia?.id ?? '') !== viewedMediaId) {
+    // Another file ends the preview; opening on a video also keeps the normal video player until Preview is pressed.
+    if ((viewedMediaId !== '' || selectedMedia?.kind === 'video') && patchShown)
+      setPatchShown(false);
     viewedMediaId = selectedMedia?.id ?? '';
+    patchVideoPlaying = false;
     previewNaturalWidth = Math.max(1, selectedMedia?.width ?? 1);
     previewNaturalHeight = Math.max(1, selectedMedia?.height ?? 1);
+    sourcePreviewWidth = 0;
+    sourcePreviewHeight = 0;
     laidOutSourcePreview = '';
     previewRetryMediaId = '';
+    patchPicked = null;
+    patchVideoReady = false;
+    clearScheduledRegions(true);
     resetProgressivePreview();
     resetView();
     scheduleViewportReset();
@@ -321,8 +1314,61 @@
       void playbackListener?.then((unlisten) => unlisten()).catch(() => {});
       observer?.disconnect();
       progressiveGeneration += 1;
+      clearTimeout(stagePreviewTimer);
+      stagePreviewTimer = undefined;
+      dismissHoldMHint();
+      clearTimeout(regionTimer);
+      regionKey = '';
+      hadRegionRequest = false;
+      regionQueue = regionQueue
+        .catch(() => {})
+        .then(() => clearRegions())
+        .catch(() => {});
     };
   });
+
+  function clearScheduledRegions(notifyHost: boolean): void {
+    clearTimeout(regionTimer);
+    regionKey = '';
+    if (notifyHost && hadRegionRequest) {
+      hadRegionRequest = false;
+      regionQueue = regionQueue
+        .catch(() => {})
+        .then(() => clearRegions())
+        .catch(() => {});
+    }
+  }
+
+  function scheduleRegions(
+    key: string,
+    mediaId: string,
+    generation: number,
+    regions: PreviewRegions,
+  ): void {
+    if (!mediaId || key === regionKey) return;
+    const anyRequested = Boolean(regions.original || regions.showing || regions.against);
+    if (!anyRequested && !hadRegionRequest) {
+      regionKey = key;
+      return;
+    }
+    regionKey = key;
+    clearTimeout(regionTimer);
+    regionTimer = setTimeout(() => {
+      hadRegionRequest = anyRequested;
+      const send = () => (disposed ? undefined : requestRegions(mediaId, generation, regions));
+      regionQueue = regionQueue
+        .catch(() => {})
+        .then(send)
+        // A refused crop request left the zoom soft without a word (#230): say so, try once more.
+        .catch((error) => {
+          console.warn('LocalSR: the full-resolution crop was refused, trying again', error);
+          return new Promise((resolve) => setTimeout(resolve, 400)).then(() =>
+            regionKey === key ? send() : undefined,
+          );
+        })
+        .catch((error) => console.warn('LocalSR: no full-resolution crop', error));
+    }, 160);
+  }
 
   export function actualSize(): void {
     if (videoPlayer) videoPlayer.actualSize();
@@ -362,32 +1408,126 @@
     if (!videoEngineBusy) void repairSelectedPreview();
   }
 
-  export function resetProgressivePreview(jobId = '', frame = -1, preserveStageBase = false): void {
-    if (jobId !== progressiveJobId || frame !== videoSourceFrame) {
-      videoSourceFrame = -1;
-      videoSourcePreview = '';
-    }
-    if (!preserveStageBase) {
-      stageBasePreview = '';
-      stageBaseStage = -1;
-    }
+  function clearProgressiveCanvas(): void {
     stageTilesDrawn = 0;
-    progressiveGridTile = null;
-    progressiveFrame = frame;
-    progressiveStage = 0;
-    progressiveGeneration += 1;
-    progressiveJobId = jobId;
     progressiveOutputWidth = 0;
     progressiveOutputHeight = 0;
     progressiveVisible = false;
     progressivePendingCount = 0;
     lastProgressivePaintAt = 0;
     activeTileVisible = false;
+    progressiveGeneration += 1;
     progressiveWork = Promise.resolve();
     const context = progressiveCanvas?.getContext('2d');
     if (progressiveCanvas && context) {
       context.clearRect(0, 0, progressiveCanvas.width, progressiveCanvas.height);
     }
+  }
+
+  function showStartedTile(): void {
+    const started = startedTile;
+    if (!started || selectedMedia?.kind === 'video' || started.jobId !== progressiveJobId) return;
+    if (numeric(started.data.stage_index) !== progressiveStage) return;
+    const percentage = tilePercentages(
+      tileFromData(started.data),
+      boundedPreviewSize({
+        width: numeric(started.data.image_width),
+        height: numeric(started.data.image_height),
+      }),
+    );
+    if (!percentage) return;
+    activeTileX = percentage.x;
+    activeTileY = percentage.y;
+    activeTileWidth = percentage.width;
+    activeTileHeight = percentage.height;
+    activeTileVisible = true;
+    enqueueProgressiveTile(started.data, started.jobId, progressiveGeneration);
+  }
+
+  function handleStagePreviewChange(url: string): void {
+    if (!url) {
+      clearTimeout(stagePreviewTimer);
+      stagePreviewTimer = undefined;
+      committedStagePreview = '';
+      decodingStagePreview = '';
+      stagePreviewGeneration += 1;
+      stageDecodeWork = Promise.resolve();
+      awaitingStagePreview = false;
+      pendingStepClear = false;
+      pendingStepTiles = [];
+      return;
+    }
+    if (url === committedStagePreview || url === decodingStagePreview) return;
+    const generation = ++stagePreviewGeneration;
+    decodingStagePreview = url;
+    const work = decodeStageImage(url)
+      .then(() => {
+        if (disposed || generation !== stagePreviewGeneration || stagePreview !== url) return;
+        decodingStagePreview = '';
+        committedStagePreview = url;
+        const shouldClear = progressiveVisible || awaitingStagePreview;
+        awaitingStagePreview = false;
+        pendingStepClear = false;
+        clearTimeout(stagePreviewTimer);
+        stagePreviewTimer = undefined;
+        const toFlush = pendingStepTiles;
+        pendingStepTiles = [];
+        if (shouldClear) {
+          clearProgressiveCanvas();
+          showStartedTile();
+        }
+        if (toFlush.length > 0) {
+          const tileGeneration = progressiveGeneration;
+          for (const entry of toFlush) {
+            enqueueProgressiveTile(entry.data, entry.jobId, tileGeneration);
+          }
+        }
+      })
+      .catch(() => {
+        if (generation === stagePreviewGeneration && decodingStagePreview === url) {
+          decodingStagePreview = '';
+        }
+      });
+    stageDecodeWork = work;
+  }
+
+  async function decodeStageImage(source: string): Promise<HTMLImageElement> {
+    if (!source) throw new Error('preview source is empty');
+    const image = new Image();
+    if (typeof image.decode === 'function') {
+      image.src = source;
+      await image.decode();
+      return image;
+    }
+    await new Promise<void>((resolve, reject) => {
+      image.onload = () => resolve();
+      image.onerror = () => reject(new Error('preview image could not be decoded'));
+      image.src = source;
+    });
+    return image;
+  }
+
+  export function resetProgressivePreview(jobId = '', frame = -1): void {
+    if (jobId !== progressiveJobId || frame !== videoSourceFrame) {
+      videoSourceFrame = -1;
+      videoSourcePreview = '';
+    }
+    if (!jobId || jobId !== progressiveJobId) {
+      committedStagePreview = '';
+      decodingStagePreview = '';
+      stagePreviewGeneration += 1;
+      stageDecodeWork = Promise.resolve();
+    }
+    clearTimeout(stagePreviewTimer);
+    stagePreviewTimer = undefined;
+    awaitingStagePreview = false;
+    pendingStepClear = false;
+    pendingStepTiles = [];
+    progressiveFrame = frame;
+    progressiveStage = 0;
+    startedTile = null;
+    progressiveJobId = jobId;
+    clearProgressiveCanvas();
   }
 
   function isFullImageTile(tile: OutputTile): boolean {
@@ -420,6 +1560,22 @@
     videoSourcePreview = `data:image/jpeg;base64,${data.jpeg_base64}`;
   }
 
+  function enqueueProgressiveTile(
+    data: WorkerEnvelope['data'],
+    jobId: string,
+    generation: number,
+  ): void {
+    progressivePendingCount += 1;
+    progressiveWork = progressiveWork
+      .then(() => paintProgressiveTile(data, jobId, generation))
+      .catch((error) => console.error('Could not draw progressive tile', error))
+      .finally(() => {
+        if (generation === progressiveGeneration) {
+          progressivePendingCount = Math.max(0, progressivePendingCount - 1);
+        }
+      });
+  }
+
   export function queueProgressiveTile(message: WorkerEnvelope, activeJobId: string): void {
     const data = message.data;
     const jobId = String(data.job_id ?? '');
@@ -430,42 +1586,8 @@
     const tile = tileFromData(data);
     const encoded = typeof data.jpeg_base64 === 'string' ? data.jpeg_base64 : '';
     const fullImage = phase === 'completed' && Boolean(encoded) && isFullImageTile(tile);
-    if (jobId === progressiveJobId && stage < progressiveStage) {
-      if (fullImage && stage > stageBaseStage && frame <= progressiveFrame) {
-        stageBasePreview = `data:image/jpeg;base64,${encoded}`;
-        stageBaseStage = stage;
-        if (stageTilesDrawn === 0 && progressiveOutputWidth > 0) {
-          progressiveOutputWidth = 0;
-          progressiveOutputHeight = 0;
-          const generation = progressiveGeneration;
-          progressivePendingCount += 1;
-          progressiveWork = progressiveWork
-            .then(async () => {
-              await ensureProgressiveCanvas(
-                progressiveGridTile ?? tile,
-                jobId,
-                generation,
-                Boolean(data.processing_stage),
-              );
-            })
-            .catch((error) => console.error('Could not update stage preview', error))
-            .finally(() => {
-              if (generation === progressiveGeneration) {
-                progressivePendingCount = Math.max(0, progressivePendingCount - 1);
-              }
-            });
-        }
-      }
-      return;
-    }
-    if (stage > progressiveStage) {
-      resetProgressivePreview(
-        jobId,
-        frame,
-        jobId === progressiveJobId && frame === progressiveFrame,
-      );
-      progressiveStage = stage;
-    }
+    if (fullImage && selectedMedia?.kind !== 'video') return;
+    if (jobId === progressiveJobId && stage < progressiveStage) return;
     if (frame >= 0 && frame < progressiveFrame) return;
     if (frame > progressiveFrame || phase === 'reset') {
       resetProgressivePreview(jobId, frame);
@@ -473,13 +1595,38 @@
     }
     if (!progressiveJobId) progressiveJobId = jobId;
     if (jobId !== progressiveJobId) return;
-
-    if (fullImage && stage >= stageBaseStage) {
-      stageBasePreview = `data:image/jpeg;base64,${encoded}`;
-      stageBaseStage = stage;
+    if (stage > progressiveStage) {
+      const hadTiles = progressiveVisible && stageTilesDrawn > 0 && selectedMedia?.kind !== 'video';
+      progressiveStage = stage;
+      if (hadTiles) {
+        if (!awaitingStagePreview) {
+          awaitingStagePreview = true;
+          pendingStepClear = false;
+          pendingStepTiles = [];
+          clearTimeout(stagePreviewTimer);
+          const generation = progressiveGeneration;
+          stagePreviewTimer = setTimeout(() => {
+            stagePreviewTimer = undefined;
+            if (disposed || generation !== progressiveGeneration || !awaitingStagePreview) return;
+            awaitingStagePreview = false;
+            pendingStepClear = true;
+            pendingStepTiles = [];
+          }, 2000);
+        }
+      } else {
+        awaitingStagePreview = false;
+        pendingStepClear = false;
+        pendingStepTiles = [];
+        clearTimeout(stagePreviewTimer);
+        stagePreviewTimer = undefined;
+        progressiveOutputWidth = 0;
+        progressiveOutputHeight = 0;
+      }
     }
 
     const now = typeof performance === 'undefined' ? Date.now() : performance.now();
+    if (phase === 'started') startedTile = { data, jobId };
+    else if (phase === 'completed') startedTile = null;
     if (phase === 'started') {
       // Geometry is cheap; never sample it together with JPEG decoding. Fast
       // restoration models can finish several tiles within one display frame.
@@ -495,7 +1642,7 @@
         activeTileHeight = percentage.height;
         activeTileVisible = true;
       }
-      if (progressiveVisible) return;
+      if (awaitingStagePreview || pendingStepClear || progressiveVisible) return;
     }
     if (phase === 'completed') {
       // Completion metadata has no pixels. It must not consume the display
@@ -513,14 +1660,23 @@
         }
         return;
       }
+      if (awaitingStagePreview) {
+        if (pendingStepTiles.length < 64) {
+          pendingStepTiles.push({ data, jobId });
+        }
+        return;
+      }
+      if (pendingStepClear) {
+        pendingStepClear = false;
+        clearProgressiveCanvas();
+      }
       // Decoding every JPEG can monopolize WKWebView when a lightweight model
       // finishes many tiny tiles per second. A sampled live mosaic stays useful
       // while preserving input responsiveness; completion always loads the
       // authoritative full output image.
       if (
-        !fullImage &&
-        ((lastProgressivePaintAt > 0 && now - lastProgressivePaintAt < 75) ||
-          progressivePendingCount >= 3)
+        (lastProgressivePaintAt > 0 && now - lastProgressivePaintAt < 75) ||
+        progressivePendingCount >= 3
       ) {
         return;
       }
@@ -529,16 +1685,7 @@
       return;
     }
 
-    const generation = progressiveGeneration;
-    progressivePendingCount += 1;
-    progressiveWork = progressiveWork
-      .then(() => paintProgressiveTile(data, jobId, generation))
-      .catch((error) => console.error('Could not draw progressive tile', error))
-      .finally(() => {
-        if (generation === progressiveGeneration) {
-          progressivePendingCount = Math.max(0, progressivePendingCount - 1);
-        }
-      });
+    enqueueProgressiveTile(data, jobId, progressiveGeneration);
   }
 
   function tileFromData(data: WorkerEnvelope['data']): OutputTile {
@@ -575,11 +1722,13 @@
       activeTileVisible = false;
       return;
     }
+    // Video VAE regions and the regions of photo steps (the windows of Dust & scratches, a face, a
+    // strip of Low light) differ in size and may overlap: no regular grid stands for them.
     const ready = await ensureProgressiveCanvas(
       tile,
       jobId,
       generation,
-      Boolean(data.processing_stage),
+      Boolean(data.processing_stage) || data.regions === true,
     );
     if (!ready || generation !== progressiveGeneration || jobId !== progressiveJobId) return;
 
@@ -620,6 +1769,10 @@
     generation: number,
     overlappingRegions = false,
   ): Promise<boolean> {
+    if (decodingStagePreview) {
+      await stageDecodeWork;
+      if (generation !== progressiveGeneration || jobId !== progressiveJobId) return false;
+    }
     const canvas = progressiveCanvas;
     if (!canvas) return false;
     if (
@@ -647,8 +1800,7 @@
       progressiveVisible = true;
       return true;
     }
-    progressiveGridTile = tile;
-    const stageBase = stageBasePreview || stagePreview;
+    const stageBase = committedStagePreview;
     context.fillStyle = themeColor('--preview-canvas-background');
     context.fillRect(0, 0, size.width, size.height);
     try {
@@ -660,9 +1812,9 @@
       // preview is being repaired independently.
     }
     // Image restoration is 1×, while upscalers can be 2×/4×. Paint the
-    // pending grid from the worker's actual output bounds for both tasks,
-    // unless an earlier stage already established a full-image base preview.
-    if (!overlappingRegions && !stageBase) paintTileGrid(context, tile, size, true);
+    // pending grid from the worker's actual output bounds for both tasks, also
+    // over the picture an earlier step left.
+    if (!overlappingRegions) paintTileGrid(context, tile, size, true);
     progressiveOutputWidth = tile.image_width;
     progressiveOutputHeight = tile.image_height;
     progressiveVisible = true;
@@ -687,26 +1839,241 @@
     return Number.isFinite(number) ? number : 0;
   }
 
+  // Dust & scratches. The mode starts at Paint each time painting opens; Space held moves the
+  // picture instead of painting.
+  let maskPaint: MaskPaint | undefined;
+  let paintMode: RepairStroke['mode'] = 'paint';
+  let lastPaintTargetStep = '';
+  let spaceHeld = false;
+  let paintRing: { x: number; y: number } | null = null;
+  const mac = detectPlatform() === 'macos';
+  $: paintsHere = painting && selectedMedia?.kind === 'image' && Boolean(sourcePreview);
+  $: {
+    const activeStep = painting ? targetStep(paintTarget) : '';
+    if (activeStep !== lastPaintTargetStep) {
+      lastPaintTargetStep = activeStep;
+      paintMode = 'paint';
+    }
+  }
+  $: if (!painting) {
+    paintMode = 'paint';
+    spaceHeld = false;
+    paintRing = null;
+  }
+  $: paintImage = {
+    width: Math.max(1, selectedMedia?.width ?? 1),
+    height: Math.max(1, selectedMedia?.height ?? 1),
+  };
+  $: paintLimits = brushLimits(paintImage);
+  $: brush = Math.min(paintLimits.max, Math.max(paintLimits.min, paintSize || paintLimits.first));
+
+  function ringAt(event: PointerEvent): { x: number; y: number } | null {
+    if (!canvasWell || spaceHeld || dragging) return null;
+    const box = canvasWell.getBoundingClientRect();
+    return { x: event.clientX - box.left, y: event.clientY - box.top };
+  }
+
+  /** The shimmer's clip box around the painted edit mask; inverted masks stay unclipped. */
+  $: editSweepBounds =
+    editing &&
+    processing &&
+    selectedMedia?.kind === 'image' &&
+    selectedMedia.width > 0 &&
+    selectedMedia.height > 0 &&
+    editMaskStrokes.length > 0
+      ? paintBounds(editMaskStrokes, {
+          width: selectedMedia.width,
+          height: selectedMedia.height,
+        })
+      : null;
+  $: sweepClip = (() => {
+    if (!editSweepBounds || editSweepBounds.inverted || !selectedMedia) return '';
+    const imgLeft = canvasWidth / 2 + panX - (stageWidth * zoom) / 2;
+    const imgTop = canvasHeight / 2 + panY - (stageHeight * zoom) / 2;
+    const sx = (stageWidth * zoom) / Math.max(1, selectedMedia.width);
+    const sy = (stageHeight * zoom) / Math.max(1, selectedMedia.height);
+    const top = Math.max(0, Math.round(imgTop + editSweepBounds.top * sy));
+    const left = Math.max(0, Math.round(imgLeft + editSweepBounds.left * sx));
+    const right = Math.max(0, Math.round(canvasWidth - (imgLeft + editSweepBounds.right * sx)));
+    const bottom = Math.max(0, Math.round(canvasHeight - (imgTop + editSweepBounds.bottom * sy)));
+    return `clip-path:inset(${top}px ${right}px ${bottom}px ${left}px)`;
+  })();
+
+  /** The area's strokes swapped, as one step; null when the host would not take the list. */
+  $: invertedArea = paintTarget.kind === 'area' ? inverted(paintHistory.strokes, paintImage) : null;
+
+  function invertArea(): void {
+    if (invertedArea) onPaint(commit(paintHistory, invertedArea));
+  }
+
+  function addStroke(stroke: RepairStroke): void {
+    onPaint(commit(paintHistory, [...paintHistory.strokes, stroke]));
+  }
+
+  // `N` and `Shift+N` go to the next and the previous found mark: the view centres on it at 1:1.
+  let markShown: number | null = null;
+  $: if (!painting || foundMarks.length === 0) markShown = null;
+  $: (foundMarks, (markShown = null));
+
+  /** Centres the view on a mark at one pixel of the photo to one of the screen. */
+  function showMark(mark: FoundMark): void {
+    const target = Math.max(minZoom, Math.min(maxZoom, actualPixelZoom));
+    const point = markCentre(mark);
+    const sx = stageWidth / Math.max(1, paintImage.width);
+    const sy = stageHeight / Math.max(1, paintImage.height);
+    const bounds = panBounds(
+      { width: canvasWidth, height: canvasHeight },
+      { width: stageWidth, height: stageHeight },
+      target,
+    );
+    const pan = clampPan(
+      {
+        x: -target * (point.x * sx - stageWidth / 2),
+        y: -target * (point.y * sy - stageHeight / 2),
+      },
+      bounds,
+    );
+    zoom = target;
+    panX = pan.x;
+    panY = pan.y;
+  }
+
+  function stepMark(direction: 1 | -1): boolean {
+    const next = nextMark(foundMarks, markShown, direction);
+    if (next === null) return false;
+    markShown = next;
+    showMark(foundMarks[next]);
+    return true;
+  }
+
+  /** The painting keys; false when the key is not one of them or focus is where it types. */
+  function paintKey(event: KeyboardEvent): boolean {
+    const target = event.target instanceof Element ? event.target : null;
+    if (
+      target?.closest(
+        'input:not([type="range"]), textarea, select, [contenteditable], [aria-modal="true"], [role="listbox"], [role="combobox"], [role="menu"]',
+      )
+    ) {
+      return false;
+    }
+    const key = event.key.toLowerCase();
+    const command = event.metaKey || event.ctrlKey;
+    if (event.key === ' ' && !command) {
+      if (
+        target?.closest(
+          'button, input, [role="slider"], [role="switch"], [role="checkbox"], [role="radio"]',
+        )
+      ) {
+        return false;
+      }
+      spaceHeld = true;
+      paintRing = null;
+    } else if (command && key === 'z') {
+      onPaint(event.shiftKey ? redo(paintHistory) : undo(paintHistory));
+    } else if (event.ctrlKey && key === 'y') {
+      onPaint(redo(paintHistory));
+    } else if (command || event.altKey) {
+      return false;
+    } else if (key === 'n') {
+      // Only for Dust & scratches with marks found, and not while the bar's popover is open.
+      if (paintTarget.kind !== 'repair' || document.querySelector('.paint-bar .pop')) return false;
+      if (!stepMark(event.shiftKey ? -1 : 1)) return false;
+    } else if (key === 'b') {
+      paintMode = 'paint';
+    } else if (key === 'e') {
+      paintMode = 'erase';
+    } else if (event.key === '[' || event.key === ']') {
+      onPaintSize(stepBrush(brush, event.key, paintImage));
+    } else if (event.key === 'Escape') {
+      if (event.defaultPrevented) return false;
+      // An open popover of the bar (Find marks) takes this Escape and closes.
+      if (document.querySelector('.paint-bar .pop')) return false;
+      onPaintDone();
+    } else {
+      return false;
+    }
+    event.preventDefault();
+    return true;
+  }
+
   function onWheel(event: WheelEvent): void {
-    if (!sourcePreview) return;
+    if ((videoComparison && !patchBar) || !sourcePreview || event.deltaY === 0) return;
     event.preventDefault();
     setZoom(zoom * (event.deltaY < 0 ? 1.12 : 1 / 1.12), event.clientX, event.clientY);
   }
 
   function pointerDown(event: PointerEvent): void {
-    if (event.button !== 0) return;
+    if (videoComparison && !patchBar) return;
     const target = event.target instanceof Element ? event.target : null;
-    if (splitActive && (target?.closest('.compare-line') || pointerNearComparison(event))) {
+    if (paintsHere) {
+      if (target?.closest('button, input, select, textarea')) return;
+      if (event.button === 0 && !spaceHeld) {
+        maskPaint?.begin(event);
+        (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+        event.preventDefault();
+        return;
+      }
+      // Space and the main button, or the middle button, move the picture.
+      if (event.button !== 0 && event.button !== 1) return;
+      event.preventDefault();
+      startPan(event);
+      return;
+    }
+    if (event.button !== 0) return;
+    if (splitActive && shownView === 'split' && target?.closest('.compare-line')) {
       draggingComparison = true;
       dragging = false;
+      dismissHoldMHint();
       updateComparisonFromPointer(event.clientX);
       (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
       event.preventDefault();
       return;
     }
-    if (target?.closest('button, input, select, textarea')) return;
+    if (target?.closest('button, input, select, textarea, a')) return;
+    dismissHoldMHint();
+    patchLayer?.dismissHint();
+    // Preview square is repositioned only via its Move handle so stray clicks never trigger recompute.
+    clickStart = null;
+    startPan(event);
+  }
+
+  const CLICK_SLOP = 4;
+  let clickStart: { pointerId: number; x: number; y: number; panX: number; panY: number } | null =
+    null;
+  let patchLayer: PreviewPatch | undefined;
+
+  /** The press at (x, y) of the canvas, as a point of the photo in source pixels; null off it. */
+  function sourcePointAt(
+    clientX: number,
+    clientY: number,
+    pan: { x: number; y: number },
+  ): { x: number; y: number } | null {
+    if (!canvasWell || !selectedMedia || stageWidth <= 0 || stageHeight <= 0) return null;
+    const rectangle = canvasWell.getBoundingClientRect();
+    const fx = (clientX - rectangle.left - rectangle.width / 2 - pan.x) / (zoom * stageWidth) + 0.5;
+    const fy =
+      (clientY - rectangle.top - rectangle.height / 2 - pan.y) / (zoom * stageHeight) + 0.5;
+    if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return null;
+    return { x: fx * selectedMedia.width, y: fy * selectedMedia.height };
+  }
+
+  function placeByClick(event: PointerEvent): void {
+    const start = clickStart;
+    clickStart = null;
+    if (!start || event.pointerId !== start.pointerId || event.type !== 'pointerup') return;
+    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > CLICK_SLOP) return;
+    if (!patchBar || !selectedMedia) return;
+    // Where the photo was when the press began: a slip of the hand does not move the target.
+    const point = sourcePointAt(start.x, start.y, { x: start.panX, y: start.panY });
+    if (!point) return;
+    patchLayer?.moveTo(
+      placeRegion(point, { width: selectedMedia.width, height: selectedMedia.height }),
+    );
+  }
+
+  function startPan(event: PointerEvent): void {
     const bounds = currentPanBounds();
-    if (bounds.x <= 0 && bounds.y <= 0) return;
+    if (bounds.x <= 0 && bounds.minY >= 0 && bounds.maxY <= 0) return;
     dragging = true;
     dragStartX = event.clientX;
     dragStartY = event.clientY;
@@ -739,15 +2106,31 @@
   }
 
   function pointerMove(event: PointerEvent): void {
+    if (paintsHere) {
+      paintRing = ringAt(event);
+      if (maskPaint?.stroking()) {
+        maskPaint.extend(event);
+        return;
+      }
+    }
     if (draggingComparison) {
       updateComparisonFromPointer(event.clientX);
       return;
     }
+    // A press that has gone beyond the slop is a drag, also when it comes back to where it began.
+    if (
+      clickStart &&
+      Math.hypot(event.clientX - clickStart.x, event.clientY - clickStart.y) > CLICK_SLOP
+    ) {
+      clickStart = null;
+    }
     if (!dragging) return;
-    const bounded = clampPan(
+    const dx = event.clientX - dragStartX;
+    const dy = event.clientY - dragStartY;
+    const bounded = clampPatchPan(
       {
-        x: panStartX + event.clientX - dragStartX,
-        y: panStartY + event.clientY - dragStartY,
+        x: panStartX + dx,
+        y: panStartY + dy,
       },
       currentPanBounds(),
     );
@@ -756,22 +2139,14 @@
   }
 
   function pointerUp(event?: PointerEvent): void {
+    if (event) placeByClick(event);
+    else clickStart = null;
+    if (maskPaint?.stroking()) maskPaint.end();
     dragging = false;
     draggingComparison = false;
     if (event && (event.currentTarget as HTMLElement).hasPointerCapture?.(event.pointerId)) {
       (event.currentTarget as HTMLElement).releasePointerCapture?.(event.pointerId);
     }
-  }
-
-  function pointerNearComparison(event: PointerEvent): boolean {
-    if (!canvasWell || !splitActive || shownView !== 'split') return false;
-    const rectangle = canvasWell.getBoundingClientRect();
-    const y = event.clientY - rectangle.top;
-    return (
-      y >= comparison.top &&
-      y <= comparison.bottom &&
-      Math.abs(event.clientX - rectangle.left - comparison.x) <= 32
-    );
   }
 
   /** A new divider position, held on the visible part of the image. */
@@ -804,30 +2179,97 @@
     return event.key.toLowerCase() === 'm' && !event.metaKey && !event.ctrlKey && !event.altKey;
   }
 
-  function windowKeyDown(event: KeyboardEvent): void {
-    if (!canPeek || !holdsOriginalKey(event)) return;
+  /** Focus is in the viewer pane or on nothing: where the preview's own keys work. */
+  function focusInViewer(event: KeyboardEvent): boolean {
+    // A pane that is not on screen (another page of the narrow layout) takes no keys.
+    if (paneRoot && getComputedStyle(paneRoot).display === 'none') return false;
     const target = event.target instanceof Element ? event.target : null;
-    if (target?.closest('input, textarea, select, [contenteditable], [aria-modal="true"]')) return;
+    if (!target || target === document.body || target === document.documentElement) return true;
+    if (
+      target.closest(
+        'input, textarea, select, [contenteditable], [aria-modal="true"], [role="listbox"], [role="combobox"], [role="menu"]',
+      )
+    ) {
+      return false;
+    }
+    // The Workspace buttons that show the viewer at 1024 px, and the file list, keep focus after a press.
+    return (
+      target.closest(
+        '.preview-pane, nav[aria-label="Workspace"], .foot-preview-btn, .preview-menu, .media-list',
+      ) !== null
+    );
+  }
+
+  /**
+   * `P` opens or closes the preview, Esc closes it. True when the key was taken. A tip, a
+   * popover or a dialog takes its Escape with preventDefault, and which listener of the window
+   * runs first depends on when each was mounted; so the Escape is judged once all have run.
+   */
+  function patchKey(event: KeyboardEvent): boolean {
+    if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return false;
+    const isP = !event.shiftKey && event.key.toLowerCase() === 'p';
+    if (!isP && event.key !== 'Escape') return false;
+    if (event.defaultPrevented || !focusInViewer(event)) return false;
+    if (event.key === 'Escape') {
+      if (!patchPressed) return false;
+      const session = patchSession;
+      setTimeout(() => {
+        if (session === patchSession && !event.defaultPrevented && patchPressed) closeByUser();
+      }, 0);
+      return false;
+    }
+    if (!patchPressed && !patchOffered) return false;
+    if (patchPressed) closeByUser();
+    else showPatch();
+    event.preventDefault();
+    return true;
+  }
+
+  function windowKeyDown(event: KeyboardEvent): void {
+    if (paintsHere && paintKey(event)) return;
+    if (patchKey(event)) return;
+    if (sectionKey(event)) return;
+    if (!canPeek || slowResult || !holdsOriginalKey(event)) return;
+    if (compactHidden || (paneRoot && getComputedStyle(paneRoot).display === 'none')) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (
+      target?.closest(
+        'input, textarea, select, [contenteditable], [aria-modal="true"], [role="listbox"], [role="combobox"], [role="menu"]',
+      )
+    )
+      return;
+    dismissHoldMHint();
+    patchLayer?.dismissHint();
     holdingOriginal = true;
     event.preventDefault();
   }
 
   function windowKeyUp(event: KeyboardEvent): void {
     if (event.key.toLowerCase() === 'm') holdingOriginal = false;
+    if (event.key === ' ') spaceHeld = false;
   }
 
   /** The View menu's comparison commands; they do nothing without a result. */
   export function setComparisonView(view: ComparisonView): void {
-    if (canCompare) comparisonView = view;
+    if (canCompare && !(slowResult && view !== 'enhanced')) comparisonView = view;
   }
 
   async function loadVideoComparison(key: string, forceCompatible = false): Promise<void> {
     const oldRequest = videoRequestId;
     videoRequestId = '';
     if (oldRequest && api.isTauri()) void api.cancelVideoComparison(oldRequest).catch(() => {});
+    const wasSection = videoComparisonKey.includes(':section:');
     videoComparisonKey = key;
-    if (key) comparisonView = completedVideoOutput ? 'enhanced' : 'original';
+    if (key && !key.includes(':section:')) {
+      comparisonView = completedVideoOutput
+        ? slowResult || stabilisedVideoResult
+          ? 'enhanced'
+          : 'split'
+        : 'original';
+      if (completedVideoOutput && !wasSection) returnTo = null;
+    }
     videoComparison = null;
+    videoWaiting = false;
     videoComparisonError = '';
     videoPreparationProgress = null;
     videoPreparation = false;
@@ -859,16 +2301,20 @@
         mediaId,
         requestId,
         forceCompatible,
-        videoResultId,
+        key.includes(':section:') && sectionClip ? sectionClip.jobId : videoResultId,
         ...(videoEngineBusy ? ([true] as const) : []),
       );
       if (disposed || requestId !== videoRequestId || mediaId !== selectedMedia?.id) return;
       videoComparison = sources;
     } catch (error) {
       if (disposed || requestId !== videoRequestId) return;
-      videoComparisonError = `${
-        key.endsWith(':source') ? 'Video playback' : 'Completed video comparison'
-      } is unavailable: ${String(error)}`;
+      if (isDeferredPlayback(error)) {
+        videoWaiting = true;
+      } else {
+        videoComparisonError = `${
+          key.endsWith(':source') ? 'Video playback' : 'Completed video comparison'
+        } is unavailable: ${String(error)}`;
+      }
     } finally {
       if (requestId === videoRequestId) videoPreparation = false;
     }
@@ -884,6 +2330,7 @@
     const request = videoRequestId;
     videoRequestId = '';
     videoPreparation = false;
+    videoWaiting = false;
     videoComparisonError = videoComparisonKey.endsWith(':source')
       ? 'Playback conversion cancelled.'
       : 'Playback conversion cancelled. Your saved export is still available.';
@@ -910,14 +2357,33 @@
     if (videoSourcePreview && selectedMedia?.kind === 'video') return;
     const image = event.currentTarget as HTMLImageElement;
     previewRetryMediaId = '';
+    if (displayedSourcePreview !== sourcePreview) return;
+    if (image.naturalWidth > 0 && image.naturalHeight > 0) {
+      sourcePreviewWidth = image.naturalWidth;
+      sourcePreviewHeight = image.naturalHeight;
+    }
     previewNaturalWidth = Math.max(1, image.naturalWidth);
     previewNaturalHeight = Math.max(1, image.naturalHeight);
+    if (processing || patchBar) {
+      updateViewport(false);
+      return;
+    }
     updateViewport(true);
     scheduleViewportReset();
   }
 
   function updateViewport(reset = false): void {
     if (!canvasWell) return;
+    if (
+      displayedSourcePreview === sourcePreview &&
+      sourcePreviewWidth === 0 &&
+      sourceImg?.complete &&
+      sourceImg.naturalWidth > 0 &&
+      sourceImg.naturalHeight > 0
+    ) {
+      sourcePreviewWidth = sourceImg.naturalWidth;
+      sourcePreviewHeight = sourceImg.naturalHeight;
+    }
     const rectangle = canvasWell.getBoundingClientRect();
     canvasWidth = Math.max(1, rectangle.width);
     canvasHeight = Math.max(1, rectangle.height);
@@ -943,16 +2409,17 @@
     actualPixelZoom = Math.max(limits.min, Math.min(limits.max, limits.actual));
     if (reset) zoom = 1;
     zoom = Math.max(limits.min, Math.min(limits.max, zoom));
-    const bounded = clampPan({ x: panX, y: panY }, currentPanBounds());
+    const bounded = clampPatchPan({ x: panX, y: panY }, currentPanBounds());
     panX = bounded.x;
     panY = bounded.y;
   }
 
-  function currentPanBounds() {
-    return panBounds(
+  function currentPanBounds(nextZoom = zoom) {
+    return patchPanBounds(
       { width: canvasWidth, height: canvasHeight },
       { width: stageWidth, height: stageHeight },
-      zoom,
+      nextZoom,
+      patchTopInset(),
     );
   }
 
@@ -970,16 +2437,13 @@
       x: (clientX ?? rectangle.left + rectangle.width / 2) - rectangle.left - rectangle.width / 2,
       y: (clientY ?? rectangle.top + rectangle.height / 2) - rectangle.top - rectangle.height / 2,
     };
-    const nextPan = pointerCenteredPan(
-      { x: panX, y: panY },
-      pointer,
-      zoom,
-      boundedZoom,
-      panBounds(
-        { width: canvasWidth, height: canvasHeight },
-        { width: stageWidth, height: stageHeight },
-        boundedZoom,
-      ),
+    const bounds = currentPanBounds(boundedZoom);
+    const nextPan = clampPatchPan(
+      pointerCenteredPan({ x: panX, y: panY }, pointer, zoom, boundedZoom, {
+        x: bounds.x,
+        y: Math.max(Math.abs(bounds.minY), bounds.maxY),
+      }),
+      bounds,
     );
     zoom = boundedZoom;
     panX = nextPan.x;
@@ -990,19 +2454,14 @@
 <svelte:window
   on:keydown={windowKeyDown}
   on:keyup={windowKeyUp}
-  on:blur={() => (holdingOriginal = false)}
+  on:blur={() => {
+    holdingOriginal = false;
+    spaceHeld = false;
+  }}
 />
 
-<section class="preview-pane" class:compact-hidden={compactHidden}>
-  <div class="preview-header" data-tauri-drag-region>
-    <div class="header-file" data-tauri-drag-region>
-      {#if selectedMedia}<span class="header-name"><FileName name={selectedMedia.name} /></span
-        >{/if}<span class="header-size" data-tauri-drag-region
-        >{selectedMedia
-          ? `${selectedMedia.width || '—'} × ${selectedMedia.height || '—'}${selectedMedia.kind === 'video' ? ' · Video' : ''}`
-          : 'No media selected'}</span
-      >
-    </div>
+<section bind:this={paneRoot} class="preview-pane" class:compact-hidden={compactHidden}>
+  {#snippet viewSwitch()}
     {#if canCompare}
       <div class="view-switch" role="radiogroup" aria-label="Comparison view">
         {#each comparisonViews as option (option.id)}
@@ -1010,11 +2469,136 @@
             role="radio"
             aria-checked={comparisonView === option.id}
             class:active={comparisonView === option.id}
-            title={option.title}
+            disabled={slowResult && option.id !== 'enhanced'}
+            title={slowResult && option.id !== 'enhanced'
+              ? 'A slow-motion result plays on its own.'
+              : option.title}
             on:click={() => (comparisonView = option.id)}>{option.label}</button
           >
         {/each}
       </div>
+    {/if}
+  {/snippet}
+
+  {#snippet patchView()}
+    {#if patchBar && patchRegion && selectedMedia}
+      <PreviewPatch
+        bind:this={patchLayer}
+        media={{ id: selectedMedia.id, width: selectedMedia.width, height: selectedMedia.height }}
+        stageStyle={`width:${stageWidth}px;height:${stageHeight}px;left:50%;top:50%;transform:translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})`}
+        {zoom}
+        canvas={{ width: canvasWidth, height: canvasHeight }}
+        stage={{ width: stageWidth, height: stageHeight }}
+        pan={{ x: panX, y: panY }}
+        region={patchRegion}
+        frameIndex={selectedMedia.kind === 'video' ? patchFrame : -1}
+        showFrame={patchVisible}
+        loadingPhoto={patchLoading}
+        patch={patchState}
+        patchB={patchStateB}
+        pending={patchPending}
+        compare={patchCompare}
+        bind:side={patchSide}
+        onUseB={useCandidate}
+        plan={patchPlan}
+        bind:picked={patchPicked}
+        {holdingOriginal}
+        spacePanning={spaceHeld}
+        downloadSize={patchDownloadSize}
+        expectedSeconds={patchEstimateSeconds}
+        emptyReason={patchEmptyReason || undefined}
+        backTo={patchBackTo}
+        onBack={patchBack}
+        openEnhance={patchOpenEnhanceOffered}
+        onOpenEnhance={patchOpenEnhance}
+        onMove={movePatchTo}
+        onUpdate={updatePatch}
+        onDownload={downloadPatchModel}
+        onRetry={updatePatch}
+        onClose={closeByUser}
+      />
+    {/if}
+  {/snippet}
+
+  {#snippet patchButton()}
+    {#if patchOffered && !hidePatchToggle}
+      <button
+        type="button"
+        class="patch-toggle"
+        aria-pressed={patchPressed}
+        disabled={patchBlocked ||
+          (Boolean(patchUnreadyReason) && !patchPressed) ||
+          (patchEmpty && !patchPressed)}
+        title={patchButtonTitle}
+        on:click={togglePatch}
+        >{selectedMedia?.kind === 'video' ? 'Preview square' : 'Preview on photo'}</button
+      >
+    {/if}
+  {/snippet}
+
+  {#snippet sectionButton()}
+    {#if sectionAvailable && !hideSectionToggle}
+      <button
+        type="button"
+        class="patch-toggle"
+        aria-pressed={sectionPressed}
+        disabled={sectionBlocked || !videoPlayer || (sectionEmpty && !sectionPressed)}
+        title={sectionButtonTitle}
+        on:click={toggleSection}>Preview section</button
+      >
+    {/if}
+  {/snippet}
+
+  <div
+    class="preview-header"
+    class:has-steps={stepChips.length > 0 && !patchPressed && !sectionPressed}
+    data-tauri-drag-region
+  >
+    {@render tabs?.()}
+    <div class="header-file" data-tauri-drag-region>
+      {#if selectedMedia}<span class="header-name"><FileName name={selectedMedia.name} /></span
+        >{/if}{#if !selectedMedia}<span class="header-size" data-tauri-drag-region
+          >No media selected</span
+        >{:else if selectedMedia.probe_status !== 'failed' && selectedMedia.width > 0 && selectedMedia.height > 0}<span
+          class="header-size"
+          data-tauri-drag-region
+          >{`${selectedMedia.width} × ${selectedMedia.height}${selectedMedia.kind === 'video' ? ' · Video' : ''}`}</span
+        >{:else if selectedMedia.kind === 'video'}<span class="header-size" data-tauri-drag-region
+          >Video</span
+        >{/if}
+    </div>
+    {#if selectedMedia && !painting}
+      <span class="header-help">
+        <HelpTip
+          label="Preview"
+          text={selectedMedia.kind === 'video'
+            ? 'Hold M to see the original, or the result while Original is shown. Space plays and pauses.'
+            : 'Hold M to see the original, or the result while Original is shown. Scroll to zoom and drag to move the picture.'}
+        />
+      </span>
+    {/if}
+    {#if painting}
+      <!-- While painting the head names the photo only. -->
+    {:else if patchPressed || sectionPressed}
+      <!-- While the preview is on, the bar has the steps; the head keeps the file and the button. -->
+      {@render patchButton()}
+      {@render sectionButton()}
+    {:else if stepChips.length > 0}
+      <div class="header-steps" data-tauri-drag-region>
+        <StepChips
+          chips={stepChips}
+          label="Steps"
+          ariaLabel="Result after each step"
+          onSelect={selectStepChip}
+        />
+        {@render viewSwitch()}
+        {@render patchButton()}
+        {@render sectionButton()}
+      </div>
+    {:else}
+      {@render viewSwitch()}
+      {@render patchButton()}
+      {@render sectionButton()}
     {/if}
   </div>
 
@@ -1024,25 +2608,36 @@
     class:rendering={liveTilesShown}
     class:panning={dragging}
     class:comparing={draggingComparison}
+    class:painting={paintsHere && !spaceHeld}
+    class:moving={paintsHere && spaceHeld}
     role="application"
     aria-label="Media comparison canvas"
+    on:scroll={unscroll}
     on:wheel={onWheel}
     on:pointerenter={() => (pointerOverCanvas = true)}
-    on:pointerleave={() => (pointerOverCanvas = false)}
+    on:pointerleave={() => {
+      pointerOverCanvas = false;
+      paintRing = null;
+    }}
     on:pointerdown={pointerDown}
     on:pointermove={pointerMove}
     on:pointerup={pointerUp}
     on:pointercancel={pointerUp}
   >
     {#if selectedMedia}
-      {#if comparisonError}<p class="comparison-error" role="alert">
-          Comparison unavailable: {comparisonError}
-        </p>{:else if comparisonNote}<p class="comparison-note" role="status">
+      {#if comparisonError}<div class="viewer-banner error comparison-error" role="alert">
+          <p>Comparison unavailable: {comparisonError}</p>
+        </div>{:else if comparisonNote}<p class="viewer-note comparison-note" role="status">
           {comparisonNote}
         </p>{/if}
       <!-- Always mounted: showing and hiding it must never restart its animation. -->
-      <div class="edit-sweep" class:on={processing && editing} aria-hidden="true"></div>
-      {#if videoComparison}
+      <div
+        class="edit-sweep"
+        class:on={processing && editing}
+        style={sweepClip}
+        aria-hidden="true"
+      ></div>
+      {#if videoComparison && !patchBar}
         {#key videoComparisonKey}
           <VideoComparison
             bind:this={videoPlayer}
@@ -1050,13 +2645,35 @@
             sourceWidth={selectedMedia.width}
             sourceHeight={selectedMedia.height}
             enhancedSrc={videoComparison.enhanced_url}
-            fps={videoFps}
-            keptFrames={videoComparison.enhanced_url ? (showingUnfinished?.frames ?? 0) : 0}
-            keptSeconds={videoComparison.enhanced_url ? (showingUnfinished?.seconds ?? 0) : 0}
+            combined={videoComparison.combined}
+            cropGuide={processing ? null : cropGuide}
+            fps={sectionClipShown ? selectedMedia.fps : videoFps}
+            keptFrames={videoComparison.enhanced_url && !sectionClipShown
+              ? (showingUnfinished?.frames ?? 0)
+              : 0}
+            keptSeconds={videoComparison.enhanced_url && !sectionClipShown
+              ? (showingUnfinished?.seconds ?? 0)
+              : 0}
             bind:compare
-            view={shownView}
+            section={sectionPressed && !sectionClipShown ? sectionRange : null}
+            sectionFps={selectedMedia.fps}
+            onSectionChange={setRange}
+            startTime={returnTo?.time ?? 0}
+            startRate={returnTo?.rate ?? 1}
+            originalOffset={sectionClipShown ? (sectionClip?.offset ?? 0) : 0}
+            loops={sectionClipShown}
+            view={sectionClipShown
+              ? holdingOriginal
+                ? sectionView === 'original'
+                  ? 'enhanced'
+                  : 'original'
+                : sectionView
+              : shownView}
+            peeking={holdingOriginal && !painting}
+            onCanvasPress={dismissHoldMHint}
             {viewerBackground}
             {setViewerBackground}
+            {useWebgl}
             on:compatibilityneeded={compatiblePlayback}
           />
         {/key}
@@ -1064,8 +2681,8 @@
         <SplitComparison
           stageStyle={`width:${stageWidth}px;height:${stageHeight}px;left:50%;top:50%;transform:translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})`}
           split={splitActive}
-          view={comparisonView}
-          peeking={holdingOriginal}
+          view={shownView}
+          peeking={holdingOriginal && !painting}
           {resultClip}
           showing={showingSide}
           reference={referenceSide}
@@ -1079,18 +2696,72 @@
           dividerKey={compareKeyDown}
         >
           <img
+            bind:this={sourceImg}
             class="source-image"
             class:waiting-frame={waitingForVideoFrame}
             class:contained={Boolean(singleFrame)}
             class:covered={Boolean(singleFrame) && !holdingOriginal}
+            style={sourceImageClip}
             src={displayedSourcePreview}
             alt={processing && videoSourcePreview
               ? `Source frame ${videoSourceFrame + 1} of ${selectedMedia.name}`
               : `Preview of ${selectedMedia.name}`}
+            decoding="async"
             draggable="false"
             on:load={onPreviewLoad}
             on:error={onSourcePreviewError}
           />
+          {#if patchBar && selectedMedia.kind === 'video' && videoComparison?.original_url}
+            <video
+              bind:this={patchVideoEl}
+              class="source-image patch-video-source"
+              class:ready={patchVideoReady}
+              src={videoComparison.original_url}
+              muted
+              playsinline
+              preload="auto"
+              on:loadedmetadata={() => seekPatchVideo(patchScrubFrame)}
+              on:loadeddata={() => {
+                patchVideoReady = true;
+                seekPatchVideo(patchScrubFrame);
+              }}
+              on:timeupdate={() => {
+                if (patchVideoPlaying && patchVideoEl) {
+                  patchScrubFrame = Math.max(
+                    0,
+                    Math.min(patchMaxFrame, Math.round(patchVideoEl.currentTime * patchVideoFps)),
+                  );
+                }
+              }}
+              on:ended={() => {
+                patchVideoPlaying = false;
+                commitPatchFrame(patchMaxFrame);
+              }}
+              on:emptied={() => {
+                patchVideoReady = false;
+                patchVideoPlaying = false;
+              }}
+            ></video>
+          {/if}
+          {#if originalCropShown && currentOriginalRegion}
+            <!-- Clipped like the Original: a cut-out's transparent parts show the background. -->
+            <div class="region-overlay" style={sourceClip}>
+              <img
+                class="region-image"
+                style={cropStyle(currentOriginalRegion.bounds, {
+                  width: selectedMedia.width,
+                  height: selectedMedia.height,
+                })}
+                src={currentOriginalRegion.data_url}
+                alt=""
+                decoding="async"
+                draggable="false"
+              />
+            </div>
+          {/if}
+          {#if cropGuide !== null && selectedMedia.kind === 'video' && !processing}
+            <CropGuide fraction={cropGuide} />
+          {/if}
           <canvas
             bind:this={progressiveCanvas}
             class="progressive-image"
@@ -1105,6 +2776,145 @@
             ></div>
           {/if}
         </SplitComparison>
+        {#if paintsHere && selectedMedia}
+          <MaskPaint
+            bind:this={maskPaint}
+            media={{ width: selectedMedia.width, height: selectedMedia.height }}
+            stageStyle={`width:${stageWidth}px;height:${stageHeight}px;left:50%;top:50%;transform:translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})`}
+            stage={{ width: stageWidth, height: stageHeight }}
+            {zoom}
+            pan={{ x: panX, y: panY }}
+            well={canvasWell}
+            strokes={paintHistory.strokes}
+            {found}
+            textLines={paintTarget.kind === 'text' ? textLines : []}
+            size={brush}
+            mode={paintMode}
+            allowExclude={paintTarget.kind === 'text'}
+            hidden={holdingOriginal}
+            ring={paintRing}
+            onStroke={addStroke}
+          />
+          <PaintBar
+            mode={paintMode}
+            modes={brushModes(paintTarget, mac)}
+            size={brush}
+            limits={paintLimits}
+            canUndo={paintHistory.past.length > 0}
+            canClear={paintHistory.strokes.length > 0}
+            {mac}
+            onMode={(mode) => (paintMode = mode)}
+            onSize={onPaintSize}
+            onUndo={() => onPaint(undo(paintHistory))}
+            onClear={() => onPaint(commit(paintHistory, []))}
+            onDone={onPaintDone}
+            onInvert={paintTarget.kind === 'area' ? invertArea : undefined}
+            canInvert={invertedArea !== null}
+            onPreview={paintTarget.kind === 'remove' ? onRemovePreview : undefined}
+            previewBlocked={removePreviewBlocked}
+            name={targetName(paintTarget)}
+            tip={paintTarget.kind === 'repair'
+              ? repairTip(repairModel, repairModelMissing)
+              : paintTarget.kind === 'remove'
+                ? removeTip(removeModelMissing, Boolean(onRemovePreview))
+                : paintTarget.kind === 'text'
+                  ? textTip(mac, true)
+                  : paintTarget.step === EDIT_MASK_STEP
+                    ? EDIT_MASK_TIP
+                    : areaTip(paintTarget.label)}
+          >
+            {#if paintTarget.kind === 'text'}
+              <TextFind
+                status={textFindStatus}
+                count={textLines.length}
+                message={textFindMessage}
+                sensitivity={textSensitivity}
+                setSensitivity={onTextSensitivity}
+                retry={onRetryTextFind}
+              />
+            {/if}
+            {#if paintTarget.kind === 'repair' && findOffered}
+              <FindMarks
+                found={findFound}
+                painted={paintMarks(paintHistory.strokes)}
+                status={findStatus}
+                many={findMany}
+                searched={findSearched}
+                steppable={foundMarks.length > 0}
+                message={findMessage}
+                sensitivity={findSensitivity}
+                setSensitivity={onFindSensitivity}
+                find={onFind}
+                stop={onStopFind}
+                clearFound={onClearFound}
+              />
+            {/if}
+            {#if paintTarget.kind === 'remove'}
+              <RemoveFill method={removeMethod} blocked={removeBlocked} choose={onRemoveMethod} />
+            {/if}
+          </PaintBar>
+        {:else if editing && selectedMedia?.kind === 'image' && sourcePreview && peekStrokes.length > 0}
+          <div class="mask-peek" class:on={peekMask} aria-hidden="true">
+            <MaskPaint
+              readonly
+              media={{ width: selectedMedia.width, height: selectedMedia.height }}
+              stageStyle={`width:${stageWidth}px;height:${stageHeight}px;left:50%;top:50%;transform:translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})`}
+              stage={{ width: stageWidth, height: stageHeight }}
+              {zoom}
+              pan={{ x: panX, y: panY }}
+              strokes={peekStrokes}
+            />
+          </div>
+        {/if}
+        {@render patchView()}
+        {#if patchBar && selectedMedia?.kind === 'video'}
+          <div
+            class="video-hud patch-video-hud"
+            role="group"
+            aria-label="Video preview controls"
+            on:pointerdown|stopPropagation
+            on:wheel|stopPropagation
+          >
+            <VideoTransport
+              playing={patchVideoPlaying}
+              currentTime={patchScrubFrame / patchVideoFps}
+              duration={patchMaxFrame / patchVideoFps}
+              playbackRate={patchPlaybackRate}
+              label="video"
+              toggle={togglePatchVideoPlay}
+              seek={(seconds) => commitPatchFrame(Math.round(seconds * patchVideoFps))}
+              nextRate={nextPatchPlaybackRate}
+              step={patchMaxFrame > 0
+                ? (dir) => commitPatchFrame(patchScrubFrame + dir)
+                : undefined}
+              frames={patchMaxFrame + 1}
+              frame={patchScrubFrame}
+              seekFrame={(index) => commitPatchFrame(index)}
+            />
+            <div class="zoom-hud" role="group" aria-label="Preview zoom">
+              <button
+                aria-label="Zoom out"
+                disabled={zoom <= minZoom}
+                on:click={() => setZoom(zoom / 1.25)}>−</button
+              >
+              <span title={`Dynamic maximum ${Math.round(maxZoom * 100)}%`}
+                >{Math.round(zoom * 100)}%</span
+              >
+              <button
+                aria-label="Zoom in"
+                disabled={zoom >= maxZoom}
+                on:click={() => setZoom(zoom * 1.25)}>+</button
+              >
+              <button class:active={Math.abs(zoom - 1) < 0.001} on:click={fitView}>Fit</button>
+              <button
+                class:active={Math.abs(zoom - actualPixelZoom) < 0.001}
+                title="One source pixel per screen pixel"
+                on:click={() => setZoom(actualPixelZoom)}>1:1</button
+              >
+              <BackgroundSwitch value={viewerBackground} set={setViewerBackground} />
+            </div>
+          </div>
+        {/if}
         {#if loading}<div class="pair-loading">
             <PreviewActivity media={selectedMedia} loading={loadingLabel} />
           </div>{/if}
@@ -1158,7 +2968,7 @@
       {:else}
         {#if deferredPreview}
           <div class="canvas-empty preview-error">
-            <MediaIllustration still />
+            <MediaIllustration still playBadge={selectedMedia.kind === 'video'} />
             <h2>Preview unavailable</h2>
             <p role="status">
               This preview needs the engine, which is busy with the video. It will load when the
@@ -1169,7 +2979,7 @@
           {#key selectedMedia.id}<PreviewActivity media={selectedMedia} />{/key}
         {:else}
           <div class="canvas-empty preview-error">
-            <MediaIllustration still />
+            <MediaIllustration still playBadge={selectedMedia.kind === 'video'} />
             <h2>Preview unavailable</h2>
             <p role="alert">
               {selectedMedia.error ||
@@ -1180,10 +2990,22 @@
               on:click={() => {
                 previewRetryMediaId = '';
                 void repairSelectedPreview();
-              }}>Try Again</button
+              }}>Try again</button
             >
           </div>
         {/if}
+        {@render patchView()}
+      {/if}
+      {#if sectionPressed && sectionRange}
+        <SectionBar
+          range={sectionRange}
+          phase={sectionState}
+          view={sectionView}
+          onView={(view) => (sectionView = view)}
+          onRun={onSectionRun}
+          onStop={onSectionStop}
+          onClose={closeSectionByUser}
+        />
       {/if}
       {#each marks as { side, mark } (side)}
         {#if mark.tiles && !videoComparison}
@@ -1231,11 +3053,21 @@
           >
         {/if}
       {/each}
+      {#if processing && stepLabel && !holdingOriginal && !resultPreview && !pairShown}
+        <div class="step-label" aria-hidden="true">
+          <span class="activity-dot"></span><span>{stepLabel}</span>
+        </div>
+      {/if}
       {#if videoPreparation}
-        <div class="playback-preparation" role="status" on:pointerdown|stopPropagation>
+        <div
+          class="viewer-banner playback-preparation"
+          role="status"
+          on:pointerdown|stopPropagation
+        >
           <span class="playback-spinner" aria-hidden="true"></span>
           <span
-            >{videoPreparationProgress?.stage ?? 'Preparing video comparison…'} · {videoPreparationElapsed}s
+            >{videoPreparationProgress?.stage ?? 'Preparing video comparison…'} · {videoPreparationElapsed}
+            s
             {#if videoPreparationProgress}
               · {videoPreparationProgress.frame}{videoPreparationProgress.total > 0
                 ? ` / ~${videoPreparationProgress.total} frames`
@@ -1246,18 +3078,32 @@
         </div>
       {/if}
       {#if videoComparison?.playback_note}
-        <p class="playback-note">{videoComparison.playback_note}</p>
+        <p class="viewer-note playback-note" role="status">{videoComparison.playback_note}</p>
       {/if}
-      {#if videoComparisonError}<p class="video-comparison-load-error" role="alert">
-          {videoComparisonError}
+      {#if videoWaiting}
+        <p class="viewer-note playback-note" role="status">
+          Playback loads when the current video is done.
+        </p>
+      {:else if videoComparisonError}
+        <div class="viewer-banner error video-comparison-load-error" role="alert">
+          <p>{videoComparisonError}</p>
           <button
+            type="button"
             class="button"
             on:pointerdown|stopPropagation
-            on:click={() => void loadVideoComparison(videoComparisonKey)}>Retry comparison</button
+            on:click={() => void loadVideoComparison(videoComparisonKey)}>Try again</button
           >
-        </p>{/if}
+        </div>
+      {/if}
+      {#if holdMHintVisible}
+        <p class="viewer-note hold-m-hint" aria-hidden="true">
+          Hold <kbd>M</kbd> for the {activeView === 'original' && !pairShown
+            ? 'result'
+            : 'original'}
+        </p>
+      {/if}
     {:else}
-      <EmptyStage {addFiles} {dropping} />
+      <EmptyStage {addFiles} {dropping} {openWorkflows} />
     {/if}
   </div>
 </section>
@@ -1275,12 +3121,12 @@
   .unfinished-chip {
     position: absolute;
     z-index: 6;
-    left: 14px;
-    top: 14px;
+    left: 16px;
+    top: 16px;
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    max-width: calc(100% - 28px);
+    max-width: calc(100% - 32px);
     padding: 4px 8px;
     overflow: hidden;
     border: 1px solid var(--chip-border);
@@ -1292,12 +3138,15 @@
     white-space: nowrap;
     text-overflow: ellipsis;
   }
+  .canvas-well:has(:global(.patch-bar)) .unfinished-chip {
+    top: 52px;
+  }
   .unfinished-chip.right {
     left: auto;
-    right: 14px;
+    right: 16px;
   }
   .unfinished-chip.paired {
-    max-width: calc(50% - 20px);
+    max-width: calc(50% - 24px);
   }
   button.unfinished-chip {
     cursor: pointer;
@@ -1318,23 +3167,6 @@
   .unfinished-chip svg .open {
     fill: none;
   }
-  .playback-preparation {
-    position: absolute;
-    left: 16px;
-    right: 16px;
-    bottom: 16px;
-    z-index: 9;
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 12px;
-    border-radius: var(--radius);
-    background: var(--overlay-pill-bg);
-    color: var(--overlay-text);
-  }
-  .playback-preparation > span:nth-child(2) {
-    flex: 1;
-  }
   .playback-spinner {
     width: 16px;
     height: 16px;
@@ -1343,17 +3175,6 @@
     border-top-color: var(--spinner-head);
     border-radius: 50%;
     animation: playback-spin 1s linear infinite;
-  }
-  .playback-note {
-    position: absolute;
-    top: 48px;
-    left: 12px;
-    right: 12px;
-    z-index: 8;
-    pointer-events: none;
-    background: var(--overlay-pill-bg);
-    padding: 6px 10px;
-    font-size: 12px;
   }
   @keyframes playback-spin {
     to {
@@ -1373,18 +3194,6 @@
     max-width: 520px;
     padding: 0 24px;
     overflow-wrap: anywhere;
-  }
-  /* The notes sit above the update notice while it shows (--notice-room). */
-  .comparison-error {
-    position: absolute;
-    z-index: 5;
-    left: 16px;
-    right: 16px;
-    bottom: max(16px, var(--notice-room, 0px));
-    padding: 12px;
-    border-radius: var(--radius);
-    background: var(--danger-banner-bg);
-    color: var(--danger-text-warm);
   }
   /* The band is a layer as wide as the picture, moved by transform on the compositor. */
   .edit-sweep {
@@ -1409,6 +3218,10 @@
       transparent 60%
     );
     animation: sweep 3.2s linear infinite;
+    animation-play-state: paused;
+  }
+  .edit-sweep.on::before {
+    animation-play-state: running;
   }
   .active-tile {
     animation: tile-pulse 1.2s ease-in-out infinite;
@@ -1429,35 +3242,32 @@
   .source-image.contained {
     object-fit: contain;
   }
-  .comparison-note {
-    position: absolute;
-    z-index: 5;
-    left: 16px;
-    bottom: max(16px, var(--notice-room, 0px));
-    max-width: calc(100% - 32px);
-    margin: 0;
-    padding: 6px 10px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--preview-hud-bg);
-    color: var(--secondary);
-    font-size: calc(11px * var(--ui-scale));
-    pointer-events: none;
-  }
-  /* Above the Original's label chip at the same corner. */
-  .canvas-well:has(:global(.divider-labels)) .comparison-note {
-    bottom: calc(max(12px, var(--notice-room, 0px)) + 11px * var(--ui-scale) * 1.3 + 10px + 8px);
-  }
   @keyframes tile-pulse {
     50% {
       border-color: var(--retry-border);
       background: var(--retry-hover-bg);
     }
   }
+  .mask-peek {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 160ms ease-out;
+  }
+  .mask-peek.on {
+    opacity: 1;
+    transition: opacity 100ms ease-in;
+  }
   @media (prefers-reduced-motion: reduce) {
     .active-tile,
     .edit-sweep::before {
       animation: none;
+    }
+    .mask-peek,
+    .mask-peek.on {
+      transition: none;
     }
   }
 </style>

@@ -1,6 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import { detailLines, outputGroups, resultDetails } from './compareOutputs';
-import type { ComparePick, MediaItem, MediaResults, ResultSummary } from './types';
+import { groupedHardware } from './hardwareRoutes';
+import { hardwareChoices } from './neuralEngine';
+import type {
+  CapabilityInfo,
+  ComparePick,
+  DeviceInfo,
+  MediaItem,
+  MediaResults,
+  ResultSummary,
+} from './types';
+
+const hardware = groupedHardware(
+  hardwareChoices({
+    devices: [
+      { id: 'cpu', type: 'cpu', name: 'CPU' },
+      { id: 'mps', type: 'gpu', name: 'Apple M4 Pro', neural_engine: true },
+    ] as DeviceInfo[],
+  } as CapabilityInfo),
+);
 
 describe('Outputs list histories', () => {
   it('groups all completed results by image in input order and keeps unavailable results visible', () => {
@@ -52,24 +70,26 @@ it('formats recorded details in order and leaves absent older fields out', () =>
     'Fixes: Blur → Noise',
     'Scale: 4×',
     'Output: 400 × 300',
-    'Time: 31s',
-    'Requested device: cuda:0',
+    'Time: 31 s',
+    'Device: cuda:0',
     `Date: ${new Date(saved.completed_at).toLocaleDateString()}`,
   ]);
   expect(
-    resultDetails({
-      model_label: 'SPAN',
-      device: 'mps',
-      neural_engine: true,
-    } as ResultSummary),
-  ).toEqual(['Models: SPAN', 'Requested device: mps · Neural Engine enabled']);
+    resultDetails(
+      { model_label: 'SPAN', device: 'mps', neural_engine: true } as ResultSummary,
+      0,
+      0,
+      hardware,
+    ),
+  ).toEqual(['Model: SPAN', 'Device: Neural Engine']);
   expect(
-    resultDetails({
-      model_label: 'SPAN',
-      device: 'mps',
-      neural_engine: false,
-    } as ResultSummary),
-  ).toEqual(['Models: SPAN', 'Requested device: mps']);
+    resultDetails(
+      { model_label: 'SPAN', device: 'mps', neural_engine: false } as ResultSummary,
+      0,
+      0,
+      hardware,
+    ),
+  ).toEqual(['Model: SPAN', 'Device: Apple M4 Pro']);
   expect(resultDetails({ model_label: 'Unknown model' } as ResultSummary)).toEqual([]);
   expect(
     resultDetails({
@@ -80,7 +100,22 @@ it('formats recorded details in order and leaves absent older fields out', () =>
       output_duration_seconds: 12,
     } as ResultSummary),
     // The Unfinished mark heads the slot's details; it is not one of the facts.
-  ).toEqual(['Models: Frame by frame']);
+  ).toEqual(['Model: Frame by frame']);
+  expect(
+    resultDetails({
+      stages: [
+        { kind: 'upscale', model_id: 'localsr_quick_x4_v1', model_label: 'LocalSR Photo S' },
+        { kind: 'faces', model_id: 'localsr_faces_x1', model_label: 'LocalSR Faces' },
+      ],
+      ui: { quality: 'quick', content: 'photo', recipe_name: '', fixes: ['faces'] },
+      notes: 'No faces were found.',
+      scale: 4,
+    } as ResultSummary),
+  ).toEqual([
+    'Models: LocalSR Photo S → LocalSR Faces (no faces found)',
+    'Fixes: Faces (no faces found)',
+    'Scale: 4×',
+  ]);
 });
 
 describe('the lines of the details strip', () => {
@@ -90,7 +125,7 @@ describe('the lines of the details strip', () => {
     'Scale: 4×',
     'Output: 5760 × 7680',
     'Time: 1:40',
-    'Requested device: mps · Neural Engine enabled',
+    'Device: Neural Engine',
     'Date: 11/23/2026',
   ];
   it('gives models and fixes a line each and shares the rest over what is left', () => {
@@ -168,18 +203,19 @@ describe('visible compare regions', () => {
     };
     expect(visibleRegion({ ...input, zoom: 1 })).toBeNull();
     expect(visibleRegion({ ...input, zoom: 1.5, pixelRatio: 2 })).not.toBeNull();
+    // The view shows x 1000-2000 and y 500-1500; 4 screen pixels (8 here) more on each side.
     expect(visibleRegion(input)).toEqual({
-      x: 1000,
-      y: 500,
-      width: 1000,
-      height: 1000,
-      target_width: 500,
-      target_height: 500,
+      x: 992,
+      y: 492,
+      width: 1016,
+      height: 1016,
+      target_width: 508,
+      target_height: 508,
     });
   });
 });
 
-import { pickKindBlock } from './compareOutputs';
+import { boxColumns, pickKindBlock } from './compareOutputs';
 it('keeps video and image slots homogeneous, resets after clearing and names video slider restrictions', () => {
   const media = [
     { id: 'v', kind: 'video' },
@@ -192,4 +228,23 @@ it('keeps video and image slots homogeneous, resets after clearing and names vid
   expect(toggleSlot([v], a, media)).toEqual([v]);
   expect(toggleSlot([], a, media)).toEqual([a]);
   expect(sliderBlock([v, a], 'video')).toContain('same video');
+});
+
+describe('boxColumns', () => {
+  it('stacks two landscape pictures only when stacking makes them at least 15 % larger', () => {
+    // Two 3:2 pictures in the measured window canvases at 1280, 1024, and 880 px.
+    expect(boxColumns(2, 664, 579, 1.5)).toBe(1);
+    expect(boxColumns(2, 748, 427, 1.5)).toBe(2);
+    expect(boxColumns(2, 880, 367, 1.5)).toBe(2);
+    // Square pictures in 664 x 579 stay side by side.
+    expect(boxColumns(2, 664, 579, 1)).toBe(2);
+    expect(boxColumns(1, 664, 579, 1.5)).toBe(1);
+  });
+
+  it('keeps three and four slots unchanged', () => {
+    expect(boxColumns(3, 664, 579, 1.5)).toBe(2);
+    expect(boxColumns(4, 664, 579, 1.5)).toBe(2);
+    expect(boxColumns(3, 1200, 400, 1.5)).toBe(3);
+    expect(boxColumns(4, 1200, 400, 1.5)).toBe(4);
+  });
 });

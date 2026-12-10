@@ -1,10 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openApp } from './app';
-import { hostCalls, refuse } from './fake-host';
-import { ready } from './fixtures';
+import { emit, hostCalls, refuse } from './fake-host';
+import { ready, video } from './fixtures';
 
 // A running picture is marked in the Inputs list: a progress line inside its row (the row keeps
-// its height), the text "Running · 38 %", and a lighter background.
+// its height), the text "Running · 38%", and a lighter background.
 
 const batch = (selected: number) => ({
   ...ready,
@@ -41,12 +41,31 @@ test('a running row keeps its height and carries a line as wide as the row, fill
   expect(barBox.y + barBox.height).toBeCloseTo(rowBox.y + rowBox.height, 0);
   const fill = (await bar.locator('i').boundingBox())!;
   expect(fill.width / barBox.width).toBeCloseTo(0.38, 1);
-  await expect(running.locator('.queue-state')).toHaveText('Running · 38 %');
+  await expect(running.locator('.queue-state')).toHaveText('Running · 38%');
   await expect(rows(page).nth(0).locator('.queue-state')).toHaveText('Done · 31 s');
   await expect(idle.locator('.queue-state')).toHaveText('Queued');
   await expect(page.locator('.media-list').getByRole('progressbar')).toHaveCount(1);
   await look(page, 'selected-running-first-other');
 });
+
+for (const scale of [100, 125] as const) {
+  test(`the running row progress line sits below the status text at ${scale}% scale`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1380, height: 860 });
+    await openApp(page, {
+      ...batch(2),
+      settings: { ...ready.settings, interface_scale: scale },
+    });
+    const running = rows(page).nth(1);
+    const state = running.locator('.queue-state');
+    const bar = running.getByRole('progressbar', { name: 'Progress of Alpine lake 2.jpg' });
+    await expect(state).toHaveText('Running · 38%');
+    const stateBox = (await state.boundingBox())!;
+    const barBox = (await bar.boundingBox())!;
+    expect(stateBox.y + stateBox.height).toBeLessThanOrEqual(barBox.y - 2);
+  });
+}
 
 test('the running row differs from a selected row', async ({ page }) => {
   await page.setViewportSize({ width: 1380, height: 860 });
@@ -113,8 +132,11 @@ test.describe('removing while a queue runs', () => {
   }) => {
     await openApp(page, queue);
     const running = page.getByRole('button', { name: 'Remove Alpine lake 2.jpg' });
-    await expect(running).toBeDisabled();
+    await expect(running).toHaveAttribute('aria-disabled', 'true');
     await expect(running).toHaveAttribute('title', sentence);
+    await running.click({ force: true });
+    await expect(page.getByRole('dialog')).toContainText(sentence);
+    await page.getByRole('button', { name: 'OK', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Remove Alpine lake 1.jpg' })).toBeEnabled();
     await expect(page.getByRole('button', { name: 'Remove Alpine lake 5.jpg' })).toBeEnabled();
     const clear = page.getByRole('button', { name: 'Clear' });
@@ -150,7 +172,7 @@ test('from 100 % until the file is written the row and the status bar say Saving
   });
   const running = rows(page).nth(1);
   await expect(running.getByText('Saving…')).toBeVisible();
-  await expect(running).not.toContainText('100 %');
+  await expect(running).not.toContainText('100%');
   const bar = page.locator('.status-bar');
   await expect(bar.locator('strong')).toHaveText(/^Saving the result/);
   await expect(bar).not.toContainText(/ETA|≈|100%/);
@@ -174,7 +196,7 @@ test('after Cancel queue the window says Stopping until the engine is idle', asy
   const bar = page.locator('.status-bar');
   await expect(bar.locator('strong')).toHaveText('Stopping…');
   await expect(bar.locator('.status-detail')).toHaveText(
-    'Stopping 2 photos; waiting for the engine (up to 8 s).',
+    'Stopping 2 photos; waiting for the engine.',
   );
   await expect(bar).not.toContainText(/ETA|≈|%/);
   await expect(bar.getByRole('button', { name: 'Stopping…' })).toBeDisabled();
@@ -185,4 +207,39 @@ test('after Cancel queue the window says Stopping until the engine is idle', asy
   await expect(rows(page).nth(1)).toContainText('Stopping…');
   await expect(rows(page).nth(2)).toContainText('Stopping…');
   await expect(rows(page).nth(3)).not.toContainText(/Stopping|Queued|Running/);
+});
+
+test('updates a multi-step running row live with no snapshot refresh while another file is selected', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1380, height: 860 });
+  await openApp(page, {
+    ...video,
+    photos: 2,
+    worker: 'ready',
+    runningVideo: true,
+    jobSteps: [
+      { kind: 'stabilise', state: 'done' },
+      { kind: 'restore', fix: 'noise', state: 'done' },
+      { kind: 'video', state: 'running' },
+      { kind: 'deflicker', state: 'waiting' },
+      { kind: 'interpolate', state: 'waiting' },
+      { kind: 'audio_denoise', state: 'waiting' },
+    ],
+  });
+  await rows(page).first().locator('.media-select').click();
+  await expect(rows(page).first()).toHaveClass(/selected/);
+
+  const videoRow = rows(page).nth(2);
+  await expect(videoRow.locator('.queue-state')).toHaveText('Step 3 of 6 · 40%');
+
+  const refreshesBefore = (await hostCalls(page, 'refresh_snapshot')).length;
+  await emit(page, 'worker-message', {
+    type: 'progress',
+    data: { job_id: 'job-video-1', percentage: 75, completed_tiles: 3, total_tiles: 4 },
+  });
+  await expect(videoRow.locator('.queue-state')).toHaveText('Step 3 of 6 · 75%');
+  await expect(page.locator('.status-bar strong')).toContainText('75%');
+  const refreshesAfter = (await hostCalls(page, 'refresh_snapshot')).length;
+  expect(refreshesAfter).toBe(refreshesBefore);
 });

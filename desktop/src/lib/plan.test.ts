@@ -8,14 +8,324 @@ import {
   displayName,
   fitFor,
   frameRateChange,
+  isSlowMotionResult,
+  resultFps,
   interpolationLabel,
+  isStepModel,
+  libraryModelsForTask,
+  NOT_RAW_FORMAT,
+  outputBitDepthFor,
+  modelsForTask,
   pendingDownloads,
+  photoModel,
+  photoModelRunsAt1x,
   presetDownload,
   resolvePlan,
+  stepStagesReady,
   skipsUpscaleModel,
   supportsHdrPreservation,
 } from './plan';
 import { recipeFixStages, recipeMatches } from './recipes';
+import { buildStartInput } from './startInput';
+
+describe('isSlowMotionResult', () => {
+  it('takes a finished result at least 1.5 times as long as its original', () => {
+    const original = { duration_seconds: 10 };
+    expect(isSlowMotionResult({ output_duration_seconds: 20 }, original)).toBe(true);
+    expect(isSlowMotionResult({ output_duration_seconds: 15 }, original)).toBe(true);
+    expect(isSlowMotionResult({ output_duration_seconds: 14.9 }, original)).toBe(false);
+    expect(isSlowMotionResult({ output_duration_seconds: 20, partial: true }, original)).toBe(
+      false,
+    );
+    expect(isSlowMotionResult({ output_duration_seconds: 20 }, { duration_seconds: 0 })).toBe(
+      false,
+    );
+    expect(isSlowMotionResult(undefined, original)).toBe(false);
+  });
+});
+
+describe('step models', () => {
+  it('keeps the background and Dust & scratches models out of every model choice', () => {
+    const snapshot = demoSnapshot();
+    const byId = (id: string) => snapshot.catalog.models.find((model) => model.model_id === id)!;
+    expect(isStepModel(byId('birefnet_general'))).toBe(true);
+    expect(isStepModel(byId('migan'))).toBe(true);
+    expect(isStepModel(byId('fbcnn_color'))).toBe(false);
+    const ids = (models: { model_id: string }[]) => models.map((model) => model.model_id);
+    for (const task of ['denoise', 'upscale'] as const) {
+      expect(ids(modelsForTask(snapshot, task))).not.toContain('migan');
+      expect(ids(libraryModelsForTask(snapshot.catalog.models, task, 'photo'))).not.toContain(
+        'migan',
+      );
+    }
+    expect(ids(modelsForTask(snapshot, 'denoise'))).toContain('fbcnn_color');
+    expect(choosePresetModel(snapshot, 'denoise', 'best')?.model_id).not.toBe('migan');
+  });
+});
+
+describe('Low light in the plan', () => {
+  const lowStep = {
+    step: 'lowlight',
+    model_id: 'cidnet_lowlight',
+    params: { lowlight_strength: 0.5 },
+  };
+  function lowSnapshot(installed: boolean) {
+    // The demo's catalog objects are shared: work on a copy.
+    const snapshot = structuredClone(demoSnapshot());
+    snapshot.catalog.models.forEach((model) => (model.installed = true));
+    snapshot.catalog.models.find((model) => model.model_id === 'cidnet_lowlight')!.installed =
+      installed;
+    return snapshot;
+  }
+  const settingsWith = (
+    snapshot: ReturnType<typeof demoSnapshot>,
+    steps: UiSettings['step_stages'],
+  ): UiSettings => ({
+    ...snapshot.settings,
+    task: 'upscale',
+    selected_model_id: 'span_photo_x4',
+    output_scale: 4,
+    fix_stages: [],
+    step_stages: steps,
+  });
+  const options = { usingTemporalVideo: false, maskedSteps: ['repair'] };
+
+  it('is a step model: in no choice and no Restore candidate list', () => {
+    const snapshot = lowSnapshot(true);
+    const model = snapshot.catalog.models.find((entry) => entry.model_id === 'cidnet_lowlight')!;
+    expect(isStepModel(model)).toBe(true);
+    const ids = (models: { model_id: string }[]) => models.map((entry) => entry.model_id);
+    for (const task of ['denoise', 'upscale'] as const) {
+      expect(ids(modelsForTask(snapshot, task))).not.toContain('cidnet_lowlight');
+      expect(ids(libraryModelsForTask(snapshot.catalog.models, task, 'photo'))).not.toContain(
+        'cidnet_lowlight',
+      );
+    }
+  });
+
+  it('treats the Faces model as a step model too', () => {
+    const snapshot = lowSnapshot(true);
+    const model = snapshot.catalog.models.find((entry) => entry.model_id === 'cidnet_lowlight')!;
+    const faces = { ...model, model_id: 'face_stand_in', purposes: ['face_recovery'] };
+    expect(isStepModel(faces)).toBe(true);
+    expect(isStepModel({ ...faces, purposes: ['face'] })).toBe(false);
+  });
+
+  it('puts the stage after repair and before the background, with the model and its bytes', () => {
+    const snapshot = lowSnapshot(false);
+    const settings = settingsWith(snapshot, [
+      { step: 'remove_background', model_id: 'birefnet_general' },
+      lowStep,
+      { step: 'repair' },
+    ]);
+    const plan = resolvePlan(snapshot, settings, options);
+    expect(plan.slice(0, 3).map((stage) => stage.kind)).toEqual([
+      'repair',
+      'lowlight',
+      'remove_background',
+    ]);
+    const low = plan[1];
+    expect(low.role).toBe('step');
+    expect(low.model?.model_id).toBe('cidnet_lowlight');
+    expect(low.installed).toBe(false);
+    expect(low.sizeBytes).toBe(7_920_332);
+    expect(stepStagesReady(plan)).toBe(false);
+    expect(pendingDownloads(plan).stages.map((stage) => stage.kind)).toContain('lowlight');
+    expect(pendingDownloads(plan).left.cidnet_lowlight).toBe(7_920_332);
+  });
+
+  it('is ready once installed and counts no download', () => {
+    const snapshot = lowSnapshot(true);
+    const plan = resolvePlan(snapshot, settingsWith(snapshot, [lowStep]), options);
+    expect(plan[0].kind).toBe('lowlight');
+    expect(plan[0].installed).toBe(true);
+    expect(stepStagesReady(plan)).toBe(true);
+  });
+});
+
+describe('Reflections in the plan', () => {
+  const entry = { step: 'dereflect', model_id: 'windowseat_q3' };
+  function snapshotWith(installed: string[]) {
+    const snapshot = structuredClone(demoSnapshot());
+    snapshot.catalog.models.forEach((model) => (model.installed = true));
+    for (const model of snapshot.edit.step_models!) {
+      model.installed = installed.includes(model.model_id);
+    }
+    return snapshot;
+  }
+  const settingsWith = (
+    snapshot: ReturnType<typeof demoSnapshot>,
+    steps: UiSettings['step_stages'],
+    patch: Partial<UiSettings> = {},
+  ): UiSettings => ({
+    ...snapshot.settings,
+    task: 'upscale',
+    selected_model_id: 'span_photo_x4',
+    output_scale: 4,
+    fix_stages: [],
+    step_stages: steps,
+    ...patch,
+  });
+  const optionsFor = (snapshot: ReturnType<typeof demoSnapshot>) => ({
+    usingTemporalVideo: false,
+    maskedSteps: ['repair'],
+    features: ['image_repair', 'image_lowlight', 'image_dereflect'],
+    stepModels: snapshot.edit.step_models,
+  });
+
+  it('puts the stage after repair and before Low light, with the size bundle and its bytes', () => {
+    const snapshot = snapshotWith([]);
+    const settings = settingsWith(snapshot, [
+      { step: 'lowlight', model_id: 'cidnet_lowlight', params: { lowlight_strength: 0.5 } },
+      entry,
+      { step: 'repair' },
+    ]);
+    const plan = resolvePlan(snapshot, settings, optionsFor(snapshot));
+    expect(plan.slice(0, 3).map((stage) => stage.kind)).toEqual([
+      'repair',
+      'dereflect',
+      'lowlight',
+    ]);
+    const reflections = plan[1];
+    expect(reflections.role).toBe('step');
+    expect(reflections.label).toBe('Reflections');
+    expect(reflections.editModel?.model_id).toBe('windowseat_q3');
+    expect(reflections.installed).toBe(false);
+    expect(reflections.canDownload).toBe(true);
+    expect(reflections.sizeBytes).toBe(reflections.editModel!.total_size_bytes);
+    expect(stepStagesReady(plan)).toBe(false);
+  });
+
+  it('counts the download once, and none once installed', () => {
+    const snapshot = snapshotWith([]);
+    const plan = resolvePlan(snapshot, settingsWith(snapshot, [entry]), optionsFor(snapshot));
+    const pending = pendingDownloads(plan);
+    expect(pending.stages.map((stage) => stage.kind)).toEqual(['dereflect']);
+    expect(pending.bytes).toBe(plan[0].editModel!.total_size_bytes);
+    const ready = snapshotWith(['windowseat_q3']);
+    const done = resolvePlan(ready, settingsWith(ready, [entry]), optionsFor(ready));
+    expect(done[0].installed).toBe(true);
+    expect(stepStagesReady(done)).toBe(true);
+    expect(pendingDownloads(done).stages).toEqual([]);
+  });
+
+  it('is a missing stage when the catalog has lost the size, and Start waits', () => {
+    const snapshot = snapshotWith([]);
+    const plan = resolvePlan(
+      snapshot,
+      settingsWith(snapshot, [{ step: 'dereflect', model_id: 'windowseat_gone' }]),
+      optionsFor(snapshot),
+    );
+    expect(plan[0]).toMatchObject({ kind: 'dereflect', missing: true, installed: false });
+    expect(stepStagesReady(plan)).toBe(false);
+  });
+
+  it('runs alone at Same size', () => {
+    const snapshot = snapshotWith([]);
+    const plan = resolvePlan(
+      snapshot,
+      settingsWith(snapshot, [entry], { output_scale: 1, task: 'denoise' }),
+      optionsFor(snapshot),
+    );
+    expect(plan.map((stage) => stage.kind)).toEqual(['dereflect']);
+  });
+});
+
+describe('Kandinsky ImageSR in the plan', () => {
+  function kandinskySnapshot(installed: boolean) {
+    const snapshot = structuredClone(demoSnapshot());
+    for (const model of snapshot.catalog.photo_models ?? []) model.installed = installed;
+    return snapshot;
+  }
+  const settingsFor = (
+    snapshot: ReturnType<typeof demoSnapshot>,
+    patch: Partial<UiSettings> = {},
+  ): UiSettings => ({
+    ...snapshot.settings,
+    task: 'upscale',
+    selected_model_id: 'kandinsky_imagesr_2_q8',
+    output_scale: 2,
+    fixes: [],
+    fix_stages: [],
+    ...patch,
+  });
+  const options = { usingTemporalVideo: false };
+
+  it('lists both variants as photo bundles that run at the same size too', () => {
+    const snapshot = kandinskySnapshot(false);
+    const q8 = photoModel(snapshot, 'kandinsky_imagesr_2_q8')!;
+    expect(q8.scales).toEqual([1, 2, 4]);
+    expect(q8.parameters).toEqual(['creativity']);
+    expect(q8.licenses?.map((part) => part.license_name)).toEqual(['MIT', 'Apache-2.0']);
+    expect(photoModelRunsAt1x(q8)).toBe(true);
+    expect(photoModel(snapshot, 'span_photo_x4')).toBeUndefined();
+    expect(photoModelRunsAt1x(undefined)).toBe(false);
+  });
+
+  it('plans the bundle as the main row and downloads all of its files', () => {
+    const snapshot = kandinskySnapshot(false);
+    const plan = resolvePlan(snapshot, settingsFor(snapshot), options);
+    expect(plan).toHaveLength(1);
+    expect(plan[0]).toEqual(
+      expect.objectContaining({ kind: 'upscale', role: 'primary', label: 'Upscale ×2' }),
+    );
+    expect(plan[0].photoModel?.model_id).toBe('kandinsky_imagesr_2_q8');
+    expect(plan[0].sizeBytes).toBe(4_243_504_000 + 167_666_902);
+    expect(pendingDownloads(plan).left).toEqual({
+      kandinsky_imagesr_2_q8: 4_243_504_000 + 167_666_902,
+    });
+  });
+
+  it('is ready once installed, also at 1×', () => {
+    const snapshot = kandinskySnapshot(true);
+    const plan = resolvePlan(snapshot, settingsFor(snapshot, { output_scale: 1 }), options);
+    expect(plan[0]).toEqual(
+      expect.objectContaining({ label: 'Upscale ×1', installed: true, sizeBytes: 0 }),
+    );
+    expect(pendingDownloads(plan).stages).toEqual([]);
+  });
+
+  it('sends its creativity in Upscale only', () => {
+    const snapshot = kandinskySnapshot(true);
+    const start = (patch: Partial<UiSettings>) =>
+      buildStartInput(settingsFor(snapshot, patch), {
+        mediaIds: ['m'],
+        task: (patch.task ?? 'upscale') as 'upscale',
+        batchMode: false,
+        hasAudio: true,
+      });
+    expect(start({ primary_params: { creativity: 6 } }).primary_params).toEqual({ creativity: 6 });
+    expect(start({}).primary_params).toBeUndefined();
+    expect(start({ primary_params: {} }).primary_params).toBeUndefined();
+    expect(
+      start({ task: 'denoise', primary_params: { creativity: 6 } }).primary_params,
+    ).toBeUndefined();
+  });
+});
+
+describe('DNG output in the plan', () => {
+  it('is 16-bit, whatever the setting says, and stays 16-bit when a step turns it into a PNG', () => {
+    expect(outputBitDepthFor('dng', 'dng', 8)).toBe(16);
+    expect(outputBitDepthFor('dng', 'dng', 16)).toBe(16);
+    expect(outputBitDepthFor('dng', 'png', 16)).toBe(16);
+    expect(outputBitDepthFor('dng', 'png', 8)).toBe(16);
+    expect(outputBitDepthFor('tif', 'tif', 16)).toBe(16);
+    expect(outputBitDepthFor('png', 'png', 8)).toBe(8);
+    expect(NOT_RAW_FORMAT).toBe('tif');
+  });
+
+  it('sends a DNG at 16 bits and leaves every other format at the chosen depth', () => {
+    const snapshot = structuredClone(demoSnapshot());
+    const start = (output_format: UiSettings['output_format'], depth: 8 | 16 = 8) =>
+      buildStartInput(
+        { ...snapshot.settings, task: 'upscale', output_format, output_bit_depth: depth },
+        { mediaIds: ['m'], task: 'upscale', batchMode: false, hasAudio: true },
+      );
+    expect(start('dng')).toMatchObject({ output_format: 'dng', output_bit_depth: 16 });
+    expect(start('png')).toMatchObject({ output_format: 'png', output_bit_depth: 8 });
+    expect(start('tif', 16)).toMatchObject({ output_format: 'tif', output_bit_depth: 16 });
+  });
+});
 
 describe('model library resolution', () => {
   it('resolves Quick and Best by content and honours a pinned slot', () => {
@@ -26,6 +336,14 @@ describe('model library resolution', () => {
     expect(choosePresetModel(snapshot, 'upscale', 'quick', 'illustration')?.model_id).toBe(
       'realesrgan_x4plus_anime_6b',
     );
+    // Film S/M and Old Video S/M are held back until their blind tests: both use the photo models.
+    for (const content of ['film', 'old_video'] as const) {
+      for (const quality of ['quick', 'best'] as const) {
+        expect(choosePresetModel(snapshot, 'upscale', quality, content)?.model_id).toBe(
+          choosePresetModel(snapshot, 'upscale', quality, 'photo')?.model_id,
+        );
+      }
+    }
     expect(
       choosePresetModel(snapshot, 'upscale', 'best', 'illustration', {
         'upscale/illustration/best': 'realplksr_hfa2k_anime_x4',
@@ -66,7 +384,8 @@ describe('model library resolution', () => {
   it('maps fix chips to restoration checkpoints by quality', () => {
     const snapshot = demoSnapshot();
     expect(chooseFixModel(snapshot, 'jpeg', 'best')?.model_id).toBe('fbcnn_color');
-    expect(chooseFixModel(snapshot, 'blur', 'quick')?.model_id).toBe('nafnet_gopro_deblur');
+    expect(chooseFixModel(snapshot, 'blur', 'quick')?.model_id).toBe('nafnet_reds_deblur');
+    expect(chooseFixModel(snapshot, 'blur', 'best')?.model_id).toBe('nafnet_reds_deblur');
     expect(chooseFixModel(snapshot, 'noise', 'quick')?.model_id).toBe('denoise_realplksr_1x');
     expect(chooseFixModel(snapshot, 'noise', 'best')?.model_id).toBe('nafnet_sidd_width64');
   });
@@ -113,7 +432,12 @@ describe('model library resolution', () => {
     expect(chooseFixModel(snapshot, 'noise', 'quick')?.model_id).toBe('denoise_realplksr_1x');
     expect(chooseFixModel(snapshot, 'noise', 'best')?.model_id).toBe('nafnet_sidd_width64');
     for (const quality of ['quick', 'best'] as const) {
-      expect(chooseFixModel(snapshot, 'blur', quality)?.model_id).toBe('nafnet_gopro_deblur');
+      expect(chooseFixModel(snapshot, 'blur', quality)?.model_id).toBe('nafnet_reds_deblur');
+      expect(
+        chooseFixModel(snapshot, 'blur', quality, {
+          [`fix/blur/${quality}`]: 'nafnet_gopro_deblur',
+        })?.model_id,
+      ).toBe('nafnet_gopro_deblur');
       expect(chooseFixModel(snapshot, 'jpeg', quality)?.model_id).toBe('fbcnn_color');
       expect(chooseFixModel(snapshot, 'colour', quality)?.model_id).toBe('ddcolor_modelscope');
     }
@@ -140,7 +464,7 @@ describe('model library resolution', () => {
       fix_stages: [{ fix: 'noise' as const, model_id: 'scunet_color_real_psnr' }],
       preset_pins: {},
     };
-    const options = { faceEnabled: false, usingTemporalVideo: false };
+    const options = { usingTemporalVideo: false };
     let [fix, upscale] = resolvePlan(snapshot, settings, options);
     expect([fix.role, fix.fix, fix.label, fix.remembered]).toEqual([
       'fix',
@@ -203,15 +527,15 @@ describe('model library resolution', () => {
       fixes: ['noise', 'blur'],
       preset_pins: {},
     };
-    expect(presetDownload('quick', snapshot, ui)).toBe('290 MB download');
+    expect(presetDownload('quick', snapshot, ui)).toBe('304 MB download');
 
     snapshot.catalog.models.find((m) => m.model_id === 'localsr_quick_x4_v1')!.installed = true;
-    expect(presetDownload('quick', snapshot, ui)).toBe('287 MB download');
-    expect(presetDownload('best', snapshot, ui)).toBe('730 MB download');
+    expect(presetDownload('quick', snapshot, ui)).toBe('301 MB download');
+    expect(presetDownload('best', snapshot, ui)).toBe('766 MB download');
 
     const sameSize = { ...ui, task: 'denoise' as const, output_scale: 1 };
-    expect(presetDownload('quick', snapshot, sameSize)).toBe('287 MB download');
-    expect(presetDownload('best', snapshot, sameSize)).toBe('702 MB download');
+    expect(presetDownload('quick', snapshot, sameSize)).toBe('301 MB download');
+    expect(presetDownload('best', snapshot, sameSize)).toBe('736 MB download');
 
     const noFixSameSize = { ...sameSize, fix_stages: [], fixes: [] };
     expect(presetDownload('quick', snapshot, noFixSameSize)).toBe('');
@@ -223,13 +547,13 @@ describe('model library resolution', () => {
       fixes: ['noise' as const],
       preset_pins: { 'fix/noise/quick': 'scunet_color_real_psnr' },
     };
-    expect(presetDownload('quick', snapshot, pinnedNoise)).toBe('69 MB download');
-    expect(presetDownload('best', snapshot, pinnedNoise)).toBe('443 MB download');
+    expect(presetDownload('quick', snapshot, pinnedNoise)).toBe('72 MB download');
+    expect(presetDownload('best', snapshot, pinnedNoise)).toBe('464 MB download');
   });
 
   it('labels Same size plan rows by fix, Fix for own file, Colour for colour, and omits a catalog primary without fixes', () => {
     const snapshot = demoSnapshot();
-    const options = { faceEnabled: false, usingTemporalVideo: false };
+    const options = { usingTemporalVideo: false };
     const twoFixes = resolvePlan(
       snapshot,
       {
@@ -329,16 +653,10 @@ describe('model library resolution', () => {
     snapshot.catalog.models.find(
       (model) => model.model_id === 'realplksr_nomoswebphoto_x4',
     )!.installed = true;
-    const face = snapshot.catalog.models.find((model) => model.model_id === 'hat_l_x4_face');
-    const plan = resolvePlan(snapshot, snapshot.settings, {
-      faceModel: face,
-      faceEnabled: true,
-      usingTemporalVideo: false,
-    });
-    expect(plan.map((stage) => stage.kind)).toEqual(['deblock', 'upscale', 'face_restore']);
+    const plan = resolvePlan(snapshot, snapshot.settings, { usingTemporalVideo: false });
+    expect(plan.map((stage) => stage.kind)).toEqual(['deblock', 'upscale']);
     expect(plan[0].canDownload).toBe(true);
     expect(plan[1].installed).toBe(true);
-    expect(plan[2].needsFile).toBe(true);
     const pending = pendingDownloads(plan);
     expect(pending.stages.map((stage) => stage.model?.model_id)).toEqual(['fbcnn_color']);
     expect(pending.bytes).toBe(plan[0].model!.size_bytes);
@@ -353,7 +671,7 @@ describe('model library resolution', () => {
       video_interpolation: 'fps60' as const,
       video_interpolation_order: 'after_upscale' as const,
     };
-    const options = { faceEnabled: false, usingTemporalVideo: false };
+    const options = { usingTemporalVideo: false };
     let plan = resolvePlan(snapshot, settings, options);
     expect(plan.map((stage) => stage.kind)).toEqual(['upscale', 'interpolate']);
     const interpolate = plan[1];
@@ -389,10 +707,48 @@ describe('model library resolution', () => {
     expect(interpolationLabel('x2')).toBe('Interpolate 2×');
     expect(interpolationLabel('x4')).toBe('Interpolate 4×');
     expect(interpolationLabel('fps120')).toBe('Interpolate to 120 fps');
+    expect(resultFps('x2', 24)).toBe(48);
+    expect(resultFps('fps60', 59.94)).toBe(59.94);
+    expect(resultFps('fps60', 0)).toBeNull();
     expect(frameRateChange('x2', 29.97)).toBe('29.97 → 59.94 fps');
     expect(frameRateChange('fps60', 23.976)).toBe('23.976 → 60 fps');
     expect(frameRateChange('fps60', 59.94)).toBe('Already 59.94 fps · kept as it is');
     expect(frameRateChange('fps60', 0)).toBe('');
+  });
+
+  it('leaves Clean up audio out of the plan and the start input for slow motion', () => {
+    const snapshot = demoSnapshot();
+    const settings: UiSettings = {
+      ...snapshot.settings,
+      task: 'video',
+      selected_model_id: 'span_photo_x4',
+      selected_video_model_id: 'frame_by_frame',
+      video_interpolation: 'x2',
+      video_slow_motion: true,
+      video_clean_audio: true,
+    };
+    const options = { usingTemporalVideo: false, hasAudio: true };
+    const start = { mediaIds: ['m'], task: 'video' as const, batchMode: false };
+    expect(resolvePlan(snapshot, settings, options).map((stage) => stage.kind)).toEqual([
+      'upscale',
+      'interpolate',
+    ]);
+    const input = buildStartInput(settings, start);
+    expect(input.video_slow_motion).toBe(true);
+    expect(input.video_clean_audio).toBe(false);
+
+    // Only 2x and 4x count; any other target runs at normal speed with its sound.
+    const sixty = { ...settings, video_interpolation: 'fps60' as const };
+    expect(resolvePlan(snapshot, sixty, options).map((stage) => stage.kind)).toEqual([
+      'audio_denoise',
+      'upscale',
+      'interpolate',
+    ]);
+    expect(buildStartInput(sixty, start).video_slow_motion).toBe(false);
+    expect(buildStartInput(sixty, start).video_clean_audio).toBe(true);
+    expect(
+      buildStartInput({ ...settings, video_slow_motion: false }, start).video_clean_audio,
+    ).toBe(true);
   });
 
   it('adds Clean up audio with its pending download only for videos with audio', () => {
@@ -409,7 +765,7 @@ describe('model library resolution', () => {
       selected_video_model_id: 'frame_by_frame',
       video_clean_audio: true,
     };
-    const options = { faceEnabled: false, usingTemporalVideo: false, hasAudio: true };
+    const options = { usingTemporalVideo: false, hasAudio: true };
 
     const plan = resolvePlan(snapshot, settings, options);
     expect(plan.map((stage) => stage.kind)).toEqual(['audio_denoise', 'upscale']);
@@ -486,7 +842,7 @@ describe('model library resolution', () => {
       fix_stages: [{ fix: 'colour' as const, model_id: 'ddcolor_modelscope' }],
       fixes: ['colour' as const],
     };
-    const options = { faceEnabled: false, usingTemporalVideo: false };
+    const options = { usingTemporalVideo: false };
     const recipe: Recipe = {
       id: 'colour-video',
       name: 'Colour video',
@@ -532,7 +888,7 @@ describe('model library resolution', () => {
       ],
       fixes: ['jpeg' as const, 'noise' as const],
     };
-    const options = { faceEnabled: false, usingTemporalVideo: false };
+    const options = { usingTemporalVideo: false };
     const plan = resolvePlan(snapshot, restoreSettings, options);
     expect(plan.map((s) => [s.kind, s.role, s.model?.model_id])).toEqual([
       ['deblock', 'fix', 'fbcnn_color'],
@@ -568,7 +924,6 @@ describe('model library resolution', () => {
       fixes: ['blur' as const],
     };
     const temporalPlan = resolvePlan(snapshot, temporalSettings, {
-      faceEnabled: false,
       usingTemporalVideo: true,
       selectedVideoModel: videoModel,
     });
@@ -579,7 +934,7 @@ describe('model library resolution', () => {
       resolvePlan(
         snapshot,
         { ...temporalSettings, video_target_resolution: 720 },
-        { faceEnabled: false, usingTemporalVideo: true, selectedVideoModel: videoModel },
+        { usingTemporalVideo: true, selectedVideoModel: videoModel },
       ).map((s) => [s.kind, s.role, s.label]),
     ).toEqual([['video', 'primary', 'Upscale']]);
 
@@ -596,7 +951,6 @@ describe('model library resolution', () => {
       halo: 16,
       precision: 'fp32' as const,
       safe_memory: true,
-      enable_face_model: false,
       fixes: ['jpeg' as const, 'noise' as const],
       stages: [
         { kind: 'deblock', model_id: 'fbcnn_color', fix: 'jpeg' as const },
@@ -620,7 +974,8 @@ describe('model library resolution', () => {
         snapshot.catalog,
       ),
     ).toBe(false);
-    // Recipes with Faces in fixes/stages still match when applied without Faces.
+    // A recipe saved with the old Faces step (fixes, stage and its fields) still matches when
+    // applied without it.
     expect(
       recipeMatches(
         {
@@ -635,12 +990,13 @@ describe('model library resolution', () => {
           precision: 'fp32',
           safe_memory: true,
           enable_face_model: true,
+          face_fidelity: 70,
           fixes: ['faces'],
           stages: [
             { kind: 'upscale', model_id: 'hat_s_x4' },
-            { kind: 'face_restore', model_id: 'hat_s_x4_face', fidelity: 0.7 },
+            { kind: 'face_restore', model_id: 'a_face_model', fidelity: 0.7 },
           ],
-        },
+        } as unknown as Recipe,
         {
           ...snapshot.settings,
           task: 'upscale',
@@ -651,7 +1007,6 @@ describe('model library resolution', () => {
           halo: 32,
           precision: 'fp32',
           safe_memory: true,
-          enable_face_model: false,
           fixes: [],
           fix_stages: [],
         },
@@ -689,10 +1044,103 @@ describe('model library resolution', () => {
     expect(choosePresetModel(snapshot, 'denoise', 'quick', 'photo')).toBeTruthy();
 
     const plan = resolvePlan(snapshot, noChipVideoRestore, {
-      faceEnabled: false,
       usingTemporalVideo: false,
       hasAudio: true,
     });
-    expect(plan.map((stage) => stage.kind)).toEqual(['audio_denoise', 'interpolate']);
+    expect(plan.map((stage) => stage.kind)).toEqual(['audio_denoise', 'deflicker', 'interpolate']);
+  });
+
+  it('places the deflicker stage after primary and before after-upscale interpolation, and omits it on SeedVR2 or photos', () => {
+    const snapshot = demoSnapshot();
+    const baseVideo: UiSettings = {
+      ...snapshot.settings,
+      task: 'video',
+      video_task: 'upscale',
+      selected_video_model_id: 'frame_by_frame',
+      selected_model_id: 'span_photo_x4',
+      output_scale: 4,
+      deflicker: true,
+      video_interpolation: 'x2',
+      video_interpolation_order: 'after_upscale',
+    };
+    const options = { usingTemporalVideo: false };
+    const afterPlan = resolvePlan(snapshot, baseVideo, options);
+    expect(afterPlan.map((stage) => stage.kind)).toEqual(['upscale', 'deflicker', 'interpolate']);
+    expect(afterPlan[1]).toEqual({
+      kind: 'deflicker',
+      role: 'step',
+      label: 'De-flicker',
+      installed: true,
+      canDownload: false,
+      needsFile: false,
+      sizeBytes: 0,
+    });
+    expect(pendingDownloads(afterPlan).stages.some((stage) => stage.kind === 'deflicker')).toBe(
+      false,
+    );
+
+    const beforePlan = resolvePlan(
+      snapshot,
+      { ...baseVideo, video_interpolation_order: 'before_upscale' },
+      options,
+    );
+    expect(beforePlan.map((stage) => stage.kind)).toEqual(['interpolate', 'upscale', 'deflicker']);
+
+    const seedvr2 = snapshot.catalog.video_models.find((m) => m.model_id === 'seedvr2_3b')!;
+    const temporalPlan = resolvePlan(
+      snapshot,
+      { ...baseVideo, selected_video_model_id: 'seedvr2_3b' },
+      { usingTemporalVideo: true, selectedVideoModel: seedvr2 },
+    );
+    expect(temporalPlan.some((stage) => stage.kind === 'deflicker')).toBe(false);
+
+    const photoPlan = resolvePlan(snapshot, { ...baseVideo, task: 'upscale' }, options);
+    expect(photoPlan.some((stage) => stage.kind === 'deflicker')).toBe(false);
+  });
+});
+
+describe('the Quick add-on stage of an Edit', () => {
+  const edit = (installedAddon: boolean, speed?: 'full' | 'lightning') => {
+    const snapshot = demoSnapshot();
+    const model = snapshot.edit.models.find((entry) => entry.model_id === 'qwen_edit_2511_q2_k')!;
+    const addon = snapshot.edit.addons![0];
+    addon.installed = installedAddon;
+    const settings: UiSettings = {
+      ...snapshot.settings,
+      task: 'edit',
+      edit_model_id: model.model_id,
+      edit_speed: speed,
+    };
+    return {
+      model,
+      addon,
+      stages: resolvePlan(snapshot, settings, {
+        usingTemporalVideo: false,
+        editModel: model,
+        editAddon: addon,
+      }),
+    };
+  };
+
+  it('adds a second stage in Quick that the download total counts', () => {
+    const { model, addon, stages } = edit(false, 'lightning');
+    expect(stages.map((stage) => stage.kind)).toEqual(['edit', 'edit_addon']);
+    expect(stages[1]).toMatchObject({
+      role: 'step',
+      label: 'Quick',
+      installed: false,
+      canDownload: true,
+      sizeBytes: addon.total_size_bytes,
+    });
+    const pending = pendingDownloads(stages);
+    expect(pending.bytes).toBe(model.total_size_bytes + addon.total_size_bytes);
+    expect(Object.keys(pending.left).sort()).toEqual([model.model_id, addon.model_id].sort());
+  });
+
+  it('has one stage in Best, and none to download once the file is there', () => {
+    expect(edit(false, 'full').stages.map((stage) => stage.kind)).toEqual(['edit']);
+    const installed = edit(true, 'lightning');
+    expect(installed.stages[1].sizeBytes).toBe(0);
+    expect(pendingDownloads(installed.stages).bytes).toBe(installed.model.total_size_bytes);
   });
 });

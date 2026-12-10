@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build, sign, notarize and package a LocalSR macOS arm64 (MPS) beta, including the
 # separate signed engine payload the in-app updater needs when the engine identity
-# changes, and a ready update-feed entry. Usage: scripts/release_macos_beta.sh
+# changes, the portable zip, and a ready update-feed entry. Usage: scripts/release_macos_beta.sh
 # The version comes from pyproject.toml; the tree must be committed. LOCALSR_FEED_NOTES
 # sets the text the update dialog shows for this entry.
 set -euo pipefail
@@ -12,7 +12,8 @@ export DEVELOPER_DIR="${DEVELOPER_DIR:-$(xcode-select -p)}"
 export PATH="$HOME/.cargo/bin:$(brew --prefix rustup)/bin:$PWD/.venv/bin:$PATH"
 VERSION=$(python3 -c 'import tomllib;print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')
 SHORT_VERSION=${VERSION%%-*}
-IDENTITY="Developer ID Application: Hermes Reisner (Z2TU844D84)"
+TEAM_ID="Z2TU844D84"
+IDENTITY="Developer ID Application: Hermes Reisner ($TEAM_ID)"
 PROFILE=LocalSR-Z2TU844D84-notary
 OUT="$PWD/build/release-$VERSION"
 mkdir -p "$OUT"
@@ -21,7 +22,8 @@ APP_NAME="LocalSR.app"
 HOST_BASE="https://github.com/HerRei/local-upscale/releases/download/v$VERSION"
 step() { printf '\n==> %s (%s)\n' "$1" "$(date +%H:%M:%S)"; }
 
-test -z "$(git status --porcelain -- src desktop packaging scripts pyproject.toml)" || { echo "uncommitted source changes"; exit 1; }
+# The source bundle archives $COMMIT, so everything the app is built from or ships must be committed.
+test -z "$(git status --porcelain -- src desktop packaging scripts protocol pyproject.toml LICENSE LICENSE-EXCEPTIONS THIRD_PARTY_NOTICES.md)" || { echo "uncommitted source changes"; exit 1; }
 # The source bundle is the last step but its inputs are built much earlier, so check
 # them now rather than after half an hour of building, signing and notarizing.
 for required in build/lgpl-media/dist/corresponding-source build/lgpl-media/opencv/corresponding-source \
@@ -34,6 +36,8 @@ for required in build/lgpl-media/dist/corresponding-source build/lgpl-media/open
   }
 done
 python -c 'import dmgbuild' 2>/dev/null || { echo "missing dmgbuild: uv pip install --python .venv/bin/python 'dmgbuild>=1.6.7,<2'"; exit 1; }
+# Suggestions plan from a measured table; the unmeasured pilot never ships.
+python scripts/export_autopilot.py --release-check
 COMMIT=$(git rev-parse HEAD)
 export LOCALSR_UPDATE_PUBLIC_KEY="$(tr -d '\n' < packaging/updates/production.pub)"
 export LOCALSR_UPDATE_BACKEND=mps
@@ -43,6 +47,7 @@ echo "commit $COMMIT engine $LOCALSR_ENGINE_ID"
 
 step "verify licensing-clean media runtime"
 python scripts/verify_codec_allowlist.py --python-env "$(command -v python)" > "$OUT/runtime-policy.json"
+python scripts/verify_opencv_api.py --python-env "$(command -v python)" > "$OUT/opencv-api.json"
 # Wheels for a newer macOS than the app's minimum (the installer picks the newest one for
 # the release Mac) would ship native files older Macs cannot load (#183, MLX in 0.6.0).
 python scripts/verify_macos_deployment.py --minimum 14.0 \
@@ -75,6 +80,18 @@ notarize "$OUT/notarize-app.zip" "$OUT/notary-app.json"
 xcrun stapler staple "$APP" && xcrun stapler validate "$APP"
 spctl --assess --type execute --verbose=2 "$APP"
 
+step "portable zip"
+# LocalSR.app as stapled above, with the marker that keeps the copy's data in LocalSR-Data
+# beside it (#200). The ticket is stapled to the app inside; the zip itself is notarized
+# too, as Apple then checks the exact copy users download. The smoke test runs the unzipped
+# copy and fails if anything in ~/Library/Application Support/LocalSR or ~/Library/Caches/
+# LocalSR changes, so quit any running LocalSR first. A translocated start (the zip opened
+# from Downloads) needs the published zip: docs/releasing.md has that check by hand.
+PORTABLE="$OUT/LocalSR-v$VERSION-macOS-arm64-portable.zip"
+python scripts/make_portable_zip.py build --target macos-arm64-mps --app "$APP" --out "$OUT"
+notarize "$PORTABLE" "$OUT/notary-portable.json"
+python scripts/make_portable_zip.py smoke "$PORTABLE" --report "$OUT/portable-smoke.json"
+
 step "disk image"
 DMG="$OUT/LocalSR-v$VERSION-macOS-arm64.dmg"
 # The drag-to-Applications window: app, Applications shortcut and the arrow background.
@@ -90,8 +107,11 @@ UPDATE="$OUT/LocalSR-v$VERSION-macOS-arm64.app.tar.gz"
 rm -f "$UPDATE" "$UPDATE.sig"
 # macOS tar stores extended attributes as hidden AppleDouble "._" entries by default.
 # The updater strips the bundle name from every entry, so the top-level "._<app>" entry
-# became an empty path and unpacking failed (0.1.0/0.1.1). Write plain entries only.
-COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --no-acls --no-fflags -C "$OUT" -czf "$UPDATE" "$APP_NAME"
+# became an empty path and unpacking failed (0.1.0/0.1.1). Write plain entries only. For the
+# same reason bsdtar must not read sparse files as sparse: it would write such a file under a
+# made-up name ("GNUSparseFile.0/..."), which the app's engine reader (and Tauri's installer)
+# takes at its word.
+COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --no-acls --no-fflags --no-read-sparse -C "$OUT" -czf "$UPDATE" "$APP_NAME"
 python3 - "$UPDATE" "$APP_NAME" <<'PY'
 import sys, tarfile
 archive, app = sys.argv[1:]
@@ -112,10 +132,37 @@ ENGINE_PREFIX="LocalSR-v$VERSION-macOS-arm64.engine.tar.gz"
 ENGINE_MANIFEST="LocalSR-v$VERSION-macOS-arm64.engine-payload.json"
 # The feed names the update form, which every updater since 0.4.0 reads.
 ENGINE_UPDATE="LocalSR-v$VERSION-macOS-arm64.engine-update.json"
+# Every file the engine unpacks; the app checks an installed engine against this signed list.
+ENGINE_FILES="LocalSR-v$VERSION-macOS-arm64.engine-files.json"
+ENGINE_STEM="LocalSR-v$VERSION-macOS-arm64"
+ENGINE_CHUNKS="$ENGINE_STEM.engine-chunks.json.zst"
+APP_CHUNKS="$ENGINE_STEM.app-chunks.json.zst"
 python scripts/prepare_engine_payload.py --target macos-arm64-mps --output "$ENGINE_OUT" \
   --engine "$APP/Contents/Resources/engine" --version "$VERSION" --commit "$COMMIT" \
   --engine-id "$LOCALSR_ENGINE_ID"
-for file in "$ENGINE_OUT/$ENGINE_MANIFEST" "$ENGINE_OUT/$ENGINE_UPDATE" "$ENGINE_OUT"/*.part-*; do
+cargo build --manifest-path desktop/src-tauri/Cargo.toml --release --bin engine-chunks
+ENGINE_CHUNKS_BIN="desktop/src-tauri/target/release/engine-chunks"
+# Verify the signed Mac app archive with the app's own Rust reader (step 0 release gate).
+"$ENGINE_CHUNKS_BIN" verify-app-archive --archive "$UPDATE" --engine-files "$ENGINE_OUT/$ENGINE_FILES"
+# Build and verify the content-defined engine chunk store (step 1).
+"$ENGINE_CHUNKS_BIN" build --engine-dir "$APP/Contents/Resources/engine" \
+  --engine-files "$ENGINE_OUT/$ENGINE_FILES" --out-dir "$ENGINE_OUT" --stem "$ENGINE_STEM" \
+  > "$ENGINE_OUT/$ENGINE_STEM.engine-chunks.report.json"
+"$ENGINE_CHUNKS_BIN" verify --index "$ENGINE_OUT/$ENGINE_CHUNKS" \
+  --engine-files "$ENGINE_OUT/$ENGINE_FILES" --packs-dir "$ENGINE_OUT"
+# Build and verify the content-defined macOS .app bundle chunk store (step 2).
+rm -f "$OUT/$APP_CHUNKS" "$OUT/$APP_CHUNKS.sig" "$OUT/$ENGINE_STEM.app-chunks.pack-"* "$OUT/$ENGINE_STEM.app-chunks.report.json"
+"$ENGINE_CHUNKS_BIN" build-app --app "$APP" --archive "$UPDATE" \
+  --engine-files "$ENGINE_OUT/$ENGINE_FILES" --out-dir "$OUT" --stem "$ENGINE_STEM" \
+  --version "$VERSION" --channel "beta" --target "darwin-aarch64-mps-native" \
+  --backend "mps" --kind "native" --engine-id "$LOCALSR_ENGINE_ID" \
+  --executable-relpath "Contents/MacOS/localsr-next" \
+  > "$OUT/$ENGINE_STEM.app-chunks.report.json"
+"$ENGINE_CHUNKS_BIN" verify-app --index "$OUT/$APP_CHUNKS" --archive "$UPDATE" \
+  --engine-files "$ENGINE_OUT/$ENGINE_FILES" --packs-dir "$OUT" \
+  --verify-signing --expected-team-id "$TEAM_ID"
+python scripts/beta_update_signing.py sign "$OUT/$APP_CHUNKS"
+for file in "$ENGINE_OUT/$ENGINE_MANIFEST" "$ENGINE_OUT/$ENGINE_UPDATE" "$ENGINE_OUT/$ENGINE_FILES" "$ENGINE_OUT/$ENGINE_CHUNKS" "$ENGINE_OUT"/*.part-*; do
   python scripts/beta_update_signing.py sign "$file"
 done
 
@@ -124,12 +171,14 @@ done
 # start the engine they install. It works on links in its own folder, with a disposable key.
 step "updates from older releases with their own update code"
 python scripts/upgrade_check.py --target macos-arm64-mps --payload "$ENGINE_OUT" \
+  --app-archive "$UPDATE" --fetch-delta-seed --test-engine-delta \
   --version "$VERSION" --work "$OUT/upgrade-check" --cargo-target build/upgrade-check-target
 rm -rf "$OUT/upgrade-check"
 
 step "corresponding source and notices"
 rm -rf "$OUT/source"
 python scripts/build_source_bundle.py --inventory "$APP" --output "$OUT/source" --commit "$COMMIT" \
+  --environment "$OUT/mac-environment.txt" \
   --media-source build/lgpl-media/dist/corresponding-source \
   --opencv-source build/lgpl-media/opencv/corresponding-source \
   --extra-source libraw=build/extra-sources/rawpy-0.27.0.tar.gz \
@@ -137,11 +186,11 @@ python scripts/build_source_bundle.py --inventory "$APP" --output "$OUT/source" 
 tar -C "$OUT" -czf "$OUT/LocalSR-v$VERSION-source-and-notices.tar.gz" source
 
 step "checksums and feed entry"
-(cd "$OUT" && shasum -a 256 "LocalSR-v$VERSION-macOS-arm64.dmg" "LocalSR-v$VERSION-macOS-arm64.app.tar.gz" "LocalSR-v$VERSION-source-and-notices.tar.gz" > SHA256SUMS)
-(cd "$ENGINE_OUT" && shasum -a 256 "$ENGINE_MANIFEST" "$ENGINE_UPDATE" *.part-* >> "$OUT/SHA256SUMS")
-python3 - "$OUT" "$VERSION" "$COMMIT" "$LOCALSR_ENGINE_ID" "$HOST_BASE" "$ENGINE_MANIFEST" "$ENGINE_UPDATE" <<'PY'
+(cd "$OUT" && shasum -a 256 "LocalSR-v$VERSION-macOS-arm64.dmg" "LocalSR-v$VERSION-macOS-arm64.app.tar.gz" "LocalSR-v$VERSION-macOS-arm64-portable.zip" "LocalSR-v$VERSION-source-and-notices.tar.gz" "$APP_CHUNKS" *.app-chunks.pack-* > SHA256SUMS)
+(cd "$ENGINE_OUT" && shasum -a 256 "$ENGINE_MANIFEST" "$ENGINE_UPDATE" "$ENGINE_FILES" "$ENGINE_CHUNKS" *.engine-chunks.pack-* *.part-* >> "$OUT/SHA256SUMS")
+python3 - "$OUT" "$VERSION" "$COMMIT" "$LOCALSR_ENGINE_ID" "$HOST_BASE" "$ENGINE_MANIFEST" "$ENGINE_UPDATE" "$ENGINE_FILES" "$ENGINE_CHUNKS" "$ENGINE_STEM.engine-chunks.pack-" "$APP_CHUNKS" "$ENGINE_STEM.app-chunks.pack-" <<'PY'
 import datetime, hashlib, json, os, sys, tarfile
-out, version, commit, engine_id, host, manifest_name, update_name = sys.argv[1:]
+out, version, commit, engine_id, host, manifest_name, update_name, files_name, chunks_name, pack_prefix, app_chunks_name, app_pack_prefix = sys.argv[1:]
 
 def sha256(path):
     digest = hashlib.sha256()
@@ -165,6 +214,14 @@ with tarfile.open(update) as archive:
 manifest_path = f"{out}/engine/{manifest_name}"
 manifest = json.load(open(manifest_path))
 parts = [download_file(f"{out}/engine/{part['filename']}", part["filename"]) for part in manifest["parts"]]
+pack_names = sorted(
+    name for name in os.listdir(f"{out}/engine")
+    if name.startswith(pack_prefix) and not name.endswith((".sig", ".sha256"))
+)
+app_pack_names = sorted(
+    name for name in os.listdir(out)
+    if name.startswith(app_pack_prefix) and not name.endswith((".sig", ".sha256"))
+)
 contract = {
     "channel": "beta",
     "backend": "mps",
@@ -174,17 +231,22 @@ contract = {
     "size": os.path.getsize(update),
     "unpacked_size": app_unpacked + manifest["unpacked_bytes"],
     "sha256": sha256(update),
+    "app_chunks": download_file(f"{out}/{app_chunks_name}", app_chunks_name),
+    "app_packs": [{"name": pack, "url": f"{host}/{pack}"} for pack in app_pack_names],
     "engine": {
         "id": engine_id,
         "manifest": download_file(f"{out}/engine/{update_name}", update_name),
         "parts": parts,
+        "files": download_file(f"{out}/engine/{files_name}", files_name),
+        "chunks": download_file(f"{out}/engine/{chunks_name}", chunks_name),
+        "packs": [{"name": pack, "url": f"{host}/{pack}"} for pack in pack_names],
     },
 }
 feed = {
     "version": version,
     "pub_date": datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
     "notes": os.environ.get("LOCALSR_FEED_NOTES")
-    or f"LocalSR {version}. What changed: https://herrei.github.io/localsr/release-notes/",
+    or f"LocalSR {version}. What changed: https://localsr.com/release-notes/",
     "platforms": {
         "darwin-aarch64-mps-native": {
             "url": f"{host}/LocalSR-v{version}-macOS-arm64.app.tar.gz",

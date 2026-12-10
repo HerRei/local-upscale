@@ -65,18 +65,30 @@ class JobRequest:
     preserve_metadata: bool
     safe_memory: bool
     output_scale: int | None = None
+    # The output size as a box in pixels, instead of output_scale (engine feature
+    # image_target_size), and the pixel density written into the file with it.
+    target_size: dict[str, object] | None = None
+    output_ppi: int | None = None
     face_model_path: str | None = None
     face_fidelity: float = 0.7
     allow_unverified_checkpoint: bool | None = None
     approved_checkpoint_sha256: str | None = None
     preview_enabled: bool = True
     preview_max_fps: float = 2.0
-    preview_max_dimension: int = 320
+    preview_max_dimension: int = 1280
     scratch_directory: str | None = None
     output_temporary_directory: str | None = None
+    expected_output_dir_identity: dict[str, int] | None = None
+    expected_scratch_dir_identity: dict[str, int] | None = None
+    expected_source_file_identity: dict[str, int] | None = None
     stages: list[dict[str, object]] | None = None
     # Apple silicon: run supported models through Core ML on the Neural Engine.
     neural_engine: bool = True
+    output_bit_depth: int = 8
+    # Each step before the main model sends its picture at this size (stage_results).
+    stage_picture_max_dimension: int | None = None
+    # A folder for each step's full-size picture, as <stage_index>.png (or .jpg when disk is low) (stage_results).
+    stage_results_directory: str | None = None
 
     def to_json(self) -> str:
         return json.dumps({"type": "job_request", "data": asdict(self)})
@@ -108,11 +120,30 @@ class EditJobRequest:
     accepted_terms: bool = False
     scratch_directory: str | None = None
     output_temporary_directory: str | None = None
+    expected_output_dir_identity: dict[str, int] | None = None
+    expected_scratch_dir_identity: dict[str, int] | None = None
+    expected_source_file_identity: dict[str, int] | None = None
     family: str = ""
     custom_files: dict[str, str] | None = None
+    edit_text_encoder: str = "auto"
+    edit_vae: str = "auto"
+    edit_vram_limit_mb: int = 0
+    edit_allow_any_size: bool = False
+    edit_allow_over_minimum: bool = False
+    # "lightning" applies the family's 4-step LoRA at lightning_lora_path, a file the host
+    # resolves from the installed catalog item when it sends the job.
+    speed: str = "full"
+    lightning_lora_path: str | None = None
+    # The painted area of an edit, a mask the size of the photo: only that area changes.
+    mask_path: str | None = None
+    # Reference images, in order: each one is passed as a further -r after the photo.
+    reference_paths: list[str] | None = None
 
     def to_json(self) -> str:
-        return json.dumps({"type": "edit_job_request", "data": asdict(self)})
+        # An optional field left at None is left out: the schema takes its absence, and
+        # lightning_lora_path is never null.
+        data = {key: value for key, value in asdict(self).items() if value is not None}
+        return json.dumps({"type": "edit_job_request", "data": data})
 
 
 @dataclass
@@ -158,6 +189,9 @@ class VideoJobRequest:
     external_ffmpeg: str | None = None
     scratch_directory: str | None = None
     output_temporary_directory: str | None = None
+    expected_output_dir_identity: dict[str, int] | None = None
+    expected_scratch_dir_identity: dict[str, int] | None = None
+    expected_source_file_identity: dict[str, int] | None = None
     # Frame-by-frame engines run at the checkpoint's native scale, then
     # downsample each restored frame when a smaller 2×/3× output is requested.
     output_scale: int | None = None
@@ -165,11 +199,12 @@ class VideoJobRequest:
     approved_checkpoint_sha256: str | None = None
     preview_enabled: bool = True
     preview_max_fps: float = 2.0
-    preview_max_dimension: int = 320
+    preview_max_dimension: int = 1280
     # Optional frame interpolation (frame-by-frame engine): "off", "x2", "x4", "fps60"
     # or "fps120", run "after_upscale" or "before_upscale" with a catalog RIFE bundle.
     interpolation: str = "off"
     interpolation_order: str = "after_upscale"
+    slow_motion: bool = False
     interpolation_model_id: str | None = None
     interpolation_bundle_dir: str | None = None
     # Optional speech audio cleanup via DeepFilterNet3.
@@ -184,6 +219,10 @@ class VideoJobRequest:
     hdr_mode: str = "reject"
     neural_engine: bool = True
     stages: list[dict[str, object]] | None = None
+    video_bit_depth: int = 8
+    av1_film_grain: bool = False
+    image_sequence: bool = False
+    sequence_fps: float | None = None
 
     def to_json(self) -> str:
         return json.dumps({"type": "video_job_request", "data": asdict(self)})
@@ -197,18 +236,28 @@ class BenchmarkRequest:
     model_name: str
     device: str
     workload: str = "v1"
+    models: list[dict[str, str]] | None = None
 
     def to_json(self) -> str:
-        return json.dumps({"type": "benchmark_request", "data": asdict(self)})
+        data = asdict(self)
+        if data["models"] is None:
+            del data["models"]
+        return json.dumps({"type": "benchmark_request", "data": data})
 
 
 @dataclass
 class MediaProbeRequest:
     media_path: str
     max_dimension: int = 1600
+    image_sequence: bool = False
+    sequence_fps: float | None = None
+    expected_source_file_identity: dict[str, int] | None = None
 
     def to_json(self) -> str:
-        return json.dumps({"type": "media_probe_request", "data": asdict(self)})
+        data = asdict(self)
+        if data["expected_source_file_identity"] is None:
+            del data["expected_source_file_identity"]
+        return json.dumps({"type": "media_probe_request", "data": data})
 
 
 @dataclass
@@ -252,6 +301,12 @@ class StageStarted:
     stage_count: int
     stage_kind: str
     model_id: str
+    # The step's registry id and the problem a fix stage fixes ("" for none).
+    step: str = ""
+    fix: str = ""
+    # The main model's stage: only its finished tiles can be kept by a stop; after it, the
+    # whole result can, without the steps still to run.
+    primary: bool = False
 
     def to_json(self) -> str:
         return json.dumps({"type": "stage_started", "data": asdict(self)})
@@ -277,9 +332,42 @@ class StageCompleted:
     stage_index: int
     stage_count: int
     stage_kind: str
+    step: str = ""
+    fix: str = ""
 
     def to_json(self) -> str:
         return json.dumps({"type": "stage_completed", "data": asdict(self)})
+
+
+@dataclass
+class StageResult:
+    """The picture a step before the main model finished with (engine feature stage_results).
+
+    ``width`` and ``height`` are the step's own pixels, ``preview_*`` the JPEG's. A skipped
+    step sends no picture and says why in ``note``.
+    """
+
+    job_id: str
+    stage_index: int
+    stage_count: int
+    step: str
+    fix: str = ""
+    skipped: bool = False
+    note: str = ""
+    width: int = 0
+    height: int = 0
+    jpeg_base64: str = ""
+    preview_width: int = 0
+    preview_height: int = 0
+    image_path: str = ""
+    # Other pictures the step made to choose from (Remove objects' generative variations):
+    # {"seed": n} and, when the job keeps step pictures, "image_path" (<stage_index>-v<n>.png or .jpg).
+    # The step's own picture is the first variation; running the job again with a seed
+    # reproduces that variation.
+    variations: list[dict] = field(default_factory=list)
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "stage_result", "data": asdict(self)})
 
 
 @dataclass
@@ -351,6 +439,7 @@ class MediaInfo:
     hdr_format: str = ""
     audio_warning: str = ""
     has_audio: bool = True
+    field_order: str = ""
 
     def to_json(self) -> str:
         return json.dumps({"type": "media_info", "data": asdict(self)})
@@ -396,18 +485,29 @@ class TileUpdate:
     frame_index: int = -1
     stage_index: int = 0
     processing_stage: str = ""
+    # A step that works on regions of its own (the windows of Dust & scratches, a face, a strip
+    # of Low light): they differ in size and may overlap, so the viewer draws no regular grid
+    # for them. Left out of the message when false.
+    regions: bool = False
 
     def to_json(self) -> str:
-        return json.dumps({"type": "tile_update", "data": asdict(self)})
+        data = asdict(self)
+        if not data["regions"]:
+            del data["regions"]  # Keep the wire format unchanged for ordinary tiles.
+        return json.dumps({"type": "tile_update", "data": data})
 
 
 @dataclass
 class BenchmarkTile(TileUpdate):
     device: str = ""
     scene_id: str = ""
+    model_name: str = ""
+    scale: int = 4
 
     def to_json(self) -> str:
-        return json.dumps({"type": "benchmark_tile", "data": asdict(self)})
+        data = asdict(self)
+        del data["regions"]  # A benchmark runs the plain tiled models only.
+        return json.dumps({"type": "benchmark_tile", "data": data})
 
 
 @dataclass
@@ -425,9 +525,14 @@ class LivePreviewFrame:
     frame_index: int = -1
     active_tile_size: int = 0
     stage_index: int = 0
+    # See TileUpdate.regions. Left out of the message when false.
+    regions: bool = False
 
     def to_json(self) -> str:
-        return json.dumps({"type": "live_preview_frame", "data": asdict(self)})
+        data = asdict(self)
+        if not data["regions"]:
+            del data["regions"]
+        return json.dumps({"type": "live_preview_frame", "data": data})
 
 
 @dataclass
@@ -480,9 +585,13 @@ class JobCompleted:
     partial: bool = False
     finished_tiles: list[list[int]] = field(default_factory=list)
     total_tiles: int = 0
+    output_sha256: str = ""
 
     def to_json(self) -> str:
-        return json.dumps({"type": "job_completed", "data": asdict(self)})
+        data = asdict(self)
+        if not data["output_sha256"]:
+            del data["output_sha256"]
+        return json.dumps({"type": "job_completed", "data": data})
 
 
 @dataclass
@@ -708,9 +817,137 @@ class VideoJobCompleted:
     partial: bool = False
     kept_seconds: float = 0.0
     kept_frames: int = 0
+    output_duration_seconds: float = 0.0
 
     def to_json(self) -> str:
         return json.dumps({"type": "video_job_completed", "data": asdict(self)})
+
+
+@dataclass
+class ModelSpeedsRequest:
+    """Asks for the speeds this computer has measured under one request (engine feature
+    model_speeds): the three values the next job would carry."""
+
+    request_id: int
+    device: str
+    precision: str
+    neural_engine: bool
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "model_speeds_request", "data": asdict(self)})
+
+
+@dataclass
+class ModelSpeeds:
+    """The speed table's entries for one request, one per catalog model: `unit` is
+    "megapixel" or "run"; `seconds` is per unit; `updated` is a Unix time."""
+
+    request_id: int
+    speeds: list[dict[str, object]]
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "model_speeds", "data": asdict(self)})
+
+
+@dataclass
+class ScanCheckInfo:
+    """The scan check of one video (engine feature video_inverse_telecine): what FFmpeg's
+    idet saw in its first frames. ``scan`` is film, interlaced, progressive or unknown;
+    ``reason`` says why a check could not run."""
+
+    request_id: int
+    media_path: str
+    scan: str
+    field_order: str = ""
+    frames: int = 0
+    combed: int = 0
+    progressive: int = 0
+    residual: float = 0.0
+    duplicates: bool = False
+    reason: str = ""
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "scan_check", "data": asdict(self)})
+
+
+@dataclass
+class DustFindRequest:
+    """Asks the engine to look for dust, hairs and scratches in one photo (engine feature
+    dust_find). The engine writes the marks it found as a packed mask to `output_path`
+    (core/dust_detect.py: "LSRD", width and height as 32-bit little-endian numbers, then the
+    mask's bits, row by row, most significant bit first) and answers with `dust_found`."""
+
+    request_id: int
+    image_path: str
+    output_path: str
+    sensitivity: float
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "dust_find_request", "data": asdict(self)})
+
+
+@dataclass
+class DustFound:
+    """The answer to a `dust_find_request`: how many marks, the picture's size (the mask's),
+    the marks' boxes ([left, top, right, bottom, kind, area]; at most 5000, top to bottom), how
+    long the search took, how many marks there are per megapixel and whether that is a lot (stars,
+    glints, sand and text are marked like dust: the window should show the marks before the
+    step fills them)."""
+
+    request_id: int
+    count: int
+    width: int
+    height: int
+    marks: list[list[object]]
+    seconds: float
+    marks_per_megapixel: float = 0.0
+    many: bool = False
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "dust_found", "data": asdict(self)})
+
+
+@dataclass
+class DustFindFailed:
+    request_id: int
+    error_message: str
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "dust_find_failed", "data": asdict(self)})
+
+
+@dataclass
+class TextDetectRequest:
+    """Asks the engine to find the lines of text in one photo (engine feature text_detect)."""
+
+    request_id: int
+    image_path: str
+    sensitivity: float
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "text_detect_request", "data": asdict(self)})
+
+
+@dataclass
+class TextDetected:
+    """The answer to a `text_detect_request`: photo size and line corners, top to bottom."""
+
+    request_id: int
+    width: int
+    height: int
+    lines: list[list[float]]
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "text_detected", "data": asdict(self)})
+
+
+@dataclass
+class TextDetectFailed:
+    request_id: int
+    error_message: str
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "text_detect_failed", "data": asdict(self)})
 
 
 @dataclass
@@ -755,3 +992,168 @@ class RegionFailed:
 
     def to_json(self) -> str:
         return json.dumps({"type": "region_failed", "data": asdict(self)})
+
+
+@dataclass
+class PatchRequest:
+    """A square of one photo run through a plan (engine feature patch_preview)."""
+
+    patch_id: str
+    slot: str
+    image_path: str
+    region: dict[str, int]
+    stages: list[dict[str, object]]
+    device: str
+    precision: str
+    tile_size: int
+    halo: int
+    safe_memory: bool
+    # -1 for a photo; a video's frame number otherwise.
+    frame_index: int = -1
+    padding: int = 32
+    output_scale: int | None = None
+    neural_engine: bool = True
+    # Whether the engine may run Reflections' tiles for this request. The host sets it from
+    # the preview setting (not under Automatic, unless the person clicked Update preview); a
+    # request that would need a tile the engine no longer holds is then answered stale.
+    may_run_tiles: bool = True
+    # Whether the engine may run slow or untimed Remove objects fills for this request.
+    may_run_remove: bool = True
+    output_bit_depth: int = 8
+    expected_source_file_identity: dict[str, int] | None = None
+
+    def to_json(self) -> str:
+        data = asdict(self)
+        if data["expected_source_file_identity"] is None:
+            del data["expected_source_file_identity"]
+        return json.dumps({"type": "patch_request", "data": data})
+
+
+@dataclass
+class PatchStarted:
+    patch_id: str
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "patch_started", "data": asdict(self)})
+
+
+@dataclass
+class PatchStage:
+    patch_id: str
+    stage_index: int
+    stage_count: int
+    # "running", "done" or "skipped"
+    state: str
+    png_base64: str = ""
+    width: int = 0
+    height: int = 0
+    elapsed_seconds: float = 0.0
+    cached: bool = False
+    note: str = ""
+    done: int = 0
+    total: int = 0
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "patch_stage", "data": asdict(self)})
+
+
+@dataclass
+class PatchCompleted:
+    patch_id: str
+    elapsed_seconds: float
+    # The run stopped before a step that needs Reflections' tiles, which the engine no longer
+    # holds (its idle release, or a job, dropped them), and the request did not allow it to
+    # run them: the host shows Update preview. The steps before it were answered.
+    stale: bool = False
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "patch_completed", "data": asdict(self)})
+
+
+@dataclass
+class PatchFailed:
+    patch_id: str
+    error_message: str
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "patch_failed", "data": asdict(self)})
+
+
+@dataclass
+class PatchCancelled:
+    patch_id: str
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "patch_cancelled", "data": asdict(self)})
+
+
+@dataclass
+class DiagnoseRequest:
+    """Check one photo for clear JPEG damage and noise (engine feature diagnosis). The host
+    names the request (`request_id`) and counts its requests (`generation`), so it can drop an
+    answer that a newer request made out of date."""
+
+    request_id: str
+    generation: int
+    media_path: str
+    # -1 for a photo; a video's frame number in a later stage.
+    frame_index: int = -1
+    # The catalog's check model and its file; both None for the rules, which load no file.
+    model_id: str | None = None
+    model_path: str | None = None
+    max_crops: int = 9
+    threads: int = 2
+    # A job runs on the GPU: the check runs at low priority beside it.
+    low_priority: bool = False
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "diagnose_request", "data": asdict(self)})
+
+
+@dataclass
+class Diagnosis:
+    """What the check found. `file_identity` is the file as it was opened (size, modification
+    time in nanoseconds, inode, device); `defects` holds one entry per defect looked for, and a
+    missing key means it was not looked for."""
+
+    request_id: str
+    generation: int
+    media_path: str
+    file_identity: dict[str, int]
+    schema: int
+    preprocessing: str
+    # Empty for the rules, which use no model.
+    model_id: str
+    calibration: str
+    defects: dict[str, object]
+    regions: list[dict[str, object]]
+    elapsed_seconds: float
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "diagnosis", "data": asdict(self)})
+
+
+@dataclass
+class DiagnosisFailed:
+    """The photo was not checked: `reason` is a short code (`unsupported` for a picture the
+    check does not read, such as HDR), `error_message` one sentence for the window."""
+
+    request_id: str
+    generation: int
+    media_path: str
+    reason: str
+    error_message: str
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "diagnosis_failed", "data": asdict(self)})
+
+
+@dataclass
+class DiagnosisCancelled:
+    """A newer request replaced this one before it ran, or the engine is shutting down."""
+
+    request_id: str
+    generation: int
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "diagnosis_cancelled", "data": asdict(self)})

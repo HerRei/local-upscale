@@ -39,3 +39,22 @@ def roomy_disk(monkeypatch):
     """Jobs in the suite write tiny files, also in worker subprocesses; the free space of
     the machine that runs them must not decide them."""
     monkeypatch.setenv("LOCALSR_DISK_RESERVE_BYTES", "0")
+
+
+@pytest.fixture(autouse=True)
+def private_speed_table(monkeypatch, tmp_path):
+    """Jobs learn model speeds into a file; a test must never touch the real cache."""
+    monkeypatch.setenv("LOCALSR_SPEED_TABLE", str(tmp_path / "speeds.json"))
+
+
+@pytest.fixture(autouse=True)
+def mac_save_speed(monkeypatch):
+    """Save estimates as on the Mac that measured the table, with nothing measured yet."""
+    try:
+        from localsr.worker import job_progress
+    except ImportError:
+        # The light CI jobs install only pytest; their tests never run a job.
+        return
+
+    monkeypatch.setattr(job_progress, "_machine_factor", 1.0)
+    monkeypatch.setattr(job_progress, "_measured_rates", {})

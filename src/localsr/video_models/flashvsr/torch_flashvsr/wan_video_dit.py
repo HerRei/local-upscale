@@ -8,10 +8,9 @@ from typing import Optional, Tuple
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 from einops import rearrange
 
-from .rocm_attention import sparse_attention
+from .rocm_attention import cpu_safe_sdpa, sparse_attention
 
 WAN_1_3B_CONFIG = {
     "dim": 1536,
@@ -164,7 +163,7 @@ def flash_attention(
         else:
             raise RuntimeError("FlashVSR PyTorch sparse attention requires CUDA, ROCm, or CPU.")
     else:
-        x = F.scaled_dot_product_attention(q_h, k_h, v_h)
+        x = cpu_safe_sdpa(q_h, k_h, v_h)
     return rearrange(x, "b n s d -> b s (n d)", n=num_heads)
 
 

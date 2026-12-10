@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { openApp, showPane } from './app';
-import { withEdit, withOutputs } from './fixtures';
+import { ready, withEdit, withOutputs } from './fixtures';
 
 // At the bottom of the stage live the zoom HUD, the result's label chip, the Original's label
 // chip, the preview note chip and the docked update notice. None of them may cover another.
@@ -111,3 +111,73 @@ test('screenshot of an edit result at 1380 with the zoom control visible', async
   await expect(page.locator('.zoom-hud')).toHaveCSS('opacity', '1');
   await page.screenshot({ path: `${SHOTS}/edit-1380-zoom-hud.png` });
 });
+
+// The comparison preview's pill sits over the photo square. It must stay inside the canvas and
+// clear of the zoom bar at the bottom and any step label.
+const compareScenario = {
+  ...ready,
+  features: [...(ready.features ?? []), 'patch_preview'],
+  installed: ['localsr_quick_x4_v1', 'denoise_realplksr_1x', 'scunet_color_real_psnr'],
+  settings: {
+    ...ready.settings,
+    output_scale: 4,
+    fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+    fixes: ['noise'],
+  },
+};
+
+async function openNoiseComparePill(page: Page): Promise<void> {
+  await showPane(page, 'enhance');
+  const later = page.getByRole('button', { name: 'Not now' });
+  if (await later.isVisible()) await later.click();
+  const noise = page
+    .getByRole('group', { name: 'Clean up' })
+    .getByRole('checkbox', { name: 'Noise', exact: true });
+  const trigger = noise.locator('../..').locator('.fix-value');
+  if ((await trigger.getAttribute('aria-expanded')) !== 'true') await trigger.click();
+  await page
+    .getByRole('group', { name: 'Noise options' })
+    .getByRole('button', { name: /^(All \d+ models|Open in library)…$/ })
+    .click();
+  const library = page.getByRole('dialog', { name: 'Model library' });
+  await library.getByRole('button', { name: /^SCUNet Color/ }).click();
+  await library.getByRole('button', { name: 'Try on this photo' }).click();
+  await expect(library).toHaveCount(0);
+  await showPane(page, 'preview');
+}
+
+for (const [width, height] of SIZES)
+  test(`the comparison preview pill stays inside the canvas and clear of the zoom bar at ${width} px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await openApp(page, compareScenario);
+    await openNoiseComparePill(page);
+    const pill = page.getByRole('group', { name: 'Preview square controls' });
+    await expect(pill).toBeVisible();
+    await expect(pill.getByRole('group', { name: 'Compare models' })).toBeVisible();
+    const canvas = page.getByRole('application', { name: 'Media comparison canvas' });
+    await canvas.hover();
+    await expect(page.locator('.zoom-hud')).toHaveCSS('opacity', '1');
+    const pillBox = await pill.boundingBox();
+    const well = await page.locator('.canvas-well').boundingBox();
+    expect(pillBox && well).toBeTruthy();
+    // Inside the canvas, and compact so the photo stays in view.
+    expect(pillBox!.x).toBeGreaterThanOrEqual(well!.x - 1);
+    expect(pillBox!.x + pillBox!.width).toBeLessThanOrEqual(well!.x + well!.width + 1);
+    expect(pillBox!.y).toBeGreaterThanOrEqual(well!.y - 1);
+    expect(pillBox!.height).toBeLessThan(well!.height / 3);
+    for (const [label, locator] of [
+      ['zoom HUD', page.locator('.zoom-hud')],
+      ['step label', page.locator('.step-label')],
+    ] as const) {
+      if ((await locator.count()) === 0 || !(await locator.first().isVisible())) continue;
+      const other = (await locator.first().boundingBox())!;
+      const apart =
+        pillBox!.y + pillBox!.height <= other.y ||
+        other.y + other.height <= pillBox!.y ||
+        pillBox!.x + pillBox!.width <= other.x ||
+        other.x + other.width <= pillBox!.x;
+      expect(apart, `the preview pill and the ${label} overlap`).toBe(true);
+    }
+  });

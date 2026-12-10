@@ -1,155 +1,150 @@
 <script lang="ts">
-  import { editDevice, editSizeLimit, editingDevices } from './lib/editing';
-  import { detectedFfmpeg, systemCodecs } from './lib/ffmpeg';
-  import {
-    codecPatch,
-    codecsForContainer,
-    containerChoices,
-    containerPatch,
-    imageFormatChoices,
-    imageQualityName,
-  } from './lib/outputFormats';
-  import { onDestroy } from 'svelte';
+  import { tick } from 'svelte';
   import HelpTip from './HelpTip.svelte';
-  import { hardwareChoices, hardwarePatch, selectedHardware } from './lib/neuralEngine';
-  import { groupedHardware, optionLabel } from './lib/hardwareRoutes';
+  import RunSettings from './RunSettings.svelte';
+  import SaveDestination from './SaveDestination.svelte';
+  import {
+    editDevice,
+    editExpert,
+    editExpertChanges,
+    editRecommendedSize,
+    editRunsOnCpu,
+    editSizeAssessment,
+    editSizeFor,
+    editVramOptions,
+  } from './lib/editing';
   import type {
     CapabilityInfo,
-    CatalogModel,
-    CatalogVideoModel,
     EditModel,
-    InterpolationOrder,
-    InterpolationTarget,
+    EditPlacement,
+    EditSpeed,
     UiSettings,
-    VideoCodec,
   } from './lib/types';
 
   export let settings: UiSettings;
-  export let selectedModel: CatalogModel | undefined;
   export let editModel: EditModel | undefined = undefined;
+  /** The speed an edit runs, null when the Quality row is not offered. */
+  export let speed: EditSpeed | null = null;
+  /** The speed add-on of the chosen model; its steps are what Quick runs. */
+  export let addon: EditModel | undefined = undefined;
   export let capabilities: CapabilityInfo;
-  export let usingTemporalVideo: boolean;
-  /** The selected video model of a temporal job; its engine decides the Labs note. */
-  export let videoModel: Pick<CatalogVideoModel, 'engine_kind'> | undefined = undefined;
-  export let preservingHdr = false;
-  export let interpolationSupported = false;
   export let updateSettings: (patch: Partial<UiSettings>) => void;
   export let chooseOutput: () => Promise<void>;
   /** The saved defaults from Settings; hardware and low priority here apply to this session. */
   export let defaults: UiSettings | undefined = undefined;
   export let onUseDefaults: () => void = () => undefined;
-  export let onOpenFfmpegSettings: () => void = () => undefined;
   /** Resolves true when the host took the request, false when it refused (and said so). */
   export let refreshCapabilities: () => Promise<boolean>;
+  export let features: string[] = [];
+  export let liveAvailableRam = 0;
+  export let mediaId: string | null = null;
 
-  // ONNX Runtime GPU routes always run FP32, whatever the saved precision says.
-  $: onnxGpu =
-    settings.device_id.startsWith('directml:') || settings.device_id.startsWith('openvino:');
-  $: npuSelected = capabilities.devices.some(
-    (device) => device.id === settings.device_id && device.type === 'npu',
-  );
-  // An Intel NPU computes in FP16 whatever the saved precision says; a model it does not
-  // run goes to the CPU, which runs FP32.
-  $: npuRunning =
-    npuSelected &&
-    selectedHardware(settings, capabilities, selectedModel?.architecture) === settings.device_id;
-  function hardwareGroupsFor(choice: UiSettings) {
-    return groupedHardware(
-      choice.task === 'edit'
-        ? editingDevices(capabilities)
-        : usingTemporalVideo
-          ? capabilities.devices
-          : hardwareChoices(capabilities, selectedModel?.architecture),
-    );
-  }
-  function hardwareValueFor(choice: UiSettings): string {
-    return choice.task === 'edit'
-      ? (editDevice(capabilities, choice)?.id ?? '')
-      : usingTemporalVideo
-        ? choice.device_id
-        : selectedHardware(choice, capabilities, selectedModel?.architecture);
-  }
-  $: hardwareGroups = hardwareGroupsFor(settings);
-  $: hardwareValue = hardwareValueFor(settings);
-  // A long entry (a GPU with its route) takes the row's full width, so the closed menu shows
-  // the whole name and route instead of cutting them.
-  $: hardwareStacked = hardwareGroups.some((group) =>
-    group.options.some((option) => option.label.length > 22),
-  );
-  $: defaultHardware = defaults
-    ? optionLabel(hardwareGroups, hardwareValueFor(defaults)) || hardwareValueFor(defaults)
-    : '';
-  $: hardwareDiffers = Boolean(defaults) && hardwareValueFor(defaults!) !== hardwareValue;
-  $: priorityDiffers =
-    Boolean(defaults) && Boolean(defaults!.low_priority) !== Boolean(settings.low_priority);
+  const EXPERT_TIP =
+    'Where the parts of the edit model run and how much GPU memory an edit may take. Automatic suits almost every computer; change these when an edit is slow or runs out of memory.';
+
+  const PLACEMENT_OPTIONS: { value: EditPlacement; label: string }[] = [
+    { value: 'auto', label: 'Automatic' },
+    { value: 'gpu', label: 'GPU' },
+    { value: 'cpu', label: 'CPU' },
+  ];
+
   let advanced = false;
-  let refreshing = false;
-  let refreshed = false;
-  let refreshedTimer: ReturnType<typeof setTimeout> | undefined;
+  let expertOpen = false;
+  let expertCard: HTMLDivElement | undefined;
+  let expertHit: HTMLButtonElement | undefined;
+  let expertDone: HTMLButtonElement | undefined;
+  let textEncoderGroup: HTMLDivElement | undefined;
 
-  // The line says so for a moment once the host has taken the request; a refusal shows the
-  // host's own message instead and no confirmation.
-  async function refresh(): Promise<void> {
-    if (refreshing) return;
-    refreshing = true;
-    try {
-      if (!(await refreshCapabilities())) return;
-      refreshed = true;
-      clearTimeout(refreshedTimer);
-      refreshedTimer = setTimeout(() => (refreshed = false), 1500);
-    } finally {
-      refreshing = false;
+  $: editingDevice = editDevice(capabilities, settings);
+  $: expert = editExpert(settings, editModel, editingDevice, features);
+  $: expertChanges = editExpertChanges(expert);
+  $: quick = speed === 'lightning' && Boolean(addon);
+  $: quickSteps = addon?.default_steps ?? 4;
+  $: editRecommended = editRecommendedSize(
+    editModel,
+    capabilities,
+    editingDevice,
+    expert,
+    quick ? addon : undefined,
+  );
+  $: editSizeShown = editSizeFor(settings.edit_max_dimension, editRecommended, expert);
+  $: sizeAssessments = [512, 768, 1024].map((size) =>
+    editSizeAssessment(
+      editModel,
+      capabilities,
+      editingDevice,
+      size,
+      expert,
+      quick ? addon : undefined,
+      liveAvailableRam,
+    ),
+  );
+  $: hasPlacement = Boolean(editingDevice) && features.includes('edit_placement');
+  $: hasExpert = Boolean(editingDevice) && features.includes('edit_expert');
+  $: isMac = editingDevice?.id === 'mps';
+  // A CPU-only bundle (Mage-Flow) runs on the CPU on every computer: its parts stay there.
+  $: cpuOnly = editRunsOnCpu(editModel);
+  $: vramOptions = editVramOptions(editingDevice);
+  $: displayedTextEncoder = cpuOnly ? ('cpu' as const) : expert.textEncoder;
+  $: displayedVae = cpuOnly ? ('cpu' as const) : expert.vae;
+  $: expertSummary = cpuOnly
+    ? ['Runs on the CPU', ...expertChanges].join(' · ')
+    : expertChanges.length
+      ? expertChanges.join(' · ')
+      : 'Automatic';
+
+  function editSizeEnding(item: (typeof sizeAssessments)[number]): string {
+    if (item.size <= editRecommended) return ' · longest edge';
+    if (expert.allowAnySize) return ' · may not fit';
+    if (isMac) return ' · needs more memory';
+    if (item.system.exceedsTotal || item.system.exceedsShare) return ' · needs more system memory';
+    return ' · needs more GPU memory';
+  }
+
+  async function openExpert(): Promise<void> {
+    expertOpen = true;
+    await tick();
+    if (cpuOnly) {
+      expertDone?.focus();
+    } else {
+      textEncoderGroup
+        ?.querySelector<HTMLButtonElement>('button[role="radio"][aria-checked="true"]')
+        ?.focus();
     }
-  }
-  onDestroy(() => clearTimeout(refreshedTimer));
-
-  $: codec = settings.video_codec ?? 'auto';
-  // Mirrors automatic_video_codec in the worker: the Mac's hardware HEVC
-  // encoder for SDR MP4, LocalSR's AV1 otherwise.
-  $: automaticHardware =
-    Boolean(system) &&
-    (settings.video_container ?? 'mp4') === 'mp4' &&
-    settings.video_hdr_mode !== 'preserve';
-  $: editSizeAllowed = editSizeLimit(capabilities, editDevice(capabilities, settings));
-  $: externalCodec = codec === 'h264' || codec === 'hevc';
-  $: system = systemCodecs(capabilities);
-  $: foundFfmpeg = detectedFfmpeg(capabilities);
-  $: ffmpegDisplay =
-    settings.external_ffmpeg_path || (foundFfmpeg.length ? `Found (${foundFfmpeg[0]})` : 'None');
-  $: codecSuffix = system
-    ? `via ${system.label}`
-    : foundFfmpeg.length
-      ? 'via FFmpeg'
-      : 'needs your FFmpeg';
-
-  $: imageFormats = imageFormatChoices(capabilities, settings.output_format);
-  $: qualityName = imageQualityName(settings.output_format);
-  $: containers = containerChoices(capabilities, settings.video_container);
-  $: codecs = codecsForContainer(settings.video_container ?? 'mp4');
-
-  function codecLabel(value: VideoCodec): string {
-    switch (value) {
-      case 'auto':
-        return `Automatic · ${automaticHardware ? 'HEVC, hardware encoder' : 'AV1'}`;
-      case 'ffv1':
-        return 'FFV1 · lossless, MKV';
-      case 'h264':
-        return `H.264 · ${codecSuffix}`;
-      case 'hevc':
-        return `HEVC · ${codecSuffix}`;
-      case 'prores':
-        return `Apple ProRes 422 · ${codecSuffix}`;
-      default:
-        return value.toUpperCase();
-    }
+    expertCard?.scrollIntoView?.({ block: 'nearest' });
   }
 
-  function chooseCodec(value: VideoCodec): void {
-    updateSettings(codecPatch(value));
+  async function closeExpert(): Promise<void> {
+    expertOpen = false;
+    await tick();
+    expertHit?.focus();
   }
 
-  function chooseContainer(value: UiSettings['video_container']): void {
-    updateSettings(containerPatch(value, codec));
+  function placementKeydown(event: KeyboardEvent): void {
+    const step =
+      event.key === 'ArrowRight' || event.key === 'ArrowDown'
+        ? 1
+        : event.key === 'ArrowLeft' || event.key === 'ArrowUp'
+          ? -1
+          : 0;
+    if (!step && event.key !== 'Home' && event.key !== 'End') return;
+    const button = event.currentTarget as HTMLButtonElement;
+    const group = button.closest('[role="radiogroup"]');
+    if (!group) return;
+    const buttons = Array.from(
+      group.querySelectorAll<HTMLButtonElement>('button[role="radio"]:not(:disabled)'),
+    );
+    if (!buttons.length) return;
+    event.preventDefault();
+    const current = buttons.indexOf(button);
+    const nextIndex =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? buttons.length - 1
+          : ((current < 0 ? 0 : current) + step + buttons.length) % buttons.length;
+    buttons[nextIndex].focus();
+    buttons[nextIndex].click();
   }
 </script>
 
@@ -167,447 +162,300 @@
         stroke-linejoin="round"
         ><path d={advanced ? 'M3 7.5 6 4.5 9 7.5' : 'M3 4.5 6 7.5 9 4.5'} /></svg
       ></b
-    ><small>{settings.task === 'edit' ? 'Size, steps, seed' : 'Format, tiles'}</small></button
+    ><small>Size, steps, seed</small></button
   >
   {#if advanced}
     <div class="advanced-controls">
-      {#if settings.task === 'edit'}
-        <div class="field-row">
-          <span class="label-with-tip"
-            ><label for="edit-size">Edit size</label><HelpTip
-              label="Edit size"
-              text="The photo is scaled down to this longest edge before editing, and the result has that size. Larger sizes keep more detail but need more memory; sizes this computer cannot hold are disabled."
-            /></span
-          ><select
-            id="edit-size"
-            value={Math.min(settings.edit_max_dimension, editSizeAllowed)}
-            on:change={(event) =>
-              updateSettings({ edit_max_dimension: Number(event.currentTarget.value) })}
-            >{#each [512, 768, 1024] as size}<option value={size} disabled={size > editSizeAllowed}
-                >{size} px · longest edge{size > editSizeAllowed
-                  ? ' · needs more memory'
-                  : ''}</option
-              >{/each}</select
-          >
-        </div>
-        <div class="field-grid">
-          <div>
-            <label for="edit-steps">Steps</label><HelpTip
-              label="Steps"
-              text="How many refinement passes the model makes, from 1 to 60. More steps take longer. Choosing another model resets this to that model's own number."
-            /><input
-              id="edit-steps"
-              type="number"
-              min="1"
-              max="60"
-              value={settings.edit_steps || editModel?.default_steps || 40}
-              on:change={(event) =>
-                updateSettings({
-                  edit_steps: Math.min(
-                    60,
-                    Math.max(1, Math.round(Number(event.currentTarget.value)) || 40),
-                  ),
-                })}
-            />
-          </div>
-          <div>
-            <label for="edit-seed">Seed</label><HelpTip
-              label="Seed"
-              text="The number the model's random choices start from. Try another one to get a different version of the same edit."
-            /><input
-              id="edit-seed"
-              type="number"
-              min="0"
-              max="2147483647"
-              value={settings.edit_seed}
-              on:change={(event) =>
-                updateSettings({
-                  edit_seed: Math.min(
-                    2147483647,
-                    Math.max(0, Math.round(Number(event.currentTarget.value)) || 0),
-                  ),
-                })}
-            />
-          </div>
-        </div>
-        <p class="model-description">
-          {editModel
-            ? `${editModel.name} is tuned for ${editModel.default_steps} steps.`
-            : 'More steps take longer.'} The same seed with the same prompt and image repeats a result.
-        </p>
-      {/if}
-      {#if settings.task !== 'video' && settings.task !== 'edit'}
-        <div class="field-row">
-          <span class="label-with-tip"
-            ><label for="format">Format</label><HelpTip
-              label="Format"
-              text="PNG and TIFF are lossless. JPEG, WebP and HEIC make smaller files at some loss of detail, which the quality slider sets. HEIC is offered on Mac only."
-            /></span
-          ><select
-            id="format"
-            value={settings.output_format}
-            on:change={(event) =>
-              updateSettings({
-                output_format: event.currentTarget.value as UiSettings['output_format'],
-              })}
-            >{#each imageFormats as choice}<option value={choice.value}>{choice.label}</option
-              >{/each}</select
-          >
-        </div>
-        {#if qualityName}<div class="range-row">
-            <div class="range-head">
-              <span class="label-with-tip"
-                ><label for="quality">{qualityName} quality</label><HelpTip
-                  label={`${qualityName} quality`}
-                  text="Higher values keep more detail and make larger files; lower values make smaller files with more visible compression. The default is 98."
-                /></span
-              ><b>{settings.jpeg_quality}</b>
-            </div>
-            <input
-              id="quality"
-              type="range"
-              min="70"
-              max="100"
-              value={settings.jpeg_quality}
-              on:change={(event) =>
-                updateSettings({ jpeg_quality: Number(event.currentTarget.value) })}
-            />
-          </div>{/if}
-        <div class="check-line">
-          <label class="check-row"
-            ><input
-              type="checkbox"
-              checked={settings.preserve_metadata}
-              on:change={(event) =>
-                updateSettings({ preserve_metadata: event.currentTarget.checked })}
-            /> Preserve safe metadata and color profile</label
-          ><HelpTip
-            label="Metadata and color profile"
-            text="Keeps the date, artist and copyright tags and the color profile, converted to sRGB. GPS position, camera serial numbers and similar tags are never copied. With this off, the file carries none of it."
-          />
-        </div>
-      {:else if settings.task === 'video'}
-        <div class="field-row">
-          <span class="label-with-tip"
-            ><label for="container">Container</label><HelpTip
-              label="Container"
-              text="The file type of the result. MP4 is the default; MKV keeps any audio LocalSR can decode as it is; MOV, on a Mac only, holds HEVC or ProRes. The video format list follows this choice."
-            /></span
-          ><select
-            id="container"
-            value={settings.video_container}
-            on:change={(event) =>
-              chooseContainer(event.currentTarget.value as UiSettings['video_container'])}
-            >{#each containers as choice}<option
-                value={choice.value}
-                disabled={choice.value === 'mp4' && codec === 'ffv1'}>{choice.label}</option
-              >{/each}</select
-          >
-        </div>
-        <div class="field-row">
-          <span class="label-with-tip"
-            ><label for="video-codec">Video format</label><HelpTip
-              label="Video format"
-              text="How the video is compressed. AV1, VP9 and lossless FFV1 are built into LocalSR; H.264 and HEVC are written by macOS or by an FFmpeg you installed. Automatic picks what this computer offers."
-            /></span
-          ><select
-            id="video-codec"
-            value={codec}
-            on:change={(event) => chooseCodec(event.currentTarget.value as VideoCodec)}
-            >{#each codecs as value}<option {value}>{codecLabel(value)}</option>{/each}</select
-          >
-        </div>
-        {#if codec === 'prores'}
-          <p class="model-description">
-            Apple ProRes 422 is written by {system?.label}'s own encoder into MOV. It is made for
-            editing: files are many times larger than HEVC, and the quality setting does not apply.
-          </p>
-        {:else if externalCodec && system}
-          <p class="model-description">
-            LocalSR does not include patent-licensed H.264/HEVC encoders. This export is written by
-            {system.label}'s own encoder into {settings.video_container === 'mov' ? 'MOV' : 'MP4'},
-            from a temporary lossless copy that needs extra disk space. MKV output needs an FFmpeg
-            installed on your computer.
-          </p>
-        {:else if externalCodec}
-          <p class="model-description">
-            LocalSR does not include patent-licensed H.264/HEVC encoders. This export is written by
-            the FFmpeg installed on your computer, from a temporary lossless copy that needs extra
-            disk space.
-          </p>
-        {/if}
-        <div class="field-row">
-          <span class="label-with-tip"
-            ><span class="field-label">External FFmpeg</span><HelpTip
-              label="External FFmpeg"
-              text="FFmpeg is a free video program that you install yourself. Leave this empty unless a video will not open or an export format asks for it; LocalSR uses the one it finds on this computer."
-            /></span
-          >
-          <div class="engine-value">
-            <span class="engine-active-label" title={ffmpegDisplay}>{ffmpegDisplay}</span>
-            <button type="button" class="link-button" on:click={onOpenFfmpegSettings}
-              >Change…</button
-            >
-          </div>
-        </div>
-        <div class="range-row">
-          <div class="range-head">
-            <span class="label-with-tip"
-              ><label for="crf">Video quality · CRF</label><HelpTip
-                label="Video quality"
-                text="Lower numbers keep more detail and make larger files; higher numbers make smaller files. It has no effect on lossless FFV1 or on ProRes. The default is 18."
-              /></span
-            ><b>{settings.video_crf}</b>
-          </div>
-          <input
-            id="crf"
-            type="range"
-            min="12"
-            max="30"
-            value={settings.video_crf}
-            on:change={(event) => updateSettings({ video_crf: Number(event.currentTarget.value) })}
-          />
-        </div>
-        {#if !usingTemporalVideo}
-          <div class="check-line">
-            <label class="check-row"
-              ><input
-                type="checkbox"
-                disabled={settings.video_hdr_mode === 'preserve'}
-                checked={settings.deflicker}
-                on:change={(event) => updateSettings({ deflicker: event.currentTarget.checked })}
-              /> De-flicker · Labs</label
-            ><HelpTip
-              label="De-flicker"
-              text="Evens out brightness flicker in the original video and the shimmer that frame-by-frame upscaling adds in still areas. It decides from the original, so motion, cuts and real light changes pass through. Adds about 40 ms per frame. Off by default."
-            />
-          </div>
-          <p class="model-description">
-            Steadies flicker and still-area shimmer. Motion and scene cuts pass through.
-          </p>
-          <div class="field-row">
-            <span class="label-with-tip"
-              ><label for="frame-rate">Frame rate</label><HelpTip
-                label="Frame rate"
-                text="Adds in-between frames for smoother motion. 2× and 4× multiply the clip's own rate; 60 and 120 fps set a fixed rate and are skipped when the clip is already about that fast. The first use downloads a model of about 25 MB."
-              /></span
-            ><select
-              id="frame-rate"
-              disabled={preservingHdr || !interpolationSupported}
-              value={settings.video_interpolation ?? 'off'}
-              on:change={(event) =>
-                updateSettings({
-                  video_interpolation: event.currentTarget.value as InterpolationTarget,
-                })}
-              ><option value="off">Original</option><option value="x2">2× · interpolated</option
-              ><option value="x4">4× · interpolated</option><option value="fps60"
-                >60 fps · interpolated</option
-              ><option value="fps120">120 fps · interpolated</option></select
-            >
-          </div>
-          {#if (settings.video_interpolation ?? 'off') !== 'off'}
-            <div class="field-row">
-              <span class="label-with-tip"
-                ><label for="interpolation-order">Interpolate</label><HelpTip
-                  label="Interpolate"
-                  text="When the extra frames are made. After upscaling is faster; before upscaling can look smoother but upscales more frames."
-                /></span
-              ><select
-                id="interpolation-order"
-                value={settings.video_interpolation_order ?? 'after_upscale'}
-                on:change={(event) =>
-                  updateSettings({
-                    video_interpolation_order: event.currentTarget.value as InterpolationOrder,
-                  })}
-                ><option value="after_upscale">After upscaling · faster</option><option
-                  value="before_upscale">Before upscaling</option
-                ></select
-              >
-            </div>
-            <p class="model-description">
-              RIFE · Labs adds the in-between frames. Scene cuts stay cuts; very fast motion can
-              smear. Before upscaling, the added frames are upscaled too: at 2× that takes about
-              twice as long.
-            </p>
-          {/if}
-        {:else}
-          <p class="model-description">
-            {#if videoModel?.engine_kind === 'flashvsr'}
-              FlashVSR · Labs. One-step diffusion upscaling that works best up to 4× the source.
-              Memory is managed automatically; jobs on large frames can take hours.
-            {:else}
-              SeedVR2 · Labs. Uses its own temporal processing and memory settings; longer clips and
-              hardware limits are still being validated.
-            {/if}
-          </p>
-        {/if}
-        <p class="model-description">
-          Original timing and orientation preserved. HLG/PQ output follows the HDR setting above;
-          HDR uses FP32 and disables de-flicker and frame interpolation.
-        </p>
-      {/if}
-      <div class="directory-field">
-        <button
-          type="button"
-          class="directory-hit"
-          aria-label={`Save to ${settings.output_directory || 'Choose an output folder'}`}
-          on:click={chooseOutput}
-        ></button>
-        <div class="directory-text">
-          <span class="label-with-tip"
-            ><small>Save to</small><HelpTip
-              label="Save to"
-              text="The folder where results are saved; it starts as your Desktop. Results get new names and never replace an existing file, and the original photo is not changed."
-            /></span
-          ><span class="directory-path"
-            >{settings.output_directory || 'Choose an output folder'}</span
-          >
-        </div>
-        <b>Choose…</b>
-      </div>
-      <div class="field-row" class:stacked={hardwareStacked}>
+      <div class="field-row">
         <span class="label-with-tip"
-          ><label for="device">Hardware</label><HelpTip
-            label="Hardware"
-            text="Which processor runs the model. A GPU is much faster than the CPU. On a Mac, Neural Engine runs the models it supports, such as Quick, on Apple's AI chip; for other models only the Apple GPU and the CPU are listed, and your choice is kept for the next model that supports it."
+          ><label for="edit-size">Edit size</label><HelpTip
+            label="Edit size"
+            text="Scales the photo down to this longest edge before editing and gives the result that size, where larger sizes keep more detail and need more memory. Expert unlocks larger sizes."
           /></span
         ><select
-          id="device"
-          title={optionLabel(hardwareGroups, hardwareValue) || undefined}
-          value={hardwareValue}
+          id="edit-size"
+          value={editSizeShown}
           on:change={(event) =>
-            updateSettings(
-              settings.task === 'edit' || usingTemporalVideo
-                ? { device_id: event.currentTarget.value }
-                : hardwarePatch(event.currentTarget.value, selectedModel?.architecture),
-            )}
-          >{#each hardwareGroups as group}{#if group.options.length > 1}<optgroup label={group.name}
-                >{#each group.options as option}<option value={option.id}>{option.label}</option
-                  >{/each}</optgroup
-              >{:else}<option value={group.options[0].id}>{group.name}</option>{/if}{/each}</select
+            updateSettings({ edit_max_dimension: Number(event.currentTarget.value) })}
+          >{#each sizeAssessments as item (item.size)}<option
+              value={item.size}
+              disabled={!expert.allowAnySize && item.size > editRecommended}
+              >{item.size} px{editSizeEnding(item)}</option
+            >{/each}</select
         >
       </div>
-      <!-- Not an <input> or <label>: this stays clickable and full-strength while a job locks the settings above. -->
-      <div class="check-line">
-        <span
-          id="low-priority"
-          role="checkbox"
-          tabindex="0"
-          aria-checked={Boolean(settings.low_priority)}
-          class="check-row live-setting"
-          on:click={() => updateSettings({ low_priority: !settings.low_priority })}
-          on:keydown={(event) => {
-            if (event.key === ' ' || event.key === 'Enter') {
-              event.preventDefault();
-              updateSettings({ low_priority: !settings.low_priority });
-            }
-          }}
-          ><span
-            class="live-checkbox"
-            class:checked={Boolean(settings.low_priority)}
-            aria-hidden="true"
-          ></span><span class="live-setting-label">Run at low priority</span></span
-        ><HelpTip
-          label="Run at low priority"
-          text="Keeps other apps responsive while LocalSR works. Jobs take longer, on a Mac about twice as long. It applies to the running job and the whole queue, and you can switch it during a job. Settings holds the default for the next start of LocalSR."
-        />
-      </div>
-      {#if hardwareDiffers || priorityDiffers}
-        <p class="model-description" id="advanced-session-choice">
-          For this session only. Default in Settings: {[
-            hardwareDiffers ? defaultHardware : '',
-            priorityDiffers ? (defaults?.low_priority ? 'low priority' : 'normal priority') : '',
-          ]
-            .filter(Boolean)
-            .join(', ')}.
-          <button type="button" class="link-button" on:click={onUseDefaults}>Use default</button>
-        </p>
-      {/if}
-      {#if !usingTemporalVideo && settings.task !== 'edit'}
-        <div class="field-grid">
-          <div>
-            <label for="tile-size">Tile</label><HelpTip
-              label="Tile"
-              text="How large a piece of the image is processed at once, in pixels. Larger tiles are a little faster but need more memory; the result barely changes. Choose a smaller tile if you run out of memory."
-            /><select
-              id="tile-size"
-              value={settings.tile_size}
-              on:change={(event) =>
-                updateSettings({ tile_size: Number(event.currentTarget.value) })}
-              >{#each [64, 128, 192, 256, 384, 512] as size}<option value={size}>{size}</option
-                >{/each}</select
-            >
-          </div>
-          <div>
-            <label for="halo-size">Halo</label><HelpTip
-              label="Halo"
-              text="How many pixels around each tile the model also sees, so the seams between tiles do not show. A larger halo is slower and rarely needed."
-            /><select
-              id="halo-size"
-              value={settings.halo}
-              on:change={(event) => updateSettings({ halo: Number(event.currentTarget.value) })}
-              >{#each [8, 16, 32, 64] as halo}<option value={halo}>{halo}</option>{/each}</select
-            >
-          </div>
-          <div>
-            <label for="precision">Precision</label><HelpTip
-              label="Precision"
-              text="FP32 is the safe choice. FP16 is faster and needs less memory on GPUs that support it, for models that allow it. Keep FP32 on the CPU; DirectML and OpenVINO always use FP32, an Intel NPU always FP16."
-            /><select
-              id="precision"
-              disabled={onnxGpu ||
-                (settings.task === 'video' && settings.video_hdr_mode === 'preserve')}
-              value={npuRunning ? 'fp16' : onnxGpu ? 'fp32' : settings.precision}
-              on:change={(event) => updateSettings({ precision: event.currentTarget.value })}
-              ><option value="fp32">FP32</option><option value="fp16">FP16</option></select
-            >
-          </div>
-        </div>
-      {/if}
-      {#if !usingTemporalVideo && settings.task !== 'edit'}<div class="check-line">
-          <label class="check-row"
-            ><input
-              type="checkbox"
-              checked={settings.safe_memory}
-              on:change={(event) => updateSettings({ safe_memory: event.currentTarget.checked })}
-            /> Safe memory mode</label
-          ><HelpTip
-            label="Safe memory mode"
-            text="Leaves more memory to the rest of the computer: LocalSR takes a smaller share of the GPU's memory and clears its cache after every tile. A little slower. Turn it on if the computer gets sluggish or a job runs out of memory."
+      <div class="field-grid">
+        <div>
+          <label for="edit-steps">Steps</label><HelpTip
+            label="Steps"
+            text={`How many passes the model makes, from 1 to 60. More steps take longer, and switching models resets to that model's default.${
+              addon
+                ? ` Lightning always runs ${quickSteps} steps, so turn Lightning off to use this number.`
+                : ''
+            }`}
+          /><input
+            id="edit-steps"
+            type="number"
+            min="1"
+            max="60"
+            disabled={quick}
+            title={quick ? `Lightning always runs ${quickSteps} steps.` : undefined}
+            value={quick ? quickSteps : settings.edit_steps || editModel?.default_steps || 40}
+            on:change={(event) =>
+              updateSettings({
+                edit_steps: Math.min(
+                  60,
+                  Math.max(1, Math.round(Number(event.currentTarget.value)) || 40),
+                ),
+              })}
           />
-        </div>{/if}
-      <div class="hardware-card">
-        <span class="label-with-tip"
-          >{capabilities.system_memory_pressure_level === 'unknown'
-            ? 'Hardware ready'
-            : `${capabilities.system_memory_pressure_level} memory pressure`}<HelpTip
-            label="Memory pressure"
-            text="How much of the computer's memory is in use: low below 75%, moderate from 75%, high from 90%. The bar shows that share. Refresh reads the hardware and the memory again."
-          /></span
-        ><!-- Not a <button>: this stays usable while the settings above are locked. The wider
-             word is laid out hidden, so the line does not move when the label changes. -->
-        <span
-          role="button"
-          tabindex="0"
-          class="memory-refresh"
-          aria-disabled={refreshing}
-          on:click={refresh}
-          on:keydown={(event) => {
-            if (event.key === 'Enter' || event.key === ' ') {
-              event.preventDefault();
-              void refresh();
-            }
-          }}
-          ><span class="refresh-ghost" aria-hidden="true">Refreshed</span><span class="refresh-now"
-            >{refreshed ? 'Refreshed' : 'Refresh'}</span
-          ></span
-        ><span class="visually-hidden" role="status" aria-live="polite"
-          >{refreshed ? 'Memory status refreshed' : ''}</span
-        >
-        <div class="meter-clip">
-          <i style={`width:${Math.max(3, capabilities.system_memory_pressure_percent)}%`}></i>
+        </div>
+        <div>
+          <label for="edit-seed">Seed</label><HelpTip
+            label="Seed"
+            text="Starting number for the model's random choices. Pick another number for a different version of the same edit. A batch uses this seed for every photo."
+          /><input
+            id="edit-seed"
+            type="number"
+            min="0"
+            max="2147483647"
+            value={settings.edit_seed}
+            on:change={(event) =>
+              updateSettings({
+                edit_seed: Math.min(
+                  2147483647,
+                  Math.max(0, Math.round(Number(event.currentTarget.value)) || 0),
+                ),
+              })}
+          />
         </div>
       </div>
+      <p class="model-description">
+        {#if quick}Lightning runs {quickSteps} steps.{:else if editModel}{`${editModel.name} is tuned for ${editModel.default_steps} steps.`}{:else}More
+          steps take longer.{/if}
+        The same seed with the same prompt and image repeats a result.
+      </p>
+      <SaveDestination
+        outputDirectory={settings.output_directory}
+        {chooseOutput}
+        {settings}
+        {updateSettings}
+        {mediaId}
+      />
+      <RunSettings
+        {settings}
+        selectedModel={undefined}
+        {capabilities}
+        usingTemporalVideo={false}
+        {updateSettings}
+        {defaults}
+        {onUseDefaults}
+        {refreshCapabilities}
+      >
+        {#if hasPlacement}
+          <div class="expert-card" bind:this={expertCard}>
+            {#if !expertOpen}
+              <div class="directory-field">
+                <button
+                  bind:this={expertHit}
+                  id="edit-expert"
+                  type="button"
+                  class="directory-hit"
+                  aria-expanded="false"
+                  aria-label={`Expert: ${expertSummary}. Change`}
+                  on:click={openExpert}
+                ></button>
+                <div class="directory-text">
+                  <span class="label-with-tip"
+                    ><small>Expert</small><HelpTip label="Expert" text={EXPERT_TIP} /></span
+                  ><span
+                    class="directory-path expert-summary"
+                    class:changed={expertChanges.length > 0}>{expertSummary}</span
+                  >
+                </div>
+                <b>Change…</b>
+              </div>
+            {:else}
+              <!-- svelte-ignore a11y-no-static-element-interactions -->
+              <div
+                class="expert-editor"
+                on:keydown={(event) => {
+                  if (event.key === 'Escape') {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    void closeExpert();
+                  }
+                }}
+              >
+                <div class="name-editor-head">
+                  <span class="label-with-tip"
+                    ><small>Expert</small><HelpTip label="Expert" text={EXPERT_TIP} /></span
+                  >
+                  <button
+                    bind:this={expertDone}
+                    id="edit-expert-done"
+                    type="button"
+                    class="link-button"
+                    on:click={closeExpert}>Done</button
+                  >
+                </div>
+                <div class="expert-grid">
+                  <div class="expert-row">
+                    <span class="label-with-tip"
+                      ><span class="field-label" id="edit-text-encoder-label">Text encoder</span
+                      ><HelpTip
+                        label="Text encoder"
+                        text={cpuOnly
+                          ? 'Reads your prompt. Mage-Flow runs on the CPU, so the text encoder stays there.'
+                          : isMac
+                            ? 'Reads your prompt. Automatic keeps it on the CPU to save memory, and GPU is faster when the Mac has enough free memory.'
+                            : 'Reads your prompt. Automatic puts it on the GPU when it fits and falls back to the CPU when memory is tight. CPU saves GPU memory at a slower speed.'}
+                      /></span
+                    >
+                    <div
+                      bind:this={textEncoderGroup}
+                      id="edit-text-encoder"
+                      class="seg-inline placement"
+                      role="radiogroup"
+                      aria-labelledby="edit-text-encoder-label"
+                      title={cpuOnly ? 'Mage-Flow runs on the CPU on every computer.' : undefined}
+                    >
+                      {#each PLACEMENT_OPTIONS as option (option.value)}
+                        {@const chosen = displayedTextEncoder === option.value}
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={chosen}
+                          tabindex={chosen ? 0 : -1}
+                          class:active={chosen}
+                          disabled={cpuOnly}
+                          title={cpuOnly
+                            ? 'Mage-Flow runs on the CPU on every computer.'
+                            : undefined}
+                          on:keydown={placementKeydown}
+                          on:click={() => updateSettings({ edit_text_encoder: option.value })}
+                          >{option.label}</button
+                        >
+                      {/each}
+                    </div>
+                  </div>
+                  <div class="expert-row">
+                    <span class="label-with-tip"
+                      ><span class="field-label" id="edit-vae-label">VAE</span><HelpTip
+                        label="VAE"
+                        text={cpuOnly
+                          ? 'Encodes the photo and decodes the result. Mage-Flow runs on the CPU, so the VAE stays there.'
+                          : isMac
+                            ? 'Encodes the photo and decodes the result. Automatic keeps it on the CPU to save memory, and GPU is faster when enough memory is free.'
+                            : 'Encodes the photo and decodes the result. Automatic uses the GPU when it fits, which helps most at large sizes, and CPU saves GPU memory.'}
+                      /></span
+                    >
+                    <div
+                      id="edit-vae"
+                      class="seg-inline placement"
+                      role="radiogroup"
+                      aria-labelledby="edit-vae-label"
+                      title={cpuOnly ? 'Mage-Flow runs on the CPU on every computer.' : undefined}
+                    >
+                      {#each PLACEMENT_OPTIONS as option (option.value)}
+                        {@const chosen = displayedVae === option.value}
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={chosen}
+                          tabindex={chosen ? 0 : -1}
+                          class:active={chosen}
+                          disabled={cpuOnly}
+                          title={cpuOnly
+                            ? 'Mage-Flow runs on the CPU on every computer.'
+                            : undefined}
+                          on:keydown={placementKeydown}
+                          on:click={() => updateSettings({ edit_vae: option.value })}
+                          >{option.label}</button
+                        >
+                      {/each}
+                    </div>
+                  </div>
+                  {#if hasExpert && !isMac && !cpuOnly}
+                    <div class="expert-row">
+                      <span class="label-with-tip"
+                        ><label for="edit-vram-limit">GPU memory</label><HelpTip
+                          label="GPU memory"
+                          text="Caps how much graphics memory an edit can take, where Automatic uses what is free and keeps at least 1 GB back for the screen and other apps."
+                        /></span
+                      ><select
+                        id="edit-vram-limit"
+                        value={expert.vramLimitMb}
+                        on:change={(event) =>
+                          updateSettings({ edit_vram_limit_mb: Number(event.currentTarget.value) })}
+                        >{#each vramOptions as option}<option value={option.value}
+                            >{option.label}</option
+                          >{/each}</select
+                      >
+                    </div>
+                  {/if}
+                </div>
+                {#if hasExpert && !isMac}
+                  <div class="expert-checks">
+                    <div class="check-line">
+                      <label class="check-row"
+                        ><input
+                          id="edit-any-size"
+                          type="checkbox"
+                          checked={expert.allowAnySize}
+                          on:change={(event) => {
+                            const checked = event.currentTarget.checked;
+                            updateSettings(
+                              checked
+                                ? { edit_allow_any_size: true, edit_max_dimension: editSizeShown }
+                                : { edit_allow_any_size: false },
+                            );
+                          }}
+                        /> Allow any edit size</label
+                      ><HelpTip
+                        label="Allow any edit size"
+                        text="Unlocks Edit sizes above what LocalSR recommends for this computer, where running short of memory slows the edit down a lot or stops it with an out-of-memory error."
+                      />
+                    </div>
+                    <div class="check-line">
+                      <label class="check-row"
+                        ><input
+                          id="edit-over-minimum"
+                          type="checkbox"
+                          checked={expert.allowOverMinimum}
+                          on:change={(event) =>
+                            updateSettings({
+                              edit_allow_over_minimum: event.currentTarget.checked,
+                            })}
+                        /> Allow models larger than the GPU</label
+                      ><HelpTip
+                        label="Allow models larger than the GPU"
+                        text="Unlocks edit models larger than the GPU, using the smallest edit size with the text encoder and VAE on the CPU. It may be very slow or fail with an out-of-memory error. On Windows with an NVIDIA card, the driver can borrow system memory."
+                      />
+                    </div>
+                  </div>
+                {/if}
+                <p class="expert-foot">
+                  <button
+                    id="edit-expert-reset"
+                    type="button"
+                    class="link-button"
+                    disabled={!expertChanges.length}
+                    on:click={() =>
+                      updateSettings({
+                        edit_text_encoder: 'auto',
+                        edit_vae: 'auto',
+                        edit_vram_limit_mb: 0,
+                        edit_allow_any_size: false,
+                        edit_allow_over_minimum: false,
+                      })}>Reset to automatic</button
+                  >
+                </p>
+              </div>
+            {/if}
+          </div>
+        {/if}
+      </RunSettings>
     </div>
   {/if}
 </section>

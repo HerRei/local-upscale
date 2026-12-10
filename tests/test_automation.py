@@ -103,6 +103,26 @@ def test_output_allocation_never_overwrites_source_or_previous_result(tmp_path):
     assert output.name == "photo_localsr_4x_1.png"
 
 
+@pytest.mark.parametrize("stem", ["a" * 251, "ü" * 125 + "a"])
+def test_unique_output_path_fits_long_and_multibyte_filenames(tmp_path, stem):
+    source = tmp_path / f"{stem}.png"
+    first = _unique_output_path(
+        source, tmp_path, output_format="png", scale=4, video_container="mp4"
+    )
+    assert first.suffix == ".png"
+    assert first.stem.endswith("_localsr_4x")
+    assert len(first.name.encode("utf-8")) <= 255
+    first.write_bytes(b"one")
+
+    second = _unique_output_path(
+        source, tmp_path, output_format="png", scale=4, video_container="mp4"
+    )
+    assert second.suffix == ".png"
+    assert second.stem.endswith("_localsr_4x_1")
+    assert len(second.name.encode("utf-8")) <= 255
+    second.write_bytes(b"two")
+
+
 def test_automation_parser_exposes_process_benchmark_and_watch_commands():
     parser = build_automation_parser()
     process = parser.parse_args(["process", "a.png", "--output", "out"])
@@ -437,3 +457,522 @@ def test_automation_accepts_h264_when_only_an_installed_ffmpeg_can_write_it(monk
     monkeypatch.setattr("localsr.core.media_bridge.implicit_user_ffmpeg", lambda: None)
     with pytest.raises(AutomationError, match="No FFmpeg was found"):
         _validate_automation_args(args)
+
+
+def test_cli_colour_model_keeps_its_colour_for_a_grey_source(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import numpy as np
+    from PIL import Image
+
+    from localsr import automation
+    from localsr.core.output_writer import OutputWriter
+
+    source = tmp_path / "grey.png"
+    Image.new("L", (16, 12), 128).convert("RGB").save(source)
+    monkeypatch.setattr(
+        automation,
+        "_trusted_model",
+        lambda _model_id: (SimpleNamespace(name="DDColor"), tmp_path / "ddcolor.pth"),
+    )
+    runner = automation.AutomationRunner(Reporter())
+
+    def colourise(**kwargs):
+        writer = OutputWriter((3, 12, 16), dtype=np.uint8, temporary_directory=str(tmp_path))
+        writer.mmap[:] = np.array([200, 120, 60], dtype=np.uint8)[:, None, None]
+        writer.mmap.flush()
+        return writer
+
+    monkeypatch.setattr(
+        runner.adapter, "inspect", lambda _path: SimpleNamespace(scale=1, architecture="DDColor")
+    )
+    monkeypatch.setattr(runner.engine, "process_image", colourise)
+    result = runner.process(
+        source,
+        tmp_path / "out",
+        model_id="ddcolor_modelscope",
+        device="cpu",
+        output_scale=1,
+        output_format="png",
+        video_container="mp4",
+        tile_size=0,
+        halo=0,
+        precision="fp32",
+        preserve_metadata=False,
+        jpeg_quality=95,
+        crf=20,
+    )
+
+    pixels = np.asarray(Image.open(result["output_path"]).convert("RGB"))
+    assert tuple(pixels[0, 0]) == (200, 120, 60)
+
+
+def test_cli_colour_model_runs_a_video_as_the_colour_stage(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from localsr import automation
+    from localsr.core import video_pipeline
+
+    source = tmp_path / "grey.mp4"
+    source.write_bytes(b"not decoded: the job is captured")
+    monkeypatch.setattr(
+        automation,
+        "_trusted_model",
+        lambda _model_id: (
+            SimpleNamespace(name="DDColor", recommended_halo=16, time_factor=2.0),
+            tmp_path / "ddcolor.pth",
+        ),
+    )
+    runner = automation.AutomationRunner(Reporter())
+    monkeypatch.setattr(
+        runner.adapter, "inspect", lambda _path: SimpleNamespace(scale=1, architecture="DDColor")
+    )
+    seen = {}
+
+    def capture(config, *_args, **_kwargs):
+        seen["config"] = config
+        return SimpleNamespace(elapsed_seconds=0.0)
+
+    monkeypatch.setattr(video_pipeline, "run_video_job", capture)
+    runner.process(
+        source,
+        tmp_path / "out",
+        model_id="ddcolor_modelscope",
+        device="cpu",
+        output_scale=1,
+        output_format="png",
+        video_container="mp4",
+        tile_size=0,
+        halo=0,
+        precision="fp32",
+        preserve_metadata=False,
+        jpeg_quality=95,
+        crf=20,
+    )
+
+    config = seen["config"]
+    assert config.model_path == ""
+    assert config.model_info is None
+    (stage,) = config.preprocess_stages
+    assert stage.step_id == "colour"
+    assert stage.fix == "colour"
+    assert stage.model_path == str(tmp_path / "ddcolor.pth")
+    assert stage.halo == 16
+
+
+def test_cli_refuses_terms_gated_model_without_explicit_accept_flag(tmp_path, monkeypatch):
+    import hashlib
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    import numpy as np
+    from PIL import Image
+
+    from localsr import automation
+    from localsr.core.model_catalog import CATALOG_BY_ID
+    from localsr.core.output_writer import OutputWriter
+
+    weights = b"fake-nc-weights"
+    model_dir = tmp_path / "models"
+    model_dir.mkdir()
+    (model_dir / "gated_nc.safetensors").write_bytes(weights)
+    monkeypatch.setenv("LOCALSR_MODEL_DIR", str(model_dir))
+
+    gated = replace(
+        CATALOG_BY_ID["localsr_quick_x4_v1"],
+        model_id="gated_nc_x4",
+        name="Gated Non-Commercial x4",
+        filename="gated_nc.safetensors",
+        size_bytes=len(weights),
+        sha256=hashlib.sha256(weights).hexdigest(),
+        license_name="CC BY-NC-SA 4.0",
+        commercial_use_status="not-allowed",
+    )
+    monkeypatch.setitem(automation.CATALOG_BY_ID, "gated_nc_x4", gated)
+
+    def fake_init(self, reporter, cancel_event=None):
+        self.reporter = reporter
+        self.cancel_event = cancel_event or automation.threading.Event()
+        self.adapter = SimpleNamespace(
+            inspect=lambda _p: SimpleNamespace(scale=4, architecture="SPAN"),
+            release=lambda: None,
+        )
+
+        def fake_process(**_kw):
+            w = OutputWriter((3, 32, 32), dtype=np.uint8, temporary_directory=str(tmp_path))
+            w.mmap[:] = 128
+            w.mmap.flush()
+            return w
+
+        self.engine = SimpleNamespace(process_image=fake_process, release_all=lambda: None)
+
+    monkeypatch.setattr(automation.AutomationRunner, "__init__", fake_init)
+
+    source = tmp_path / "in.png"
+    Image.new("RGB", (8, 8), (10, 20, 30)).save(source)
+    out_dir = tmp_path / "out"
+
+    # Without --accept-model-terms: both process and watch must refuse with exit code 2!
+    rc = automation.run_automation_cli(
+        ["process", str(source), "--output", str(out_dir), "--model", "gated_nc_x4"]
+    )
+    assert rc == 2
+
+    watch_dir = tmp_path / "watch"
+    watch_dir.mkdir()
+    rc_watch = automation.run_automation_cli(
+        ["watch", str(watch_dir), "--output", str(out_dir), "--model", "gated_nc_x4", "--once"]
+    )
+    assert rc_watch == 2
+
+    # With --accept-model-terms: runs and writes the output cleanly.
+    rc_ok = automation.run_automation_cli(
+        [
+            "process",
+            str(source),
+            "--output",
+            str(out_dir),
+            "--model",
+            "gated_nc_x4",
+            "--accept-model-terms",
+        ]
+    )
+    assert rc_ok == 0
+
+
+def test_plain_reporter_prints_completed_outputs_and_benchmark_summary_without_tile_spam(capsys):
+    reporter = Reporter(json_lines=False)
+    reporter.emit(
+        "job_started",
+        input_path="/in/a.png",
+        output_path="/out/a_localsr_4x.png",
+        model_id="localsr_quick_x4_v1",
+        device="cpu",
+    )
+    reporter.emit("progress", input_path="/in/a.png", completed=1, total=4, percentage=25.0)
+    reporter.emit(
+        "job_completed",
+        input_path="/in/a.png",
+        output_path="/out/a_localsr_4x.png",
+        model_id="localsr_quick_x4_v1",
+        device="cpu",
+        scale=4,
+        elapsed_seconds=0.2,
+    )
+    reporter.emit("benchmark_progress", completed=1, total=5, percentage=20.0)
+    reporter.emit(
+        "benchmark_completed",
+        result={
+            "workload_version": "localsr-benchmark-v1",
+            "model_name": "SPAN 4x NomosUni — Quick",
+            "device": "cpu",
+            "score": 412.5,
+            "end_to_end_fps": 25.18,
+            "median_inference_ms": 39.7,
+        },
+    )
+    err_lines = capsys.readouterr().err.splitlines()
+    assert err_lines == [
+        "/out/a_localsr_4x.png",
+        "SPAN 4x NomosUni — Quick on cpu: score 412.5 (25.18 fps, median 39.7 ms)",
+    ]
+
+
+@pytest.mark.parametrize(
+    "bad_args",
+    [
+        ["--halo", "100000"],
+        ["--tile-size", "1000000"],
+        ["--scale", "999"],
+        ["--scale", "5"],
+    ],
+)
+def test_automation_rejects_excessive_scale_tile_size_and_halo(bad_args):
+    from localsr.automation import AutomationError, _validate_automation_args
+
+    args = build_automation_parser().parse_args(
+        ["process", "a.png", "--output", "out", "--model", "localsr_quick_x4_v1", *bad_args]
+    )
+    with pytest.raises(AutomationError):
+        _validate_automation_args(args)
+
+
+def test_cli_model_choices_exclude_internal_step_models_and_default_scale_follows_model():
+    from localsr.automation import _processing_kwargs, _validate_automation_args
+
+    parser = build_automation_parser()
+    for step_only in (
+        "localsr_diagnosis_v2",
+        "migan",
+        "birefnet_general",
+        "cidnet_lowlight",
+        "localsr_faces_x1",
+    ):
+        with pytest.raises(SystemExit):
+            parser.parse_args(["process", "a.png", "--output", "out", "--model", step_only])
+
+    args_1x = parser.parse_args(
+        ["process", "a.png", "--output", "out", "--model", "scunet_color_real_psnr"]
+    )
+    _validate_automation_args(args_1x)
+    assert _processing_kwargs(args_1x, "cpu")["output_scale"] == 1
+
+    args_2x = parser.parse_args(
+        ["process", "a.png", "--output", "out", "--model", "realesrgan_x2plus"]
+    )
+    _validate_automation_args(args_2x)
+    assert _processing_kwargs(args_2x, "cpu")["output_scale"] == 2
+
+
+def test_process_rejects_oversized_webp_and_jpeg_before_running_inference(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from localsr import automation
+
+    webp_in = tmp_path / "wide_webp.png"
+    Image.new("RGB", (4096, 16), (40, 80, 120)).save(webp_in)
+    jpeg_in = tmp_path / "wide_jpeg.png"
+    Image.new("RGB", (16384, 16), (40, 80, 120)).save(jpeg_in)
+
+    monkeypatch.setattr(
+        automation,
+        "_trusted_model",
+        lambda _mid: (SimpleNamespace(name="Quick"), tmp_path / "quick.safetensors"),
+    )
+    runner = automation.AutomationRunner(Reporter(json_lines=True))
+    monkeypatch.setattr(
+        runner.adapter, "inspect", lambda _p: SimpleNamespace(scale=4, architecture="SPAN")
+    )
+    ran_inference = []
+    monkeypatch.setattr(
+        runner.engine,
+        "process_image",
+        lambda **_kw: ran_inference.append(True),
+    )
+
+    with pytest.raises(ValueError, match="WebP.*16383"):
+        runner.process(
+            webp_in,
+            tmp_path / "out",
+            model_id="localsr_quick_x4_v1",
+            device="cpu",
+            output_scale=4,
+            output_format="webp",
+            video_container="mp4",
+            tile_size=256,
+            halo=16,
+            precision="fp32",
+            preserve_metadata=False,
+            jpeg_quality=95,
+            crf=18,
+        )
+    with pytest.raises(ValueError, match="JPEG.*65500"):
+        runner.process(
+            jpeg_in,
+            tmp_path / "out",
+            model_id="localsr_quick_x4_v1",
+            device="cpu",
+            output_scale=4,
+            output_format="jpg",
+            video_container="mp4",
+            tile_size=256,
+            halo=16,
+            precision="fp32",
+            preserve_metadata=False,
+            jpeg_quality=95,
+            crf=18,
+        )
+    assert ran_inference == []
+
+
+def test_cli_video_cancellation_discards_partial_output_instead_of_completing(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from localsr import automation
+    from localsr.core import video_pipeline
+
+    source = tmp_path / "clip.mp4"
+    source.write_bytes(b"stub")
+    monkeypatch.setattr(
+        automation,
+        "_trusted_model",
+        lambda _mid: (SimpleNamespace(name="Quick"), tmp_path / "quick.safetensors"),
+    )
+    cancel_event = threading.Event()
+    runner = automation.AutomationRunner(Reporter(json_lines=True), cancel_event)
+    monkeypatch.setattr(
+        runner.adapter, "inspect", lambda _p: SimpleNamespace(scale=4, architecture="SPAN")
+    )
+    captured = {}
+
+    def fake_video_job(config, _engine, cancel, **_kw):
+        captured["keep_partial"] = config.keep_partial
+        cancel.set()
+        if not config.keep_partial:
+            raise InterruptedError("cancelled")
+        return SimpleNamespace(
+            output_path=str(tmp_path / "out" / "clip_partial.mp4"),
+            partial=True,
+            elapsed_seconds=0.1,
+            output_duration_seconds=0.1,
+        )
+
+    monkeypatch.setattr(video_pipeline, "run_video_job", fake_video_job)
+    with pytest.raises(InterruptedError):
+        runner.process(
+            source,
+            tmp_path / "out",
+            model_id="localsr_quick_x4_v1",
+            device="cpu",
+            output_scale=4,
+            output_format="png",
+            video_container="mp4",
+            tile_size=256,
+            halo=16,
+            precision="fp32",
+            preserve_metadata=False,
+            jpeg_quality=95,
+            crf=18,
+        )
+    assert captured["keep_partial"] is False
+
+
+def test_setup_errors_exit_with_code_2_before_per_file_processing(tmp_path, monkeypatch):
+    import os
+    import sys
+
+    from localsr import automation
+
+    good1 = tmp_path / "a.png"
+    good2 = tmp_path / "b.png"
+    good1.write_bytes(b"a")
+    good2.write_bytes(b"b")
+
+    # 1. --output pointing to a regular file exits 2 immediately without running files.
+    not_a_dir = tmp_path / "file_out"
+    not_a_dir.write_text("not a dir", encoding="utf-8")
+    calls = []
+
+    class SpyRunner:
+        def __init__(self, reporter, cancel_event):
+            self.reporter = reporter
+            self.cancel_event = cancel_event
+
+        def process(self, source, *_args, **_kw):
+            calls.append(source)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(automation, "AutomationRunner", SpyRunner)
+    assert (
+        run_automation_cli(
+            ["process", str(good1), str(good2), "--output", str(not_a_dir), "--device", "cpu"]
+        )
+        == 2
+    )
+    assert calls == []
+
+    # 2. Read-only --output directory exits 2 immediately without running inference.
+    if sys.platform != "win32" and os.geteuid() != 0:
+        ro_dir = tmp_path / "ro_out"
+        ro_dir.mkdir()
+        ro_dir.chmod(0o555)
+        try:
+            assert (
+                run_automation_cli(
+                    ["process", str(good1), "--output", str(ro_dir), "--device", "cpu"]
+                )
+                == 2
+            )
+            assert calls == []
+        finally:
+            ro_dir.chmod(0o755)
+
+    # 3. Unavailable --device exits 2.
+    monkeypatch.setattr(
+        "localsr.core.hardware.get_capability_report",
+        lambda: {"devices": [{"id": "cpu", "type": "cpu"}]},
+    )
+    assert (
+        run_automation_cli(
+            ["process", str(good1), "--output", str(tmp_path / "ok"), "--device", "cuda:99"]
+        )
+        == 2
+    )
+
+
+def test_watch_ignores_tilde_locks_and_hidden_subfolders(tmp_path):
+    incoming = tmp_path / "incoming"
+    output = tmp_path / "output"
+    incoming.mkdir()
+    output.mkdir()
+    good = incoming / "sub" / "photo.png"
+    good.parent.mkdir()
+    good.write_bytes(b"ok")
+    (incoming / "~$office_lock.png").write_bytes(b"lock")
+    (incoming / "backup.png~").write_bytes(b"bak")
+    hidden_sub = incoming / ".Trash"
+    hidden_sub.mkdir()
+    (hidden_sub / "trashed.png").write_bytes(b"trash")
+
+    assert discover_watch_files(incoming, output) == [good.resolve()]
+
+
+def test_watch_skips_candidate_deleted_or_modified_while_earlier_file_processes(tmp_path, capsys):
+    incoming = tmp_path / "incoming"
+    output = tmp_path / "output"
+    incoming.mkdir()
+    first = incoming / "01_first.png"
+    vanished = incoming / "02_vanished.png"
+    rewritten = incoming / "03_rewritten.png"
+    for p in (first, vanished, rewritten):
+        p.write_bytes(b"initial")
+
+    args = build_automation_parser().parse_args(
+        [
+            "watch",
+            str(incoming),
+            "--output",
+            str(output),
+            "--stable-seconds",
+            "1",
+            "--poll-seconds",
+            "1",
+            "--once",
+        ]
+    )
+
+    class MutatingRunner:
+        def __init__(self):
+            self.reporter = Reporter(json_lines=True)
+            self.cancel_event = threading.Event()
+            self.calls = []
+
+        def process(self, path, _dest, **_kw):
+            self.calls.append((path.name, path.read_bytes()))
+            if path.name == "01_first.png":
+                vanished.unlink()
+                rewritten.write_bytes(b"updated mid-batch")
+
+    runner = MutatingRunner()
+    now = [0.0]
+    rc = _watch(
+        args,
+        runner,
+        "cpu",
+        clock=lambda: now[0],
+        sleeper=lambda s: now.__setitem__(0, now[0] + s),
+    )
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+
+    assert rc == 0
+    assert [e for e in events if e["event"] == "job_failed"] == []
+    assert runner.calls == [
+        ("01_first.png", b"initial"),
+        ("03_rewritten.png", b"updated mid-batch"),
+    ]

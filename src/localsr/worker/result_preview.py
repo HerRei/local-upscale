@@ -23,28 +23,152 @@ def open_result_image(path):
         from localsr.core.image_io import open_image
 
         return open_image(path)
+    if _is_dng(path):
+        from localsr.core.image_io import open_dng_result
+
+        return open_dng_result(path)
     return Image.open(path, formats=PILLOW_INPUT_FORMATS)
+
+
+def expand_keyed_png(opened, path):
+    """Expand a 16-bit PNG colour key before reducing its samples to 8 bits."""
+    if opened.format == "PNG" and "transparency" in opened.info:
+        with open(path, "rb") as file:
+            header = file.read(25)
+        if len(header) == 25 and header[24] == 16:
+            # Pillow narrows RGB to 8 bits before comparing a 16-bit tRNS
+            # key, and clips wide grey. Decode the key at its native depth.
+            import numpy as np
+
+            from localsr.core.image_io_16bit import read_png_16
+
+            decoded = read_png_16(path)
+            if decoded is not None and decoded[1] in (4, 6):
+                image = Image.fromarray((decoded[0] >> 8).astype(np.uint8))
+                image.info.update(opened.info)
+                image.info.pop("transparency", None)
+                return image
+    return opened
+
+
+def _is_dng(path):
+    return str(path).lower().endswith(".dng")
+
+
+def wide_grey_parameters(image):
+    """Sample depth and polarity for a Pillow wide-greyscale image."""
+    tags = getattr(image, "tag_v2", {})
+    bits = tags.get(258, 16)
+    if isinstance(bits, tuple):
+        bits = bits[0]
+    return bits if isinstance(bits, int) and 8 < bits <= 16 else 16, tags.get(262) == 0
+
+
+def orient_for_display(image, path):
+    """Orient a picture, including Pillow's wide-TIFF axis-swap edge case."""
+    orientation = int(image.getexif().get(274, 1) or 1)
+    if image.format == "TIFF" and image.mode.startswith("I;16") and orientation in (5, 6, 7, 8):
+        import numpy as np
+
+        from localsr.core.image_io_16bit import apply_exif_orientation, read_tiff_16
+
+        bits, _ = wide_grey_parameters(image)
+        pixels = apply_exif_orientation(read_tiff_16(path, sample_bits=bits), orientation)
+        result = Image.fromarray(np.rint(pixels.astype(np.float32) / 257).astype(np.uint8))
+        if image.info.get("icc_profile"):
+            result.info["icc_profile"] = image.info["icc_profile"]
+        return result
+    return ImageOps.exif_transpose(image)
+
+
+def display_wide_grey(image, bits=16, miniswhite=False, peak=None):
+    """Narrow wide grey samples by scaling, rather than Pillow's clipping."""
+    if image.mode not in ("I", "I;16", "I;16L", "I;16B", "I;16N", "F"):
+        return image
+    import numpy as np
+
+    pixels = np.asarray(image)
+    peak = float(pixels.max()) if peak is None else peak
+    if image.mode == "F":
+        maximum = 1 if peak <= 1.001 else 255 if peak <= 255.001 else 65535
+    elif image.mode == "I" and peak <= 255:
+        maximum = 255
+    else:
+        maximum = (1 << bits) - 1
+    result = np.empty(pixels.shape, dtype=np.uint8)
+    for top in range(0, pixels.shape[0], 256):
+        values = pixels[top : top + 256].astype(np.float32)
+        if miniswhite:
+            values = maximum - values
+        result[top : top + 256] = np.clip(np.rint(values * (255 / maximum)), 0, 255).astype(
+            np.uint8
+        )
+    narrowed = Image.fromarray(result)
+    narrowed.info.update(image.info)
+    return narrowed
+
+
+def _render_dng_preview(path, maximum):
+    """A preview of a saved DNG: LibRaw develops it (its own thumbnail is 256 pixels wide)."""
+    from localsr.core.image_io import open_dng_result
+
+    pixels, width, height = open_dng_result(path, max_dimension=maximum)
+    image = Image.fromarray(pixels)
+    image.thumbnail((maximum, maximum), Image.Resampling.LANCZOS)
+    encoded = io.BytesIO()
+    image.save(encoded, format="JPEG", quality=82, optimize=True)
+    return PreviewReady(
+        image_path=path,
+        width=width,
+        height=height,
+        jpeg_base64=base64.b64encode(encoded.getvalue()).decode("ascii"),
+        preview_width=image.width,
+        preview_height=image.height,
+    )
 
 
 def render_result_preview(data):
     path = str(data.get("image_path", ""))
     try:
         maximum = max(64, min(2048, int(data.get("max_dimension", 1600))))
+        if _is_dng(path):
+            return _render_dng_preview(path, maximum)
         with open_result_image(path) as opened:
             width, height = opened.size
-            if opened.getexif().get(274, 1) in (5, 6, 7, 8):
+            orientation = int(opened.getexif().get(274, 1) or 1)
+            already_swapped = opened.format == "TIFF" and getattr(opened, "tag_v2", {}).get(
+                274
+            ) in (5, 6, 7, 8)
+            if orientation in (5, 6, 7, 8) and not already_swapped:
                 width, height = height, width
             # JPEG can downsample during decode. Other formats keep a single
             # byte image, without allocating a full-resolution float tensor or
             # touching the inference device and its allocator.
             opened.draft("RGB", (maximum, maximum))
-            opened.thumbnail((maximum, maximum), Image.Resampling.LANCZOS)
-            image = ImageOps.exif_transpose(opened)
+            # Expand PNG colour-key transparency before resizing or conversion;
+            # otherwise interpolation or an ICC transform changes the key pixels.
+            image = expand_keyed_png(opened, path)
+            if image.mode in ("I", "I;16", "I;16L", "I;16B", "I;16N", "F"):
+                bits, miniswhite = wide_grey_parameters(opened)
+                image = display_wide_grey(orient_for_display(image, path), bits, miniswhite)
+            if image.mode in ("1", "L", "RGB") and "transparency" in image.info:
+                image = image.convert("LA" if image.mode in ("1", "L") else "RGBA")
+            image.thumbnail((maximum, maximum), Image.Resampling.LANCZOS)
+            image = ImageOps.exif_transpose(image)
             profile = image.info.get("icc_profile")
+            transparent = image.mode in ("RGBA", "LA", "PA") or (
+                image.mode == "P" and "transparency" in image.info
+            )
+            alpha = None
+            if transparent:
+                with_alpha = image.convert("LA" if image.mode == "LA" else "RGBA")
+                alpha = with_alpha.getchannel("A")
+                image = with_alpha.convert("L" if image.mode == "LA" else "RGB")
             if profile:
                 try:
+                    source_img = image.convert("RGB") if image.mode == "P" else image
                     image = ImageCms.profileToProfile(
-                        image,
+                        source_img,
                         ImageCms.ImageCmsProfile(io.BytesIO(profile)),
                         ImageCms.createProfile("sRGB"),
                         outputMode="RGB",
@@ -54,13 +178,16 @@ def render_result_preview(data):
                         f"Invalid preview ICC profile: {error}", RuntimeWarning, stacklevel=2
                     )
             image = image.convert("RGB")
-            encoded = io.BytesIO()
-            image.save(encoded, format="JPEG", quality=82, optimize=True)
+            if alpha is not None:
+                image.putalpha(alpha)
+            from localsr.core.live_preview import encode_picture
+
             return PreviewReady(
                 image_path=path,
                 width=width,
                 height=height,
-                jpeg_base64=base64.b64encode(encoded.getvalue()).decode("ascii"),
+                # PNG when the picture has transparency, else JPEG (the field keeps its name).
+                jpeg_base64=encode_picture(image, 82),
                 preview_width=image.width,
                 preview_height=image.height,
             )

@@ -197,6 +197,15 @@ describe('per-model availability and library helpers', () => {
     const byId = Object.fromEntries(shipped.map((model) => [model.model_id, model]));
     expect([byId.seedvr2_3b.quality_tier, byId.seedvr2_3b.speed_tier]).toEqual([4, 0]);
     expect([byId.seedvr2_3b_fp8.quality_tier, byId.seedvr2_3b_fp8.speed_tier]).toEqual([4, 0]);
+    expect([byId.seedvr2_3b_q4.quality_tier, byId.seedvr2_3b_q4.speed_tier]).toEqual([4, 0]);
+    expect([byId.seedvr2_3b_q4.min_unified_memory_gb, byId.seedvr2_3b_q4.min_vram_gb]).toEqual([
+      16, 8,
+    ]);
+    for (const id of ['seedvr2_7b_q4', 'seedvr2_7b_sharp_q4']) {
+      expect(byId[id].speed_tier).toBe(0);
+      expect(byId[id].family).toBe('seedvr2_7b');
+      expect(byId[id].files[0].size_bytes).toBe(4_758_306_592);
+    }
     expect([byId.flashvsr_v11.quality_tier, byId.flashvsr_v11.speed_tier]).toEqual([3, 1]);
   });
 
@@ -219,7 +228,7 @@ describe('per-model availability and library helpers', () => {
 
   it('lists video models only for video Upscale', () => {
     const catalog = rawCatalog as unknown as CatalogManifest;
-    expect(videoModelsForJob(catalog, 'video', 'upscale')).toHaveLength(3);
+    expect(videoModelsForJob(catalog, 'video', 'upscale')).toHaveLength(6);
     expect(videoModelsForJob(catalog, 'video', 'denoise')).toEqual([]);
     expect(videoModelsForJob(catalog, 'upscale')).toEqual([]);
     expect(videoModelsForJob(catalog, 'denoise')).toEqual([]);

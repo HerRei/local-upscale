@@ -57,6 +57,41 @@ describe('modal dialog action', () => {
     expect(document.activeElement).toBe(a);
   });
 
+  it('gives a radio group one tab stop: the others have tabindex -1 and the arrows move between them', () => {
+    const { node } = dialog(
+      '<button>A</button><div role="radiogroup"><button role="radio" tabindex="-1">One</button>' +
+        '<button role="radio" tabindex="0">Two</button><button role="radio" tabindex="-1">Three</button></div>' +
+        '<button>B</button>',
+    );
+    const [a, , two, , b] = [...node.querySelectorAll<HTMLElement>('button')];
+    press('Tab');
+    expect(document.activeElement).toBe(a);
+    press('Tab');
+    expect(document.activeElement).toBe(two);
+    press('Tab');
+    expect(document.activeElement).toBe(b);
+    press('Tab', true);
+    expect(document.activeElement).toBe(two);
+    press('Tab', true);
+    expect(document.activeElement).toBe(a);
+  });
+
+  it('gives a tablist with roving tabindex one tab stop', () => {
+    const { node } = dialog(
+      '<div role="tablist"><button role="tab" tabindex="0">General</button>' +
+        '<button role="tab" tabindex="-1">Appearance</button>' +
+        '<button role="tab" tabindex="-1">Storage</button></div>' +
+        '<button>Inside</button>',
+    );
+    const [general, , , inside] = [...node.querySelectorAll<HTMLElement>('button')];
+    press('Tab');
+    expect(document.activeElement).toBe(general);
+    press('Tab');
+    expect(document.activeElement).toBe(inside);
+    press('Tab', true);
+    expect(document.activeElement).toBe(general);
+  });
+
   it('calls close on Escape, for the newest of several dialogs only', () => {
     const lower = vi.fn();
     const upper = vi.fn();
@@ -81,5 +116,19 @@ describe('modal dialog action', () => {
     press('Escape');
     expect(before).not.toHaveBeenCalled();
     expect(after).toHaveBeenCalledTimes(1);
+  });
+
+  it('requests focusVisible when focusing data-autofocus and when cycling with Tab', () => {
+    const focusSpy = vi.spyOn(HTMLElement.prototype, 'focus');
+    try {
+      const { action } = dialog('<button data-autofocus>Tab 1</button><button>Tab 2</button>');
+      expect(focusSpy).toHaveBeenLastCalledWith({ focusVisible: true });
+      focusSpy.mockClear();
+      press('Tab');
+      expect(focusSpy).toHaveBeenLastCalledWith({ focusVisible: true });
+      action.destroy();
+    } finally {
+      focusSpy.mockRestore();
+    }
   });
 });

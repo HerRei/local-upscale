@@ -1,0 +1,103 @@
+{
+ "note": "MediaPipe 1.2.3 FaceLandmarker (IMAGE mode, 478-point mesh, five points as the training session defines them) run on the 2048 px source copies; coordinates scaled to the fixture size. Used to check LocalSR's detector against the pipeline the face model was trained with.",
+ "fixtures": {
+  "single_portrait.jpg": {
+   "source_photo": "21_loc-brady_1391645.jpg",
+   "scale": 0.43979,
+   "faces": [
+    [
+     [
+      299.18,
+      188.53
+     ],
+     [
+      357.62,
+      186.78
+     ],
+     [
+      345.21,
+      231.18
+     ],
+     [
+      302.45,
+      261.88
+     ],
+     [
+      355.06,
+      259.54
+     ]
+    ]
+   ]
+  },
+  "two_faces.jpg": {
+   "source_photo": "22_loc-brady_197279403.jpg",
+   "scale": 0.46875,
+   "faces": []
+  },
+  "two_faces_colour.jpg": {
+   "source_photo": "41_commons-formats_199383241.jpg",
+   "scale": 0.46875,
+   "faces": [
+    [
+     [
+      630.41,
+      229.87
+     ],
+     [
+      692.68,
+      237.17
+     ],
+     [
+      660.68,
+      269.65
+     ],
+     [
+      635.09,
+      290.6
+     ],
+     [
+      683.4,
+      292.88
+     ]
+    ],
+    [
+     [
+      190.6,
+      317.47
+     ],
+     [
+      256.76,
+      316.62
+     ],
+     [
+      224.56,
+      372.66
+     ],
+     [
+      196.07,
+      386.17
+     ],
+     [
+      251.41,
+      388.63
+     ]
+    ]
+   ]
+  },
+  "four_children.jpg": {
+   "source_photo": "03_met-daguerreotypes_60496713.jpg",
+   "scale": 0.43943,
+   "faces": []
+  },
+  "no_face_dog.jpg": {
+   "source_photo": "04_met-daguerreotypes_60495201.jpg",
+   "scale": 0.31267,
+   "faces": []
+  },
+  "group_small_faces.jpg": {
+   "source_photo": "10_commons-groups_180052948.jpg",
+   "scale": 0.67708,
+   "faces": []
+  }
+ }
+}

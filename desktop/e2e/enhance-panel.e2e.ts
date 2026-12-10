@@ -1,0 +1,1707 @@
+import { expect, test, type Locator, type Page } from '@playwright/test';
+import { contrastOnPage, openApp, openUpscalerLibrary, planText, showPane } from './app';
+import { emit, hostCalls } from './fake-host';
+import {
+  asPhoto,
+  cutout,
+  dim,
+  dimSmall,
+  empty,
+  glass,
+  glassMid,
+  glassSmall,
+  grainy,
+  lettered,
+  ready,
+  scratched,
+  scratchedModel,
+  shaky,
+  slow,
+  strength,
+  tape,
+  video,
+  windows,
+} from './fixtures';
+
+const fix = (page: Page, name: string) =>
+  page
+    .getByRole('group', {
+      name: /^(Clean up|Detail & look|Clean up & detail|Motion & timing|Audio)$/,
+    })
+    .getByRole('checkbox', { name, exact: true });
+const value = (page: Page, name: string) => fix(page, name).locator('../..').locator('.fix-value');
+
+for (const scale of [100, 125]) {
+  test(`the Upscaler row is labelled, names its model and opens the library, at interface_scale ${scale}`, async ({
+    page,
+  }) => {
+    await openApp(
+      page,
+      asPhoto({ ...ready, settings: { ...ready.settings, interface_scale: scale } }),
+    );
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    const upscale = page.getByRole('region', { name: 'Upscale' });
+    const label = upscale.locator('.panel-label', { hasText: /^Model$/ });
+    const row = label.locator('xpath=ancestor::*[contains(@class,"upscale-model-row")][1]');
+    const button = row.getByRole('button', { name: 'Choose others…' });
+    await expect(row.locator('.upscale-model-name')).toHaveText('LocalSR Photo S');
+    // It sits under Size, nothing in it is cut, and the label and value share a line.
+    const size = (await page.getByRole('radiogroup', { name: 'Size' }).boundingBox())!;
+    const box = (await row.boundingBox())!;
+    expect(box.y).toBeGreaterThan(size.y);
+    const cut = await row
+      .locator('.panel-label, .upscale-model-name-text')
+      .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
+    expect(cut).toBe(0);
+    const column = (await page.locator('.inspector-scroll').boundingBox())!;
+    const value = (await button.boundingBox())!;
+    expect(value.x + value.width).toBeLessThanOrEqual(column.x + column.width + 0.5);
+    // Choose others… opens the library.
+    await button.click();
+    await expect(page.getByRole('dialog', { name: 'Model library' })).toBeVisible();
+    // At Same size the row is gone.
+    await page.keyboard.press('Escape');
+    await page.getByRole('radio', { name: 'Same size' }).click();
+    await expect(upscale.getByRole('button', { name: 'Choose others…' })).toHaveCount(0);
+  });
+}
+
+for (const scale of [100, 125]) {
+  test(`the Upscaler list is inside the window at interface_scale ${scale}`, async ({ page }) => {
+    await openApp(
+      page,
+      asPhoto({ ...ready, settings: { ...ready.settings, interface_scale: scale } }),
+    );
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    // The list of upscalers is the Upscale model select at the top of Advanced settings.
+    await page.locator('.foot-plan').click();
+    const sheet = page.getByRole('group', { name: 'Advanced settings' });
+    const list = sheet.getByRole('combobox', { name: 'Upscale model' });
+    await expect(list).toBeVisible();
+    await expect(list.locator('option')).toHaveCount(12);
+    await expect(list.locator('option:checked')).toHaveText('LocalSR Photo S · Quick');
+    await expect(list.locator('option').last()).toHaveText('Choose others…');
+    const view = page.viewportSize()!;
+    const box = (await list.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(view.width);
+    expect(box.y + box.height).toBeLessThanOrEqual(view.height);
+    // The library button beside it is whole, inside the sheet and the window.
+    const library = sheet.getByRole('button', { name: 'Library…' });
+    const sheetBox = (await sheet.boundingBox())!;
+    const libraryBox = (await library.boundingBox())!;
+    expect(await library.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    expect(libraryBox.x + libraryBox.width).toBeLessThanOrEqual(sheetBox.x + sheetBox.width + 0.5);
+    expect(libraryBox.x + libraryBox.width).toBeLessThanOrEqual(view.width);
+    expect(libraryBox.y + libraryBox.height).toBeLessThanOrEqual(view.height);
+  });
+}
+
+test('Quality is the second row for a photo, a video and with no file', async ({ page }) => {
+  for (const scenario of [ready, video, empty]) {
+    await openApp(page, scenario);
+    await showPane(page, 'enhance');
+    const notNow = page.getByRole('button', { name: 'Not now' });
+    if (await notNow.isVisible()) await notNow.click();
+    const task = page.getByRole('group', { name: 'Task' });
+    const quality = page.getByRole('group', { name: 'Preset' });
+    if (scenario === empty) {
+      await expect(quality).toHaveCount(0);
+      continue;
+    }
+    await expect(quality).toBeVisible();
+    const taskBox = (await task.boundingBox())!;
+    const qualityBox = (await quality.boundingBox())!;
+    expect(qualityBox.y).toBeGreaterThan(taskBox.y);
+    // The next row after Task (the recipe buttons sit between them), before the photo's own
+    // section and before Size.
+    const rows = page.locator('.inspector-scroll .panel-row');
+    await expect(rows.nth(0).getByRole('group', { name: 'Task' })).toBeVisible();
+    await expect(rows.nth(1).getByRole('group', { name: 'Preset' })).toBeVisible();
+    const content = page.getByRole('combobox', { name: 'Content' });
+    if (await content.isVisible())
+      expect((await content.boundingBox())!.y).toBeGreaterThan(qualityBox.y);
+    const size = page.getByRole('radiogroup', { name: 'Size' });
+    if (await size.isVisible()) expect((await size.boundingBox())!.y).toBeGreaterThan(qualityBox.y);
+    await expect(quality.getByRole('button', { name: 'Quick' })).toBeVisible();
+    await expect(quality.getByRole('button', { name: 'Best' })).toBeVisible();
+  }
+});
+
+test('pressing Best changes the Noise row to NAFNet SIDD Width64', async ({ page }) => {
+  await openApp(page, ready);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await fix(page, 'Noise').check();
+  await expect(value(page, 'Noise')).toHaveText('RealPLKSR Denoise');
+  await page.getByRole('group', { name: 'Preset' }).getByRole('button', { name: 'Best' }).click();
+  await expect(value(page, 'Noise')).toHaveText('NAFNet SIDD Width64');
+  await page.getByRole('group', { name: 'Preset' }).getByRole('button', { name: 'Quick' }).click();
+  await expect(value(page, 'Noise')).toHaveText('RealPLKSR Denoise');
+});
+
+test('photo rows stay put as fixes and Same size are chosen', async ({ page }) => {
+  await openApp(page, asPhoto(ready));
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  const body = page.locator('.inspector-scroll');
+  const size = page.getByRole('radiogroup', { name: 'Size' });
+  const rows = page.locator('.fix-row');
+  const contentTop = (element: Locator) =>
+    element.evaluate((el) => {
+      const scroll = el.closest('.inspector-scroll')!;
+      return el.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop;
+    });
+  const top = async () => Promise.all((await rows.all()).map(contentTop));
+  const initial = await top();
+  const sizeTop = await contentTop(size);
+  const bodyBox = (await body.boundingBox())!;
+  const foot = page.locator('.panel-foot');
+  let footTop = (await foot.boundingBox())!.y;
+  if (page.viewportSize()!.height === 700)
+    expect((await size.boundingBox())!.y + (await size.boundingBox())!.height).toBeLessThanOrEqual(
+      bodyBox.y + bodyBox.height,
+    );
+  for (const name of ['Blur', 'JPEG artifacts', 'Noise', 'Colour']) {
+    await fix(page, name).check();
+    await expect.poll(() => planText(page)).toContain(name === 'JPEG artifacts' ? 'JPEG' : name);
+    const nextFootTop = (await foot.boundingBox())!.y;
+    expect(Math.abs(nextFootTop - footTop)).toBeLessThanOrEqual(0.5);
+    footTop = nextFootTop;
+    // Inline trays deliberately move later rows while open; compare after closing the tray.
+    await value(page, name).click();
+    const current = await top();
+    current.forEach((y, i) => expect(Math.abs(y - initial[i])).toBeLessThanOrEqual(0.5));
+    expect(Math.abs((await contentTop(size)) - sizeTop)).toBeLessThanOrEqual(0.5);
+  }
+  await page.getByRole('radio', { name: 'Same size' }).click();
+  expect(Math.abs((await contentTop(size)) - sizeTop)).toBeLessThanOrEqual(0.5);
+  await expect(page.getByRole('combobox', { name: 'Content' })).toBeDisabled();
+  const cut = await body
+    .locator('.panel-key, .seg-inline button')
+    .evaluateAll((els) =>
+      els.filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent),
+    );
+  expect(cut).toEqual([]);
+});
+
+test('video scrolls above a visible foot and sheets dismiss with Escape', async ({ page }) => {
+  await openApp(page, video);
+  await showPane(page, 'enhance');
+  const body = page.locator('.inspector-scroll');
+  const foot = page.locator('.panel-foot');
+  await expect(fix(page, 'De-flicker')).toBeVisible();
+  const metrics = await body.evaluate((el) => ({
+    scroll: el.scrollHeight,
+    height: el.clientHeight,
+    width: el.scrollWidth,
+    client: el.clientWidth,
+  }));
+  if (page.viewportSize()!.height === 700) expect(metrics.scroll).toBeGreaterThan(metrics.height);
+  expect(metrics.width).toBeLessThanOrEqual(metrics.client);
+  const cut = await body
+    .locator('.panel-key, .seg-inline button')
+    .evaluateAll((els) =>
+      els.filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent),
+    );
+  expect(cut).toEqual([]);
+  await expect(foot).toBeInViewport();
+  await page.locator('.foot-plan').click();
+  const sheet = page.getByRole('group', { name: 'Advanced settings' });
+  await expect(sheet).toBeVisible();
+  expect((await sheet.boundingBox())!.y).toBeLessThan((await foot.boundingBox())!.y);
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+  await expect(page.locator('.foot-plan')).toBeFocused();
+});
+
+// WebKit on macOS reaches buttons with Alt+Tab, not Tab.
+const tabKey = (browserName: string) =>
+  browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab';
+
+test('fix options open and close by keyboard from the value', async ({ page, browserName }) => {
+  await openApp(page, asPhoto(ready));
+  await showPane(page, 'enhance');
+  await fix(page, 'Noise').check();
+  const trigger = value(page, 'Noise');
+  const pop = page.getByRole('group', { name: 'Noise options' });
+  const model = pop.getByRole('combobox', { name: 'Model for Noise' });
+  // Ticking opens the row's options under it; Enter on the value closes and opens them.
+  await expect(pop).toBeVisible();
+  await trigger.focus();
+  await page.keyboard.press('Enter');
+  await expect(pop).toHaveCount(0);
+  await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  await expect(trigger).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(pop).toBeVisible();
+  await expect(trigger).toHaveAttribute('aria-expanded', 'true');
+  // Tab goes on to the model, then to the foot, and Shift+Tab comes back.
+  await page.keyboard.press(tabKey(browserName));
+  await expect(model).toBeFocused();
+  await page.keyboard.press(tabKey(browserName));
+  await expect(
+    pop.getByRole('button', { name: /^(All \d+ models|Open in (the )?library)…$/ }),
+  ).toBeFocused();
+  await page.keyboard.press(`Shift+${tabKey(browserName)}`);
+  await expect(model).toBeFocused();
+});
+
+test('loading and failed plans prevent a premature start', async ({ page }) => {
+  await openApp(page, { ...ready, plan: { delayMs: 1500 } });
+  await showPane(page, 'enhance');
+  await expect(page.locator('.foot-plan')).toHaveAccessibleName(/Working out the plan/);
+  await expect.poll(() => planText(page)).toContain('Upscale');
+  await page.evaluate(() =>
+    (
+      window as unknown as { __fakeHost: { setPlan: (plan: { delayMs: number }) => void } }
+    ).__fakeHost.setPlan({ delayMs: 1500 }),
+  );
+  await fix(page, 'Noise').check();
+  await expect(page.locator('.foot-plan')).toHaveAttribute('aria-busy', 'true');
+  await expect(page.locator('.foot-plan')).toHaveClass(/dimmed/);
+  await expect.poll(() => planText(page)).toContain('Noise');
+  await openApp(page, { ...ready, plan: 'error' });
+  await showPane(page, 'enhance');
+  await expect(page.getByText('Could not work out the plan.')).toBeVisible();
+  await expect(page.locator('.status-actions button.primary.start')).toBeDisabled();
+  await page.evaluate(() =>
+    (
+      window as unknown as { __fakeHost: { setPlan: (plan: undefined) => void } }
+    ).__fakeHost.setPlan(undefined),
+  );
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect.poll(() => planText(page)).toContain('Upscale');
+});
+
+test('LocalSR accent fills Start and checked fixes', async ({ page }) => {
+  await openApp(page, ready);
+  await showPane(page, 'enhance');
+  const start = page.locator('.status-actions button.primary.start');
+  await expect(start).toHaveCSS('background-color', 'rgb(41, 104, 222)');
+  await expect(start).toHaveCSS('color', 'rgb(255, 255, 255)');
+  expect(await contrastOnPage(start)).toBeGreaterThanOrEqual(4.5);
+  await fix(page, 'Noise').check();
+  await expect(fix(page, 'Noise')).toHaveCSS('background-color', 'rgb(41, 104, 222)');
+});
+
+test('a custom checkpoint needs a file in the foot', async ({ page }) => {
+  await openApp(
+    page,
+    asPhoto({
+      ...ready,
+      settings: { ...ready.settings, selected_model_id: '__custom__', custom_model_path: '' },
+    }),
+  );
+  await showPane(page, 'enhance');
+  await expect(
+    page.locator('.panel-foot').getByRole('button', { name: 'Choose checkpoint…' }),
+  ).toBeVisible();
+  await expect(page.locator('.status-actions button.primary.start')).toBeDisabled();
+});
+
+test('a custom checkpoint path stays on one line with middle ellipsis and full path tooltip', async ({
+  page,
+}) => {
+  const fullPath =
+    '/cache/inputs/extra/models/4xNomosUni_span_multijpg_long_checkpoint_name_v2.pth';
+  await openApp(
+    page,
+    asPhoto({
+      ...ready,
+      settings: {
+        ...ready.settings,
+        selected_model_id: '__custom__',
+        custom_model_path: fullPath,
+      },
+    }),
+  );
+  await showPane(page, 'enhance');
+  const note = page.locator('.upscale-model-row .plan-note');
+  await expect(note).toBeVisible();
+  const fileName = note.locator('.file-name');
+  await expect(fileName).toBeVisible();
+  await expect(fileName).toHaveAttribute('title', fullPath);
+  await expect(fileName.locator('.file-name-tail')).toHaveText('ame_v2.pth');
+  const geometry = await note.evaluate((el) => {
+    const style = getComputedStyle(el);
+    const lineHeight = parseFloat(style.lineHeight);
+    const rect = el.getBoundingClientRect();
+    const fn = el.querySelector('.file-name') as HTMLElement;
+    const fnRect = fn.getBoundingClientRect();
+    return {
+      height: rect.height,
+      lineHeight,
+      fnWidth: fnRect.width,
+      noteWidth: rect.width,
+    };
+  });
+  expect(geometry.height).toBeLessThanOrEqual(geometry.lineHeight * 1.35);
+  expect(geometry.fnWidth).toBeLessThanOrEqual(geometry.noteWidth + 0.5);
+});
+
+test('a multi-frame photo shows the first-frame note in the Enhance foot before Start', async ({
+  page,
+}) => {
+  await openApp(page, asPhoto(ready));
+  await page.evaluate(async () => {
+    const invoke = (
+      window as unknown as {
+        __TAURI_INTERNALS__: { invoke: (command: string, args?: unknown) => Promise<unknown> };
+      }
+    ).__TAURI_INTERNALS__.invoke;
+    const snap = (await invoke('get_snapshot')) as { media: Array<Record<string, unknown>> };
+    snap.media[0].name = 'animated.gif';
+    snap.media[0].path = '/Users/test/animated.gif';
+    snap.media[0].frame_count = 6;
+    (
+      window as unknown as { __fakeHost: { answers: Record<string, unknown> } }
+    ).__fakeHost.answers.get_snapshot = snap;
+  });
+  await emit(page, 'state-changed', {});
+  await showPane(page, 'enhance');
+  await expect(page.locator('.panel-foot')).toContainText(
+    'animated.gif has 6 frames or pages; only the first one is used.',
+  );
+});
+
+test('a hand-picked temporal video model has its own controls', async ({ page }) => {
+  await openApp(page, {
+    ...video,
+    worker: 'ready',
+    videoEngines: ['spandrel_image', 'flashvsr'],
+    installed: ['span_photo_x4', 'flashvsr_v11'],
+    settings: {
+      task: 'video',
+      video_task: 'upscale',
+      selected_video_model_id: 'frame_by_frame',
+      selected_model_id: 'span_photo_x4',
+      output_scale: 4,
+    },
+  });
+  await showPane(page, 'enhance');
+  await openUpscalerLibrary(page);
+  const library = page.getByRole('dialog', { name: 'Model library' });
+  const flash = library.getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
+  await flash.click();
+  await flash.click();
+  await library.getByRole('button', { name: 'Use for this job' }).click();
+  await expect(
+    page.getByRole('radiogroup', { name: 'Size' }).getByRole('radio', { name: 'Target ▾' }),
+  ).toBeVisible();
+  await expect(page.getByLabel('FlashVSR memory')).toBeVisible();
+  await expect(
+    page.getByRole('group', {
+      name: /^(Clean up|Detail & look|Clean up & detail|Motion & timing|Audio)$/,
+    }),
+  ).toHaveCount(0);
+  await expect(page.locator('#frame-rate')).toHaveCount(0);
+});
+
+test('system accent and accessible palette overrides', async ({ page }) => {
+  const yellow = { light: '#ffc726', dark: '#ffc726' };
+  for (const [extra, expected] of [
+    [{}, 'rgb(255, 199, 38)'],
+    [{ colour_blind_palette: true }, 'rgb(23, 80, 42)'],
+    [{ contrast: 'high' }, 'rgb(20, 67, 143)'],
+  ] as const) {
+    await openApp(page, {
+      ...ready,
+      systemAccent: yellow,
+      settings: { ...ready.settings, appearance: 'light', accent: 'system', ...extra },
+    });
+    await showPane(page, 'enhance');
+    const start = page.locator('.status-actions button.primary.start');
+    await expect(start).toHaveCSS('background-color', expected);
+    expect(await contrastOnPage(start)).toBeGreaterThanOrEqual(4.5);
+    if (!Object.keys(extra).length) {
+      await expect(start).toHaveCSS('color', 'rgb(0, 0, 0)');
+      await expect(start).toHaveCSS('box-shadow', /inset/);
+    }
+  }
+});
+
+test("a low fix's options open under its row inside the scroll body", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 658 });
+  await openApp(page, asPhoto(ready));
+  await showPane(page, 'enhance');
+  await fix(page, 'Noise').check();
+  const trigger = value(page, 'Noise');
+  const pop = page.getByRole('group', { name: 'Noise options' });
+  await expect(pop).toBeVisible();
+  const popBox = (await pop.boundingBox())!;
+  const triggerBox = (await trigger.boundingBox())!;
+  const bodyBox = (await page.locator('.inspector-scroll').boundingBox())!;
+  expect(popBox.y).toBeGreaterThanOrEqual(triggerBox.y + triggerBox.height - 1);
+  expect(popBox.x).toBeGreaterThanOrEqual(bodyBox.x);
+  expect(popBox.x + popBox.width).toBeLessThanOrEqual(bodyBox.x + bodyBox.width + 1);
+});
+
+test('the cost line shows a measured time, and nothing without one', async ({ page }) => {
+  await openApp(page, { ...ready, estimateSeconds: 40 });
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  const cost = page.locator('.foot-cost');
+  await expect(cost).toContainText('about 40 s');
+  const first = await hostCalls(page, 'estimate_start');
+  expect(first.length).toBeGreaterThan(0);
+  const args = first[0].args as { mediaIds: string[]; input: { task: string } };
+  expect(args.mediaIds.length).toBe(1);
+  expect(args.input.task).toBe('upscale');
+
+  // Two quick changes are one call, and the answer follows the last one.
+  const before = (await hostCalls(page, 'estimate_start')).length;
+  await page.getByRole('radio', { name: '3×' }).click();
+  await page.getByRole('radio', { name: '2×' }).click();
+  await expect(async () => {
+    expect((await hostCalls(page, 'estimate_start')).length).toBe(before + 1);
+  }).toPass();
+  await page.waitForTimeout(700);
+  expect((await hostCalls(page, 'estimate_start')).length).toBe(before + 1);
+});
+
+test('the cost line has no time when the host has no estimate', async ({ page }) => {
+  await openApp(page, ready);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await expect
+    .poll(async () => (await hostCalls(page, 'estimate_start')).length)
+    .toBeGreaterThan(0);
+  await expect(page.locator('.panel-foot')).not.toContainText('about');
+  await expect(page.locator('.foot-cost')).toHaveCount(0);
+});
+
+const background = (page: Page) =>
+  page.getByRole('checkbox', { name: 'Remove background', exact: true });
+
+test('Backgr.: Remove fills the plan, the Output line and the cost', async ({ page }) => {
+  await openApp(page, asPhoto(cutout));
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  // Clicking a row below the fold scrolls the body, so rows are measured inside its content.
+  const top = (locator: Locator) =>
+    locator.evaluate(
+      (el) =>
+        el.getBoundingClientRect().y -
+        el.closest('.inspector-scroll')!.getBoundingClientRect().y +
+        el.closest('.inspector-scroll')!.scrollTop,
+    );
+  const size = page.getByRole('radiogroup', { name: 'Size' });
+  const quality = page.getByRole('group', { name: 'Preset' });
+  const sizeTop = await top(size);
+  const qualityTop = await top(quality);
+  await background(page).check();
+  await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Background/);
+  await expect(page.locator('.foot-output-value')).toHaveText('PNG · transparent · Desktop');
+  await expect(page.locator('.status-actions button.primary.start')).toContainText('444 MB');
+  expect(Math.abs((await top(size)) - sizeTop)).toBeLessThanOrEqual(0.5);
+  expect(Math.abs((await top(quality)) - qualityTop)).toBeLessThanOrEqual(0.5);
+});
+
+test('Backgr.: the keyboard ticks and unticks Remove background, with a focus ring', async ({
+  page,
+  browserName,
+}) => {
+  await openApp(page, asPhoto(cutout));
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  // Keep and Remove became one checkbox: Space ticks it, a second Space keeps the background.
+  const remove = background(page);
+  await page.getByRole('button', { name: 'About Remove background' }).focus();
+  await page.keyboard.press(
+    browserName === 'webkit' && process.platform === 'darwin' ? 'Shift+Alt+Tab' : 'Shift+Tab',
+  );
+  await expect(remove).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(remove).toBeChecked();
+  const ring = (locator: Locator) =>
+    locator.evaluate((el) => {
+      const style = getComputedStyle(el);
+      const outline = style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0;
+      return el.matches(':focus-visible') && (outline || style.boxShadow !== 'none');
+    });
+  expect(await ring(remove)).toBe(true);
+  await page.keyboard.press('Space');
+  await expect(remove).not.toBeChecked();
+  expect(await ring(remove)).toBe(true);
+});
+
+test('Backgr.: nothing is cut at 1024 × 700', async ({ page }) => {
+  await openApp(page, asPhoto(cutout));
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await background(page).check();
+  const row = background(page).locator('xpath=ancestor::div[contains(@class, "fix-row")][1]');
+  const cut = await row
+    .locator('.fix-name, .fix-value-text')
+    .evaluateAll((els) =>
+      els.filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent),
+    );
+  expect(cut).toEqual([]);
+});
+
+const scan = (page: Page) => page.getByRole('combobox', { name: 'Scan' });
+
+test('Scan: an interlaced video gets the row, a progressive one does not', async ({ page }) => {
+  await openApp(page, tape);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await expect(scan(page)).toBeVisible();
+  await expect(scan(page).locator('option:checked')).toHaveText('Automatic · interlaced');
+});
+
+test('Scan: a video that says it is progressive has no row', async ({ page }) => {
+  await openApp(page, { ...tape, videoFieldOrder: 'progressive' });
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await expect(page.getByRole('combobox', { name: 'Content' })).toBeVisible();
+  await expect(scan(page)).toHaveCount(0);
+});
+
+test('Scan: Double rate changes the head, the plan line and Frames', async ({ page }) => {
+  await openApp(page, tape);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await scan(page).selectOption({ label: 'Double rate · 50 fps' });
+  await expect(page.locator('.panel-head-value.field-value')).toContainText('· 50 fps');
+  await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Deinterlace to 50 fps/);
+  await expect(
+    page.locator('#frame-rate option').filter({ hasText: '2× · 100 fps' }).first(),
+  ).toBeAttached();
+  const body = page.locator('.inspector-scroll');
+  expect(await body.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  expect(await scan(page).evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
+const strengthGroup = (page: Page) => page.getByRole('radiogroup', { name: 'Strength' });
+
+async function openNoise(page: Page): Promise<void> {
+  await openApp(page, asPhoto(strength));
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  // Ticking the row opens its options under it.
+  await fix(page, 'Noise').check();
+}
+
+test('Strength: the three segments fit the popover and arrow keys move between them', async ({
+  page,
+}) => {
+  await openNoise(page);
+  const group = strengthGroup(page);
+  await expect(group).toBeVisible();
+  const cut = await group
+    .locator('button')
+    .evaluateAll((els) =>
+      els.filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent),
+    );
+  expect(cut).toEqual([]);
+  const light = group.getByRole('radio', { name: 'Light' });
+  const medium = group.getByRole('radio', { name: 'Medium' });
+  await group.getByRole('radio', { name: 'Full' }).focus();
+  await page.keyboard.press('ArrowLeft');
+  await expect(medium).toBeFocused();
+  await page.keyboard.press('Home');
+  await expect(light).toBeFocused();
+  await expect(light).toHaveAttribute('aria-checked', 'true');
+  await page.keyboard.press('End');
+  await expect(group.getByRole('radio', { name: 'Full' })).toHaveAttribute('aria-checked', 'true');
+});
+
+for (const scale of [100, 125]) {
+  test(`Strength: a ticked row reads its model's name with the strength engine on, at interface_scale ${scale}`, async ({
+    page,
+  }) => {
+    await openApp(
+      page,
+      asPhoto({
+        ...strength,
+        settings: { ...strength.settings, interface_scale: scale },
+      }),
+    );
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    for (const name of ['Blur', 'JPEG artifacts', 'Noise', 'Colour']) await fix(page, name).check();
+    // The strength first, then the model's short name; Colour has no strength.
+    const names = ['Full · NAFNet', 'Full · FBCNN', 'Full · RealPLKSR', 'DDColor'];
+    const rowNames = ['Blur', 'JPEG artifacts', 'Noise', 'Colour'];
+    for (const [i, name] of rowNames.entries()) {
+      await expect(value(page, name)).toHaveText(names[i]);
+    }
+    // Light on Noise: the name stays and the strength follows it.
+    await value(page, 'Noise').click();
+    await strengthGroup(page).getByRole('radio', { name: 'Light' }).click();
+    await expect(value(page, 'Noise')).toHaveText('Light · RealPLKSR');
+    await expect(value(page, 'Noise')).toHaveAttribute('title', 'RealPLKSR Denoise · Light');
+    // Whatever shortens, the value is whole and inside its row.
+    const valueText = value(page, 'Noise').locator('.fix-value-text');
+    expect(await valueText.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    const valueBox = (await valueText.boundingBox())!;
+    const rowBox = (await fix(page, 'Noise').locator('../..').boundingBox())!;
+    expect(valueBox.x + valueBox.width).toBeLessThanOrEqual(rowBox.x + rowBox.width);
+    // The row names are never cut.
+    const cut = await page
+      .locator('.fix-row .fix-name, .fix-row .fix-tag')
+      .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
+    expect(cut).toBe(0);
+  });
+}
+
+test('Strength: choosing one moves no row', async ({ page }) => {
+  await openNoise(page);
+  const rows = page.locator('.fix-row');
+  const tops = async () =>
+    Promise.all((await rows.all()).map(async (row) => (await row.boundingBox())!.y));
+  const before = await tops();
+  await strengthGroup(page).getByRole('radio', { name: 'Light' }).click();
+  await expect(value(page, 'Noise')).toHaveText('Light · RealPLKSR');
+  await expect.poll(() => planText(page)).toContain('Noise (light)');
+  await expect(strengthGroup(page)).toBeVisible();
+  expect(await tops()).toEqual(before);
+});
+
+test("Slow motion: the option's text is not cut in the select and the head fits", async ({
+  page,
+}) => {
+  await openApp(page, slow);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  const frames = page.locator('#frame-rate');
+  await expect(frames).toHaveValue('slow:x2');
+  await expect(frames.locator('option:checked')).toHaveText('2× slower · 24 s');
+  const head = page.locator('.panel-head-value').last();
+  await expect(head).toContainText(' · 24 s');
+  const cut = await page
+    .locator('.inspector-scroll')
+    .locator('.panel-head-value, .panel-key, #frame-rate')
+    .evaluateAll((els) =>
+      els.filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent),
+    );
+  expect(cut).toEqual([]);
+});
+
+const crop = (page: Page) => page.locator('.crop-guide');
+
+test('Stabilise: ticking moves no other row and changes no number in the head', async ({
+  page,
+}) => {
+  await openApp(page, shaky);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  const group = page.getByRole('group', {
+    name: /^(Clean up|Detail & look|Clean up & detail|Motion & timing|Audio)$/,
+  });
+  const names = () => group.locator('.fix-name').allTextContents();
+  const headBefore = await page.locator('.panel-head-value.field-value').textContent();
+  const before = await names();
+  expect(before[0]).toBe('Stabilise');
+  const tops = () =>
+    group.locator('.fix-row').evaluateAll((rows) =>
+      rows.map((row) => {
+        const scroll = row.closest('.inspector-scroll')!;
+        return (
+          row.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop
+        );
+      }),
+    );
+  const topsBefore = await tops();
+  await fix(page, 'Stabilise').check();
+  await expect(value(page, 'Stabilise')).toHaveText('Medium');
+  expect(await names()).toEqual(before);
+  // Ticking opens the row's options under it; closed again, every row is back in its place.
+  await value(page, 'Stabilise').click();
+  await expect(page.getByRole('group', { name: 'Stabilise options' })).toHaveCount(0);
+  expect(await tops()).toEqual(topsBefore);
+  await expect(page.locator('.panel-head-value.field-value')).toHaveText(headBefore ?? '');
+  await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Stabilise/);
+});
+
+test('Stabilise: the band shows while the popover is open and goes when it closes', async ({
+  page,
+}) => {
+  await openApp(page, shaky);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await fix(page, 'Stabilise').check();
+  // Ticking opens the options, and with them the band.
+  await expect(crop(page)).toHaveAttribute('data-crop', '0.05');
+  await page
+    .getByRole('radiogroup', { name: 'Smoothing' })
+    .getByRole('radio', { name: 'Strong' })
+    .click();
+  await expect(crop(page)).toHaveAttribute('data-crop', '0.08');
+  await value(page, 'Stabilise').click();
+  await expect(crop(page)).toHaveCount(0);
+  await value(page, 'Stabilise').click();
+  await expect(crop(page)).toHaveAttribute('data-crop', '0.08');
+});
+
+test('Dust & scratches with its model: the cost line asks for 28 MB and no row moves', async ({
+  page,
+}) => {
+  /** The panel with the row ticked: where each Fix row and the Detail & look block start. */
+  const ticked = async (shown: Page, scenario: typeof scratched) => {
+    await openApp(shown, asPhoto(scenario));
+    await showPane(shown, 'enhance');
+    await shown.getByRole('button', { name: 'Not now' }).click();
+    await fix(shown, 'Dust & scratches').check();
+    await expect(value(shown, 'Dust & scratches')).toHaveText('3 marks');
+    const rows = await shown.locator('.fix-row').all();
+    return {
+      rows: await Promise.all(rows.map(async (row) => (await row.boundingBox())!.y)),
+      result: (await shown.locator('section[aria-label="Detail and look"]').boundingBox())!.y,
+    };
+  };
+  const before = await ticked(page, scratched);
+  await expect(page.locator('.panel-foot')).not.toContainText('to download');
+  const other = await page.context().newPage();
+  await other.setViewportSize(page.viewportSize()!);
+  const after = await ticked(other, scratchedModel);
+  await expect(other.locator('.status-actions button.primary.start')).toContainText('28 MB');
+  await expect(other.getByRole('button', { name: 'Download 28 MB, then upscale' })).toBeVisible();
+  expect(after.rows).toHaveLength(before.rows.length);
+  after.rows.forEach((y, i) => expect(Math.abs(y - before.rows[i])).toBeLessThanOrEqual(0.5));
+  expect(Math.abs(after.result - before.result)).toBeLessThanOrEqual(0.5);
+  await expect(fix(other, 'Dust & scratches').locator('../..')).toHaveAttribute(
+    'title',
+    'Repairs marks that you paint over: dust, scratches, spots, stains · 28 MB download',
+  );
+});
+
+const bar = (page: Page) => page.getByRole('toolbar', { name: 'Dust & scratches' });
+const well = (page: Page) => page.locator('.canvas-well');
+
+/** Ticks Dust & scratches and opens painting on the open photo from the row's value. */
+async function startPainting(page: Page, keyboard = false): Promise<void> {
+  await openApp(page, scratched);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await fix(page, 'Dust & scratches').check();
+  await expect(value(page, 'Dust & scratches')).toHaveText('3 marks');
+  if (keyboard) {
+    await value(page, 'Dust & scratches').focus();
+    await page.keyboard.press('Enter');
+  } else {
+    await value(page, 'Dust & scratches').click();
+  }
+  await expect(bar(page)).toBeVisible();
+  await expect(page.locator('.mask-paint path')).toHaveCount(3);
+}
+
+/** How many screen pixels one source pixel of the 1600 px wide photo takes now. */
+const screenScale = async (page: Page) =>
+  (await page.locator('.image-stage').boundingBox())!.width / 1600;
+
+test('Dust & scratches: the bar fits the viewer at 1024 × 700 and wraps instead of being cut', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1024, height: 700 });
+  await startPainting(page);
+  const inside = async () => {
+    const box = (await well(page).boundingBox())!;
+    const parts = await bar(page)
+      .locator('button, input, .help-tip, .paint-size-text')
+      .evaluateAll((elements) =>
+        elements.map((element) => {
+          const r = element.getBoundingClientRect();
+          return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+        }),
+      );
+    for (const part of parts) {
+      expect(part.left).toBeGreaterThanOrEqual(box.x);
+      expect(part.right).toBeLessThanOrEqual(box.x + box.width);
+      expect(part.top).toBeGreaterThanOrEqual(box.y);
+    }
+    const cut = await bar(page)
+      .locator('button, .paint-size-text')
+      .evaluateAll(
+        (elements) =>
+          elements.filter((element) => element.scrollWidth > element.clientWidth).length,
+      );
+    expect(cut).toBe(0);
+  };
+  const barBox = (await bar(page).boundingBox())!;
+  const wellBox = (await well(page).boundingBox())!;
+  expect(barBox.y - wellBox.y).toBeCloseTo(8, 0);
+  expect(Math.abs(barBox.x + barBox.width / 2 - (wellBox.x + wellBox.width / 2))).toBeLessThan(1);
+  await inside();
+  const oneLine = barBox.height;
+  // A viewer narrower than the bar: it takes two lines and every control stays inside.
+  await well(page).evaluate((element) => {
+    (element as HTMLElement).style.width = '360px';
+  });
+  await expect
+    .poll(async () => (await bar(page).boundingBox())!.height)
+    .toBeGreaterThan(oneLine + 10);
+  await inside();
+});
+
+/** The box of the pixels a stroke changed in the viewer, in page pixels. */
+async function changedBox(page: Page, before: Buffer, after: Buffer, clip: Clip) {
+  return page.evaluate(
+    async ({ a, b, clip }) => {
+      const pixels = async (data: string) => {
+        const image = await createImageBitmap(await (await fetch(data)).blob());
+        const canvas = new OffscreenCanvas(image.width, image.height);
+        const context = canvas.getContext('2d')!;
+        context.drawImage(image, 0, 0);
+        return context.getImageData(0, 0, image.width, image.height);
+      };
+      const [one, two] = [await pixels(a), await pixels(b)];
+      let [left, top, right, bottom] = [Infinity, Infinity, -Infinity, -Infinity];
+      for (let y = 0; y < one.height; y += 1) {
+        for (let x = 0; x < one.width; x += 1) {
+          const i = (y * one.width + x) * 4;
+          const change =
+            Math.abs(one.data[i] - two.data[i]) +
+            Math.abs(one.data[i + 1] - two.data[i + 1]) +
+            Math.abs(one.data[i + 2] - two.data[i + 2]);
+          if (change < 60) continue;
+          left = Math.min(left, x);
+          right = Math.max(right, x + 1);
+          top = Math.min(top, y);
+          bottom = Math.max(bottom, y + 1);
+        }
+      }
+      return {
+        left: clip.x + left,
+        top: clip.y + top,
+        right: clip.x + right,
+        bottom: clip.y + bottom,
+      };
+    },
+    {
+      a: `data:image/png;base64,${before.toString('base64')}`,
+      b: `data:image/png;base64,${after.toString('base64')}`,
+      clip,
+    },
+  );
+}
+
+interface Clip {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+async function strokeIsTinted(page: Page): Promise<void> {
+  const wellBox = (await well(page).boundingBox())!;
+  const scale = await screenScale(page);
+  const size = Number(await bar(page).getByRole('slider', { name: 'Brush size' }).inputValue());
+  const width = size * scale;
+  const from = { x: wellBox.x + wellBox.width * 0.4, y: wellBox.y + wellBox.height * 0.62 };
+  const to = { x: from.x + 90, y: from.y + 30 };
+  const clip = {
+    x: Math.round(from.x - width - 20),
+    y: Math.round(from.y - width - 20),
+    width: Math.round(to.x - from.x + 2 * width + 40),
+    height: Math.round(to.y - from.y + 2 * width + 40),
+  };
+  // The pointer leaves the viewer, so the ring is not in either picture.
+  await page.mouse.move(wellBox.x - 40, wellBox.y + 40);
+  const before = await page.screenshot({ clip });
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 8 });
+  await page.mouse.up();
+  await page.mouse.move(wellBox.x - 40, wellBox.y + 40);
+  const box = await changedBox(page, before, await page.screenshot({ clip }), clip);
+  expect(Math.abs(box.left - (from.x - width / 2))).toBeLessThanOrEqual(2);
+  expect(Math.abs(box.right - (to.x + width / 2))).toBeLessThanOrEqual(2);
+  expect(Math.abs(box.top - (from.y - width / 2))).toBeLessThanOrEqual(2);
+  expect(Math.abs(box.bottom - (to.y + width / 2))).toBeLessThanOrEqual(2);
+}
+
+test('Dust & scratches: a stroke is tinted where the pointer went, at 100 % and at 400 %', async ({
+  page,
+}) => {
+  await startPainting(page);
+  const zoom = page.getByRole('group', { name: 'Preview zoom' });
+  for (let step = 0; step < 12; step += 1) await page.keyboard.press(']');
+  await expect(zoom).toContainText('100%');
+  await strokeIsTinted(page);
+  await expect(page.locator('.mask-paint path')).toHaveCount(4);
+  await well(page).hover();
+  for (let step = 0; step < 7; step += 1)
+    await zoom.getByRole('button', { name: 'Zoom in' }).click();
+  await expect(zoom).toContainText(/^[−-]?\s*(4\d\d)%/);
+  await strokeIsTinted(page);
+  await expect(page.locator('.mask-paint path')).toHaveCount(5);
+});
+
+test('Dust & scratches: every control of the bar is reached by Tab and shows a focus ring', async ({
+  page,
+  browserName,
+}) => {
+  await startPainting(page, true);
+  const names: string[] = [];
+  for (let step = 0; step < 7; step += 1) {
+    const focused = await page.evaluate(() => {
+      const element = document.activeElement as HTMLElement | null;
+      if (!element?.closest('.paint-bar')) return null;
+      const style = getComputedStyle(element);
+      return {
+        name: element.getAttribute('aria-label') || element.textContent?.trim() || '',
+        ring:
+          element.matches(':focus-visible') &&
+          ((style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) >= 1) ||
+            style.boxShadow !== 'none'),
+      };
+    });
+    if (!focused) break;
+    expect(focused.ring, focused.name).toBe(true);
+    names.push(focused.name);
+    // Safari moves focus to buttons with Option-Tab, as the Mac does by default.
+    await page.keyboard.press(
+      browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab',
+    );
+  }
+  // Undo has nothing to take yet, so it is off and out of the order.
+  expect(names).toEqual([
+    'Paint',
+    'Erase',
+    'Brush size',
+    'Clear',
+    'About Dust & scratches',
+    'Done',
+  ]);
+});
+
+test('Dust & scratches: the ring is as wide as the brush at the current zoom', async ({ page }) => {
+  await startPainting(page);
+  const ring = page.locator('.brush-ring');
+  const slider = bar(page).getByRole('slider', { name: 'Brush size' });
+  const wellBox = (await well(page).boundingBox())!;
+  const check = async () => {
+    await page.mouse.move(wellBox.x + wellBox.width / 2, wellBox.y + wellBox.height * 0.6);
+    await expect(ring).toBeVisible();
+    const expected = Number(await slider.inputValue()) * (await screenScale(page));
+    const box = (await ring.boundingBox())!;
+    expect(Math.abs(box.width - expected)).toBeLessThanOrEqual(1);
+    expect(Math.abs(box.height - expected)).toBeLessThanOrEqual(1);
+  };
+  for (let step = 0; step < 8; step += 1) await page.keyboard.press(']');
+  await check();
+  const zoom = page.getByRole('group', { name: 'Preview zoom' });
+  for (let step = 0; step < 3; step += 1)
+    await zoom.getByRole('button', { name: 'Zoom in' }).click();
+  await check();
+  await page.keyboard.press('Escape');
+  await expect(bar(page)).toHaveCount(0);
+  await expect(ring).toHaveCount(0);
+});
+
+const lowLight = (page: Page) => fix(page, 'Low light');
+const lowLightValue = (page: Page) => value(page, 'Low light');
+const strengthSlider = (page: Page) => page.getByRole('slider', { name: 'Lift' });
+const lowLightOptions = (page: Page) => page.getByRole('group', { name: 'Low light options' });
+const HVI = 'cidnet_lowlight';
+const dimInstalled = asPhoto({ ...dim, installed: [...(dim.installed ?? []), HVI] });
+
+test('Low light: ticking fills the plan and the cost and moves no other row', async ({ page }) => {
+  await openApp(page, asPhoto(dim));
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  const top = (locator: Locator) =>
+    locator.evaluate(
+      (el) =>
+        el.getBoundingClientRect().y -
+        el.closest('.inspector-scroll')!.getBoundingClientRect().y +
+        el.closest('.inspector-scroll')!.scrollTop,
+    );
+  const rows = page.locator('.fix-row');
+  const tops = async () => Promise.all((await rows.all()).map(top));
+  const result = page.locator('section[aria-label="Detail and look"]');
+  const before = { rows: await tops(), result: await top(result) };
+  await expect(lowLight(page)).not.toBeChecked();
+  await lowLight(page).check();
+  await expect(lowLightValue(page)).toHaveText('50% · 8 MB');
+  await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Low light/);
+  await expect(page.locator('.status-actions button.primary.start')).toContainText('8 MB');
+  await expect(page.getByRole('button', { name: 'Download 8 MB, then upscale' })).toBeVisible();
+  // Ticking opens the row's options under it; closed again, every row is back in its place.
+  await lowLightValue(page).click();
+  await expect(lowLightOptions(page)).toHaveCount(0);
+  const after = await tops();
+  expect(after).toHaveLength(before.rows.length);
+  after.forEach((y, i) => expect(Math.abs(y - before.rows[i])).toBeLessThanOrEqual(0.5));
+  expect(Math.abs((await top(result)) - before.result)).toBeLessThanOrEqual(0.5);
+});
+
+test('Low light: the arrow keys change the strength by 5 and the value follows', async ({
+  page,
+  browserName,
+}) => {
+  await openApp(page, dimInstalled);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await lowLight(page).check();
+  await expect(lowLightValue(page)).toHaveText('50%');
+  // Ticking opens the options; Tab goes from the value to the slider.
+  await lowLightValue(page).focus();
+  await page.keyboard.press(tabKey(browserName));
+  const slider = strengthSlider(page);
+  await expect(slider).toBeFocused();
+  const head = lowLightOptions(page).locator('.tray-slider-num');
+  await expect(head).toHaveText('50%');
+  await page.keyboard.press('ArrowRight');
+  await expect(head).toHaveText('55%');
+  await expect(lowLightValue(page)).toHaveText('55%');
+  await expect(slider).toHaveAttribute('aria-valuetext', '55 %');
+  await expect.poll(() => planText(page)).toContain('Low light (55%)');
+  await page.keyboard.press('Home');
+  await expect(head).toHaveText('10%');
+  await expect(lowLightValue(page)).toHaveText('10%');
+  await page.keyboard.press('End');
+  await expect(head).toHaveText('100%');
+  await expect(lowLightValue(page)).toHaveText('100%');
+  await page.keyboard.press('ArrowLeft');
+  await expect(lowLightValue(page)).toHaveText('95%');
+  const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+    settings: { step_stages: unknown[] };
+  };
+  expect(saved.settings.step_stages).toEqual([
+    { step: 'lowlight', model_id: HVI, params: { lowlight_strength: 0.95 } },
+  ]);
+  // Enter on the value closes the options and keeps the focus there.
+  await lowLightValue(page).focus();
+  await page.keyboard.press('Enter');
+  await expect(lowLightOptions(page)).toHaveCount(0);
+  await expect(lowLightValue(page)).toBeFocused();
+});
+
+test('Low light: a release outside the popover still writes the setting and keeps it open', async ({
+  page,
+}) => {
+  await openApp(page, dimInstalled);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await lowLight(page).check();
+  const slider = strengthSlider(page);
+  const box = (await slider.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.8, box.y + box.height / 2);
+  // Let go far outside the options.
+  await page.mouse.move(box.x + box.width * 0.8, box.y + 260);
+  await page.mouse.up();
+  await expect(lowLightOptions(page)).toHaveCount(1);
+  const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+    settings: { step_stages: { params: { lowlight_strength: number } }[] };
+  };
+  expect(saved.settings.step_stages[0].params.lowlight_strength).toBeGreaterThan(0.6);
+  await expect(lowLightValue(page)).not.toHaveText('50%');
+});
+
+test('Low light: nothing is cut at 1024 × 700 and the popover is inside the window', async ({
+  page,
+}) => {
+  await openApp(page, asPhoto(dim));
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await lowLight(page).check();
+  await expect(lowLightValue(page)).toHaveText('50% · 8 MB');
+  const row = lowLight(page).locator('../..');
+  const cut = await row
+    .locator('.fix-name, .fix-tag, .fix-value-text')
+    .evaluateAll((els) =>
+      els.filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent),
+    );
+  expect(cut).toEqual([]);
+  // The options open under the row, inside the window.
+  const pop = (await lowLightOptions(page).boundingBox())!;
+  const view = page.viewportSize()!;
+  expect(pop.x).toBeGreaterThanOrEqual(0);
+  expect(pop.y).toBeGreaterThanOrEqual(0);
+  expect(pop.x + pop.width).toBeLessThanOrEqual(view.width);
+  expect(pop.y + pop.height).toBeLessThanOrEqual(view.height);
+  const inner = await lowLightOptions(page)
+    .locator('.tray-key, .tray-slider-num, .tray-static, .tray-note')
+    .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
+  expect(inner).toBe(0);
+});
+
+test('Low light: a device with too little memory has the row disabled with its reason', async ({
+  page,
+}) => {
+  await openApp(page, dimSmall);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await expect(lowLight(page)).toBeDisabled();
+  await expect(lowLight(page).locator('../..')).toHaveAttribute(
+    'title',
+    'Not available on this device: Low light needs about 7.8 GB of graphics memory.',
+  );
+  await page.getByRole('button', { name: 'About Low light' }).hover();
+  await expect(page.getByRole('tooltip')).toContainText('needs about 7.8 GB of graphics memory');
+});
+
+test('Low light: a video has no row', async ({ page }) => {
+  await openApp(page, { ...video, features: [...(video.features ?? []), 'image_lowlight'] });
+  await showPane(page, 'enhance');
+  await expect(lowLight(page)).toHaveCount(0);
+});
+
+const reflections = (page: Page) => fix(page, 'Reflections');
+const reflectionsValue = (page: Page) => value(page, 'Reflections');
+const sizes = (page: Page) => page.getByRole('radiogroup', { name: 'Model size' });
+const size = (page: Page, name: string) => sizes(page).getByRole('radio', { name });
+
+test('Reflections: ticking fills the plan and the cost and moves no other row', async ({
+  page,
+}) => {
+  await openApp(page, asPhoto(glass));
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  const top = (locator: Locator) =>
+    locator.evaluate(
+      (el) =>
+        el.getBoundingClientRect().y -
+        el.closest('.inspector-scroll')!.getBoundingClientRect().y +
+        el.closest('.inspector-scroll')!.scrollTop,
+    );
+  const rows = page.locator('.fix-row');
+  const tops = async () => Promise.all((await rows.all()).map(top));
+  const result = page.locator('section[aria-label="Detail and look"]');
+  const before = { rows: await tops(), result: await top(result) };
+  await expect(reflections(page)).not.toBeChecked();
+  await reflections(page).check();
+  await expect(reflectionsValue(page)).toHaveText('Medium · 10.2 GB');
+  await expect(reflectionsValue(page)).toHaveAccessibleName(
+    'Reflections options, WindowSeat · Medium · 10.2 GB',
+  );
+  await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Reflections/);
+  await expect(page.locator('.status-actions button.primary.start')).toContainText('10.2 GB');
+  await expect(page.getByRole('button', { name: 'Download 10.2 GB, then upscale' })).toBeVisible();
+  // Ticking opens the row's options under it; closed again, every row is back in its place.
+  await reflectionsValue(page).click();
+  await expect(page.getByRole('group', { name: 'Reflections options' })).toHaveCount(0);
+  const after = await tops();
+  expect(after).toHaveLength(before.rows.length);
+  after.forEach((y, i) => expect(Math.abs(y - before.rows[i])).toBeLessThanOrEqual(0.5));
+  expect(Math.abs((await top(result)) - before.result)).toBeLessThanOrEqual(0.5);
+});
+
+test('Reflections: the arrow keys choose a size and the cost follows', async ({
+  page,
+  browserName,
+}) => {
+  await openApp(page, asPhoto(glass));
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  // Ticking opens the options; Tab goes from the value to the first size.
+  await reflections(page).check();
+  await reflectionsValue(page).focus();
+  await page.keyboard.press(tabKey(browserName));
+  await expect(size(page, 'Small')).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(size(page, 'Medium')).toBeChecked();
+  await expect(page.locator('.status-actions button.primary.start')).toContainText('10.2 GB');
+  await page.keyboard.press('End');
+  await expect(size(page, 'Large')).toBeChecked();
+  await expect(page.locator('.status-actions button.primary.start')).toContainText('13.5 GB');
+  await expect(reflectionsValue(page)).toHaveText('Large · 13.5 GB');
+  await page.keyboard.press('Home');
+  await expect(size(page, 'Small')).toBeChecked();
+  await expect(page.locator('.status-actions button.primary.start')).toContainText('7.9 GB');
+  const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+    settings: { step_stages: unknown[] };
+  };
+  expect(saved.settings.step_stages).toEqual([{ step: 'dereflect', model_id: 'windowseat_q2' }]);
+  // Choosing by key starts no download.
+  expect(await hostCalls(page, 'download_model')).toHaveLength(0);
+  // Enter on the value closes the options and keeps the focus there.
+  await reflectionsValue(page).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('group', { name: 'Reflections options' })).toHaveCount(0);
+  await expect(reflectionsValue(page)).toBeFocused();
+});
+
+test('Reflections: a size that does not fit is passed over', async ({ page }) => {
+  await openApp(page, asPhoto(glassMid));
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await reflections(page).check();
+  await expect(size(page, 'Medium')).toBeChecked();
+  await expect(size(page, 'Large')).toBeDisabled();
+  await expect(size(page, 'Large')).toHaveAttribute('title', 'Needs 16 GB of GPU memory.');
+  await size(page, 'Medium').focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(size(page, 'Small')).toBeChecked();
+  await page.keyboard.press('End');
+  await expect(size(page, 'Medium')).toBeChecked();
+});
+
+test('Reflections: a popover opened near the foot of the panel scrolls until it clears the footer', async ({
+  page,
+}) => {
+  await openApp(page, asPhoto(glassMid));
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await reflections(page).check();
+  // The download state: the footer carries the cost line, which makes it taller.
+  await expect(page.locator('.status-actions button.primary.start')).toContainText('10.2 GB');
+  // Ticking opens the options under the row.
+  const link = page
+    .getByRole('group', { name: 'Reflections options' })
+    .getByRole('button', { name: 'See on photo' });
+  await expect(link).toBeVisible();
+  await expect
+    .poll(async () => {
+      const foot = (await page.locator('.panel-foot').boundingBox())!;
+      const box = (await link.boundingBox())!;
+      return box.y + box.height <= foot.y;
+    })
+    .toBe(true);
+  const box = (await link.boundingBox())!;
+  const onTop = await page.evaluate(
+    ([x, y]) => document.elementFromPoint(x, y)?.textContent?.trim(),
+    [box.x + box.width / 2, box.y + box.height / 2],
+  );
+  expect(onTop).toBe('See on photo');
+  // The whole of the options is in the scroll area, not only its last line.
+  const pop = (await page.getByRole('group', { name: 'Reflections options' }).boundingBox())!;
+  const scroll = (await page.locator('.inspector-scroll').boundingBox())!;
+  expect(pop.y).toBeGreaterThanOrEqual(scroll.y);
+  expect(pop.y + pop.height).toBeLessThanOrEqual(scroll.y + scroll.height);
+});
+
+for (const scale of [100, 125]) {
+  test(`the Noise list is inside the window and its footer can be reached at interface_scale ${scale}`, async ({
+    page,
+  }) => {
+    await openApp(
+      page,
+      asPhoto({
+        ...strength,
+        settings: { ...strength.settings, interface_scale: scale },
+      }),
+    );
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    // Ticking opens the options under the row: the list is the Model select in them.
+    await fix(page, 'Noise').check();
+    const pop = page.getByRole('group', { name: 'Noise options' });
+    const menu = pop.getByRole('combobox', { name: 'Model for Noise' });
+    await expect(menu).toBeVisible();
+    await expect(menu.locator('option')).toHaveCount(3);
+    const view = page.viewportSize()!;
+    const box = (await pop.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(view.width);
+    expect(box.y + box.height).toBeLessThanOrEqual(view.height);
+    // Nothing runs out of the options.
+    const inner = (await menu.boundingBox())!;
+    expect(inner.x).toBeGreaterThanOrEqual(box.x);
+    expect(inner.x + inner.width).toBeLessThanOrEqual(box.x + box.width + 0.5);
+    const cut = await pop
+      .locator('.tray-key, .seg-inline button')
+      .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
+    expect(cut).toBe(0);
+    // The foot is reachable: the library link is inside the options and the window.
+    const foot = pop.getByRole('button', { name: 'All 3 models…' });
+    await foot.scrollIntoViewIfNeeded();
+    const footBox = (await foot.boundingBox())!;
+    expect(footBox.y + footBox.height).toBeLessThanOrEqual(view.height);
+    expect(footBox.x + footBox.width).toBeLessThanOrEqual(box.x + box.width + 0.5);
+  });
+}
+
+for (const scale of [100, 125] as const) {
+  test(`Blur and Noise tray model names fit without clipping at interface_scale ${scale}`, async ({
+    page,
+  }) => {
+    await openApp(
+      page,
+      asPhoto({
+        ...strength,
+        settings: { ...strength.settings, interface_scale: scale },
+      }),
+    );
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+
+    for (const step of ['Blur', 'Noise'] as const) {
+      await fix(page, step).check();
+      const tray = page.getByRole('group', { name: `${step} options` });
+      const select = tray.getByRole('combobox', { name: `Model for ${step}` });
+      await expect(select).toBeVisible();
+      const metrics = await select.evaluate((el) => {
+        const box = el as HTMLSelectElement;
+        const style = getComputedStyle(box);
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d')!;
+        ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        const label = box.selectedOptions[0]?.textContent?.trim() ?? '';
+        const textWidth = ctx.measureText(label).width;
+        const availableWidth =
+          box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        return {
+          label,
+          scrollWidth: box.scrollWidth,
+          clientWidth: box.clientWidth,
+          textWidth,
+          availableWidth,
+        };
+      });
+      expect(metrics.label.length).toBeGreaterThan(0);
+      expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth);
+      expect(metrics.textWidth).toBeLessThanOrEqual(metrics.availableWidth);
+      const cutStatic = await tray
+        .locator('.tray-key, .tray-static')
+        .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
+      expect(cutStatic).toBe(0);
+    }
+  });
+}
+
+test('All 3 models… opens the library on Noise', async ({ page }) => {
+  await openApp(page, asPhoto(strength));
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await fix(page, 'Noise').check();
+  await page
+    .getByRole('group', { name: 'Noise options' })
+    .getByRole('button', { name: 'All 3 models…' })
+    .click();
+  const library = page.getByRole('dialog', { name: 'Model library' });
+  await expect(library).toBeVisible();
+  await expect(library).toContainText('Noise');
+});
+
+for (const scale of [100, 125]) {
+  test(`Reflections: nothing is cut at interface_scale ${scale} and the popover is inside the window`, async ({
+    page,
+  }) => {
+    await openApp(
+      page,
+      asPhoto({ ...glass, settings: { ...glass.settings, interface_scale: scale } }),
+    );
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await reflections(page).check();
+    await size(page, 'Large').click();
+    await expect(reflectionsValue(page)).toHaveText('Large · 13.5 GB');
+    await reflectionsValue(page).click();
+    const row = reflections(page).locator('../..');
+    // The value may end in an ellipsis at a larger interface; its title and the cost line hold it.
+    const cut = await row
+      .locator(scale === 100 ? '.fix-name, .fix-tag, .fix-value-text' : '.fix-name, .fix-tag')
+      .evaluateAll((els) =>
+        els.filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent),
+      );
+    expect(cut).toEqual([]);
+    await expect(reflectionsValue(page)).toHaveAccessibleName(
+      'Reflections options, WindowSeat · Large · 13.5 GB',
+    );
+    await reflectionsValue(page).click();
+    const options = page.getByRole('group', { name: 'Reflections options' });
+    const pop = (await options.boundingBox())!;
+    const view = page.viewportSize()!;
+    expect(pop.x).toBeGreaterThanOrEqual(0);
+    expect(pop.y).toBeGreaterThanOrEqual(0);
+    expect(pop.x + pop.width).toBeLessThanOrEqual(view.width);
+    expect(pop.y + pop.height).toBeLessThanOrEqual(view.height);
+    for (const name of ['Small', 'Medium', 'Large']) {
+      const box = (await size(page, name).boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(pop.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(pop.x + pop.width);
+    }
+    const inner = await options
+      .locator('.tray-key, .tray-note')
+      .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
+    expect(inner).toBe(0);
+  });
+}
+
+test('Reflections: a card with too little memory has the row disabled with its reason', async ({
+  page,
+}) => {
+  await openApp(page, glassSmall);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await expect(reflections(page)).toBeDisabled();
+  await expect(reflections(page).locator('../..')).toHaveAttribute(
+    'title',
+    'Not available on this device: Reflections needs a graphics card with 8 GB of memory.',
+  );
+  await page.getByRole('button', { name: 'About Reflections' }).hover();
+  await expect(page.getByRole('tooltip')).toContainText(
+    'needs a graphics card with 8 GB of memory',
+  );
+});
+
+test('Reflections: Windows has no row', async ({ page }) => {
+  await openApp(page, windows);
+  await showPane(page, 'enhance');
+  await expect(reflections(page)).toHaveCount(0);
+});
+
+test('Reflections: a video has no row', async ({ page }) => {
+  await openApp(page, { ...video, features: [...(video.features ?? []), 'image_dereflect'] });
+  await showPane(page, 'enhance');
+  await expect(reflections(page)).toHaveCount(0);
+});
+
+const finishGroup = (page: Page) => page.getByRole('group', { name: 'Detail & look' });
+const finishRow = (page: Page, name: string) =>
+  finishGroup(page).getByRole('checkbox', { name, exact: true }).locator('../..');
+
+test('Finish is the last row of the Result block for a photo and a video', async ({ page }) => {
+  // Finish became Detail & look, a block of its own under Clean up with every row shown.
+  for (const scenario of [ready, video]) {
+    await openApp(page, asPhoto(scenario));
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    const group = finishGroup(page);
+    await expect(group.getByRole('checkbox')).toHaveCount(2);
+    for (const name of ['Dehalo', 'Natural sharpen'])
+      await expect(group.getByRole('checkbox', { name, exact: true })).not.toBeChecked();
+    await expect(page.getByRole('button', { name: /^More/ })).toHaveCount(0);
+    const cleanUp = page.getByRole('group', { name: /^Clean up/ });
+    expect((await group.boundingBox())!.y).toBeGreaterThan((await cleanUp.boundingBox())!.y);
+    const sizeBox = (await page.getByRole('radiogroup', { name: 'Size' }).boundingBox())!;
+    expect((await group.boundingBox())!.y).toBeGreaterThan(sizeBox.y);
+  }
+});
+
+test('the plan line names Natural sharpen after the upscale', async ({ page }) => {
+  await openApp(page, asPhoto(ready));
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await finishRow(page, 'Natural sharpen').getByRole('checkbox').check();
+  await expect(finishRow(page, 'Natural sharpen').locator('.fix-value')).toHaveText('Medium');
+  await expect(page.locator('.foot-plan')).toHaveAttribute(
+    'title',
+    /^Upscale 4× → Natural sharpen\s*$/,
+  );
+  const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+    settings: { step_stages: unknown[] };
+  };
+  expect(saved.settings.step_stages).toEqual([{ step: 'sharpen', params: { strength: 0.5 } }]);
+});
+
+for (const scale of [100, 125]) {
+  test(`Finish: the popover is inside the window and nothing is cut at interface_scale ${scale}`, async ({
+    page,
+  }) => {
+    await openApp(
+      page,
+      asPhoto({ ...ready, settings: { ...ready.settings, interface_scale: scale } }),
+    );
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    const head = page.locator('.finish-head');
+    const column = (await page.locator('.inspector-scroll').boundingBox())!;
+    const tip = (await head.getByRole('button', { name: 'About Detail & look' }).boundingBox())!;
+    expect(tip.x + tip.width).toBeLessThanOrEqual(column.x + column.width + 0.5);
+    // The head fits on one line.
+    expect((await head.boundingBox())!.height).toBeLessThan(40 * (scale / 100));
+    // Ticking opens the row's options under it.
+    await finishRow(page, 'Dehalo').getByRole('checkbox').check();
+    const options = page.getByRole('group', { name: 'Dehalo options' });
+    const pop = (await options.boundingBox())!;
+    const view = page.viewportSize()!;
+    expect(pop.x).toBeGreaterThanOrEqual(0);
+    expect(pop.y).toBeGreaterThanOrEqual(0);
+    expect(pop.x + pop.width).toBeLessThanOrEqual(view.width);
+    expect(pop.y + pop.height).toBeLessThanOrEqual(view.height);
+    const cut = await options
+      .locator('.seg-inline button')
+      .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
+    expect(cut).toBe(0);
+    // Enter on the value closes them and keeps the focus there.
+    await finishRow(page, 'Dehalo').locator('.fix-value').focus();
+    await page.keyboard.press('Enter');
+    await expect(options).toHaveCount(0);
+    await expect(finishRow(page, 'Dehalo').locator('.fix-value')).toBeFocused();
+  });
+}
+
+test('Film grain joins the preview plan and saves its slider only on release', async ({ page }) => {
+  await openApp(page, asPhoto({ ...grainy, installed: [...(grainy.installed ?? []), 'hat_s_x4'] }));
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await finishRow(page, 'Film grain').getByRole('checkbox').check();
+  await expect(finishRow(page, 'Film grain').locator('.fix-value')).toHaveText('25% · 1 px');
+  await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Upscale 4× → Film grain\s*$/);
+  // Trying another upscaler opens the unified comparison pill with grain in the preview request.
+  await page
+    .getByRole('region', { name: 'Upscale' })
+    .getByRole('button', { name: 'Choose others…' })
+    .click();
+  const library = page.getByRole('dialog', { name: 'Model library' });
+  await library.getByRole('button', { name: /^HAT-S ×4/ }).click();
+  await library.getByRole('button', { name: 'Try on this photo' }).click();
+  await expect(library).toHaveCount(0);
+  await showPane(page, 'preview');
+  await expect(
+    page
+      .getByRole('group', { name: 'Preview square controls' })
+      .getByRole('group', { name: 'Compare models' }),
+  ).toBeVisible();
+  await expect
+    .poll(async () => {
+      const reqs = (await hostCalls(page, 'request_patch_preview')).map(
+        (call) => call.args as { input?: { step_stages?: { step: string }[] } },
+      );
+      return reqs.some((req) => req.input?.step_stages?.some((s) => s.step === 'grain'));
+    })
+    .toBe(true);
+  await showPane(page, 'enhance');
+  const grainValue = finishRow(page, 'Film grain').locator('.fix-value');
+  if ((await grainValue.getAttribute('aria-expanded')) !== 'true') await grainValue.click();
+  const before = (await hostCalls(page, 'save_settings')).length;
+  await page.getByRole('slider', { name: 'Amount' }).evaluate((input: HTMLInputElement) => {
+    input.value = '70';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await expect(
+    page.getByRole('group', { name: 'Film grain options' }).locator('.tray-slider-num').first(),
+  ).toHaveText('70%');
+  await expect(finishRow(page, 'Film grain').locator('.fix-value')).toHaveText('70% · 1 px');
+  // Nothing is saved while it moves.
+  expect((await hostCalls(page, 'save_settings')).length).toBe(before);
+  await page.getByRole('slider', { name: 'Amount' }).evaluate((input: HTMLInputElement) => {
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await expect
+    .poll(async () => {
+      const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+        settings: { step_stages: { params: { strength: number } }[] };
+      };
+      return saved.settings.step_stages[0].params.strength;
+    })
+    .toBe(70);
+});
+
+test('the plan line names Text right after the upscale', async ({ page }) => {
+  await openApp(page, asPhoto(lettered));
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await finishRow(page, 'Natural sharpen').getByRole('checkbox').check();
+  await finishRow(page, 'Text').getByRole('checkbox').check();
+  await expect(finishRow(page, 'Text').locator('.fix-tag')).toHaveText('Labs');
+  await expect(finishRow(page, 'Text').locator('.fix-value')).toHaveText('Check…');
+  await expect(page.locator('.foot-plan')).toHaveAttribute(
+    'title',
+    /^Upscale 4× → Text → Natural sharpen\s*$/,
+  );
+  // Same size has no enlargement: the row and its Check… button say so and stay ticked.
+  await page.getByRole('radio', { name: 'Same size' }).click();
+  await expect(finishRow(page, 'Text')).toHaveAttribute(
+    'title',
+    'Needs an enlargement: at Same size the text is not redrawn.',
+  );
+  await expect(finishRow(page, 'Text').getByRole('checkbox')).toBeChecked();
+  await expect(finishRow(page, 'Text').getByRole('checkbox')).toBeEnabled();
+  await expect(finishRow(page, 'Text').locator('.fix-value')).toBeDisabled();
+  await expect(finishRow(page, 'Text').locator('.fix-value')).toHaveAttribute(
+    'title',
+    'Needs an enlargement: at Same size the text is not redrawn.',
+  );
+});
+
+test('Text has no Check… value when text_detect or text_mask is missing', async ({ page }) => {
+  await openApp(
+    page,
+    asPhoto({
+      ...lettered,
+      features: lettered.features!.filter((feature) => feature !== 'text_detect'),
+    }),
+  );
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await finishRow(page, 'Text').getByRole('checkbox').check();
+  await expect(finishRow(page, 'Text').locator('.fix-value')).toHaveCount(0);
+});
+
+test('Detail & look shows all its rows above the foot once scrolled to, with an overflow cue', async ({
+  page,
+}) => {
+  // There is no More to expand any longer: every row is listed, and the body scrolls to them.
+  await openApp(page, asPhoto(lettered));
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await finishGroup(page).scrollIntoViewIfNeeded();
+  const scroller = page.locator('.inspector-scroll');
+  const scrollBox = (await scroller.boundingBox())!;
+  const footBox = (await page.locator('.panel-foot').boundingBox())!;
+  for (const name of ['Text', 'Dehalo', 'Natural sharpen']) {
+    const rowBox = (await finishRow(page, name).boundingBox())!;
+    expect(rowBox.y).toBeGreaterThanOrEqual(scrollBox.y - 0.5);
+    expect(rowBox.y + rowBox.height).toBeLessThanOrEqual(scrollBox.y + scrollBox.height + 0.5);
+    expect(rowBox.y + rowBox.height).toBeLessThanOrEqual(footBox.y + 0.5);
+  }
+  const overflows = await scroller.evaluate((el) => el.scrollHeight > el.clientHeight + 1);
+  if (overflows) {
+    const cueOpacity = await scroller.evaluate((el) => {
+      const top = Number(getComputedStyle(el, '::before').opacity);
+      const bottom = Number(getComputedStyle(el, '::after').opacity);
+      return Math.max(top, bottom);
+    });
+    expect(cueOpacity).toBeGreaterThan(0);
+  }
+});
+
+test('panel chrome text is not selectable while messages and text fields stay selectable', async ({
+  page,
+}) => {
+  await openApp(page, {
+    ...ready,
+    settings: { ...ready.settings, output_scale: 1, fixes: [] },
+  });
+  await showPane(page, 'enhance');
+
+  const chromeChecks = await page.evaluate(() => {
+    const selectors = [
+      '.foot-advanced-key',
+      '.foot-output-key',
+      '.panel-head-title',
+      '.panel-label',
+      '.fix-name',
+    ];
+    return selectors.map((selector) => {
+      const el = document.querySelector<HTMLElement>(selector);
+      const style = el ? getComputedStyle(el) : null;
+      return {
+        selector,
+        found: Boolean(el),
+        userSelect: style?.userSelect ?? '',
+        webkitUserSelect: style?.webkitUserSelect ?? '',
+      };
+    });
+  });
+  for (const item of chromeChecks) {
+    expect(item.found, item.selector).toBe(true);
+    expect(item.userSelect === 'none' || item.webkitUserSelect === 'none', item.selector).toBe(
+      true,
+    );
+  }
+
+  // Dragging across the Advanced settings row must not select "Advanced".
+  const adv = page.locator('.foot-advanced-key');
+  const box = (await adv.boundingBox())!;
+  await page.mouse.move(box.x + 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width - 2, box.y + box.height / 2);
+  await page.mouse.up();
+  expect(await page.evaluate(() => window.getSelection()?.toString() ?? '')).toBe('');
+
+  // Copyable warning message in the foot stays selectable.
+  const warning = page.locator('.panel-foot .inline-warning').first();
+  await expect(warning).toBeVisible();
+  const warnSelect = await warning.evaluate((el) => getComputedStyle(el).userSelect);
+  expect(warnSelect).not.toBe('none');
+
+  // Edit prompt textarea stays selectable.
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  const prompt = page.locator('textarea');
+  await expect(prompt).toBeVisible();
+  const promptSelect = await prompt.evaluate((el) => getComputedStyle(el).userSelect);
+  expect(promptSelect).not.toBe('none');
+});

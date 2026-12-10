@@ -11,7 +11,8 @@ checked against what is really shipped:
 * the FFmpeg-free OpenCV source/recipe when ``cv2`` is present,
 * optional Ubuntu source packages for host libraries in a Linux AppDir,
 * license/notice texts from every bundled Python distribution,
-* ``THIRD_PARTY_NOTICES.md``, the codec policy and a SHA-256 manifest.
+* LocalSR's ``LICENSE`` and ``LICENSE-EXCEPTIONS``, ``THIRD_PARTY_NOTICES.md``, the
+  codec policy and a SHA-256 manifest.
 
 The script fails closed when a component that needs corresponding source is
 present in the inventory but its source was not supplied.
@@ -425,17 +426,35 @@ def build(arguments: argparse.Namespace) -> dict:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(notice, target)
         report["components"]["openvino-plugin-notices"] = str(target.relative_to(output))
-    for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+    for name in ("LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(ROOT / name, output / name)
     shutil.copy2(ROOT / "packaging" / "ffmpeg" / "codec-policy.json", output / "codec-policy.json")
+    if arguments.environment:
+        # The Mac worker is frozen from the release Mac's Python environment rather than
+        # from a lock file in the repository; this records the exact package versions.
+        shutil.copy2(arguments.environment, output / "build-environment.txt")
+        report["components"]["build-environment"] = "build-environment.txt"
+    opencv_note = (
+        "`opencv/` holds the pinned `opencv-python-headless` source archive (including its bundled\n"
+        "`3rdparty/libpng` and `3rdparty/zlib` sources), `opencv-disabled-module-typing.patch`, and\n"
+        "`build_macos_face_runtime.py`.\n"
+        if "opencv" in report["components"]
+        else ""
+    )
     (output / "README.md").write_text(
         "# LocalSR corresponding source and notices\n\n"
-        "This archive accompanies one LocalSR binary download. It contains LocalSR's source, the\n"
-        "exact sources and build instructions of its LGPL media runtime and other components that\n"
-        "require them, and the license texts of bundled components. This software uses libraries\n"
-        "from the FFmpeg project under the LGPLv2.1; LocalSR does not own FFmpeg. To relink the\n"
-        "media runtime, rebuild it with `media-runtime/README.md` and replace the bundled\n"
-        "`libav*`/`libsw*` shared libraries.\n",
+        "This archive accompanies one LocalSR binary download. LocalSR is free software under\n"
+        "the GNU Affero General Public License, version 3 only (`LICENSE`), with the additional\n"
+        "terms in `LICENSE-EXCEPTIONS`; the GPU runtimes named there are not part of its\n"
+        "Corresponding Source.\n\n"
+        "`localsr-source.tar.gz` is LocalSR's source at the commit the binary was built from,\n"
+        "with its build and packaging scripts and the lock files that pin its dependencies. The\n"
+        "archive also holds the exact sources and build instructions of its LGPL media runtime\n"
+        "and other components that require them, and the license texts of bundled components.\n"
+        + opencv_note
+        + "This software uses libraries from the FFmpeg project under the LGPLv2.1; LocalSR does\n"
+        "not own FFmpeg. To relink the media runtime, rebuild it with `media-runtime/README.md`\n"
+        "and replace the bundled `libav*`/`libsw*` shared libraries.\n",
         encoding="utf-8",
     )
     manifest = {
@@ -452,7 +471,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inventory", required=True, help="frozen worker, app bundle or AppDir")
     parser.add_argument("--output", required=True, help="empty output directory")
-    parser.add_argument("--commit", help="LocalSR commit to archive (for example HEAD)")
+    # Required: a bundle without LocalSR's own source is not its corresponding source.
+    parser.add_argument(
+        "--commit", required=True, help="LocalSR commit to archive (for example HEAD)"
+    )
     parser.add_argument("--media-source", help="corresponding-source dir from build_lgpl_media")
     parser.add_argument("--opencv-source", help="OpenCV source, patch and recipe directory")
     parser.add_argument(
@@ -463,6 +485,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--apt-sources", action="store_true", help="fetch Ubuntu sources for host libraries"
+    )
+    parser.add_argument(
+        "--environment", help="the package list of the Python environment the worker was built in"
     )
     parser.add_argument(
         "--allow-missing-host-sources",

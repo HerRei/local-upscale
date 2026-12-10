@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { CompareVideoSync, type ComparePlayer } from './compare-video-sync';
+import { CompareVideoSync, SingleVideoCompareSync, type ComparePlayer } from './compare-video-sync';
 
 function player(duration = 10): ComparePlayer {
   const video: ComparePlayer = {
@@ -355,4 +355,183 @@ it('aligns both sides to the middle of the current frame on pause', async () => 
   expect(players.every((v) => v.paused)).toBe(true);
   expect(players[0].currentTime).toBeCloseTo(30.5 / 30);
   expect(players[1].currentTime).toBeCloseTo(30.5 / 30);
+});
+
+describe('SingleVideoCompareSync', () => {
+  it('drives one muted combined video and syncs a separate audio follower by choice', async () => {
+    const video = player(3);
+    const audio = player(3);
+    const sync = new SingleVideoCompareSync(video, [
+      { fps: 30, duration: 3 },
+      { fps: 60, duration: 3 },
+    ]);
+    expect(video.muted).toBe(true);
+    sync.setAudio(audio, 3);
+    expect(audio.muted).toBe(false);
+    await sync.play();
+    expect(video.paused).toBe(false);
+    expect(audio.paused).toBe(false);
+    expect(video.muted).toBe(true);
+
+    sync.rate(1.5);
+    expect(video.playbackRate).toBe(1.5);
+    expect(audio.playbackRate).toBe(1.5);
+
+    sync.step(1);
+    expect(video.paused).toBe(true);
+    expect(audio.paused).toBe(true);
+    expect(video.currentTime).toBeCloseTo(1.5 / 60);
+    expect(audio.currentTime).toBeCloseTo(1.5 / 60);
+
+    sync.setAudio(null);
+    expect(audio.muted).toBe(true);
+    expect(audio.paused).toBe(true);
+  });
+
+  it('tracks unfinished kept frames even when the combined video is already truncated', async () => {
+    const video = player(1);
+    const audio = player(1.5);
+    const sync = new SingleVideoCompareSync(video, [
+      { fps: 30, duration: 3 },
+      { fps: 24, duration: 1.5, kept: { seconds: 1.5, frames: 24 } },
+    ]);
+    sync.setAudio(audio, 1);
+    expect(sync.duration).toBeCloseTo(1);
+    expect(sync.limited).toBe(true);
+    expect(sync.frames).toBe(24);
+
+    await sync.play();
+    video.currentTime = 1;
+    sync.tick();
+    expect(sync.playing).toBe(false);
+    expect(video.paused).toBe(true);
+    expect(audio.paused).toBe(true);
+    expect(video.currentTime).toBeCloseTo(23.5 / 24);
+  });
+
+  it('stops on the last kept frame before the combined video reaches its end', async () => {
+    const video = player(1);
+    const sync = new SingleVideoCompareSync(video, [
+      { fps: 30, duration: 3 },
+      { fps: 30, duration: 3, kept: { seconds: 1, frames: 30 } },
+    ]);
+    expect(sync.limited).toBe(true);
+    await sync.play();
+    // Inside frame 29 (0.967-1.0 s), short of the end of the stream.
+    video.currentTime = 0.97;
+    sync.tick();
+    expect(sync.playing).toBe(false);
+    expect(video.paused).toBe(true);
+    expect(sync.frame).toBe(29);
+    expect(video.currentTime).toBeCloseTo(29.5 / 30);
+  });
+
+  it('does not report limited when no slot is unfinished even if player duration is slightly shorter than slot metadata', () => {
+    const video = player(11.983);
+    const sync = new SingleVideoCompareSync(video, [
+      { fps: 30, duration: 12 },
+      { fps: 60, duration: 12 },
+    ]);
+    expect(sync.limited).toBe(false);
+    expect(sync.duration).toBe(11.983);
+  });
+
+  it('re-applies desired seek target on ready if seeked landed at a stale time while paused', async () => {
+    const video = player(4);
+    const sync = new SingleVideoCompareSync(video, [
+      { fps: 30, duration: 4 },
+      { fps: 60, duration: 4 },
+    ]);
+    sync.scrub(2);
+    expect(sync.time).toBeCloseTo(120.5 / 60);
+    // Simulate WebKit finishing an earlier seek at 1.19s instead of the newer 2.008s seek.
+    video.currentTime = 1.191667;
+    video.seeking = false;
+    await sync.ready(video);
+    expect(video.currentTime).toBeCloseTo(120.5 / 60);
+  });
+
+  it('does not chop playing music with repeated seeks under normal audio pipeline latency or canplay events', async () => {
+    let clockMs = 1000;
+    const video = player(10);
+    const audio = player(10);
+    let audioSeeks = 0;
+    let internalTime = 0;
+    Object.defineProperty(audio, 'currentTime', {
+      get: () => internalTime,
+      set: (v: number) => {
+        audioSeeks += 1;
+        internalTime = v;
+      },
+    });
+
+    const sync = new SingleVideoCompareSync(
+      video,
+      [
+        { fps: 30, duration: 10 },
+        { fps: 30, duration: 10 },
+      ],
+      () => clockMs,
+    );
+    sync.setAudio(audio, 10, 'http://127.0.0.1:9999/audio-0.wav');
+    await sync.play();
+    audioSeeks = 0;
+
+    // Simulate 60 playback frames with 120 ms CoreAudio/IPC reporting offset and repeated canplay re-registrations.
+    for (let i = 1; i <= 60; i += 1) {
+      clockMs += 33;
+      video.currentTime = i / 30;
+      internalTime = Math.max(0, video.currentTime - 0.12);
+      sync.setAudio(audio, 10, 'http://127.0.0.1:9999/audio-0.wav');
+      sync.tick();
+    }
+    expect(audioSeeks).toBe(0);
+
+    // Genuine >450 ms desync after the 1500 ms cooldown does resync once.
+    clockMs += 1600;
+    video.currentTime = 4.0;
+    internalTime = 3.2;
+    sync.tick();
+    expect(audioSeeks).toBe(1);
+    expect(audio.currentTime).toBeCloseTo(4.0);
+  });
+
+  it('coalesces rapid scrub seeks while decoding and never snaps time backward during seeking', async () => {
+    const video = player(4);
+    let currentTimeValue = 0.2;
+    const seeksIssued: number[] = [];
+    Object.defineProperty(video, 'currentTime', {
+      get: () => currentTimeValue,
+      set: (next: number) => {
+        seeksIssued.push(next);
+        video.seeking = true;
+      },
+    });
+
+    const sync = new SingleVideoCompareSync(video, [
+      { fps: 30, duration: 4 },
+      { fps: 30, duration: 4 },
+    ]);
+    await sync.play();
+
+    // First scrub starts a hardware decode; subsequent 120 Hz scrubs coalesce without aborting it.
+    sync.scrub(1.0);
+    sync.scrub(1.4);
+    sync.scrub(2.0);
+    expect(seeksIssued).toHaveLength(1);
+    expect(seeksIssued[0]).toBeCloseTo(30.5 / 30);
+    expect(sync.time).toBeCloseTo(60.5 / 30);
+
+    // A frame tick while `video.seeking` is still true must not yank `sync.time` back to 0.2s or pause playback.
+    sync.tick();
+    expect(sync.time).toBeCloseTo(60.5 / 30);
+    expect(sync.playing).toBe(true);
+
+    // Once the first decode lands, `ready()` dispatches the latest coalesced target immediately.
+    currentTimeValue = seeksIssued[0];
+    video.seeking = false;
+    await sync.ready(video);
+    expect(seeksIssued).toHaveLength(2);
+    expect(seeksIssued[1]).toBeCloseTo(60.5 / 30);
+  });
 });

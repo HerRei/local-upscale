@@ -15,22 +15,14 @@ def _stage(kind: str, model_id: str, path: str, **extra):
     return {"kind": kind, "model_id": model_id, "model_path": path, **extra}
 
 
-def test_pipeline_schema_accepts_restore_then_upscale_and_fused_face():
+def test_pipeline_schema_accepts_restore_then_upscale():
     stages = parse_pipeline_stages(
         [
             _stage("deblock", "fbcnn", "/models/fbcnn.pth"),
             _stage("upscale", "x2", "/models/x2.pth"),
-            _stage(
-                "face_restore",
-                "face",
-                "/models/face.pth",
-                fidelity=0.65,
-                execution="fused-with-upscale",
-            ),
         ]
     )
-    assert [stage.kind for stage in stages] == ["deblock", "upscale", "face_restore"]
-    assert stages[-1].fidelity == 0.65
+    assert [stage.kind for stage in stages] == ["deblock", "upscale"]
 
 
 @pytest.mark.parametrize(
@@ -39,11 +31,8 @@ def test_pipeline_schema_accepts_restore_then_upscale_and_fused_face():
         ([_stage("upscale", "a", "a"), _stage("upscale", "b", "b")], "one upscale"),
         ([_stage("deblock", "a", "a")], "restore-only"),
         (
-            [
-                _stage("upscale", "a", "a"),
-                _stage("face_restore", "f", "f", execution="sequential"),
-            ],
-            "fused",
+            [_stage("upscale", "a", "a"), _stage("face_restore", "f", "f")],
+            "Unsupported image pipeline stage",
         ),
     ],
 )
@@ -55,6 +44,7 @@ def test_pipeline_schema_rejects_unbounded_or_ambiguous_order(stages, message):
 class _Writer:
     def __init__(self, array):
         self.array = array
+        self.shape = array.shape
         self.cleaned = False
 
     def get_array(self):
@@ -265,34 +255,6 @@ def test_job_completed_says_which_source_tag_a_jpeg_could_not_hold(tmp_path, mon
     assert (tmp_path / "output.jpg").is_file()
 
 
-def test_worker_rejects_incompatible_face_companion_before_primary_inference(tmp_path, monkeypatch):
-    from localsr.core.image_io import ImageManager
-
-    data = _job_data(tmp_path)
-    data["face_model_path"] = str(tmp_path / "face.pth")
-    data["stages"].append(
-        _stage(
-            "face_restore",
-            "face",
-            str(tmp_path / "face.pth"),
-            fidelity=0.7,
-            execution="fused-with-upscale",
-        )
-    )
-    server = WorkerServer()
-    server.model_adapter = _IncompatibleFaceAdapter()
-    engine = _PipelineEngine()
-    server.engine = engine
-    monkeypatch.setattr(ImageManager, "load", lambda *_: {"tensor": torch.zeros((3, 4, 4))})
-
-    with pytest.raises(
-        RuntimeError,
-        match=r"face_restore stage \(face\) failed: Face and primary checkpoints must have the same native scale",
-    ):
-        server._run_job("pipeline-job", data)
-    assert engine.calls == [str(tmp_path / "restore.pth")]
-
-
 def test_a_fix_the_model_cannot_process_is_skipped_and_the_job_says_so(
     tmp_path, monkeypatch, capsys
 ):
@@ -443,7 +405,6 @@ def test_an_image_job_keeps_only_the_models_it_runs_next_cached(tmp_path, monkey
 
     log = []
     data = _job_data(tmp_path)
-    data["face_model_path"] = str(tmp_path / "face.pth")
     if not with_fix:
         data["stages"] = data["stages"][1:]
     server = WorkerServer()
@@ -451,17 +412,10 @@ def test_an_image_job_keeps_only_the_models_it_runs_next_cached(tmp_path, monkey
     server.engine = _PipelineEngine(log=log)
     monkeypatch.setattr(ImageManager, "load", lambda *_: {"tensor": torch.zeros((3, 4, 4))})
     monkeypatch.setattr(ImageManager, "save", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(
-        "localsr.worker.image_job.ImageJobRunner._process_faces", lambda *_args, **_kwargs: None
-    )
 
     server._run_job("pipeline-job", data)
     keep = [entry for entry in log if entry[0] == "engine.keep_only"]
-    expected = (
-        {str(tmp_path / "restore.pth")}
-        if with_fix
-        else {str(tmp_path / "upscale.pth"), str(tmp_path / "face.pth")}
-    )
+    expected = {str(tmp_path / "restore.pth")} if with_fix else {str(tmp_path / "upscale.pth")}
     assert keep == [("engine.keep_only", frozenset(expected))]
     assert log.index(keep[0]) < next(i for i, entry in enumerate(log) if entry[0] == "process")
 
@@ -536,13 +490,10 @@ def test_ordered_fix_topology(count, restoring):
     stages = prefix + [
         _stage("restore" if restoring else "upscale", "main", "main.pth", role="primary")
     ]
-    if not restoring:
-        stages.append(_stage("face_restore", "face", "face.pth", execution="fused-with-upscale"))
     pipeline = resolve_image_pipeline(
         raw_stages=stages,
         model_path="main.pth",
         output_scale=1 if restoring else 2,
-        face_model_path=None if restoring else "face.pth",
     )
     assert pipeline.primary_index == count
     assert [stage.model_id for stage in pipeline.preprocess_stages] == [
@@ -555,7 +506,6 @@ def test_ordered_fix_topology(count, restoring):
     [
         [_stage("restore", "tail", "tail")],
         [_stage("upscale", "other", "other")],
-        [_stage("face_restore", "face", "face", execution="fused-with-upscale")] * 2,
     ],
 )
 def test_multi_fix_rejects_invalid_tail(extra):
@@ -698,51 +648,40 @@ def test_multi_fix_cancellation_at_each_boundary(tmp_path, monkeypatch, capsys, 
     assert '"type": "job_cancelled"' in capsys.readouterr().out
 
 
-def _five_stage_job(tmp_path):
-    """Blur, JPEG and noise fixes, then the upscaler with its fused face pass."""
+def _four_stage_job(tmp_path):
+    """Blur, JPEG and noise fixes, then the upscaler."""
     data = _job_data(tmp_path)
-    data["face_model_path"] = str(tmp_path / "face.pth")
     data["stages"] = [
         _stage("restore", "blur", str(tmp_path / "0-restore.pth"), role="fix", fix="blur"),
         _stage("deblock", "jpeg", str(tmp_path / "1-restore.pth"), role="fix", fix="jpeg"),
         _stage("restore", "noise", str(tmp_path / "2-restore.pth"), role="fix", fix="noise"),
         _stage("upscale", "upscale", data["model_path"], role="primary"),
-        _stage(
-            "face_restore",
-            "face",
-            data["face_model_path"],
-            fidelity=0.7,
-            execution="fused-with-upscale",
-        ),
     ]
     return data
 
 
 @pytest.mark.parametrize(
-    ("skipped", "percentages", "stage_progress"),
+    ("skipped", "units", "stage_units"),
     [
         (
             (),
-            [10, 20, 30, 40, 50, 60, 80, 100],
-            # The upscaler and its fused face pass share one run: two stages of five.
-            [(0, 10), (0, 20), (1, 30), (1, 40), (2, 50), (2, 60), (3, 80), (4, 80)]
-            + [(3, 100), (4, 100)],
+            [1, 2, 3, 4, 5, 6, 10, 14],
+            [(0, 1), (0, 2), (1, 3), (1, 4), (2, 5), (2, 6), (3, 10), (3, 14)],
         ),
         (
-            # A fix skipped halfway hands over to the next stage's own share.
             (1,),
-            [10, 20, 30, 50, 60, 80, 100],
-            [(0, 10), (0, 20), (1, 30), (2, 50), (2, 60), (3, 80), (4, 80), (3, 100), (4, 100)],
+            [1, 2, 3, 5, 6, 10, 14],
+            [(0, 1), (0, 2), (1, 3), (2, 5), (2, 6), (3, 10), (3, 14)],
         ),
     ],
 )
-def test_several_fixes_and_a_fused_face_pass_report_exact_progress(
-    tmp_path, monkeypatch, capsys, skipped, percentages, stage_progress
+def test_several_fixes_and_primary_report_exact_progress(
+    tmp_path, monkeypatch, capsys, skipped, units, stage_units
 ):
     from localsr.core.image_io import ImageManager
     from localsr.core.inference import UnstableRestorationError
 
-    data = _five_stage_job(tmp_path)
+    data = _four_stage_job(tmp_path)
     server = WorkerServer()
     server.model_adapter = _Adapter()
     engine = _PipelineEngine()
@@ -764,29 +703,29 @@ def test_several_fixes_and_a_fused_face_pass_report_exact_progress(
         return writer
 
     engine.process_image = process
-    monkeypatch.setattr(
-        "localsr.worker.image_job.ImageJobRunner._process_faces", lambda *_args, **_kwargs: None
-    )
     monkeypatch.setattr(ImageManager, "load", lambda *_: {"tensor": torch.zeros((3, 4, 4))})
     monkeypatch.setattr(ImageManager, "save", lambda *_a, **_kw: None)
     server._run_job("pipeline-job", data)
 
     messages = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     of = lambda kind: [m["data"] for m in messages if m["type"] == kind]  # noqa: E731
-    assert [round(m["percentage"], 6) for m in of("progress")] == percentages
-    assert [(m["stage_index"], round(m["percentage"], 6)) for m in of("stage_progress")] == (
-        stage_progress
+    # Three 1x stages and one 2x stage have weights 1, 1, 1, 4.
+    assert [m["percentage"] for m in of("progress")] == pytest.approx(
+        [unit * 100 / 14 for unit in units]
+    )
+    assert [m["stage_index"] for m in of("stage_progress")] == [i for i, _ in stage_units]
+    assert [m["percentage"] for m in of("stage_progress")] == pytest.approx(
+        [unit * 100 / 14 for _, unit in stage_units]
     )
     for kind in ("stage_started", "stage_completed"):
         assert [(m["stage_index"], m["stage_count"]) for m in of(kind)] == [
-            (index, 5) for index in range(5)
+            (index, 4) for index in range(4)
         ]
     assert [m["stage_kind"] for m in of("stage_started")] == [
         "restore",
         "deblock",
         "restore",
         "upscale",
-        "face_restore",
     ]
 
 
@@ -799,7 +738,7 @@ def test_a_cancel_between_finished_stages_stops_before_the_next_one(
     from localsr.core.image_io import ImageManager
     from localsr.worker.job_progress import ImageJobProgress
 
-    data = _five_stage_job(tmp_path)
+    data = _four_stage_job(tmp_path)
     paths = [stage["model_path"] for stage in data["stages"][:4]]
     server = WorkerServer()
     server.model_adapter = _Adapter()
@@ -813,9 +752,6 @@ def test_a_cancel_between_finished_stages_stops_before_the_next_one(
             server.cancel_event.set()
 
     monkeypatch.setattr(ImageJobProgress, "complete", complete_then_cancel)
-    monkeypatch.setattr(
-        "localsr.worker.image_job.ImageJobRunner._process_faces", lambda *_args, **_kwargs: None
-    )
     monkeypatch.setattr(ImageManager, "load", lambda *_: {"tensor": torch.zeros((3, 4, 4))})
     monkeypatch.setattr(
         ImageManager, "save", lambda *_a, **_kw: pytest.fail("Cancelled job saved output")
@@ -887,10 +823,6 @@ def test_every_fix_checks_native_shape_and_channels(tmp_path, monkeypatch, inval
         [_stage("restore", "a", "a", fix=["noise"]), _stage("upscale", "b", "b")],
         [_stage("restore", "a", "a", fix=3), _stage("upscale", "b", "b")],
         [_stage("restore", "a", "a"), _stage("upscale", "b", "b", fix="noise")],
-        [
-            _stage("upscale", "b", "b"),
-            _stage("face_restore", "f", "f", execution="fused-with-upscale", fix="blur"),
-        ],
     ],
 )
 def test_a_fix_kind_is_text_and_belongs_to_a_restoration_stage(stages):
@@ -1001,3 +933,167 @@ def test_multi_fix_final_write_preserves_alpha_and_cleans_real_scratch(
         )
     assert all(writer.mmap is None for writer in writers)
     assert not list((tmp_path / "scratch").glob("localsr-output-*.dat"))
+
+
+def _register_test_modelless_step(monkeypatch, *, supports_mask: bool = True):
+    import localsr.core.pipeline as pipeline_mod
+    import localsr.core.steps as steps_mod
+    from localsr.core.steps import StepDefinition, StepParameter
+    from localsr.worker import image_job
+
+    step = StepDefinition(
+        id="test_fill",
+        media=("image",),
+        phase="cleanup",
+        order=10,
+        needs_model=False,
+        supports_mask=supports_mask,
+        stage_kind="test_fill",
+        role="fix",
+        in_image_pipeline=True,
+        label="Test fill",
+        parameters=(
+            StepParameter(
+                name="value",
+                kind="number",
+                minimum=0.0,
+                maximum=1.0,
+                required=True,
+            ),
+        ),
+    )
+    new_steps = (*steps_mod.STEPS, step)
+    new_by_id = {**steps_mod.STEPS_BY_ID, step.id: step}
+    monkeypatch.setattr(steps_mod, "STEPS", new_steps)
+    monkeypatch.setattr(steps_mod, "STEPS_BY_ID", new_by_id)
+    monkeypatch.setattr(pipeline_mod, "STEPS", new_steps)
+
+    def run_test_fill(_runner, image, stage, _index, _data, _progress, _notes):
+        fill_value = float(stage.params["value"])
+        return {
+            **image,
+            "tensor": torch.full_like(image["tensor"], fill_value),
+        }
+
+    monkeypatch.setitem(image_job.IMAGE_STEP_HANDLERS, step.id, run_test_fill)
+    return step
+
+
+def test_modelless_step_with_params_and_mask_composites_only_inside_mask(tmp_path, monkeypatch):
+    from PIL import Image
+
+    from localsr.core.image_io import ImageManager
+
+    _register_test_modelless_step(monkeypatch, supports_mask=True)
+
+    # Create a 6x8 source image filled with 0.25 (64/255).
+    source_arr = np.full((6, 8, 3), 64, dtype=np.uint8)
+    in_path = tmp_path / "input.png"
+    out_path = tmp_path / "output.png"
+    Image.fromarray(source_arr).save(in_path)
+
+    # Create a 16-bit single-channel mask at a DIFFERENT size (3x4) whose left half is 0
+    # and right half is 65535 (1.0), verifying 16-bit load + resizing to stage resolution.
+    mask_u16 = np.zeros((3, 4), dtype=np.uint16)
+    mask_u16[:, 2:] = 65535
+    mask_path = tmp_path / "mask16.png"
+    Image.fromarray(mask_u16).save(mask_path)
+
+    data = {
+        "job_id": "modelless-mask-job",
+        "image_path": str(in_path),
+        "model_path": "",
+        "output_path": str(out_path),
+        "scratch_directory": str(tmp_path / "scratch"),
+        "output_format": "png",
+        "device": "cpu",
+        "precision": "fp32",
+        "tile_size": 64,
+        "halo": 8,
+        "jpeg_quality": 98,
+        "preserve_metadata": True,
+        "safe_memory": True,
+        "output_scale": 1,
+        "preview_enabled": False,
+        "stages": [
+            {
+                "kind": "test_fill",
+                "params": {"value": 1.0},
+                "mask_path": str(mask_path),
+            }
+        ],
+    }
+
+    server = WorkerServer()
+    server.model_adapter = _Adapter()
+    engine = _PipelineEngine()
+    server.engine = engine
+
+    loaded = ImageManager().load(str(in_path))
+    expected_input = loaded["tensor"].clone()
+
+    server._run_job("modelless-mask-job", data)
+    assert engine.calls == []  # No model checkpoint loaded or run.
+
+    with Image.open(out_path) as out_img:
+        out_arr = np.asarray(out_img)
+    assert out_arr.shape == (6, 8, 3)
+    # Far-left columns (mask == 0) stay unchanged at input pixel value (64);
+    # far-right columns (mask == 1) become filled output (255).
+    np.testing.assert_array_equal(out_arr[:, :2, :], np.full((6, 2, 3), 64, dtype=np.uint8))
+    np.testing.assert_array_equal(out_arr[:, 6:, :], np.full((6, 2, 3), 255, dtype=np.uint8))
+    assert float(expected_input.mean()) == pytest.approx(64.0 / 255.0, abs=1e-4)
+
+
+def test_modelless_step_rejects_mask_when_step_forbids_masks(monkeypatch):
+    from localsr.core.pipeline import resolve_image_pipeline
+
+    _register_test_modelless_step(monkeypatch, supports_mask=False)
+    with pytest.raises(ValueError, match="mask"):
+        resolve_image_pipeline(
+            raw_stages=[
+                {
+                    "kind": "test_fill",
+                    "params": {"value": 0.5},
+                    "mask_path": "/tmp/mask.png",
+                }
+            ],
+            model_path="",
+            output_scale=1,
+        )
+
+
+def test_engine_advertises_stage_params_and_masks_feature():
+    from localsr.core.steps import LIMITS
+    from localsr.worker.server import _engine_features
+
+    assert LIMITS.stage_params_feature in _engine_features()
+
+
+def test_old_format_request_without_params_or_mask_path_validates_and_runs_unchanged(
+    tmp_path, monkeypatch
+):
+    from localsr.core.image_io import ImageManager
+    from localsr.worker.request_validation import validate_image_job
+
+    data = _job_data(tmp_path)
+    data["stages"] = [
+        {"kind": "restore", "model_id": "restore", "model_path": str(tmp_path / "restore.pth")},
+        {"kind": "upscale", "model_id": "upscale", "model_path": str(tmp_path / "upscale.pth")},
+    ]
+    validate_image_job(data)
+
+    server = WorkerServer()
+    server.model_adapter = _Adapter()
+    engine = _PipelineEngine()
+    server.engine = engine
+    monkeypatch.setattr(ImageManager, "load", lambda *_: {"tensor": torch.zeros((3, 4, 4))})
+    saved = {}
+    monkeypatch.setattr(
+        ImageManager,
+        "save",
+        lambda _self, writer, _path, **_kw: saved.update(shape=writer.get_array().shape),
+    )
+    server._run_job("legacy-job", data)
+    assert engine.calls == [str(tmp_path / "restore.pth"), str(tmp_path / "upscale.pth")]
+    assert saved["shape"] == (3, 8, 8)

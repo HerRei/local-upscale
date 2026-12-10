@@ -19,7 +19,17 @@ derive from the HuggingFace diffusers library.
   and `models/video_vae_v3/modules/attn_video_vae.py`, where optional preview callbacks
   report the actual encoding/decoding regions without modifying model tensors, and
   `utils/color_fix.py`, where equivalent channel arithmetic avoids incorrect tall
-  colour-matrix GEMM results observed on ROCm 7.2/gfx1200).
+  colour-matrix GEMM results observed on ROCm 7.2/gfx1200, and
+  `core/model_configuration.py`, where a DiT file name containing "1.4b" selects
+  `configs_1_4b/main.yaml`).
+- Upstream's last code commit is the vendored one; its later commit
+  (`f7362118d6`, 2026-11-26) only changes documentation. GGUF loading and
+  dequantisation (`core/model_loader.py`, `optimization/gguf_*.py`, adapted from
+  ComfyUI-GGUF) are part of the vendored revision and unmodified.
+- `configs_1_4b/main.yaml` (LocalSR) is `configs_7b/main.yaml` with `num_layers: 6`,
+  for the community SeedVR2-1.4B distillation of the 7B "sharp" model
+  (https://huggingface.co/lvladikov/SeedVR2-1.4B, Apache-2.0, a derivative of
+  ByteDance-Seed/SeedVR2-7B). It builds exactly that checkpoint's 198 tensors.
 - The ComfyUI interface layer (`src/interfaces/`) of the upstream project is
   not vendored. `pos_emb.safetensors` / `neg_emb.safetensors` are byte-for-byte
   tensor conversions of the precomputed text conditioning embeddings from the

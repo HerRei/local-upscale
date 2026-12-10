@@ -18,6 +18,13 @@ pub struct CatalogManifest {
     // Optional speech audio denoising stages (ONNX bundles).
     #[serde(default)]
     pub audio_models: Vec<CatalogVideoModel>,
+    // Catalog schema 4: photo models that come as several files and run on their own engine
+    // code (Kandinsky ImageSR 2.0, Labs). A photo job's main model, installed like a bundle.
+    #[serde(default)]
+    pub photo_models: Vec<CatalogVideoModel>,
+    // Files that pipeline steps fetch for themselves (detectors listed under StepDefinition.downloads).
+    #[serde(default)]
+    pub step_downloads: Vec<CatalogModel>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -35,6 +42,8 @@ pub struct CatalogModel {
     pub quality_tier: u32,
     pub speed_tier: u32,
     pub recommended_halo: u32,
+    #[serde(default)]
+    pub shared_tile_statistics: bool,
     pub source_url: String,
     pub license_name: String,
     pub license_url: String,
@@ -49,6 +58,15 @@ pub struct CatalogModel {
     // False: the library offers it, but no preset picks it on its own.
     #[serde(default = "preset_eligible_default")]
     pub preset_eligible: bool,
+    /// Models that are sizes of one design share a family; `variant` names the size.
+    #[serde(default)]
+    pub family: String,
+    #[serde(default)]
+    pub variant: String,
+    /// Seconds per megapixel relative to Real-ESRGAN x4 (1.0), measured by us; 0 for not
+    /// measured, which leaves the model without an estimated time.
+    #[serde(default)]
+    pub relative_time: f64,
     pub automated_download_allowed: bool,
     pub redistribution_allowed: bool,
     pub attribution_required: bool,
@@ -105,6 +123,9 @@ pub struct CatalogVideoModel {
     pub temporal_overlap: u32,
     #[serde(default)]
     pub summary: String,
+    /// The size in plain words when the family has several members.
+    #[serde(default)]
+    pub variant: String,
     /// The library's dots for video models; 0 where a model is not rated.
     #[serde(default)]
     pub quality_tier: u32,
@@ -128,6 +149,40 @@ pub struct CatalogVideoModel {
     pub installed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_path: Option<String>,
+    /// Photo bundles: the factors the model runs at natively (Kandinsky ImageSR: 1, 2, 4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scales: Vec<u32>,
+    /// Photo bundles: the `upscale` step parameters its stage may carry (`creativity`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parameters: Vec<String>,
+    /// Photo bundles: Q8_0 weights, about half the memory of the BF16 ones.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quantized: bool,
+    /// Photo bundles: too slow on the CPU to offer there (measured); the engine refuses it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gpu_only: bool,
+    /// Photo bundles: the peak the engine admits a job from on Apple GPUs (measured).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub peak_memory_bytes: u64,
+    /// Photo bundles: the free graphics memory the engine needs on CUDA and ROCm.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub peak_vram_bytes: u64,
+    /// The licence of each part of a bundle whose parts have different ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub licenses: Vec<ComponentLicense>,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+/// The licence of one part of a bundle, for the library's attribution line.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ComponentLicense {
+    pub part: String,
+    pub license_name: String,
+    pub holder: String,
+    pub url: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -140,6 +195,10 @@ pub struct MediaItem {
     pub height: u32,
     pub frame_count: u64,
     pub fps: f64,
+    #[serde(default)]
+    pub image_sequence: bool,
+    #[serde(default)]
+    pub sequence_fps: Option<f64>,
     pub duration_seconds: f64,
     pub preview_data_url: String,
     pub probe_status: String,
@@ -149,6 +208,30 @@ pub struct MediaItem {
     pub audio_warning: String,
     #[serde(default = "default_true")]
     pub has_audio: bool,
+    /// What the probe says about interlacing: `progressive`, `tff`, `bff`, `unknown`, or empty for
+    /// a photo and for a file probed by an older build.
+    #[serde(default)]
+    pub field_order: String,
+    /// How many marks Dust & scratches will fill on this photo: the strokes that paint, which
+    /// stay in the host, and the marks the engine found (`repair_found`).
+    #[serde(default)]
+    pub repair_marks: u32,
+    /// How many of those the engine found itself (found_marks.rs).
+    #[serde(default)]
+    pub repair_found: u32,
+    /// Counts each save of the paint, so a view can tell when it changed.
+    #[serde(default)]
+    pub repair_rev: u32,
+    /// The same two for the paint of Remove objects, kept apart from Dust & scratches'.
+    #[serde(default)]
+    pub remove_marks: u32,
+    #[serde(default)]
+    pub remove_rev: u32,
+    /// How many strokes paint the area of each other step that takes one on this photo
+    /// (Noise, Natural sharpen, ...). A step without paint is not listed and runs on the whole
+    /// photo. Dust & scratches and Remove objects have their own counts above.
+    #[serde(default)]
+    pub step_areas: std::collections::BTreeMap<String, u32>,
     pub error: String,
     pub selected: bool,
 }
@@ -256,6 +339,9 @@ pub struct Recipe {
     pub video_task: String,
     pub model_id: String,
     pub output_scale: u32,
+    /// A photo's output size in pixels or as a print size, instead of `output_scale`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_size: Option<crate::target_size::TargetSizeSetting>,
     pub tile_size: u32,
     pub halo: u32,
     pub precision: String,
@@ -266,6 +352,8 @@ pub struct Recipe {
     pub custom_model_path: String,
     #[serde(default)]
     pub output_format: String,
+    #[serde(default)]
+    pub output_bit_depth: Option<u8>,
     #[serde(default)]
     pub preserve_metadata: Option<bool>,
     #[serde(default)]
@@ -287,11 +375,9 @@ pub struct Recipe {
     #[serde(default)]
     pub video_crf: Option<u32>,
     #[serde(default)]
-    pub enable_face_model: Option<bool>,
-    #[serde(default)]
-    pub face_fidelity: Option<u32>,
-    #[serde(default)]
     pub stages: Vec<RecipeStage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub step_stages: Vec<StepStageSelection>,
     // Model-library state captured with the recipe so it re-applies the same
     // Quality/Content/Fix choices, not only the resolved checkpoints.
     #[serde(default)]
@@ -305,26 +391,79 @@ pub struct Recipe {
     pub video_interpolation: String,
     #[serde(default)]
     pub video_interpolation_order: String,
+    // The added frames play over 2 or 4 times the length, without sound.
+    #[serde(default)]
+    pub video_slow_motion: bool,
     #[serde(default)]
     pub video_clean_audio: bool,
     #[serde(default)]
     pub video_audio_model: String,
+    // An Edit recipe (`task: "edit"`): the settings that decide the picture, named as the
+    // settings they come from. Left out of the file for every other recipe, so an older
+    // LocalSR reads the file as before; the fields above carry neutral values for it.
+    /// The instruction, 1 to 4000 characters, trimmed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_prompt: Option<String>,
+    /// The exact editing bundle, or `__custom__` for your own files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_model_id: Option<String>,
+    /// `full` or `lightning`; only when the model had the Quality row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_speed: Option<String>,
+    /// The saved number; 0 is the model's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_steps: Option<u32>,
+    /// The saved size, not the one a computer allows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_max_dimension: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_seed: Option<u32>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct RecipeStage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fix: Option<String>,
     pub kind: String,
+    #[serde(default)]
     pub model_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fidelity: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<serde_json::Map<String, serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_path: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct FixStageSelection {
     pub fix: String,
+    #[serde(default)]
     pub model_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<serde_json::Map<String, serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_path: Option<String>,
+}
+
+/// A registry step the job adds by id beside its fixes (`steps.rs` `step_stage`).
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct StepStageSelection {
+    pub step: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<serde_json::Map<String, serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_path: Option<String>,
+    /// The catalog model of a step that needs one; absent while none is chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+}
+
+impl StepStageSelection {
+    /// The chosen model id; an empty one is no choice.
+    pub fn chosen_model(&self) -> Option<&str> {
+        self.model_id.as_deref().filter(|id| !id.is_empty())
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -380,6 +519,8 @@ pub struct UiSettings {
         deserialize_with = "deserialize_viewer_background"
     )]
     pub viewer_background: String,
+    #[serde(default = "default_accent", deserialize_with = "deserialize_accent")]
+    pub accent: String,
     pub interface_scale: u32,
     pub batch_mode: bool,
     pub task: String,
@@ -388,12 +529,26 @@ pub struct UiSettings {
     pub selected_model_id: String,
     pub selected_video_model_id: String,
     pub fix_stages: Vec<FixStageSelection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub step_stages: Vec<StepStageSelection>,
+    /// Parameters of the main model's stage that its model declares (`parameters` of a photo
+    /// bundle: Kandinsky ImageSR's `creativity`); sent only with such a model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_params: Option<serde_json::Map<String, serde_json::Value>>,
     pub custom_model_path: String,
     pub custom_models: Vec<CustomModel>,
     pub trusted_checkpoint_sha256: Vec<String>,
     pub output_scale: u32,
+    /// A photo's output size in pixels or as a print size; when set, it replaces the factor
+    /// `output_scale` (which stays saved for when it is cleared). Photos only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_size: Option<crate::target_size::TargetSizeSetting>,
     pub output_directory: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub output_name_pattern: String,
     pub output_format: String,
+    #[serde(default = "default_output_bit_depth")]
+    pub output_bit_depth: u8,
     pub preserve_metadata: bool,
     pub jpeg_quality: u32,
     pub device_id: String,
@@ -407,6 +562,11 @@ pub struct UiSettings {
     // Royalty-free AV1/VP9/FFV1 are bundled; H.264/HEVC use the user's FFmpeg.
     #[serde(default = "default_video_codec")]
     pub video_codec: String,
+    #[serde(default = "default_video_bit_depth")]
+    pub video_bit_depth: u8,
+    /// Signal Film grain via AV1 film-grain synthesis parameters instead of pixel noise.
+    #[serde(default)]
+    pub video_av1_film_grain: bool,
     // Set once the old AV1 default has moved to "auto"; false in older files.
     #[serde(default)]
     pub automatic_video_format: bool,
@@ -425,6 +585,8 @@ pub struct UiSettings {
     pub video_interpolation: String,
     #[serde(default = "default_interpolation_order")]
     pub video_interpolation_order: String,
+    #[serde(default)]
+    pub video_slow_motion: bool,
     #[serde(default)]
     pub video_clean_audio: bool,
     #[serde(default)]
@@ -447,8 +609,6 @@ pub struct UiSettings {
     pub crash_reports: bool,
     #[serde(default)]
     pub skipped_update_version: String,
-    pub enable_face_model: bool,
-    pub face_fidelity: u32,
     pub enable_live_preview: bool,
     pub low_priority: bool,
     pub allow_unsafe_pickle_model: bool,
@@ -469,6 +629,20 @@ pub struct UiSettings {
     pub edit_steps: u32,
     #[serde(default = "default_edit_seed")]
     pub edit_seed: u32,
+    #[serde(default = "default_edit_placement")]
+    pub edit_text_encoder: String,
+    #[serde(default = "default_edit_placement")]
+    pub edit_vae: String,
+    #[serde(default)]
+    pub edit_vram_limit_mb: u64,
+    #[serde(default)]
+    pub edit_allow_any_size: bool,
+    #[serde(default)]
+    pub edit_allow_over_minimum: bool,
+    /// `full` or `lightning` once the user chose; None until then, when the plan takes
+    /// `lightning` unless the model is installed and its add-on is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_speed: Option<String>,
     #[serde(default)]
     pub custom_edit_model: CustomEditModel,
     pub model_directory: String,
@@ -487,12 +661,64 @@ pub struct UiSettings {
     // Remove unused compiled model caches (older than 30 days or over 5 GB) on startup.
     #[serde(default = "default_true")]
     pub auto_cache_cleanup: bool,
+    // Keep the computer from going to idle sleep while jobs are queued or running.
+    #[serde(default = "default_true")]
+    pub keep_awake: bool,
     // What happens when stopping a running video job: ask, keep, or discard.
     #[serde(
         default = "default_stopped_job_result",
         deserialize_with = "deserialize_stopped_job_result"
     )]
     pub stopped_job_result: String,
+    // Recipe and workflow ids in pin order; the Presets menu gives the first seven Cmd+3 to
+    // Cmd+9. Always written, even empty: a file without the field is from before pins and
+    // gets its first seven recipes pinned on load (`settings.rs`).
+    #[serde(default)]
+    pub recipe_pins: Vec<String>,
+    // Applied recipe and workflow ids, newest first.
+    #[serde(default)]
+    pub recipe_recent: Vec<String>,
+    /// How the preview patch updates: `auto`, `live`, `manual` or `off` (Settings, General).
+    #[serde(
+        default = "default_preview_patch",
+        deserialize_with = "deserialize_preview_patch"
+    )]
+    pub preview_patch: String,
+    /// The preview patch was turned on once, so it stays on.
+    #[serde(default)]
+    pub preview_patch_shown: bool,
+    /// Suggestions (Settings › Labs): `Check this photo` and the plan it suggests. Off until
+    /// the user turns it on.
+    #[serde(default)]
+    pub suggestions: bool,
+    /// Automatically guess Content (Photo/Illustration/Film/Old video) when opening media.
+    #[serde(default = "default_true")]
+    pub auto_detect_content: bool,
+    /// Scale Quick and Best presets according to the active CPU/NPU/iGPU/dGPU tier.
+    #[serde(default = "default_true")]
+    pub hardware_aware_presets: bool,
+    /// Use GPU WebGL shaders for synchronized split video comparison (off forces 2D canvas).
+    #[serde(default = "default_true")]
+    pub video_compare_webgl: bool,
+    /// Automatically reveal finished output files in the system file manager.
+    #[serde(default)]
+    pub open_output_on_finish: bool,
+    /// Run Auto recipe automatically when a photo or video opens (when Suggestions is enabled).
+    #[serde(default)]
+    pub auto_recipe_on_open: bool,
+    /// Show subtle falling snow while the Christmas theme is active.
+    #[serde(default = "default_true")]
+    pub festive_snow: bool,
+}
+
+pub const MAX_RECIPES: usize = 100;
+pub const MAX_RECIPE_PINS: usize = 20;
+pub const MAX_RECIPE_RECENT: usize = 12;
+const MAX_RECIPE_ID_CHARS: usize = 64;
+
+/// An id the pin and recent lists can hold: a recipe's or a workflow's.
+pub fn is_valid_recipe_list_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().count() <= MAX_RECIPE_ID_CHARS
 }
 
 fn default_true() -> bool {
@@ -500,15 +726,19 @@ fn default_true() -> bool {
 }
 
 fn default_edit_dimension() -> u32 {
-    512
+    crate::steps::registry().param_default_u32("edit", "max_dimension")
 }
 
 fn default_edit_steps() -> u32 {
-    40
+    crate::steps::registry().param_default_u32("edit", "steps")
 }
 
 fn default_edit_seed() -> u32 {
-    42
+    crate::steps::registry().param_default_u32("edit", "seed")
+}
+
+fn default_edit_placement() -> String {
+    "auto".into()
 }
 
 fn default_hdr_mode() -> String {
@@ -516,15 +746,19 @@ fn default_hdr_mode() -> String {
 }
 
 pub(crate) fn default_interpolation() -> String {
-    "off".into()
+    crate::steps::registry().param_default_str("interpolate", "interpolation")
 }
 
 pub(crate) fn default_interpolation_order() -> String {
-    "after_upscale".into()
+    crate::steps::registry().param_default_str("interpolate", "interpolation_order")
 }
 
 pub(crate) fn default_video_task() -> String {
     "upscale".into()
+}
+
+pub(crate) fn default_video_bit_depth() -> u8 {
+    8
 }
 
 pub(crate) fn default_video_codec() -> String {
@@ -544,8 +778,16 @@ fn default_viewer_background() -> String {
     "checker".into()
 }
 
+fn default_accent() -> String {
+    "system".into()
+}
+
 fn default_stopped_job_result() -> String {
     "ask".into()
+}
+
+fn default_output_bit_depth() -> u8 {
+    8
 }
 
 fn deserialize_stopped_job_result<'de, D: serde::Deserializer<'de>>(
@@ -563,11 +805,13 @@ fn deserialize_appearance<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<String, D::Error> {
     let value = String::deserialize(deserializer)?;
-    Ok(if matches!(value.as_str(), "dark" | "light" | "system") {
-        value
-    } else {
-        default_appearance()
-    })
+    Ok(
+        if matches!(value.as_str(), "dark" | "light" | "system" | "christmas") {
+            value
+        } else {
+            default_appearance()
+        },
+    )
 }
 
 fn deserialize_contrast<'de, D: serde::Deserializer<'de>>(
@@ -596,13 +840,43 @@ fn deserialize_viewer_background<'de, D: serde::Deserializer<'de>>(
     )
 }
 
+fn default_preview_patch() -> String {
+    "auto".into()
+}
+
+fn deserialize_preview_patch<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    Ok(
+        if matches!(value.as_str(), "auto" | "live" | "manual" | "off") {
+            value
+        } else {
+            default_preview_patch()
+        },
+    )
+}
+
+fn deserialize_accent<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    Ok(if matches!(value.as_str(), "system" | "localsr") {
+        value
+    } else {
+        default_accent()
+    })
+}
+
 impl Default for UiSettings {
     fn default() -> Self {
+        let steps = crate::steps::registry();
         Self {
             appearance: default_appearance(),
             colour_blind_palette: false,
             contrast: default_contrast(),
             viewer_background: default_viewer_background(),
+            accent: default_accent(),
             interface_scale: 100,
             batch_mode: false,
             task: String::new(),
@@ -610,31 +884,39 @@ impl Default for UiSettings {
             selected_model_id: String::new(),
             selected_video_model_id: "frame_by_frame".into(),
             fix_stages: Vec::new(),
+            step_stages: Vec::new(),
+            primary_params: None,
             custom_model_path: String::new(),
             custom_models: Vec::new(),
             trusted_checkpoint_sha256: Vec::new(),
-            output_scale: 4,
+            output_scale: steps.param_default_u32("upscale", "output_scale"),
+            target_size: None,
             output_directory: String::new(),
+            output_name_pattern: String::new(),
             output_format: "png".into(),
+            output_bit_depth: default_output_bit_depth(),
             preserve_metadata: true,
             jpeg_quality: 98,
             device_id: "cpu".into(),
             tile_size: 256,
             halo: 32,
-            precision: "fp32".into(),
+            precision: "auto".into(),
             safe_memory: false,
-            deflicker: false,
-            deflicker_window: 3,
+            deflicker: steps.param_default_bool("deflicker", "deflicker"),
+            deflicker_window: steps.param_default_u32("deflicker", "deflicker_window"),
             video_container: "mp4".into(),
             video_codec: default_video_codec(),
+            video_bit_depth: default_video_bit_depth(),
+            video_av1_film_grain: false,
             automatic_video_format: true,
             external_ffmpeg_path: String::new(),
             video_hdr_mode: default_hdr_mode(),
-            video_target_resolution: 0,
-            video_low_memory: true,
+            video_target_resolution: steps.param_default_u32("video", "target_resolution"),
+            video_low_memory: steps.param_default_bool("video", "video_low_memory"),
             video_crf: 18,
             video_interpolation: default_interpolation(),
             video_interpolation_order: default_interpolation_order(),
+            video_slow_motion: false,
             video_clean_audio: false,
             video_audio_model: String::new(),
             neural_engine: true,
@@ -644,8 +926,6 @@ impl Default for UiSettings {
             privacy_choice_made: false,
             crash_reports: true,
             skipped_update_version: String::new(),
-            enable_face_model: false,
-            face_fidelity: 70,
             enable_live_preview: true,
             low_priority: false,
             allow_unsafe_pickle_model: false,
@@ -657,6 +937,12 @@ impl Default for UiSettings {
             edit_max_dimension: default_edit_dimension(),
             edit_steps: default_edit_steps(),
             edit_seed: default_edit_seed(),
+            edit_text_encoder: default_edit_placement(),
+            edit_vae: default_edit_placement(),
+            edit_vram_limit_mb: 0,
+            edit_allow_any_size: false,
+            edit_allow_over_minimum: false,
+            edit_speed: None,
             custom_edit_model: CustomEditModel::default(),
             model_directory: String::new(),
             gpu_download_notice_dismissed: false,
@@ -665,7 +951,19 @@ impl Default for UiSettings {
             notify_on_finish: true,
             menu_bar_icon_monochrome: true,
             auto_cache_cleanup: true,
+            keep_awake: true,
             stopped_job_result: default_stopped_job_result(),
+            recipe_pins: Vec::new(),
+            recipe_recent: Vec::new(),
+            preview_patch: default_preview_patch(),
+            preview_patch_shown: false,
+            suggestions: false,
+            auto_detect_content: true,
+            hardware_aware_presets: true,
+            video_compare_webgl: true,
+            open_output_on_finish: false,
+            auto_recipe_on_open: false,
+            festive_snow: true,
         }
     }
 }
@@ -679,6 +977,252 @@ pub struct ModelDownloadStatus {
     pub downloaded_bytes: u64,
     #[serde(default)]
     pub total_bytes: u64,
+    #[serde(default = "default_download_phase")]
+    pub phase: String,
+    #[serde(default)]
+    pub received_bytes: u64,
+}
+
+fn default_download_phase() -> String {
+    "downloading".into()
+}
+
+/// One step of the running photo job, in the order the engine runs them.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct JobStep {
+    /// The request stage's kind: `restore`, `deblock`, `upscale`, `face_restore`, a step's.
+    pub kind: String,
+    /// `blur`, `jpeg`, `noise`, `colour`, or empty for a stage that fixes nothing.
+    pub fix: String,
+    pub model_id: String,
+    /// `waiting`, `running`, `done` or `skipped`.
+    pub state: String,
+    /// Why the engine skipped the step.
+    pub note: String,
+    /// The step's finished picture in the preview folder; empty until it arrived.
+    pub preview_url: String,
+    /// A full-size file of the step's picture exists.
+    pub kept: bool,
+}
+
+/// The steps of the last finished lone photo job, for the step chips after it.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct LastSteps {
+    pub job_id: String,
+    pub media_id: String,
+    pub steps: Vec<JobStep>,
+    /// The folder of the step files; never sent to the window.
+    #[serde(skip)]
+    pub directory: std::path::PathBuf,
+}
+
+/// The step files the running lone photo job is asked to write.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StepFilesRun {
+    pub job_id: String,
+    pub media_id: String,
+    pub directory: std::path::PathBuf,
+}
+
+/// A square of the source picture for the preview patch, in source pixels.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct PatchRegion {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// One step of a preview patch run (`docs/design/previews-and-recipes.md`, section 3).
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct PatchStep {
+    pub kind: String,
+    pub fix: String,
+    pub model_id: String,
+    /// `waiting`, `running`, `done`, `skipped` or `missing`.
+    pub state: String,
+    /// The picture's address in the preview folder; empty until the step is done.
+    pub url: String,
+    pub width: u32,
+    pub height: u32,
+    pub seconds: f64,
+    /// The engine's reason for a skipped step.
+    pub note: String,
+    #[serde(default)]
+    pub done: u32,
+    #[serde(default)]
+    pub total: u32,
+}
+
+/// One preview patch variant.
+fn default_patch_frame_index() -> i64 {
+    -1
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct PatchState {
+    /// `idle`, `running`, `ready`, `stale`, `busy` or `failed`.
+    pub state: String,
+    pub media_id: String,
+    pub region: Option<PatchRegion>,
+    /// Video frame index the patch was rendered for (`-1` for photos).
+    #[serde(default = "default_patch_frame_index")]
+    pub frame_index: i64,
+    /// 0 when unknown.
+    pub estimate_seconds: f64,
+    /// Estimated seconds for an active run (`0` when not running or unknown).
+    #[serde(default)]
+    pub run_estimate_seconds: f64,
+    pub error: String,
+    pub steps: Vec<PatchStep>,
+}
+
+impl Default for PatchState {
+    fn default() -> Self {
+        Self {
+            state: "idle".into(),
+            media_id: String::new(),
+            region: None,
+            frame_index: -1,
+            estimate_seconds: 0.0,
+            run_estimate_seconds: 0.0,
+            error: String::new(),
+            steps: Vec::new(),
+        }
+    }
+}
+
+/// Variant A is the plan as it stands; B swaps one slot's model for comparison.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct Patches {
+    pub a: PatchState,
+    pub b: PatchState,
+}
+
+/// What Suggestions say about the selected photo (docs/design/autopilot.md, 8.3): the check's
+/// findings for the Found line, and the plan for the Suggested line. The window owns the words:
+/// it turns `check`, `state` and the reason codes into sentences.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct AutopilotPlan {
+    /// A hash of the photo's identity, the settings revision, the table's version and the chosen
+    /// entry: what `use_suggestion` must name to apply this plan.
+    pub plan_id: String,
+    pub media_id: String,
+    /// The pressed Quality: `quick`, `best`, or `custom`, which gets no suggestion.
+    pub quality: String,
+    /// The planner table's data version, and whether the search measured it. A plan from an
+    /// unmeasured table carries the note `not_measured`.
+    pub data_version: String,
+    pub measured: bool,
+    /// The Found line: `not_offered`, `not_checked`, `checking`, `checked`, `failed`,
+    /// `unsupported`, `model_missing` or `unavailable` (the engine cannot check).
+    pub check: String,
+    /// Every defect the check looked for, sure or not; empty until checked.
+    pub findings: Vec<AutopilotFinding>,
+    /// The places checked, for the preview square's first position.
+    pub regions: Vec<AutopilotRegion>,
+    /// `suggest`, `matches` (the settings already do it), `nothing_at_quality` or `none`.
+    pub state: String,
+    /// Exactly what `use_suggestion` writes; present for `suggest` and `matches`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<AutopilotChange>,
+    pub reason: AutopilotReason,
+    /// Further sentences for the `?`: `also_found`, `not_measured`.
+    pub notes: Vec<AutopilotReason>,
+    /// The time the change adds, in the catalog's units (`relative_time` × megapixels); negative
+    /// when it replaces a slower model of the same fix.
+    pub added_cost: f64,
+    /// What the change needs downloaded before Start; `Use` never downloads.
+    pub download_bytes: u64,
+    /// The suggestion `Use` applied, for whichever photo; `Undo` reverts it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied: Option<AutopilotApplied>,
+}
+
+/// One defect the check looked for. Only a sure `clear` or `strong` reaches the planner.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct AutopilotFinding {
+    /// `noise` or `jpeg`.
+    pub defect: String,
+    /// `none`, `slight`, `clear` or `strong`.
+    pub level: String,
+    pub severity: f64,
+    pub sure: bool,
+    /// The evidence for the `?`, as the engine gave it (`iso`, `crops_over`, `table_quality`).
+    pub evidence: serde_json::Map<String, serde_json::Value>,
+}
+
+/// One place the check looked at, in source pixels, with its scores.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct AutopilotRegion {
+    pub x: u32,
+    pub y: u32,
+    pub size: u32,
+    #[serde(default)]
+    pub noise: f64,
+    #[serde(default)]
+    pub jpeg: f64,
+}
+
+/// One fix row a suggestion ticks or updates.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct AutopilotFixChange {
+    pub fix: String,
+    pub model_id: String,
+    /// 0.4 Light, 0.7 Medium, 1.0 Full.
+    pub strength: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_by: Option<String>,
+}
+
+/// What a suggestion changes when `Use` is pressed: single-fix fields stay populated when a fix is
+/// included, alongside multi-field recipe choices (`content`, `output_scale`, `upscaler_model_id`,
+/// `fixes`, `steps`, `video_deflicker`).
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct AutopilotChange {
+    #[serde(default)]
+    pub fix: String,
+    #[serde(default)]
+    pub model_id: String,
+    /// 0.4 Light, 0.7 Medium, 1.0 Full.
+    #[serde(default)]
+    pub strength: f64,
+    /// `pin`: the model is the user's saved choice for this fix and Quality.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_by: Option<String>,
+    /// Target `Content` (`photo`, `illustration`, `film`, `old_video`) when changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    /// Target `Size` (`1` Same size, `2` 2×, `4` 4×) when changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_scale: Option<u32>,
+    /// Preset upscaler model chosen for `(quality, content, output_scale)` when `output_scale > 1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upscaler_model_id: Option<String>,
+    /// Fix stages to tick or update (`blur`, `jpeg`, `noise`), in pipeline order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixes: Vec<AutopilotFixChange>,
+    /// Step stages to enable (`faces`, `lowlight`, `dehalo`, `text`, `deinterlace`, `stabilise`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<StepStageSelection>,
+    /// Video `De-flicker` toggle when recommended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_deflicker: Option<bool>,
+}
+
+/// A reason code and its values; the window turns it into words.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct AutopilotReason {
+    pub code: String,
+    pub args: BTreeMap<String, serde_json::Value>,
+}
+
+/// What `Use` wrote: the photo it was for and each field with the value it set.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct AutopilotApplied {
+    pub media_id: String,
+    pub plan_id: String,
+    pub fields: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -687,6 +1231,8 @@ pub struct RuntimeStatus {
     pub compare: crate::compare::CompareState,
     #[serde(default)]
     pub comparison_pair: ComparisonPair,
+    #[serde(default)]
+    pub preview_original: PreviewOriginalRegion,
     #[serde(default)]
     pub video_memory: Option<serde_json::Value>,
     pub worker: String,
@@ -732,6 +1278,9 @@ pub struct RuntimeStatus {
     /// How long a cancelled job may take to stop before the engine is restarted.
     #[serde(default)]
     pub cancel_grace_seconds: u64,
+    /// Queued jobs left from before LocalSR closed that this start-up continues.
+    #[serde(default)]
+    pub resumed_queued_jobs: u32,
     #[serde(default)]
     pub queue_paused: bool,
     #[serde(default)]
@@ -745,6 +1294,29 @@ pub struct RuntimeStatus {
     pub tiles_completed: u64,
     #[serde(default)]
     pub tiles_total: u64,
+    /// Where the running photo job is with its main model: "waiting" (a step before it
+    /// runs), "running" or "done" (a step after it runs); "" when the engine does not
+    /// say. Only the main model's tiles can be kept, and once it is done, all of it.
+    #[serde(default)]
+    pub main_model: String,
+    /// The running photo job's steps; empty outside a job of two or more steps.
+    #[serde(default)]
+    pub job_steps: Vec<JobStep>,
+    /// Set when a lone photo job with step results ends (S6 keeps its full-size files).
+    #[serde(default)]
+    pub last_steps: Option<LastSteps>,
+    /// The preview patch's two variants; present when the engine lists `patch_preview`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patches: Option<Patches>,
+    /// Suggestions for the selected photo (`autopilot.rs`); absent while they are switched off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autopilot: Option<AutopilotPlan>,
+    /// The plan line's name of each of `job_steps`, for the status title.
+    #[serde(skip)]
+    pub job_step_names: Vec<String>,
+    /// The folder the running job writes its step files into, when it is asked to.
+    #[serde(skip)]
+    pub step_files_run: Option<StepFilesRun>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -762,6 +1334,8 @@ pub struct BenchmarkSceneResult {
     pub cv_percent: Option<f64>,
     pub megapixels_per_second: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds_per_input_mp: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encode_ms: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<serde_json::Value>,
@@ -774,6 +1348,12 @@ pub struct BenchmarkDeviceResult {
     pub device: String,
     pub device_type: String,
     pub device_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_name: Option<String>,
     pub thermal_state: String,
     pub warmup_iterations: u32,
     #[serde(default)]
@@ -784,7 +1364,59 @@ pub struct BenchmarkDeviceResult {
     pub cv_percent: Option<f64>,
     #[serde(default)]
     pub score: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds_per_input_mp: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_cpu: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub psnr_db: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended: Option<bool>,
     pub scenes: Vec<BenchmarkSceneResult>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct CpuThreadBenchmark {
+    pub physical_cores: u32,
+    pub logical_cores: u32,
+    pub recommended_threads: u32,
+    #[serde(default)]
+    pub tested: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub physical_seconds_per_input_mp: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logical_seconds_per_input_mp: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_name: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct MissingPresetModel {
+    pub preset: String,
+    pub preset_label: String,
+    pub model_id: String,
+    pub model_name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct BenchmarkedModelSummary {
+    pub preset: String,
+    pub preset_label: String,
+    pub model_id: String,
+    pub model_name: String,
+    pub scale: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_device_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_seconds_per_input_mp: Option<f64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -831,6 +1463,27 @@ pub struct BenchmarkResult {
     pub reference_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_ratio: Option<f64>,
+    // ---- LocalSR Benchmark v3 (localsr-benchmark-v3) ----
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_device_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_device_seconds_per_input_mp: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_cpu_threads: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_threads: Option<CpuThreadBenchmark>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_avx2: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_memory_format: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_presets: Vec<MissingPresetModel>,
+    #[serde(default)]
+    pub completed_at_unix: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub benchmarked_models: Vec<BenchmarkedModelSummary>,
 }
 
 impl BenchmarkResult {
@@ -838,7 +1491,19 @@ impl BenchmarkResult {
         self.workload_version.starts_with("localsr-benchmark-v2")
     }
 
+    pub fn is_v3(&self) -> bool {
+        self.workload_version.starts_with("localsr-benchmark-v3")
+    }
+
     pub fn retain_device_scores(&mut self, previous: Option<&Self>, completed_at: u64) {
+        self.completed_at_unix = completed_at;
+        if self.is_v3() {
+            for device in &mut self.device_results {
+                device.completed_at_unix = completed_at;
+            }
+            self.device_history = self.device_results.clone();
+            return;
+        }
         let mut history = previous
             .filter(|old| old.workload_version == self.workload_version)
             .map(|old| {
@@ -865,9 +1530,13 @@ impl RuntimeStatus {
         if self.active_job_id != id {
             self.frames_processed = 0;
             self.total_frames = 0;
-            self.can_keep_partial = None;
+            // Handing over within the same batch keeps the batch's partial-save capability.
+            if !self.active_batch_job_ids.iter().any(|member| member == &id) {
+                self.can_keep_partial = None;
+            }
             self.tiles_completed = 0;
             self.tiles_total = 0;
+            self.main_model.clear();
         }
         self.active_job_id = id;
         self.hardware_note.clear();
@@ -882,7 +1551,19 @@ impl RuntimeStatus {
         self.can_keep_partial = None;
         self.tiles_completed = 0;
         self.tiles_total = 0;
+        self.main_model.clear();
         std::mem::take(&mut self.active_job_id)
+    }
+
+    /// Ends the steps of the job that ran; returns the step pictures for the caller to
+    /// release from the preview folder.
+    pub fn take_job_steps(&mut self) -> Vec<String> {
+        self.job_step_names.clear();
+        std::mem::take(&mut self.job_steps)
+            .into_iter()
+            .map(|step| step.preview_url)
+            .filter(|url| !url.is_empty())
+            .collect()
     }
 }
 
@@ -891,6 +1572,7 @@ impl Default for RuntimeStatus {
         Self {
             compare: crate::compare::CompareState::default(),
             comparison_pair: ComparisonPair::default(),
+            preview_original: PreviewOriginalRegion::default(),
             worker: "starting".into(),
             active_job_id: String::new(),
             active_batch_job_ids: Vec::new(),
@@ -920,12 +1602,20 @@ impl Default for RuntimeStatus {
             hardware_note: String::new(),
             engine_retry: false,
             cancel_grace_seconds: 0,
+            resumed_queued_jobs: 0,
             queue_paused: false,
             frames_processed: 0,
             total_frames: 0,
             can_keep_partial: None,
             tiles_completed: 0,
             tiles_total: 0,
+            main_model: String::new(),
+            job_steps: Vec::new(),
+            last_steps: None,
+            patches: None,
+            autopilot: None,
+            job_step_names: Vec::new(),
+            step_files_run: None,
         }
     }
 }
@@ -939,6 +1629,53 @@ pub struct ComparisonPair {
     pub generation: u64,
     pub showing: ComparisonSlot,
     pub against: ComparisonSlot,
+    #[serde(skip)]
+    pub region_request_id: u64,
+}
+
+impl ComparisonPair {
+    /// Clears the shown pair while keeping `generation` monotonic for the worker's preview gate.
+    pub fn clear(&mut self) -> Self {
+        let generation = self.generation;
+        std::mem::replace(
+            self,
+            Self {
+                generation,
+                ..Default::default()
+            },
+        )
+    }
+}
+
+/// Full-resolution crop state for the Original layer in the main preview.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct PreviewOriginalRegion {
+    pub media_id: String,
+    #[serde(skip)]
+    pub generation: u64,
+    #[serde(default)]
+    pub region: Option<crate::compare::RegionResult>,
+    #[serde(skip)]
+    pub requested_region: Option<crate::compare::Region>,
+    #[serde(skip)]
+    pub path: String,
+    #[serde(skip)]
+    pub file: Option<crate::compare::FileIdentity>,
+    #[serde(skip)]
+    pub request_id: u64,
+}
+
+impl PreviewOriginalRegion {
+    pub fn clear(&mut self) -> Self {
+        let generation = self.generation;
+        std::mem::replace(
+            self,
+            Self {
+                generation,
+                ..Default::default()
+            },
+        )
+    }
 }
 
 /// One side of the pair. The Original is drawn from the probe thumbnail the
@@ -956,6 +1693,12 @@ pub struct ComparisonSlot {
     pub height: u32,
     pub preview_width: u32,
     pub preview_height: u32,
+    #[serde(default)]
+    pub region: Option<crate::compare::RegionResult>,
+    #[serde(skip)]
+    pub requested_region: Option<crate::compare::Region>,
+    #[serde(skip)]
+    pub file: Option<crate::compare::FileIdentity>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -966,6 +1709,24 @@ pub struct InstalledEngine {
     pub active: bool,
     pub path: String,
     pub needs_reinstall: bool,
+    /// Installed by an earlier version and kept as it is until its signed file list is
+    /// fetched or imported (`updates::engine_awaits_file_list`); not started until then.
+    #[serde(default)]
+    pub awaiting_file_list: bool,
+    /// Why the last read of the update feed did not give it its list, while it waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_list_error: Option<String>,
+    /// A waiting engine `active-engine.txt` names: kept (Remove refuses it) until it has its
+    /// list or another engine is chosen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub selected: bool,
+}
+
+impl InstalledEngine {
+    /// Whether the engine can be chosen and run now.
+    pub fn usable(&self) -> bool {
+        !self.needs_reinstall && !self.awaiting_file_list
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -973,6 +1734,16 @@ pub struct EngineRecommendation {
     pub backend: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adapter_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cuda_unavailable_reason: Option<String>,
+}
+
+impl EngineRecommendation {
+    pub(crate) fn cuda_fallback(&self) -> Option<&str> {
+        self.cuda_unavailable_reason
+            .as_ref()
+            .map(|_| self.backend.as_str())
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -1012,6 +1783,11 @@ pub struct EngineManagerSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog_error: Option<String>,
     pub download: EngineDownloadStatus,
+    /// The graphics engine a portable copy's data folder brought from another version of
+    /// LocalSR: the window offers this version's engine of that kind until it is installed
+    /// or the offer is turned down (`engine_manager::note_engine_after_move`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offer_after_move: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -1042,11 +1818,16 @@ pub struct AppSnapshot {
     pub linux_menu_available: bool,
     #[serde(default)]
     pub engines: EngineManagerSnapshot,
+    /// A portable copy: its data folder beside the app, the folder's name and the free
+    /// space on its drive. Null for an installed copy.
+    #[serde(default)]
+    pub portable: Option<crate::portable_copy::PortableInfo>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct StartBenchmarkInput {
-    pub device: String,
+    #[serde(default)]
+    pub device: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1056,9 +1837,43 @@ pub struct VideoComparisonSources {
     pub enhanced_path: String,
     pub original_url: Option<String>,
     pub enhanced_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub combined: Option<CompareVideoSources>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize)]
+pub struct CompareVideoSlot {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    pub duration: f64,
+    pub frames: u64,
+    pub audio_path: String,
+    pub audio_url: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CompareVideoSources {
+    pub playback_note: String,
+    pub video_path: String,
+    pub video_url: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub duration: f64,
+    pub slots: Vec<CompareVideoSlot>,
+}
+
+/// A part of one video, in frames of the source: `start_frame` is the first frame and
+/// `end_frame` the one after the last (end exclusive).
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct VideoRange {
+    pub start_frame: u64,
+    pub end_frame: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct StartBatchInput {
     /// Host-only: "Try others…" names each output after its model. The UI
     /// cannot set it, so Start, Finder and the CLI keep their names.
@@ -1069,6 +1884,10 @@ pub struct StartBatchInput {
     #[serde(default)]
     pub ui: Option<crate::results::ResultUi>,
     pub media_ids: Vec<String>,
+    /// The launches whose own automatic start this is (`LaunchIntent::launch_id`): only
+    /// such a start sends files to the output folders those launches asked for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub launch_ids: Vec<String>,
     pub batch_mode: bool,
     pub task: String,
     #[serde(default = "default_video_task")]
@@ -1076,10 +1895,21 @@ pub struct StartBatchInput {
     pub model_id: String,
     pub video_model_id: String,
     pub fix_stages: Vec<FixStageSelection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub step_stages: Vec<StepStageSelection>,
+    /// The main model's stage parameters (`UiSettings::primary_params`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_params: Option<serde_json::Map<String, serde_json::Value>>,
     pub custom_model_path: String,
     pub output_directory: String,
     pub output_format: String,
+    #[serde(default = "default_output_bit_depth")]
+    pub output_bit_depth: u8,
     pub output_scale: u32,
+    /// The photo's output size (`UiSettings::target_size`); photos only, and then the engine
+    /// is sent this instead of `output_scale`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_size: Option<crate::target_size::TargetSizeSetting>,
     pub preserve_metadata: bool,
     pub jpeg_quality: u32,
     pub device: String,
@@ -1092,6 +1922,10 @@ pub struct StartBatchInput {
     pub video_container: String,
     #[serde(default = "default_video_codec")]
     pub video_codec: String,
+    #[serde(default = "default_video_bit_depth")]
+    pub video_bit_depth: u8,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub video_av1_film_grain: bool,
     #[serde(default)]
     pub external_ffmpeg_path: String,
     #[serde(default = "default_hdr_mode")]
@@ -1103,8 +1937,6 @@ pub struct StartBatchInput {
     pub video_crf: u32,
     #[serde(default = "default_true")]
     pub neural_engine: bool,
-    pub enable_face_model: bool,
-    pub face_fidelity: u32,
     pub enable_live_preview: bool,
     pub allow_unsafe_pickle_model: bool,
     #[serde(default = "default_interpolation")]
@@ -1112,9 +1944,15 @@ pub struct StartBatchInput {
     #[serde(default = "default_interpolation_order")]
     pub video_interpolation_order: String,
     #[serde(default)]
+    pub video_slow_motion: bool,
+    #[serde(default)]
     pub video_clean_audio: bool,
     #[serde(default)]
     pub video_audio_model: String,
+    /// Run only this part of the single video chosen. The result is a short clip in LocalSR's
+    /// cache, not in the output folder (`commands::start_jobs_checked`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_range: Option<VideoRange>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -1139,7 +1977,14 @@ mod tests {
             serde_json::from_str(include_str!("../resources/model-catalog.json")).unwrap();
         for entry in catalog["models"].as_array().unwrap() {
             let model: CatalogModel = serde_json::from_value(entry.clone()).unwrap();
-            let excluded = model.model_id.contains("dat2");
+            let excluded = model.model_id.contains("dat2")
+                || model.model_id == "birefnet_general"
+                || model.model_id == "migan"
+                || model.model_id == "cidnet_lowlight"
+                || model.model_id == "localsr_faces_x1"
+                || model.model_id == "localsr_diagnosis_v2"
+                || model.model_id == "localsr_anime_x4_v1"
+                || model.model_id == "localsr_illustration_x4_v1";
             assert_eq!(model.preset_eligible, !excluded, "{}", model.model_id);
             let mut older = entry.clone();
             older.as_object_mut().unwrap().remove("preset_eligible");
@@ -1316,8 +2161,94 @@ mod tests {
         assert_eq!(gpu.device_history[0].completed_at_unix, 1234);
         assert_eq!(gpu.device_history[1].score, 2.0);
         assert_eq!(gpu.device_history[1].completed_at_unix, 2345);
+        assert_eq!(gpu.completed_at_unix, 2345);
         gpu.workload_version = "future-incompatible-workload".into();
         gpu.retain_device_scores(Some(&saved), 3456);
         assert_eq!(gpu.device_history.len(), 1);
+    }
+
+    #[test]
+    fn v3_benchmark_results_keep_all_devices_and_models_in_history() {
+        let devices = serde_json::json!([
+            {
+                "device": "cpu",
+                "device_type": "cpu",
+                "device_name": "CPU",
+                "preset": "quick",
+                "model_id": "localsr_quick_x4_v1",
+                "model_name": "LocalSR Photo S",
+                "thermal_state": "nominal",
+                "warmup_iterations": 2,
+                "stable": true,
+                "cv_percent": 1.2,
+                "score": 0.3,
+                "seconds_per_input_mp": 9.1,
+                "matched_cpu": true,
+                "recommended": true,
+                "scenes": []
+            },
+            {
+                "device": "cpu",
+                "device_type": "cpu",
+                "device_name": "CPU",
+                "preset": "best",
+                "model_id": "realplksr_nomoswebphoto_x4",
+                "model_name": "RealPLKSR 4x NomosWebPhoto — Best",
+                "thermal_state": "nominal",
+                "warmup_iterations": 2,
+                "stable": true,
+                "cv_percent": 1.5,
+                "score": 0.05,
+                "seconds_per_input_mp": 200.8,
+                "matched_cpu": true,
+                "recommended": true,
+                "scenes": []
+            }
+        ]);
+        let mut v3 = serde_json::json!({
+            "workload_version": "localsr-benchmark-v3",
+            "backend": "cpu",
+            "device": "cpu",
+            "model_id": "localsr_quick_x4_v1",
+            "model_name": "LocalSR Photo S",
+            "scale": 4,
+            "input_width": 256,
+            "input_height": 256,
+            "warmup_count": 3,
+            "measured_frame_count": 10,
+            "median_inference_ms": 200.0,
+            "p95_inference_ms": 220.0,
+            "end_to_end_fps": 5.0,
+            "processed_megapixels_per_second": 0.3,
+            "total_elapsed_seconds": 30.0,
+            "peak_memory_bytes": 1024,
+            "score": 0.3,
+            "recommended_device": "cpu",
+            "recommended_device_name": "CPU",
+            "recommended_device_seconds_per_input_mp": 9.1,
+            "recommended_cpu_threads": 4,
+            "cpu_avx2": false,
+            "cpu_memory_format": "nchw"
+        });
+        v3["device_results"] = devices;
+        let mut result: BenchmarkResult = serde_json::from_value(v3).unwrap();
+        assert!(result.is_v3());
+        assert!(!result.is_v2());
+        assert_eq!(result.recommended_cpu_threads, Some(4));
+        assert_eq!(result.cpu_memory_format.as_deref(), Some("nchw"));
+        result.retain_device_scores(None, 5555);
+        assert_eq!(result.completed_at_unix, 5555);
+        assert_eq!(result.device_history.len(), 2);
+        assert_eq!(result.device_history[0].completed_at_unix, 5555);
+    }
+
+    #[test]
+    fn ui_settings_accepts_retired_preview_hold_compare_field() {
+        let legacy = serde_json::json!({
+            "preview_hold_compare": false,
+            "appearance": "dark"
+        });
+        let settings: UiSettings = serde_json::from_value(legacy).unwrap();
+        assert_eq!(settings.appearance, "dark");
     }
 }

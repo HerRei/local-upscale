@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import UpdatePanel from './UpdatePanel.svelte';
-import { updateDialogOpen } from './lib/updates';
+import { updateDialogOpen, updateState } from './lib/updates';
 const api = vi.hoisted(() => ({
   updateStatus: vi.fn(),
   listenForUpdates: vi.fn(async () => () => {}),
@@ -86,9 +86,17 @@ it('uses Store updates and waits for the active queue to finish', async () => {
   expect(api.installUpdate).not.toHaveBeenCalled();
 });
 
+it('names the app licence and its missing warranty beside the FFmpeg notice', async () => {
+  render(UpdatePanel);
+  const notice = await screen.findByText(/FFmpeg project under the LGPLv2.1/);
+  expect(notice.textContent).toMatch(
+    /LocalSR is free software under the GNU AGPL v3 with the additional terms in\s+LICENSE-EXCEPTIONS, and comes with no warranty\./,
+  );
+});
+
 it('keeps the release channel select without update or sound switches', async () => {
   render(UpdatePanel);
-  await screen.findByText('Software Update');
+  await screen.findByText('Software update');
   expect(screen.getByLabelText('Release channel')).toBeTruthy();
   expect(screen.queryByLabelText('Check for updates when LocalSR starts')).toBeNull();
   expect(screen.queryByLabelText(/anonymous count/i)).toBeNull();
@@ -135,4 +143,112 @@ it('offers a .deb install the download page, never a download inside the app', a
   expect(screen.getByRole('heading', { name: '0.6.0-beta' })).toBeTruthy();
   expect(screen.queryByRole('button', { name: /Download update/ })).toBeNull();
   expect(api.downloadUpdate).not.toHaveBeenCalled();
+});
+
+const portableParagraph =
+  'This is a portable copy, so LocalSR does not replace it by itself. To update: download the new zip, unpack it, quit LocalSR, and move the folder LocalSR-Data from this folder into the new one. Your settings, recipes, queue, models and engines are in LocalSR-Data. LocalSR backs up your profile on the first launch of the new version.';
+const portableStatus = {
+  configured: true,
+  managed_by_store: false,
+  managed_by_package_manager: false,
+  portable: true,
+  channel: 'beta',
+  target: 'windows-x86_64-cpu-native',
+  stage: 'available',
+  version: '0.7.1-beta',
+  notes: 'Portable notes',
+  size: 0,
+  downloaded: 0,
+  message:
+    'This is a portable copy of LocalSR. Download the new zip from the download page and move the folder LocalSR-Data into it.',
+  settings_recovery: false,
+};
+
+it('tells a portable copy how to update by hand and opens the download page', async () => {
+  api.updateStatus.mockResolvedValue(portableStatus);
+  const user = userEvent.setup();
+  render(UpdatePanel, { portableFolder: 'LocalSR-Data' });
+  expect(await screen.findByText(portableParagraph)).toBeTruthy();
+  expect(
+    screen.getByText('Installed build: windows-x86_64-cpu-native · portable copy'),
+  ).toBeTruthy();
+  expect(screen.getByRole('combobox', { name: 'Release channel' })).toBeTruthy();
+  expect(screen.queryByText(/LocalSR backs up your profile before installation/)).toBeNull();
+  expect(screen.queryByRole('button', { name: /Download update/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Install and restart' })).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Open download page' }));
+  await waitFor(() => expect(api.openDownloadPage).toHaveBeenCalledTimes(1));
+  expect(api.downloadUpdate).not.toHaveBeenCalled();
+});
+
+it('shows the portable paragraph and Check for updates before a version is found', async () => {
+  api.updateStatus.mockResolvedValue({
+    ...portableStatus,
+    stage: 'idle',
+    version: '',
+    notes: '',
+    message: '',
+  });
+  render(UpdatePanel, { portableFolder: 'LocalSR-Data' });
+  expect(await screen.findByText(portableParagraph)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Check for updates' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Open download page' })).toBeNull();
+});
+
+it('shows size and time left while an update downloads without MB downloaded', async () => {
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  vi.useFakeTimers();
+
+  const size = 310_000_000;
+  const base = {
+    configured: true,
+    managed_by_store: false,
+    managed_by_package_manager: false,
+    channel: 'beta',
+    target: 'linux-x86_64-rocm-portable',
+    stage: 'downloading' as const,
+    version: '0.7.1',
+    notes: '',
+    size,
+    downloaded: 100_000_000,
+    message: '',
+    settings_recovery: false,
+  };
+  api.updateStatus.mockResolvedValue(base);
+  render(UpdatePanel);
+  await screen.findByText('100 of 310 MB');
+
+  for (let sec = 1; sec <= 4; sec += 1) {
+    vi.advanceTimersByTime(1000);
+    updateState.set({ ...base, downloaded: 100_000_000 + sec * 3_000_000 });
+  }
+
+  expect(await screen.findByText('112 of 310 MB · about 1 min left')).toBeTruthy();
+  expect(screen.queryByText(/MB downloaded/)).toBeNull();
+});
+
+it('locks channel switching and update checks while swap recovery restart is pending', async () => {
+  api.updateStatus.mockResolvedValue({
+    configured: true,
+    managed_by_store: false,
+    managed_by_package_manager: false,
+    channel: 'beta',
+    target: 'macos-arm64-mps',
+    stage: 'error',
+    version: '0.7.1',
+    notes: '',
+    size: 0,
+    downloaded: 0,
+    message:
+      'Update was interrupted during bundle swap; restart LocalSR to finish recovery. io error',
+    settings_recovery: false,
+    recovery_restart_required: true,
+  });
+  render(UpdatePanel);
+  await screen.findByText(/restart LocalSR to finish recovery/i);
+  expect(screen.getByLabelText('Release channel').matches(':disabled')).toBe(true);
+  expect(screen.getByRole('button', { name: 'Check for updates' }).matches(':disabled')).toBe(true);
+  expect(api.discardUpdate).not.toHaveBeenCalled();
 });

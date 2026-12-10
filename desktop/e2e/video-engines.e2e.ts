@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { openApp, showPane } from './app';
+import { openApp, openUpscalerLibrary as openFromRow, showPane } from './app';
 import { hostCalls, type Scenario } from './fake-host';
+import { video as videoScenario } from './fixtures';
 
 // A 16 GB Apple silicon Mac whose worker runs both Labs video engines.
 const mac: Scenario = {
@@ -19,8 +20,18 @@ const mac: Scenario = {
   },
 };
 
+async function openPlanSheet(page: Page): Promise<void> {
+  const trigger = page.locator('.foot-plan');
+  if ((await trigger.getAttribute('aria-expanded')) !== 'true') {
+    await trigger.click();
+  }
+  await expect(page.getByRole('group', { name: 'Advanced settings' })).toBeVisible();
+}
+
 async function openUpscalerLibrary(page: Page): Promise<Locator> {
-  await page.getByRole('button', { name: 'Change the upscaler' }).click();
+  if ((await page.locator('.foot-plan').getAttribute('aria-expanded')) === 'true')
+    await page.keyboard.press('Escape');
+  await openFromRow(page);
   const library = page.getByRole('dialog', { name: 'Model library' });
   await expect(library).toBeVisible();
   return library;
@@ -29,46 +40,54 @@ async function openUpscalerLibrary(page: Page): Promise<Locator> {
 test('FlashVSR is chosen from the library on a Mac that can run it, with its own memory panel', async ({
   page,
 }) => {
-  await openApp(page, mac);
+  // FlashVSR has finished jobs on this Mac, SeedVR2-3B none.
+  await openApp(page, {
+    ...mac,
+    modelSpeeds: {
+      runs: [
+        {
+          model_id: 'flashvsr_v11',
+          unit: 'frame',
+          seconds: 1.4,
+          detail: { width: 480, height: 270, target_resolution: 1080 },
+        },
+      ],
+    },
+  });
   await showPane(page, 'enhance');
   await expect(page.locator('#video-engine')).toHaveCount(0);
   await expect(page.locator('.model-output-note')).toHaveCount(0);
 
-  const videoLink = page.getByRole('button', { name: 'SeedVR2, FlashVSR in the model library' });
-  await expect(videoLink).toBeVisible();
-  await expect(videoLink).toHaveText('SeedVR2, FlashVSR…');
-  await page.getByRole('button', { name: 'About Video models' }).click();
-  const mainTip = page.getByRole('tooltip').filter({ visible: true });
-  await expect(mainTip).toContainText('Several frames at once:');
-  await expect(mainTip).toContainText('Frame by frame:');
-
-  await videoLink.click();
+  await openFromRow(page);
   const library = page.getByRole('dialog', { name: 'Model library' });
   await expect(library).toBeVisible();
-  await expect(library.locator('.list-head').nth(0)).toContainText('Frame by frame');
-  await expect(library.locator('.list-head').nth(0)).toContainText('sorted by quality');
-  await expect(library.locator('.list-head').nth(1)).toContainText('Several frames at once · Labs');
-  await expect(library.locator('.list-head').nth(1)).toContainText(
-    'use neighbouring frames · much slower',
-  );
+  await expect(library.locator('.list-head').first()).toContainText('Frame by frame');
+  await expect(library.locator('.list-head').first()).toContainText('sorted by quality');
+  const multiFrameHead = library
+    .locator('.list-head')
+    .filter({ hasText: 'Several frames at once · Labs' });
+  await expect(multiFrameHead).toBeVisible();
+  await expect(multiFrameHead).toContainText('use neighbouring frames · much slower');
 
   const flashRow = library.getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
+  await flashRow.click();
   await expect(flashRow).toHaveAttribute('aria-pressed', 'true');
   await expect(flashRow).toBeInViewport();
-  await expect(flashRow).toContainText('Quality: 3 out of 4');
-  await expect(flashRow).toContainText('Speed: 1 out of 4');
+  await expect(flashRow.locator('.time b')).toHaveText('≈ 1.4 s');
+  await expect(flashRow.locator('.time span').first()).toHaveText('per frame');
+  await expect(flashRow).not.toContainText(/Quality|Speed/);
 
-  const seedRow = library.getByRole('button', { name: /^SeedVR2-3B — Labs/ });
-  await expect(seedRow).toContainText('Quality: 4 out of 4');
-  await expect(seedRow).toContainText('Speed: 0 out of 4');
+  const seedRow = library.getByRole('button', { name: /^SeedVR2-3B/ });
+  await expect(seedRow.locator('.time span').first()).toHaveText('estimate per frame');
+  await expect(seedRow).not.toContainText(/Quality|Speed/);
 
   await library.getByRole('button', { name: 'About Frame by frame' }).click();
   await expect(library.getByRole('tooltip').filter({ visible: true })).toContainText(
-    'Frame by frame: each frame is upscaled on its own.',
+    'Frame by frame: upscales each frame on its own.',
   );
   await library.getByRole('button', { name: 'About Several frames at once' }).click();
   await expect(library.getByRole('tooltip').filter({ visible: true })).toContainText(
-    'Several frames at once: the model also looks at the neighbouring frames',
+    'Several frames at once: reads neighbouring frames together so detail stays steadier in motion.',
   );
 
   await flashRow.click();
@@ -80,24 +99,30 @@ test('FlashVSR is chosen from the library on a Mac that can run it, with its own
   await expect(memory).toContainText('windows of 37 frames');
   await expect(memory).not.toContainText(/SeedVR2|VAE|per clip|offload/);
   await expect(page.getByLabel('Reduce GPU memory')).toHaveCount(0);
-  await expect(page.getByRole('radiogroup', { name: 'Size' })).toHaveCount(0);
-  const res = page.getByLabel('Output resolution');
-  await expect(res).toBeVisible();
-  await expect(res.locator('option')).toHaveText([
-    '2× · 3840 × 2160',
-    '3× · 5760 × 3240',
-    '4× · 7680 × 4320',
-    '256 px · shorter edge',
-    '512 px · shorter edge',
-    '720 px · shorter edge',
-    '1080 px · shorter edge',
-    '1440 px · shorter edge',
-    '2160 px · shorter edge',
+  const sizeGroup = page.getByRole('radiogroup', { name: 'Size' });
+  await expect(sizeGroup).toBeVisible();
+  await expect(sizeGroup.getByRole('radio')).toHaveText(['2×', '3×', '4×', 'Target ▾']);
+  await sizeGroup.getByRole('radio', { name: 'Target ▾' }).click();
+  const targetPop = page.getByRole('group', { name: 'Target resolution' });
+  await expect(targetPop.getByRole('button')).toHaveText([
+    '256p',
+    '512p',
+    '720p',
+    '1080p',
+    '1440p',
+    '2160p',
   ]);
-  await res.selectOption('x3');
-  await expect(res).toHaveValue('x3');
-  await page.getByRole('button', { name: /^Advanced/ }).click();
-  await expect(page.getByText(/^FlashVSR · Labs\./)).toBeVisible();
+  await page.keyboard.press('Escape');
+  await sizeGroup.getByRole('radio', { name: '3×' }).click();
+  await expect(sizeGroup.getByRole('radio', { name: '3×' })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
+  await expect(page.getByRole('button', { name: 'Advanced', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'About Size' }).click();
+  await expect(page.getByRole('tooltip').filter({ visible: true })).toContainText(
+    'Above 4×, FlashVSR runs at 4× and resizes the rest.',
+  );
 
   await page.getByRole('button', { name: 'Start selected video' }).click();
   await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
@@ -114,14 +139,15 @@ test('on the CPU of the same Mac the library says what FlashVSR needs, and SeedV
 }) => {
   await openApp(page, { ...mac, settings: { ...mac.settings, device_id: 'cpu' } });
   await showPane(page, 'enhance');
-  await expect(page.locator('.video-models-link')).toHaveText(/SeedVR2…/);
+  await openPlanSheet(page);
+  await expect(page.locator('.video-models-link')).toHaveCount(0);
   const library = await openUpscalerLibrary(page);
   const flashRow = library.getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
   await expect(flashRow.locator('.pill.bad')).toHaveText('Unavailable');
   await flashRow.click();
   await expect(library.getByRole('button', { name: 'Use for this job' })).toBeDisabled();
 
-  await library.getByRole('button', { name: /^SeedVR2-3B — Labs/ }).click();
+  await library.getByRole('button', { name: /^SeedVR2-3B/ }).click();
   await expect(library.getByRole('button', { name: 'Use for this job' })).toBeEnabled();
 
   await library.getByRole('button', { name: 'Close model library' }).click();
@@ -135,6 +161,7 @@ test('a saved FlashVSR choice that cannot run here says why and cannot start', a
     settings: { ...mac.settings, device_id: 'cpu', selected_video_model_id: 'flashvsr_v11' },
   });
   await showPane(page, 'enhance');
+  await openPlanSheet(page);
   await expect(page.locator('.video-models-link')).toHaveCount(0);
   await expect(
     page.locator('.plan-note').getByRole('button', { name: 'About Video models' }),
@@ -161,6 +188,7 @@ test('on a Windows PC each video model is judged by its own rule in the library'
     installed: ['span_photo_x4'],
   });
   await showPane(page, 'enhance');
+  await openPlanSheet(page);
   await expect(page.locator('.video-models-link')).toHaveCount(0);
   await expect(page.locator('.model-output-note')).toHaveCount(0);
 
@@ -172,10 +200,14 @@ test('on a Windows PC each video model is judged by its own rule in the library'
     'This installation supports frame-by-frame models. FlashVSR requires a compatible CUDA, ROCm or Metal engine.',
   );
 
-  for (const name of [/^SeedVR2-3B — Labs/, /^SeedVR2-3B FP8 — Labs/]) {
-    const row = library.getByRole('button', { name });
-    await expect(row.locator('.pill.bad')).toHaveText('Unavailable');
-    await row.click();
+  const seedFamily = library.getByRole('button', { name: /^SeedVR2-3B/ });
+  await expect(seedFamily.locator('.pill.bad')).toHaveText('Unavailable');
+  await seedFamily.click();
+  for (const quant of [/FP8/, /^Full detail/]) {
+    await library
+      .getByRole('list', { name: 'Quantisations' })
+      .getByRole('button', { name: quant })
+      .click();
     await expect(library.locator('.detail .fit')).toHaveText(
       'SeedVR2 cannot run on this device. Choose a frame-by-frame model or a compatible CUDA, ROCm or Metal device.',
     );
@@ -195,8 +227,167 @@ test('in Photo upscale the library shows no video rows in For this job', async (
     },
   });
   await showPane(page, 'enhance');
+  await openPlanSheet(page);
   await expect(page.locator('.video-models-link')).toHaveCount(0);
   const library = await openUpscalerLibrary(page);
   await expect(library.getByText('Several frames at once · Labs')).toHaveCount(0);
   await expect(library.getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ })).toHaveCount(0);
+});
+
+test.describe('Bit depth', () => {
+  const sheetRow = (page: Page) => page.getByRole('radiogroup', { name: 'Bit depth' });
+
+  test('10-bit locks De-flicker, Colour and the added frames, and the Output line says it', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...videoScenario,
+      worker: 'ready',
+      settings: { ...videoScenario.settings, video_interpolation: 'off' },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.locator('.foot-output').click();
+    await expect(sheetRow(page).getByRole('radio', { name: '8-bit' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    await sheetRow(page).getByRole('radio', { name: '10-bit' }).click();
+    await expect(sheetRow(page).getByRole('radio', { name: '10-bit' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+      settings: { video_bit_depth: number };
+    };
+    expect(saved.settings.video_bit_depth).toBe(10);
+    await page.keyboard.press('Escape');
+    const motion = page.getByRole('group', { name: 'Motion & timing' });
+    const cleanup = page.getByRole('group', { name: 'Clean up & detail' });
+    for (const [group, name] of [
+      [motion, 'De-flicker'],
+      [cleanup, 'Colour'],
+    ] as const) {
+      const box = group.getByRole('checkbox', { name, exact: true });
+      await expect(box).toBeDisabled();
+      await expect(box.locator('../..')).toHaveAttribute(
+        'title',
+        'Not available with 10-bit output.',
+      );
+    }
+    await expect(page.locator('#frame-rate')).toHaveAttribute(
+      'title',
+      'Not available with 10-bit output.',
+    );
+    await expect(page.locator('#frame-rate option[value="x2:after_upscale"]')).toBeDisabled();
+    await expect(page.locator('.foot-output')).toContainText('10-bit');
+  });
+
+  test('H.264 afterwards goes back to 8-bit in the same save', async ({ page }) => {
+    await openApp(page, {
+      ...videoScenario,
+      worker: 'ready',
+      settings: { ...videoScenario.settings, video_interpolation: 'off', video_bit_depth: 10 },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.locator('.foot-output').click();
+    await page.locator('#video-codec').selectOption('h264');
+    const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+      settings: { video_codec: string; video_bit_depth: number };
+    };
+    expect(saved.settings.video_codec).toBe('h264');
+    expect(saved.settings.video_bit_depth).toBe(8);
+    const ten = sheetRow(page).getByRole('radio', { name: '10-bit' });
+    await expect(ten).toBeDisabled();
+    await expect(ten).toHaveAttribute(
+      'title',
+      'H.264 is written in 8-bit here. Choose HEVC, AV1, VP9 or FFV1.',
+    );
+  });
+});
+
+test.describe('Image sequence output', () => {
+  test('choosing it writes PNG 16-bit, drops the quality slider and the Output line names it', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...videoScenario,
+      worker: 'ready',
+      settings: { ...videoScenario.settings, video_interpolation: 'off' },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.locator('.foot-output').click();
+    await expect(page.locator('#crf')).toHaveCount(1);
+    await page.locator('#container').selectOption('sequence');
+    const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+      settings: { video_container: string; video_codec: string };
+    };
+    expect(saved.settings.video_container).toBe('sequence');
+    expect(saved.settings.video_codec).toBe('png16');
+    await expect(page.locator('#video-codec option')).toHaveText(['PNG 16-bit', 'TIFF 16-bit']);
+    await expect(page.locator('#crf')).toHaveCount(0);
+    // 16-bit by its name: the Bit depth row is not shown, and the line has no CRF.
+    await expect(page.getByRole('radiogroup', { name: 'Bit depth' })).toHaveCount(0);
+    await expect(page.locator('.foot-output')).toContainText('Image sequence · PNG 16-bit');
+    await expect(page.locator('.foot-output')).not.toContainText('CRF');
+    // Leaving it goes back to Automatic.
+    await page.locator('#container').selectOption('mp4');
+    const back = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+      settings: { video_container: string; video_codec: string };
+    };
+    expect(back.settings.video_codec).toBe('auto');
+    await expect(page.locator('#crf')).toHaveCount(1);
+  });
+});
+
+test.describe('SDR to HDR', () => {
+  test('HDR10 shows the strength, fixes 10-bit, disables the SDR-only formats and joins the plan line', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...videoScenario,
+      worker: 'ready',
+      settings: { ...videoScenario.settings, video_interpolation: 'off' },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.locator('.foot-output').click();
+    const colour = page.locator('#hdr-output');
+    await expect(colour.locator('option')).toHaveText([
+      'SDR',
+      'HDR10 (PQ) · 10-bit · Labs',
+      'HLG · 10-bit · Labs',
+    ]);
+    await expect(page.getByRole('slider', { name: 'HDR strength' })).toHaveCount(0);
+    await colour.selectOption('pq');
+    const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+      settings: { step_stages: unknown[] };
+    };
+    expect(saved.settings.step_stages).toEqual([
+      { step: 'sdr_to_hdr', params: { format: 'pq', strength: 0.5 } },
+    ]);
+    await expect(page.getByRole('slider', { name: 'HDR strength' })).toHaveValue('50');
+    await expect(page.getByRole('radio', { name: '8-bit' })).toBeDisabled();
+    await expect(page.getByRole('radio', { name: '10-bit' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    await expect(page.locator('#video-codec option[value="h264"]')).toBeDisabled();
+    await expect(page.locator('#video-codec option[value="h264"]')).toContainText('SDR only');
+    await expect(page.locator('#container option[value="sequence"]')).toBeDisabled();
+    await page.getByRole('slider', { name: 'HDR strength' }).evaluate((input: HTMLInputElement) => {
+      input.value = '80';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const stronger = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+      settings: { step_stages: { params: { strength: number } }[] };
+    };
+    expect(stronger.settings.step_stages[0].params.strength).toBe(0.8);
+    await expect(page.locator('.foot-output')).toContainText('HDR10');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.foot-plan')).toHaveAttribute('title', /SDR to HDR/);
+  });
 });

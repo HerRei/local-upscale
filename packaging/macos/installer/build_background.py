@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Render the background of the LocalSR macOS disk image window.
 
-The brand paper with one terracotta arrow pointing from the LocalSR icon to the
-Applications shortcut. The window layout it is drawn for (content size, icon
+Clean monochrome white with one dark ink arrow pointing from the LocalSR icon to
+the Applications shortcut. The window layout it is drawn for (content size, icon
 size and icon centres) lives in scripts/make_macos_dmg.py and is imported from
 there, so the arrow always sits between the two icons.
 
@@ -30,11 +30,11 @@ from make_macos_dmg import (  # noqa: E402
     ICON_SIZE,
 )
 
-# Brand colours shared with packaging/build_icons.py and the website: paper and
-# the terracotta of the "LocalSR." dot.
-PAPER_TOP = (247, 245, 238)
-PAPER_BOTTOM = (233, 230, 219)
-ACCENT = (179, 61, 38)
+# Monochrome palette shared with packaging/build_icons.py and localsr.com
+# (subtle light-grey tint so both Light and Dark macOS app icons separate cleanly).
+PAPER_TOP = (242, 242, 245)
+PAPER_BOTTOM = (226, 226, 231)
+ACCENT = (17, 17, 19)
 SUPERSAMPLE = 4
 
 # Arrow geometry in points: a gap to each icon, a stroke with round caps and an

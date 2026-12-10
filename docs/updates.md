@@ -68,7 +68,10 @@ How the verified package is installed depends on the edition:
   systemd user-service restart path as a normal update. A copy that does not
   run from its AppImage (no `APPIMAGE`, or the host outside `APPDIR`) refuses the
   update, and the AppImage's folder must be writable.
-- **Portable Linux host** (`portable` kind): see [Feed format](#feed-format).
+- **Portable Linux host** (`portable` kind): see [Feed format](#feed-format). This update
+  kind is unrelated to the portable copies below.
+- **Portable copy** (a `-portable.zip`, or any direct build with `LocalSR-portable.txt`
+  beside the app): never replaces itself. See [Portable copies](#portable-copies).
 - **Debian package** (`deb` kind): apt owns the files under `/usr`, so the app never
   downloads or installs an app update (`download_update` and `install_update` refuse).
   It has no feed entry: a check reads and verifies the signed `native` entry of the
@@ -79,13 +82,63 @@ How the verified package is installed depends on the edition:
   the count (`t=linux-x86_64-cpu-deb`) and the Help menu switches work as for an
   AppImage; the AppImage's applications-menu offer does not appear.
 
+### Portable copies
+
+A copy that finds the marker file `LocalSR-portable.txt` beside the app (beside
+`LocalSR.exe`, the AppImage file, or `LocalSR.app`; `desktop/src-tauri/src/portable_copy.rs`)
+keeps every file of its profile in `LocalSR-Data` beside the app. It is a state found at
+start, not an update kind: its build identity, platform key and feed entry are those of its
+edition (`windows-x86_64-cpu-native` and so on), and there are no feed entries for the zips.
+
+The check reads and verifies the edition's signed `native` entry like an installed copy and
+reports a newer version with stage `available`, size 0 and the message *This is a portable
+copy of LocalSR. Download the new zip from the download page and move the folder
+LocalSR-Data into it.* (`portable: true` in the status). `download_update` and
+`install_update` refuse with the same message: the Windows installer would install a second
+copy elsewhere, and a half-replaced folder on a stick has no installer to repair it. The
+download button opens `https://localsr.com/download/#portable`. The launch check, the
+channel, *Skip this version* and the count work as for an installed copy; the count names
+the edition (`t=windows-x86_64-cpu-native`). Engine downloads and imports are no app update:
+they install into `LocalSR-Data/next/engines` as anywhere. The first start of a new version
+on a moved data folder backs up the profile, as every version change does
+(`update_storage::before_version`).
+
+A downloaded graphics engine belongs to the version that downloaded it; an in-app update
+brings the matching one along. A portable copy notes, at the first start of a new version
+on a data folder another version used (`update_storage::from_other_version`), the kind of
+the active downloaded graphics engine (`cuda`, `rocm`, `directml`) in
+`LocalSR-Data/next/engine-after-move.txt`, unless it is the engine this build was made for
+(`engine_manager::note_engine_after_move`). The snapshot reports it as
+`engines.offer_after_move`, and the window offers this version's engine of that kind with
+the first start's card until the catalog's engine of that kind is installed: *Your NVIDIA
+engine came with an earlier version of LocalSR. Download the one for this version.* An
+install or import of that kind, or *Not now*, ends the offer. Meanwhile the old engine runs
+where this version can (same worker protocol, files that match its signed list); one it
+cannot run leaves the copy on its bundled engine, or without one in the CUDA zip.
+
+The Windows CUDA zip carries no engine. Its first start shows *No engine yet* in the status
+bar instead of the missing-engine error (`worker::start_failure`), and the engine card
+offers the edition's own engine (*This copy has no engine yet. Download the NVIDIA engine,
+or import its files under Settings › Performance › Engine.*).
+
+The settings file keeps a model folder or Save to folder inside the portable folder
+relative to `LocalSR-Data` (`models`, `../Results`; `portable_copy::stored_path`), so the
+copy finds them on another drive letter or mount; other paths stay in full. A Save to folder
+that is not on this computer (neither it nor its parent exists) gives way to the default
+folder until LocalSR quits, with a message at start; the file keeps the chosen folder until
+the user chooses another one (`portable_copy::OutputFallback`).
+
+To update by hand, unpack the new zip, quit LocalSR, and move `LocalSR-Data` from the old
+folder into the new one. Store editions and the .deb are never portable.
+
 ### Anonymous update-check count
 
-After a successful check, direct builds send one request to
+After a successful check, direct builds send one request, at most once per UTC day, to
 `https://macmini-ci.tail34a4e0.ts.net/ping/update-check?v=<version>&t=<platform key>&c=<channel>`,
 for example `v=0.1.6-beta&t=darwin-aarch64-mps-native&c=beta` or
 `t=windows-x86_64-cuda-native`. It carries no install or user ID and no cookies,
-times out after five seconds and never affects the check. The usage counter counts active
+times out after five seconds and never affects the check. The app keeps only the date of the last count it sent, in
+`update-count-day` beside the settings; a failed send is tried again at the next check. The usage counter counts active
 installs per day without storing the IP address (see `packaging/hosting/stats/`).
 Turn it off with **Send an anonymous count with each update check** in
 **Settings → Privacy & updates** (setting `anonymous_update_count`). With the launch check off, the count is
@@ -103,7 +156,7 @@ means rebuilding the Rust host.
 | `LOCALSR_UPDATE_FEED` | HTTPS directory containing `stable.json` and `beta.json` |
 | `LOCALSR_UPDATE_BACKEND` | The package's engine: `cpu`, `cuda`, `rocm`, `directml`, `mps` |
 | `LOCALSR_ENGINE_ID` | Immutable identity of the bundled engine build |
-| `LOCALSR_UPDATE_KIND` | `native` for Tauri updater artifacts, `portable` for the unpacked Linux host, `deb` for the Debian package (updated by apt) |
+| `LOCALSR_UPDATE_KIND` | `native` for Tauri updater artifacts, `portable` for the unpacked Linux host, `deb` for the Debian package (updated by apt). A portable copy (zip) keeps its edition's `native`. |
 
 Each release target in `ci/tauri-targets.json` names its update `backend` and
 `kind`. The Windows and Linux workflows set the variables with
@@ -128,7 +181,7 @@ The platform key in a feed is `<os>-<architecture>-<backend>-<kind>`:
 
 The Stable channel rejects prereleases, and both channels reject entries whose
 backend, package kind or worker protocol do not match the installed build. The
-public beta feed is `https://herrei.github.io/localsr/updates/beta.json`.
+public beta feed is `https://localsr.com/updates/beta.json`.
 
 ## Feed format
 
@@ -212,7 +265,12 @@ build/release-<version>/beta.json --commit <sha> --files build/release-<version>
 target with the right backend, kind, protocol and engine id, an engine package and
 files below the size limit, and verifies both statements of every entry (including that the sizes and part lists match the entry) and every signature against
 the updater public key over the local copies of the files. The engine manifest must
-list the engine parts the feed names, and `unpacked_size` must cover the engine. All
+list the engine parts the feed names, and `unpacked_size` must cover the engine. The engine
+inside the Mac app archive must be exactly the signed file list, by the rules the app reads
+it with ([The Mac engine from the app package](#the-mac-engine-from-the-app-package)), and
+must be plain regular files with the same permission bits as the engine package's (the
+list has none, and the engine installs with those of the archive it comes from), so no Mac
+update downloads its engine twice. All
 files must be at the release's own GitHub download URL, or at the prefix named with
 `--host`. The channel of the Windows and Linux entries is `beta` for a version with
 a prerelease suffix and `stable` otherwise. Serve immutable files over HTTPS
@@ -239,7 +297,8 @@ who do need that engine:
   "manifest": { "name": "worker.engine-update.json", "url": "…", "size": 1234, "sha256": "…", "signature": "…" },
   "parts": [
     { "name": "worker.engine.tar.gz.part-0001", "url": "…", "size": 123456, "sha256": "…", "signature": "…" }
-  ]
+  ],
+  "files": { "name": "worker.engine-files.json", "url": "…", "size": 4567, "sha256": "…", "signature": "…" }
 }
 ```
 
@@ -281,6 +340,161 @@ feed's `engine_id`, `engine.id`, and signed statement carry it. Compatibility
 continues to depend on worker protocol versions; different engine ids select
 payloads and do not imply incompatible protocols.
 
+Each engine package also has a file list, `<package>.engine-files.json`, signed with the
+updater key like the other files and named by the feed's `engine.files`. It states
+`schema_version` 1, the `engine_id`, `version`, `os`, `arch`, `backend` and
+`protocol_version`, the package's `parts`, and for every file the archive unpacks its
+`path`, `size` and `sha256`. `prepare_engine_payload.py` writes it from the files it
+archives (or, with `--reuse`, reads it from the archive); the signer and
+`verify_prepared_release.py` read the archive again and require exactly that list. The
+release statement does not cover the list, because the clients that require the
+statement's exact fields predate it; the list's own signature and the identity it
+states bind it to one engine and host.
+
+An installation (an app update, the engine manager or an offline import) refuses a
+package without a list, a list that names another engine, host or package, and a package
+whose unpacked files differ from the list in any path, size or digest. The engine's
+folder keeps the list and its signature (`engine-files.signed.json`) beside
+`meta.json`. Every later check of that engine (at worker start, **Verify**, recovery,
+backups and the engine listing) checks the list's signature with the key compiled into
+the host and compares the engine's files with the list; the file list in `meta.json` is
+still written, for older versions after a downgrade, but no check reads it.
+
+### The Mac engine from the app package
+
+From 0.7.0 a Mac update whose engine changed takes that engine from the app package it
+downloads anyway (`app_archive_engine.rs`; [design](design/delta-updates.md), step 0).
+`release_macos_beta.sh` builds the engine package from the signed app's
+`Contents/Resources/engine`, so both hold the same files (0.6.4: 4,308 of 4,308). The update
+downloads the app package, the engine manifest and the signed file list, not the parts:
+468 MB instead of 986 MB for 0.6.4, and Software Update shows that size.
+
+- **Download.** After the app package, the manifest and the list have downloaded and verified,
+  the app package is read once more as a stream; its size, SHA-256 and signature are checked
+  over the bytes read, and nothing counts unless they pass. The files under
+  `<bundle>/Contents/Resources/engine/` must be exactly the signed list: the same paths,
+  sizes and SHA-256, none more or less. Only plain regular files and folders may be there: a
+  link of either kind (wherever it points), a special file, a contiguous or sparse entry
+  (including bsdtar's sparse form under a made-up name), a name that repeats in any case or
+  an unsafe path is refused, and so are a second bundle and anything but a folder at the
+  bundle, `Contents`, `Resources` or `engine`. The list must pass the checks it passes for
+  the parts (signed with the update key, naming this engine, host and protocol, describing
+  the manifest), and the manifest's parts must be the ones the signed release statement
+  statement names. The size of the engine read and the number of its files are bounded by the
+  list's, and `BoundedTarStream` caps GNU long-name/linkname and PAX extension headers at
+  1 MiB before the tar reader buffers them, rejects sparse entries and PAX `GNU.sparse.*`
+  records, and rejects case- or Unicode NFD-equivalent parent directories and filenames.
+- **Fallback.** If anything differs, the update checks the room for the parts and downloads
+  them as before (the size shown grows by them), and takes the parts for that engine id
+  until LocalSR quits.
+- **Install.** The app package is read and verified once (`read_verified`). The engine is
+  unpacked from those bytes into the staging folder (`engines/.import-<uuid>/engine`) after
+  a check for the room it needs, never beyond the manifest's file count and size; every file
+  is synced, hashed where it lies and the files must be the signed list. Then
+  `stage_engine_with` checks the code files again and runs the handshake, and
+  `StagedEngine::publish` swaps the engine in, exactly as for the parts. The same verified
+  bytes then go to the Tauri updater.
+- **A failed copy.** The folders of the copy are made one at a time and never through a
+  link, and the copy only creates new files (it never replaces one it wrote). If the copy
+  fails before the handshake, nothing is published, the staging folder is removed and the
+  installed engines and app stay as they were. If the app package does not hold the signed
+  engine (a file differs, an unusable layout or archive), the download is dropped from the
+  install, the engine id takes the parts until LocalSR quits, and Software Update offers the
+  download again, which fetches the parts (the app package is kept). A failure of the disk (a
+  full volume, a failed write or sync) only stops the update with its error: the package may
+  be fine, and the next attempt starts from it again. A crash during the copy leaves only the
+  staging folder, which the next start removes. A failed handshake stops the update as it
+  does for the parts.
+
+Windows and Linux (an installer and an AppImage, whose engine is not read), a Mac engine of
+another backend, and every release in `OLDER_RELEASES` download the parts as before. The
+release still publishes them, and the feed, the release statement, the update manifest and
+the file list do not change.
+
+### Engine chunk delta updates
+
+From 0.7.0, release builds also publish a content-defined chunk store beside the full engine
+parts (`engine_chunks.rs`, `src/bin/engine_chunks.rs`; [design](design/delta-updates.md), step 1):
+one signed zstd-compressed chunk index (`<package>.engine-chunks.json.zst`, named by
+`engine.chunks` in the feed) and one or more `<package>.engine-chunks.pack-NNNN` files (named
+by `engine.packs`), each below GitHub's 2 GiB asset limit.
+
+- **Local reuse and HTTP Range fetching.** When installing or updating an engine whose feed
+  entry names `chunks` and `packs`, LocalSR verifies the minisign-signed chunk index against
+  the signed `engine-files.json` list (matching `engine_id`, `os`, `arch`, `backend`,
+  `protocol_version`, `file_list_sha256`, every file's path, size, and SHA-256, and strict
+  case/Unicode-NFD alias checks). It scans any existing installed or bundled engines of the
+  same platform read-only to index reusable FastCDC chunks (64 KiB–512 KiB, 256 KiB target),
+  merges missing chunks into bounded HTTP `Range` requests against the pack URLs (checking
+  exact `206 Partial Content` offsets and both stored zstd and decompressed SHA-256 digests),
+  and writes fetched chunks into a private verified cache under `LocalSR/next/updates/chunk-cache`.
+- **Reassembly, verification and fallback.** Every target file is rebuilt into a fresh staging
+  directory using strict plain-file writes (or copy-on-write reflinks when an entire unchanged
+  local file matches) and verified against the signed `engine-files.json` before running the
+  worker protocol handshake and atomic engine activation. If the server does not serve valid
+  byte ranges, a pack is unreachable, or the chunk store fails validation, the update falls back
+  to the full signed engine `parts` for that session; older updaters ignore `chunks` and `packs`
+  and continue using `parts`.
+
+### macOS app bundle delta updates
+
+From 0.7.0, macOS releases also publish a content-defined bundle chunk store beside the signed
+`.app.tar.gz` (`macos_bundle_installer.rs`, `src/bin/engine_chunks.rs`; [design](design/delta-updates.md),
+step 2): one signed zstd-compressed bundle index (`<package>.app-chunks.json.zst`, named by
+`app_chunks` in the feed) and one or more `<package>.app-chunks.pack-NNNN` files (`app_packs`).
+
+- **Cryptographic binding and local reuse.** `app_chunks` is minisign-signed and bound by
+  `archive_sha256` to the signed `ReleaseStatement` (and by `engine_files_sha256` to the signed
+  `engine-files.json`). LocalSR scans the running `.app` bundle and any installed engines
+  read-only, fetches only missing FastCDC chunks over HTTPS `Range` requests, clones unchanged
+  files via APFS reflinks, and re-verifies every file, permission bit, and internal relative
+  symlink (refusing any escaping symlink or any link inside `Contents/Resources/engine/`).
+- **Atomic swap, signature checks and rollback.** Before swapping, LocalSR stages the verified
+  candidate `.app` beside the running bundle, checks `codesign --verify --deep --strict`,
+  matching `TeamIdentifier` and Gatekeeper (`spctl --assess --type execute`) for Developer ID
+  builds, verifies `--headless-update-version`, writes a durable swap journal
+  (`macos-bundle-swap-journal.json`), exchanges the bundles atomically via
+  `renamex_np(..., RENAME_SWAP)`, re-checks the swapped bundle, and rolls back automatically on
+  failure or on next launch after a crash. When the bundle parent folder is not writable without
+  administrator rights or the app runs under App Translocation, LocalSR falls back cleanly to
+  the full `.app.tar.gz` (step 0) with no privilege escalation.
+
+An engine installed by an earlier version has no list. It stays installed and selected
+but is not started until it has one; until then the bundled engine runs. On Windows CUDA
+the engine beside the app is not part of the package (`external_engine` in
+`ci/tauri-targets.json`): the installer unpacks it from separate parts, and an update the
+updater manages keeps `$INSTDIR\engine` as an earlier version left it, so after an update
+from 0.6 it is 0.6's engine, which would drop the job fields it does not know. From 0.7.0
+the installer's `--install-engine` writes the manifest's engine id into the engine folder
+(`localsr-engine-id.txt`, `engine_payload::BUNDLED_ENGINE_ID_FILE`) before it renames the
+folder into place, and a Windows CUDA host runs that engine only when the id is the one it
+was built for (`updates::bundled_engine_is_hosts`); a Microsoft Store package, which the
+Store replaces whole, is exempt. This one rule covers every start, the
+fallback after an installed engine failed and the fallback from an engine marked **Needs
+reinstall**. A fresh install or a manual reinstall is trusted; an unnamed folder (left by
+any earlier installer) is never run; an engine kept through a 0.7.x update the updater
+manages is trusted while the engine id is unchanged; a 0.6 installer swaps the whole
+folder and so drops the name. While the active engine or the one the host was built for
+waits for its list and nothing else may run, the status bar shows *Waiting for the engine's
+file list*; with no engine at all an installed Windows CUDA build shows *No engine for this
+version* with Download, import, or running this version's installer again with its parts.
+Every read of the feed that settles a waiting engine (its list kept, or the engine marked
+for reinstallation) starts the engine again. The Engine dialog lists such an engine as
+*Waiting for its file list*, not **Needs reinstall**, with *Check again* (a read of the
+feed), *Download*, why the last read did not bring the list, and, offline, the import of
+this version's engine package with its `.engine-files.json`; where the engine that came
+with the app runs meanwhile, it says so. LocalSR fetches
+the list that the feed names for that engine id and keeps it once the engine's files
+match it: at start, before an engine is chosen, when the launch check is allowed or the
+engine was installed by the update that just ran, and whenever the feed is read (update
+checks and the engine catalog). While the launch check is off, a notice at start asks
+for one **Check for Updates…** and a restart, or offline for that import. An engine whose files do not match its
+release's list, or whose id the feed that was read does not name, is marked **Needs
+reinstall**: LocalSR no longer checks it against the feed or names it in that notice. A
+list that cannot be downloaded leaves the engine waiting for the next read. An engine an
+updater of 0.4.0 to 0.5.0 left without metadata is recorded the same way, for the id the
+host was built for, after a handshake.
+
 The Windows and Linux workflows write the separate payload next to the app with
 `scripts/prepare_engine_payload.py --target <target>`, using the bundled engine
 or adopting Windows CUDA's adjacent parts. The application package still contains
@@ -302,7 +516,7 @@ Do not point an updater package URL at an HTML download page.
 Put this notice on the download page and in the 0.3.7 release body:
 
 > Windows/Linux users of 0.3.3–0.3.6: install 0.3.7 once from
-> https://herrei.github.io/localsr/download/ to enable future in-app updates.
+> https://localsr.com/download/ to enable future in-app updates.
 > Your settings, queue and downloaded models stay in your existing profile.
 
 Finish or cancel jobs and quit every LocalSR process first. On Windows, download
@@ -323,8 +537,10 @@ What the updater guards against is installing bytes it has not verified: a feed 
 cannot trust, a download changed in transit, or a file swapped in its own folders
 after the check. It installs and runs only bytes it verified where they are installed
 from: Windows and macOS verify the package in memory and hand over those bytes, an
-AppImage or portable update verifies the copy it then renames into place, and an
-engine package is installed from the manifest bytes that were verified. Temporary
+AppImage or portable update verifies the copy it then renames into place, an
+engine package is installed from the manifest bytes that were verified, and a Mac engine
+taken from the app package is unpacked from the app package bytes that were verified and
+then go to the updater. Temporary
 files are created exclusively, never through an existing file or link. A process
 running as the same user can still replace the installed app directly; the updater
 does not defend against that.
@@ -376,7 +592,17 @@ channel, backend and protocol matching, missing engine payloads, invalid
 signatures with a recomputed checksum, interrupted transfers, split packages,
 release statements, files swapped after their check, planted links at temporary
 names, insufficient disk space, settings preservation, the AppImage swap with its
-lock, startup rollback after a crash, and the Windows confirmation at the next start. The production candidate test downloads a real signed archive through
+lock, startup rollback after a crash, the Windows confirmation at the next start, and the
+Mac engine from the app package (`app_archive_engine/tests.rs` and
+`updates/tests.rs`, `engine_from_app_archive`: taken when it is the listed engine; the parts
+for a changed, missing or extra file, a link, a strange layout, an app package that is not the
+signed one, a list that is not this release's, long (GNU and PAX) names, sparse and
+contiguous entries; no refusal for a full disk or a failed write, which stop the update, and
+a crash at every file; the parts as before on every other edition). With
+`LOCALSR_REAL_MAC_RELEASE` naming a folder with a published Mac app package, engine
+manifest and part, the ignored test `a_published_mac_app_archive_holds_its_engine_package`
+checks a real release (a release checklist step, run on the built folder before publishing:
+[Releasing](releasing.md)). The production candidate test downloads a real signed archive through
 the app's own downloader and checks that truncation and substituted content are
 rejected.
 
@@ -420,13 +646,13 @@ or AppImage:
 - **On-demand install and offline import.** `install_engine` downloads the signed
   engine manifest and parts into `LocalSR/next/updates/engine-cache/<id>` using
   HTTP Range `.part` files so interrupted or cancelled downloads resume across
-  restarts. `import_engine` installs a downloaded `*.engine-payload.json` and its
-  parts from disk using companion `.sig` files (or matching verified catalog
-  signatures). Both verify minisign signatures and SHA-256 digests, unpack the
-  engine and run its protocol handshake in a staging folder. Under the job lock,
-  LocalSR renames the payload and its `meta.json` together and activates the
-  engine through `active-engine.txt`. The metadata records every extracted file's
-  relative path, size and SHA-256 digest. For a same-ID replacement, LocalSR keeps
+  restarts. `import_engine` installs a downloaded `*.engine-payload.json`, its
+  `*.engine-files.json` list and its parts from disk using companion `.sig` files
+  (or matching verified catalog signatures). Both verify minisign signatures and
+  SHA-256 digests, unpack the engine, compare it with its signed file list and run
+  its protocol handshake in a staging folder. Under the job lock, LocalSR renames
+  the payload, its signed file list and its `meta.json` together and activates the
+  engine through `active-engine.txt`. For a same-ID replacement, LocalSR keeps
   the previous payload and metadata until the replacement completes its first
   normal worker handshake. A start that finds an incomplete or invalid replacement
   can restore the previous copy after verifying it. An app-update rollback also
@@ -449,20 +675,27 @@ or AppImage:
   removing engines require real directories under `engines/`. LocalSR refuses
   symbolic links and Windows reparse points, including junctions. At every worker
   start, LocalSR checks file sizes and hashes the worker executable, native
-  libraries, Python code and archives such as `base_library.zip`, and the native
-  editing helper. It rejects code files missing from the recorded file list.
+  libraries, Python code and archives such as `base_library.zip`, the packages'
+  `entry_points.txt` and the native editing helper. It rejects every file the signed
+  file list does not name, except the `.DS_Store` and `._` files Finder leaves in
+  folders, Explorer's `Thumbs.db` and `desktop.ini` and Dolphin's `.directory`, unless
+  such a file is code by its name, permissions or contents; empty folders do not count.
+  Nothing the engine runs writes into its folder (caches go to the user's cache folders,
+  and the frozen worker writes no bytecode). After an engine stopped in a way LocalSR did
+  not ask for (anything but Stop, quitting, an engine switch, a new model folder or a
+  restart LocalSR forced), whatever its exit code, its next start hashes every code file
+  again.
   Startup verification runs in the background with the bundled engine available
   as fallback. The **Verify** button runs a full SHA-256 check of every recorded
-  file. If verification fails and no previous copy can be recovered at startup,
+  listed file. If verification fails and no previous copy can be recovered at startup,
   LocalSR marks the engine **Needs reinstall**, clears its active selection and
   falls back to the bundled engine. Failed installed engines are excluded until
   the user selects Use or reimports them. App updates keep the user's chosen backend
   and update that backend's engine alongside the host.
 
-  The publisher signs the payload manifest and archive parts. LocalSR derives the
-  per-file hashes during verified extraction and saves them in app data. Later
-  checks compare the engine files with that local record. Authenticating the record
-  independently would require a signed file list or a trust anchor outside app data.
+  The publisher signs the payload manifest, the archive parts and the engine's file
+  list. Later checks compare the engine files with that signed list, whose signature
+  they check each time ([Engine payloads](#engine-payloads)).
 - **Interface.** After the first-launch setup screen's Continue, if the recommended
   GPU engine is not installed, LocalSR offers one dismissable card to download it
   (remembered via `gpu_download_notice_dismissed`). The same engines, progress,

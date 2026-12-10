@@ -83,21 +83,20 @@ def test_detect_faces_without_optional_runtime_returns_empty(monkeypatch):
     assert result.mask.shape == (100, 100)
 
 
-def test_yunet_detection_clamps_boxes_and_filters_low_scores(tmp_path, monkeypatch):
+def test_detection_clamps_boxes_and_filters_low_scores(tmp_path, monkeypatch):
     from localsr.core import face_detection
 
-    detector_path = tmp_path / "yunet.onnx"
+    detector_path = tmp_path / "bundle.task"
     detector_path.write_bytes(b"model")
 
-    class FakeDetector:
-        def detect(self, _bgr):
-            return 1, np.array(
-                [
-                    [-5.0, 10.0, 25.0, 30.0, *([0.0] * 10), 0.92],
-                    [40.0, 40.0, 10.0, 10.0, *([0.0] * 10), 0.20],
-                ],
-                dtype=np.float32,
-            )
+    class FakeLandmarker:
+        def candidates(self, _rgb, *, min_face, threshold):
+            assert threshold == pytest.approx(0.5)
+            keypoints = np.zeros((6, 2), np.float32)
+            return [
+                ((-5.0, 10.0, 25.0, 30.0), keypoints, 0.92),
+                ((40.0, 40.0, 10.0, 10.0), keypoints, 0.20),
+            ]
 
     monkeypatch.setattr(face_detection, "_import_cv2", lambda: object())
     monkeypatch.setattr(
@@ -105,14 +104,12 @@ def test_yunet_detection_clamps_boxes_and_filters_low_scores(tmp_path, monkeypat
         "_detector_model_path",
         lambda **_kwargs: detector_path,
     )
-    monkeypatch.setattr(
-        face_detection,
-        "_detector_for",
-        lambda *_args, **_kwargs: FakeDetector(),
-    )
+    monkeypatch.setattr(face_detection, "landmarker_for", lambda _path: FakeLandmarker())
 
     result = face_detection.detect_faces(np.zeros((50, 50, 3), dtype=np.uint8))
 
+    # The box is clamped to the frame (x from -5 to 0, so its width keeps the rest) and the weak
+    # second candidate is dropped.
     assert result.boxes == (FaceBox(x=0, y=10, w=25, h=30, confidence=pytest.approx(0.92)),)
     assert result.mask[10:40, 0:25].all()
     assert not result.mask[:, 25:].any()

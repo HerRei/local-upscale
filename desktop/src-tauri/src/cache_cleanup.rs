@@ -2,7 +2,6 @@ use crate::{
     error::{AppError, AppResult},
     state::{lock, AppState},
 };
-use directories::BaseDirs;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -12,11 +11,16 @@ use tauri::State;
 
 const MAX_AGE: Duration = Duration::from_secs(30 * 86400);
 const MAX_SIZE: u64 = 5 * 1024 * 1024 * 1024;
+/// The clips of video sections have a cap of their own, so one large clip never takes the
+/// compiled models and the other cache entries with it (they are measured against `MAX_SIZE`).
+const MAX_SECTION_SIZE: u64 = 2 * 1024 * 1024 * 1024;
 
 struct Entry {
     path: PathBuf,
     size: u64,
     used: SystemTime,
+    /// A clip of a video section (`LocalSR/sections`).
+    section: bool,
 }
 
 // Do not follow links, including links nested inside a compiled bundle.
@@ -57,6 +61,7 @@ fn inspect(path: &Path) -> AppResult<Entry> {
         path: path.to_path_buf(),
         size,
         used,
+        section: false,
     })
 }
 
@@ -81,6 +86,7 @@ fn children(path: &Path) -> AppResult<Vec<PathBuf>> {
 // regenerable program files are selected; verdicts and crash records stay intact.
 fn entries(base: &Path) -> AppResult<Vec<Entry>> {
     let mut paths = Vec::new();
+    let mut section_paths = Vec::new();
     let localsr = base.join("LocalSR");
     if children(base)?.contains(&localsr) {
         let local_children = children(&localsr)?;
@@ -104,6 +110,15 @@ fn entries(base: &Path) -> AppResult<Vec<Entry>> {
                 paths.extend(children(&npu)?);
             }
         }
+        let previews = localsr.join("previews");
+        if local_children.contains(&previews) {
+            paths.extend(children(&previews)?);
+        }
+        // The clips of video sections: a throw-away preview of a part of a video.
+        let sections = localsr.join("sections");
+        if local_children.contains(&sections) {
+            section_paths.extend(children(&sections)?);
+        }
     }
     #[cfg(target_os = "macos")]
     {
@@ -117,7 +132,32 @@ fn entries(base: &Path) -> AppResult<Vec<Entry>> {
             }
         }
     }
-    paths.into_iter().map(|path| inspect(&path)).collect()
+    let mut found = paths
+        .into_iter()
+        .map(|path| inspect(&path))
+        .collect::<AppResult<Vec<_>>>()?;
+    for path in section_paths {
+        found.push(Entry {
+            section: true,
+            ..inspect(&path)?
+        });
+    }
+    Ok(found)
+}
+
+/// The age rule for every entry, the size rule for the section clips against their own cap and
+/// for everything else against `limit`.
+fn clean_cache(
+    entries: Vec<Entry>,
+    now: SystemTime,
+    age: Duration,
+    limit: u64,
+    section_limit: u64,
+) -> AppResult<()> {
+    let (sections, others): (Vec<Entry>, Vec<Entry>) =
+        entries.into_iter().partition(|entry| entry.section);
+    clean_entries(others, now, age, limit)?;
+    clean_entries(sections, now, age, section_limit)
 }
 
 fn clean_entries(
@@ -148,12 +188,6 @@ fn clean_entries(
     Ok(())
 }
 
-fn cache_base() -> AppResult<PathBuf> {
-    let dirs =
-        BaseDirs::new().ok_or_else(|| AppError::Config("home directory unavailable".into()))?;
-    Ok(dirs.cache_dir().to_path_buf())
-}
-
 fn guarded_cleanup(state: &AppState, bases: &[PathBuf], clear: bool) -> AppResult<u64> {
     let _scheduler = lock(&state.scheduler)?;
     let runtime = lock(&state.runtime)?;
@@ -167,12 +201,33 @@ fn guarded_cleanup(state: &AppState, bases: &[PathBuf], clear: bool) -> AppResul
     for base in bases {
         found.extend(entries(base)?);
     }
-    clean_entries(
+    if !clear {
+        // The start-up rule (age, size) never takes a preview the media list or the window
+        // still shows: unreferenced ones were swept when the app opened, so the rule would
+        // only ever hit thumbnails in use. Clear cache still removes them all.
+        let referenced = {
+            let extra = state.edit_reference_preview_urls();
+            let database = lock(&state.database)?;
+            let runtime = lock(&state.runtime)?;
+            crate::preview_cache::referenced_paths_with_extras(
+                &state.paths.preview_root,
+                &database,
+                Some(&runtime),
+                &extra,
+            )?
+        };
+        found.retain(|entry| {
+            !fs::canonicalize(&entry.path).is_ok_and(|path| referenced.contains(&path))
+        });
+    }
+    clean_cache(
         found,
         SystemTime::now(),
         if clear { Duration::ZERO } else { MAX_AGE },
         if clear { 0 } else { MAX_SIZE },
+        if clear { 0 } else { MAX_SECTION_SIZE },
     )?;
+    crate::preview_cache::prune_missing_references(state)?;
     let mut remaining = 0u64;
     for base in bases {
         remaining = remaining.saturating_add(entries(base)?.iter().map(|entry| entry.size).sum());
@@ -180,8 +235,9 @@ fn guarded_cleanup(state: &AppState, bases: &[PathBuf], clear: bool) -> AppResul
     Ok(remaining)
 }
 
+/// The account's cache folder, or the portable data folder's (`AppPaths::cache_base`).
 pub(crate) fn cleanup_at_start(state: &AppState) -> AppResult<()> {
-    cleanup_at_start_in(state, &[cache_base()?])
+    cleanup_at_start_in(state, std::slice::from_ref(&state.paths.cache_base))
 }
 
 fn cleanup_at_start_in(state: &AppState, bases: &[PathBuf]) -> AppResult<()> {
@@ -192,16 +248,21 @@ fn cleanup_at_start_in(state: &AppState, bases: &[PathBuf]) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub fn cache_size() -> AppResult<u64> {
-    Ok(entries(&cache_base()?)?
+pub fn cache_size(state: State<'_, std::sync::Arc<AppState>>) -> AppResult<u64> {
+    Ok(entries(&state.paths.cache_base)?
         .iter()
         .map(|entry| entry.size)
         .sum())
 }
 
 #[tauri::command]
-pub fn clear_cache(state: State<'_, std::sync::Arc<AppState>>) -> AppResult<u64> {
-    guarded_cleanup(&state, &[cache_base()?], true)
+pub fn clear_cache(
+    state: State<'_, std::sync::Arc<AppState>>,
+    app: tauri::AppHandle,
+) -> AppResult<u64> {
+    let bytes = guarded_cleanup(&state, std::slice::from_ref(&state.paths.cache_base), true)?;
+    crate::state::emit_state_changed(&app);
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -225,16 +286,19 @@ mod tests {
                 path: old.clone(),
                 size: 4,
                 used: now - Duration::from_secs(40 * 86400),
+                section: false,
             },
             Entry {
                 path: middle.clone(),
                 size: 4,
                 used: now - Duration::from_secs(20 * 86400),
+                section: false,
             },
             Entry {
                 path: fresh.clone(),
                 size: 4,
                 used: now,
+                section: false,
             },
         ];
         clean_entries(entries, now, Duration::from_secs(30 * 86400), 4).unwrap();
@@ -277,6 +341,82 @@ mod tests {
         assert!(gpu.join("crashes.json").exists());
         assert!(!coreml.join("model.mlmodelc").exists());
         assert!(!gpu.join("npu-cache/program.blob").exists());
+    }
+
+    #[test]
+    fn the_clips_of_video_sections_are_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let sections = dir.path().join("LocalSR/sections");
+        fs::create_dir_all(sections.join("clip_section.frames")).unwrap();
+        fs::write(sections.join("clip_video_4x_section.mp4"), b"clip").unwrap();
+        fs::write(
+            sections.join("clip_section.frames/frame_000001.png"),
+            b"frame",
+        )
+        .unwrap();
+        let other = dir.path().join("LocalSR/other/keep");
+        fs::create_dir_all(other.parent().unwrap()).unwrap();
+        fs::write(&other, b"keep").unwrap();
+        let found = entries(dir.path()).unwrap();
+        assert_eq!(found.iter().map(|entry| entry.size).sum::<u64>(), 9);
+        // Old clips go with the age rule, all of them with Clear cache.
+        let old = SystemTime::now() + Duration::from_secs(40 * 86400);
+        clean_cache(
+            found,
+            old,
+            Duration::from_secs(30 * 86400),
+            u64::MAX,
+            u64::MAX,
+        )
+        .unwrap();
+        assert!(!sections.join("clip_video_4x_section.mp4").exists());
+        assert!(!sections.join("clip_section.frames").exists());
+        assert!(other.exists());
+    }
+
+    #[test]
+    fn a_large_section_clip_never_takes_other_cache_entries_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = dir.path().join("LocalSR/coreml/program/model.mlmodelc");
+        let blob = dir.path().join("LocalSR/gpu-checks/npu-cache/program.blob");
+        let sections = dir.path().join("LocalSR/sections");
+        fs::create_dir_all(&model).unwrap();
+        fs::create_dir_all(blob.parent().unwrap()).unwrap();
+        fs::create_dir_all(&sections).unwrap();
+        fs::write(model.join("program"), [0_u8; 10]).unwrap();
+        fs::write(&blob, [0_u8; 10]).unwrap();
+        let clip = sections.join("clip_video_4x_section.mp4");
+        let small = sections.join("small_video_4x_section.mp4");
+        fs::write(&clip, [0_u8; 100]).unwrap();
+        fs::write(&small, [0_u8; 5]).unwrap();
+        // The models are the oldest entries, the big clip the newest.
+        let long_ago = SystemTime::now() - Duration::from_secs(5 * 86400);
+        for path in [model.join("program"), blob.clone()] {
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_times(
+                    fs::FileTimes::new()
+                        .set_accessed(long_ago)
+                        .set_modified(long_ago),
+                )
+                .unwrap();
+        }
+        let found = entries(dir.path()).unwrap();
+        // Everything beside the clips fits its limit of 50 bytes; the clips are over their cap
+        // of 50 bytes (105 in all): the big clip goes, the models stay.
+        clean_cache(
+            found,
+            SystemTime::now(),
+            Duration::from_secs(30 * 86400),
+            50,
+            50,
+        )
+        .unwrap();
+        assert!(model.exists(), "a compiled model was deleted for a clip");
+        assert!(blob.exists());
+        assert!(!clip.exists(), "the clip over the cap stays");
     }
 
     #[cfg(target_os = "macos")]
@@ -352,5 +492,118 @@ mod tests {
             .auto_cache_cleanup = true;
         cleanup_at_start_in(&state, &[dir.path().to_path_buf()]).unwrap();
         assert!(!program.exists());
+    }
+
+    /// B5: the start-up cleanup keeps a preview the media list still uses, however old, and
+    /// removes an old one nothing uses; Clear cache still removes both.
+    #[test]
+    fn startup_cleanup_keeps_previews_still_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::paths::AppPaths::under(dir.path());
+        let state = crate::state::AppState::from_paths(paths.clone()).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(40 * 86400);
+        let mut saved = Vec::new();
+        for bytes in [b"used-thumb".as_slice(), b"loose-thumb".as_slice()] {
+            let url = crate::preview_cache::save_jpeg_bytes(&paths.preview_root, bytes).unwrap();
+            let file =
+                crate::preview_cache::confined_preview_path(&paths.preview_root, &url).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_times(fs::FileTimes::new().set_accessed(old).set_modified(old))
+                .unwrap();
+            saved.push((url, file));
+        }
+        let (used_url, used_file) = &saved[0];
+        let (_, loose_file) = &saved[1];
+        {
+            let db = crate::state::lock(&state.database).unwrap();
+            db.insert_media("m1", "/a.png", "a.png", "image").unwrap();
+            db.update_media_probe(
+                "/a.png", "image", 100, 100, 1, 0.0, 0.0, used_url, "", "", true, "",
+            )
+            .unwrap();
+        }
+        crate::state::lock(&state.settings)
+            .unwrap()
+            .auto_cache_cleanup = true;
+        cleanup_at_start_in(&state, &[dir.path().to_path_buf()]).unwrap();
+        assert!(used_file.exists(), "a preview in use was deleted at start");
+        assert!(!loose_file.exists());
+        assert_eq!(
+            crate::state::lock(&state.database)
+                .unwrap()
+                .get_media("m1")
+                .unwrap()
+                .unwrap()
+                .preview_data_url,
+            *used_url
+        );
+
+        let remaining = guarded_cleanup(&state, &[dir.path().to_path_buf()], true).unwrap();
+        assert_eq!(remaining, 0);
+        assert!(!used_file.exists());
+    }
+
+    #[test]
+    fn manual_clear_removes_preview_files_and_clears_stale_file_urls() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::paths::AppPaths::under(dir.path());
+        let state = crate::state::AppState::from_paths(paths.clone()).unwrap();
+        let preview_url =
+            crate::preview_cache::save_jpeg_bytes(&paths.preview_root, b"thumb-bytes").unwrap();
+        let preview_file =
+            crate::preview_cache::confined_preview_path(&paths.preview_root, &preview_url).unwrap();
+        {
+            let db = crate::state::lock(&state.database).unwrap();
+            db.insert_media("m1", "/a.png", "a.png", "image").unwrap();
+            db.update_media_probe(
+                "/a.png",
+                "image",
+                100,
+                100,
+                1,
+                0.0,
+                0.0,
+                &preview_url,
+                "",
+                "",
+                true,
+                "",
+            )
+            .unwrap();
+            db.insert_media("m2", "/b.png", "b.png", "image").unwrap();
+            db.update_media_probe(
+                "/b.png",
+                "image",
+                100,
+                100,
+                1,
+                0.0,
+                0.0,
+                "data:image/jpeg;base64,bGVnYWN5",
+                "",
+                "",
+                true,
+                "",
+            )
+            .unwrap();
+        }
+        assert!(!entries(dir.path()).unwrap().is_empty());
+        let remaining = guarded_cleanup(&state, &[dir.path().to_path_buf()], true).unwrap();
+        assert_eq!(remaining, 0);
+        assert!(!preview_file.exists());
+        let db = crate::state::lock(&state.database).unwrap();
+        assert!(db
+            .get_media("m1")
+            .unwrap()
+            .unwrap()
+            .preview_data_url
+            .is_empty());
+        assert_eq!(
+            db.get_media("m2").unwrap().unwrap().preview_data_url,
+            "data:image/jpeg;base64,bGVnYWN5"
+        );
     }
 }

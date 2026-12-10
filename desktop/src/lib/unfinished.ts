@@ -116,7 +116,8 @@ export function unfinishedMark(
   const seconds = partialKeptSeconds(result);
   return {
     label: unfinishedLabel(result, about.duration, about.fps),
-    ...(result.kind !== 'video' && result.finished_tiles && width > 0 && height > 0
+    // A photo kept whole (stopped after its main model) has no tiles to mark.
+    ...(result.kind !== 'video' && result.finished_tiles?.length && width > 0 && height > 0
       ? { tiles: { tiles: result.finished_tiles, width, height } }
       : {}),
     ...(seconds ? { seconds } : {}),

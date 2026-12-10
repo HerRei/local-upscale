@@ -125,7 +125,131 @@ function renderSheet(overrides: Record<string, unknown> = {}) {
   return { ...render(SettingsSheet, props), props };
 }
 
+const stick = {
+  data_directory: 'E:\\LocalSR\\LocalSR-Data',
+  folder_name: 'LocalSR-Data',
+  free_bytes: 41_000_000_000,
+};
+
 describe('SettingsSheet', () => {
+  it('shows a portable copy its data folder first in Storage, with Reveal also while locked', async () => {
+    const restore = withPlatform('Win32', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
+    try {
+      const user = userEvent.setup();
+      const revealDataFolder = vi.fn(async () => undefined);
+      const loadDataFolder = vi.fn();
+      renderSheet({
+        section: 'storage',
+        portable: stick,
+        settingsLocked: true,
+        defaultModelDirectory: 'E:\\LocalSR\\LocalSR-Data\\models',
+        revealDataFolder,
+        loadDataFolder,
+      });
+      const panel = screen.getByRole('tabpanel');
+      const labels = [...panel.querySelectorAll('.setting-block > .setting-label')].map(
+        (label) => label.textContent,
+      );
+      expect(labels.slice(0, 2)).toEqual(['Data folder', 'Model folder']);
+      expect(
+        screen.getByText(
+          'This is a portable copy. LocalSR keeps its settings, recipes, queue, models, engines, logs and caches in this folder beside the app. Results are saved where you choose.',
+        ),
+      ).toBeTruthy();
+      const reveal = screen.getByRole('button', { name: 'Show the data folder in Explorer' });
+      expect(reveal.getAttribute('title')).toBe('Show the data folder in Explorer');
+      const field = reveal.closest('.directory-field') as HTMLElement;
+      expect(within(field).getByText('Reveal')).toBeTruthy();
+      expect(field.querySelector('.file-name')?.getAttribute('title')).toBe(
+        'E:\\LocalSR\\LocalSR-Data',
+      );
+      expect(screen.getByText('41.0 GB free on this drive')).toBeTruthy();
+      expect(loadDataFolder).toHaveBeenCalledTimes(1);
+      // Changing settings is locked while a job runs; showing the folder is not.
+      expect(
+        (screen.getByRole('button', { name: /^Model folder / }) as HTMLButtonElement).disabled,
+      ).toBe(true);
+      expect((reveal as HTMLButtonElement).disabled).toBe(false);
+      await user.click(reveal);
+      expect(revealDataFolder).toHaveBeenCalledTimes(1);
+      expect(document.getElementById('settings-model-folder-desc')?.textContent?.trim()).toBe(
+        'Where downloaded models are stored. Changing it moves installed models there. A folder outside the data folder does not travel with this copy.',
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  it('names Finder on a Mac, leaves out the free space the host cannot read, and has no block in an installed copy', async () => {
+    const restore = withPlatform('MacIntel', 'Mozilla/5.0 (Macintosh; Intel Mac OS X)');
+    try {
+      const view = renderSheet({ section: 'storage', portable: { ...stick, free_bytes: null } });
+      expect(screen.getByRole('button', { name: 'Show the data folder in Finder' })).toBeTruthy();
+      expect(screen.queryByText(/free on this drive/)).toBeNull();
+      view.unmount();
+      const loadDataFolder = vi.fn();
+      renderSheet({ section: 'storage', loadDataFolder });
+      expect(screen.queryByText('Data folder')).toBeNull();
+      expect(screen.queryByRole('button', { name: /Show the data folder/ })).toBeNull();
+      expect(loadDataFolder).not.toHaveBeenCalled();
+      expect(document.getElementById('settings-model-folder-desc')?.textContent?.trim()).toBe(
+        'Where downloaded models are stored. Changing it moves installed models there.',
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  describe('the Preview on photo row', () => {
+    const row = () => screen.getByLabelText('Preview on photo') as HTMLSelectElement;
+
+    it('has two options, Automatic and When I click', () => {
+      renderSheet();
+      expect([...row().options].map((option) => option.textContent)).toEqual([
+        'Automatic',
+        'When I click',
+      ]);
+      expect([...row().options].map((option) => option.value)).toEqual(['auto', 'manual']);
+      expect(row().value).toBe('auto');
+    });
+
+    it('shows a stored off as When I click and a stored live as Automatic', () => {
+      const snapshot = demoSnapshot();
+      const first = renderSheet({ settings: { ...snapshot.settings, preview_patch: 'off' } });
+      expect(row().value).toBe('manual');
+      first.unmount();
+      const second = renderSheet({ settings: { ...snapshot.settings, preview_patch: 'live' } });
+      expect(row().value).toBe('auto');
+      second.unmount();
+      renderSheet({ settings: { ...snapshot.settings, preview_patch: 'manual' } });
+      expect(row().value).toBe('manual');
+    });
+
+    it('the description names Reflections and Kandinsky ImageSR', () => {
+      renderSheet();
+      const text = document.getElementById('settings-preview-patch-desc')?.textContent ?? '';
+      expect(text.replace(/\s+/g, ' ').trim()).toBe(
+        'Shows what the ticked fixes and the size do on a part of the open photo before you start. Automatic updates the square by itself when that takes about 5 seconds or less on this computer. It waits for a click when it takes longer, and for Reflections and Kandinsky ImageSR until they have been timed here.',
+      );
+      expect(text).toContain('Reflections');
+      expect(text).toContain('Kandinsky ImageSR');
+      expect(row().getAttribute('aria-describedby')).toBe('settings-preview-patch-desc');
+    });
+  });
+
+  it('says in Privacy & updates that a portable copy is updated by hand', () => {
+    const view = renderSheet({ section: 'privacy', portable: stick });
+    expect(document.getElementById('settings-software-update-desc')?.textContent?.trim()).toBe(
+      'Checks for a new version. A portable copy is updated by hand with the new zip from the download page.',
+    );
+    expect(screen.getByRole('button', { name: 'Check for Updates…' })).toBeTruthy();
+    view.unmount();
+    renderSheet({ section: 'privacy' });
+    expect(document.getElementById('settings-software-update-desc')?.textContent?.trim()).toBe(
+      'Opens the updater, where you also choose the release channel.',
+    );
+  });
+
   it('calls the right setters across every section including auto_cache_cleanup', async () => {
     const restore = withPlatform('MacIntel', 'Mozilla/5.0 (Macintosh; Intel Mac OS X)');
     try {
@@ -153,6 +277,13 @@ describe('SettingsSheet', () => {
 
       await user.click(screen.getByRole('switch', { name: 'Show previews while a job runs' }));
       expect(props.updateSettings).toHaveBeenCalledWith({ enable_live_preview: false });
+
+      const patch = screen.getByLabelText('Preview on photo') as HTMLSelectElement;
+      expect(patch.value).toBe('auto');
+      await user.selectOptions(patch, 'manual');
+      expect(props.setPreference).toHaveBeenCalledWith('preview_patch', 'manual');
+      await user.selectOptions(patch, 'auto');
+      expect(props.setPreference).toHaveBeenCalledWith('preview_patch', 'auto');
 
       await user.click(screen.getByRole('button', { name: 'Manage…' }));
       expect(props.onOpenIntegrations).toHaveBeenCalledTimes(1);
@@ -190,6 +321,11 @@ describe('SettingsSheet', () => {
 
       await user.click(screen.getByRole('switch', { name: 'Run at low priority' }));
       expect(props.setPreference).toHaveBeenCalledWith('low_priority', true);
+
+      await user.click(
+        screen.getByRole('switch', { name: 'Keep the computer awake while working' }),
+      );
+      expect(props.setPreference).toHaveBeenCalledWith('keep_awake', false);
 
       // Storage
       await user.click(screen.getByRole('tab', { name: 'Storage' }));
@@ -261,6 +397,11 @@ describe('SettingsSheet', () => {
     expect(
       (screen.getByRole('switch', { name: 'Run at low priority' }) as HTMLInputElement).disabled,
     ).toBe(false);
+    const keepAwake = screen.getByRole('switch', {
+      name: 'Keep the computer awake while working',
+    }) as HTMLInputElement;
+    expect(keepAwake.disabled).toBe(false);
+    expect(keepAwake.checked).toBe(true);
 
     await user.click(screen.getByRole('tab', { name: 'Storage' }));
     const modelFolder = screen.getByRole('button', { name: /^Model folder / }) as HTMLButtonElement;
@@ -285,6 +426,18 @@ describe('SettingsSheet', () => {
       (screen.getByRole('switch', { name: 'High contrast' }) as HTMLInputElement).disabled,
     ).toBe(false);
     expect((screen.getByLabelText('Viewer background') as HTMLSelectElement).disabled).toBe(false);
+
+    cleanup();
+    const missingSettings = { ...demoSnapshot().settings };
+    delete missingSettings.keep_awake;
+    renderSheet({ settings: missingSettings, section: 'performance' });
+    expect(
+      (
+        screen.getByRole('switch', {
+          name: 'Keep the computer awake while working',
+        }) as HTMLInputElement
+      ).checked,
+    ).toBe(true);
   });
 
   it('defaults High contrast and Viewer background when fields are missing, turns High contrast off to system, and shows the background tip', async () => {
@@ -304,7 +457,7 @@ describe('SettingsSheet', () => {
     const tipButton = screen.getByRole('button', { name: 'About Viewer background' });
     await user.click(tipButton);
     expect(screen.getByRole('tooltip').textContent).toContain(
-      'What is shown behind the picture in the viewer and in Compare. Grey is the neutral 18 % grey used to judge brightness and colour. Black and White show how edges and transparent areas hold up. Checkerboard shows where a picture is transparent. Saved files are not changed.',
+      'Background behind pictures in the viewer and Compare. Grey is 18% neutral grey for judging brightness and colour, Black and White check edges, and Checkerboard shows transparency. Saved files are unchanged.',
     );
 
     cleanup();
@@ -472,7 +625,7 @@ describe('SettingsSheet', () => {
     const restoreMac = withPlatform('MacIntel', 'Mozilla/5.0 (Macintosh; Intel Mac OS X)');
     try {
       const user = userEvent.setup();
-      renderSheet({ linuxMenuAvailable: true });
+      renderSheet({ linuxMenuAvailable: true, portable: stick });
       const tabs = screen.getAllByRole('tab');
       for (const tab of tabs) {
         await user.click(tab);
@@ -635,5 +788,132 @@ describe('SettingsSheet', () => {
     expect(props.setPreference).toHaveBeenCalledWith('stopped_job_result', 'keep');
     await user.selectOptions(select, 'discard');
     expect(props.setPreference).toHaveBeenCalledWith('stopped_job_result', 'discard');
+  });
+
+  describe('Labs', () => {
+    it('is not offered by an engine that cannot check photos', () => {
+      renderSheet();
+      expect(screen.queryByRole('tab', { name: 'Labs' })).toBeNull();
+    });
+
+    it('offers Suggestions, off by default, and saves the switch as a host preference', async () => {
+      const user = userEvent.setup();
+      const { props } = renderSheet({ section: 'labs', suggestionsAvailable: true });
+      expect(screen.getByRole('tab', { name: 'Labs' })).toBeTruthy();
+      const row = screen.getByRole('switch', { name: 'Suggestions' }) as HTMLInputElement;
+      expect(row.checked).toBe(false);
+      await user.click(row);
+      expect(props.setPreference).toHaveBeenCalledWith('suggestions', true);
+    });
+
+    it('keeps the switch reachable when it is on and the engine cannot check photos', async () => {
+      const user = userEvent.setup();
+      const { props } = renderSheet({
+        section: 'labs',
+        suggestionsAvailable: false,
+        settings: { ...demoSnapshot().settings, suggestions: true },
+      });
+      expect(screen.getByRole('tab', { name: 'Labs' })).toBeTruthy();
+      const row = screen.getByRole('switch', { name: 'Suggestions' }) as HTMLInputElement;
+      expect(row.checked).toBe(true);
+      expect(row.disabled).toBe(false);
+      await user.click(row);
+      expect(props.setPreference).toHaveBeenCalledWith('suggestions', false);
+    });
+
+    it('says what Suggestions do in the copy words', () => {
+      renderSheet({ section: 'labs', suggestionsAvailable: true });
+      expect(
+        screen.getByText(/Inspects photos and videos.*Nothing changes until you press Use\./),
+      ).toBeTruthy();
+    });
+
+    it('offers new General, Performance, Appearance Christmas theme, and Labs switches without hold-compare', async () => {
+      const user = userEvent.setup();
+      const general = renderSheet({ section: 'general' });
+      expect(document.getElementById('settings-hold-compare')).toBeNull();
+      await user.click(screen.getByRole('switch', { name: 'Auto-detect content type' }));
+      expect(general.props.setPreference).toHaveBeenCalledWith('auto_detect_content', false);
+      general.unmount();
+
+      const perf = renderSheet({ section: 'performance' });
+      await user.click(
+        screen.getByRole('switch', { name: 'Tune Quick & Best presets for your hardware' }),
+      );
+      expect(perf.props.setPreference).toHaveBeenCalledWith('hardware_aware_presets', false);
+      await user.click(
+        screen.getByRole('switch', { name: 'GPU-accelerated video split comparison' }),
+      );
+      expect(perf.props.setPreference).toHaveBeenCalledWith('video_compare_webgl', false);
+      perf.unmount();
+
+      const appearance = renderSheet({
+        section: 'appearance',
+        settings: { ...demoSnapshot().settings, appearance: 'christmas' },
+      });
+      expect(screen.getByRole('radio', { name: 'Christmas' })).toBeTruthy();
+      await user.click(screen.getByRole('switch', { name: 'Gentle snowfall' }));
+      expect(appearance.props.setPreference).toHaveBeenCalledWith('festive_snow', false);
+      appearance.unmount();
+    });
+
+    it('shows the switch on when the host says so', () => {
+      renderSheet({
+        section: 'labs',
+        suggestionsAvailable: true,
+        settings: { ...demoSnapshot().settings, suggestions: true },
+      });
+      expect(
+        (screen.getByRole('switch', { name: 'Suggestions' }) as HTMLInputElement).checked,
+      ).toBe(true);
+    });
+
+    it('gives Labs switches explicit aria-label names and requests focusVisible on tab navigation', async () => {
+      const user = userEvent.setup();
+      const focusSpy = vi.spyOn(HTMLElement.prototype, 'focus');
+      try {
+        renderSheet({ section: 'labs', suggestionsAvailable: true });
+        const activeTab = screen.getByRole('tab', { name: 'Labs' });
+        expect(focusSpy).toHaveBeenCalledWith({ focusVisible: true });
+        expect(document.activeElement).toBe(activeTab);
+
+        const suggestionsSwitch = document.getElementById(
+          'settings-suggestions',
+        ) as HTMLInputElement;
+        const autoOpenSwitch = document.getElementById(
+          'settings-auto-recipe-open',
+        ) as HTMLInputElement;
+        expect(suggestionsSwitch.getAttribute('aria-label')).toBe('Suggestions');
+        expect(autoOpenSwitch.getAttribute('aria-label')).toBe('Run Suggest automatically on open');
+
+        focusSpy.mockClear();
+        await user.keyboard('{ArrowUp}');
+        expect(focusSpy).toHaveBeenCalledWith({ focusVisible: true });
+      } finally {
+        focusSpy.mockRestore();
+      }
+    });
+  });
+
+  it('treats the section rail tablist as one Tab stop with roving tabindex', async () => {
+    const user = userEvent.setup();
+    renderSheet({ suggestionsAvailable: true });
+    const tablist = screen.getByRole('tablist', { name: 'Settings sections' });
+    const tabs = within(tablist).getAllByRole('tab');
+    expect(tabs).toHaveLength(7);
+    expect(document.activeElement).toBe(tabs[0]);
+
+    await user.keyboard('{Tab}');
+    expect(tablist.contains(document.activeElement)).toBe(false);
+    expect(screen.getByRole('tabpanel').contains(document.activeElement)).toBe(true);
+
+    await user.keyboard('{Shift>}{Tab}{/Shift}');
+    expect(document.activeElement).toBe(tabs[0]);
+
+    await user.keyboard('{ArrowDown}');
+    expect(document.activeElement).toBe(tabs[1]);
+    await user.keyboard('{Tab}');
+    expect(tablist.contains(document.activeElement)).toBe(false);
+    expect(screen.getByRole('tabpanel').contains(document.activeElement)).toBe(true);
   });
 });

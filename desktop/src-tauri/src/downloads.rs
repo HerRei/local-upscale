@@ -14,7 +14,7 @@ use serde_json::json;
 use tauri::{AppHandle, Emitter};
 use tokio::{
     fs,
-    io::AsyncWriteExt,
+    io::{AsyncWriteExt, BufWriter},
     sync::{Mutex as AsyncMutex, Notify, Semaphore, SemaphorePermit},
 };
 
@@ -29,6 +29,7 @@ use crate::{
 };
 
 pub const MAX_CONCURRENT_DOWNLOADS: usize = 3;
+static DOWNLOAD_CLEANUP_NOTIFY: Notify = Notify::const_new();
 
 #[derive(Clone, Debug)]
 pub(crate) struct PlannedFile {
@@ -49,6 +50,8 @@ pub(crate) struct DownloadEntry {
     pub progress: f64,
     pub downloaded_bytes: u64,
     pub total_bytes: u64,
+    pub received_bytes: u64,
+    pub verifying: bool,
     pub planned_files: Vec<PlannedFile>,
     pub cancellation: Arc<AtomicBool>,
     pub cancel_notify: Arc<Notify>,
@@ -60,9 +63,46 @@ struct DownloadEnv {
     allow_local_http: bool,
     #[cfg(test)]
     available_space_override: Option<u64>,
+    #[cfg(test)]
+    retry_clock: Option<&'static dyn RetryClock>,
+}
+
+#[cfg(test)]
+trait RetryClock: Send + Sync {
+    fn now(&self) -> Duration;
+    fn sleep(
+        &self,
+        duration: Duration,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>;
 }
 
 impl DownloadEnv {
+    async fn retry_sleep(
+        self,
+        duration: Duration,
+        cancellation: &AtomicBool,
+        notify: &Notify,
+    ) -> AppResult<()> {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        check_cancel(cancellation)?;
+        #[cfg(test)]
+        if let Some(clock) = self.retry_clock {
+            tokio::select! { _ = clock.sleep(duration) => {}, _ = &mut notified => {} }
+            return check_cancel(cancellation);
+        }
+        tokio::select! { _ = tokio::time::sleep(duration) => {}, _ = &mut notified => {} }
+        check_cancel(cancellation)
+    }
+
+    fn retry_now(self, start: tokio::time::Instant) -> Duration {
+        #[cfg(test)]
+        if let Some(clock) = self.retry_clock {
+            return clock.now();
+        }
+        start.elapsed()
+    }
+
     fn is_allowed_url(self, parsed: &Url) -> bool {
         if parsed.host_str().is_none() {
             return false;
@@ -100,18 +140,16 @@ impl DownloadEnv {
         Ok(Client::builder()
             .user_agent(concat!("LocalSR/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(20))
+            .tcp_keepalive(Duration::from_secs(15))
             .redirect(policy)
             .build()?)
     }
 }
 
-/// A multi-file bundle by id: a video engine or a frame-interpolation model.
+/// A multi-file bundle by id: a video engine, a frame-interpolation or audio model, or a
+/// photo bundle (Kandinsky ImageSR).
 fn bundle_model(catalog: &CatalogManifest, model_id: &str) -> Option<CatalogVideoModel> {
-    catalog
-        .video_models
-        .iter()
-        .chain(catalog.interpolation_models.iter())
-        .chain(catalog.audio_models.iter())
+    crate::catalog::bundles(catalog)
         .find(|model| model.model_id == model_id)
         .cloned()
 }
@@ -144,36 +182,58 @@ async fn download_model_with_env<R: tauri::Runtime>(
         ));
     }
     let target = resolve_target(&state, &model_id)?;
-    target.validate_policy(accepted_terms)?;
-    let planned_files = target.planned_files(&state, env)?;
+    let model_name = target.display_name();
+    target
+        .validate_policy(accepted_terms)
+        .map_err(|error| with_model_name(error, &model_name))?;
+    let planned_files = target
+        .planned_files(&state, env)
+        .map_err(|error| with_model_name(error, &model_name))?;
     let total_bytes: u64 = planned_files.iter().map(|file| file.expected_size).sum();
 
     let cancellation = Arc::new(AtomicBool::new(false));
     let cancel_notify = Arc::new(Notify::new());
-    {
-        crate::updates::ensure_not_installing(&state)?;
-        let _scheduler = lock(&state.scheduler)?;
-        crate::updates::ensure_not_installing(&state)?;
-        let mut downloads = lock(&state.downloads)?;
-        if downloads.contains_key(&model_id) {
-            return Err(AppError::Download(
-                "this model is already downloading".into(),
-            ));
+    loop {
+        let notified = DOWNLOAD_CLEANUP_NOTIFY.notified();
+        tokio::pin!(notified);
+        let wait_for_cancelled = {
+            crate::updates::ensure_not_installing(&state)?;
+            let _scheduler = lock(&state.scheduler)?;
+            crate::updates::ensure_not_installing(&state)?;
+            let mut downloads = lock(&state.downloads)?;
+            if let Some(existing) = downloads.get(&model_id) {
+                if !existing.cancellation.load(Ordering::SeqCst) {
+                    return Err(with_model_name(
+                        AppError::Download("this model is already downloading".into()),
+                        &model_name,
+                    ));
+                }
+                notified.as_mut().enable();
+                true
+            } else {
+                let order = state.download_sequence.fetch_add(1, Ordering::Relaxed);
+                downloads.insert(
+                    model_id.clone(),
+                    DownloadEntry {
+                        order,
+                        status: DownloadPhase::Queued,
+                        progress: 0.0,
+                        downloaded_bytes: 0,
+                        total_bytes,
+                        received_bytes: 0,
+                        verifying: false,
+                        planned_files: planned_files.clone(),
+                        cancellation: cancellation.clone(),
+                        cancel_notify: cancel_notify.clone(),
+                    },
+                );
+                false
+            }
+        };
+        if !wait_for_cancelled {
+            break;
         }
-        let order = state.download_sequence.fetch_add(1, Ordering::Relaxed);
-        downloads.insert(
-            model_id.clone(),
-            DownloadEntry {
-                order,
-                status: DownloadPhase::Queued,
-                progress: 0.0,
-                downloaded_bytes: 0,
-                total_bytes,
-                planned_files: planned_files.clone(),
-                cancellation: cancellation.clone(),
-                cancel_notify: cancel_notify.clone(),
-            },
-        );
+        let _ = tokio::time::timeout(Duration::from_millis(50), &mut notified).await;
     }
     let slot = DownloadSlot::new(&state, &model_id);
     sync_runtime_downloads(&state, None);
@@ -220,7 +280,44 @@ async fn download_model_with_env<R: tauri::Runtime>(
         }
         Err(error) => Err(error),
     };
+    let result = if result.is_err() && cancellation.load(Ordering::SeqCst) {
+        Err(AppError::Download("download cancelled".into()))
+    } else {
+        result
+    };
+    let reason = result
+        .as_ref()
+        .err()
+        .filter(|error| !is_cancelled(error))
+        .map(failure_reason);
+    let result = match result {
+        Err(error) if !is_cancelled(&error) => Err(with_model_name(error, &model_name)),
+        other => other,
+    };
 
+    let kept_bytes = planned_files
+        .iter()
+        .map(|file| {
+            if std::fs::metadata(&file.destination)
+                .is_ok_and(|m| m.is_file() && m.len() == file.expected_size)
+            {
+                file.expected_size
+            } else {
+                std::fs::metadata(&file.partial)
+                    .map(|m| m.len().min(file.expected_size))
+                    .unwrap_or(0)
+            }
+        })
+        .sum::<u64>();
+    if is_cancelled_error(&result) {
+        // Cancel keeps the part, so the next start only fetches the rest. Emit before
+        // releasing the slot so an immediate restart always queues after download-cancelled.
+        emit_download_event(
+            &app,
+            "download-cancelled",
+            json!({"model_id": model_id, "downloaded_bytes": kept_bytes, "total_bytes": total_bytes}),
+        );
+    }
     drop(slot);
     sync_runtime_downloads(&state, Some(&result));
     if result.is_ok() {
@@ -232,14 +329,14 @@ async fn download_model_with_env<R: tauri::Runtime>(
             emit_state_changed(&app);
             return Err(error);
         }
-    } else if is_cancelled_error(&result) {
-        emit_download_event(&app, "download-cancelled", json!({"model_id": model_id}));
-    } else if let Err(error) = &result {
-        emit_download_event(
-            &app,
-            "download-failed",
-            json!({"model_id": model_id, "error_message": error.to_string()}),
-        );
+    } else if !is_cancelled_error(&result) {
+        if let Err(error) = &result {
+            emit_download_event(
+                &app,
+                "download-failed",
+                json!({"model_id": model_id, "error_message": error.to_string(), "reason": reason.unwrap_or("other"), "downloaded_bytes": kept_bytes, "total_bytes": total_bytes}),
+            );
+        }
     }
     emit_state_changed(&app);
     result
@@ -250,12 +347,13 @@ fn resolve_target(state: &AppState, model_id: &str) -> AppResult<DownloadTarget>
     if let Some(model) = catalog
         .models
         .iter()
+        .chain(&catalog.step_downloads)
         .find(|model| model.model_id == model_id)
     {
         Ok(DownloadTarget::Image(Box::new(model.clone())))
     } else if let Some(model) = bundle_model(&catalog, model_id) {
         Ok(DownloadTarget::Video(Box::new(model)))
-    } else if let Some(model) = crate::editing::catalog_in(&state.model_root())?
+    } else if let Some(model) = crate::editing::entries_in(&state.model_root())?
         .into_iter()
         .find(|model| model.model_id == model_id)
     {
@@ -267,6 +365,97 @@ fn resolve_target(state: &AppState, model_id: &str) -> AppResult<DownloadTarget>
 
 fn is_cancelled(error: &AppError) -> bool {
     matches!(error, AppError::Download(message) if message == "download cancelled")
+}
+
+fn with_model_name(error: AppError, model_name: &str) -> AppError {
+    if model_name.is_empty() || is_cancelled(&error) {
+        return error;
+    }
+    let text = error.to_string();
+    if text.contains(model_name) {
+        return error;
+    }
+    let prefixed = format!("{model_name}: {text}");
+    match error {
+        AppError::Validation(_) => AppError::Validation(prefixed),
+        AppError::Config(_) => AppError::Config(prefixed),
+        _ => AppError::Download(prefixed),
+    }
+}
+
+fn is_disk_full_io(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::StorageFull {
+        return true;
+    }
+    #[cfg(unix)]
+    if matches!(error.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT)) {
+        return true;
+    }
+    #[cfg(windows)]
+    if matches!(error.raw_os_error(), Some(39 | 112)) {
+        return true;
+    }
+    false
+}
+
+fn map_storage_io_error(error: std::io::Error) -> AppError {
+    if is_disk_full_io(&error) {
+        AppError::Download("not enough disk space to finish downloading".into())
+    } else if matches!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+    ) {
+        AppError::Download(
+            "the model folder cannot be written to; check its permissions or choose another folder"
+                .into(),
+        )
+    } else if error.kind() == std::io::ErrorKind::NotFound {
+        AppError::Download(
+            "the model folder is unavailable; reconnect the drive, choose another folder, or reset to the default"
+                .into(),
+        )
+    } else {
+        AppError::Io(error)
+    }
+}
+
+fn failure_reason(error: &AppError) -> &'static str {
+    if let AppError::Io(io_error) = error {
+        if is_disk_full_io(io_error) {
+            return "disk_full";
+        }
+        if matches!(
+            io_error.kind(),
+            std::io::ErrorKind::PermissionDenied
+                | std::io::ErrorKind::ReadOnlyFilesystem
+                | std::io::ErrorKind::NotFound
+        ) {
+            return "folder";
+        }
+    }
+    let message = error.to_string();
+    if message.starts_with("not enough disk space") {
+        "disk_full"
+    } else if message.starts_with("download checksum mismatch")
+        || message.starts_with("download size mismatch")
+        || message.starts_with("model server sent more data than expected")
+    {
+        "damaged"
+    } else if message.starts_with("the model folder ")
+        || message.starts_with("wait for the model folder move")
+    {
+        "folder"
+    } else if (message.starts_with("download did not complete")
+        && (message.contains("HTTP 4") || message.contains("HTTP 5")))
+        || message.starts_with("model server returned HTTP ")
+        || message.starts_with("model server returned an invalid resume range")
+    {
+        "server"
+    } else if message.starts_with("download did not complete") {
+        "connection"
+    } else {
+        "other"
+    }
 }
 
 fn is_cancelled_error(result: &AppResult<()>) -> bool {
@@ -303,7 +492,9 @@ async fn begin_running_download(
 ) -> AppResult<()> {
     for file in planned_files {
         if let Some(parent) = file.destination.parent() {
-            fs::create_dir_all(parent).await?;
+            fs::create_dir_all(parent)
+                .await
+                .map_err(map_storage_io_error)?;
         }
     }
     let model_root = state.model_root();
@@ -347,6 +538,12 @@ fn check_summed_disk_space_locked(
         .values()
         .filter(|entry| entry.status == DownloadPhase::Downloading)
         .flat_map(|entry| entry.planned_files.iter());
+    if let Some(refusal) = extra_files
+        .iter()
+        .find_map(|file| crate::disk_room::fat_refusal(check_dir, file.expected_size))
+    {
+        return Err(AppError::Download(refusal.into()));
+    }
     let mut unique: HashMap<&Path, &PlannedFile> = HashMap::new();
     for file in running_files.chain(extra_files.iter()) {
         unique.entry(file.destination.as_path()).or_insert(file);
@@ -399,6 +596,13 @@ fn sync_runtime_downloads(state: &AppState, finished: Option<&AppResult<()>>) {
                 progress: entry.progress,
                 downloaded_bytes: entry.downloaded_bytes,
                 total_bytes: entry.total_bytes,
+                phase: if entry.verifying {
+                    "verifying"
+                } else {
+                    "downloading"
+                }
+                .into(),
+                received_bytes: entry.received_bytes,
             })
             .collect::<Vec<_>>()
     };
@@ -427,12 +631,14 @@ fn sync_runtime_downloads(state: &AppState, finished: Option<&AppResult<()>>) {
                 Ok(()) => {
                     runtime.download_progress = 100.0;
                     runtime.status_title = "Model ready".into();
-                    runtime.status_detail = "Checksum verification succeeded.".into();
+                    runtime.status_detail = "Downloaded and checked.".into();
                 }
                 Err(error) if is_cancelled(error) => {
                     runtime.download_progress = 0.0;
-                    runtime.status_title = "Download paused".into();
-                    runtime.status_detail = "The verified download can resume later.".into();
+                    runtime.status_title = "Download stopped".into();
+                    runtime.status_detail =
+                        "What was downloaded is kept. The next download continues from there."
+                            .into();
                 }
                 Err(error) => {
                     runtime.download_progress = 0.0;
@@ -489,6 +695,7 @@ impl Drop for DownloadSlot<'_> {
             downloads.remove(self.model_id);
         }
         sync_runtime_downloads(self.state, None);
+        DOWNLOAD_CLEANUP_NOTIFY.notify_waiters();
     }
 }
 
@@ -541,6 +748,30 @@ enum DownloadTarget {
 }
 
 impl DownloadTarget {
+    fn display_name(&self) -> String {
+        match self {
+            Self::Image(model) => {
+                if !model.display_name.is_empty() {
+                    model.display_name.clone()
+                } else {
+                    let name = model.name.split(" — ").next().unwrap_or(&model.name);
+                    name.replace(" 4x ", " ×4 ")
+                        .replace(" 2x ", " ×2 ")
+                        .replace(" 1x ", " ×1 ")
+                }
+            }
+            Self::Video(model) => model
+                .name
+                .split(" — ")
+                .next()
+                .unwrap_or(&model.name)
+                .to_owned(),
+            Self::Edit(model) => {
+                crate::editing::model_name(&model.model_id).unwrap_or_else(|| model.name.clone())
+            }
+        }
+    }
+
     fn validate_policy(&self, accepted_terms: bool) -> AppResult<()> {
         let (allowed, terms_required) = match self {
             Self::Image(model) => (
@@ -691,6 +922,45 @@ fn partial_path(destination: &Path) -> PathBuf {
     ))
 }
 
+fn set_verifying<R: tauri::Runtime>(
+    state: &AppState,
+    app: &AppHandle<R>,
+    model_id: &str,
+    value: bool,
+    downloaded: u64,
+    total: u64,
+) {
+    if let Ok(mut entries) = state.downloads.lock() {
+        if let Some(entry) = entries.get_mut(model_id) {
+            entry.verifying = value;
+        }
+    }
+    publish_progress(state, app, model_id, downloaded, total);
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn tracked_verify<R: tauri::Runtime>(
+    state: &AppState,
+    app: &AppHandle<R>,
+    model_id: &str,
+    path: &Path,
+    size: u64,
+    sha: &str,
+    downloaded: u64,
+    total: u64,
+) -> AppResult<bool> {
+    if !fs::metadata(path)
+        .await
+        .is_ok_and(|m| m.is_file() && m.len() == size)
+    {
+        return Ok(false);
+    }
+    set_verifying(state, app, model_id, true, downloaded, total);
+    let result = verified_file_async(path, size, sha).await;
+    set_verifying(state, app, model_id, false, downloaded, total);
+    result
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn download_bundle<R: tauri::Runtime>(
     client: &Client,
@@ -710,7 +980,18 @@ async fn download_bundle<R: tauri::Runtime>(
         check_cancel(cancellation)?;
         safe_model_filename(&file.filename)?;
         let destination = state.model_root().join(family).join(&file.filename);
-        if verified_file_async(&destination, file.size_bytes, &file.sha256).await? {
+        if tracked_verify(
+            state,
+            app,
+            model_id,
+            &destination,
+            file.size_bytes,
+            &file.sha256,
+            completed,
+            total,
+        )
+        .await?
+        {
             completed += file.size_bytes;
             publish_progress(state, app, model_id, completed, total);
             continue;
@@ -756,15 +1037,58 @@ async fn download_one<R: tauri::Runtime>(
     validate_artifact_metadata_with_env(url, expected_size, expected_sha256, env)?;
     let file_mutex = file_lock_for(state, destination)?;
     let _file_guard = lock_file_with_cancel(&file_mutex, cancellation, cancel_notify).await?;
-    if verified_file_async(destination, expected_size, expected_sha256).await? {
+    if tracked_verify(
+        state,
+        app,
+        model_id,
+        destination,
+        expected_size,
+        expected_sha256,
+        completed_before,
+        overall_total,
+    )
+    .await?
+    {
         return Ok(());
     }
     let partial = partial_path(destination);
     let parent = destination
         .parent()
         .ok_or_else(|| AppError::Validation("model destination has no parent".into()))?;
-    fs::create_dir_all(parent).await?;
-    if reuse_complete_partial(&partial, destination, expected_size, expected_sha256).await? {
+    fs::create_dir_all(parent)
+        .await
+        .map_err(map_storage_io_error)?;
+    let complete_partial = fs::metadata(&partial)
+        .await
+        .is_ok_and(|m| m.is_file() && m.len() == expected_size);
+    if complete_partial {
+        set_verifying(
+            state,
+            app,
+            model_id,
+            true,
+            completed_before + expected_size,
+            overall_total,
+        );
+    }
+    let reused =
+        reuse_complete_partial(&partial, destination, expected_size, expected_sha256).await;
+    if complete_partial {
+        set_verifying(
+            state,
+            app,
+            model_id,
+            false,
+            completed_before
+                + if reused.as_ref().is_ok_and(|v| *v) {
+                    expected_size
+                } else {
+                    0
+                },
+            overall_total,
+        );
+    }
+    if reused? {
         return Ok(());
     }
     let fallback = PlannedFile {
@@ -774,9 +1098,16 @@ async fn download_one<R: tauri::Runtime>(
     };
     check_summed_disk_space(state, &fallback, parent, env)?;
 
-    for attempt in 1..=4_u64 {
+    let clock_start = tokio::time::Instant::now();
+    let mut outage_started = env.retry_now(clock_start);
+    let mut failures = 0_u32;
+    let mut server_attempts = 0_u32;
+    let mut trickle_reconnects = 0_u32;
+    loop {
         check_cancel(cancellation)?;
-        match download_attempt(
+        let before = fs::metadata(&partial).await.map(|m| m.len()).unwrap_or(0);
+        let mut saw_healthy_burst = false;
+        let result = download_attempt(
             client,
             app,
             state,
@@ -788,40 +1119,133 @@ async fn download_one<R: tauri::Runtime>(
             overall_total,
             cancellation,
             env,
+            trickle_reconnects < MAX_CONSECUTIVE_TRICKLE_RECONNECTS,
+            &mut saw_healthy_burst,
         )
-        .await
-        {
+        .await;
+        let error = match result {
             Ok(()) => break,
-            Err(AppError::Download(message)) if message == "download cancelled" => {
-                return Err(AppError::Download(message));
-            }
-            Err(error) => {
-                if attempt == 4 {
-                    return Err(AppError::Download(format!(
-                        "download did not complete after four attempts: {error}"
-                    )));
-                }
-                tokio::time::sleep(Duration::from_secs(attempt)).await;
-            }
+            Err(error) if is_cancelled(&error) => return Err(error),
+            Err(error) => error,
+        };
+        let message = error.to_string();
+        if message.starts_with("model server sent more data than expected") {
+            return Err(error);
         }
+        let is_trickle = message.starts_with(TRICKLE_ERROR);
+        let after = fs::metadata(&partial).await.map(|m| m.len()).unwrap_or(0);
+        let made_progress = after > before;
+        if is_trickle {
+            if saw_healthy_burst && made_progress {
+                trickle_reconnects = 0;
+            } else {
+                trickle_reconnects = trickle_reconnects.saturating_add(1);
+            }
+            outage_started = env.retry_now(clock_start);
+            failures = 0;
+            env.retry_sleep(Duration::from_secs(1), cancellation, cancel_notify)
+                .await?;
+            continue;
+        }
+        if saw_healthy_burst && made_progress {
+            trickle_reconnects = 0;
+        }
+        if made_progress {
+            server_attempts = 0;
+        }
+        let is_retryable_server = message.contains("model server returned HTTP 408")
+            || message.contains("model server returned HTTP 429")
+            || message.contains("model server returned HTTP 5");
+        let connection = matches!(error, AppError::Network(_))
+            || message.starts_with("connection ended")
+            || message.starts_with("the model server stopped sending data");
+        if !connection && !is_retryable_server {
+            return Err(error);
+        }
+        if is_retryable_server {
+            server_attempts += 1;
+            if server_attempts >= 6 {
+                return Err(AppError::Download(format!(
+                    "download did not complete after {server_attempts} attempts: {error}"
+                )));
+            }
+            let backoff = match server_attempts {
+                1 => 2,
+                2 => 5,
+                3 => 12,
+                4 => 25,
+                _ => 45,
+            };
+            env.retry_sleep(Duration::from_secs(backoff), cancellation, cancel_notify)
+                .await?;
+            continue;
+        }
+        let after = fs::metadata(&partial).await.map(|m| m.len()).unwrap_or(0);
+        let now = env.retry_now(clock_start);
+        if after > before {
+            outage_started = now;
+            failures = 0;
+        }
+        let elapsed = now.saturating_sub(outage_started);
+        if elapsed >= Duration::from_secs(600) {
+            return Err(AppError::Download(format!(
+                "download did not complete after connection retries: {error}"
+            )));
+        }
+        let delay = Duration::from_secs(match failures {
+            0 => 5,
+            1 => 10,
+            2 => 20,
+            3 => 40,
+            _ => 60,
+        });
+        failures = failures.saturating_add(1);
+        env.retry_sleep(
+            delay.min(Duration::from_secs(600) - elapsed),
+            cancellation,
+            cancel_notify,
+        )
+        .await?;
     }
 
-    let actual_size = fs::metadata(&partial).await?.len();
+    let actual_size = fs::metadata(&partial)
+        .await
+        .map_err(map_storage_io_error)?
+        .len();
     if actual_size != expected_size {
+        let _ = fs::remove_file(&partial).await;
         return Err(AppError::Download(format!(
             "download size mismatch: expected {expected_size}, received {actual_size}"
         )));
     }
+    set_verifying(
+        state,
+        app,
+        model_id,
+        true,
+        completed_before + expected_size,
+        overall_total,
+    );
     let partial_for_hash = partial.clone();
     let actual_sha256 = tokio::task::spawn_blocking(move || sha256_file(&partial_for_hash))
         .await
-        .map_err(|error| AppError::Download(format!("checksum task failed: {error}")))??;
+        .map_err(|error| AppError::Download(format!("checksum task failed: {error}")))?;
+    set_verifying(
+        state,
+        app,
+        model_id,
+        false,
+        completed_before + expected_size,
+        overall_total,
+    );
+    let actual_sha256 = actual_sha256?;
     if !actual_sha256.eq_ignore_ascii_case(expected_sha256) {
         let _ = fs::remove_file(&partial).await;
         return Err(AppError::Download(
             "download checksum mismatch; the untrusted partial file was removed".into(),
         ));
     }
+    check_cancel(cancellation)?;
 
     install_atomically(&partial, destination).await?;
     Ok(())
@@ -840,6 +1264,8 @@ async fn download_attempt<R: tauri::Runtime>(
     overall_total: u64,
     cancellation: &AtomicBool,
     env: DownloadEnv,
+    allow_trickle_reconnect: bool,
+    saw_healthy_burst: &mut bool,
 ) -> AppResult<()> {
     let existing = fs::metadata(partial)
         .await
@@ -851,7 +1277,9 @@ async fn download_attempt<R: tauri::Runtime>(
         0
     };
     if existing > expected_size {
-        fs::remove_file(partial).await?;
+        fs::remove_file(partial)
+            .await
+            .map_err(map_storage_io_error)?;
     }
     if offset == expected_size {
         return Ok(());
@@ -865,6 +1293,13 @@ async fn download_attempt<R: tauri::Runtime>(
         return Err(AppError::Download("model redirect left HTTPS".into()));
     }
     let status = response.status();
+    if offset > 0 && status == StatusCode::RANGE_NOT_SATISFIABLE {
+        // Stale or mismatched partial file: discard and retry cleanly from byte 0.
+        let _ = fs::remove_file(partial).await;
+        return Err(AppError::Download(
+            "connection ended before resume range could be satisfied".into(),
+        ));
+    }
     if !status.is_success() {
         return Err(AppError::Download(format!(
             "model server returned HTTP {status}"
@@ -878,33 +1313,75 @@ async fn download_attempt<R: tauri::Runtime>(
             .and_then(|value| value.to_str().ok())
             .is_some_and(|value| valid_content_range(value, offset, expected_size));
         if !valid_range {
+            let _ = fs::remove_file(partial).await;
             return Err(AppError::Download(
                 "model server returned an invalid resume range".into(),
             ));
         }
     }
+    let accept_ranges_bytes = response
+        .headers()
+        .get(header::ACCEPT_RANGES)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.eq_ignore_ascii_case("bytes"));
+    // Only trust Accept-Ranges on an initial full GET; if a ranged GET got 200 OK instead of
+    // 206 Partial Content, the server ignored Range and reconnecting would restart from byte 0.
+    let can_resume = resume || (offset == 0 && accept_ranges_bytes);
     let mut downloaded = if resume { offset } else { 0 };
     let mut last_published = downloaded;
-    let mut output = if resume {
+    let mut last_published_at = tokio::time::Instant::now();
+    let mut trickle = TrickleGuard::new(tokio::time::Instant::now());
+    let file = if resume {
         fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(partial)
-            .await?
+            .await
+            .map_err(map_storage_io_error)?
     } else {
-        fs::File::create(partial).await?
+        fs::File::create(partial)
+            .await
+            .map_err(map_storage_io_error)?
     };
+    let mut output = BufWriter::with_capacity(256 * 1024, file);
     let mut stream = response.bytes_stream();
-    while let Some(chunk) = until_data(stream.next(), cancellation, STALL_LIMIT).await? {
-        let chunk = chunk?;
+    loop {
+        let next = match until_data(stream.next(), cancellation, STALL_LIMIT).await {
+            Ok(item) => item,
+            Err(error) => {
+                let _ = output.flush().await;
+                return Err(error);
+            }
+        };
+        let Some(chunk) = next else {
+            break;
+        };
+        let chunk = match chunk {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                let _ = output.flush().await;
+                return Err(error.into());
+            }
+        };
         downloaded = downloaded.saturating_add(chunk.len() as u64);
         if downloaded > expected_size {
+            drop(output);
+            let _ = fs::remove_file(partial).await;
             return Err(AppError::Download(
                 "model server sent more data than expected".into(),
             ));
         }
-        output.write_all(&chunk).await?;
-        if downloaded.saturating_sub(last_published) >= 4 * 1024 * 1024
+        output
+            .write_all(&chunk)
+            .await
+            .map_err(map_storage_io_error)?;
+        if let Ok(mut entries) = state.downloads.lock() {
+            if let Some(entry) = entries.get_mut(model_id) {
+                entry.received_bytes = entry.received_bytes.saturating_add(chunk.len() as u64);
+            }
+        }
+        if last_published_at.elapsed() >= Duration::from_secs(1)
+            || downloaded.saturating_sub(last_published) >= 4 * 1024 * 1024
             || downloaded == expected_size
         {
             publish_progress(
@@ -915,10 +1392,23 @@ async fn download_attempt<R: tauri::Runtime>(
                 overall_total,
             );
             last_published = downloaded;
+            last_published_at = tokio::time::Instant::now();
+        }
+        let slowed = trickle.record(chunk.len() as u64, tokio::time::Instant::now());
+        if trickle.saw_healthy_burst() {
+            *saw_healthy_burst = true;
+        }
+        if allow_trickle_reconnect && can_resume && slowed && downloaded < expected_size {
+            output.flush().await.map_err(map_storage_io_error)?;
+            return Err(AppError::Download(TRICKLE_ERROR.into()));
         }
     }
-    output.flush().await?;
-    output.sync_all().await?;
+    output.flush().await.map_err(map_storage_io_error)?;
+    output
+        .into_inner()
+        .sync_all()
+        .await
+        .map_err(map_storage_io_error)?;
     if downloaded != expected_size {
         return Err(AppError::Download(format!(
             "connection ended at {downloaded} of {expected_size} bytes"
@@ -960,6 +1450,16 @@ fn validate_artifact_metadata_with_env(
             "model download URLs must not contain credentials".into(),
         ));
     }
+    if parsed
+        .path_segments()
+        .into_iter()
+        .flatten()
+        .any(|segment| segment == "revision-not-set")
+    {
+        return Err(AppError::Validation(
+            "this model is not available for download yet in this build".into(),
+        ));
+    }
     if size == 0 || sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(AppError::Validation(
             "model catalog is missing a valid size or SHA-256 digest".into(),
@@ -990,7 +1490,9 @@ async fn reuse_complete_partial(
         install_atomically(partial, destination).await?;
         return Ok(true);
     }
-    fs::remove_file(partial).await?;
+    fs::remove_file(partial)
+        .await
+        .map_err(map_storage_io_error)?;
     Ok(false)
 }
 
@@ -999,15 +1501,19 @@ async fn install_atomically(partial: &Path, destination: &Path) -> AppResult<()>
     let had_destination = fs::metadata(destination).await.is_ok();
     if had_destination {
         if fs::metadata(&backup).await.is_ok() {
-            fs::remove_file(&backup).await?;
+            fs::remove_file(&backup)
+                .await
+                .map_err(map_storage_io_error)?;
         }
-        fs::rename(destination, &backup).await?;
+        fs::rename(destination, &backup)
+            .await
+            .map_err(map_storage_io_error)?;
     }
     if let Err(error) = fs::rename(partial, destination).await {
         if had_destination {
             let _ = fs::rename(&backup, destination).await;
         }
-        return Err(error.into());
+        return Err(map_storage_io_error(error));
     }
     // The copy a crash between the two renames left behind is as stale as the one
     // just replaced.
@@ -1055,8 +1561,16 @@ fn publish_progress<R: tauri::Runtime>(
     } else {
         0.0
     };
+    let mut phase = "downloading";
+    let mut received_bytes = 0;
     if let Ok(mut downloads) = state.downloads.lock() {
         if let Some(entry) = downloads.get_mut(model_id) {
+            phase = if entry.verifying {
+                "verifying"
+            } else {
+                "downloading"
+            };
+            received_bytes = entry.received_bytes;
             entry.progress = progress;
             entry.downloaded_bytes = downloaded;
             entry.total_bytes = total;
@@ -1070,10 +1584,11 @@ fn publish_progress<R: tauri::Runtime>(
             "model_id": model_id,
             "downloaded_bytes": downloaded,
             "total_bytes": total,
-            "progress": progress
+            "progress": progress,
+            "phase": phase,
+            "received_bytes": received_bytes
         }),
     );
-    emit_state_changed(app);
 }
 
 fn emit_download_event<R: tauri::Runtime>(
@@ -1093,8 +1608,54 @@ fn emit_download_event<R: tauri::Runtime>(
 /// How long a server may stay silent, before it answers and between two pieces of the
 /// file, before the attempt is given up. The attempt can resume from the partial file.
 const STALL_LIMIT: Duration = Duration::from_secs(45);
+/// Sustained low-speed reconnect window for resumable downloads: if a stream stays under
+/// 100 KB/s for 30 s, reopen with `Range` resume so a throttled CDN connection recovers.
+const TRICKLE_WINDOW: Duration = Duration::from_secs(30);
+const TRICKLE_MIN_BYTES_PER_SEC: u64 = 100 * 1024;
+const HEALTHY_BURST_BYTES: u64 = 5 * 1024 * 1024;
+const HEALTHY_BYTES_PER_SEC: u64 = 250 * 1024;
+const MAX_CONSECUTIVE_TRICKLE_RECONNECTS: u32 = 2;
+const TRICKLE_ERROR: &str = "the model server connection slowed to a trickle";
 /// How often a wait for the server looks at the cancel flag.
 const CANCEL_POLL: Duration = Duration::from_millis(250);
+
+struct TrickleGuard {
+    window_start: tokio::time::Instant,
+    window_bytes: u64,
+    healthy_burst: bool,
+}
+
+impl TrickleGuard {
+    fn new(now: tokio::time::Instant) -> Self {
+        Self {
+            window_start: now,
+            window_bytes: 0,
+            healthy_burst: false,
+        }
+    }
+
+    fn saw_healthy_burst(&self) -> bool {
+        self.healthy_burst
+    }
+
+    /// Record `bytes` received at `now`; returns true when a full `TRICKLE_WINDOW` averaged
+    /// below `TRICKLE_MIN_BYTES_PER_SEC`.
+    fn record(&mut self, bytes: u64, now: tokio::time::Instant) -> bool {
+        self.window_bytes = self.window_bytes.saturating_add(bytes);
+        let elapsed = now.saturating_duration_since(self.window_start);
+        let elapsed_ms = elapsed.as_millis().max(1) as u64;
+        let bytes_per_sec = self.window_bytes.saturating_mul(1000) / elapsed_ms;
+        if self.window_bytes >= HEALTHY_BURST_BYTES && bytes_per_sec >= HEALTHY_BYTES_PER_SEC {
+            self.healthy_burst = true;
+        }
+        if elapsed < TRICKLE_WINDOW {
+            return false;
+        }
+        self.window_start = now;
+        self.window_bytes = 0;
+        bytes_per_sec < TRICKLE_MIN_BYTES_PER_SEC
+    }
+}
 
 /// Wait for `data`, but end the wait when the user cancels or the server has been
 /// silent for `stall_limit`. A dead connection never answers, so without this a
@@ -1116,6 +1677,7 @@ async fn until_data<T>(
         }
         let wait = CANCEL_POLL.min(stall_limit - silent);
         if let Ok(value) = tokio::time::timeout(wait, data.as_mut()).await {
+            check_cancel(cancellation)?;
             return Ok(value);
         }
     }
@@ -1144,6 +1706,78 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     use super::*;
+
+    /// A file of the right size whose bytes changed and whose modification time was put back
+    /// is not the file that was verified: a restarted download hashes it, so it downloads
+    /// again. Any "already verified" shortcut must keep this true.
+    #[test]
+    fn a_present_file_with_other_bytes_and_a_restored_mtime_is_not_verified() {
+        use std::io::Write;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("model.bin");
+        std::fs::write(&path, vec![7_u8; 4096]).unwrap();
+        let hash = sha256_file(&path).unwrap();
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert!(verified_file(&path, 4096, &hash));
+        let mut file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.write_all(b"different").unwrap();
+        file.set_modified(modified).unwrap();
+        drop(file);
+        let meta = std::fs::metadata(&path).unwrap();
+        assert_eq!((meta.len(), meta.modified().unwrap()), (4096, modified));
+        assert!(!verified_file(&path, 4096, &hash));
+    }
+
+    /// The check a restarted bundle download makes of each file already in place.
+    #[test]
+    #[ignore = "manual timing benchmark; run with --ignored --nocapture"]
+    fn benchmark_present_file_verification() {
+        use std::io::Write;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("model.bin");
+        let mut file = std::fs::File::create(&path).unwrap();
+        let mut block = vec![0_u8; 1024 * 1024];
+        for (i, byte) in block.iter_mut().enumerate() {
+            *byte = (i * 31 % 251) as u8;
+        }
+        for _ in 0..256 {
+            file.write_all(&block).unwrap();
+        }
+        drop(file);
+        let (size, hash) = {
+            let hash = sha256_file(&path).unwrap();
+            (std::fs::metadata(&path).unwrap().len(), hash)
+        };
+        for _ in 0..9 {
+            let start = std::time::Instant::now();
+            assert!(verified_file(&path, size, &hash));
+            println!(
+                "verified_file_256mb_ms={:.3}",
+                start.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+    }
+
+    #[test]
+    fn the_lightning_add_on_downloads_like_an_edit_bundle_into_its_family_folder() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap();
+        let target = resolve_target(&state, "qwen_edit_2511_lightning_4step").unwrap();
+        assert!(matches!(&target, DownloadTarget::Edit(model) if model.kind.is_some()));
+        target.validate_policy(false).unwrap();
+        let planned = target
+            .planned_files(&state, DownloadEnv::default())
+            .unwrap();
+        assert_eq!(planned.len(), 1);
+        assert_eq!(
+            planned[0].destination,
+            state
+                .model_root()
+                .join("qwen-image-edit-2511")
+                .join("Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors")
+        );
+        assert_eq!(planned[0].expected_size, 849_608_296);
+    }
 
     fn current_thread_runtime() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread()
@@ -1295,6 +1929,8 @@ mod tests {
                     progress: 0.0,
                     downloaded_bytes: 0,
                     total_bytes: 10,
+                    received_bytes: 0,
+                    verifying: false,
                     planned_files: Vec::new(),
                     cancellation: Arc::new(AtomicBool::new(false)),
                     cancel_notify: Arc::new(Notify::new()),
@@ -1399,7 +2035,34 @@ mod tests {
     }
 
     #[test]
-    fn declared_cc_by_downloads_do_not_unlock_unresolved_face_weights() {
+    fn kandinsky_downloads_as_a_verified_bundle_that_shares_its_vae() {
+        let manifest: crate::types::CatalogManifest =
+            serde_json::from_str(include_str!("../resources/model-catalog.json")).unwrap();
+        let q8 = bundle_model(&manifest, "kandinsky_imagesr_2_q8").unwrap();
+        let bf16 = bundle_model(&manifest, "kandinsky_imagesr_2_bf16").unwrap();
+        for model in [&q8, &bf16] {
+            assert_eq!(model.engine_kind, "kandinsky_sr");
+            assert_eq!(model.family, "kandinsky_imagesr_2");
+            assert!(model.automated_download_allowed);
+            assert!(!model.terms_acceptance_required);
+            for file in &model.files {
+                assert!(
+                    validate_artifact_metadata(&file.download_url, file.size_bytes, &file.sha256)
+                        .is_ok(),
+                    "{}",
+                    file.filename
+                );
+            }
+            assert!(DownloadTarget::Video(Box::new(model.clone()))
+                .validate_policy(false)
+                .is_ok());
+        }
+        assert_eq!(q8.files[1].filename, bf16.files[1].filename);
+        assert_ne!(q8.files[0].filename, bf16.files[0].filename);
+    }
+
+    #[test]
+    fn declared_cc_by_downloads_are_policy_valid_and_no_weights_have_unresolved_rights() {
         let manifest: crate::types::CatalogManifest =
             serde_json::from_str(include_str!("../resources/model-catalog.json")).unwrap();
         for id in ["realplksr_hfa2k_anime_x4", "realplksr_nomoswebphoto_x4"] {
@@ -1416,12 +2079,14 @@ mod tests {
                 .validate_policy(false)
                 .is_ok());
         }
-        for id in ["hat_s_x4_face", "hat_l_x4_face"] {
-            let model = manifest.models.iter().find(|m| m.model_id == id).unwrap();
-            assert_eq!(model.commercial_use_allowed, None);
-            assert!(DownloadTarget::Image(Box::new(model.clone()))
-                .validate_policy(true)
-                .is_err());
+        // No checkpoint with unresolved rights ships in the catalog.
+        for model in &manifest.models {
+            assert!(
+                model.commercial_use_allowed.is_some(),
+                "{} has unresolved rights",
+                model.model_id
+            );
+            assert!(!model.model_id.ends_with("_face"), "{}", model.model_id);
         }
     }
 
@@ -1436,6 +2101,513 @@ mod tests {
         assert!(validate_artifact_metadata("https://example.com/model", 0, &digest).is_err());
         assert!(validate_artifact_metadata("https://example.com/model", 1, "placeholder").is_err());
         assert!(validate_artifact_metadata("https://example.com/model", 1, &digest).is_ok());
+    }
+
+    #[test]
+    fn progress_chunks_emit_download_progress_but_no_state_changed() {
+        use tauri::Listener;
+
+        let directory = tempfile::tempdir().unwrap();
+        let state = AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap();
+        let app = tauri::test::mock_app();
+        let handle = app.handle().clone();
+        let state_changes = Arc::new(AtomicUsize::new(0));
+        let progress_events = Arc::new(AtomicUsize::new(0));
+        {
+            let state_changes = state_changes.clone();
+            handle.listen("state-changed", move |_| {
+                state_changes.fetch_add(1, Ordering::SeqCst);
+            });
+            let progress_events = progress_events.clone();
+            handle.listen("worker-message", move |event| {
+                if event.payload().contains("download-progress") {
+                    progress_events.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+        }
+
+        for step in 1..=5 {
+            publish_progress(&state, &handle, "model", step * 4 * 1024 * 1024, 100 << 20);
+        }
+
+        assert_eq!(progress_events.load(Ordering::SeqCst), 5);
+        assert_eq!(state_changes.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn progress_event_includes_phase_and_received_bytes() {
+        use tauri::Listener;
+        let directory = tempfile::tempdir().unwrap();
+        let state = AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap();
+        let app = tauri::test::mock_app();
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = events.clone();
+        app.handle().listen("worker-message", move |event| {
+            captured
+                .lock()
+                .unwrap()
+                .push(serde_json::from_str::<serde_json::Value>(event.payload()).unwrap());
+        });
+        publish_progress(&state, app.handle(), "model", 10, 20);
+        let events = events.lock().unwrap();
+        assert_eq!(events[0]["data"]["phase"], "downloading");
+        assert_eq!(events[0]["data"]["received_bytes"], 0);
+    }
+
+    #[test]
+    fn finished_download_status_uses_plain_language() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap();
+        sync_runtime_downloads(&state, Some(&Ok(())));
+        assert_eq!(
+            state.runtime.lock().unwrap().status_detail,
+            "Downloaded and checked."
+        );
+        sync_runtime_downloads(
+            &state,
+            Some(&Err(AppError::Download("download cancelled".into()))),
+        );
+        let runtime = state.runtime.lock().unwrap();
+        assert_eq!(runtime.status_title, "Download stopped");
+        assert_eq!(
+            runtime.status_detail,
+            "What was downloaded is kept. The next download continues from there."
+        );
+    }
+
+    #[test]
+    fn failure_reasons_cover_host_errors() {
+        for (message, expected) in [
+            ("not enough disk space: the download needs about 1 MB free, but only 0 MB is available", "disk_full"),
+            ("download checksum mismatch; the untrusted partial file was removed", "damaged"),
+            ("download size mismatch: expected 2, received 1", "damaged"),
+            ("model server sent more data than expected", "damaged"),
+            ("the model folder is unavailable; reconnect the drive, choose another folder, or reset to the default", "folder"),
+            ("wait for the model folder move to finish before downloading", "folder"),
+            ("download did not complete after four attempts: model server returned HTTP 503 Service Unavailable", "server"),
+            ("download did not complete after connection retries: connection ended at 1 of 2 bytes", "connection"),
+            ("checksum task failed: error", "other"),
+        ] { assert_eq!(failure_reason(&AppError::Download(message.into())), expected, "{message}"); }
+    }
+
+    #[derive(Default)]
+    struct FakeRetryClock {
+        elapsed: std::sync::Mutex<Duration>,
+        waits: std::sync::Mutex<Vec<Duration>>,
+    }
+    impl RetryClock for FakeRetryClock {
+        fn now(&self) -> Duration {
+            *self.elapsed.lock().unwrap()
+        }
+        fn sleep(
+            &self,
+            duration: Duration,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+            Box::pin(async move {
+                self.waits.lock().unwrap().push(duration);
+                *self.elapsed.lock().unwrap() += duration;
+            })
+        }
+    }
+
+    #[test]
+    fn dropped_connections_resume_and_eventually_give_up_with_kept_bytes() {
+        use tauri::Listener;
+        multi_thread_runtime().block_on(async {
+            for recover in [true, false] {
+                let directory = tempfile::tempdir().unwrap();
+                let state = Arc::new(
+                    AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap(),
+                );
+                let app = tauri::test::mock_app();
+                let events = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+                let captured = events.clone();
+                app.handle().listen("worker-message", move |event| {
+                    captured
+                        .lock()
+                        .unwrap()
+                        .push(serde_json::from_str(event.payload()).unwrap())
+                });
+                let payload = vec![42_u8; 2 * 1024 * 1024];
+                let hits = Arc::new(AtomicUsize::new(0));
+                let ranges = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let body = payload.clone();
+                let counts = hits.clone();
+                let recorded = ranges.clone();
+                let router = Router::new().route(
+                    "/model.bin",
+                    get(move |headers: axum::http::HeaderMap| {
+                        let body = body.clone();
+                        let counts = counts.clone();
+                        let recorded = recorded.clone();
+                        async move {
+                            let hit = counts.fetch_add(1, Ordering::SeqCst);
+                            let range = headers
+                                .get(http_header::RANGE)
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("")
+                                .to_owned();
+                            recorded.lock().unwrap().push(range.clone());
+                            if recover && hit >= 1 {
+                                assert_eq!(range, "bytes=1048576-");
+                                Response::builder()
+                                    .status(AxumStatus::PARTIAL_CONTENT)
+                                    .header(
+                                        http_header::CONTENT_RANGE,
+                                        "bytes 1048576-2097151/2097152",
+                                    )
+                                    .header(http_header::CONTENT_LENGTH, 1048576)
+                                    .body(Body::from(body[1048576..].to_vec()))
+                                    .unwrap()
+                            } else {
+                                let bytes = if range.is_empty() {
+                                    body[..1048576].to_vec()
+                                } else {
+                                    Vec::new()
+                                };
+                                let stream = futures_util::stream::once(async move {
+                                    Ok::<_, std::io::Error>(bytes)
+                                })
+                                .chain(
+                                    futures_util::stream::once(async {
+                                        tokio::time::sleep(Duration::from_millis(50)).await;
+                                        Err::<Vec<u8>, _>(std::io::Error::other(
+                                            "connection dropped",
+                                        ))
+                                    }),
+                                );
+                                Response::builder()
+                                    .status(if range.is_empty() {
+                                        AxumStatus::OK
+                                    } else {
+                                        AxumStatus::PARTIAL_CONTENT
+                                    })
+                                    .header(
+                                        http_header::CONTENT_RANGE,
+                                        "bytes 1048576-2097151/2097152",
+                                    )
+                                    .header(
+                                        http_header::CONTENT_LENGTH,
+                                        if range.is_empty() { 2097152 } else { 1048576 },
+                                    )
+                                    .body(Body::from_stream(stream))
+                                    .unwrap()
+                            }
+                        }
+                    }),
+                );
+                let server = tokio::spawn(async move {
+                    axum::serve(listener, router).await.unwrap();
+                });
+                state.catalog.lock().unwrap().models = vec![test_image_model(
+                    "m",
+                    "model.bin",
+                    &payload,
+                    format!("http://{addr}/model.bin"),
+                )];
+                let clock = Box::leak(Box::new(FakeRetryClock::default()));
+                let env = DownloadEnv {
+                    allow_local_http: true,
+                    available_space_override: Some(10_000_000),
+                    retry_clock: Some(clock),
+                };
+                let result = download_model_with_env(
+                    state.clone(),
+                    app.handle().clone(),
+                    "m".into(),
+                    false,
+                    env,
+                )
+                .await;
+                let events = events.lock().unwrap();
+                if recover {
+                    result.unwrap();
+                    assert_eq!(
+                        std::fs::read(state.model_root().join("model.bin")).unwrap(),
+                        payload
+                    );
+                    assert_eq!(ranges.lock().unwrap()[1], "bytes=1048576-");
+                    let progress: Vec<_> = events
+                        .iter()
+                        .filter(|e| e["type"] == "download-progress")
+                        .collect();
+                    assert!(progress.iter().any(|e| e["data"]["phase"] == "verifying"));
+                    assert_eq!(progress.last().unwrap()["data"]["received_bytes"], 2097152);
+                } else {
+                    assert!(result.is_err());
+                    let failed = events
+                        .iter()
+                        .find(|e| e["type"] == "download-failed")
+                        .unwrap();
+                    assert_eq!(failed["data"]["reason"], "connection");
+                    assert_eq!(failed["data"]["downloaded_bytes"], 1048576);
+                    assert_eq!(failed["data"]["total_bytes"], 2097152);
+                    assert_eq!(clock.now(), Duration::from_secs(600));
+                    assert_eq!(
+                        &clock.waits.lock().unwrap()[..5],
+                        &[5, 10, 20, 40, 60].map(Duration::from_secs)
+                    );
+                }
+                server.abort();
+            }
+        });
+    }
+
+    #[test]
+    fn slow_download_publishes_each_second_and_verifies_in_order() {
+        use tauri::Listener;
+        multi_thread_runtime().block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let state = Arc::new(
+                AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap(),
+            );
+            let app = tauri::test::mock_app();
+            let events = Arc::new(std::sync::Mutex::new(Vec::<(
+                std::time::Instant,
+                serde_json::Value,
+            )>::new()));
+            let captured = events.clone();
+            app.handle().listen("worker-message", move |event| {
+                captured.lock().unwrap().push((
+                    std::time::Instant::now(),
+                    serde_json::from_str(event.payload()).unwrap(),
+                ))
+            });
+            let changes = Arc::new(AtomicUsize::new(0));
+            let observed = changes.clone();
+            app.handle().listen("state-changed", move |_| {
+                observed.fetch_add(1, Ordering::SeqCst);
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let router = Router::new().route(
+                "/slow",
+                get(|| async {
+                    let stream = futures_util::stream::unfold(0, |i| async move {
+                        if i == 10 {
+                            None
+                        } else {
+                            tokio::time::sleep(Duration::from_millis(300)).await;
+                            Some((Ok::<_, std::io::Error>(vec![7_u8; 65536]), i + 1))
+                        }
+                    });
+                    Response::builder()
+                        .header(http_header::CONTENT_LENGTH, 10 * 65536)
+                        .body(Body::from_stream(stream))
+                        .unwrap()
+                }),
+            );
+            let server = tokio::spawn(async move {
+                axum::serve(listener, router).await.unwrap();
+            });
+            state.catalog.lock().unwrap().models = vec![test_image_model(
+                "slow",
+                "slow.bin",
+                &vec![7_u8; 10 * 65536],
+                format!("http://{addr}/slow"),
+            )];
+            let env = DownloadEnv {
+                allow_local_http: true,
+                available_space_override: Some(10_000_000),
+                retry_clock: None,
+            };
+            download_model_with_env(state, app.handle().clone(), "slow".into(), false, env)
+                .await
+                .unwrap();
+            let events = events.lock().unwrap();
+            let started = events
+                .iter()
+                .position(|(_, e)| e["type"] == "download-started")
+                .unwrap();
+            let completed = events
+                .iter()
+                .position(|(_, e)| e["type"] == "download-completed")
+                .unwrap();
+            let downloading: Vec<_> = events
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, e))| {
+                    e["type"] == "download-progress" && e["data"]["phase"] == "downloading"
+                })
+                .collect();
+            let verifying = events
+                .iter()
+                .position(|(_, e)| {
+                    e["type"] == "download-progress" && e["data"]["phase"] == "verifying"
+                })
+                .unwrap();
+            assert!(downloading.len() >= 3);
+            assert!(
+                started < downloading[0].0 && downloading[0].0 < verifying && verifying < completed
+            );
+            assert!(downloading.windows(2).all(
+                |pair| pair[1].1 .0.duration_since(pair[0].1 .0) <= Duration::from_millis(1500)
+            ));
+            assert_eq!(changes.load(Ordering::SeqCst), 3);
+            server.abort();
+        });
+    }
+
+    #[test]
+    fn resume_counts_only_new_network_bytes_and_checksum_failure_reports_zero() {
+        use tauri::Listener;
+        multi_thread_runtime().block_on(async {
+            for damaged in [false, true] {
+                let directory = tempfile::tempdir().unwrap();
+                let state = Arc::new(
+                    AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap(),
+                );
+                let app = tauri::test::mock_app();
+                let events = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+                let captured = events.clone();
+                app.handle().listen("worker-message", move |event| {
+                    captured
+                        .lock()
+                        .unwrap()
+                        .push(serde_json::from_str(event.payload()).unwrap())
+                });
+                let payload = vec![3_u8; 3 * 1024 * 1024];
+                let sent = if damaged {
+                    vec![4_u8; payload.len()]
+                } else {
+                    payload.clone()
+                };
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let router = Router::new().route(
+                    "/file",
+                    get(move |headers: axum::http::HeaderMap| {
+                        let sent = sent.clone();
+                        async move {
+                            let offset = if headers.contains_key(http_header::RANGE) {
+                                1048576
+                            } else {
+                                0
+                            };
+                            let mut response = Response::builder().status(if offset > 0 {
+                                AxumStatus::PARTIAL_CONTENT
+                            } else {
+                                AxumStatus::OK
+                            });
+                            if offset > 0 {
+                                response = response.header(
+                                    http_header::CONTENT_RANGE,
+                                    "bytes 1048576-3145727/3145728",
+                                );
+                            }
+                            response.body(Body::from(sent[offset..].to_vec())).unwrap()
+                        }
+                    }),
+                );
+                let server = tokio::spawn(async move {
+                    axum::serve(listener, router).await.unwrap();
+                });
+                state.catalog.lock().unwrap().models = vec![test_image_model(
+                    "m",
+                    "m.bin",
+                    &payload,
+                    format!("http://{addr}/file"),
+                )];
+                if !damaged {
+                    std::fs::create_dir_all(state.model_root()).unwrap();
+                    std::fs::write(state.model_root().join("m.bin.part"), &payload[..1048576])
+                        .unwrap();
+                }
+                let env = DownloadEnv {
+                    allow_local_http: true,
+                    available_space_override: Some(10_000_000),
+                    retry_clock: None,
+                };
+                let result =
+                    download_model_with_env(state, app.handle().clone(), "m".into(), false, env)
+                        .await;
+                let events = events.lock().unwrap();
+                if damaged {
+                    assert!(result.is_err());
+                    let event = events
+                        .iter()
+                        .find(|e| e["type"] == "download-failed")
+                        .unwrap();
+                    assert_eq!(event["data"]["reason"], "damaged");
+                    assert_eq!(event["data"]["downloaded_bytes"], 0);
+                } else {
+                    result.unwrap();
+                    let event = events
+                        .iter()
+                        .rev()
+                        .find(|e| e["type"] == "download-progress")
+                        .unwrap();
+                    assert_eq!(event["data"]["downloaded_bytes"], 3145728);
+                    assert_eq!(event["data"]["received_bytes"], 2097152);
+                }
+                server.abort();
+            }
+        });
+    }
+
+    #[test]
+    fn installed_bundle_file_is_verified_before_network_data() {
+        use tauri::Listener;
+        multi_thread_runtime().block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let state = Arc::new(
+                AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap(),
+            );
+            let app = tauri::test::mock_app();
+            let events = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+            let captured = events.clone();
+            app.handle().listen("worker-message", move |event| {
+                captured
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_str(event.payload()).unwrap())
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let router = Router::new().route("/file", get(|| async { Body::from("second") }));
+            let server = tokio::spawn(async move {
+                axum::serve(listener, router).await.unwrap();
+            });
+            let make_file = |name: &str, bytes: &[u8]| ModelFile {
+                role: name.into(),
+                filename: name.into(),
+                size_bytes: bytes.len() as u64,
+                sha256: sha256_hex(bytes),
+                download_url: format!("http://{addr}/file"),
+            };
+            state.catalog.lock().unwrap().video_models = vec![test_video_bundle(
+                "bundle",
+                "family",
+                vec![
+                    make_file("first.bin", b"first"),
+                    make_file("second.bin", b"second"),
+                ],
+            )];
+            let folder = state.model_root().join("family");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("first.bin"), b"first").unwrap();
+            let env = DownloadEnv {
+                allow_local_http: true,
+                available_space_override: Some(10_000_000),
+                retry_clock: None,
+            };
+            download_model_with_env(state, app.handle().clone(), "bundle".into(), false, env)
+                .await
+                .unwrap();
+            let events = events.lock().unwrap();
+            let progress: Vec<_> = events
+                .iter()
+                .filter(|e| e["type"] == "download-progress")
+                .collect();
+            assert_eq!(progress[0]["data"]["phase"], "verifying");
+            assert_eq!(progress[0]["data"]["received_bytes"], 0);
+            assert!(progress
+                .iter()
+                .any(|e| e["data"]["downloaded_bytes"] == 5 && e["data"]["received_bytes"] == 0));
+            server.abort();
+        });
     }
 
     #[test]
@@ -1534,6 +2706,7 @@ mod tests {
             let env = DownloadEnv {
                 allow_local_http: true,
                 available_space_override: Some(10_000_000),
+                retry_clock: None,
             };
             let mut tasks = Vec::new();
             for i in 1..=3 {
@@ -1733,6 +2906,7 @@ mod tests {
             let env = DownloadEnv {
                 allow_local_http: true,
                 available_space_override: Some(10_000_000),
+                retry_clock: None,
             };
             let t_keep1 = tokio::spawn(download_model_with_env(
                 state.clone(),
@@ -1838,6 +3012,7 @@ mod tests {
             let env = DownloadEnv {
                 allow_local_http: true,
                 available_space_override: Some(1500),
+                retry_clock: None,
             };
             let t_a = tokio::spawn(download_model_with_env(
                 state.clone(),
@@ -1896,6 +3071,8 @@ mod tests {
                 progress: 0.0,
                 downloaded_bytes: 0,
                 total_bytes: 1200,
+                received_bytes: 0,
+                verifying: false,
                 planned_files: vec![shared.clone(), unique_a],
                 cancellation: Arc::new(AtomicBool::new(false)),
                 cancel_notify: Arc::new(Notify::new()),
@@ -1906,6 +3083,7 @@ mod tests {
         let env = DownloadEnv {
             allow_local_http: true,
             available_space_override: Some(1900),
+            retry_clock: None,
         };
         assert!(check_summed_disk_space_locked(
             &downloads,
@@ -1918,6 +3096,7 @@ mod tests {
         let too_tight = DownloadEnv {
             allow_local_http: true,
             available_space_override: Some(1800),
+            retry_clock: None,
         };
         assert!(check_summed_disk_space_locked(
             &downloads,
@@ -1926,6 +3105,38 @@ mod tests {
             too_tight
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_file_over_4_gb_is_refused_on_a_fat32_drive_before_the_download_starts() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = |size: u64| PlannedFile {
+            destination: directory.path().join("edit.gguf"),
+            partial: directory.path().join("edit.gguf.part"),
+            expected_size: size,
+        };
+        let env = DownloadEnv {
+            allow_local_http: true,
+            available_space_override: Some(u64::MAX / 2),
+            retry_clock: None,
+        };
+        let check = |size: u64| {
+            check_summed_disk_space_locked(&HashMap::new(), &[file(size)], directory.path(), env)
+        };
+        crate::disk_room::set_test_fat(true);
+        let refused = check(12_000_000_000).unwrap_err().to_string();
+        let small = check(crate::disk_room::FAT32_FILE_LIMIT);
+        crate::disk_room::set_test_fat(false);
+        assert!(
+            refused.contains(
+                "This drive is formatted as FAT32 and cannot hold a file over 4 GB. Format it \
+                 as exFAT, or choose a model folder on another drive under Settings › Storage."
+            ),
+            "{refused}"
+        );
+        assert!(small.is_ok());
+        // exFAT, NTFS and the others hold it.
+        assert!(check(12_000_000_000).is_ok());
     }
 
     #[test]
@@ -2040,6 +3251,7 @@ mod tests {
             let env = DownloadEnv {
                 allow_local_http: true,
                 available_space_override: Some(10_000_000),
+                retry_clock: None,
             };
             let t_a = tokio::spawn(download_model_with_env(
                 state.clone(),
@@ -2159,6 +3371,7 @@ mod tests {
             let env = DownloadEnv {
                 allow_local_http: true,
                 available_space_override: Some(10_000_000),
+                retry_clock: None,
             };
             let (r1, r_bad, r2) = tokio::join!(
                 download_model_with_env(state.clone(), handle.clone(), "good1".into(), false, env),
@@ -2232,6 +3445,7 @@ mod tests {
             let env = DownloadEnv {
                 allow_local_http: true,
                 available_space_override: Some(10_000_000),
+                retry_clock: None,
             };
             download_model_with_env(
                 state.clone(),
@@ -2268,7 +3482,603 @@ mod tests {
         });
     }
 
+    #[test]
+    fn trickle_guard_flags_sustained_slow_streams_and_tracks_healthy_bursts() {
+        let start = tokio::time::Instant::now();
+        let mut guard = TrickleGuard::new(start);
+        // 6 MB in 5 seconds (~1.2 MB/s) is healthy and marks saw_healthy_burst.
+        assert!(!guard.record(6 * 1024 * 1024, start + Duration::from_secs(5)));
+        assert!(guard.saw_healthy_burst());
+        // Full 30 s window ending above threshold resets without triggering.
+        assert!(!guard.record(1024, start + TRICKLE_WINDOW));
+        // Next 30 s window with only 30 KB/s triggers a trickle reconnect.
+        assert!(!guard.record(500 * 1024, start + TRICKLE_WINDOW + Duration::from_secs(15)));
+        assert!(guard.record(400 * 1024, start + TRICKLE_WINDOW * 2));
+    }
+
     fn bytes_chunk(bytes: Vec<u8>) -> Vec<u8> {
         bytes
+    }
+
+    #[test]
+    fn download_failure_names_the_model_and_user_cancellation_never_reports_failure() {
+        use tauri::Listener;
+
+        multi_thread_runtime().block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let state = Arc::new(
+                AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap(),
+            );
+            let app = tauri::test::mock_app();
+            let events = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+            let captured = events.clone();
+            app.handle().listen("worker-message", move |event| {
+                captured
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_str(event.payload()).unwrap());
+            });
+
+            let arrived = Arc::new(Notify::new());
+            let proceed = Arc::new(Notify::new());
+            let arrived_srv = arrived.clone();
+            let proceed_srv = proceed.clone();
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let router = Router::new()
+                .route(
+                    "/missing.bin",
+                    get(|| async {
+                        Response::builder()
+                            .status(AxumStatus::NOT_FOUND)
+                            .body(Body::empty())
+                            .unwrap()
+                    }),
+                )
+                .route(
+                    "/cancelled-404.bin",
+                    get(move || {
+                        let arrived = arrived_srv.clone();
+                        let proceed = proceed_srv.clone();
+                        async move {
+                            arrived.notify_waiters();
+                            proceed.notified().await;
+                            Response::builder()
+                                .status(AxumStatus::NOT_FOUND)
+                                .body(Body::empty())
+                                .unwrap()
+                        }
+                    }),
+                );
+            let server = tokio::spawn(async move {
+                axum::serve(listener, router).await.unwrap();
+            });
+
+            let payload = b"0123456789abcdef".to_vec();
+            let mut missing_model = test_image_model(
+                "span_photo_x4",
+                "span.bin",
+                &payload,
+                format!("http://{addr}/missing.bin"),
+            );
+            missing_model.display_name = "SPAN ×4 NomosUni".into();
+            let mut cancel_model = test_image_model(
+                "span_cancel",
+                "span_cancel.bin",
+                &payload,
+                format!("http://{addr}/cancelled-404.bin"),
+            );
+            cancel_model.display_name = "SPAN ×4 Cancel".into();
+            state.catalog.lock().unwrap().models = vec![missing_model, cancel_model];
+
+            let env = DownloadEnv {
+                allow_local_http: true,
+                available_space_override: Some(10_000_000),
+                retry_clock: None,
+            };
+
+            let err = download_model_with_env(
+                state.clone(),
+                app.handle().clone(),
+                "span_photo_x4".into(),
+                false,
+                env,
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                err.to_string().contains("SPAN ×4 NomosUni")
+                    && err.to_string().contains("HTTP 404"),
+                "expected model name and HTTP 404 in error, got: {err}"
+            );
+            {
+                let runtime = state.runtime.lock().unwrap();
+                assert_eq!(runtime.status_title, "Download failed");
+                assert!(
+                    runtime.status_detail.contains("SPAN ×4 NomosUni"),
+                    "expected model name in status_detail, got: {}",
+                    runtime.status_detail
+                );
+            }
+            {
+                let recorded = events.lock().unwrap();
+                let failed = recorded
+                    .iter()
+                    .find(|e| {
+                        e["type"] == "download-failed" && e["data"]["model_id"] == "span_photo_x4"
+                    })
+                    .expect("expected download-failed event");
+                let msg = failed["data"]["error_message"].as_str().unwrap_or("");
+                assert!(
+                    msg.contains("SPAN ×4 NomosUni") && msg.contains("HTTP 404"),
+                    "expected model name in download-failed error_message, got: {msg}"
+                );
+            }
+
+            // Now start a download and cancel it right as the server answers with 404.
+            let state_run = state.clone();
+            let handle_run = app.handle().clone();
+            let task = tokio::spawn(async move {
+                download_model_with_env(state_run, handle_run, "span_cancel".into(), false, env)
+                    .await
+            });
+            tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+                .await
+                .unwrap();
+            cancel_download(&state, "span_cancel").unwrap();
+            proceed.notify_waiters();
+
+            let cancel_err = task.await.unwrap().unwrap_err();
+            assert!(
+                is_cancelled(&cancel_err),
+                "cancelled download must report cancellation, got: {cancel_err}"
+            );
+            {
+                let runtime = state.runtime.lock().unwrap();
+                assert_eq!(runtime.status_title, "Download stopped");
+                assert!(!runtime.status_detail.contains("404"));
+            }
+            {
+                let recorded = events.lock().unwrap();
+                assert!(
+                    recorded.iter().any(|e| {
+                        e["type"] == "download-cancelled" && e["data"]["model_id"] == "span_cancel"
+                    }),
+                    "expected download-cancelled event for span_cancel"
+                );
+                assert!(
+                    !recorded.iter().any(|e| {
+                        e["type"] == "download-failed" && e["data"]["model_id"] == "span_cancel"
+                    }),
+                    "cancelled download must never emit download-failed"
+                );
+            }
+
+            server.abort();
+        });
+    }
+
+    #[test]
+    fn oversized_response_and_bad_resume_range_remove_partial_file_and_report_clean_reason() {
+        use tauri::Listener;
+
+        multi_thread_runtime().block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let state = Arc::new(
+                AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap(),
+            );
+            let app = tauri::test::mock_app();
+            let events = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+            let captured = events.clone();
+            app.handle().listen("worker-message", move |event| {
+                captured
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_str(event.payload()).unwrap());
+            });
+
+            let payload: Vec<u8> = (0_u8..128).collect();
+            let mode = Arc::new(AtomicUsize::new(0));
+            let mode_srv = mode.clone();
+            let body_srv = payload.clone();
+            let ranges = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let ranges_srv = ranges.clone();
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let router = Router::new().route(
+                "/item.bin",
+                get(move |headers: axum::http::HeaderMap| {
+                    let mode = mode_srv.load(Ordering::SeqCst);
+                    let body = body_srv.clone();
+                    let range = headers
+                        .get(http_header::RANGE)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_owned();
+                    ranges_srv.lock().unwrap().push(range);
+                    async move {
+                        if mode == 0 {
+                            // Two chunks: first 64 bytes written to .part, second 100 bytes exceeds 128.
+                            let stream = futures_util::stream::iter(vec![
+                                Ok::<_, std::io::Error>(vec![9_u8; 64]),
+                                Ok::<_, std::io::Error>(vec![9_u8; 100]),
+                            ]);
+                            Response::builder()
+                                .status(AxumStatus::OK)
+                                .body(Body::from_stream(stream))
+                                .unwrap()
+                        } else if mode == 1 {
+                            // Invalid 206 Content-Range when resuming from offset 64.
+                            Response::builder()
+                                .status(AxumStatus::PARTIAL_CONTENT)
+                                .header(http_header::CONTENT_RANGE, "bytes 0-127/128")
+                                .header(http_header::CONTENT_LENGTH, 128)
+                                .body(Body::from(body))
+                                .unwrap()
+                        } else {
+                            Response::builder()
+                                .status(AxumStatus::OK)
+                                .header(http_header::CONTENT_LENGTH, body.len())
+                                .body(Body::from(body))
+                                .unwrap()
+                        }
+                    }
+                }),
+            );
+            let server = tokio::spawn(async move {
+                axum::serve(listener, router).await.unwrap();
+            });
+
+            state.catalog.lock().unwrap().models = vec![test_image_model(
+                "item_m",
+                "item.bin",
+                &payload,
+                format!("http://{addr}/item.bin"),
+            )];
+            let env = DownloadEnv {
+                allow_local_http: true,
+                available_space_override: Some(10_000_000),
+                retry_clock: None,
+            };
+            let dest = state.model_root().join("item.bin");
+            let part = partial_path(&dest);
+
+            // 1. Oversized stream removes .part and reports 0 kept bytes with "damaged".
+            let err = download_model_with_env(
+                state.clone(),
+                app.handle().clone(),
+                "item_m".into(),
+                false,
+                env,
+            )
+            .await
+            .unwrap_err();
+            assert!(err.to_string().contains("more data than expected"));
+            assert!(
+                !part.exists(),
+                "oversized stream must remove untrusted .part"
+            );
+            {
+                let recorded = events.lock().unwrap();
+                let failed = recorded
+                    .iter()
+                    .rfind(|e| e["type"] == "download-failed")
+                    .unwrap();
+                assert_eq!(failed["data"]["reason"], "damaged");
+                assert_eq!(failed["data"]["downloaded_bytes"], 0);
+            }
+
+            // 2. Invalid 206 Content-Range removes stale .part and classifies as "server".
+            std::fs::create_dir_all(state.model_root()).unwrap();
+            std::fs::write(&part, &payload[..64]).unwrap();
+            mode.store(1, Ordering::SeqCst);
+            let err = download_model_with_env(
+                state.clone(),
+                app.handle().clone(),
+                "item_m".into(),
+                false,
+                env,
+            )
+            .await
+            .unwrap_err();
+            assert!(err.to_string().contains("invalid resume range"));
+            assert!(
+                !part.exists(),
+                "invalid resume range must discard stale .part so the next attempt starts cleanly"
+            );
+            {
+                let recorded = events.lock().unwrap();
+                let failed = recorded
+                    .iter()
+                    .rfind(|e| e["type"] == "download-failed")
+                    .unwrap();
+                assert_eq!(failed["data"]["reason"], "server");
+                assert_eq!(failed["data"]["downloaded_bytes"], 0);
+            }
+
+            // 3. Subsequent download starts cleanly from byte 0 (no Range header) and installs.
+            mode.store(2, Ordering::SeqCst);
+            download_model_with_env(
+                state.clone(),
+                app.handle().clone(),
+                "item_m".into(),
+                false,
+                env,
+            )
+            .await
+            .unwrap();
+            assert_eq!(ranges.lock().unwrap().last().unwrap(), "");
+            assert_eq!(std::fs::read(&dest).unwrap(), payload);
+
+            server.abort();
+        });
+    }
+
+    #[test]
+    fn http_404_is_classified_as_server_and_unset_revision_refuses_before_network() {
+        assert_eq!(
+            failure_reason(&AppError::Download(
+                "model server returned HTTP 404 Not Found".into()
+            )),
+            "server"
+        );
+        assert_eq!(
+            failure_reason(&AppError::Download(
+                "model server returned HTTP 403 Forbidden".into()
+            )),
+            "server"
+        );
+
+        // No model of the shipped catalogs has an unset revision any more (held models stay out
+        // of them), so the check is held to the address a held model would have.
+        let err = validate_artifact_metadata(
+            "https://github.com/HerRei/localsr-models/releases/download/revision-not-set/4xLocalSRFilm_PULSE-64x8.safetensors",
+            1,
+            &"0".repeat(64),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("not available for download yet in this build"),
+            "expected plain unpublished message, got: {err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn storage_io_errors_report_disk_full_and_read_only_folder_plainly() {
+        use std::os::unix::fs::PermissionsExt;
+        use tauri::Listener;
+
+        let enospc = AppError::Io(std::io::Error::from_raw_os_error(libc::ENOSPC));
+        assert_eq!(failure_reason(&enospc), "disk_full");
+
+        multi_thread_runtime().block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let paths = crate::paths::AppPaths::under(directory.path());
+            let state = Arc::new(AppState::from_paths(paths).unwrap());
+            let app = tauri::test::mock_app();
+            let events = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+            let captured = events.clone();
+            app.handle().listen("worker-message", move |event| {
+                captured
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_str(event.payload()).unwrap());
+            });
+
+            let payload = b"readonly-test-bytes".to_vec();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let body = payload.clone();
+            let router = Router::new().route(
+                "/ro.bin",
+                get(move || {
+                    let body = body.clone();
+                    async move {
+                        Response::builder()
+                            .status(AxumStatus::OK)
+                            .header(http_header::CONTENT_LENGTH, body.len())
+                            .body(Body::from(body))
+                            .unwrap()
+                    }
+                }),
+            );
+            let server = tokio::spawn(async move {
+                axum::serve(listener, router).await.unwrap();
+            });
+
+            state.catalog.lock().unwrap().models = vec![test_image_model(
+                "ro_m",
+                "ro.bin",
+                &payload,
+                format!("http://{addr}/ro.bin"),
+            )];
+            let root = state.model_root();
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+            let env = DownloadEnv {
+                allow_local_http: true,
+                available_space_override: Some(10_000_000),
+                retry_clock: None,
+            };
+            let result = download_model_with_env(
+                state.clone(),
+                app.handle().clone(),
+                "ro_m".into(),
+                false,
+                env,
+            )
+            .await;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            let err = result.unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("the model folder cannot be written to"),
+                "expected plain folder permission message, got: {err}"
+            );
+            let recorded = events.lock().unwrap();
+            let failed = recorded
+                .iter()
+                .rfind(|e| e["type"] == "download-failed")
+                .unwrap();
+            assert_eq!(failed["data"]["reason"], "folder");
+
+            server.abort();
+        });
+    }
+
+    #[test]
+    fn cancel_then_immediate_restart_waits_for_cleanup_and_resumes_in_order() {
+        use tauri::Listener;
+
+        multi_thread_runtime().block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let state = Arc::new(
+                AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap(),
+            );
+            let app = tauri::test::mock_app();
+            let events = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+            let captured = events.clone();
+            app.handle().listen("worker-message", move |event| {
+                captured
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_str(event.payload()).unwrap());
+            });
+
+            let payload = vec![55_u8; 131_072];
+            let first_chunk_sent = Arc::new(Notify::new());
+            let first_chunk_srv = first_chunk_sent.clone();
+            let hits = Arc::new(AtomicUsize::new(0));
+            let hits_srv = hits.clone();
+            let body_srv = payload.clone();
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let router = Router::new().route(
+                "/restart.bin",
+                get(move |headers: axum::http::HeaderMap| {
+                    let hit = hits_srv.fetch_add(1, Ordering::SeqCst);
+                    let body = body_srv.clone();
+                    let sent = first_chunk_srv.clone();
+                    let range = headers
+                        .get(http_header::RANGE)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_owned();
+                    async move {
+                        if hit == 0 {
+                            let half = body[..65_536].to_vec();
+                            let stream = futures_util::stream::once(async move {
+                                sent.notify_waiters();
+                                Ok::<_, std::io::Error>(half)
+                            })
+                            .chain(futures_util::stream::once(async {
+                                tokio::time::sleep(Duration::from_secs(10)).await;
+                                Ok::<_, std::io::Error>(vec![55_u8; 65_536])
+                            }));
+                            Response::builder()
+                                .status(AxumStatus::OK)
+                                .header(http_header::ACCEPT_RANGES, "bytes")
+                                .header(http_header::CONTENT_LENGTH, body.len())
+                                .body(Body::from_stream(stream))
+                                .unwrap()
+                        } else if range == "bytes=65536-" {
+                            Response::builder()
+                                .status(AxumStatus::PARTIAL_CONTENT)
+                                .header(http_header::CONTENT_RANGE, "bytes 65536-131071/131072")
+                                .header(http_header::CONTENT_LENGTH, 65_536)
+                                .body(Body::from(body[65_536..].to_vec()))
+                                .unwrap()
+                        } else {
+                            Response::builder()
+                                .status(AxumStatus::OK)
+                                .header(http_header::CONTENT_LENGTH, body.len())
+                                .body(Body::from(body))
+                                .unwrap()
+                        }
+                    }
+                }),
+            );
+            let server = tokio::spawn(async move {
+                axum::serve(listener, router).await.unwrap();
+            });
+
+            state.catalog.lock().unwrap().models = vec![test_image_model(
+                "restart_m",
+                "restart.bin",
+                &payload,
+                format!("http://{addr}/restart.bin"),
+            )];
+            let env = DownloadEnv {
+                allow_local_http: true,
+                available_space_override: Some(10_000_000),
+                retry_clock: None,
+            };
+
+            let state_first = state.clone();
+            let handle_first = app.handle().clone();
+            let first_task = tokio::spawn(async move {
+                download_model_with_env(state_first, handle_first, "restart_m".into(), false, env)
+                    .await
+            });
+
+            tokio::time::timeout(Duration::from_secs(5), first_chunk_sent.notified())
+                .await
+                .unwrap();
+            // Give BufWriter/stream one brief moment to receive the chunk while task #1 is still in until_data.
+            tokio::time::sleep(Duration::from_millis(20)).await;
+
+            // Cancel and IMMEDIATELY start again before task #1 unwinds its 250ms cancel poll!
+            cancel_download(&state, "restart_m").unwrap();
+            download_model_with_env(
+                state.clone(),
+                app.handle().clone(),
+                "restart_m".into(),
+                false,
+                env,
+            )
+            .await
+            .unwrap();
+
+            let first_err = first_task.await.unwrap().unwrap_err();
+            assert!(is_cancelled(&first_err));
+            assert_eq!(
+                std::fs::read(state.model_root().join("restart.bin")).unwrap(),
+                payload
+            );
+            assert!(state.catalog.lock().unwrap().models[0].installed);
+
+            // Event ordering: download-cancelled for task #1 must precede task #2's download-queued/completed!
+            let recorded = events.lock().unwrap();
+            let types: Vec<&str> = recorded
+                .iter()
+                .filter(|e| e["data"]["model_id"] == "restart_m")
+                .filter_map(|e| e["type"].as_str())
+                .collect();
+            let cancel_idx = types
+                .iter()
+                .position(|t| *t == "download-cancelled")
+                .expect("expected download-cancelled");
+            let second_queue_idx = types
+                .iter()
+                .rposition(|t| *t == "download-queued")
+                .expect("expected second download-queued");
+            let complete_idx = types
+                .iter()
+                .position(|t| *t == "download-completed")
+                .expect("expected download-completed");
+            assert!(
+                cancel_idx < second_queue_idx && second_queue_idx < complete_idx,
+                "expected cancelled before second queued before completed, got: {types:?}"
+            );
+
+            server.abort();
+        });
     }
 }

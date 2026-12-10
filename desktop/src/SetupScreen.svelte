@@ -96,7 +96,7 @@
                   >Check for updates when LocalSR starts</label
                 ><HelpTip
                   label="Check for updates when LocalSR starts"
-                  text={`Reads the update feed on GitHub Pages once at launch and tells you when a newer version exists. Nothing about you or your files is sent; GitHub sees your IP address, as any website does. With this off, Check for Updates… in the ${menu} menu still works.`}
+                  text={`Checks the update feed on GitHub Pages once at launch. Nothing about you or your files is sent, and GitHub sees only your IP address like any website. With this off, Check for Updates… in the ${menu} menu still works.`}
                 /></span
               >
             </div>
@@ -115,7 +115,7 @@
                   >Send an anonymous count with each update check</label
                 ><HelpTip
                   label="Send an anonymous count with each update check"
-                  text="After an update check, sends the app version, platform and release channel to the developer's server. No ID, no cookies, nothing about your files, and your IP address is not stored. It shows how many copies of LocalSR are in use."
+                  text="Sends app version, platform, and release channel after an update check. No ID, cookies, or file data are sent, and your IP address is not stored."
                 /></span
               >
             </div>
@@ -134,7 +134,7 @@
               ><label class="setting-label" for="setup-crash-reports">Offer to report crashes</label
               ><HelpTip
                 label="Offer to report crashes"
-                text="After a crash, LocalSR asks at the next start whether you want to report it. Reports stay on this computer and are never sent automatically: you read the report first and decide whether to open a GitHub issue with it. File names and paths are removed."
+                text="Asks at the next start after a crash whether you want to report it. Reports stay on this computer with file names and paths stripped until you choose to open a GitHub issue."
               /></span
             >
           </div>
@@ -188,7 +188,7 @@
           <span class="label-with-tip"
             ><label class="setting-label" for="setup-contrast">High contrast</label><HelpTip
               label="High contrast"
-              text="Stronger text, borders and focus outlines. Also turns on by itself when your computer asks for more contrast."
+              text="Stronger text, borders, and focus outlines. Turns on automatically when your computer asks for more contrast."
             /></span
           >
         </div>
@@ -228,7 +228,7 @@
                 >Play a sound when a file finishes</label
               ><HelpTip
                 label="Play a sound when a file finishes"
-                text="Plays your system's notification sound with the notification that a file is finished or has failed. Notifications stay on for this; if your computer mutes them, there is no sound."
+                text="Plays your system notification sound when a file finishes or fails. Muted system notifications silence it too."
               /></span
             >
           </div>

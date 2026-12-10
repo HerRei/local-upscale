@@ -1,42 +1,72 @@
+pub mod app_archive_engine;
 #[cfg(target_os = "linux")]
 mod appimage_gstreamer;
+mod autopilot;
 mod cache_cleanup;
 mod cancellation;
 mod catalog;
+mod checkpoint_approvals;
 mod commands;
 mod compare;
 mod crash_reports;
 mod database;
+mod dereflect;
 mod disk_room;
 mod distribution;
 mod downloads;
 mod editing;
+pub mod engine_chunks;
+mod engine_files;
 mod engine_manager;
 mod engine_payload;
 mod error;
+mod found_marks;
 mod gpu_notice;
 mod grants;
+mod hand_off;
 mod headless_smoke;
 mod integrations;
+mod job_plan;
 mod launch;
-#[cfg(any(target_os = "linux", test))]
+pub mod macos_bundle_installer;
+#[cfg(any(target_os = "macos", test))]
+mod macos_window;
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 mod media_server;
+mod model_speeds;
 mod model_storage;
+mod name_pattern;
 mod native_menu;
 mod output_names;
+mod patch_preview;
 mod paths;
 mod pipe_lines;
+mod plugin_token;
+mod portable_copy;
+mod preview_cache;
 mod process_priority;
 mod process_tree;
 mod programs;
+mod protocol;
 mod queue_timing;
+mod regular_file;
+mod repair_mask;
 mod results;
+mod run_report;
+mod scan_check;
 mod settings;
 mod state;
+mod stay_awake;
+mod step_results;
+mod steps;
+mod system_accent;
+mod target_size;
+mod text_detect;
 mod tray;
 mod types;
 mod update_storage;
 mod updates;
+mod verified_dir;
 mod video_preview;
 mod worker;
 
@@ -49,12 +79,25 @@ use std::{
     time::Duration,
 };
 
-use launch::{ImmediateAction, LaunchIntent, ParsedLaunch};
+use launch::{ImmediateAction, LaunchIntent, LaunchPolicy, ParsedLaunch};
 use state::{lock, AppState};
 use tauri::{Emitter, Manager};
 
 pub(crate) fn compiled_context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
+}
+
+/// The compiled context, with Tauri's own app folders in a portable copy's data folder: on
+/// Windows and Linux they hold the window's web data (WebView2's and WebKitGTK's profile).
+/// WKWebView keeps its data in the account's Library whatever the folders are.
+fn app_context() -> tauri::Context<tauri::Wry> {
+    let mut context = compiled_context();
+    if let Some(copy) = portable_copy::current().filter(|copy| copy.writable()) {
+        context.config_mut().app.app_directories_override = Some(
+            tauri::utils::config::AppDirectoriesOverride::Root(copy.webview_root()),
+        );
+    }
+    context
 }
 
 #[doc(hidden)]
@@ -71,11 +114,54 @@ pub fn fuzz_parse_engine_manifest(bytes: &[u8]) -> std::io::Result<()> {
 ///
 /// When the app is launched by opening a document, `application:openURLs:` is
 /// delivered before Tauri's `Ready` event runs `setup`, so there is no managed
-/// state yet. The intents wait here and are moved into the state in `setup`.
+/// state yet. The paths wait here and are read as a request in `setup`, which, like
+/// the open event, runs on the main thread.
 #[cfg(target_os = "macos")]
-static EARLY_OPEN_INTENTS: std::sync::Mutex<Vec<LaunchIntent>> = std::sync::Mutex::new(Vec::new());
+static EARLY_OPENED_PATHS: std::sync::Mutex<Vec<Vec<PathBuf>>> = std::sync::Mutex::new(Vec::new());
+
+/// What launches are checked against: the account's plugin token (`plugin_token.rs`), the
+/// home folder and the temporary folder. Read again for every launch, so a token made after
+/// LocalSR started counts too.
+fn launch_policy() -> LaunchPolicy {
+    LaunchPolicy::current(
+        plugin_token::account_folder().and_then(|folder| plugin_token::load(&folder)),
+    )
+}
+
+/// Launch requests that arrive while LocalSR runs are read on this thread, one after another
+/// in the order they came, so reading a request (its run file, its files and folders) never
+/// holds up the window.
+fn on_launch_thread(job: impl FnOnce() + Send + 'static) {
+    type Job = Box<dyn FnOnce() + Send>;
+    static QUEUE: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Sender<Job>>> =
+        std::sync::OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let (sender, receiver) = std::sync::mpsc::channel::<Job>();
+        let spawned = thread::Builder::new()
+            .name("localsr-launch".into())
+            .spawn(move || {
+                for job in receiver {
+                    job();
+                }
+            });
+        if let Err(error) = spawned {
+            eprintln!("LocalSR could not start the launch reader: {error}");
+        }
+        std::sync::Mutex::new(sender)
+    });
+    let job: Job = Box::new(job);
+    let unsent = match queue.lock() {
+        Ok(sender) => sender.send(job).err().map(|error| error.0),
+        Err(_) => Some(job),
+    };
+    // Without the thread the request is still read, here.
+    if let Some(job) = unsent {
+        job();
+    }
+}
 
 pub fn run() {
+    let restarted = hand_off::take_restarted_marker();
     #[cfg(target_os = "linux")]
     appimage_gstreamer::use_own_registry();
     // No UI, profile or worker: other updater processes query the file they are
@@ -87,11 +173,16 @@ pub fn run() {
         println!("{}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    if let Some(exit_code) = engine_payload::run_arguments(&env::args_os().collect::<Vec<_>>()) {
+    let raw_args: Vec<OsString> = env::args_os().collect();
+    if let Some(exit_code) = engine_payload::run_arguments(&raw_args) {
+        std::process::exit(exit_code);
+    }
+    if let Some(exit_code) = paths::run_uninstall_cleanup_arguments(&raw_args) {
         std::process::exit(exit_code);
     }
     let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let parsed = launch::parse_os_arguments(env::args_os().skip(1), &cwd);
+    // The flags only; the request is read again below, once the profile's token is known.
+    let parsed = launch::parse_os_arguments(env::args_os().skip(1), &cwd, &LaunchPolicy::default());
     if parsed.headless_smoke_test {
         let exit_code = headless_smoke::run();
         if exit_code != 0 {
@@ -106,34 +197,159 @@ pub fn run() {
         return;
     }
 
+    // A portable copy that cannot write beside itself, or an executable started from inside
+    // its zip, ends here with a system message, before anything is written.
+    if let Some(exit_code) = portable_copy::stop_at_start() {
+        std::process::exit(exit_code);
+    }
+
     crash_reports::install_hook();
+    let mut token_problem = None;
     if let Ok(paths) = paths::AppPaths::discover() {
         let enabled = settings::load(&paths).0.crash_reports;
         crash_reports::configure_hook(&paths, enabled);
         crash_reports::cleanup(&paths);
+        // The plugins copy this token into their run files (`plugin_token.rs`); without it
+        // they cannot work, which the window says once.
+        if paths.portable_copy.is_none() {
+            if let Err(error) = plugin_token::ensure(&paths.next_root) {
+                token_problem = Some(format!(
+                    "LocalSR could not make the key its Lightroom and Photoshop plugins use, in {}: {error}. The plugins will report a missing key until it can.",
+                    paths.next_root.display()
+                ));
+            }
+        }
     }
+    // Defer parsing launch arguments (and consuming any one-use private plugin request_ref)
+    // until `.setup(...)` AFTER `tauri_plugin_single_instance` decides this process is the
+    // winning instance — otherwise a secondary Windows/Linux process would consume the private
+    // request before forwarding its original argv to the running instance.
+    let initial_args: Vec<OsString> = env::args_os().skip(1).collect();
 
     // A crash during an executable swap is rolled back before anything opens the profile.
     if updates::recover_interrupted_update() {
         return;
     }
+    // Then an engine switch that a crash cut short, for the version that runs now.
+    updates::recover_engine_switch_at_start();
     // And an engine installation that a crash killed between its two renames, beside it.
     if let Ok(executable) = env::current_exe() {
         engine_payload::recover_beside(&executable);
     }
+    #[cfg(target_os = "macos")]
+    macos_window::disable_state_restoration("com.localsr.desktop.next");
 
-    let initial_intent = parsed.intent;
-    let smoke_test = parsed.smoke_test;
-    let application = tauri::Builder::default()
+    let application = match build_application(initial_args, cwd, parsed.smoke_test, token_problem) {
+        Ok(application) => application,
+        Err(error) if hand_off::is_hand_off_failure(&error) => {
+            recover_from_failed_hand_off(&error, restarted)
+        }
+        Err(error) => panic!("failed to build LocalSR: {error:?}"),
+    };
+
+    application.run(|app, event| {
+        if matches!(&event, tauri::RunEvent::Exit) {
+            let state = app.state::<Arc<AppState>>();
+            let _ = step_results::release(&state);
+            let _ = step_results::drop_run(&state);
+            worker::shutdown(&state);
+            // Keep the process alive until the supervisor has removed the job's scratch.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while state.worker.pid.load(std::sync::atomic::Ordering::SeqCst) != 0
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if let Ok(mut server) = state.media_server.lock() {
+                server.take();
+            };
+        }
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Opened { urls } = &event {
+            let paths = urls
+                .iter()
+                .filter_map(|url| url.to_file_path().ok())
+                .collect::<Vec<_>>();
+            if paths.is_empty() {
+                return;
+            }
+            if app.try_state::<Arc<AppState>>().is_some() {
+                // A run file (`launch::RUN_FILE_EXTENSION`) opens as the request it holds.
+                let app = app.clone();
+                on_launch_thread(move || {
+                    let Some(state) = app.try_state::<Arc<AppState>>() else {
+                        return;
+                    };
+                    let state = state.inner().clone();
+                    let policy = launch_policy();
+                    let intents = launch::intents_for_opened_paths(&paths, &policy);
+                    enqueue_launch_intents(&app, &state, intents, &policy);
+                });
+            } else if let Ok(mut early) = EARLY_OPENED_PATHS.lock() {
+                early.push(paths);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { .. } = &event {
+            focus_main_window(app);
+        }
+    });
+}
+
+/// Tell the user once about what start-up had to work around.
+fn show_startup_notices(app: &tauri::AppHandle, state: &AppState) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+    let mut notices = state.take_startup_notices();
+    notices.extend(engine_manager::engine_waiting_notice(
+        state,
+        &updates::UpdateConfig::load(),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    ));
+    if notices.is_empty() {
+        return;
+    }
+    app.dialog()
+        .message(notices.join("\n\n"))
+        .title("LocalSR")
+        .kind(MessageDialogKind::Warning)
+        .show(|_| {});
+}
+
+fn run_immediate_action(action: ImmediateAction) -> Option<i32> {
+    let result = match action {
+        ImmediateAction::Run => return None,
+        ImmediateAction::InstallIntegrations => integrations::install(),
+        ImmediateAction::UninstallIntegrations => integrations::uninstall(),
+    };
+    match result {
+        Ok(status) => {
+            println!("{}", status.summary);
+            Some(0)
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            Some(1)
+        }
+    }
+}
+
+/// The app. Build it at most once per process: the event loop it creates cannot be
+/// created again (see `hand_off`).
+fn build_application(
+    initial_args: Vec<OsString>,
+    initial_cwd: PathBuf,
+    smoke_test: bool,
+    token_problem: Option<String>,
+) -> tauri::Result<tauri::App> {
+    let context = app_context();
+    let builder = tauri::Builder::default()
         // This plugin must be registered first. A second file-manager launch
         // is folded into the existing queue instead of starting a competing
         // worker and SQLite connection.
-        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
-            let parsed = parse_forwarded_arguments(argv, &cwd);
-            if parsed.action == ImmediateAction::Run {
-                enqueue_launch_intent(app, parsed.intent);
-            }
-        }))
+        .plugin(single_instance(&context.config().identifier))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -141,10 +357,20 @@ pub fn run() {
         .on_window_event(|window, event| {
             grant_dropped_window_paths(window.app_handle(), event);
             hide_instead_of_close(window, event);
+            #[cfg(target_os = "macos")]
+            if matches!(event, tauri::WindowEvent::Focused(true)) && window.label() == "main" {
+                macos_window::recover_or_repaint_main_webview(window.app_handle());
+            }
         })
         .on_webview_event(|webview, event| {
             grant_dropped_webview_paths(webview.app_handle(), event);
-        })
+        });
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(|webview| {
+        eprintln!("LocalSR webview content process terminated; reloading");
+        let _ = webview.reload();
+    });
+    builder
         .setup(move |app| {
             let state = Arc::new(AppState::new()?);
             if let Err(error) = cache_cleanup::cleanup_at_start(&state) {
@@ -155,40 +381,57 @@ pub fn run() {
                 &state.paths.next_root,
                 &app.package_info().version.to_string(),
             );
-            if !initial_intent.is_empty() {
-                state.grants.grant_launch_files(&initial_intent.files);
-                lock(&state.launch_intents)?.push(initial_intent.clone());
+            if let Some(problem) = token_problem.clone() {
+                state.add_startup_notice(problem);
+            }
+            let policy = launch_policy();
+            let initial_intents =
+                launch::parse_os_arguments(initial_args.clone(), &initial_cwd, &policy).intents();
+            for intent in initial_intents {
+                let intent = accept_launch_intent(&state, intent, &policy);
+                lock(&state.launch_intents)?.push(intent);
             }
             #[cfg(target_os = "macos")]
-            if let Ok(mut early) = EARLY_OPEN_INTENTS.lock() {
-                for intent in early.iter() {
-                    state.grants.grant_launch_files(&intent.files);
+            if let Ok(mut early) = EARLY_OPENED_PATHS.lock() {
+                for paths in early.drain(..) {
+                    for intent in launch::intents_for_opened_paths(&paths, &policy) {
+                        let intent = accept_launch_intent(&state, intent, &policy);
+                        lock(&state.launch_intents)?.push(intent);
+                    }
                 }
-                lock(&state.launch_intents)?.append(&mut early);
             }
             app.manage(state.clone());
+            // The graphics card check (nvidia-smi can be slow) runs in the background;
+            // the window refreshes when it has the final answer.
+            let detecting_app = app.handle().clone();
+            gpu_notice::warm_engine_recommendation(&state.paths.next_root, move || {
+                state::emit_state_changed(&detecting_app)
+            });
+            app.asset_protocol_scope()
+                .allow_directory(&state.paths.preview_root, false)
+                .map_err(|error| {
+                    crate::error::AppError::Config(format!(
+                        "could not authorize the preview cache: {error}"
+                    ))
+                })?;
             if !smoke_test {
                 show_startup_notices(app.handle(), &state);
             }
             *lock(&state.bundled_engine_path)? = worker::bundled_engine_executable(app.handle());
-            native_menu::install(app, &lock(&state.recipes)?)?;
+            let pins = lock(&state.settings)?.recipe_pins.clone();
+            native_menu::install(app, &lock(&state.recipes)?, &pins)?;
             tray::install(app.handle());
+            #[cfg(target_os = "macos")]
+            macos_window::configure_main_window(app.handle());
             fit_main_window(app.handle());
             let startup_state = state.clone();
             let startup_app = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
                 if !crate::distribution::managed_by_store() {
                     engine_manager::recover_engine_files_at_startup(&startup_state);
+                    engine_manager::anchor_installed_engines_at_start(&startup_state, &startup_app);
                 }
-                if let Err(error) = worker::start_worker(startup_state.clone(), startup_app.clone())
-                {
-                    if let Ok(mut runtime) = startup_state.runtime.lock() {
-                        runtime.worker = "failed".into();
-                        runtime.status_title = "Engine unavailable".into();
-                        runtime.status_detail = error.to_string();
-                    }
-                    crate::state::emit_state_changed(&startup_app);
-                }
+                worker::start_or_report(&startup_state, &startup_app);
             });
             if smoke_test {
                 start_smoke_monitor(app.handle().clone(), state);
@@ -225,12 +468,21 @@ pub fn run() {
             commands::bootstrap,
             commands::get_snapshot,
             commands::open_model_license,
+            commands::open_example_source,
+            model_speeds::model_speeds,
+            scan_check::scan_check,
             commands::take_launch_intents,
+            commands::add_request_media,
+            commands::approve_untrusted_launch_request,
+            commands::dismiss_untrusted_launch_request,
             commands::scan_media_folder,
             commands::add_media,
+            commands::import_image_sequence,
+            commands::set_image_sequence_fps,
             commands::choose_media_files,
             commands::choose_media_folder,
             commands::choose_output_directory,
+            commands::preview_output_name,
             commands::choose_model_directory,
             commands::set_model_directory,
             commands::reset_model_directory,
@@ -244,30 +496,58 @@ pub fn run() {
             commands::select_media,
             commands::remove_media,
             commands::clear_media,
+            commands::get_repair_strokes,
+            commands::set_repair_strokes,
+            commands::get_step_strokes,
+            commands::set_step_strokes,
+            found_marks::find_marks,
+            found_marks::cancel_find_marks,
+            found_marks::clear_found_marks,
+            found_marks::get_found_marks,
+            found_marks::get_found_mask,
+            text_detect::text_detect,
+            text_detect::cancel_text_detect,
             commands::clear_results,
             commands::save_settings,
             commands::set_preference,
+            system_accent::system_accent,
             commands::set_run_low_priority,
             commands::set_privacy_choice,
             commands::save_recipe,
             commands::delete_recipe,
+            commands::plan_job,
             commands::start_jobs,
             commands::open_edit_link,
             commands::start_edit,
+            commands::choose_edit_references,
+            commands::add_edit_references,
+            commands::remove_edit_references,
             commands::start_benchmark,
             commands::export_benchmark,
+            commands::fetch_benchmark_leaderboard,
+            commands::submit_benchmark_leaderboard,
             commands::prepare_video_comparison,
+            commands::prepare_compare_video,
             commands::cancel_video_comparison,
             commands::request_image_comparison,
             commands::request_compare,
             commands::request_compare_regions,
             commands::clear_compare_regions,
+            commands::request_preview_regions,
+            patch_preview::request_patch_preview,
+            patch_preview::cancel_patch_preview,
+            autopilot::request_diagnosis,
+            autopilot::use_suggestion,
+            autopilot::undo_suggestion,
+            commands::clear_preview_regions,
             commands::retry_engine,
             commands::retry_job_on_cpu,
             commands::cancel_jobs,
             commands::cancel_jobs_for_media,
             commands::start_model_trials,
             commands::estimate_model_trials,
+            commands::estimate_start,
+            commands::estimate_edit,
             commands::list_media_results,
             commands::list_all_media_results,
             commands::refresh_capabilities,
@@ -279,9 +559,12 @@ pub fn run() {
             commands::open_result,
             commands::open_user_guide,
             commands::open_download_page,
+            commands::reveal_data_folder,
             commands::open_custom_model_tutorial,
             commands::open_privacy_page,
             commands::reveal_result,
+            commands::save_result_as,
+            commands::reveal_saved_copy,
             commands::use_result_as_input,
             commands::open_output_directory,
             commands::detect_external_ffmpeg,
@@ -297,104 +580,172 @@ pub fn run() {
             commands::install_integrations,
             commands::uninstall_integrations,
         ])
-        .build(compiled_context())
-        .expect("failed to build LocalSR");
+        .build(context)
+}
 
-    application.run(|app, event| {
-        if matches!(&event, tauri::RunEvent::Exit) {
-            let state = app.state::<Arc<AppState>>();
-            worker::shutdown(&state);
-            // Keep the process alive until the supervisor has removed the job's scratch.
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            while state.worker.pid.load(std::sync::atomic::Ordering::SeqCst) != 0
-                && std::time::Instant::now() < deadline
-            {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            #[cfg(target_os = "linux")]
-            if let Ok(mut server) = state.media_server.lock() {
-                server.take();
-            };
+/// The single-instance plugin could not hand this launch to the instance that holds its
+/// D-Bus name, e.g. `NoReply` because that instance died during the call (#203). Start
+/// again in place once; if that fails the same way, stop rather than run a second host.
+fn recover_from_failed_hand_off(error: &tauri::Error, restarted: bool) -> ! {
+    match hand_off::recovery(hand_off::CAN_RESTART, restarted) {
+        hand_off::Recovery::Restart => {
+            eprintln!(
+                "LocalSR could not reach the instance already registered ({error}); starting again"
+            );
+            let error = hand_off::restart();
+            eprintln!("LocalSR could not start again: {error}");
         }
-        #[cfg(target_os = "macos")]
-        if let tauri::RunEvent::Opened { urls } = &event {
-            let files = urls
-                .iter()
-                .filter_map(|url| url.to_file_path().ok())
-                .map(|path| path.to_string_lossy().into_owned())
-                .collect::<Vec<_>>();
-            if !files.is_empty() {
-                enqueue_launch_intent(
-                    app,
-                    LaunchIntent {
-                        files,
-                        ..LaunchIntent::default()
-                    },
+        hand_off::Recovery::Stop => eprintln!(
+            "LocalSR could not reach the instance already registered ({error}). \
+             Close the other LocalSR, or end its process, and start LocalSR again."
+        ),
+    }
+    std::process::exit(1)
+}
+
+/// One running LocalSR at a time. A second start of this copy hands its files to it. A start
+/// of another copy (another folder, a portable and an installed copy) never does: on Windows
+/// and macOS this copy names the other in a `second-copy` event, and on Linux, where an
+/// AppImage's path says nothing, a portable copy has a single-instance name of its own.
+fn single_instance(identifier: &str) -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    let builder = tauri_plugin_single_instance::Builder::new().callback(|app, argv, cwd| {
+        let app = app.clone();
+        on_launch_thread(move || {
+            #[cfg(not(target_os = "linux"))]
+            if let Some(other) = env::current_exe()
+                .ok()
+                .and_then(|own| portable_copy::other_copy(&argv, Path::new(&cwd), &own))
+            {
+                report_second_copy(&app, &other);
+                return;
+            }
+            // Before the app state exists there is no list to add the files to.
+            let Some(state) = app.try_state::<Arc<AppState>>() else {
+                focus_main_window(&app);
+                return;
+            };
+            let state = state.inner().clone();
+            let policy = launch_policy();
+            let parsed = parse_forwarded_arguments(argv, &cwd, &policy);
+            if parsed.action == ImmediateAction::Run {
+                enqueue_launch_intents(&app, &state, parsed.intents(), &policy);
+            }
+        });
+    });
+    #[cfg(target_os = "linux")]
+    let builder = match portable_copy::single_instance_name(identifier, portable_copy::current()) {
+        Some(name) => builder.dbus_id(name),
+        None => builder,
+    };
+    #[cfg(not(target_os = "linux"))]
+    let _ = identifier;
+    builder.build()
+}
+
+/// What the window shows when another copy was started: both copies' folders.
+#[cfg(not(target_os = "linux"))]
+#[derive(Clone, serde::Serialize)]
+struct SecondCopy {
+    other_path: String,
+    own_path: String,
+}
+
+#[cfg(not(target_os = "linux"))]
+fn report_second_copy(app: &tauri::AppHandle, other: &Path) {
+    let own = portable_copy::current()
+        .map(|copy| copy.app_folder().to_path_buf())
+        .or_else(|| {
+            let exe = env::current_exe().ok()?;
+            portable_copy::app_folder(env::consts::OS, &exe, None, |_| Ok(None)).ok()
+        })
+        .unwrap_or_default();
+    let _ = app.emit(
+        "second-copy",
+        SecondCopy {
+            other_path: other.to_string_lossy().into_owned(),
+            own_path: own.to_string_lossy().into_owned(),
+        },
+    );
+    focus_main_window(app);
+}
+
+fn parse_forwarded_arguments(argv: Vec<String>, cwd: &str, policy: &LaunchPolicy) -> ParsedLaunch {
+    // Reject forwarded invocations when either `cwd` or an argument contains U+FFFD (which
+    // single-instance IPC produces via lossy conversion of invalid UTF-8 OS strings) so relative
+    // arguments cannot resolve beneath a replacement-character sibling directory.
+    if cwd.contains('\u{FFFD}') {
+        return ParsedLaunch::default();
+    }
+    let arguments = argv
+        .into_iter()
+        .skip(1)
+        .filter(|arg| !arg.contains('\u{FFFD}'))
+        .map(OsString::from);
+    launch::parse_os_arguments(arguments, Path::new(cwd), policy)
+}
+
+/// Grant a launch's files and set up its output folders and result file.
+///
+/// - Unsigned `.localsr-run` files (`intent.untrusted_run_file`) grant NOTHING and perform ZERO
+///   filesystem I/O here; their candidate paths wait under `untrusted_request_id` until the user
+///   explicitly approves them via `approve_untrusted_launch_request`.
+/// - Trusted run files resolve sources once inside `run_report::handle_launch` (freezing
+///   canonical paths into `intent.files`) BEFORE granting those exact files one by one (never as
+///   a folder, and granting nothing if the request was refused).
+fn accept_launch_intent(
+    state: &Arc<AppState>,
+    mut intent: LaunchIntent,
+    policy: &LaunchPolicy,
+) -> LaunchIntent {
+    if intent.untrusted_run_file {
+        if let Some(request_id) = intent.untrusted_request_id.clone() {
+            if let Ok(mut pending) = state.pending_untrusted_requests.lock() {
+                let limit = std::time::Duration::from_secs(30 * 60);
+                pending.retain(|_, (_, at)| at.elapsed() < limit);
+                if pending.len() >= 64 {
+                    if let Some(oldest) = pending
+                        .iter()
+                        .min_by_key(|(_, (_, at))| *at)
+                        .map(|(k, _)| k.clone())
+                    {
+                        pending.remove(&oldest);
+                    }
+                }
+                pending.insert(
+                    request_id,
+                    (intent.files.clone(), std::time::Instant::now()),
                 );
             }
         }
-        #[cfg(target_os = "macos")]
-        if let tauri::RunEvent::Reopen { .. } = &event {
-            focus_main_window(app);
+        return intent;
+    }
+    if intent.from_request_file {
+        run_report::handle_launch(state, &mut intent, policy);
+        if intent.refused.is_none() {
+            state.grants.grant_media_files(&intent.files);
         }
-    });
+    } else {
+        state.grants.grant_launch_files(&intent.files);
+        run_report::handle_launch(state, &mut intent, policy);
+    }
+    intent
 }
 
-/// Tell the user once about what start-up had to work around.
-fn show_startup_notices(app: &tauri::AppHandle, state: &AppState) {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
-
-    let notices = state.take_startup_notices();
-    if notices.is_empty() {
-        return;
-    }
-    app.dialog()
-        .message(notices.join("\n\n"))
-        .title("LocalSR")
-        .kind(MessageDialogKind::Warning)
-        .show(|_| {});
-}
-
-fn run_immediate_action(action: ImmediateAction) -> Option<i32> {
-    let result = match action {
-        ImmediateAction::Run => return None,
-        ImmediateAction::InstallIntegrations => integrations::install(),
-        ImmediateAction::UninstallIntegrations => integrations::uninstall(),
-    };
-    match result {
-        Ok(status) => {
-            println!("{}", status.summary);
-            Some(0)
+fn enqueue_launch_intents(
+    app: &tauri::AppHandle,
+    state: &Arc<AppState>,
+    intents: Vec<LaunchIntent>,
+    policy: &LaunchPolicy,
+) {
+    if !intents.is_empty() {
+        for intent in intents {
+            let intent = accept_launch_intent(state, intent, policy);
+            if let Ok(mut pending) = state.launch_intents.lock() {
+                pending.push(intent);
+            }
         }
-        Err(error) => {
-            eprintln!("{error}");
-            Some(1)
-        }
+        let _ = app.emit("launch-intent-available", ());
     }
-}
-
-fn parse_forwarded_arguments(argv: Vec<String>, cwd: &str) -> ParsedLaunch {
-    let arguments = argv.into_iter().skip(1).map(OsString::from);
-    launch::parse_os_arguments(arguments, Path::new(cwd))
-}
-
-fn enqueue_launch_intent(app: &tauri::AppHandle, intent: LaunchIntent) {
-    if intent.is_empty() {
-        focus_main_window(app);
-        return;
-    }
-    let Some(state) = app.try_state::<Arc<AppState>>() else {
-        #[cfg(target_os = "macos")]
-        if let Ok(mut early) = EARLY_OPEN_INTENTS.lock() {
-            early.push(intent);
-        }
-        return;
-    };
-    state.grants.grant_launch_files(&intent.files);
-    if let Ok(mut pending) = state.launch_intents.lock() {
-        pending.push(intent);
-    }
-    let _ = app.emit("launch-intent-available", ());
     focus_main_window(app);
 }
 
@@ -465,6 +816,8 @@ pub(crate) fn focus_main_window(app: &tauri::AppHandle) {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
+    #[cfg(target_os = "macos")]
+    macos_window::recover_or_repaint_main_webview(app);
 }
 
 fn start_smoke_monitor(app: tauri::AppHandle, state: Arc<AppState>) {
@@ -522,6 +875,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn launch_requests_are_read_off_the_calling_thread_one_after_another() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let caller = thread::current().id();
+        for index in 0..20 {
+            let sender = sender.clone();
+            on_launch_thread(move || {
+                sender.send((index, thread::current().id())).unwrap();
+            });
+        }
+        let ran: Vec<_> = (0..20)
+            .map(|_| receiver.recv_timeout(Duration::from_secs(10)).unwrap())
+            .collect();
+        assert_eq!(
+            ran.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
+            (0..20).collect::<Vec<_>>()
+        );
+        assert!(ran.iter().all(|(_, thread)| *thread != caller));
+    }
+
+    #[test]
     fn forwarded_single_instance_arguments_skip_the_executable() {
         let parsed = parse_forwarded_arguments(
             vec![
@@ -531,6 +904,7 @@ mod tests {
                 "image.png".into(),
             ],
             "/incoming",
+            &LaunchPolicy::default(),
         );
         assert_eq!(parsed.intent.preset.as_deref(), Some("best"));
         assert_eq!(
@@ -540,6 +914,17 @@ mod tests {
                 .to_string_lossy()
                 .into_owned()]
         );
+    }
+
+    #[test]
+    fn forwarded_single_instance_arguments_reject_lossy_utf8_cwd() {
+        let parsed = parse_forwarded_arguments(
+            vec!["/Applications/LocalSR".into(), "image.png".into()],
+            "/incoming/\u{FFFD}dir",
+            &LaunchPolicy::default(),
+        );
+        assert!(parsed.intent.is_empty());
+        assert!(parsed.requests.is_empty());
     }
 
     #[test]

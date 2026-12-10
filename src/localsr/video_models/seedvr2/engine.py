@@ -104,8 +104,11 @@ def _select_dit(bundle_dir: Path) -> str:
     for filename in DIT_PREFERENCE:
         if (bundle_dir / filename).is_file():
             return filename
-    for candidate in sorted(bundle_dir.glob("seedvr2_ema_*.safetensors")):
-        return candidate.name
+    # Other checkpoints the vendored loader reads: quantised GGUF files and the
+    # community 1.4B distillation (its file name selects configs_1_4b).
+    for pattern in ("seedvr2_*.safetensors", "seedvr2_*.gguf"):
+        for candidate in sorted(bundle_dir.glob(pattern)):
+            return candidate.name
     raise FileNotFoundError(
         f"No SeedVR2 DiT checkpoint found in {bundle_dir}. Download the model bundle first."
     )

@@ -14,12 +14,15 @@ from types import SimpleNamespace
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+# The build script imports its siblings, as it does when run directly.
+sys.path.insert(0, str(ROOT / "scripts"))
 SPEC = importlib.util.spec_from_file_location(
     "build_tauri_preview", ROOT / "scripts" / "build_tauri_preview.py"
 )
 assert SPEC and SPEC.loader
 build = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(build)
+import previous_engine_files as engine_history  # noqa: E402
 
 
 def test_keeps_an_environment_that_already_exposes_cargo(monkeypatch) -> None:
@@ -386,10 +389,12 @@ def test_worker_target_arch_matches_pyinstaller_names() -> None:
 def _isolated_bundle_paths(monkeypatch, tmp_path: Path, *, torch_version: str = "2.13.0") -> Path:
     engine = tmp_path / "engine"
     engine.mkdir()
-    license_path = tmp_path / "LICENSE"
-    notices = tmp_path / "THIRD_PARTY_NOTICES.md"
-    license_path.write_text("MIT", encoding="utf-8")
-    notices.write_text("notices", encoding="utf-8")
+    for name, text in (
+        ("LICENSE", "GNU AFFERO GENERAL PUBLIC LICENSE"),
+        ("LICENSE-EXCEPTIONS", "section 7 terms"),
+        ("THIRD_PARTY_NOTICES.md", "notices"),
+    ):
+        (tmp_path / name).write_text(text, encoding="utf-8")
     config = tmp_path / "bundle.json"
     monkeypatch.setattr(build, "ROOT", tmp_path)
     monkeypatch.setattr(build, "ENGINE_DIR", engine)
@@ -455,6 +460,7 @@ def test_macos_overlay_preserves_the_runtime_deployment_floor(
 
 def test_windows_release_overlay_configures_authenticode(monkeypatch, tmp_path: Path) -> None:
     config = _isolated_bundle_paths(monkeypatch, tmp_path)
+    _write_engine_history(tmp_path, [])
     monkeypatch.setattr(build.sys, "platform", "win32")
     monkeypatch.setattr(build.os, "name", "nt")
     monkeypatch.setenv("WINDOWS_CERTIFICATE_THUMBPRINT", "A1B2C3")
@@ -464,10 +470,168 @@ def test_windows_release_overlay_configures_authenticode(monkeypatch, tmp_path: 
 
     windows = json.loads(config.read_text(encoding="utf-8"))["bundle"]["windows"]
     assert windows == {
+        "nsis": {"installerHooks": str(tmp_path / "windows-installer-hooks.nsh")},
         "certificateThumbprint": "A1B2C3",
         "digestAlgorithm": "sha256",
         "timestampUrl": "https://timestamp.example.test",
     }
+
+
+def _write_engine_history(root: Path, paths: list[str]) -> None:
+    history = root / "packaging" / "windows" / "previous-engine-files.txt"
+    history.parent.mkdir(parents=True, exist_ok=True)
+    history.write_text("# earlier releases\n" + "".join(f"{p}\n" for p in paths), encoding="utf-8")
+
+
+def test_the_uninstaller_gets_only_files_earlier_releases_placed_that_this_one_does_not_ship() -> (
+    None
+):
+    # 071 §1: an update writes the new engine over the old one and leaves what only the old
+    # one had (0.6.4's onnxruntime-1.32.0.dist-info under 0.7.0). Windows ignores case, so a
+    # path this engine ships in another case is its own, and a name that is a folder now
+    # (or a file now) is not the old entry any more.
+    previous = {
+        "localsr-worker.exe",
+        "_internal/onnxruntime-1.32.0.dist-info/RECORD",
+        "_internal/onnxruntime-1.32.0.dist-info/licenses/LICENSE",
+        "_internal/torch/lib/c10.dll",
+        "_internal/old.pyd",
+        "_internal/numpy",
+        "_internal/cv2/data/haar.xml",
+    }
+    shipped = {
+        "localsr-worker.exe",
+        "_internal/Torch/lib/c10.dll",
+        "_internal/numpy/core.pyd",
+        "_internal/cv2/data",
+        "_internal/onnxruntime-1.31.1.dist-info/RECORD",
+    }
+
+    files, folders = engine_history.previous_engine_entries(previous, shipped)
+
+    assert files == [
+        "_internal/old.pyd",
+        "_internal/onnxruntime-1.32.0.dist-info/RECORD",
+        "_internal/onnxruntime-1.32.0.dist-info/licenses/LICENSE",
+    ]
+    # Deepest first, so each folder is empty of the old files when its turn comes; never a
+    # folder this engine still needs.
+    assert folders == [
+        "_internal/onnxruntime-1.32.0.dist-info/licenses",
+        "_internal/onnxruntime-1.32.0.dist-info",
+    ]
+
+
+def test_a_windows_build_with_its_engine_inside_hands_its_uninstaller_what_earlier_releases_left(
+    monkeypatch, tmp_path: Path
+) -> None:
+    config = _isolated_bundle_paths(monkeypatch, tmp_path)
+    monkeypatch.setattr(build.sys, "platform", "win32")
+    for name in ("localsr-worker.exe", "_internal/onnxruntime-1.31.1.dist-info/RECORD"):
+        (tmp_path / "engine" / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "engine" / name).write_bytes(b"shipped")
+    _write_engine_history(
+        tmp_path,
+        [
+            "localsr-worker.exe",
+            "_internal/onnxruntime-1.31.1.dist-info/RECORD",
+            "_internal/onnxruntime-1.32.0.dist-info/RECORD",
+            "_internal/old.dll",
+            "_internal/pkg/$data.bin",
+            "_internal/pkg/sub/more.bin",
+        ],
+    )
+
+    build.write_bundle_overlay()
+
+    hooks = Path(json.loads(config.read_text())["bundle"]["windows"]["nsis"]["installerHooks"])
+    text = hooks.read_text(encoding="utf-8-sig")
+    # The edition's own hooks stay, and the list is added to them.
+    assert f'!include "{tmp_path / "packaging" / "windows" / "installer.nsh"}"' in text
+    body = text.split("!macro LOCALSR_PREVIOUS_ENGINE_ENTRIES", 1)[1].split("!macroend", 1)[0]
+    entries = [line.strip() for line in body.strip().splitlines()]
+
+    def remove(path: str, folder: str) -> list[str]:
+        return [f'Push "{path}"', f'Push "{folder}"', "Call un.DeletePreviousEngineEntry"]
+
+    assert entries == [
+        # In a folder this engine has: always looked at.
+        *remove("engine\\_internal\\old.dll", "0"),
+        # A folder only earlier engines had: its files, then it, only if it is there.
+        '${If} ${FileExists} "$INSTDIR\\engine\\_internal\\onnxruntime-1.32.0.dist-info\\*.*"',
+        *remove("engine\\_internal\\onnxruntime-1.32.0.dist-info\\RECORD", "0"),
+        *remove("engine\\_internal\\onnxruntime-1.32.0.dist-info", "1"),
+        "${EndIf}",
+        # NSIS reads "$" as a variable; "$$" is the character itself.
+        '${If} ${FileExists} "$INSTDIR\\engine\\_internal\\pkg\\*.*"',
+        *remove("engine\\_internal\\pkg\\$$data.bin", "0"),
+        *remove("engine\\_internal\\pkg\\sub\\more.bin", "0"),
+        *remove("engine\\_internal\\pkg\\sub", "1"),
+        *remove("engine\\_internal\\pkg", "1"),
+        "${EndIf}",
+    ]
+
+
+def test_the_engine_history_names_what_0_6_4_left_in_an_updated_0_7_0_install() -> None:
+    # The laptop test of 12-07: after 0.6.4 -> 0.7.0 these files blocked every uninstall.
+    history = engine_history.read_list()
+    left = "_internal/onnxruntime-1.32.0.dist-info/"
+    for name in (
+        "entry_points.txt",
+        "INSTALLER",
+        "METADATA",
+        "RECORD",
+        "REQUESTED",
+        "top_level.txt",
+        "WHEEL",
+    ):
+        assert left + name in history
+    # What the CUDA installer writes into the engine folder itself.
+    assert "localsr-engine-id.txt" in history
+
+
+def test_nsis_uninstall_removes_what_earlier_releases_left_and_keeps_what_none_placed() -> None:
+    template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
+    start = template.index("Section Uninstall")
+    uninstall = template[start : template.index("SectionEnd", start)]
+    everyone = uninstall.split("Delete the app directory and its content from disk", 1)[1].split(
+        "Verify engine, binary, resource, and directory cleanup", 1
+    )[0]
+    just_me = uninstall.split("Remove auxiliary files, resources, binaries", 1)[1].split(
+        'Delete "$INSTDIR\\${MAINBINARYNAME}.exe"', 1
+    )[0]
+    for branch in (everyone, just_me):
+        # After this release's own files, before its folders: the folders they leave must be
+        # empty of everything an installer placed when their turn comes.
+        own = branch.index("{{#each binaries}}")
+        previous = branch.index("Call un.RemovePreviousEngineEntries")
+        folders = branch.index("{{#each resources_ancestors}}")
+        assert own < previous < folders
+        assert "!ifmacrodef LOCALSR_PREVIOUS_ENGINE_ENTRIES" in branch[own:previous]
+
+    # Every old entry goes through a pinned $INSTDIR handle that is a folder, not a link.
+    pinned = just_me[: just_me.index("Call un.RemovePreviousEngineEntries")]
+    assert "CreateFileW(w r1, i 0x00100081, i 3, p 0, i 3, i 0x02200000, p 0)" in pinned
+    assert "StrCpy $UninstallRootHandle $0" in pinned
+    remove = template.index("Function un.DeletePreviousEngineEntry")
+    remove_body = template[remove : template.index("FunctionEnd", remove)]
+    assert "Push $UninstallRootHandle" in remove_body
+    assert "Call un.DeleteRelativeInRoot" in remove_body
+    # Not part of this release: an old entry that cannot go never fails the uninstall.
+    assert "UninstallCleanupFailed" not in remove_body
+    assert not [
+        line for line in template.splitlines() if line.strip().lower().startswith("rmdir /r")
+    ]
+    assert "RemoveDirNoReparse" not in (ROOT / "packaging/windows/installer.nsh").read_text()
+
+    # A "Just me" folder that still holds a file no installer placed (the user's, or one
+    # from a release the list misses) stays, as in "Everyone"; only an empty folder that
+    # cannot be removed fails the uninstall.
+    folder_loop = just_me[just_me.index("{{#each resources_ancestors}}") :]
+    folder_loop = folder_loop[: folder_loop.index("{{/each}}")]
+    assert '${FileExists} "$INSTDIR\\\\{{this}}\\*.*"' not in folder_loop
+    assert '${DirState} "$INSTDIR\\\\{{this}}" $R0' in folder_loop
+    assert "${If} $R0 = 0" in folder_loop
 
 
 def test_linux_tauri_environments_use_isolated_runner_temp() -> None:
@@ -595,7 +759,14 @@ def test_nsis_editions_offer_both_modes_with_per_user_default_and_preserve_insta
     assert "CustomInstallDir" in template
     assert 'StrCpy $InstallMode "CurrentUser"' in template
     assert "Page custom PageInstallMode PageLeaveInstallMode" in template
-    assert "ShellExecuteW" in template
+    assert "ShellExecuteExW" in template
+    assert "QueryTokenElevation" in template
+    assert "GetCommandLineW" in template
+    assert "NtOpenFile" in template
+    assert "GetFileInformationByHandleEx" in template
+    assert "CheckAdminTargetChain" in template
+    assert "un.DeleteRelativeInRoot" in template
+    assert "SkipIfPassiveOrUpdate" in template
     assert "/AllUsers" in template
     assert "!insertmacro NSIS_HOOK_POSTINSTALL" in template
     assert "!insertmacro NSIS_HOOK_PREUNINSTALL" in template
@@ -606,6 +777,35 @@ def test_nsis_editions_offer_both_modes_with_per_user_default_and_preserve_insta
     ):
         text = hook.read_text(encoding="utf-8")
         assert '!include "${__FILEDIR__}\\common.nsh"' in text
+
+
+def test_nsis_everyone_uninstall_clears_a_read_only_file_before_deleting_it() -> None:
+    # FileDispositionInfo refuses a read-only file, so an "Everyone" uninstall that walks
+    # pinned handles must clear the flag through the same handle (opened with
+    # FILE_WRITE_ATTRIBUTES) first, or it stops with exit 2 and leaves the app installed.
+    template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
+    start = template.index("Function un.DeleteRelativeInRoot")
+    body = template[start : template.index("FunctionEnd", start)]
+    assert "NtOpenFile(*p .r9, i 0x00110181," in body
+    assert "NtOpenFile(*p .r9, i 0x00110180," in body
+    clear = body.index("SetFileInformationByHandle(p r9, i 0, p R4, i 40)")
+    delete = body.index("SetFileInformationByHandle(p r9, i 4, p R4, i 1)")
+    assert clear < delete
+
+
+def test_nsis_in_place_uninstaller_leaves_itself_to_its_caller() -> None:
+    # NSIS holds its own running image open without FILE_SHARE_DELETE, so renaming the
+    # in-place uninstaller always failed with a sharing violation and every "Everyone"
+    # uninstall ended with exit 2. Only the /ELEVATED worker queues itself for deletion at
+    # restart; any other in-place caller deletes uninstall.exe after it exits.
+    template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
+    assert ".uninstall-old-$0-$1.exe" not in template
+    start = template.index("can neither delete nor rename itself")
+    branch = template[start : template.index("${EndIf}", start)]
+    # Nothing is queued for deletion at restart: that would delete a reinstall's uninstall.exe.
+    assert "MoveFileExW" not in branch
+    assert "MoveFileExW(w r2, p 0, i 4)" not in template
+    assert 'Delete "$4\\uninstall.exe"' in template
 
 
 def test_nsis_shows_version_launch_and_optional_appdata_removal() -> None:
@@ -638,9 +838,74 @@ def test_nsis_shows_version_launch_and_optional_appdata_removal() -> None:
     assert "MUI_UNCONFIRMPAGE_TEXT_TOP" in common
     assert "${VERSION}" in common
     assert "!macro NSIS_HOOK_POSTUNINSTALL" in common
-    assert 'RMDir /r "$LOCALAPPDATA\\LocalSR"' in common
-    assert "$DeleteAppDataCheckboxState = 1" in common
     assert "$UpdateMode <> 1" in common
+    assert '$InstallMode == "CurrentUser"' in common
+    assert "RMDir /r" not in common
+
+
+def test_nsis_update_preserves_custom_install_dir_and_uninstall_cleans_appdata_caches() -> None:
+    template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
+    assert "GetFullPathNameW" in template
+    assert "GetLongPathNameW" in template
+    assert "GetFileInformationByHandle" in template
+    assert "GetNamedSecurityInfoW" in template
+    assert "WriteUpdateCompletedMarker" in template
+    assert "un.RemoveDirNoReparse" in template
+    assert "ResolveEngineManagedFlag" in template
+
+    on_init = template.split("Function .onInit", 1)[1].split("FunctionEnd", 1)[0]
+    assert "ReadLiveHkcuDir" in on_init
+    assert "ReadLiveHklmDir" in on_init
+    assert "DirsHaveSameIdentity" in on_init
+    assert "IsAdminControlledDir" in on_init
+    assert "ambiguousUpdateInstall" in on_init
+    assert "unregisteredUpdateDir" in on_init
+    assert "adminUpdateDirWritable" in on_init
+
+    relaunch = template.split("Function BuildAllUsersRelaunchArgs", 1)[1].split("FunctionEnd", 1)[0]
+    assert '"/LOCALSR_UPDATE_TOKEN="' in relaunch
+    assert '"/ARGS"' not in relaunch
+    assert "ResolveEngineManagedFlag" in relaunch
+
+    on_success = template.split("Function .onInstSuccess", 1)[1].split("FunctionEnd", 1)[0]
+    assert 'RunAsUser "$INSTDIR\\${MAINBINARYNAME}.exe" ""' in on_success
+    assert "Pop $0" in on_success
+    assert "relaunchFailed" in on_success
+    assert "SetErrorLevel 3" in on_success
+
+    un_init = template.split("Function un.onInit", 1)[1].split("FunctionEnd", 1)[0]
+    assert "UninstallerElevated" in un_init
+    assert "un.DirsHaveSameIdentity" in un_init
+    assert "unregisteredUninstallDir" in un_init
+
+    assert ".update-completed" in template
+    assert "version:${VERSION}" in template
+    assert "--uninstall-cleanup" in template
+    assert "--keep-shared" in template
+    assert "--delete-app-data" in template
+    assert "$UninstallerElevated <> 1" in template
+    assert 'RmDir /r "$LOCALAPPDATA' not in template
+    assert 'RmDir /r "$APPDATA' not in template
+
+    payload = (ROOT / "packaging/windows/engine-payload.nsh").read_text(encoding="utf-8")
+    assert "NSIS_HOOK_PREINSTALL" in payload
+    assert "ResolveEngineManagedFlag" in payload
+    assert "legacyUpdateArgsTruncated" in payload
+    assert "un.RemoveDirNoReparse" in payload
+    assert "RMDir /r" not in payload
+
+
+def test_every_package_carries_the_licence_its_exceptions_and_the_notices(
+    monkeypatch, tmp_path: Path
+) -> None:
+    config = _isolated_bundle_paths(monkeypatch, tmp_path)
+    monkeypatch.setattr(build.sys, "platform", "linux")
+
+    build.write_bundle_overlay()
+
+    resources = json.loads(config.read_text(encoding="utf-8"))["bundle"]["resources"]
+    for name in ("LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md"):
+        assert resources[(tmp_path / name).as_posix()] == name
 
 
 def test_cuda_overlay_keeps_payload_hook(monkeypatch, tmp_path: Path) -> None:
@@ -656,3 +921,17 @@ def test_cuda_overlay_keeps_payload_hook(monkeypatch, tmp_path: Path) -> None:
         build.ROOT / "packaging/windows/engine-payload.nsh"
     )
     assert bundle["resources"][payload.as_posix()] == "engine-payload.json"
+
+
+def test_terminal_libraries_stay_with_the_host(tmp_path: Path) -> None:
+    # #203: a bundled ncurses older than the host's Mesa stack breaks Mesa and WebKit.
+    for name in ("libncursesw.so.6", "libncurses.so.6", "libtinfo.so.6"):
+        assert name in build.HOST_PROVIDED_LIBRARIES
+    appdir = tmp_path / "App Dir"
+    libs = appdir / "usr/lib/x86_64-linux-gnu"
+    libs.mkdir(parents=True)
+    for name in ("libncursesw.so.6", "libtinfo.so.6", "libkeep.so"):
+        (libs / name).write_text("library")
+    removed = build.remove_host_provided_libraries(appdir)
+    assert sorted(path.name for path in removed) == ["libncursesw.so.6", "libtinfo.so.6"]
+    assert (libs / "libkeep.so").exists()

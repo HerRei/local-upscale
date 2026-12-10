@@ -1,0 +1,134 @@
+# Kandinsky ImageSR 2.0 — Labs (`kandinsky_imagesr_2_q8`, `kandinsky_imagesr_2_bf16`)
+
+A one-step diffusion model for photos by Kandinsky Lab. Its Hugging Face repository was created
+on 24 November 2026 and its code published on 25 November; the weights LocalSR pins (×1 mode and
+baked modulation, and the Q8_0 GGUF) were published on 28 November 2026. One
+transformer serves three modes: **×1** enhances a photo at its own size, **×2** and **×4**
+upscale it. A **Creativity** level from 0 to 8 says how far the model may move from the photo:
+0 stays closest, 8 invents the most detail; 4 is the release default. The window offers three
+stops, Faithful (0), Balanced (4) and Creative (8); a recipe may hold any whole level. It is Labs: new and slow; measured
+on one Mac and one AMD card so far.
+
+## No prompt
+
+The model takes no text. Its upstream pipeline is documented as "prompt-free": the Kandinsky 5
+transformer it is built on has a text path (embeddings of 3584 values and a pooled one of 768), but
+the super-resolution model was trained and evaluated with four zero tokens in its place, and the
+released weights LocalSR pins carry no text path at all: the cross-attention of every block is
+replaced by a table of what four zero tokens produce at each of the 26 baked timesteps
+(`transformer.py`: `forward(hidden_states, timestep_index)` has no text argument, and
+`KandinskyImageSRBakedBlock` holds only the tables). There is nothing to hand a prompt to, so
+LocalSR offers none; making one work would take the unbaked checkpoint, a text encoder that makes
+such embeddings and a model that was never trained to read them. The evidence (upstream
+`pipeline.py` and `model_index.json`, with file and line numbers) is kept with the lane's notes.
+
+## Files
+
+Both variants install into `kandinsky_imagesr_2/` in the model folder and share the VAE file.
+
+| Variant | Transformer | Download | Weights in memory |
+| --- | --- | ---: | ---: |
+| Q8 (`kandinsky_imagesr_2_q8`) | `Kandinsky-ImageSR-2.0-x1-Q8_0.gguf` (GGUF Q8_0) | 4.41 GB | 3.95 GiB + VAE |
+| BF16 (`kandinsky_imagesr_2_bf16`) | `kandinsky_imagesr_2_transformer_bf16.safetensors` | 8.10 GB | 7.39 GiB + VAE |
+
+The VAE is FLUX.1-schnell's AutoencoderKL (`flux1_schnell_vae.safetensors`, 167.7 MB).
+Revisions, sizes and SHA-256 digests are in [model licenses](../model-licenses.md); LocalSR
+checks every file against them before it loads the model. The release's configuration files are
+built into LocalSR's engine code (`src/localsr/image_models/kandinsky_sr`), which is adapted from
+kandinsky-image-sr 1.1.1 (MIT).
+
+## How LocalSR runs it
+
+- **Upscale** offers it like any upscaler. At 1× it runs the ×1 mode (the result ends in
+  `_enhanced`); at 2× the ×2 mode; at 3× and 4× the ×4 mode, and a 3× result is resized down
+  when it is saved. Faces, Restore and video jobs do not use it; the fixes before an upscale do.
+- The photo is cut into tiles of 1024 output pixels that overlap by a quarter (256, 512 or 1024
+  input pixels at ×4, ×2 and ×1) and are blended with Hanning windows that stay flat at the edges
+  of the photo, as the release pipeline does. The tile size is the model's own: the tile size
+  setting does not change it, and a tile that does not fit in memory cannot be made smaller.
+- Each creativity level is one of the timesteps the release baked: ×1 0.005–0.118, ×2 0.07–0.30,
+  ×4 0.17–0.38 (level 4: 0.05, 0.15, 0.244). Every level runs the same single step, so it costs
+  the same time.
+- The VAE's attention over a whole tile (16384 positions) is taken a quarter of the queries at a
+  time, which gives the same picture with less memory. On an M1 Pro one ×1 tile in BF16 reached
+  13.3 GB of GPU memory as the release runs it, 11.5 GB with that change and with the
+  allocator's cached memory handed back between the encoder, the transformer and the decoder
+  (the transformer itself needs about 5.5 GB including the 4.1 GB of Q8 weights). Should a
+  whole tile still not fit, the VAE goes on in its own 512 px parts, blended over a quarter
+  (6.4 GB; 39.4 dB from the whole-tile picture on that tile), and the result says so.
+- Rows of the result that no later tile reaches are written to the output at once; a stop that
+  keeps the finished part saves those rows and fills the rest with a resize of the photo.
+- The model stays loaded between photos and in the preview patch, and is released like the
+  other models (another model's job, an edit, ten idle minutes). The preview patch runs the
+  model on the square with its own tiles, so at a tile edge it can differ slightly from the
+  saved photo. Under Automatic the patch waits for `Update preview` until this computer has
+  timed the model; its times are kept per mode (×1, ×2, ×4), and a square the engine answers
+  from its cache is not counted as a time. Another creativity runs the model again.
+- Precision: BF16 (the release's) on Apple GPUs and NVIDIA or AMD GPUs that support it, FP16
+  otherwise or when the job asks for FP16; on the CPU the Q8 weights expand to FP32 per layer and
+  the BF16 ones stay BF16.
+
+## Where it runs
+
+The engine admits a job before it loads the model:
+
+| Device | Q8 | BF16 |
+| --- | --- | --- |
+| Apple GPU | a Mac with 16 GB of memory | a Mac with 24 GB |
+| NVIDIA CUDA, AMD ROCm | 8.0 GB free graphics memory (cards of 10 GB and more) | 11.5 GB free (16 GB cards) |
+| CPU | not offered: too slow (see Measurements) | the same |
+
+DirectML, Intel XPU and OpenVINO devices cannot run it. The CUDA and ROCm figures are the
+release's measured peaks with compiled kernels (5.92 GiB for Q8, 9.35 GiB for BF16 at ×4 on an
+H100) plus the 1.9 GiB that its eager, uncompiled runs needed more in the release's own
+comparison, which is how LocalSR runs it. On a 16 GB AMD card (below) Q8 peaked at 11.2 GiB
+allocated and also finished when PyTorch was held to 8 GiB.
+
+## Measurements
+
+Measured by LocalSR on 29 November 2026 on an M1 Pro Mac with 16 GB (Apple GPU, macOS
+27.2), Q8 weights, BF16 compute, two CC0 photos made about 1 MP (1220 × 820 and 1160 × 864) and
+saved as JPEG at quality 80. The Mac was shared with other work, so times are the median tile at
+a low system load; runs during heavy load took up to three times as long.
+
+| Mode | Tiles of a 1 MP photo | Time per tile | Time for the photo |
+| --- | ---: | ---: | ---: |
+| ×1 | 2 | 26–27 s | about 1 minute |
+| ×2 | 6 | 28–30 s | about 3 minutes |
+| ×4 (and 3×) | 28–30 | 28 s | about 13–14 minutes |
+
+- Every creativity level took the same time per tile.
+- Memory: the process footprint peaked at 8 to 11.4 GB (12.1 GB over a whole session), the GPU
+  driver's share at 11.5 GB. Before the VAE's attention was chunked and the caches handed back
+  between phases it was 15.6 GB, and the Mac swapped hard.
+- FP16 instead of BF16 gave the same picture (48–49 dB between the two) and no speed-up.
+- CPU (Q8, FP32): one tile took 126 s with a footprint of 16.4 GB, so a 1 MP photo would take
+  about 13 minutes at 2× and an hour at 4×. LocalSR does not offer it on the CPU.
+- The BF16 variant was not measured on the Mac (a 16 GB Mac has no room for it next to the
+  rest), and Q8 was not compared with BF16 on these photos. The release reports 50.1–53.9 dB
+  between Q8_0 and BF16 for an earlier ×2/×4 bundle.
+
+AMD Radeon RX 9060 XT with 16 GB (Linux, ROCm 7.2, PyTorch 2.14.1), Q8 weights, BF16 compute,
+one CC0 photo of 1224 × 918 at ×2 and Creativity 4, 9 tiles, measured on 29 November 2026:
+
+- About 10 s per tile once warm, so about 1.5 minutes for the photo.
+- The first tile took 492 s: on a first run at a new size ROCm compiles GPU kernels for several
+  minutes. Later runs at that size start at once.
+- Graphics memory: 11.2 GiB allocated at the peak (14.9 GiB with PyTorch's cache). With PyTorch
+  held to 8 GiB the photo finished at the same speed, at 7.4 GiB allocated; the picture then
+  differed slightly, at about the level of the VAE's tiled fallback.
+
+What the results looked like (comparison sheets of the run; LocalSR Photo S and NomosWebPhoto,
+the photo presets' models, on the same inputs):
+
+- At every level it is sharper and cleaner than LocalSR's photo models: JPEG blocks and grain
+  are gone, edges are clean, fabric, brick, grass and metal mesh get fine texture. No tile seams
+  were visible, in flat sky either.
+- Creativity 0 stays close to the photo; 4 adds clear, plausible detail; 8 adds contrast and
+  much more invented detail.
+- Text: clear lettering ("LITHUANIA", "PACIFIC") stayed exact at every level. Lettering too
+  small to read turned into letter-like marks at 4 and 8, and at 8 a damaged number board,
+  "903-A", became "9035A" at 2×.
+- Faces: at 2× and 8 small faces in a crowd got features of their own. At 4× every level, 0
+  included, drew whole faces (eyes, mouth, hair) from a few blurred pixels: they look real, but
+  they are not the people in the photo; at 8 they got deeper lines and a harsher look.

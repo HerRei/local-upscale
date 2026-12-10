@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
-import { contrastOnPage, openApp, showPane } from './app';
+import { contrastOnPage, openApp, openUpscalerLibrary, showPane } from './app';
 import { emit } from './fake-host';
-import { ready, withOutputs } from './fixtures';
+import { dusty, lettered, ready, withOutputs } from './fixtures';
 
 for (const [name, appearance, colourBlind, contrast, allShots] of [
   ['light', 'light', false, undefined, true],
@@ -37,6 +37,68 @@ for (const [name, appearance, colourBlind, contrast, allShots] of [
       await showPane(page, 'enhance');
       await expect(page).toHaveScreenshot(`theme-${name}-enhance.png`);
     }
+  });
+}
+
+for (const [name, appearance, colourBlind, contrast] of [
+  ['light', 'light', false, undefined],
+  ['dark', 'dark', false, undefined],
+  ['dark-colour-blind', 'dark', true, undefined],
+  ['light-colour-blind', 'light', true, undefined],
+  ['high-contrast-dark', 'dark', false, 'high'],
+  ['high-contrast-light', 'light', false, 'high'],
+] as const) {
+  test(`the changed line and the mark have a contrast of at least 4.5 in ${name}`, async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...ready,
+      settings: {
+        ...ready.settings,
+        appearance,
+        colour_blind_palette: colourBlind,
+        ...(contrast ? { contrast } : {}),
+      },
+    });
+    await showPane(page, 'enhance');
+    await openUpscalerLibrary(page);
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library
+      .getByRole('button', { name: /^HAT-L/ })
+      .first()
+      .click();
+    await library.getByRole('button', { name: 'Use for this job' }).click();
+    const line = page.locator('.preset-meta-copy');
+    await expect(line).toContainText('1 custom');
+    expect(await contrastOnPage(line.locator('span'))).toBeGreaterThanOrEqual(4.5);
+    expect(
+      await contrastOnPage(line.getByRole('button', { name: 'Reset custom models to preset' })),
+    ).toBeGreaterThanOrEqual(4.5);
+    expect(await contrastOnPage(page.locator('.upscale-model-name-text'))).toBeGreaterThanOrEqual(
+      4.5,
+    );
+    // The dot is drawn in the text colour on the row's own background.
+    const dot = await page.locator('.upscale-model-row .pick-mark').evaluate((element) => {
+      const rgb = (value: string) => (value.match(/[\d.]+/g) ?? []).map(Number).slice(0, 3);
+      let back = [0, 0, 0];
+      for (let node = element.parentElement; node; node = node.parentElement) {
+        const parts = (getComputedStyle(node).backgroundColor.match(/[\d.]+/g) ?? []).map(Number);
+        if ((parts[3] ?? 1) >= 1 && parts.length >= 3) {
+          back = parts.slice(0, 3);
+          break;
+        }
+      }
+      const lum = (c: number[]) =>
+        c
+          .map((v) => v / 255)
+          .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+          .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+      const [hi, lo] = [lum(rgb(getComputedStyle(element).backgroundColor)), lum(back)].sort(
+        (x, y) => y - x,
+      );
+      return (hi + 0.05) / (lo + 0.05);
+    });
+    expect(dot).toBeGreaterThanOrEqual(4.5);
   });
 }
 
@@ -109,7 +171,7 @@ for (const appearance of ['dark', 'light'] as const) {
   test(`high contrast ${appearance} keeps measured contrast >= 7`, async ({ page }) => {
     await openApp(page, {
       ...ready,
-      settings: { ...ready.settings, appearance, contrast: 'high' },
+      settings: { ...ready.settings, appearance, contrast: 'high', auto_detect_content: false },
     });
 
     await showPane(page, 'media');
@@ -125,13 +187,19 @@ for (const appearance of ['dark', 'light'] as const) {
     ).toBeGreaterThanOrEqual(7);
 
     await showPane(page, 'enhance');
-    expect(await contrastOnPage(page.locator('.plan-row .stage').first())).toBeGreaterThanOrEqual(7);
-    expect(await contrastOnPage(page.locator('.chips .chip').first())).toBeGreaterThanOrEqual(7);
+    expect(await contrastOnPage(page.locator('.fix-row .fix-name').first())).toBeGreaterThanOrEqual(
+      7,
+    );
     expect(
       await contrastOnPage(page.getByRole('button', { name: 'Upscale selected' })),
     ).toBeGreaterThanOrEqual(7);
 
-    await page.getByRole('button', { name: 'Change the upscaler' }).click();
+    await page.locator('.foot-plan').click();
+    expect(await contrastOnPage(page.locator('.plan-row .stage').first())).toBeGreaterThanOrEqual(
+      7,
+    );
+    await page.keyboard.press('Escape');
+    await openUpscalerLibrary(page);
     const library = page.getByRole('dialog', { name: 'Model library' });
     await expect(library).toBeVisible();
     expect(await contrastOnPage(library.locator('.pill.quick').first())).toBeGreaterThanOrEqual(7);
@@ -146,9 +214,11 @@ for (const appearance of ['dark', 'light'] as const) {
         contrast: 'high',
         selected_model_id: '__custom__',
         custom_model_path: '',
+        auto_detect_content: false,
       },
     });
     await showPane(page, 'enhance');
+    await page.locator('.foot-plan').click();
     const state = page.locator('.plan-row .state').first();
     await expect(state).toContainText('Needs your file');
     expect(await contrastOnPage(state)).toBeGreaterThanOrEqual(7);
@@ -175,3 +245,161 @@ test('settings appearance high contrast light @visual', async ({ page }) => {
   await page.evaluate(() => document.fonts.ready);
   await expect(page).toHaveScreenshot('settings-appearance-high-contrast-light.png');
 });
+
+// The found marks carry a two-tone halo and the paint is a flat fill: in every theme one of the
+// two halo lines reads against the photo beside it, over white and black as well, and the paint
+// never carries a halo.
+const luminance = ([r, g, b]: number[]): number => {
+  const [lr, lg, lb] = [r, g, b]
+    .map((value) => value / 255)
+    .map((value) => (value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+};
+const contrastOf = (a: number[], b: number[]): number => {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+};
+
+for (const [name, appearance, colourBlind, contrast] of [
+  ['light', 'light', false, undefined],
+  ['dark', 'dark', false, undefined],
+  ['dark-colour-blind', 'dark', true, undefined],
+  ['light-colour-blind', 'light', true, undefined],
+  ['high-contrast-dark', 'dark', false, 'high'],
+  ['high-contrast-light', 'light', false, 'high'],
+] as const) {
+  test(`found marks have a halo that reads on any picture, and paint has none, in ${name}`, async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...dusty,
+      marks: { 1: [{ mode: 'paint', size: 60, points: [250, 160] }] },
+      settings: {
+        ...dusty.settings,
+        appearance,
+        colour_blind_palette: colourBlind,
+        ...(contrast ? { contrast } : {}),
+      },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('checkbox', { name: 'Dust & scratches', exact: true }).check();
+    await page.locator('.fix-value[data-paints="repair"]').click();
+    await page.getByRole('button', { name: /^Find…/ }).click();
+    await page.getByRole('button', { name: 'Find marks', exact: true }).click();
+    await expect(page.locator('.found-halo-dark')).toHaveCount(1);
+    await page.keyboard.press('Escape');
+    await page.mouse.move(0, 0, { steps: 4 });
+    const box = (await page.locator('.image-stage').boundingBox())!;
+    /** The pixels of one row, from `from` screen pixels left of x to `to` right of it. */
+    const strip = async (x: number, y: number, from: number, to: number) => {
+      const shot = await page.screenshot({
+        clip: { x: Math.round(x) + from, y: Math.round(y), width: to - from, height: 1 },
+      });
+      return page.evaluate(
+        async ([base64, count]) => {
+          const image = new Image();
+          image.src = `data:image/png;base64,${base64}`;
+          await image.decode();
+          const canvas = document.createElement('canvas');
+          canvas.width = Number(count);
+          canvas.height = 1;
+          const context = canvas.getContext('2d')!;
+          context.drawImage(image, 0, 0);
+          const data = context.getImageData(0, 0, Number(count), 1).data;
+          return Array.from({ length: Number(count) }, (_, i) => [...data.slice(i * 4, i * 4 + 3)]);
+        },
+        [shot.toString('base64'), String(to - from)] as const,
+      );
+    };
+    // The left edge of the found block, over the sky: the halo lines are the pixels beside it.
+    const edge = box.x + 0.5 * box.width;
+    const row = await strip(edge, box.y + 0.1 * box.height, -10, 2);
+    const photo = row[0];
+    const halo = row.slice(6, 10);
+    expect(Math.max(...halo.map((pixel) => contrastOf(pixel, photo)))).toBeGreaterThanOrEqual(3);
+    // The paint is a flat fill: just outside its edge the sky goes on unchanged.
+    const radius = (30 * box.width) / 1600;
+    const centre = box.x + (250 / 1600) * box.width;
+    const outside = await strip(centre + radius, box.y + (160 / 1067) * box.height, 3, 12);
+    const far = outside.at(-1)!;
+    for (const pixel of outside) expect(contrastOf(pixel, far)).toBeLessThan(1.3);
+    // And the halo's two colours read against white and against black, by their tokens.
+    const tokens = await page.evaluate(() => {
+      const style = getComputedStyle(document.documentElement);
+      return ['--found-halo-dark', '--found-halo-light'].map((name) =>
+        style.getPropertyValue(name).trim(),
+      );
+    });
+    const rgb = (hex: string) => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
+    const [dark, light] = tokens.map(rgb);
+    expect(contrastOf(dark, [255, 255, 255])).toBeGreaterThanOrEqual(3);
+    expect(contrastOf(light, [0, 0, 0])).toBeGreaterThanOrEqual(3);
+    expect(contrastOf(dark, photo)).toBeGreaterThanOrEqual(3);
+  });
+}
+
+for (const [name, appearance, colourBlind] of [
+  ['light', 'light', false],
+  ['dark', 'dark', false],
+  ['dark-colour-blind', 'dark', true],
+  ['light-colour-blind', 'light', true],
+] as const) {
+  test(`Text paint and Not text paint differ in ${name}`, async ({ page }) => {
+    await openApp(page, {
+      ...lettered,
+      settings: {
+        ...lettered.settings,
+        step_stages: [{ step: 'text' }],
+        appearance,
+        colour_blind_palette: colourBlind,
+      },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.locator('.fix-value[data-paints="text"]').click();
+    await expect(page.getByRole('toolbar', { name: 'Text' })).toBeVisible();
+    const box = (await page.locator('.image-stage').boundingBox())!;
+    const paintY = box.y + 0.18 * box.height;
+    // Paint a wide Text stroke on the left half of the sky and Not text on the right half.
+    await page.mouse.move(box.x + 0.2 * box.width, paintY);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 0.35 * box.width, paintY, { steps: 4 });
+    await page.mouse.up();
+    await page.getByRole('radio', { name: 'Not text' }).click();
+    await page.mouse.move(box.x + 0.65 * box.width, paintY);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 0.8 * box.width, paintY, { steps: 4 });
+    await page.mouse.up();
+    await expect(page.locator('.mask-paint .exclude-tint')).toBeVisible();
+    await page.mouse.move(0, 0, { steps: 2 });
+
+    const sampleStrip = async (x: number, y: number, width: number) => {
+      const shot = await page.screenshot({
+        clip: { x: Math.round(x), y: Math.round(y), width, height: 1 },
+      });
+      return page.evaluate(
+        async ([base64, count]) => {
+          const image = new Image();
+          image.src = `data:image/png;base64,${base64}`;
+          await image.decode();
+          const canvas = document.createElement('canvas');
+          canvas.width = Number(count);
+          canvas.height = 1;
+          const context = canvas.getContext('2d')!;
+          context.drawImage(image, 0, 0);
+          const data = context.getImageData(0, 0, Number(count), 1).data;
+          return Array.from({ length: Number(count) }, (_, i) => [...data.slice(i * 4, i * 4 + 3)]);
+        },
+        [shot.toString('base64'), String(width)] as const,
+      );
+    };
+
+    const textPixels = await sampleStrip(box.x + 0.25 * box.width, paintY, 12);
+    const excludePixels = await sampleStrip(box.x + 0.7 * box.width, paintY, 16);
+    const maxContrast = Math.max(
+      ...textPixels.flatMap((a) => excludePixels.map((b) => contrastOf(a, b))),
+    );
+    expect(maxContrast).toBeGreaterThanOrEqual(3);
+  });
+}

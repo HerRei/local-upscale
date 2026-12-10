@@ -1,15 +1,26 @@
 <script lang="ts">
   import { tabFromKey } from './lib/keyboard';
-  import { beingWorkedOn, CANNOT_REMOVE, followAllowed, rowRun } from './lib/rowRun';
+  import {
+    CANNOT_REMOVE,
+    EMPTY_QUEUE_ROW,
+    followAllowed,
+    interruptedReason,
+    plainFailureReason,
+    queueRowStates,
+  } from './lib/rowRun';
   import { tick } from 'svelte';
   import FileName from './FileName.svelte';
   import OutputsList from './OutputsList.svelte';
   import { type OutputGroup } from './lib/compareOutputs';
   import type { ComparePick } from './lib/types';
   import { formatDuration } from './lib/format';
-  import type { JobRecord, MediaItem } from './lib/types';
+  import type { StepNameSettings } from './lib/jobSteps';
+  import { needThumbnail } from './lib/needThumbnail';
+  import type { JobRecord, JobStep, MediaItem } from './lib/types';
 
   export let groups: OutputGroup[];
+  export let thumbnailsActive = false;
+  export let requestThumbnail: ((media: MediaItem) => void) | undefined = undefined;
   export let picks: ComparePick[];
   export let togglePick: (pick: ComparePick) => void;
   export let clearPicks: () => void;
@@ -35,6 +46,10 @@
   export let items: MediaItem[];
   export let jobs: JobRecord[];
   export let activeJobId: string;
+  /** Live progress and step list of the active job, passed without remapping `jobs`. */
+  export let activeProgress: number | undefined = undefined;
+  export let activeJobSteps: readonly JobStep[] = [];
+  export let stepNameSettings: StepNameSettings | undefined = undefined;
   /** The jobs of the batch the engine was sent; they cannot be removed from under it. */
   export let engineJobIds: string[] = [];
   export let compactHidden = false;
@@ -50,12 +65,15 @@
   export let clearMedia: () => void;
 
   /** The row that held the keyboard goes with the item; the focus moves to the row that takes its place. */
-  async function removeRow(id: string): Promise<void> {
+  async function removeRow(id: string, worked = false): Promise<void> {
     const index = items.findIndex((item) => item.id === id);
     await removeMedia(id);
+    if (worked) return;
     await tick();
     if (document.activeElement && document.activeElement !== document.body) return;
-    const buttons = document.querySelectorAll<HTMLButtonElement>('.media-list .remove:enabled');
+    const buttons = document.querySelectorAll<HTMLButtonElement>(
+      '.media-list .remove:enabled:not([aria-disabled="true"])',
+    );
     buttons[Math.min(index, buttons.length - 1)]?.focus();
   }
 
@@ -64,10 +82,15 @@
   const listUsed = () => (listUsedAt = Date.now());
   let listEl: HTMLElement | undefined;
   let runningIds = new Set<string>();
+  $: rowStates = queueRowStates(jobs, activeJobId, engineJobIds, {
+    progress: activeProgress,
+    steps: activeJobSteps,
+    stepNameSettings,
+  });
   $: followWork(
     new Set(
       items
-        .filter((media) => rowRun(jobs, media.id, activeJobId).kind === 'running')
+        .filter((media) => rowStates.get(media.id)?.run.kind === 'running')
         .map((media) => media.id),
     ),
   );
@@ -89,17 +112,6 @@
     const index = items.findIndex((media) => media.id === started[0]);
     rows[index]?.scrollIntoView?.({ block: 'nearest' });
   }
-
-  /** The item's newest job when it failed, so the row says it has no result and why (tooltip).
-   *  A later run that finished clears it. */
-  const failedJob = (mediaId: string) => {
-    // The host lists the newest job first; created_at decides whatever the order.
-    let latest: JobRecord | undefined;
-    for (const job of jobs) {
-      if (job.media_id === mediaId && (!latest || job.created_at > latest.created_at)) latest = job;
-    }
-    return latest?.status === 'failed' ? latest : undefined;
-  };
 </script>
 
 <aside class="media-pane pane" class:compact-hidden={compactHidden}>
@@ -152,6 +164,8 @@
   {#if tab === 'outputs'}
     <OutputsList
       {groups}
+      {thumbnailsActive}
+      {requestThumbnail}
       {picks}
       {togglePick}
       {clearPicks}
@@ -180,9 +194,9 @@
       <p>Images, camera RAW, or video clips. A folder becomes a batch.</p>
       <div class="empty-actions">
         <button class="button" disabled={benchmarkRunning} on:click={() => addFiles(false)}
-          >Add Files…</button
+          >Add files…</button
         >
-        <button class="button" disabled={benchmarkRunning} on:click={addFolder}>Add Folder…</button>
+        <button class="button" disabled={benchmarkRunning} on:click={addFolder}>Add folder…</button>
       </div>
     </div>
   {:else}
@@ -199,7 +213,8 @@
       on:keydown={listUsed}
     >
       {#each items as media (media.id)}
-        {@const run = rowRun(jobs, media.id, activeJobId)}
+        {@const state = rowStates.get(media.id) ?? EMPTY_QUEUE_ROW}
+        {@const run = state.run}
         <div
           class="media-row"
           class:selected={media.selected}
@@ -211,10 +226,22 @@
             aria-current={media.selected ? 'true' : undefined}
             on:click={() => selectQueueMedia(media.id)}
           >
-            <div class="thumb">
-              {#if media.preview_data_url}<img src={media.preview_data_url} alt="" />{:else}<span
-                  >{media.kind === 'video' ? 'VID' : 'IMG'}</span
-                >{/if}
+            <div
+              class="thumb"
+              use:needThumbnail={{
+                media,
+                active: thumbnailsActive,
+                request: requestThumbnail,
+              }}
+            >
+              {#if media.preview_data_url}<img
+                  src={media.preview_data_url}
+                  alt=""
+                  decoding="async"
+                  width="44"
+                  height="44"
+                  on:error={() => requestThumbnail?.(media)}
+                />{:else}<span>{media.kind === 'video' ? 'VID' : 'IMG'}</span>{/if}
               {#if media.kind === 'video'}<b>▶</b>{/if}
             </div>
             <div class="media-copy">
@@ -229,9 +256,16 @@
                       : 'Preparing preview…'}</span
               >
               {#if media.hdr_format}<small class="queue-state">{media.hdr_format} HDR</small>{/if}
-              {#if !inflightMediaIds.has(media.id) && failedJob(media.id)}<small
+              {#if !inflightMediaIds.has(media.id) && state.failed}<small
                   class="queue-state failed"
-                  title={failedJob(media.id)?.error}>Could not finish</small
+                  title={plainFailureReason(state.failed.error) || undefined}
+                  >Could not finish</small
+                >{:else if !inflightMediaIds.has(media.id) && state.interrupted}<small
+                  class="queue-state"
+                  title={interruptedReason(state.interrupted.error)}>Interrupted</small
+                >{:else if !inflightMediaIds.has(media.id) && state.cancelled}<small
+                  class="queue-state"
+                  title={state.cancelled.error}>Cancelled</small
                 >{/if}
               {#if run.text}<small class="queue-state" title={run.title || undefined}
                   >{run.text}</small
@@ -241,13 +275,11 @@
           <button
             type="button"
             class="remove"
-            disabled={beingWorkedOn(jobs, media.id, engineJobIds)}
-            title={beingWorkedOn(jobs, media.id, engineJobIds) ? CANNOT_REMOVE : undefined}
+            aria-disabled={state.worked ? 'true' : undefined}
+            title={state.worked ? CANNOT_REMOVE : undefined}
             aria-label={`Remove ${media.name}`}
-            {...beingWorkedOn(jobs, media.id, engineJobIds)
-              ? { 'aria-description': CANNOT_REMOVE }
-              : {}}
-            on:click|stopPropagation={() => removeRow(media.id)}
+            {...state.worked ? { 'aria-description': CANNOT_REMOVE } : {}}
+            on:click|stopPropagation={() => removeRow(media.id, state.worked)}
             ><svg
               xmlns="http://www.w3.org/2000/svg"
               width="16"
@@ -284,7 +316,7 @@
         class="button"
         title="Add every image in a folder as a batch"
         disabled={benchmarkRunning || Boolean(activeJobId)}
-        on:click={addFolder}>Add Folder…</button
+        on:click={addFolder}>Add folder…</button
       >
       <button
         class="button"

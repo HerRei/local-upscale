@@ -15,6 +15,36 @@ _DEVICE_OUT_OF_MEMORY = re.compile(
     r"|PYTORCH_CUDA_ALLOC_CONF",
     re.IGNORECASE,
 )
+# What PyTorch's CPU allocator raises when the system has no memory left for a tensor.
+_HOST_OUT_OF_MEMORY = re.compile(
+    r"DefaultCPUAllocator: (?:not enough memory|can't allocate memory)", re.IGNORECASE
+)
+_EDIT_OUT_OF_MEMORY = re.compile(
+    r"out of memory|OutOfDeviceMemory|VK_ERROR_OUT_OF_DEVICE_MEMORY|OutOfHostMemory"
+    r"|VK_ERROR_OUT_OF_HOST_MEMORY|failed to allocate|cudaErrorMemoryAllocation"
+    r"|not enough memory|cannot allocate memory|bad_alloc",
+    re.IGNORECASE,
+)
+# The step id of Reflections (dereflect.STEP_ID), which runs in the editing runtime.
+DEREFLECT_STEP = "dereflect"
+# The step id of Remove background: BiRefNet makes the matte in one forward pass at a fixed
+# 1024 px (about 3.4 GiB in FP16, 6 GiB in FP32), whatever the photo's size, tile size or
+# output scale. A job that still does not fit on the GPU is retried on the CPU first.
+BACKGROUND_STEP = "remove_background"
+BACKGROUND_OUT_OF_MEMORY_MESSAGE = (
+    "Remove background ran out of graphics memory. Close other apps that use the GPU and "
+    "try again. Safe memory mode, a smaller tile size or output scale do not help: the matte "
+    "is always made in one 1024 px pass."
+)
+EDIT_OUT_OF_MEMORY_MESSAGE = (
+    "Not enough memory for this size. Choose a smaller size or let LocalSR "
+    "place the models automatically."
+)
+
+
+class Refusal(Exception):
+    """A refusal whose text is written for the status line (what is missing and what to
+    change). A stage that fails with one shows that text as it is, without the stage's name."""
 
 
 class DeviceOutOfMemoryError(RuntimeError):
@@ -24,6 +54,10 @@ class DeviceOutOfMemoryError(RuntimeError):
         super().__init__(message)
         self.device_type = device_type
         self.step = step
+
+
+class EditMemoryStop(DeviceOutOfMemoryError):
+    """The edit supervisor stopped the editor; the message names what it saw."""
 
 
 def _chain(error: BaseException):
@@ -45,8 +79,27 @@ def is_device_out_of_memory(error: BaseException) -> bool:
     )
 
 
+def is_out_of_memory(error: BaseException) -> bool:
+    """Whether ``error`` is any allocator that ran out of memory: a GPU's, PyTorch's CPU
+    allocator or Python's own (`MemoryError`)."""
+    return (
+        isinstance(error, MemoryError)
+        or is_device_out_of_memory(error)
+        or bool(_HOST_OUT_OF_MEMORY.search(str(error)))
+    )
+
+
+def is_edit_out_of_memory(text: str) -> bool:
+    """Whether ``text`` from sd-cli/ggml indicates a GPU or host out-of-memory failure."""
+    return bool(_EDIT_OUT_OF_MEMORY.search(text))
+
+
 def memory_failure_message(
-    error: BaseException, *, video: bool = False, interpolating_after_upscale: bool = False
+    error: BaseException,
+    *,
+    video: bool = False,
+    interpolating_after_upscale: bool = False,
+    edit: bool = False,
 ) -> str | None:
     """The status-line sentence for a job that ran out of graphics memory, or None.
 
@@ -57,8 +110,27 @@ def memory_failure_message(
     gave_up = next(
         (link for link in _chain(error) if isinstance(link, DeviceOutOfMemoryError)), None
     )
+    if edit:
+        if isinstance(gave_up, EditMemoryStop):
+            return str(gave_up)
+        if raw or gave_up is not None or _EDIT_OUT_OF_MEMORY.search(str(error)):
+            return EDIT_OUT_OF_MEMORY_MESSAGE
+        return None
+    if gave_up is not None and gave_up.step == DEREFLECT_STEP:
+        # Reflections runs fixed 768 px tiles in the editing runtime: Safe memory mode, the
+        # tile size and the output scale change nothing there, its size in the row does.
+        if isinstance(gave_up, EditMemoryStop):
+            return str(gave_up)
+        what = "memory" if gave_up.device_type == "cpu" else "graphics memory"
+        return f"Reflections ran out of {what}. Choose a smaller size in the Reflections row."
     if not raw and gave_up is None:
         return None
+    if not video and any(
+        getattr(getattr(link, "stage", None), "step_id", "") == BACKGROUND_STEP
+        for link in _chain(error)
+    ):
+        # Safe memory mode gives the GPU a smaller share, which this pass does not fit in.
+        return BACKGROUND_OUT_OF_MEMORY_MESSAGE
     if gave_up is not None and gave_up.device_type == "cpu":
         what = "LocalSR ran out of memory"
     else:
@@ -78,6 +150,11 @@ def memory_failure_message(
 
 __all__ = [
     "DeviceOutOfMemoryError",
+    "Refusal",
+    "EDIT_OUT_OF_MEMORY_MESSAGE",
+    "EditMemoryStop",
     "is_device_out_of_memory",
+    "is_edit_out_of_memory",
+    "is_out_of_memory",
     "memory_failure_message",
 ]

@@ -2,12 +2,16 @@
   import { tick } from 'svelte';
   import FileName from './FileName.svelte';
   import { MAX_SLOTS, pickKey, pickKindBlock, type OutputGroup } from './lib/compareOutputs';
+  import { imageFormatLabel, isSequenceName } from './lib/outputFormats';
   import { unfinishedLabel } from './lib/unfinished';
   import { editDimensions } from './lib/editing';
   import { followAllowed } from './lib/rowRun';
   import { formatBytes, formatDuration, formatVideoClock } from './lib/format';
+  import { needThumbnail } from './lib/needThumbnail';
   import type { ComparePick, MediaItem, ResultSummary } from './lib/types';
   export let groups: OutputGroup[];
+  export let thumbnailsActive = false;
+  export let requestThumbnail: ((media: MediaItem) => void) | undefined = undefined;
   export let picks: ComparePick[];
   export let togglePick: (pick: ComparePick) => void;
   export let clearPicks: () => void;
@@ -58,15 +62,18 @@
   /** What a result row says under its model: settings for an upscale, the edit size for an Edit. */
   function detail(result: ResultSummary, source: MediaItem): string {
     const [width, height] =
-      result.kind === 'edit' && result.max_dimension
-        ? editDimensions(source.width, source.height, result.max_dimension)
-        : [0, 0];
+      result.kind === 'edit' && result.masked && source.width && source.height
+        ? [source.width, source.height]
+        : result.kind === 'edit' && result.max_dimension
+          ? editDimensions(source.width, source.height, result.max_dimension)
+          : [0, 0];
     const unfinished = unfinishedLabel(result, source.duration_seconds, source.fps);
     return [
       unfinished,
-      capitalize(result.ui?.quality ?? ''),
+      result.notes.includes('no model ran.') ? '' : capitalize(result.ui?.quality ?? ''),
       result.scale ? `${result.scale}×` : '',
       width ? `${width} × ${height}` : '',
+      result.kind !== 'video' ? imageFormatLabel(result.output_name || result.output_path) : '',
       !unfinished && result.kind === 'video' && result.output_duration_seconds
         ? formatVideoClock(result.output_duration_seconds)
         : '',
@@ -74,6 +81,8 @@
         ? `${Number(result.output_fps.toFixed(2))} fps`
         : '',
       result.kind === 'video' && result.size_bytes ? formatBytes(result.size_bytes) : '',
+      // An image sequence is a folder: the row names it.
+      result.kind === 'video' && isSequenceName(result.output_name) ? result.output_name : '',
       result.kind !== 'video' && result.elapsed_seconds
         ? formatDuration(result.elapsed_seconds)
         : '',
@@ -89,18 +98,36 @@
         ? `${result.prompt.slice(0, 120)}…`
         : result.prompt
       : '';
+  const editDetails = (result: ResultSummary | null) => {
+    if (!result) return '';
+    const refs = result.references ?? 0;
+    return [
+      result.masked ? 'Mask' : '',
+      refs > 0 ? `${refs} ${refs === 1 ? 'reference' : 'references'}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  };
   /** What a click on a row does: it shows the result (or the original) in the centre. */
   const rowTip = (result: ResultSummary | null) =>
     [
       result ? 'Show this result' : 'Show the original',
       promptTip(result),
+      editDetails(result),
       result?.kind === 'video' && result.elapsed_seconds
         ? `Took ${formatDuration(result.elapsed_seconds)}`
         : '',
     ]
       .filter(Boolean)
       .join('\n');
-  const pickTip = (n: number) => (n > 0 ? `Picked for Compare, slot ${n}` : 'Pick for Compare');
+  const pickTip = (n: number, count: number, unavailable: boolean) =>
+    n > 0
+      ? `Picked for Compare, slot ${n}`
+      : unavailable
+        ? 'File missing'
+        : count >= MAX_SLOTS
+          ? 'Compare holds 4 at most. Unpick one first.'
+          : 'Pick for Compare';
   $: media = groups.map((group) => group.media);
   $: kindBlock = (pick: ComparePick) => pickKindBlock(picks, pick, media);
   /** Space on a focused row picks it; Enter and a click show it. */
@@ -158,11 +185,19 @@
                 rowKey(event, entry.pick, !n && entry.result?.available === false)}
               on:keyup={(event) => event.key === ' ' && event.preventDefault()}
             >
-              <div class="thumb">
+              <div
+                class="thumb"
+                use:needThumbnail={{
+                  media: group.media,
+                  active: thumbnailsActive,
+                  request: requestThumbnail,
+                }}
+              >
                 {#if group.media.preview_data_url}<img
                     src={group.media.preview_data_url}
                     alt=""
-                  />{:else}<span>IMG</span>{/if}
+                    on:error={() => requestThumbnail?.(group.media)}
+                  />{:else}<span>{group.media.kind === 'video' ? 'VID' : 'IMG'}</span>{/if}
               </div>
               <div class="media-copy">
                 <strong>{entry.result?.model_label || 'Original'}</strong>
@@ -180,7 +215,8 @@
               role="checkbox"
               aria-checked={n > 0}
               aria-label={`${entry.result?.model_label ?? 'Original'}, ${group.media.name}`}
-              title={kindBlock(entry.pick) || pickTip(n)}
+              title={kindBlock(entry.pick) ||
+                pickTip(n, picks.length, entry.result?.available === false)}
               disabled={Boolean(kindBlock(entry.pick)) ||
                 (!n && (picks.length >= MAX_SLOTS || entry.result?.available === false))}
               on:click={() => togglePick(entry.pick)}
@@ -191,7 +227,7 @@
       {/if}
     {/each}
   </div>
-  <div class="media-actions compare-bar">
+  <div class="media-actions compare-bar" class:comparing={picks.length >= 2 && !compareActive}>
     {#if picks.length >= 2 && !compareActive}<button class="button" on:click={openCompare}
         >Compare these {picks.length}</button
       >{/if}<button class="button" on:click={clearOutputs}>Clear</button>
@@ -274,14 +310,14 @@
     display: grid;
     place-items: center;
     padding: 0;
-    border: 1px solid var(--border);
-    border-radius: 4px;
+    border: 1px solid var(--accent-line);
+    border-radius: var(--radius);
     background: transparent;
     color: inherit;
     cursor: pointer;
   }
   .pick-box:hover:not(:disabled) {
-    border-color: var(--secondary);
+    border-color: var(--text);
   }
   .pick-box.on {
     background: var(--row-selected);
@@ -290,11 +326,18 @@
     opacity: 0.45;
     cursor: default;
   }
-  .compare-bar {
-    flex-wrap: wrap;
+  /* With Compare offered it takes the free width and Clear only its own; the count line spans
+     both columns. Labels stay on one line. */
+  .compare-bar.comparing {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .compare-bar .button {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .compare-bar span {
-    flex-basis: 100%;
+    grid-column: 1 / -1;
     color: var(--secondary);
     font-size: calc(12px * var(--ui-scale));
   }

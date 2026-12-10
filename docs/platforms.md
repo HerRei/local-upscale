@@ -6,15 +6,15 @@ fetched on demand.
 
 | Package | Engine | Status | Tested on |
 | --- | --- | --- | --- |
-| macOS · Apple Silicon | MPS | Published (v0.6.1-beta) | MacBook Pro M1 Pro, 16 GB |
-| Windows · x86-64 | CPU | Published (v0.6.1-beta) · not code-signed | Windows 11 virtual machine, 4 cores (v0.2.0-beta); earlier builds: Core i7-8550U |
-| Windows · x86-64 | DirectML (AMD, Intel, NVIDIA GPUs, integrated ones included) | Published (v0.6.1-beta) · **untested** · not code-signed | Earlier test builds: Intel UHD 620, driver 24.20.100.6286 |
-| Windows · x86-64 | OpenVINO (Intel GPUs), in the DirectML download | From v0.3.2-beta · **untested** · not code-signed | Not yet run on Windows |
-| Windows · x86-64 | NVIDIA CUDA | Published (v0.6.1-beta) · **untested** · not code-signed | Not yet run on an NVIDIA GPU |
-| Linux · x86-64 | CPU | Published (v0.6.1-beta) | Earlier builds: Fedora 44 |
-| Linux · x86-64 | AMD ROCm | Published (v0.6.1-beta) | Earlier builds: Radeon RX 9060 XT 16 GB, ROCm 7.2 |
-| Linux · x86-64 | NVIDIA CUDA | Published (v0.6.1-beta) · **untested** | Not yet run on an NVIDIA GPU |
-| Linux · x86-64 | OpenVINO (Intel GPUs), in the CPU download | From v0.3.2-beta | Intel Arc Graphics (Arrow Lake, Core Ultra 7 270K Plus), Fedora 44, see below |
+| macOS · Apple Silicon | MPS | Published (v0.7.2-beta) | MacBook Pro M1 Pro, 16 GB |
+| Windows · x86-64 | CPU | Published (v0.7.2-beta) · not code-signed | Windows 11 virtual machine, 4 cores (v0.2.0-beta); earlier builds: Core i7-8550U |
+| Windows · x86-64 | DirectML (AMD, Intel, NVIDIA GPUs, integrated ones included) | Published (v0.7.2-beta) · **untested** · not code-signed | Earlier test builds: Intel UHD 620, driver 24.20.100.6286 |
+| Windows · x86-64 | OpenVINO (Intel GPUs and NPUs), in every Windows download (CPU, CUDA and DirectML from v0.7.0-beta; DirectML only before) | From v0.3.2-beta · **untested** · not code-signed | Not yet run on Windows |
+| Windows · x86-64 | NVIDIA CUDA | Published (v0.7.2-beta) · **untested** · not code-signed | Not yet run on an NVIDIA GPU |
+| Linux · x86-64 | CPU | Published (v0.7.2-beta) | Earlier builds: Fedora 44 |
+| Linux · x86-64 | AMD ROCm | Published (v0.7.2-beta) | Earlier builds: Radeon RX 9060 XT 16 GB, ROCm 7.2 |
+| Linux · x86-64 | NVIDIA CUDA | Published (v0.7.2-beta) · **untested** | Not yet run on an NVIDIA GPU |
+| Linux · x86-64 | OpenVINO (Intel GPUs and NPUs), in every Linux download (CPU, CUDA and ROCm from v0.7.0-beta; CPU only before) | From v0.3.2-beta | Intel Arc Graphics (Arrow Lake, Core Ultra 7 270K Plus), Fedora 44, see below |
 | Linux · x86-64 | Intel XPU | Withheld | — |
 
 "Tested" means the recorded checks in [Testing](testing.md) passed on that
@@ -22,7 +22,7 @@ machine with that package: images, video with audio, cancellation, worker
 recovery, benchmarks and, where applicable, an installed upgrade. It does not
 mean every model and resolution works on every GPU of that family.
 
-The Windows and Linux packages of v0.6.1-beta were built on GitHub-hosted runners
+The Windows and Linux packages of v0.7.2-beta were built on GitHub-hosted runners
 (`.github/workflows/windows-installers.yml` and `linux-appimages.yml`) with the
 allowlisted LGPL media runtime, passed the codec policy and an automated smoke test
 of the installed app, and ship with their corresponding-source bundles. The Windows
@@ -37,9 +37,10 @@ one. The CUDA and ROCm downloads exceed GitHub's 2 GB file limit and come in par
 
 ## What is untested or withheld
 
-- **CUDA (Windows and Linux)** is published untested. The CUDA edition needs
-  an NVIDIA RTX 20 series or newer and driver 580 or newer. On Windows, older
-  NVIDIA cards can use DirectML. It contains only the NVIDIA
+- **CUDA (Windows and Linux)** is published untested. The CUDA engine needs an
+  NVIDIA GPU with compute capability 7.5 or higher (Turing, including the RTX 20
+  series) and driver 580 or newer. Older cards such as the GTX 1070 can use DirectML
+  on Windows. The CUDA engine contains only the NVIDIA
   libraries that NVIDIA's CUDA Toolkit EULA and cuDNN supplement identify as
   distributable (`packaging/nvidia/redistributables.json`, checked on every build);
   files the license does not list are left out. The Windows engine ships as verified parts next to
@@ -53,6 +54,10 @@ one. The CUDA and ROCm downloads exceed GitHub's 2 GB file limit and come in par
   DirectML 1.24.4 on Torch 2.13. It is published untested: the worker passed its
   source-level checks on the UHD 620 PC, but NAFNet SIDD photo comparisons are still
   outside the fixed GPU tolerance, so denoising results can differ from the CPU's.
+- **Reflections (Labs) is not on Windows yet.** It needs the `--cond-file` and `--one-step`
+  options of LocalSR's patch to stable-diffusion.cpp, which the editing runtimes built from
+  source have (macOS Metal, Linux CPU and Vulkan). The Windows editions ship upstream's prebuilt
+  runtime archives, so their engine does not list the step and the row does not show.
 - **Intel XPU on Linux** is withheld because Intel's oneAPI runtime licence asks
   the distributor to indemnify Intel. The source keeps XPU support.
 - **Linux GTK advisory.** Tauri's GTK3 stack pulls in `glib` 0.18, which has the
@@ -67,9 +72,10 @@ one. The CUDA and ROCm downloads exceed GitHub's 2 GB file limit and come in par
   CUDA or ROCm. H.264, HEVC and AAC decode and encode through the system codecs
   ([media formats](licensing-media.md)).
 - **Neural Engine (Core ML).** On Apple Silicon, SPAN, Real-ESRGAN (RRDBNet) and
-  FBCNN run through Core ML on the Neural Engine, and RealPLKSR runs on the GPU
-  through Core ML, whose program is faster than MPS for it. Every other model keeps
-  MPS: HAT, SwinIR and NAFNet produce broken FP16 output and SCUNet does not convert.
+  FBCNN run through Core ML on the Neural Engine, and the RealPLKSR upscalers run on the GPU
+  through Core ML, whose program is faster than MPS for them. The RealPLKSR denoiser keeps
+  MPS, because its tiles share the whole photo's group-norm statistics, which a compiled
+  program cannot take. Every other model keeps MPS: HAT, SwinIR and NAFNet produce broken FP16 output and SCUNet does not convert.
   The first job with a model and tile size converts the checkpoint into an FP16 Core
   ML program (1 to 40 seconds and up to about 4 GB of memory for RealPLKSR on an M1
   Pro), compiles it and caches it in
@@ -114,7 +120,8 @@ one. The CUDA and ROCm downloads exceed GitHub's 2 GB file limit and come in par
   per second with tiles and AV1 before, 3.6 now (2 minutes 8 seconds).
 - **DirectML.** A new installation selects a DirectML adapter automatically,
   preferring discrete graphics and then the most memory. An existing installation
-  keeps its hardware choice. Any DXGI adapter with D3D12 support can be selected;
+  keeps its hardware choice. Any DXGI adapter with Direct3D 12 support (feature
+  level 11_0 or higher with a WDDM 2.x driver) can be selected;
   only the UHD 620 has been run. Some graph nodes execute on the CPU. SeedVR2 has no
   DirectML implementation.
 - **The GPU check (DirectML and OpenVINO, from v0.3.2-beta).** These routes run the
@@ -185,6 +192,32 @@ Linux builds, LocalSR offers the detected GPU engine after the first-launch setu
 screen and keeps engine switching, download, removal and offline file import in
 **Settings → Performance → Engine → Change…**.
 
+When the NVIDIA driver reports that every NVIDIA card is below the CUDA engine's
+minimum, LocalSR skips installed and bundled CUDA engines. It recommends DirectML
+on Windows when a graphics card supports Direct3D 12 (feature level 11_0 or higher
+with a WDDM 2.x driver), or CPU on Linux (ROCm beside an AMD card) and on Windows
+when no card supports Direct3D 12 — for example, NVIDIA Fermi (GeForce 400/500)
+cards, Kepler (GeForce 600/700) cards without a 470-branch Direct3D 12 driver, or
+older AMD and Intel GPUs without Direct3D 12 — and shows why. Windows systems
+with only an older AMD or Intel GPU that lacks Direct3D 12 also receive the CPU
+recommendation with a reason. LocalSR uses an available compatible
+engine. If the copy has no compatible engine installed, download or import one
+from the Engine dialog. With a compatible or unknown NVIDIA compute capability,
+the usual engine selection applies. The last check that worked is kept in
+`gpu-verdict.json` (next to `settings.json`), keyed by the NVIDIA cards Windows or
+`lspci` lists, and answers when `nvidia-smi` is too slow or fails at a later start; it
+is never used for a different set of cards, and only the verdict about the cards is
+kept, not one about the driver. A driver older than 580 (CUDA 13's minimum, from the
+CUDA 13.0 release notes) gets an "update your NVIDIA driver" message and the same
+fallback engine. With an AMD card beside only older NVIDIA cards, Linux recommends ROCm.
+
+A portable copy (the `-portable.zip` downloads; [Updates](updates.md#portable-copies))
+keeps its engines in `LocalSR-Data`. The Windows CUDA zip carries no engine: it offers the
+CUDA engine on its first start, or offers DirectML (or CPU when no card supports
+Direct3D 12) when it detects an older NVIDIA card. You can also import the release's compatible engine files. After `LocalSR-Data`
+moves into a newer zip, the copy offers that version's form of the graphics engine it
+had when that engine can run on the detected hardware.
+
 ## Memory guidance
 
 | Model | Memory while running (catalog estimate) |
@@ -200,3 +233,5 @@ Tiling keeps large images within budget; the *Safe memory* option lowers the
 tile size further. Video adds the decoder, encoder and preview buffers on top.
 When a job does not fit, LocalSR reports the allocation failure and recovers the
 worker; it does not lift GPU limits or reduce the output size silently.
+
+**Settings → Performance → Keep the computer awake while working** (`keep_awake`, on by default) prevents idle system sleep while jobs are queued or running (`caffeinate -i` on macOS, `SetThreadExecutionState` on Windows, and `systemd-inhibit` on Linux when available) without blocking display sleep or lid-close sleep.

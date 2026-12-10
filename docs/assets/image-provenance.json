@@ -1,54 +1,184 @@
 {
-  "photographer": "Tim Ziegelbaum",
-  "source_page": "https://unsplash.com/photos/modern-apartment-building-with-colorful-balconies-against-blue-sky-n4bofMDUS_Y",
-  "source_image": "https://images.unsplash.com/photo-1760905662814-d1288d915ab5?auto=format&fit=max&w=2400&q=95",
-  "source_sha256": "519a56ab2a7736280c7a3d0253d79faa4c225699592aa5e24f1b55742f96a070",
-  "license": "Unsplash License",
-  "license_url": "https://unsplash.com/license",
-  "subject": "Unité d’Habitation, Marseille, France",
-  "source_dimensions": [
-    2268,
-    4032
-  ],
-  "source_crop_xyxy": [
-    0,
-    1900,
-    2268,
-    3034
-  ],
-  "input_preparation": "Selected landscape crop resized with Pillow Lanczos; no added blur or noise.",
-  "input_dimensions": [
-    480,
-    240
-  ],
-  "output_dimensions": [
-    1920,
-    960
-  ],
-  "detail_crop_input_xyxy": [
-    96,
-    32,
-    256,
-    112
-  ],
-  "pipeline": "LocalSR automation CLI, process",
-  "localsr_commit": "e4dfa2870708ac8c864b04079ae756b70d5e9873",
-  "model_id": "span_photo_x4",
-  "model_name": "SPAN 4x NomosUni — Quick",
-  "model_author": "Philip Hofmann",
-  "model_url": "https://github.com/Phhofm/models/releases/tag/4xNomosUni_span_multijpg",
-  "model_license": "CC BY 4.0",
-  "model_sha256": "3a9037c36de90e7825c030176c8e193dfd7897ef4b5df91b8bdc59ffb6ab65ca",
-  "device": "mps",
-  "precision": "fp32",
-  "tile_size": 256,
-  "halo": 16,
-  "output_encoding": "Lossless WebP, no additional sharpening or color adjustment",
-  "assets": {
-    "marseille-detail-input.png": "441ea0ea2270cb413426bcb92dd91ce541658f4a4fab252a41278e63215af358",
-    "marseille-detail-output.webp": "062b1da7793854517b37405ccd5f5273058fbeaa344892501b5041e1ec76435e",
-    "marseille-input.png": "0a03af5b4b56b0b8cf6b37042536c9c107a36f14a6090192ded5d5d8a06c39a9",
-    "marseille-output.webp": "65cd68af40f9621152ae2d5f37221d62310a92df90714bdf35d026f7385d7cdd",
-    "marseille-print.webp": "5415a24e80524d55c3be099ed2ef61def5e089a945986666be0b25390010b2a7"
-  }
+  "schema_version": 2,
+  "images": [
+    {
+      "files": [
+        "marseille-detail-input.png",
+        "marseille-detail-output.webp"
+      ],
+      "photographer": "Tim Ziegelbaum",
+      "source_page": "https://unsplash.com/photos/modern-apartment-building-with-colorful-balconies-against-blue-sky-n4bofMDUS_Y",
+      "source_image": "https://images.unsplash.com/photo-1760905662814-d1288d915ab5?auto=format&fit=max&w=2400&q=95",
+      "source_sha256": "519a56ab2a7736280c7a3d0253d79faa4c225699592aa5e24f1b55742f96a070",
+      "license": "Unsplash License",
+      "license_url": "https://unsplash.com/license",
+      "subject": "Unité d’Habitation, Marseille, France",
+      "source_dimensions": [
+        2268,
+        4032
+      ],
+      "source_crop_xyxy": [
+        0,
+        1900,
+        2268,
+        3034
+      ],
+      "input_preparation": "Selected landscape crop resized with Pillow Lanczos; no added blur or noise.",
+      "input_dimensions": [
+        480,
+        240
+      ],
+      "output_dimensions": [
+        1920,
+        960
+      ],
+      "detail_crop_input_xyxy": [
+        96,
+        32,
+        256,
+        112
+      ],
+      "pipeline": "LocalSR CLI, process (python -m localsr process --model localsr_quick_x4_v1 --device cpu --format png)",
+      "localsr_commit": "4de6ce45a748c916cd02ee194016f3a76b1df43e",
+      "model_id": "localsr_quick_x4_v1",
+      "model_name": "LocalSR Photo S — Quick",
+      "model_author": "Hermes Reisner",
+      "model_url": "https://github.com/HerRei/localsr-models",
+      "model_license": "CC BY 4.0",
+      "model_sha256": "73e4b540753cbe8ba2897cef2c6c3e8e51436835fa6c67217a997c3e1b13ea17",
+      "device": "cpu",
+      "precision": "fp32",
+      "tile_size": 256,
+      "output_encoding": "Lossless WebP, no additional sharpening or color adjustment",
+      "assets": {
+        "marseille-detail-input.png": "441ea0ea2270cb413426bcb92dd91ce541658f4a4fab252a41278e63215af358",
+        "marseille-detail-output.webp": "06fa223c41f6780e5946b721b7f9053a8504b8023932a428f0295f53abb56ac8",
+        "marseille-input.png": "0a03af5b4b56b0b8cf6b37042536c9c107a36f14a6090192ded5d5d8a06c39a9"
+      },
+      "localsr_version": "0.7.1-beta",
+      "detail_crop_output_xyxy": [
+        384,
+        128,
+        1024,
+        448
+      ]
+    },
+    {
+      "files": [
+        "cliffs-split.webp"
+      ],
+      "photographer": "Hermes Reisner (own photo)",
+      "camera": "Apple iPhone 11 Pro",
+      "date": "2023-03-03",
+      "subject": "Sea cliffs with lighthouse",
+      "source_file": "IMG_5153.HEIC",
+      "source_sha256": "1bbb9440fd4658db0a07ab6280da6b63a1e2d366a16d36b24a65b59f2bd1bf16",
+      "source_dimensions": [
+        4032,
+        3024
+      ],
+      "input_preparation": "Converted from HEIC Display P3 to sRGB PNG via macOS sips and resized with Pillow Lanczos to 1100 x 825; all EXIF, GPS, XMP and ICC metadata stripped.",
+      "input_dimensions": [
+        1100,
+        825
+      ],
+      "output_dimensions": [
+        4400,
+        3300
+      ],
+      "detail_crop_input_xyxy": [
+        605,
+        272,
+        935,
+        437
+      ],
+      "detail_crop_output_xyxy": [
+        2420,
+        1088,
+        3740,
+        1748
+      ],
+      "final_dimensions": [
+        1320,
+        660
+      ],
+      "split_x": 475,
+      "left_filter": "Pillow Bicubic 4x enlargement of the 330 x 165 input detail (x 0-473)",
+      "pipeline": "HOME=$HOME LOCALSR_MODEL_DIR=$LOCALSR_MODEL_DIR LOCALSR_WORK_DIR=$LOCALSR_WORK_DIR python -m localsr process --model localsr_quick_x4_v1 --device cpu --format png --no-metadata --accept-model-terms --output <out_dir> <input.png>",
+      "localsr_version": "0.7.2-beta",
+      "localsr_commit": "0ce5b01e2fb545ae38bf55042a2bd4370cefac3a",
+      "model_id": "localsr_quick_x4_v1",
+      "model_name": "LocalSR Photo S — Quick",
+      "model_author": "Hermes Reisner",
+      "model_license": "CC BY 4.0",
+      "model_url": "https://github.com/HerRei/localsr-models",
+      "model_sha256": "73e4b540753cbe8ba2897cef2c6c3e8e51436835fa6c67217a997c3e1b13ea17",
+      "device": "cpu",
+      "precision": "fp32",
+      "output_encoding": "Lossless WebP with alpha (1320 x 660, 16 px rounded corners on transparent ground, 3 px #F4F4F5 split line at x 474-476, Host Grotesk 500 22 px chips, no sharpening, denoise, colour adjustment or resize on the model output)",
+      "assets": {
+        "cliffs-split.webp": "f0fd00e438e4ab1850d4510f3bbf19e532150341a7217c3222d8cc867d8fac68"
+      }
+    },
+    {
+      "files": [
+        "localsr-wordmark-light.svg",
+        "localsr-wordmark-dark.svg"
+      ],
+      "font": "Host Grotesk",
+      "weight": 600,
+      "font_license": "SIL OFL 1.1",
+      "text_rendering": "text converted to outlines",
+      "mark_source": "packaging/icons/LocalSR.icon/Assets/mark-dark-ink.svg",
+      "mark_source_sha256": "bd4b3252e0d6e198aa7a6487df6509e63115fe69c184cf05faec3e5863805b6f",
+      "dimensions": [
+        190,
+        48
+      ],
+      "assets": {
+        "localsr-wordmark-light.svg": "ba5fa24371e210c7369aef9e80333634a4cab9dc00f47034d45fdda4a28d54d7",
+        "localsr-wordmark-dark.svg": "debb35aa2e114a250e309c086d33377688768f4c5354fcfabf42cabb19e7d52e"
+      },
+      "mark_crop": "the mark's own paths, with the viewBox cropped to 212 212 600 600"
+    },
+    {
+      "files": [
+        "localsr-window-light.webp",
+        "localsr-window-dark.webp"
+      ],
+      "description": "rendered from the app's own interface code at commit 0ce5b01e (0.7.2-beta) in its Playwright test harness, with a stand-in for the engine that reports the handshake of the real 0.7.2 Mac engine (58 features); not captured from a running copy; Mac window frame, traffic lights and shadow drawn afterwards",
+      "photo": {
+        "source_file": "IMG_5153.HEIC",
+        "photographer": "Hermes Reisner (own photo)",
+        "resized_to": [
+          1600,
+          1200
+        ],
+        "shown_as": "Sea cliffs.jpg"
+      },
+      "app_state": {
+        "tab": "Preview",
+        "task": "Upscale & restore",
+        "preset": "Best",
+        "method": "Faithful",
+        "content": "Photo",
+        "size": "4x",
+        "model": "LocalSR Photo M",
+        "clean_up_ticked": []
+      },
+      "source_dimensions": [
+        3120,
+        2040
+      ],
+      "dimensions": [
+        2000,
+        1308
+      ],
+      "output_encoding": "WebP with alpha, quality 90 (resized with Pillow Lanczos from 3120 x 2040, metadata stripped)",
+      "assets": {
+        "localsr-window-light.webp": "ce4352da8b2df2cedbd5c9c517bf5de7b79028565099e9f3d27e1094b31b42f5",
+        "localsr-window-dark.webp": "d80f436560f4f0c02815f20c2741aa78d4156e792268ee14012abb20c27d8d76"
+      }
+    }
+  ]
 }

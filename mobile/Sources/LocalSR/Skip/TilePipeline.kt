@@ -25,7 +25,8 @@ fun interface TileRunner {
 /** The tiling loop: plan with the core's TilePlanner, extract windows, run, stitch core regions. */
 object TilePipeline {
     /** Number of tiles for an image of this size (core's TilePlanner). */
-    fun tileCount(width: Int, height: Int): Int = TilePlanner.plan(width = width, height = height).count
+    fun tileCount(width: Int, height: Int, halo: Int = PixelKernels.HALO): Int =
+        TilePlanner.plan(width = width, height = height, halo = halo).count
 
     /**
      * Upscales [source] 4x into [sink] (which must be (4*width) x (4*height)). Checks for coroutine

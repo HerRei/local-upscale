@@ -12,8 +12,10 @@ name: Windows installers
 # Authenticode-signed. Every installer carries its update identity (updater public key,
 # backend, kind, engine id), so it checks its own feed entry; the installer is its own
 # updater file, and its engine package is written next to it. Their signatures are made
-# on the Mac (scripts/beta_update_signing.py platforms). Given a release tag, the
-# verified installers, engine parts and bundles are attached to it.
+# on the Mac (scripts/beta_update_signing.py platforms). Each edition also gets its
+# portable zip (scripts/make_portable_zip.py), which is no updater file: a portable copy
+# only reports new versions. Given a release tag, the verified installers, portable zips,
+# engine parts and bundles are attached to it.
 
 on:
   workflow_dispatch:
@@ -137,6 +139,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           python packaging/ffmpeg/install_media_runtime.py --work-dir C:\lm --source-cache C:\lm\sources --jobs 4
+          python scripts/verify_opencv_api.py --python-env "$env:LSR\venv\Scripts\python.exe" --output "$env:LSR\out\opencv-api.json"
 
       - name: Build, verify and smoke-test the installer
         run: |
@@ -174,6 +177,19 @@ jobs:
             --report "$artifact.architecture.json"
           $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $name" | Out-File -FilePath "$artifact.sha256" -Encoding ascii
+          # The portable zip (#200): the installer's host and engine beside the marker that
+          # keeps the copy's data in LocalSR-Data. The CUDA engine is over GitHub's 2 GB per
+          # file, so that zip holds the app alone and the copy downloads or imports its engine.
+          # The smoke test runs the unpacked copy and fails if it writes to %LOCALAPPDATA%.
+          $portableArgs = @('build', '--target', "${{ matrix.id }}", '--out', "$env:LSR\out",
+            '--host', 'desktop/src-tauri/target/release/localsr-next.exe')
+          $portableSmoke = @()
+          if ("${{ matrix.backend }}" -eq "CUDA") { $portableSmoke += '--no-engine' }
+          else { $portableArgs += @('--engine', 'build/tauri-preview/worker-dist/engine') }
+          python scripts/make_portable_zip.py @portableArgs
+          $portable = Join-Path "$env:LSR\out" ("LocalSR-v$version-" +
+            [IO.Path]::GetFileNameWithoutExtension("${{ matrix.suffix }}") + "-portable.zip")
+          python scripts/make_portable_zip.py smoke $portable --report "$portable.smoke.json" @portableSmoke
           # The updater's engine package, installed as the versioned engine by an update.
           # CUDA's installer parts already are one; the others package the bundled engine.
           if ("${{ matrix.backend }}" -eq "CUDA") {
@@ -183,6 +199,20 @@ jobs:
             python scripts/prepare_engine_payload.py --target "${{ matrix.id }}" --output "$env:LSR\out" `
               --engine build\tauri-preview\worker-dist\engine
           }
+          # Content-defined engine chunk store (step 1 of docs/design/delta-updates.md):
+          # clients reuse unchanged chunks from their installed engine instead of redownloading
+          # the whole archive.
+          $stem = [IO.Path]::GetFileNameWithoutExtension($name)
+          cargo build --manifest-path desktop/src-tauri/Cargo.toml --release --bin engine-chunks
+          & desktop/src-tauri/target/release/engine-chunks.exe build `
+            --engine-dir build/tauri-preview/worker-dist/engine `
+            --engine-files "$env:LSR\out\$stem.engine-files.json" `
+            --out-dir "$env:LSR\out" --stem "$stem" |
+            Out-File -FilePath "$env:LSR\out\$stem.engine-chunks.report.json" -Encoding utf8
+          & desktop/src-tauri/target/release/engine-chunks.exe verify `
+            --index "$env:LSR\out\$stem.engine-chunks.json.zst" `
+            --engine-files "$env:LSR\out\$stem.engine-files.json" `
+            --packs-dir "$env:LSR\out"
           # Corresponding source for exactly what the installer's engine contains.
           $extra = @(python scripts/fetch_extra_sources.py --platform windows-x86_64 --destination "$env:LSR\extra-sources")
           $sourceName = "LocalSR-v$version-${{ matrix.source }}"
@@ -216,13 +246,48 @@ jobs:
       # of older releases, built from their tags, must accept this release's engine package,
       # and this host must record and start the engine they install. CUDA has no bundled
       # engine to fall back on, so it is the edition where that matters most.
+      # The 0.7.0 uninstall: an update writes the new engine over the old one and leaves the
+      # files only the old engine had, and the per-user uninstall of an updated CPU or
+      # DirectML copy stopped with exit 2. Those editions install the published installers of
+      # older releases for one user, update them to this one as the in-app updater does, and
+      # uninstall: exit 0, and only the user's own files are left. Add each new release here.
+      # (CUDA's installers need their engine parts of several GB beside them, and its
+      # uninstaller removes the whole engine folder.)
       - name: Update from older releases with their own update code
-        if: matrix.backend == 'CUDA'
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          python scripts/upgrade_check.py --target "${{ matrix.id }}" --payload "$env:LSR\out" `
-            --work "$env:LSR\upgrade-check" --cargo-target "$env:LSR\cargo-old"
-          if ($LASTEXITCODE -ne 0) { throw "An older release cannot update to this one" }
+          if ("${{ matrix.backend }}" -eq "CUDA") {
+            # On D:, the runner's larger drive: C: (82 GB free) filled up in 0.7.1 once the
+            # chunked update from 0.7.0 joined the plain updates; the re-check on D: used ~32 GB.
+            python scripts/upgrade_check.py --target "${{ matrix.id }}" --payload "$env:LSR\out" `
+              --work "D:\lsr-upgrade\upgrade-check" --cargo-target "D:\lsr-upgrade\cargo-old" `
+              --fetch-delta-seed
+            if ($LASTEXITCODE -ne 0) { throw "An older release cannot update to this one" }
+          } else {
+            $version = python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])"
+            $artifact = Join-Path "$env:LSR\out" "LocalSR-v$version-${{ matrix.suffix }}"
+            $older = "$env:LSR\older-installers"
+            New-Item -ItemType Directory -Force -Path $older | Out-Null
+            $installers = @{}
+            foreach ($tag in @("v0.6.4-beta", "v0.7.0-beta", "v0.7.1-beta")) {
+              $name = "LocalSR-$tag-${{ matrix.suffix }}"
+              gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern $name --dir $older --clobber
+              if ($LASTEXITCODE -ne 0) { throw "Could not download $name" }
+              $installers[$tag] = Join-Path $older $name
+            }
+            # A copy that skipped 0.7.0, and one updated through it (its known issue).
+            python scripts/smoke_tauri_installer.py --artifact-glob $artifact --timeout 1800 `
+              --update-from $installers["v0.6.4-beta"]
+            if ($LASTEXITCODE -ne 0) { throw "A copy updated from 0.6.4 does not uninstall cleanly" }
+            python scripts/smoke_tauri_installer.py --artifact-glob $artifact --timeout 1800 `
+              --update-from $installers["v0.6.4-beta"] --update-from $installers["v0.7.0-beta"]
+            if ($LASTEXITCODE -ne 0) { throw "A copy updated from 0.6.4 through 0.7.0 does not uninstall cleanly" }
+            python scripts/smoke_tauri_installer.py --artifact-glob $artifact --timeout 1800 `
+              --update-from $installers["v0.7.1-beta"]
+            if ($LASTEXITCODE -ne 0) { throw "A copy updated from 0.7.1 does not uninstall cleanly" }
+          }
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         if: failure()
@@ -367,13 +432,14 @@ jobs:
         run: |
           shopt -s nullglob
           files=()
-          for installer in assets/*.exe; do
-            # Attach only installers whose own checksum and smoke report exist.
+          for installer in assets/*.exe assets/*-portable.zip; do
+            # Attach only installers and portable zips whose own checksum and smoke report exist.
             if [ -f "$installer.sha256" ] && [ -f "$installer.smoke.json" ]; then
               files+=("$installer" "$installer.sha256")
             fi
           done
-          files+=(assets/*.engine.tar.gz.part-* assets/*.engine-payload.json assets/*.engine-update.json \
+          files+=(assets/*.engine.tar.gz.part-* assets/*.engine-payload.json assets/*.engine-update.json assets/*.engine-files.json \
+            assets/*.engine-chunks.json.zst assets/*.engine-chunks.pack-* \
             assets/*-source-and-notices.tar.gz)
           test "${#files[@]}" -gt 0
           gh release upload "$RELEASE_TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber

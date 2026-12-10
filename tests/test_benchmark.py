@@ -95,3 +95,45 @@ def test_benchmark_cancellation_is_honored_before_inference():
     else:  # pragma: no cover - assertion branch
         raise AssertionError("cancelled benchmark ran")
     assert engine.calls == 0
+
+
+def test_benchmark_input_avoids_high_contrast_sawtooth_and_runs_cleanly_on_span():
+    import os
+
+    from localsr.core.benchmark import HALO, TILE_SIZE
+    from localsr.core.inference import InferenceEngine, _span_output_is_unstable
+    from localsr.core.model_adapter import ModelAdapter
+    from localsr.core.model_catalog import CATALOG_BY_ID, ModelStore
+
+    tensor = deterministic_input()
+    # Adjacent horizontal/vertical steps must stay smooth (no 255->0 wraparound cliffs or
+    # full-swing 1px XOR checkerboard that drives SPAN activations outside [-4, 5]).
+    dx = (tensor[:, :, 1:] - tensor[:, :, :-1]).abs().amax().item()
+    dy = (tensor[:, 1:, :] - tensor[:, :-1, :]).abs().amax().item()
+    assert max(dx, dy) < 0.35
+
+    store = ModelStore()
+    model = CATALOG_BY_ID["span_photo_x4"]
+    if store.is_installed(model) or os.environ.get("LOCALSR_MODEL_DIR"):
+        if store.is_installed(model):
+            adapter = ModelAdapter()
+            engine = InferenceEngine(adapter)
+            path = str(store.path_for(model))
+            info = adapter.inspect(path)
+            engine.load_model(path, "cpu", "fp32", info)
+            out = engine.process_frame(
+                img_tensor=tensor,
+                model_info=info,
+                tile_size=TILE_SIZE,
+                halo=HALO,
+                cancel_event=threading.Event(),
+                progress_callback=lambda *_a: None,
+                safe_memory=False,
+                tile_callback=None,
+            )
+            assert out.shape == (3, INPUT_HEIGHT * 4, INPUT_WIDTH * 4)
+            assert not _span_output_is_unstable(
+                __import__("torch").from_numpy(out.astype("float32") / 255.0)
+            )
+            engine.release_all()
+            adapter.release()

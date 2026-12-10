@@ -30,12 +30,16 @@ target_arch = os.environ.get("LOCALSR_TARGET_ARCH") or CONF.get("target_arch")
 spandrel_datas, spandrel_binaries, spandrel_hidden = collect_all("spandrel")
 datas = spandrel_datas + [
     (str(ROOT / "LICENSE"), "."),
+    (str(ROOT / "LICENSE-EXCEPTIONS"), "."),
     (str(ROOT / "THIRD_PARTY_NOTICES.md"), "."),
+    (str(ROOT / "protocol" / "worker-protocol.schema.json"), "protocol"),
     (
         str(SOURCE / "localsr" / "core" / "benchmark_references.json"),
         "localsr/core",
     ),
+    (str(SOURCE / "localsr" / "core" / "diagnosis_calibration.json"), "localsr/core"),
     (str(SOURCE / "localsr" / "core" / "edit_catalog.json"), "localsr/core"),
+    (str(SOURCE / "localsr" / "core" / "fp16_gate.json"), "localsr/core"),
     (
         str(SOURCE / "localsr" / "video_models" / "seedvr2"),
         "localsr/video_models/seedvr2",
@@ -43,6 +47,10 @@ datas = spandrel_datas + [
     (
         str(SOURCE / "localsr" / "video_models" / "flashvsr"),
         "localsr/video_models/flashvsr",
+    ),
+    (
+        str(SOURCE / "localsr" / "image_models" / "birefnet" / "NOTICE.md"),
+        "localsr/image_models/birefnet",
     ),
     (
         str(SOURCE / "localsr" / "image_models" / "ddcolor" / "NOTICE.md"),
@@ -59,6 +67,14 @@ datas = spandrel_datas + [
     (
         str(SOURCE / "localsr" / "image_models" / "pulse" / "NOTICE.md"),
         "localsr/image_models/pulse",
+    ),
+    (
+        str(SOURCE / "localsr" / "image_models" / "kandinsky_sr" / "NOTICE.md"),
+        "localsr/image_models/kandinsky_sr",
+    ),
+    (
+        str(SOURCE / "localsr" / "image_models" / "kandinsky_sr" / "LICENSE"),
+        "localsr/image_models/kandinsky_sr",
     ),
     (
         str(SOURCE / "localsr" / "video_models" / "rife" / "NOTICE.md"),
@@ -175,6 +191,15 @@ hiddenimports = sorted(
         + mlx_hidden
         + collect_submodules("spandrel")
         + [
+            # Kandinsky ImageSR (Labs) builds its model from Diffusers' Kandinsky 5 blocks and
+            # FLUX VAE and reads its Q8_0 transformer with gguf; the engine imports them inside
+            # functions, which the analysis also follows, so they are listed to stay explicit.
+            "diffusers.models.autoencoders.autoencoder_kl",
+            "diffusers.models.transformers.transformer_kandinsky",
+            "gguf",
+            "localsr.core.diagnosis",
+            "localsr.core.diagnosis_measures",
+            "localsr.image_models.kandinsky_sr",
             "PIL._tkinter_finder",
             "av",
             "cv2",
@@ -348,6 +373,23 @@ if sys.platform == "darwin" and find_spec("mlx") is not None:
         raise RuntimeError(f"The MLX Metal library is missing: {metallib}")
     metallib.replace(internal / "mlx.metallib")
     print("Moved mlx.metallib next to the libmlx.dylib that Python loads")
+
+# PyInstaller collects a package's libraries where the package keeps them and links each from
+# the top of _internal (libtorch_cpu.dylib -> torch/lib/libtorch_cpu.dylib). The app bundler
+# copies a link as a second file, and the engine payload has to archive it as a regular file
+# (every updater since 0.4.0 refuses another entry type), so each large library was shipped
+# and installed twice: ~520 MB unpacked, ~150 MB compressed. scripts/collapse_engine_links.py
+# keeps one real file at the top, fixes its rpath and signature, and fails the build if a
+# dependency that resolved before does not any more.
+if sys.platform == "darwin":
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import collapse_engine_links
+
+    collapsed = collapse_engine_links.collapse_and_check(Path(DISTPATH) / "engine" / "_internal")
+    print(
+        f"Kept one file for {collapsed['moved']} libraries "
+        f"({collapsed['bytes'] / 1e6:.0f} MB not duplicated)"
+    )
 
 # Fail the build if any bundled media component falls outside the codec policy
 # (GPL/patent-licensed codecs such as x264, x265, H.264, HEVC or AAC). Private,

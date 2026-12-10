@@ -20,6 +20,19 @@ def test_repository_preserves_the_additive_desktop_boundary() -> None:
     assert architecture.collect_violations(ROOT) == []
 
 
+def test_package_metadata_must_name_the_app_licence() -> None:
+    agpl = {"license": "AGPL-3.0-only"}
+    files = {"license-files": ["LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md"]}
+    assert architecture.licence_violations(agpl, agpl | files, agpl, agpl) == []
+
+    violations = architecture.licence_violations(
+        {"license": "MIT"}, {"license": "AGPL-3.0-only", "license-files": ["LICENSE"]}, {}, agpl
+    )
+    assert any("Cargo" in violation for violation in violations)
+    assert any("npm" in violation for violation in violations)
+    assert any("LICENSE-EXCEPTIONS" in violation for violation in violations)
+
+
 def test_rejects_native_authority_inside_the_webview() -> None:
     violations = architecture.webview_authority_violations(
         {
@@ -174,6 +187,15 @@ def test_release_workflows_keep_the_update_identity_and_updater_files(name: str)
     assert any("installed update identity" in violation for violation in violations)
 
 
+def test_the_windows_workflow_uninstalls_copies_updated_from_older_releases() -> None:
+    name = "windows-installers.yml"
+    workflow = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+    gates = architecture.RELEASE_PACKAGE_WORKFLOWS[name]
+    stripped = workflow.replace("--update-from", "--from")
+    violations = architecture.release_package_violations(name, stripped, gates)
+    assert any("uninstall after an update from older releases" in v for v in violations)
+
+
 def test_the_linux_workflow_keeps_the_debian_package_gates() -> None:
     name = "linux-appimages.yml"
     workflow = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
@@ -219,16 +241,10 @@ def test_desktop_catalog_fails_closed_for_unresolved_checkpoint_rights() -> None
     )
     models = {model["model_id"]: model for model in manifest["models"]}
 
-    for model_id in ("hat_s_x4_face", "hat_l_x4_face"):
-        face = models[model_id]
-        assert face["automated_download_allowed"] is False
-        assert face["commercial_use_allowed"] is None
-        assert face["terms_acceptance_required"] is True
-        assert face["support_tier"] == "labs"
-        primary = models[face["pair_with"]]
-        assert primary["pair_with"] == face["model_id"]
-        assert primary["native_scale"] == face["native_scale"]
-        assert "face" not in primary["purposes"]
+    assert "hat_s_x4_face" not in models and "hat_l_x4_face" not in models
+    assert all(model["automated_download_allowed"] for model in models.values())
+    assert all(model["commercial_use_allowed"] is not None for model in models.values())
+    assert all(not model["pair_with"] for model in models.values())
 
     for model_id in ("realplksr_hfa2k_anime_x4", "realplksr_nomoswebphoto_x4"):
         assert models[model_id]["automated_download_allowed"] is True

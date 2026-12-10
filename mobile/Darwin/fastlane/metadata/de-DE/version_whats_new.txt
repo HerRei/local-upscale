@@ -1,0 +1,3 @@
+- Neue Modelle (Photo XS, Photo S, Photo M und Anime S), alle offline auf der Neural Engine.
+- Best wählt automatisch Photo M auf schnellen Chips und Photo S auf langsameren (optional umschaltbar in den Einstellungen).
+- Neuer Anime-Modus für Anime und Cartoons.

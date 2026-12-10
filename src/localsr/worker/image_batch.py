@@ -16,35 +16,47 @@ runs them through the normal per-photo runner.
 
 from __future__ import annotations
 
+import io
 import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any
 
+import numpy as np
 import psutil
 import torch
 from PIL import Image
 
-from localsr.core.batch_scheduler import PhotoFallback, run_photo_batch
+from localsr.core import disk_space
+from localsr.core.batch_scheduler import PhotoFallback, max_open_photos, run_photo_batch
 from localsr.core.coreml_runtime import CORE_ML_GPU
 from localsr.core.disk_space import (
     DiskFullError,
     failure_fields,
-    image_claims,
     image_need,
     require_room,
 )
+from localsr.core.dng_output import prepare_dng_source
 from localsr.core.eta import RemainingTime
-from localsr.core.image_formats import PILLOW_INPUT_FORMATS
-from localsr.core.image_io import ImageManager
+from localsr.core.image_formats import (
+    PILLOW_INPUT_FORMATS,
+    is_raw_input,
+    is_system_decoded,
+    require_dng_source,
+)
+from localsr.core.image_io import ImageManager, require_output_format
 from localsr.core.inference import InferenceEngine, _fixed_window, _span_output_is_unstable
+from localsr.core.kandinsky_sr import photo_model
 from localsr.core.live_preview import LatestPreviewEncoder, PreviewPacket
 from localsr.core.model_adapter import ModelAdapter, NormalizedModelInfo
-from localsr.core.output_publish import DiscardOnStop
+from localsr.core.output_publish import open_verified_source_bytes, open_verified_source_file
 from localsr.core.output_writer import OutputWriter
 from localsr.core.partial_image import fill_unfinished, partial_output_path, saved_tiles
 from localsr.core.pipeline import PipelineStageError, resolve_image_pipeline
+from localsr.core.target_size import require_format_edges
 from localsr.core.tiling import generate_tiles
 from localsr.protocol.messages import (
     EngineStatus,
@@ -56,7 +68,7 @@ from localsr.protocol.messages import (
     LogMessage,
     WorkerMessage,
 )
-from localsr.worker.image_job import save_output
+from localsr.worker.image_job import emit_save_status, save_output
 from localsr.worker.job_progress import ImageJobProgress
 
 # Fixed input side per architecture, including tile core and overlap.
@@ -66,7 +78,16 @@ ENCODERS = {"SPAN": 6, "PULSE": 6}
 DEFAULT_ENCODERS = 4
 # What differs between the photos of one batch; everything else must be equal.
 _PHOTO_FIELDS = frozenset(
-    {"job_id", "image_path", "output_path", "scratch_directory", "output_temporary_directory"}
+    {
+        "job_id",
+        "image_path",
+        "output_path",
+        "scratch_directory",
+        "output_temporary_directory",
+        "expected_output_dir_identity",
+        "expected_scratch_dir_identity",
+        "expected_source_file_identity",
+    }
 )
 
 
@@ -74,33 +95,152 @@ def batch_settings(data: Mapping[str, Any]) -> dict[str, Any] | None:
     """The recipe a photo shares with its batch, or None when it needs the normal runner."""
     if data.get("device") != "mps" or not data.get("neural_engine", True):
         return None
-    if data.get("face_model_path"):
+    if data.get("target_size") is not None:
+        # Each photo resolves its own size from its own pixels; the normal runner does that.
         return None
     try:
         pipeline = resolve_image_pipeline(
             raw_stages=data.get("stages"),
             model_path=str(data["model_path"]),
             output_scale=data.get("output_scale"),
-            face_model_path=data.get("face_model_path"),
         )
     except (KeyError, ValueError):
         return None  # The normal runner reports an invalid recipe for each photo.
-    if pipeline.preprocess_stages or pipeline.face is not None:
+    if pipeline.preprocess_stages or pipeline.postprocess_stages:
+        return None
+    if any(stage.params or stage.mask_path or not stage.model_path for stage in pipeline.stages):
         return None
     if pipeline.primary is None or (
         data.get("output_scale") == 1 and pipeline.primary.kind == "upscale"
     ):
         return None
+    if photo_model(pipeline.primary.model_id) is not None:
+        return None  # Kandinsky ImageSR runs its own tiles, one photo at a time.
     return {key: value for key, value in data.items() if key not in _PHOTO_FIELDS}
 
 
-def save_bytes(width: int, height: int, scale: int, output_scale: int, alpha: bool) -> int:
+def _check_output_format(
+    item: Mapping[str, Any], info: NormalizedModelInfo, *, measure_dng: bool = True
+) -> int:
+    bit_depth = int(item.get("output_bit_depth") or 8)
+    require_output_format(
+        str(item["output_format"]),
+        **({"output_bit_depth": bit_depth} if bit_depth != 8 else {}),
+    )
+    final_scale = info.scale if item.get("output_scale") is None else int(item["output_scale"])
+    if final_scale < 1 or final_scale > info.scale:
+        raise ValueError(
+            f"Output scale must be between 1 and the model's native {info.scale}\N{MULTIPLICATION SIGN} scale."
+        )
+    if str(item["output_format"]).lower() == "dng":
+        if measure_dng:
+            prepare_dng_source(item["image_path"])
+        else:
+            require_dng_source(item["image_path"])
+    return final_scale
+
+
+def _probe_macos_header(
+    path: str, verified_id: dict[str, int] | None
+) -> tuple[tuple[int, int], bool]:
+    """Read pixel size and alpha of a macOS-decoded image (HEIC/HEIF/JXL) without decoding."""
+    if verified_id is not None:
+        with tempfile.TemporaryDirectory(prefix="localsr-probe-") as work:
+            staged = Path(work) / f"input{Path(path).suffix or '.heic'}"
+            staged.write_bytes(open_verified_source_bytes(path, verified_id))
+            result = subprocess.run(
+                [
+                    "/usr/bin/sips",
+                    "-g",
+                    "pixelWidth",
+                    "-g",
+                    "pixelHeight",
+                    "-g",
+                    "hasAlpha",
+                    str(staged),
+                ],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+    else:
+        result = subprocess.run(
+            [
+                "/usr/bin/sips",
+                "-g",
+                "pixelWidth",
+                "-g",
+                "pixelHeight",
+                "-g",
+                "hasAlpha",
+                str(Path(path).resolve()),
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    if result.returncode != 0:
+        raise OSError(f"sips could not inspect {Path(path).name}")
+    values: dict[str, str] = {}
+    for line in (result.stdout or "").splitlines():
+        if ":" in line:
+            key, value = line.split(":", 1)
+            values[key.strip()] = value.strip()
+    width, height = int(values["pixelWidth"]), int(values["pixelHeight"])
+    if width <= 0 or height <= 0:
+        raise ValueError(f"Invalid dimensions for {Path(path).name}")
+    return (width, height), values.get("hasAlpha", "").lower() == "yes"
+
+
+def _probe_photo_header(data: Mapping[str, Any]) -> tuple[tuple[int, int], bool]:
+    """Read ``((width, height), has_alpha)`` from a photo header, honoring file identity."""
+    path = str(data["image_path"])
+    expected_id = data.get("expected_source_file_identity")
+    verified_id = expected_id if isinstance(expected_id, dict) else None
+    if is_raw_input(path):
+        import rawpy
+
+        raw_input: str | io.BytesIO = (
+            io.BytesIO(open_verified_source_bytes(path, verified_id))
+            if verified_id is not None
+            else path
+        )
+        with rawpy.imread(raw_input) as raw:
+            width, height = int(raw.sizes.width), int(raw.sizes.height)
+            if raw.sizes.flip in (5, 6):
+                width, height = height, width
+            return (width, height), False
+    if is_system_decoded(path):
+        return _probe_macos_header(path, verified_id)
+    if verified_id is not None:
+        with open_verified_source_file(path, verified_id) as handle:
+            with Image.open(handle, formats=PILLOW_INPUT_FORMATS) as header:
+                return header.size, "A" in header.mode
+    with Image.open(path, formats=PILLOW_INPUT_FORMATS) as header:
+        return header.size, "A" in header.mode
+
+
+def _format_possible(item: Mapping[str, Any], info: NormalizedModelInfo) -> bool:
+    try:
+        _check_output_format(item, info, measure_dng=False)
+    except ValueError:
+        return False
+    return True
+
+
+def save_bytes(
+    width: int, height: int, scale: int, output_scale: int, alpha: bool, bit_depth: int = 8
+) -> int:
     """Peak bytes one save holds for a ``width`` x ``height`` native-scale output.
 
     Pillow copies the transposed output (3 B/px) into an RGB image (4 B/px), and
     the save reads the output's pages; the estimate uses 8 B/px. A smaller
     output scale adds the resized RGB copy; alpha adds the RGBA image (4 B/px) and
-    its scaled alpha plane (1 B/px).
+    its scaled alpha plane (1 B/px). At 16 bits, sample buffers double.
     """
     native = width * height
     final = round(width * output_scale / scale) * round(height * output_scale / scale)
@@ -109,7 +249,7 @@ def save_bytes(width: int, height: int, scale: int, output_scale: int, alpha: bo
         total += 4 * final
     if alpha:
         total += 5 * final
-    return total
+    return total * (2 if bit_depth == 16 else 1)
 
 
 def default_memory_budget() -> int:
@@ -200,14 +340,24 @@ class _Lane:
             if self.info.architecture == "SPAN" and _span_output_is_unstable(core):
                 raise PhotoFallback("SPAN produced extreme pixel values.")
             self.tiles += 1
+            if photo.bit_depth == 16:
+                return (
+                    core.clamp(0, 1)
+                    .mul_(65535.0)
+                    .round_()
+                    .to(torch.int32)
+                    .numpy()
+                    .astype(np.uint16, copy=False)
+                )
             return core.clamp(0, 1).mul_(255).round_().byte().numpy()
 
 
 class _Photo:
     """One photo of a batch: its input, output writer, progress and save."""
 
-    def __init__(self, batch: ImageBatchRunner, data, manager, image, info, shape, preview):
+    def __init__(self, batch: ImageBatchRunner, data, manager, image, info, shape):
         self.batch, self.data, self.manager, self.info = batch, data, manager, info
+        self.bit_depth = int(data.get("output_bit_depth") or 8)
         self.tensor = image["tensor"]
         # The save needs the metadata and alpha, not the decoded input.
         self.image = {key: value for key, value in image.items() if key != "tensor"}
@@ -220,14 +370,36 @@ class _Photo:
             model_path=str(data["model_path"]),
             output_scale=data.get("output_scale"),
         )
+        job_id = str(data["job_id"])
+        self.preview = batch.preview_factory(
+            batch.emit_preview,
+            lambda message, jid=job_id: batch.emit(LivePreviewWarning(job_id=jid, message=message)),
+            enabled=bool(data.get("preview_enabled", True)),
+            max_fps=float(data.get("preview_max_fps", 2.0)),
+            max_dimension=int(data.get("preview_max_dimension", 1280)),
+        )
         self.progress = ImageJobProgress(
             data["job_id"],
             self.pipeline,
             data["device"],
             batch.emit,
-            preview,
+            self.preview,
             clock=batch.clock,
             rate=batch.rate,
+        )
+        target_pixels = (
+            (int(data["target_pixels"][0]), int(data["target_pixels"][1]))
+            if data.get("target_pixels")
+            else None
+        )
+        self.progress.configure_work(
+            width,
+            height,
+            info.scale,
+            output_format=str(data.get("output_format") or ""),
+            output_bit_depth=self.bit_depth,
+            output_scale=int(data["output_scale"]) if data.get("output_scale") else None,
+            target_pixels=target_pixels,
         )
         self.completed = 0
         # The finished tiles, [x, y, width, height] in output pixels, for a kept part.
@@ -238,10 +410,13 @@ class _Photo:
             info.scale,
             int(data.get("output_scale") or info.scale),
             getattr(manager, "alpha_channel", None) is not None,
+            bit_depth=self.bit_depth,
         )
         self.writer = OutputWriter(
             (info.out_channels, self.height, self.width),
+            dtype=np.uint16 if self.bit_depth == 16 else np.uint8,
             temporary_directory=data.get("scratch_directory"),
+            expected_dir_identity=data.get("expected_scratch_dir_identity"),
         )
 
     def start(self) -> None:
@@ -281,11 +456,19 @@ class _Photo:
 
     def encode(self) -> float:
         """Save atomically; returns the seconds from the first tile to the saved file."""
-        # A stop that keeps the finished part lets a photo whose tiles are all done be saved.
-        stop = DiscardOnStop(self.batch.cancel_event, self.batch.keep_partial or False)
-        notes = save_output(self.manager, self.writer, self.image, self.info, self.data, stop)
+        # Only a photo whose tiles are all done is encoded; a stop never discards it.
+        save_message = emit_save_status(
+            self.batch.emit, self.data["job_id"], self.writer, self.info, self.data
+        )
+        with self.progress.saving(detail=save_message):
+            notes = save_output(
+                self.manager, self.writer, self.image, self.info, self.data, threading.Event()
+            )
         if notes:
             self.batch.save_notes[str(self.data["job_id"])] = notes
+        published_sha = getattr(self.manager, "last_published_sha256", None) or ""
+        if published_sha:
+            self.batch.save_sha256[str(self.data["job_id"])] = published_sha
         started = self.progress.inference_started_at
         return self.batch.clock() - (started if started is not None else self.batch.clock())
 
@@ -298,14 +481,19 @@ class _Photo:
         if not complete:
             fill_unfinished(self.writer.get_array(), self.finished, self.tensor)
             data = {**data, "output_path": partial_output_path(str(data["output_path"]))}
+        emit_save_status(self.batch.emit, self.data["job_id"], self.writer, self.info, self.data)
         notes = save_output(
             self.manager, self.writer, self.image, self.info, data, threading.Event()
         )
         if notes:
             self.batch.save_notes[str(self.data["job_id"])] = notes
+        published_sha = getattr(self.manager, "last_published_sha256", None) or ""
+        if published_sha:
+            self.batch.save_sha256[str(self.data["job_id"])] = published_sha
         return str(data["output_path"]), not complete
 
     def close(self) -> None:
+        self.preview.close()
         self.tensor = None
         self.writer.cleanup()
 
@@ -325,10 +513,15 @@ class ImageBatchRunner:
         power: PowerSource | None = None,
         memory_budget: int | None = None,
         clock: Callable[[], float] = time.monotonic,
-        keep_partial: Callable[[], bool] | None = None,
+        keep_partial: Callable[[str], bool] | None = None,
+        stopped: Callable[[str], bool] | None = None,
     ) -> None:
-        # Whether the stop of this batch keeps the finished part (one choice for all photos).
+        # Whether the stop of a photo (by its job id) keeps its finished part.
         self.keep_partial = keep_partial
+        # Whether a photo was asked to stop. The lanes share one stop, so a stop for one photo
+        # stops them all; the photos it was not for go back to run on their own. Without it
+        # every stop is for the whole batch.
+        self.stopped = stopped
         self.engine = engine
         self.model_adapter = model_adapter
         self.cancel_event = cancel_event
@@ -341,6 +534,7 @@ class ImageBatchRunner:
         self.lane_tile_counts: dict[str, int] = {}
         # What each saved photo's save left out, until its job_completed carries it.
         self.save_notes: dict[str, list[str]] = {}
+        self.save_sha256: dict[str, str] = {}
         self.lane_notes: list[str] = []
         self._announced: set[str] = set()
         self._focus = ""
@@ -365,9 +559,7 @@ class ImageBatchRunner:
         self.lane_tile_counts = {}
         self.lane_notes = []
         if self.cancel_event.is_set():
-            for data in jobs:
-                self.emit(JobCancelled(job_id=str(data["job_id"])))
-            return []
+            return self._end_stopped(jobs)
         # The checkpoint read is bounded and cancellable like a single job's. Its status
         # waits for the first photo's start, and an earlier job's callback must not hear it.
         self.model_adapter.cancel_event = self.cancel_event
@@ -375,6 +567,13 @@ class ImageBatchRunner:
         info = self._plan(jobs)
         if info is None:
             return list(jobs)
+        if not any(_format_possible(item, info) for item in jobs):
+            remaining = list(jobs)
+            try:
+                self._decode_first(remaining, info)
+            except InterruptedError:
+                return self._end_stopped(remaining)
+            return []
         encoders = self._encoders_that_fit(jobs, info)
         if encoders is None:
             return list(jobs)
@@ -401,7 +600,7 @@ class ImageBatchRunner:
             if not callable(getattr(model, "batch_lanes", None)):
                 return remaining
             model.set_cancel_event(self.cancel_event)
-            handed = self._decode_first(remaining)
+            handed = self._decode_first(remaining, info)
             if not handed:
                 return []
             tensor = handed["first"][1]["tensor"]
@@ -415,15 +614,28 @@ class ImageBatchRunner:
             # photo handed back runs the normal path, which says it for itself.
             self.lane_notes = self._take_engine_notes()
         except InterruptedError:
-            for item in remaining:
-                self.emit(JobCancelled(job_id=str(item["job_id"])))
-            return []
+            return self._end_stopped(remaining)
         except Exception as error:  # noqa: BLE001 - the normal runner reports per photo
             self._log(f"Photo batch lanes are unavailable; using the normal runner: {error}")
             return remaining
         if not runners:
             return remaining
         return self._run_lanes(remaining, handed, model, runners, info, shape, encoders)
+
+    def _stops(self, data: Mapping[str, Any]) -> bool:
+        """Whether the stop that came is for this photo."""
+        return self.stopped is None or self.stopped(str(data["job_id"]))
+
+    def _end_stopped(self, jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """After a stop: cancel the photos it was for, and return the others for the normal
+        runner."""
+        others = []
+        for data in jobs:
+            if self._stops(data):
+                self.emit(JobCancelled(job_id=str(data["job_id"])))
+            else:
+                others.append(data)
+        return others
 
     def _plan(self, jobs: list[dict[str, Any]]) -> NormalizedModelInfo | None:
         if len(jobs) < 2:
@@ -452,8 +664,7 @@ class ImageBatchRunner:
         largest = None
         for data in jobs:
             try:
-                with Image.open(data["image_path"], formats=PILLOW_INPUT_FORMATS) as header:
-                    size, alpha = header.size, "A" in header.mode
+                size, alpha = _probe_photo_header(data)
             except Exception:  # noqa: BLE001 - that photo fails on its own when it is decoded
                 continue
             if largest is None or size[0] * size[1] > largest[0][0] * largest[0][1]:
@@ -463,11 +674,30 @@ class ImageBatchRunner:
         (width, height), alpha = largest
         data = jobs[0]
         need = image_need(
-            width, height, info.scale, data.get("output_scale"), str(data["output_format"]), alpha
+            width,
+            height,
+            info.scale,
+            data.get("output_scale"),
+            str(data["output_format"]),
+            alpha,
+            bit_depth=int(data.get("output_bit_depth") or 8),
         )
+        memmap_folders: dict[int, Path] = {}
+        temp_folders: dict[int, Path] = {}
+        for item in jobs:
+            memmap_folder, temp_folder = disk_space.job_folders(item)
+            memmap_folders.setdefault(disk_space.volume_of(memmap_folder).device, memmap_folder)
+            temp_folders.setdefault(disk_space.volume_of(temp_folder).device, temp_folder)
         for encoders in range(usual, 0, -1):
+            claims = [
+                *(
+                    (folder, max_open_photos(encoders) * need.scratch)
+                    for folder in memmap_folders.values()
+                ),
+                *((folder, encoders * need.encoded) for folder in temp_folders.values()),
+            ]
             try:
-                require_room(image_claims(data, need, encoders))
+                require_room(claims)
             except DiskFullError as error:
                 refusal = error
                 continue
@@ -477,22 +707,53 @@ class ImageBatchRunner:
         self._log(f"Photo batch lanes are off; the photos run one at a time. {refusal}")
         return None
 
-    def _decode_first(self, remaining: list[dict[str, Any]]) -> dict[str, tuple]:
+    def _open_decoded(
+        self, item: Mapping[str, Any], info: NormalizedModelInfo
+    ) -> tuple[dict[str, Any], ImageManager]:
+        self._check_cancelled()
+        final_scale = _check_output_format(item, info)
+        manager = ImageManager()
+        bit_depth = int(item.get("output_bit_depth") or 8)
+        load_kw: dict[str, Any] = {}
+        if bit_depth == 16:
+            load_kw["bit_depth"] = 16
+        if item.get("expected_source_file_identity") is not None:
+            load_kw["expected_source_file_identity"] = item["expected_source_file_identity"]
+        image = manager.load(item["image_path"], **load_kw)
+        height, width = image["tensor"].shape[-2:]
+        out_width, out_height = width * final_scale, height * final_scale
+        if str(item["output_format"]).lower() == "dng":
+            from localsr.core.dng_writer import MAX_PIXELS, TOO_LARGE_MESSAGE
+
+            if out_width * out_height > MAX_PIXELS:
+                raise ValueError(TOO_LARGE_MESSAGE)
+        require_format_edges(item["output_format"], out_width, out_height)
+        return image, manager
+
+    def _decode_first(
+        self, remaining: list[dict[str, Any]], info: NormalizedModelInfo
+    ) -> dict[str, tuple]:
         """Decode the first photo that opens; it supplies the gate's sample tile.
 
         It comes in a dict that the batch empties when it opens that photo, so no
         other reference keeps the decoded input alive for the whole batch.
         """
         while remaining:
-            self._check_cancelled()
             data = remaining[0]
-            manager = ImageManager()
             try:
-                return {"first": (data, manager.load(data["image_path"]), manager)}
+                image, manager = self._open_decoded(data, info)
+                return {"first": (data, image, manager)}
+            except InterruptedError:
+                raise
             except Exception as error:  # noqa: BLE001 - this photo only, as in the normal runner
                 remaining.pop(0)
                 self.announce(data)
-                self.emit(JobFailed(job_id=str(data["job_id"]), error_message=str(error)))
+                self.emit(
+                    JobFailed(
+                        job_id=str(data["job_id"]),
+                        **failure_fields(error, data.get("output_path")),
+                    )
+                )
         return {}
 
     @staticmethod
@@ -507,14 +768,6 @@ class ImageBatchRunner:
     def _run_lanes(
         self, remaining, handed, model, runners, info, shape, encoders
     ) -> list[dict[str, Any]]:
-        data = remaining[0]
-        preview = self.preview_factory(
-            self.emit_preview,
-            lambda message: self.emit(LivePreviewWarning(job_id=self._focus, message=message)),
-            enabled=bool(data.get("preview_enabled", True)),
-            max_fps=float(data.get("preview_max_fps", 2.0)),
-            max_dimension=int(data.get("preview_max_dimension", 320)),
-        )
         lanes = [
             _Lane(runner, shape, info, self.power if runner.unit == CORE_ML_GPU else None)
             for runner in runners
@@ -525,14 +778,13 @@ class ImageBatchRunner:
         self._photo_count = len(remaining)
 
         def open_photo(item):
-            self._check_cancelled()
             decoded = handed.pop("first", None)
             if decoded is not None and decoded[0] is item:
+                self._check_cancelled()
                 _, image, manager = decoded
             else:
-                manager = ImageManager()
-                image = manager.load(item["image_path"])
-            return _Photo(self, item, manager, image, info, shape, preview)
+                image, manager = self._open_decoded(item, info)
+            return _Photo(self, item, manager, image, info, shape)
 
         last = [self.clock()]
 
@@ -550,6 +802,7 @@ class ImageBatchRunner:
                     notes=" ".join(
                         [*self.lane_notes, *self.save_notes.pop(str(item["job_id"]), [])]
                     ),
+                    output_sha256=self.save_sha256.pop(str(item["job_id"]), ""),
                 )
             )
 
@@ -567,6 +820,7 @@ class ImageBatchRunner:
                         [*self.lane_notes, *self.save_notes.pop(str(item["job_id"]), [])]
                     ),
                     partial=partial,
+                    output_sha256=self.save_sha256.pop(str(item["job_id"]), ""),
                     finished_tiles=saved_tiles(photo.finished, photo.info.scale, output_scale)
                     if partial
                     else [],
@@ -591,11 +845,15 @@ class ImageBatchRunner:
                 lane_failed=lambda lane, error: self._lane_failed(model, lane, error),
                 encoders=encoders,
                 memory_budget=self.memory_budget,
-                keep=(lambda _item: self.keep_partial()) if self.keep_partial else None,
+                keep=(
+                    (lambda item: self.keep_partial(str(item["job_id"])))
+                    if self.keep_partial
+                    else None
+                ),
                 kept=kept,
+                stopped=self._stops,
             )
         finally:
-            preview.close()
             handed.clear()
             for lane in lanes:
                 self.lane_tile_counts[lane.unit] = (

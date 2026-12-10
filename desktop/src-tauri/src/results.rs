@@ -19,12 +19,39 @@ use crate::types::CatalogManifest;
 /// name could be another file the engine never wrote. A path that does not exist is
 /// not a link.
 pub fn ensure_not_linked(path: &Path) -> crate::error::AppResult<()> {
+    use unicode_normalization::UnicodeNormalization;
+
     let refused = || crate::error::AppError::Validation("output path was not authorized".into());
     let Ok(info) = std::fs::symlink_metadata(path) else {
         return Ok(());
     };
-    if info.file_type().is_symlink() || std::fs::canonicalize(path).ok().as_deref() != Some(path) {
+    if info.file_type().is_symlink() {
         return Err(refused());
+    }
+    let Ok(canonical) = std::fs::canonicalize(path) else {
+        return Err(refused());
+    };
+    if canonical != path {
+        let plain_ancestors = path.components().all(|c| {
+            !matches!(
+                c,
+                std::path::Component::CurDir | std::path::Component::ParentDir
+            )
+        }) && path.ancestors().all(|ancestor| {
+            std::fs::symlink_metadata(ancestor).is_ok_and(|meta| !meta.file_type().is_symlink())
+        });
+        let same_nfd = plain_ancestors
+            && path.components().count() == canonical.components().count()
+            && path.components().zip(canonical.components()).all(|(a, b)| {
+                a == b
+                    || match (a.as_os_str().to_str(), b.as_os_str().to_str()) {
+                        (Some(left), Some(right)) => left.nfd().eq(right.nfd()),
+                        _ => false,
+                    }
+            });
+        if !same_nfd {
+            return Err(refused());
+        }
     }
     #[cfg(unix)]
     {
@@ -34,6 +61,12 @@ pub fn ensure_not_linked(path: &Path) -> crate::error::AppResult<()> {
         }
     }
     Ok(())
+}
+
+pub(crate) fn is_sequence_result(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension == "frames")
+        && path.is_dir()
 }
 
 /// The columns `summary_from_row` reads, in its order.
@@ -54,6 +87,10 @@ pub struct ResultUi {
     pub recipe_name: String,
     #[serde(default)]
     pub fixes: Vec<String>,
+    /// The result went to an output folder a launch asked for (`run_report.rs`); a retry
+    /// never goes there again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub launch_folder: bool,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -102,6 +139,12 @@ pub struct ResultSummary {
     pub prompt: String,
     /// The longest output edge an Edit was asked for; 0 for other kinds.
     pub max_dimension: u64,
+    /// Whether an Edit ran on a painted mask.
+    #[serde(default)]
+    pub masked: bool,
+    /// How many reference images an Edit used; 0 for other kinds or edits without references.
+    #[serde(default)]
+    pub references: u64,
     /// Every recorded stage, the primary model included.
     pub stages: Vec<ResultStage>,
     /// Completion notes (such as a skipped fix) or the failure reason.
@@ -112,6 +155,11 @@ pub struct ResultSummary {
     pub device: String,
     pub neural_engine: bool,
     pub ui: Option<ResultUi>,
+    /// The result of a run of a part of a video (`start_jobs` with a `video_range`): a clip in
+    /// the cache that previews the settings, not a result of the video itself. It is left out of
+    /// the counts and the default result below.
+    #[serde(default)]
+    pub section: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -129,6 +177,12 @@ pub struct MediaResults {
     pub default_result_id: Option<String>,
     /// Pass as `before` for the next page; None on the last page.
     pub next_before: Option<String>,
+}
+
+/// Whether a recorded request ran a part of a video: only a section sends a frame range.
+pub fn is_section_request(request: &Value) -> bool {
+    let data = &request["data"];
+    data["start_frame"].is_number() || data["end_frame"].is_number()
 }
 
 /// The primary model of a recorded request: its id and a fallback label.
@@ -168,16 +222,39 @@ pub fn request_model(request: &Value) -> (String, String) {
             .file_stem()
             .and_then(|name| name.to_str())
             .filter(|name| !name.is_empty())
+            .map(str::to_owned)
             .unwrap_or_else(|| {
+                let is_video = request["type"].as_str() == Some("video_job_request");
+                if !is_video {
+                    let steps = crate::steps::registry();
+                    let names: Vec<&str> = stages
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|stage| {
+                            stage["step"]
+                                .as_str()
+                                .and_then(|step_id| steps.step(step_id))
+                                .or_else(|| {
+                                    stage["kind"].as_str().and_then(|kind| {
+                                        steps.step_for_stage(kind, stage["fix"].as_str())
+                                    })
+                                })
+                                .map(|step| step.label.as_str())
+                                .filter(|label| !label.is_empty())
+                        })
+                        .collect();
+                    if !names.is_empty() {
+                        return names.join(" + ");
+                    }
+                }
                 if data["deflicker"].as_bool() == Some(true) {
-                    "De-flicker"
-                } else if data["output_scale"].as_u64() == Some(1) {
-                    "Video"
+                    "De-flicker".into()
+                } else if is_video && data["output_scale"].as_u64() == Some(1) {
+                    "Video".into()
                 } else {
-                    "Unknown model"
+                    "Unknown model".into()
                 }
             })
-            .to_owned()
     } else {
         id.clone()
     };
@@ -196,8 +273,11 @@ pub fn request_kind(request: &Value) -> &'static str {
                     stage["kind"] == "restore" && stage["model_id"] == primary.as_str()
                 }) || (request["data"]["output_scale"].as_u64() == Some(1)
                     && stages.is_some_and(|list| {
+                        let steps = crate::steps::registry();
                         list.iter().all(|stage| {
-                            matches!(stage["kind"].as_str(), Some("restore" | "deblock"))
+                            stage["kind"]
+                                .as_str()
+                                .is_some_and(|kind| steps.is_fix_stage_kind(kind))
                         })
                     }));
             if restores {
@@ -216,14 +296,13 @@ pub fn catalog_label(catalog: &CatalogManifest, model_id: &str) -> Option<String
         .iter()
         .find(|model| model.model_id == model_id)
     else {
-        // Video engines and frame-interpolation models are bundles with a plain name.
-        return catalog
-            .video_models
-            .iter()
-            .chain(&catalog.interpolation_models)
-            .chain(&catalog.audio_models)
+        // Video engines, frame-interpolation, audio and photo bundles have a plain name.
+        return crate::catalog::bundles(catalog)
             .find(|model| model.model_id == model_id)
-            .map(|model| model.name.clone());
+            .map(|model| model.name.clone())
+            .or_else(|| {
+                crate::catalog::retired_model(model_id).map(|model| model.display_name.to_owned())
+            });
     };
     if !model.display_name.is_empty() {
         return Some(model.display_name.clone());
@@ -303,6 +382,23 @@ pub fn label_summary(catalog: &CatalogManifest, summary: &mut ResultSummary) {
             stage.model_label = label;
         }
     }
+}
+
+/// An Edit has no `ui_json`; its quality (Quick or Best) is read from the request, and only
+/// for a model that had the choice.
+fn edit_quality(request: &Value, kind: &str) -> Option<ResultUi> {
+    if kind != "edit" {
+        return None;
+    }
+    let data = &request["data"];
+    let quality = crate::editing::result_quality(
+        data["model_id"].as_str().unwrap_or_default(),
+        data["speed"].as_str(),
+    );
+    (!quality.is_empty()).then(|| ResultUi {
+        quality: quality.into(),
+        ..ResultUi::default()
+    })
 }
 
 /// A field only an Edit request carries; the default for any other kind.
@@ -395,6 +491,37 @@ fn request_stages(request: &Value) -> Vec<ResultStage> {
     stages
 }
 
+const MAX_FILE_NAME_BYTES: usize = 255;
+
+fn fit_partial_stem<'a>(stem: &'a str, ending: &str) -> &'a str {
+    use unicode_normalization::UnicodeNormalization;
+
+    let mut end = MAX_FILE_NAME_BYTES
+        .saturating_sub(ending.len())
+        .min(stem.len());
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    let byte_trimmed = &stem[..end];
+    let nfd_ending_units: usize = ending.nfd().map(char::len_utf16).sum();
+    let unit_limit = MAX_FILE_NAME_BYTES.saturating_sub(nfd_ending_units);
+    let mut nfd_units = 0usize;
+    for (index, ch) in byte_trimmed.char_indices() {
+        nfd_units += ch.nfd().map(char::len_utf16).sum::<usize>();
+        if nfd_units > unit_limit {
+            return &byte_trimmed[..index];
+        }
+    }
+    byte_trimmed
+}
+
+fn partial_extension_with_dot(path: &Path) -> String {
+    match path.extension().and_then(|ext| ext.to_str()) {
+        Some(ext) if !ext.is_empty() => format!(".{ext}"),
+        _ => String::new(),
+    }
+}
+
 pub(crate) fn partial_output_seconds(requested: &Path, reported: &Path) -> Option<u64> {
     if requested.parent() != reported.parent() || requested.extension() != reported.extension() {
         return None;
@@ -405,7 +532,12 @@ pub(crate) fn partial_output_seconds(requested: &Path, reported: &Path) -> Optio
     ) else {
         return None;
     };
-    let duration = name.strip_prefix(&format!("{stem}_partial_"))?;
+    let (head, duration) = name.rsplit_once("_partial_")?;
+    let suffix = partial_extension_with_dot(requested);
+    let ending = format!("_partial_{duration}{suffix}");
+    if head != fit_partial_stem(stem, &ending) {
+        return None;
+    }
     parse_minutes_seconds(without_copy_number(duration), 'm', 's')
 }
 
@@ -421,8 +553,15 @@ pub(crate) fn is_partial_photo_output(requested: &Path, reported: &Path) -> bool
     ) else {
         return false;
     };
-    name.strip_prefix(&format!("{stem}_partial"))
-        .is_some_and(|rest| rest.is_empty() || without_copy_number(rest).is_empty())
+    let Some((head, rest)) = name.rsplit_once("_partial") else {
+        return false;
+    };
+    if !(rest.is_empty() || without_copy_number(rest).is_empty()) {
+        return false;
+    }
+    let suffix = partial_extension_with_dot(requested);
+    let ending = format!("_partial{rest}{suffix}");
+    head == fit_partial_stem(stem, &ending)
 }
 
 /// Drops the `-N` the engine appends when a kept part's name is already taken.
@@ -472,7 +611,12 @@ pub fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResultSumma
     let output_path: String = row.get(3)?;
     let notes: String = row.get(4)?;
     let kind = request_kind(&request);
-    let (model_id, model_label) = request_model(&request);
+    let resized_only = kind != "video" && notes.contains("no model ran.");
+    let (model_id, model_label) = if resized_only {
+        (String::new(), "Resized".into())
+    } else {
+        request_model(&request)
+    };
     let ui_json: String = row.get(7)?;
     let (output_duration_seconds, output_fps) = video_timing(
         &request,
@@ -514,12 +658,18 @@ pub fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResultSumma
         .unwrap_or_default();
     let total_tiles = kept["total_tiles"].as_u64().unwrap_or(0);
     let recorded_seconds = kept["kept_seconds"].as_f64().filter(|s| *s > 0.0);
+    let output_duration_seconds = kept["output_duration_seconds"]
+        .as_f64()
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .unwrap_or(output_duration_seconds);
     Ok(ResultSummary {
         job_id: row.get(0)?,
         completed_at: row.get(1)?,
         available: status == "completed"
             && !output_path.is_empty()
-            && Path::new(&output_path).is_file(),
+            && (Path::new(&output_path).is_file()
+                || (data["container"] == "sequence"
+                    && is_sequence_result(Path::new(&output_path)))),
         status,
         kind: kind.into(),
         output_name: Path::new(&output_path)
@@ -540,7 +690,10 @@ pub fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResultSumma
             .to_owned(),
         output_duration_seconds,
         output_fps,
-        partial: partial_seconds.is_some() || recorded_seconds.is_some() || total_tiles > 0,
+        partial: partial_seconds.is_some()
+            || recorded_seconds.is_some()
+            || total_tiles > 0
+            || kept["steps_left"] == true,
         kept_seconds: recorded_seconds
             .or(partial_seconds.map(|s| s as f64))
             .unwrap_or(0.0),
@@ -552,16 +705,35 @@ pub fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResultSumma
             value.as_str().map(str::to_owned)
         }),
         max_dimension: edit_field(&request, "max_dimension", Value::as_u64),
-        stages: request_stages(&request),
+        masked: edit_field(&request, "mask_path", |value| {
+            value.as_str().map(|path| !path.is_empty())
+        }),
+        references: edit_field(&request, "reference_paths", |value| {
+            value.as_array().map(|paths| paths.len() as u64)
+        }),
+        stages: if resized_only {
+            Vec::new()
+        } else {
+            request_stages(&request)
+        },
         notes,
         elapsed_seconds: row.get(5)?,
         device: data["device"].as_str().unwrap_or_default().to_owned(),
         neural_engine: data["neural_engine"].as_bool().unwrap_or(false),
-        ui: if ui_json.is_empty() {
-            None
-        } else {
-            serde_json::from_str(&ui_json).ok()
+        ui: {
+            let mut ui: Option<ResultUi> = if ui_json.is_empty() {
+                edit_quality(&request, kind)
+            } else {
+                serde_json::from_str(&ui_json).ok()
+            };
+            if resized_only {
+                if let Some(ui) = &mut ui {
+                    ui.quality.clear();
+                }
+            }
+            ui
         },
+        section: is_section_request(&request),
     })
 }
 
@@ -606,7 +778,92 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn kept_parts_with_trimmed_long_stems_are_recognised() {
+        use crate::results::{is_partial_photo_output, partial_output_seconds};
+        use std::path::PathBuf;
+
+        let ascii_stem = "a".repeat(251);
+        let photo = PathBuf::from(format!("/out/{ascii_stem}.png"));
+        let trimmed_photo = PathBuf::from(format!("/out/{}_partial.png", "a".repeat(243)));
+        let trimmed_photo_2 = PathBuf::from(format!("/out/{}_partial-2.png", "a".repeat(241)));
+        assert!(is_partial_photo_output(&photo, &trimmed_photo));
+        assert!(is_partial_photo_output(&photo, &trimmed_photo_2));
+        assert!(!is_partial_photo_output(
+            &photo,
+            &PathBuf::from(format!("/out/{}_partial.png", "b".repeat(243)))
+        ));
+
+        let multi_stem = format!("{}x", "ü".repeat(125)); // 251 UTF-8 bytes
+        let multi_photo = PathBuf::from(format!("/out/{multi_stem}.png"));
+        let multi_partial = PathBuf::from(format!("/out/{}_partial.png", "ü".repeat(121))); // 242 + 12 = 254 bytes
+        assert!(is_partial_photo_output(&multi_photo, &multi_partial));
+
+        let video = PathBuf::from(format!("/out/{ascii_stem}.mp4"));
+        let trimmed_video = PathBuf::from(format!("/out/{}_partial_0m12s.mp4", "a".repeat(237)));
+        let trimmed_video_2 =
+            PathBuf::from(format!("/out/{}_partial_0m12s-2.mp4", "a".repeat(235)));
+        assert_eq!(partial_output_seconds(&video, &trimmed_video), Some(12));
+        assert_eq!(partial_output_seconds(&video, &trimmed_video_2), Some(12));
+        assert_eq!(
+            partial_output_seconds(
+                &video,
+                &PathBuf::from(format!("/out/{}_partial_0m12s.mp4", "b".repeat(237)))
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn hfs_partial_stem_matches_engine_on_hfs_nfd_expansion() {
+        use crate::results::{is_partial_photo_output, partial_output_seconds};
+        use std::path::PathBuf;
+
+        // U+0390 is 2 UTF-8 bytes in NFC, 3 UTF-16 units in NFD (HFS+).
+        // 83 * U+0390 + ".png" = 170 UTF-8 bytes, 253 NFD UTF-16 units (fits 255).
+        // Adding "_partial.png" (12 units) trims stem to floor((255 - 12) / 3) = 81 * U+0390.
+        let req_photo = PathBuf::from(format!("/out/{}.png", "\u{0390}".repeat(83)));
+        let rep_photo = PathBuf::from(format!("/out/{}_partial.png", "\u{0390}".repeat(81)));
+        assert!(is_partial_photo_output(&req_photo, &rep_photo));
+
+        // Adding "_partial_0m07s.mp4" (18 units) trims stem to floor((255 - 18) / 3) = 79 * U+0390.
+        let req_video = PathBuf::from(format!("/out/{}.mp4", "\u{0390}".repeat(83)));
+        let rep_video = PathBuf::from(format!("/out/{}_partial_0m07s.mp4", "\u{0390}".repeat(79)));
+        assert_eq!(partial_output_seconds(&req_video, &rep_video), Some(7));
+    }
+
     use serde_json::json;
+
+    #[test]
+    fn an_edit_result_reads_quick_or_best_only_when_the_model_had_the_choice() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let quality = |request: serde_json::Value| {
+            db.query_row(
+                "SELECT 'job', 1, 'completed', '', '', 1.0, ?1, '', 0.0, 0.0, ''",
+                [request.to_string()],
+                super::summary_from_row,
+            )
+            .unwrap()
+            .ui
+            .map(|ui| ui.quality)
+        };
+        let qwen = |speed: Option<&str>| {
+            let mut data = json!({"model_id": "qwen_edit_2511_q2_k"});
+            if let Some(speed) = speed {
+                data["speed"] = json!(speed);
+            }
+            json!({"type": "edit_job_request", "data": data})
+        };
+        assert_eq!(quality(qwen(Some("lightning"))).as_deref(), Some("quick"));
+        assert_eq!(quality(qwen(None)).as_deref(), Some("best"));
+        let klein =
+            json!({"type": "edit_job_request", "data": {"model_id": "flux2_klein_4b_q4_0"}});
+        assert_eq!(quality(klein), None);
+        let own = json!({"type": "edit_job_request", "data": {"model_id": "__custom__"}});
+        assert_eq!(quality(own), None);
+        let upscale = json!({"type": "job_request", "data": {"speed": "lightning"}});
+        assert_eq!(quality(upscale), None);
+    }
 
     #[test]
     fn a_kept_part_reports_its_exact_frames_seconds_and_tiles() {
@@ -643,6 +900,15 @@ mod tests {
         );
         // A finished photo without a record is not partial.
         assert!(!read(photo, "/o/p_upscaled_4x.png", "").partial);
+        // A photo stopped after its main model: all of it, without the steps after it.
+        let whole = read(
+            photo,
+            "/o/p_upscaled_4x_partial.png",
+            r#"{"finished_tiles":[],"total_tiles":0,"steps_left":true}"#,
+        );
+        assert!(whole.partial);
+        assert_eq!(whole.total_tiles, 0);
+        assert!(whole.finished_tiles.is_empty());
     }
 
     #[test]
@@ -828,5 +1094,225 @@ mod tests {
             .unwrap();
         assert!(!complete.partial);
         assert_eq!(complete.kept_seconds, 0.0);
+    }
+
+    #[test]
+    fn masked_edit_results_set_masked_flag_only_when_mask_path_is_present() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let masked_req = json!({
+            "type": "edit_job_request",
+            "data": {"model_id": "qwen_edit", "mask_path": "/masks/paint-a-edit-1.png"}
+        })
+        .to_string();
+        let plain_req = json!({
+            "type": "edit_job_request",
+            "data": {"model_id": "qwen_edit"}
+        })
+        .to_string();
+        let masked = db
+            .query_row(
+                "SELECT 'job-m', 1, 'completed', '/out/a.png', '', 5.0, ?1, '', NULL, NULL",
+                [&masked_req],
+                super::summary_from_row,
+            )
+            .unwrap();
+        let plain = db
+            .query_row(
+                "SELECT 'job-p', 1, 'completed', '/out/b.png', '', 5.0, ?1, '', NULL, NULL",
+                [&plain_req],
+                super::summary_from_row,
+            )
+            .unwrap();
+        assert!(masked.masked);
+        assert!(!plain.masked);
+        assert_eq!(masked.references, 0);
+        assert_eq!(plain.references, 0);
+
+        let with_refs = json!({
+            "type": "edit_job_request",
+            "data": {
+                "model_id": "qwen_edit",
+                "mask_path": "/masks/paint-a-edit-1.png",
+                "reference_paths": ["/refs/sky.jpg", "/refs/jacket.jpg"]
+            }
+        })
+        .to_string();
+        let refs_summary = db
+            .query_row(
+                "SELECT 'job-r', 1, 'completed', '/out/r.png', '', 5.0, ?1, '', NULL, NULL",
+                [&with_refs],
+                super::summary_from_row,
+            )
+            .unwrap();
+        assert!(refs_summary.masked);
+        assert_eq!(refs_summary.references, 2);
+    }
+
+    #[test]
+    fn non_model_photo_steps_use_step_labels_while_videos_keep_video_labels() {
+        let directory = tempfile::tempdir().unwrap();
+        let catalog =
+            crate::catalog::load_catalog(&crate::paths::AppPaths::under(directory.path())).unwrap();
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let summary_label = |request: serde_json::Value| {
+            let mut summary = db
+                .query_row(
+                    "SELECT 'job', 1, 'completed', '/out/p.png', '', 1.0, ?1, '', NULL, NULL",
+                    [request.to_string()],
+                    super::summary_from_row,
+                )
+                .unwrap();
+            super::label_summary(&catalog, &mut summary);
+            summary.model_label
+        };
+
+        let grain = json!({
+            "type": "job_request",
+            "data": {
+                "output_scale": 1,
+                "stages": [{"kind": "grain", "step": "grain"}]
+            }
+        });
+        assert_eq!(
+            super::request_model(&grain),
+            (String::new(), "Film grain".into())
+        );
+        assert_eq!(summary_label(grain), "Film grain");
+
+        let dehalo_sharpen = json!({
+            "type": "job_request",
+            "data": {
+                "output_scale": 1,
+                "stages": [
+                    {"kind": "dehalo", "step": "dehalo"},
+                    {"kind": "sharpen", "step": "sharpen"}
+                ]
+            }
+        });
+        assert_eq!(
+            super::request_model(&dehalo_sharpen),
+            (String::new(), "Dehalo + Natural sharpen".into())
+        );
+        assert_eq!(summary_label(dehalo_sharpen), "Dehalo + Natural sharpen");
+
+        let video_steps = json!({
+            "type": "video_job_request",
+            "data": {
+                "output_scale": 1,
+                "stages": [{"kind": "grain", "step": "grain"}]
+            }
+        });
+        assert_eq!(
+            super::request_model(&video_steps),
+            (String::new(), "Video".into())
+        );
+        let video_deflicker = json!({
+            "type": "video_job_request",
+            "data": {"output_scale": 1, "deflicker": true}
+        });
+        assert_eq!(
+            super::request_model(&video_deflicker),
+            (String::new(), "De-flicker".into())
+        );
+    }
+
+    #[test]
+    fn completed_v064_faces_results_show_readable_stage_labels() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::paths::AppPaths::under(dir.path());
+        std::fs::create_dir_all(&paths.next_root).unwrap();
+        let out_file = dir.path().join("portrait_out.png");
+        std::fs::write(&out_file, b"\x89PNG\r\n\x1a\n").unwrap();
+
+        let (db, _) = crate::database::Database::open_or_set_aside(&paths.database).unwrap();
+        db.insert_media("m1", "/tmp/portrait.png", "portrait.png", "image")
+            .unwrap();
+        for (job_id, primary_id, face_id) in [
+            ("j1", "hat_s_x4", "hat_s_x4_face"),
+            ("j2", "hat_l_x4_imagenet", "hat_l_x4_face"),
+        ] {
+            let req = json!({
+                "type": "job_request",
+                "data": {
+                    "model_path": "/models/HAT.pth",
+                    "output_path": out_file.to_string_lossy(),
+                    "output_scale": 4,
+                    "device": "mps",
+                    "stages": [
+                        {"kind": "upscale", "model_id": primary_id, "model_path": "/models/HAT.pth"},
+                        {"kind": "face_restore", "model_id": face_id, "model_path": "/models/face.pth"}
+                    ]
+                }
+            });
+            db.insert_job(job_id, "m1", &req.to_string()).unwrap();
+            db.set_job_status(job_id, "running").unwrap();
+            db.finish_job(job_id, "completed", &out_file.to_string_lossy(), "")
+                .unwrap();
+        }
+
+        let catalog = crate::catalog::bundled_catalog().unwrap();
+        let mut history = db.list_media_results("m1", 10, None).unwrap();
+        for summary in &mut history.results {
+            super::label_summary(&catalog, summary);
+        }
+        let by_job = |id: &str| {
+            history
+                .results
+                .iter()
+                .find(|r| r.job_id == id)
+                .unwrap()
+                .stages[1]
+                .model_label
+                .as_str()
+        };
+        assert_eq!(by_job("j1"), "HAT-S ×4 Face");
+        assert_eq!(by_job("j2"), "HAT-L ×4 Face");
+    }
+
+    #[test]
+    fn resize_only_photo_results_read_resized_and_clear_quality() {
+        let directory = tempfile::tempdir().unwrap();
+        let catalog =
+            crate::catalog::load_catalog(&crate::paths::AppPaths::under(directory.path())).unwrap();
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let read_summary = |request: serde_json::Value, notes: &str| {
+            let ui_json = r#"{"quality":"quick","content":"photo","recipe_name":"","fixes":[]}"#;
+            let mut summary = db
+                .query_row(
+                    "SELECT 'job', 1, 'completed', '/out/p.png', ?1, 0.1, ?2, ?3, NULL, NULL",
+                    rusqlite::params![notes, request.to_string(), ui_json],
+                    super::summary_from_row,
+                )
+                .unwrap();
+            super::label_summary(&catalog, &mut summary);
+            summary
+        };
+
+        let lone_resize = json!({
+            "type": "job_request",
+            "data": {
+                "target_size": {"max_width": 10, "max_height": 5},
+                "stages": []
+            }
+        });
+        let lone = read_summary(lone_resize, "Resized to 10 × 5 px; no model ran.");
+        assert_eq!(lone.model_id, "");
+        assert_eq!(lone.model_label, "Resized");
+        assert!(lone.stages.is_empty());
+        assert_eq!(lone.ui.as_ref().map(|ui| ui.quality.as_str()), Some(""));
+
+        let batch_resize = json!({
+            "type": "job_request",
+            "data": {
+                "model_path": "/models/span.safetensors",
+                "target_size": {"max_width": 10, "max_height": 5},
+                "stages": [{"kind": "upscale", "model_id": "localsr_quick_x4_v1", "model_path": "/models/span.safetensors"}]
+            }
+        });
+        let mixed = read_summary(batch_resize, "Resized to 10 × 5 px; no model ran.");
+        assert_eq!(mixed.model_id, "");
+        assert_eq!(mixed.model_label, "Resized");
+        assert!(mixed.stages.is_empty());
+        assert_eq!(mixed.ui.as_ref().map(|ui| ui.quality.as_str()), Some(""));
     }
 }

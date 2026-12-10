@@ -16,6 +16,8 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+APP_LICENCE = "AGPL-3.0-only"
+APP_LICENCE_FILES = ("LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md")
 
 RELEASE_PACKAGE_GATES = {
     "installed package smoke": "smoke_tauri_installer.py",
@@ -31,6 +33,7 @@ UPDATE_GATES = {
     "update build identity": "release_targets.py --update-env",
     "installed update identity": "--update-target",
     "updater engine payload": "prepare_engine_payload.py",
+    "engine chunk store": "engine-chunks",
     # Older releases' own updaters must take this release (the 0.5.2 incident).
     "update from older releases": "upgrade_check.py",
 }
@@ -45,11 +48,16 @@ DEBIAN_PACKAGE_GATES = {
 RELEASE_PACKAGE_WORKFLOWS = {
     "linux-appimages.yml": {
         "glibc ceiling": "verify_appimage_libc.py",
+        "host libraries stay out of the bundle": "verify_appimage_host_libraries.py",
         "offline window check": "verify_appimage_window.py",
         **UPDATE_GATES,
         **DEBIAN_PACKAGE_GATES,
     },
-    "windows-installers.yml": UPDATE_GATES,
+    "windows-installers.yml": {
+        **UPDATE_GATES,
+        # An updated copy must still uninstall, leaving only the user's files (0.7.0).
+        "uninstall after an update from older releases": "--update-from",
+    },
 }
 MACOS_RELEASE_GATES = {
     "Developer ID signing": "sign_macos_keychain.py",
@@ -62,6 +70,9 @@ MACOS_RELEASE_GATES = {
     "host smoke": "--headless-smoke-test",
     "signed update archive": "beta_update_signing.py sign",
     "signed release statement": "beta_update_signing.py statement",
+    "engine chunk store": "engine-chunks",
+    "macOS app bundle chunk store": "build-app",
+    "macOS app bundle chunk verification": "verify-app",
     "update from older releases": "upgrade_check.py",
     "corresponding source bundle": "build_source_bundle.py",
 }
@@ -236,6 +247,30 @@ def hosted_runner_violations(root: Path) -> list[str]:
     ]
 
 
+def licence_violations(
+    cargo_package: dict, python_project: dict, npm_package: dict, tauri_bundle: dict
+) -> list[str]:
+    """The app's own licence, named the same way in every manifest (LICENSE-EXCEPTIONS
+    holds its section 7 terms; mobile/ and integrations/ have their own MIT files)."""
+
+    violations = [
+        f"the {name} manifest must name the app licence {APP_LICENCE}"
+        for name, metadata in (
+            ("Cargo", cargo_package),
+            ("Python", python_project),
+            ("npm", npm_package),
+            ("Tauri bundle", tauri_bundle),
+        )
+        if metadata.get("license") != APP_LICENCE
+    ]
+    missing = [
+        name for name in APP_LICENCE_FILES if name not in python_project.get("license-files", [])
+    ]
+    if missing:
+        violations.append("the Python package must carry " + ", ".join(missing))
+    return violations
+
+
 def collect_violations(root: Path = ROOT) -> list[str]:
     """Validate the complete checked-in migration boundary."""
 
@@ -261,8 +296,9 @@ def collect_violations(root: Path = ROOT) -> list[str]:
         }
         if len(versions) != 1:
             violations.append("Python, npm, Cargo, and Tauri versions must remain synchronized")
-        if cargo_package.get("license") != "MIT":
-            violations.append("the Rust application control plane must remain MIT licensed")
+        violations.extend(
+            licence_violations(cargo_package, python_project, package, tauri.get("bundle") or {})
+        )
 
     if package.get("private") is not True:
         violations.append("the desktop npm package must remain private and unpublished")

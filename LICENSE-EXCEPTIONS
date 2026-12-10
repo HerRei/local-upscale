@@ -1,0 +1,82 @@
+LocalSR: copyright, licence and additional terms
+
+Copyright (C) 2026 Hermes Reisner and LocalSR contributors
+
+LocalSR is free software: you can redistribute it and/or modify it under the
+terms of the GNU Affero General Public License, version 3 only, as published by
+the Free Software Foundation (SPDX: AGPL-3.0-only), together with the additional
+terms below, which are given under section 7 of that licence. The licence text
+is in the file LICENSE.
+
+LocalSR is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU Affero General Public License for more details.
+
+
+What these terms cover
+
+They cover the files of this repository and the LocalSR desktop app built from
+them, except:
+
+- mobile/ (LocalSR Mobile) and integrations/ (the Lightroom Classic and
+  Photoshop plugins), which are under the MIT licence in their own LICENSE
+  files;
+- third-party code and data that carry their own licence, as listed in
+  THIRD_PARTY_NOTICES.md and in the LICENSE and NOTICE files beside that code;
+- models, which are not part of LocalSR and keep their authors' licences
+  (docs/model-licenses.md);
+- the photos by Hermes Reisner in docs/assets/ and docs/design/, and the
+  screenshots and mockups there that show them, which are not under any
+  licence: copyright Hermes Reisner, all rights reserved
+  (docs/assets/README.md lists them).
+
+
+Earlier versions
+
+Versions up to and including 0.6.4, and every copy of LocalSR's source or
+binaries published under the MIT licence before this file was added, including
+the 0.7.0 release candidate published until then, stay under the MIT licence
+they were published with. This change does not take that licence back.
+
+
+Additional permission under section 7
+
+If you modify LocalSR, or any covered work, by linking or combining it with any
+of the following GPU and accelerator runtimes (or a modified version of them),
+containing parts covered by the terms of their own licences, the licensors of
+LocalSR grant you additional permission to convey the resulting work:
+
+- NVIDIA: the CUDA runtime and libraries (such as cuBLAS, cuFFT, cuRAND,
+  cuSOLVER, cuSPARSE, NVRTC and nvJitLink) and cuDNN;
+- Intel: the oneAPI Math Kernel Library (MKL) and the other oneAPI runtime
+  libraries that PyTorch is built with, OpenVINO, and the Intel NPU compiler;
+- Microsoft: DirectML;
+- AMD: ROCm and HIP, including the HIP runtime for Windows;
+
+and the vendors' driver libraries that these runtimes load. These runtimes and
+their source code are not part of the Corresponding Source of such a
+combination. They stay under their vendors' own terms, which apply to anyone
+who conveys them.
+
+
+No other permission
+
+The permission above is the only additional permission. In particular, these
+terms give no additional permission to convey LocalSR, or a work based on it,
+through the Apple App Store, the Microsoft Store or any other app store. Whoever
+conveys it there must meet every condition of the GNU AGPL, including sections
+6 and 10. Copies the copyright holder publishes in these stores are published
+by the licensor himself.
+
+
+Additional terms under section 7(b), 7(c) and 7(e)
+
+- Section 7(b): keep the copyright notices, author attributions and legal
+  notices in the source files, in LICENSE, in this file, in
+  THIRD_PARTY_NOTICES.md and in the notices the app shows (About LocalSR and
+  Software Update).
+- Section 7(c): a modified version must be marked as changed, as section 5(a)
+  asks, and must not be presented as LocalSR or as the original version. It
+  must not use the name "LocalSR" or the LocalSR logo as its own name or logo.
+- Section 7(e): this licence grants no rights under trademark law to use the
+  name "LocalSR" or the LocalSR logo.

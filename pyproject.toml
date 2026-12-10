@@ -1,11 +1,11 @@
 [project]
 name = "localsr"
-version = "0.6.1-beta"
+version = "0.7.2-beta"
 description = "A local-first desktop application for image and video restoration using Tauri, PyTorch, and Spandrel."
 authors = [{name = "Hermes Reisner"}]
 readme = "README.md"
-license = "MIT"
-license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+license = "AGPL-3.0-only"
+license-files = ["LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md"]
 keywords = ["super-resolution", "upscaling", "Tauri", "PyTorch", "Spandrel"]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -119,16 +119,25 @@ include-package-data = false
 where = ["src"]
 
 [tool.setuptools.package-data]
-"localsr.core" = ["benchmark_references.json", "edit_catalog.json"]
+"localsr.core" = [
+    "benchmark_references.json",
+    "diagnosis_calibration.json",
+    "edit_catalog.json",
+    "fp16_gate.json",
+]
+"localsr.protocol" = ["worker-protocol.schema.json"]
 "localsr.image_models.ddcolor" = ["*.md"]
+"localsr.image_models.birefnet" = ["*.md"]
 "localsr.image_models.heart" = ["*.md"]
 "localsr.image_models.nerve" = ["*.md"]
 "localsr.image_models.pulse" = ["*.md"]
+"localsr.image_models.kandinsky_sr" = ["*.md", "LICENSE"]
 "localsr.video_models.rife" = ["*.md"]
 "localsr.video_models.flashvsr" = ["*.safetensors", "*.md", "LICENSE", "LICENSES/*.txt"]
 "localsr.video_models.seedvr2" = [
     "*.safetensors",
     "*.md",
+    "configs_1_4b/*.yaml",
     "configs_3b/*.yaml",
     "configs_7b/*.yaml",
     "src/models/video_vae_v3/*.yaml",

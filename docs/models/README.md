@@ -15,7 +15,7 @@ loading. Restoration weights are not included in installers.
 | ESRGAN HFA2k | 4× | Best anime and illustration | 33.7 MB | CC BY 4.0 |
 | RealPLKSR HFA2k | 4× | Anime video frames · Labs | 29.7 MB | CC BY 4.0 |
 | Real-ESRGAN x2plus | 2× | Native 2× upscaling | 67.1 MB | BSD-3-Clause |
-| RealPLKSR Denoise | 1× | Fast photo denoising | 29.6 MB | CC BY 4.0 |
+| RealPLKSR Denoise | 1× | Photo denoising | 29.6 MB | CC BY 4.0 |
 | NAFNet SIDD | 1× | Camera-noise removal | 464.2 MB | MIT |
 | NAFNet GoPro | 1× | Motion deblurring | 271.8 MB | MIT |
 | FBCNN Color | 1× | JPEG artifact removal | 287.8 MB | Apache-2.0 |
@@ -25,9 +25,12 @@ loading. Restoration weights are not included in installers.
 | SCUNet Color (PSNR) | 1× | Blind real-photo denoising | 72.0 MB | Apache-2.0 |
 | DAT2 BHI Real | 4× | Lettering, buildings and clean photos · very slow | 140.2 MB | CC BY 4.0 |
 | DAT2 RealWebPhoto v4 | 4× | Noisy, compressed web and phone photos · very slow | 140.3 MB | CC BY 4.0 |
+| BiRefNet | 1× | Developer-only background removal | 444.5 MB | MIT |
+| MI-GAN | 1× | Fills wider marks in Dust & scratches | 28.1 MB | MIT |
+| HVI-CIDNet | 1× | Brightens dark photos in Low light · Labs | 7.9 MB | MIT |
+| WindowSeat (Q4, Q3, Q2) | 1× | Removes reflections in Reflections · Labs | 13.5, 10.2, 7.9 GB | Apache-2.0 |
+| LocalSR Faces | 1× | Restores faces in Faces · Labs | 68.5 MB | Apache-2.0 |
 | DDColor (DDColor-L) | 1× | Photo colorization | 911.9 MB | Apache-2.0 |
-| HAT-S Face | 4× | Face companion · verified import | 40.5 MB | Rights unresolved |
-| HAT-L Face | 4× | Large face companion · verified import | 165.7 MB | Rights unresolved |
 
 The native scale is the model's trained output scale. A smaller requested output
 (such as 2× or 3× on a 4× model) is resampled after inference. To keep the original
@@ -62,6 +65,85 @@ note in the job details. Videos use the same model on selected frames and carry 
 between frames, resetting at cuts. On DirectML, OpenVINO, and the Apple Neural Engine route, DDColor
 runs on the CPU or PyTorch Apple GPU instead.
 
+## Low light (HVI-CIDNet) · Labs
+
+**Low light** brightens a photo taken in too little light, after Dust & scratches and before the
+background is removed, the other fixes run and the photo is enlarged. It uses HVI-CIDNet
+(Generalization weights, 7.9 MB, MIT), downloaded with the first start that uses it.
+
+The model looks at the whole photo once, reduced to about 1.9 megapixels with the photo's own
+shape (1600 × 1200 for a 4:3 photo, 1386 × 1386 for a square one; 1.3 megapixels on a device
+with less memory for it, and once more at that size when the full one runs out of memory; a
+smaller photo is used as it is). A guided filter then carries
+the brightness and colour it found back to every pixel of the full-size photo, so the detail
+comes from the photo itself and nothing is cut into tiles. The photo is smoothed very lightly
+first, by an amount measured from its own grain, so brightening lifts less of the grain.
+
+The strength goes from 0 to 1, 0.5 at first. In between, the brightening is taken back in light
+rather than mixed with the photo: at 0.5 a night photo stays a night photo (mean brightness 46
+to 99 of 255 on a candlelit street, 190 at 1); at 1 it looks lit by day. A photo that is already
+bright changes little. Another strength does not run the model again. A strength of 0 leaves
+the photo as it is.
+
+The size, bit depth (16-bit photos stay 16-bit), colour profile, metadata and transparency of
+the photo are kept; a black-and-white photo stays black and white. A 12 MP photo takes about
+1.6 s on an M1 Pro (1.3 s with the lighter analysis) and about 7 s on its CPU. The model needs
+about 6 GB of graphics memory, or 5 GB with the lighter analysis, which LocalSR uses when the
+device has less than 7 GB for the step or the larger one runs out of memory. A Mac needs 16 GB of
+memory. DirectML and OpenVINO devices run it on the CPU. The preview patch shows what the saved
+photo gets at that place: it uses the analysis of the whole photo, kept while the photo is open,
+so moving the square or changing the strength does not run the model again. Photos only.
+
+## Kandinsky ImageSR 2.0 · Labs
+
+**Kandinsky ImageSR 2.0** by Kandinsky Lab is a one-step diffusion model for photos, chosen in
+**Upscale** like an upscaler. One model enhances a photo at its own size (1×) or upscales it
+2× and 4× (3× runs 4× and is resized when saved), and **Creativity** (0 to 8, 4 at first) says
+how far it may move from the photo. It comes in two variants that share their FLUX.1-schnell
+VAE: **Q8** (4.4 GB, Q8_0 weights) and **BF16** (8.1 GB, the release's weights). The
+transformer is MIT, the VAE Apache-2.0. It works in fixed 1024-pixel output tiles, so it is
+much slower than the other upscalers; see [Kandinsky ImageSR 2.0](kandinsky-imagesr.md) for
+how LocalSR runs it, where it runs and what it was measured to take. It takes no text prompt.
+
+A photo can also be asked for an exact size, in pixels or as a print size at a PPI, instead of a
+factor: the model runs at its own scale and the result is resized to the pixels. See
+[Target size](target-size.md) for how that is done and the measurements behind it.
+
+## Reflections (WindowSeat) · Labs
+
+**Reflections** removes what a pane of glass reflects in a photo taken through it (a shop window,
+a car window, a museum case, a picture frame), after Dust & scratches and before Low light, the
+background, the other fixes and the enlargement. It uses WindowSeat by Zakarin, Wandel, Obukhov
+and Dai (HUAWEI Bayer Lab), an Apache-2.0 add-on for Qwen-Image-Edit-2509 (Apache-2.0) that
+LocalSR merged into the model and made three sizes of: Large (Q4, 13.5 GB with the files every
+size needs), Medium (Q3, 10.2 GB) and Small (Q2, 7.9 GB). The chosen size downloads with the
+first start that uses it. It has no prompt, no steps and no seed: the model removes the
+reflection in one step, guided by the text embedding its authors trained with.
+
+The photo is worked on in the authors' tiles: squares as large as its short edge (at least
+768 px), at most four along each side and overlapping by 64 px or more, each shown to the model
+at 768 × 768 and blended back with a triangular window. A photo whose short edge is under 768 px
+is enlarged to it first. The step runs in the editing runtime that comes with LocalSR, one run
+per tile, under the same memory guard as Edit, and needs a graphics card with 16 GB of memory
+for Large, 12 GB for Medium and 8 GB for Small (where part of the model streams from system
+memory). On a Mac, Small and Medium need 16 GB of memory (measured on a 16 GB M1 Pro: the runtime
+streams the weights from the file, so a tile took the same time with a memory limit of 2.1 and
+of 7.85 GB and LocalSR gives it 4.2 GB); Large has not been measured on a Mac and is not
+offered there. The result keeps the photo's size, bit
+depth, colour profile, metadata and transparency. Measured on a 16 GB RX 9060 XT: about 11 to 12
+seconds per tile with every size; on a 16 GB M1 Pro about 2 minutes 40 seconds per tile, most of
+it the VAE on the CPU.
+
+Most photos take two tiles. The model sees each tile at 768 px (a 12 MP photo at about a quarter
+of its size). LocalSR carries its result back to full size per pixel: where the model changed the
+picture by less than 3 levels it takes the photo's own pixels minus the layer the model removed,
+where it changed it by more than 8 the model's enlarged result, and a smooth mix between. Detail
+outside the reflections is kept (on five test photos 77 to 101 percent of the original's fine
+detail there, against 24 to 91 percent for the model's result alone); inside the areas where a
+reflection was removed the model's 768 px result is used, so they can be softer (21 to 70 percent).
+The brightness changes a little, by up to about 15 levels darker on those photos (mostly under 6). A photo of a reflection itself (a mirror, water) is left mostly as it is. Mac and Linux only for now; Windows follows when its
+editing runtime has LocalSR's change. Photos only.
+
 ## Author credit and checkpoint terms
 
 SPAN NomosUni, RealPLKSR Denoise, NomosWebPhoto, ESRGAN HFA2k and RealPLKSR HFA2k are models by
@@ -73,22 +155,46 @@ SPAN NomosUni, RealPLKSR Denoise, NomosWebPhoto, ESRGAN HFA2k and RealPLKSR HFA2
 The license permits sharing and commercial use with attribution and its other
 conditions. LocalSR downloads the publisher's checkpoint files unchanged.
 
-Stock HAT is by XPixel Group. The separate LocalSR face companions retain their
-own [HAT-S Face](hat-s-face.md) and [HAT-L Face](hat-l-face.md) cards and selection
-evidence. Their checkpoint rights remain unresolved: only an exact verified
-copy that the user is independently permitted to use can be imported. A stock
-HAT license does not clear the face-tuned weights.
+Stock HAT is by XPixel Group. The two face-tuned HAT companions (HAT-S Face, HAT-L Face) were
+removed from the catalog in 0.7.0 because their checkpoint and training-data rights were never
+verified. LocalSR no longer lists, downloads or pairs them; the Faces step uses LocalSR's own
+face model (`localsr_faces_x1`, PolyForm Shield 1.0.0, trained on public-domain portraits and
+Z-Image-Turbo synthetic faces; commercial rights in your own processed photos and videos are
+unrestricted) instead.
 
 See [model licenses](../model-licenses.md) for sources, provenance and restrictions
-for the full catalog, including NAFNet, FBCNN, Real-ESRGAN and the YuNet face detector.
+for the full catalog, including NAFNet, FBCNN, Real-ESRGAN and the face detector.
 Application licensing does not replace a model author's terms.
 
 ## Video and Labs
 
-The frame-by-frame engine uses compatible image upscalers. **SeedVR2 3B FP16 and
-FP8** are separate, optional Labs downloads for supported engines. They export
-SDR and can require substantial RAM, GPU memory and time. A smaller FP8 file does
-not guarantee that a high-resolution clip fits in memory.
+The frame-by-frame engine uses compatible image upscalers. **SeedVR2 3B FP16, FP8 and
+Q4** are separate, optional Labs downloads for supported engines (Q4 is the
+smallest, 2.0 GB, and needs the least memory). They export SDR and can require
+substantial RAM, GPU memory and time. A smaller file does not guarantee that a
+high-resolution clip fits in memory. On AMD graphics cards (ROCm) the
+first run at a new size compiles GPU kernels for several minutes (a photo took 673 seconds
+the first time and 34 seconds after, on an RX 9060 XT); later runs are fast.
+
+**SeedVR2 7B Q4 and 7B Sharp Q4** are the larger SeedVR2 model as 4.8 GB Q4_K_M
+downloads. 7B Sharp is ByteDance's crisper checkpoint of the same 7B model; both
+need the same memory. The figures are single measurements of a short test clip at a 1080p
+target unless noted. On an AMD RX 9060 XT (16 GB) with the app's low-memory plan and a 29-frame
+clip, 7B Q4 needed 5.8 GiB of graphics memory (an 8 GiB cap holds) and 11.3 GiB of system
+memory (3B Q4: 5.6 and 7.1 GiB), and took 22.4 seconds per new frame (7B Sharp Q4: 22.7; 3B Q4:
+22.1), so on that card the larger model costs memory, not time. On a 16 GB Apple M1 Pro, with a
+13-frame clip of 480 × 270 pixels, both 7B sizes ran out of memory at 1080p. At 1280 × 720 they
+finished at about 51 seconds per new frame (3B Q4: 43 seconds), with a peak of 7.4 GiB and heavy
+swapping, and at 1600 × 900 the 7B took about 77 seconds per new frame with a peak of 9.3 GiB,
+also swapping heavily. The 3B Q4 at 1080p took about 93 seconds per new frame on that Mac
+(6.6 to 7.2 GiB; about 59 seconds per frame in an earlier 5-frame clip). The AMD seconds per frame
+are not the Mac's: different device and clip. LocalSR lists 24 GB as the smallest Mac for the 7B
+sizes; no 24 GB Mac was measured.
+
+Looking at 100 % crops of three frames (the 4th, 14th and 24th) of the 29-frame clip, input next
+to 3B, 7B and 7B Sharp: on this clip the 7B and the 3B look nearly the same, and 7B Sharp has
+slightly crisper edges. That is one clip and a small difference; the 7B sizes cost more download
+and memory, and on this clip bought little.
 
 Optional frame interpolation uses **RIFE 4.26**, a separate approximately 25 MB
 download, with the frame-by-frame engine. Its code and weights are MIT licensed;
@@ -104,7 +210,12 @@ boundaries, read [video support](../video-support.md).
 Supported `.safetensors` checkpoints can be imported. Unverified pickle or
 TorchScript files are blocked by default. For files whose publisher you trust,
 tick **Allow this pickle-based checkpoint** in the app. Approval is remembered by SHA-256,
-so a changed file needs approval again. A compatible up-to-date engine is required for
+so a changed file needs approval again. LocalSR honours only approvals given in the app:
+each one is sealed with a key the system keeps for LocalSR (the Keychain on macOS, Windows
+data protection, the desktop keyring or a private file on Linux), and an approval without
+a valid seal is asked again; approvals given before 0.7.0 are sealed once at its first
+start. A queued job that names an own checkpoint runs only while its approval holds.
+A compatible up-to-date engine is required for
 pickle-based checkpoints. Safetensors files need no tick. Your checkpoints
 appear in **Your own file** in the model library, where you can rename and select them.
 On the command line, set

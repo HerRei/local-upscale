@@ -1,0 +1,1439 @@
+[
+  {
+    "id": "hat_s_x4",
+    "kind": "upscale",
+    "model_id": "hat_s_x4",
+    "view": "detail",
+    "before": "photo-upscale-x4-before.webp",
+    "after": "hat-s-x4-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 1408,
+      "y": 1561,
+      "width": 624,
+      "height": 390
+    },
+    "alt": "Example: a photo enlarged 4 times by HAT-S \u00d74, before and after",
+    "source": {
+      "id": "clothes-line",
+      "title": "Clothes line in use, Nowa Huta",
+      "author": "Mateusz Konieczny",
+      "url": "https://commons.wikimedia.org/wiki/File:Clothes_line_in_use,_Nowa_Huta.jpg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "4\u00d7 \u00b7 HAT-S \u00d74",
+      "notes": [
+        "reduced to 1000 \u00d7 750 px by us",
+        "before enlarged 4\u00d7 with bicubic for display"
+      ],
+      "device": "Apple M1 Pro (mps)",
+      "seconds": 8.6
+    }
+  },
+  {
+    "id": "hat_l_x4_imagenet",
+    "kind": "upscale",
+    "model_id": "hat_l_x4_imagenet",
+    "view": "detail",
+    "before": "photo-upscale-x4-before.webp",
+    "after": "hat-l-x4-imagenet-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 1408,
+      "y": 1561,
+      "width": 624,
+      "height": 390
+    },
+    "alt": "Example: a photo enlarged 4 times by HAT-L \u00d74 ImageNet, before and after",
+    "source": {
+      "id": "clothes-line",
+      "title": "Clothes line in use, Nowa Huta",
+      "author": "Mateusz Konieczny",
+      "url": "https://commons.wikimedia.org/wiki/File:Clothes_line_in_use,_Nowa_Huta.jpg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "4\u00d7 \u00b7 HAT-L \u00d74 ImageNet",
+      "notes": [
+        "reduced to 1000 \u00d7 750 px by us",
+        "before enlarged 4\u00d7 with bicubic for display"
+      ],
+      "device": "Apple M1 Pro (mps)",
+      "seconds": 18.4
+    }
+  },
+  {
+    "id": "denoise_realplksr_1x",
+    "kind": "fix",
+    "fix": "noise",
+    "model_id": "denoise_realplksr_1x",
+    "view": "detail",
+    "before": "noise-before.webp",
+    "after": "denoise-realplksr-1x-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 1018,
+      "y": 960,
+      "width": 1248,
+      "height": 780
+    },
+    "alt": "Example: a noisy photo before and after the Noise fix with RealPLKSR Denoise",
+    "source": {
+      "id": "strawberries-iso12800",
+      "title": "Strawberries ISO denoise test, ISO 12800 photo untouched JPEG from camera",
+      "author": "Alexis Jazz",
+      "url": "https://commons.wikimedia.org/wiki/File:Strawberries_ISO_denoise_test,_ISO_12800_photo_untouched_JPEG_from_camera.jpg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Same size \u00b7 Noise \u00b7 RealPLKSR Denoise",
+      "notes": [
+        "reduced to 2736 \u00d7 1824 px by us"
+      ],
+      "device": "Apple M1 Pro (mps)",
+      "seconds": 55.2
+    }
+  },
+  {
+    "id": "nafnet_sidd_width64",
+    "kind": "fix",
+    "fix": "noise",
+    "model_id": "nafnet_sidd_width64",
+    "view": "detail",
+    "before": "noise-before.webp",
+    "after": "nafnet-sidd-width64-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 1018,
+      "y": 960,
+      "width": 1248,
+      "height": 780
+    },
+    "alt": "Example: a noisy photo before and after the Noise fix with NAFNet SIDD Width64",
+    "source": {
+      "id": "strawberries-iso12800",
+      "title": "Strawberries ISO denoise test, ISO 12800 photo untouched JPEG from camera",
+      "author": "Alexis Jazz",
+      "url": "https://commons.wikimedia.org/wiki/File:Strawberries_ISO_denoise_test,_ISO_12800_photo_untouched_JPEG_from_camera.jpg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Same size \u00b7 Noise \u00b7 NAFNet SIDD Width64",
+      "notes": [
+        "reduced to 2736 \u00d7 1824 px by us"
+      ],
+      "device": "Apple M1 Pro (mps)",
+      "seconds": 14.2
+    }
+  },
+  {
+    "id": "esrgan_hfa2k_x4",
+    "kind": "upscale",
+    "model_id": "esrgan_hfa2k_x4",
+    "view": "detail",
+    "before": "art-upscale-x4-before.webp",
+    "after": "esrgan-hfa2k-x4-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 230,
+      "y": 301,
+      "width": 499,
+      "height": 312
+    },
+    "alt": "Example: line art enlarged 4 times by ESRGAN \u00d74 HFA2k, before and after",
+    "source": {
+      "id": "cartoon-elephant",
+      "title": "Cartoon elephant (Lemmling-Cartoon-elephant.svg)",
+      "author": "lemmling (Openclipart)",
+      "url": "https://commons.wikimedia.org/wiki/File:Lemmling-Cartoon-elephant.svg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "4\u00d7 \u00b7 ESRGAN \u00d74 HFA2k",
+      "notes": [
+        "reduced to 300 \u00d7 287 px by us",
+        "before enlarged 4\u00d7 with bicubic for display"
+      ],
+      "device": "Apple M1 Pro (mps)",
+      "seconds": 55.4
+    }
+  },
+  {
+    "id": "realplksr_hfa2k_anime_x4",
+    "kind": "upscale",
+    "model_id": "realplksr_hfa2k_anime_x4",
+    "view": "detail",
+    "before": "art-upscale-x4-before.webp",
+    "after": "realplksr-hfa2k-anime-x4-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 230,
+      "y": 301,
+      "width": 499,
+      "height": 312
+    },
+    "alt": "Example: line art enlarged 4 times by RealPLKSR \u00d74 HFA2k, before and after",
+    "source": {
+      "id": "cartoon-elephant",
+      "title": "Cartoon elephant (Lemmling-Cartoon-elephant.svg)",
+      "author": "lemmling (Openclipart)",
+      "url": "https://commons.wikimedia.org/wiki/File:Lemmling-Cartoon-elephant.svg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "4\u00d7 \u00b7 RealPLKSR \u00d74 HFA2k",
+      "notes": [
+        "reduced to 300 \u00d7 287 px by us",
+        "before enlarged 4\u00d7 with bicubic for display"
+      ],
+      "device": "Apple M1 Pro (mps)",
+      "seconds": 29.3
+    }
+  },
+  {
+    "id": "localsr_quick_x4_v1",
+    "kind": "upscale",
+    "model_id": "localsr_quick_x4_v1",
+    "view": "detail",
+    "before": "photo-upscale-x4-before.webp",
+    "after": "localsr-quick-x4-v1-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 1408,
+      "y": 1561,
+      "width": 624,
+      "height": 390
+    },
+    "alt": "Example: a photo enlarged 4 times by LocalSR Photo S, before and after",
+    "source": {
+      "id": "clothes-line",
+      "title": "Clothes line in use, Nowa Huta",
+      "author": "Mateusz Konieczny",
+      "url": "https://commons.wikimedia.org/wiki/File:Clothes_line_in_use,_Nowa_Huta.jpg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "4\u00d7 \u00b7 LocalSR Photo S",
+      "notes": [
+        "reduced to 1000 \u00d7 750 px by us",
+        "before enlarged 4\u00d7 with bicubic for display"
+      ],
+      "device": "Apple M1 Pro (mps)",
+      "seconds": 18.7
+    }
+  },
+  {
+    "id": "localsr_best_x4_v1",
+    "kind": "upscale",
+    "model_id": "localsr_best_x4_v1",
+    "view": "detail",
+    "before": "photo-upscale-x4-before.webp",
+    "after": "localsr-best-x4-v1-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 1408,
+      "y": 1561,
+      "width": 624,
+      "height": 390
+    },
+    "alt": "Example: a photo enlarged 4 times by LocalSR Photo M, before and after",
+    "source": {
+      "id": "clothes-line",
+      "title": "Clothes line in use, Nowa Huta",
+      "author": "Mateusz Konieczny",
+      "url": "https://commons.wikimedia.org/wiki/File:Clothes_line_in_use,_Nowa_Huta.jpg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "4\u00d7 \u00b7 LocalSR Photo M",
+      "notes": [
+        "reduced to 1000 \u00d7 750 px by us",
+        "before enlarged 4\u00d7 with bicubic for display"
+      ],
+      "device": "Apple M1 Pro (mps)",
+      "seconds": 45.5
+    }
+  },
+  {
+    "id": "span_photo_x4",
+    "kind": "upscale",
+    "model_id": "span_photo_x4",
+    "view": "detail",
+    "before": "photo-upscale-x4-before.webp",
+    "after": "span-photo-x4-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 1408,
+      "y": 1561,
+      "width": 624,
+      "height": 390
+    },
+    "alt": "Example: a photo enlarged 4 times by SPAN \u00d74 NomosUni, before and after",
+    "source": {
+      "id": "clothes-line",
+      "title": "Clothes line in use, Nowa Huta",
+      "author": "Mateusz Konieczny",
+      "url": "https://commons.wikimedia.org/wiki/File:Clothes_line_in_use,_Nowa_Huta.jpg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "4\u00d7 \u00b7 SPAN \u00d74 NomosUni",
+      "notes": [
+        "reduced to 1000 \u00d7 750 px by us",
+        "before enlarged 4\u00d7 with bicubic for display"
+      ],
+      "device": "Apple M1 Pro (mps)",
+      "seconds": 27.0
+    }
+  },
+  {
+    "id": "realplksr_nomoswebphoto_x4",
+    "kind": "upscale",
+    "model_id": "realplksr_nomoswebphoto_x4",
+    "view": "detail",
+    "before": "photo-upscale-x4-before.webp",
+    "after": "realplksr-nomoswebphoto-x4-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 1408,
+      "y": 1561,
+      "width": 624,
+      "height": 390
+    },
+    "alt": "Example: a photo enlarged 4 times by RealPLKSR \u00d74 NomosWebPhoto, before and after",
+    "source": {
+      "id": "clothes-line",
+      "title": "Clothes line in use, Nowa Huta",
+      "author": "Mateusz Konieczny",
+      "url": "https://commons.wikimedia.org/wiki/File:Clothes_line_in_use,_Nowa_Huta.jpg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "4\u00d7 \u00b7 RealPLKSR \u00d74 NomosWebPhoto",
+      "notes": [
+        "reduced to 1000 \u00d7 750 px by us",
+        "before enlarged 4\u00d7 with bicubic for display"
+      ],
+      "device": "Apple M1 Pro (mps)",
+      "seconds": 181.7
+    }
+  },
+  {
+    "id": "realesrgan_x2plus",
+    "kind": "upscale",
+    "model_id": "realesrgan_x2plus",
+    "view": "detail",
+    "before": "photo-upscale-x2-before.webp",
+    "after": "realesrgan-x2plus-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 1096,
+      "y": 1364,
+      "width": 1248,
+      "height": 780
+    },
+    "alt": "Example: a photo enlarged 2 times by Real-ESRGAN \u00d72, before and after",
+    "source": {
+      "id": "clothes-line",
+      "title": "Clothes line in use, Nowa Huta",
+      "author": "Mateusz Konieczny",
+      "url": "https://commons.wikimedia.org/wiki/File:Clothes_line_in_use,_Nowa_Huta.jpg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "2\u00d7 \u00b7 Real-ESRGAN \u00d72",
+      "notes": [
+        "reduced to 1000 \u00d7 750 px by us",
+        "before enlarged 2\u00d7 with bicubic for display"
+      ],
+      "device": "Apple M1 Pro (mps)",
+      "seconds": 231.6
+    }
+  },
+  {
+    "id": "fbcnn_color",
+    "kind": "fix",
+    "fix": "jpeg",
+    "model_id": "fbcnn_color",
+    "view": "detail",
+    "before": "jpeg-before.webp",
+    "after": "fbcnn-color-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 632,
+      "y": 632,
+      "width": 2496,
+      "height": 1560
+    },
+    "alt": "Example: a heavily compressed JPEG before and after the JPEG fix with FBCNN Color",
+    "source": {
+      "id": "plaque-jacobins",
+      "title": "Plaque place des Jacobins, Nantes",
+      "author": "Kalepom",
+      "url": "https://commons.wikimedia.org/wiki/File:Plaque_place_des_Jacobins,_Nantes.jpg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Same size \u00b7 JPEG artifacts \u00b7 FBCNN Color",
+      "notes": [
+        "reduced to 1000 \u00d7 750 px by us",
+        "saved at JPEG quality 20 by us"
+      ],
+      "device": "Apple M1 Pro (mps)",
+      "seconds": 32.1
+    }
+  },
+  {
+    "id": "nafnet_gopro_deblur",
+    "kind": "fix",
+    "fix": "blur",
+    "model_id": "nafnet_gopro_deblur",
+    "view": "detail",
+    "before": "blur-before.webp",
+    "after": "nafnet-gopro-deblur-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 1040,
+      "y": 898,
+      "width": 1920,
+      "height": 1200
+    },
+    "alt": "Example: a photo with camera shake before and after the Blur fix with NAFNet GoPro Deblur",
+    "source": {
+      "id": "plaque-bourdonnais",
+      "title": "Plaque rue la Bourdonnais, Nantes",
+      "author": "Kalepom",
+      "url": "https://commons.wikimedia.org/wiki/File:Plaque_rue_la_Bourdonnais,_Nantes.jpg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Same size \u00b7 Blur \u00b7 NAFNet GoPro Deblur",
+      "notes": [
+        "reduced to 1300 \u00d7 975 px by us",
+        "the camera shake is in the source photo"
+      ],
+      "device": "Apple M1 Pro (mps)",
+      "seconds": 87.4
+    }
+  },
+  {
+    "id": "realesrgan_x4plus",
+    "kind": "upscale",
+    "model_id": "realesrgan_x4plus",
+    "view": "detail",
+    "before": "photo-upscale-x4-before.webp",
+    "after": "realesrgan-x4plus-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 1408,
+      "y": 1561,
+      "width": 624,
+      "height": 390
+    },
+    "alt": "Example: a photo enlarged 4 times by Real-ESRGAN \u00d74, before and after",
+    "source": {
+      "id": "clothes-line",
+      "title": "Clothes line in use, Nowa Huta",
+      "author": "Mateusz Konieczny",
+      "url": "https://commons.wikimedia.org/wiki/File:Clothes_line_in_use,_Nowa_Huta.jpg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "4\u00d7 \u00b7 Real-ESRGAN \u00d74",
+      "notes": [
+        "reduced to 1000 \u00d7 750 px by us",
+        "before enlarged 4\u00d7 with bicubic for display"
+      ],
+      "device": "Apple M1 Pro (mps)",
+      "seconds": 115.9
+    }
+  },
+  {
+    "id": "realesrgan_x4plus_anime_6b",
+    "kind": "upscale",
+    "model_id": "realesrgan_x4plus_anime_6b",
+    "view": "detail",
+    "before": "art-upscale-x4-before.webp",
+    "after": "realesrgan-x4plus-anime-6b-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 230,
+      "y": 301,
+      "width": 499,
+      "height": 312
+    },
+    "alt": "Example: line art enlarged 4 times by Real-ESRGAN \u00d74 Anime, before and after",
+    "source": {
+      "id": "cartoon-elephant",
+      "title": "Cartoon elephant (Lemmling-Cartoon-elephant.svg)",
+      "author": "lemmling (Openclipart)",
+      "url": "https://commons.wikimedia.org/wiki/File:Lemmling-Cartoon-elephant.svg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "4\u00d7 \u00b7 Real-ESRGAN \u00d74 Anime",
+      "notes": [
+        "reduced to 300 \u00d7 287 px by us",
+        "before enlarged 4\u00d7 with bicubic for display"
+      ],
+      "device": "Apple M1 Pro (mps)",
+      "seconds": 14.7
+    }
+  },
+  {
+    "id": "swinir_m_real_x4_gan",
+    "kind": "upscale",
+    "model_id": "swinir_m_real_x4_gan",
+    "view": "detail",
+    "before": "photo-upscale-x4-before.webp",
+    "after": "swinir-m-real-x4-gan-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 1408,
+      "y": 1561,
+      "width": 624,
+      "height": 390
+    },
+    "alt": "Example: a photo enlarged 4 times by SwinIR \u00d74 Real, before and after",
+    "source": {
+      "id": "clothes-line",
+      "title": "Clothes line in use, Nowa Huta",
+      "author": "Mateusz Konieczny",
+      "url": "https://commons.wikimedia.org/wiki/File:Clothes_line_in_use,_Nowa_Huta.jpg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "4\u00d7 \u00b7 SwinIR \u00d74 Real",
+      "notes": [
+        "reduced to 1000 \u00d7 750 px by us",
+        "before enlarged 4\u00d7 with bicubic for display"
+      ],
+      "device": "Apple M1 Pro (mps)",
+      "seconds": 41.5
+    }
+  },
+  {
+    "id": "scunet_color_real_psnr",
+    "kind": "fix",
+    "fix": "noise",
+    "model_id": "scunet_color_real_psnr",
+    "view": "detail",
+    "before": "noise-before.webp",
+    "after": "scunet-color-real-psnr-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 1018,
+      "y": 960,
+      "width": 1248,
+      "height": 780
+    },
+    "alt": "Example: a noisy photo before and after the Noise fix with SCUNet Color",
+    "source": {
+      "id": "strawberries-iso12800",
+      "title": "Strawberries ISO denoise test, ISO 12800 photo untouched JPEG from camera",
+      "author": "Alexis Jazz",
+      "url": "https://commons.wikimedia.org/wiki/File:Strawberries_ISO_denoise_test,_ISO_12800_photo_untouched_JPEG_from_camera.jpg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Same size \u00b7 Noise \u00b7 SCUNet Color",
+      "notes": [
+        "reduced to 2736 \u00d7 1824 px by us"
+      ],
+      "device": "Apple M1 Pro (mps)",
+      "seconds": 41.9
+    }
+  },
+  {
+    "id": "bhi_dat2_real_x4",
+    "kind": "upscale",
+    "model_id": "bhi_dat2_real_x4",
+    "view": "detail",
+    "before": "lettering-upscale-x4-before.webp",
+    "after": "bhi-dat2-real-x4-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 1100,
+      "y": 942,
+      "width": 1560,
+      "height": 975
+    },
+    "alt": "Example: a street sign enlarged 4 times by DAT2 \u00d74 BHI Real, before and after",
+    "source": {
+      "id": "plaque-jacobins",
+      "title": "Plaque place des Jacobins, Nantes",
+      "author": "Kalepom",
+      "url": "https://commons.wikimedia.org/wiki/File:Plaque_place_des_Jacobins,_Nantes.jpg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "4\u00d7 \u00b7 DAT2 \u00d74 BHI Real",
+      "notes": [
+        "reduced to 400 \u00d7 300 px by us",
+        "before enlarged 4\u00d7 with bicubic for display"
+      ],
+      "device": "Apple M1 Pro (mps)",
+      "seconds": 53.5
+    }
+  },
+  {
+    "id": "realwebphoto_v4_dat2_x4",
+    "kind": "upscale",
+    "model_id": "realwebphoto_v4_dat2_x4",
+    "view": "detail",
+    "before": "web-photo-upscale-x4-before.webp",
+    "after": "realwebphoto-v4-dat2-x4-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 1408,
+      "y": 1561,
+      "width": 624,
+      "height": 390
+    },
+    "alt": "Example: a noisy, compressed photo enlarged 4 times by DAT2 \u00d74 RealWebPhoto v4, before and after",
+    "source": {
+      "id": "clothes-line",
+      "title": "Clothes line in use, Nowa Huta",
+      "author": "Mateusz Konieczny",
+      "url": "https://commons.wikimedia.org/wiki/File:Clothes_line_in_use,_Nowa_Huta.jpg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "4\u00d7 \u00b7 DAT2 \u00d74 RealWebPhoto v4",
+      "notes": [
+        "reduced to 1000 \u00d7 750 px by us",
+        "noise added by us (sigma 5)",
+        "saved at JPEG quality 55 by us",
+        "before enlarged 4\u00d7 with bicubic for display"
+      ],
+      "device": "Apple M1 Pro (mps)",
+      "seconds": 34.1
+    }
+  },
+  {
+    "id": "ddcolor_modelscope",
+    "kind": "fix",
+    "fix": "colour",
+    "model_id": "ddcolor_modelscope",
+    "view": "detail",
+    "before": "colour-before.webp",
+    "after": "ddcolor-modelscope-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 949,
+      "y": 759,
+      "width": 1987,
+      "height": 1243
+    },
+    "whole": {
+      "before": "colour-whole-before.webp",
+      "after": "ddcolor-modelscope-whole-after.webp",
+      "width": 590,
+      "height": 390
+    },
+    "alt": "Example: a black-and-white photo before and after the Colour fix with DDColor",
+    "source": {
+      "id": "michigan-avenue-1940",
+      "title": "Chicago's Michigan Avenue by John Vachon, 1940",
+      "author": "John Vachon (Farm Security Administration)",
+      "url": "https://commons.wikimedia.org/wiki/File:Chicago's_Michigan_Avenue_by_John_Vachon,_1940.jpg",
+      "licence": "Public domain (PD-USGov-FSA)"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Same size \u00b7 Colour \u00b7 DDColor",
+      "notes": [
+        "reduced to 1300 \u00d7 860 px by us"
+      ],
+      "device": "Apple M1 Pro (mps)",
+      "seconds": 14.3
+    }
+  },
+  {
+    "id": "birefnet_general",
+    "kind": "step",
+    "step": "remove_background",
+    "model_id": "birefnet_general",
+    "view": "detail",
+    "before": "background-before.webp",
+    "after": "birefnet-general-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 715,
+      "y": 610,
+      "width": 3120,
+      "height": 1949
+    },
+    "whole": {
+      "before": "background-whole-before.webp",
+      "after": "birefnet-general-whole-after.webp",
+      "width": 592,
+      "height": 390
+    },
+    "alt": "Example: a photo before and after Remove background with BiRefNet; the removed background is transparent",
+    "source": {
+      "id": "squirrel-quebec",
+      "title": "Squirrel in Jardin botanique Roger-Van den Hende, Quebec city, Canada",
+      "author": "Wilfredor",
+      "url": "https://commons.wikimedia.org/wiki/File:Squirrel_in_Jardin_botanique_Roger-Van_den_Hende,_Quebec_city,_Canada.jpg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Same size \u00b7 Remove background \u00b7 BiRefNet",
+      "notes": [
+        "reduced to 1264 \u00d7 833 px by us"
+      ],
+      "device": "Apple M1 Pro (mps)",
+      "seconds": 25.3
+    }
+  },
+  {
+    "id": "migan",
+    "kind": "step",
+    "step": "repair",
+    "model_id": "migan",
+    "view": "detail",
+    "before": "dust-and-scratches-before.webp",
+    "after": "migan-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 2092,
+      "y": 904,
+      "width": 2495,
+      "height": 1560
+    },
+    "alt": "Example: a photo with painted-over marks before and after Dust & scratches with MI-GAN",
+    "source": {
+      "id": "fairfax-street-york",
+      "title": "Fairfax Street York Jun26",
+      "author": "Malcolmxl5",
+      "url": "https://commons.wikimedia.org/wiki/File:Fairfax_Street_York_Jun26.jpg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Same size \u00b7 Dust & scratches \u00b7 MI-GAN",
+      "notes": [
+        "reduced to 1147 \u00d7 860 px by us",
+        "marks drawn and painted over by us"
+      ],
+      "device": "Apple M1 Pro (mps)",
+      "seconds": 2.2
+    }
+  },
+  {
+    "id": "cidnet_lowlight",
+    "kind": "step",
+    "step": "lowlight",
+    "model_id": "cidnet_lowlight",
+    "view": "detail",
+    "before": "low-light-before.webp",
+    "after": "cidnet-lowlight-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 1200,
+      "y": 688,
+      "width": 2496,
+      "height": 1560
+    },
+    "whole": {
+      "before": "low-light-whole-before.webp",
+      "after": "cidnet-lowlight-whole-after.webp",
+      "width": 585,
+      "height": 390
+    },
+    "alt": "Example: a dark photo before and after Low light with HVI-CIDNet",
+    "source": {
+      "id": "reading-mail-at-night",
+      "title": "Reading mail at night (Unsplash)",
+      "author": "Jay Wennington",
+      "url": "https://commons.wikimedia.org/wiki/File:Reading_mail_at_night_(Unsplash).jpg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Same size \u00b7 Low light \u00b7 HVI-CIDNet \u00b7 strength 50 %",
+      "notes": [
+        "reduced to 1224 \u00d7 816 px by us"
+      ],
+      "device": "Apple M1 Pro (mps)",
+      "seconds": 6.8
+    }
+  },
+  {
+    "id": "localsr_faces_x1",
+    "kind": "face",
+    "model_id": "localsr_faces_x1",
+    "view": "detail",
+    "before": "face-x4-before.webp",
+    "after": "localsr-faces-x1-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 198,
+      "y": 596,
+      "width": 1716,
+      "height": 1071
+    },
+    "alt": "Example: a small face enlarged 4 times with LocalSR Faces for the face, before and after",
+    "source": {
+      "id": "lincoln-gardner-1863",
+      "title": "Abraham Lincoln O-77 matte collodion print",
+      "author": "Alexander Gardner",
+      "url": "https://commons.wikimedia.org/wiki/File:Abraham_Lincoln_O-77_matte_collodion_print.jpg",
+      "licence": "Public domain"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "4\u00d7 \u00b7 LocalSR Photo M \u00b7 Faces \u00b7 LocalSR Faces \u00b7 strength 70 %",
+      "notes": [
+        "reduced to 200 \u00d7 258 px by us",
+        "before enlarged 4\u00d7 with bicubic for display"
+      ],
+      "device": "Apple M1 Pro (mps)",
+      "seconds": 7.5
+    }
+  },
+  {
+    "id": "seedvr2_3b",
+    "kind": "video",
+    "model_id": "seedvr2_3b",
+    "view": "detail",
+    "before": "video-upscale-x4-before.webp",
+    "after": "seedvr2-3b-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 264,
+      "y": 345,
+      "width": 624,
+      "height": 390
+    },
+    "alt": "Example: a video frame enlarged 4 times by SeedVR2-3B, before and after",
+    "source": {
+      "id": "braga-street-video",
+      "title": "View of Braga Street in Bandung 2, 13 June 2024",
+      "author": "Jeromi Mikhael",
+      "url": "https://commons.wikimedia.org/wiki/File:View_of_Braga_Street_in_Bandung_2,_13_June_2024.webm",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Video 4\u00d7 \u00b7 SeedVR2-3B",
+      "notes": [
+        "reduced to 480 \u00d7 270 px by us",
+        "frame 260, the middle of the 13 frames run",
+        "before enlarged 4\u00d7 with bicubic for display"
+      ],
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 307.9
+    }
+  },
+  {
+    "id": "seedvr2_3b_fp8",
+    "kind": "video",
+    "model_id": "seedvr2_3b_fp8",
+    "view": "detail",
+    "before": "video-upscale-x4-before.webp",
+    "after": "seedvr2-3b-fp8-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 264,
+      "y": 345,
+      "width": 624,
+      "height": 390
+    },
+    "alt": "Example: a video frame enlarged 4 times by SeedVR2-3B FP8, before and after",
+    "source": {
+      "id": "braga-street-video",
+      "title": "View of Braga Street in Bandung 2, 13 June 2024",
+      "author": "Jeromi Mikhael",
+      "url": "https://commons.wikimedia.org/wiki/File:View_of_Braga_Street_in_Bandung_2,_13_June_2024.webm",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Video 4\u00d7 \u00b7 SeedVR2-3B FP8",
+      "notes": [
+        "reduced to 480 \u00d7 270 px by us",
+        "frame 260, the middle of the 13 frames run",
+        "before enlarged 4\u00d7 with bicubic for display"
+      ],
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 285.4
+    }
+  },
+  {
+    "id": "seedvr2_3b_q4",
+    "kind": "video",
+    "model_id": "seedvr2_3b_q4",
+    "view": "detail",
+    "before": "video-upscale-x4-before.webp",
+    "after": "seedvr2-3b-q4-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 264,
+      "y": 345,
+      "width": 624,
+      "height": 390
+    },
+    "alt": "Example: a video frame enlarged 4 times by SeedVR2-3B Q4, before and after",
+    "source": {
+      "id": "braga-street-video",
+      "title": "View of Braga Street in Bandung 2, 13 June 2024",
+      "author": "Jeromi Mikhael",
+      "url": "https://commons.wikimedia.org/wiki/File:View_of_Braga_Street_in_Bandung_2,_13_June_2024.webm",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Video 4\u00d7 \u00b7 SeedVR2-3B Q4",
+      "notes": [
+        "reduced to 480 \u00d7 270 px by us",
+        "frame 260, the middle of the 13 frames run",
+        "before enlarged 4\u00d7 with bicubic for display"
+      ],
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 269.9
+    }
+  },
+  {
+    "id": "flashvsr_v11",
+    "kind": "video",
+    "model_id": "flashvsr_v11",
+    "view": "detail",
+    "before": "video-upscale-x4-before.webp",
+    "after": "flashvsr-v11-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 264,
+      "y": 345,
+      "width": 624,
+      "height": 390
+    },
+    "alt": "Example: a video frame enlarged 4 times by FlashVSR v1.1, before and after",
+    "source": {
+      "id": "braga-street-video",
+      "title": "View of Braga Street in Bandung 2, 13 June 2024",
+      "author": "Jeromi Mikhael",
+      "url": "https://commons.wikimedia.org/wiki/File:View_of_Braga_Street_in_Bandung_2,_13_June_2024.webm",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Video 4\u00d7 \u00b7 FlashVSR v1.1",
+      "notes": [
+        "reduced to 480 \u00d7 270 px by us",
+        "frame 260, the middle of the 13 frames run",
+        "before enlarged 4\u00d7 with bicubic for display"
+      ],
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 300.3
+    }
+  },
+  {
+    "id": "rife_4_26",
+    "kind": "interpolate",
+    "model_id": "rife_4_26",
+    "view": "detail",
+    "before": "frame-interpolation-before.webp",
+    "after": "rife-4-26-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 0,
+      "y": 150,
+      "width": 1248,
+      "height": 780
+    },
+    "alt": "Example: two video frames laid over each other, and the frame RIFE 4.26 made between them",
+    "source": {
+      "id": "braga-street-video",
+      "title": "View of Braga Street in Bandung 2, 13 June 2024",
+      "author": "Jeromi Mikhael",
+      "url": "https://commons.wikimedia.org/wiki/File:View_of_Braga_Street_in_Bandung_2,_13_June_2024.webm",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Same size \u00b7 2\u00d7 frames \u00b7 RIFE 4.26",
+      "notes": [
+        "reduced to 960 \u00d7 540 px by us",
+        "before: frames 244 and 248 laid over each other; after: the frame the model made between them",
+        "every 4th frame of the clip taken by us, 15 fps"
+      ],
+      "device": "Apple M1 Pro (mps)",
+      "seconds": 5.7
+    }
+  },
+  {
+    "id": "kandinsky_imagesr_2_q8",
+    "kind": "upscale",
+    "model_id": "kandinsky_imagesr_2_q8",
+    "view": "detail",
+    "before": "photo-upscale-x4-before.webp",
+    "after": "kandinsky-imagesr-2-q8-after.webp",
+    "variants": [
+      {
+        "label": "Faithful",
+        "after": "kandinsky-imagesr-2-q8-faithful-after.webp",
+        "settings": "4\u00d7 \u00b7 Kandinsky ImageSR 2.0 Q8 \u00b7 Creativity Faithful"
+      },
+      {
+        "label": "Balanced",
+        "after": "kandinsky-imagesr-2-q8-after.webp",
+        "settings": "4\u00d7 \u00b7 Kandinsky ImageSR 2.0 Q8 \u00b7 Creativity Balanced"
+      },
+      {
+        "label": "Creative",
+        "after": "kandinsky-imagesr-2-q8-creative-after.webp",
+        "settings": "4\u00d7 \u00b7 Kandinsky ImageSR 2.0 Q8 \u00b7 Creativity Creative"
+      }
+    ],
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 1408,
+      "y": 1561,
+      "width": 624,
+      "height": 390
+    },
+    "alt": "Example: a photo enlarged 4 times by Kandinsky ImageSR 2.0 Q8, before and after",
+    "source": {
+      "id": "clothes-line",
+      "title": "Clothes line in use, Nowa Huta",
+      "author": "Mateusz Konieczny",
+      "url": "https://commons.wikimedia.org/wiki/File:Clothes_line_in_use,_Nowa_Huta.jpg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "4\u00d7 \u00b7 Kandinsky ImageSR 2.0 Q8",
+      "notes": [
+        "reduced to 1000 \u00d7 750 px by us",
+        "before enlarged 4\u00d7 with bicubic for display"
+      ],
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 34.7
+    }
+  },
+  {
+    "id": "qwen_edit_2511_q2_k",
+    "kind": "edit",
+    "model_id": "qwen_edit_2511_q2_k",
+    "view": "whole",
+    "before": "edit-before.webp",
+    "after": "qwen-edit-2511-q2-k-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 80,
+      "y": 230,
+      "width": 4140,
+      "height": 2588
+    },
+    "alt": "Example: a black-and-white photo before and after the Colour edit prompt with Qwen Image Edit 2511 \u00b7 Q2_K",
+    "source": {
+      "id": "michigan-avenue-1940",
+      "title": "Chicago's Michigan Avenue by John Vachon, 1940",
+      "author": "John Vachon (Farm Security Administration)",
+      "url": "https://commons.wikimedia.org/wiki/File:Chicago's_Michigan_Avenue_by_John_Vachon,_1940.jpg",
+      "licence": "Public domain (PD-USGov-FSA)"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Edit \u00b7 Qwen Image Edit 2511 \u00b7 Q2_K \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 40 steps \u00b7 seed 42",
+      "notes": [
+        "reduced to 1024 \u00d7 640 px by us"
+      ],
+      "prompt_title": "Colour",
+      "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
+      "base_model_id": "qwen_edit_2511_q2_k",
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 368.7
+    }
+  },
+  {
+    "id": "qwen_edit_2511_q3_k_s",
+    "kind": "edit",
+    "model_id": "qwen_edit_2511_q3_k_s",
+    "view": "whole",
+    "before": "edit-before.webp",
+    "after": "qwen-edit-2511-q3-k-s-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 80,
+      "y": 230,
+      "width": 4140,
+      "height": 2588
+    },
+    "alt": "Example: a black-and-white photo before and after the Colour edit prompt with Qwen Image Edit 2511 \u00b7 Q3_K_S",
+    "source": {
+      "id": "michigan-avenue-1940",
+      "title": "Chicago's Michigan Avenue by John Vachon, 1940",
+      "author": "John Vachon (Farm Security Administration)",
+      "url": "https://commons.wikimedia.org/wiki/File:Chicago's_Michigan_Avenue_by_John_Vachon,_1940.jpg",
+      "licence": "Public domain (PD-USGov-FSA)"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Edit \u00b7 Qwen Image Edit 2511 \u00b7 Q3_K_S \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 40 steps \u00b7 seed 42",
+      "notes": [
+        "reduced to 1024 \u00d7 640 px by us"
+      ],
+      "prompt_title": "Colour",
+      "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
+      "base_model_id": "qwen_edit_2511_q3_k_s",
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 434.5
+    }
+  },
+  {
+    "id": "qwen_edit_2511_q4_k_m",
+    "kind": "edit",
+    "model_id": "qwen_edit_2511_q4_k_m",
+    "view": "whole",
+    "before": "edit-before.webp",
+    "after": "qwen-edit-2511-q4-k-m-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 80,
+      "y": 230,
+      "width": 4140,
+      "height": 2588
+    },
+    "alt": "Example: a black-and-white photo before and after the Colour edit prompt with Qwen Image Edit 2511 \u00b7 Q4_K_M",
+    "source": {
+      "id": "michigan-avenue-1940",
+      "title": "Chicago's Michigan Avenue by John Vachon, 1940",
+      "author": "John Vachon (Farm Security Administration)",
+      "url": "https://commons.wikimedia.org/wiki/File:Chicago's_Michigan_Avenue_by_John_Vachon,_1940.jpg",
+      "licence": "Public domain (PD-USGov-FSA)"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Edit \u00b7 Qwen Image Edit 2511 \u00b7 Q4_K_M \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 40 steps \u00b7 seed 42",
+      "notes": [
+        "reduced to 1024 \u00d7 640 px by us"
+      ],
+      "prompt_title": "Colour",
+      "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
+      "base_model_id": "qwen_edit_2511_q4_k_m",
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 239.8
+    }
+  },
+  {
+    "id": "flux2_klein_4b_q4_0",
+    "kind": "edit",
+    "model_id": "flux2_klein_4b_q4_0",
+    "view": "whole",
+    "before": "edit-before.webp",
+    "after": "flux2-klein-4b-q4-0-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 80,
+      "y": 230,
+      "width": 4140,
+      "height": 2588
+    },
+    "alt": "Example: a black-and-white photo before and after the Colour edit prompt with FLUX.2 klein 4B \u00b7 Q4_0",
+    "source": {
+      "id": "michigan-avenue-1940",
+      "title": "Chicago's Michigan Avenue by John Vachon, 1940",
+      "author": "John Vachon (Farm Security Administration)",
+      "url": "https://commons.wikimedia.org/wiki/File:Chicago's_Michigan_Avenue_by_John_Vachon,_1940.jpg",
+      "licence": "Public domain (PD-USGov-FSA)"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Edit \u00b7 FLUX.2 klein 4B \u00b7 Q4_0 \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 4 steps \u00b7 seed 42",
+      "notes": [
+        "reduced to 1024 \u00d7 640 px by us"
+      ],
+      "prompt_title": "Colour",
+      "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
+      "base_model_id": "flux2_klein_4b_q4_0",
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 29.0
+    }
+  },
+  {
+    "id": "flux2_klein_4b_q8_0",
+    "kind": "edit",
+    "model_id": "flux2_klein_4b_q8_0",
+    "view": "whole",
+    "before": "edit-before.webp",
+    "after": "flux2-klein-4b-q8-0-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 80,
+      "y": 230,
+      "width": 4140,
+      "height": 2588
+    },
+    "alt": "Example: a black-and-white photo before and after the Colour edit prompt with FLUX.2 klein 4B \u00b7 Q8_0",
+    "source": {
+      "id": "michigan-avenue-1940",
+      "title": "Chicago's Michigan Avenue by John Vachon, 1940",
+      "author": "John Vachon (Farm Security Administration)",
+      "url": "https://commons.wikimedia.org/wiki/File:Chicago's_Michigan_Avenue_by_John_Vachon,_1940.jpg",
+      "licence": "Public domain (PD-USGov-FSA)"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Edit \u00b7 FLUX.2 klein 4B \u00b7 Q8_0 \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 4 steps \u00b7 seed 42",
+      "notes": [
+        "reduced to 1024 \u00d7 640 px by us"
+      ],
+      "prompt_title": "Colour",
+      "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
+      "base_model_id": "flux2_klein_4b_q8_0",
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 51.9
+    }
+  },
+  {
+    "id": "mage_flow_edit_turbo_q6_k",
+    "kind": "edit",
+    "model_id": "mage_flow_edit_turbo_q6_k",
+    "view": "whole",
+    "before": "edit-before.webp",
+    "after": "mage-flow-edit-turbo-q6-k-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 80,
+      "y": 230,
+      "width": 4140,
+      "height": 2588
+    },
+    "alt": "Example: a black-and-white photo before and after the Colour edit prompt with Mage-Flow-Edit-Turbo \u00b7 Q6_K",
+    "source": {
+      "id": "michigan-avenue-1940",
+      "title": "Chicago's Michigan Avenue by John Vachon, 1940",
+      "author": "John Vachon (Farm Security Administration)",
+      "url": "https://commons.wikimedia.org/wiki/File:Chicago's_Michigan_Avenue_by_John_Vachon,_1940.jpg",
+      "licence": "Public domain (PD-USGov-FSA)"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Edit \u00b7 Mage-Flow-Edit-Turbo \u00b7 Q6_K \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 4 steps \u00b7 seed 42",
+      "notes": [
+        "reduced to 1024 \u00d7 640 px by us"
+      ],
+      "prompt_title": "Colour",
+      "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
+      "base_model_id": "mage_flow_edit_turbo_q6_k",
+      "device": "Intel Core Ultra 7 270K Plus (cpu)",
+      "seconds": 87.9
+    }
+  },
+  {
+    "id": "qwen_edit_2511_lightning_4step",
+    "kind": "edit",
+    "model_id": "qwen_edit_2511_lightning_4step",
+    "view": "whole",
+    "before": "edit-before.webp",
+    "after": "qwen-edit-2511-lightning-4step-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 80,
+      "y": 230,
+      "width": 4140,
+      "height": 2588
+    },
+    "alt": "Example: a black-and-white photo before and after the Colour edit prompt with Qwen Image Edit 2511 \u00b7 Lightning 4-step",
+    "source": {
+      "id": "michigan-avenue-1940",
+      "title": "Chicago's Michigan Avenue by John Vachon, 1940",
+      "author": "John Vachon (Farm Security Administration)",
+      "url": "https://commons.wikimedia.org/wiki/File:Chicago's_Michigan_Avenue_by_John_Vachon,_1940.jpg",
+      "licence": "Public domain (PD-USGov-FSA)"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Edit \u00b7 Qwen Image Edit 2511 \u00b7 Lightning 4-step with Qwen Image Edit 2511 \u00b7 Q4_K_M \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 4 steps \u00b7 seed 42",
+      "notes": [
+        "reduced to 1024 \u00d7 640 px by us"
+      ],
+      "prompt_title": "Colour",
+      "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
+      "base_model_id": "qwen_edit_2511_q4_k_m",
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 144.8
+    }
+  },
+  {
+    "id": "windowseat_q4",
+    "kind": "step",
+    "step": "dereflect",
+    "model_id": "windowseat_q4",
+    "view": "detail",
+    "before": "reflections-before.webp",
+    "after": "windowseat-q4-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 900,
+      "y": 574,
+      "width": 935,
+      "height": 585
+    },
+    "whole": {
+      "before": "reflections-whole-before.webp",
+      "after": "windowseat-q4-whole-after.webp",
+      "width": 496,
+      "height": 390
+    },
+    "alt": "Example: a photo through a shop window before and after Reflections with WindowSeat \u00b7 Q4",
+    "source": {
+      "id": "shop-window-reflection",
+      "title": "Designer apparel in retail store window with reflection of photographer",
+      "author": "Tomwsulcer",
+      "url": "https://commons.wikimedia.org/wiki/File:Designer_apparel_in_retail_store_window_with_reflection_of_photographer.jpg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Same size \u00b7 Reflections \u00b7 WindowSeat \u00b7 Q4",
+      "notes": [
+        "reduced to 1224 \u00d7 963 px by us"
+      ],
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 57.5
+    }
+  },
+  {
+    "id": "windowseat_q3",
+    "kind": "step",
+    "step": "dereflect",
+    "model_id": "windowseat_q3",
+    "view": "detail",
+    "before": "reflections-before.webp",
+    "after": "windowseat-q3-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 900,
+      "y": 574,
+      "width": 935,
+      "height": 585
+    },
+    "whole": {
+      "before": "reflections-whole-before.webp",
+      "after": "windowseat-q3-whole-after.webp",
+      "width": 496,
+      "height": 390
+    },
+    "alt": "Example: a photo through a shop window before and after Reflections with WindowSeat \u00b7 Q3",
+    "source": {
+      "id": "shop-window-reflection",
+      "title": "Designer apparel in retail store window with reflection of photographer",
+      "author": "Tomwsulcer",
+      "url": "https://commons.wikimedia.org/wiki/File:Designer_apparel_in_retail_store_window_with_reflection_of_photographer.jpg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Same size \u00b7 Reflections \u00b7 WindowSeat \u00b7 Q3",
+      "notes": [
+        "reduced to 1224 \u00d7 963 px by us"
+      ],
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 52.2
+    }
+  },
+  {
+    "id": "windowseat_q2",
+    "kind": "step",
+    "step": "dereflect",
+    "model_id": "windowseat_q2",
+    "view": "detail",
+    "before": "reflections-before.webp",
+    "after": "windowseat-q2-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 900,
+      "y": 574,
+      "width": 935,
+      "height": 585
+    },
+    "whole": {
+      "before": "reflections-whole-before.webp",
+      "after": "windowseat-q2-whole-after.webp",
+      "width": 496,
+      "height": 390
+    },
+    "alt": "Example: a photo through a shop window before and after Reflections with WindowSeat \u00b7 Q2",
+    "source": {
+      "id": "shop-window-reflection",
+      "title": "Designer apparel in retail store window with reflection of photographer",
+      "author": "Tomwsulcer",
+      "url": "https://commons.wikimedia.org/wiki/File:Designer_apparel_in_retail_store_window_with_reflection_of_photographer.jpg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Same size \u00b7 Reflections \u00b7 WindowSeat \u00b7 Q2",
+      "notes": [
+        "reduced to 1224 \u00d7 963 px by us"
+      ],
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 43.0
+    }
+  }
+]

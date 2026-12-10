@@ -113,3 +113,136 @@ def test_an_approved_job_loads_no_other_pickle_checkpoint(tmp_path):
     with pytest.raises(CheckpointSecurityError, match="Only the checkpoint you confirmed"):
         adapter._checkpoint_trust(str(other))
     assert adapter._checkpoint_trust(str(approved)) == "explicitly-trusted"
+
+
+def test_unreadable_custom_checkpoints_report_plain_filename_sentence(tmp_path):
+
+    import torch
+    from safetensors.torch import save_file
+
+    from localsr.image_models.nerve import NERVE
+
+    garbage_pth = tmp_path / "garbage_model.pth"
+    garbage_pth.write_bytes(b"y\x91\x02\xffnot a pytorch checkpoint")
+
+    text_st = tmp_path / "text_as.safetensors"
+    text_st.write_bytes(b"hello world")
+
+    with pytest.raises(RuntimeError) as pth_inspect_err:
+        ModelAdapter(allow_unverified_checkpoints=True).inspect(str(garbage_pth))
+    assert str(pth_inspect_err.value) == "garbage_model.pth is not a model file LocalSR can read."
+    assert pth_inspect_err.value.__cause__ is not None
+
+    with pytest.raises(RuntimeError) as st_inspect_err:
+        ModelAdapter(allow_unverified_checkpoints=False).inspect(str(text_st))
+    assert str(st_inspect_err.value) == "text_as.safetensors is not a model file LocalSR can read."
+    assert st_inspect_err.value.__cause__ is not None
+
+    network = NERVE(in_ch=3, out_ch=3, dim=8, n_blocks=2, upscale=2).eval()
+    state_dict = {key: value.contiguous() for key, value in network.state_dict().items()}
+    good_pth = tmp_path / "tiny_nerve.pth"
+    good_legacy = tmp_path / "tiny_legacy.pth"
+    good_st = tmp_path / "tiny_nerve.safetensors"
+    torch.save(state_dict, good_pth)
+    torch.save(state_dict, good_legacy, _use_new_zipfile_serialization=False)
+    save_file(state_dict, str(good_st))
+
+    assert ModelAdapter(allow_unverified_checkpoints=True).inspect(str(good_pth)).scale == 2
+    assert ModelAdapter(allow_unverified_checkpoints=False).inspect(str(good_st)).scale == 2
+    assert ModelAdapter(allow_unverified_checkpoints=True).inspect(str(good_legacy)).scale == 2
+
+
+def test_custom_stage_start_failure_uses_plain_sentence_and_keeps_raw_details_in_logs(
+    tmp_path, monkeypatch, capsys
+):
+    from PIL import Image
+
+    import localsr.worker.server as server_mod
+    from localsr.protocol.messages import JobFailed
+
+    photo = tmp_path / "fixture.png"
+    Image.new("RGB", (8, 8), (64, 96, 128)).save(photo)
+
+    garbage_pth = tmp_path / "garbage_model.pth"
+    garbage_pth.write_bytes(b"y\x91\x02\xffnot a pytorch checkpoint")
+
+    text_st = tmp_path / "text_as.safetensors"
+    text_st.write_bytes(b"hello world")
+
+    missing_st = tmp_path / "vanished_model.safetensors"
+
+    for model_path, allow_pickle, expected_raw in (
+        (garbage_pth, True, "invalid load key"),
+        (text_st, False, "header too large"),
+        (missing_st, False, "Model file not found"),
+    ):
+        emitted = []
+        monkeypatch.setattr(server_mod, "send_message", emitted.append)
+        server = server_mod.WorkerServer()
+        digest = (
+            hashlib.sha256(model_path.read_bytes()).hexdigest()
+            if allow_pickle and model_path.exists()
+            else None
+        )
+        server._run_image_job(
+            {
+                "job_id": f"job-{model_path.name}",
+                "image_path": str(photo),
+                "model_path": str(model_path),
+                "output_path": str(tmp_path / f"out-{model_path.stem}.png"),
+                "output_format": "png",
+                "output_scale": 2,
+                "device": "cpu",
+                "tile_size": 64,
+                "halo": 8,
+                "precision": "fp32",
+                "jpeg_quality": 95,
+                "preserve_metadata": False,
+                "safe_memory": True,
+                "allow_unverified_checkpoint": allow_pickle,
+                "approved_checkpoint_sha256": digest,
+                "stages": [
+                    {
+                        "kind": "upscale",
+                        "model_id": "__custom__",
+                        "model_path": str(model_path),
+                    }
+                ],
+            }
+        )
+        failed = [msg for msg in emitted if isinstance(msg, JobFailed)]
+        assert len(failed) == 1
+        expected = (
+            f"{model_path.name} is no longer where it was. Choose the model file again."
+            if not model_path.exists()
+            else f"{model_path.name} is not a model file LocalSR can read."
+        )
+        assert failed[0].error_message == expected
+        assert "__custom__" not in failed[0].error_message
+        err_log = capsys.readouterr().err
+        assert expected_raw in err_log
+
+
+def test_a_custom_model_that_fails_while_running_keeps_its_own_error_text():
+    from localsr.core.pipeline import PipelineStage, PipelineStageError
+
+    stage = PipelineStage(kind="upscale", model_id="__custom__", model_path="/m/4xFoo.pth")
+    try:
+        try:
+            raise RuntimeError("MPS backend out of buffers")
+        except RuntimeError as error:
+            raise PipelineStageError(stage, str(error)) from error
+    except PipelineStageError as wrapped:
+        text = str(wrapped)
+    assert "is not a model file" not in text
+    assert "4xFoo.pth" in text and "__custom__" not in text and "MPS backend" in text
+
+    import pickle
+
+    try:
+        try:
+            raise pickle.UnpicklingError("invalid load key, 'y'.")
+        except pickle.UnpicklingError as error:
+            raise PipelineStageError(stage, str(error)) from error
+    except PipelineStageError as wrapped:
+        assert str(wrapped) == "4xFoo.pth is not a model file LocalSR can read."

@@ -3,8 +3,8 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import AdvancedSettings from './AdvancedSettings.svelte';
 import HelpTip from './HelpTip.svelte';
+import RunSettings from './RunSettings.svelte';
 import { demoSnapshot } from './lib/demo';
 
 afterEach(cleanup);
@@ -51,21 +51,36 @@ describe('setting hints', () => {
   it('sit next to Tile, Halo and Precision, whose labels still name their fields', async () => {
     const snapshot = demoSnapshot();
     snapshot.settings.task = 'upscale';
-    render(AdvancedSettings, {
+    render(RunSettings, {
       settings: snapshot.settings,
       selectedModel: undefined,
       capabilities: snapshot.capabilities,
       usingTemporalVideo: false,
       updateSettings: () => undefined,
-      chooseOutput: async () => undefined,
       refreshCapabilities: async () => true,
     });
-    await fireEvent.click(screen.getByRole('button', { name: /Advanced/ }));
     expect(screen.getByRole('button', { name: 'About Hardware' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'About Safe memory mode' })).toBeTruthy();
     for (const name of ['Tile', 'Halo', 'Precision']) {
       expect(screen.getByLabelText(name).tagName).toBe('SELECT');
       expect(screen.getByRole('button', { name: `About ${name}` })).toBeTruthy();
     }
+  });
+
+  it('supports a warning tone with ! glyph, Warning accessible name, and two paragraphs', async () => {
+    render(HelpTip, {
+      label: 'Audio noise',
+      tone: 'warning',
+      text: 'Extra audio track will be omitted.\n\nRemoves background hum, wind, and hiss from speech.',
+    });
+    const trigger = screen.getByRole('button', { name: 'Warning: Audio noise' });
+    expect(trigger.classList.contains('warning')).toBe(true);
+    expect(trigger.textContent).toBe('!');
+    await fireEvent.click(trigger);
+    const tip = screen.getByRole('tooltip');
+    const paras = tip.querySelectorAll('.help-tip-para');
+    expect(paras).toHaveLength(2);
+    expect(paras[0].textContent).toBe('Extra audio track will be omitted.');
+    expect(paras[1].textContent).toBe('Removes background hum, wind, and hiss from speech.');
   });
 });

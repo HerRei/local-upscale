@@ -3,27 +3,36 @@ import rawEditModels from '../../../src/localsr/core/edit_catalog.json';
 import type { AppSnapshot, CatalogManifest, EditModel } from './types';
 
 const catalog = structuredClone(rawCatalog) as unknown as CatalogManifest;
-for (const model of catalog.models) {
+for (const model of [...catalog.models, ...(catalog.step_downloads ?? [])]) {
   model.installed = false;
 }
 for (const model of [
   ...catalog.video_models,
   ...catalog.interpolation_models,
   ...(catalog.audio_models ?? []),
+  ...(catalog.photo_models ?? []),
 ]) {
   model.total_size_bytes = model.files.reduce((total, file) => total + file.size_bytes, 0);
   model.installed = false;
 }
 
-const editModels: EditModel[] = rawEditModels.map((model) => ({
+// One catalog file lists the bundles, their speed add-ons and the steps' models; the host splits
+// them into `edit.models`, `edit.addons` and `edit.step_models` (`catalog_in`, `addons_in` and
+// `step_models_in` in src-tauri/src/editing.rs).
+const editEntries: EditModel[] = (rawEditModels as unknown as EditModel[]).map((model) => ({
   ...model,
+  min_unified_memory_gb: model.min_unified_memory_gb ?? 0,
+  min_vram_gb: model.min_vram_gb ?? 0,
   installed: false,
   total_size_bytes: model.files.reduce((total, file) => total + file.size_bytes, 0),
 }));
+const editModels = editEntries.filter((model) => !model.kind);
+const editAddons = editEntries.filter((model) => model.kind === 'speed_addon');
+const editStepModels = editEntries.filter((model) => model.kind === 'step_model');
 
 export function demoSnapshot(): AppSnapshot {
   return {
-    app_version: '0.6.1-beta',
+    app_version: '0.7.2-beta',
     protocol_version: 1,
     catalog,
     media: [],
@@ -45,7 +54,7 @@ export function demoSnapshot(): AppSnapshot {
       device_id: 'cpu',
       tile_size: 256,
       halo: 32,
-      precision: 'fp32',
+      precision: 'auto',
       safe_memory: false,
       deflicker: false,
       deflicker_window: 3,
@@ -62,13 +71,12 @@ export function demoSnapshot(): AppSnapshot {
       colour_blind_palette: false,
       contrast: 'system',
       viewer_background: 'checker',
+      accent: 'localsr',
       anonymous_update_count: false,
       completion_sound: false,
       check_updates_at_launch: true,
       privacy_choice_made: true,
       crash_reports: false,
-      enable_face_model: false,
-      face_fidelity: 70,
       enable_live_preview: true,
       low_priority: false,
       allow_unsafe_pickle_model: false,
@@ -80,6 +88,11 @@ export function demoSnapshot(): AppSnapshot {
       edit_max_dimension: 512,
       edit_steps: 40,
       edit_seed: 42,
+      edit_text_encoder: 'auto',
+      edit_vae: 'auto',
+      edit_vram_limit_mb: 0,
+      edit_allow_any_size: false,
+      edit_allow_over_minimum: false,
       custom_edit_model: {
         family: '',
         diffusion_path: '',
@@ -94,6 +107,7 @@ export function demoSnapshot(): AppSnapshot {
       notify_on_finish: true,
       menu_bar_icon_monochrome: true,
       auto_cache_cleanup: true,
+      keep_awake: true,
       stopped_job_result: 'ask',
     },
     recipes: [],
@@ -143,9 +157,18 @@ export function demoSnapshot(): AppSnapshot {
       hardware_note: '',
       frames_processed: 0,
       total_frames: 0,
+      job_steps: [],
+      last_steps: null,
     },
     latest_benchmark: null,
-    edit: { models: structuredClone(editModels), runtime_path: '', custom_model: null },
+    edit: {
+      models: structuredClone(editModels),
+      addons: structuredClone(editAddons),
+      step_models: structuredClone(editStepModels),
+      runtime_path: '',
+      custom_model: null,
+      references: [],
+    },
     default_model_directory: '~/Library/Application Support/LocalSR/models',
     model_directory_missing: false,
     gpu_download_notice: null,
@@ -178,7 +201,7 @@ export function demoSnapshot(): AppSnapshot {
           engine_id: 'windows-x86_64-cuda-demo',
           version: '0.5.0-beta',
           size: 4_574_000_000,
-          manifest_url: 'https://herrei.github.io/localsr/updates/cuda.engine-payload.json',
+          manifest_url: 'https://localsr.com/updates/cuda.engine-payload.json',
           parts_count: 3,
           installed: false,
           active: false,
@@ -188,7 +211,7 @@ export function demoSnapshot(): AppSnapshot {
           engine_id: 'windows-x86_64-directml-demo',
           version: '0.5.0-beta',
           size: 451_000_000,
-          manifest_url: 'https://herrei.github.io/localsr/updates/directml.engine-payload.json',
+          manifest_url: 'https://localsr.com/updates/directml.engine-payload.json',
           parts_count: 1,
           installed: false,
           active: false,
@@ -198,7 +221,7 @@ export function demoSnapshot(): AppSnapshot {
           engine_id: 'windows-x86_64-cpu-demo',
           version: '0.5.0-beta',
           size: 332_000_000,
-          manifest_url: 'https://herrei.github.io/localsr/updates/cpu.engine-payload.json',
+          manifest_url: 'https://localsr.com/updates/cpu.engine-payload.json',
           parts_count: 1,
           installed: true,
           active: true,

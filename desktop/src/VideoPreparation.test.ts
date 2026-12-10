@@ -72,13 +72,19 @@ it('defers playback conversion during a video run and starts it after the run', 
     videoEngineBusy: true,
   });
   await waitFor(() =>
-    expect(screen.getByRole('alert').textContent).toContain('current video is done'),
+    expect(screen.getByRole('status').textContent?.trim()).toBe(
+      'Playback loads when the current video is done.',
+    ),
   );
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.queryByRole('button', { name: /Retry|Try again/ })).toBeNull();
   expect(vi.mocked(api.prepareVideoComparison).mock.calls[0][4]).toBe(true);
   await view.rerender({ videoEngineBusy: false });
   await waitFor(() =>
     expect(view.container.querySelector('video')?.getAttribute('src')).toBe('converted'),
   );
+  expect(screen.queryByText('Playback loads when the current video is done.')).toBeNull();
+  expect(api.prepareVideoComparison).toHaveBeenCalledTimes(2);
 });
 
 it('shows real conversion progress and ignores the previous selection when switching back', async () => {
@@ -148,7 +154,7 @@ it('cancels preparation without replacing the selection with its late completion
     original_url: 'retry-source',
     enhanced_url: 'retry-export',
   });
-  await fireEvent.click(screen.getByRole('button', { name: 'Retry comparison' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
   await waitFor(() =>
     expect(view.container.querySelector('video')?.getAttribute('src')).toBe('retry-source'),
   );
@@ -212,3 +218,57 @@ it('requests the chosen video result and the original by job id', async () => {
     expect(api.prepareVideoComparison).toHaveBeenCalledWith('a', expect.any(String), false, ''),
   );
 });
+
+it('shows real playback errors in a .viewer-banner.error with a sibling Try again button', async () => {
+  vi.mocked(api.prepareVideoComparison).mockRejectedValueOnce(new Error('ffmpeg exited 1'));
+  const view = show();
+  const banner = await waitFor(() => {
+    const el = view.container.querySelector('.viewer-banner.error');
+    if (!el) throw new Error('waiting for banner');
+    return el as HTMLElement;
+  });
+  expect(banner.getAttribute('role')).toBe('alert');
+  const p = banner.querySelector('p');
+  const btn = screen.getByRole('button', { name: 'Try again' });
+  expect(p?.textContent).toContain('Completed video comparison is unavailable:');
+  expect(p?.contains(btn)).toBe(false);
+  expect(btn.parentElement).toBe(banner);
+});
+
+it('does not request video comparison or show a missing-file error for an image sequence folder', async () => {
+  vi.mocked(api.prepareVideoComparison).mockRejectedValue(
+    new Error("this result's file is no longer available"),
+  );
+  const view = render(PreviewPane, {
+    selectedMedia: video('a'),
+    resultPreview: '',
+    completedVideoOutput: '/out/clip_x2.frames',
+    videoResultId: 'seq-1',
+    comparisonNote: 'An image sequence is shown by its first frame.',
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(api.prepareVideoComparison).not.toHaveBeenCalled();
+  expect(view.container.querySelector('.viewer-banner.error')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  expect(view.container.querySelector('.comparison-note')?.textContent?.trim()).toBe(
+    'An image sequence is shown by its first frame.',
+  );
+});
+
+it.each(['', '/out/frames_x2.mp4'])(
+  'does not ask to play an image sequence source (finished output %j)',
+  async (output) => {
+    vi.mocked(api.prepareVideoComparison).mockRejectedValue(
+      new Error('the original or enhanced video is no longer available'),
+    );
+    const view = render(PreviewPane, {
+      selectedMedia: { ...video('s'), path: '/shots/frames', name: 'frames', image_sequence: true },
+      resultPreview: '',
+      completedVideoOutput: output,
+      videoResultId: output ? 'job-s' : '',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(api.prepareVideoComparison).not.toHaveBeenCalled();
+    expect(view.container.querySelector('.viewer-banner.error')).toBeNull();
+  },
+);

@@ -1,0 +1,431 @@
+import { describe, expect, it } from 'vitest';
+import { demoSnapshot } from './demo';
+import { chooseFixModel } from './fixStages';
+import {
+  choosePhotoBundleForPreset,
+  chooseVideoBundleForPreset,
+  classifyHardware,
+  planHardwareDetails,
+  planHardwareTag,
+} from './hardwarePreset';
+import { choosePresetModel, type PlanStage } from './plan';
+import type { CapabilityInfo, CatalogModel, CatalogVideoModel, DeviceInfo } from './types';
+
+const GIB = 1024 ** 3;
+
+const CPU: DeviceInfo = {
+  id: 'cpu',
+  type: 'cpu',
+  name: 'Apple M1 Pro CPU',
+  total_memory: 16 * GIB,
+  free_memory: 10 * GIB,
+  supports_fp16: false,
+  is_integrated: true,
+  recommended_tile_sizes: [256],
+};
+
+const NPU: DeviceInfo = {
+  id: 'npu',
+  type: 'npu',
+  name: 'Intel Core Ultra NPU',
+  total_memory: 16 * GIB,
+  free_memory: 12 * GIB,
+  supports_fp16: true,
+  is_integrated: true,
+  recommended_tile_sizes: [256],
+};
+
+const MAC_8GB: DeviceInfo = {
+  id: 'mps',
+  type: 'mps',
+  name: 'Apple M2',
+  total_memory: 8 * GIB,
+  free_memory: 5 * GIB,
+  supports_fp16: true,
+  is_integrated: true,
+  neural_engine: true,
+  recommended_tile_sizes: [256, 512],
+};
+
+const MAC_16GB: DeviceInfo = {
+  id: 'mps',
+  type: 'mps',
+  name: 'Apple M1 Pro',
+  total_memory: 17 * GIB,
+  free_memory: 12 * GIB,
+  supports_fp16: true,
+  is_integrated: true,
+  neural_engine: true,
+  recommended_tile_sizes: [512],
+};
+
+const MAC_36GB: DeviceInfo = {
+  id: 'mps',
+  type: 'mps',
+  name: 'Apple M3 Max',
+  total_memory: 36 * GIB,
+  free_memory: 28 * GIB,
+  supports_fp16: true,
+  is_integrated: true,
+  neural_engine: true,
+  recommended_tile_sizes: [512],
+};
+
+const DGPU_4GB: DeviceInfo = {
+  id: 'cuda:0',
+  type: 'cuda',
+  name: 'NVIDIA GeForce GTX 1650',
+  total_memory: 4 * GIB,
+  free_memory: 3.5 * GIB,
+  supports_fp16: true,
+  is_integrated: false,
+  recommended_tile_sizes: [256],
+};
+
+const DGPU_16GB: DeviceInfo = {
+  id: 'rocm:0',
+  type: 'rocm',
+  name: 'AMD Radeon RX 9060 XT',
+  total_memory: 16 * GIB,
+  free_memory: 14 * GIB,
+  supports_fp16: true,
+  is_integrated: false,
+  recommended_tile_sizes: [512],
+};
+
+const DGPU_24GB: DeviceInfo = {
+  id: 'cuda:0',
+  type: 'cuda',
+  name: 'NVIDIA GeForce RTX 4090',
+  total_memory: 24 * GIB,
+  free_memory: 22 * GIB,
+  supports_fp16: true,
+  is_integrated: false,
+  recommended_tile_sizes: [512],
+};
+
+describe('classifyHardware and planHardwareTag', () => {
+  it('classifies cpu, npu, small/large iGPU, and dGPU accurately', () => {
+    expect(classifyHardware(undefined)).toBeNull();
+    expect(classifyHardware(CPU)).toBe('cpu');
+    expect(classifyHardware(NPU)).toBe('npu');
+    expect(classifyHardware(MAC_8GB)).toBe('igpu_small');
+    expect(classifyHardware(MAC_16GB)).toBe('igpu_large');
+    expect(classifyHardware(DGPU_16GB)).toBe('dgpu');
+  });
+
+  it('computes the hardware tag from planned model stages and never includes ·, Apple, or (Metal)', () => {
+    const snapshot = demoSnapshot();
+    const model = (id: string) => snapshot.catalog.models.find((entry) => entry.model_id === id)!;
+    const pulseM = model('localsr_best_x4_v1');
+    const nafnet = snapshot.catalog.models.find((entry) => entry.architecture === 'NAFNet')!;
+    const plksr = snapshot.catalog.models.find((entry) => entry.architecture === 'RealPLKSR')!;
+    const hat = snapshot.catalog.models.find((entry) => entry.architecture === 'HAT')!;
+    const ddcolor = snapshot.catalog.models.find((entry) => entry.architecture === 'DDColor')!;
+    const stage = (
+      kind: PlanStage['kind'],
+      role: PlanStage['role'],
+      label: string,
+      entry?: CatalogModel,
+    ): PlanStage => ({
+      kind,
+      role,
+      label,
+      model: entry,
+      installed: true,
+      canDownload: false,
+      needsFile: false,
+      sizeBytes: 0,
+    });
+    const caps = (devices: DeviceInfo[]): CapabilityInfo => ({
+      ...snapshot.capabilities,
+      devices,
+    });
+    const macDevice: DeviceInfo = { ...MAC_16GB, name: 'Apple GPU (Metal)' };
+    const macCaps = caps([macDevice, CPU]);
+    const macOn = { device_id: 'mps', neural_engine: true };
+    const macOff = { device_id: 'mps', neural_engine: false };
+
+    const pulseOnly = [stage('upscale', 'primary', 'Upscale ×4', pulseM)];
+    const pulsePlusNafnet = [
+      stage('restore', 'fix', 'Blur', nafnet),
+      stage('upscale', 'primary', 'Upscale ×4', pulseM),
+    ];
+    expect(planHardwareTag(pulseOnly, macOn, macCaps, macDevice)).toBe('Neural Engine');
+    expect(planHardwareTag(pulsePlusNafnet, macOn, macCaps, macDevice)).toBe('Neural Engine + GPU');
+    expect(planHardwareDetails(pulsePlusNafnet, macOn, macCaps, macDevice).title).toBe(
+      'Neural Engine: LocalSR Photo M\nGPU: Blur',
+    );
+    expect(planHardwareTag(pulseOnly, macOff, macCaps, macDevice)).toBe('GPU');
+    expect(
+      planHardwareTag(
+        [stage('upscale', 'primary', 'Upscale ×4', plksr)],
+        macOn,
+        macCaps,
+        macDevice,
+      ),
+    ).toBe('GPU');
+    expect(
+      planHardwareTag(
+        [
+          {
+            kind: 'upscale',
+            role: 'primary',
+            label: 'Upscale ×4',
+            custom: '/tmp/m.pth',
+            installed: true,
+            canDownload: false,
+            needsFile: false,
+            sizeBytes: 0,
+          },
+        ],
+        macOn,
+        macCaps,
+        macDevice,
+      ),
+    ).toBe('Neural Engine or GPU');
+    expect(
+      planHardwareTag(
+        [
+          ...pulseOnly,
+          {
+            kind: 'sharpen',
+            role: 'step',
+            label: 'Natural sharpen',
+            installed: true,
+            canDownload: false,
+            needsFile: false,
+            sizeBytes: 0,
+          },
+          {
+            kind: 'grain',
+            role: 'step',
+            label: 'Film grain',
+            installed: true,
+            canDownload: false,
+            needsFile: false,
+            sizeBytes: 0,
+          },
+        ],
+        macOn,
+        macCaps,
+        macDevice,
+      ),
+    ).toBe('Neural Engine');
+
+    expect(
+      planHardwareTag(pulseOnly, { device_id: 'cpu', neural_engine: true }, macCaps, CPU),
+    ).toBe('CPU');
+    const rtx4070: DeviceInfo = { ...DGPU_24GB, name: 'NVIDIA GeForce RTX 4070' };
+    expect(
+      planHardwareTag(
+        pulseOnly,
+        { device_id: rtx4070.id, neural_engine: false },
+        caps([rtx4070, CPU]),
+        rtx4070,
+      ),
+    ).toBe('RTX 4070');
+    const rx7800: DeviceInfo = { ...DGPU_16GB, name: 'AMD Radeon RX 7800 XT' };
+    expect(
+      planHardwareTag(
+        pulseOnly,
+        { device_id: rx7800.id, neural_engine: false },
+        caps([rx7800, CPU]),
+        rx7800,
+      ),
+    ).toBe('RX 7800 XT');
+
+    const arc: DeviceInfo = {
+      id: 'directml:0',
+      type: 'directml',
+      name: 'Intel(R) Arc(TM) A770 (DirectML)',
+      total_memory: 16 * GIB,
+      free_memory: 14 * GIB,
+      supports_fp16: true,
+      is_integrated: false,
+      recommended_tile_sizes: [512],
+    };
+    const arcCaps = caps([arc, CPU]);
+    expect(planHardwareTag(pulseOnly, { device_id: arc.id }, arcCaps, arc)).toBe('Arc A770');
+    expect(
+      planHardwareTag(
+        [stage('restore', 'fix', 'Colour', ddcolor), ...pulseOnly],
+        { device_id: arc.id },
+        arcCaps,
+        arc,
+      ),
+    ).toBe('Arc A770 + CPU');
+
+    const longDiscrete: DeviceInfo = { ...DGPU_16GB, name: 'Very Long Graphics Card Name' };
+    const longIntegrated: DeviceInfo = {
+      ...DGPU_16GB,
+      is_integrated: true,
+      name: 'Very Long Integrated Graphics Card',
+    };
+    expect(
+      planHardwareTag(
+        pulseOnly,
+        { device_id: longDiscrete.id },
+        caps([longDiscrete]),
+        longDiscrete,
+      ),
+    ).toBe('GPU');
+    expect(
+      planHardwareTag(
+        pulseOnly,
+        { device_id: longIntegrated.id },
+        caps([longIntegrated]),
+        longIntegrated,
+      ),
+    ).toBe('Integrated GPU');
+
+    const span = snapshot.catalog.models.find((entry) => entry.architecture === 'SPAN')!;
+    const npuWin: DeviceInfo = { ...NPU, id: 'openvino:npu0' };
+    const npuCaps = caps([npuWin, CPU]);
+    expect(
+      planHardwareTag(
+        [stage('upscale', 'primary', 'Upscale ×4', span)],
+        { device_id: npuWin.id },
+        npuCaps,
+        npuWin,
+      ),
+    ).toBe('NPU');
+    expect(
+      planHardwareTag(
+        [stage('upscale', 'primary', 'Upscale ×4', hat)],
+        { device_id: npuWin.id },
+        npuCaps,
+        npuWin,
+      ),
+    ).toBe('CPU');
+    expect(
+      planHardwareTag(
+        [
+          stage('restore', 'fix', 'Colour', ddcolor),
+          stage('upscale', 'primary', 'Upscale ×4', span),
+        ],
+        { device_id: npuWin.id },
+        npuCaps,
+        npuWin,
+      ),
+    ).toBe('NPU + CPU');
+    expect(
+      planHardwareTag(
+        [stage('restore', 'fix', 'Blur', nafnet), stage('upscale', 'primary', 'Upscale ×4', hat)],
+        { device_id: npuWin.id },
+        npuCaps,
+        npuWin,
+      ),
+    ).toBe('CPU + NPU');
+
+    for (const tag of [
+      planHardwareTag(pulseOnly, macOn, macCaps, macDevice),
+      planHardwareTag(pulsePlusNafnet, macOn, macCaps, macDevice),
+      planHardwareTag(pulseOnly, macOff, macCaps, macDevice),
+      planHardwareTag(pulseOnly, { device_id: arc.id }, arcCaps, arc),
+    ]) {
+      expect(tag).not.toContain('·');
+      expect(tag).not.toContain('Apple');
+      expect(tag).not.toContain('(Metal)');
+    }
+  });
+});
+
+describe('hardware-aware Quick and Best presets', () => {
+  it('keeps only CPU Best fast on Photo M; NPU, iGPUs and Macs get the best model that fits', () => {
+    const snapshot = demoSnapshot();
+
+    expect(
+      choosePresetModel(snapshot, 'upscale', 'quick', 'photo', {}, 'upscale', CPU)?.model_id,
+    ).toBe('localsr_quick_x4_v1');
+    expect(
+      choosePresetModel(snapshot, 'upscale', 'best', 'photo', {}, 'upscale', CPU)?.model_id,
+    ).toBe('localsr_best_x4_v1');
+    expect(
+      choosePresetModel(snapshot, 'upscale', 'best', 'photo', {}, 'upscale', NPU)?.model_id,
+    ).toBe('realplksr_nomoswebphoto_x4');
+    expect(
+      choosePresetModel(snapshot, 'upscale', 'best', 'photo', {}, 'upscale', MAC_8GB)?.model_id,
+    ).toBe('realplksr_nomoswebphoto_x4');
+
+    expect(
+      choosePresetModel(snapshot, 'upscale', 'quick', 'photo', {}, 'upscale', MAC_16GB)?.model_id,
+    ).toBe('localsr_quick_x4_v1');
+    expect(
+      choosePresetModel(snapshot, 'upscale', 'best', 'photo', {}, 'upscale', MAC_16GB)?.model_id,
+    ).toBe('realplksr_nomoswebphoto_x4');
+    // A 16 GB Mac as the engine reports it: Metal's working set, about 10.7 GiB.
+    const mac16Reported = { ...MAC_16GB, total_memory: Math.round(10.67 * GIB) };
+    expect(
+      choosePresetModel(snapshot, 'upscale', 'best', 'photo', {}, 'upscale', mac16Reported)
+        ?.model_id,
+    ).toBe('realplksr_nomoswebphoto_x4');
+  });
+
+  it('upgrades Quick on >=6 GB dGPUs to PULSE-M and keeps 4 GB dGPUs on PULSE-S', () => {
+    const snapshot = demoSnapshot();
+    expect(
+      choosePresetModel(snapshot, 'upscale', 'quick', 'photo', {}, 'upscale', DGPU_4GB)?.model_id,
+    ).toBe('localsr_quick_x4_v1');
+    expect(
+      choosePresetModel(snapshot, 'upscale', 'quick', 'photo', {}, 'upscale', DGPU_16GB)?.model_id,
+    ).toBe('localsr_best_x4_v1');
+    expect(
+      choosePresetModel(snapshot, 'upscale', 'best', 'photo', {}, 'upscale', DGPU_16GB)?.model_id,
+    ).toBe('realplksr_nomoswebphoto_x4');
+  });
+
+  it('keeps CPU Best noise fix responsive instead of picking heavy NAFNet-SIDD', () => {
+    const snapshot = demoSnapshot();
+    expect(chooseFixModel(snapshot, 'noise', 'quick', {}, CPU)?.model_id).toBe(
+      'denoise_realplksr_1x',
+    );
+    expect(chooseFixModel(snapshot, 'noise', 'best', {}, CPU)?.model_id).toBe(
+      'scunet_color_real_psnr',
+    );
+    expect(chooseFixModel(snapshot, 'noise', 'best', {}, MAC_16GB)?.model_id).toBe(
+      'nafnet_sidd_width64',
+    );
+    expect(chooseFixModel(snapshot, 'noise', 'best', {}, DGPU_16GB)?.model_id).toBe(
+      'nafnet_sidd_width64',
+    );
+  });
+
+  it('picks Kandinsky Q8 vs BF16 and FlashVSR vs SeedVR2 by preset and memory', () => {
+    const photoBundles = [
+      { model_id: 'kandinsky_imagesr_2_q8', installed: false } as CatalogVideoModel,
+      { model_id: 'kandinsky_imagesr_2_bf16', installed: false } as CatalogVideoModel,
+    ];
+    expect(choosePhotoBundleForPreset(photoBundles, 'quick', DGPU_24GB)?.model_id).toBe(
+      'kandinsky_imagesr_2_q8',
+    );
+    expect(choosePhotoBundleForPreset(photoBundles, 'best', MAC_16GB)?.model_id).toBe(
+      'kandinsky_imagesr_2_q8',
+    );
+    expect(choosePhotoBundleForPreset(photoBundles, 'best', DGPU_24GB)?.model_id).toBe(
+      'kandinsky_imagesr_2_bf16',
+    );
+    expect(choosePhotoBundleForPreset(photoBundles, 'best', MAC_36GB)?.model_id).toBe(
+      'kandinsky_imagesr_2_bf16',
+    );
+
+    const videoBundles = [
+      { model_id: 'flashvsr_v11', engine_kind: 'flashvsr', installed: false } as CatalogVideoModel,
+      { model_id: 'seedvr2_3b_q4', engine_kind: 'seedvr2', installed: false } as CatalogVideoModel,
+      { model_id: 'seedvr2_3b_fp8', engine_kind: 'seedvr2', installed: false } as CatalogVideoModel,
+      { model_id: 'seedvr2_3b', engine_kind: 'seedvr2', installed: false } as CatalogVideoModel,
+    ];
+    expect(chooseVideoBundleForPreset(videoBundles, 'quick', DGPU_24GB)?.model_id).toBe(
+      'flashvsr_v11',
+    );
+    expect(chooseVideoBundleForPreset(videoBundles, 'best', DGPU_16GB)?.model_id).toBe(
+      'seedvr2_3b_fp8',
+    );
+    expect(chooseVideoBundleForPreset(videoBundles, 'best', DGPU_24GB)?.model_id).toBe(
+      'seedvr2_3b',
+    );
+    expect(chooseVideoBundleForPreset(videoBundles, 'best', MAC_8GB)?.model_id).toBe(
+      'seedvr2_3b_q4',
+    );
+  });
+});

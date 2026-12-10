@@ -363,3 +363,233 @@ def test_frame_by_frame_deflicker_stop_honours_keep_and_discard(tmp_path, keep):
     assert Path(result.output_path).is_file()
     assert result.kept_frames == 6
     assert not output.exists()
+
+
+def test_sequence_export_places_frames_temp_folder_inside_scratch_or_beside_output(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    out_dir = tmp_path / "outputs"
+    out_dir.mkdir()
+    scratch = out_dir / ".localsr-job-00000000-0000-4000-8000-000000000001"
+    scratch.mkdir()
+
+    seen_during: dict[str, list[str]] = {}
+
+    def watched_frames():
+        frames = list(_frames())
+        yield frames[0]
+        seen_during["out"] = sorted(p.name for p in out_dir.iterdir())
+        seen_during["scratch"] = sorted(p.name for p in scratch.iterdir())
+        yield from frames[1:]
+
+    seq_dest = out_dir / "seq_out"
+    written = encode_video(
+        watched_frames(),
+        str(seq_dest),
+        fps=5.0,
+        width=64,
+        height=64,
+        container_format="sequence",
+        video_codec="png16",
+        temporary_directory=str(scratch),
+    )
+    assert written == str(seq_dest)
+    assert seen_during["out"] == [scratch.name]
+    assert any(name.startswith(".localsr-frames-") for name in seen_during["scratch"])
+    assert (seq_dest / "frame_000003.png").is_file()
+    assert (seq_dest / "sequence.json").is_file()
+    assert list(scratch.iterdir()) == []
+
+    # Real uncatchable process exit mid-sequence: host cleanup of .localsr-job-* leaves nothing.
+    crash_scratch = out_dir / ".localsr-job-00000000-0000-4000-8000-000000000002"
+    crash_scratch.mkdir()
+    script = (
+        "import os, numpy as np\n"
+        "from localsr.core.video_io import encode_video\n"
+        "def dying():\n"
+        "    yield np.zeros((16, 16, 3), dtype=np.uint8)\n"
+        "    os._exit(99)\n"
+        f"encode_video(dying(), {str(out_dir / 'crashed_seq')!r}, fps=5.0, width=16, height=16, "
+        f"container_format='sequence', video_codec='png16', temporary_directory={str(crash_scratch)!r})\n"
+    )
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")}
+    proc = subprocess.run([sys.executable, "-c", script], env=env, check=False)
+    assert proc.returncode == 99
+    assert sorted(p.name for p in out_dir.iterdir()) == sorted(
+        [seq_dest.name, scratch.name, crash_scratch.name]
+    )
+    assert any(p.name.startswith(".localsr-frames-") for p in crash_scratch.iterdir())
+
+    # CLI path (temporary_directory=None) still stages in destination.parent and publishes cleanly.
+    cli_dir = tmp_path / "cli_outputs"
+    cli_dir.mkdir()
+    cli_seen: list[str] = []
+
+    def cli_frames():
+        frames = list(_frames())
+        yield frames[0]
+        cli_seen.extend(sorted(p.name for p in cli_dir.iterdir()))
+        yield from frames[1:]
+
+    cli_dest = cli_dir / "seq_cli"
+    encode_video(
+        cli_frames(),
+        str(cli_dest),
+        fps=5.0,
+        width=64,
+        height=64,
+        container_format="sequence",
+        video_codec="tiff16",
+        temporary_directory=None,
+    )
+    assert any(name.startswith(".localsr-frames-") for name in cli_seen)
+    assert sorted(p.name for p in cli_dir.iterdir()) == ["seq_cli"]
+    assert (cli_dest / "frame_000003.tiff").is_file()
+
+
+def test_system_stream_export_places_media_temp_folder_inside_scratch_or_beside_output(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    from localsr.core.video_io import _system_stream_export
+
+    out_dir = tmp_path / "video_outputs"
+    out_dir.mkdir()
+    scratch = out_dir / ".localsr-job-00000000-0000-4000-8000-000000000003"
+    scratch.mkdir()
+    audio_in = tmp_path / "audio_source.mkv"
+    with av.open(str(audio_in), "w") as container:
+        a_stream = container.add_stream("pcm_s16le", rate=48000)
+        a_stream.layout = "mono"
+        frame = av.AudioFrame.from_ndarray(
+            np.zeros((1, 480), dtype=np.int16), format="s16", layout="mono"
+        )
+        frame.sample_rate = 48000
+        for packet in a_stream.encode(frame):
+            container.mux(packet)
+        for packet in a_stream.encode():
+            container.mux(packet)
+
+    observed_wav_parents: list[Path] = []
+    observed_out_entries: list[str] = []
+
+    class FakeSystem:
+        def source_audio(self, source: Path, wav_path: Path, _cancel_event):
+            observed_wav_parents.append(wav_path.parent.parent)
+            wav_path.write_bytes(b"RIFF")
+            return wav_path
+
+        def encode_frames(self, frames, final: Path, **options):
+            assert options["audio"] is not None and options["audio"].is_file()
+            observed_out_entries.extend(sorted(p.name for p in out_dir.iterdir()))
+            list(frames)
+            final.write_bytes(b"encoded-mp4")
+
+    dest = out_dir / "movie.mp4"
+    written = _system_stream_export(
+        _frames(),
+        dest,
+        system=FakeSystem(),
+        video_codec="h264",
+        container_format="mp4",
+        crf=18,
+        fps=5.0,
+        audio_source=str(audio_in),
+        cancel_event=threading.Event(),
+        temporary_directory=str(scratch),
+    )
+    assert written == str(dest)
+    assert observed_wav_parents == [scratch]
+    assert observed_out_entries == [scratch.name]
+    assert dest.read_bytes() == b"encoded-mp4"
+    assert list(scratch.iterdir()) == []
+
+    # Real uncatchable process exit mid-encode leaves localsr-media-* inside crash_scratch only.
+    crash_scratch = out_dir / ".localsr-job-00000000-0000-4000-8000-000000000004"
+    crash_scratch.mkdir()
+    script = (
+        "import os\n"
+        "from pathlib import Path\n"
+        "from localsr.core.video_io import _system_stream_export\n"
+        "class DyingSystem:\n"
+        "    def source_audio(self, src, wav, cancel):\n"
+        "        wav.write_bytes(b'RIFF')\n"
+        "        return wav\n"
+        "    def encode_frames(self, frames, final, **kw):\n"
+        "        os._exit(98)\n"
+        f"_system_stream_export(iter(()), Path({str(out_dir / 'crashed.mp4')!r}), "
+        f"system=DyingSystem(), video_codec='h264', container_format='mp4', crf=18, fps=5.0, "
+        f"audio_source={str(audio_in)!r}, cancel_event=None, temporary_directory={str(crash_scratch)!r})\n"
+    )
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")}
+    proc = subprocess.run([sys.executable, "-c", script], env=env, check=False)
+    assert proc.returncode == 98
+    assert sorted(p.name for p in out_dir.iterdir()) == sorted(
+        [dest.name, scratch.name, crash_scratch.name]
+    )
+    assert any(p.name.startswith("localsr-media-") for p in crash_scratch.iterdir())
+
+    # CLI path (temporary_directory=None) stages in destination.parent and cleans up on completion.
+    cli_dir = tmp_path / "cli_video_outputs"
+    cli_dir.mkdir()
+    observed_wav_parents.clear()
+    observed_out_entries.clear()
+    cli_dest = cli_dir / "cli_movie.mp4"
+
+    class CliFakeSystem(FakeSystem):
+        def encode_frames(self, frames, final: Path, **options):
+            observed_out_entries.extend(sorted(p.name for p in cli_dir.iterdir()))
+            list(frames)
+            final.write_bytes(b"cli-mp4")
+
+    _system_stream_export(
+        _frames(),
+        cli_dest,
+        system=CliFakeSystem(),
+        video_codec="h264",
+        container_format="mp4",
+        crf=18,
+        fps=5.0,
+        audio_source=str(audio_in),
+        cancel_event=threading.Event(),
+        temporary_directory=None,
+    )
+    assert observed_wav_parents == [cli_dir]
+    assert any(name.startswith("localsr-media-") for name in observed_out_entries)
+    assert sorted(p.name for p in cli_dir.iterdir()) == ["cli_movie.mp4"]
+
+
+@pytest.mark.parametrize(
+    "field_name", ["scratch_directory", "output_temporary_directory", "temporary_directory"]
+)
+def test_worker_video_job_forwards_all_scratch_directory_fields(monkeypatch, tmp_path, field_name):
+    captured: list[str | None] = []
+    scratch = tmp_path / f"scratch-{field_name}"
+    scratch.mkdir()
+
+    def record_job(**kwargs):
+        config = kwargs["config"]
+        captured.append(config.temporary_directory)
+        return SimpleNamespace(
+            output_path=config.output_video_path,
+            frames_processed=3,
+            elapsed_seconds=1.0,
+            inference_seconds=1.0,
+            partial=False,
+            kept_seconds=0.0,
+            kept_frames=0,
+        )
+
+    server, _bundle, _loaded, _captured = patched_worker(monkeypatch, tmp_path)
+    monkeypatch.setattr(server_module, "send_message", lambda _m: None)
+    monkeypatch.setattr(server_module, "run_video_job", record_job)
+    req = worker_request(tmp_path)
+    req.pop("temporary_directory", None)
+    req.pop("scratch_directory", None)
+    req.pop("output_temporary_directory", None)
+    req[field_name] = str(scratch)
+    server._run_video_job(f"vid-{field_name}", req)
+    assert captured == [str(scratch)]

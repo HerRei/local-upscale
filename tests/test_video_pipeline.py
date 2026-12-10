@@ -1299,6 +1299,75 @@ def test_stopped_subtitle_packet_is_cut_at_both_ends():
     assert packet.duration == 1000
 
 
+def test_trimmed_video_shortens_straddling_subtitle_duration(tmp_path):
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        pytest.skip("ffmpeg CLI is unavailable for subtitle fixture generation")
+
+    srt = tmp_path / "subs.srt"
+    srt.write_text(
+        "1\n00:00:00,200 --> 00:00:02,000\nFirst straddling start\n\n"
+        "2\n00:00:00,600 --> 00:00:02,500\nSecond straddling start\n\n"
+        "3\n00:00:02,600 --> 00:00:03,500\nThird inside\n",
+        encoding="utf-8",
+    )
+    src = tmp_path / "src_subs.mkv"
+    subprocess.run(
+        [
+            ffmpeg,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=64x48:rate=25:duration=4",
+            "-i",
+            str(srt),
+            "-c:v",
+            "ffv1",
+            "-c:s",
+            "subrip",
+            str(src),
+        ],
+        check=True,
+    )
+    trimmed_frames = list(decode_timed_frames(str(src), start_frame=25, end_frame=74))
+    out = tmp_path / "trimmed_subs.mkv"
+    encode_video(
+        trimmed_frames,
+        str(out),
+        fps=25.0,
+        container_format="mkv",
+        video_codec="ffv1",
+        width=64,
+        height=48,
+        audio_source=str(src),
+    )
+    with av.open(str(out)) as container:
+        sub_stream = next(s for s in container.streams if s.type == "subtitle")
+        packets = [
+            (
+                float(p.pts * p.time_base),
+                float(p.duration * p.time_base),
+            )
+            for p in container.demux(sub_stream)
+            if p.pts is not None and p.duration is not None
+        ]
+    # Trimmed window is [1.0s, 3.0s]:
+    # [0.2..2.0] -> pts=0.0, dur=1.0
+    # [0.6..2.5] -> pts=0.0, dur=1.5
+    # [2.6..3.5] -> pts=1.6, dur=0.4 (clipped at 3.0s)
+    assert len(packets) == 3
+    assert packets[0][0] == pytest.approx(0.0, abs=0.02)
+    assert packets[0][1] == pytest.approx(1.0, abs=0.02)
+    assert packets[1][0] == pytest.approx(0.0, abs=0.02)
+    assert packets[1][1] == pytest.approx(1.5, abs=0.02)
+    assert packets[2][0] == pytest.approx(1.6, abs=0.02)
+    assert packets[2][1] == pytest.approx(0.4, abs=0.02)
+
+
 def test_encoder_shutdown_flushes_before_close_even_on_failure():
     from localsr.core.video_io import _close_encoder
 
@@ -1770,3 +1839,353 @@ def test_deflicker_hands_on_its_held_back_frame_when_a_stop_keeps_the_finished_p
         for frame in _deflicker_frames(upstream(), 3, cancel, keep=lambda: False):
             discarded.append(frame)
     assert len(discarded) == 2  # the 3 held-back look-ahead frames go with the discarded job
+
+
+def test_truncated_video_reports_note_and_real_duration(tmp_path):
+    from localsr.core.video_io import written_seconds
+
+    full = tmp_path / "full.mp4"
+    with av.open(str(full), mode="w", format="mp4", options={"movflags": "faststart"}) as container:
+        stream = container.add_stream("libvpx-vp9", rate=25)
+        stream.width, stream.height, stream.pix_fmt = 64, 64, "yuv420p"
+        rng = np.random.default_rng(42)
+        for index in range(50):
+            rgb = rng.integers(0, 255, (64, 64, 3), dtype=np.uint8)
+            frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+            frame.pts = index
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+
+    truncated = tmp_path / "truncated.mp4"
+    raw = full.read_bytes()
+    truncated.write_bytes(raw[: int(len(raw) * 0.55)])
+
+    adapter = DummyAdapter(1)
+    engine = InferenceEngine(adapter)
+    out = tmp_path / "out.mp4"
+    result = run_video_job(
+        VideoJobConfig(
+            video_path=str(truncated),
+            model_path="dummy",
+            output_video_path=str(out),
+            model_info=adapter.model_info,
+            device_str="cpu",
+            precision_str="fp32",
+            tile_size=64,
+            halo=4,
+            safe_memory=False,
+            output_scale=1,
+        ),
+        engine,
+        threading.Event(),
+    )
+    notes = engine.take_notes()
+    assert result.partial is False
+    assert 0 < result.frames_processed < 50
+    actual = written_seconds(result.output_path)
+    assert result.output_duration_seconds == pytest.approx(actual, abs=0.05)
+    assert result.output_duration_seconds < 1.5
+    assert any("ended early" in note and "2 s" in note for note in notes), notes
+
+    # Untruncated source emits no early-end note and reports its full written length.
+    full_engine = InferenceEngine(adapter)
+    full_out = tmp_path / "full_out.mp4"
+    full_result = run_video_job(
+        VideoJobConfig(
+            video_path=str(full),
+            model_path="dummy",
+            output_video_path=str(full_out),
+            model_info=adapter.model_info,
+            device_str="cpu",
+            precision_str="fp32",
+            tile_size=64,
+            halo=4,
+            safe_memory=False,
+            output_scale=1,
+        ),
+        full_engine,
+        threading.Event(),
+    )
+    assert full_result.frames_processed == 50
+    assert full_result.output_duration_seconds == pytest.approx(2.0, abs=0.1)
+    assert not any("ended early" in note for note in full_engine.take_notes())
+
+
+def test_mp4_output_keeps_text_subtitles_as_mov_text(tmp_path):
+    import shutil
+    import subprocess
+
+    binary = shutil.which("ffmpeg")
+    if not binary:
+        pytest.skip("FFmpeg needed to mux synthetic SRT subtitle fixture")
+    srt = tmp_path / "captions.srt"
+    srt.write_text(
+        "1\n00:00:00,000 --> 00:00:00,500\nHello MP4\n\n"
+        "2\n00:00:00,600 --> 00:00:01,000\nSecond line\n",
+        encoding="utf-8",
+    )
+    source = tmp_path / "with_srt.mkv"
+    subprocess.run(
+        [
+            binary,
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=64x64:d=1.2:r=10",
+            "-i",
+            str(srt),
+            "-c:v",
+            "libvpx-vp9",
+            "-c:s",
+            "srt",
+            "-metadata:s:s:0",
+            "language=eng",
+            str(source),
+        ],
+        check=True,
+    )
+
+    adapter = DummyAdapter(1)
+    engine = InferenceEngine(adapter)
+    out = tmp_path / "out.mp4"
+    run_video_job(
+        VideoJobConfig(
+            video_path=str(source),
+            model_path="dummy",
+            output_video_path=str(out),
+            model_info=adapter.model_info,
+            device_str="cpu",
+            precision_str="fp32",
+            tile_size=64,
+            halo=4,
+            safe_memory=False,
+            output_scale=1,
+            container="mp4",
+            video_codec="av1",
+        ),
+        engine,
+        threading.Event(),
+    )
+    assert engine.take_notes() == []
+    with av.open(str(out)) as container:
+        subs = list(container.streams.subtitles)
+        assert len(subs) == 1
+        assert subs[0].codec_context.name == "mov_text"
+        assert subs[0].metadata.get("language") == "eng"
+        texts = [
+            item.dialogue.decode("utf-8", errors="ignore")
+            for packet in container.demux(subs[0])
+            if packet.pts is not None or packet.dts is not None
+            for item in packet.decode()
+            if getattr(item, "dialogue", b"")
+        ]
+    assert texts == ["Hello MP4", "Second line"]
+
+
+def test_mp4_output_notes_omitted_bitmap_subtitles(tmp_path):
+    import shutil
+
+    from localsr.core.external_ffmpeg import load_external_ffmpeg
+    from localsr.core.media_bridge import MediaBridge
+
+    source = tmp_path / "with_bitmap.mkv"
+    with av.open(str(source), mode="w", format="matroska") as container:
+        video = container.add_stream("libvpx-vp9", rate=10)
+        video.width, video.height, video.pix_fmt = 64, 64, "yuv420p"
+        sub = container.add_stream("dvbsub")
+        sub.time_base = Fraction(1, 1000)
+        sub.codec_context.time_base = Fraction(1, 1000)
+        sub.codec_context.open()
+        frame = av.VideoFrame.from_ndarray(np.zeros((64, 64, 3), dtype=np.uint8), format="rgb24")
+        for index in range(10):
+            frame.pts = index
+            for packet in video.encode(frame):
+                container.mux(packet)
+        for packet in video.encode():
+            container.mux(packet)
+        packet = av.Packet(b"\x20\x00\x0f\x80\x00\x01\x00\x00\xff")
+        packet.stream = sub
+        packet.pts = packet.dts = 100
+        packet.duration = 500
+        packet.time_base = Fraction(1, 1000)
+        container.mux(packet)
+
+    adapter = DummyAdapter(1)
+    engine = InferenceEngine(adapter)
+    out = tmp_path / "out_av1.mp4"
+    run_video_job(
+        VideoJobConfig(
+            video_path=str(source),
+            model_path="dummy",
+            output_video_path=str(out),
+            model_info=adapter.model_info,
+            device_str="cpu",
+            precision_str="fp32",
+            tile_size=64,
+            halo=4,
+            safe_memory=False,
+            output_scale=1,
+            container="mp4",
+            video_codec="av1",
+        ),
+        engine,
+        threading.Event(),
+    )
+    notes = engine.take_notes()
+    assert any("bitmap" in note.lower() and "mp4" in note.lower() for note in notes), notes
+    with av.open(str(out)) as container:
+        assert len(container.streams.subtitles) == 0
+
+    binary = shutil.which("ffmpeg")
+    if binary:
+        ext_engine = InferenceEngine(adapter)
+        ext_out = tmp_path / "out_h264.mp4"
+        run_video_job(
+            VideoJobConfig(
+                video_path=str(source),
+                model_path="dummy",
+                output_video_path=str(ext_out),
+                model_info=adapter.model_info,
+                device_str="cpu",
+                precision_str="fp32",
+                tile_size=64,
+                halo=4,
+                safe_memory=False,
+                output_scale=1,
+                container="mp4",
+                video_codec="h264",
+                external_ffmpeg=MediaBridge(user=load_external_ffmpeg(binary)),
+                temporary_directory=str(tmp_path),
+            ),
+            ext_engine,
+            threading.Event(),
+        )
+        ext_notes = ext_engine.take_notes()
+        assert any("bitmap" in note.lower() and "mp4" in note.lower() for note in ext_notes), (
+            ext_notes
+        )
+        with av.open(str(ext_out)) as container:
+            assert len(container.streams.subtitles) == 0
+
+
+@pytest.mark.parametrize(
+    ("container", "video_codec", "video_bit_depth"),
+    [
+        ("mkv", "ffv1", 10),
+        ("mov", "prores_hq", 8),
+        ("sequence", "png16", 8),
+    ],
+)
+def test_high_depth_video_rejects_temporal_denoise_before_loading_models(
+    tmp_path, container, video_codec, video_bit_depth
+):
+    from localsr.core.external_ffmpeg import ExternalFFmpeg
+    from localsr.core.video_pipeline import VideoFixStage
+
+    src = _make_synthetic_video(tmp_path / "src.mp4", frames=3)
+    adapter = DummyAdapter(scale=1)
+    loaded = []
+
+    class _SpyEngine:
+        def load_model(self, *args, **kwargs):
+            loaded.append(args)
+
+    ext_ff = (
+        ExternalFFmpeg(Path("/usr/bin/ffmpeg"), "7.0", frozenset({"prores_ks"}))
+        if video_codec == "prores_hq"
+        else None
+    )
+    cfg = VideoJobConfig(
+        video_path=str(src),
+        model_path="dummy.pth",
+        output_video_path=str(tmp_path / f"out.{container}"),
+        model_info=adapter.model_info,
+        device_str="cpu",
+        precision_str="fp32",
+        tile_size=64,
+        halo=4,
+        safe_memory=False,
+        container=container,
+        video_codec=video_codec,
+        video_bit_depth=video_bit_depth,
+        external_ffmpeg=ext_ff,
+        preprocess_stages=(
+            VideoFixStage(
+                model_path="", model_info=None, step_id="temporal_denoise", params={"strength": 50}
+            ),
+        ),
+    )
+    with pytest.raises(ValueError, match="Temporal denoise"):
+        run_video_job(cfg, _SpyEngine(), threading.Event())
+    assert loaded == []
+
+
+def _make_audio_only_mp4(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with av.open(str(path), mode="w") as container:
+        stream = container.add_stream("aac", rate=44100)
+        frame = av.AudioFrame(format="fltp", layout="mono", samples=1024)
+        frame.sample_rate = 44100
+        frame.pts = 0
+        for plane in frame.planes:
+            plane.update(bytes(plane.buffer_size))
+        for packet in stream.encode(frame):
+            container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    return path
+
+
+def test_audio_only_video_probe_says_plain_sentence_without_full_path(tmp_path):
+    from localsr.core.external_ffmpeg import plan_source
+    from localsr.core.video_io import probe_video_preview
+
+    audio_only = _make_audio_only_mp4(tmp_path / "secret_parent" / "audio_only.mp4")
+
+    with pytest.raises(ValueError) as probe_err:
+        probe_video_preview(str(audio_only))
+    assert str(probe_err.value) == "audio_only.mp4 has no picture, only sound."
+    assert "secret_parent" not in str(probe_err.value)
+
+    with pytest.raises(ValueError) as plan_err:
+        plan_source(str(audio_only))
+    assert str(plan_err.value) == "audio_only.mp4 has no picture, only sound."
+    assert "secret_parent" not in str(plan_err.value)
+
+
+def test_media_probe_failed_never_leaks_full_path_for_audio_only_missing_or_corrupt(
+    tmp_path, monkeypatch
+):
+    import json
+
+    from localsr.worker import server as worker_server
+
+    sent: list[dict] = []
+    monkeypatch.setattr(
+        worker_server, "send_message", lambda msg: sent.append(json.loads(msg.to_json()))
+    )
+
+    folder = tmp_path / "secret_parent" / "videos"
+    audio_only = _make_audio_only_mp4(folder / "audio_only.mp4")
+    corrupt_mp4 = folder / "corrupt.mp4"
+    corrupt_mp4.write_bytes(b"not a video at all")
+    missing_mp4 = folder / "missing.mp4"
+    missing_png = folder / "missing.png"
+
+    lines = [
+        json.dumps({"type": "media_probe_request", "data": {"media_path": str(path)}}) + "\n"
+        for path in (audio_only, corrupt_mp4, missing_mp4, missing_png)
+    ]
+    worker_server.WorkerServer(requests=iter(lines)).run()
+    failures = [item for item in sent if item["type"] == "media_probe_failed"]
+    assert len(failures) == 4
+    assert failures[0]["data"]["error_message"] == "audio_only.mp4 has no picture, only sound."
+    for failure in failures:
+        message = failure["data"]["error_message"]
+        assert "secret_parent" not in message, f"full path leaked: {message}"
+        assert "/" not in message and "\\" not in message, f"path separator leaked: {message}"

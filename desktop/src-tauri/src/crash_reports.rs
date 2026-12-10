@@ -52,6 +52,8 @@ pub struct CrashReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub stderr_tail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
@@ -126,6 +128,7 @@ impl CrashReport {
             stack: None,
             exit: None,
             last_error: None,
+            stderr_tail: None,
             device: None,
             task: None,
             model: None,
@@ -173,6 +176,7 @@ impl CrashReport {
             &mut self.stack,
             &mut self.exit,
             &mut self.last_error,
+            &mut self.stderr_tail,
             &mut self.device,
             &mut self.task,
             &mut self.model,

@@ -1,5 +1,8 @@
+import errno
 import io
+import math
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -7,22 +10,40 @@ import tempfile
 import threading
 import warnings
 import zlib
+from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import numpy as np
 import torch
 from PIL import Image, ImageCms, ImageOps, TiffImagePlugin, UnidentifiedImageError
 
+from localsr.core.dng_output import write_raw_dng
 from localsr.core.image_formats import (
     PILLOW_INPUT_FORMATS,
     is_raw_input,
     is_system_decoded,
+    require_dng_source,
     require_ordinary_source,
 )
-from localsr.core.output_publish import owned_temporary, publish_output
+from localsr.core.image_io_16bit import (
+    apply_exif_orientation,
+    read_png_16,
+    read_tiff_16,
+    write_png_16,
+    write_tiff_16,
+)
+from localsr.core.output_publish import (
+    file_identity_of_open_file,
+    open_owned_temporary_verified,
+    open_verified_source_bytes,
+    owned_temporary,
+    publish_output,
+    unlink_verified_child,
+)
 from localsr.core.pixel_budget import MAX_INPUT_PIXELS as MAX_INPUT_PIXELS
 from localsr.core.pixel_budget import TOO_LARGE_MESSAGE, require_pixel_budget
+from localsr.core.raw_metadata import clean_text, read_raw_metadata
 
 
 class UnreadableImageError(OSError):
@@ -42,7 +63,9 @@ def _is_decode_failure(error: BaseException) -> bool:
     errno and keeps its own message; the libraries' decode failures carry none.
     """
     if isinstance(error, OSError):
-        return error.errno is None and not isinstance(error, UnreadableImageError)
+        return error.errno is None and not isinstance(
+            error, (UnreadableImageError, PermissionError)
+        )
     return isinstance(error, (SyntaxError, EOFError, zlib.error, struct.error))
 
 
@@ -60,19 +83,62 @@ WIDE_GREY_MODES = frozenset({"I;16", "I;16L", "I;16B", "I;16N", "I"})
 GREY_MODES = frozenset({"1", "L", "LA", "La"}) | WIDE_GREY_MODES
 
 
-def _narrow_wide_grey(image: Image.Image, sample_bits: int = 16) -> Image.Image:
+def _narrow_wide_grey(
+    image: Image.Image, sample_bits: int = 16, *, in_strips: bool = False
+) -> Image.Image:
     """Scale 16- and 32-bit grey to 8 bits.
 
     Pillow's own conversion clips every value above 255, so a 16-bit scan turned
     white apart from its blackest pixels. A 32-bit I image holding only 8-bit
     values is taken as it is.
     """
-    values = np.asarray(image).astype(np.float64)
-    if image.mode != "I" or values.max() > 255:
-        values = values * (255.0 / ((1 << sample_bits) - 1))
-    narrowed = Image.fromarray(np.clip(np.rint(values), 0, 255).astype(np.uint8))
+    source = np.asarray(image)
+    scale = 255.0 / ((1 << sample_bits) - 1) if image.mode != "I" or source.max() > 255 else 1.0
+    if in_strips:
+        result = np.empty(source.shape, dtype=np.uint8)
+        for top in range(0, source.shape[0], 256):
+            values = source[top : top + 256].astype(np.float64) * scale
+            result[top : top + 256] = np.clip(np.rint(values), 0, 255).astype(np.uint8)
+    else:
+        values = source.astype(np.float64) * scale
+        result = np.clip(np.rint(values), 0, 255).astype(np.uint8)
+    narrowed = Image.fromarray(result)
     narrowed.info.update(image.info)
     return narrowed
+
+
+def _extend_transparent_colours(pixels: np.ndarray, alpha: Image.Image) -> np.ndarray:
+    """Fill invisible RGB from nearby visible pixels before a model can mix them into edges."""
+    import cv2
+
+    plane = np.asarray(alpha)
+    if plane.min() != 0:
+        return pixels
+    # Keep the distance transform bounded even for large photos. A halo covers
+    # the model's neighbourhood; the remaining invisible interior is immaterial.
+    tile, halo = 512, 128
+    height, width = plane.shape
+    pixels = pixels.copy()
+    for top in range(0, height, tile):
+        for left in range(0, width, tile):
+            bottom, right = min(top + tile, height), min(left + tile, width)
+            transparent = plane[top:bottom, left:right] == 0
+            if not transparent.any():
+                continue
+            y0, x0 = max(0, top - halo), max(0, left - halo)
+            y1, x1 = min(height, bottom + halo), min(width, right + halo)
+            visible = plane[y0:y1, x0:x1] != 0
+            target = pixels[top:bottom, left:right]
+            if not visible.any():
+                target[transparent] = 0
+                continue
+            _, labels = cv2.distanceTransformWithLabels(
+                (~visible).astype(np.uint8), cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL
+            )
+            colours = pixels[y0:y1, x0:x1][visible]
+            local = labels[top - y0 : bottom - y0, left - x0 : right - x0]
+            target[transparent] = colours[local[transparent] - 1]
+    return pixels
 
 
 _PNG_CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
@@ -88,7 +154,7 @@ _ADAM7 = (
 )
 
 
-def _png_scanline_bytes(path: str | Path) -> tuple[int, int] | None:
+def _png_scanline_bytes(source: str | Path | bytes) -> tuple[int, int] | None:
     """The bytes of scanline data a PNG's header promises, and what its IDAT chunks hold.
 
     Pillow reads a PNG whose compressed data ends after too few rows without an error and
@@ -96,7 +162,8 @@ def _png_scanline_bytes(path: str | Path) -> tuple[int, int] | None:
     the decoder then reports its own problem.
     """
     try:
-        with open(path, "rb") as file:
+        cm = io.BytesIO(source) if isinstance(source, bytes) else open(source, "rb")
+        with cm as file:
             if file.read(8) != b"\x89PNG\r\n\x1a\n":
                 return None
             length, kind = struct.unpack(">I4s", file.read(8))
@@ -114,7 +181,7 @@ def _png_scanline_bytes(path: str | Path) -> tuple[int, int] | None:
                 columns, rows = -(-(width - x0) // dx), -(-(height - y0) // dy)
                 if columns > 0 and rows > 0:
                     expected += rows * (1 + -(-columns * bits // 8))
-            size = os.fstat(file.fileno()).st_size
+            size = len(source) if isinstance(source, bytes) else os.fstat(file.fileno()).st_size
             inflated, decoder = 0, zlib.decompressobj()
             while inflated < expected:
                 header = file.read(8)
@@ -144,7 +211,9 @@ def _png_scanline_bytes(path: str | Path) -> tuple[int, int] | None:
         return None
 
 
-def _float_grey_to_16_bit(image: Image.Image) -> tuple[Image.Image, int | None]:
+def _float_grey_to_16_bit(
+    image: Image.Image, *, in_strips: bool = False
+) -> tuple[Image.Image, int | None]:
     """Take a 32-bit float grey image to 16 bits, and say which range it was read as.
 
     Pillow's own conversion keeps float values as they are and clips them to 0..255, so
@@ -153,26 +222,34 @@ def _float_grey_to_16_bit(image: Image.Image) -> tuple[Image.Image, int | None]:
     The second element is the upper end of the range when it is not 0..1, else None.
     Anything beyond that, below zero or not a number has no certain meaning and is refused.
     """
-    values = np.asarray(image, dtype=np.float32)
-    if not np.isfinite(values).all() or values.min() < -0.001 or values.max() > 65535.0 + 0.001:
-        raise ValueError(
-            "This floating-point image holds negative values, values above 65535 or "
-            "not-a-number values. Only floating-point images whose values run from 0 to 1, "
-            "0 to 255 or 0 to 65535 are supported; save an 8-bit or 16-bit copy first."
-        )
-    peak = float(values.max())
+    step = 256 if in_strips else image.height
+    peak = 0.0
+    for top in range(0, image.height, step):
+        values = np.asarray(image.crop((0, top, image.width, min(top + step, image.height))))
+        if not np.isfinite(values).all() or values.min() < -0.001 or values.max() > 65535.0 + 0.001:
+            raise ValueError(
+                "This floating-point image holds negative values, values above 65535 or "
+                "not-a-number values. Only floating-point images whose values run from 0 to 1, "
+                "0 to 255 or 0 to 65535 are supported; save an 8-bit or 16-bit copy first."
+            )
+        peak = max(peak, float(values.max()))
     scale = None if peak <= 1.001 else 255 if peak <= 255.0 + 0.001 else 65535
-    wide = Image.fromarray(
-        np.rint(np.clip(values / (scale or 1), 0.0, 1.0) * 65535.0).astype(np.uint16)
-    )
+    result = np.empty((image.height, image.width), dtype=np.uint16)
+    for top in range(0, image.height, step):
+        values = np.asarray(image.crop((0, top, image.width, min(top + step, image.height))))
+        result[top : top + step] = np.rint(
+            np.clip(values / (scale or 1), 0.0, 1.0) * 65535.0
+        ).astype(np.uint16)
+    wide = Image.fromarray(result)
     wide.info.update(image.info)
     return wide, scale
 
 
-def _is_float_tiff(path: str | Path) -> bool:
+def _is_float_tiff(source: str | Path | bytes) -> bool:
     """Whether a file Pillow cannot identify is a TIFF with floating-point samples."""
     try:
-        with open(path, "rb") as file:
+        cm = io.BytesIO(source) if isinstance(source, bytes) else open(source, "rb")
+        with cm as file:
             header = file.read(8)
             if header[:4] not in (b"II*\x00", b"MM\x00*"):
                 return False
@@ -182,6 +259,38 @@ def _is_float_tiff(path: str | Path) -> bool:
         return 3 in tuple(directory.get(339) or ())  # SampleFormat: IEEE floating point
     except (OSError, SyntaxError, ValueError, TypeError, EOFError):
         return False
+
+
+@lru_cache(maxsize=1)
+def _srgb_gray_profile_bytes() -> bytes:
+    """Minimal ICC v2 Gray profile with the sRGB transfer curve and D50 PCS white point."""
+    x = np.linspace(0.0, 1.0, 4096, dtype=np.float64)
+    linear = np.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4)
+    lut = np.clip(np.rint(linear * 65535.0), 0, 65535).astype(">u2").tobytes()
+    ktrc = b"curv\0\0\0\0" + struct.pack(">I", 4096) + lut
+    d50 = struct.pack(">3i", round(0.9642 * 65536), 65536, round(0.8249 * 65536))
+    desc = b"desc\0\0\0\0" + struct.pack(">I", 10) + b"sRGB Gray\0" + b"\0" * 67
+    tags = [(b"desc", desc), (b"wtpt", b"XYZ \0\0\0\0" + d50), (b"kTRC", ktrc)]
+    offset = 128 + 4 + 12 * len(tags)
+    table, body = struct.pack(">I", len(tags)), b""
+    for signature, payload in tags:
+        payload += b"\0" * (-len(payload) % 4)
+        table += signature + struct.pack(">II", offset + len(body), len(payload))
+        body += payload
+    header = struct.pack(">I", offset + len(body)) + b"lcms" + bytes([2, 0x10, 0, 0])
+    header += b"mntrGRAYXYZ " + struct.pack(">6H", 2026, 1, 1, 0, 0, 0) + b"acspAPPL"
+    header += b"\0" * 24 + d50 + b"lcms" + b"\0" * 44
+    return header + table + body
+
+
+def _gray_icc_to_srgb_lut(source: ImageCms.ImageCmsProfile) -> np.ndarray:
+    """65536-entry uint16 LUT mapping a GRAY ICC profile to 16-bit sRGB codes."""
+    dst = ImageCms.ImageCmsProfile(io.BytesIO(_srgb_gray_profile_bytes()))
+    transform = ImageCms.buildTransform(
+        source, dst, "I;16", "I;16", flags=ImageCms.Flags.NOOPTIMIZE
+    )
+    ramp = np.arange(65536, dtype=np.uint16).reshape(1, 65536)
+    return np.asarray(ImageCms.applyTransform(Image.fromarray(ramp), transform))[0]
 
 
 def _to_srgb(
@@ -210,15 +319,26 @@ def _to_srgb(
     return converted
 
 
-def _decode_with_macos(path: str) -> Image.Image:
+def _decode_with_macos(
+    path: str, *, bit_depth: int = 8, source_bytes: bytes | None = None
+) -> Image.Image:
     """Decode HEIC/HEIF or JPEG XL with macOS (ImageIO, through /usr/bin/sips).
 
     LocalSR ships no HEVC decoder: Apple licenses its own for apps that use the
     system API. sips applies the orientation to the pixels and keeps the colour
     profile and the descriptive EXIF tags; a 10-bit photo arrives as a 16-bit
-    TIFF that Pillow reads as 8-bit RGBA.
+    TIFF that Pillow reads as 8-bit RGBA unless bit_depth=16 reads it via tifffile.
+    When ``source_bytes`` is supplied, those already-verified bytes are staged into
+    our private temporary directory so ``sips`` never reopens the caller's pathname.
     """
     with tempfile.TemporaryDirectory(prefix="localsr-decode-") as work:
+        if source_bytes is not None:
+            suffix = Path(path).suffix or ".heic"
+            source_input = Path(work) / f"input{suffix}"
+            source_input.write_bytes(source_bytes)
+            sips_input = str(source_input)
+        else:
+            sips_input = str(Path(path).resolve())
         target = Path(work) / "decoded.tiff"
         try:
             result = subprocess.run(
@@ -227,7 +347,7 @@ def _decode_with_macos(path: str) -> Image.Image:
                     "-s",
                     "format",
                     "tiff",
-                    str(Path(path).resolve()),
+                    sips_input,
                     "--out",
                     str(target),
                 ],
@@ -253,7 +373,18 @@ def _decode_with_macos(path: str) -> Image.Image:
             )
         try:
             image = Image.open(io.BytesIO(target.read_bytes()), formats=("TIFF",))
+            raw_orientation = int(image.getexif().get(274, 1) or 1)
             image.load()
+            if bit_depth == 16:
+                bits = getattr(image, "tag_v2", {}).get(258)
+                if (
+                    isinstance(bits, int)
+                    and bits > 8
+                    or (isinstance(bits, tuple) and any(b > 8 for b in bits))
+                ):
+                    image.info["_decoded_tiff16"] = apply_exif_orientation(
+                        read_tiff_16(target), raw_orientation
+                    )
         except (OSError, SyntaxError, EOFError, ValueError) as error:
             # sips reports success for some truncated files and writes a broken TIFF.
             raise UnreadableImageError(
@@ -262,30 +393,184 @@ def _decode_with_macos(path: str) -> Image.Image:
     if image.mode == "RGBA" and image.getchannel("A").getextrema() == (255, 255):
         # sips always writes an alpha channel; an opaque one is not transparency.
         icc, exif = image.info.get("icc_profile"), image.getexif()
+        raw16 = image.info.pop("_decoded_tiff16", None)
         image = image.convert("RGB")
         if icc:
             image.info["icc_profile"] = icc
+        if raw16 is not None and raw16.ndim == 3 and raw16.shape[2] == 4:
+            image.info["_decoded_tiff16"] = np.ascontiguousarray(raw16[:, :, :3])
         image.getexif().update(exif)
     return image
 
 
-def require_output_format(format: str) -> None:
+def _preview_size(width: int, height: int, maximum: int) -> tuple[int, int]:
+    if max(width, height) <= maximum:
+        return width, height
+    aspect = width / height
+    if width <= height:
+        target = maximum * aspect
+        return max(
+            min(math.floor(target), math.ceil(target), key=lambda n: abs(aspect - n / maximum)), 1
+        ), maximum
+    target = maximum / aspect
+    return maximum, max(
+        min(
+            math.floor(target),
+            math.ceil(target),
+            key=lambda n: abs(aspect - maximum / n) if n else float("inf"),
+        ),
+        1,
+    )
+
+
+def load_preview(
+    path: str,
+    max_dimension: int,
+    *,
+    expected_source_file_identity: dict[str, int] | None = None,
+) -> tuple[np.ndarray, int, int]:
+    """Decode a bounded RGB preview and return the oriented source dimensions."""
+    maximum = max(64, min(2048, int(max_dimension)))
+    manager = ImageManager()
+    try:
+        result = manager._load(
+            path,
+            preview_dimension=maximum,
+            expected_source_file_identity=expected_source_file_identity,
+        )
+    except Exception as error:
+        if _is_decode_failure(error):
+            raise _unreadable(path) from error
+        raise
+    return result["pixels"], result["width"], result["height"]
+
+
+def load_preview_probe(
+    path: str,
+    max_dimension: int,
+    *,
+    expected_source_file_identity: dict[str, int] | None = None,
+) -> tuple[np.ndarray, np.ndarray | None, int, int, int]:
+    """`load_preview` with the preview's 8-bit alpha plane (height x width), or None when no
+    pixel of the picture is transparent, and the frame or page count (1 for still images)."""
+    maximum = max(64, min(2048, int(max_dimension)))
+    manager = ImageManager()
+    try:
+        result = manager._load(
+            path,
+            preview_dimension=maximum,
+            expected_source_file_identity=expected_source_file_identity,
+        )
+    except Exception as error:
+        if _is_decode_failure(error):
+            raise _unreadable(path) from error
+        raise
+    alpha = result.get("alpha")
+    if alpha is not None and alpha.min() == 255:
+        alpha = None
+    return (
+        result["pixels"],
+        alpha,
+        result["width"],
+        result["height"],
+        int(result.get("frame_count", 1)),
+    )
+
+
+def _oriented_pillow_size(image: Image.Image, orientation: int) -> tuple[int, int]:
+    """Oriented ``(width, height)`` of an opened Pillow image without double-swapping TIFFs.
+
+    Pillow's ``TiffImageFile._setup`` already swaps ``image.size`` when TIFF IFD0 tag 274
+    is in ``(5, 6, 7, 8)``; other formats keep stored dimensions until ``exif_transpose``.
+    """
+    width, height = image.size
+    if orientation in (5, 6, 7, 8):
+        already_swapped = image.format == "TIFF" and getattr(image, "tag_v2", {}).get(274) in (
+            5,
+            6,
+            7,
+            8,
+        )
+        if not already_swapped:
+            width, height = height, width
+    return width, height
+
+
+def source_size(path: str) -> tuple[int, int]:
+    """The oriented pixel size of a photo, from its header where the format allows."""
+    if not (is_raw_input(path) or is_system_decoded(path)):
+        try:
+            with warnings.catch_warnings():
+                # Up to LocalSR's own limit (twice Pillow's warning size) a big photo opens.
+                warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+                with Image.open(path, formats=PILLOW_INPUT_FORMATS) as image:
+                    orientation = int(image.getexif().get(274, 1) or 1)
+                    width, height = _oriented_pillow_size(image, orientation)
+            return width, height
+        except Image.DecompressionBombError as error:
+            raise ValueError(TOO_LARGE_MESSAGE) from error
+        except (OSError, SyntaxError, ValueError):
+            pass  # The full decoder says what is wrong with the file.
+    if is_raw_input(path):
+        return _raw_size(path)
+    _, width, height = load_preview(path, 64)
+    return width, height
+
+
+def _raw_size(path: str) -> tuple[int, int]:
+    """The oriented size LibRaw develops a RAW photo to, from the file's sizes (no development)."""
+    import rawpy
+
+    try:
+        with rawpy.imread(path) as raw:
+            width, height = raw.sizes.width, raw.sizes.height
+            require_pixel_budget(width, height)
+            require_pixel_budget(raw.sizes.raw_width, raw.sizes.raw_height)
+            if raw.sizes.flip in (5, 6):
+                width, height = height, width
+            return width, height
+    except Exception as error:
+        if isinstance(error, getattr(rawpy, "LibRawError", ())):
+            raise _unreadable(path) from error
+        raise
+
+
+def require_output_bit_depth(format: str, output_bit_depth: int) -> None:
+    if output_bit_depth not in (8, 16):
+        raise ValueError("Output bit depth must be 8 or 16.")
+    if format.lower() == "dng":
+        if output_bit_depth != 16:
+            raise ValueError("DNG output is always 16-bit.")
+        return
+    if output_bit_depth == 16 and format.lower() not in ("png", "tif", "tiff"):
+        raise ValueError("16-bit output is only supported for PNG and TIFF images.")
+
+
+def require_output_format(format: str, output_bit_depth: int = 8) -> None:
     """Fail before any inference when this computer cannot write ``format``."""
+    require_output_bit_depth(format, output_bit_depth)
     if format.lower() == "heic" and sys.platform != "darwin":
         raise ValueError("HEIC output needs macOS, which provides the HEIC encoder.")
 
 
-def _encode_with_macos(image: Image.Image, destination: Path, quality: int, **kwargs: Any) -> None:
+def _encode_with_macos(
+    image: Image.Image, destination: Path | BinaryIO, quality: int, **kwargs: Any
+) -> None:
     """Write HEIC with macOS (ImageIO, through /usr/bin/sips), the mirror of the decoder.
 
     LocalSR ships no HEVC encoder: Apple licenses its own for apps that use the system
-    API. Pillow writes a lossless TIFF that carries the colour profile, the allow-listed
-    EXIF tags and any transparency; sips turns it into HEIC at the chosen quality.
+    API. Pillow writes a lossless TIFF inside a private temporary directory, sips turns it
+    into HEIC there, and the encoded bytes are streamed straight into ``destination`` so
+    sips never writes through a replaceable scratch pathname.
     """
     require_output_format("heic")
-    with tempfile.TemporaryDirectory(prefix="localsr-encode-", dir=destination.parent) as work:
+    with tempfile.TemporaryDirectory(prefix="localsr-encode-") as work:
         source = Path(work) / "source.tiff"
-        image.save(source, format="TIFF", compression="tiff_deflate", **kwargs)
+        streaming = hasattr(destination, "write")
+        sips_out = Path(work) / "encoded.heic" if streaming else Path(destination)
+        # Uncompressed: the file lives only until sips has read it, and deflate took
+        # about 1.1 of 1.6 s for a 24 MP photo (sips also reads it twice as fast).
+        image.save(source, format="TIFF", compression="raw", **kwargs)
         try:
             result = subprocess.run(
                 [
@@ -298,7 +583,7 @@ def _encode_with_macos(image: Image.Image, destination: Path, quality: int, **kw
                     str(max(1, min(100, int(quality)))),
                     str(source),
                     "--out",
-                    str(destination),
+                    str(sips_out),
                 ],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
@@ -307,47 +592,170 @@ def _encode_with_macos(image: Image.Image, destination: Path, quality: int, **kw
             )
         except (OSError, subprocess.TimeoutExpired) as error:
             raise OSError(f"macOS could not write the HEIC image: {error}") from error
-    if result.returncode != 0 or not destination.is_file() or destination.stat().st_size == 0:
-        detail = (result.stderr or result.stdout).strip().splitlines()
-        raise OSError(
-            "macOS could not write the HEIC image" + (f": {detail[-1][:200]}" if detail else ".")
-        )
+        if result.returncode != 0 or not sips_out.is_file() or sips_out.stat().st_size == 0:
+            if not streaming:
+                sips_out.unlink(missing_ok=True)
+            raw_output = (result.stderr or "") + "\n" + (result.stdout or "")
+            lowered = raw_output.lower()
+            if "no space left on device" in lowered or "out of space" in lowered:
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(sips_out))
+            out_dir = Path(work) if streaming else Path(destination).parent
+            probe_bytes = max(262_144, source.stat().st_size)
+            try:
+                should_probe = shutil.disk_usage(out_dir).free < max(16 * 1024 * 1024, probe_bytes)
+            except OSError:
+                should_probe = False
+            if should_probe:
+                probe_fd: int | None = None
+                probe_path: Path | None = None
+                try:
+                    probe_fd, raw_probe = tempfile.mkstemp(
+                        prefix=".localsr-heic-probe-", suffix=".tmp", dir=out_dir
+                    )
+                    probe_path = Path(raw_probe)
+                    chunk = b"\0" * min(262_144, probe_bytes)
+                    remaining = probe_bytes
+                    while remaining > 0:
+                        step = min(len(chunk), remaining)
+                        os.write(probe_fd, chunk[:step])
+                        remaining -= step
+                except OSError as probe_err:
+                    if probe_err.errno in {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}:
+                        raise OSError(
+                            probe_err.errno, os.strerror(probe_err.errno), str(sips_out)
+                        ) from None
+                finally:
+                    if probe_fd is not None:
+                        try:
+                            os.close(probe_fd)
+                        except OSError:
+                            pass
+                    if probe_path is not None:
+                        probe_path.unlink(missing_ok=True)
+            detail = (result.stderr or result.stdout).strip().splitlines()
+            raise OSError(
+                "macOS could not write the HEIC image"
+                + (f": {detail[-1][:200]}" if detail else ".")
+            )
+        if streaming:
+            with open(sips_out, "rb") as src_f:
+                shutil.copyfileobj(src_f, destination, length=1 << 20)
 
 
-def open_image(path: str | Path) -> Image.Image:
+def open_image(
+    path: str | Path,
+    *,
+    bit_depth: int = 8,
+    expected_source_file_identity: dict[str, int] | None = None,
+) -> Image.Image:
     """Open a still image: through macOS for HEIC/HEIF and JPEG XL, else Pillow."""
+    verified_bytes = (
+        open_verified_source_bytes(path, expected_source_file_identity)
+        if expected_source_file_identity is not None
+        else None
+    )
     if is_system_decoded(path):
-        return _decode_with_macos(str(path))
+        kw: dict[str, Any] = {}
+        if bit_depth == 16:
+            kw["bit_depth"] = 16
+        if verified_bytes is not None:
+            kw["source_bytes"] = verified_bytes
+        return _decode_with_macos(str(path), **kw)
+    if verified_bytes is not None:
+        return Image.open(io.BytesIO(verified_bytes), formats=PILLOW_INPUT_FORMATS)
     return Image.open(path, formats=PILLOW_INPUT_FORMATS)
 
 
-def open_photo(path: str | Path) -> Image.Image:
+def open_photo(
+    path: str | Path, *, expected_source_file_identity: dict[str, int] | None = None
+) -> Image.Image:
     """Open any supported still image as pixels: camera RAW is developed by LibRaw."""
     if is_raw_input(path):
-        return Image.fromarray(_develop_raw(str(path)))
-    return open_image(path)
+        verified_bytes = (
+            open_verified_source_bytes(path, expected_source_file_identity)
+            if expected_source_file_identity is not None
+            else None
+        )
+        return Image.fromarray(_develop_raw(str(path), source_bytes=verified_bytes))
+    return open_image(path, expected_source_file_identity=expected_source_file_identity)
 
 
-def _develop_raw(path: str) -> np.ndarray:
+def _develop_raw(
+    path: str,
+    output_bps: int = 8,
+    *,
+    preview_dimension: int | None = None,
+    check_budget: bool = True,
+    source_bytes: bytes | None = None,
+) -> Any:
     # Keep LibRaw out of the GUI process. ImageManager is instantiated by the
     # isolated worker for real jobs, and the import occurs only for RAW input.
     import rawpy
 
+    raw_input: str | io.BytesIO = io.BytesIO(source_bytes) if source_bytes is not None else path
     try:
-        with rawpy.imread(path) as raw:
-            require_pixel_budget(raw.sizes.width, raw.sizes.height)
-            require_pixel_budget(raw.sizes.raw_width, raw.sizes.raw_height)
-            return raw.postprocess(
+        with rawpy.imread(raw_input) as raw:
+            if check_budget:
+                require_pixel_budget(raw.sizes.width, raw.sizes.height)
+                require_pixel_budget(raw.sizes.raw_width, raw.sizes.raw_height)
+            options = {}
+            if preview_dimension is not None:
+                width, height = raw.sizes.width, raw.sizes.height
+                if raw.sizes.flip in (5, 6):
+                    width, height = height, width
+                # Half size bins 2x2 photosites instead of demosaicing, which looks softer
+                # than a developed image; only a further 2x reduction hides that, and a
+                # softer original would flatter the upscaled result beside it.
+                options["half_size"] = max(width, height) >= preview_dimension * 4
+            pixels = raw.postprocess(
+                **options,
                 use_camera_wb=True,
                 use_auto_wb=False,
                 output_color=rawpy.ColorSpace.sRGB,
-                output_bps=8,
+                output_bps=output_bps,
             )
+            return (pixels, width, height) if preview_dimension is not None else pixels
     except Exception as error:
         # LibRaw's own errors are bytes such as b'Input/output error'.
         if isinstance(error, getattr(rawpy, "LibRawError", ())):
             raise _unreadable(path) from error
         raise
+
+
+def open_dng_result(path: str | Path, *, max_dimension: int | None = None) -> Any:
+    """A DNG that LocalSR saved, as the picture LibRaw develops from it.
+
+    The DNG's own preview is a small thumbnail, so an export is developed like a RAW photo.
+    With ``max_dimension`` it returns ``(pixels, width, height)``: a picture of about that
+    size (LibRaw halves the sensor for a large result) and the full size of the result,
+    with no pixel limit, since the result is a file LocalSR wrote. Without it, the full
+    picture, as the source limit allows, for Compare.
+    """
+    if max_dimension is None:
+        # Read the size from the file's tags first: LibRaw would load every pixel of a very
+        # large result before the pixel limit could refuse it.
+        pixels = _dng_pixel_count(path)
+        if pixels is not None and pixels > MAX_INPUT_PIXELS:
+            raise ValueError(
+                f"This DNG has {round(pixels / 1_000_000)} megapixels, which is more than "
+                f"Compare shows at full size ({round(MAX_INPUT_PIXELS / 1_000_000)}). "
+                "The saved file is not affected: open it in a RAW editor."
+            )
+        return Image.fromarray(_develop_raw(str(path)))
+    return _develop_raw(str(path), preview_dimension=max_dimension, check_budget=False)
+
+
+def _dng_pixel_count(path: str | Path) -> int | None:
+    """The pixel count of the photo in a DNG that LocalSR wrote (its SubIFD), from the tags."""
+    import tifffile
+
+    try:
+        with tifffile.TiffFile(path) as tiff:
+            first = tiff.pages[0]
+            page = first.pages[0] if first.subifds else first
+            return int(page.shape[0]) * int(page.shape[1])
+    except Exception:
+        return None
 
 
 def _picture_of_planes(planes: np.ndarray) -> Image.Image:
@@ -364,38 +772,96 @@ def _picture_of_planes(planes: np.ndarray) -> Image.Image:
     return picture
 
 
+def _resize_uint16_plane(plane: np.ndarray, size: tuple[int, int]) -> np.ndarray:
+    """Resize a uint16 plane via float32 Pillow 'F' mode LANCZOS and round/clip back."""
+    resized = Image.fromarray(plane.astype(np.float32), mode="F").resize(
+        size, Image.Resampling.LANCZOS
+    )
+    return np.clip(np.rint(np.asarray(resized, dtype=np.float32)), 0, 65535).astype(np.uint16)
+
+
+def resize_rgb_planes(planes: np.ndarray, size: tuple[int, int]) -> np.ndarray:
+    """Resize a CHW writer at its existing bit depth, using the export resampler."""
+    if planes.dtype == np.uint16:
+        return np.stack([_resize_uint16_plane(plane, size) for plane in planes])
+    picture = _picture_of_planes(planes).resize(size, Image.Resampling.LANCZOS)
+    return np.ascontiguousarray(np.asarray(picture).transpose(2, 0, 1))
+
+
 class ImageManager:
     def __init__(self):
         self.original_mode = "RGB"
         # What loading and saving left out or changed that the user should know about.
         self.notes: list[str] = []
+        self.frame_count = 1
         self.alpha_channel = None
+        # Fully transparent pixels take the nearest visible colour on load, so a model or a
+        # resize cannot mix their hidden colour into the edges. A job that only replaces the
+        # alpha keeps every colour as it was.
+        self.fill_transparent = True
         # A grey source has no colour, so save() keeps only the luma a model returns.
         self.grayscale = False
 
-    def load(self, path: str) -> dict:
+    def load(
+        self,
+        path: str,
+        *,
+        bit_depth: int = 8,
+        keep_pixels: bool = False,
+        expected_source_file_identity: dict[str, int] | None = None,
+    ) -> dict:
         """
         Loads an image safely.
         - Applies EXIF orientation.
         - Checks ICC profile. If present, converts to sRGB.
         - If RGBA, extracts alpha channel.
-        - Returns a dict containing the tensor and metadata.
+        - Returns a dict containing the tensor and metadata. With ``keep_pixels`` the dict also
+          holds ``pixels``, the (height, width, 3) uint8 array the 8-bit tensor was made from
+          (absent when the file was read at 16 bits).
         A file that cannot be decoded raises UnreadableImageError, whatever library it came
         from; the library's own message stays as the chained cause.
         """
         try:
-            return self._load(path)
+            return self._load(
+                path,
+                bit_depth=bit_depth,
+                keep_pixels=keep_pixels,
+                expected_source_file_identity=expected_source_file_identity,
+            )
         except Exception as error:
             if _is_decode_failure(error):
                 raise _unreadable(path) from error
             raise
 
-    def _load(self, path: str) -> dict:
+    def load_pixels(self, path: str) -> np.ndarray:
+        """Load an 8-bit sRGB picture as uint8 (height, width, 3) without building a float tensor."""
+        try:
+            return self._load(path, as_pixels=True)["pixels"]
+        except Exception as error:
+            if _is_decode_failure(error):
+                raise _unreadable(path) from error
+            raise
+
+    def _load(
+        self,
+        path: str,
+        *,
+        bit_depth: int = 8,
+        preview_dimension: int | None = None,
+        as_pixels: bool = False,
+        keep_pixels: bool = False,
+        expected_source_file_identity: dict[str, int] | None = None,
+    ) -> dict:
         require_ordinary_source(path)
         self.notes = []
         self.alpha_channel = None
         self.grayscale = False
         is_raw = is_raw_input(path)
+        verified_bytes: bytes | None = (
+            open_verified_source_bytes(path, expected_source_file_identity)
+            if expected_source_file_identity is not None
+            else None
+        )
 
         # Pillow can read metadata from many DNG containers even though it cannot
         # reliably develop their sensor data. Metadata extraction therefore stays
@@ -404,7 +870,23 @@ class ImageManager:
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", Image.DecompressionBombWarning)
-                metadata_img = open_image(path)
+                if verified_bytes is not None:
+                    if is_system_decoded(path):
+                        metadata_img = _decode_with_macos(
+                            path,
+                            bit_depth=16 if bit_depth == 16 else 8,
+                            source_bytes=verified_bytes,
+                        )
+                    else:
+                        metadata_img = Image.open(
+                            io.BytesIO(verified_bytes), formats=PILLOW_INPUT_FORMATS
+                        )
+                else:
+                    metadata_img = (
+                        open_image(path, bit_depth=16)
+                        if bit_depth == 16 and is_system_decoded(path)
+                        else open_image(path)
+                    )
             # The size comes from the header; nothing has been decoded yet.
             if not is_raw:
                 require_pixel_budget(metadata_img.width, metadata_img.height)
@@ -412,7 +894,8 @@ class ImageManager:
             raise ValueError(TOO_LARGE_MESSAGE) from error
         except (OSError, SyntaxError, ValueError) as error:
             if not is_raw:
-                if isinstance(error, UnidentifiedImageError) and _is_float_tiff(path):
+                float_source: str | bytes = verified_bytes if verified_bytes is not None else path
+                if isinstance(error, UnidentifiedImageError) and _is_float_tiff(float_source):
                     raise UnreadableImageError(
                         f"{Path(path).name} is a floating-point colour TIFF, which LocalSR cannot "
                         "read. Save an 8-bit or 16-bit copy and add that instead."
@@ -427,23 +910,35 @@ class ImageManager:
             )
 
         if metadata_img is not None and metadata_img.format == "PNG":
-            counted = _png_scanline_bytes(path)
+            png_source: str | bytes = verified_bytes if verified_bytes is not None else path
+            counted = _png_scanline_bytes(png_source)
             if counted is not None and counted[1] < counted[0]:
                 raise _unreadable(path)
 
         frames = getattr(metadata_img, "n_frames", 1)
-        if frames > 1 and metadata_img.format in ANIMATED_OR_PAGED_FORMATS:
+        self.frame_count = (
+            int(frames)
+            if (
+                frames > 1
+                and metadata_img is not None
+                and metadata_img.format in ANIMATED_OR_PAGED_FORMATS
+            )
+            else 1
+        )
+        if self.frame_count > 1:
             self.notes.append(
-                f"{Path(path).name} has {frames} frames or pages; only the first one was used."
+                f"{Path(path).name} has {self.frame_count} frames or pages; only the first one was used."
             )
 
         # Copy a deliberately small privacy allow-list. In particular, GPS,
         # camera serial/device identity, embedded thumbnails, software, and host
         # names never cross into an output file.
         safe_exif = {}
+        orientation = 1
         try:
             exif_data = metadata_img.getexif() if metadata_img is not None else None
             if exif_data is not None:
+                orientation = int(exif_data.get(274, 1) or 1)
                 # 274 is Orientation.
                 # Descriptive authorship/time tags only. Dimension and
                 # orientation tags are regenerated from the actual output.
@@ -457,17 +952,54 @@ class ImageManager:
                 stacklevel=2,
             )
 
+        if is_raw and preview_dimension is None:
+            # Pillow reads the TIFF structure of some RAW files only; LibRaw and the file's
+            # preview JPEG give the date, author and copyright of all of them.
+            raw_meta = read_raw_metadata(path)
+            for tag, text in (
+                (306, raw_meta.date_time),
+                (315, raw_meta.artist),
+                (33432, raw_meta.copyright),
+            ):
+                kept = clean_text(safe_exif.get(tag))
+                if kept:
+                    safe_exif[tag] = kept
+                elif text:
+                    safe_exif[tag] = text
+                else:
+                    safe_exif.pop(tag, None)
+
         sample_bits = 16
-        if metadata_img is not None:
-            bits = getattr(metadata_img, "tag_v2", {}).get(258)
-            if isinstance(bits, tuple) and len(bits) == 1:
-                bits = bits[0]
+        raw_bits = (
+            getattr(metadata_img, "tag_v2", {}).get(258) if metadata_img is not None else None
+        )
+        if raw_bits is not None:
+            bits = raw_bits[0] if isinstance(raw_bits, tuple) and len(raw_bits) >= 1 else raw_bits
             if isinstance(bits, int) and 8 < bits <= 16:
                 sample_bits = bits
 
+        if bit_depth == 16:
+            loaded_16 = self._try_load_16bit(
+                path=path,
+                is_raw=is_raw,
+                metadata_img=metadata_img,
+                orientation=orientation,
+                raw_bits=raw_bits,
+                sample_bits=sample_bits,
+                safe_exif=safe_exif,
+                verified_bytes=verified_bytes,
+            )
+            if loaded_16 is not None:
+                return loaded_16
+
         if is_raw:
             try:
-                rgb = _develop_raw(path)
+                if preview_dimension is not None:
+                    rgb, full_width, full_height = _develop_raw(
+                        path, preview_dimension=preview_dimension, source_bytes=verified_bytes
+                    )
+                else:
+                    rgb = _develop_raw(path, source_bytes=verified_bytes)
                 img = Image.fromarray(rgb)
                 converted_icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
             finally:
@@ -475,10 +1007,50 @@ class ImageManager:
                     metadata_img.close()
         else:
             if metadata_img is None:  # pragma: no cover - guarded by the exception above
-                raise OSError(f"Could not open image: {path}")
-            img = ImageOps.exif_transpose(metadata_img)
+                raise OSError(f"Could not open {Path(path).name}.")
+            is_miniswhite_tiff = (
+                metadata_img.format == "TIFF" and getattr(metadata_img, "tag_v2", {}).get(262) == 0
+            )
+            full_width, full_height = _oriented_pillow_size(metadata_img, orientation)
+            if preview_dimension is not None and metadata_img.format == "JPEG":
+                scale = min(1.0, preview_dimension / max(full_width, full_height))
+                target = (
+                    max(1, round(metadata_img.width * scale)),
+                    max(1, round(metadata_img.height * scale)),
+                )
+                metadata_img.draft("RGB", target)
+            if (
+                metadata_img.format == "TIFF"
+                and metadata_img.mode.startswith("I;16")
+                and orientation in (5, 6, 7, 8)
+                and not is_system_decoded(path)
+            ):
+                # Pillow's wide TIFF transpose swaps the already-swapped axes
+                # again; use the stored samples and apply the tag once.
+                wide = read_tiff_16(
+                    verified_bytes if verified_bytes is not None else path, sample_bits=sample_bits
+                )
+                img = Image.fromarray(apply_exif_orientation(wide, orientation))
+                img.info.update(metadata_img.info)
+                sample_bits = 16
+                is_miniswhite_tiff = False  # read_tiff_16 has already inverted it
+            else:
+                img = ImageOps.exif_transpose(metadata_img)
+            if is_miniswhite_tiff and img.mode in WIDE_GREY_MODES:
+                source = np.asarray(img)
+                maximum = (1 << sample_bits) - 1
+                if img.mode == "I" and source.max() <= 255:
+                    maximum = 255
+                inverted = np.clip(maximum - source.astype(np.int64), 0, maximum).astype(
+                    source.dtype
+                )
+                inv_img = Image.fromarray(inverted)
+                inv_img.info.update(img.info)
+                img = inv_img
             if img.mode == "F":
-                img, float_range = _float_grey_to_16_bit(img)
+                img, float_range = _float_grey_to_16_bit(
+                    img, in_strips=preview_dimension is not None or as_pixels
+                )
                 if float_range is not None:
                     self.notes.append(
                         f"{Path(path).name} holds floating-point values up to "
@@ -486,8 +1058,21 @@ class ImageManager:
                     )
             converted_icc = None
 
+        # A 16-bit PNG transparency key must be compared before Pillow narrows
+        # RGB samples (or clips grey samples) to eight bits.
+        key_alpha = None
+        if metadata_img is not None and metadata_img.format == "PNG" and "transparency" in img.info:
+            decoded = read_png_16(verified_bytes if verified_bytes is not None else path)
+            if decoded is not None and decoded[1] in (4, 6):
+                alpha16 = apply_exif_orientation(decoded[0][..., -1], orientation)
+                key_alpha = Image.fromarray((alpha16 >> 8).astype(np.uint8))
+
         self.original_mode = img.mode
         grey_source = img.mode in GREY_MODES
+        # PNG can carry a transparent colour key without an alpha channel. Expand
+        # it before colour conversion changes the values that identify the key.
+        if key_alpha is None and img.mode in ("1", "L", "RGB") and "transparency" in img.info:
+            img = img.convert("LA" if img.mode in ("1", "L") else "RGBA")
         icc_profile_bytes = None if is_raw else img.info.get("icc_profile")
         has_invalid_icc = False
 
@@ -498,12 +1083,18 @@ class ImageManager:
                 src_profile = ImageCms.ImageCmsProfile(f)
                 srgb_profile = ImageCms.createProfile("sRGB")
                 if img.mode in WIDE_GREY_MODES:
-                    values = np.asarray(img).astype(np.float64)
+                    source = np.asarray(img)
                     maximum = (1 << sample_bits) - 1
-                    if img.mode == "I" and values.max() <= 255:
+                    if img.mode == "I" and source.max() <= 255:
                         maximum = 255
-                    values = np.clip(np.rint(values * (65535 / maximum)), 0, 65535)
-                    img = Image.fromarray(values.astype(np.uint16))
+                    step = 256 if (preview_dimension is not None or as_pixels) else img.height
+                    wide = np.empty(source.shape, dtype=np.uint16)
+                    for top in range(0, img.height, step):
+                        values = source[top : top + step].astype(np.float64)
+                        wide[top : top + step] = np.clip(
+                            np.rint(values * (65535 / maximum)), 0, 65535
+                        ).astype(np.uint16)
+                    img = Image.fromarray(wide)
                 img = _to_srgb(img, src_profile, srgb_profile)
 
                 # Embed the output sRGB profile when saving.
@@ -514,18 +1105,53 @@ class ImageManager:
                 warnings.warn(f"Invalid ICC profile: {e}", RuntimeWarning, stacklevel=2)
 
         if img.mode in WIDE_GREY_MODES:
-            img = _narrow_wide_grey(img, sample_bits)
+            img = _narrow_wide_grey(
+                img, sample_bits, in_strips=preview_dimension is not None or as_pixels
+            )
 
         # Handle Alpha. Palette and grey images (GIF, PNG) keep their transparency.
         if img.mode in ("LA", "PA") or (img.mode == "P" and "transparency" in img.info):
             img = img.convert("RGBA")
         if img.mode == "RGBA":
-            self.alpha_channel = img.getchannel("A")
+            if not as_pixels:
+                self.alpha_channel = img.getchannel("A")
             img = img.convert("RGB")
         elif img.mode != "RGB":
             img = img.convert("RGB")
+        if key_alpha is not None and not as_pixels:
+            self.alpha_channel = key_alpha
+
+        if preview_dimension is not None:
+            size = _preview_size(full_width, full_height, preview_dimension)
+            if img.size != size:
+                img = img.resize(size, Image.Resampling.LANCZOS, reducing_gap=2.0)
+            result = {
+                "pixels": np.asarray(img),
+                "width": full_width,
+                "height": full_height,
+                "frame_count": self.frame_count,
+            }
+            if self.alpha_channel is not None:
+                plane = self.alpha_channel
+                if plane.mode != "L":
+                    plane = Image.fromarray(
+                        (np.asarray(plane).astype(np.uint32) >> (8 if plane.mode == "I;16" else 0))
+                        .clip(0, 255)
+                        .astype(np.uint8)
+                    )
+                if plane.size != size:
+                    plane = plane.resize(size, Image.Resampling.BILINEAR)
+                result["alpha"] = np.asarray(plane)
+            return result
 
         pixels = np.array(img)
+        if as_pixels:
+            img.close()
+            if metadata_img is not None and metadata_img is not img:
+                metadata_img.close()
+            return {"pixels": pixels}
+        if self.alpha_channel is not None and self.fill_transparent:
+            pixels = _extend_transparent_colours(pixels, self.alpha_channel)
         # Grey modes, grey palettes and RGB files whose channels are all equal.
         self.grayscale = grey_source or bool(
             (pixels[..., 0] == pixels[..., 1]).all() and (pixels[..., 1] == pixels[..., 2]).all()
@@ -533,9 +1159,160 @@ class ImageManager:
         arr = pixels.astype(np.float32) / 255.0
         tensor = torch.from_numpy(arr).permute(2, 0, 1)
 
-        return {
+        loaded = {
             "tensor": tensor,
             "icc_profile": converted_icc,
+            "safe_exif": safe_exif,
+            "has_invalid_icc": has_invalid_icc,
+            "original_mode": self.original_mode,
+            "alpha_image": self.alpha_channel,
+            "grayscale": self.grayscale,
+        }
+        if keep_pixels:
+            loaded["pixels"] = pixels
+        return loaded
+
+    def _try_load_16bit(
+        self,
+        *,
+        path: str,
+        is_raw: bool,
+        metadata_img: Image.Image | None,
+        orientation: int,
+        raw_bits: Any,
+        sample_bits: int,
+        safe_exif: dict,
+        verified_bytes: bytes | None = None,
+    ) -> dict | None:
+        """Load 16-bit RAW, PNG, TIFF, or float/wide grey without 8-bit truncation."""
+        if is_raw:
+            try:
+                rgb = _develop_raw(path, output_bps=16, source_bytes=verified_bytes)
+                converted_icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+            finally:
+                if metadata_img is not None:
+                    metadata_img.close()
+            self.original_mode = "RGB"
+            self.grayscale = False
+            divisor = 65535.0 if rgb.dtype == np.uint16 else 255.0
+            arr = np.ascontiguousarray(rgb, dtype=np.float32) / divisor
+            return {
+                "tensor": torch.from_numpy(arr).permute(2, 0, 1),
+                "icc_profile": converted_icc,
+                "safe_exif": safe_exif,
+                "has_invalid_icc": False,
+                "original_mode": self.original_mode,
+                "alpha_image": None,
+                "grayscale": False,
+            }
+
+        assert metadata_img is not None
+        icc_profile_bytes = metadata_img.info.get("icc_profile")
+        arr_float: np.ndarray | None = None
+        grey_source = False
+
+        if "_decoded_tiff16" in metadata_img.info:
+            pixels16 = metadata_img.info.pop("_decoded_tiff16")
+            channels = 1 if pixels16.ndim == 2 else pixels16.shape[2]
+            self.original_mode = metadata_img.mode
+            grey_source = channels in (1, 2)
+            if channels in (2, 4):
+                self.alpha_channel = Image.fromarray(np.ascontiguousarray(pixels16[..., -1]))
+                pixels16 = np.ascontiguousarray(
+                    pixels16[..., 0] if channels == 2 else pixels16[..., :3]
+                )
+            arr_float = pixels16.astype(np.float32) / 65535.0
+        elif metadata_img.format == "PNG":
+            png16 = read_png_16(verified_bytes if verified_bytes is not None else path)
+            if png16 is not None:
+                pixels16, colour = png16
+                pixels16 = apply_exif_orientation(pixels16, orientation)
+                self.original_mode = {0: "I;16", 2: "RGB", 4: "LA", 6: "RGBA"}[colour]
+                grey_source = colour in (0, 4)
+                if colour in (4, 6):
+                    self.alpha_channel = Image.fromarray(np.ascontiguousarray(pixels16[..., -1]))
+                    pixels16 = np.ascontiguousarray(
+                        pixels16[..., 0] if colour == 4 else pixels16[..., :3]
+                    )
+                arr_float = pixels16.astype(np.float32) / 65535.0
+        elif metadata_img.format == "TIFF" and metadata_img.mode != "F":
+            photometric = getattr(metadata_img, "tag_v2", {}).get(262)
+            has_wide_samples = (isinstance(raw_bits, int) and raw_bits > 8) or (
+                isinstance(raw_bits, tuple) and any(b > 8 for b in raw_bits)
+            )
+            if has_wide_samples and metadata_img.mode != "CMYK" and photometric in (None, 0, 1, 2):
+                pixels16 = apply_exif_orientation(
+                    read_tiff_16(
+                        verified_bytes if verified_bytes is not None else path,
+                        sample_bits=sample_bits,
+                    ),
+                    orientation,
+                )
+                channels = 1 if pixels16.ndim == 2 else pixels16.shape[2]
+                self.original_mode = {1: "I;16", 2: "LA", 3: "RGB", 4: "RGBA"}[channels]
+                grey_source = channels in (1, 2)
+                if channels in (2, 4):
+                    self.alpha_channel = Image.fromarray(np.ascontiguousarray(pixels16[..., -1]))
+                    pixels16 = np.ascontiguousarray(
+                        pixels16[..., 0] if channels == 2 else pixels16[..., :3]
+                    )
+                arr_float = pixels16.astype(np.float32) / 65535.0
+        elif metadata_img.mode == "F" or metadata_img.mode in WIDE_GREY_MODES:
+            transposed = ImageOps.exif_transpose(metadata_img)
+            self.original_mode = transposed.mode
+            grey_source = True
+            if transposed.mode == "F":
+                wide, float_range = _float_grey_to_16_bit(transposed)
+                if float_range is not None:
+                    self.notes.append(
+                        f"{Path(path).name} holds floating-point values up to "
+                        f"{float_range}; they were read as a range from 0 to {float_range}."
+                    )
+                arr_float = np.asarray(wide, dtype=np.float32) / 65535.0
+            else:
+                values = np.asarray(transposed).astype(np.float64)
+                maximum = (1 << sample_bits) - 1
+                if transposed.mode == "I" and values.max() <= 255:
+                    maximum = 255
+                arr_float = np.clip(values / maximum, 0.0, 1.0).astype(np.float32)
+
+        if arr_float is None:
+            return None
+
+        kept_icc: bytes | None = None
+        has_invalid_icc = False
+        if icc_profile_bytes:
+            try:
+                src_profile = ImageCms.ImageCmsProfile(io.BytesIO(icc_profile_bytes))
+                srgb_profile = ImageCms.createProfile("sRGB")
+                ImageCms.buildTransform(
+                    src_profile, srgb_profile, "L" if grey_source else "RGB", "RGB"
+                )
+                if str(src_profile.profile.xcolor_space).strip() == "GRAY":
+                    # A 16-bit output always has three RGB planes, so a GRAY profile cannot
+                    # be embedded; convert to sRGB at 16-bit precision now, as 8-bit load does.
+                    lut = _gray_icc_to_srgb_lut(src_profile)
+                    codes = np.clip(np.rint(arr_float * 65535.0), 0, 65535).astype(np.uint16)
+                    arr_float = lut[codes].astype(np.float32) / 65535.0
+                    kept_icc = ImageCms.ImageCmsProfile(srgb_profile).tobytes()
+                else:
+                    kept_icc = icc_profile_bytes
+            except (ImageCms.PyCMSError, OSError, ValueError) as e:
+                has_invalid_icc = True
+                warnings.warn(f"Invalid ICC profile: {e}", RuntimeWarning, stacklevel=2)
+
+        if arr_float.ndim == 2:
+            arr_float = np.repeat(arr_float[..., None], 3, axis=-1)
+        if self.alpha_channel is not None and self.fill_transparent:
+            arr_float = _extend_transparent_colours(arr_float, self.alpha_channel)
+        arr_float = np.ascontiguousarray(arr_float, dtype=np.float32)
+        self.grayscale = grey_source or bool(
+            (arr_float[..., 0] == arr_float[..., 1]).all()
+            and (arr_float[..., 1] == arr_float[..., 2]).all()
+        )
+        return {
+            "tensor": torch.from_numpy(arr_float).permute(2, 0, 1),
+            "icc_profile": kept_icc,
             "safe_exif": safe_exif,
             "has_invalid_icc": has_invalid_icc,
             "original_mode": self.original_mode,
@@ -556,6 +1333,12 @@ class ImageManager:
         output_scale: int | None = None,
         temporary_directory: str | os.PathLike | None = None,
         cancel_event: threading.Event | None = None,
+        output_bit_depth: int = 8,
+        raw_source: str | os.PathLike | None = None,
+        target_pixels: tuple[int, int] | None = None,
+        ppi: int | None = None,
+        expected_dir_identity: dict[str, int] | None = None,
+        expected_scratch_dir_identity: dict[str, int] | None = None,
     ):
         """
         Saves the memory-mapped numpy array to the final destination.
@@ -567,6 +1350,11 @@ class ImageManager:
         writer_mmap = (
             output_writer.get_array() if hasattr(output_writer, "get_array") else output_writer
         )
+        identity_kw: dict[str, Any] = {}
+        if expected_dir_identity is not None:
+            identity_kw["expected_dir_identity"] = expected_dir_identity
+        if expected_scratch_dir_identity is not None:
+            identity_kw["expected_scratch_dir_identity"] = expected_scratch_dir_identity
         self.save_from_writer(
             writer_mmap=writer_mmap,
             destination_path=destination_path,
@@ -579,7 +1367,32 @@ class ImageManager:
             output_scale=output_scale,
             temporary_directory=temporary_directory,
             cancel_event=cancel_event,
+            **identity_kw,
+            **({"output_bit_depth": output_bit_depth} if output_bit_depth != 8 else {}),
+            **({"raw_source": raw_source} if raw_source is not None else {}),
+            **({"target_pixels": target_pixels} if target_pixels is not None else {}),
+            **({"ppi": ppi} if ppi is not None else {}),
         )
+
+    def _alpha_at(self, size: tuple[int, int]) -> Image.Image:
+        """The alpha channel as 8-bit, at `size`.
+
+        The source's alpha is at the input size; a step after the upscaler sets one at the
+        model's output size. Either follows the picture.
+        """
+        scaled_alpha = self.alpha_channel
+        if scaled_alpha.mode != "L":
+            alpha_arr = np.asarray(scaled_alpha)
+            if alpha_arr.dtype == np.uint16:
+                scaled_alpha = Image.fromarray(
+                    np.clip(np.rint(alpha_arr.astype(np.float32) / 257.0), 0, 255).astype(np.uint8),
+                    mode="L",
+                )
+            else:
+                scaled_alpha = scaled_alpha.convert("L")
+        if scaled_alpha.size != size:
+            scaled_alpha = scaled_alpha.resize(size, Image.Resampling.LANCZOS)
+        return scaled_alpha
 
     def _fit_jpeg_exif(self, exif: Image.Exif, copied: dict) -> None:
         """Leave the largest copied tags out until the EXIF block fits a JPEG.
@@ -612,16 +1425,51 @@ class ImageManager:
         output_scale: int | None = None,
         temporary_directory: str | os.PathLike | None = None,
         cancel_event: threading.Event | None = None,
+        output_bit_depth: int = 8,
+        raw_source: str | os.PathLike | None = None,
+        target_pixels: tuple[int, int] | None = None,
+        ppi: int | None = None,
+        expected_dir_identity: dict[str, int] | None = None,
+        expected_scratch_dir_identity: dict[str, int] | None = None,
     ):
-
-        out_img = _picture_of_planes(writer_mmap)
-
-        final_scale = scale if output_scale is None else int(output_scale)
+        self.last_published_sha256: str | None = None
+        require_output_bit_depth(format, output_bit_depth)
+        # A target size is exact pixels and replaces the output scale.
+        final_scale = (
+            scale if output_scale is None or target_pixels is not None else int(output_scale)
+        )
         if final_scale < 1 or final_scale > scale:
             raise ValueError(
                 f"Output scale must be between 1 and the model's native {scale}× scale."
             )
-        if final_scale != scale:
+        if format.lower() == "dng":
+            require_dng_source(raw_source)
+        if output_bit_depth == 16:
+            self._save_16bit_from_writer(
+                writer_mmap=writer_mmap,
+                destination_path=destination_path,
+                format=format,
+                preserve_metadata=preserve_metadata,
+                icc_profile=icc_profile,
+                safe_exif=safe_exif,
+                scale=scale,
+                final_scale=final_scale,
+                temporary_directory=temporary_directory,
+                cancel_event=cancel_event,
+                raw_source=raw_source,
+                target_pixels=target_pixels,
+                ppi=ppi,
+                expected_dir_identity=expected_dir_identity,
+                expected_scratch_dir_identity=expected_scratch_dir_identity,
+            )
+            return
+
+        out_img = _picture_of_planes(writer_mmap)
+
+        if target_pixels is not None:
+            if out_img.size != tuple(target_pixels):
+                out_img = out_img.resize(tuple(target_pixels), Image.Resampling.LANCZOS)
+        elif final_scale != scale:
             target_size = (
                 round(out_img.width * final_scale / scale),
                 round(out_img.height * final_scale / scale),
@@ -641,12 +1489,19 @@ class ImageManager:
             "webp",
             "heic",
         ]:
-            new_size = (
-                self.alpha_channel.width * final_scale,
-                self.alpha_channel.height * final_scale,
-            )
-            scaled_alpha = self.alpha_channel.resize(new_size, Image.Resampling.LANCZOS)
-            out_img.putalpha(scaled_alpha)
+            out_img.putalpha(self._alpha_at(out_img.size))
+        elif self.alpha_channel is not None and format.lower() in ("jpg", "jpeg"):
+            scaled_alpha = self._alpha_at(out_img.size)
+            if scaled_alpha.getextrema() != (255, 255):
+                # A JPEG holds no transparency. Without the alpha, the colour hidden under
+                # the transparent parts would show, and half-transparent parts at full
+                # strength; on white the file looks as the picture does on a page.
+                flat = Image.new("RGB", out_img.size, (255, 255, 255))
+                flat.paste(out_img.convert("RGB"), mask=scaled_alpha)
+                out_img = flat
+                self.notes.append(
+                    "JPEG cannot store transparency: the transparent parts were saved on white."
+                )
 
         kwargs = {}
         if preserve_metadata:
@@ -666,35 +1521,308 @@ class ImageManager:
                 self._fit_jpeg_exif(exif, safe_exif)
             kwargs["exif"] = exif
 
+        if ppi is not None:
+            # The density the job asked for is not private, so it is written whether or not the
+            # source's metadata is kept: JFIF density, PNG pHYs or the TIFF resolution tags
+            # through dpi, and the EXIF tags for the formats that carry those (JPEG, WebP,
+            # PNG, TIFF, and the HEIC that macOS makes from the TIFF).
+            kwargs["dpi"] = (ppi, ppi)
+            resolution = kwargs.get("exif") or Image.Exif()
+            resolution[282], resolution[283], resolution[296] = ppi, ppi, 2
+            kwargs["exif"] = resolution
+
         fmt = format.lower()
         destination = Path(destination_path)
         if cancel_event is not None and cancel_event.is_set():
             raise InterruptedError("Cancelled before image export.")
         # The native host provides a per-job directory on the output's
         # filesystem, so even a force-stopped encode can be cleaned up.
-        tmp_path = owned_temporary(temporary_directory or destination.parent, "image")
+        stage_dir = temporary_directory or destination.parent
+        stage_identity = (
+            expected_scratch_dir_identity
+            if temporary_directory is not None
+            else expected_dir_identity
+        )
+        publish_kw: dict[str, Any] = {}
+        if expected_dir_identity is not None:
+            publish_kw["expected_dir_identity"] = expected_dir_identity
+        if expected_scratch_dir_identity is not None and temporary_directory is not None:
+            publish_kw["expected_scratch_dir_identity"] = expected_scratch_dir_identity
+        staged_identity: dict[str, int] | None = None
+        if stage_identity is not None:
+            tmp_path, tmp_handle = open_owned_temporary_verified(
+                stage_dir, "image", expected_dir_identity=stage_identity
+            )
+            staged_identity = file_identity_of_open_file(tmp_handle)
+            if staged_identity is not None:
+                publish_kw["expected_staged_file_identity"] = staged_identity
+        else:
+            tmp_path = owned_temporary(stage_dir, "image")
+            tmp_handle = None
         try:
-            if fmt in ["jpg", "jpeg"]:
-                out_img.save(tmp_path, format="JPEG", quality=quality, subsampling=0, **kwargs)
-            elif fmt == "png":
-                out_img.save(tmp_path, format="PNG", **kwargs)
-            elif fmt in ["tif", "tiff"]:
-                out_img.save(tmp_path, format="TIFF", compression="tiff_deflate", **kwargs)
-            elif fmt == "webp":
-                out_img.save(tmp_path, format="WEBP", quality=quality, method=6, **kwargs)
-            elif fmt == "heic":
-                _encode_with_macos(out_img, tmp_path, quality, **kwargs)
+            if tmp_handle is not None:
+                with tmp_handle:
+                    if fmt in ["jpg", "jpeg"]:
+                        out_img.save(
+                            tmp_handle, format="JPEG", quality=quality, subsampling=0, **kwargs
+                        )
+                    elif fmt == "png":
+                        out_img.save(tmp_handle, format="PNG", **kwargs)
+                    elif fmt in ["tif", "tiff"]:
+                        out_img.save(
+                            tmp_handle, format="TIFF", compression="tiff_deflate", **kwargs
+                        )
+                    elif fmt == "webp":
+                        out_img.save(tmp_handle, format="WEBP", quality=quality, method=6, **kwargs)
+                    elif fmt == "heic":
+                        _encode_with_macos(out_img, tmp_handle, quality, **kwargs)
+                    else:
+                        out_img.save(tmp_handle, format=fmt, **kwargs)
+                    tmp_handle.flush()
             else:
-                out_img.save(tmp_path, format=fmt, **kwargs)
+                if fmt in ["jpg", "jpeg"]:
+                    out_img.save(tmp_path, format="JPEG", quality=quality, subsampling=0, **kwargs)
+                elif fmt == "png":
+                    out_img.save(tmp_path, format="PNG", **kwargs)
+                elif fmt in ["tif", "tiff"]:
+                    out_img.save(tmp_path, format="TIFF", compression="tiff_deflate", **kwargs)
+                elif fmt == "webp":
+                    out_img.save(tmp_path, format="WEBP", quality=quality, method=6, **kwargs)
+                elif fmt == "heic":
+                    _encode_with_macos(out_img, tmp_path, quality, **kwargs)
+                else:
+                    out_img.save(tmp_path, format=fmt, **kwargs)
 
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("Cancelled during image export.")
-            publish_output(tmp_path, destination)
+            self.last_published_sha256 = publish_output(tmp_path, destination, **publish_kw)
         except Exception:
+            unlink_verified_child(
+                stage_dir,
+                tmp_path.name,
+                expected_dir_identity=stage_identity,
+                expected_file_identity=staged_identity,
+            )
+            raise
+
+    @staticmethod
+    def _is_standard_srgb_profile(profile: ImageCms.ImageCmsProfile) -> bool:
+        """Whether an RGB ICC profile transforms identically to standard gamma-encoded sRGB."""
+        if str(profile.profile.xcolor_space).strip() != "RGB":
+            return False
+        levels = np.array([0, 32, 64, 128, 192, 255], dtype=np.uint8)
+        r, g, b = np.meshgrid(levels, levels, levels, indexing="ij")
+        grid = np.stack([r, g, b], axis=-1).reshape(len(levels), -1, 3)
+        probe = Image.fromarray(grid, mode="RGB")
+        converted = ImageCms.profileToProfile(
+            probe, profile, ImageCms.createProfile("sRGB"), outputMode="RGB"
+        )
+        return int(np.abs(np.asarray(converted, dtype=np.int16) - grid.astype(np.int16)).max()) <= 1
+
+    def _profile_for_16bit_output(
+        self, icc_profile: bytes | None, preserve_metadata: bool
+    ) -> bytes | None:
+        """The colour profile a 16-bit output carries.
+
+        A 16-bit photo keeps the colour space of its source (the 8-bit path converts to sRGB
+        on load), so its numbers mean something only with the source's profile: it is
+        embedded even when the metadata is not kept, unless the profile is sRGB, which an
+        untagged picture already means. A grey profile cannot describe the RGB planes the
+        output always has; embedding it made an invalid file, so it is left out and said.
+        """
+        if not icc_profile:
+            return None
+        try:
+            profile = ImageCms.ImageCmsProfile(io.BytesIO(icc_profile))
+            space = str(profile.profile.xcolor_space).strip()
+            is_srgb = self._is_standard_srgb_profile(profile)
+        except (ImageCms.PyCMSError, OSError, ValueError):
+            return icc_profile if preserve_metadata else None
+        if space == "GRAY":
+            self.notes.append(
+                "The grey colour profile of the source cannot describe a colour picture, so "
+                "the 16-bit output has none."
+            )
+            return None
+        if preserve_metadata or not is_srgb:
+            return icc_profile
+        return None
+
+    def _save_16bit_from_writer(
+        self,
+        *,
+        writer_mmap: np.ndarray,
+        destination_path: str,
+        format: str,
+        preserve_metadata: bool,
+        icc_profile: bytes | None,
+        safe_exif: dict,
+        scale: int,
+        final_scale: int,
+        temporary_directory: str | os.PathLike | None,
+        cancel_event: threading.Event | None,
+        raw_source: str | os.PathLike | None = None,
+        target_pixels: tuple[int, int] | None = None,
+        ppi: int | None = None,
+        expected_dir_identity: dict[str, int] | None = None,
+        expected_scratch_dir_identity: dict[str, int] | None = None,
+    ) -> None:
+        if self.alpha_channel is not None and format.lower() == "dng":
+            raise ValueError(
+                "A DNG cannot hold transparency. Choose PNG or TIFF for a photo with a cut-out."
+            )
+        _, height, width = writer_mmap.shape
+        target_w, target_h = (
+            tuple(target_pixels)
+            if target_pixels is not None
+            else (round(width * final_scale / scale), round(height * final_scale / scale))
+            if final_scale != scale
+            else (width, height)
+        )
+        rgb16 = np.empty((target_h, target_w, 3), dtype=np.uint16)
+        for ch in range(3):
+            plane = np.asarray(writer_mmap[ch])
+            if plane.dtype != np.uint16:
+                plane = plane.astype(np.uint16) * 257
+            if (target_w, target_h) != (width, height):
+                plane = _resize_uint16_plane(plane, (target_w, target_h))
+            rgb16[:, :, ch] = plane
+
+        if self.grayscale:
+            luma = (
+                np.rint(
+                    0.299 * rgb16[:, :, 0].astype(np.float64)
+                    + 0.587 * rgb16[:, :, 1].astype(np.float64)
+                    + 0.114 * rgb16[:, :, 2].astype(np.float64)
+                )
+                .clip(0, 65535)
+                .astype(np.uint16)
+            )
+            rgb16[:, :, 0] = luma
+            rgb16[:, :, 1] = luma
+            rgb16[:, :, 2] = luma
+
+        if icc_profile:
             try:
-                tmp_path.unlink()
-            except FileNotFoundError:
+                profile = ImageCms.ImageCmsProfile(io.BytesIO(icc_profile))
+                if str(profile.profile.xcolor_space).strip() == "GRAY":
+                    lut = _gray_icc_to_srgb_lut(profile)
+                    rgb16 = lut[rgb16]
+                    icc_profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+            except (ImageCms.PyCMSError, OSError, ValueError):
                 pass
-            except OSError:
-                pass
+
+        out_pixels: np.ndarray = rgb16
+        if self.alpha_channel is not None:
+            alpha_arr = np.asarray(self.alpha_channel)
+            if alpha_arr.dtype != np.uint16:
+                alpha_arr = alpha_arr.astype(np.uint16) * 257
+            if self.alpha_channel.size != (target_w, target_h):
+                alpha_arr = _resize_uint16_plane(alpha_arr, (target_w, target_h))
+            out_pixels = np.dstack((rgb16, alpha_arr))
+
+        exif_dict: dict[int, Any] | None = None
+        exif_bytes: bytes | None = None
+        icc = self._profile_for_16bit_output(icc_profile, preserve_metadata)
+        if preserve_metadata or ppi is not None:
+            # The density a job asked for is written whether or not the source's metadata is
+            # kept (see save_from_writer).
+            exif_dict = (
+                {**safe_exif, 274: 1, 40962: target_w, 40963: target_h} if preserve_metadata else {}
+            )
+            if ppi is not None:
+                exif_dict.update({282: ppi, 283: ppi, 296: 2})
+            exif = Image.Exif()
+            for k, v in exif_dict.items():
+                exif[k] = v
+            exif_bytes = exif.tobytes()
+
+        fmt = format.lower()
+        destination = Path(destination_path)
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Cancelled before image export.")
+        stage_dir = temporary_directory or destination.parent
+        stage_identity = (
+            expected_scratch_dir_identity
+            if temporary_directory is not None
+            else expected_dir_identity
+        )
+        publish_kw: dict[str, Any] = {}
+        if expected_dir_identity is not None:
+            publish_kw["expected_dir_identity"] = expected_dir_identity
+        if expected_scratch_dir_identity is not None and temporary_directory is not None:
+            publish_kw["expected_scratch_dir_identity"] = expected_scratch_dir_identity
+        staged_identity: dict[str, int] | None = None
+        if stage_identity is not None:
+            tmp_path, tmp_handle = open_owned_temporary_verified(
+                stage_dir, "image", expected_dir_identity=stage_identity
+            )
+            staged_identity = file_identity_of_open_file(tmp_handle)
+            if staged_identity is not None:
+                publish_kw["expected_staged_file_identity"] = staged_identity
+        else:
+            tmp_path = owned_temporary(stage_dir, "image")
+            tmp_handle = None
+        try:
+            if tmp_handle is not None:
+                with tmp_handle:
+                    if fmt == "png":
+                        write_png_16(
+                            tmp_handle,
+                            out_pixels,
+                            icc_profile=icc,
+                            exif_bytes=exif_bytes,
+                            ppi=ppi,
+                        )
+                    elif fmt == "dng":
+                        assert raw_source is not None  # checked before the pixels were converted
+                        write_raw_dng(
+                            tmp_handle,
+                            out_pixels,
+                            raw_source,
+                            safe_exif=safe_exif,
+                            preserve_metadata=preserve_metadata,
+                            cancel_event=cancel_event,
+                            ppi=ppi,
+                        )
+                    else:
+                        write_tiff_16(
+                            tmp_handle,
+                            out_pixels,
+                            icc_profile=icc,
+                            exif_dict=exif_dict,
+                            ppi=ppi,
+                        )
+                    tmp_handle.flush()
+            else:
+                if fmt == "png":
+                    write_png_16(
+                        tmp_path, out_pixels, icc_profile=icc, exif_bytes=exif_bytes, ppi=ppi
+                    )
+                elif fmt == "dng":
+                    assert raw_source is not None  # checked before the pixels were converted
+                    write_raw_dng(
+                        tmp_path,
+                        out_pixels,
+                        raw_source,
+                        safe_exif=safe_exif,
+                        preserve_metadata=preserve_metadata,
+                        cancel_event=cancel_event,
+                        ppi=ppi,
+                    )
+                else:
+                    write_tiff_16(
+                        tmp_path, out_pixels, icc_profile=icc, exif_dict=exif_dict, ppi=ppi
+                    )
+
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("Cancelled during image export.")
+            self.last_published_sha256 = publish_output(tmp_path, destination, **publish_kw)
+        except Exception:
+            unlink_verified_child(
+                stage_dir,
+                tmp_path.name,
+                expected_dir_identity=stage_identity,
+                expected_file_identity=staged_identity,
+            )
             raise

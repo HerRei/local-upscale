@@ -1,0 +1,44 @@
+{
+  "width": 426,
+  "height": 972,
+  "duration": 12.0,
+  "audioFiles": ["real_4slots_a0.webm", "real_4slots_a1.webm", null, "real_4slots_a3.webm"],
+  "slots": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 426,
+      "height": 240,
+      "fps": 30.0,
+      "duration": 12.0,
+      "frames": 360
+    },
+    {
+      "x": 0,
+      "y": 244,
+      "width": 426,
+      "height": 240,
+      "fps": 60.0,
+      "duration": 12.0,
+      "frames": 720
+    },
+    {
+      "x": 0,
+      "y": 488,
+      "width": 426,
+      "height": 240,
+      "fps": 24.0,
+      "duration": 10.0,
+      "frames": 240
+    },
+    {
+      "x": 0,
+      "y": 732,
+      "width": 426,
+      "height": 240,
+      "fps": 25.0,
+      "duration": 12.0,
+      "frames": 300
+    }
+  ]
+}

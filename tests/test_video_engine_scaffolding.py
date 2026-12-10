@@ -152,6 +152,118 @@ def test_seedvr2_catalog_bundles_are_pinned_and_complete():
         assert model.temporal_window % 4 == 1  # SeedVR2's 4n+1 clip rule
 
 
+def test_seedvr2_q4_gguf_bundle_is_pinned_and_shares_the_family_folder():
+    from localsr.core.model_catalog import VIDEO_CATALOG_BY_ID
+
+    q4 = VIDEO_CATALOG_BY_ID["seedvr2_3b_q4"]
+    fp16 = VIDEO_CATALOG_BY_ID["seedvr2_3b"]
+    assert q4.family == fp16.family == VIDEO_CATALOG_BY_ID["seedvr2_3b_fp8"].family
+    assert q4.variant == "Light"
+    assert q4.engine_kind == "seedvr2"
+    dit = next(file for file in q4.files if file.role == "dit")
+    assert dit.filename == "seedvr2_ema_3b-Q4_K_M.gguf"
+    assert dit.size_bytes == 1_995_344_224
+    assert dit.sha256 == "e665e3909de1a8c88a69c609bca9d43ff5a134647face2ce4497640cc3597f0e"
+    assert "/AInVFX/SeedVR2_comfyUI/resolve/d815ba1097e3bb6afb121f961545782ae0bbdaa8/" in (
+        dit.download_url
+    )
+    assert dit.download_url.split("/")[-1].split("?")[0] == dit.filename
+    # The VAE is the one file of the family, so one download serves all three members.
+    assert next(f for f in q4.files if f.role == "vae") == next(
+        f for f in fp16.files if f.role == "vae"
+    )
+    assert q4.total_size_bytes < VIDEO_CATALOG_BY_ID["seedvr2_3b_fp8"].total_size_bytes
+    assert q4.license_name == "Apache-2.0"
+    assert q4.license_url
+    for credit in ("ByteDance Seed", "cmeka", "AInVFX"):
+        assert credit in q4.author
+    assert (q4.min_unified_memory_gb, q4.min_vram_gb) == (16, 8)
+    assert q4.temporal_window % 4 == 1
+
+
+SEEDVR2_7B_GGUF = {
+    "seedvr2_7b_q4": (
+        "Balanced",
+        "seedvr2_ema_7b-Q4_K_M.gguf",
+        "db9cb2ad90ebd40d2e8c29da2b3fc6fd03ba87cd58cbadceccca13ad27162789",
+    ),
+    "seedvr2_7b_sharp_q4": (
+        "High detail",
+        "seedvr2_ema_7b_sharp-Q4_K_M.gguf",
+        "7aed800ac4eb8e0d18569a954c0ff35f5a1caa3ed5d920e66cc31405f75b6e69",
+    ),
+}
+
+
+def test_seedvr2_7b_gguf_bundles_are_pinned_and_form_their_own_family():
+    from localsr.core.model_catalog import VIDEO_CATALOG_BY_ID
+
+    fp16 = VIDEO_CATALOG_BY_ID["seedvr2_3b"]
+    q4_3b = VIDEO_CATALOG_BY_ID["seedvr2_3b_q4"]
+    members = [VIDEO_CATALOG_BY_ID[model_id] for model_id in SEEDVR2_7B_GGUF]
+    assert {model.family for model in members} == {"seedvr2_7b"}
+    assert len({model.variant for model in members}) == 2
+    for model in members:
+        variant, filename, sha256 = SEEDVR2_7B_GGUF[model.model_id]
+        assert model.variant == variant
+        assert model.engine_kind == "seedvr2"
+        dit = next(file for file in model.files if file.role == "dit")
+        assert dit.filename == filename
+        assert dit.size_bytes == 4_758_306_592
+        assert dit.sha256 == sha256
+        assert "/AInVFX/SeedVR2_comfyUI/resolve/d815ba1097e3bb6afb121f961545782ae0bbdaa8/" in (
+            dit.download_url
+        )
+        assert dit.download_url.split("/")[-1].split("?")[0] == dit.filename
+        # The VAE is the 3B family's file, byte for byte.
+        assert next(f for f in model.files if f.role == "vae") == next(
+            f for f in fp16.files if f.role == "vae"
+        )
+        assert model.total_size_bytes > q4_3b.total_size_bytes
+        assert model.license_name == "Apache-2.0"
+        assert model.license_url
+        for credit in ("ByteDance Seed", "cmeka", "AInVFX"):
+            assert credit in model.author
+        assert model.temporal_window % 4 == 1
+        assert model.min_unified_memory_gb > 0 and model.min_vram_gb > 0
+        assert model.name.endswith(" — Labs")
+    # The family of the 3B is untouched.
+    assert {m.family for m in (fp16, q4_3b, VIDEO_CATALOG_BY_ID["seedvr2_3b_fp8"])} == {
+        "seedvr2_3b"
+    }
+
+
+def test_the_vendored_registry_knows_the_7b_gguf_files_by_the_catalog_checksums():
+    from localsr.core.model_catalog import VIDEO_CATALOG_BY_ID
+    from localsr.video_models.seedvr2.vendor.utils.model_registry import MODEL_REGISTRY
+
+    for model_id, (_variant, filename, sha256) in SEEDVR2_7B_GGUF.items():
+        assert MODEL_REGISTRY[filename].sha256 == sha256
+        assert MODEL_REGISTRY[filename].size == "7B"
+        dit = next(file for file in VIDEO_CATALOG_BY_ID[model_id].files if file.role == "dit")
+        assert dit.sha256 == sha256
+
+
+def test_seedvr2_7b_measurements_are_filled_in_before_release():
+    """Fails while any `TODO(7b-measure)` marker is left: the placeholders must not ship."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    files = [
+        "src/localsr/core/model_catalog.py",
+        "docs/models/README.md",
+        "docs/model-licenses.md",
+        "KNOWN_LIMITATIONS.md",
+    ]
+    left = [
+        f"{name}:{number}"
+        for name in files
+        for number, line in enumerate((root / name).read_text(encoding="utf-8").splitlines(), 1)
+        if "TODO(7b-measure)" in line
+    ]
+    assert not left, f"SeedVR2 7B placeholders still to fill in: {', '.join(left)}"
+
+
 def test_flashvsr_catalog_bundle_is_pinned_and_complete():
     from localsr.core.model_catalog import VIDEO_CATALOG_BY_ID
 

@@ -7,7 +7,7 @@ the verified formats are listed in [Testing](testing.md).
 
 ## Media contract
 
-- LocalSR includes only royalty-free or patent-expired media formats; see [media formats and licensing](licensing-media.md). Decode SDR and BT.2020 non-constant-luminance HLG/PQ through PyAV. The desktop defaults to Automatic (hardware HEVC for SDR MP4 on macOS, AV1 otherwise); the Python API defaults to AV1 in MP4. Export AV1 (MP4 or MKV), VP9 (MP4 or MKV) or lossless FFV1 (MKV) as 8-bit YUV420P, or 10-bit YUV420P10LE for preserved HDR. On macOS, H.264, HEVC and AAC go through the system codecs (`localsr-media`, AVFoundation). Other formats LocalSR does not include (WMV, DivX, FLV, H.263), and every such format on Windows and Linux, use an FFmpeg the user installed, found automatically or selected under **Settings → Storage** (with a shortcut in Advanced settings); otherwise they fail with an actionable message. High-bit-depth SDR preservation is not implemented.
+- LocalSR includes only royalty-free or patent-expired media formats; see [media formats and licensing](licensing-media.md). Decode SDR and BT.2020 non-constant-luminance HLG/PQ through PyAV. The desktop defaults to Automatic (hardware HEVC for SDR MP4 on macOS, AV1 otherwise); the Python API defaults to AV1 in MP4. Export AV1 (MP4 or MKV), VP9 (MP4 or MKV) or lossless FFV1 (MKV) as 8-bit YUV420P (the default), or 10-bit YUV420P10LE for preserved HDR and for the 10-bit SDR setting. On macOS, H.264, HEVC and AAC go through the system codecs (`localsr-media`, AVFoundation). Other formats LocalSR does not include (WMV, DivX, FLV, H.263), and every such format on Windows and Linux, use an FFmpeg the user installed, found automatically or selected under **Settings → Storage** (with a shortcut in Advanced settings); otherwise they fail with an actionable message. A queued video uses the FFmpeg selected there when it starts. 10-bit SDR export is described under [10-bit SDR and editing intermediates](#10-bit-sdr-and-editing-intermediates).
 - Preserve each frame's presentation timestamp and interval by default, including variable frame rate. Trims are inclusive frame indices; audio starts at the actual selected timestamp. Unknown/non-increasing timestamps fail explicitly.
 - Normalize 90°, 180°, 270° rotation and orthogonal mirrors before inference, previews, and export. Camera MOV track translations are rebased to the rotated image bounds. Perspective, scaling and non-right-angle transforms still fail explicitly.
 - Decodable audio the output container accepts is copied unchanged (MP4: MP3, Opus, FLAC, ALAC, AC-3; MKV: any decodable track). Other decodable audio is converted to 48 kHz Opus, preserving timing and channel layout. Copied audio has packet-level trim precision; converted audio has sample-level trimming plus Opus encoder padding. Unsupported subtitles and audio that can neither be copied nor decoded produce a warning and are omitted, unless a user-installed FFmpeg converts them.
@@ -28,9 +28,61 @@ a full disk stop the job. Explicit H.264/HEVC choices still fail with guidance
 to choose Automatic or AV1. MOV has no AV1 fallback because that container accepts
 only HEVC or ProRes.
 
-## MOV, HEVC and Apple ProRes (macOS)
+## MOV, HEVC and Apple ProRes
 
-On macOS the container menu also offers **MOV**. The video format menu then lists only the codecs the chosen container holds: MOV takes HEVC or Apple ProRes 422, while MP4 and MKV keep their usual choices (ProRes needs MOV, FFV1 needs MKV). Choosing MOV switches an incompatible format to HEVC, and choosing ProRes switches the container to MOV. Both are written by the Mac's own AVFoundation encoders through `localsr-media`; Windows and Linux do not offer them, the worker announces them in its media capabilities (`system_codecs.encode` lists `prores`) and rejects a request for them elsewhere. ProRes 422 is an editing format: files are several times larger than HEVC, the quality setting does not apply, and HDR preservation is not available for it (choose HEVC). Audio is handled as for MP4: decodable audio is converted to AAC. A user-installed FFmpeg never writes MOV or ProRes. The command line takes `--video-container mov` with `--video-codec hevc|prores`.
+On macOS the container menu offers **MOV** for every export; Windows and Linux offer it for the 10-bit HEVC and ProRes 422 HQ routes below. The video format menu then lists only the codecs the chosen container holds: MOV takes HEVC or Apple ProRes 422, while MP4 and MKV keep their usual choices (ProRes needs MOV, FFV1 needs MKV). Choosing MOV switches an incompatible format to HEVC, and choosing ProRes switches the container to MOV. Both are written by the Mac's own AVFoundation encoders through `localsr-media`; Elsewhere the worker announces them in its media capabilities (`system_codecs.encode` lists `prores`) and rejects a request for the 8-bit forms when the system codecs are absent. ProRes 422 is an editing format: files are several times larger than HEVC, the quality setting does not apply, and HDR preservation is not available for it (choose HEVC). In a whole clip, audio that MOV holds unchanged (such as AAC, ALAC, MP3 or AC-3) is copied; other audio becomes 16-bit PCM at 48 kHz: PCM itself, Opus, and FLAC, the soundtrack LocalSR keeps of a source only macOS decodes. Trimmed, HDR and odd-size exports go through the lossless master, and the Mac encodes their soundtrack to AAC. A user-installed FFmpeg writes only the 10-bit HEVC and ProRes 422 HQ MOV files described below. The command line takes `--video-container mov` with `--video-codec hevc|prores`.
+
+## 10-bit SDR and editing intermediates
+
+The API's `video_bit_depth=10` and CLI's `--video-bit-depth 10` select 10-bit SDR.
+The worker announces it as the engine feature `video_high_depth_sdr`; the sequences below
+are `video_sequence_output` and `video_sequence_input`. Whether a codec can be written on
+this computer is still decided per job.
+AV1 (SVT), VP9 and HEVC Main 10 use 4:2:0. FFV1 uses lossless 4:4:4 in MKV.
+These SDR exports are tagged BT.709 with limited range. The frame-by-frame
+pipeline keeps floating-point RGB through restoration and resizing, using FP32
+for inference. High-depth export requires de-flicker, interpolation and Colour
+to be off.
+
+HEVC Main 10 uses VideoToolbox on macOS for MP4 and MOV, or `libx265` in an
+installed FFmpeg. For editing, `--video-container mov --video-codec prores_hq`
+writes 10-bit ProRes 422 HQ through AVFoundation or `prores_ks` in an installed
+FFmpeg. ProRes 422 HQ needs no quality setting. Both formats use a lossless
+intermediate on the Main 10 and HQ routes. The macOS codec writes AAC audio and
+the FFmpeg ProRes route prefers PCM. The original ProRes 422 choice (`prores`)
+continues to use macOS AVFoundation.
+
+## Numbered image sequences
+
+Choose `--video-container sequence --video-codec png16` or `tiff16` to write an
+SDR sequence of full-range 16-bit RGB frames. A `.frames` folder contains
+`frame_000001` onward, `sequence.json` with the rational frame rate and colour
+tags, and separate PCM WAV soundtracks when audio is present. For variable-rate
+video the sidecar contains individual frame intervals. The folder becomes
+visible at its final name after the export completes.
+
+Use `process --image-sequence` with a folder or its first numbered frame to open
+one video from consecutive PNG or TIFF images. The input rate defaults to 24
+fps or comes from `sequence.json`. `--sequence-fps` overrides that rate with
+uniform timing. The importer reports missing or duplicate numbers and verifies
+that every decoded frame matches the first frame's dimensions. The image
+decoder accepts 8- and 16-bit integer PNG/TIFF. OpenEXR sequence import is
+unavailable in the bundled media runtime. WAV files from a sequence export are
+available as separate tracks for an editor.
+
+## A part of a video (section)
+
+The desktop host can run one video over a range of frames: `start_jobs` with `video_range`
+`{start_frame, end_frame}`, the end exclusive, for a single video. The host checks that the range
+lies inside the video (and below frame 4294967295) and ends after it starts, and sends the engine `start_frame` and
+`end_frame - 1` (the engine counts the last frame as part of the range). The clip is written to
+`<cache>/LocalSR/sections/`, never to the output folder, and its result row has `section: true`.
+A section is a preview of the settings, not a result of the video: it is left out of the media's
+`completed_count`, `available_count` and `default_result_id`. It lives with the cache: Clear
+cache removes it, and the start-up cleanup (when on) removes clips older than 30 days, and the oldest clips
+beyond a cap of 2 GB of their own. They do not count against the cache's 5 GB, so a large clip
+never removes a compiled model. The clip's name carries the job's id. A failed section can be
+retried on CPU like any other job.
 
 ## Legacy recordings
 
@@ -141,11 +193,95 @@ scene cuts hold the preceding image, while short runs of repeated frames can be
 bridged for animation. These are heuristics; inspect motion, cuts and fine detail
 for artifacts.
 
+**Slow motion.** Under Result, the Frames select has a third group, **Slow motion (no
+sound)**, with **2× slower** and **4× slower** and the length the clip then has. It adds the
+same frames as 2× and 4× after upscaling, but plays them at the clip's own rate (twice it
+after Scan at Double rate, which the Result head then shows beside the length), so the
+video becomes two or four times as long: each frame's time and length are multiplied, and a
+variable-rate clip keeps its rhythm. The file has no sound track and no subtitles (stretched
+speech is poor at half speed and unusable at a quarter), the Output line says `no sound`, and
+Clean up audio is off and keeps its setting for when you leave slow motion. The file name ends
+in `_slow`. A slow-motion result is longer than its original, so the viewer opens it in
+Enhanced and switches Original and Split off. It needs the engine to list
+`video_slow_motion`; it is refused with a rate override, with HDR kept and with a target other
+than 2× or 4×.
+
 Interpolation is unavailable with SeedVR2, HDR preservation or an explicit
 API/CLI FPS override. It uses CPU when the selected upscaler backend cannot run
 the PyTorch model. Real-weight worker runs on Linux CPU have exercised both
 orders with audio; Mac MPS performance and memory, system HEVC timing and the
 desktop controls still need acceptance on macOS.
+
+### Stabilise · Labs
+
+Stabilise is off by default. A ticked **Stabilise** row, first under **Fix**, evens out the
+camera's path (`src/localsr/core/stabilise.py`). The choice is the smoothing: **Light**
+averages the path over 0.5 s (0.25 s before and after each frame), **Medium** over 1 s and
+**Strong** over 2 s, and each cuts 3, 5 or 8 % off every edge. Movement is measured between
+neighbouring frames as a shift and a turn from tracked points on a grey copy of at most
+640 px, and a pair with too few points counts as no movement. Each frame is corrected and
+enlarged in one cubic warp, limited to what the cut-off band covers, so no pixel from outside
+the source is shown; width, height, frame count and frame times are the input's. A scene cut
+starts a new path. The step runs after Scan and before the fixes, the added frames and the
+upscale, holds back only the frames it needs to look ahead (at most 400 MB) and is refused
+with HDR preservation. It needs the engine to list `video_stabilise`. On a 1080p test clip
+with a random shake of up to 24 px, Medium brought the frame-to-frame jitter from 29.8 px to
+0.6 px.
+
+### Temporal denoise
+
+Temporal denoise is off by default. A ticked **Temporal denoise** row takes noise out of a
+video over time (`src/localsr/core/temporal_denoise.py`, engine feature
+`video_temporal_denoise`). Each frame is averaged with the frames around it of the same
+shot: up to 1, 2, 3 or 4 on each side (strength 1 to 25, 26 to 50, 51 to 75, 76 to 100;
+the nearer ones count in full first, so a strength between two steps brings the next
+frames in part). Motion is measured with OpenCV's DIS optical flow on a grey copy of at most
+960 px, a neighbour counts at a pixel by how well it matches the frame there (a 5 px window,
+against what two frames of the same surface differ by through noise alone), and a pixel that
+motion could not follow keeps its own value. The noise level comes from the frames
+themselves: the lower part of the spread of the differences between aligned frames,
+smoothed over each shot (a cut starts a new level), taken from the nearest neighbour that is not
+the same picture as the frame: a repeated frame (24 to 30 fps conversion, a screen capture)
+shows no noise to measure and adds nothing to the average, so it is left out. A cut is a
+fall of the correlation of two 32 x 24 grey copies below 0.5 (a flat frame: a mean difference
+above 40). Where the frames have times, a neighbour's distance is its time apart in usual frame
+intervals, so a pause or dropped frames count as the time they take. Frames with a side under
+16 px are handed back unchanged. The step runs on the decoded frames after Scan and Stabilise and
+before added frames, Colour, the fixes and the main model, so the fixes see the cleaned
+frame; a cut or a new frame size starts a new shot. It works on 8-bit frames and is refused
+with HDR preservation. The preview patch leaves it out: it needs neighbouring frames.
+
+The choice of method came from a bake-off on three Wikimedia Commons CC0 clips (see
+`Notes/070-work/vtemp`): the clip scaled to 960 px wide as the clean reference, Gaussian noise
+of 5, 10 and 20 levels added, 32 frames. Mean over the clips at 10 levels: the noisy frames
+28.1 dB, this filter at strength 75 35.4 dB (SSIM 0.952, from 0.790), FFmpeg's `fftdnoiz` with
+the noise level given 34.3 dB (0.924), `atadenoise` 32.0 dB, `hqdn3d` (GPL, not shippable)
+29.7 dB. At 5 levels `fftdnoiz` is ahead by about a decibel; at 20 levels this filter is ahead by
+about four and a half decibels.
+
+### Film grain on video
+
+**Film grain** adds grain after the main model, De-flicker and added frames, to the frames
+that are written (`src/localsr/core/grain.py`, engine feature `film_grain`). The parameters are
+the strength (0 to 100; 100 is a standard deviation of 10 % of the range), the size
+(1 to 8 px; 1 is one noise value per pixel, larger values are softer and coarser), mono or
+colour grain and the seed. The pattern of frame `n` is drawn from the seed and `n`, so
+no two frames share a pattern and every frame has the same strength. Measured on 120 frames of
+a flat 1080p grey: the per-frame standard deviation varies by 0.05 to 0.13 % between frames,
+the correlation between neighbouring frames is 0.000 to 0.0004 and the grain averaged over all
+frames falls as one over the square root of the frame count, as independent noise does (a
+pattern that stays put would stay at full strength). The grain is compressed with the video: at
+CRF 18 in SVT-AV1 a strength of 15 made the file twice and 30 four times the size of the
+same clip without grain, and most of it survives (measured standard deviation left: 100 to
+120 % of what was added, the clean encode's own coding error included). A size of 3 costs less
+(2.6 times the size instead of 4 at strength 30). When **AV1 film-grain synthesis** is ticked
+for an AV1 export, SVT-AV1 models and denoises the grain (`film-grain` and
+`film-grain-denoise=1`) and stores synthesis parameters in the sequence header for the player
+to render. On four test clips (720×480 and 1080p) at CRF 18 and strength 25, synthesis still
+wrote 1.26–1.86 times the grain-free size, while saving 31–71 % compared with baked grain
+(36–86 % at strength 40); at strength 10 or CRF 24, savings shrank or reversed (up to 14 %
+larger on a dark clip at CRF 24, strength 10). Without the denoiser on ungrained frames,
+the parameter overhead alone was about 1 % (`Notes/070-work/vtemp`).
 
 ### De-flicker
 

@@ -8,7 +8,8 @@
     "libsvtav1": "BSD-3-Clause-Clear with the AOMedia Patent License 1.0 (AV1 encoder)",
     "libvpx": "BSD-3-Clause with the WebM additional IP rights grant (VP8/VP9)",
     "libopus": "BSD-3-Clause with royalty-free patent licenses (Opus)",
-    "zlib": "Zlib (system or bundled)"
+    "libpng": "PNG Reference Library License v2 (OpenCV bundled 1.6.43 for 16-bit PNG)",
+    "zlib": "Zlib (system or bundled in FFmpeg and OpenCV)"
   },
   "decoders": [
     "libdav1d", "vp8", "vp9", "theora", "vp3", "mpeg1video", "mpeg2video", "mjpeg", "ffv1", "rawvideo", "png",
@@ -30,7 +31,7 @@
   "muxers": ["mp4", "mov", "matroska", "webm"],
   "filters": [
     "buffer", "buffersink", "abuffer", "abuffersink", "aformat", "aresample", "asetnsamples",
-    "anull", "null", "format", "scale", "bwdif"
+    "anull", "null", "format", "scale", "bwdif", "fieldmatch", "decimate", "idet"
   ],
   "protocols": ["file", "pipe"],
   "runtime_codec_names": {

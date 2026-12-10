@@ -54,13 +54,16 @@ enum AppleBenchmark {
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: dir) }
-            for model in [ModelKey.best, .fast] {
+            for variant in ModelVariant.allCases {
+                AppleDeviceCheck().clearCache(variant: variant)
+            }
+            for model in [ModelKey.best, .fast, .anime] {
                 log("model=\(model.rawValue) begin")
-                AppleDeviceCheck().clearCache(model: model)
                 let service = AppleUpscaleService()
                 do {
                     let verdict = try await service.prepare(model: model)
-                    log("model=\(model.rawValue) verdict=\(verdict.unit.rawValue) reason=\(verdict.reason)")
+                    let variant = verdict.variant ?? model.defaultVariant
+                    log("model=\(model.rawValue) variant=\(variant.rawValue) verdict=\(verdict.unit.rawValue) tile_ms=\(verdict.tileMs ?? -1) reason=\(verdict.reason)")
                     if let report = service.report(for: model) {
                         log("model=\(model.rawValue) check_placement=\(report.placement)")
                         for (unit, m) in [("cpu", report.cpu), ("gpu", report.gpu), ("ane", report.npu)] {
@@ -69,8 +72,8 @@ enum AppleBenchmark {
                             else { log("model=\(model.rawValue) check_unit=\(unit) unavailable") }
                         }
                     }
-                    await placement(model, log: log)
-                    try measurements(model, log: log)
+                    await placement(variant, log: log)
+                    try measurements(variant, log: log)
                     for (w, h, full) in [(1500, 1000, false), (4032, 3024, false), (4032, 3024, true), (8064, 6048, false), (8064, 6048, true)] {
                         let caseName = "model=\(model.rawValue) e2e=\(w)x\(h) fullScale=\(full)"
                         do {
@@ -149,9 +152,9 @@ enum AppleBenchmark {
         } catch { log("thermal ERROR=\(error)") }
     }
 
-    private static func placement(_ model: ModelKey, log: (String) -> Void) async {
+    private static func placement(_ variant: ModelVariant, log: (String) -> Void) async {
         do {
-            let plan = try await MLComputePlan.load(contentsOf: AppleResources.modelURL(model), configuration: CoreMLEngine.configuration(for: .npu))
+            let plan = try await MLComputePlan.load(contentsOf: AppleResources.variantURL(variant), configuration: CoreMLEngine.configuration(for: .npu))
             guard case .program(let program) = plan.modelStructure else { log("placement ERROR=not_program"); return }
             var counts: [String: Int] = [:], costs: [String: Double] = [:], off: [String: Int] = [:]
             var missingCost = 0
@@ -170,18 +173,18 @@ enum AppleBenchmark {
             for function in program.functions.values { visit(function.block) }
             let total = costs.values.reduce(0, +)
             let shares = costs.mapValues { total > 0 ? $0 / total : 0 }
-            log("model=\(model.rawValue) placement_counts=\(counts) cost_shares=\(shares) missing_cost=\(missingCost) off_ane_ops=\(off)")
-        } catch { log("model=\(model.rawValue) placement ERROR=\(error)") }
+            log("variant=\(variant.rawValue) placement_counts=\(counts) cost_shares=\(shares) missing_cost=\(missingCost) off_ane_ops=\(off)")
+        } catch { log("variant=\(variant.rawValue) placement ERROR=\(error)") }
     }
 
-    private static func measurements(_ model: ModelKey, log: (String) -> Void) throws {
+    private static func measurements(_ variant: ModelVariant, log: (String) -> Void) throws {
         let probe = try AppleDeviceCheck.loadProbe()
         var reference: [Float] = []
         for unit in [ComputeUnit.cpu, .npu, .gpu] {
             let start = Date()
             do {
                 let engine = CoreMLEngine()
-                try engine.load(model: model, unit: unit)
+                try engine.load(variant: variant, unit: unit)
                 let load = Date().timeIntervalSince(start) * 1000
                 let half = probe.floats.map(Float16.init)
                 func predict() throws -> TileOutputView { try engine.predict { dst in half.withUnsafeBufferPointer { dst.update(from: $0.baseAddress!, count: $0.count) } } }
@@ -197,9 +200,9 @@ enum AppleBenchmark {
                 if unit == .cpu { reference = output }
                 let psnr = reference.count == output.count ? String(PixelMath.psnr(output, reference)) : "unavailable"
                 let inputPSNR = PixelMath.psnr(PixelMath.downsample4x(output, width: CoreMLEngine.outputSize, height: CoreMLEngine.outputSize), probe.floats)
-                log("model=\(model.rawValue) unit=\(unit.rawValue) load_ms=\(load) median_ms=\((times[4] + times[5]) / 2) psnr_cpu=\(psnr) psnr_input=\(inputPSNR) nonfinite=\(PixelMath.hasNonFinite(output)) constant=\(PixelMath.isConstant(output))")
+                log("variant=\(variant.rawValue) unit=\(unit.rawValue) load_ms=\(load) median_ms=\((times[4] + times[5]) / 2) psnr_cpu=\(psnr) psnr_input=\(inputPSNR) nonfinite=\(PixelMath.hasNonFinite(output)) constant=\(PixelMath.isConstant(output))")
                 engine.unload()
-            } catch { log("model=\(model.rawValue) unit=\(unit.rawValue) elapsed_ms=\(Date().timeIntervalSince(start) * 1000) ERROR=\(error)") }
+            } catch { log("variant=\(variant.rawValue) unit=\(unit.rawValue) elapsed_ms=\(Date().timeIntervalSince(start) * 1000) ERROR=\(error)") }
         }
     }
 

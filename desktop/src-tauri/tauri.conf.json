@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "LocalSR",
-  "version": "0.6.1-beta",
+  "version": "0.7.2-beta",
   "identifier": "com.localsr.desktop.next",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -30,6 +30,8 @@
         "center": true,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
+        "backgroundThrottling": "throttle",
+        "backgroundColor": [22, 22, 22, 255],
         "trafficLightPosition": {
           "x": 18,
           "y": 28
@@ -101,6 +103,17 @@
         "description": "Video that can be enhanced by LocalSR Labs",
         "role": "Editor",
         "rank": "Alternate"
+      },
+      {
+        "ext": ["localsr-run"],
+        "name": "LocalSR run request",
+        "description": "A request for LocalSR to process files, written by a plugin",
+        "role": "Viewer",
+        "rank": "Default",
+        "exportedType": {
+          "identifier": "com.localsr.run-request",
+          "conformsTo": ["public.json"]
+        }
       }
     ],
     "windows": {
@@ -117,7 +130,10 @@
       }
     },
     "macOS": {
-      "minimumSystemVersion": "12.0"
+      "minimumSystemVersion": "12.0",
+      "files": {
+        "Resources/Assets.car": "../../packaging/icons/Assets.car"
+      }
     },
     "linux": {
       "appimage": {
@@ -135,7 +151,8 @@
     ],
     "shortDescription": "Private local image and video restoration",
     "longDescription": "LocalSR enhances images and video locally with externally downloaded AI models.",
-    "copyright": "Copyright 2026 Hermes Reisner"
+    "copyright": "Copyright 2026 Hermes Reisner",
+    "license": "AGPL-3.0-only"
   },
   "plugins": {
     "updater": {

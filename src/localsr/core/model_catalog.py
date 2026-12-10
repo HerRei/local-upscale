@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import os
 import shutil
@@ -27,6 +28,13 @@ LICENSE_URLS: dict[str, str] = {
     "CC BY-NC-SA 4.0": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
     "MIT": "https://opensource.org/license/mit",
     "MIT OR Apache-2.0": "https://opensource.org/license/mit",
+    # Kandinsky ImageSR 2.0: the transformer and pipeline are MIT, its FLUX.1-schnell VAE
+    # Apache-2.0. The pinned model card's License section states both.
+    "MIT AND Apache-2.0": (
+        "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0/blob/"
+        "7b97cf49816622f60b1b5282dab0e1d24b553171/README.md#license"
+    ),
+    "PolyForm-Shield-1.0.0": "https://github.com/HerRei/localsr-app-models/blob/main/NOTICE.md",
 }
 
 
@@ -40,12 +48,26 @@ class ModelPurpose(StrEnum):
     PHOTO = "photo"
     ANIME = "anime"
     ILLUSTRATION = "illustration"
+    FILM = "film"
+    OLD_VIDEO = "old_video"
     DENOISE = "denoise"
     DEBLUR = "deblur"
     COLORIZE = "colorize"
     RESTORATION = "restoration"
     FACE = "face"
     VIDEO = "video"
+    BACKGROUND = "background"
+    # Fills painted marks (Dust & scratches); never a fix, upscaler or preset choice.
+    INPAINT = "inpaint"
+    # Brightens dark photos (Low light, Labs); never a fix, upscaler or preset choice.
+    LOWLIGHT = "lowlight"
+    # Finds the lines of text in a photo (Text, Labs); never a fix, upscaler or preset choice.
+    TEXT = "text"
+    # Restores aligned face crops (Faces); never a fix, upscaler or preset choice.
+    FACE_RECOVERY = "face_recovery"
+    # Checks a photo for clear JPEG damage and noise (Suggestions, Labs); never a fix, upscaler
+    # or preset choice.
+    DIAGNOSIS = "diagnosis"
 
 
 class QualityTier(IntEnum):
@@ -88,7 +110,7 @@ class CatalogModel:
     # models without a compatible companion.
     pair_with: str = ""
     commercial_use_status: str = "allowed"
-    # One plain-language line for the model library ("Fast everyday photos").
+    # One plain-language line for the model library ("Everyday photos").
     role: str = ""
     # Pipeline stage the checkpoint serves: upscale, deblock, restore, or
     # face_restore. Derived from purposes and scale when left empty.
@@ -96,6 +118,18 @@ class CatalogModel:
     # False keeps a checkpoint out of the Quick and Best presets: the library offers it,
     # and a user can pin it, but no preset picks it on its own (a slow specialist).
     preset_eligible: bool = True
+    # Models that are sizes of one design share a family; `variant` names the size in plain
+    # words ("Small", "Large"), so the library can offer the sizes side by side.
+    family: str = ""
+    variant: str = ""
+    # Seconds per megapixel of output relative to Real-ESRGAN x4 (1.0), measured by us; 0
+    # means not measured, and the model gets no estimated time in the library.
+    relative_time: float = 0.0
+    # The checkpoint has group norms, so tiles normalised on their own statistics come out in
+    # their own tone (a step on every tile border that no halo fixes); the engine then reads
+    # the statistics from tiles spread over the photo and shares them (core/tile_statistics.py).
+    # Set only where such steps were measured.
+    shared_tile_statistics: bool = False
 
     @property
     def stage_kind(self) -> str:
@@ -127,7 +161,7 @@ class CatalogModel:
 
     @property
     def content(self) -> tuple[str, ...]:
-        """Content types the checkpoint is meant for: photo, illustration, face."""
+        """Content types the checkpoint is meant for: photo, illustration, film, old_video, face."""
         found: list[str] = []
         if ModelPurpose.FACE in self.purposes:
             found.append("face")
@@ -135,6 +169,10 @@ class CatalogModel:
             found.append("photo")
         if ModelPurpose.ILLUSTRATION in self.purposes or ModelPurpose.ANIME in self.purposes:
             found.append("illustration")
+        if ModelPurpose.FILM in self.purposes:
+            found.append("film")
+        if ModelPurpose.OLD_VIDEO in self.purposes:
+            found.append("old_video")
         return tuple(found)
 
     @property
@@ -172,32 +210,38 @@ class CatalogModel:
     def license_url(self) -> str:
         return license_url_for(self.license_name)
 
+    @property
+    def terms_acceptance_required(self) -> bool:
+        return self.commercial_use_status != "allowed" or "NC" in self.license_name.upper()
 
-# The detector is infrastructure for the optional face-aware path rather than
-# a Spandrel restoration checkpoint, so it deliberately stays out of
-# MODEL_CATALOG and the user-facing model picker.  It is fetched only when a
-# face-aware job is requested and is subjected to the same HTTPS, size, hash,
-# partial-download, and atomic-install policy as restoration models.
+
+# The face detector and landmarks are infrastructure for Faces rather than a Spandrel checkpoint,
+# so they deliberately stay out of MODEL_CATALOG and the user-facing model picker. They are
+# the two networks of Google's Face Landmarker bundle (a zip: BlazeFace short-range detector and
+# the 478-point face mesh), Apache-2.0, trained by Google on consented smartphone images (the
+# model cards state it, docs/model-licenses.md). They are fetched only when a face job runs and
+# are subject to the same HTTPS, size, hash, partial-download and atomic-install policy as
+# restoration models. The URL carries the bundle's version (`1`), which Google does not rewrite.
 FACE_DETECTOR_MODEL = CatalogModel(
-    model_id="yunet_face_detector_2023mar",
-    name="YuNet Face Detector (2023mar)",
-    filename="face_detection_yunet_2023mar.onnx",
-    description="Small CPU face detector used to build feathered restoration masks.",
-    size_bytes=232_589,
-    sha256="8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+    model_id="face_landmarker_bundle",
+    name="Face Landmarker bundle",
+    filename="face_landmarker.task",
+    description="Small CPU face detector and landmarks that find and align the faces to restore.",
+    size_bytes=3_758_596,
+    sha256="64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff",
     download_url=(
-        "https://github.com/opencv/opencv_zoo/raw/refs/heads/main/"
-        "models/face_detection_yunet/face_detection_yunet_2023mar.onnx"
+        "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/"
+        "float16/1/face_landmarker.task"
     ),
-    architecture="YuNet",
+    architecture="BlazeFace + FaceMesh",
     native_scale=1,
     purposes=(ModelPurpose.FACE,),
     quality_tier=QualityTier.STANDARD,
     speed_tier=SpeedTier.FAST,
     recommended_halo=0,
-    source_url=("https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet"),
-    license_name="MIT",
-    author="Shiqi Yu · OpenCV Zoo",
+    source_url="https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker",
+    license_name="Apache-2.0",
+    author="Google · MediaPipe",
     memory_factor=0.1,
     time_factor=0.1,
     speed_factor=1.0,
@@ -205,14 +249,66 @@ FACE_DETECTOR_MODEL = CatalogModel(
 )
 
 
+# The text detector is infrastructure for the Text step, like the face detector: not a model the
+# user picks, and fetched by the engine on the first job that finds text, through the same HTTPS,
+# size, hash, partial-download and atomic-install policy as the catalog's models.
+TEXT_DETECTOR_MODEL = CatalogModel(
+    model_id="ppocrv4_text_detector",
+    name="PP-OCRv4 Text Detector (mobile)",
+    filename="ch_PP-OCRv4_det_infer.onnx",
+    description="Small CPU detector that finds the lines of text in a photo for the Text step.",
+    size_bytes=4_745_517,
+    sha256="d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9",
+    download_url=(
+        "https://huggingface.co/SWHL/RapidOCR/resolve/"
+        "1cfba2e90fc938db55889873735088de210cc173/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx"
+    ),
+    architecture="DBNet",
+    native_scale=1,
+    purposes=(ModelPurpose.TEXT,),
+    quality_tier=QualityTier.STANDARD,
+    speed_tier=SpeedTier.FAST,
+    recommended_halo=0,
+    source_url="https://huggingface.co/SWHL/RapidOCR",
+    license_name="Apache-2.0",
+    author="PaddlePaddle Authors · RapidOCR",
+    memory_factor=0.1,
+    time_factor=0.1,
+    speed_factor=1.0,
+    commercial_use_status="allowed",
+)
+
+# The detectors the steps fetch for themselves (see `StepDefinition.downloads`): not models to
+# pick, listed by id so the registry export can name them with their sizes.
+STEP_DOWNLOADS: dict[str, CatalogModel] = {
+    FACE_DETECTOR_MODEL.model_id: FACE_DETECTOR_MODEL,
+    TEXT_DETECTOR_MODEL.model_id: TEXT_DETECTOR_MODEL,
+}
+
+# Release tag on HerRei/localsr-app-models holding LocalSR Faces and Photo Check v2 (`v1`).
+UNSET_REVISION = "revision-not-set"
+FACES_MODEL_REVISION = "v1"
+# Release tag on HerRei/localsr-models holding Anime S and Illustration S (`v2`).
+LOCALSR_MODELS_V2_RELEASE = "v2"
+# Release tag on HerRei/localsr-models for Film S/M and Old Video S/M. While it is UNSET_REVISION
+# (their blind-test gates are pending) the four stay out of MODEL_CATALOG (`HELD_VINTAGE_MODELS`),
+# and Film and Old video content use the photo models.
+LOCALSR_VINTAGE_MODELS_RELEASE = UNSET_REVISION
+
+
 MODEL_CATALOG = (
     CatalogModel(
         model_id="hat_s_x4",
-        role="Lighter HAT for laptops and small GPUs",
+        family="hat",
+        variant="Small",
+        role="Clean photos, on laptops and small GPUs",
         stage="upscale",
         name="HAT-S ×4 — Slim",
         filename="HAT-S_SRx4.pth",
-        description="The lightest official HAT variant. Best default for laptops and smaller GPUs.",
+        description=(
+            "The lightest official HAT variant. Fits laptops and smaller GPUs, but takes about "
+            "seven times as long as Real-ESRGAN ×4."
+        ),
         size_bytes=81_089_561,
         sha256="a92f81bd2c0c1aaa371a6e4d6cac69e749fde2e36196885ee47a4a3667542c9a",
         download_url=f"{CATALOG_BASE_URL}/HAT-S_SRx4.pth?download=true",
@@ -226,41 +322,14 @@ MODEL_CATALOG = (
         memory_factor=0.65,
         time_factor=0.65,
         speed_factor=0.65,
+        relative_time=7.4,
         vram_estimate_mb=2000,
-        pair_with="hat_s_x4_face",
-    ),
-    CatalogModel(
-        model_id="hat_s_x4_face",
-        role="Face companion for HAT-S; bring your own checkpoint",
-        stage="face_restore",
-        name="HAT-S ×4 Face — Restoration",
-        filename="base_95k_interp_a0p1.pth",
-        description=(
-            "Face-specialized HAT-S checkpoint with unresolved training-data/weight rights. "
-            "LocalSR can verify a user-supplied copy but does not auto-download it."
-        ),
-        size_bytes=40_484_805,
-        sha256="92277daf002214307bea6f1e06b4fa745acdb7690728a0a9a619076e7bc8d7f2",
-        download_url="https://github.com/HerRei/HAT/releases/download/v1.0.0-face-interp/base_95k_interp_a0p1.pth",
-        architecture="HAT",
-        native_scale=4,
-        purposes=(ModelPurpose.FACE, ModelPurpose.PHOTO),
-        quality_tier=QualityTier.HIGH,
-        speed_tier=SpeedTier.MEDIUM,
-        recommended_halo=16,
-        source_url="https://github.com/HerRei/HAT",
-        license_name="Checkpoint rights unverified",
-        author="HerRei / XPixel Group",
-        memory_factor=0.65,
-        time_factor=0.65,
-        speed_factor=0.65,
-        vram_estimate_mb=2000,
-        pair_with="hat_s_x4",
-        commercial_use_status="unclear",
     ),
     CatalogModel(
         model_id="hat_l_x4_imagenet",
-        role="Highest fidelity on clean sources; slow",
+        family="hat",
+        variant="Large",
+        role="Clean photos, closest to the source",
         stage="upscale",
         name="HAT-L ×4 ImageNet — Large",
         filename="HAT-L_SRx4_ImageNet-pretrain.pth",
@@ -278,46 +347,16 @@ MODEL_CATALOG = (
         memory_factor=1.8,
         time_factor=1.8,
         speed_factor=0.30,
+        relative_time=19,
         vram_estimate_mb=6000,
-        pair_with="hat_l_x4_face",
-    ),
-    CatalogModel(
-        model_id="hat_l_x4_face",
-        role="Face companion for HAT-L; bring your own checkpoint",
-        stage="face_restore",
-        name="HAT-L ×4 Face — Restoration",
-        filename="hat_l_x4_face_task4.pth",
-        description=(
-            "Face-specialized HAT-L checkpoint blended for enhanced facial restoration while "
-            "preserving clean-image fidelity. LocalSR can verify a user-supplied copy but does "
-            "not auto-download it."
-        ),
-        size_bytes=165_676_233,
-        sha256="8a5548208310fcc7195abd4e1cf17ed87faaf3e5c38e2edeb63a45ac5b9c2af4",
-        download_url="https://github.com/HerRei/HAT/releases/download/v1.0.1-hat-l-face/hat_l_x4_face_task4.pth",
-        architecture="HAT",
-        native_scale=4,
-        purposes=(ModelPurpose.FACE, ModelPurpose.PHOTO),
-        quality_tier=QualityTier.MAXIMUM,
-        speed_tier=SpeedTier.SLOW,
-        recommended_halo=16,
-        source_url="https://github.com/HerRei/HAT",
-        license_name="Checkpoint rights unverified",
-        author="HerRei / XPixel Group",
-        memory_factor=1.8,
-        time_factor=1.8,
-        speed_factor=0.30,
-        vram_estimate_mb=6000,
-        pair_with="hat_l_x4_imagenet",
-        commercial_use_status="unclear",
     ),
     CatalogModel(
         model_id="denoise_realplksr_1x",
-        role="Fast photo denoising",
+        role="Noisy photos",
         stage="restore",
         name="RealPLKSR Denoise — Slim",
         filename="1xDeNoise_realplksr_otf.pth",
-        description="A very fast, lightweight denoising model trained on Nomosv2 to rapidly clean up noisy photos.",
+        description="A denoising model trained on Nomosv2 to clean up noisy photos.",
         size_bytes=29_559_554,
         sha256="f4774fbe13ceaa9df390343c2baaa980061458ef27292fa6aca6740d87608a8e",
         download_url="https://github.com/Phhofm/models/releases/download/1xDeNoise_realplksr_otf/1xDeNoise_realplksr_otf.pth",
@@ -327,17 +366,20 @@ MODEL_CATALOG = (
         quality_tier=QualityTier.HIGH,
         speed_tier=SpeedTier.FAST,
         recommended_halo=8,
+        shared_tile_statistics=True,
         source_url="https://github.com/Phhofm/models",
         license_name="CC BY 4.0",
         author="Philip Hofmann",
         memory_factor=0.38,
         time_factor=0.25,
         speed_factor=0.85,
+        # Calibrated from PyTorch MPS wall time with shared_tile_statistics enabled (5 MP, halo=32).
+        relative_time=14.0,
         vram_estimate_mb=1000,
     ),
     CatalogModel(
         model_id="nafnet_sidd_width64",
-        role="Strongest camera-noise removal; large download",
+        role="Strong camera noise",
         stage="restore",
         name="NAFNet SIDD Width64 — Large",
         filename="NAFNet-SIDD-width64.pth",
@@ -364,11 +406,12 @@ MODEL_CATALOG = (
         memory_factor=1.45,
         time_factor=1.25,
         speed_factor=0.50,
+        relative_time=6.6,
         vram_estimate_mb=4000,
     ),
     CatalogModel(
         model_id="esrgan_hfa2k_x4",
-        role="Best anime and illustration; keeps colours and fine lines",
+        role="Anime and illustration; keeps fine lines",
         stage="upscale",
         name="ESRGAN 4x HFA2k — Best",
         filename="4xHFA2k.pth",
@@ -392,12 +435,13 @@ MODEL_CATALOG = (
         memory_factor=1.05,
         time_factor=1.0,
         speed_factor=0.55,
+        relative_time=2.8,
         vram_estimate_mb=1800,
         commercial_use_status="allowed",
     ),
     CatalogModel(
         model_id="realplksr_hfa2k_anime_x4",
-        role="Anime and illustration · high quality",
+        role="Anime frames; can soften fine lines",
         stage="upscale",
         name="RealPLKSR 4x HFA2k — Anime",
         filename="4xHFA2k_ludvae_realplksr_dysample.pth",
@@ -423,19 +467,19 @@ MODEL_CATALOG = (
         memory_factor=0.88,
         time_factor=0.85,
         speed_factor=0.85,
+        relative_time=2,
         vram_estimate_mb=800,
         commercial_use_status="allowed",
     ),
     CatalogModel(
         model_id="localsr_quick_x4_v1",
-        role="Fast everyday photos; Neural Engine and tiny download",
+        family="localsr_photo",
+        variant="Small",
+        role="Everyday photos",
         stage="upscale",
         name="LocalSR Photo S",
         filename="4xLocalSRPhoto_PULSE-64x8.safetensors",
-        description=(
-            "Compact ×4 photo upscaler (PULSE, 0.62M parameters) trained on CC0 photos. "
-            "Runs entirely on Apple's Neural Engine."
-        ),
+        description="Compact ×4 photo upscaler (PULSE, 0.62M parameters) trained on CC0 photos.",
         size_bytes=2_479_984,
         sha256="73e4b540753cbe8ba2897cef2c6c3e8e51436835fa6c67217a997c3e1b13ea17",
         download_url=(
@@ -454,18 +498,21 @@ MODEL_CATALOG = (
         memory_factor=0.50,
         time_factor=0.35,
         speed_factor=0.98,
+        relative_time=0.075,
         vram_estimate_mb=500,
         commercial_use_status="allowed",
     ),
     CatalogModel(
         model_id="localsr_best_x4_v1",
-        role="Detailed photos and soft camera shots; Neural Engine",
+        family="localsr_photo",
+        variant="Medium",
+        role="Detailed photos and soft camera shots",
         stage="upscale",
         name="LocalSR Photo M",
         filename="4xLocalSRPhoto_PULSE-96x12.safetensors",
         description=(
             "×4 photo upscaler (PULSE, 2.03M parameters) trained on CC0 photos including a "
-            "camera lens-blur regime. Runs entirely on Apple's Neural Engine."
+            "camera lens-blur regime."
         ),
         size_bytes=8_142_848,
         sha256="5446207377284658a3c306dd5eac0aa2662f4f9344ee10f59ea3ab4ec67c18c1",
@@ -485,12 +532,82 @@ MODEL_CATALOG = (
         memory_factor=0.65,
         time_factor=0.55,
         speed_factor=0.88,
+        relative_time=0.12,
         vram_estimate_mb=700,
         commercial_use_status="allowed",
     ),
     CatalogModel(
+        model_id="localsr_anime_x4_v1",
+        family="localsr_anime",
+        role="Anime, cel animation, and cartoons",
+        stage="upscale",
+        name="LocalSR Anime S",
+        filename="4xLocalSRAnime_PULSE-64x8.safetensors",
+        description=(
+            "Compact ×4 anime upscaler (PULSE, 0.62M parameters) trained on licence-clean "
+            "CC0, public domain, and CC BY animation frames and line art."
+        ),
+        size_bytes=2_480_144,
+        sha256="ed1e2362b26ac17daa45fcf38b4dbe6681140692eace712e0a0e32debc62212a",
+        download_url=(
+            f"https://github.com/HerRei/localsr-models/releases/download/"
+            f"{LOCALSR_MODELS_V2_RELEASE}/4xLocalSRAnime_PULSE-64x8.safetensors"
+        ),
+        architecture="PULSE",
+        native_scale=4,
+        purposes=(ModelPurpose.ANIME,),
+        quality_tier=QualityTier.HIGH,
+        speed_tier=SpeedTier.FAST,
+        recommended_halo=32,
+        source_url="https://github.com/HerRei/localsr-models",
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        memory_factor=0.50,
+        time_factor=0.35,
+        speed_factor=0.98,
+        relative_time=0.0,
+        vram_estimate_mb=500,
+        commercial_use_status="allowed",
+        preset_eligible=False,
+    ),
+    CatalogModel(
+        model_id="localsr_illustration_x4_v1",
+        family="localsr_illustration",
+        role="Illustrations, vector art, and prints",
+        stage="upscale",
+        name="LocalSR Illustration S",
+        filename="4xLocalSRIllustration_PULSE-64x8.safetensors",
+        description=(
+            "Compact ×4 illustration upscaler (PULSE, 0.62M parameters) trained only on CC0 "
+            "and public-domain illustrations, prints, and vector art. Keeps flat colours and "
+            "crisp linework."
+        ),
+        size_bytes=2_480_120,
+        sha256="841e1355950dee94b32d2bd1eb1d43e424f95f14ab4ce368987a6114b2d3630a",
+        download_url=(
+            f"https://github.com/HerRei/localsr-models/releases/download/"
+            f"{LOCALSR_MODELS_V2_RELEASE}/4xLocalSRIllustration_PULSE-64x8.safetensors"
+        ),
+        architecture="PULSE",
+        native_scale=4,
+        purposes=(ModelPurpose.ILLUSTRATION,),
+        quality_tier=QualityTier.HIGH,
+        speed_tier=SpeedTier.FAST,
+        recommended_halo=32,
+        source_url="https://github.com/HerRei/localsr-models",
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        memory_factor=0.50,
+        time_factor=0.35,
+        speed_factor=0.98,
+        relative_time=0.0,
+        vram_estimate_mb=500,
+        commercial_use_status="allowed",
+        preset_eligible=False,
+    ),
+    CatalogModel(
         model_id="span_photo_x4",
-        role="Fast everyday photos; seconds even on CPU",
+        role="Everyday photos, also without a GPU",
         stage="upscale",
         name="SPAN 4x NomosUni — Quick",
         filename="4xNomosUni_span_multijpg.pth",
@@ -513,11 +630,12 @@ MODEL_CATALOG = (
         memory_factor=0.92,
         time_factor=0.96,
         speed_factor=0.96,
+        relative_time=0.086,
         vram_estimate_mb=500,
     ),
     CatalogModel(
         model_id="realplksr_nomoswebphoto_x4",
-        role="Best photo detail; trained on real-world JPEG damage",
+        role="Photo detail, also from compressed JPEGs",
         stage="upscale",
         name="RealPLKSR 4x NomosWebPhoto — Best",
         filename="4xNomosWebPhoto_RealPLKSR.pth",
@@ -540,12 +658,13 @@ MODEL_CATALOG = (
         memory_factor=0.80,
         time_factor=0.70,
         speed_factor=0.70,
+        relative_time=0.6,
         vram_estimate_mb=1200,
         commercial_use_status="allowed",
     ),
     CatalogModel(
         model_id="realesrgan_x2plus",
-        role="Native 2× for modest enlargements",
+        role="Photos at 2×, for modest enlargements",
         stage="upscale",
         name="Real-ESRGAN ×2 — Compact",
         filename="RealESRGAN_x2plus.pth",
@@ -570,11 +689,12 @@ MODEL_CATALOG = (
         memory_factor=1.05,
         time_factor=1.0,
         speed_factor=0.55,
+        relative_time=1.2,
         vram_estimate_mb=1800,
     ),
     CatalogModel(
         model_id="fbcnn_color",
-        role="Removes JPEG blocking before upscaling",
+        role="JPEG blocks, before enlarging",
         stage="deblock",
         name="FBCNN Color — JPEG Restoration",
         filename="fbcnn_color.pth",
@@ -599,11 +719,12 @@ MODEL_CATALOG = (
         memory_factor=1.25,
         time_factor=1.15,
         speed_factor=0.45,
+        relative_time=3,
         vram_estimate_mb=2500,
     ),
     CatalogModel(
         model_id="nafnet_gopro_deblur",
-        role="Camera motion deblurring",
+        role="Blur from camera movement",
         stage="restore",
         name="NAFNet GoPro Deblur",
         filename="NAFNet-GoPro-width64.pth",
@@ -627,11 +748,44 @@ MODEL_CATALOG = (
         memory_factor=0.75,
         time_factor=0.65,
         speed_factor=0.65,
+        relative_time=6.9,
+        vram_estimate_mb=1500,
+    ),
+    CatalogModel(
+        model_id="nafnet_reds_deblur",
+        role="Blur from camera or subject movement",
+        stage="restore",
+        name="NAFNet REDS Deblur",
+        filename="NAFNet-REDS-width64.pth",
+        description=(
+            "Single-image motion deblurring model trained on video frames. Tends to leave a "
+            "sharp picture alone and adds less texture than GoPro Deblur, which is stronger "
+            "on a clean straight streak."
+        ),
+        size_bytes=271_756_689,
+        sha256="175fe8b3cdf3abedfbc87769779c3d9f491e05bb2e73ea9d627883f90a4b2df3",
+        download_url=(
+            "https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/models/"
+            "nafnet_deblur/v1/NAFNet-REDS-width64.pth"
+        ),
+        architecture="NAFNet",
+        native_scale=1,
+        purposes=(ModelPurpose.DEBLUR, ModelPurpose.RESTORATION, ModelPurpose.PHOTO),
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=32,
+        source_url="https://github.com/megvii-research/NAFNet",
+        license_name="MIT",
+        author="Liangyu Chen et al. / megvii-research",
+        memory_factor=0.75,
+        time_factor=0.65,
+        speed_factor=0.65,
+        relative_time=0.0,
         vram_estimate_mb=1500,
     ),
     CatalogModel(
         model_id="realesrgan_x4plus",
-        role="The classic real-world photo upscaler; robust on unknown damage",
+        role="Mixed damage; smoother on fine texture",
         stage="upscale",
         name="Real-ESRGAN ×4 — Classic",
         filename="RealESRGAN_x4plus.pth",
@@ -657,18 +811,18 @@ MODEL_CATALOG = (
         memory_factor=1.05,
         time_factor=1.0,
         speed_factor=0.55,
+        relative_time=1,
         vram_estimate_mb=1800,
     ),
     CatalogModel(
         model_id="realesrgan_x4plus_anime_6b",
-        role="Fast anime and illustration upscaler; clean lines and flat colour",
+        role="Anime and line art; clean, flat colour",
         stage="upscale",
         name="Real-ESRGAN ×4 Anime — Fast",
         filename="RealESRGAN_x4plus_anime_6B.pth",
         description=(
             "Official compact Real-ESRGAN ×4 checkpoint for anime and illustration: six RRDB "
-            "blocks, so it runs in a fraction of the time of the photo models while keeping "
-            "line art crisp."
+            "blocks and about the speed of Real-ESRGAN ×4, while keeping line art crisp."
         ),
         size_bytes=17_938_799,
         sha256="f872d837d3c90ed2e05227bed711af5671a6fd1c9f7d7e91c911a61f155e99da",
@@ -688,11 +842,12 @@ MODEL_CATALOG = (
         memory_factor=0.6,
         time_factor=0.45,
         speed_factor=0.9,
+        relative_time=1.2,
         vram_estimate_mb=900,
     ),
     CatalogModel(
         model_id="swinir_m_real_x4_gan",
-        role="Transformer upscaler trained on real-world degradation; sharp, slower",
+        role="Photos with mixed blur and compression",
         stage="upscale",
         name="SwinIR ×4 Real — Transformer",
         filename="003_realSR_BSRGAN_DFO_s64w8_SwinIR-M_x4_GAN.pth",
@@ -719,11 +874,12 @@ MODEL_CATALOG = (
         memory_factor=1.2,
         time_factor=1.3,
         speed_factor=0.45,
+        relative_time=5.2,
         vram_estimate_mb=2500,
     ),
     CatalogModel(
         model_id="scunet_color_real_psnr",
-        role="Blind denoising for real photos with unknown noise and compression",
+        role="Mixed noise and compression",
         stage="restore",
         name="SCUNet Color — Blind Denoise",
         filename="scunet_color_real_psnr.pth",
@@ -749,18 +905,19 @@ MODEL_CATALOG = (
         memory_factor=0.9,
         time_factor=0.8,
         speed_factor=0.7,
+        relative_time=6.7,
         vram_estimate_mb=1500,
     ),
     CatalogModel(
         model_id="bhi_dat2_real_x4",
-        role="Lettering, buildings and clean photos; very slow",
+        role="Lettering, masonry and clean photos",
         stage="upscale",
         name="DAT2 ×4 BHI Real — Lettering and buildings",
         filename="4xBHI_dat2_real.pth",
         description=(
             "Philip Hofmann's DAT2 transformer trained on his BHI photo set. Sharpest on "
-            "lettering, masonry and clean photos; foliage and fur can come out soft. Up to ten "
-            "times slower than Best, so no preset picks it on its own."
+            "lettering, masonry and clean photos; foliage and fur can come out soft. Roughly "
+            "twenty times slower than Best, so no preset picks it on its own."
         ),
         size_bytes=140_196_334,
         sha256="14d85e754935332e289d04ab9c29ca2ebaf33dcc8ead4a637d92fe3fbbaaa0b0",
@@ -780,19 +937,20 @@ MODEL_CATALOG = (
         # Measured 73 s per input megapixel on an M1 Pro (MPS baseline 38 s/MP).
         time_factor=1.9,
         speed_factor=0.10,
+        relative_time=12,
         vram_estimate_mb=4000,
         commercial_use_status="allowed",
         preset_eligible=False,
     ),
     CatalogModel(
         model_id="realwebphoto_v4_dat2_x4",
-        role="Noisy, compressed web and phone photos; very slow",
+        role="Resized, compressed web and phone photos",
         stage="upscale",
         name="DAT2 ×4 RealWebPhoto v4 — Noisy photos",
         filename="4xRealWebPhoto_v4_dat2.pth",
         description=(
             "Philip Hofmann's DAT2 transformer trained for photos that were resized, compressed "
-            "and noisy before upscaling. Up to ten times slower than Best, so no preset picks it "
+            "and noisy before upscaling. Roughly twelve times slower than Best, so no preset picks it "
             "on its own."
         ),
         size_bytes=140_299_118,
@@ -814,13 +972,14 @@ MODEL_CATALOG = (
         # Measured 73 s per input megapixel on an M1 Pro (MPS baseline 38 s/MP).
         time_factor=1.9,
         speed_factor=0.10,
+        relative_time=7.1,
         vram_estimate_mb=4000,
         commercial_use_status="allowed",
         preset_eligible=False,
     ),
     CatalogModel(
         model_id="ddcolor_modelscope",
-        role="Photo colorization (DDColor-L); large download",
+        role="Colour for black-and-white photos",
         stage="restore",
         name="DDColor — DDColor-L",
         filename="ddcolor_modelscope.pth",
@@ -850,9 +1009,322 @@ MODEL_CATALOG = (
         vram_estimate_mb=2000,
         commercial_use_status="allowed",
     ),
+    CatalogModel(
+        model_id="birefnet_general",
+        name="BiRefNet",
+        role="Removes the background of a photo",
+        stage="background",
+        filename="birefnet_general.safetensors",
+        description="General-purpose photo background removal.",
+        size_bytes=444_473_596,
+        sha256="9ab37426bf4de0567af6b5d21b16151357149139362e6e8992021b8ce356a154",
+        download_url=(
+            "https://huggingface.co/ZhengPeng7/BiRefNet/resolve/"
+            "e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4/model.safetensors"
+        ),
+        architecture="BiRefNet",
+        native_scale=1,
+        purposes=(ModelPurpose.BACKGROUND,),
+        recommended_halo=0,
+        source_url="https://huggingface.co/ZhengPeng7/BiRefNet",
+        license_name="MIT",
+        author="ZhengPeng et al.",
+        preset_eligible=False,
+    ),
+    CatalogModel(
+        model_id="migan",
+        name="MI-GAN",
+        role="Fills wider marks in Dust & scratches",
+        stage="inpaint",
+        filename="migan_pipeline_v2.onnx",
+        description=(
+            "Fills the wider marks you paint in Dust & scratches by continuing what is around "
+            "them. Thin marks are filled without it."
+        ),
+        size_bytes=28_079_181,
+        sha256="6f1f3530a1a2324b19752018ce756088b07973cda8d7d890034ace5c8a48c40b",
+        download_url=(
+            "https://huggingface.co/andraniksargsyan/migan/resolve/"
+            "406830d0fa60666da0071c342ad2fbc8f30c5c64/migan_pipeline_v2.onnx"
+        ),
+        architecture="MI-GAN",
+        native_scale=1,
+        purposes=(ModelPurpose.INPAINT,),
+        speed_tier=SpeedTier.FAST,
+        recommended_halo=0,
+        source_url="https://huggingface.co/andraniksargsyan/migan",
+        license_name="MIT",
+        author="Andranik Sargsyan et al. · Picsart AI Research",
+        preset_eligible=False,
+    ),
+    CatalogModel(
+        model_id="cidnet_lowlight",
+        name="HVI-CIDNet",
+        role="Brightens dark photos in Low light",
+        stage="lowlight",
+        filename="cidnet_lowlight.safetensors",
+        description=(
+            "Brightens photos taken in too little light, for the Low light fix. It looks at a "
+            "reduced copy of the whole photo and carries brightness and colour back to full "
+            "size. Needs about 7.8 GB of graphics memory; on a Mac, 16 GB of memory or more."
+        ),
+        size_bytes=7_920_332,
+        sha256="2291407125e809cc9c0614cc2d010d21d309a66eb3da33e1ee2386a68fa05894",
+        # Fediory/HVI-CIDNet-Generalization, the weights trained for unseen scenes; the model
+        # card and the code repository (github.com/Fediory/HVI-CIDNet) are MIT.
+        download_url=(
+            "https://huggingface.co/Fediory/HVI-CIDNet-Generalization/resolve/"
+            "51481ef2546f870060c43eb6d6525399f5b3d2d3/model.safetensors"
+        ),
+        architecture="HVI-CIDNet",
+        native_scale=1,
+        purposes=(ModelPurpose.LOWLIGHT,),
+        speed_tier=SpeedTier.FAST,
+        recommended_halo=0,
+        source_url="https://huggingface.co/Fediory/HVI-CIDNet-Generalization",
+        license_name="MIT",
+        author="Qingsen Yan, Yixu Feng et al. · HVI-CIDNet",
+        # The device memory the lighter analysis (1333 x 1000 pixels, the same count for any
+        # shape of photo) needs. Measured at 12 MP (4:3) on an M1 Pro: it ran with a Metal
+        # allocator cap of 4.5 GiB and failed at 4.4. The engine lets a job use 62 % of the Apple
+        # GPU's recommended working set, which is what a device reports as its total, so the
+        # total must be 4.5 / 0.62 = 7.3 GiB: a Mac with 16 GB passes, an 8 GB Mac (5.3 GiB)
+        # does not. Where the model runs on the CPU, the window checks the system memory
+        # instead (`LOWLIGHT_CPU_MEMORY` in fixRows.ts).
+        vram_estimate_mb=7450,
+        preset_eligible=False,
+    ),
+    # LocalSR's own face model (faces_a_nafnet32_s1: NAFNet width 32, 17,111,907 parameters,
+    # 40,000 training steps on public-domain portraits of long-dead sitters and Z-Image-Turbo
+    # Apache-2.0 synthetic faces), published in HerRei/localsr-app-models release v1 under
+    # PolyForm-Shield-1.0.0.
+    CatalogModel(
+        model_id="localsr_faces_x1",
+        name="LocalSR Faces",
+        filename="localsr_faces_x1.safetensors",
+        description=(
+            "Restores the faces of a photo for the Faces step (NAFNet width 32, trained on "
+            "public-domain portraits and Z-Image-Turbo synthetic faces). It looks at each face "
+            "on its own, aligned in a 512 px square, and its change is pasted back with the "
+            "strength you set."
+        ),
+        size_bytes=68_510_420,
+        sha256="bd27f3bc34bd04a9b8b15435e4530947aa201ac8481cd131f0696ec71b689527",
+        download_url=(
+            "https://github.com/HerRei/localsr-app-models/releases/download/"
+            f"{FACES_MODEL_REVISION}/localsr_faces_x1.safetensors"
+        ),
+        architecture="NAFNet",
+        native_scale=1,
+        purposes=(ModelPurpose.FACE_RECOVERY,),
+        stage="face_recovery",
+        role="Restores faces in the Faces step",
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=0,
+        source_url="https://github.com/HerRei/localsr-app-models",
+        license_name="PolyForm-Shield-1.0.0",
+        author="Hermes Reisner",
+        # Peak driver memory on an Apple M1 Pro GPU, fp32, 512 px crops in batches of 4
+        # (the engine's batch off Core ML): 3,171 MiB (3.33 GB); one crop at a time 1,123 MiB
+        # (1.18 GB). Median MPS fp32 time: 0.25 s (batch 1), 0.83 s (batch 4) (2026-12-02).
+        vram_estimate_mb=3200,
+        preset_eligible=False,
+        commercial_use_status="allowed",
+    ),
 )
 
+# Candidate N of the photo check (docs/design/autopilot.md, 5.3 and 5.4): LocalSR's Diagnosis v2
+# network (1.71M parameters, 6,958,397 bytes, NoisePhysicsBranch + PhaseBranch + 2-layer cross-crop
+# attention), trained on CC0 native-resolution photos with ISP noise and JPEG/WebP/HEIC/AVIF codecs,
+# calibrated in diagnosis_calibration.json and published in HerRei/localsr-app-models release v1.
+PENDING_DIAGNOSIS_MODEL = CatalogModel(
+    model_id="localsr_diagnosis_v2",
+    name="LocalSR Photo Check v2",
+    role="Finds clear compression damage and noise for Suggestions",
+    stage="diagnosis",
+    filename="localsr_diagnosis_v2.onnx",
+    description=(
+        "Looks jointly at nine places of a photo at its own pixels to score sensor noise and "
+        "JPEG/WebP/HEIC/AVIF compression damage for Suggestions (trained on CC0 photos). "
+        "Runs on the CPU in well under a second."
+    ),
+    size_bytes=6_958_397,
+    sha256="6dc4be40432b1f9f165e893b3f3981bdd5571f092225330e9e983ac3663f4d69",
+    download_url=(
+        "https://github.com/HerRei/localsr-app-models/releases/download/v1/"
+        "localsr_diagnosis_v2.onnx"
+    ),
+    architecture="LocalSR Diagnosis v2",
+    native_scale=1,
+    purposes=(ModelPurpose.DIAGNOSIS,),
+    speed_tier=SpeedTier.FAST,
+    recommended_halo=0,
+    source_url="https://github.com/HerRei/localsr-app-models",
+    license_name="PolyForm-Shield-1.0.0",
+    author="Hermes Reisner",
+    preset_eligible=False,
+)
+
+
+def released_diagnosis_models(
+    candidates: tuple[CatalogModel, ...] = (PENDING_DIAGNOSIS_MODEL,),
+) -> tuple[CatalogModel, ...]:
+    """The check models whose file is published: a pinned size, SHA-256 and address."""
+    return tuple(
+        model
+        for model in candidates
+        if model.size_bytes > 0 and len(model.sha256) == 64 and model.download_url
+    )
+
+
+MODEL_CATALOG = MODEL_CATALOG + released_diagnosis_models()
+
+# Film S/M and Old Video S/M: offered once LOCALSR_VINTAGE_MODELS_RELEASE names their release.
+HELD_VINTAGE_MODELS: tuple[CatalogModel, ...] = (
+    CatalogModel(
+        model_id="localsr_film_x4_v1",
+        family="localsr_film",
+        variant="Small",
+        role="8 mm / 16 mm / 35 mm film scans and stills",
+        stage="upscale",
+        name="LocalSR Film S",
+        filename="4xLocalSRFilm_PULSE-64x8.safetensors",
+        description=(
+            "Compact ×4 film upscaler (PULSE, 0.62M parameters) trained only on CC0 photographs "
+            "with analog film grain, gate weave, halation, and scan degradations."
+        ),
+        size_bytes=2_479_984,
+        sha256="6a0a4145cf8fc4019f00b66fa5d652cec2183cdaf025ea4172375167b944308b",
+        download_url=(
+            f"https://github.com/HerRei/localsr-models/releases/download/"
+            f"{LOCALSR_VINTAGE_MODELS_RELEASE}/4xLocalSRFilm_PULSE-64x8.safetensors"
+        ),
+        architecture="PULSE",
+        native_scale=4,
+        purposes=(ModelPurpose.FILM,),
+        quality_tier=QualityTier.HIGH,
+        speed_tier=SpeedTier.FAST,
+        recommended_halo=32,
+        source_url="https://github.com/HerRei/localsr-models",
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        memory_factor=0.50,
+        time_factor=0.35,
+        speed_factor=0.98,
+        relative_time=0.0,
+        vram_estimate_mb=500,
+        commercial_use_status="allowed",
+    ),
+    CatalogModel(
+        model_id="localsr_film_m_x4_v1",
+        family="localsr_film",
+        variant="Medium",
+        role="Detailed film stills and 16 mm / 35 mm transfers",
+        stage="upscale",
+        name="LocalSR Film M",
+        filename="4xLocalSRFilm_PULSE-96x12.safetensors",
+        description=(
+            "×4 film upscaler (PULSE, 2.03M parameters) trained only on CC0 photographs with "
+            "soft lens, emulsion grain, and low-resolution scan regimes."
+        ),
+        size_bytes=8_142_824,
+        sha256="787244c8102a71bfd7100b3f0a3273cdcccdabb73a8f97ffd6ea5264775c12ec",
+        download_url=(
+            f"https://github.com/HerRei/localsr-models/releases/download/"
+            f"{LOCALSR_VINTAGE_MODELS_RELEASE}/4xLocalSRFilm_PULSE-96x12.safetensors"
+        ),
+        architecture="PULSE",
+        native_scale=4,
+        purposes=(ModelPurpose.FILM,),
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=32,
+        source_url="https://github.com/HerRei/localsr-models",
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        memory_factor=0.65,
+        time_factor=0.55,
+        speed_factor=0.88,
+        relative_time=0.0,
+        vram_estimate_mb=700,
+        commercial_use_status="allowed",
+    ),
+    CatalogModel(
+        model_id="localsr_old_video_x4_v1",
+        family="localsr_old_video",
+        variant="Small",
+        role="VHS, DV, DVD, and early digital camcorders",
+        stage="upscale",
+        name="LocalSR Old Video S",
+        filename="4xLocalSROldVideo_PULSE-64x8.safetensors",
+        description=(
+            "Compact ×4 old-video upscaler (PULSE, 0.62M parameters) trained only on CC0 "
+            "photographs with DVD/DV/camcorder ringing, chroma subsampling, and block "
+            "degradations."
+        ),
+        size_bytes=2_480_016,
+        sha256="decd03429f6993dc746f7ab1a4db0089f6642de14482ba59739742ae10fa0ea1",
+        download_url=(
+            f"https://github.com/HerRei/localsr-models/releases/download/"
+            f"{LOCALSR_VINTAGE_MODELS_RELEASE}/4xLocalSROldVideo_PULSE-64x8.safetensors"
+        ),
+        architecture="PULSE",
+        native_scale=4,
+        purposes=(ModelPurpose.OLD_VIDEO,),
+        quality_tier=QualityTier.HIGH,
+        speed_tier=SpeedTier.FAST,
+        recommended_halo=32,
+        source_url="https://github.com/HerRei/localsr-models",
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        memory_factor=0.50,
+        time_factor=0.35,
+        speed_factor=0.98,
+        relative_time=0.0,
+        vram_estimate_mb=500,
+        commercial_use_status="allowed",
+    ),
+    CatalogModel(
+        model_id="localsr_old_video_m_x4_v1",
+        family="localsr_old_video",
+        variant="Medium",
+        role="Detailed VHS, DV, and standard-definition transfers",
+        stage="upscale",
+        name="LocalSR Old Video M",
+        filename="4xLocalSROldVideo_PULSE-96x12.safetensors",
+        description=(
+            "×4 old-video upscaler (PULSE, 2.03M parameters) trained only on CC0 photographs "
+            "with standard-definition broadcast, DV, and camcorder compression regimes."
+        ),
+        size_bytes=8_142_856,
+        sha256="f3a6c907a5db96b94a91f0135efa8885b104e4ddc708e0d18a5c87e79a0f8250",
+        download_url=(
+            f"https://github.com/HerRei/localsr-models/releases/download/"
+            f"{LOCALSR_VINTAGE_MODELS_RELEASE}/4xLocalSROldVideo_PULSE-96x12.safetensors"
+        ),
+        architecture="PULSE",
+        native_scale=4,
+        purposes=(ModelPurpose.OLD_VIDEO,),
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=32,
+        source_url="https://github.com/HerRei/localsr-models",
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        memory_factor=0.65,
+        time_factor=0.55,
+        speed_factor=0.88,
+        relative_time=0.0,
+        vram_estimate_mb=700,
+        commercial_use_status="allowed",
+    ),
+)
+if LOCALSR_VINTAGE_MODELS_RELEASE != UNSET_REVISION:
+    MODEL_CATALOG = MODEL_CATALOG + HELD_VINTAGE_MODELS
+
 CATALOG_BY_ID = {model.model_id: model for model in MODEL_CATALOG}
+# The model Dust & scratches uses for wide marks when it is installed (core/repair.py).
+INPAINT_MODEL = CATALOG_BY_ID["migan"]
 CATALOG_BY_FILENAME = {model.filename: model for model in MODEL_CATALOG}
 
 
@@ -912,6 +1384,8 @@ class CatalogVideoModel:
     # Speed 0 is slower than any frame-by-frame model. Quality 0 means not rated.
     quality_tier: int = 0
     speed_tier: int = 0
+    # The size in plain words when the family has several members ("Full detail", "Compact").
+    variant: str = ""
 
     @property
     def total_size_bytes(self) -> int:
@@ -921,12 +1395,21 @@ class CatalogVideoModel:
     def license_url(self) -> str:
         return license_url_for(self.license_name)
 
+    @property
+    def terms_acceptance_required(self) -> bool:
+        return "NC" in self.license_name.upper()
+
 
 # Immutable revision-pinned URLs: numz/SeedVR2_comfyUI at commit
 # 09ced71023636e9bc8cdf9cdecfb2625d1e691e8. Sizes and SHA-256 digests match
 # the upstream model registry and the HuggingFace LFS metadata.
 _SEEDVR2_BASE = (
     "https://huggingface.co/numz/SeedVR2_comfyUI/resolve/09ced71023636e9bc8cdf9cdecfb2625d1e691e8"
+)
+# The Q4_K_M GGUFs (3B, 7B, 7B Sharp) are the AInVFX mirror of cmeka/SeedVR2-GGUF at commit
+# d815ba1097e3bb6afb121f961545782ae0bbdaa8; size and SHA-256 are its LFS metadata.
+_SEEDVR2_GGUF_BASE = (
+    "https://huggingface.co/AInVFX/SeedVR2_comfyUI/resolve/d815ba1097e3bb6afb121f961545782ae0bbdaa8"
 )
 _SEEDVR2_VAE = ModelFile(
     role="vae",
@@ -950,7 +1433,9 @@ _FLASHVSR_BASE = (
 VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
     CatalogVideoModel(
         model_id="seedvr2_3b",
+        variant="Full detail",
         name="SeedVR2-3B — Labs",
+        summary="Video restoration over several frames",
         description=(
             "Experimental 3B FP16 video restoration for powerful hardware. Supports "
             "NVIDIA CUDA, AMD ROCm and Apple Metal. Video jobs can take hours or days. "
@@ -981,7 +1466,9 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
     ),
     CatalogVideoModel(
         model_id="seedvr2_3b_fp8",
+        variant="Compact",
         name="SeedVR2-3B FP8 — Labs",
+        summary="Video restoration over several frames",
         description=(
             "Experimental 3B FP8 video restoration for powerful NVIDIA CUDA or AMD ROCm GPUs. "
             "Smaller download and weight storage than FP16, but video jobs can still take "
@@ -1013,6 +1500,117 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         speed_tier=0,
     ),
     CatalogVideoModel(
+        model_id="seedvr2_3b_q4",
+        variant="Light",
+        name="SeedVR2-3B Q4 — Labs",
+        summary="Video restoration over several frames",
+        description=(
+            "Experimental 3B Q4 video restoration for powerful hardware. Supports "
+            "NVIDIA CUDA, AMD ROCm and Apple Metal. It is the smallest download (2.0 GB) "
+            "and needs the least memory of the three, and gave the same result as Full "
+            "detail in our tests. Video jobs can still take hours or days, and working "
+            "memory depends on output size, clip length and offloading. SDR output only."
+        ),
+        family="seedvr2_3b",
+        engine_kind="seedvr2",
+        files=(
+            ModelFile(
+                role="dit",
+                filename="seedvr2_ema_3b-Q4_K_M.gguf",
+                size_bytes=1_995_344_224,
+                sha256=("e665e3909de1a8c88a69c609bca9d43ff5a134647face2ce4497640cc3597f0e"),
+                download_url=(f"{_SEEDVR2_GGUF_BASE}/seedvr2_ema_3b-Q4_K_M.gguf?download=true"),
+            ),
+            _SEEDVR2_VAE,
+        ),
+        license_name="Apache-2.0",
+        author="ByteDance Seed · cmeka · AInVFX",
+        source_url="https://huggingface.co/AInVFX/SeedVR2_comfyUI",
+        min_unified_memory_gb=16,
+        min_vram_gb=8,
+        temporal_window=9,
+        temporal_overlap=2,
+        quality_tier=QualityTier.ULTRA,
+        speed_tier=0,
+    ),
+    # The two 7B models are one family of their own (its folder holds the 7B files; the VAE
+    # is the 3B family's VAE again, a second 0.5 GB copy for people who use both).
+    # Measured on 30 November 2026, one 29-frame clip at a 1080p target. RX 9060 XT 16 GB with
+    # the app's low-memory plan: 5.76 GiB of graphics memory (7B Sharp 5.75; 3B Q4 5.56) and
+    # 11.3 GiB of system memory (3B Q4 7.1), so min_vram_gb 8 holds on that card. M1 Pro 16 GB:
+    # both 7B models ran out of memory at 1080p ("ran out of memory during enhancing" after
+    # about 85 s) and finished at 1280x720 (7.4 GiB peak, heavy swapping) and at 1600x900 (9.3
+    # GiB, heavy swapping). No 24 GB Mac was measured: min_unified_memory_gb 24 is the next size
+    # above the one that failed, not a measurement.
+    CatalogVideoModel(
+        model_id="seedvr2_7b_q4",
+        variant="Balanced",
+        name="SeedVR2-7B Q4 — Labs",
+        description=(
+            "Experimental 7B Q4 video restoration for powerful hardware. Supports "
+            "NVIDIA CUDA, AMD ROCm and Apple Metal. It is the larger SeedVR2 model in a "
+            "4.8 GB download, and needs more system memory than the 3B Q4. Video jobs can "
+            "take hours or days, and working memory depends on output size, clip length "
+            "and offloading. SDR output only."
+        ),
+        family="seedvr2_7b",
+        engine_kind="seedvr2",
+        files=(
+            ModelFile(
+                role="dit",
+                filename="seedvr2_ema_7b-Q4_K_M.gguf",
+                size_bytes=4_758_306_592,
+                sha256=("db9cb2ad90ebd40d2e8c29da2b3fc6fd03ba87cd58cbadceccca13ad27162789"),
+                download_url=(f"{_SEEDVR2_GGUF_BASE}/seedvr2_ema_7b-Q4_K_M.gguf?download=true"),
+            ),
+            _SEEDVR2_VAE,
+        ),
+        license_name="Apache-2.0",
+        author="ByteDance Seed · cmeka · AInVFX",
+        source_url="https://huggingface.co/AInVFX/SeedVR2_comfyUI",
+        min_unified_memory_gb=24,
+        min_vram_gb=8,
+        temporal_window=9,
+        temporal_overlap=2,
+        quality_tier=QualityTier.ULTRA,
+        speed_tier=0,
+    ),
+    CatalogVideoModel(
+        model_id="seedvr2_7b_sharp_q4",
+        variant="High detail",
+        name="SeedVR2-7B Sharp Q4 — Labs",
+        description=(
+            "Experimental 7B Sharp Q4 video restoration for powerful hardware. Supports "
+            "NVIDIA CUDA, AMD ROCm and Apple Metal. It is ByteDance's crisper variant of "
+            "the 7B model, the same 4.8 GB download and memory need as 7B Q4. Video jobs "
+            "can take hours or days, and working memory depends on output size, clip "
+            "length and offloading. SDR output only."
+        ),
+        family="seedvr2_7b",
+        engine_kind="seedvr2",
+        files=(
+            ModelFile(
+                role="dit",
+                filename="seedvr2_ema_7b_sharp-Q4_K_M.gguf",
+                size_bytes=4_758_306_592,
+                sha256=("7aed800ac4eb8e0d18569a954c0ff35f5a1caa3ed5d920e66cc31405f75b6e69"),
+                download_url=(
+                    f"{_SEEDVR2_GGUF_BASE}/seedvr2_ema_7b_sharp-Q4_K_M.gguf?download=true"
+                ),
+            ),
+            _SEEDVR2_VAE,
+        ),
+        license_name="Apache-2.0",
+        author="ByteDance Seed · cmeka · AInVFX",
+        source_url="https://huggingface.co/AInVFX/SeedVR2_comfyUI",
+        min_unified_memory_gb=24,
+        min_vram_gb=8,
+        temporal_window=9,
+        temporal_overlap=2,
+        quality_tier=QualityTier.ULTRA,
+        speed_tier=0,
+    ),
+    CatalogVideoModel(
         model_id="flashvsr_v11",
         name="FlashVSR v1.1 — Labs",
         description=(
@@ -1020,6 +1618,7 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
             "(MLX), AMD ROCm on Linux and NVIDIA CUDA. Tiles large frames, so jobs can take "
             "hours. Needs 16 GB unified or 12 GB GPU memory. SDR output only."
         ),
+        summary="Video upscaling in one diffusion step",
         family="flashvsr_v11",
         engine_kind="flashvsr",
         files=(
@@ -1077,6 +1676,7 @@ INTERPOLATION_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
             "120 fps. Small and fast; runs on Apple, NVIDIA and AMD GPUs and on the CPU. "
             "Very fast motion can smear, and scene cuts are kept as cuts."
         ),
+        summary="In-between frames for smoother motion",
         family="rife_4_26",
         engine_kind="rife",
         files=(
@@ -1171,6 +1771,183 @@ AUDIO_CATALOG_BY_ID = {model.model_id: model for model in AUDIO_MODEL_CATALOG}
 DEFAULT_AUDIO_MODEL_ID = "deepfilternet3"
 
 
+@dataclass(frozen=True)
+class ComponentLicense:
+    """The licence of one part of a bundle, for the library's attribution line."""
+
+    part: str
+    license_name: str
+    holder: str
+    url: str
+
+
+@dataclass(frozen=True)
+class CatalogPhotoModel(CatalogVideoModel):
+    """A photo model that comes as several files and runs on its own engine code.
+
+    It installs like a video bundle (its own directory, pinned files, SHA-256 checks) but is
+    a photo job's main model: ``scales`` are the factors it runs at natively, ``parameters``
+    the step parameters its stage may carry. ``min_unified_memory_gb`` and ``min_vram_gb``
+    say where it can run; the engine admits a job from ``peak_memory_bytes`` (Apple GPUs,
+    measured) and ``peak_vram_bytes`` (CUDA and ROCm, the release's numbers plus margin).
+    """
+
+    scales: tuple[int, ...] = ()
+    parameters: tuple[str, ...] = ()
+    quantized: bool = False
+    # Too slow on the CPU to offer there (measured); the engine refuses it and the window hides it.
+    gpu_only: bool = False
+    peak_memory_bytes: int = 0
+    peak_vram_bytes: int = 0
+    licenses: tuple[ComponentLicense, ...] = ()
+
+
+# Kandinsky ImageSR 2.0 (Labs). Immutable revision-pinned URLs: the BF16 bundle at
+# kandinskylab/Kandinsky-ImageSR-2.0@7b97cf49816622f60b1b5282dab0e1d24b553171 and the Q8_0
+# transformer at kandinskylab/Kandinsky-ImageSR-2.0-GGUF@c81ed13a3095b61319473e1c32ae620e0a68db9d.
+# Sizes and SHA-256 digests are the HuggingFace LFS metadata of those revisions, checked against
+# the downloaded bytes. Both repositories ship the same FLUX.1-schnell VAE; the bundles share
+# that one file. The small configuration files are built into the engine
+# (localsr/image_models/kandinsky_sr), so only the weights are downloaded.
+_KANDINSKY_BASE = (
+    "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0/resolve/"
+    "7b97cf49816622f60b1b5282dab0e1d24b553171"
+)
+_KANDINSKY_GGUF_BASE = (
+    "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-GGUF/resolve/"
+    "c81ed13a3095b61319473e1c32ae620e0a68db9d"
+)
+_KANDINSKY_VAE = ModelFile(
+    role="vae",
+    filename="flux1_schnell_vae.safetensors",
+    size_bytes=167_666_902,
+    sha256="f5b59a26851551b67ae1fe58d32e76486e1e812def4696a4bea97f16604d40a3",
+    download_url=f"{_KANDINSKY_BASE}/vae/diffusion_pytorch_model.safetensors?download=true",
+)
+_KANDINSKY_LICENSES = (
+    ComponentLicense(
+        part="transformer",
+        license_name="MIT",
+        holder="Kandinsky Lab",
+        url=(
+            "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-GGUF/blob/"
+            "c81ed13a3095b61319473e1c32ae620e0a68db9d/LICENSE"
+        ),
+    ),
+    ComponentLicense(
+        part="vae",
+        license_name="Apache-2.0",
+        holder="Black Forest Labs (FLUX.1-schnell)",
+        url="https://huggingface.co/black-forest-labs/FLUX.1-schnell",
+    ),
+)
+_GIB = 1024**3
+
+PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
+    CatalogPhotoModel(
+        model_id="kandinsky_imagesr_2_q8",
+        name="Kandinsky ImageSR 2.0 Q8 — Labs",
+        description=(
+            "Redraws a photo in one step, without a prompt: at the same size with more detail, or "
+            "enlarged 2× or 4×. It adds fine detail of its own (single hairs, skin, fabric), which "
+            "is made up to fit the photo and not recovered from it. Creativity has three stops, "
+            "Faithful, Balanced (the default) and Creative. At 4× the model redraws faces at "
+            "every creativity, so they are not the real people, and at Creative they look older. "
+            "Clear lettering stays exact; at Creative, damaged lettering can turn into other "
+            'letters (in one test "903-A" became "9035A"). It works in tiles of 1024 pixels '
+            "of the result and is much slower than the other upscalers. Not on the CPU, DirectML, "
+            "Intel or OpenVINO devices, and not for video. "
+            "Q8 weights, 4.4 GB: it needs a Mac with 16 GB of memory or a graphics card with "
+            "10 GB. Measured on an M1 Pro with 16 GB: about 27 to 28 seconds per tile, so about "
+            "1 minute for a 1 MP photo at the same size, 3 minutes at 2× and 13 minutes at 4×."
+        ),
+        summary="One-step diffusion for photos, Q8",
+        family="kandinsky_imagesr_2",
+        engine_kind="kandinsky_sr",
+        files=(
+            ModelFile(
+                role="transformer",
+                filename="Kandinsky-ImageSR-2.0-x1-Q8_0.gguf",
+                size_bytes=4_243_504_000,
+                sha256="4e56a9da4e37f0114283d2a62bdcf240a7047a3e2252d9fd73568b8f4aff5ac7",
+                download_url=(
+                    f"{_KANDINSKY_GGUF_BASE}/Kandinsky-ImageSR-2.0-x1-Q8_0.gguf?download=true"
+                ),
+            ),
+            _KANDINSKY_VAE,
+        ),
+        license_name="MIT AND Apache-2.0",
+        author="Kandinsky Lab",
+        source_url="https://github.com/kandinskylab/kandinsky-image-sr",
+        min_unified_memory_gb=16,
+        min_vram_gb=10,
+        temporal_window=0,
+        temporal_overlap=0,
+        quality_tier=QualityTier.ULTRA,
+        speed_tier=0,
+        scales=(1, 2, 4),
+        parameters=("creativity",),
+        quantized=True,
+        gpu_only=True,
+        # Measured on an M1 Pro (16 GB): the process footprint peaked at 11.4 GB at x2.
+        peak_memory_bytes=int(11.5 * _GIB),
+        peak_vram_bytes=int(8.0 * _GIB),
+        licenses=_KANDINSKY_LICENSES,
+    ),
+    CatalogPhotoModel(
+        model_id="kandinsky_imagesr_2_bf16",
+        name="Kandinsky ImageSR 2.0 BF16 — Labs",
+        description=(
+            "Redraws a photo in one step, without a prompt: at the same size with more detail, or "
+            "enlarged 2× or 4×. It adds fine detail of its own (single hairs, skin, fabric), which "
+            "is made up to fit the photo and not recovered from it. Creativity has three stops, "
+            "Faithful, Balanced (the default) and Creative. At 4× the model redraws faces at "
+            "every creativity, so they are not the real people, and at Creative they look older. "
+            "Clear lettering stays exact; at Creative, damaged lettering can turn into other "
+            'letters (in one test "903-A" became "9035A"). It works in tiles of 1024 pixels '
+            "of the result and is much slower than the other upscalers. Not on the CPU, DirectML, "
+            "Intel or OpenVINO devices, and not for video. "
+            "The release's BF16 weights, 8.1 GB: twice the download of Q8, and it needs a Mac "
+            "with 24 GB of memory or a graphics card with 16 GB."
+        ),
+        summary="One-step diffusion for photos, BF16",
+        family="kandinsky_imagesr_2",
+        engine_kind="kandinsky_sr",
+        files=(
+            ModelFile(
+                role="transformer",
+                filename="kandinsky_imagesr_2_transformer_bf16.safetensors",
+                size_bytes=7_929_931_224,
+                sha256="ec04f8d456b197bb0281d0ea7bb263f096d4ba3899233fa5c2ff8aceea8796af",
+                download_url=(
+                    f"{_KANDINSKY_BASE}/transformer/diffusion_pytorch_model.safetensors"
+                    "?download=true"
+                ),
+            ),
+            _KANDINSKY_VAE,
+        ),
+        license_name="MIT AND Apache-2.0",
+        author="Kandinsky Lab",
+        source_url="https://github.com/kandinskylab/kandinsky-image-sr",
+        min_unified_memory_gb=24,
+        min_vram_gb=16,
+        temporal_window=0,
+        temporal_overlap=0,
+        quality_tier=QualityTier.ULTRA,
+        speed_tier=0,
+        scales=(1, 2, 4),
+        parameters=("creativity",),
+        quantized=False,
+        gpu_only=True,
+        # Not measured: the Q8 peak plus the 3.4 GiB the BF16 weights take more.
+        peak_memory_bytes=int(15.0 * _GIB),
+        peak_vram_bytes=int(11.5 * _GIB),
+        licenses=_KANDINSKY_LICENSES,
+    ),
+)
+PHOTO_CATALOG_BY_ID = {model.model_id: model for model in PHOTO_MODEL_CATALOG}
+
+
 class ModelStore:
     def __init__(self, root: str | Path | None = None):
         self.root = Path(root) if root is not None else default_model_directory()
@@ -1207,18 +1984,12 @@ class ModelStore:
                 return False
         except OSError:
             return False
-        signature = (
-            stat.st_dev,
-            stat.st_ino,
-            stat.st_size,
-            stat.st_mtime_ns,
-            stat.st_ctime_ns,
-        )
+        signature = file_stamp(stat)
         key = (os.fspath(path.absolute()), expected_size, expected_sha256.lower())
         cached = self._verification_cache.get(key)
         # Windows can give rapid same-size rewrites the same timestamps. Do
         # not reuse a verdict while the file is still in that timestamp window.
-        settled = time.time_ns() - max(stat.st_mtime_ns, stat.st_ctime_ns) > 2_000_000_000
+        settled = is_settled_file(stat)
         if settled and cached is not None and cached[0] == signature:
             return cached[1]
         verified = file_matches_checksum(path, expected_size, expected_sha256)
@@ -1231,11 +2002,117 @@ class ModelStore:
         return verified
 
 
-def file_sha256(path: str | Path, chunk_size: int = 4 * 1024 * 1024) -> str:
+_VERIFIED_FILE_HASHES: dict[str, tuple[tuple[int, int, int, int, int], str]] = {}
+_VERIFIED_HASHES_LOCK = threading.Lock()
+# One lock per file being hashed, so concurrent callers hash it once (guarded by the lock above).
+_HASHING_FILES: dict[str, threading.Lock] = {}
+
+
+def file_stamp(stat: os.stat_result) -> tuple[int, int, int, int, int]:
+    """Filesystem metadata stamp for detecting file replacements or touches."""
+    return (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino, stat.st_dev)
+
+
+def is_settled_file(stat: os.stat_result) -> bool:
+    """True once the file has been untouched past rapid-rewrite timestamp granularity."""
+    return time.time_ns() - max(stat.st_mtime_ns, stat.st_ctime_ns) > 2_000_000_000
+
+
+def cached_file_sha256(path: str | Path) -> str:
+    """Return a file's SHA-256 hex digest, reusing a verified settled entry in this process."""
+    candidate = Path(path)
+    stat = candidate.stat()
+    key = os.fspath(candidate.resolve())
+    stamp = file_stamp(stat)
+    settled = is_settled_file(stat)
+    with _VERIFIED_HASHES_LOCK:
+        cached = _VERIFIED_FILE_HASHES.get(key)
+        if settled and cached is not None and cached[0] == stamp:
+            return cached[1]
+        if not settled:
+            _VERIFIED_FILE_HASHES.pop(key, None)
+    digest = file_sha256(candidate)
+    with _VERIFIED_HASHES_LOCK:
+        if settled:
+            _VERIFIED_FILE_HASHES[key] = (stamp, digest)
+        else:
+            _VERIFIED_FILE_HASHES.pop(key, None)
+    return digest
+
+
+def verify_file_checksum(
+    path: str | Path,
+    expected_sha256: str,
+    *,
+    expected_size: int | None = None,
+    on_block=None,
+) -> bool:
+    """Verify a file's SHA-256 (and optional size), reusing a settled match for its stamp.
+
+    ``on_block(n)`` is called after each block read (``n`` bytes) while the file is hashed,
+    and about five times a second while another thread hashes the same file; it may raise
+    (InterruptedError on cancel). Threads asking for one file at the same time hash it once.
+    """
+    candidate = Path(path)
+    try:
+        stat = candidate.stat()
+        if not candidate.is_file():
+            return False
+        if expected_size is not None and stat.st_size != expected_size:
+            return False
+    except OSError:
+        return False
+    key = os.fspath(candidate.resolve())
+    stamp = file_stamp(stat)
+    settled = is_settled_file(stat)
+    expected = expected_sha256.lower()
+
+    def cached_verdict() -> bool | None:
+        with _VERIFIED_HASHES_LOCK:
+            cached = _VERIFIED_FILE_HASHES.get(key)
+            if settled and cached is not None and cached[0] == stamp:
+                return cached[1] == expected
+            if not settled:
+                _VERIFIED_FILE_HASHES.pop(key, None)
+        return None
+
+    verdict = cached_verdict()
+    if verdict is not None:
+        return verdict
+    with _VERIFIED_HASHES_LOCK:
+        in_flight = _HASHING_FILES.setdefault(key, threading.Lock())
+    while not in_flight.acquire(timeout=0.2):
+        if on_block is not None:
+            on_block(0)
+    try:
+        # Another thread may have hashed it while this one waited.
+        verdict = cached_verdict()
+        if verdict is not None:
+            return verdict
+        try:
+            actual = file_sha256(candidate, on_block=on_block)
+        except InterruptedError:
+            raise
+        except OSError:
+            return False
+        matched = actual == expected
+        with _VERIFIED_HASHES_LOCK:
+            if settled and matched:
+                _VERIFIED_FILE_HASHES[key] = (stamp, actual)
+            else:
+                _VERIFIED_FILE_HASHES.pop(key, None)
+        return matched
+    finally:
+        in_flight.release()
+
+
+def file_sha256(path: str | Path, chunk_size: int = 4 * 1024 * 1024, on_block=None) -> str:
     digest = hashlib.sha256()
     with Path(path).open("rb") as stream:
         for chunk in iter(lambda: stream.read(chunk_size), b""):
             digest.update(chunk)
+            if on_block is not None:
+                on_block(len(chunk))
     return digest.hexdigest()
 
 
@@ -1257,11 +2134,49 @@ class ModelDownloadCancelled(ModelDownloadError):
     pass
 
 
+class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urlparse(newurl).scheme != "https":
+            raise ModelDownloadError("Model download redirect left HTTPS.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _valid_content_range(value: str | None, offset: int, expected_size: int) -> bool:
+    if not value or not value.startswith("bytes "):
+        return False
+    range_part, sep, total_part = value[len("bytes ") :].partition("/")
+    if not sep:
+        return False
+    start_part, sep, end_part = range_part.partition("-")
+    if not sep or not (start_part.isdigit() and end_part.isdigit() and total_part.isdigit()):
+        return False
+    start, end, total = int(start_part), int(end_part), int(total_part)
+    return start == offset and start <= end < expected_size and total == expected_size
+
+
+def _raise_for_storage_os_error(error: OSError) -> None:
+    if error.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", -1)):
+        raise ModelDownloadError(
+            "Not enough disk space to finish downloading the model."
+        ) from error
+    if isinstance(error, PermissionError) or error.errno in (
+        errno.EACCES,
+        errno.EPERM,
+        getattr(errno, "EROFS", -1),
+    ):
+        raise ModelDownloadError(
+            "Cannot write to the model folder. Check its permissions or choose another folder."
+        ) from error
+    if error.errno in (errno.ENOENT, errno.ENOTDIR):
+        raise ModelDownloadError("The model folder is unavailable.") from error
+
+
 def _open_download(request: urllib.request.Request, timeout: float) -> BinaryIO:
     if urlparse(request.full_url).scheme != "https":
         raise ModelDownloadError("Model downloads require HTTPS.")
-    # B310 is safe here because the parsed scheme is required to be HTTPS above.
-    return urllib.request.urlopen(request, timeout=timeout)  # nosec B310
+    opener = urllib.request.build_opener(_HttpsOnlyRedirectHandler())
+    # B310 is safe here because both the initial URL and every redirect require HTTPS above.
+    return opener.open(request, timeout=timeout)  # nosec B310
 
 
 def download_model(
@@ -1289,8 +2204,14 @@ def download_model(
     pinned size needs at 50 kB/s if longer), so a server that only trickles
     bytes cannot hold it forever; the partial then stays for a later resume.
     """
+    if f"/{UNSET_REVISION}/" in model.download_url:
+        raise ModelDownloadError(f"{model.name} is not available for download yet in this build.")
     destination = Path(destination)
-    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        _raise_for_storage_os_error(error)
+        raise ModelDownloadError(f"Cannot prepare model folder: {error}") from error
 
     partial_path = destination.with_name(f"{destination.name}.part")
     try:
@@ -1299,7 +2220,11 @@ def download_model(
     except OSError:
         kept = 0
     required_disk = int((model.size_bytes - kept) * 1.15)
-    available_disk = shutil.disk_usage(destination.parent).free
+    try:
+        available_disk = shutil.disk_usage(destination.parent).free
+    except OSError as error:
+        _raise_for_storage_os_error(error)
+        raise ModelDownloadError(f"Cannot check disk space in model folder: {error}") from error
     if available_disk < required_disk:
         raise ModelDownloadError(
             f"Not enough disk space. Need about {required_disk / 1_000_000:.0f} MB, "
@@ -1366,46 +2291,61 @@ def download_model(
         request = urllib.request.Request(model.download_url, headers=headers)
 
         oversized = False
+        invalid_range = False
         try:
             with (
                 open_request(request, timeout=15.0) as response,
                 partial_path.open("ab" if offset else "wb") as output,
             ):
                 status = getattr(response, "status", 206 if offset else 200)
-                if offset and status != 206:
-                    # The server ignored the Range request; start over.
-                    output.seek(0)
-                    output.truncate()
-                    offset = 0
-                downloaded = offset
-                if progress_callback is not None:
-                    progress_callback(downloaded, model.size_bytes)
-                while True:
-                    check_cancel()
-                    check_time()
-                    # read1 returns what one socket wait delivers; read(n) would wait for n
-                    # bytes in total, so a trickle could hold it far past the deadline.
-                    limit_wait(response)
-                    reader = getattr(response, "read1", None) or response.read
-                    chunk = reader(chunk_size)
-                    if not chunk:
-                        break
-                    if downloaded + len(chunk) > model.size_bytes:
-                        oversized = True
-                        break
-                    output.write(chunk)
-                    downloaded += len(chunk)
+                if offset and status == 206:
+                    resp_headers = getattr(response, "headers", None)
+                    if resp_headers is not None and not _valid_content_range(
+                        resp_headers.get("Content-Range"), offset, model.size_bytes
+                    ):
+                        invalid_range = True
+                if not invalid_range:
+                    if offset and status != 206:
+                        # The server ignored the Range request; start over.
+                        output.seek(0)
+                        output.truncate()
+                        offset = 0
+                    downloaded = offset
                     if progress_callback is not None:
                         progress_callback(downloaded, model.size_bytes)
+                    while True:
+                        check_cancel()
+                        check_time()
+                        # read1 returns what one socket wait delivers; read(n) would wait for n
+                        # bytes in total, so a trickle could hold it far past the deadline.
+                        limit_wait(response)
+                        reader = getattr(response, "read1", None) or response.read
+                        chunk = reader(chunk_size)
+                        if not chunk:
+                            break
+                        if downloaded + len(chunk) > model.size_bytes:
+                            oversized = True
+                            break
+                        output.write(chunk)
+                        downloaded += len(chunk)
+                        if progress_callback is not None:
+                            progress_callback(downloaded, model.size_bytes)
         except ModelDownloadError:
             raise
         except (OSError, urllib.error.URLError) as error:
-            if isinstance(error, urllib.error.HTTPError) and error.code == 416 and offset:
-                partial_path.unlink(missing_ok=True)
-                if not restarted_after_416:
-                    restarted_after_416 = True
-                    attempts -= 1
-                    continue
+            if isinstance(error, urllib.error.HTTPError):
+                if error.code == 416 and offset:
+                    partial_path.unlink(missing_ok=True)
+                    if not restarted_after_416:
+                        restarted_after_416 = True
+                        attempts -= 1
+                        continue
+                if error.code not in (408, 429) and not (500 <= error.code < 600):
+                    raise ModelDownloadError(
+                        f"Model server returned HTTP {error.code} {error.reason}."
+                    ) from error
+            elif not isinstance(error, urllib.error.URLError):
+                _raise_for_storage_os_error(error)
             last_error = error
             if attempts >= max_attempts:
                 break
@@ -1416,6 +2356,11 @@ def download_model(
                 waited += 0.2
             continue
 
+        if invalid_range:
+            partial_path.unlink(missing_ok=True)
+            raise ModelDownloadError(
+                "Model server returned an invalid resume range. The partial file was removed."
+            )
         if oversized:
             # Closed above, so the partial can go on every platform.
             partial_path.unlink(missing_ok=True)
@@ -1424,12 +2369,17 @@ def download_model(
                 "The file was removed."
             )
         if downloaded < model.size_bytes:
-            # The connection ended early without an exception; resume.
+            # The connection ended early without an exception; resume after backoff.
             last_error = ModelDownloadError(
                 f"Incomplete model download: received {downloaded:,} of {model.size_bytes:,} bytes."
             )
             if attempts >= max_attempts:
                 break
+            waited = 0.0
+            while waited < retry_wait_seconds * attempts:
+                check_cancel()
+                time.sleep(min(0.2, retry_wait_seconds))
+                waited += 0.2
             continue
         hasher = hashlib.sha256()
         with partial_path.open("rb") as completed:

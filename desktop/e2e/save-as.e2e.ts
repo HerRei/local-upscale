@@ -1,0 +1,107 @@
+import { expect, test } from '@playwright/test';
+import { openApp } from './app';
+import { emit, hostCalls } from './fake-host';
+import { withOutputs } from './fixtures';
+
+test.describe('Save as', () => {
+  test('orders Reveal, Open, Save as…, Use as input and shows/clears the saved-copy note', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...withOutputs,
+      worker: 'ready',
+      finished: true,
+      pairs: true,
+      saveAs: { name: 'Cliffs at dusk.png' },
+    });
+    const bar = page.locator('.status-bar');
+    const buttons = bar.locator('.status-actions button');
+    await expect(buttons).toHaveCount(6);
+    await expect(buttons.nth(0)).toHaveText('Reveal');
+    await expect(buttons.nth(1)).toHaveText('Open');
+    await expect(buttons.nth(2)).toHaveText('Save as…');
+    await expect(buttons.nth(3)).toHaveText('Use as input');
+
+    await buttons.nth(2).click();
+    expect(await hostCalls(page, 'save_result_as')).toHaveLength(1);
+    const note = bar.getByRole('status').filter({ hasText: 'Saved a copy as Cliffs at dusk.png' });
+    await expect(note).toBeVisible();
+    await note.getByRole('button', { name: 'Show' }).click();
+    expect(await hostCalls(page, 'reveal_saved_copy')).toHaveLength(1);
+  });
+
+  test('is absent for an image-sequence .frames result', async ({ page }) => {
+    await openApp(page, {
+      worker: 'ready',
+      task: 'video',
+      video: true,
+      videoSelected: true,
+      imageSequence: true,
+      videoResults: [
+        {
+          id: 'seq-1',
+          label: 'Real-ESRGAN ×4',
+          fps: 24,
+          duration: 12,
+          sequence: true,
+        },
+      ],
+    });
+    const bar = page.locator('.status-bar');
+    await expect(bar.getByRole('button', { name: 'Open folder' })).toBeVisible();
+    await expect(bar.getByRole('button', { name: 'Save as…' })).toHaveCount(0);
+  });
+
+  test('shows nothing when cancelled and opens a dialog on failure', async ({ page }) => {
+    await openApp(page, {
+      ...withOutputs,
+      worker: 'ready',
+      finished: true,
+      saveAs: null,
+    });
+    const bar = page.locator('.status-bar');
+    await bar.getByRole('button', { name: 'Save as…' }).click();
+    expect(await hostCalls(page, 'save_result_as')).toHaveLength(1);
+    await expect(bar.getByRole('status')).toHaveCount(0);
+
+    await openApp(page, {
+      ...withOutputs,
+      worker: 'ready',
+      finished: true,
+      saveAs: { fail: 'That is the result itself. Choose another name or folder.' },
+    });
+    await page.locator('.status-bar').getByRole('button', { name: 'Save as…' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText('Could not save the copy');
+    await expect(dialog).toContainText('That is the result itself. Choose another name or folder.');
+  });
+
+  test('runs via the File menu event (Ctrl+Shift+S) and does nothing without a result', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...withOutputs,
+      worker: 'ready',
+      finished: false,
+      saveAs: { name: 'From menu.png' },
+    });
+    await emit(page, 'native-menu-action', 'file.save-result-as');
+    expect(await hostCalls(page, 'save_result_as')).toHaveLength(0);
+
+    await openApp(page, {
+      ...withOutputs,
+      worker: 'ready',
+      finished: true,
+      saveAs: { name: 'From menu.png' },
+    });
+    await emit(page, 'native-menu-action', 'file.save-result-as');
+    expect(await hostCalls(page, 'save_result_as')).toHaveLength(1);
+    await expect(
+      page
+        .locator('.status-bar')
+        .getByRole('status')
+        .filter({ hasText: 'Saved a copy as From menu.png' }),
+    ).toBeVisible();
+  });
+});

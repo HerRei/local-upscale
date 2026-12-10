@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "state": "finished",
+  "items": [
+    {
+      "source": "/Users/me/Pictures/2026/IMG_0001.tif",
+      "status": "completed",
+      "progress": 100.0,
+      "output": "/Users/me/Pictures/LocalSR Results/IMG_0001_upscaled_4x.png",
+      "error": "",
+      "partial": false
+    },
+    {
+      "source": "/tmp/LocalSR-1/IMG_0002.tif",
+      "status": "failed",
+      "progress": 40.0,
+      "output": "",
+      "error": "Out of memory",
+      "partial": false
+    }
+  ]
+}

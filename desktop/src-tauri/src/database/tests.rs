@@ -425,6 +425,7 @@ fn ui_metadata_leaves_the_timing_profile_alone() {
             "",
             "",
             true,
+            "",
         )
         .unwrap();
     }
@@ -470,6 +471,7 @@ fn trials_estimate_only_measured_matching_requests() {
         "",
         "",
         true,
+        "",
     )
     .unwrap();
     let request = r#"{"type":"job_request","data":{"model_path":"model.pth","device":"cpu","tile_size":256}}"#;
@@ -497,6 +499,70 @@ fn trials_estimate_only_measured_matching_requests() {
         .estimate_request_seconds(&request.replace("cpu", "mps"), &media)
         .unwrap()
         .is_none());
+    // Several candidates at once answer as each would alone, in order, whatever their
+    // profiles: measured, never measured, and a request with no work profile at all.
+    let candidates = vec![
+        request.to_string(),
+        request.replace("cpu", "mps"),
+        "{}".to_string(),
+        request.to_string(),
+    ];
+    let each = db.estimate_each_seconds(&candidates, &media).unwrap();
+    let alone: Vec<_> = candidates
+        .iter()
+        .map(|candidate| db.estimate_request_seconds(candidate, &media).unwrap())
+        .collect();
+    assert_eq!(each, alone);
+    assert_eq!(each, vec![Some(4.0), None, None, Some(4.0)]);
+    assert!(db.estimate_each_seconds(&[], &media).unwrap().is_empty());
+}
+
+#[test]
+#[ignore = "manual timing benchmark; run with --ignored --nocapture"]
+fn benchmark_trial_estimates() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(&directory.path().join("queue.db")).unwrap();
+    db.insert_media("m", "/bench/a.png", "a.png", "image")
+        .unwrap();
+    db.update_media_probe(
+        "/bench/a.png",
+        "image",
+        4032,
+        3024,
+        1,
+        0.0,
+        0.0,
+        "",
+        "",
+        "",
+        true,
+        "",
+    )
+    .unwrap();
+    let request = r#"{"type":"job_request","data":{"model_path":"model.pth","device":"cpu","tile_size":256}}"#;
+    let media = db.get_media("m").unwrap().unwrap();
+    for i in 0..2000 {
+        let id = format!("bench-{i}");
+        db.insert_job(&id, "m", request).unwrap();
+        db.finish_job(&id, "completed", "out.png", "").unwrap();
+        db.record_job_duration(&id, (i % 50 + 1) as f64).unwrap();
+    }
+    let requests = [request; 12];
+    let requests_owned: Vec<String> = requests.iter().map(|request| request.to_string()).collect();
+    for _ in 0..9 {
+        let started = std::time::Instant::now();
+        let each: Vec<_> = requests
+            .iter()
+            .map(|request| db.estimate_request_seconds(request, &media).unwrap())
+            .collect();
+        let each_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let started = std::time::Instant::now();
+        let once = db.estimate_each_seconds(&requests_owned, &media).unwrap();
+        let once_ms = started.elapsed().as_secs_f64() * 1000.0;
+        assert!(each.iter().all(Option::is_some));
+        assert_eq!(each, once);
+        println!("per_candidate_ms={each_ms:.3} read_once_ms={once_ms:.3}");
+    }
 }
 
 #[test]
@@ -668,6 +734,7 @@ fn hdr_migration_preserves_old_queue_and_retry_clears_failure() {
             "HLG",
             "Standard audio will be kept.",
             false,
+            "",
         )
         .unwrap();
     drop(migrated);
@@ -791,6 +858,7 @@ fn queued_jobs_carry_the_typical_speed_of_their_comparable_runs() {
         "",
         "",
         true,
+        "",
     )
     .unwrap();
     let request = r#"{"type":"job_request","data":{"model_path":"model.pth","device":"cpu","tile_size":256}}"#;
@@ -972,6 +1040,39 @@ fn removal_never_leaves_a_job_for_a_missing_picture_and_selects_the_running_one(
 }
 
 #[test]
+fn removing_selected_media_prefers_same_kind_neighbor_then_falls_back_to_remaining_item() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(&directory.path().join("queue.db")).unwrap();
+    db.insert_media("photo", "/tmp/DSCF4325.jpg", "DSCF4325.jpg", "image")
+        .unwrap();
+    db.insert_media("clip1", "/tmp/clip1.mov", "clip1.mov", "video")
+        .unwrap();
+    db.insert_media("clip2", "/tmp/clip2.mov", "clip2.mov", "video")
+        .unwrap();
+    db.select_media("clip1").unwrap();
+
+    db.remove_media_guarded("clip1", &[]).unwrap();
+    let selected: Vec<String> = db
+        .list_media()
+        .unwrap()
+        .into_iter()
+        .filter(|media| media.selected)
+        .map(|media| media.id)
+        .collect();
+    assert_eq!(selected, ["clip2"]);
+
+    db.remove_media_guarded("clip2", &[]).unwrap();
+    let selected_after_last_video: Vec<String> = db
+        .list_media()
+        .unwrap()
+        .into_iter()
+        .filter(|media| media.selected)
+        .map(|media| media.id)
+        .collect();
+    assert_eq!(selected_after_last_video, ["photo"]);
+}
+
+#[test]
 fn a_finished_edit_is_listed_with_the_results_of_its_image() {
     let directory = tempfile::tempdir().unwrap();
     let db = Database::open(&directory.path().join("queue.db")).unwrap();
@@ -1138,4 +1239,597 @@ fn video_history_reads_source_timing_for_both_result_queries() {
             );
         }
     }
+}
+
+#[test]
+fn old_0_6_1_requests_recover_after_crash_and_deserialize_into_typed_requests() {
+    let directory = tempfile::tempdir().unwrap();
+    let db_path = directory.path().join("queue.db");
+    let scratch = directory.path().join(".localsr-job-061");
+    std::fs::create_dir_all(&scratch).unwrap();
+
+    let running_061 = r#"{"type":"job_request","data":{"job_id":"061-running","image_path":"/in/a.png","model_path":"/models/span.pth","output_path":"/out/a_upscaled_4x.png","scratch_directory":"/work/061","output_format":"png","device":"mps","tile_size":256,"halo":32,"precision":"fp32","jpeg_quality":98,"preserve_metadata":true,"safe_memory":false,"neural_engine":true,"preview_enabled":true,"preview_max_fps":2.0,"preview_max_dimension":320,"output_scale":4,"face_model_path":null,"face_fidelity":0.7,"stages":[{"kind":"upscale","role":"primary","fix":null,"model_id":"span_photo_x4","model_path":"/models/span.pth"}],"allow_unverified_checkpoint":false,"approved_checkpoint_sha256":null}}"#;
+    let queued_061 = r#"{"type":"video_job_request","data":{"job_id":"061-queued","video_path":"/in/clip.mp4","hdr_mode":"tone_map","model_path":"/models/span.pth","output_video_path":"/out/clip_video_4x.mp4","container":"mp4","video_codec":"av1","external_ffmpeg":"","crf":18,"fps":null,"device":"cpu","tile_size":256,"halo":32,"precision":"fp32","safe_memory":false,"neural_engine":true,"keyframe_interval":null,"start_frame":null,"end_frame":null,"face_model_path":null,"face_fidelity":0.7,"deflicker":false,"deflicker_window":3,"model_kind":"spandrel_image","bundle_dir":null,"temporal_window":0,"temporal_overlap":0,"target_resolution":0,"output_scale":4,"stages":[{"kind":"upscale","role":"primary","fix":null,"model_id":"span_photo_x4","model_path":"/models/span.pth"}],"allow_unverified_checkpoint":false,"approved_checkpoint_sha256":null,"preview_enabled":true,"preview_max_fps":2.0,"preview_max_dimension":320,"interpolation":"off","interpolation_order":"after_upscale","interpolation_model_id":null,"interpolation_bundle_dir":null,"audio_denoise":false,"audio_denoise_model_id":null,"audio_denoise_bundle_dir":null,"run_alone":true}}"#;
+
+    {
+        let db = Database::open(&db_path).unwrap();
+        db.insert_media("m1", "/in/a.png", "a.png", "image")
+            .unwrap();
+        db.insert_media("m2", "/in/clip.mp4", "clip.mp4", "video")
+            .unwrap();
+        db.insert_job("061-running", "m1", running_061).unwrap();
+        db.set_job_status("061-running", "running").unwrap();
+        db.record_scratch("061-running", &scratch).unwrap();
+        db.insert_job("061-queued", "m2", queued_061).unwrap();
+    }
+
+    // Reopening the database recovers stale scratch and preserves queued 0.6.1 requests.
+    let mut reopened = Database::open(&db_path).unwrap();
+    let stale = reopened.take_interrupted_scratch();
+    assert_eq!(stale.len(), 1);
+    assert_eq!(stale[0].id, "061-running");
+    assert_eq!(
+        stale[0].output,
+        std::path::Path::new("/out/a_upscaled_4x.png")
+    );
+    assert_eq!(stale[0].scratch, scratch);
+
+    let unfinished = reopened.unfinished_requests().unwrap();
+    assert_eq!(unfinished.len(), 1);
+    let queued = reopened.next_queued_job().unwrap().unwrap();
+    assert_eq!(queued.id, "061-queued");
+    assert_eq!(
+        reopened.unfinished_output_paths().unwrap(),
+        [std::path::PathBuf::from("/out/clip_video_4x.mp4")]
+    );
+    assert!(reopened
+        .unfinished_job_needs_model(std::path::Path::new("/models/span.pth"))
+        .unwrap());
+
+    let parsed_running: crate::protocol::WorkerJobRequest =
+        serde_json::from_str(running_061).unwrap();
+    let parsed_queued: crate::protocol::WorkerJobRequest =
+        serde_json::from_str(&queued.request_json).unwrap();
+    assert!(matches!(
+        parsed_running,
+        crate::protocol::WorkerJobRequest::Job(_)
+    ));
+    assert!(matches!(
+        parsed_queued,
+        crate::protocol::WorkerJobRequest::Video(_)
+    ));
+}
+
+#[test]
+fn media_keep_the_field_order_and_old_databases_gain_the_column() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("queue.db");
+    let db = Database::open(&path).unwrap();
+    db.insert_media("m1", "/tmp/clip.avi", "clip.avi", "video")
+        .unwrap();
+    db.update_media_probe(
+        "/tmp/clip.avi",
+        "video",
+        720,
+        576,
+        100,
+        25.0,
+        4.0,
+        "",
+        "",
+        "",
+        true,
+        "bff",
+    )
+    .unwrap();
+    assert_eq!(db.get_media("m1").unwrap().unwrap().field_order, "bff");
+    db.connection
+        .execute("ALTER TABLE media DROP COLUMN field_order", [])
+        .unwrap();
+    drop(db);
+    let reopened = Database::open(&path).unwrap();
+    assert_eq!(reopened.get_media("m1").unwrap().unwrap().field_order, "");
+}
+
+#[test]
+fn paint_is_kept_per_photo_and_step_in_one_table() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(&directory.path().join("queue.db")).unwrap();
+    db.insert_media("m1", "/tmp/a.png", "a.png", "image")
+        .unwrap();
+    assert_eq!(
+        db.step_strokes("m1", "repair").unwrap().as_deref(),
+        Some("")
+    );
+    assert_eq!(db.step_strokes("missing", "repair").unwrap(), None);
+    assert_eq!(
+        db.set_step_strokes("m1", "repair", "[]", 2).unwrap(),
+        Some(1)
+    );
+    assert_eq!(
+        db.set_step_strokes("m1", "repair", "[]", 3).unwrap(),
+        Some(2)
+    );
+    assert_eq!(
+        db.set_step_strokes("missing", "repair", "[]", 1).unwrap(),
+        None
+    );
+    // Remove objects, and the area of any other step, keep their own paint beside it.
+    assert_eq!(
+        db.set_step_strokes("m1", "remove", "[]", 5).unwrap(),
+        Some(1)
+    );
+    assert_eq!(
+        db.set_step_strokes("m1", "noise", "[1]", 4).unwrap(),
+        Some(1)
+    );
+    assert_eq!(
+        db.set_step_strokes("m1", "noise", "[2]", 6).unwrap(),
+        Some(2)
+    );
+    let media = db.get_media("m1").unwrap().unwrap();
+    assert_eq!((media.repair_marks, media.repair_rev), (3, 2));
+    assert_eq!((media.remove_marks, media.remove_rev), (5, 1));
+    assert_eq!(media.step_areas, [("noise".to_owned(), 6)].into());
+    assert_eq!(
+        db.step_paint("m1", "noise").unwrap(),
+        Some(StepPaint {
+            strokes: "[2]".into(),
+            marks: 6,
+            rev: 2
+        })
+    );
+    assert_eq!(
+        db.step_paint("m1", "blur").unwrap(),
+        Some(StepPaint::default())
+    );
+    // Finding marks changes the paint's revision and nothing else of it.
+    assert_eq!(db.set_found_marks("m1", 7).unwrap(), Some(3));
+    let media = db.get_media("m1").unwrap().unwrap();
+    assert_eq!((media.repair_found, media.repair_rev), (7, 3));
+    assert_eq!(media.repair_marks, 3 + 7);
+    assert_eq!(db.step_strokes("m1", "repair").unwrap().unwrap(), "[]");
+    // A photo that never had paint gets its first revision from a search.
+    db.insert_media("m2", "/tmp/b.png", "b.png", "image")
+        .unwrap();
+    assert_eq!(db.set_found_marks("m2", 2).unwrap(), Some(1));
+    assert_eq!(db.set_found_marks("missing", 2).unwrap(), None);
+    // Removing a photo takes its paint with it.
+    db.connection
+        .execute("DELETE FROM media WHERE id='m1'", [])
+        .unwrap();
+    let left: i64 = db
+        .connection
+        .query_row(
+            "SELECT COUNT(*) FROM step_paint WHERE media_id='m1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+/// The queue file as the build before `step_paint` wrote it: three paint columns on the media
+/// table for each of Dust & scratches and Remove objects.
+fn queue_with_paint_columns(path: &Path) {
+    let old = rusqlite::Connection::open(path).unwrap();
+    old.execute_batch(
+        "
+        CREATE TABLE media (
+            id TEXT PRIMARY KEY,
+            path TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            width INTEGER NOT NULL DEFAULT 0,
+            height INTEGER NOT NULL DEFAULT 0,
+            frame_count INTEGER NOT NULL DEFAULT 0,
+            fps REAL NOT NULL DEFAULT 0,
+            duration_seconds REAL NOT NULL DEFAULT 0,
+            preview_data_url TEXT NOT NULL DEFAULT '',
+            probe_status TEXT NOT NULL DEFAULT 'pending',
+            error TEXT NOT NULL DEFAULT '',
+            selected INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            hdr_format TEXT NOT NULL DEFAULT '',
+            audio_warning TEXT NOT NULL DEFAULT '',
+            field_order TEXT NOT NULL DEFAULT '',
+            repair_strokes TEXT NOT NULL DEFAULT '',
+            repair_marks INTEGER NOT NULL DEFAULT 0,
+            repair_rev INTEGER NOT NULL DEFAULT 0,
+            remove_strokes TEXT NOT NULL DEFAULT '',
+            remove_marks INTEGER NOT NULL DEFAULT 0,
+            remove_rev INTEGER NOT NULL DEFAULT 0,
+            image_sequence INTEGER NOT NULL DEFAULT 0,
+            sequence_fps REAL,
+            repair_found INTEGER NOT NULL DEFAULT 0,
+            has_audio INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE TABLE jobs (
+            id TEXT PRIMARY KEY,
+            media_id TEXT NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+            status TEXT NOT NULL,
+            request_json TEXT NOT NULL,
+            progress REAL NOT NULL DEFAULT 0,
+            output_path TEXT NOT NULL DEFAULT '',
+            error TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE patch_timings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            model_id TEXT NOT NULL,
+            device TEXT NOT NULL,
+            elapsed_seconds REAL NOT NULL
+        );
+        INSERT INTO media (id, path, name, kind, created_at, repair_strokes, repair_marks, repair_rev,
+                           remove_strokes, remove_marks, remove_rev, repair_found)
+            VALUES ('both', '/p/both.png', 'both.png', 'image', 1,
+                    '[{\"mode\":\"paint\",\"size\":9.0,\"points\":[1.0,2.0]}]', 3, 4,
+                    '[{\"mode\":\"erase\",\"size\":5.0,\"points\":[3.0,4.0]}]', 2, 6, 11);
+        INSERT INTO media (id, path, name, kind, created_at, repair_rev, repair_found)
+            VALUES ('found', '/p/found.png', 'found.png', 'image', 2, 5, 8);
+        INSERT INTO media (id, path, name, kind, created_at, remove_strokes, remove_marks, remove_rev)
+            VALUES ('removed', '/p/removed.png', 'removed.png', 'image', 3, '[]', 0, 1);
+        INSERT INTO media (id, path, name, kind, created_at)
+            VALUES ('plain', '/p/plain.png', 'plain.png', 'image', 4);
+        ",
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_queue_with_the_old_paint_columns_has_its_paint_copied_losslessly() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("queue.db");
+    queue_with_paint_columns(&path);
+    let db = Database::open(&path).unwrap();
+    let both = db.get_media("both").unwrap().unwrap();
+    // The counts and revisions are as they were (the revision names the mask file).
+    assert_eq!((both.repair_marks, both.repair_rev), (3 + 11, 4));
+    assert_eq!(both.repair_found, 11);
+    assert_eq!((both.remove_marks, both.remove_rev), (2, 6));
+    assert!(both.step_areas.is_empty());
+    assert_eq!(
+        db.step_strokes("both", "repair").unwrap().as_deref(),
+        Some("[{\"mode\":\"paint\",\"size\":9.0,\"points\":[1.0,2.0]}]")
+    );
+    assert_eq!(
+        db.step_strokes("both", "remove").unwrap().as_deref(),
+        Some("[{\"mode\":\"erase\",\"size\":5.0,\"points\":[3.0,4.0]}]")
+    );
+    // A photo with only a search's revision keeps it; one with only a cleared Remove paint too.
+    let found = db.get_media("found").unwrap().unwrap();
+    assert_eq!((found.repair_marks, found.repair_rev), (8, 5));
+    assert_eq!(
+        db.step_strokes("found", "repair").unwrap().as_deref(),
+        Some("")
+    );
+    let removed = db.get_media("removed").unwrap().unwrap();
+    assert_eq!((removed.remove_marks, removed.remove_rev), (0, 1));
+    assert_eq!(
+        db.step_strokes("removed", "remove").unwrap().as_deref(),
+        Some("[]")
+    );
+    // A photo without paint gets no row.
+    let rows: i64 = db
+        .connection
+        .query_row(
+            "SELECT COUNT(*) FROM step_paint WHERE media_id='plain'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 0);
+    // The old columns stay (a build that still reads them keeps working), and the new paint
+    // continues the old revisions.
+    for column in [
+        "repair_strokes",
+        "repair_marks",
+        "repair_rev",
+        "remove_strokes",
+        "remove_marks",
+        "remove_rev",
+    ] {
+        assert!(
+            has_column(&db.connection, "media", column).unwrap(),
+            "{column} was dropped"
+        );
+    }
+    assert_eq!(
+        db.set_step_strokes("both", "repair", "[]", 1).unwrap(),
+        Some(5)
+    );
+    assert_eq!(
+        db.set_step_strokes("plain", "noise", "[]", 1).unwrap(),
+        Some(1)
+    );
+    drop(db);
+    // Opening it again changes nothing.
+    let again = Database::open(&path).unwrap();
+    let both = again.get_media("both").unwrap().unwrap();
+    assert_eq!((both.repair_marks, both.repair_rev), (1 + 11, 5));
+    assert_eq!((both.remove_marks, both.remove_rev), (2, 6));
+}
+
+#[test]
+fn the_copy_never_overwrites_paint_nor_carries_an_older_builds_edits_back() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("queue.db");
+    queue_with_paint_columns(&path);
+    drop(Database::open(&path).unwrap());
+    // An older build paints on after the copy, in the old columns; a photo it has painted that
+    // the copy did not know gets its paint copied on the next start, one that has a row keeps it.
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch(
+        "UPDATE media SET repair_strokes='[1]', repair_marks=9, repair_rev=40 WHERE id='both';
+         UPDATE media SET remove_strokes='[2]', remove_marks=3, remove_rev=2 WHERE id='plain';",
+    )
+    .unwrap();
+    drop(old);
+    let db = Database::open(&path).unwrap();
+    let both = db.get_media("both").unwrap().unwrap();
+    assert_eq!((both.repair_marks, both.repair_rev), (3 + 11, 4));
+    let plain = db.get_media("plain").unwrap().unwrap();
+    assert_eq!((plain.remove_marks, plain.remove_rev), (3, 2));
+    // New paint made here is not replaced by the old columns on later starts.
+    db.set_step_strokes("both", "repair", "[7]", 6).unwrap();
+    drop(db);
+    let db = Database::open(&path).unwrap();
+    let both = db.get_media("both").unwrap().unwrap();
+    assert_eq!((both.repair_marks, both.repair_rev), (6 + 11, 5));
+    assert_eq!(
+        db.step_strokes("both", "repair").unwrap().as_deref(),
+        Some("[7]")
+    );
+}
+
+#[test]
+fn null_in_an_old_paint_column_does_not_stop_the_copy() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("queue.db");
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch(
+        "CREATE TABLE media (id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+            kind TEXT NOT NULL, created_at INTEGER NOT NULL,
+            repair_strokes TEXT, repair_marks INTEGER, repair_rev INTEGER);
+         INSERT INTO media VALUES ('n', '/p/n.png', 'n.png', 'image', 1, NULL, NULL, 3);
+         INSERT INTO media VALUES ('m', '/p/m.png', 'm.png', 'image', 2, '[]', 1, 2);",
+    )
+    .unwrap();
+    drop(old);
+    let db = Database::open(&path).unwrap();
+    let n = db.step_paint("n", "repair").unwrap().unwrap();
+    assert_eq!((n.marks, n.rev, n.strokes.as_str()), (0, 3, ""));
+    let m = db.step_paint("m", "repair").unwrap().unwrap();
+    assert_eq!((m.marks, m.rev, m.strokes.as_str()), (1, 2, "[]"));
+}
+
+#[test]
+fn a_failing_copy_never_moves_the_queue_aside() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("queue.db");
+    queue_with_paint_columns(&path);
+    // A trigger that fails with the generic SQLite error (code 1) when the copy inserts.
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch(
+        "CREATE TABLE step_paint (
+            media_id TEXT NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+            step TEXT NOT NULL,
+            strokes TEXT NOT NULL DEFAULT '',
+            marks INTEGER NOT NULL DEFAULT 0,
+            rev INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (media_id, step)
+        );
+        CREATE TRIGGER broken BEFORE INSERT ON step_paint
+        BEGIN INSERT INTO no_such_table VALUES (1); END;",
+    )
+    .unwrap();
+    drop(old);
+    let (db, aside) = Database::open_or_set_aside(&path).unwrap();
+    assert_eq!(aside, None, "the queue was moved aside");
+    assert!(path.is_file());
+    let damaged: Vec<_> = std::fs::read_dir(directory.path())
+        .unwrap()
+        .filter_map(|entry| entry.unwrap().file_name().into_string().ok())
+        .filter(|name| name.contains(".damaged-"))
+        .collect();
+    assert!(damaged.is_empty(), "{damaged:?}");
+    // The photos are all there and the queue is usable, with no paint copied.
+    assert!(db.get_media("both").unwrap().is_some());
+    assert!(db.get_media("plain").unwrap().is_some());
+    assert_eq!(db.step_paint("both", "repair").unwrap().unwrap().rev, 0);
+    db.insert_media("fresh", "/p/fresh.png", "fresh.png", "image")
+        .unwrap();
+}
+
+#[test]
+fn a_queue_that_only_ever_had_the_repair_paint_has_it_copied_too() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("queue.db");
+    queue_with_paint_columns(&path);
+    let old = rusqlite::Connection::open(&path).unwrap();
+    for column in ["remove_strokes", "remove_marks", "remove_rev"] {
+        old.execute(&format!("ALTER TABLE media DROP COLUMN {column}"), [])
+            .unwrap();
+    }
+    drop(old);
+    let db = Database::open(&path).unwrap();
+    let both = db.get_media("both").unwrap().unwrap();
+    assert_eq!((both.repair_marks, both.repair_rev), (3 + 11, 4));
+    assert_eq!((both.remove_marks, both.remove_rev), (0, 0));
+}
+
+#[test]
+fn finding_marks_changes_the_count_and_the_revision_together_or_not_at_all() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(&directory.path().join("queue.db")).unwrap();
+    db.insert_media("m1", "/tmp/a.png", "a.png", "image")
+        .unwrap();
+    assert_eq!(db.set_found_marks("m1", 4).unwrap(), Some(1));
+    // The revision's write fails (a trigger with the generic error): the count must stay.
+    db.connection
+        .execute_batch(
+            "CREATE TRIGGER broken BEFORE UPDATE ON step_paint
+             BEGIN INSERT INTO no_such_table VALUES (1); END;",
+        )
+        .unwrap();
+    assert!(db.set_found_marks("m1", 9).is_err());
+    let media = db.get_media("m1").unwrap().unwrap();
+    assert_eq!((media.repair_found, media.repair_rev), (4, 1));
+}
+
+#[test]
+fn a_photo_probed_at_another_size_gets_new_paint_revisions() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(&directory.path().join("queue.db")).unwrap();
+    db.insert_media("m1", "/tmp/a.png", "a.png", "image")
+        .unwrap();
+    db.insert_media("m2", "/tmp/b.png", "b.png", "image")
+        .unwrap();
+    let probe = |path: &str, width: u32, height: u32| {
+        db.update_media_probe(
+            path, "image", width, height, 1, 0.0, 0.0, "", "", "", true, "",
+        )
+        .unwrap();
+    };
+    probe("/tmp/a.png", 400, 300);
+    probe("/tmp/b.png", 400, 300);
+    db.set_step_strokes("m1", "repair", "[]", 1).unwrap();
+    db.set_step_strokes("m1", "noise", "[]", 1).unwrap();
+    db.set_step_strokes("m2", "noise", "[]", 1).unwrap();
+    // The same size again changes nothing.
+    probe("/tmp/a.png", 400, 300);
+    assert_eq!(db.step_paint("m1", "repair").unwrap().unwrap().rev, 1);
+    // Another size moves every paint of that photo on, and only that photo's.
+    probe("/tmp/a.png", 800, 600);
+    assert_eq!(db.step_paint("m1", "repair").unwrap().unwrap().rev, 2);
+    assert_eq!(db.step_paint("m1", "noise").unwrap().unwrap().rev, 2);
+    assert_eq!(db.step_paint("m2", "noise").unwrap().unwrap().rev, 1);
+}
+
+#[test]
+fn unfinished_and_failed_jobs_keep_their_requests_for_the_mask_cleanup() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(&directory.path().join("queue.db")).unwrap();
+    db.insert_media("m1", "/tmp/a.png", "a.png", "image")
+        .unwrap();
+    for (id, status) in [
+        ("queued", "queued"),
+        ("failed", "failed"),
+        ("running", "running"),
+        ("done", "completed"),
+        ("cancelled", "cancelled"),
+    ] {
+        db.insert_job(id, "m1", id).unwrap();
+        db.connection
+            .execute("UPDATE jobs SET status=?2 WHERE id=?1", [id, status])
+            .unwrap();
+    }
+    let mut kept = db.retained_job_requests("m1").unwrap();
+    kept.sort();
+    assert_eq!(kept, ["failed", "queued", "running"]);
+}
+
+#[test]
+fn a_sections_result_is_never_a_photos_latest_result() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(&directory.path().join("queue.db")).unwrap();
+    db.insert_media("v", "/tmp/v.mp4", "v.mp4", "video")
+        .unwrap();
+    let whole = r#"{"type":"video_job_request","data":{"start_frame":null,"end_frame":null}}"#;
+    let section = r#"{"type":"video_job_request","data":{"start_frame":3,"end_frame":9}}"#;
+    db.insert_job("whole", "v", whole).unwrap();
+    db.finish_job("whole", "completed", "/tmp/whole.mp4", "")
+        .unwrap();
+    // Newer sections, more than the job list's window of recent jobs.
+    for index in 0..205 {
+        let id = format!("section-{index}");
+        db.insert_job(&id, "v", section).unwrap();
+        db.finish_job(&id, "completed", &format!("/tmp/{id}.mp4"), "")
+            .unwrap();
+    }
+    assert_eq!(
+        db.latest_completed_output_for_media("v")
+            .unwrap()
+            .as_deref(),
+        Some("/tmp/whole.mp4")
+    );
+    let listed = db.list_jobs().unwrap();
+    assert!(
+        listed.iter().any(|job| job.id == "whole"),
+        "the video's own newest result left the job list"
+    );
+}
+
+#[test]
+fn jobs_are_found_by_their_ids_and_unknown_ids_are_skipped() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(&directory.path().join("queue.db")).unwrap();
+    db.insert_media("a", "/p/a.tif", "a", "image").unwrap();
+    db.insert_job("first", "a", "{}").unwrap();
+    db.finish_job("first", "failed", "", "boom").unwrap();
+    db.insert_job("second", "a", "{}").unwrap();
+    db.set_job_status("second", "running").unwrap();
+    db.connection
+        .execute(
+            "UPDATE jobs SET partial_json='{\"tiles\":3}' WHERE id='first'",
+            [],
+        )
+        .unwrap();
+    let jobs = db.jobs_by_id(&["first".into(), "gone".into()]).unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs["first"].status, "failed");
+    assert_eq!(jobs["first"].error, "boom");
+    assert!(jobs["first"].partial);
+}
+
+#[test]
+fn a_whole_video_with_its_written_length_is_not_reported_as_kept_part() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(&directory.path().join("queue.db")).unwrap();
+    db.insert_media("v", "/p/v.mp4", "v", "video").unwrap();
+    db.insert_job("whole", "v", "{}").unwrap();
+    db.finish_job("whole", "completed", "/tmp/whole.mp4", "")
+        .unwrap();
+    db.record_partial(
+        "whole",
+        &serde_json::json!({"output_duration_seconds": 6.36}),
+    )
+    .unwrap();
+    db.insert_job("kept", "v", "{}").unwrap();
+    db.finish_job("kept", "completed", "/tmp/kept.mp4", "")
+        .unwrap();
+    db.record_partial(
+        "kept",
+        &serde_json::json!({"kept_seconds": 2.0, "kept_frames": 60}),
+    )
+    .unwrap();
+    let jobs = db.jobs_by_id(&["whole".into(), "kept".into()]).unwrap();
+    assert!(!jobs["whole"].partial);
+    assert!(jobs["kept"].partial);
+}
+
+#[test]
+fn image_sequence_result_does_not_claim_file_is_no_longer_available() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(&directory.path().join("queue.db")).unwrap();
+    let seq_dir = directory.path().join("clip_x2.frames");
+    std::fs::create_dir(&seq_dir).unwrap();
+    let seq_str = std::fs::canonicalize(&seq_dir)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    db.insert_media("v", "/p/v.mkv", "v.mkv", "video").unwrap();
+    db.insert_job("seq", "v", "{}").unwrap();
+    db.finish_job("seq", "completed", &seq_str, "").unwrap();
+    let err = db.media_video_result("v", Some("seq")).unwrap_err();
+    let message = err.to_string();
+    assert!(
+        !message.contains("no longer available"),
+        "sequence folder exists and must not be reported as missing: {message}"
+    );
+    assert!(
+        message.contains("frame folder") || message.contains("Image sequence"),
+        "expected sequence folder explanation, got: {message}"
+    );
 }

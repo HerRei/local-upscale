@@ -1,10 +1,183 @@
-import { fixesOf } from './plan';
-import type { AppSnapshot, Recipe, FixKind, FixStageSelection, UiSettings } from './types';
+import { strengthOf, withStrength } from './fixRows';
+import {
+  CREATIVITY_DEFAULT,
+  CREATIVITY_MAX,
+  CREATIVITY_MIN,
+  CREATIVITY_PARAM,
+  creativityOf,
+} from './photoBundles';
+import { activeStepStages, choosePresetModel, fixesOf, photoModelRunsAt1x } from './plan';
+import { isFixStageKind, isVideoOrUpscalePrimaryKind } from './steps';
+import type {
+  AppSnapshot,
+  Recipe,
+  FixKind,
+  FixStageSelection,
+  StepStageSelection,
+  TargetSizeSetting,
+  TaskKind,
+  UiSettings,
+} from './types';
+
+/** The menu and library cut an Edit recipe's instruction after this many characters. */
+const EDIT_LINE_CHARACTERS = 48;
+
+/** The second line of an Edit recipe: `Edit · ` and the instruction on one line, cut with `…`. */
+export function editRecipeLine(recipe: Pick<Recipe, 'edit_prompt'>): string {
+  const text = (recipe.edit_prompt ?? '').replace(/\s+/g, ' ').trim();
+  const characters = Array.from(text);
+  return `Edit · ${
+    characters.length > EDIT_LINE_CHARACTERS
+      ? `${characters.slice(0, EDIT_LINE_CHARACTERS).join('').trimEnd()}…`
+      : text
+  }`;
+}
+
+/**
+ * What applying an Edit recipe sets: the task, the model (when this LocalSR still lists the
+ * bundle, or has your own files), Steps, the saved Edit size, the Seed and Quality when stored.
+ * The instruction is set by the window; the Expert settings, Save to and hardware stay.
+ */
+function editRecipePatch(
+  recipe: Recipe,
+  snapshot: Partial<Pick<AppSnapshot, 'edit'>>,
+): Partial<UiSettings> {
+  const modelId = recipe.edit_model_id ?? '';
+  const known =
+    modelId === '__custom__'
+      ? Boolean(snapshot.edit?.custom_model)
+      : Boolean(snapshot.edit?.models.some((model) => model.model_id === modelId));
+  return {
+    task: 'edit',
+    ...(known ? { edit_model_id: modelId } : {}),
+    ...(recipe.edit_steps !== undefined ? { edit_steps: recipe.edit_steps } : {}),
+    ...(recipe.edit_max_dimension !== undefined
+      ? { edit_max_dimension: recipe.edit_max_dimension }
+      : {}),
+    ...(recipe.edit_seed !== undefined ? { edit_seed: recipe.edit_seed } : {}),
+    ...(recipe.edit_speed ? { edit_speed: recipe.edit_speed } : {}),
+  };
+}
+
+/** Build the UiSettings patch applied when activating a saved recipe. */
+export function recipeSettingsPatch(
+  recipe: Recipe,
+  snapshot: Pick<AppSnapshot, 'catalog'> & Partial<Pick<AppSnapshot, 'edit'>>,
+  current: UiSettings,
+): Partial<UiSettings> {
+  if (recipe.task === 'edit') return editRecipePatch(recipe, snapshot);
+  const fix_stages = recipeFixStages(recipe, snapshot.catalog);
+  const step_stages = recipeStepStages(recipe);
+  const recipeModel = snapshot.catalog.models.find((model) => model.model_id === recipe.model_id);
+  const targetRestoring = isRestoreRecipe(recipe, snapshot.catalog);
+  const targetTask: TaskKind =
+    recipe.task === 'upscale' && targetRestoring ? 'denoise' : recipe.task;
+  const targetVideoTask =
+    targetTask === 'video' ? (targetRestoring ? 'denoise' : 'upscale') : 'upscale';
+  const migratedFromUpscale1x =
+    targetRestoring &&
+    recipe.task !== 'denoise' &&
+    !(recipe.task === 'video' && recipe.video_task === 'denoise');
+  const recipeQuality: 'quick' | 'best' =
+    recipe.quality === 'quick' || recipe.quality === 'best' ? recipe.quality : 'best';
+  const targetModelId = migratedFromUpscale1x
+    ? (fix_stages.at(-1)?.model_id ??
+      (targetTask === 'video'
+        ? ''
+        : recipeModel?.native_scale === 1
+          ? recipe.model_id
+          : (choosePresetModel(
+              snapshot as AppSnapshot,
+              'denoise',
+              recipeQuality,
+              recipe.content || current.content,
+              current.preset_pins,
+            )?.model_id ?? '')))
+    : recipe.model_id;
+
+  const recipeTarget =
+    targetTask === 'upscale' && !targetRestoring ? (recipe.target_size ?? null) : null;
+  return {
+    task: targetTask,
+    ...(targetTask === 'video' ? { video_task: targetVideoTask } : {}),
+    selected_model_id: targetModelId,
+    selected_video_model_id: targetRestoring
+      ? 'frame_by_frame'
+      : recipe.video_model_id || 'frame_by_frame',
+    fix_stages,
+    step_stages,
+    custom_model_path: recipe.custom_model_path ?? '',
+    output_scale: targetRestoring
+      ? 1
+      : Math.min(recipeModel?.native_scale ?? recipe.output_scale, recipe.output_scale),
+    // A photo's output size (a recipe without one clears the current one); the factor above
+    // stays for when it is cleared.
+    ...(recipeTarget || current.target_size ? { target_size: recipeTarget } : {}),
+    output_format: recipe.output_format ?? current.output_format,
+    output_bit_depth: recipe.output_bit_depth ?? current.output_bit_depth,
+    preserve_metadata: recipe.preserve_metadata ?? current.preserve_metadata,
+    jpeg_quality: recipe.jpeg_quality ?? current.jpeg_quality,
+    tile_size: recipe.tile_size,
+    halo: recipe.halo,
+    precision: recipe.precision,
+    safe_memory: recipe.safe_memory,
+    deflicker: recipe.deflicker ?? current.deflicker,
+    deflicker_window: recipe.deflicker_window ?? current.deflicker_window,
+    video_container: recipe.video_container || current.video_container,
+    video_codec: recipe.video_codec || current.video_codec || 'auto',
+    external_ffmpeg_path: current.external_ffmpeg_path ?? '',
+    video_hdr_mode: recipe.video_hdr_mode ?? 'tone_map',
+    video_target_resolution: recipe.video_target_resolution ?? 0,
+    video_low_memory: recipe.video_low_memory ?? true,
+    video_crf: recipe.video_crf ?? current.video_crf,
+    // Recipes saved before 0.3.7 carry no interpolation, so they run without it.
+    video_interpolation: recipe.video_interpolation || 'off',
+    video_interpolation_order: recipe.video_interpolation_order || 'after_upscale',
+    video_slow_motion: recipe.video_slow_motion ?? false,
+    video_clean_audio: recipe.video_clean_audio ?? false,
+    video_audio_model: recipe.video_audio_model ?? '',
+    allow_unsafe_pickle_model: false,
+    quality: recipe.quality || 'custom',
+    content: recipe.content || current.content,
+    fixes: fix_stages.map((selection) => selection.fix),
+    ...recipeCreativityPatch(recipe, current),
+  };
+}
+
+/** The creativity a recipe's upscale stage holds, when it is a whole number from 0 to 8. */
+export function recipeCreativity(recipe: Recipe): number | undefined {
+  const value = recipe.stages?.find((stage) => stage.kind === 'upscale')?.params?.[
+    CREATIVITY_PARAM
+  ];
+  return typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= CREATIVITY_MIN &&
+    value <= CREATIVITY_MAX
+    ? value
+    : undefined;
+}
+
+/** `primary_params` with the recipe's creativity; the other keys stay, and a recipe without
+ * one leaves them as they are. */
+function recipeCreativityPatch(recipe: Recipe, current: UiSettings): Partial<UiSettings> {
+  const creativity = recipeCreativity(recipe);
+  return creativity === undefined
+    ? {}
+    : { primary_params: { ...current.primary_params, [CREATIVITY_PARAM]: creativity } };
+}
 
 /** True when a recipe runs Restore (including old non-Restore recipes saved at 1×). */
 export function isRestoreRecipe(
-  recipe: Pick<Recipe, 'task' | 'video_task' | 'output_scale'>,
+  recipe: Pick<Recipe, 'task' | 'video_task' | 'output_scale'> & Partial<Pick<Recipe, 'model_id'>>,
+  catalog?: Pick<AppSnapshot['catalog'], 'photo_models'>,
 ): boolean {
+  // A photo bundle (Kandinsky ImageSR) has a mode of its own at the same size: Upscale at 1×.
+  if (
+    recipe.task === 'upscale' &&
+    recipe.output_scale === 1 &&
+    photoModelRunsAt1x(catalog?.photo_models?.find((model) => model.model_id === recipe.model_id))
+  )
+    return false;
   return (
     recipe.task === 'denoise' ||
     (recipe.task === 'video' && recipe.video_task === 'denoise') ||
@@ -20,23 +193,92 @@ export function recipeFixStages(
   if (recipe.task !== 'upscale' && recipe.task !== 'denoise' && recipe.task !== 'video') return [];
   const stages = recipe.stages ?? [];
   const chip = recipe.fixes?.find((fix): fix is Exclude<FixKind, 'faces'> => fix !== 'faces');
-  const restoring = isRestoreRecipe(recipe);
+  const restoring = isRestoreRecipe(recipe, catalog);
   const primary = restoring
     ? stages.length - 1
-    : stages.findIndex((stage) => stage.kind === 'upscale' || stage.kind === 'video');
+    : stages.findIndex((stage) => isVideoOrUpscalePrimaryKind(stage.kind));
   const result: FixStageSelection[] = [];
   stages.forEach((stage, index) => {
-    if (stage.kind !== 'restore' && stage.kind !== 'deblock') return;
+    if (!isFixStageKind(stage.kind)) return;
     if (index > primary) return;
     const model = catalog.models.find((entry) => entry.model_id === stage.model_id);
     const fixes = model
       ? fixesOf(model).filter((fix): fix is Exclude<FixKind, 'faces'> => fix !== 'faces')
       : [];
     const fix = stage.fix ?? (chip && (!model || fixes.includes(chip)) ? chip : fixes[0]);
-    if (fix && !result.some((selection) => selection.fix === fix))
-      result.push({ fix, model_id: stage.model_id });
+    if (fix && !result.some((selection) => selection.fix === fix)) {
+      const entry: FixStageSelection = { fix, model_id: stage.model_id };
+      const strength = stage.params?.strength;
+      result.push(
+        typeof strength === 'number' && strength >= 0 && strength < 1
+          ? withStrength(entry, strength)
+          : entry,
+      );
+    }
   });
   return result;
+}
+
+/** Whether two target sizes ask for the same output (none and none are the same). */
+export function sameTargetSize(
+  left: TargetSizeSetting | null | undefined,
+  right: TargetSizeSetting | null | undefined,
+): boolean {
+  if (!left || !right) return !left && !right;
+  return (
+    left.kind === right.kind &&
+    (left.pixels ?? 0) === (right.pixels ?? 0) &&
+    (left.width ?? 0) === (right.width ?? 0) &&
+    (left.height ?? 0) === (right.height ?? 0) &&
+    (left.unit ?? '') === (right.unit ?? '') &&
+    (left.ppi ?? null) === (right.ppi ?? null)
+  );
+}
+
+/** Resolve a recipe's added steps in canonical run order, without per-photo masks. */
+export function recipeStepStages(recipe: Recipe): StepStageSelection[] {
+  if (recipe.task !== 'upscale' && recipe.task !== 'denoise' && recipe.task !== 'video') return [];
+  const usingTemporalVideo =
+    recipe.task === 'video' &&
+    Boolean(recipe.video_model_id) &&
+    recipe.video_model_id !== 'frame_by_frame';
+  return activeStepStages(
+    { task: recipe.task, step_stages: recipe.step_stages ?? [] },
+    usingTemporalVideo,
+  ).map(({ selection }) => ({
+    step: selection.step,
+    ...(selection.model_id ? { model_id: selection.model_id } : {}),
+    ...(selection.params && Object.keys(selection.params).length > 0
+      ? { params: structuredClone(selection.params) }
+      : {}),
+  }));
+}
+
+function sameStepParams(
+  left: Record<string, unknown> | undefined,
+  right: Record<string, unknown> | undefined,
+): boolean {
+  const leftKeys = left ? Object.keys(left).sort() : [];
+  const rightKeys = right ? Object.keys(right).sort() : [];
+  return (
+    leftKeys.length === rightKeys.length &&
+    leftKeys.every((key, index) => key === rightKeys[index] && left![key] === right![key])
+  );
+}
+
+function sameStepStages(
+  left: readonly StepStageSelection[],
+  right: readonly StepStageSelection[],
+): boolean {
+  return (
+    left.length === right.length &&
+    left.every(
+      (selection, index) =>
+        selection.step === right[index].step &&
+        (selection.model_id ?? '') === (right[index].model_id ?? '') &&
+        sameStepParams(selection.params, right[index].params),
+    )
+  );
 }
 
 export function sameFixStages(left: FixStageSelection[], right: FixStageSelection[]): boolean {
@@ -44,18 +286,35 @@ export function sameFixStages(left: FixStageSelection[], right: FixStageSelectio
     left.length === right.length &&
     left.every(
       (selection, index) =>
-        selection.fix === right[index].fix && selection.model_id === right[index].model_id,
+        selection.fix === right[index].fix &&
+        selection.model_id === right[index].model_id &&
+        strengthOf(selection) === strengthOf(right[index]),
     )
   );
 }
 
-/** A saved recipe is selected while the current settings match what it applies. */
+/**
+ * A saved recipe is selected while the current settings match what it applies. An Edit recipe
+ * also needs the instruction in the field (`prompt`), which the settings do not hold.
+ */
 export function recipeMatches(
   recipe: Recipe,
   current: UiSettings,
   catalog: AppSnapshot['catalog'],
+  prompt = '',
 ): boolean {
-  const restoring = isRestoreRecipe(recipe);
+  if (recipe.task === 'edit') {
+    return (
+      current.task === 'edit' &&
+      prompt.trim() === (recipe.edit_prompt ?? '').trim() &&
+      current.edit_model_id === recipe.edit_model_id &&
+      current.edit_steps === recipe.edit_steps &&
+      current.edit_max_dimension === recipe.edit_max_dimension &&
+      current.edit_seed === recipe.edit_seed &&
+      (recipe.edit_speed === undefined || current.edit_speed === recipe.edit_speed)
+    );
+  }
+  const restoring = isRestoreRecipe(recipe, catalog);
   const effectiveTask = recipe.task === 'upscale' && restoring ? 'denoise' : recipe.task;
   if (current.task !== effectiveTask) return false;
   if (
@@ -84,20 +343,40 @@ export function recipeMatches(
           : current.selected_model_id))
     : recipe.model_id;
   const defaultAudioId = catalog.audio_models?.[0]?.model_id ?? '';
+  // A photo bundle's creativity is part of the recipe: a recipe saved at one level loses its
+  // tick at another.
+  const bundleRecipe = catalog.photo_models?.some((model) => model.model_id === recipe.model_id);
+  const usingTemporalVideo =
+    effectiveTask === 'video' &&
+    !restoring &&
+    Boolean(recipe.video_model_id) &&
+    recipe.video_model_id !== 'frame_by_frame';
+  const currentSteps = activeStepStages(current, usingTemporalVideo).map(
+    ({ selection }) => selection,
+  );
+  const expectedSteps = recipeStepStages(recipe);
   return (
     current.selected_model_id === expectedModelId &&
+    (!bundleRecipe ||
+      creativityOf(current.primary_params) === (recipeCreativity(recipe) ?? CREATIVITY_DEFAULT)) &&
     current.output_scale === scale &&
+    sameTargetSize(current.target_size, restoring ? null : recipe.target_size) &&
     current.precision === recipe.precision &&
     current.tile_size === recipe.tile_size &&
     current.halo === recipe.halo &&
     current.safe_memory === recipe.safe_memory &&
+    // Older recipes did not record the output; they match whatever it is.
+    (!recipe.output_format || current.output_format === recipe.output_format) &&
+    (recipe.output_bit_depth === undefined ||
+      (current.output_bit_depth ?? 8) === recipe.output_bit_depth) &&
     sameFixStages(current.fix_stages, fixes) &&
-    !current.enable_face_model &&
+    sameStepStages(currentSteps, expectedSteps) &&
     (current.quality || 'custom') === (recipe.quality || 'custom') &&
     (effectiveTask !== 'video' ||
       ((current.video_interpolation || 'off') === (recipe.video_interpolation || 'off') &&
         (current.video_interpolation_order || 'after_upscale') ===
           (recipe.video_interpolation_order || 'after_upscale') &&
+        Boolean(current.video_slow_motion) === Boolean(recipe.video_slow_motion) &&
         Boolean(current.video_clean_audio) === Boolean(recipe.video_clean_audio) &&
         (!recipe.video_clean_audio ||
           (current.video_audio_model || defaultAudioId) ===

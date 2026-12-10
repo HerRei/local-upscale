@@ -14,7 +14,7 @@ from localsr.protocol.messages import JobRequest, PreviewFailed, PreviewReady
 from localsr.worker.result_preview import ResultPreviewService, render_result_preview
 
 
-def test_preview_preserves_oriented_dimensions_with_bounded_rgb_pixels(tmp_path):
+def test_preview_preserves_oriented_dimensions_with_bounded_pixels(tmp_path):
     image = Image.new("RGBA", (257, 129), (180, 40, 20, 100))
     exif = image.getexif()
     exif[274] = 6
@@ -25,7 +25,8 @@ def test_preview_preserves_oriented_dimensions_with_bounded_rgb_pixels(tmp_path)
     assert (result.width, result.height) == (129, 257)
     with Image.open(io.BytesIO(base64.b64decode(result.jpeg_base64))) as preview:
         assert preview.size == (48, 96)
-        assert preview.mode == "RGB"
+        # The alpha of 100 is kept, so the preview is a PNG.
+        assert preview.mode == "RGBA"
 
 
 def test_latest_selection_has_priority_over_bounded_automatic_previews(monkeypatch):
@@ -450,3 +451,257 @@ def test_a_heic_export_previews(tmp_path):
     result = render_result_preview({"image_path": str(path), "max_dimension": 64})
     assert isinstance(result, PreviewReady)
     assert (result.width, result.height) == (120, 80)
+
+
+def _decoded(encoded):
+    data = base64.b64decode(encoded)
+    return data, Image.open(io.BytesIO(data))
+
+
+def test_result_preview_with_transparency_is_a_png_that_keeps_the_alpha(tmp_path):
+    pixels = np.zeros((40, 60, 4), dtype=np.uint8)
+    pixels[..., :3] = (200, 30, 30)
+    pixels[:, 30:, 3] = 255
+    path = tmp_path / "cutout.png"
+    Image.fromarray(pixels, "RGBA").save(path)
+    result = render_result_preview({"image_path": str(path), "max_dimension": 60})
+    data, preview = _decoded(result.jpeg_base64)
+    assert data.startswith(b"\x89PNG")
+    assert preview.mode == "RGBA"
+    alpha = np.asarray(preview)[..., 3]
+    assert alpha[:, :20].max() == 0
+    assert alpha[:, 40:].min() == 255
+
+
+def test_result_preview_of_a_palette_png_with_transparency_keeps_it(tmp_path):
+    index = np.zeros((32, 32), dtype=np.uint8)
+    index[:, 16:] = 1
+    image = Image.fromarray(index, "P")
+    image.putpalette([0, 0, 0, 255, 0, 0] + [0] * 756)
+    path = tmp_path / "palette.png"
+    image.save(path, transparency=0)
+    result = render_result_preview({"image_path": str(path), "max_dimension": 64})
+    data, preview = _decoded(result.jpeg_base64)
+    assert data.startswith(b"\x89PNG")
+    alpha = np.asarray(preview.convert("RGBA"))[..., 3]
+    assert alpha[:, :8].max() == 0 and alpha[:, 24:].min() == 255
+
+
+def test_result_preview_without_transparency_stays_a_small_jpeg(tmp_path):
+    for mode, name in (("RGB", "plain.png"), ("RGBA", "opaque.png")):
+        path = tmp_path / name
+        Image.new(mode, (50, 30), (10, 120, 200, 255)[: len(mode)]).save(path)
+        result = render_result_preview({"image_path": str(path), "max_dimension": 64})
+        data, preview = _decoded(result.jpeg_base64)
+        assert data.startswith(b"\xff\xd8"), name
+        assert preview.mode == "RGB"
+
+
+def test_result_preview_of_rotated_tiff_reports_oriented_dimensions(tmp_path):
+    import tifffile
+
+    raw = np.full((60, 40, 3), (200, 40, 40), dtype=np.uint8)
+    path = tmp_path / "rotated.tif"
+    tifffile.imwrite(path, raw, photometric="rgb", extratags=[(274, "H", 1, 6, False)])
+    result = render_result_preview({"image_path": str(path), "max_dimension": 256})
+    assert isinstance(result, PreviewReady)
+    assert (result.width, result.height) == (60, 40)
+    assert (result.preview_width, result.preview_height) == (60, 40)
+
+
+@pytest.mark.parametrize("extension", ["png", "tiff"])
+def test_wide_greyscale_preview_and_compare_match_the_source_levels(tmp_path, extension):
+    from localsr.worker.compare_regions import RegionCache
+
+    path = tmp_path / f"wide-grey.{extension}"
+    source = np.full((16, 32), 48000, dtype=np.uint16)
+    Image.fromarray(source).save(path)
+    result = render_result_preview({"image_path": str(path), "max_dimension": 64})
+    assert isinstance(result, PreviewReady)
+    _, preview = _decoded(result.jpeg_base64)
+    region = RegionCache().render(
+        {
+            "image_path": str(path),
+            "x": 0,
+            "y": 0,
+            "width": 32,
+            "height": 16,
+            "target_width": 32,
+            "target_height": 16,
+        }
+    )
+    with Image.open(io.BytesIO(base64.b64decode(region.png_base64))) as crop:
+        for image in (preview, crop):
+            assert abs(float(np.asarray(image.convert("RGB")).mean()) - 187) < 3
+
+
+@pytest.mark.parametrize("extension", ["png", "tiff"])
+@pytest.mark.parametrize("orientation", range(1, 9))
+def test_wide_greyscale_orientation_agrees_in_preview_and_crop(tmp_path, extension, orientation):
+    import tifffile
+
+    from localsr.core.image_io import ImageManager, load_preview
+    from localsr.core.image_io_16bit import apply_exif_orientation
+    from localsr.worker.compare_regions import RegionCache
+
+    pixels = np.empty((24, 40), dtype=np.uint16)
+    pixels[:12, :20], pixels[:12, 20:] = 8000, 20000
+    pixels[12:, :20], pixels[12:, 20:] = 40000, 60000
+    expected = np.rint(apply_exif_orientation(pixels, orientation).astype(float) / 257)
+    path = tmp_path / f"wide.{extension}"
+    if extension == "tiff":
+        tifffile.imwrite(path, pixels, extratags=[(274, "H", 1, orientation, False)])
+    else:
+        image = Image.fromarray(pixels)
+        exif = image.getexif()
+        exif[274] = orientation
+        image.save(path, exif=exif)
+    result = render_result_preview({"image_path": str(path), "max_dimension": 64})
+    assert isinstance(result, PreviewReady)
+    _, preview = _decoded(result.jpeg_base64)
+    loaded = ImageManager().load(str(path))["tensor"].permute(1, 2, 0).numpy() * 255
+    original_preview, _, _ = load_preview(str(path), 64)
+    for actual in (loaded, original_preview):
+        assert actual.shape[:2] == expected.shape
+        assert np.abs(actual[..., 0].astype(float) - expected).mean() < 3
+    crop = RegionCache().render(
+        {
+            "image_path": str(path),
+            "x": 0,
+            "y": 0,
+            "width": expected.shape[1],
+            "height": expected.shape[0],
+            "target_width": expected.shape[1],
+            "target_height": expected.shape[0],
+        }
+    )
+    with Image.open(io.BytesIO(base64.b64decode(crop.png_base64))) as region:
+        for actual in (preview, region):
+            values = np.asarray(actual.convert("L"))
+            assert values.shape == expected.shape
+            assert np.abs(values.astype(float) - expected).mean() < 3
+
+
+@pytest.mark.parametrize("orientation", range(1, 9))
+def test_float_greyscale_tiff_orientation_and_levels(tmp_path, orientation):
+    import tifffile
+
+    from localsr.core.image_io import ImageManager, load_preview
+    from localsr.core.image_io_16bit import apply_exif_orientation
+    from localsr.worker.compare_regions import RegionCache
+
+    pixels = np.empty((24, 40), dtype=np.float32)
+    pixels[:12, :20], pixels[:12, 20:] = 0.1, 0.3
+    pixels[12:, :20], pixels[12:, 20:] = 0.6, 0.9
+    expected = apply_exif_orientation(pixels, orientation) * 255
+    path = tmp_path / "float.tiff"
+    tifffile.imwrite(path, pixels, extratags=[(274, "H", 1, orientation, False)])
+    loaded = ImageManager().load(str(path))["tensor"].permute(1, 2, 0).numpy() * 255
+    preview, _, _ = load_preview(str(path), 64)
+    result = render_result_preview({"image_path": str(path), "max_dimension": 64})
+    assert isinstance(result, PreviewReady)
+    _, result_image = _decoded(result.jpeg_base64)
+    crop = RegionCache().render(
+        {
+            "image_path": str(path),
+            "x": 0,
+            "y": 0,
+            "width": expected.shape[1],
+            "height": expected.shape[0],
+            "target_width": expected.shape[1],
+            "target_height": expected.shape[0],
+        }
+    )
+    with Image.open(io.BytesIO(base64.b64decode(crop.png_base64))) as region:
+        for actual in (
+            loaded[..., 0],
+            preview[..., 0],
+            np.asarray(result_image.convert("L")),
+            np.asarray(region.convert("L")),
+        ):
+            assert actual.shape == expected.shape
+            assert np.abs(actual.astype(float) - expected).mean() < 3
+
+
+@pytest.mark.parametrize("extension", ["png", "jpg", "webp", "tiff"])
+@pytest.mark.parametrize("orientation", range(1, 9))
+def test_all_orientations_match_loader_preview_and_compare_pixels(tmp_path, extension, orientation):
+    import tifffile
+
+    from localsr.core.image_io import ImageManager, load_preview
+    from localsr.core.image_io_16bit import apply_exif_orientation
+    from localsr.worker.compare_regions import RegionCache
+
+    raw = np.empty((48, 80, 3), dtype=np.uint8)
+    raw[:24, :40] = (230, 20, 20)
+    raw[:24, 40:] = (20, 220, 30)
+    raw[24:, :40] = (30, 40, 220)
+    raw[24:, 40:] = (230, 210, 20)
+    expected = apply_exif_orientation(raw, orientation)
+    path = tmp_path / f"orientation-{orientation}.{extension}"
+    if extension == "tiff":
+        tifffile.imwrite(
+            path, raw, photometric="rgb", extratags=[(274, "H", 1, orientation, False)]
+        )
+    else:
+        image = Image.fromarray(raw)
+        exif = image.getexif()
+        exif[274] = orientation
+        options = {"exif": exif}
+        if extension == "webp":
+            options["lossless"] = True
+        if extension == "jpg":
+            options.update(quality=100, subsampling=0)
+        image.save(path, **options)
+
+    pixels = ImageManager().load(str(path))["tensor"].permute(1, 2, 0).numpy() * 255
+    preview_pixels, width, height = load_preview(str(path), 256)
+    result = render_result_preview({"image_path": str(path), "max_dimension": 256})
+    assert isinstance(result, PreviewReady)
+    _, preview = _decoded(result.jpeg_base64)
+    assert (width, height) == (result.width, result.height) == expected.shape[1::-1]
+    for actual in (pixels, preview_pixels, np.asarray(preview)):
+        assert actual.shape == expected.shape
+        assert np.abs(actual.astype(float) - expected).mean() < 4
+
+    crop = RegionCache().render(
+        {
+            "image_path": str(path),
+            "x": 0,
+            "y": 0,
+            "width": 8,
+            "height": 8,
+            "target_width": 8,
+            "target_height": 8,
+        }
+    )
+    with Image.open(io.BytesIO(base64.b64decode(crop.png_base64))) as image:
+        assert np.abs(np.asarray(image).astype(float) - expected[:8, :8]).mean() < 4
+
+
+def test_result_preview_converts_cmyk_with_icc_profile(tmp_path):
+    from pathlib import Path
+
+    from PIL import ImageCms
+
+    cmyk_icc_path = Path("/System/Library/ColorSync/Profiles/Generic CMYK Profile.icc")
+    if not cmyk_icc_path.is_file():
+        pytest.skip("Generic CMYK Profile.icc not available")
+    cmyk_bytes = cmyk_icc_path.read_bytes()
+    srgb_prof = ImageCms.createProfile("sRGB")
+    cmyk_prof = ImageCms.ImageCmsProfile(io.BytesIO(cmyk_bytes))
+    # Build a rich CMYK colour whose ICC conversion differs strongly from naive Pillow RGB conversion.
+    cmyk_arr = np.full((32, 32, 4), (200, 180, 20, 40), dtype=np.uint8)
+    cmyk_img = Image.fromarray(cmyk_arr, "CMYK")
+    expected = np.asarray(
+        ImageCms.profileToProfile(cmyk_img, cmyk_prof, srgb_prof, outputMode="RGB"),
+        dtype=np.float32,
+    )
+    path = tmp_path / "cmyk_icc.jpg"
+    cmyk_img.save(path, format="JPEG", quality=98, icc_profile=cmyk_bytes)
+
+    result = render_result_preview({"image_path": str(path), "max_dimension": 64})
+    assert isinstance(result, PreviewReady)
+    _, preview = _decoded(result.jpeg_base64)
+    got = np.asarray(preview.convert("RGB"), dtype=np.float32)
+    assert np.abs(got - expected).mean() < 6.0

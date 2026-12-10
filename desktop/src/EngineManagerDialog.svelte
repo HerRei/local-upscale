@@ -2,10 +2,12 @@
   import HelpTip from './HelpTip.svelte';
   import {
     engineListRows,
+    engineUsable,
     isGpuBackend,
     plainEngineError,
     type EngineListRow,
   } from './lib/engines';
+  import { SingleDownloadLine } from './lib/downloadProgress';
   import { formatBytes } from './lib/format';
   import { modal } from './lib/modal';
   import type { EngineManagerSnapshot } from './lib/types';
@@ -48,23 +50,31 @@
     activeError && failingBackend && rows.some((row) => row.backend === failingBackend),
   );
   $: dialogError = activeError && !rowMatchedError ? activeError : '';
-  $: percent = download.total
-    ? Math.min(100, Math.round((download.downloaded / download.total) * 100))
-    : 0;
+  const downloadLine = new SingleDownloadLine();
+  $: downloadDetailText = downloadLine.update(
+    download.stage === 'downloading' && Boolean(download.backend),
+    download.backend,
+    download.downloaded,
+    download.total,
+    performance.now() / 1000,
+  );
 
   function rowMeta(row: EngineListRow, verified: string): string {
+    if (row.unavailable) return 'Unavailable on this computer';
     return [
       row.sizeBytes > 0 ? formatBytes(row.sizeBytes) : '',
       row.installedEntry?.needs_reinstall
         ? 'Needs reinstall'
-        : row.bundled
-          ? 'Built in'
-          : row.installed
-            ? row.active
-              ? ''
-              : 'Installed'
-            : 'Not installed',
-      verified === row.backend && !row.installedEntry?.needs_reinstall ? 'Verified' : '',
+        : row.installedEntry?.awaiting_file_list
+          ? 'Waiting for its file list'
+          : row.bundled
+            ? 'Built in'
+            : row.installed
+              ? row.active
+                ? ''
+                : 'Installed'
+              : 'Not installed',
+      verified === row.backend && engineUsable(row.installedEntry) ? 'Verified' : '',
     ]
       .filter(Boolean)
       .join(' · ');
@@ -90,14 +100,16 @@
   >
     <h2 id="engine-dialog-title">Engine</h2>
     <p class="engine-intro">
-      {#if engines.recommendation.adapter_name && isGpuBackend(engines.recommendation.backend)}
+      {#if engines.recommendation.cuda_unavailable_reason}
+        {engines.recommendation.cuda_unavailable_reason}
+      {:else if engines.recommendation.adapter_name && isGpuBackend(engines.recommendation.backend)}
         Detected graphics card: {engines.recommendation.adapter_name}.
       {:else}
         Choose the engine LocalSR uses on this computer.
       {/if}
       <HelpTip
         label="Engine"
-        text="NVIDIA CUDA is fastest on NVIDIA cards. DirectML works with AMD, Intel and NVIDIA cards on Windows. CPU works everywhere and is slowest."
+        text="NVIDIA CUDA is fastest on NVIDIA cards. DirectML runs on AMD, Intel, and NVIDIA cards on Windows, and CPU runs everywhere at the slowest speed."
       />
     </p>
 
@@ -142,7 +154,7 @@
               ></progress>
               <p class="engine-progress-label" role="status">
                 {#if download.stage === 'downloading'}
-                  Downloading… {formatBytes(download.downloaded)} of {formatBytes(download.total)} ({percent}%)
+                  {downloadDetailText || 'Downloading…'}
                 {:else if download.stage === 'installing'}
                   Unpacking and verifying engine…
                 {:else}
@@ -151,6 +163,17 @@
               </p>
             {:else if rowError}
               <p class="download-error" role="alert">{rowError}</p>
+            {:else if !row.unavailable && row.installedEntry?.awaiting_file_list}
+              <p class="engine-item-note">
+                {row.bundledRunsMeanwhile
+                  ? 'LocalSR checks this engine against its signed file list before it uses it; until then it runs the engine that came with the app.'
+                  : 'LocalSR checks this engine against its signed file list before it starts it.'}
+                Choose Check again while online, or Download to install it again. Offline, import this
+                version's engine package with its .engine-files.json (Import engine from file…).
+              </p>
+              {#if row.installedEntry.file_list_error}
+                <p class="download-error" role="alert">{row.installedEntry.file_list_error}</p>
+              {/if}
             {/if}
           </div>
           <div class="engine-item-actions">
@@ -169,7 +192,21 @@
                 >{rowError ? 'Try again' : 'Download'}</button
               >
             {:else}
-              {#if !row.active}
+              {#if !row.unavailable && row.installedEntry?.awaiting_file_list}
+                <button
+                  type="button"
+                  class="button compact"
+                  disabled={busy || processing || refreshingCatalog || !engines.configured}
+                  on:click={onRefreshCatalog}>Check again</button
+                >
+                <button
+                  type="button"
+                  class="button compact"
+                  disabled={busy || processing || (!engines.configured && !row.catalogEntry)}
+                  on:click={() => onDownload(row.backend)}
+                  >{rowError && failingAction === 'download' ? 'Try again' : 'Download'}</button
+                >
+              {:else if !row.active && !row.unavailable}
                 <button
                   type="button"
                   class="button compact"
@@ -181,7 +218,7 @@
                   >{rowError && failingAction === 'use' ? 'Try again' : 'Use'}</button
                 >
               {/if}
-              {#if row.installedEntry && !row.bundled && !row.installedEntry.needs_reinstall}
+              {#if !row.unavailable && row.installedEntry && !row.bundled && engineUsable(row.installedEntry)}
                 {@const verifyId = row.installedEntry.id}
                 <button
                   type="button"
@@ -227,7 +264,7 @@
         >
         <HelpTip
           label="Import engine"
-          text="Choose a downloaded .engine-payload.json file. Keep its .part files and .sig signature files in the same folder."
+          text="Pick a downloaded .engine-payload.json file with its .part and .sig files kept in the same folder."
         />
       </div>
       <button type="button" class="button" disabled={lockClose} on:click={handleClose}>Close</button

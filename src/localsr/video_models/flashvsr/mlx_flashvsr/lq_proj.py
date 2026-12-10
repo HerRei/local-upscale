@@ -6,7 +6,12 @@ from typing import List, Optional, Tuple, Union
 import mlx.core as mx
 import mlx.nn as nn
 
+from . import launches
+
 CACHE_T = 2
+# Output channels per conv3d launch: keeps the launch's weight slice small enough to stay in
+# cache (LQ_proj conv2: 18.9 MB). Measured fastest or near-fastest from 256x128 to 1280x1024.
+_CONV_CHANNEL_CHUNK = 128
 
 
 class RMS_norm(nn.Module):
@@ -90,8 +95,52 @@ class CausalConv3d(nn.Conv3d):
             )
         # MLX Conv3d expects (B, T, H, W, C)
         x_nhwc = x.transpose(0, 2, 3, 4, 1)
-        y_nhwc = super().__call__(x_nhwc)
+        if self.dilation not in (1, (1, 1, 1)):
+            y_nhwc = super().__call__(x_nhwc)
+        else:
+            y_nhwc = _conv3d_in_short_launches(x_nhwc, self.weight, self.stride)
+            if "bias" in self:
+                y_nhwc = y_nhwc + self.bias
         return y_nhwc.transpose(0, 4, 1, 2, 3)
+
+
+def _conv3d_in_short_launches(
+    x: mx.array, weight: mx.array, stride: Tuple[int, int, int]
+) -> mx.array:
+    """Unpadded mx.conv3d, split over output channels and rows into short launches (GitHub #216).
+
+    As one launch, LQ_proj's 2048->3072 conv on a 1280x1024 tile takes ~6 s on an M1 Pro, long
+    enough for macOS to reset the GPU. MLX's conv3d gives bit-identical results for any split
+    of the output, and slices of 128 output channels also run faster (that conv on an M1 Pro:
+    0.72 -> 0.14 s at 512x256). Output rows are split so that no launch exceeds
+    launches.MAX_LAUNCH_FLOPS, and each launch is sent as its own command buffer.
+
+    x: (B, T, H, W, C) channels-last; weight: (O, kT, kH, kW, C). Returns (B, T', H', W', O).
+    """
+    b, t, h, w, c = x.shape
+    o, kt, kh, kw, _ = weight.shape
+    st, sh, sw = stride
+    t_out = (t - kt) // st + 1
+    h_out = (h - kh) // sh + 1
+    w_out = (w - kw) // sw + 1
+    chan_ranges = [
+        (c0, min(o, c0 + _CONV_CHANNEL_CHUNK)) for c0 in range(0, o, _CONV_CHANNEL_CHUNK)
+    ]
+    row_flops = 2.0 * b * t_out * w_out * (chan_ranges[0][1] - chan_ranges[0][0]) * kt * kh * kw * c
+    row_ranges = launches.chunk_ranges(h_out, row_flops)
+    if len(row_ranges) * len(chan_ranges) == 1:
+        return mx.conv3d(x, weight, stride)
+    rows = []
+    for r0, r1 in row_ranges:
+        # One contiguous copy per row band, shared by its channel launches.
+        xs = mx.contiguous(x[:, :, sh * r0 : sh * (r1 - 1) + kh])
+        parts = []
+        for c0, c1 in chan_ranges:
+            part = mx.conv3d(xs, weight[c0:c1], stride)
+            launches.submit_launch(part)
+            parts.append(part)
+        rows.append(parts[0] if len(parts) == 1 else mx.concatenate(parts, axis=-1))
+    return rows[0] if len(rows) == 1 else mx.concatenate(rows, axis=2)
 
 
 class PixelShuffle3d(nn.Module):

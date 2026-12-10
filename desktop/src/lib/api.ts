@@ -2,17 +2,23 @@ import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { join } from '@tauri-apps/api/path';
 import { demoSnapshot } from './demo';
+import { systemPlatform } from './platform';
 import type {
   AppSnapshot,
   CustomEditModel,
   EngineCatalogEntry,
   EngineDownloadStatus,
+  FixKind,
+  FoundMark,
+  FoundSummary,
   IntegrationStatus,
   LaunchIntent,
   ModelMoveProgress,
   Recipe,
   StartBatchInput,
+  TextLines,
   UiSettings,
+  CompareVideoSources,
   VideoComparisonSources,
   VideoComparisonProgress,
   WorkerEnvelope,
@@ -21,6 +27,9 @@ import type {
   TrialEstimate,
   ComparePick,
 } from './types';
+import { NO_SPEEDS, type ModelSpeedsAnswer } from './modelTime';
+import type { RepairStroke } from './maskPaint';
+import type { PlanStage } from './plan';
 
 export const isTauri = (): boolean => '__TAURI_INTERNALS__' in window;
 
@@ -136,14 +145,62 @@ export async function chooseCustomModel(): Promise<string | null> {
   return invoke<string | null>('choose_custom_model');
 }
 
-export const addMedia = (paths: string[], replace: boolean): Promise<void> =>
+/** Adds media; resolves with the ids of the items for `paths` (added or already listed). */
+export const addMedia = (paths: string[], replace: boolean): Promise<string[]> =>
   invoke('add_media', { paths, replace });
+/** Adds the files of a signed request file: photos that are regular files only. Ids as `addMedia`. */
+export const addRequestMedia = (paths: string[], launchId?: string): Promise<string[]> =>
+  invoke('add_request_media', launchId ? { paths, launchId } : { paths });
+/** Grants and imports the candidate photos of an untrusted request file after explicit consent. */
+export const approveUntrustedLaunchRequest = (requestId: string): Promise<string[]> =>
+  invoke('approve_untrusted_launch_request', { requestId });
+/** Drops a pending untrusted request file without granting or probing any of its paths. */
+export const dismissUntrustedLaunchRequest = (requestId: string): Promise<void> =>
+  invoke('dismiss_untrusted_launch_request', { requestId });
 export const selectMedia = (id: string): Promise<void> => invoke('select_media', { id });
 export const removeMedia = (id: string): Promise<void> => invoke('remove_media', { id });
 export const clearMedia = (): Promise<void> => invoke('clear_media');
+/** Looks for the dust and scratches of a photo by itself; the marks are kept apart from the paint. */
+export const findMarks = (mediaId: string, sensitivity: number): Promise<FoundSummary> =>
+  invoke('find_marks', { mediaId, sensitivity });
+/** Stops the searches that run; each answers as failed with `Stopped.`. */
+export const cancelFindMarks = (): Promise<void> => invoke('cancel_find_marks');
+/** Takes the found marks off a photo and leaves the person's own paint. */
+export const clearFoundMarks = (mediaId: string): Promise<void> =>
+  invoke('clear_found_marks', { mediaId });
+/** The boxes of the marks found on a photo, top to bottom. */
+export const getFoundMarks = (mediaId: string): Promise<FoundMark[]> =>
+  invoke('get_found_marks', { mediaId });
+/** The found marks as a PNG data URL (white where a mark is), or null for a photo without. */
+export const getFoundMask = (mediaId: string): Promise<string | null> =>
+  invoke('get_found_mask', { mediaId });
+/** Looks for the lines of text on a photo and returns their corners in source pixels. */
+export const textDetect = (mediaId: string, sensitivity?: number): Promise<TextLines> =>
+  invoke('text_detect', sensitivity === undefined ? { mediaId } : { mediaId, sensitivity });
+/** Stops the text searches that run; each answers as failed with `Stopped.`. */
+export const cancelTextDetect = (): Promise<void> => invoke('cancel_text_detect');
+/** The strokes the host keeps for a photo under one painted step (`repair`, `remove`, an area). */
+export const getStepStrokes = (mediaId: string, step: string): Promise<RepairStroke[]> =>
+  invoke('get_step_strokes', { mediaId, step });
+/** Replaces a photo's whole list of strokes for one step; the host counts its marks and draws its mask. */
+export const setStepStrokes = (
+  mediaId: string,
+  step: string,
+  strokes: RepairStroke[],
+): Promise<void> => invoke('set_step_strokes', { mediaId, step, strokes });
+/** The strokes of Dust & scratches. */
+export const getRepairStrokes = (mediaId: string): Promise<RepairStroke[]> =>
+  getStepStrokes(mediaId, 'repair');
+export const setRepairStrokes = (mediaId: string, strokes: RepairStroke[]): Promise<void> =>
+  setStepStrokes(mediaId, 'repair', strokes);
 export const clearResults = (): Promise<void> => invoke('clear_results');
-export const saveSettings = (settings: UiSettings): Promise<void> =>
-  invoke('save_settings', { settings });
+let pendingSave: Promise<unknown> = Promise.resolve();
+
+export const saveSettings = (settings: UiSettings): Promise<void> => {
+  const next = invoke<void>('save_settings', { settings });
+  pendingSave = next.catch(() => undefined);
+  return next;
+};
 
 export type PreferenceName =
   | 'check_updates_at_launch'
@@ -157,10 +214,21 @@ export type PreferenceName =
   | 'colour_blind_palette'
   | 'contrast'
   | 'viewer_background'
+  | 'accent'
   | 'auto_cache_cleanup'
+  | 'keep_awake'
   | 'stopped_job_result'
   | 'appearance'
-  | 'interface_scale';
+  | 'interface_scale'
+  | 'preview_patch'
+  | 'preview_patch_shown'
+  | 'suggestions'
+  | 'auto_detect_content'
+  | 'hardware_aware_presets'
+  | 'video_compare_webgl'
+  | 'open_output_on_finish'
+  | 'auto_recipe_on_open'
+  | 'festive_snow';
 
 /** One app-wide preference, saved by the host on its own: a full settings save never changes it. */
 export const setPreference = (
@@ -171,8 +239,29 @@ export const setPreference = (
     | UiSettings['interface_scale']
     | NonNullable<UiSettings['contrast']>
     | NonNullable<UiSettings['viewer_background']>
+    | NonNullable<UiSettings['preview_patch']>
+    | NonNullable<UiSettings['accent']>
     | NonNullable<UiSettings['stopped_job_result']>,
 ): Promise<void> => invoke('set_preference', { name, value });
+
+/** Asks the engine to check the photo (`Check this photo`); the answer arrives in the snapshot. */
+export const requestDiagnosis = (mediaId: string): Promise<void> =>
+  invoke('request_diagnosis', { mediaId });
+/** Applies the plan the window showed, or refuses when the photo or the settings changed. */
+export const useSuggestion = (planId: string): Promise<void> =>
+  invoke('use_suggestion', { planId });
+/** Puts back what `useSuggestion` wrote, as far as it still stands. */
+export const undoSuggestion = (): Promise<void> => invoke('undo_suggestion');
+
+export interface SystemAccent {
+  light: string;
+  dark: string;
+}
+
+export async function systemAccent(): Promise<SystemAccent | null> {
+  if (!isTauri()) return null;
+  return invoke<SystemAccent | null>('system_accent');
+}
 export interface SetupChoices {
   appearance: UiSettings['appearance'];
   colourBlindPalette: boolean;
@@ -186,8 +275,57 @@ export interface SetupChoices {
 
 export const setPrivacyChoice = (choices: SetupChoices): Promise<void> =>
   invoke('set_privacy_choice', { choices });
+export interface PlanJobOptions {
+  using_temporal_video?: boolean | null;
+  selected_video_model_id?: string | null;
+  edit_model_id?: string | null;
+  has_audio?: boolean | null;
+  /** Steps that need paint, which the open photo has (`repair` for Dust & scratches). */
+  masked_steps?: string[];
+  /** The pixels `[width, height]` of the photos the plan is for; a target size is resolved from them. */
+  source_sizes?: [number, number][];
+}
+
+export interface HostPlanStage {
+  kind: PlanStage['kind'];
+  role: PlanStage['role'];
+  fix?: Exclude<FixKind, 'faces'>;
+  remembered?: boolean;
+  missing?: boolean;
+  label: string;
+  model_id?: string;
+  video_model_id?: string;
+  interpolation_model_id?: string;
+  audio_model_id?: string;
+  edit_model_id?: string;
+  photo_model_id?: string;
+  download_ids?: string[];
+  custom?: string;
+  installed: boolean;
+  can_download: boolean;
+  needs_file: boolean;
+  size_bytes: number;
+}
+
+export const planJob = (
+  settings: UiSettings,
+  options: PlanJobOptions = {},
+): Promise<HostPlanStage[]> => invoke('plan_job', { settings, options });
+
 export const startJobs = (input: StartBatchInput): Promise<void> => invoke('start_jobs', { input });
 export const startEdit = (input: StartEditInput): Promise<void> => invoke('start_edit', { input });
+export interface AddEditReferencesResult {
+  added: number;
+  skipped: number;
+}
+export async function chooseEditReferences(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke('choose_edit_references');
+}
+export const addEditReferences = (paths: string[]): Promise<AddEditReferencesResult> =>
+  invoke('add_edit_references', { paths });
+export const removeEditReferences = (ids: string[]): Promise<void> =>
+  invoke('remove_edit_references', { ids });
 export const openEditLink = (modelId: string, link: 'license' | 'source'): Promise<void> =>
   invoke('open_edit_link', { modelId, link });
 /** The host's own file dialog for the editing runtime; the host remembers the pick. */
@@ -217,14 +355,57 @@ export const setRunLowPriority = (enabled: boolean): Promise<void> =>
 
 export const cancelJobs = (keepPartial = false): Promise<void> =>
   invoke('cancel_jobs', { keepPartial });
-export const startBenchmark = (device: string): Promise<void> =>
-  invoke('start_benchmark', { input: { device } });
+export const startBenchmark = (device?: string): Promise<void> =>
+  invoke('start_benchmark', { input: device ? { device } : {} });
 export const exportBenchmark = async (): Promise<boolean> => {
   if (!isTauri()) return false;
   const destination = await invoke<string | null>('choose_benchmark_export');
   if (!destination) return false;
   await invoke('export_benchmark', { destination });
   return true;
+};
+
+export interface LeaderboardSubmitResponse {
+  status: 'uploaded' | 'endpoint_not_configured';
+  message: string;
+  rank?: number | null;
+  percentile?: number | null;
+  total_entries?: number | null;
+  leaderboard_url?: string | null;
+  entries?: unknown;
+}
+
+export interface LeaderboardFetchResponse {
+  status: 'ok' | 'endpoint_not_configured';
+  message: string;
+  entries: unknown;
+  total_runs?: number | null;
+  updated_at?: string | null;
+  leaderboard_url?: string | null;
+}
+
+export const fetchBenchmarkLeaderboard = async (): Promise<LeaderboardFetchResponse> => {
+  if (!isTauri()) {
+    return {
+      status: 'endpoint_not_configured',
+      message: 'Public leaderboard is not live yet. Showing built-in reference baselines.',
+      entries: [],
+    };
+  }
+  return invoke<LeaderboardFetchResponse>('fetch_benchmark_leaderboard');
+};
+
+export const submitBenchmarkLeaderboard = async (
+  payload: unknown,
+): Promise<LeaderboardSubmitResponse> => {
+  if (!isTauri()) {
+    return {
+      status: 'endpoint_not_configured',
+      message:
+        "The public LocalSR leaderboard server isn't live yet. Your anonymized submission JSON is ready to copy or export locally.",
+    };
+  }
+  return invoke<LeaderboardSubmitResponse>('submit_benchmark_leaderboard', { payload });
 };
 /** Suggest FFmpeg executables installed on this computer; LocalSR never bundles one. */
 export async function detectExternalFFmpeg(): Promise<string[]> {
@@ -239,6 +420,24 @@ export async function openUserGuide(): Promise<void> {
 /** LocalSR's download page, for the editions that use a GPU this one cannot (CUDA, DirectML, ROCm). */
 export async function openDownloadPage(): Promise<void> {
   if (isTauri()) await invoke('open_download_page');
+}
+
+/** A portable copy's data folder in the system's file manager; the host knows the folder. */
+export async function revealDataFolder(): Promise<void> {
+  if (isTauri()) await invoke('reveal_data_folder');
+}
+
+/** Another copy of LocalSR was started from another place while this one runs. */
+export interface SecondCopy {
+  other_path: string;
+  own_path: string;
+}
+
+export async function listenForSecondCopy(
+  handler: (copy: SecondCopy) => void,
+): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {};
+  return listen<SecondCopy>('second-copy', (event) => handler(event.payload));
 }
 
 /** In-app tutorial for loading a custom checkpoint file. */
@@ -276,6 +475,46 @@ export async function chooseExternalFFmpeg(current: string): Promise<string | nu
   return invoke<string | null>('choose_external_ffmpeg', { current });
 }
 
+interface RawCompareVideoSources {
+  playback_note: string;
+  video_path: string;
+  video_url?: string | null;
+  width: number;
+  height: number;
+  duration: number;
+  slots: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    fps: number;
+    duration: number;
+    frames: number;
+    audio_path: string;
+    audio_url?: string | null;
+  }[];
+}
+
+function resolveCompareVideoSources(result: RawCompareVideoSources): CompareVideoSources {
+  return {
+    playback_note: result.playback_note,
+    video_url: result.video_url ?? (result.video_path ? convertFileSrc(result.video_path) : ''),
+    width: result.width,
+    height: result.height,
+    duration: result.duration,
+    slots: result.slots.map((slot) => ({
+      x: slot.x,
+      y: slot.y,
+      width: slot.width,
+      height: slot.height,
+      fps: slot.fps,
+      duration: slot.duration,
+      frames: slot.frames,
+      audio_url: slot.audio_url ?? (slot.audio_path ? convertFileSrc(slot.audio_path) : ''),
+    })),
+  };
+}
+
 export const prepareVideoComparison = async (
   mediaId: string,
   requestId: string,
@@ -289,6 +528,7 @@ export const prepareVideoComparison = async (
     enhanced_path: string;
     original_url?: string | null;
     enhanced_url?: string | null;
+    combined?: RawCompareVideoSources | null;
   }>('prepare_video_comparison', {
     mediaId,
     requestId,
@@ -302,33 +542,23 @@ export const prepareVideoComparison = async (
     // Empty before a job finishes: the player then shows the source alone.
     enhanced_url:
       paths.enhanced_url ?? (paths.enhanced_path ? convertFileSrc(paths.enhanced_path) : ''),
+    combined: paths.combined ? resolveCompareVideoSources(paths.combined) : undefined,
   };
 };
-/** A slot index and generation, never a path, selects a host-authorised video. */
+/** One combined playback copy and per-side crop/audio descriptors for a Compare generation. */
 export const prepareCompareVideo = async (
   generation: number,
-  slot: number,
   requestId: string,
   forceCompatible = false,
   deferConversion = false,
-): Promise<VideoComparisonSources> => {
-  const paths = await invoke<{
-    original_path: string;
-    original_url?: string | null;
-    playback_note: string;
-  }>('prepare_video_comparison', {
-    mediaId: '',
+): Promise<CompareVideoSources> => {
+  const result = await invoke<RawCompareVideoSources>('prepare_compare_video', {
+    generation,
     requestId,
     forceCompatible,
     deferConversion,
-    compareGeneration: generation,
-    compareSlot: slot,
   });
-  return {
-    original_url: paths.original_url ?? convertFileSrc(paths.original_path),
-    enhanced_url: '',
-    playback_note: paths.playback_note,
-  };
+  return resolveCompareVideoSources(result);
 };
 export const cancelVideoComparison = (requestId: string): Promise<void> =>
   invoke('cancel_video_comparison', { requestId });
@@ -364,6 +594,15 @@ export const estimateModelTrials = (
   modelIds: string[],
   baseSettings: StartBatchInput,
 ): Promise<TrialEstimate[]> => invoke('estimate_model_trials', { mediaId, modelIds, baseSettings });
+/** Seconds Start would take for these files, from earlier measured runs; null when unknown. */
+export const estimateStart = (
+  mediaIds: string[],
+  input: StartBatchInput,
+): Promise<number | null> =>
+  isTauri() ? invoke('estimate_start', { mediaIds, input }) : Promise.resolve(null);
+/** Seconds the edit Start would queue takes, from earlier finished edits; null when unknown. */
+export const estimateEdit = (input: StartEditInput): Promise<number | null> =>
+  isTauri() ? invoke('estimate_edit', { input }) : Promise.resolve(null);
 export const cancelJobsForMedia = (mediaId: string, keepPartial = false): Promise<void> =>
   invoke('cancel_jobs_for_media', { mediaId, keepPartial });
 export const probePath = (path: string): Promise<void> => invoke('probe_path', { path });
@@ -379,14 +618,33 @@ export const importCatalogModel = (
 ): Promise<void> => invoke('import_catalog_model', { modelId, sourcePath, acceptedTerms });
 export const saveRecipe = (recipe: Recipe): Promise<void> => invoke('save_recipe', { recipe });
 export const deleteRecipe = (id: string): Promise<void> => invoke('delete_recipe', { id });
+/**
+ * Opens a numbered PNG or TIFF sequence as one video, in the host's own dialog: a folder, or
+ * (with `firstFrame`) its first frame.
+ */
+export const importImageSequence = (firstFrame: boolean): Promise<void> =>
+  invoke('import_image_sequence', { firstFrame });
+/** Sets the rate of an image sequence; `null` takes the override off, back to the sequence's own. */
+export const setImageSequenceFps = (mediaId: string, fps: number | null): Promise<void> =>
+  invoke('set_image_sequence_fps', { mediaId, fps });
 export const openResult = (path: string): Promise<void> => invoke('open_result', { path });
 export const revealResult = (path: string): Promise<void> => invoke('reveal_result', { path });
+export const saveResultAs = (path: string): Promise<{ name: string } | null> =>
+  invoke('save_result_as', { path });
+export const revealSavedCopy = (): Promise<void> => invoke('reveal_saved_copy');
 /** Adds a finished result as an input and selects it; the host checks the path like Reveal does. */
 export const useResultAsInput = (path: string): Promise<string> =>
   invoke('use_result_as_input', { path });
 export const openBugReport = (url: string): Promise<void> => invoke('open_bug_report', { url });
 export const diagnosticSummary = (): Promise<string> => invoke('diagnostic_summary');
 export const openOutputDirectory = (): Promise<void> => invoke('open_output_directory');
+export const previewOutputName = async (
+  pattern: string,
+  mediaId: string | null,
+): Promise<{ name: string }> => {
+  await pendingSave;
+  return invoke<{ name: string }>('preview_output_name', { pattern, mediaId });
+};
 export const takeLaunchIntents = (): Promise<LaunchIntent[]> => invoke('take_launch_intents');
 export const integrationStatus = (): Promise<IntegrationStatus> => invoke('integration_status');
 export const installIntegrations = (): Promise<IntegrationStatus> => invoke('install_integrations');
@@ -413,20 +671,38 @@ export async function listenForNativeMenu(handler: (action: string) => void): Pr
   return listen<string>('native-menu-action', (event) => handler(event.payload));
 }
 
+export interface FileDropPosition {
+  x: number;
+  y: number;
+}
+
 /** Files dragged from Finder, Explorer or a file manager onto the LocalSR window. */
 export async function listenForFileDrops(handlers: {
-  hover: (active: boolean) => void;
-  drop: (paths: string[]) => void;
+  hover: (active: boolean, position?: FileDropPosition, paths?: string[]) => void;
+  drop: (paths: string[], position?: FileDropPosition) => void;
 }): Promise<UnlistenFn> {
   if (!isTauri()) return () => {};
   const { getCurrentWebview } = await import('@tauri-apps/api/webview');
+  const toCssPosition = (position?: { x: number; y: number }): FileDropPosition | undefined => {
+    if (!position || !Number.isFinite(position.x) || !Number.isFinite(position.y)) return undefined;
+    // WebView2 (Windows) passes physical pixels from ScreenToClient; WKWebView (macOS) and
+    // WebKitGTK (Linux) pass logical points/pixels in wry even though Tauri wraps them as PhysicalPosition.
+    const scale = systemPlatform() === 'windows' ? window.devicePixelRatio || 1 : 1;
+    return { x: position.x / scale, y: position.y / scale };
+  };
   return getCurrentWebview().onDragDropEvent((event) => {
     const payload = event.payload;
-    if (payload.type === 'enter' || payload.type === 'over') handlers.hover(true);
-    else if (payload.type === 'leave') handlers.hover(false);
-    else if (payload.type === 'drop') {
+    if (payload.type === 'enter' || payload.type === 'over') {
+      handlers.hover(
+        true,
+        toCssPosition(payload.position),
+        'paths' in payload ? payload.paths : undefined,
+      );
+    } else if (payload.type === 'leave') {
       handlers.hover(false);
-      if (payload.paths.length) handlers.drop(payload.paths);
+    } else if (payload.type === 'drop') {
+      handlers.hover(false);
+      if (payload.paths.length) handlers.drop(payload.paths, toCssPosition(payload.position));
     }
   });
 }
@@ -436,12 +712,33 @@ export async function listenForLaunchIntent(handler: () => void): Promise<Unlist
   return listen('launch-intent-available', handler);
 }
 
-export async function openModelLicense(modelId: string): Promise<void> {
-  if (isTauri()) await invoke('open_model_license', { modelId });
+/** The licence page of a model, or of one part of a bundle (`part` names it). */
+export async function openModelLicense(modelId: string, part?: string): Promise<void> {
+  if (isTauri()) await invoke('open_model_license', { modelId, part });
 }
 
 export async function openModelSource(modelId: string): Promise<void> {
   if (isTauri()) await invoke('open_model_license', { modelId, source: true });
+}
+
+/** Opens the page of the source of an example picture; the host knows the pages by id. */
+export async function openExampleSource(sourceId: string): Promise<void> {
+  if (isTauri()) await invoke('open_example_source', { sourceId });
+}
+
+/**
+ * The speeds this computer has measured for a device, and the typical time of finished video,
+ * interpolation and edit jobs on it. Nothing in a browser, and nothing from an engine that
+ * cannot say: the library then shows the Benchmark's times only.
+ */
+export async function modelSpeeds(device: string): Promise<ModelSpeedsAnswer> {
+  if (!isTauri()) return NO_SPEEDS;
+  try {
+    const answer = await invoke<Partial<ModelSpeedsAnswer> | null>('model_speeds', { device });
+    return { speeds: answer?.speeds ?? [], runs: answer?.runs ?? [] };
+  } catch {
+    return NO_SPEEDS;
+  }
 }
 
 export interface UpdateStatus {
@@ -449,6 +746,8 @@ export interface UpdateStatus {
   managed_by_store: boolean;
   /** The .deb: apt installs new versions, the app only reports them. */
   managed_by_package_manager: boolean;
+  /** A portable copy: the app only reports new versions; the new zip comes from the download page. */
+  portable?: boolean;
   channel: string;
   target: string;
   stage: string;
@@ -460,6 +759,7 @@ export interface UpdateStatus {
   downloaded: number;
   message: string;
   settings_recovery: boolean;
+  recovery_restart_required?: boolean;
 }
 export const updateStatus = (): Promise<UpdateStatus> => invoke('update_status');
 export const skipUpdate = (): Promise<UpdateStatus> => invoke('skip_update');
@@ -482,6 +782,38 @@ export const requestCompareRegions = (
   regions: (import('./compareRegions').Region | null)[],
 ): Promise<void> => invoke('request_compare_regions', { generation, regions });
 export const clearCompareRegions = (): Promise<void> => invoke('clear_compare_regions');
+export const requestPreviewRegions = (
+  mediaId: string,
+  generation: number,
+  regions: import('./compareRegions').PreviewRegions,
+): Promise<void> => invoke('request_preview_regions', { mediaId, generation, regions });
+/** @public The preview patch's request, sent by the patch view (task P6). */
+export const requestPatchPreview = (request: {
+  mediaId: string;
+  slot: 'a' | 'b';
+  region: import('./types').PatchRegion;
+  frameIndex?: number | null;
+  input: import('./types').StartBatchInput;
+  replace?: import('./types').PatchReplace | null;
+  alternative?: string | null;
+  stageLimit?: number | null;
+  force?: boolean;
+}): Promise<void> =>
+  invoke('request_patch_preview', {
+    mediaId: request.mediaId,
+    slot: request.slot,
+    region: request.region,
+    frameIndex: request.frameIndex ?? null,
+    input: request.input,
+    replace: request.replace ?? null,
+    alternative: request.alternative ?? null,
+    stageLimit: request.stageLimit ?? null,
+    force: request.force ?? false,
+  });
+/** @public The preview patch's Stop, wired by the patch view (task P6). */
+export const cancelPatchPreview = (slot: 'a' | 'b'): Promise<void> =>
+  invoke('cancel_patch_preview', { slot });
+export const clearPreviewRegions = (): Promise<void> => invoke('clear_preview_regions');
 
 export interface StoredCrashReport {
   id: string;

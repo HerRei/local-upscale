@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onMount } from 'svelte';
 
   export let addFiles: () => void;
   export let dropping = false;
+  export let openWorkflows: () => void = () => {};
 
   let shot: HTMLSpanElement;
   let canvas: HTMLCanvasElement;
@@ -77,12 +78,26 @@
       context.drawImage(sharp, 0, 0);
       context.restore();
       dividerLeft = phase * 100;
-      if (!reduceMotion) frame = requestAnimationFrame(draw);
+      if (!reduceMotion && !document.hidden) frame = requestAnimationFrame(draw);
+      else frame = 0;
     };
     draw(0);
+    if (reduceMotion) return;
+    const onVisibility = () => {
+      if (document.hidden) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      } else if (!frame) {
+        frame = requestAnimationFrame(draw);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      cancelAnimationFrame(frame);
+      frame = 0;
+    };
   });
-
-  onDestroy(() => cancelAnimationFrame(frame));
 </script>
 
 <div class="empty-stage" class:dropping>
@@ -112,6 +127,9 @@
       </span>
     </span>
   </button>
+  <button class="link-button workflow-link" type="button" on:click={openWorkflows}
+    >or start from a workflow…</button
+  >
 </div>
 
 <style>
@@ -125,7 +143,7 @@
   }
   .well {
     position: absolute;
-    inset: 22px;
+    inset: 22px 22px 58px;
     display: grid;
     place-items: center;
     padding: 0;
@@ -145,6 +163,20 @@
     stroke: var(--dropzone-stroke);
   }
   .well:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 3px;
+  }
+  /* The link sits outside the button, which cannot hold another control. */
+  .workflow-link {
+    position: absolute;
+    left: 50%;
+    bottom: 22px;
+    transform: translateX(-50%);
+    color: var(--secondary);
+    font-size: calc(12px * var(--ui-scale));
+    white-space: nowrap;
+  }
+  .workflow-link:focus-visible {
     outline: 2px solid var(--focus);
     outline-offset: 3px;
   }

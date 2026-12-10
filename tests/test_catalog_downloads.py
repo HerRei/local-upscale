@@ -29,20 +29,21 @@ def _small_model(content=b"verified model"):
 def test_catalog_has_pinned_optional_downloads():
     assert [model.model_id for model in MODEL_CATALOG] == [
         "hat_s_x4",
-        "hat_s_x4_face",
         "hat_l_x4_imagenet",
-        "hat_l_x4_face",
         "denoise_realplksr_1x",
         "nafnet_sidd_width64",
         "esrgan_hfa2k_x4",
         "realplksr_hfa2k_anime_x4",
         "localsr_quick_x4_v1",
         "localsr_best_x4_v1",
+        "localsr_anime_x4_v1",
+        "localsr_illustration_x4_v1",
         "span_photo_x4",
         "realplksr_nomoswebphoto_x4",
         "realesrgan_x2plus",
         "fbcnn_color",
         "nafnet_gopro_deblur",
+        "nafnet_reds_deblur",
         "realesrgan_x4plus",
         "realesrgan_x4plus_anime_6b",
         "swinir_m_real_x4_gan",
@@ -50,8 +51,13 @@ def test_catalog_has_pinned_optional_downloads():
         "bhi_dat2_real_x4",
         "realwebphoto_v4_dat2_x4",
         "ddcolor_modelscope",
+        "birefnet_general",
+        "migan",
+        "cidnet_lowlight",
+        "localsr_faces_x1",
+        "localsr_diagnosis_v2",
     ]
-    assert len({model.filename for model in MODEL_CATALOG}) == 22
+    assert len({model.filename for model in MODEL_CATALOG}) == 28
     upstream_hat = [
         model
         for model in MODEL_CATALOG
@@ -62,9 +68,9 @@ def test_catalog_has_pinned_optional_downloads():
     assert {model.license_name for model in MODEL_CATALOG} == {
         "Apache-2.0",
         "CC BY 4.0",
-        "Checkpoint rights unverified",
         "BSD-3-Clause",
         "MIT",
+        "PolyForm-Shield-1.0.0",
     }
     assert all(len(model.sha256) == 64 for model in MODEL_CATALOG)
 

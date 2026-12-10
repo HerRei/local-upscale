@@ -1,0 +1,933 @@
+<script lang="ts">
+  /**
+   * The two lines under Content in YOUR PHOTO (docs/design/autopilot.md, 4.1): `Found`, what the
+   * check saw, and `Suggested`, the one change it would make, with `Use`. A finding or a suggestion
+   * changes nothing by itself; only `Use` does.
+   */
+  import { tick } from 'svelte';
+  import HelpTip from './HelpTip.svelte';
+  import {
+    CHANGED_SENTENCE,
+    MODEL_MISSING_SENTENCE,
+    contentDisplayName,
+    runUse,
+    suggestionView,
+    type CheckDownload,
+  } from './lib/autopilot';
+  import { downloadFailureText, type DownloadFailure } from './lib/downloadProgress';
+  import { formatBytes, formatRoughDuration } from './lib/format';
+  import { modelTime, NO_SPEEDS, type ModelSpeedsAnswer, type SpeedEntry } from './lib/modelTime';
+  import { displayName } from './lib/plan';
+  import { strengthLabel, strengthOf } from './lib/fixRows';
+  import { FIX_LABELS } from './lib/steps';
+  import type {
+    AppSnapshot,
+    AutopilotPlan,
+    MediaItem,
+    ModelDownloadStatus,
+    UiSettings,
+  } from './lib/types';
+
+  export let snapshot: AppSnapshot;
+  export let settings: UiSettings;
+  export let selectedMedia: MediaItem | undefined;
+  export let qualityName: string;
+  /** The queue is running: `Use` and `Undo` change settings, which are locked then. */
+  export let locked = false;
+  export let lockedTitle = '';
+  export let check: (mediaId: string) => Promise<void>;
+  /** Downloads the check's model; settles when the download has ended, however it ended. */
+  export let download: (modelId: string) => Promise<void>;
+  export let cancelDownload: (modelId: string) => Promise<void> = async () => {};
+  /** The downloads running now, and what the failed ones said, by model id. */
+  export let downloads: Map<string, ModelDownloadStatus> = new Map();
+  export let downloadFailures: Record<string, DownloadFailure> = {};
+  export let use: (planId: string) => Promise<void>;
+  export let undo: () => Promise<void>;
+  /** Whether Preview in the Suggested block is offered for the open photo. */
+  export let previewOffered = false;
+  /** Whether this suggestion's comparison is open in the preview. */
+  export let previewing = false;
+  export let preview: (plan: AutopilotPlan) => void = () => {};
+  /** Dismiss also ends a comparison of this plan on the photo. */
+  export let dismiss: (() => void) | undefined = undefined;
+  /** Incremented by the parent when `Use B` is refused with `CHANGED`. */
+  export let useRefused = 0;
+  /** Render as the Custom Recipe card under the Recipe bar. */
+  export let card = false;
+  /** Opens the recipe save editor so an applied custom recipe can be saved to Recipes. */
+  export let onSaveRecipe: (() => void) | undefined = undefined;
+  /** Switches Content to Photo and Quality to Best so Auto recipe can inspect when currently on Custom/Illustration. */
+  export let onMakePhotoPreset: (() => Promise<void> | void) | undefined = undefined;
+  /** This computer's measured speeds, for the time a change adds. */
+  export let loadSpeeds: (device: string) => Promise<ModelSpeedsAnswer> = async () => NO_SPEEDS;
+
+  let dismissedPlanId = '';
+  let revealed = false;
+  let pendingCheckMediaId = '';
+  /** The plan a `Switch … & suggest` click answered; a new plan that is still not offered ends the wait. */
+  let pendingFromPlanId = '';
+  let seenMediaId = '';
+  $: if ((selectedMedia?.id ?? '') !== seenMediaId) {
+    seenMediaId = selectedMedia?.id ?? '';
+    revealed = false;
+    pendingCheckMediaId = '';
+  }
+  $: if (
+    pendingCheckMediaId &&
+    plan &&
+    plan.media_id === pendingCheckMediaId &&
+    !locked &&
+    (plan.check === 'not_checked' || plan.check === 'model_missing' || plan.check === 'failed')
+  ) {
+    pendingFromPlanId = '';
+    const mediaId = pendingCheckMediaId;
+    pendingCheckMediaId = '';
+    if (plan.check === 'model_missing') void startDownload(checkModelId);
+    else void run('check', () => check(mediaId));
+  }
+
+  $: if (
+    pendingCheckMediaId &&
+    pendingFromPlanId &&
+    plan?.media_id === pendingCheckMediaId &&
+    plan.check === 'not_offered' &&
+    plan.plan_id !== pendingFromPlanId
+  ) {
+    pendingCheckMediaId = '';
+    pendingFromPlanId = '';
+  }
+
+  /** Triggered by the `Auto recipe` button in the Recipe bar. */
+  export function triggerAutoRecipe(mediaId?: string): void {
+    revealed = true;
+    dismissedPlanId = '';
+    const targetId = mediaId ?? selectedMedia?.id ?? '';
+    if (!targetId || locked) return;
+    if (!plan || plan.media_id !== targetId) {
+      pendingCheckMediaId = targetId;
+      return;
+    }
+    if (plan.check === 'model_missing') {
+      pendingCheckMediaId = '';
+      void startDownload(checkModelId);
+    } else if (plan.check === 'not_checked' || plan.check === 'failed') {
+      pendingCheckMediaId = '';
+      void run('check', () => check(targetId));
+    }
+  }
+
+  /** What a refused or failed request said; `where` is the row it belongs under. */
+  let problem: {
+    where: 'check' | 'use' | 'undo';
+    message: string;
+    retry: () => Promise<void>;
+  } | null = null;
+  let speeds: ModelSpeedsAnswer = NO_SPEEDS;
+  let speedKey = '';
+
+  $: plan = snapshot.runtime.autopilot;
+  $: models = snapshot.catalog.models;
+  $: change = plan?.change;
+  $: megapixels = selectedMedia ? (selectedMedia.width * selectedMedia.height) / 1_000_000 : 0;
+  $: device = settings.device_id;
+  $: void askSpeeds(`${device}|${plan?.state ?? ''}`);
+  // A new plan (another state, photo or setting) clears what a refused request said.
+  let seenPlan = '';
+  $: if ((plan?.plan_id ?? '') !== seenPlan) {
+    seenPlan = plan?.plan_id ?? '';
+    problem = null;
+  }
+  let seenUseRefused = 0;
+  $: if (useRefused !== seenUseRefused) {
+    seenUseRefused = useRefused;
+    if (useRefused > 0) {
+      problem = {
+        where: 'use',
+        message: CHANGED_SENTENCE,
+        retry: () => doUse(plan?.plan_id ?? ''),
+      };
+    }
+  }
+
+  // The first click on `Check this photo · … download` asks for the model and, once it has
+  // arrived, for the check of that photo: the click already said so.
+  let asked: { token: number; modelId: string; mediaId: string } | null = null;
+  /** The download was seen running, and the check has been asked for. */
+  let sawDownload = false;
+  let checkAsked = false;
+  let askToken = 0;
+  $: checkModelId =
+    plan?.check === 'model_missing'
+      ? String(plan.reason.args.model_id ?? '')
+      : (asked?.modelId ?? '');
+  $: entry = downloads.get(checkModelId);
+  $: failure = downloadFailures[checkModelId];
+  $: if (asked && entry) sawDownload = true;
+  // Another photo: the click no longer applies. Once the check is under way it has done its part.
+  $: if (asked && plan && plan.media_id !== asked.mediaId) asked = null;
+  $: if (asked && checkAsked && plan && plan.check !== 'not_checked') asked = null;
+  $: checkDownload = ((): CheckDownload | undefined => {
+    if (failure) return { phase: 'failed', message: downloadFailureText(failure, false).detail };
+    if (entry) {
+      if (entry.status === 'queued') return { phase: 'waiting' };
+      if (entry.phase === 'verifying') return { phase: 'verifying' };
+      return { phase: 'downloading', percent: Math.round(entry.progress) };
+    }
+    if (asked) return sawDownload || checkAsked ? { phase: 'done' } : { phase: 'waiting' };
+    return undefined;
+  })();
+
+  async function startDownload(modelId: string): Promise<void> {
+    const mediaId = plan?.media_id ?? '';
+    askToken += 1;
+    const mine = askToken;
+    sawDownload = false;
+    checkAsked = false;
+    asked = { token: mine, modelId, mediaId };
+    try {
+      await download(modelId);
+    } catch {
+      /* the failure is shown by its own row */
+    }
+    await tick();
+    if (!asked || asked.token !== mine) return;
+    const ready =
+      plan?.check === 'not_checked' &&
+      plan.media_id === mediaId &&
+      selectedMedia?.id === mediaId &&
+      !locked;
+    if (!ready) {
+      asked = null;
+      return;
+    }
+    checkAsked = true;
+    await run('check', () => check(mediaId));
+    if (problem && asked?.token === mine) asked = null;
+  }
+
+  async function stopDownload(modelId: string): Promise<void> {
+    askToken += 1;
+    asked = null;
+    try {
+      await cancelDownload(modelId);
+    } catch {
+      /* it was gone already */
+    }
+  }
+
+  async function askSpeeds(key: string): Promise<void> {
+    if (key === speedKey || plan?.state !== 'suggest') return;
+    speedKey = key;
+    try {
+      const answer = await loadSpeeds(device);
+      if (speedKey === key) speeds = answer;
+    } catch {
+      /* no time is shown */
+    }
+  }
+
+  /** The time the change adds: the new models' time on this media, less any replaced models. */
+  function addedSeconds(): number | undefined {
+    if (!plan || !change || megapixels <= 0) return undefined;
+    const frames =
+      selectedMedia?.kind === 'video' ? Math.max(1, selectedMedia.frame_count || 1) : 1;
+    const timeOf = (modelId: string): number | undefined => {
+      if (!modelId) return undefined;
+      const model = models.find((entry) => entry.model_id === modelId);
+      if (!model) return undefined;
+      const single = modelTime({
+        model,
+        catalog: models,
+        speeds: speeds.speeds as SpeedEntry[],
+        benchmark: snapshot.latest_benchmark,
+        deviceId: device,
+        neuralEngine: false,
+        reference: { megapixels, job: '', spoken: '' },
+      })?.seconds;
+      return single === undefined ? undefined : single * frames;
+    };
+
+    const hasMulti =
+      change.content !== undefined ||
+      change.output_scale !== undefined ||
+      change.upscaler_model_id !== undefined ||
+      Boolean(change.fixes?.length) ||
+      Boolean(change.steps?.length) ||
+      change.video_deflicker !== undefined;
+
+    if (!hasMulti) {
+      const added = timeOf(change.model_id);
+      if (added === undefined) return undefined;
+      const replaced = settings.fix_stages.find((stage) => stage.fix === change.fix);
+      const before = replaced?.model_id ? (timeOf(replaced.model_id) ?? 0) : 0;
+      return Math.max(0, added - before);
+    }
+
+    let net = 0;
+    let timedAny = false;
+    let needsModelTiming = false;
+
+    for (const fx of change.fixes ?? []) {
+      needsModelTiming = true;
+      const added = timeOf(fx.model_id);
+      if (added === undefined) continue;
+      timedAny = true;
+      const replaced = settings.fix_stages.find((stage) => stage.fix === fx.fix);
+      const before = replaced?.model_id ? (timeOf(replaced.model_id) ?? 0) : 0;
+      net += added - before;
+    }
+
+    for (const st of change.steps ?? []) {
+      if (!st.model_id) continue;
+      needsModelTiming = true;
+      const added = timeOf(st.model_id);
+      if (added === undefined) continue;
+      timedAny = true;
+      const replaced = (settings.step_stages ?? []).find((stage) => stage.step === st.step);
+      const before = replaced?.model_id ? (timeOf(replaced.model_id) ?? 0) : 0;
+      net += added - before;
+    }
+
+    const nextScale =
+      change.output_scale ??
+      (settings.task === 'denoise' ||
+      (settings.task === 'video' && settings.video_task === 'denoise')
+        ? 1
+        : settings.output_scale);
+    const curScale =
+      settings.task === 'denoise' ||
+      (settings.task === 'video' && settings.video_task === 'denoise')
+        ? 1
+        : settings.output_scale;
+
+    if (nextScale === 1 && curScale > 1 && settings.selected_model_id) {
+      const removed = timeOf(settings.selected_model_id);
+      if (removed !== undefined) {
+        timedAny = true;
+        net -= removed;
+      }
+    } else if (change.upscaler_model_id && nextScale > 1) {
+      needsModelTiming = true;
+      const added = timeOf(change.upscaler_model_id);
+      if (added !== undefined) {
+        timedAny = true;
+        const before =
+          curScale > 1 && settings.selected_model_id
+            ? (timeOf(settings.selected_model_id) ?? 0)
+            : 0;
+        net += added - before;
+      }
+    }
+
+    if (needsModelTiming && !timedAny) return undefined;
+    return Math.max(0, net);
+  }
+
+  $: ticked = new Map(
+    settings.fix_stages.map((stage) => [
+      stage.fix as string,
+      { model_id: stage.model_id, strength: strengthOf(stage) },
+    ]),
+  );
+  $: tickedSteps = new Set((settings.step_stages ?? []).map((stage) => stage.step));
+  $: isVideo = selectedMedia?.kind === 'video' || settings.task === 'video';
+  $: view = suggestionView(plan, {
+    ticked,
+    tickedSteps,
+    isVideo,
+    deflicker: settings.deflicker,
+    modelName: (id) => {
+      const model = models.find((entry) => entry.model_id === id);
+      if (model) return displayName(model);
+      const videoModel = snapshot.catalog.video_models?.find((entry) => entry.model_id === id);
+      if (videoModel) return videoModel.name;
+      const photoModel = snapshot.catalog.photo_models?.find((entry) => entry.model_id === id);
+      if (photoModel) return photoModel.name.split(' — ')[0];
+      return id;
+    },
+    photoName: (id) =>
+      snapshot.media.find((item) => item.id === id)?.name ??
+      (isVideo ? 'another video' : 'another photo'),
+    addedSeconds: speeds && change ? addedSeconds() : undefined,
+    qualityName,
+    formatBytes,
+    formatTime: formatRoughDuration,
+    download: checkDownload,
+    previewOffered,
+  });
+
+  $: suggested = view?.suggested;
+  $: refused = problem?.where === 'use' && problem.message === CHANGED_SENTENCE;
+  $: hasMultiChange = Boolean(
+    change &&
+    (change.content !== undefined ||
+      change.output_scale !== undefined ||
+      change.upscaler_model_id !== undefined ||
+      (change.fixes !== undefined && change.fixes.length > 1) ||
+      (change.steps !== undefined && change.steps.length > 0) ||
+      change.video_deflicker !== undefined),
+  );
+  $: singleFixChange =
+    change && !hasMultiChange
+      ? change.fixes?.length === 1
+        ? change.fixes[0]
+        : change.fix && change.model_id
+          ? { fix: change.fix, model_id: change.model_id, strength: change.strength }
+          : null
+      : null;
+  $: stepRow = singleFixChange
+    ? {
+        name: FIX_LABELS[singleFixChange.fix as keyof typeof FIX_LABELS] ?? singleFixChange.fix,
+        detail: `${(() => {
+          const model = models.find((entry) => entry.model_id === singleFixChange.model_id);
+          return model ? displayName(model) : singleFixChange.model_id;
+        })()} · ${strengthLabel(singleFixChange.strength)}`,
+      }
+    : null;
+  $: cardScopeFix = (() => {
+    if (!onMakePhotoPreset || plan?.check !== 'not_offered') return null;
+    const { code, args } = plan.reason;
+    if (code === 'main_model') {
+      if (isVideo) {
+        return {
+          body: 'Video AI enhances the whole clip on its own, without per-frame clean-up steps.',
+          actionLabel: 'Switch to Per frame & suggest',
+        };
+      }
+      if (args.model_id === 'custom') {
+        return {
+          body: "Suggestions aren't measured with a custom checkpoint file.",
+          actionLabel: 'Switch to Best & suggest',
+        };
+      }
+      return {
+        body: 'Suggestions inspect photos with Faithful preset models.',
+        actionLabel: 'Switch to Faithful & suggest',
+      };
+    }
+    if (code === 'not_photo') {
+      const currentKind = contentDisplayName(String(args.content ?? ''), isVideo);
+      return {
+        body: `Content is set to ${currentKind}. Suggestions are tuned for ${isVideo ? 'camera footage' : 'photos'}.`,
+        actionLabel: `Switch to ${isVideo ? 'Video' : 'Photo'} & suggest`,
+      };
+    }
+    if (code === 'quality') {
+      return {
+        body: 'Suggestions run with Preset on Quick or Best.',
+        actionLabel: 'Switch to Best & suggest',
+      };
+    }
+    if (code === 'size') {
+      return {
+        body: `Size is ${Number(args.scale)}×. Suggestions are measured at Same, 2× and 4×.`,
+        actionLabel: 'Switch to 4× & suggest',
+      };
+    }
+    return null;
+  })();
+  $: cardNotOfferedBody = (() => {
+    if (plan?.check !== 'not_offered') return '';
+    if (cardScopeFix) return cardScopeFix.body;
+    const { code, args } = plan.reason;
+    if (code === 'several_photos') {
+      return `${Number(args.count)} files selected. Select a single ${isVideo ? 'video' : 'photo'} to inspect.`;
+    }
+    if (code === 'hdr') {
+      return "HDR files aren't supported by Suggestions yet.";
+    }
+    if (code === 'too_small') {
+      return `Under ${Number(args.minimum)} px on one side, too small to inspect reliably.`;
+    }
+    return (view?.found.text ?? '').replace(/^Not offered:\s*/i, '');
+  })();
+  $: cardLooksClean = Boolean(
+    plan?.check === 'checked' &&
+    (view?.found.text === 'No confident finding' || plan?.reason.code === 'no_confident_finding'),
+  );
+  $: cardFallbackTitle =
+    plan?.check === 'checking' || checkDownload || pendingCheckMediaId
+      ? `Inspecting ${isVideo ? 'video' : 'photo'}`
+      : cardLooksClean
+        ? 'Looks clean'
+        : plan?.check === 'checked' && plan?.state === 'matches'
+          ? 'Already matches'
+          : 'Suggest';
+  $: cardActive = Boolean(
+    card &&
+    (revealed ||
+      (view &&
+        (view.other ||
+          Boolean(checkDownload) ||
+          plan?.check === 'checking' ||
+          (plan?.state === 'suggest' && dismissedPlanId !== (plan?.plan_id ?? '')) ||
+          (suggested && 'undo' in suggested && suggested.undo) ||
+          Boolean(problem)))),
+  );
+
+  async function doUse(planId: string): Promise<void> {
+    problem = null;
+    const outcome = await runUse(use, planId);
+    if (outcome.ok) return;
+    problem = { where: 'use', message: outcome.message, retry: () => doUse(planId) };
+  }
+
+  async function run(where: 'check' | 'undo', task: () => Promise<void>): Promise<void> {
+    problem = null;
+    try {
+      await task();
+    } catch (failure) {
+      const message = failure instanceof Error ? failure.message : String(failure);
+      // The row already offers the download: the host's sentence would say it twice.
+      if (where === 'check' && message === MODEL_MISSING_SENTENCE) return;
+      problem = { where, message, retry: () => run(where, task) };
+    }
+  }
+
+  function foundAction(kind: string): void {
+    if (kind === 'download') void startDownload(checkModelId);
+    else if (kind === 'retry_download') void startDownload(checkModelId);
+    else if (kind === 'cancel') void stopDownload(checkModelId);
+    else void run('check', () => check(plan?.media_id ?? ''));
+  }
+</script>
+
+{#if card}
+  {#if cardActive}
+    <div
+      class="recipe-draft"
+      class:applied={Boolean(suggested && !('change' in suggested) && suggested.undo)}
+      role="group"
+      aria-label="Custom recipe"
+    >
+      {#if !view}
+        <div class="recipe-draft-head">
+          <span class="recipe-draft-title">Inspecting {isVideo ? 'video' : 'photo'}</span>
+        </div>
+        <div class="suggestion-line" role="status">
+          <span class="suggestion-text">Starting {isVideo ? 'video' : 'photo'} check…</span>
+        </div>
+      {:else}
+        {#if view.other}
+          <div class="recipe-draft-other">
+            <span class="suggestion-text">{view.other.text}</span>
+            <button
+              type="button"
+              class="link-button"
+              disabled={locked}
+              title={locked ? lockedTitle : undefined}
+              on:click={() => void run('undo', undo)}>Undo</button
+            >
+          </div>
+        {/if}
+        {#if suggested && 'change' in suggested}
+          <div class="recipe-draft-head">
+            <span class="recipe-draft-title">Custom recipe</span>
+            <button
+              type="button"
+              class="link-button muted"
+              on:click={() => {
+                dismissedPlanId = plan?.plan_id ?? '';
+                revealed = false;
+                dismiss?.();
+              }}>Dismiss</button
+            >
+          </div>
+          <div class="recipe-draft-finding">
+            <span>Found: {view.found.text}</span>{#if view.found.tip}<HelpTip
+                label="Found"
+                text={view.found.tip}
+              />{/if}
+          </div>
+          {#if stepRow}
+            <ul class="recipe-draft-steps">
+              <li>
+                <span class="recipe-step-name">+ {stepRow.name}</span>
+                <span class="recipe-step-detail">{stepRow.detail}</span>
+              </li>
+            </ul>
+          {:else}
+            <span class="suggestion-text">{suggested.change}</span>
+          {/if}
+          {#if suggested.cost}<span class="suggestion-cost">{suggested.cost}</span>{/if}
+          <div class="suggestion-buttons">
+            {#if previewOffered}<button
+                type="button"
+                class="button compact"
+                disabled={locked}
+                aria-pressed={previewing}
+                title={locked
+                  ? 'Available when the job finishes.'
+                  : 'Shows one square of the photo with and without the custom recipe'}
+                on:click={() => plan && preview(plan)}>Preview</button
+              >{/if}
+            <button
+              type="button"
+              class="button compact accent-outline"
+              disabled={locked}
+              title={locked ? lockedTitle : undefined}
+              on:click={() => void doUse(plan?.plan_id ?? '')}>Apply recipe</button
+            >
+          </div>
+        {:else if suggested && suggested.undo}
+          <div class="recipe-draft-head">
+            <span class="recipe-draft-title">Custom recipe active</span>
+            <div class="recipe-draft-links">
+              {#if onSaveRecipe}<button
+                  type="button"
+                  class="link-button"
+                  disabled={locked}
+                  on:click|stopPropagation={onSaveRecipe}>Save…</button
+                >{/if}
+              <button
+                type="button"
+                class="link-button muted"
+                disabled={locked}
+                title={locked ? lockedTitle : undefined}
+                on:click={() => void run('undo', undo)}>Undo</button
+              >
+            </div>
+          </div>
+          <div class="recipe-draft-finding">
+            <span>{view.found.text}</span>{#if view.found.tip}<HelpTip
+                label="Found"
+                text={view.found.tip}
+              />{/if}
+          </div>
+        {:else}
+          <div class="recipe-draft-head">
+            <span class="recipe-draft-title-group">
+              <span class="recipe-draft-title">{cardFallbackTitle}</span
+              >{#if view.found.tip}<HelpTip label={cardFallbackTitle} text={view.found.tip} />{/if}
+            </span>
+            {#if plan?.check !== 'checking' && !checkDownload}
+              <button
+                type="button"
+                class="link-button muted"
+                on:click={() => {
+                  revealed = false;
+                  pendingCheckMediaId = '';
+                }}>Close</button
+              >
+            {/if}
+          </div>
+          {#if pendingCheckMediaId && (plan?.check === 'not_checked' || plan?.check === 'not_offered')}
+            <div class="suggestion-line" role="status">
+              <span class="suggestion-text">Checking {isVideo ? 'video' : 'photo'} for issues…</span
+              >
+            </div>
+          {:else if plan?.check === 'not_offered'}
+            <div class="suggestion-line" role="status">
+              <span class="suggestion-text">{cardNotOfferedBody}</span>
+            </div>
+            {#if cardScopeFix && onMakePhotoPreset}
+              <div class="suggestion-buttons">
+                <button
+                  type="button"
+                  class="button compact accent-outline"
+                  disabled={locked}
+                  on:click={async () => {
+                    const targetId = selectedMedia?.id ?? '';
+                    pendingFromPlanId = plan?.plan_id ?? '';
+                    await onMakePhotoPreset?.();
+                    if (targetId) pendingCheckMediaId = targetId;
+                    triggerAutoRecipe(targetId);
+                  }}>{cardScopeFix.actionLabel}</button
+                >
+              </div>
+            {/if}
+          {:else if cardLooksClean}
+            {#if view.found.text && view.found.text !== 'No confident finding'}
+              <div class="recipe-draft-finding"><span>Found: {view.found.text}</span></div>
+            {/if}
+            <div class="suggestion-line" role="status">
+              <span class="suggestion-text"
+                >{suggested && 'text' in suggested
+                  ? suggested.text
+                  : `No noise, blur${isVideo ? ', shake' : ''} or compression issues detected. Ready to upscale as-is.`}</span
+              >
+            </div>
+          {:else}
+            {#if plan?.check === 'checked' && view.found.text}
+              <div class="recipe-draft-finding"><span>Found: {view.found.text}</span></div>
+            {/if}
+            {#if !(plan?.check === 'checked' && suggested && 'text' in suggested)}
+              <div class="suggestion-line" role="status">
+                {#if view.found.text && plan?.check !== 'checked'}<span
+                    class="suggestion-text"
+                    title={view.found.title}>{view.found.text}</span
+                  >{/if}
+                {#if view.found.action}
+                  <button
+                    type="button"
+                    class="link-button suggestion-action"
+                    on:click={() => foundAction(view?.found.action?.kind ?? 'check')}
+                    >{view.found.action.label}</button
+                  >
+                {/if}
+              </div>
+            {/if}
+            {#if suggested && 'text' in suggested}
+              <div class="suggestion-line" role="status">
+                <span class="suggestion-text"
+                  >{plan?.state === 'matches'
+                    ? 'Your current settings already match the recommended setup.'
+                    : suggested.text.replace(/^Not suggested:\s*/i, 'Skipped: ')}</span
+                >
+              </div>
+            {/if}
+          {/if}
+        {/if}
+      {/if}
+      {#if problem}
+        <div class="suggestion-line" role="status">
+          {#if problem.where === 'check'}
+            <span class="suggestion-text">{problem.message}</span>
+          {:else if refused}
+            <span class="suggestion-text suggestion-refused"
+              >Not applied: the photo or the settings changed.</span
+            >
+          {:else}
+            <span class="suggestion-text" title={problem.message}
+              >{problem.where === 'use' ? 'Could not apply the recipe.' : 'Could not undo.'}</span
+            >
+            <button type="button" class="link-button" on:click={() => void problem?.retry()}
+              >Try again</button
+            >
+          {/if}
+        </div>
+      {/if}
+    </div>
+  {/if}
+{:else if view}<div class="suggestion-rows" role="group" aria-label="Suggestions">
+    {#if view.other}
+      <div class="panel-row suggestion-other">
+        <div class="panel-key"></div>
+        <div class="suggestion-line">
+          <span class="suggestion-text">{view.other.text}</span>
+          <button
+            type="button"
+            class="link-button"
+            disabled={locked}
+            title={locked ? lockedTitle : undefined}
+            on:click={() => void run('undo', undo)}>Undo</button
+          >
+        </div>
+      </div>
+    {/if}
+    <div class="panel-row suggestion-found">
+      <div class="panel-key">
+        <span class="panel-label">Found</span>{#if view.found.tip}<HelpTip
+            label="Found"
+            text={view.found.tip}
+          />{/if}
+      </div>
+      <div class="suggestion-line" role={view.found.title ? 'status' : undefined}>
+        {#if view.found.text}<span class="suggestion-text" title={view.found.title}
+            >{view.found.text}</span
+          >{/if}
+        {#if view.found.action}
+          <button
+            type="button"
+            class="link-button suggestion-action"
+            on:click={() => foundAction(view?.found.action?.kind ?? 'check')}
+            >{view.found.action.label}</button
+          >
+        {/if}
+      </div>
+    </div>
+    {#if problem?.where === 'check'}
+      <div class="panel-row suggestion-error" role="status">
+        <div class="panel-key"></div>
+        <div class="suggestion-line"><span class="suggestion-text">{problem.message}</span></div>
+      </div>
+    {/if}
+    {#if suggested}
+      <div class="panel-row suggestion-suggested">
+        <div class="panel-key"><span class="panel-label">Suggested</span></div>
+        <div class="suggestion-body">
+          {#if 'change' in suggested}
+            <span class="suggestion-text">{suggested.change}</span>
+            {#if suggested.cost}<span class="suggestion-cost">{suggested.cost}</span>{/if}
+            <div class="suggestion-buttons">
+              {#if previewOffered}<button
+                  type="button"
+                  class="button compact"
+                  disabled={locked}
+                  aria-pressed={previewing}
+                  title={locked
+                    ? 'Available when the job finishes.'
+                    : 'Shows the photo with and without the suggested fix, side by side in the preview'}
+                  on:click={() => plan && preview(plan)}>Preview</button
+                >{/if}
+              <button
+                type="button"
+                class="button compact primary"
+                disabled={locked}
+                title={locked ? lockedTitle : undefined}
+                on:click={() => void doUse(plan?.plan_id ?? '')}>Use</button
+              >
+            </div>
+          {:else}
+            <div class="suggestion-line">
+              <span class="suggestion-text">{suggested.text}</span>
+              {#if suggested.undo}<button
+                  type="button"
+                  class="link-button"
+                  disabled={locked}
+                  title={locked ? lockedTitle : undefined}
+                  on:click={() => void run('undo', undo)}>Undo</button
+                >{/if}
+            </div>
+          {/if}
+        </div>
+      </div>
+    {/if}
+    {#if problem && problem.where !== 'check'}
+      <div class="panel-row suggestion-error" role="status">
+        <div class="panel-key"></div>
+        <div class="suggestion-line">
+          {#if refused}
+            <span class="suggestion-text suggestion-refused"
+              >Not used: the photo or the settings changed.</span
+            >
+          {:else}
+            <span class="suggestion-text" title={problem.message}
+              >{problem.where === 'use' ? 'Could not use the suggestion.' : 'Could not undo.'}</span
+            >
+            <button type="button" class="link-button" on:click={() => void problem?.retry()}
+              >Try again</button
+            >
+          {/if}
+        </div>
+      </div>
+    {/if}
+  </div>{/if}
+
+<style>
+  .suggestion-rows {
+    display: grid;
+    gap: 6px;
+  }
+  .suggestion-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 10px;
+    min-width: 0;
+  }
+  .suggestion-body {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+  .suggestion-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: calc(12px * var(--ui-scale));
+  }
+  .suggestion-cost {
+    color: var(--secondary);
+    font-size: calc(12px * var(--ui-scale));
+  }
+  .suggestion-buttons {
+    display: flex;
+    justify-content: flex-end;
+    gap: 6px;
+    margin-top: 4px;
+  }
+  .suggestion-action {
+    color: var(--accent-text, var(--text));
+  }
+  .suggestion-found,
+  .suggestion-suggested {
+    align-items: start;
+  }
+  .suggestion-other .suggestion-text,
+  .suggestion-refused {
+    color: var(--secondary);
+  }
+  .recipe-draft {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 9px 10px;
+    border: 1px solid color-mix(in srgb, var(--accent) 44%, var(--border));
+    border-radius: var(--radius-surface);
+    background: var(--recess);
+  }
+  .recipe-draft.applied {
+    border-color: var(--border);
+  }
+  .recipe-draft-head {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .recipe-draft-title-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+  .recipe-draft-title {
+    font-size: calc(12px * var(--ui-scale));
+    font-weight: 600;
+    color: var(--text);
+  }
+  .recipe-draft-links {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .recipe-draft-other {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--section-divider);
+    color: var(--secondary);
+  }
+  .recipe-draft-finding {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--secondary);
+    font-size: calc(11.5px * var(--ui-scale));
+  }
+  .recipe-draft-steps {
+    list-style: none;
+    margin: 0;
+    padding: 6px 8px;
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius);
+    background: var(--panel);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .recipe-draft-steps li {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: calc(11.5px * var(--ui-scale));
+  }
+  .recipe-step-name {
+    color: var(--text);
+    font-weight: 500;
+  }
+  .recipe-step-detail {
+    color: var(--secondary);
+    font-size: calc(11px * var(--ui-scale));
+    text-align: right;
+  }
+  .link-button.muted {
+    color: var(--secondary);
+  }
+</style>

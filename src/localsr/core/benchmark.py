@@ -58,12 +58,12 @@ class BenchmarkResult:
 
 def deterministic_input(width: int = INPUT_WIDTH, height: int = INPUT_HEIGHT) -> torch.Tensor:
     """Create the license-safe, byte-stable RGB workload without external media."""
-    x = np.arange(width, dtype=np.uint16)[None, :]
-    y = np.arange(height, dtype=np.uint16)[:, None]
+    x = np.arange(width, dtype=np.int32)[None, :]
+    y = np.arange(height, dtype=np.int32)[:, None]
     rgb = np.empty((height, width, 3), dtype=np.uint8)
-    rgb[:, :, 0] = ((x * 3 + y * 5) % 256).astype(np.uint8)
-    rgb[:, :, 1] = ((x * 7 + y * 2 + 31) % 256).astype(np.uint8)
-    rgb[:, :, 2] = (((x ^ y) * 11 + 17) % 256).astype(np.uint8)
+    rgb[:, :, 0] = (255 - np.abs(((x * 3 + y * 5) % 510) - 255)).astype(np.uint8)
+    rgb[:, :, 1] = (255 - np.abs(((x * 5 + y * 2 + 31) % 510) - 255)).astype(np.uint8)
+    rgb[:, :, 2] = (96 + (((x ^ y) * 11 + 17) % 256) // 4).astype(np.uint8)
     return torch.from_numpy(rgb.astype(np.float32) / 255.0).permute(2, 0, 1)
 
 

@@ -147,3 +147,40 @@ def test_launcher_has_no_torch_diagnostic_flag():
     parsed, unknown = __main__._parse_cli_args(["--test-mps", "photo.png"])
     assert not hasattr(parsed, "test_mps")
     assert "--test-mps" in unknown
+
+
+def test_launcher_prefers_current_app_name_and_discovers_windows_localsr_exe(monkeypatch, tmp_path):
+    monkeypatch.delenv(desktop_launcher.EXECUTABLE_VARIABLE, raising=False)
+    monkeypatch.setattr(desktop_launcher.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    # macOS: when both LocalSR.app and legacy LocalSR Beta.app exist, prefer LocalSR.app.
+    monkeypatch.setattr(desktop_launcher.sys, "platform", "darwin")
+    for app_name in ("LocalSR Beta.app", "LocalSR.app"):
+        exe = tmp_path / "Applications" / app_name / "Contents" / "MacOS" / "localsr-next"
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_text("stub")
+        exe.chmod(0o700)
+    assert (
+        desktop_launcher.find_desktop()
+        == (tmp_path / "Applications/LocalSR.app/Contents/MacOS/localsr-next").resolve()
+    )
+
+    # Windows: discovers LocalSR.exe when installed under LocalSR/LocalSR.exe.
+    monkeypatch.setattr(desktop_launcher.sys, "platform", "win32")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "WinLocal"))
+    monkeypatch.delenv("ProgramFiles", raising=False)
+    win_exe = tmp_path / "WinLocal/Programs/LocalSR/LocalSR.exe"
+    win_exe.parent.mkdir(parents=True, exist_ok=True)
+    win_exe.write_text("stub")
+    win_exe.chmod(0o700)
+    assert desktop_launcher.find_desktop() == win_exe.resolve()
+
+
+def test_top_level_help_documents_output_dir_and_result_file(capsys):
+    with pytest.raises(SystemExit) as exc:
+        __main__._parse_cli_args(["--help"])
+    assert exc.value.code == 0
+    help_out = capsys.readouterr().out
+    assert "--output-dir" in help_out
+    assert "--result-file" in help_out

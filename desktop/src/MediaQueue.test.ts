@@ -100,7 +100,7 @@ describe('Inputs list while a batch runs', () => {
     expect(row(container, 2).classList.contains('running')).toBe(true);
     expect(row(container, 3).classList.contains('running')).toBe(false);
     const text = (n: number) => row(container, n).querySelector('.queue-state');
-    expect(text(2)?.textContent).toBe('Running · 38 %');
+    expect(text(2)?.textContent).toBe('Running · 38%');
     expect(text(2)?.getAttribute('title')).toBe('Running SPAN ×4');
     expect(text(3)?.textContent).toBe('Queued');
     expect(text(1)?.textContent).toBe('Done · 31 s');
@@ -179,21 +179,24 @@ describe('Removing while a batch runs', () => {
   const remove = (container: HTMLElement, n: number) =>
     row(container, n).querySelector<HTMLButtonElement>('.remove')!;
 
-  it('keeps the running picture in the list, with the reason, and lets the others go', () => {
+  it('keeps the running picture in the list, with the reason, and lets the others go', async () => {
     const jobs = [
       job(1, { status: 'completed', progress: 100 }),
       job(2, { status: 'running', progress: 38 }),
       job(3),
       job(4),
     ];
-    const { container } = render(MediaQueue, props(jobs));
-    expect(remove(container, 2).disabled).toBe(true);
+    const removeMedia = vi.fn(async () => undefined);
+    const { container } = render(MediaQueue, { ...props(jobs), removeMedia });
+    expect(remove(container, 2).getAttribute('aria-disabled')).toBe('true');
     expect(remove(container, 2).getAttribute('title')).toBe(sentence);
     expect(remove(container, 2).getAttribute('aria-description')).toBe(sentence);
     for (const n of [1, 3, 4]) {
-      expect(remove(container, n).disabled).toBe(false);
+      expect(remove(container, n).hasAttribute('aria-disabled')).toBe(false);
       expect(remove(container, n).hasAttribute('title')).toBe(false);
     }
+    await fireEvent.click(remove(container, 2));
+    expect(removeMedia).toHaveBeenCalledWith('p2');
   });
 
   it('keeps both lanes and the queued photos the engine already holds', () => {
@@ -204,12 +207,9 @@ describe('Removing while a batch runs', () => {
       job(4),
     ];
     const { container } = render(MediaQueue, { ...props(jobs), engineJobIds: ['j1', 'j2', 'j3'] });
-    expect([1, 2, 3, 4].map((n) => remove(container, n).disabled)).toEqual([
-      true,
-      true,
-      true,
-      false,
-    ]);
+    expect(
+      [1, 2, 3, 4].map((n) => remove(container, n).getAttribute('aria-disabled') === 'true'),
+    ).toEqual([true, true, true, false]);
   });
 
   it('keeps Clear unavailable with its reason while a queue runs', () => {
@@ -223,7 +223,7 @@ describe('Removing while a batch runs', () => {
 });
 
 describe('row styles', () => {
-  it('stops the shine under reduced motion', async () => {
+  it('stops the shine under reduced motion and avoids width transitions on progress bars', async () => {
     const { readFileSync } = await import('node:fs');
     const css = readFileSync('src/styles.css', 'utf8');
     expect(css).toMatch(
@@ -231,6 +231,136 @@ describe('row styles', () => {
     );
     expect(css).toMatch(
       /@media \(prefers-reduced-motion: reduce\) \{[^}]*\.row-progress i::after \{\s*animation: none/,
+    );
+    expect(css).not.toMatch(/\.row-progress i \{[^}]*transition:\s*width/);
+    expect(css).not.toMatch(/\.progress i \{[^}]*transition:\s*width/);
+  });
+
+  it('decodes queue thumbnails asynchronously at an explicit size, never lazily', () => {
+    const item = { ...media(1), preview_data_url: 'data:image/jpeg;base64,thumb' };
+    const { container } = render(MediaQueue, { ...props([], 1), items: [item] });
+    const img = container.querySelector('.thumb img');
+    expect(img?.getAttribute('decoding')).toBe('async');
+    // Lazy loading never loads a thumbnail in a hidden list, so decode() would wait forever.
+    expect(img?.hasAttribute('loading')).toBe(false);
+    expect(img?.getAttribute('width')).toBe('44');
+    expect(img?.getAttribute('height')).toBe('44');
+  });
+
+  it('renders thumbnails from file-backed asset URLs as well as legacy data URLs', () => {
+    const url = 'asset://localhost/%2Fcache%2Fpreviews%2Fabc123.jpg';
+    const item = { ...media(1), preview_data_url: url };
+    const { container } = render(MediaQueue, { ...props([], 1), items: [item] });
+    const img = container.querySelector('.thumb img');
+    expect(img?.getAttribute('src')).toBe(url);
+  });
+
+  it('updates the active row from live activeProgress and activeJobSteps without changing jobs', async () => {
+    const staleJobs = [job(1, { status: 'running', progress: 12 }), job(2)];
+    const steps = [
+      {
+        kind: 'stabilise',
+        fix: '',
+        model_id: '',
+        state: 'done' as const,
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+      {
+        kind: 'upscale',
+        fix: '',
+        model_id: 'span_photo_x4',
+        state: 'running' as const,
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+      {
+        kind: 'sharpen',
+        fix: '',
+        model_id: '',
+        state: 'waiting' as const,
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+    ];
+    const view = render(MediaQueue, {
+      ...props(staleJobs, 2),
+      activeProgress: 40,
+      activeJobSteps: steps,
+      stepNameSettings: { output_scale: 4, task: 'upscale' },
+    });
+    expect(row(view.container, 1).querySelector('.queue-state')?.textContent).toBe(
+      'Step 2 of 3 · 40%',
+    );
+    expect(row(view.container, 1).querySelector('.queue-state')?.getAttribute('title')).toBe(
+      'Step 2 of 3 · Upscale 4×',
+    );
+    expect(
+      row(view.container, 1).querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow'),
+    ).toBe('40');
+    await view.rerender({
+      ...props(staleJobs, 2),
+      activeProgress: 75,
+      activeJobSteps: steps,
+      stepNameSettings: { output_scale: 4, task: 'upscale' },
+    });
+    expect(row(view.container, 1).querySelector('.queue-state')?.textContent).toBe(
+      'Step 2 of 3 · 75%',
+    );
+  });
+
+  it('shows Interrupted with a plain reason on a row whose job stopped when LocalSR closed', () => {
+    const { container } = render(
+      MediaQueue,
+      props(
+        [
+          job(1, {
+            status: 'interrupted',
+            error: 'The desktop host stopped before the job finished.',
+          }),
+        ],
+        1,
+      ),
+    );
+    const state = row(container, 1).querySelector('.queue-state');
+    expect(state?.textContent).toBe('Interrupted');
+    expect(state?.classList.contains('failed')).toBe(false);
+    expect(state?.getAttribute('title')).toBe('LocalSR closed before this job finished.');
+  });
+
+  it('shows Cancelled on a row whose latest job was cancelled', () => {
+    const { container } = render(
+      MediaQueue,
+      props([job(1, { status: 'cancelled', error: 'Cancelled by the user.' })], 1),
+    );
+    const state = row(container, 1).querySelector('.queue-state');
+    expect(state?.textContent).toBe('Cancelled');
+    expect(state?.classList.contains('failed')).toBe(false);
+    expect(state?.getAttribute('title')).toBe('Cancelled by the user.');
+  });
+
+  it('summarizes raw ffmpeg stderr to one plain sentence in the failed row tooltip', () => {
+    const { container } = render(
+      MediaQueue,
+      props(
+        [
+          job(1, {
+            status: 'failed',
+            error:
+              'External FFmpeg failed during external_encode: [libx265 @ 0x55a123] Cannot open encoder\nConversion failed!',
+          }),
+        ],
+        1,
+      ),
+    );
+    const state = row(container, 1).querySelector('.queue-state.failed');
+    expect(state?.textContent).toBe('Could not finish');
+    expect(state?.getAttribute('title')).not.toContain('[libx265');
+    expect(state?.getAttribute('title')).toBe(
+      'FFmpeg could not encode the video; try another codec or format.',
     );
   });
 });

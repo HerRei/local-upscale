@@ -1,13 +1,17 @@
 # Third-party notices
 
-LocalSR application source is MIT licensed. Dependencies and optional model downloads retain their
-own terms; this file is a distribution notice, not a replacement for their license texts.
+LocalSR's own source is licensed under the GNU AGPL v3 only (`LICENSE`), with the section 7 terms in
+`LICENSE-EXCEPTIONS`; `mobile/` and `integrations/` are MIT, and so are versions up to 0.6.4.
+Dependencies and optional model downloads retain their own terms; this file is a distribution
+notice, not a replacement for their license texts.
 
 - **Mobile app** — the iPhone and Android app in `mobile/` keeps its own notices: `mobile/Models/NOTICE.txt`
   for its two bundled models and `mobile/tools/NOTICE-third-party.txt` for its dependencies.
 - **Desktop host** — Tauri 2 is MIT/Apache-2.0 and Svelte is MIT. Transitive
   components retain their upstream permissive or file-level terms (including Apache, BSD, ISC,
-  MIT, MPL, Unicode, and Zlib terms), while their versions are locked by Cargo and npm. macOS uses WKWebView and Windows uses WebView2. The Linux AppImages bundle
+  MIT, MPL, Unicode, and Zlib terms), while their versions are locked by Cargo and npm. Engine
+  chunk delta updates use `fastcdc` (Apache-2.0), `reflink-copy` (MIT/Apache-2.0), and `zstd`
+  (Meta Platforms, Inc., BSD-3-Clause, reproduced below). macOS uses WKWebView and Windows uses WebView2. The Linux AppImages bundle
   WebKitGTK/GTK/GStreamer libraries from Ubuntu 22.04; these include LGPL and other
   licenses and require the matching notices and applicable source/relinking materials.
 - **IBM Plex Sans** — Copyright © 2017 IBM Corp., with Reserved Font Name "Plex", under the
@@ -43,7 +47,7 @@ own terms; this file is a distribution notice, not a replacement for their licen
   third-party notices. The DirectML build uses ONNX 1.22.0, ONNX Runtime DirectML 1.24.4 and
   Torch 2.13.0 CPU for loading and conversion; `ml_dtypes` is Apache-2.0. The provider DLLs
   keep their shipped terms, and the license and notice files are included in the frozen worker.
-- **Intel GPUs through OpenVINO** (Windows DirectML and Linux CPU editions) —
+- **Intel GPUs and NPUs through OpenVINO** (every Windows and Linux edition) —
   `onnxruntime-ep-openvino` 1.8.1 is MIT and carries its own OpenVINO runtime (Apache-2.0),
   oneTBB (Apache-2.0) and hwloc 2.9.3 (BSD-3-Clause, reproduced below). Its
   `third-party-programs.txt`, listing ONNX Runtime and nlohmann/json (MIT) and OpenVINO, ONNX,
@@ -70,10 +74,19 @@ own terms; this file is a distribution notice, not a replacement for their licen
   WebM additional IP rights grant) and Opus (BSD-3-Clause with its royalty-free patent licenses).
   The exact source archives, configure line, patches (none) and rebuild/relinking instructions
   are published with every download as corresponding source.
-- **OpenCV runtime** — OpenCV is Apache-2.0 and is used only by the optional CPU face detector and
-  SeedVR2's drawing helpers. It is built from the pinned opencv-python-headless source by
-  `scripts/build_macos_face_runtime.py` with FFmpeg, GStreamer, camera and window-system backends
-  disabled, so it contains no video codecs. Windows packages never include OpenCV's FFmpeg plugin.
+- **OpenCV runtime** — OpenCV 4.10.0 (`opencv-python-headless` 4.10.0.84) is Apache-2.0 and is
+  used for CPU face detection, SeedVR2's drawing helpers, image filtering/resampling, optical flow
+  and stabilisation, Telea inpainting (`photo`), and 16-bit PNG I/O (`imgcodecs`). It is built from
+  the pinned `opencv-python-headless` source archive by `scripts/build_macos_face_runtime.py` with
+  FFmpeg, GStreamer, camera and window-system backends disabled, and with every image codec except
+  PNG (JPEG, TIFF, WebP, OpenJPEG, JasPer, OpenEXR, AVIF, HDR, Sun raster, PxM, PFM, GDAL, GDCM)
+  disabled, so it contains no video codecs. Its PNG support statically bundles OpenCV's third-party
+  **libpng** (`1.6.43`, PNG Reference Library License version 2) and **zlib** (`1.3.1`, zlib
+  License), alongside its bundled protobuf (BSD-3-Clause), flatbuffers (Apache-2.0) and ittnotify.
+  Their upstream license texts ship in `cv2/LICENSE-3RD-PARTY.txt` (and
+  `opencv_python_headless-*.dist-info/licenses/LICENSE-3RD-PARTY.txt`), and their source lives inside
+  the pinned OpenCV source archive in the corresponding-source bundle (`opencv/`). Windows packages
+  never include OpenCV's FFmpeg plugin.
 - **Linux AppImage media playback** — WebKitGTK plays media through GStreamer. Only the plugins
   listed in `scripts/build_tauri_preview.py` (`LINUX_GSTREAMER_PLUGIN_ALLOWLIST`) are distributed;
   the GStreamer libav, x264, openh264 and AAC plugins and their host FFmpeg libraries are removed.
@@ -82,14 +95,43 @@ own terms; this file is a distribution notice, not a replacement for their licen
   LittleCMS under their retained upstream terms. The optional LibRaw GPL
   demosaic packs are disabled. Matching source and the upstream macOS build
   recipe accompany the macOS source bundle.
+- **DNG output** — LocalSR writes Linear DNG files with its own code, from Adobe's published
+  Digital Negative specification; it uses no part of the Adobe DNG SDK. This product includes DNG
+  technology under license by Adobe. Adobe's patent licence for the specification is royalty-free
+  for software that reads or writes DNG files and asks for this notice in the source and the
+  documentation (`src/localsr/core/dng_writer.py`, `docs/metadata.md`).
 - **Corresponding source** — `scripts/build_source_bundle.py` assembles the source, build
   instructions and license texts for each binary from that binary's file inventory, and the
   bundle is published next to the download. Alpha packages before 0.1.0 used a different media
   runtime, described in their release notes. See `docs/licensing-media.md`.
-- **YuNet 2023mar face detector** — MIT, copyright Shiqi Yu; downloaded on demand from the
-  OpenCV Zoo with an exact size and SHA-256 rather than bundled in the application.
+- **Face Landmarker bundle** (Faces): Apache-2.0, Google (MediaPipe). The BlazeFace short-range
+  detector and the 478-point face mesh in `face_landmarker.task`; downloaded on demand from
+  Google's pinned model storage with an exact size and SHA-256 rather than bundled in the
+  application, and read with OpenCV (no MediaPipe code is included). Model cards:
+  https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker.
+- **LocalSR Faces** (`localsr_faces_x1`, Faces · Labs) — NAFNet width 32 weights trained by
+  LocalSR on public-domain photographs of long-dead sitters and Z-Image-Turbo (Apache-2.0)
+  synthetic faces (no FFHQ or face-recognition model), recorded under Apache-2.0 (NAFNet
+  architecture MIT). Optional checksum-pinned download from `HerRei/localsr-models`, not included
+  in installers. See `docs/model-licenses.md`.
+- **MI-GAN inpainting model** (Dust & scratches): MIT, copyright 2024 Picsart AI Research
+  (PAIR); an optional download pinned by size and SHA-256 from the first author's ONNX
+  conversion, not included in installers. Source: https://github.com/Picsart-AI-Research/MI-GAN.
+- **HVI-CIDNet low-light model** (Low light, Labs): MIT, copyright 2024 Fediory Feng; an
+  optional download pinned by size and SHA-256 from Fediory/HVI-CIDNet-Generalization on Hugging
+  Face, not included in installers, and run through Spandrel's HVI-CIDNet architecture. Source:
+  https://github.com/Fediory/HVI-CIDNet.
+- **Kandinsky ImageSR 2.0** (Labs photo model): pipeline and baked transformer code adapted
+  from kandinsky-image-sr 1.1.1, MIT, copyright 2026 kandinskylab and 2026 gen-ai-team, vendored
+  in `src/localsr/image_models/kandinsky_sr` with its `LICENSE` and `NOTICE.md`; it builds on the
+  Kandinsky 5 blocks of Diffusers (Apache-2.0). The transformer weights (MIT, Kandinsky Lab) and
+  the FLUX.1-schnell VAE (Apache-2.0, Black Forest Labs) are optional downloads pinned by size
+  and SHA-256, not included in installers. Source: https://github.com/kandinskylab/kandinsky-image-sr.
 - **SeedVR2 video integration** — vendored adapter code is covered by the included
-  `src/localsr/video_models/seedvr2/NOTICE.md` and `vendor/LICENSE`; model bundles remain external.
+  `src/localsr/video_models/seedvr2/NOTICE.md` and `vendor/LICENSE`; model bundles remain external. The SeedVR2 weights (Apache-2.0, ByteDance Seed; the 3B FP16 and FP8
+  from numz/SeedVR2_comfyUI, the 3B, 7B and 7B Sharp Q4 GGUF quantisations by cmeka via
+  AInVFX/SeedVR2_comfyUI) are optional, checksum-pinned downloads and are not included in
+  installers.
 - **FlashVSR video integration (Labs)**: an MLX port of the FlashVSR v1.1 Tiny pipeline
   (Apache-2.0, OpenImagingLab/FlashVSR, built on DiffSynth-Studio and Wan2.1, both Apache-2.0),
   with the TCDecoder from TAEHV (MIT, copyright 2025 Ollin Boer Bohan) and attention code
@@ -128,10 +170,9 @@ own terms; this file is a distribution notice, not a replacement for their licen
   checksum-pinned downloads and are not included in installers.
 - **Curated checkpoints** — each catalog entry shows its author, source, and license before
   download. CC-BY checkpoints require attribution. The official Real-ESRGAN ×2 project/asset is
-  recorded as BSD-3-Clause and the official FBCNN project/model-zoo asset as Apache-2.0. The HAT-S
-  Face and HAT-L Face checkpoints' separate weight/training-data rights could not be verified,
-  so LocalSR does not auto-download or commercially recommend them. Exact evidence and
-  digests are in `docs/model-licenses.md`.
+  recorded as BSD-3-Clause and the official FBCNN project/model-zoo asset as Apache-2.0. The face-tuned
+  HAT-S Face and HAT-L Face checkpoints, whose weight/training-data rights could not be verified,
+  were removed from the catalog in 0.7.0. Details are in `docs/model-licenses.md`.
 - **RealPLKSR 4x NomosWebPhoto / HFA2k** — models by **Philip Hofmann (Phips / Phhofm)**,
   declared by the author under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
   Sources: [NomosWebPhoto](https://huggingface.co/Phips/4xNomosWebPhoto_RealPLKSR) and
@@ -148,10 +189,22 @@ commercial workflow.
 - **Native image-editing runtime** — stable-diffusion.cpp and GGML (MIT), pinned to
   `3f8527a46c54ecf4cb4ed6003da8e8982283c73c`. Its retained licenses, third-party
   notices and source revision are bundled under `engine/_internal/edit/`.
-  Source: https://github.com/leejet/stable-diffusion.cpp.
+  Source: https://github.com/leejet/stable-diffusion.cpp. The macOS and Linux runtimes are
+  built with LocalSR's change `packaging/patches/stable-diffusion-cpp-cond-file-one-step.patch`
+  (the `--cond-file` and `--one-step` options), named with its SHA-256 in the bundled
+  `SOURCE-NOTICES.txt`; the Windows runtimes are upstream's prebuilt archives, unchanged.
+- **WindowSeat reflection removal** (Reflections, Labs) — by Daniyar Zakarin, Thiemo Wandel,
+  Anton Obukhov and Dengxin Dai (HUAWEI Bayer Lab), Apache-2.0, merged by LocalSR into
+  Qwen-Image-Edit-2509 (Qwen, Apache-2.0) and quantised; optional downloads from LocalSR's
+  Hugging Face repository, pinned by size and SHA-256, with both license texts and a NOTICE,
+  not included in installers. Sources:
+  https://huggingface.co/huawei-bayerlab/windowseat-reflection-removal-v1-0 and
+  https://huggingface.co/Qwen/Qwen-Image-Edit-2509. See `docs/model-licenses.md`.
 - **Qwen Image Edit 2511** — Qwen (Apache-2.0), with GGUF diffusion quantizations
   by Unsloth, matching Qwen2.5-VL text/vision encoders and the Qwen Image VAE.
-  Source: https://huggingface.co/Qwen/Qwen-Image-Edit-2511.
+  Source: https://huggingface.co/Qwen/Qwen-Image-Edit-2511. Its optional 4-step
+  Lightning LoRA is by LightX2V (Apache-2.0).
+  Source: https://huggingface.co/lightx2v/Qwen-Image-Edit-2511-Lightning.
 - **FLUX.2 klein 4B** — Black Forest Labs (Apache-2.0), with GGUF diffusion
   quantizations by leejet, the Qwen3-4B text encoder (Qwen, Apache-2.0, GGUF by
   Unsloth) and the FLUX.2 autoencoder as published by Comfy-Org (Apache-2.0).
@@ -167,6 +220,41 @@ commercial workflow.
   Editing weights are separate, optional, checksum-pinned downloads and are never
   included in installers. Exact revisions and component digests are in
   `src/localsr/core/edit_catalog.json`.
+
+## Example pictures in the Model library
+
+The before and after pictures in the Model library (`desktop/src/assets/examples/`) are made by
+LocalSR itself, from the public-domain and CC0 pictures below. Every source is pinned by file
+URL and SHA-256 in `scripts/model_examples/sources.json`; the library shows each picture's
+source, author and licence under About this picture. Each picture is reduced, cropped or
+degraded by us as its own notes say. CC0 pictures need no credit; they are listed anyway.
+
+- **Clothes line in use, Nowa Huta** — Mateusz Konieczny, CC0-1.0. <https://commons.wikimedia.org/wiki/File:Clothes_line_in_use,_Nowa_Huta.jpg>
+- **Cartoon elephant (Lemmling-Cartoon-elephant.svg)** — lemmling (Openclipart), CC0-1.0. <https://commons.wikimedia.org/wiki/File:Lemmling-Cartoon-elephant.svg>
+- **Strawberries ISO denoise test, ISO 12800 photo untouched JPEG from camera** — Alexis Jazz, CC0-1.0. <https://commons.wikimedia.org/wiki/File:Strawberries_ISO_denoise_test,_ISO_12800_photo_untouched_JPEG_from_camera.jpg>
+- **Plaque place des Jacobins, Nantes** — Kalepom, CC0-1.0. <https://commons.wikimedia.org/wiki/File:Plaque_place_des_Jacobins,_Nantes.jpg>
+- **Plaque rue la Bourdonnais, Nantes** — Kalepom, CC0-1.0. <https://commons.wikimedia.org/wiki/File:Plaque_rue_la_Bourdonnais,_Nantes.jpg>
+- **Chicago's Michigan Avenue by John Vachon, 1940** — John Vachon (Farm Security Administration), Public domain (PD-USGov-FSA). <https://commons.wikimedia.org/wiki/File:Chicago's_Michigan_Avenue_by_John_Vachon,_1940.jpg>
+- **Abraham Lincoln O-77 matte collodion print** — Alexander Gardner, Public domain. <https://commons.wikimedia.org/wiki/File:Abraham_Lincoln_O-77_matte_collodion_print.jpg>
+- **Squirrel in Jardin botanique Roger-Van den Hende, Quebec city, Canada** — Wilfredor, CC0-1.0. <https://commons.wikimedia.org/wiki/File:Squirrel_in_Jardin_botanique_Roger-Van_den_Hende,_Quebec_city,_Canada.jpg>
+- **Fairfax Street York Jun26** — Malcolmxl5, CC0-1.0. <https://commons.wikimedia.org/wiki/File:Fairfax_Street_York_Jun26.jpg>
+- **Reading mail at night (Unsplash)** — Jay Wennington, CC0-1.0. <https://commons.wikimedia.org/wiki/File:Reading_mail_at_night_(Unsplash).jpg>
+- **View of Braga Street in Bandung 2, 13 June 2024** — Jeromi Mikhael, CC0-1.0. <https://commons.wikimedia.org/wiki/File:View_of_Braga_Street_in_Bandung_2,_13_June_2024.webm>
+- **Designer apparel in retail store window with reflection of photographer** — Tomwsulcer, CC0-1.0. <https://commons.wikimedia.org/wiki/File:Designer_apparel_in_retail_store_window_with_reflection_of_photographer.jpg>
+
+## Documentation images
+
+`docs/assets/` holds the images of the README and this documentation. All of them are by Hermes
+Reisner except this one, which keeps its author's licence:
+
+- **Unité d’Habitation, Marseille** (`marseille-detail-input.png`, `marseille-detail-output.webp`) —
+  Tim Ziegelbaum, [Unsplash License](https://unsplash.com/license).
+  <https://unsplash.com/photos/modern-apartment-building-with-colorful-balconies-against-blue-sky-n4bofMDUS_Y>
+
+The letters of the LocalSR wordmark (`localsr-wordmark-*.svg`) and the labels in `cliffs-split.webp`
+are set in **Host Grotesk**, Copyright 2023 The Host Grotesk Project Authors
+(<https://github.com/Element-Type/HostGrotesk>), under the SIL Open Font License 1.1. The images hold
+the letter shapes as outlines, and no font file is included.
 
 ## AMD ROCm MIT notice
 
@@ -254,5 +342,34 @@ ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
 (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
 LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
 ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+## Zstandard BSD notice
+
+Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+ * Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+ * Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+ * Neither the name Facebook, nor Meta, nor the names of its contributors may
+   be used to endorse or promote products derived from this software without
+   specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

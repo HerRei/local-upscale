@@ -39,8 +39,10 @@ def main() -> None:
             # Both wheels install the `onnxruntime` module; plain onnxruntime would replace
             # DirectML's build (see tests/test_backend_packaging.py).
             extra_flags.extend(["--no-emit-package", "onnxruntime"])
-        if target["id"] == "linux-x86_64-cpu":
-            # Intel GPUs through OpenVINO; the GPU editions bring their own runtime.
+        if target["backend"] != "DirectML":
+            # Intel GPUs and NPUs through OpenVINO. The GPU editions carry it too: a computer
+            # with an NVIDIA or AMD card can still have a Core Ultra NPU. DirectML pins it in
+            # its own input file.
             sources.append("backend-openvino.in")
         backend = "cpu" if target["backend"] == "DirectML" else target["index"]
         platform = (

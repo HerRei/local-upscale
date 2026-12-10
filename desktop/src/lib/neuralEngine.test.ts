@@ -209,11 +209,29 @@ describe('library fit line', () => {
     expect(fitLine(tight, onMps, mac, find(mac, 'mps'))).toEqual({
       fit: 'heavy',
       text: 'Heavy here · safe-memory mode · Neural Engine',
+      unit: 'Neural Engine',
+      total_memory: 16 * GIB,
     });
     expect(fitLine(huge, onMps, mac, find(mac, 'mps'))).toEqual({
       fit: 'too_heavy',
       text: 'Too heavy for this device · Neural Engine',
+      unit: 'Neural Engine',
+      total_memory: 16 * GIB,
     });
+  });
+
+  it('names the unit the model runs on and the memory of that device, for a time and a total', () => {
+    // A model an NPU cannot run goes to the CPU: the unit and the total are the CPU's.
+    const npu = { device_id: 'openvino:1', neural_engine: true };
+    const line = fitLine(
+      { architecture: 'HAT', vram_estimate_mb: 1024 },
+      npu,
+      pc,
+      find(pc, 'openvino:1'),
+    );
+    expect(line?.unit).toBe('CPU');
+    expect(line?.total_memory).toBe(16 * GIB);
+    expect(fitLine(span, onMps, mac, find(mac, 'mps'))?.unit).toBe('Neural Engine');
   });
 
   it('shows nothing when the memory is unknown', () => {

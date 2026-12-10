@@ -13,14 +13,14 @@ use serde::{Deserialize, Serialize};
 use crate::{
     error::AppResult,
     paths::AppPaths,
-    types::{CustomEditModel, ModelFile},
+    types::{CustomEditModel, ModelFile, UiSettings},
 };
 
 const EDIT_CATALOG: &str = include_str!("../../../src/localsr/core/edit_catalog.json");
 pub const CUSTOM_EDIT_MODEL_ID: &str = "__custom__";
 const GIB: u64 = 1024 * 1024 * 1024;
 const MAC_TIERS: &[u64] = &[16, 24, 32, 36, 48, 64, 96, 128];
-const GPU_TIERS: &[u64] = &[8, 12, 16, 20, 24, 32, 48];
+const GPU_TIERS: &[u64] = &[4, 6, 8, 12, 16, 20, 24, 32, 48];
 
 #[derive(Clone, Copy, Debug)]
 pub struct EditFamilySpec {
@@ -30,6 +30,9 @@ pub struct EditFamilySpec {
     pub default_steps: u32,
     pub cfg_scale: f64,
     pub expected_sd_version: &'static str,
+    /// Runs on the CPU backend on every computer, as the catalog's `cpu_only` says of its
+    /// bundle (`edit_memory.runs_on_cpu`).
+    pub cpu_only: bool,
 }
 
 /// Families the pinned stable-diffusion.cpp revision supports for custom edit models.
@@ -41,6 +44,7 @@ pub const CUSTOM_EDIT_FAMILIES: &[EditFamilySpec] = &[
         default_steps: 40,
         cfg_scale: 2.5,
         expected_sd_version: "Qwen Image",
+        cpu_only: false,
     },
     EditFamilySpec {
         id: "qwen-image-2.1",
@@ -49,6 +53,7 @@ pub const CUSTOM_EDIT_FAMILIES: &[EditFamilySpec] = &[
         default_steps: 40,
         cfg_scale: 6.0,
         expected_sd_version: "Qwen Image 2.1",
+        cpu_only: false,
     },
     EditFamilySpec {
         id: "flux2-klein",
@@ -57,6 +62,16 @@ pub const CUSTOM_EDIT_FAMILIES: &[EditFamilySpec] = &[
         default_steps: 4,
         cfg_scale: 1.0,
         expected_sd_version: "Flux.2 klein",
+        cpu_only: false,
+    },
+    EditFamilySpec {
+        id: "flux3-klein",
+        label: "FLUX.3 Image Klein",
+        needs_vision: false,
+        default_steps: 16,
+        cfg_scale: 1.0,
+        expected_sd_version: "Flux.3 Image Klein",
+        cpu_only: false,
     },
     EditFamilySpec {
         id: "mage-flow-edit-turbo",
@@ -65,26 +80,106 @@ pub const CUSTOM_EDIT_FAMILIES: &[EditFamilySpec] = &[
         default_steps: 4,
         cfg_scale: 1.0,
         expected_sd_version: "Mage Flow",
+        cpu_only: true,
     },
 ];
+
+/// Whether an edit model of this catalog id runs on the CPU backend on every computer
+/// (`cpu_only`), so the GPU, its placement and its memory play no part in the edit's work.
+/// Your own files and unknown ids: false here; the family says it for your own files.
+pub fn runs_on_cpu(model_id: &str) -> bool {
+    static CPU_ONLY: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    CPU_ONLY
+        .get_or_init(|| {
+            bundled_entries()
+                .map(|models| {
+                    models
+                        .iter()
+                        .filter(|model| model.cpu_only && model.kind.is_none())
+                        .map(|model| model.model_id.clone())
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .iter()
+        .any(|id| id == model_id)
+}
+
+/// Whether the edit an `edit_job_request`'s data asks for runs on the CPU on every computer:
+/// a catalog bundle by its `cpu_only`, your own files by their family's.
+pub fn request_runs_on_cpu(data: &serde_json::Value) -> bool {
+    match data["model_id"].as_str() {
+        Some(CUSTOM_EDIT_MODEL_ID) => data["family"]
+            .as_str()
+            .and_then(find_family_spec)
+            .is_some_and(|spec| spec.cpu_only),
+        Some(model_id) => runs_on_cpu(model_id),
+        None => false,
+    }
+}
 
 pub fn find_family_spec(id: &str) -> Option<&'static EditFamilySpec> {
     CUSTOM_EDIT_FAMILIES.iter().find(|spec| spec.id == id)
 }
 
+/// The catalog `kind` of a speed add-on: a LoRA of one model family that a job applies
+/// on top of an edit model, never a model to edit with.
+pub const SPEED_ADDON_KIND: &str = "speed_addon";
+pub const LIGHTNING_SPEED: &str = "lightning";
+/// The catalog `kind` of a pipeline step's model: a bundle the native editing runtime runs
+/// for one step (Reflections' WindowSeat sizes), never a model to edit with.
+pub const STEP_MODEL_KIND: &str = "step_model";
+
+/// A catalog entry: an editing bundle, or (with a `kind`) a speed add-on of a family.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct EditModel {
     pub model_id: String,
+    /// None for an editing bundle; `speed_addon` for a speed LoRA; `step_model` for a step's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// For a speed add-on: the speed it gives (`lightning`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<String>,
+    /// For a step model: the `model_task` of the step it serves (`dereflect`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
     pub name: String,
     pub family: String,
     pub quantization: String,
+    /// The library's name for this size where the quantization does not give one (`Small`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant_name: Option<String>,
+    /// The model id of the size this one is an alternative to: it is never the default, and
+    /// the engine suggests it when the free memory fits it but not that size (Qwen Image Edit
+    /// 2511 Small beside Q2_K).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alternative_to: Option<String>,
     pub files: Vec<ModelFile>,
+    #[serde(default)]
     pub min_unified_memory_gb: u64,
+    #[serde(default)]
     pub min_vram_gb: u64,
+    /// The bundle runs on the CPU backend on every computer, whatever GPU it has (Mage-Flow:
+    /// its GPU output was blank on Metal and noise under Vulkan). The engine then keeps all of
+    /// it in system memory, ignores the GPU placement and sizes, and `peak_unified_bytes`
+    /// is what it needs free beside a dedicated GPU too (`edit_memory.runs_on_cpu`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cpu_only: bool,
+    /// What a 512 px edit (a Reflections tile on a step model) needs free on a Mac, without
+    /// the reserve for other apps, as the engine admits it (`edit_memory.unified_peak_bytes`,
+    /// `dereflect.unified_required`). 0 on a step model not measured on a Mac. The window's
+    /// fit labels read it; the catalog carries it, the host only works it out for custom files.
+    #[serde(default)]
+    pub peak_unified_bytes: u64,
+    /// The same with the speed add-on applied (Quick); None where the family has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_unified_quick_bytes: Option<u64>,
     #[serde(default = "default_steps")]
     pub default_steps: u32,
     #[serde(default = "default_cfg_scale")]
     pub cfg_scale: f64,
+    #[serde(default)]
+    pub max_references: u32,
     #[serde(default)]
     pub author: String,
     #[serde(default)]
@@ -115,17 +210,71 @@ fn default_cfg_scale() -> f64 {
     2.5
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct EditReference {
+    pub id: String,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub preview_data_url: String,
+    pub status: String,
+    pub error: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct StoredEditReference {
+    pub id: String,
+    pub path: String,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub preview_data_url: String,
+    pub status: String,
+    pub error: String,
+}
+
+impl StoredEditReference {
+    pub fn to_public(&self) -> EditReference {
+        EditReference {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            width: self.width,
+            height: self.height,
+            preview_data_url: self.preview_data_url.clone(),
+            status: self.status.clone(),
+            error: self.error.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct EditSetup {
+    /// The editing bundles a user can choose.
     pub models: Vec<EditModel>,
+    /// Speed add-ons (the Lightning LoRA), with their install state; never edit models.
+    #[serde(default)]
+    pub addons: Vec<EditModel>,
+    /// The bundles pipeline steps run (Reflections), with their install state; never edit
+    /// models. An entry is in one of the three lists only.
+    #[serde(default)]
+    pub step_models: Vec<EditModel>,
     pub runtime_path: String,
     #[serde(default)]
     pub custom_model: Option<EditModel>,
+    #[serde(default)]
+    pub references: Vec<EditReference>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct StartEditInput {
     pub media_id: String,
+    /// The photos of a batch, edited one after another in this order with the same request.
+    /// Absent or empty means `[media_id]`.
+    #[serde(default)]
+    pub media_ids: Vec<String>,
+    /// The launches whose own automatic start this is (`StartBatchInput::launch_ids`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub launch_ids: Vec<String>,
     pub model_id: String,
     pub prompt: String,
     pub runtime_path: String,
@@ -135,6 +284,46 @@ pub struct StartEditInput {
     pub seed: u32,
     pub accepted_terms: bool,
     pub output_directory: String,
+    #[serde(default = "default_edit_placement")]
+    pub edit_text_encoder: String,
+    #[serde(default = "default_edit_placement")]
+    pub edit_vae: String,
+    #[serde(default)]
+    pub edit_vram_limit_mb: Option<u64>,
+    #[serde(default)]
+    pub edit_allow_any_size: Option<bool>,
+    #[serde(default)]
+    pub edit_allow_over_minimum: Option<bool>,
+    /// `full` (the default) or `lightning`.
+    #[serde(default = "default_edit_speed")]
+    pub speed: String,
+    /// Reference image ids for this edit, in order (`image 2`, `image 3`, ...).
+    #[serde(default)]
+    pub reference_ids: Vec<String>,
+}
+
+impl StartEditInput {
+    /// The photos this request edits, in list order and each once: `media_ids`, or
+    /// `media_id` alone when the list is absent or empty.
+    pub fn photo_ids(&self) -> Vec<String> {
+        if self.media_ids.is_empty() {
+            return vec![self.media_id.clone()];
+        }
+        let mut seen = std::collections::HashSet::new();
+        self.media_ids
+            .iter()
+            .filter(|id| seen.insert(id.as_str()))
+            .cloned()
+            .collect()
+    }
+}
+
+fn default_edit_placement() -> String {
+    "auto".into()
+}
+
+pub fn default_edit_speed() -> String {
+    "full".into()
 }
 
 #[cfg(test)]
@@ -142,11 +331,53 @@ pub fn catalog(paths: &AppPaths) -> AppResult<Vec<EditModel>> {
     catalog_in(&paths.model_root)
 }
 
-pub fn catalog_in(model_root: &Path) -> AppResult<Vec<EditModel>> {
-    let mut models: Vec<EditModel> = serde_json::from_str(EDIT_CATALOG)?;
+#[cfg(test)]
+std::thread_local! {
+    static EDIT_CATALOG_PARSE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn record_edit_catalog_parse() {
+    EDIT_CATALOG_PARSE_COUNT.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(test)]
+fn reset_edit_catalog_parse_count() {
+    EDIT_CATALOG_PARSE_COUNT.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+fn edit_catalog_parse_count() -> usize {
+    EDIT_CATALOG_PARSE_COUNT.with(std::cell::Cell::get)
+}
+
+pub(crate) fn bundled_entries() -> AppResult<&'static [EditModel]> {
+    static BUNDLED: std::sync::OnceLock<Result<Vec<EditModel>, String>> =
+        std::sync::OnceLock::new();
+    let parsed = BUNDLED.get_or_init(|| {
+        #[cfg(test)]
+        record_edit_catalog_parse();
+        let mut models: Vec<EditModel> =
+            serde_json::from_str(EDIT_CATALOG).map_err(|err| err.to_string())?;
+        for model in &mut models {
+            model.total_size_bytes = model.files.iter().map(|file| file.size_bytes).sum();
+        }
+        Ok(models)
+    });
+    match parsed {
+        Ok(models) => Ok(models.as_slice()),
+        Err(message) => Err(crate::error::AppError::Config(format!(
+            "Invalid bundled edit catalog: {message}"
+        ))),
+    }
+}
+
+/// Every catalog entry, bundles and add-ons, with its install state under `model_root`:
+/// what the downloader, the model library's removal and a folder move work on.
+pub fn entries_in(model_root: &Path) -> AppResult<Vec<EditModel>> {
+    let mut models = bundled_entries()?.to_vec();
     let root_present = model_root.is_dir();
     for model in &mut models {
-        model.total_size_bytes = model.files.iter().map(|file| file.size_bytes).sum();
         model.installed = root_present
             && model.files.iter().all(|file| {
                 model_root
@@ -159,16 +390,133 @@ pub fn catalog_in(model_root: &Path) -> AppResult<Vec<EditModel>> {
     Ok(models)
 }
 
+/// Split all catalog entries into `(models, addons, step_models)` in a single pass.
+pub fn setup_entries_in(
+    model_root: &Path,
+) -> AppResult<(Vec<EditModel>, Vec<EditModel>, Vec<EditModel>)> {
+    let mut models = Vec::new();
+    let mut addons = Vec::new();
+    let mut step_models = Vec::new();
+    for entry in entries_in(model_root)? {
+        match entry.kind.as_deref() {
+            None => models.push(entry),
+            Some(SPEED_ADDON_KIND) => addons.push(entry),
+            Some(STEP_MODEL_KIND) => step_models.push(entry),
+            Some(_) => {}
+        }
+    }
+    Ok((models, addons, step_models))
+}
+
+/// The editing bundles a user can choose; add-ons are left out.
+pub fn catalog_in(model_root: &Path) -> AppResult<Vec<EditModel>> {
+    Ok(entries_in(model_root)?
+        .into_iter()
+        .filter(|model| model.kind.is_none())
+        .collect())
+}
+
+/// The speed add-ons, with their install state.
+pub fn addons_in(model_root: &Path) -> AppResult<Vec<EditModel>> {
+    Ok(entries_in(model_root)?
+        .into_iter()
+        .filter(|model| model.kind.as_deref() == Some(SPEED_ADDON_KIND))
+        .collect())
+}
+
+/// The bundles of pipeline steps, with their install state.
+pub fn step_models_in(model_root: &Path) -> AppResult<Vec<EditModel>> {
+    Ok(entries_in(model_root)?
+        .into_iter()
+        .filter(|model| model.kind.as_deref() == Some(STEP_MODEL_KIND))
+        .collect())
+}
+
+/// The step model `model_id` when it serves a step whose `model_task` is `task`.
+pub fn step_model<'a>(
+    models: &'a [EditModel],
+    task: &str,
+    model_id: &str,
+) -> Option<&'a EditModel> {
+    models.iter().find(|model| {
+        model.kind.as_deref() == Some(STEP_MODEL_KIND)
+            && model.task.as_deref() == Some(task)
+            && model.model_id == model_id
+    })
+}
+
+/// Whether this build's catalog has the step model `model_id` for a step's `task`.
+pub fn is_step_model(task: &str, model_id: &str) -> bool {
+    bundled_entries().is_ok_and(|models| step_model(models, task, model_id).is_some())
+}
+
+/// The add-on that gives `speed` to a model family, if the catalog has one.
+pub fn speed_addon<'a>(
+    addons: &'a [EditModel],
+    family: &str,
+    speed: &str,
+) -> Option<&'a EditModel> {
+    addons.iter().find(|addon| {
+        addon.kind.as_deref() == Some(SPEED_ADDON_KIND)
+            && addon.family == family
+            && addon.speed.as_deref() == Some(speed)
+    })
+}
+
+/// The speed an edit with `model` runs: the user's choice once made; until then
+/// `lightning`, unless the model is installed and its add-on is not, so an existing
+/// install keeps editing as before without a new download (`editSpeed` in lib/editing.ts).
+pub fn edit_speed<'a>(settings: &'a UiSettings, model: &EditModel, addon: &EditModel) -> &'a str {
+    match settings.edit_speed.as_deref() {
+        Some(speed) => speed,
+        None if model.installed && !addon.installed => "full",
+        None => LIGHTNING_SPEED,
+    }
+}
+
+/// The installed file of a one-file add-on, where the downloader put it.
+pub fn addon_file(model_root: &Path, addon: &EditModel) -> Option<PathBuf> {
+    let [file] = addon.files.as_slice() else {
+        return None;
+    };
+    addon
+        .installed
+        .then(|| model_root.join(&addon.family).join(&file.filename))
+}
+
+/// What the Outputs line of a recorded Edit says first: `quick` for a Lightning run, `best`
+/// for a full run of a model that had the choice, nothing for a model without a speed
+/// add-on (and for your own files). `speed` is the request's word, absent when full.
+pub fn result_quality(model_id: &str, speed: Option<&str>) -> &'static str {
+    if speed == Some(LIGHTNING_SPEED) {
+        return "quick";
+    }
+    let Ok(entries) = bundled_entries() else {
+        return "";
+    };
+    let Some(model) = entries
+        .iter()
+        .find(|entry| entry.model_id == model_id && entry.kind.is_none())
+    else {
+        return "";
+    };
+    if speed_addon(entries, &model.family, LIGHTNING_SPEED).is_some() {
+        "best"
+    } else {
+        ""
+    }
+}
+
 /// The name of an editing bundle, for labels of recorded Edit jobs.
 pub fn model_name(model_id: &str) -> Option<String> {
     if model_id == CUSTOM_EDIT_MODEL_ID {
         return Some("Your edit model".into());
     }
-    serde_json::from_str::<Vec<EditModel>>(EDIT_CATALOG)
+    bundled_entries()
         .ok()?
-        .into_iter()
-        .find(|model| model.model_id == model_id)
-        .map(|model| model.name)
+        .iter()
+        .find(|model| model.model_id == model_id && model.kind.is_none())
+        .map(|model| model.name.clone())
 }
 
 fn activation_memory(unified: bool, limit: u64) -> u64 {
@@ -290,16 +638,26 @@ pub fn custom_edit_model(custom: &CustomEditModel) -> Option<EditModel> {
     }
     let total_size_bytes = files.iter().map(|file| file.size_bytes).sum();
     let (min_unified_memory_gb, min_vram_gb) = custom_memory_tiers(&files);
+    let peak_unified_bytes = estimate_edit_memory(&files, true, 512);
     Some(EditModel {
         model_id: CUSTOM_EDIT_MODEL_ID.into(),
+        kind: None,
+        speed: None,
+        task: None,
         name: "Your edit model".into(),
         family: spec.id.into(),
         quantization: "Custom".into(),
+        variant_name: None,
+        alternative_to: None,
         files,
         min_unified_memory_gb,
         min_vram_gb,
+        cpu_only: spec.cpu_only,
+        peak_unified_bytes,
+        peak_unified_quick_bytes: None,
         default_steps: spec.default_steps,
         cfg_scale: spec.cfg_scale,
+        max_references: 0,
         author: String::new(),
         license_name: "Your own file".into(),
         license_url: String::new(),
@@ -429,6 +787,11 @@ fn detect_gguf_edit_family_reader<R: Read>(mut reader: R) -> Option<&'static str
                 || value.contains("qwen_image_edit_2511")
             {
                 meta_hint = Some("qwen-image-edit-2511");
+            } else if value.contains("flux-3")
+                || value.contains("flux.3")
+                || value.contains("flux3")
+            {
+                meta_hint = Some("flux3-klein");
             } else if value.contains("flux-2-klein")
                 || value.contains("flux.2-klein")
                 || value.contains("flux2-klein")
@@ -447,6 +810,7 @@ fn detect_gguf_edit_family_reader<R: Read>(mut reader: R) -> Option<&'static str
     let mut has_block_12 = false;
     let mut has_flux2 = false;
     let mut has_flux2_dev = false;
+    let mut has_flux3 = false;
     for _ in 0..tensor_count {
         let name = read_gguf_string(&mut reader).ok()?;
         let n_dims = read_u32_le(&mut reader).ok()?;
@@ -472,6 +836,8 @@ fn detect_gguf_edit_family_reader<R: Read>(mut reader: R) -> Option<&'static str
             has_flux2 = true;
         } else if name.contains("single_blocks.47.") {
             has_flux2_dev = true;
+        } else if name.contains("txt_mode_blocks.0.") || name.contains("emb_in.image.weight") {
+            has_flux3 = true;
         }
     }
     if has_qwen21 {
@@ -480,6 +846,8 @@ fn detect_gguf_edit_family_reader<R: Read>(mut reader: R) -> Option<&'static str
         Some("mage-flow-edit-turbo")
     } else if has_qwen {
         Some("qwen-image-edit-2511")
+    } else if has_flux3 {
+        Some("flux3-klein")
     } else if has_flux2 && !has_flux2_dev {
         Some("flux2-klein")
     } else {
@@ -623,9 +991,19 @@ pub fn verify_custom_edit_load(runtime: &Path, custom: &CustomEditModel) -> Resu
                     if !version.is_empty() {
                         detected_version = Some(version.to_owned());
                     }
+                } else if let Some((_, rest)) = line.split_once("Detected model family:") {
+                    let trimmed = rest.trim();
+                    let version = trimmed
+                        .rsplit_once(" (")
+                        .map(|(head, _)| head.trim())
+                        .unwrap_or(trimmed);
+                    if !version.is_empty() {
+                        detected_version = Some(version.to_owned());
+                    }
                 }
                 if line.contains("model metadata validated")
                     || line.contains("total params memory size =")
+                    || line.contains("VAE weights:")
                 {
                     validated = true;
                     let _ = child.kill();
@@ -671,8 +1049,9 @@ pub fn remove_bundle(paths: &AppPaths, model_id: &str) -> AppResult<bool> {
     remove_bundle_in(&paths.model_root, model_id)
 }
 
+#[cfg(test)]
 pub fn remove_bundle_in(model_root: &Path, model_id: &str) -> AppResult<bool> {
-    let models = catalog_in(model_root)?;
+    let models = entries_in(model_root)?;
     let Some(model) = models.iter().find(|model| model.model_id == model_id) else {
         return Ok(false);
     };
@@ -760,6 +1139,27 @@ pub fn runtime_path(paths: &AppPaths, engine_root: Option<&Path>) -> String {
     .unwrap_or_default()
 }
 
+pub fn max_catalog_references() -> usize {
+    bundled_entries()
+        .map(|entries| {
+            entries
+                .iter()
+                .filter(|model| model.kind.is_none())
+                .map(|model| model.max_references as usize)
+                .max()
+                .unwrap_or(0)
+        })
+        .unwrap_or(0)
+}
+
+pub fn model_reference_limit(model: &EditModel) -> usize {
+    if model.model_id == CUSTOM_EDIT_MODEL_ID {
+        0
+    } else {
+        model.max_references as usize
+    }
+}
+
 pub fn validate(input: &StartEditInput, model: &EditModel) -> Result<(), String> {
     if input.prompt.trim().is_empty()
         || input.prompt.chars().count() > 4000
@@ -767,9 +1167,21 @@ pub fn validate(input: &StartEditInput, model: &EditModel) -> Result<(), String>
     {
         return Err("Describe the edit in 1–4000 characters.".into());
     }
-    if !matches!(input.max_dimension, 512 | 768 | 1024)
-        || !(1..=60).contains(&input.steps)
-        || input.seed > i32::MAX as u32
+    match input.speed.parse::<crate::protocol::EditSpeed>() {
+        Err(_) => return Err("Choose Quick or Best for the edit.".into()),
+        // The Lightning file is made for the catalog's bundles of its family, not your own files.
+        Ok(crate::protocol::EditSpeed::Lightning) if model.model_id == CUSTOM_EDIT_MODEL_ID => {
+            return Err(format!(
+                "Quick is not available for {}. Choose Best.",
+                model.name
+            ));
+        }
+        Ok(_) => {}
+    }
+    let steps = crate::steps::registry();
+    if !steps.param_has_int_choice("edit", "max_dimension", input.max_dimension)
+        || !steps.param_int_in_range("edit", "steps", input.steps)
+        || !steps.param_int_in_range("edit", "seed", input.seed)
     {
         return Err("Invalid edit size, step count, or seed.".into());
     }
@@ -782,11 +1194,114 @@ pub fn validate(input: &StartEditInput, model: &EditModel) -> Result<(), String>
     if !model.installed {
         return Err("Download all components of the editing model first.".into());
     }
+    if input
+        .edit_text_encoder
+        .parse::<crate::protocol::EditPlacement>()
+        .is_err()
+        || input
+            .edit_vae
+            .parse::<crate::protocol::EditPlacement>()
+            .is_err()
+    {
+        return Err("Invalid text encoder or VAE placement.".into());
+    }
+    if let Some(limit_mb) = input.edit_vram_limit_mb {
+        if limit_mb != 0 && limit_mb < 1024 {
+            return Err("Edit VRAM limit must be 0 (automatic) or at least 1024 MiB.".into());
+        }
+    }
+    let max_refs = model_reference_limit(model);
+    if input.reference_ids.len() > max_refs {
+        if max_refs == 0 {
+            return Err("This model takes no references. Remove them first.".into());
+        }
+        let phrase = if max_refs == 1 {
+            "1 reference".to_string()
+        } else {
+            format!("{max_refs} references")
+        };
+        return Err(format!("This model takes {phrase}. Remove one first."));
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_the_catalogs_cpu_only_bundle_runs_on_the_cpu_everywhere() {
+        let models: Vec<EditModel> = serde_json::from_str(EDIT_CATALOG).unwrap();
+        let cpu: Vec<&str> = models
+            .iter()
+            .filter(|model| model.cpu_only)
+            .map(|model| model.model_id.as_str())
+            .collect();
+        assert_eq!(cpu, ["mage_flow_edit_turbo_q6_k"]);
+        for model in &models {
+            assert_eq!(
+                runs_on_cpu(&model.model_id),
+                model.cpu_only,
+                "{}",
+                model.model_id
+            );
+        }
+        assert!(!runs_on_cpu(CUSTOM_EDIT_MODEL_ID));
+        assert!(!runs_on_cpu("no_such_model"));
+        // The flag reaches the window, and only where it is set.
+        let json = serde_json::to_value(&models).unwrap();
+        let flagged = json
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.get("cpu_only") == Some(&serde_json::json!(true)))
+            .count();
+        assert_eq!(flagged, 1);
+        assert!(json[0].get("cpu_only").is_none());
+    }
+
+    #[test]
+    fn an_edit_request_runs_on_the_cpu_for_the_mage_bundle_and_your_own_mage_files() {
+        use serde_json::json;
+        assert!(request_runs_on_cpu(
+            &json!({"model_id": "mage_flow_edit_turbo_q6_k"})
+        ));
+        assert!(request_runs_on_cpu(
+            &json!({"model_id": CUSTOM_EDIT_MODEL_ID, "family": "mage-flow-edit-turbo"})
+        ));
+        assert!(!request_runs_on_cpu(
+            &json!({"model_id": CUSTOM_EDIT_MODEL_ID, "family": "qwen-image-edit-2511"})
+        ));
+        assert!(!request_runs_on_cpu(
+            &json!({"model_id": CUSTOM_EDIT_MODEL_ID})
+        ));
+        assert!(!request_runs_on_cpu(
+            &json!({"model_id": "qwen_edit_2511_q4_k_m"})
+        ));
+        assert!(!request_runs_on_cpu(&json!({})));
+    }
+
+    #[test]
+    fn your_own_mage_files_run_on_the_cpu_like_the_catalog_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, vec![1u8; 4096]).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let own = |family: &str| {
+            custom_edit_model(&CustomEditModel {
+                family: family.into(),
+                diffusion_path: file("d.gguf"),
+                text_encoder_path: file("t.gguf"),
+                vision_path: file("v.gguf"),
+                vae_path: file("vae.safetensors"),
+            })
+            .unwrap()
+        };
+        assert!(own("mage-flow-edit-turbo").cpu_only);
+        assert!(!own("flux2-klein").cpu_only);
+        assert!(!own("qwen-image-edit-2511").cpu_only);
+    }
+
     #[test]
     fn runtime_follows_engine_and_explicit_choice_wins() {
         use super::*;
@@ -870,13 +1385,31 @@ mod tests {
 
     #[test]
     fn all_edit_bundles_pin_each_component_under_an_open_license() {
-        let models: Vec<EditModel> = serde_json::from_str(EDIT_CATALOG).unwrap();
-        assert_eq!(models.len(), 9);
+        let entries: Vec<EditModel> = serde_json::from_str(EDIT_CATALOG).unwrap();
+        assert_eq!(entries.len(), 16);
+        let (step_models, entries): (Vec<EditModel>, Vec<EditModel>) = entries
+            .into_iter()
+            .partition(|model| model.kind.as_deref() == Some(STEP_MODEL_KIND));
+        assert_eq!(step_models.len(), 3);
+        let (addons, models): (Vec<EditModel>, Vec<EditModel>) =
+            entries.into_iter().partition(|model| model.kind.is_some());
+        assert_eq!(models.len(), 12);
+        let [addon] = addons.as_slice() else {
+            panic!("one speed add-on")
+        };
+        assert_eq!(addon.files.len(), 1);
+        assert_eq!(addon.files[0].role, "lora");
+        assert_eq!(addon.files[0].sha256.len(), 64);
+        assert!(!addon.files[0].download_url.contains("/resolve/main/"));
+        assert_eq!((addon.default_steps, addon.cfg_scale), (4, 1.0));
+        assert_eq!(addon.license_name, "Apache-2.0");
+        assert_eq!(addon.commercial_use_allowed, Some(true));
+        assert!(addon.automated_download_allowed && !addon.terms_acceptance_required);
         for model in models {
-            // Qwen and Mage-Flow bundles carry a vision projector; FLUX.2 klein edits without one.
+            // Qwen and Mage-Flow bundles carry a vision projector; FLUX.2/FLUX.3 klein edit without one.
             assert_eq!(
                 model.files.len(),
-                if model.family.starts_with("flux2") {
+                if model.family.starts_with("flux2") || model.family == "flux-3-image-klein" {
                     3
                 } else {
                     4
@@ -888,15 +1421,224 @@ mod tests {
                 assert!(file.download_url.starts_with("https://huggingface.co/"));
                 assert!(!file.download_url.contains("/resolve/main/"));
             }
-            // Only openly licensed bundles are offered.
-            assert!(matches!(model.license_name.as_str(), "Apache-2.0" | "MIT"));
             assert!(!model.author.is_empty());
             assert!(model.source_url.starts_with("https://"));
             assert!(model.license_url.starts_with("https://"));
-            assert_eq!(model.commercial_use_allowed, Some(true));
-            assert_eq!(model.attribution_required, model.license_name != "MIT");
-            assert!(!model.terms_acceptance_required);
+            if model.family == "flux-3-image-klein" {
+                assert_eq!(model.license_name, "FLUX Kommunity v1.0");
+                assert_eq!(model.commercial_use_allowed, Some(false));
+                assert!(model.attribution_required);
+                assert!(model.terms_acceptance_required);
+                for file in &model.files {
+                    assert!(!file.download_url.contains("HerRei/localsr-models"));
+                }
+            } else {
+                // Default built-in bundles stay 100% open-licensed without terms gates.
+                assert!(matches!(model.license_name.as_str(), "Apache-2.0" | "MIT"));
+                assert_eq!(model.commercial_use_allowed, Some(true));
+                assert_eq!(model.attribution_required, model.license_name != "MIT");
+                assert!(!model.terms_acceptance_required);
+            }
         }
+    }
+
+    #[test]
+    fn qwen_small_is_a_size_of_the_family_beside_q2_k_and_shares_its_other_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        let find = |id: &str| {
+            catalog(&paths)
+                .unwrap()
+                .into_iter()
+                .find(|model| model.model_id == id)
+                .unwrap()
+        };
+        let (q2, small) = (find("qwen_edit_2511_q2_k"), find("qwen_edit_2511_small"));
+        assert_eq!(small.family, q2.family);
+        assert_eq!(small.alternative_to.as_deref(), Some("qwen_edit_2511_q2_k"));
+        assert_eq!(small.variant_name.as_deref(), Some("Small"));
+        assert_eq!(
+            (q2.alternative_to.as_deref(), q2.variant_name.as_deref()),
+            (None, None)
+        );
+        let diffusion = |model: &EditModel| {
+            model
+                .files
+                .iter()
+                .find(|file| file.role == "diffusion")
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(diffusion(&small).filename, "qwen16-M-imat.gguf");
+        assert_eq!(diffusion(&small).size_bytes, 6_861_712_576);
+        assert_eq!(
+            diffusion(&small).sha256,
+            "137c641553f851362b23871680a339540df287fe44f86321c275056058273fba"
+        );
+        // The three other components are the same entries: one file on disk, one download.
+        for role in ["text_encoder", "vision", "vae"] {
+            let of = |model: &EditModel| {
+                model
+                    .files
+                    .iter()
+                    .find(|file| file.role == role)
+                    .map(|file| (file.filename.clone(), file.size_bytes, file.sha256.clone()))
+            };
+            assert_eq!(of(&small), of(&q2), "{role}");
+        }
+        assert!(
+            small.min_unified_memory_gb > 0 && small.peak_unified_bytes < q2.peak_unified_bytes
+        );
+        // Installed Q2_K alone does not make Small installed; its own file does, with no copy
+        // of the shared files.
+        install(&paths, &q2);
+        assert!(find("qwen_edit_2511_q2_k").installed && !find("qwen_edit_2511_small").installed);
+        let own = paths
+            .model_root
+            .join(&small.family)
+            .join("qwen16-M-imat.gguf");
+        std::fs::File::create(&own)
+            .unwrap()
+            .set_len(6_861_712_576)
+            .unwrap();
+        assert!(find("qwen_edit_2511_small").installed);
+        // Removing Small keeps what Q2_K uses; removing Q2_K then keeps nothing of Small's.
+        assert!(remove_bundle(&paths, "qwen_edit_2511_small").unwrap());
+        assert!(!own.exists() && find("qwen_edit_2511_q2_k").installed);
+        // The window receives the two catalog fields.
+        let json = serde_json::to_value(&small).unwrap();
+        assert_eq!(json["alternative_to"], "qwen_edit_2511_q2_k");
+        assert_eq!(json["variant_name"], "Small");
+        assert!(serde_json::to_value(&q2)
+            .unwrap()
+            .get("alternative_to")
+            .is_none());
+    }
+
+    #[test]
+    fn reflections_sizes_are_step_models_and_share_the_family_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        let sizes = step_models_in(&paths.model_root).unwrap();
+        let ids: Vec<&str> = sizes.iter().map(|model| model.model_id.as_str()).collect();
+        assert_eq!(ids, ["windowseat_q4", "windowseat_q3", "windowseat_q2"]);
+        for model in &sizes {
+            assert_eq!(model.task.as_deref(), Some("dereflect"));
+            assert_eq!(model.family, "windowseat-reflection");
+            let roles: Vec<&str> = model.files.iter().map(|file| file.role.as_str()).collect();
+            assert_eq!(roles, ["diffusion", "vae", "conditioning"]);
+            assert!(model.min_vram_gb >= 8 && model.automated_download_allowed);
+            assert_eq!(model.license_name, "Apache-2.0");
+            assert!(model.attribution_required);
+        }
+        // Never a model to edit with, nor an add-on.
+        let listed: Vec<String> = catalog(&paths)
+            .unwrap()
+            .into_iter()
+            .chain(addons_in(&paths.model_root).unwrap())
+            .map(|model| model.model_id)
+            .collect();
+        assert!(sizes.iter().all(|size| !listed.contains(&size.model_id)));
+        assert!(model_name("windowseat_q4").is_none());
+        assert!(step_model(&sizes, "dereflect", "windowseat_q3").is_some());
+        assert!(step_model(&sizes, "lowlight", "windowseat_q3").is_none());
+        assert!(is_step_model("dereflect", "windowseat_q2"));
+        assert!(!is_step_model("dereflect", "qwen_edit_2511_q2_k"));
+        // Removing one size keeps the VAE and the conditioning file another size uses.
+        for model in sizes
+            .iter()
+            .filter(|model| model.model_id != "windowseat_q4")
+        {
+            install(&paths, model);
+        }
+        assert!(remove_bundle(&paths, "windowseat_q3").unwrap());
+        let folder = paths.model_root.join("windowseat-reflection");
+        let q3 = &sizes[1];
+        assert!(!folder.join(&q3.files[0].filename).exists());
+        assert!(folder.join(&q3.files[1].filename).exists());
+        assert!(folder.join(&q3.files[2].filename).exists());
+        let q2 = step_models_in(&paths.model_root)
+            .unwrap()
+            .into_iter()
+            .find(|model| model.model_id == "windowseat_q2")
+            .unwrap();
+        assert!(q2.installed);
+    }
+
+    #[test]
+    fn the_lightning_add_on_is_listed_apart_from_the_edit_models_and_installs_like_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        let models = catalog(&paths).unwrap();
+        let addons = addons_in(&paths.model_root).unwrap();
+        // Never a model to pick: not among the bundles, no label for a recorded job.
+        assert!(models.iter().all(|model| model.kind.is_none()));
+        assert!(!models
+            .iter()
+            .any(|model| model.model_id == "qwen_edit_2511_lightning_4step"));
+        assert_eq!(model_name("qwen_edit_2511_lightning_4step"), None);
+        let [addon] = addons.as_slice() else {
+            panic!("one speed add-on")
+        };
+        assert_eq!(addon.model_id, "qwen_edit_2511_lightning_4step");
+        assert_eq!(addon.kind.as_deref(), Some(SPEED_ADDON_KIND));
+        assert_eq!(addon.total_size_bytes, 849_608_296);
+        assert!(!addon.installed);
+        assert_eq!(addon_file(&paths.model_root, addon), None);
+        let qwen = models
+            .iter()
+            .find(|model| model.model_id == "qwen_edit_2511_q2_k")
+            .unwrap();
+        assert_eq!(
+            speed_addon(&addons, &qwen.family, LIGHTNING_SPEED).map(|a| &a.model_id),
+            Some(&addon.model_id)
+        );
+        assert!(speed_addon(&addons, "flux2-klein-4b", LIGHTNING_SPEED).is_none());
+        assert!(speed_addon(&addons, &qwen.family, "full").is_none());
+
+        // Downloaded into the family's folder beside an installed bundle, then removed alone.
+        install(&paths, qwen);
+        install(&paths, addon);
+        let addons = addons_in(&paths.model_root).unwrap();
+        assert!(addons[0].installed);
+        assert_eq!(
+            addon_file(&paths.model_root, &addons[0]),
+            Some(
+                paths
+                    .model_root
+                    .join("qwen-image-edit-2511")
+                    .join("Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors")
+            )
+        );
+        assert!(remove_bundle(&paths, "qwen_edit_2511_lightning_4step").unwrap());
+        assert!(!addons_in(&paths.model_root).unwrap()[0].installed);
+        assert!(catalog(&paths)
+            .unwrap()
+            .iter()
+            .any(|model| model.model_id == qwen.model_id && model.installed));
+    }
+
+    #[test]
+    fn quick_is_the_default_unless_the_model_is_installed_without_its_add_on() {
+        let entries: Vec<EditModel> = serde_json::from_str(EDIT_CATALOG).unwrap();
+        let mut model = entries[0].clone();
+        let mut addon = entries
+            .iter()
+            .find(|entry| entry.kind.is_some())
+            .unwrap()
+            .clone();
+        let mut settings = UiSettings::default();
+        assert_eq!(edit_speed(&settings, &model, &addon), "lightning");
+        model.installed = true;
+        assert_eq!(edit_speed(&settings, &model, &addon), "full");
+        addon.installed = true;
+        assert_eq!(edit_speed(&settings, &model, &addon), "lightning");
+        addon.installed = false;
+        settings.edit_speed = Some("lightning".into());
+        assert_eq!(edit_speed(&settings, &model, &addon), "lightning");
+        settings.edit_speed = Some("full".into());
+        model.installed = false;
+        assert_eq!(edit_speed(&settings, &model, &addon), "full");
     }
 
     #[test]
@@ -906,6 +1648,8 @@ mod tests {
         model.terms_acceptance_required = true;
         let mut input = StartEditInput {
             media_id: "image".into(),
+            media_ids: Vec::new(),
+            launch_ids: Vec::new(),
             model_id: model.model_id.clone(),
             prompt: "Replace the background.".into(),
             runtime_path: "sd-cli".into(),
@@ -915,15 +1659,31 @@ mod tests {
             seed: 42,
             accepted_terms: false,
             output_directory: String::new(),
+            edit_text_encoder: "auto".into(),
+            edit_vae: "auto".into(),
+            edit_vram_limit_mb: None,
+            edit_allow_any_size: None,
+            edit_allow_over_minimum: None,
+            speed: "full".into(),
+            reference_ids: Vec::new(),
         };
         assert!(validate(&input, model).unwrap_err().contains("license"));
         input.accepted_terms = true;
         assert!(validate(&input, model).unwrap_err().contains("Download"));
         model.installed = true;
         assert!(validate(&input, model).is_ok());
+        input.edit_vae = "tpu".into();
+        assert!(validate(&input, model).is_err());
+        input.edit_vae = "auto".into();
         input.prompt = " ".into();
         assert!(validate(&input, model).is_err());
         input.prompt = "Edit".into();
+        input.speed = "turbo".into();
+        assert!(validate(&input, model)
+            .unwrap_err()
+            .contains("Quick or Best"));
+        input.speed = "lightning".into();
+        assert!(validate(&input, model).is_ok());
         input.device = "cpu".into();
         assert!(validate(&input, model).is_err());
     }
@@ -1017,6 +1777,12 @@ mod tests {
         assert_eq!(mage.files.len(), 4);
         assert_eq!(mage.default_steps, 4);
         assert_eq!(mage.cfg_scale, 1.0);
+
+        // Small cards get 4 GB and 6 GB minimums from the 0.87 diffusion rule.
+        File::create(&diff).unwrap().set_len(3 * GIB).unwrap();
+        assert_eq!(custom_edit_model(&custom).unwrap().min_vram_gb, 4);
+        File::create(&diff).unwrap().set_len(4 * GIB).unwrap();
+        assert_eq!(custom_edit_model(&custom).unwrap().min_vram_gb, 6);
     }
 
     #[test]
@@ -1059,6 +1825,14 @@ mod tests {
             None,
         );
         assert_eq!(detect_gguf_edit_family(&klein), Some("flux2-klein"));
+
+        let flux3 = dir.path().join("flux3.gguf");
+        write_gguf_header(
+            &flux3,
+            &["model.diffusion_model.txt_mode_blocks.0.attn.qkv.weight"],
+            None,
+        );
+        assert_eq!(detect_gguf_edit_family(&flux3), Some("flux3-klein"));
 
         let not_gguf = dir.path().join("other.safetensors");
         std::fs::write(&not_gguf, b"not gguf").unwrap();
@@ -1142,5 +1916,255 @@ mod tests {
             bytes.extend_from_slice(&tail);
             let _ = detect_gguf_edit_family_bytes(&bytes);
         }
+    }
+
+    fn memory_cases() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../../../tests/fixtures/edit_memory_cases.json"
+        ))
+        .unwrap()
+    }
+
+    /// The memory sizes of a case's files, as the engine's tests list them.
+    fn case_files(case: &serde_json::Value) -> Vec<ModelFile> {
+        use super::*;
+        case["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| ModelFile {
+                role: file["role"].as_str().unwrap().into(),
+                filename: String::new(),
+                size_bytes: file["size_bytes"].as_u64().unwrap(),
+                sha256: String::new(),
+                download_url: String::new(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_host_estimates_of_custom_files_agree_with_the_engine() {
+        use super::*;
+        let cases = memory_cases();
+        let tiers = |key: &str| -> Vec<u64> {
+            cases[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|value| value.as_u64().unwrap())
+                .collect()
+        };
+        assert_eq!(tiers("mac_tiers"), MAC_TIERS);
+        assert_eq!(tiers("gpu_tiers"), GPU_TIERS);
+        for case in cases["reserves"].as_array().unwrap() {
+            assert_eq!(
+                reserve_for(
+                    case["total"].as_u64().unwrap(),
+                    case["unified"].as_bool().unwrap()
+                ),
+                case["reserve"].as_u64().unwrap(),
+                "{case}"
+            );
+        }
+        let customs = cases["custom"].as_array().unwrap();
+        assert!(customs.len() >= 10);
+        for case in customs {
+            let files = case_files(case);
+            assert_eq!(
+                estimate_edit_memory(&files, true, 512),
+                case["peak_unified_bytes"].as_u64().unwrap(),
+                "{case}"
+            );
+            assert_eq!(
+                custom_memory_tiers(&files),
+                (
+                    case["min_unified_memory_gb"].as_u64().unwrap(),
+                    case["min_vram_gb"].as_u64().unwrap()
+                ),
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_catalog_carries_the_engines_peaks_to_the_window() {
+        use super::*;
+        let cases = memory_cases();
+        let catalog: Vec<EditModel> = serde_json::from_str(EDIT_CATALOG).unwrap();
+        let peaks = cases["peaks"].as_object().unwrap();
+        let mut seen = 0;
+        for model in catalog
+            .iter()
+            .filter(|model| model.kind.as_deref() != Some(SPEED_ADDON_KIND))
+        {
+            let expected = &peaks[&model.model_id];
+            assert_eq!(
+                model.peak_unified_bytes,
+                expected["unified"].as_u64().unwrap_or(0),
+                "{}",
+                model.model_id
+            );
+            assert_eq!(
+                model.peak_unified_quick_bytes,
+                expected["quick"].as_u64(),
+                "{}",
+                model.model_id
+            );
+            // A step model has a Mac number exactly when it has a measured peak.
+            assert_eq!(
+                model.min_unified_memory_gb > 0,
+                model.peak_unified_bytes > 0,
+                "{}",
+                model.model_id
+            );
+            seen += 1;
+        }
+        assert_eq!(seen, peaks.len());
+        // The window reads the same numbers back from the host's JSON.
+        let q6 = catalog
+            .iter()
+            .find(|model| model.model_id == "qwen_edit_2511_q6_k")
+            .unwrap();
+        let json = serde_json::to_value(q6).unwrap();
+        assert_eq!(json["peak_unified_bytes"], q6.peak_unified_bytes);
+        assert_eq!(
+            json["peak_unified_quick_bytes"],
+            q6.peak_unified_quick_bytes.unwrap()
+        );
+    }
+
+    #[test]
+    fn a_custom_model_carries_its_own_peak() {
+        use super::*;
+        let cases = memory_cases();
+        let case = &cases["custom"].as_array().unwrap()[0];
+        let dir = std::env::temp_dir().join(format!("localsr-edit-peak-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut paths = std::collections::BTreeMap::new();
+        for file in case["files"].as_array().unwrap() {
+            let role = file["role"].as_str().unwrap();
+            let path = dir.join(role);
+            // Sparse files: the sizes are what matters.
+            let handle = std::fs::File::create(&path).unwrap();
+            handle
+                .set_len(file["size_bytes"].as_u64().unwrap())
+                .unwrap();
+            paths.insert(role.to_string(), path.to_string_lossy().to_string());
+        }
+        let custom = CustomEditModel {
+            family: "qwen-image-edit-2511".into(),
+            diffusion_path: paths["diffusion"].clone(),
+            text_encoder_path: paths["text_encoder"].clone(),
+            vision_path: paths["vision"].clone(),
+            vae_path: paths["vae"].clone(),
+        };
+        let model = custom_edit_model(&custom).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            model.peak_unified_bytes,
+            case["peak_unified_bytes"].as_u64().unwrap()
+        );
+        assert_eq!(model.peak_unified_quick_bytes, None);
+    }
+
+    #[test]
+    fn snapshot_parses_edit_catalog_at_most_once_and_tracks_installs() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::state::AppState::from_paths(AppPaths::under(dir.path())).unwrap();
+        let entries: Vec<EditModel> = serde_json::from_str(EDIT_CATALOG).unwrap();
+        let bundle = entries.iter().find(|m| m.kind.is_none()).unwrap();
+        let addon = entries
+            .iter()
+            .find(|m| m.kind.as_deref() == Some(SPEED_ADDON_KIND))
+            .unwrap();
+        let step_model = entries
+            .iter()
+            .find(|m| m.kind.as_deref() == Some(STEP_MODEL_KIND))
+            .unwrap();
+
+        // Warm once, then count parses on subsequent snapshots.
+        let _ = state.snapshot().unwrap();
+        reset_edit_catalog_parse_count();
+        let before = state.snapshot().unwrap();
+        let parses = edit_catalog_parse_count();
+        assert!(
+            parses <= 1,
+            "snapshot parsed edit catalog {parses} times (expected <= 1)"
+        );
+
+        let expected = |root: &Path| {
+            serde_json::to_value(EditSetup {
+                models: catalog_in(root).unwrap(),
+                addons: addons_in(root).unwrap(),
+                step_models: step_models_in(root).unwrap(),
+                runtime_path: String::new(),
+                custom_model: None,
+                references: Vec::new(),
+            })
+            .unwrap()
+        };
+        assert_eq!(
+            serde_json::to_value(&before.edit).unwrap(),
+            expected(&state.model_root())
+        );
+
+        // Installing and removing a bundle, addon, and step model must be seen immediately.
+        install(&state.paths, bundle);
+        install(&state.paths, addon);
+        install(&state.paths, step_model);
+        let after_install = state.snapshot().unwrap();
+        assert_eq!(
+            serde_json::to_value(&after_install.edit).unwrap(),
+            expected(&state.model_root())
+        );
+        assert!(after_install
+            .edit
+            .models
+            .iter()
+            .any(|m| m.model_id == bundle.model_id && m.installed));
+        assert!(after_install
+            .edit
+            .addons
+            .iter()
+            .any(|m| m.model_id == addon.model_id && m.installed));
+        assert!(after_install
+            .edit
+            .step_models
+            .iter()
+            .any(|m| m.model_id == step_model.model_id && m.installed));
+
+        assert!(remove_bundle(&state.paths, &bundle.model_id).unwrap());
+        let after_remove = state.snapshot().unwrap();
+        assert_eq!(
+            serde_json::to_value(&after_remove.edit).unwrap(),
+            expected(&state.model_root())
+        );
+        assert!(!after_remove
+            .edit
+            .models
+            .iter()
+            .any(|m| m.model_id == bundle.model_id && m.installed));
+    }
+
+    #[test]
+    fn catalog_sets_max_references_per_family_and_custom_is_zero() {
+        let entries = bundled_entries().unwrap();
+        for entry in entries {
+            match entry.family.as_str() {
+                "qwen-image-edit-2511" => assert_eq!(entry.max_references, 2, "{}", entry.model_id),
+                "flux2-klein-4b" => assert_eq!(entry.max_references, 3, "{}", entry.model_id),
+                _ => assert_eq!(entry.max_references, 0, "{}", entry.model_id),
+            }
+        }
+        assert_eq!(max_catalog_references(), 3);
+        let custom = custom_edit_model(&CustomEditModel {
+            family: "qwen-image-edit-2511".into(),
+            diffusion_path: String::new(),
+            text_encoder_path: String::new(),
+            vision_path: String::new(),
+            vae_path: String::new(),
+        })
+        .unwrap();
+        assert_eq!(model_reference_limit(&custom), 0);
     }
 }

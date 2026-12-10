@@ -1,11 +1,29 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openApp, showPane } from './app';
-import { hostCalls } from './fake-host';
+import { openApp, openUpscalerLibrary, showPane } from './app';
+import { hostCalls, progressDownload } from './fake-host';
 import { ready, upscale } from './fixtures';
 
-const chip = (page: Page, name: string) =>
-  page.getByRole('group', { name: 'Fix' }).getByRole('button', { name, exact: true });
+const fix = (page: Page, name: string) =>
+  page
+    .getByRole('group', { name: /^(Clean up|Detail & look|Clean up & detail)$/ })
+    .getByRole('checkbox', { name, exact: true });
 const rows = (page: Page) => page.getByRole('list', { name: 'Stages' }).getByRole('listitem');
+
+async function openPlanSheet(page: Page): Promise<void> {
+  const trigger = page.locator('.foot-plan');
+  if ((await trigger.getAttribute('aria-expanded')) !== 'true') {
+    await trigger.click();
+  }
+  await expect(page.getByRole('group', { name: 'Advanced settings' })).toBeVisible();
+}
+
+async function closePlanSheet(page: Page): Promise<void> {
+  const trigger = page.locator('.foot-plan');
+  if ((await trigger.getAttribute('aria-expanded')) === 'true') {
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('group', { name: 'Advanced settings' })).toHaveCount(0);
+  }
+}
 
 async function savedFixes(page: Page): Promise<string[]> {
   const call = (await hostCalls(page, 'save_settings')).at(-1);
@@ -17,33 +35,39 @@ test.describe('plan card', () => {
   test.beforeEach(async ({ page }) => {
     await openApp(page, ready);
     await showPane(page, 'enhance');
+    await page.getByRole('combobox', { name: 'Content' }).selectOption('photo');
   });
 
   test('the plan starts with the upscaler alone', async ({ page }) => {
-    await expect(page.getByRole('region', { name: 'Model plan' })).toBeVisible();
+    for (const name of ['Noise', 'JPEG artifacts', 'Blur'])
+      await expect(fix(page, name)).not.toBeChecked();
+    await openPlanSheet(page);
+    await expect(page.getByRole('group', { name: 'Advanced settings' })).toBeVisible();
     await expect(rows(page)).toHaveCount(1);
     await expect(rows(page).first()).toContainText('LocalSR Photo S');
-    for (const name of ['Noise', 'JPEG artifacts', 'Blur'])
-      await expect(chip(page, name)).toHaveAttribute('aria-pressed', 'false');
   });
 
-  test('fix chips add and remove a fix stage before the upscaler', async ({ page }) => {
-    await chip(page, 'Noise').click();
-    await expect(chip(page, 'Noise')).toHaveAttribute('aria-pressed', 'true');
+  test('fix rows add and remove a fix stage before the upscaler', async ({ page }) => {
+    await fix(page, 'Noise').click();
+    await expect(fix(page, 'Noise')).toBeChecked();
+    await openPlanSheet(page);
     await expect(rows(page)).toHaveCount(2);
     await expect(rows(page).last()).toContainText('LocalSR Photo S');
     expect(await savedFixes(page)).toEqual(['noise']);
 
-    await chip(page, 'Noise').click();
-    await expect(chip(page, 'Noise')).toHaveAttribute('aria-pressed', 'false');
+    await closePlanSheet(page);
+    await fix(page, 'Noise').click();
+    await expect(fix(page, 'Noise')).not.toBeChecked();
+    await openPlanSheet(page);
     await expect(rows(page)).toHaveCount(1);
     expect(await savedFixes(page)).toEqual([]);
   });
 
   test('fixes keep the default order and can be moved earlier or later', async ({ page }) => {
     // Pick them out of order; the plan still runs deblur first and noise last.
-    await chip(page, 'Noise').click();
-    await chip(page, 'Blur').click();
+    await fix(page, 'Noise').click();
+    await fix(page, 'Blur').click();
+    await openPlanSheet(page);
     await expect(rows(page)).toHaveCount(3);
     expect(await savedFixes(page)).toEqual(['blur', 'noise']);
     await expect(page.getByRole('button', { name: 'Move the blur fix earlier' })).toHaveCount(0);
@@ -55,14 +79,17 @@ test.describe('plan card', () => {
     await expect(page.getByRole('button', { name: 'Move the noise fix earlier' })).toHaveCount(0);
 
     // A moved order stays when another fix is added at its own place.
-    await chip(page, 'JPEG artifacts').click();
+    await closePlanSheet(page);
+    await fix(page, 'JPEG artifacts').click();
+    await openPlanSheet(page);
     expect(await savedFixes(page)).toEqual(['jpeg', 'noise', 'blur']);
     await page.getByRole('button', { name: 'Move the noise fix later' }).click();
     expect(await savedFixes(page)).toEqual(['jpeg', 'blur', 'noise']);
   });
 
   test('each model row keeps its name, Change… and arrows on one line', async ({ page }) => {
-    for (const name of ['Noise', 'JPEG artifacts', 'Blur']) await chip(page, name).click();
+    for (const name of ['Noise', 'JPEG artifacts', 'Blur']) await fix(page, name).click();
+    await openPlanSheet(page);
     await expect(rows(page)).toHaveCount(4);
     const row = rows(page).nth(1);
     const centre = async (selector: string) => {
@@ -80,18 +107,11 @@ test.describe('plan card', () => {
     // The blur fix's warning stays within two lines under its name.
     const notes = (await rows(page).first().locator('.plan-note').boundingBox())!;
     expect(notes.height).toBeLessThanOrEqual(2 * 18);
-    // Change… is one column on every row, the arrows sit directly left of it, and no name is cut.
-    const changes = page.locator('.plan-row').getByRole('button', { name: /^Change/ });
-    expect(await changes.count()).toBe(4);
-    const rights = await changes.evaluateAll((els) =>
-      els.map((el) => Math.round(el.getBoundingClientRect().right)),
-    );
-    expect(new Set(rights).size).toBe(1);
-    const later = (await page
-      .getByRole('button', { name: 'Move the JPEG fix later' })
-      .boundingBox())!;
-    const change = (await changes.nth(1).boundingBox())!;
-    expect(change.x - (later.x + later.width)).toBeLessThanOrEqual(8);
+    await expect(
+      rows(page)
+        .first()
+        .getByRole('button', { name: /^Change/ }),
+    ).toHaveCount(0);
     const cut = await rows(page)
       .locator('.name')
       .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
@@ -104,11 +124,13 @@ test.describe('plan card', () => {
   });
 
   test('Faces is not offered', async ({ page }) => {
-    await expect(chip(page, 'Faces')).toHaveCount(0);
+    await expect(fix(page, 'Faces')).toHaveCount(0);
   });
 
-  test('Change… opens the model library on the upscaler and closes again', async ({ page }) => {
-    await page.getByRole('button', { name: 'Change the upscaler' }).click();
+  test('the upscaler row opens its list, and All models… opens the library and closes again', async ({
+    page,
+  }) => {
+    await openUpscalerLibrary(page);
     const library = page.getByRole('dialog', { name: 'Model library' });
     await expect(library).toBeVisible();
     await expect(library.getByRole('region', { name: 'Models' })).toBeVisible();
@@ -116,14 +138,53 @@ test.describe('plan card', () => {
     await expect(library).toHaveCount(0);
   });
 
-  test('a fix has its own Change… for its model', async ({ page }) => {
-    await chip(page, 'JPEG artifacts').click();
-    await page.getByRole('button', { name: 'Change the jpeg fix model' }).click();
+  test('a fix popover opens the model library from its foot', async ({ page }) => {
+    await fix(page, 'JPEG artifacts').click();
+    const value = fix(page, 'JPEG artifacts').locator('../..').locator('.fix-value');
+    if ((await value.getAttribute('aria-expanded')) !== 'true') await value.click();
+    await page
+      .getByRole('button', { name: /^(All \d+ models|Open in (?:the )?library)…$/ })
+      .click();
     await expect(page.getByRole('dialog', { name: 'Model library' })).toBeVisible();
   });
 
+  test('Fix popover supports keyboard dismissal and one open surface', async ({ page }) => {
+    await fix(page, 'Noise').check();
+    await fix(page, 'Blur').check();
+    const noise = fix(page, 'Noise').locator('../..').locator('.fix-value');
+    const blur = fix(page, 'Blur').locator('../..').locator('.fix-value');
+    await noise.focus();
+    await page.keyboard.press('Enter');
+    const options = page.getByRole('group', { name: 'Noise options' });
+    await expect(options).toBeVisible();
+    await expect(noise).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(options.getByRole('combobox', { name: 'Model for Noise' })).toBeFocused();
+    await expect(options).toContainText('Model');
+    await expect(options.getByRole('combobox', { name: 'Model for Noise' })).toBeVisible();
+    await expect(
+      options.getByRole('button', { name: /^(All \d+ models|Open in (?:the )?library)…$/ }),
+    ).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(noise).toBeFocused();
+    await noise.click();
+    await blur.focus();
+    await expect(blur).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(options).toHaveCount(0);
+    await expect(page.getByRole('group', { name: 'Blur options' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('group', { name: 'Blur options' })).toHaveCount(0);
+    await fix(page, 'Colour').check();
+    await fix(page, 'Colour').locator('../..').locator('.fix-value').click();
+    await expect(
+      page.getByRole('group', { name: 'Colour options' }).getByRole('button', { name: /Change/ }),
+    ).toHaveCount(0);
+  });
+
   test('Try others… opens the library for trial runs', async ({ page }) => {
-    await page.getByRole('button', { name: 'Try other upscalers on this image' }).click();
+    await openPlanSheet(page);
+    await page.getByRole('button', { name: 'Try other upscalers on this photo' }).click();
     await expect(page.getByRole('dialog', { name: 'Model library' })).toBeVisible();
   });
 });
@@ -131,7 +192,24 @@ test.describe('plan card', () => {
 test('Try others… waits for a ready worker', async ({ page }) => {
   await openApp(page, upscale);
   await showPane(page, 'enhance');
+  await openPlanSheet(page);
   await expect(
-    page.getByRole('button', { name: 'Try other upscalers on this image' }),
+    page.getByRole('button', { name: 'Try other upscalers on this photo' }),
   ).toBeDisabled();
+});
+
+test('Plan sheet Stages show no percentage or Waiting while a model downloads', async ({
+  page,
+}) => {
+  await openApp(page, { ...ready, installed: [] });
+  await showPane(page, 'enhance');
+  await page.getByRole('combobox', { name: 'Content' }).selectOption('photo');
+  await fix(page, 'Noise').check();
+  await page.getByRole('button', { name: /^Download .*, then upscale$/ }).click();
+  await progressDownload(page, 'localsr_quick_x4_v1', 42);
+  await openPlanSheet(page);
+  const stages = page.getByRole('list', { name: 'Stages' });
+  await expect(stages).toContainText('LocalSR Photo S');
+  await expect(stages).toContainText('RealPLKSR Denoise');
+  await expect(stages).not.toContainText(/%|Waiting/);
 });

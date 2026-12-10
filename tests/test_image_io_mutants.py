@@ -5,6 +5,7 @@ a patched ``open_image``; the macOS ``sips`` calls are replaced by fakes, so the
 everywhere.
 """
 
+import functools
 import io
 import subprocess
 import sys
@@ -20,6 +21,9 @@ from localsr.core import image_io
 from localsr.core.image_io import ImageManager, _narrow_wide_grey, require_output_format
 
 
+# LittleCMS stamps the creation time into each profile it builds, so one profile is built
+# once: two built a second apart would differ in their header.
+@functools.cache
 def _srgb_bytes() -> bytes:
     return ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
 
@@ -597,7 +601,7 @@ def test_the_macos_encoder_writes_a_lossless_tiff_and_runs_sips(tmp_path, monkey
     assert argv[6] == "90" and argv[8:] == ["--out", str(destination)]
     assert argv[7].endswith("source.tiff") and argv[7] == seen["parent"]
     assert kwargs["timeout"] == 300
-    assert seen["format"] == "TIFF" and seen["compression"] == "tiff_adobe_deflate"
+    assert seen["format"] == "TIFF" and seen["compression"] == "raw"
     assert seen["icc"] == _srgb_bytes() and seen["artist"] == "Artist"
     np.testing.assert_array_equal(seen["pixels"], pixels)
     assert destination.read_bytes() == b"heic bytes"

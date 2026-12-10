@@ -110,6 +110,18 @@ impl GrantRegistry {
         }
     }
 
+    /// Grant an already-canonicalized local file path obtained directly from an open verified
+    /// handle (without re-resolving the pathname on disk).
+    pub fn grant_verified_media_file(&self, canonical: &Path) {
+        if !canonical.is_absolute() || !is_local_volume(canonical) {
+            return;
+        }
+        if let Ok(mut state) = self.inner.lock() {
+            state.revoked_media.remove(canonical);
+            state.media_files.insert(canonical.to_path_buf());
+        }
+    }
+
     pub fn grant_media_files<P: AsRef<Path>>(&self, paths: &[P]) {
         for path in paths {
             self.grant_media_file(path.as_ref());
@@ -390,6 +402,29 @@ impl GrantRegistry {
         }
     }
 
+    /// A model file or bundle folder the engine reads: one inside LocalSR's model folder or
+    /// a model folder the user chose, or a checkpoint the user chose.
+    pub fn check_model_path(&self, path: &Path) -> AppResult<PathBuf> {
+        let resolved = self.resolve_requested(path, MODEL_REFUSAL)?;
+        let allowed = self
+            .inner
+            .lock()
+            .map(|state| {
+                state.model_files.contains(&resolved)
+                    || state
+                        .default_model_root
+                        .iter()
+                        .chain(&state.model_folders)
+                        .any(|folder| resolved.starts_with(folder))
+            })
+            .unwrap_or(false);
+        if allowed {
+            Ok(resolved)
+        } else {
+            Err(AppError::Validation(MODEL_REFUSAL.into()))
+        }
+    }
+
     pub fn check_export_file(&self, path: &Path) -> AppResult<PathBuf> {
         let resolved = self.resolve_requested(path, EXPORT_REFUSAL)?;
         let allowed = self
@@ -544,6 +579,64 @@ enum Remote {
 /// True for a path whose text names no network share or device.
 pub fn is_local(text: &str) -> bool {
     remote_prefix(text).is_none()
+}
+
+/// True for a local path on a non-network volume, checked without touching the target path:
+/// rejects UNC shares, device prefixes, and (on Windows) mapped network drives (`DRIVE_REMOTE`),
+/// unknown drives (`DRIVE_UNKNOWN`), or missing drive roots (`DRIVE_NO_ROOT_DIR`).
+pub fn is_local_volume(path: &Path) -> bool {
+    let Some(text) = path.to_str() else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        is_local(text) && windows_drive_kind(text).is_some_and(|kind| matches!(kind, 2 | 3 | 5 | 6))
+    }
+    #[cfg(not(windows))]
+    {
+        is_local(text)
+    }
+}
+
+/// True unless the path text names a UNC share, device, or (on Windows) a mapped network drive
+/// (`DRIVE_REMOTE`). Suitable for text-level policy checks where an unmounted local drive letter
+/// need not exist yet.
+pub fn is_not_remote_drive(path: &Path) -> bool {
+    let Some(text) = path.to_str() else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        const DRIVE_REMOTE: u32 = 4;
+        is_local(text) && windows_drive_kind(text) != Some(DRIVE_REMOTE)
+    }
+    #[cfg(not(windows))]
+    {
+        is_local(text)
+    }
+}
+
+#[cfg(windows)]
+fn windows_drive_kind(text: &str) -> Option<u32> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDriveTypeW(lp_root_path_name: *const u16) -> u32;
+    }
+
+    let rest = text.strip_prefix(r"\\?\").unwrap_or(text);
+    let bytes = rest.as_bytes();
+    if bytes.len() < 2 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' {
+        return None;
+    }
+    let root = format!("{}:\\", (bytes[0] as char).to_ascii_uppercase());
+    let wide: Vec<u16> = std::ffi::OsStr::new(&root)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `wide` is a NUL-terminated UTF-16 drive root string.
+    Some(unsafe { GetDriveTypeW(wide.as_ptr()) })
 }
 
 /// True for a local path, or one on the same share as one of `roots`; never for a

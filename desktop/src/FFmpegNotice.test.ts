@@ -60,4 +60,28 @@ describe('FFmpeg notice', () => {
     await user.keyboard('{Escape}');
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('explains H.264 and HEVC export without claiming FFmpeg is needed to open videos', () => {
+    render(FFmpegNotice, { props: { context: 'export', onSelected: vi.fn(), onClose: vi.fn() } });
+    const exportDialog = screen.getByRole('dialog', { name: 'H.264 and HEVC export needs FFmpeg' });
+    const exportText = exportDialog.textContent?.replace(/\s+/g, ' ') ?? '';
+    expect(exportText).toContain('To export H.264 or HEVC, install FFmpeg');
+    expect(exportText).toContain('AV1, VP9 or FFV1');
+    expect(exportText).not.toContain('To open H.264 or HEVC videos');
+    expect(exportText).not.toContain('Phone and camera videos need FFmpeg');
+    cleanup();
+
+    render(FFmpegNotice, {
+      props: {
+        context: 'open',
+        mediaNames: ['clip.mp4'],
+        onSelected: vi.fn(),
+        onClose: vi.fn(),
+      },
+    });
+    const openDialog = screen.getByRole('dialog', { name: 'This video needs FFmpeg' });
+    expect(openDialog.textContent?.replace(/\s+/g, ' ') ?? '').toContain(
+      'To open H.264 or HEVC videos',
+    );
+  });
 });

@@ -20,6 +20,7 @@ FILES = [
     "README.md",
     "CHANGELOG.md",
     "KNOWN_LIMITATIONS.md",
+    "docs/download.md",
     "docs/releasing.md",
     "docs/platforms.md",
     f"docs/releases/v{VERSION}.md",
@@ -254,17 +255,22 @@ def test_download_table_uses_registered_suffixes():
     assert "LocalSR-v1.2.3-beta-Linux-CPU-x86_64.AppImage" in main_section
     assert "Windows-CUDA-x86_64.exe" not in main_section
     assert "Import engine from file…" in offline_section
+    # From 0.7.0 the release names a portable zip for each edition that has one.
+    portable = table.split("## Portable version", 1)[1].split("### What are all", 1)[0]
+    for target in registry["targets"]:
+        stem = target["suffix"].rsplit(".", 1)[0]
+        assert (f"LocalSR-v1.2.3-beta-{stem}-portable.zip" in portable) is bool(
+            target.get("portable_zip")
+        )
+    assert "## Portable version" not in bump_version.download_table("0.6.3-beta")
 
 
-def test_readme_download_table_matches_registry():
-    # While a candidate is prepared the README still offers the published release's files.
+def test_download_page_table_matches_registry():
+    # While a candidate is prepared, the README and docs/download.md still offer the
+    # published release's files.
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     shown = (
         bump_version.published_version(ROOT) if "<!-- release-candidate -->" in readme else VERSION
     )
-    expected = (
-        bump_version.download_table(shown)
-        .replace("## Which file", "### Which file", 1)
-        .replace("## Offline and advanced downloads", "### Offline and advanced downloads", 1)
-    )
-    assert expected in readme
+    page = (ROOT / "docs/download.md").read_text(encoding="utf-8")
+    assert bump_version.download_table(shown) in page
