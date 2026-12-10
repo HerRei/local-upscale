@@ -9,9 +9,9 @@ Download one file for your computer; it is all you need. The Mac version include
 
 | Computer | Download |
 |---|---|
-| Mac (M1 or newer) | `LocalSR-v0.7.1-beta-macOS-arm64.dmg` |
-| Windows | `LocalSR-v0.7.1-beta-Windows-CPU-x86_64.exe` |
-| Linux | `LocalSR-v0.7.1-beta-Linux-CPU-x86_64.AppImage`, or `LocalSR-v0.7.1-beta-Linux-CPU-amd64.deb` on Ubuntu and Debian |
+| Mac (M1 or newer) | `LocalSR-v0.7.2-beta-macOS-arm64.dmg` |
+| Windows | `LocalSR-v0.7.2-beta-Windows-CPU-x86_64.exe` |
+| Linux | `LocalSR-v0.7.2-beta-Linux-CPU-x86_64.AppImage`, or `LocalSR-v0.7.2-beta-Linux-CPU-amd64.deb` on Ubuntu and Debian |
 
 ## Offline and advanced downloads
 
@@ -19,10 +19,10 @@ Only for a computer without internet access, or to install the GPU edition in on
 
 | Computer | Download |
 |---|---|
-| Windows, AMD or Intel graphics | `LocalSR-v0.7.1-beta-Windows-DirectML-x86_64.exe` |
-| Windows, NVIDIA | `LocalSR-v0.7.1-beta-Windows-CUDA-x86_64.exe` and all `LocalSR-v0.7.1-beta-Windows-CUDA-x86_64.engine.tar.gz.part-*` files in the same folder |
-| Linux, AMD | all `LocalSR-v0.7.1-beta-Linux-ROCm-x86_64.AppImage.part-*` files, joined |
-| Linux, NVIDIA | all `LocalSR-v0.7.1-beta-Linux-CUDA-x86_64.AppImage.part-*` files, joined |
+| Windows, AMD or Intel graphics | `LocalSR-v0.7.2-beta-Windows-DirectML-x86_64.exe` |
+| Windows, NVIDIA | `LocalSR-v0.7.2-beta-Windows-CUDA-x86_64.exe` and all `LocalSR-v0.7.2-beta-Windows-CUDA-x86_64.engine.tar.gz.part-*` files in the same folder |
+| Linux, AMD | all `LocalSR-v0.7.2-beta-Linux-ROCm-x86_64.AppImage.part-*` files, joined |
+| Linux, NVIDIA | all `LocalSR-v0.7.2-beta-Linux-CUDA-x86_64.AppImage.part-*` files, joined |
 
 To import an engine offline, download the `*.engine-payload.json` manifest, its `*.engine-files.json` file list, its `.engine.tar.gz.part-*` files and their `.sig` signature files into one folder, then open **Advanced -> Engine -> Change… -> Import engine from file…** and choose the `*.engine-payload.json` file.
 
@@ -32,11 +32,11 @@ A zip that runs from its own folder, also from a USB stick (exFAT or NTFS). Loca
 
 | Computer | Download | Engine |
 |---|---|---|
-| Windows | `LocalSR-v0.7.1-beta-Windows-CPU-x86_64-portable.zip` | downloads the engine for your graphics card |
-| Windows, AMD or Intel graphics | `LocalSR-v0.7.1-beta-Windows-DirectML-x86_64-portable.zip` | the engine is inside |
-| Windows, NVIDIA | `LocalSR-v0.7.1-beta-Windows-CUDA-x86_64-portable.zip` | downloads the CUDA engine, or imports the `.engine.tar.gz.part-*` files above |
-| Linux | `LocalSR-v0.7.1-beta-Linux-CPU-x86_64-portable.zip` | downloads the CUDA or ROCm engine |
-| Mac (M1 or newer) | `LocalSR-v0.7.1-beta-macOS-arm64-portable.zip` | the engine is inside |
+| Windows | `LocalSR-v0.7.2-beta-Windows-CPU-x86_64-portable.zip` | downloads the engine for your graphics card |
+| Windows, AMD or Intel graphics | `LocalSR-v0.7.2-beta-Windows-DirectML-x86_64-portable.zip` | the engine is inside |
+| Windows, NVIDIA | `LocalSR-v0.7.2-beta-Windows-CUDA-x86_64-portable.zip` | downloads the CUDA engine, or imports the `.engine.tar.gz.part-*` files above |
+| Linux | `LocalSR-v0.7.2-beta-Linux-CPU-x86_64-portable.zip` | downloads the CUDA or ROCm engine |
+| Mac (M1 or newer) | `LocalSR-v0.7.2-beta-macOS-arm64-portable.zip` | the engine is inside |
 
 ### What are all the other files?
 

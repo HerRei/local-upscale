@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.7.2-beta] - Unreleased
+## [0.7.2-beta] - 2026-12-10
 
 - **Edit with a mask and reference images (#227).** The Edit prompt sits in one box with its
   tools. **Paint mask…** limits an edit to a painted area: LocalSR edits a window around the mask
