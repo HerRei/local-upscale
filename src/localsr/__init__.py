@@ -1,3 +1,3 @@
-# The human-facing version string; PEP 440 normalizes it to 0.7.3b0. The release
+# The human-facing version string; PEP 440 normalizes it to 0.7.4b0. The release
 # checks compare it with pyproject.toml, the npm/Cargo/Tauri versions and the tag.
-__version__ = "0.7.3-beta"
+__version__ = "0.7.4-beta"

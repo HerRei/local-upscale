@@ -1,13 +1,15 @@
 # Changelog
 
-## [Unreleased]
+## [0.7.4-beta] - Unreleased
 
-- **Free disk space on macOS matches Finder (#235).** LocalSR now includes the space macOS
-  frees on demand (such as local snapshots and system caches) when checking whether a job,
-  model or update fits on disk, instead of refusing jobs when Finder still shows enough room.
-- **Video jobs no longer reserve space for a lossless copy they do not write (#235).** When a
-  whole SDR video goes straight into the Mac's hardware encoder, LocalSR now checks room only
-  for the encoded output files rather than adding a full-size lossless intermediate.
+- **Free disk space on macOS matches Finder (#235).** LocalSR counted only the space that is
+  free right now and left out what macOS frees on demand, such as local Time Machine snapshots
+  and caches. Finder counts both, so LocalSR could refuse a job while Finder showed enough
+  room. Jobs, model and engine downloads and updates now use the same figure as Finder.
+- **Videos ask for the space they really need (#235).** For H.264 and HEVC, LocalSR reserved
+  room for a full-size lossless copy of the video. When the Mac's hardware encoder takes the
+  video directly (a whole SDR clip at 8 bits), that copy is never written, so it is no longer
+  counted. A 3½-minute 1080p clip upscaled 4× needed about 216 GB before and about 22 GB now.
 
 ## [0.7.3-beta] - 2026-12-11
 
