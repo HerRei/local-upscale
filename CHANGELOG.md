@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.7.3-beta] - Unreleased
+
+- **Zoomed previews stay sharp more often (#230).** LocalSR shows a sharp crop of the photo when
+  you zoom in. Several ways for that crop to go missing are fixed: the engine stopped
+  drawing crops after one could not be sent, a crop file Windows still held marked the engine
+  unavailable, a crop of the original was dropped when the result had just changed, and a crop
+  that did not load stayed soft. A crop that does not load is now asked for once more.
+- **Problem reports say what happened to zoomed previews (#230).** **Help → Report a problem…**
+  now includes how many crops were asked for, shown or dropped, the last unusual events and the
+  engine's last error lines. Nothing leaves your computer unless you send the report, and paths
+  are removed as before.
+- **Paused video comparison on Linux.** After moving to another frame, the comparison could keep
+  showing the frame from before; it now draws the new frame.
+
 ## [0.7.2-beta] - 2026-12-10
 
 - **Edit with a mask and reference images (#227).** The Edit prompt sits in one box with its
