@@ -94,7 +94,7 @@ def test_scan_source_tree_finds_real_localsr_cv2_calls():
     assert "src/localsr/core/image_io_16bit.py:72" in usage["imdecode"]
     assert "src/localsr/core/image_io_16bit.py:146" in usage["imencode"]
     assert "src/localsr/core/faces/landmarks.py:187" in usage["dnn.readNetFromTFLite"]
-    assert "src/localsr/core/diagnosis.py:881" in usage["data.haarcascades"]
+    assert "src/localsr/core/diagnosis.py:886" in usage["data.haarcascades"]
 
 
 def test_main_reports_missing_attributes_with_locations(tmp_path: Path, monkeypatch, capsys):

@@ -610,7 +610,8 @@ describes the bundles and what they need.
   vision encoders and the Qwen Image VAE.
 - **Qwen Image Edit 2511 Small** (`qwen_edit_2511_small`) — LocalSR's own quantisation of
   [Qwen-Image-Edit-2511](https://huggingface.co/Qwen/Qwen-Image-Edit-2511) by Qwen,
-  Apache-2.0 (Qwen's [LICENSE](https://huggingface.co/Qwen/Qwen-Image-Edit-2511/blob/main/LICENSE)).
+  [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) (the model card's `license: apache-2.0`;
+  the repository has no separate `LICENSE` file).
   Made by LocalSR from Unsloth's Q8_0 GGUF
   ([unsloth/Qwen-Image-Edit-2511-GGUF](https://huggingface.co/unsloth/Qwen-Image-Edit-2511-GGUF),
   revision `52838251db242ddd8e8d0118de36c71006d7c397`) with `sd-cli -M convert` into a Q2_K mix

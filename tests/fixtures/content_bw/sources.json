@@ -1,0 +1,194 @@
+[
+ {
+  "file": "brady_1875.jpg",
+  "kind": "portrait",
+  "size": [
+   450,
+   600
+  ],
+  "commons_page": "https://commons.wikimedia.org/wiki/File:Mathew_Brady_1875_cropped.jpg",
+  "image_url": "https://upload.wikimedia.org/wikipedia/commons/c/ce/Mathew_Brady_1875_cropped.jpg",
+  "title": "File:Mathew Brady 1875 cropped.jpg",
+  "licence": "Public domain",
+  "creator": "Levin Handy",
+  "date": "circa 1875",
+  "original_sha256": "8a52573a0f4bd08d01f0c8d859c8bff5ee98231d064dd4f7a2c534d5c6e0ea40",
+  "note": "downscaled copy (~600 px long edge) for tests"
+ },
+ {
+  "file": "lee_1869.jpg",
+  "kind": "portrait",
+  "size": [
+   443,
+   600
+  ],
+  "commons_page": "https://commons.wikimedia.org/wiki/File:Levin_C._Handy_-_General_Robert_E._Lee_in_May_1869.jpg",
+  "image_url": "https://upload.wikimedia.org/wikipedia/commons/e/e3/Levin_C._Handy_-_General_Robert_E._Lee_in_May_1869.jpg",
+  "title": "File:Levin C. Handy - General Robert E. Lee in May 1869.jpg",
+  "licence": "Public domain",
+  "creator": "",
+  "date": "1869-05",
+  "original_sha256": "f6bf7fe440b6e42041ff39e91ac753093e8b1d019351c09596b19b069960f554",
+  "note": "downscaled copy (~600 px long edge) for tests"
+ },
+ {
+  "file": "pedro_1876.jpg",
+  "kind": "portrait",
+  "size": [
+   447,
+   600
+  ],
+  "commons_page": "https://commons.wikimedia.org/wiki/File:Pedro_II_of_Brazil_-_Brady-Handy.jpg",
+  "image_url": "https://upload.wikimedia.org/wikipedia/commons/8/8a/Pedro_II_of_Brazil_-_Brady-Handy.jpg",
+  "title": "File:Pedro II of Brazil - Brady-Handy.jpg",
+  "licence": "Public domain",
+  "creator": "",
+  "date": "1876",
+  "original_sha256": "9d418473893907dbcda7a411d0790db20c56c70adb504b72a917153b74a563a5",
+  "note": "downscaled copy (~600 px long edge) for tests"
+ },
+ {
+  "file": "morton_brady.jpg",
+  "kind": "portrait",
+  "size": [
+   477,
+   600
+  ],
+  "commons_page": "https://commons.wikimedia.org/wiki/File:Levi_Morton_-_Brady-Handy_portrait_-_standard_crop.jpg",
+  "image_url": "https://upload.wikimedia.org/wikipedia/commons/0/05/Levi_Morton_-_Brady-Handy_portrait_-_standard_crop.jpg",
+  "title": "File:Levi Morton - Brady-Handy portrait - standard crop.jpg",
+  "licence": "Public domain",
+  "creator": "",
+  "date": "between 1865 and 1880",
+  "original_sha256": "2161f89f467074291cf9dbe972789538ba1df508579ccec04132c4eb20be6e43",
+  "note": "downscaled copy (~600 px long edge) for tests"
+ },
+ {
+  "file": "nadar_maria.jpg",
+  "kind": "portrait",
+  "size": [
+   493,
+   600
+  ],
+  "commons_page": "https://commons.wikimedia.org/wiki/File:Maria_l%27Antillaise,_tenant_un_%C3%A9ventail_-_Nadar.jpg",
+  "image_url": "https://upload.wikimedia.org/wikipedia/commons/7/71/Maria_l%27Antillaise%2C_tenant_un_%C3%A9ventail_-_Nadar.jpg",
+  "title": "File:Maria l'Antillaise, tenant un \u00e9ventail - Nadar.jpg",
+  "licence": "Public domain",
+  "creator": "",
+  "date": "186. (Date pr\u00e9cise inconnue)",
+  "original_sha256": "e1b876ab7925e1c86cf59639123c84cac61f9ace7a643880b79b340081150c5f",
+  "note": "downscaled copy (~600 px long edge) for tests"
+ },
+ {
+  "file": "nadar_champfleury.jpg",
+  "kind": "portrait",
+  "size": [
+   485,
+   600
+  ],
+  "commons_page": "https://commons.wikimedia.org/wiki/File:Portret_van_Jules_Champfleury,_RP-F-2001-7-1547F-10.jpg",
+  "image_url": "https://upload.wikimedia.org/wikipedia/commons/5/5c/Portret_van_Jules_Champfleury%2C_RP-F-2001-7-1547F-10.jpg",
+  "title": "File:Portret van Jules Champfleury, RP-F-2001-7-1547F-10.jpg",
+  "licence": "CC0",
+  "creator": "Rijksmuseum",
+  "date": "ca. 1873 - in of voor 1878",
+  "original_sha256": "34d0db7b5ab38526bc3d29f78119276ad4346267d9acbbf46e2f34a9d18d3a49",
+  "note": "downscaled copy (~600 px long edge) for tests"
+ },
+ {
+  "file": "beardsley_climax_1894.jpg",
+  "kind": "illustration",
+  "size": [
+   428,
+   600
+  ],
+  "commons_page": "https://commons.wikimedia.org/wiki/File:Aubrey_Beardsley_-_The_Climax.jpg",
+  "image_url": "https://upload.wikimedia.org/wikipedia/commons/3/3c/Aubrey_Beardsley_-_The_Climax.jpg",
+  "title": "File:Aubrey Beardsley - The Climax.jpg",
+  "licence": "Public domain",
+  "creator": "",
+  "date": "1894",
+  "original_sha256": "c49a9de25d981a1ab9bb4d486c971760bb99f1d1d2aa9b14ee1294283bb9a0f1",
+  "note": "downscaled copy (~600 px long edge) for tests"
+ },
+ {
+  "file": "tenniel_alice_1871.jpg",
+  "kind": "illustration",
+  "size": [
+   554,
+   600
+  ],
+  "commons_page": "https://commons.wikimedia.org/wiki/File:Alice_White_Kitten.jpg",
+  "image_url": "https://upload.wikimedia.org/wikipedia/commons/c/c6/Alice_White_Kitten.jpg",
+  "title": "File:Alice White Kitten.jpg",
+  "licence": "Public domain",
+  "creator": "\u0414\u0436\u043e\u043d \u0422\u0435\u043d\u043d\u0438\u0435\u043b",
+  "date": "1871",
+  "original_sha256": "14f89e902b909956d8984293d1fe1390dffbcdf7445d212cbc4265fbdf56ec3d",
+  "note": "downscaled copy (~600 px long edge) for tests"
+ },
+ {
+  "file": "dore_hood_1880.jpg",
+  "kind": "illustration",
+  "size": [
+   496,
+   600
+  ],
+  "commons_page": "https://commons.wikimedia.org/wiki/File:Gustave_Dor%C3%A9_-_Little_Red_Riding_Hood_III_(1880).jpg",
+  "image_url": "https://upload.wikimedia.org/wikipedia/commons/7/78/Gustave_Dor%C3%A9_-_Little_Red_Riding_Hood_III_%281880%29.jpg",
+  "title": "File:Gustave Dor\u00e9 - Little Red Riding Hood III (1880).jpg",
+  "licence": "Public domain",
+  "creator": "Gustave Dor\u00e9",
+  "date": "1880",
+  "original_sha256": "1068d989edb84007b441185f2266eed0d0fa1639af94528ec14f0646efb7c185",
+  "note": "downscaled copy (~600 px long edge) for tests"
+ },
+ {
+  "file": "hawley_brady.jpg",
+  "kind": "portrait",
+  "size": [
+   450,
+   600
+  ],
+  "commons_page": "https://commons.wikimedia.org/wiki/File:Joseph_Roswell_Hawley_-_Brady-Handy_(3x4a).jpg",
+  "image_url": "https://upload.wikimedia.org/wikipedia/commons/9/94/Joseph_Roswell_Hawley_-_Brady-Handy_%283x4a%29.jpg",
+  "title": "File:Joseph Roswell Hawley - Brady-Handy (3x4a).jpg",
+  "licence": "Public domain",
+  "creator": "",
+  "date": "between 1865 and 1880",
+  "original_sha256": "707d845a36c670fefbc7f225ed70f3ffe7a575a56a2726c6800f4abd6584ba14",
+  "note": "downscaled copy (~600 px long edge) for tests"
+ },
+ {
+  "file": "beardsley_peacock_1894.jpg",
+  "kind": "illustration",
+  "size": [
+   437,
+   600
+  ],
+  "commons_page": "https://commons.wikimedia.org/wiki/File:The_Peacock_Skirt_-_Aubrey_Beardsley.jpg",
+  "image_url": "https://upload.wikimedia.org/wikipedia/commons/e/e9/The_Peacock_Skirt_-_Aubrey_Beardsley.jpg",
+  "title": "File:The Peacock Skirt - Aubrey Beardsley.jpg",
+  "licence": "Public domain",
+  "creator": "",
+  "date": "1894",
+  "original_sha256": "f6ac6a4a94ce8364175575d8273ae8cecb09fac0baafd0411c89f7ca2bc78166",
+  "note": "downscaled copy (~600 px long edge) for tests"
+ },
+ {
+  "file": "tenniel_guard_1871.jpg",
+  "kind": "illustration",
+  "size": [
+   600,
+   479
+  ],
+  "commons_page": "https://commons.wikimedia.org/wiki/File:Alice_guard.jpg",
+  "image_url": "https://upload.wikimedia.org/wikipedia/commons/9/9e/Alice_guard.jpg",
+  "title": "File:Alice guard.jpg",
+  "licence": "Public domain",
+  "creator": "John Tenniel (1820-1914)",
+  "date": "1871",
+  "original_sha256": "be2b5e106a2da84be8240d4f7cd59e0c11b173f5fac82090dc06e79d5f6b2135",
+  "note": "downscaled copy (~600 px long edge) for tests"
+ }
+]

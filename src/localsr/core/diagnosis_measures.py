@@ -720,13 +720,42 @@ def _halftone_peak_ratio(luma_view: np.ndarray) -> float:
     return float(vals.max()) / max(med, 1e-6)
 
 
+def _ink_illustration_score(iluma: np.ndarray, igrad: np.ndarray) -> float:
+    """Score B&W/low-chroma ink linework and woodcut engravings (0..1) when hatching breaks flat fills."""
+    ih2, iw2 = (iluma.shape[0] // 2) * 2, (iluma.shape[1] // 2) * 2
+    ih8, iw8 = (iluma.shape[0] // 8) * 8, (iluma.shape[1] // 8) * 8
+    if min(ih2, iw2, ih8, iw8) < 16:
+        return 0.0
+    sm = iluma[:ih2, :iw2].reshape(ih2 // 2, 2, iw2 // 2, 2).mean(axis=(1, 3))
+    g2 = np.hypot(sm[1:, 1:] - sm[1:, :-1], sm[1:, 1:] - sm[:-1, 1:])
+    # Independent pixel noise halves in gradient energy under 2x2 averaging; ink strokes stay coherent.
+    coherence = float(np.percentile(g2, 95.0)) / max(float(np.percentile(igrad, 95.0)), 1.0)
+    g2_e50 = float((g2 >= 50.0).mean())
+    g2_99 = float(np.percentile(g2, 99.0))
+    blk = iluma[:ih8, :iw8].reshape(ih8 // 8, 8, iw8 // 8, 8)
+    rng8 = blk.max(axis=(1, 3)) - blk.min(axis=(1, 3))
+    ink100 = float((rng8 >= 100.0).mean())
+    p75_rng8 = float(np.percentile(rng8, 75.0))
+    if coherence < 0.72 or g2_e50 < 0.14 or g2_99 < 124.0 or ink100 < 0.38 or p75_rng8 < 140.0:
+        return 0.0
+    return float(
+        np.clip(
+            0.45 * np.clip((g2_e50 - 0.10) / 0.08, 0.0, 1.0)
+            + 0.30 * np.clip((g2_99 - 115.0) / 55.0, 0.0, 1.0)
+            + 0.25 * np.clip((ink100 - 0.35) / 0.25, 0.0, 1.0),
+            0.0,
+            0.95,
+        )
+    )
+
+
 def _illustration_score(view_rgb: np.ndarray, crops: list[np.ndarray]) -> float:
-    """Score cel-shaded anime, digital illustration, cartoons and vector graphics (0..1)."""
+    """Score cel-shaded anime, digital illustration, cartoons, prints and vector graphics (0..1)."""
     rgb_f = view_rgb.astype(np.float32)
     h, w = rgb_f.shape[:2]
     if min(h, w) < 48:
         return 0.0
-    # 1. Flat colour fills: exact or <= 1-level steps across all 3 channels simultaneously,
+    # 1. Flat fills: exact or <= 1-level steps across all 3 channels simultaneously,
     #    plus 4 x 4 blocks with near-zero internal variance.
     dx = np.abs(rgb_f[:, 1:, :] - rgb_f[:, :-1, :]).max(axis=2)
     dy = np.abs(rgb_f[1:, :, :] - rgb_f[:-1, :, :]).max(axis=2)
@@ -737,19 +766,32 @@ def _illustration_score(view_rgb: np.ndarray, crops: list[np.ndarray]) -> float:
     block_std = luma.reshape(h4 // 4, 4, w4 // 4, 4).std(axis=(1, 3))
     flat_block_share = float((block_std <= 0.65).mean())
 
-    # 2. Crisp ink / cel step boundaries alongside flat fills (in clean cel art, >98 % of pixels
-    #    can be flat fills, so ink lines sit in the top half-percent of gradients).
-    grad = np.hypot(luma[1:, 1:] - luma[1:, :-1], luma[1:, 1:] - luma[:-1, 1:])
-    p995_grad = float(np.percentile(grad, 99.5))
+    # 2. Crisp ink / cel step boundaries on the interior (skip 4% scan/frame borders).
+    mh = h4 // 25 if min(h4, w4) >= 64 else 0
+    mw = w4 // 25 if min(h4, w4) >= 64 else 0
+    iluma = luma[mh : h4 - mh, mw : w4 - mw] if (mh > 0 and mw > 0) else luma
+    igrad = np.hypot(iluma[1:, 1:] - iluma[1:, :-1], iluma[1:, 1:] - iluma[:-1, 1:])
+    p995_grad = float(np.percentile(igrad, 99.5))
 
-    # 3. Compact colour palette (5-bit RGB histogram concentration).
-    quant = (
-        ((view_rgb[..., 0].astype(np.int32) >> 3) << 10)
-        | ((view_rgb[..., 1].astype(np.int32) >> 3) << 5)
-        | (view_rgb[..., 2].astype(np.int32) >> 3)
-    )
-    counts = np.bincount(quant.ravel(), minlength=32768)
-    top32_share = float(np.sort(counts)[-32:].sum()) / float(quant.size)
+    # 3. Compact palette: 5-bit RGB has only ~32 diagonal bins for B&W/monochrome scans,
+    #    which gives a false 1.0 on continuous-tone B&W photos; check 5-bit luma instead.
+    mono, _tone = _monochrome_and_tone(view_rgb)
+    cspread = float(np.std(rgb_f[..., 0] - rgb_f[..., 1]) + np.std(rgb_f[..., 1] - rgb_f[..., 2]))
+    low_chroma = mono or cspread < 16.0
+    if low_chroma:
+        luma_bins = (np.clip(np.rint(luma), 0, 255).astype(np.int32) >> 3).ravel()
+        counts = np.bincount(luma_bins, minlength=32)
+        top_luma_share = float(np.sort(counts)[-4:].sum()) / float(luma_bins.size)
+        palette_term = float(np.clip((top_luma_share - 0.50) / 0.22, 0.0, 1.0))
+    else:
+        quant = (
+            ((view_rgb[..., 0].astype(np.int32) >> 3) << 10)
+            | ((view_rgb[..., 1].astype(np.int32) >> 3) << 5)
+            | (view_rgb[..., 2].astype(np.int32) >> 3)
+        )
+        counts = np.bincount(quant.ravel(), minlength=32768)
+        top32_share = float(np.sort(counts)[-32:].sum()) / float(quant.size)
+        palette_term = float(np.clip((top32_share - 0.55) / 0.30, 0.0, 1.0))
 
     # Also verify fine pixel noise in flat blocks of full-res crops is very low (no sensor grain).
     crop_flat_shares = []
@@ -761,15 +803,20 @@ def _illustration_score(view_rgb: np.ndarray, crops: list[np.ndarray]) -> float:
             crop_flat_shares.append(float((cs <= 0.75).mean()))
     native_flat = float(np.median(crop_flat_shares)) if crop_flat_shares else flat_block_share
 
-    if p995_grad < 22.0 or native_flat < 0.22:
-        return 0.0
-    score = (
-        0.38 * np.clip((native_flat - 0.20) / 0.35, 0.0, 1.0)
-        + 0.27 * np.clip((flat_step_share - 0.32) / 0.35, 0.0, 1.0)
-        + 0.20 * np.clip((top32_share - 0.55) / 0.30, 0.0, 1.0)
-        + 0.15 * np.clip((p995_grad - 24.0) / 40.0, 0.0, 1.0)
-    )
-    return float(np.clip(score, 0.0, 1.0))
+    flat_score = 0.0
+    if p995_grad >= 48.0 and native_flat >= 0.22:
+        flat_score = (
+            0.38 * float(np.clip((native_flat - 0.20) / 0.35, 0.0, 1.0))
+            + 0.27 * float(np.clip((flat_step_share - 0.32) / 0.35, 0.0, 1.0))
+            + 0.20 * palette_term
+            + 0.15 * float(np.clip((p995_grad - 55.0) / 70.0, 0.0, 1.0))
+        )
+        # Smooth continuous-tone studio/bokeh photos lack both crisp ink edges and compact tones.
+        if palette_term < 0.15 and p995_grad < 105.0:
+            flat_score *= 0.55
+
+    ink_score = _ink_illustration_score(iluma, igrad) if low_chroma else 0.0
+    return float(np.clip(max(flat_score, ink_score), 0.0, 1.0))
 
 
 def _film_grain_signature(

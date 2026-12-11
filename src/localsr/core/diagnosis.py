@@ -873,20 +873,40 @@ def _model_store():
         return _MODEL_STORE
 
 
-def _haar_cascade():
+def _haar_cascade(filename: str = "haarcascade_frontalface_alt2.xml"):
     import cv2
 
-    cascade = getattr(_HAAR_LOCAL, "frontal", None)
-    if cascade is None:
-        xml = os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml")
+    cache = getattr(_HAAR_LOCAL, "cascades", None)
+    if cache is None:
+        cache = {}
+        _HAAR_LOCAL.cascades = cache
+    if filename in cache:
+        return cache[filename]
+    for candidate in (filename, "haarcascade_frontalface_default.xml"):
+        xml = os.path.join(cv2.data.haarcascades, candidate)
         if not os.path.isfile(xml):
-            return None
+            continue
         loaded = cv2.CascadeClassifier(xml)
-        if loaded.empty():
-            return None
-        _HAAR_LOCAL.frontal = loaded
-        cascade = loaded
-    return cascade
+        if not loaded.empty():
+            cache[filename] = loaded
+            return loaded
+    cache[filename] = None
+    return None
+
+
+def _haar_face_sizes(cascade: Any, gray: np.ndarray, scale_back: float, min_px: int) -> list[int]:
+    rects = cascade.detectMultiScale(
+        gray,
+        scaleFactor=1.10,
+        minNeighbors=6,
+        minSize=(min_px, min_px),
+    )
+    sizes: list[int] = []
+    for rx, ry, rw, rh in rects:
+        patch = gray[ry : ry + rh, rx : rx + rw]
+        if patch.size > 0 and float(patch.std()) >= 16.0:
+            sizes.append(max(1, int(round(max(rw, rh) * scale_back))))
+    return sizes
 
 
 def _detect_faces_readonly(
@@ -927,7 +947,7 @@ def _detect_faces_readonly(
                 )
                 ran = True
                 sizes = [max(1, int(round(max(f.box[2], f.box[3]) * scale_back))) for f in faces]
-            except (ImportError, OSError, RuntimeError, ValueError):
+            except (ImportError, OSError, RuntimeError, ValueError, cv2.error):
                 use_landmarker = False
 
         if not use_landmarker:
@@ -937,17 +957,11 @@ def _detect_faces_readonly(
                 gray = cv2.cvtColor(
                     np.ascontiguousarray(view[:, :, :3], dtype=np.uint8), cv2.COLOR_RGB2GRAY
                 )
-                min_px = max(32, int(round(0.05 * min(vh, vw))))
-                rects = cascade.detectMultiScale(
-                    gray,
-                    scaleFactor=1.12,
-                    minNeighbors=7,
-                    minSize=(min_px, min_px),
-                )
-                for rx, ry, rw, rh in rects:
-                    patch = gray[ry : ry + rh, rx : rx + rw]
-                    if patch.size > 0 and float(patch.std()) >= 16.0:
-                        sizes.append(max(1, int(round(max(rw, rh) * scale_back))))
+                min_px = max(24, int(round(0.04 * min(vh, vw))))
+                sizes = _haar_face_sizes(cascade, gray, scale_back, min_px)
+                if not sizes:
+                    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+                    sizes = _haar_face_sizes(cascade, clahe.apply(gray), scale_back, min_px)
 
         if len(sizes) > len(best_sizes):
             best_sizes = sizes
