@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.7.4-beta] - Unreleased
+## [0.7.4-beta] - 2026-12-11
 
 - **Free disk space on macOS matches Finder (#235).** LocalSR counted only the space that is
   free right now and left out what macOS frees on demand, such as local Time Machine snapshots
