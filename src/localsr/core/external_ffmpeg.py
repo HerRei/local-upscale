@@ -26,6 +26,7 @@ import av
 
 from .child_processes import start as start_child
 from .child_processes import stop as stop_child
+from .disk_space import available_bytes
 from .media_codecs import (
     EXTERNAL_FFMPEG_HINT,
     UNDECODABLE_VIDEO_MESSAGE,
@@ -398,7 +399,7 @@ def _intermediate_arguments(source: str, destination: Path, *, video: bool, fram
 
 
 def ensure_free_space(directory: str | Path, required_bytes: int, purpose: str) -> None:
-    free = shutil.disk_usage(directory).free
+    free = available_bytes(directory)
     if free < required_bytes:
         raise ExternalFFmpegError(
             f"Not enough free disk space for {purpose}: about {required_bytes / 1e9:.1f} GB "

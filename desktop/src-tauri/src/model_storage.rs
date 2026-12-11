@@ -59,7 +59,7 @@ impl MoveEnv {
         if let Some(bytes) = self.available_space_override {
             return Ok(bytes);
         }
-        Ok(fs2::available_space(path)?)
+        Ok(crate::free_space::available(path)?)
     }
 
     fn should_fail_after(self, completed_count: usize) -> bool {

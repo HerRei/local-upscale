@@ -138,7 +138,7 @@ fn available_space(path: &Path) -> AppResult<u64> {
     if let Some(bytes) = FREE_SPACE_OVERRIDE.with(|cell| cell.get()) {
         return Ok(bytes);
     }
-    Ok(fs2::available_space(path)?)
+    Ok(crate::free_space::available(path)?)
 }
 
 fn ensure_not_managed_or_busy(state: &AppState) -> AppResult<()> {

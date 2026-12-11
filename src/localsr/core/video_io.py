@@ -1278,14 +1278,15 @@ def _external_export(
             "which is not selected. " + EXTERNAL_FFMPEG_HINT,
         )
     system = getattr(external_ffmpeg, "system", None)
-    streamed = (
-        system is not None
-        and not hdr_format
-        and video_bit_depth == 8
-        and stream_to_system
-        and width % 2 == 0
-        and height % 2 == 0
-        and _system_encodes(system, video_codec, container_format)
+    streamed = streams_to_system(
+        external_ffmpeg,
+        video_codec,
+        container_format,
+        hdr_format,
+        video_bit_depth,
+        width,
+        height,
+        stream_to_system,
     )
     audio_source = master_options.pop("audio_source", None)
     # Where this route copies the source's audio unchanged; None where it decodes it.
@@ -1354,6 +1355,37 @@ def _external_export(
             copy_audio=copy_container is not None,
             **master_options,
         )
+
+
+def streams_to_system(
+    external_ffmpeg,
+    video_codec: str,
+    container: str,
+    hdr_format: str,
+    video_bit_depth: int,
+    width: int,
+    height: int,
+    whole_clip: bool,
+) -> bool:
+    """Whether an export skips the lossless FFV1 master and pipes straight to the system encoder."""
+    container = normalize_container(container)
+    if container == "sequence" or video_codec not in EXTERNAL_OUTPUT_CODECS + SYSTEM_OUTPUT_CODECS:
+        return False
+    effective_bit_depth = (
+        10 if (video_bit_depth == 10 or video_codec == "prores_hq") else video_bit_depth
+    )
+    if external_ffmpeg is None:
+        return False
+    system = getattr(external_ffmpeg, "system", None)
+    return (
+        system is not None
+        and not hdr_format
+        and effective_bit_depth == 8
+        and bool(whole_clip)
+        and int(width) % 2 == 0
+        and int(height) % 2 == 0
+        and _system_encodes(system, video_codec, container)
+    )
 
 
 def _system_encodes(system, video_codec: str, container_format: str) -> bool:

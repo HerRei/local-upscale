@@ -18,6 +18,7 @@ import numpy as np
 import torch
 from PIL import Image, ImageCms, ImageOps, TiffImagePlugin, UnidentifiedImageError
 
+from localsr.core.disk_space import available_bytes
 from localsr.core.dng_output import write_raw_dng
 from localsr.core.image_formats import (
     PILLOW_INPUT_FORMATS,
@@ -602,7 +603,7 @@ def _encode_with_macos(
             out_dir = Path(work) if streaming else Path(destination).parent
             probe_bytes = max(262_144, source.stat().st_size)
             try:
-                should_probe = shutil.disk_usage(out_dir).free < max(16 * 1024 * 1024, probe_bytes)
+                should_probe = available_bytes(out_dir) < max(16 * 1024 * 1024, probe_bytes)
             except OSError:
                 should_probe = False
             if should_probe:
