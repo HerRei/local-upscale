@@ -1,6 +1,6 @@
 [package]
 name = "localsr-next"
-version = "0.7.3-beta"
+version = "0.7.4-beta"
 description = "LocalSR desktop control plane"
 authors = ["Hermes Reisner"]
 license = "AGPL-3.0-only"
