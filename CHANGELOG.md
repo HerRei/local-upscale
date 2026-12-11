@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.7.3-beta] - Unreleased
+## [0.7.3-beta] - 2026-12-11
 
 - **Zoomed previews stay sharp more often (#230).** LocalSR shows a sharp crop of the photo when
   you zoom in. Several ways for that crop to go missing are fixed: the engine stopped
