@@ -41,7 +41,7 @@ export default defineConfig({
     })),
   ),
   webServer: {
-    command: `npx vite --port ${port} --strictPort --host localhost`,
+    command: `npx vite --mode devdiag --port ${port} --strictPort --host localhost`,
     url: `http://localhost:${port}`,
     reuseExistingServer: !process.env.CI,
     timeout: 60_000,

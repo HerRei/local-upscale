@@ -2814,6 +2814,8 @@ function hostScript(scenario: Scenario): void {
       }
       case 'diagnostic_summary':
         return 'Fixture host: no inference engine.';
+      case 'devdiag_report':
+        return null;
       case 'system_accent':
         return scenario.systemAccent ? structuredClone(scenario.systemAccent) : null;
       case 'download_model': {

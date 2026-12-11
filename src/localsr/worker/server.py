@@ -3314,8 +3314,24 @@ def main():
             json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
         return
+    if os.environ.get("LOCALSR_DEVDIAG") == "1":
+        try:
+            from localsr import devdiag
+
+            devdiag.init_sink()
+            devdiag.record("startup", "engine", {"version": __version__})
+        except ImportError:
+            pass
     server = WorkerServer(requests=detach_request_stream())
     server.run()
+    if os.environ.get("LOCALSR_DEVDIAG") == "1":
+        try:
+            from localsr import devdiag
+
+            devdiag.record("shutdown", "engine", {"recorded": devdiag.snapshot()["recorded"]})
+            devdiag.close_sink()
+        except ImportError:
+            pass
     if abandoned_work_running():
         # A thread stuck in native code (an ONNX export, a driver compile) cannot be stopped,
         # and Python aborts when it finalizes around one. Everything has been closed by now.

@@ -123,6 +123,8 @@ jobs:
       - name: Build frontend for Rust host
         working-directory: desktop
         run: npm ci && npm run build
+      - name: Verify release window build has no devdiag
+        run: python scripts/check_release_has_no_devdiag.py window desktop/dist
       - name: Check all Rust host targets
         working-directory: desktop/src-tauri
         run: cargo clippy --all-targets -- -D warnings
@@ -181,6 +183,8 @@ jobs:
       - name: Build frontend for Rust host
         working-directory: desktop
         run: npm ci && npm run build
+      - name: Verify release window build has no devdiag
+        run: python scripts/check_release_has_no_devdiag.py window desktop/dist
       - name: Check all Rust host targets
         working-directory: desktop/src-tauri
         run: cargo clippy --all-targets -- -D warnings
@@ -235,6 +239,8 @@ jobs:
       - name: Build frontend for Rust host
         working-directory: desktop
         run: npm ci && npm run build
+      - name: Verify release window build has no devdiag
+        run: python scripts/check_release_has_no_devdiag.py window desktop/dist
       - name: Check all Rust host targets
         working-directory: desktop/src-tauri
         run: cargo clippy --all-targets -- -D warnings
@@ -249,3 +255,27 @@ jobs:
           "$PYTHON" -m pip install --disable-pip-version-check -e ".[dev,video,face]"
           "$PYTHON" -m pip install --disable-pip-version-check "onnx==1.22.0"
           "$PYTHON" -m pytest tests/ -v
+
+  devdiag-positive-control:
+    name: Devdiag positive control (Linux X64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Install locked frontend dependencies
+        working-directory: desktop
+        run: npm ci
+      - name: Build window in devdiag mode
+        working-directory: desktop
+        run: npx vite build --mode devdiag
+      - name: Verify scanner catches devdiag in positive control
+        run: python scripts/check_release_has_no_devdiag.py window desktop/dist --expect-present

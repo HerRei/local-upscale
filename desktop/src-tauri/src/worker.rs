@@ -323,6 +323,16 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
     }
     command.env("PYTHONUNBUFFERED", "1");
     command.env("LOCALSR_MODEL_DIR", state.model_root());
+    #[cfg(feature = "devdiag")]
+    {
+        command.env("LOCALSR_DEVDIAG", "1");
+        command.env("LOCALSR_DEVDIAG_DIR", state.paths.next_root.join("devdiag"));
+    }
+    crate::devdiag::record!(
+        "worker_spawn",
+        "engine",
+        "installed" => specification.installed_engine_id.is_some()
+    );
     let crashed_engine = state.worker.crashed_engine.swap(0, Ordering::SeqCst);
     if crashed_engine != 0 {
         command.env("LOCALSR_CRASHED_ENGINE", crashed_engine.to_string());

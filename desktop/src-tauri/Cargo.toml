@@ -21,6 +21,7 @@ path = "src/bin/engine_chunks.rs"
 
 [features]
 microsoft-store = []
+devdiag = []
 
 [build-dependencies]
 tauri-build = { version = "2.6.3", features = [] }

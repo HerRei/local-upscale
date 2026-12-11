@@ -270,6 +270,8 @@ analysis = Analysis(
         # worker does not enable that path, and linuxdeploy cannot patch
         # Triton's large native library while producing the CUDA AppImage.
         "triton",
+        # Development-only diagnostics stay out of release worker bundles.
+        "localsr.devdiag",
     ],
     noarchive=False,
     optimize=1,
