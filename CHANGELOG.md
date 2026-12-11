@@ -4,6 +4,10 @@
 
 - **Work in progress.** These notes grow as 0.8.0 features land; see the 0.7.4 notes for the latest
   published fixes.
+- **Linux: the FFmpeg installed on your computer starts on newer systems.** LocalSR started it
+  with LocalSR's own libraries first in line, so on newer distributions such as Fedora 45 it did
+  not start, and H.264 and HEVC videos could be neither opened nor exported through it. It now
+  runs with your system's own libraries.
 
 ## [0.7.3-beta] - 2026-12-11
 
