@@ -4,6 +4,11 @@ use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const AVAILABILITY_COMING_SOON: &str = "coming_soon";
+
+pub fn coming_soon_error_message(name: &str) -> String {
+    format!("{name} is coming soon and can't be used yet.")
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct CatalogManifest {
@@ -87,9 +92,19 @@ pub struct CatalogModel {
     #[serde(default)]
     pub content: Vec<String>,
     #[serde(default)]
+    pub availability: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_size_bytes: Option<u64>,
+    #[serde(default)]
     pub installed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_path: Option<String>,
+}
+
+impl CatalogModel {
+    pub fn is_coming_soon(&self) -> bool {
+        self.availability == AVAILABILITY_COMING_SOON
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -144,6 +159,12 @@ pub struct CatalogVideoModel {
     pub engine_id: String,
     pub support_tier: String,
     #[serde(default)]
+    pub architecture: String,
+    #[serde(default)]
+    pub availability: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_size_bytes: Option<u64>,
+    #[serde(default)]
     pub total_size_bytes: u64,
     #[serde(default)]
     pub installed: bool,
@@ -170,6 +191,12 @@ pub struct CatalogVideoModel {
     /// The licence of each part of a bundle whose parts have different ones.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub licenses: Vec<ComponentLicense>,
+}
+
+impl CatalogVideoModel {
+    pub fn is_coming_soon(&self) -> bool {
+        self.availability == AVAILABILITY_COMING_SOON
+    }
 }
 
 fn is_zero(value: &u64) -> bool {
@@ -1975,9 +2002,16 @@ mod tests {
     fn catalog_models_without_the_preset_flag_stay_preset_eligible() {
         let catalog: serde_json::Value =
             serde_json::from_str(include_str!("../resources/model-catalog.json")).unwrap();
+        let mut coming_soon_count = 0usize;
         for entry in catalog["models"].as_array().unwrap() {
             let model: CatalogModel = serde_json::from_value(entry.clone()).unwrap();
-            let excluded = model.model_id.contains("dat2")
+            if model.is_coming_soon() {
+                coming_soon_count += 1;
+                assert!(!model.preset_eligible, "{}", model.model_id);
+                assert!(!model.automated_download_allowed, "{}", model.model_id);
+            }
+            let excluded = model.is_coming_soon()
+                || model.model_id.contains("dat2")
                 || model.model_id == "birefnet_general"
                 || model.model_id == "migan"
                 || model.model_id == "cidnet_lowlight"
@@ -1988,9 +2022,29 @@ mod tests {
             assert_eq!(model.preset_eligible, !excluded, "{}", model.model_id);
             let mut older = entry.clone();
             older.as_object_mut().unwrap().remove("preset_eligible");
+            older.as_object_mut().unwrap().remove("availability");
+            older.as_object_mut().unwrap().remove("expected_size_bytes");
             let older: CatalogModel = serde_json::from_value(older).unwrap();
             assert!(older.preset_eligible, "{}", model.model_id);
+            assert!(!older.is_coming_soon(), "{}", model.model_id);
+            assert_eq!(older.expected_size_bytes, None, "{}", model.model_id);
         }
+        assert!(coming_soon_count > 0);
+    }
+
+    #[test]
+    fn older_catalog_entries_without_availability_or_architecture_deserialize_as_available() {
+        let catalog: serde_json::Value =
+            serde_json::from_str(include_str!("../resources/model-catalog.json")).unwrap();
+        let mut video_entry = catalog["video_models"][0].clone();
+        let obj = video_entry.as_object_mut().unwrap();
+        obj.remove("availability");
+        obj.remove("expected_size_bytes");
+        obj.remove("architecture");
+        let parsed: CatalogVideoModel = serde_json::from_value(video_entry).unwrap();
+        assert!(!parsed.is_coming_soon());
+        assert_eq!(parsed.expected_size_bytes, None);
+        assert_eq!(parsed.architecture, "");
     }
 
     #[test]

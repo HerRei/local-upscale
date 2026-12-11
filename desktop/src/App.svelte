@@ -31,6 +31,7 @@
     supportsHdrPreservation as catalogSupportsHdrPreservation,
   } from './lib/plan';
   import { onMount, tick } from 'svelte';
+  import { available, withStoredModels } from './lib/comingSoon';
   import PreviewPane from './PreviewPane.svelte';
   import ComparePane from './ComparePane.svelte';
   import {
@@ -1009,7 +1010,7 @@
   $: defaultSettings = withListedDevice(snapshot.settings, snapshot.capabilities);
   $: settings = withListedDevice({ ...snapshot.settings, ...sessionChoice }, snapshot.capabilities);
   // Editing bundle, device and capacity checks.
-  $: editModels = snapshot.edit.models;
+  $: editModels = available(snapshot.edit.models);
   $: editingDevice = editDevice(snapshot.capabilities, settings);
   $: editModel =
     settings.edit_model_id === '__custom__'
@@ -1140,7 +1141,7 @@
   $: selectedModel = compatibleModels.find(
     (model) => model.model_id === settings.selected_model_id,
   );
-  $: selectedVideoModel = snapshot.catalog.video_models.find(
+  $: selectedVideoModel = available(snapshot.catalog.video_models).find(
     (model) => model.model_id === settings.selected_video_model_id,
   );
   // The fixes this job runs, in order. In Restore the last one is the model itself.
@@ -1161,7 +1162,9 @@
     ? upscalerBeforeSameSize === '__custom__'
       ? undefined
       : upscalerBeforeSameSize
-        ? snapshot.catalog.models.find((model) => model.model_id === upscalerBeforeSameSize)
+        ? available(snapshot.catalog.models).find(
+            (model) => model.model_id === upscalerBeforeSameSize,
+          )
         : choosePresetModel(
             snapshot,
             settings.task === 'video' ? 'video' : 'upscale',
@@ -1190,7 +1193,7 @@
       : '';
   // Each video model is judged by its own engine: the worker must list it and the device must suit it.
   $: videoAvailable = videoAvailability(
-    snapshot.catalog.video_models,
+    available(snapshot.catalog.video_models),
     snapshot.engine,
     snapshot.capabilities,
     settings.device_id,
@@ -1333,7 +1336,7 @@
         ? taskMedia.length === 0 || taskMedia.some((media) => media.has_audio !== false)
         : selectedMedia?.has_audio !== false;
   $: audioDisabled = settings.task === 'video' && !audioHasSource;
-  $: audioModels = snapshot.catalog.audio_models ?? [];
+  $: audioModels = available(snapshot.catalog.audio_models ?? []);
   $: selectedAudioModel = resolveAudioModel(audioModels, settings.video_audio_model);
   $: interpolationSupported =
     snapshot.engine?.features.includes(stepFeature('interpolate')) === true;
@@ -3418,10 +3421,11 @@
   function ensureEditModel(): void {
     if (snapshot.settings.edit_model_id === '__custom__' && snapshot.edit.custom_model) return;
     const device = editDevice(snapshot.capabilities, snapshot.settings);
-    const current = snapshot.edit.models.find(
+    const availableEdits = available(snapshot.edit.models);
+    const current = availableEdits.find(
       (model) => model.model_id === snapshot.settings.edit_model_id,
     );
-    const anyFits = snapshot.edit.models.some((model) =>
+    const anyFits = availableEdits.some((model) =>
       editModelFits(model, snapshot.capabilities, device),
     );
     const currentExpert = editExpert(
@@ -3460,11 +3464,11 @@
       Boolean(snapshot.runtime.active_job_id) ||
       snapshot.jobs.some((job) => job.status === 'queued' || job.status === 'starting');
     if (busy) return;
-    const addon = snapshot.edit.addons?.find(
+    const addon = available(snapshot.edit.addons ?? []).find(
       (item) => item.kind === 'speed_addon' && item.speed === 'lightning',
     );
     if (!addon) return;
-    const bundleInstalled = snapshot.edit.models.some(
+    const bundleInstalled = available(snapshot.edit.models).some(
       (model) => model.family === addon.family && model.installed,
     );
     updateSettings({ edit_speed: bundleInstalled && !addon.installed ? 'full' : 'lightning' });
@@ -3472,13 +3476,27 @@
 
   /** Migrate loaded Upscale 1×, no-chip video Restore, and Faces settings. */
   function normalizeLoadedSettings(): void {
-    const current = snapshot.settings;
-    const byId = (id: string): CatalogModel | undefined =>
-      snapshot.catalog.models.find((model) => model.model_id === id);
-    const quality: 'quick' | 'best' =
-      current.quality === 'quick' || current.quality === 'best' ? current.quality : 'best';
+    const scrubbed = withStoredModels(snapshot.settings, snapshot.catalog, snapshot.edit);
     const patch: Partial<UiSettings> = {};
     let changed = false;
+    if (scrubbed !== snapshot.settings) {
+      snapshot = { ...snapshot, settings: scrubbed };
+      Object.assign(patch, {
+        selected_model_id: scrubbed.selected_model_id,
+        selected_video_model_id: scrubbed.selected_video_model_id,
+        video_audio_model: scrubbed.video_audio_model,
+        edit_model_id: scrubbed.edit_model_id,
+        fix_stages: scrubbed.fix_stages,
+        step_stages: scrubbed.step_stages,
+        preset_pins: scrubbed.preset_pins,
+      });
+      changed = true;
+    }
+    const current = snapshot.settings;
+    const byId = (id: string): CatalogModel | undefined =>
+      available(snapshot.catalog.models).find((model) => model.model_id === id);
+    const quality: 'quick' | 'best' =
+      current.quality === 'quick' || current.quality === 'best' ? current.quality : 'best';
 
     const cleanFixes = current.fixes.filter((fix) => fix !== 'faces');
     if (cleanFixes.length !== current.fixes.length) {
@@ -3652,7 +3670,7 @@
     // The saved pins with this job's picks over the pressed quality's slots.
     const pins = pinsFor(current, sessionPicks);
     const byId = (id: string): CatalogModel | undefined =>
-      snapshot.catalog.models.find((model) => model.model_id === id);
+      available(snapshot.catalog.models).find((model) => model.model_id === id);
     const keepPrimary = current.quality === 'custom';
     const currentVideoTask = effectiveVideoTask(current);
     const isRestoring = isRestoreTask(current);
@@ -3905,7 +3923,9 @@
     // stay. In Restore the last fix is the model, so a new last fix brings its model
     // and the overlap that model needs.
     const final = fix_stages[fix_stages.length - 1];
-    const model = snapshot.catalog.models.find((entry) => entry.model_id === final.model_id);
+    const model = available(snapshot.catalog.models).find(
+      (entry) => entry.model_id === final.model_id,
+    );
     updateSettings({
       fix_stages,
       fixes: fix_stages.map((selection) => selection.fix),

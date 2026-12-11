@@ -1,4 +1,5 @@
 export type TaskKind = 'upscale' | 'denoise' | 'edit' | 'video';
+export type ModelAvailability = 'available' | 'coming_soon';
 export type SettingsSection =
   'general' | 'appearance' | 'performance' | 'benchmark' | 'storage' | 'privacy' | 'labs';
 export type MediaKind = 'image' | 'video' | 'unknown';
@@ -59,6 +60,8 @@ export interface CatalogModel {
   stage?: StageKind;
   fixes?: FixKind[];
   content?: ContentKind[];
+  availability?: ModelAvailability;
+  expected_size_bytes?: number;
   installed: boolean;
   installed_path?: string;
 }
@@ -134,9 +137,13 @@ export interface EditModel {
   attribution_required?: boolean;
   terms_acceptance_required: boolean;
   automated_download_allowed: boolean;
+  availability?: ModelAvailability;
+  expected_size_bytes?: number;
   installed: boolean;
   total_size_bytes: number;
 }
+
+export type EditStepModel = EditModel;
 
 export interface CustomEditModel {
   family: string;
@@ -223,6 +230,9 @@ export interface CatalogVideoModel {
   terms_acceptance_required: boolean;
   engine_id: string;
   support_tier: string;
+  architecture?: string;
+  availability?: ModelAvailability;
+  expected_size_bytes?: number;
   total_size_bytes: number;
   installed: boolean;
   installed_path?: string;

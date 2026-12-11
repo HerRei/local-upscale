@@ -1,3 +1,4 @@
+import { available } from './comingSoon';
 import type {
   CapabilityInfo,
   CatalogManifest,
@@ -168,7 +169,7 @@ export function listedPhotoModels(
   features: readonly string[],
 ): CatalogVideoModel[] {
   if (!features.includes(PHOTO_BUNDLE_FEATURE)) return [];
-  return task === 'upscale' || task === 'denoise' ? (catalog.photo_models ?? []) : [];
+  return task === 'upscale' || task === 'denoise' ? available(catalog.photo_models ?? []) : [];
 }
 
 /** Whether the upscale step of a job with these settings is a photo bundle run at the same
@@ -180,6 +181,10 @@ export function enhancesAtSameSize(
   return (
     settings.task === 'upscale' &&
     settings.output_scale === 1 &&
-    Boolean(catalog.photo_models?.some((model) => model.model_id === settings.selected_model_id))
+    Boolean(
+      available(catalog.photo_models ?? []).some(
+        (model) => model.model_id === settings.selected_model_id,
+      ),
+    )
   );
 }

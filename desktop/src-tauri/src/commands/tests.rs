@@ -7470,6 +7470,8 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         attribution_required: false,
         terms_acceptance_required: false,
         automated_download_allowed: true,
+        availability: String::new(),
+        expected_size_bytes: None,
         installed: true,
         total_size_bytes: 0,
     };
@@ -15204,4 +15206,189 @@ fn save_as_panel_starts_in_the_last_copy_folder_then_the_result_folder() {
     // That folder is gone: back to the result's.
     fs::remove_dir_all(&copy_dir).unwrap();
     assert_eq!(save_as_start_folder(Some(&copy), &result), Some(output_dir));
+}
+
+#[test]
+fn coming_soon_models_are_refused_for_settings_recipes_trials_imports_and_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(dir.path());
+    let state = AppState::from_paths(paths).unwrap();
+    {
+        let mut guard = lock(&state.catalog).unwrap();
+        let span = guard
+            .models
+            .iter_mut()
+            .find(|m| m.model_id == "span_photo_x4")
+            .unwrap();
+        span.installed = true;
+        span.installed_path = Some("/models/span_photo_x4.pth".into());
+    }
+    let catalog = lock(&state.catalog).unwrap().clone();
+    let job_input = |model_id: &str| StartBatchInput {
+        media_ids: vec!["media".into()],
+        model_id: model_id.into(),
+        ..input("upscale")
+    };
+    let stand_in_upscaler = catalog
+        .models
+        .iter()
+        .find(|m| m.is_coming_soon() && m.native_scale > 1)
+        .unwrap()
+        .clone();
+    let stand_in_fix = catalog
+        .models
+        .iter()
+        .find(|m| m.is_coming_soon() && m.fixes.iter().any(|f| f == "colour"))
+        .unwrap()
+        .clone();
+    let stand_in_face = catalog
+        .models
+        .iter()
+        .find(|m| m.is_coming_soon() && m.purposes.iter().any(|p| p == "face_recovery"))
+        .unwrap()
+        .clone();
+    let stand_in_video = catalog
+        .video_models
+        .iter()
+        .find(|m| m.is_coming_soon())
+        .unwrap()
+        .clone();
+
+    let expected = |name: &str| format!("{name} is coming soon and can't be used yet.");
+
+    // Choosing a coming-soon model in settings is refused.
+    let bad_settings = UiSettings {
+        selected_model_id: stand_in_upscaler.model_id.clone(),
+        ..Default::default()
+    };
+    assert_eq!(
+        save_settings_checked(&state, bad_settings)
+            .unwrap_err()
+            .to_string(),
+        expected(&stand_in_upscaler.name)
+    );
+
+    let bad_video_settings = UiSettings {
+        selected_video_model_id: stand_in_video.model_id.clone(),
+        ..Default::default()
+    };
+    assert_eq!(
+        save_settings_checked(&state, bad_video_settings)
+            .unwrap_err()
+            .to_string(),
+        expected(&stand_in_video.name)
+    );
+
+    let mut bad_pin_settings = UiSettings::default();
+    bad_pin_settings.preset_pins.insert(
+        "upscale/photo/best".into(),
+        stand_in_upscaler.model_id.clone(),
+    );
+    assert_eq!(
+        save_settings_checked(&state, bad_pin_settings)
+            .unwrap_err()
+            .to_string(),
+        expected(&stand_in_upscaler.name)
+    );
+
+    // Saving a recipe naming a coming-soon model is refused.
+    let mut bad_recipe: Recipe = serde_json::from_value(serde_json::json!({
+        "id": "soon-recipe",
+        "name": "Soon",
+        "task": "upscale",
+        "model_id": stand_in_upscaler.model_id,
+        "output_scale": 4,
+        "tile_size": 256,
+        "halo": 8,
+        "precision": "auto",
+        "safe_memory": false,
+        "output_format": "png"
+    }))
+    .unwrap();
+    assert_eq!(
+        save_recipe_checked(&state, bad_recipe.clone())
+            .unwrap_err()
+            .to_string(),
+        expected(&stand_in_upscaler.name)
+    );
+    bad_recipe.model_id = "span_photo_x4".into();
+    bad_recipe.video_model_id = stand_in_video.model_id.clone();
+    assert_eq!(
+        save_recipe_checked(&state, bad_recipe)
+            .unwrap_err()
+            .to_string(),
+        expected(&stand_in_video.name)
+    );
+
+    // Importing a checkpoint for a coming-soon catalog entry is refused.
+    let dummy_file = dir.path().join("standin.safetensors");
+    fs::write(&dummy_file, b"weights").unwrap();
+    assert_eq!(
+        import_catalog_model_checked(
+            &state,
+            &stand_in_upscaler.model_id,
+            &dummy_file.to_string_lossy(),
+            true,
+        )
+        .unwrap_err()
+        .to_string(),
+        expected(&stand_in_upscaler.name)
+    );
+
+    // Running a job (upscale, fix stage, step stage, temporal video) naming a stand-in is refused.
+    let photo_job = job_input(&stand_in_upscaler.model_id);
+    assert_eq!(
+        resolve_model_selection(&state, &photo_job)
+            .err()
+            .unwrap()
+            .to_string(),
+        expected(&stand_in_upscaler.name)
+    );
+
+    let mut fix_job = job_input("span_photo_x4");
+    fix_job.fix_stages = vec![crate::types::FixStageSelection {
+        fix: "colour".into(),
+        model_id: stand_in_fix.model_id.clone(),
+        params: None,
+        mask_path: None,
+    }];
+    assert_eq!(
+        resolve_model_selection(&state, &fix_job)
+            .err()
+            .unwrap()
+            .to_string(),
+        expected(&stand_in_fix.name)
+    );
+
+    let mut step_job = job_input("span_photo_x4");
+    step_job.step_stages = vec![crate::types::StepStageSelection {
+        step: "faces".into(),
+        model_id: Some(stand_in_face.model_id.clone()),
+        params: None,
+        mask_path: None,
+    }];
+    assert_eq!(
+        resolve_model_selection(&state, &step_job)
+            .err()
+            .unwrap()
+            .to_string(),
+        expected(&stand_in_face.name)
+    );
+
+    let mut video_job = job_input("");
+    video_job.task = "video".into();
+    video_job.video_model_id = stand_in_video.model_id.clone();
+    video_job.output_scale = 2;
+    assert_eq!(
+        resolve_model_selection(&state, &video_job)
+            .err()
+            .unwrap()
+            .to_string(),
+        expected(&stand_in_video.name)
+    );
+
+    // Benchmark preset candidates never include coming-soon models.
+    assert!(!benchmark_preset_candidates(&catalog.models)
+        .iter()
+        .any(|(_, model)| model.is_coming_soon()));
 }

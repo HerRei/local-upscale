@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import { available, isComingSoon } from './lib/comingSoon';
   import { customModels } from './lib/customModels';
   import { downloadFailureText, progressBytes, type DownloadFailure } from './lib/downloadProgress';
   import {
@@ -232,7 +233,7 @@
     ? context.select
     : context.slot === 'primary' &&
         settings.task === 'upscale' &&
-        (snapshot.catalog.photo_models ?? []).some(
+        available(snapshot.catalog.photo_models ?? []).some(
           (model) => model.model_id === settings.selected_model_id,
         )
       ? settings.selected_model_id
@@ -264,13 +265,13 @@
   let estimateError = '';
   let runningTrials = false;
 
-  $: models = snapshot.catalog.models.filter((model) => !isStepModel(model));
+  $: models = available(snapshot.catalog.models).filter((model) => !isStepModel(model));
   // A step's own model (MI-GAN for Dust & scratches, BiRefNet for the background) is nothing to
   // choose: it is listed under Installed, where it can be read about and removed.
-  $: installedStepModels = snapshot.catalog.models.filter(
+  $: installedStepModels = available(snapshot.catalog.models).filter(
     (model) => isStepModel(model) && model.installed,
   );
-  $: videoModels = snapshot.catalog.video_models;
+  $: videoModels = available(snapshot.catalog.video_models);
   $: videoUnavailable = videoAvailability(
     videoModels,
     snapshot.engine,
@@ -284,7 +285,7 @@
   // Kandinsky ImageSR (Labs): always listed under Upscale photos while the engine lists its
   // feature, and in Photo / Same size jobs of the primary slot under For this job; an installed
   // variant is under Installed whatever the engine says.
-  $: photoBundles = snapshot.catalog.photo_models ?? [];
+  $: photoBundles = available(snapshot.catalog.photo_models ?? []);
   $: listedBundles = listedPhotoModels(
     snapshot.catalog,
     'upscale',
@@ -306,10 +307,10 @@
       ? settings.selected_model_id
       : '';
   $: installedPhotoModels = photoBundles.filter((model) => model.installed);
-  $: audioModels = snapshot.catalog.audio_models ?? [];
-  $: editModels = snapshot.edit.models;
+  $: audioModels = available(snapshot.catalog.audio_models ?? []);
+  $: editModels = available(snapshot.edit.models);
   // The speed add-ons (Quick's Lightning file) list with their model while the engine can use them.
-  $: editAddons = (snapshot.edit.addons ?? []).filter((addon) =>
+  $: editAddons = available(snapshot.edit.addons ?? []).filter((addon) =>
     (snapshot.engine?.features ?? []).includes(EDIT_LIGHTNING_FEATURE),
   );
   $: chosenEdit =
@@ -328,16 +329,16 @@
     (settings.step_stages ?? []).find((selection) => selection.step === DEREFLECT_STEP),
   );
   $: customEdit = snapshot.edit.custom_model ?? undefined;
-  $: interpolationModels = snapshot.catalog.interpolation_models ?? [];
+  $: interpolationModels = available(snapshot.catalog.interpolation_models ?? []);
   // Every model that can have an example picture, for borrowing one from a size of the same
   // design and for the switch's third segment.
   $: examplePool = [
-    ...snapshot.catalog.models.map(subjectOfCatalog),
+    ...available(snapshot.catalog.models).map(subjectOfCatalog),
     ...videoModels.map(subjectOfVideo),
     ...photoBundles.map(subjectOfVideo),
     ...interpolationModels.map(subjectOfVideo),
     ...editModels.map((model) => subjectOfEdit(model, reflectionSizes)),
-    ...(snapshot.edit.addons ?? []).map((model) => subjectOfEdit(model)),
+    ...available(snapshot.edit.addons ?? []).map((model) => subjectOfEdit(model)),
     ...reflectionSizes.map((model) => subjectOfEdit(model, reflectionSizes)),
   ];
   $: downloadMap = new Map(downloads.map((item) => [item.model_id, item]));
@@ -404,7 +405,7 @@
   // Installed stays removable whatever the engine lists: the file is on the disk either way.
   $: installedEditModels = [
     ...editModels,
-    ...(snapshot.edit.addons ?? []),
+    ...available(snapshot.edit.addons ?? []),
     ...reflectionSizes,
   ].filter((model) => model.installed);
   $: ownModels = customModels(settings);
@@ -752,7 +753,7 @@
   $: selectedEdit =
     (selectedId === '__custom__' ? customEdit : undefined) ??
     editModels.find((model) => model.model_id === selectedId) ??
-    (snapshot.edit.addons ?? []).find((model) => model.model_id === selectedId) ??
+    available(snapshot.edit.addons ?? []).find((model) => model.model_id === selectedId) ??
     reflectionSizes.find((model) => model.model_id === selectedId) ??
     (group === 'edit'
       ? ((settings.edit_model_id === '__custom__' ? customEdit : undefined) ??
@@ -782,7 +783,7 @@
   $: selected =
     selectedEdit || selectedAudio || selectedVideo || selectedInterpolation || selectedOwn
       ? undefined
-      : (snapshot.catalog.models.find((model) => model.model_id === selectedId) ??
+      : (available(snapshot.catalog.models).find((model) => model.model_id === selectedId) ??
         primaryRows[0] ??
         rows[0]);
   // What the selected model's row uses it for, when a step does: the warning under Remove.
@@ -1156,7 +1157,7 @@
       termsAccepted = false;
       return;
     }
-    const image = snapshot.catalog.models.find((item) => item.model_id === modelId);
+    const image = available(snapshot.catalog.models).find((item) => item.model_id === modelId);
     if (!image) return;
     if (jobModels.some((item) => item.model_id === modelId)) {
       group = 'job';
@@ -2551,7 +2552,7 @@
               <div class="installed-badge">✓ Installed · integrity checked before use</div>
             {/if}
             <div class="pinned">
-              {#if !selectedVideo.installed}
+              {#if !selectedVideo.installed && !isComingSoon(selectedVideo)}
                 {@const dl = downloadMap.get(selectedVideo.model_id)}
                 {@const dlError = downloadErrors[selectedVideo.model_id]}
                 {#if dlError}<p class="download-error" role="alert">{dlError}</p>{/if}
@@ -2563,7 +2564,7 @@
                   >{downloadButtonLabel(dl, selectedVideo.total_size_bytes)}</button
                 >
               {/if}
-              {#if selectedIsBundle}
+              {#if selectedIsBundle && !isComingSoon(selectedVideo)}
                 {#if context.slot === 'primary' && (context.task === 'upscale' || context.task === 'denoise') && jobBundles.some((item) => item.model_id === selectedVideo?.model_id)}
                   <button
                     class="button"
@@ -2588,7 +2589,7 @@
                     >
                   {/if}
                 {/if}
-              {:else if context.slot === 'primary' && context.task === 'video' && !restoring}
+              {:else if context.slot === 'primary' && context.task === 'video' && !restoring && !isComingSoon(selectedVideo)}
                 <button
                   class="button"
                   type="button"
@@ -3017,7 +3018,7 @@
                 <div class="installed-badge">✓ Installed · integrity checked before use</div>
               {/if}
               <div class="pinned">
-                {#if !selectedEdit.installed}
+                {#if !selectedEdit.installed && !isComingSoon(selectedEdit)}
                   {@const dl = downloadMap.get(selectedEdit.model_id)}
                   {@const dlError = downloadErrors[selectedEdit.model_id]}
                   {#if selectedEdit.terms_acceptance_required}
@@ -3039,7 +3040,7 @@
                     >{downloadButtonLabel(dl, selectedEdit.total_size_bytes)}</button
                   >
                 {/if}
-                {#if !isAddon && !isReflection && (context.slot === 'edit' || context.task === 'edit')}
+                {#if !isAddon && !isReflection && (context.slot === 'edit' || context.task === 'edit') && !isComingSoon(selectedEdit)}
                   <button
                     class="button"
                     type="button"
@@ -3177,7 +3178,7 @@
               <div class="installed-badge">✓ Installed · integrity checked before use</div>
             {/if}
             <div class="pinned">
-              {#if !selected.installed && selected.automated_download_allowed}
+              {#if !selected.installed && selected.automated_download_allowed && !isComingSoon(selected)}
                 {@const dl = downloadMap.get(selected.model_id)}
                 {@const dlError = downloadErrors[selected.model_id]}
                 {#if selected.terms_acceptance_required}
@@ -3196,7 +3197,7 @@
                   on:click={() => void download(selected, termsAccepted)}
                   >{downloadButtonLabel(dl, selected.size_bytes)}</button
                 >
-              {:else if !selected.installed}
+              {:else if !selected.installed && !isComingSoon(selected)}
                 <label class="terms"
                   ><input type="checkbox" bind:checked={termsAccepted} /> I understand that the checkpoint
                   rights are unresolved and will provide a copy I am permitted to use.</label
@@ -3209,7 +3210,7 @@
                   >Choose externally downloaded checkpoint…</button
                 >
               {/if}
-              {#if fixing}
+              {#if fixing && !isComingSoon(selected)}
                 {@const problem = fixing}
                 <div class="pair">
                   {#if canUseForJob(selected) && rightsAllowPreset(selected)}
@@ -3243,7 +3244,7 @@
                     >
                   {/if}
                 </div>
-              {:else if canUseForJob(selected)}
+              {:else if canUseForJob(selected) && !isComingSoon(selected)}
                 <div class="pair">
                   <button
                     class="button"

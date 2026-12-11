@@ -299,4 +299,16 @@ describe("the Faces row's model", () => {
       'See the text LocalSR finds on this photo, and correct it. 1 of 3 photos has marks.',
     );
   });
+
+  it('faceModel skips a coming-soon face model entry', () => {
+    const models = demoSnapshot().catalog.models;
+    const face = faceModel(models);
+    expect(face).toBeDefined();
+    const masked = models.map((model) =>
+      model.model_id === face!.model_id
+        ? { ...model, availability: 'coming_soon' as const }
+        : model,
+    );
+    expect(faceModel(masked)).toBeUndefined();
+  });
 });

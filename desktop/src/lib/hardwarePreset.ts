@@ -1,3 +1,4 @@
+import { available } from './comingSoon';
 import { editFamilyLabel } from './editing';
 import { NEURAL_ENGINE_ID, runsOnAccelerator, selectedHardware } from './neuralEngine';
 import { displayName, type PlanStage } from './plan';
@@ -190,18 +191,19 @@ export function rankUpscalersForHardware(
   quality: 'quick' | 'best',
   device?: DeviceInfo,
 ): CatalogModel[] {
+  const usable = available(models);
   const tier = classifyHardware(device);
   const memGb = deviceMemoryGb(device);
 
   // Filter out models that exceed device memory when lighter alternatives exist.
   const withinMemory =
     device && device.total_memory > 0
-      ? models.filter(
+      ? usable.filter(
           (model) =>
             !model.vram_estimate_mb || model.vram_estimate_mb * 1024 * 1024 <= device.total_memory,
         )
-      : models;
-  const pool = withinMemory.length > 0 ? withinMemory : models;
+      : usable;
+  const pool = withinMemory.length > 0 ? withinMemory : usable;
 
   if (quality === 'quick') {
     // Strong discrete GPUs (>= 6 GiB VRAM) can run PULSE-M at near-instant speed
@@ -256,15 +258,16 @@ export function rankFixesForHardware(
   quality: 'quick' | 'best',
   device?: DeviceInfo,
 ): CatalogModel[] {
+  const usable = available(models);
   const tier = classifyHardware(device);
   const withinMemory =
     device && device.total_memory > 0
-      ? models.filter(
+      ? usable.filter(
           (model) =>
             !model.vram_estimate_mb || model.vram_estimate_mb * 1024 * 1024 <= device.total_memory,
         )
-      : models;
-  const pool = withinMemory.length > 0 ? withinMemory : models;
+      : usable;
+  const pool = withinMemory.length > 0 ? withinMemory : usable;
 
   if (quality === 'quick') {
     return [...pool].sort(
@@ -302,7 +305,8 @@ export function choosePhotoBundleForPreset(
   quality: 'quick' | 'best',
   device?: DeviceInfo,
 ): CatalogVideoModel | undefined {
-  if (!availableBundles.length) return undefined;
+  const bundles = available(availableBundles);
+  if (!bundles.length) return undefined;
   const tier = classifyHardware(device);
   const memGb = deviceMemoryGb(device);
   const preferBf16 =
@@ -310,12 +314,12 @@ export function choosePhotoBundleForPreset(
     ((tier === 'dgpu' && memGb >= 22) || (tier === 'igpu_large' && memGb >= 30));
 
   if (preferBf16) {
-    const bf16 = availableBundles.find((bundle) => /bf16/i.test(bundle.model_id));
+    const bf16 = bundles.find((bundle) => /bf16/i.test(bundle.model_id));
     if (bf16) return bf16;
   }
-  const q8 = availableBundles.find((bundle) => /q8/i.test(bundle.model_id));
+  const q8 = bundles.find((bundle) => /q8/i.test(bundle.model_id));
   if (q8) return q8;
-  return availableBundles.find((bundle) => bundle.installed) ?? availableBundles[0];
+  return bundles.find((bundle) => bundle.installed) ?? bundles[0];
 }
 
 /**
@@ -328,14 +332,15 @@ export function chooseVideoBundleForPreset(
   quality: 'quick' | 'best',
   device?: DeviceInfo,
 ): CatalogVideoModel | undefined {
-  if (!availableBundles.length) return undefined;
-  const flash = availableBundles.find((bundle) => bundle.engine_kind === 'flashvsr');
+  const bundles = available(availableBundles);
+  if (!bundles.length) return undefined;
+  const flash = bundles.find((bundle) => bundle.engine_kind === 'flashvsr');
   if (quality === 'quick') {
     return (
       flash ??
-      availableBundles.find((bundle) => bundle.model_id === 'seedvr2_3b_q4') ??
-      availableBundles.find((bundle) => bundle.installed) ??
-      availableBundles[0]
+      bundles.find((bundle) => bundle.model_id === 'seedvr2_3b_q4') ??
+      bundles.find((bundle) => bundle.installed) ??
+      bundles[0]
     );
   }
 
@@ -349,12 +354,8 @@ export function chooseVideoBundleForPreset(
         : ['seedvr2_3b_q4', 'seedvr2_7b_sharp_q4', 'seedvr2_3b_fp8', 'seedvr2_3b'];
 
   for (const id of seedOrder) {
-    const match = availableBundles.find((bundle) => bundle.model_id === id);
+    const match = bundles.find((bundle) => bundle.model_id === id);
     if (match) return match;
   }
-  return (
-    availableBundles.find((bundle) => bundle.engine_kind === 'seedvr2') ??
-    flash ??
-    availableBundles[0]
-  );
+  return bundles.find((bundle) => bundle.engine_kind === 'seedvr2') ?? flash ?? bundles[0];
 }

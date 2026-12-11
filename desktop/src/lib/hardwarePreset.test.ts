@@ -7,6 +7,8 @@ import {
   classifyHardware,
   planHardwareDetails,
   planHardwareTag,
+  rankFixesForHardware,
+  rankUpscalersForHardware,
 } from './hardwarePreset';
 import { choosePresetModel, type PlanStage } from './plan';
 import type { CapabilityInfo, CatalogModel, CatalogVideoModel, DeviceInfo } from './types';
@@ -427,5 +429,50 @@ describe('hardware-aware Quick and Best presets', () => {
     expect(chooseVideoBundleForPreset(videoBundles, 'best', MAC_8GB)?.model_id).toBe(
       'seedvr2_3b_q4',
     );
+  });
+
+  it('skips coming-soon upscalers, fixes, photo bundles, and video bundles', () => {
+    const snapshot = demoSnapshot();
+    const standInModel = snapshot.catalog.models.find(
+      (model) => model.availability === 'coming_soon',
+    )!;
+    const standInVideo = snapshot.catalog.video_models.find(
+      (model) => model.availability === 'coming_soon',
+    )!;
+    expect(standInModel).toBeDefined();
+    expect(standInVideo).toBeDefined();
+
+    expect(
+      rankUpscalersForHardware(snapshot.catalog.models, 'best', DGPU_24GB).every(
+        (model) => model.availability !== 'coming_soon',
+      ),
+    ).toBe(true);
+    expect(
+      rankFixesForHardware(snapshot.catalog.models, 'best', DGPU_24GB).every(
+        (model) => model.availability !== 'coming_soon',
+      ),
+    ).toBe(true);
+
+    const photoBundles = [
+      {
+        model_id: 'kandinsky_soon',
+        availability: 'coming_soon',
+        min_unified_memory_gb: 0,
+      } as CatalogVideoModel,
+      {
+        model_id: 'kandinsky_imagesr_2_q8',
+        availability: 'available',
+        min_unified_memory_gb: 16,
+      } as CatalogVideoModel,
+    ];
+    expect(choosePhotoBundleForPreset(photoBundles, 'quick', DGPU_24GB)?.model_id).toBe(
+      'kandinsky_imagesr_2_q8',
+    );
+    expect(choosePhotoBundleForPreset([photoBundles[0]], 'best', DGPU_24GB)).toBeUndefined();
+
+    expect(chooseVideoBundleForPreset([standInVideo], 'best', DGPU_24GB)).toBeUndefined();
+    expect(
+      chooseVideoBundleForPreset(snapshot.catalog.video_models, 'best', DGPU_24GB)?.availability,
+    ).not.toBe('coming_soon');
   });
 });

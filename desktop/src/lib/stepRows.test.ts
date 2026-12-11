@@ -367,4 +367,19 @@ describe('Dust & scratches model', () => {
       ask({ plan: [{ kind: 'repair', role: 'step', label: 'x', installed: false } as never] }),
     ).toBeUndefined();
   });
+
+  it('skips coming-soon step models for repairModel and backgroundModel', () => {
+    const snapshot = demoSnapshot();
+    const repair = repairModel(snapshot.catalog.models, features);
+    const bg = backgroundModel(snapshot.catalog.models);
+    expect(repair).toBeDefined();
+    expect(bg).toBeDefined();
+    const masked = snapshot.catalog.models.map((model) =>
+      model.model_id === repair!.model_id || model.model_id === bg!.model_id
+        ? { ...model, availability: 'coming_soon' as const }
+        : model,
+    );
+    expect(repairModel(masked, features)).toBeUndefined();
+    expect(backgroundModel(masked)).toBeUndefined();
+  });
 });

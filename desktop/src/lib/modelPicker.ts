@@ -1,3 +1,4 @@
+import { available } from './comingSoon';
 import { formatBytes } from './format';
 import { displayName, fitFor } from './plan';
 import type { CatalogModel, DeviceInfo } from './types';
@@ -68,7 +69,8 @@ function notesFor(model: CatalogModel, device: DeviceInfo | undefined, scale: nu
 export function pickerOptions(input: PickerInput): PickerOption[] {
   const limit = input.limit ?? PICKER_LIMIT;
   const blocked = input.blocked ?? (() => '');
-  const byId = (id: string | undefined) => input.models.find((model) => model.model_id === id);
+  const usableModels = available(input.models);
+  const byId = (id: string | undefined) => usableModels.find((model) => model.model_id === id);
   const tooHeavy = (model: CatalogModel) => fitFor(model, input.device) === 'too_heavy';
   const unavailable = (model: CatalogModel) =>
     model.model_id !== input.chosenId && (tooHeavy(model) || Boolean(blocked(model)));
@@ -94,14 +96,14 @@ export function pickerOptions(input: PickerInput): PickerOption[] {
     .map(byId)
     .filter((model): model is CatalogModel => model !== undefined && !unavailable(model));
   const picked = new Set(must.map((model) => model.model_id));
-  for (const model of input.models) {
+  for (const model of usableModels) {
     if (picked.size >= room) break;
     if (!picked.has(model.model_id) && !unavailable(model)) picked.add(model.model_id);
   }
   // Their order: Quick's, Best's, then library order.
   const rank = (model: CatalogModel): number =>
     model.model_id === input.quickId ? -2 : model.model_id === input.bestId ? -1 : 0;
-  const shown = input.models
+  const shown = usableModels
     .filter((model) => picked.has(model.model_id))
     .map((model, index) => ({ model, index }))
     .sort((left, right) => rank(left.model) - rank(right.model) || left.index - right.index)
@@ -110,7 +112,7 @@ export function pickerOptions(input: PickerInput): PickerOption[] {
   const chosen = byId(input.chosenId);
   if (chosen && !input.own && !shown.some((entry) => entry.model.model_id === chosen.model_id)) {
     shown.pop();
-    shown.push({ model: chosen, index: input.models.indexOf(chosen) });
+    shown.push({ model: chosen, index: usableModels.indexOf(chosen) });
     shown.sort((left, right) => rank(left.model) - rank(right.model) || left.index - right.index);
   }
 

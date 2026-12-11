@@ -1,3 +1,4 @@
+import { available } from './comingSoon';
 import { rankFixesForHardware } from './hardwarePreset';
 import { fixesOf, presetMayPick, rankForQuality, rightsAllowPreset } from './plan';
 import { DEFAULT_FIX_ORDER, FIX_ROW_LABELS, fixDefaultStageKind } from './steps';
@@ -97,7 +98,9 @@ export function rememberedFixModel(
   pins: Record<string, string> = {},
 ): CatalogModel | undefined {
   const id = pins[fixSlot(fix, quality)];
-  const model = id ? snapshot.catalog.models.find((entry) => entry.model_id === id) : undefined;
+  const model = id
+    ? available(snapshot.catalog.models).find((entry) => entry.model_id === id)
+    : undefined;
   return model && fitsFix(model, fix) && rightsAllowPreset(model) ? model : undefined;
 }
 
@@ -111,7 +114,7 @@ export function chooseFixModel(
 ): CatalogModel | undefined {
   const remembered = rememberedFixModel(snapshot, fix, quality, pins);
   if (remembered) return remembered;
-  const candidates = snapshot.catalog.models.filter(
+  const candidates = available(snapshot.catalog.models).filter(
     (model) => fitsFix(model, fix) && presetMayPick(model),
   );
   return (

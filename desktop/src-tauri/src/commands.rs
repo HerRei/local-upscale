@@ -141,6 +141,11 @@ pub(crate) fn start_edit_checked(
                 .into_iter()
                 .find(|model| model.model_id == input.model_id)
                 .ok_or_else(|| AppError::Validation("Unknown editing model.".into()))?;
+            if model.is_coming_soon() {
+                return Err(AppError::Validation(
+                    crate::types::coming_soon_error_message(&model.name),
+                ));
+            }
             let bundle_dir = state
                 .model_root()
                 .join(&model.family)
@@ -1759,6 +1764,25 @@ pub(crate) fn save_settings_checked(state: &AppState, settings: UiSettings) -> A
         ));
     }
     validate_settings(&settings)?;
+    {
+        let edit_entries = crate::editing::bundled_entries()?;
+        let catalog = lock(&state.catalog)?;
+        refuse_if_coming_soon(&catalog, edit_entries, &settings.selected_model_id)?;
+        refuse_if_coming_soon(&catalog, edit_entries, &settings.selected_video_model_id)?;
+        refuse_if_coming_soon(&catalog, edit_entries, &settings.edit_model_id)?;
+        refuse_if_coming_soon(&catalog, edit_entries, &settings.video_audio_model)?;
+        for stage in &settings.fix_stages {
+            refuse_if_coming_soon(&catalog, edit_entries, &stage.model_id)?;
+        }
+        for stage in &settings.step_stages {
+            if let Some(model_id) = stage.chosen_model() {
+                refuse_if_coming_soon(&catalog, edit_entries, model_id)?;
+            }
+        }
+        for model_id in settings.preset_pins.values() {
+            refuse_if_coming_soon(&catalog, edit_entries, model_id)?;
+        }
+    }
     state.programs.check(&settings.external_ffmpeg_path)?;
     if !settings.output_directory.trim().is_empty() {
         state
@@ -2200,6 +2224,24 @@ fn rebuild_presets_menu(state: &AppState, app: &AppHandle) -> AppResult<()> {
 pub(crate) fn save_recipe_checked(state: &AppState, mut recipe: Recipe) -> AppResult<()> {
     crate::updates::ensure_not_installing(state)?;
     recipe.name = recipe.name.trim().chars().take(60).collect();
+    {
+        let edit_entries = crate::editing::bundled_entries()?;
+        let catalog = lock(&state.catalog)?;
+        refuse_if_coming_soon(&catalog, edit_entries, &recipe.model_id)?;
+        refuse_if_coming_soon(&catalog, edit_entries, &recipe.video_model_id)?;
+        refuse_if_coming_soon(&catalog, edit_entries, &recipe.video_audio_model)?;
+        if let Some(edit_id) = recipe.edit_model_id.as_deref() {
+            refuse_if_coming_soon(&catalog, edit_entries, edit_id)?;
+        }
+        for stage in &recipe.stages {
+            refuse_if_coming_soon(&catalog, edit_entries, &stage.model_id)?;
+        }
+        for stage in &recipe.step_stages {
+            if let Some(model_id) = stage.chosen_model() {
+                refuse_if_coming_soon(&catalog, edit_entries, model_id)?;
+            }
+        }
+    }
     if recipe.task == "edit" && !recipe.name.is_empty() {
         let recipe = edit_recipe_checked(recipe)?;
         return store_recipe(state, recipe);
@@ -2563,7 +2605,7 @@ pub(crate) fn plan_job_checked(
     let selected_video_model = catalog
         .video_models
         .iter()
-        .find(|model| model.model_id == video_id);
+        .find(|model| !model.is_coming_soon() && model.model_id == video_id);
     let edit_id = options
         .edit_model_id
         .as_deref()
@@ -2571,7 +2613,9 @@ pub(crate) fn plan_job_checked(
     let edit_model = if edit_id == crate::editing::CUSTOM_EDIT_MODEL_ID {
         custom_edit.as_ref()
     } else {
-        edit_models.iter().find(|model| model.model_id == edit_id)
+        edit_models
+            .iter()
+            .find(|model| !model.is_coming_soon() && model.model_id == edit_id)
     };
     // Quick is offered for a catalog model whose family has an add-on, on an engine that
     // runs it (`editSpeedAddon` in lib/editing.ts).
@@ -4132,6 +4176,11 @@ fn trial_candidates(
                 .ok_or_else(|| {
                     AppError::Validation("Try others uses installed catalog models.".into())
                 })?;
+            if model.is_coming_soon() {
+                return Err(AppError::Validation(
+                    crate::types::coming_soon_error_message(&model.name),
+                ));
+            }
             let name = crate::results::catalog_label(&catalog, model_id)
                 .unwrap_or_else(|| model.name.clone());
             if !model.installed {
@@ -4860,7 +4909,8 @@ fn benchmark_preset_candidates(models: &[CatalogModel]) -> Vec<(&'static str, &C
     let eligible: Vec<&CatalogModel> = models
         .iter()
         .filter(|model| {
-            model.native_scale >= 4
+            !model.is_coming_soon()
+                && model.native_scale >= 4
                 && model.preset_eligible
                 && model.commercial_use_allowed == Some(true)
                 && (model.purposes.iter().any(|p| p == "photo")
@@ -6245,6 +6295,11 @@ pub(crate) fn import_catalog_model_checked(
             .chain(&catalog.step_downloads)
             .find(|model| model.model_id == model_id)
             .ok_or_else(|| AppError::Validation("unknown catalog model".into()))?;
+        if model.is_coming_soon() {
+            return Err(AppError::Validation(
+                crate::types::coming_soon_error_message(&model.name),
+            ));
+        }
         (
             catalog::safe_model_filename(&model.filename)?.to_owned(),
             model.size_bytes,
@@ -9110,6 +9165,46 @@ struct ResolvedStepModel {
 /// A catalog model a fix or a step stage runs: known, fit for it and installed. Like the
 /// main model, it travels as a catalog path; the worker checks the file against the
 /// catalog's SHA-256 before it reads it.
+fn coming_soon_name_for_id(
+    catalog: &crate::types::CatalogManifest,
+    edit_entries: &[crate::editing::EditModel],
+    model_id: &str,
+) -> Option<String> {
+    if model_id.is_empty() {
+        return None;
+    }
+    catalog
+        .models
+        .iter()
+        .chain(&catalog.step_downloads)
+        .find(|model| model.is_coming_soon() && model.model_id == model_id)
+        .map(|model| model.name.clone())
+        .or_else(|| {
+            crate::catalog::bundles(catalog)
+                .find(|model| model.is_coming_soon() && model.model_id == model_id)
+                .map(|model| model.name.clone())
+        })
+        .or_else(|| {
+            edit_entries
+                .iter()
+                .find(|model| model.is_coming_soon() && model.model_id == model_id)
+                .map(|model| model.name.clone())
+        })
+}
+
+fn refuse_if_coming_soon(
+    catalog: &crate::types::CatalogManifest,
+    edit_entries: &[crate::editing::EditModel],
+    model_id: &str,
+) -> AppResult<()> {
+    if let Some(name) = coming_soon_name_for_id(catalog, edit_entries, model_id) {
+        return Err(AppError::Validation(
+            crate::types::coming_soon_error_message(&name),
+        ));
+    }
+    Ok(())
+}
+
 fn installed_stage_model<'a>(
     catalog: &'a crate::types::CatalogManifest,
     model_id: &str,
@@ -9123,6 +9218,11 @@ fn installed_stage_model<'a>(
         .iter()
         .find(|model| model.model_id == model_id)
         .ok_or_else(|| AppError::Validation(format!("choose a model for {what}")))?;
+    if model.is_coming_soon() {
+        return Err(AppError::Validation(
+            crate::types::coming_soon_error_message(&model.name),
+        ));
+    }
     if !fits(model) {
         return Err(AppError::Validation(misfit));
     }
@@ -9151,6 +9251,14 @@ fn installed_step_bundle(
     missing: Option<&mut Vec<String>>,
 ) -> AppResult<(String, String)> {
     let models = crate::editing::step_models_in(model_root)?;
+    if let Some(soon) = models
+        .iter()
+        .find(|model| model.is_coming_soon() && model.model_id == model_id)
+    {
+        return Err(AppError::Validation(
+            crate::types::coming_soon_error_message(&soon.name),
+        ));
+    }
     let model = crate::editing::step_model(
         &models,
         step.model_task.as_deref().unwrap_or_default(),
@@ -9399,6 +9507,81 @@ fn resolve_model_selection_with(
     let features = engine_features(state)?;
     let target_skips_model = target_needs_no_model(state, input)?;
     let catalog = lock(&state.catalog)?;
+    if input.task == "video" && input.video_model_id != "frame_by_frame" {
+        if let Some(soon) = catalog
+            .video_models
+            .iter()
+            .find(|model| model.is_coming_soon() && model.model_id == input.video_model_id)
+        {
+            return Err(AppError::Validation(
+                crate::types::coming_soon_error_message(&soon.name),
+            ));
+        }
+    } else if input.model_id != "__custom__" && !input.model_id.is_empty() {
+        if let Some(name) = catalog
+            .models
+            .iter()
+            .find(|model| model.is_coming_soon() && model.model_id == input.model_id)
+            .map(|model| model.name.as_str())
+            .or_else(|| {
+                catalog
+                    .photo_models
+                    .iter()
+                    .find(|model| model.is_coming_soon() && model.model_id == input.model_id)
+                    .map(|model| model.name.as_str())
+            })
+        {
+            return Err(AppError::Validation(
+                crate::types::coming_soon_error_message(name),
+            ));
+        }
+    }
+    if input.task == "video" && input.video_clean_audio && !input.video_audio_model.is_empty() {
+        if let Some(soon) = catalog
+            .audio_models
+            .iter()
+            .find(|model| model.is_coming_soon() && model.model_id == input.video_audio_model)
+        {
+            return Err(AppError::Validation(
+                crate::types::coming_soon_error_message(&soon.name),
+            ));
+        }
+    }
+    for selection in &input.fix_stages {
+        if let Some(soon) = catalog
+            .models
+            .iter()
+            .find(|model| model.is_coming_soon() && model.model_id == selection.model_id)
+        {
+            return Err(AppError::Validation(
+                crate::types::coming_soon_error_message(&soon.name),
+            ));
+        }
+    }
+    for selection in &input.step_stages {
+        if let Some(id) = selection.chosen_model() {
+            if let Some(name) = catalog
+                .models
+                .iter()
+                .find(|model| model.is_coming_soon() && model.model_id == id)
+                .map(|model| model.name.clone())
+                .or_else(|| {
+                    crate::editing::step_models_in(&state.model_root())
+                        .ok()
+                        .and_then(|models| {
+                            models
+                                .into_iter()
+                                .find(|model| model.is_coming_soon() && model.model_id == id)
+                                .map(|model| model.name)
+                        })
+                })
+            {
+                return Err(AppError::Validation(
+                    crate::types::coming_soon_error_message(&name),
+                ));
+            }
+        }
+    }
     let skip_upscale = upscale_skips_sr(input) || no_restore_model(input) || target_skips_model;
     if input.task == "video" && input.video_model_id != "frame_by_frame" && !skip_upscale {
         if input.video_task == "denoise" {
@@ -9655,9 +9838,13 @@ fn resolve_interpolation(
     if input.task != "video" || input.video_interpolation == "off" {
         return Ok(None);
     }
-    let model = catalog.interpolation_models.first().ok_or_else(|| {
-        AppError::Validation("this build has no frame interpolation model".into())
-    })?;
+    let model = catalog
+        .interpolation_models
+        .iter()
+        .find(|model| !model.is_coming_soon())
+        .ok_or_else(|| {
+            AppError::Validation("this build has no frame interpolation model".into())
+        })?;
     if !model.installed {
         return Err(AppError::Validation(
             "download the frame interpolation model first".into(),
@@ -9681,10 +9868,15 @@ fn resolve_audio_denoise(
             catalog
                 .audio_models
                 .iter()
-                .find(|model| model.model_id == input.video_audio_model)
+                .find(|model| !model.is_coming_soon() && model.model_id == input.video_audio_model)
         })
         .flatten()
-        .or_else(|| catalog.audio_models.first())
+        .or_else(|| {
+            catalog
+                .audio_models
+                .iter()
+                .find(|model| !model.is_coming_soon())
+        })
         .ok_or_else(|| AppError::Validation("this build has no audio cleanup model".into()))?;
     if !model.installed {
         return Err(AppError::Validation(

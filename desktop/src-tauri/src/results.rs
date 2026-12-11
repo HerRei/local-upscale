@@ -316,10 +316,13 @@ pub fn catalog_label(catalog: &CatalogManifest, model_id: &str) -> Option<String
 }
 
 fn video_checkpoint_id<'a>(catalog: &'a CatalogManifest, filename: &str) -> Option<&'a str> {
+    if filename.is_empty() {
+        return None;
+    }
     catalog
         .models
         .iter()
-        .find(|model| model.filename == filename)
+        .find(|model| !model.is_coming_soon() && model.filename == filename)
         .map(|model| model.model_id.as_str())
 }
 

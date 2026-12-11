@@ -5,6 +5,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import ModelLibrary from './ModelLibrary.svelte';
+import { available, comingSoon } from './lib/comingSoon';
 import { demoSnapshot } from './lib/demo';
 import {
   EXAMPLES,
@@ -1116,18 +1117,34 @@ describe('Examples', () => {
 
   it('gives every model of the demo catalog a picture, a borrowed one, or none for a reason', () => {
     const snapshot = demoSnapshot();
+    const standIns = [
+      ...comingSoon(snapshot.catalog.models),
+      ...comingSoon(snapshot.catalog.video_models),
+      ...comingSoon(snapshot.catalog.interpolation_models),
+      ...comingSoon(snapshot.catalog.audio_models ?? []),
+      ...comingSoon(snapshot.catalog.photo_models ?? []),
+      ...comingSoon(snapshot.edit.models),
+      ...comingSoon(snapshot.edit.addons ?? []),
+      ...comingSoon(snapshot.edit.step_models ?? []),
+    ];
+    expect(standIns.length).toBeGreaterThan(0);
+    for (const standIn of standIns) {
+      expect(EXAMPLES.some((example) => example.model_id === standIn.model_id)).toBe(false);
+    }
     const models = [
-      ...snapshot.catalog.models.map((model) => [model.model_id, subjectOfCatalog(model)] as const),
+      ...available(snapshot.catalog.models).map(
+        (model) => [model.model_id, subjectOfCatalog(model)] as const,
+      ),
       ...[
-        ...snapshot.catalog.video_models,
-        ...snapshot.catalog.interpolation_models,
-        ...(snapshot.catalog.audio_models ?? []),
-        ...(snapshot.catalog.photo_models ?? []),
+        ...available(snapshot.catalog.video_models),
+        ...available(snapshot.catalog.interpolation_models),
+        ...available(snapshot.catalog.audio_models ?? []),
+        ...available(snapshot.catalog.photo_models ?? []),
       ].map((model) => [model.model_id, subjectOfVideo(model)] as const),
       ...[
-        ...snapshot.edit.models,
-        ...(snapshot.edit.addons ?? []),
-        ...(snapshot.edit.step_models ?? []),
+        ...available(snapshot.edit.models),
+        ...available(snapshot.edit.addons ?? []),
+        ...available(snapshot.edit.step_models ?? []),
       ].map((model) => [model.model_id, subjectOfEdit(model)] as const),
     ];
     const pool = models.map(([, subject]) => subject);
@@ -1458,7 +1475,7 @@ describe('Step models', () => {
     const { snapshot } = renderLibrary((value) =>
       install(value, ['migan', 'birefnet_general', 'fbcnn_color']),
     );
-    const fixModels = snapshot.catalog.models.filter(
+    const fixModels = available(snapshot.catalog.models).filter(
       (model) =>
         model.native_scale === 1 &&
         !model.purposes.includes('face') &&
@@ -1529,7 +1546,7 @@ describe('Step models', () => {
       await user.click(screen.getByRole('button', { name: group }));
       expect(screen.queryByRole('button', { name: /^HVI-CIDNet/ })).toBeNull();
     }
-    const fixModels = snapshot.catalog.models.filter(
+    const fixModels = available(snapshot.catalog.models).filter(
       (model) =>
         model.native_scale === 1 &&
         !model.purposes.includes('face') &&

@@ -1,3 +1,4 @@
+import { available } from './comingSoon';
 import { customModels } from './customModels';
 import { formatBytes } from './format';
 import { displayName, fitFor, servesStep, type Fit, type PlanStage } from './plan';
@@ -126,7 +127,7 @@ export const LOWLIGHT_DEFAULT = 0.5;
 /** The catalog model that serves the Low light step (purpose `lowlight`). */
 export function lowLightModel(models: readonly CatalogModel[]): CatalogModel | undefined {
   const step = STEPS.find((candidate) => candidate.id === LOWLIGHT_STEP);
-  return step ? models.find((model) => servesStep(model, step)) : undefined;
+  return step ? available(models).find((model) => servesStep(model, step)) : undefined;
 }
 
 /** The entry's strength: `params.lowlight_strength` when that is a number from 0 to 1, else 0.5. */

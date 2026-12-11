@@ -1,3 +1,4 @@
+import { available } from './comingSoon';
 import { formatBytes } from './format';
 import { STRENGTH_STOPS, strengthLabel, type MediaFacts, type RowChoice } from './fixRows';
 import { fitFor, servesStep, type Fit } from './plan';
@@ -321,7 +322,7 @@ export function faceModel(
   steps: readonly StepDefinition[] = STEPS,
 ): CatalogModel | undefined {
   const step = steps.find((candidate) => candidate.id === FACES_STEP);
-  return step ? models.find((model) => servesStep(model, step)) : undefined;
+  return step ? available(models).find((model) => servesStep(model, step)) : undefined;
 }
 
 /**

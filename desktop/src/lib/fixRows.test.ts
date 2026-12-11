@@ -869,4 +869,15 @@ describe('fixRows, reflections', () => {
     expect(has(fixRows('image', [], STEPS, undefined, ['dereflect']))).toBe(true);
     expect(has(fixRows('video', [], STEPS, undefined, ['dereflect']))).toBe(false);
   });
+
+  it('lowLightModel skips a coming-soon low-light model entry', () => {
+    const models = demoSnapshot().catalog.models;
+    expect(lowLightModel(models)).toBeDefined();
+    const masked = models.map((model) =>
+      model.purposes.includes('lowlight')
+        ? { ...model, availability: 'coming_soon' as const }
+        : model,
+    );
+    expect(lowLightModel(masked)).toBeUndefined();
+  });
 });

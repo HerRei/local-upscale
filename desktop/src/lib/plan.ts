@@ -1,3 +1,4 @@
+import { available, isComingSoon } from './comingSoon';
 import { editSpeed } from './editing';
 import { formatBytes } from './format';
 import { rankUpscalersForHardware } from './hardwarePreset';
@@ -252,7 +253,9 @@ export function activeStepStages(
 
 /** Whether a catalog model is one of the models a step stage takes (its `model_task`). */
 export function servesStep(model: CatalogModel, step: StepDefinition): boolean {
-  return step.model_task !== null && model.purposes.includes(step.model_task);
+  return (
+    !isComingSoon(model) && step.model_task !== null && model.purposes.includes(step.model_task)
+  );
 }
 
 /**
@@ -269,7 +272,7 @@ export function optionalStepModel(
     return undefined;
   }
   if (!features.includes(`${step.required_feature}_model`)) return undefined;
-  return models.find((model) => servesStep(model, step));
+  return available(models).find((model) => servesStep(model, step));
 }
 
 /** The catalog model a step stage runs: the chosen one, when it serves the step's task. */
@@ -279,7 +282,9 @@ export function stepStageModel(
   selection: StepStageSelection,
 ): CatalogModel | undefined {
   if (!selection.model_id) return undefined;
-  return models.find((model) => model.model_id === selection.model_id && servesStep(model, step));
+  return available(models).find(
+    (model) => model.model_id === selection.model_id && servesStep(model, step),
+  );
 }
 
 /**
@@ -292,7 +297,7 @@ export function stepBundle(
   selection: StepStageSelection,
 ): EditModel | undefined {
   if (!step.native_bundle || step.model_task === null || !selection.model_id) return undefined;
-  return stepModels.find(
+  return available(stepModels).find(
     (model) =>
       model.kind === 'step_model' &&
       model.task === step.model_task &&
@@ -377,7 +382,7 @@ export function resolvePlan(
       : `Upscale ×${settings.output_scale}`;
   if (settings.task === 'edit') {
     // One native Qwen pass; the bundle is a set of files that download together.
-    const model = options.editModel;
+    const model = isComingSoon(options.editModel) ? undefined : options.editModel;
     if (model) {
       stages.push({
         kind: 'edit',
@@ -391,7 +396,7 @@ export function resolvePlan(
       });
       // Quick runs the add-on too: a stage only the download code reads, so a missing file
       // is fetched with the model. The Model list leaves it out.
-      const addon = options.editAddon;
+      const addon = isComingSoon(options.editAddon) ? undefined : options.editAddon;
       if (addon && editSpeed(settings, model, addon) === 'lightning') {
         stages.push({
           kind: 'edit_addon',
@@ -408,7 +413,7 @@ export function resolvePlan(
     return stages;
   }
   const byId = (id: string): CatalogModel | undefined =>
-    snapshot.catalog.models.find((model) => model.model_id === id);
+    available(snapshot.catalog.models).find((model) => model.model_id === id);
   const remembered = (model: CatalogModel, fix?: Exclude<FixKind, 'faces'>): boolean =>
     Boolean(fix) &&
     rememberedFixModel(snapshot, fix!, fixQuality(settings.quality), settings.preset_pins)
@@ -456,6 +461,7 @@ export function resolvePlan(
       if (seenDownloads.has(download.id)) continue;
       seenDownloads.add(download.id);
       const entry = stepDownloadCatalog.find((item) => item.model_id === download.id);
+      if (isComingSoon(entry)) continue;
       if (entry?.installed) continue;
       const model: CatalogModel =
         entry ??
@@ -588,7 +594,11 @@ export function resolvePlan(
 
   if (noRestoreModel) {
     // Same size with no chip selected runs only video options (De-flicker, Frame rate, Clean up audio).
-  } else if (options.usingTemporalVideo && options.selectedVideoModel) {
+  } else if (
+    options.usingTemporalVideo &&
+    options.selectedVideoModel &&
+    !isComingSoon(options.selectedVideoModel)
+  ) {
     const video = options.selectedVideoModel;
     stages.push({
       kind: 'video',
@@ -672,7 +682,7 @@ export function resolvePlan(
 
   // Frame interpolation is a frame-by-frame video stage; the plan lists it where it runs.
   const target = settings.video_interpolation ?? 'off';
-  const interpolation = snapshot.catalog.interpolation_models?.[0];
+  const interpolation = available(snapshot.catalog.interpolation_models ?? [])[0];
   if (
     settings.task === 'video' &&
     !options.usingTemporalVideo &&
@@ -726,7 +736,7 @@ export function photoModel(
   snapshot: Pick<AppSnapshot, 'catalog'>,
   modelId: string,
 ): CatalogVideoModel | undefined {
-  return snapshot.catalog.photo_models?.find((model) => model.model_id === modelId);
+  return available(snapshot.catalog.photo_models ?? []).find((model) => model.model_id === modelId);
 }
 
 /** Whether a photo bundle has a mode of its own at the same size (Kandinsky ImageSR's x1), so
@@ -762,11 +772,9 @@ export function resolveAudioModel(
   audioModels: CatalogVideoModel[] | undefined,
   modelId?: string,
 ): CatalogVideoModel | undefined {
-  if (!audioModels?.length) return undefined;
-  return (
-    (modelId ? audioModels.find((model) => model.model_id === modelId) : undefined) ??
-    audioModels[0]
-  );
+  const usable = available(audioModels ?? []);
+  if (!usable.length) return undefined;
+  return (modelId ? usable.find((model) => model.model_id === modelId) : undefined) ?? usable[0];
 }
 
 const INTERPOLATION_RATES: Record<Exclude<InterpolationTarget, 'off'>, [number, number]> = {
@@ -898,14 +906,15 @@ export function modelsForTask(
   task: TaskKind | '',
   videoTask: 'upscale' | 'denoise' = 'upscale',
 ): CatalogModel[] {
+  const catalogModels = available(snapshot.catalog.models);
   if (task === 'denoise' || (task === 'video' && videoTask === 'denoise')) {
-    return snapshot.catalog.models.filter(
+    return catalogModels.filter(
       (model) =>
         model.native_scale === 1 && !model.purposes.includes('face') && !isStepModel(model),
     );
   }
   if (task === 'upscale' || task === 'video') {
-    return snapshot.catalog.models.filter(
+    return catalogModels.filter(
       (model) => model.native_scale > 1 && !model.purposes.includes('face') && !isStepModel(model),
     );
   }
@@ -920,9 +929,10 @@ export function libraryModelsForTask(
   fix?: Exclude<FixKind, 'faces'>,
   videoTask: 'upscale' | 'denoise' = 'upscale',
 ): CatalogModel[] {
+  const usable = available(models);
   // A fix stage always chooses among 1× restoration models, whatever the task around it.
   if (task === 'denoise' || (task === 'video' && videoTask === 'denoise') || fix)
-    return models.filter(
+    return usable.filter(
       (model) =>
         model.native_scale === 1 &&
         !model.purposes.includes('face') &&
@@ -930,7 +940,7 @@ export function libraryModelsForTask(
         (!fix || fixesOf(model).includes(fix)),
     );
   if (task !== 'upscale' && task !== 'video') return [];
-  return models
+  return usable
     .filter((model) => {
       if (model.native_scale <= 1 || model.purposes.includes('face') || isStepModel(model))
         return false;
@@ -1045,7 +1055,7 @@ export function supportsHdrPreservation(
   return (
     candidate.selected_video_model_id === 'frame_by_frame' &&
     (candidate.selected_model_id === '__custom__' ||
-      catalog.models.some(
+      available(catalog.models).some(
         (model) => model.model_id === candidate.selected_model_id && model.architecture === 'HAT',
       ))
   );

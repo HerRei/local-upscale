@@ -773,6 +773,17 @@ impl DownloadTarget {
     }
 
     fn validate_policy(&self, accepted_terms: bool) -> AppResult<()> {
+        let coming_soon_name = match self {
+            Self::Image(model) if model.is_coming_soon() => Some(model.name.as_str()),
+            Self::Video(model) if model.is_coming_soon() => Some(model.name.as_str()),
+            Self::Edit(model) if model.is_coming_soon() => Some(model.name.as_str()),
+            _ => None,
+        };
+        if let Some(name) = coming_soon_name {
+            return Err(AppError::Validation(
+                crate::types::coming_soon_error_message(name),
+            ));
+        }
         let (allowed, terms_required) = match self {
             Self::Image(model) => (
                 model.automated_download_allowed,
@@ -1848,6 +1859,42 @@ mod tests {
         model.installed = false;
         model.installed_path = None;
         model
+    }
+
+    #[test]
+    fn coming_soon_models_refuse_download_with_the_engines_message() {
+        let catalog = serde_json::from_str::<CatalogManifest>(include_str!(
+            "../resources/model-catalog.json"
+        ))
+        .unwrap();
+        let photo = catalog
+            .models
+            .iter()
+            .find(|m| m.is_coming_soon())
+            .unwrap()
+            .clone();
+        let video = catalog
+            .video_models
+            .iter()
+            .find(|m| m.is_coming_soon())
+            .unwrap()
+            .clone();
+        let photo_err = DownloadTarget::Image(Box::new(photo.clone()))
+            .validate_policy(true)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            photo_err,
+            format!("{} is coming soon and can't be used yet.", photo.name)
+        );
+        let video_err = DownloadTarget::Video(Box::new(video.clone()))
+            .validate_policy(true)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            video_err,
+            format!("{} is coming soon and can't be used yet.", video.name)
+        );
     }
 
     #[test]

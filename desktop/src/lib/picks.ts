@@ -1,3 +1,4 @@
+import { available } from './comingSoon';
 import { chooseFixModel, fixSlot } from './fixStages';
 import {
   choosePresetModel,
@@ -112,7 +113,7 @@ export function changedPicks(
     return [];
   }
   const byId = (id: string | undefined): CatalogModel | undefined =>
-    id ? snapshot.catalog.models.find((model) => model.model_id === id) : undefined;
+    id ? available(snapshot.catalog.models).find((model) => model.model_id === id) : undefined;
   const changed: ChangedPick[] = [];
   for (const stage of plan) {
     if (stage.role !== 'fix' || !stage.fix || !stage.model) continue;
