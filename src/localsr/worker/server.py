@@ -31,6 +31,9 @@ from localsr.core.model_catalog import (
     INTERPOLATION_CATALOG_BY_ID,
     VIDEO_CATALOG_BY_ID,
     ModelStore,
+    coming_soon_error_message,
+    coming_soon_model,
+    resolve_standin_checkpoint,
 )
 from localsr.core.output_writer import cleanup_stale_work_files
 from localsr.core.pipeline import resolve_image_pipeline
@@ -1975,9 +1978,34 @@ class WorkerServer:
         finally:
             self._deactivate_batch(ids)
 
+    def _warn_standin_stages(self, stages: object) -> None:
+        if not isinstance(stages, list):
+            return
+        for stage in stages:
+            if not isinstance(stage, dict):
+                continue
+            model_id = str(stage.get("model_id") or "")
+            if not model_id:
+                continue
+            upcoming = coming_soon_model(model_id)
+            if upcoming is None:
+                continue
+            standin = resolve_standin_checkpoint(model_id)
+            if standin is not None:
+                send_message(
+                    LogMessage(
+                        level="warning",
+                        message=(
+                            f"Developer stand-in active: using unpinned local checkpoint {standin} "
+                            f"for coming-soon model {upcoming.name}."
+                        ),
+                    )
+                )
+
     def _run_job(self, job_id, data):
         from localsr.worker.image_job import ImageJobRunner
 
+        self._warn_standin_stages(data.get("stages"))
         ImageJobRunner(
             engine=self.engine,
             model_adapter=self.model_adapter,
@@ -2541,6 +2569,9 @@ class WorkerServer:
     def _verify_temporal_bundle(self, data, job_id="") -> None:
         """Authenticate a catalog video bundle off the desktop UI thread."""
         model_id = str(data.get("video_model_id") or "")
+        if upcoming := coming_soon_model(model_id):
+            if resolve_standin_checkpoint(model_id) is None:
+                raise ValueError(coming_soon_error_message(upcoming))
         model = VIDEO_CATALOG_BY_ID.get(model_id)
         if model is None:
             raise ValueError("The temporal video model is not in the trusted catalog.")
@@ -2572,6 +2603,9 @@ class WorkerServer:
     def _interpolation_synthesizer(self, job_id, data):
         """Verify the catalog RIFE bundle, then load it for this job's device."""
         model_id = str(data.get("interpolation_model_id") or DEFAULT_INTERPOLATION_MODEL_ID)
+        if upcoming := coming_soon_model(model_id):
+            if resolve_standin_checkpoint(model_id) is None:
+                raise ValueError(coming_soon_error_message(upcoming))
         model = INTERPOLATION_CATALOG_BY_ID.get(model_id)
         if model is None:
             raise ValueError("The frame interpolation model is not in the trusted catalog.")
@@ -2619,6 +2653,9 @@ class WorkerServer:
     def _audio_denoiser(self, job_id, data):
         """Verify the catalog audio cleanup bundle, then load its ONNX session."""
         model_id = str(data.get("audio_denoise_model_id") or DEFAULT_AUDIO_MODEL_ID)
+        if upcoming := coming_soon_model(model_id):
+            if resolve_standin_checkpoint(model_id) is None:
+                raise ValueError(coming_soon_error_message(upcoming))
         model = AUDIO_CATALOG_BY_ID.get(model_id)
         if model is None:
             raise ValueError("The audio cleanup model is not in the trusted catalog.")
@@ -2688,6 +2725,24 @@ class WorkerServer:
             data = {**data, "video_codec": codec, "_automatic_codec": True}
             send_message(LogMessage(level="info", message=f"Automatic video format: {codec}"))
         model_kind = str(data.get("model_kind", "spandrel_image"))
+        video_model_id = str(data.get("video_model_id") or "")
+        if upcoming_video := coming_soon_model(video_model_id):
+            standin = resolve_standin_checkpoint(video_model_id)
+            if standin is None:
+                raise ValueError(coming_soon_error_message(upcoming_video))
+            send_message(
+                LogMessage(
+                    level="warning",
+                    message=(
+                        f"Developer stand-in active: using unpinned local checkpoint {standin} "
+                        f"for coming-soon model {upcoming_video.name}."
+                    ),
+                )
+            )
+            if resolve_video_engine(model_kind) is None:
+                raise ValueError(
+                    f"{upcoming_video.name} does not have a temporal video engine in this build yet."
+                )
         interpolating = str(data.get("interpolation") or "off") != "off"
         if data.get("slow_motion") and str(data.get("interpolation") or "off") not in {"x2", "x4"}:
             raise ValueError("Slow motion needs 2× or 4× added frames.")
@@ -2774,6 +2829,7 @@ class WorkerServer:
         self.model_adapter.status_callback = self.engine.status_callback
         self.model_adapter.cancel_event = self.cancel_event
         self.engine.take_notes()
+        self._warn_standin_stages(data.get("stages"))
         pipeline = resolve_image_pipeline(
             raw_stages=data.get("stages"),
             model_path=str(data["model_path"]),

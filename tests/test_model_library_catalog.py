@@ -78,6 +78,7 @@ def test_rights_status_is_separate_from_support_tier() -> None:
         assert entry["display_name"] and " — " not in entry["display_name"]
         assert "4x" not in entry["display_name"]
         assert entry["role"]
+        assert entry["availability"] in {"available", "coming_soon"}
         assert entry["stage"] in {
             "upscale",
             "deblock",
@@ -88,6 +89,9 @@ def test_rights_status_is_separate_from_support_tier() -> None:
             "lowlight",
             "face_recovery",
             "diagnosis",
+            "text",
+            "astro",
+            "raw",
         }
         assert set(entry["fixes"]) <= {"noise", "jpeg", "blur", "colour"}
         assert set(entry["content"]) <= {
@@ -96,6 +100,9 @@ def test_rights_status_is_separate_from_support_tier() -> None:
             "film",
             "old_video",
             "face",
+            "scans",
+            "astro",
+            "raw",
         }
         assert entry["rights_status"] in {"verified", "attribution", "unresolved", "non_commercial"}
 

@@ -242,7 +242,16 @@ def test_desktop_catalog_fails_closed_for_unresolved_checkpoint_rights() -> None
     models = {model["model_id"]: model for model in manifest["models"]}
 
     assert "hat_s_x4_face" not in models and "hat_l_x4_face" not in models
-    assert all(model["automated_download_allowed"] for model in models.values())
+    assert all(
+        model["automated_download_allowed"]
+        for model in models.values()
+        if model.get("availability", "available") == "available"
+    )
+    assert all(
+        not model["automated_download_allowed"]
+        for model in models.values()
+        if model.get("availability") == "coming_soon"
+    )
     assert all(model["commercial_use_allowed"] is not None for model in models.values())
     assert all(not model["pair_with"] for model in models.values())
 

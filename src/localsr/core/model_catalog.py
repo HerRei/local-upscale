@@ -1,6 +1,8 @@
 import errno
 import hashlib
+import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -13,6 +15,8 @@ from typing import BinaryIO
 from urllib.parse import urlparse
 
 from localsr.core.disk_space import available_bytes
+
+logger = logging.getLogger(__name__)
 
 CATALOG_REVISION = "867e7c0ad519aba5d36b5bb4ef4a4a91781914c4"
 CATALOG_BASE_URL = (
@@ -44,6 +48,11 @@ def license_url_for(license_name: str) -> str:
     return LICENSE_URLS.get(license_name.strip(), "")
 
 
+class ModelAvailability(StrEnum):
+    AVAILABLE = "available"
+    COMING_SOON = "coming_soon"
+
+
 class ModelPurpose(StrEnum):
     GENERAL = "general"
     PHOTO = "photo"
@@ -51,6 +60,9 @@ class ModelPurpose(StrEnum):
     ILLUSTRATION = "illustration"
     FILM = "film"
     OLD_VIDEO = "old_video"
+    SCANS = "scans"
+    ASTRO = "astro"
+    RAW = "raw"
     DENOISE = "denoise"
     DEBLUR = "deblur"
     COLORIZE = "colorize"
@@ -131,6 +143,9 @@ class CatalogModel:
     # the statistics from tiles spread over the photo and shares them (core/tile_statistics.py).
     # Set only where such steps were measured.
     shared_tile_statistics: bool = False
+    # Release availability: "available" for downloadable pinned checkpoints, "coming_soon" for
+    # planned entries whose weights are not published yet.
+    availability: ModelAvailability = ModelAvailability.AVAILABLE
 
     @property
     def stage_kind(self) -> str:
@@ -147,7 +162,15 @@ class CatalogModel:
     @property
     def fixes(self) -> tuple[str, ...]:
         """Problems a 1× checkpoint fixes, in the vocabulary of the Fix chips."""
-        if self.native_scale != 1 or ModelPurpose.FACE in self.purposes:
+        if (
+            self.native_scale != 1
+            or ModelPurpose.FACE in self.purposes
+            or ModelPurpose.SCANS in self.purposes
+            or ModelPurpose.ASTRO in self.purposes
+            or ModelPurpose.RAW in self.purposes
+            or self.stage
+            in {"astro", "raw", "inpaint", "lowlight", "face_recovery", "diagnosis", "text"}
+        ):
             return ()
         found: list[str] = []
         if ModelPurpose.DENOISE in self.purposes:
@@ -162,7 +185,8 @@ class CatalogModel:
 
     @property
     def content(self) -> tuple[str, ...]:
-        """Content types the checkpoint is meant for: photo, illustration, film, old_video, face."""
+        """Content types the checkpoint is meant for: photo, illustration, film, old_video, face,
+        scans, astro, raw."""
         found: list[str] = []
         if ModelPurpose.FACE in self.purposes:
             found.append("face")
@@ -174,6 +198,12 @@ class CatalogModel:
             found.append("film")
         if ModelPurpose.OLD_VIDEO in self.purposes:
             found.append("old_video")
+        if ModelPurpose.SCANS in self.purposes:
+            found.append("scans")
+        if ModelPurpose.ASTRO in self.purposes:
+            found.append("astro")
+        if ModelPurpose.RAW in self.purposes:
+            found.append("raw")
         return tuple(found)
 
     @property
@@ -1323,7 +1353,302 @@ HELD_VINTAGE_MODELS: tuple[CatalogModel, ...] = (
 if LOCALSR_VINTAGE_MODELS_RELEASE != UNSET_REVISION:
     MODEL_CATALOG = MODEL_CATALOG + HELD_VINTAGE_MODELS
 
+# Planned 0.8.0 models shown in the model library as "coming soon" before weights pass blind
+# tests. They have no download URL, SHA-256, or file size yet, are never selectable by presets or
+# runnable by normal jobs, and can only be exercised by developers via LOCALSR_DEV_STANDIN_<ID>.
+COMING_SOON_MODELS: tuple[CatalogModel, ...] = (
+    CatalogModel(
+        model_id="localsr_dust_v3",
+        name="LocalSR Dust v3",
+        filename="",
+        role="Finds and fills dust and scratches on film and prints",
+        stage="inpaint",
+        description=(
+            "1× dust and scratch detector and fill model (planned U-Net / DINOv2-Dust) for "
+            "Dust & scratches. Planned model; weights are not published yet."
+        ),
+        size_bytes=0,
+        sha256="",
+        download_url="",
+        architecture="U-Net / DINOv2-Dust",
+        native_scale=1,
+        purposes=(ModelPurpose.INPAINT,),
+        recommended_halo=0,
+        source_url="https://github.com/HerRei/localsr-models",
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        commercial_use_status="allowed",
+        preset_eligible=False,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogModel(
+        model_id="localsr_text_v3",
+        name="LocalSR Text v3",
+        filename="",
+        role="Restores small and degraded text",
+        stage="text",
+        description=(
+            "Text restoration model (planned PULSE / NAFNet-TextSR, 2×–4×) for the Text step. "
+            "Planned model; weights are not published yet."
+        ),
+        size_bytes=0,
+        sha256="",
+        download_url="",
+        architecture="PULSE / NAFNet-TextSR",
+        native_scale=4,
+        purposes=(ModelPurpose.TEXT,),
+        recommended_halo=0,
+        source_url="https://github.com/HerRei/localsr-models",
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        commercial_use_status="allowed",
+        preset_eligible=False,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogModel(
+        model_id="localsr_scans_s_x4_v1",
+        family="localsr_scans",
+        variant="Small",
+        name="LocalSR Scans S",
+        filename="",
+        role="Printed scans, newspapers, and archival documents",
+        stage="upscale",
+        description=(
+            "Compact ×4 scan upscaler (PULSE, 64×8) for printed documents, newspapers, and "
+            "archival plates. Planned model; weights are not published yet."
+        ),
+        size_bytes=0,
+        sha256="",
+        download_url="",
+        architecture="PULSE",
+        native_scale=4,
+        purposes=(ModelPurpose.SCANS,),
+        quality_tier=QualityTier.HIGH,
+        speed_tier=SpeedTier.FAST,
+        recommended_halo=32,
+        source_url="https://github.com/HerRei/localsr-models",
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        commercial_use_status="allowed",
+        preset_eligible=False,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogModel(
+        model_id="localsr_scans_m_x4_v1",
+        family="localsr_scans",
+        variant="Medium",
+        name="LocalSR Scans M",
+        filename="",
+        role="Detailed printed scans and archival plates",
+        stage="upscale",
+        description=(
+            "×4 scan upscaler (PULSE, 96×12) for detailed printed documents and archival plates. "
+            "Planned model; weights are not published yet."
+        ),
+        size_bytes=0,
+        sha256="",
+        download_url="",
+        architecture="PULSE",
+        native_scale=4,
+        purposes=(ModelPurpose.SCANS,),
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=32,
+        source_url="https://github.com/HerRei/localsr-models",
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        commercial_use_status="allowed",
+        preset_eligible=False,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogModel(
+        model_id="localsr_descreen_x1",
+        name="LocalSR Descreen",
+        filename="",
+        role="Removes halftone dots and moire from printed scans",
+        stage="restore",
+        description=(
+            "1× print-scan descreener (NAFNet-Descreen-DCT) for offset magazines, newspapers, "
+            "rotogravure, and Ben-Day halftones. Planned model; weights are not published yet."
+        ),
+        size_bytes=0,
+        sha256="",
+        download_url="",
+        architecture="NAFNet-Descreen-DCT",
+        native_scale=1,
+        purposes=(ModelPurpose.SCANS,),
+        quality_tier=QualityTier.HIGH,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=32,
+        source_url="https://github.com/HerRei/localsr-models",
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        commercial_use_status="allowed",
+        preset_eligible=False,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogModel(
+        model_id="localsr_colour_v2",
+        name="LocalSR Colour v2",
+        filename="",
+        role="Colour for black-and-white photos",
+        stage="restore",
+        description=(
+            "1× colourisation model for black-and-white photos. Planned model; weights are not "
+            "published yet."
+        ),
+        size_bytes=0,
+        sha256="",
+        download_url="",
+        architecture="DDColor",
+        native_scale=1,
+        purposes=(ModelPurpose.COLORIZE, ModelPurpose.PHOTO),
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=0,
+        source_url="https://github.com/HerRei/localsr-app-models",
+        license_name="PolyForm-Shield-1.0.0",
+        author="Hermes Reisner",
+        commercial_use_status="allowed",
+        preset_eligible=False,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogModel(
+        model_id="localsr_face_realistic_x1",
+        name="LocalSR Face Realistic",
+        filename="",
+        role="Stage 2 realistic face restoration in the Faces step",
+        stage="face_recovery",
+        description=(
+            "Stage 2 face restoration model (~30M pure-conv, 512 px aligned face crops) for the "
+            "Faces step. Planned model; weights are not published yet."
+        ),
+        size_bytes=0,
+        sha256="",
+        download_url="",
+        architecture="Pure-conv (~30M)",
+        native_scale=1,
+        purposes=(ModelPurpose.FACE_RECOVERY,),
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=0,
+        source_url="https://github.com/HerRei/localsr-app-models",
+        license_name="PolyForm-Shield-1.0.0",
+        author="Hermes Reisner",
+        commercial_use_status="allowed",
+        preset_eligible=False,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogModel(
+        model_id="localsr_astro_denoise_x1",
+        name="LocalSR Astro Denoise",
+        filename="",
+        role="Linear-light denoising for astrophotography and 32-bit FITS",
+        stage="astro",
+        description=(
+            "Linear-light 1× astrophotography denoiser (AstroDenoise-NAFNet, 18.01M parameters) "
+            "for 32-bit FITS deep-sky masters and nightscapes. Planned model; weights are not "
+            "published yet."
+        ),
+        size_bytes=0,
+        sha256="",
+        download_url="",
+        architecture="AstroDenoise-NAFNet",
+        native_scale=1,
+        purposes=(ModelPurpose.ASTRO, ModelPurpose.DENOISE),
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=96,
+        source_url="https://github.com/HerRei/localsr-models",
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        commercial_use_status="allowed",
+        preset_eligible=False,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogModel(
+        model_id="localsr_astro_deconv_x1",
+        name="LocalSR Astro Deconvolution",
+        filename="",
+        role="Star PSF deconvolution for astrophotography and 32-bit FITS",
+        stage="astro",
+        description=(
+            "Linear-light 1× optical star PSF deconvolution model (AstroDeconv-NAFNet, 21.73M "
+            "parameters) for 32-bit FITS deep-sky masters. Planned model; weights are not "
+            "published yet."
+        ),
+        size_bytes=0,
+        sha256="",
+        download_url="",
+        architecture="AstroDeconv-NAFNet",
+        native_scale=1,
+        purposes=(ModelPurpose.ASTRO, ModelPurpose.DEBLUR),
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=96,
+        source_url="https://github.com/HerRei/localsr-models",
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        commercial_use_status="allowed",
+        preset_eligible=False,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogModel(
+        model_id="localsr_raw_bayer_x1",
+        name="LocalSR RAW Bayer",
+        filename="",
+        role="Joint demosaic and denoise for Bayer camera RAWs",
+        stage="raw",
+        description=(
+            "Sensor-space 1× joint demosaic and denoise model (2×2 packed NAFNet, 28.02M "
+            "parameters) writing Linear DNG output. Planned model; weights are not published yet."
+        ),
+        size_bytes=0,
+        sha256="",
+        download_url="",
+        architecture="RAW-NAFNet (2×2 Bayer)",
+        native_scale=1,
+        purposes=(ModelPurpose.RAW,),
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=32,
+        source_url="https://github.com/HerRei/localsr-models",
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        commercial_use_status="allowed",
+        preset_eligible=False,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogModel(
+        model_id="localsr_raw_xtrans_x1",
+        name="LocalSR RAW X-Trans",
+        filename="",
+        role="Joint demosaic and denoise for Fujifilm X-Trans RAWs",
+        stage="raw",
+        description=(
+            "Sensor-space 1× joint demosaic and denoise model (6×6 packed NAFNet, 21.75M "
+            "parameters) for Fujifilm X-Trans sensors, writing Linear DNG output. Planned model; "
+            "weights are not published yet."
+        ),
+        size_bytes=0,
+        sha256="",
+        download_url="",
+        architecture="RAW-NAFNet (6×6 X-Trans)",
+        native_scale=1,
+        purposes=(ModelPurpose.RAW,),
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=48,
+        source_url="https://github.com/HerRei/localsr-models",
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        commercial_use_status="allowed",
+        preset_eligible=False,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+)
+
 CATALOG_BY_ID = {model.model_id: model for model in MODEL_CATALOG}
+COMING_SOON_BY_ID = {model.model_id: model for model in COMING_SOON_MODELS}
 # The model Dust & scratches uses for wide marks when it is installed (core/repair.py).
 INPAINT_MODEL = CATALOG_BY_ID["migan"]
 CATALOG_BY_FILENAME = {model.filename: model for model in MODEL_CATALOG}
@@ -1387,6 +1712,10 @@ class CatalogVideoModel:
     speed_tier: int = 0
     # The size in plain words when the family has several members ("Full detail", "Compact").
     variant: str = ""
+    # Planned/implemented architecture and native scale factors (especially for coming-soon models).
+    architecture: str = ""
+    scales: tuple[int, ...] = ()
+    availability: ModelAvailability = ModelAvailability.AVAILABLE
 
     @property
     def total_size_bytes(self) -> int:
@@ -1662,6 +1991,218 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
 )
 VIDEO_CATALOG_BY_ID = {model.model_id: model for model in VIDEO_MODEL_CATALOG}
 
+COMING_SOON_VIDEO_MODELS: tuple[CatalogVideoModel, ...] = (
+    CatalogVideoModel(
+        model_id="localsr_video_denoise",
+        name="LocalSR Video Denoise",
+        summary="Multi-frame temporal video denoising",
+        description=(
+            "1× temporal video denoiser (Gated Shift-NAFNet, 7-frame window, 6.45M parameters) "
+            "for high-ISO camera noise, codec compression, and 10-bit Log/HDR footage. Planned "
+            "model; weights are not published yet."
+        ),
+        family="localsr_video_denoise",
+        engine_kind="shift_nafnet_denoise",
+        architecture="Gated Shift-NAFNet",
+        scales=(1,),
+        files=(),
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        source_url="https://github.com/HerRei/localsr-models",
+        min_unified_memory_gb=0,
+        min_vram_gb=0,
+        temporal_window=7,
+        temporal_overlap=0,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogVideoModel(
+        model_id="localsr_vsr_x2",
+        variant="2×",
+        name="LocalSR Video SR ×2",
+        summary="2× multi-frame temporal video upscaling",
+        description=(
+            "2× multi-frame temporal video upscaler (Gated Shift-PLK-U, 7-frame window, ~10.3M "
+            "parameters) with 4-slider restoration control. Planned model; weights are not "
+            "published yet."
+        ),
+        family="localsr_vsr",
+        engine_kind="shift_plk_vsr",
+        architecture="Gated Shift-PLK-U",
+        scales=(2,),
+        files=(),
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        source_url="https://github.com/HerRei/localsr-models",
+        min_unified_memory_gb=0,
+        min_vram_gb=0,
+        temporal_window=7,
+        temporal_overlap=0,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogVideoModel(
+        model_id="localsr_vsr_x4",
+        variant="4×",
+        name="LocalSR Video SR ×4",
+        summary="4× multi-frame temporal video upscaling",
+        description=(
+            "4× multi-frame temporal video upscaler (Gated Shift-PLK-U, 7-frame window, ~10.3M "
+            "parameters) with 4-slider restoration control. Planned model; weights are not "
+            "published yet."
+        ),
+        family="localsr_vsr",
+        engine_kind="shift_plk_vsr",
+        architecture="Gated Shift-PLK-U",
+        scales=(4,),
+        files=(),
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        source_url="https://github.com/HerRei/localsr-models",
+        min_unified_memory_gb=0,
+        min_vram_gb=0,
+        temporal_window=7,
+        temporal_overlap=0,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogVideoModel(
+        model_id="localsr_deint_clean",
+        variant="Clean",
+        name="LocalSR Deint Clean",
+        summary="Neural bob-deinterlacing",
+        description=(
+            "1× parity-aware neural bob-deinterlacer (Shift-NAFNet, 5-field window, 3.62M "
+            "parameters) for interlaced video. Planned model; weights are not published yet."
+        ),
+        family="localsr_deint",
+        engine_kind="shift_nafnet_deint",
+        architecture="Shift-NAFNet (5-field parity-aware)",
+        scales=(1,),
+        files=(),
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        source_url="https://github.com/HerRei/localsr-models",
+        min_unified_memory_gb=0,
+        min_vram_gb=0,
+        temporal_window=5,
+        temporal_overlap=0,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogVideoModel(
+        model_id="localsr_analog_vhs_dvd",
+        variant="VHS / DVD",
+        name="LocalSR Analog VHS/DVD",
+        summary="Deinterlace and analog VHS, MiniDV, and DVD cleanup",
+        description=(
+            "1× neural deinterlacer and analog restoration model (Shift-NAFNet, 7-field window, "
+            "5.56M parameters) for VHS, S-VHS, MiniDV, and DVD transfers. Planned model; weights "
+            "are not published yet."
+        ),
+        family="localsr_deint",
+        engine_kind="shift_nafnet_deint",
+        architecture="Shift-NAFNet (7-field parity-aware)",
+        scales=(1,),
+        files=(),
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        source_url="https://github.com/HerRei/localsr-models",
+        min_unified_memory_gb=0,
+        min_vram_gb=0,
+        temporal_window=7,
+        temporal_overlap=0,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogVideoModel(
+        model_id="localsr_video_flicker",
+        name="LocalSR Video Flicker Fix",
+        summary="Reduces temporal flicker after frame-by-frame upscaling",
+        description=(
+            "1× post-upscale temporal flicker-fix pass (planned TemporalFix / BC2 consistency "
+            "model, 4-frame window). Planned model; weights are not published yet."
+        ),
+        family="localsr_video_flicker",
+        engine_kind="video_flicker",
+        architecture="TemporalFix / BC2",
+        scales=(1,),
+        files=(),
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        source_url="https://github.com/HerRei/localsr-models",
+        min_unified_memory_gb=0,
+        min_vram_gb=0,
+        temporal_window=4,
+        temporal_overlap=0,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+)
+COMING_SOON_VIDEO_BY_ID = {model.model_id: model for model in COMING_SOON_VIDEO_MODELS}
+
+
+def all_catalog_models() -> tuple[CatalogModel, ...]:
+    """All image/step models shown in the library (available and coming soon)."""
+    return MODEL_CATALOG + COMING_SOON_MODELS
+
+
+def all_video_models() -> tuple[CatalogVideoModel, ...]:
+    """All video models shown in the library (available and coming soon)."""
+    return VIDEO_MODEL_CATALOG + COMING_SOON_VIDEO_MODELS
+
+
+def coming_soon_model(model_id: str) -> CatalogModel | CatalogVideoModel | None:
+    """Return the coming-soon image or video entry for ``model_id``, or None."""
+    if not model_id:
+        return None
+    return COMING_SOON_BY_ID.get(model_id) or COMING_SOON_VIDEO_BY_ID.get(model_id)
+
+
+def coming_soon_error_message(model: CatalogModel | CatalogVideoModel) -> str:
+    """Plain refusal message when a normal job or download targets a coming-soon model."""
+    return f"{model.name} is coming soon and can't be used yet."
+
+
+STANDIN_ENV_PREFIX = "LOCALSR_DEV_STANDIN_"
+
+
+def standin_env_var(model_id: str) -> str:
+    """Environment variable naming a local `.safetensors` stand-in for ``model_id``."""
+    normalized = re.sub(r"[^A-Za-z0-9]+", "_", model_id).strip("_").upper()
+    return f"{STANDIN_ENV_PREFIX}{normalized}"
+
+
+def resolve_standin_checkpoint(model_id: str) -> Path | None:
+    """Return a developer-only local `.safetensors` path for a coming-soon model, or None.
+
+    OFF by default: returns None unless ``LOCALSR_DEV_STANDIN_<MODEL_ID>`` is set. Never
+    overrides pinned available models, refuses non-`.safetensors` checkpoints, and logs loudly
+    whenever a stand-in checkpoint is active.
+    """
+    model = coming_soon_model(model_id)
+    if model is None:
+        return None
+    env_name = standin_env_var(model_id)
+    raw = os.environ.get(env_name, "").strip()
+    if not raw:
+        return None
+    candidate = Path(raw).expanduser()
+    if candidate.suffix.lower() != ".safetensors":
+        raise ValueError(
+            f"Developer stand-in for {model.name} requires a .safetensors file, "
+            f"not {candidate.name or raw}."
+        )
+    if not candidate.is_file():
+        raise FileNotFoundError(
+            f"Developer stand-in checkpoint not found for {model.name} ({env_name}): {candidate}"
+        )
+    resolved = candidate.resolve()
+    logger.warning(
+        "DEVELOPER STAND-IN ACTIVE (%s): using unpinned local checkpoint %s for coming-soon "
+        "model %s (%s).",
+        env_name,
+        resolved,
+        model.name,
+        model.model_id,
+    )
+    return resolved
+
+
 # Frame interpolation models: optional stages of a video job, never video engines.
 # RIFE 4.26 was selected using synthetic held-out-frame comparisons; the
 # Practical-RIFE README places its model links under the project's MIT license. The official copy sits in a
@@ -1793,7 +2334,6 @@ class CatalogPhotoModel(CatalogVideoModel):
     measured) and ``peak_vram_bytes`` (CUDA and ROCm, the release's numbers plus margin).
     """
 
-    scales: tuple[int, ...] = ()
     parameters: tuple[str, ...] = ()
     quantized: bool = False
     # Too slow on the CPU to offer there (measured); the engine refuses it and the window hides it.
@@ -1960,6 +2500,10 @@ class ModelStore:
         return self.root / model.filename
 
     def is_installed(self, model: CatalogModel) -> bool:
+        if model.availability == ModelAvailability.COMING_SOON:
+            return False
+        if not model.filename or model.size_bytes <= 0 or len(model.sha256) != 64:
+            return False
         return self._verified_file(self.path_for(model), model.size_bytes, model.sha256)
 
     def bundle_dir_for(self, model: CatalogVideoModel) -> Path:
@@ -1972,6 +2516,8 @@ class ModelStore:
         return self._verified_file(self.bundle_file_path(model, file), file.size_bytes, file.sha256)
 
     def is_bundle_installed(self, model: CatalogVideoModel) -> bool:
+        if model.availability == ModelAvailability.COMING_SOON or not model.files:
+            return False
         for file in model.files:
             if not self.is_bundle_file_installed(model, file):
                 return False
@@ -2205,8 +2751,13 @@ def download_model(
     pinned size needs at 50 kB/s if longer), so a server that only trickles
     bytes cannot hold it forever; the partial then stays for a later resume.
     """
+    if getattr(model, "availability", ModelAvailability.AVAILABLE) == ModelAvailability.COMING_SOON:
+        raise ModelDownloadError(coming_soon_error_message(model))
     if f"/{UNSET_REVISION}/" in model.download_url:
         raise ModelDownloadError(f"{model.name} is not available for download yet in this build.")
+    if not model.download_url or model.size_bytes <= 0 or len(model.sha256) != 64:
+        name = getattr(model, "name", getattr(model, "filename", "This model"))
+        raise ModelDownloadError(f"{name} is not available for download yet in this build.")
     destination = Path(destination)
     try:
         destination.parent.mkdir(parents=True, exist_ok=True)
