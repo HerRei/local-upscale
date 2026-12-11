@@ -465,7 +465,7 @@ def test_out_of_memory_while_opening_is_not_a_verdict(monkeypatch, tmp_path):
 
     converted, _ = gated(monkeypatch, tmp_path, ("a", "b"))
 
-    def no_memory(self, graph, config):
+    def no_memory(self, graph, config, graph_hash=""):
         raise RuntimeError("Failed to allocate memory for the graph")
 
     monkeypatch.setattr(onnx_runtime._OnnxImage, "_create", no_memory)
@@ -714,11 +714,11 @@ def test_a_cancelled_switch_to_the_next_configuration_is_tried_again(monkeypatch
     create = onnx_runtime._OnnxImage._create
     interrupted = []
 
-    def cancelled_once(self, graph, config):
+    def cancelled_once(self, graph, config, graph_hash=""):
         if config[0] == "sound" and not interrupted:
             interrupted.append(config[0])
             raise InterruptedError("Cancelled")
-        return create(self, graph, config)
+        return create(self, graph, config, graph_hash)
 
     monkeypatch.setattr(onnx_runtime._OnnxImage, "_create", cancelled_once)
     # A flat tile caches the state while "broken" is still being checked; the next,
@@ -850,9 +850,9 @@ def test_a_profile_that_stays_unreadable_is_tried_once_more_then_the_cpu_runs(
     create = onnx_runtime._OnnxImage._create
     created = []
 
-    def counted(self, graph, config):
+    def counted(self, graph, config, graph_hash=""):
         created.append(config[0])
-        return create(self, graph, config)
+        return create(self, graph, config, graph_hash)
 
     monkeypatch.setattr(onnx_runtime._OnnxImage, "_close_profile", unreadable)
     monkeypatch.setattr(onnx_runtime._OnnxImage, "_create", counted)
@@ -884,9 +884,9 @@ def _recording_notes(monkeypatch, tmp_path):
 
     create = onnx_runtime._OnnxImage._create
 
-    def recording_create(self, graph, config):
+    def recording_create(self, graph, config, graph_hash=""):
         seen["create"].append(len(list(tmp_path.glob("running-*.json"))))
-        session, trace = create(self, graph, config)
+        session, trace = create(self, graph, config, graph_hash)
         return Session(session), trace
 
     reference = onnx_runtime._OnnxImage._reference
@@ -1475,7 +1475,9 @@ def test_a_session_that_never_opens_stops_the_job_with_a_sentence_and_stores_not
     converted, _ = gated(monkeypatch, tmp_path, ("a", "b"))
     release = threading.Event()
     monkeypatch.setattr(
-        onnx_runtime._OnnxImage, "_create", lambda self, graph, config: release.wait()
+        onnx_runtime._OnnxImage,
+        "_create",
+        lambda self, graph, config, graph_hash="": release.wait(),
     )
     statuses = []
     converted.set_status_callback(statuses.append)
@@ -1511,7 +1513,9 @@ def test_cancelling_while_a_session_opens_returns_at_once(monkeypatch, tmp_path)
     release, cancel = threading.Event(), threading.Event()
     converted.set_cancel_event(cancel)
     monkeypatch.setattr(
-        onnx_runtime._OnnxImage, "_create", lambda self, graph, config: release.wait()
+        onnx_runtime._OnnxImage,
+        "_create",
+        lambda self, graph, config, graph_hash="": release.wait(),
     )
     threading.Timer(0.2, cancel.set).start()
     started = time.monotonic()
@@ -1567,7 +1571,7 @@ def npu_engine(monkeypatch, tmp_path, child):
     monkeypatch.setattr(
         onnx_runtime._OnnxImage,
         "_create",
-        lambda self, graph, config: sessions.append(config) or (object(), None),
+        lambda self, graph, config, graph_hash="": sessions.append(config) or (object(), None),
     )
     monkeypatch.setattr(onnx_runtime._OnnxImage, "_release_session", staticmethod(lambda s: None))
     route = OnnxRoute(
