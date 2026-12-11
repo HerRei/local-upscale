@@ -1,61 +1,61 @@
 {
   "schema_version": 1,
-  "version": "0.7.3-beta",
+  "version": "0.7.4-beta",
   "artifacts": [
     {
       "id": "macos-arm64-mps",
-      "filename": "LocalSR-v0.7.3-beta-macOS-arm64.dmg",
+      "filename": "LocalSR-v0.7.4-beta-macOS-arm64.dmg",
       "platform": "macos",
       "architecture": "arm64",
       "backend": "MPS",
       "signing": "developer-id-notarized",
       "update_target": "darwin-aarch64-mps-native",
-      "portable_zip": "LocalSR-v0.7.3-beta-macOS-arm64-portable.zip"
+      "portable_zip": "LocalSR-v0.7.4-beta-macOS-arm64-portable.zip"
     },
     {
       "id": "windows-x86_64-cuda",
-      "filename": "LocalSR-v0.7.3-beta-Windows-CUDA-x86_64.exe",
+      "filename": "LocalSR-v0.7.4-beta-Windows-CUDA-x86_64.exe",
       "platform": "windows",
       "architecture": "x86_64",
       "backend": "CUDA",
       "signing": "authenticode-valid",
       "update_target": "windows-x86_64-cuda-native",
       "external_engine": true,
-      "portable_zip": "LocalSR-v0.7.3-beta-Windows-CUDA-x86_64-portable.zip"
+      "portable_zip": "LocalSR-v0.7.4-beta-Windows-CUDA-x86_64-portable.zip"
     },
     {
       "id": "windows-x86_64-cpu",
-      "filename": "LocalSR-v0.7.3-beta-Windows-CPU-x86_64.exe",
+      "filename": "LocalSR-v0.7.4-beta-Windows-CPU-x86_64.exe",
       "platform": "windows",
       "architecture": "x86_64",
       "backend": "CPU",
       "signing": "authenticode-valid",
       "update_target": "windows-x86_64-cpu-native",
-      "portable_zip": "LocalSR-v0.7.3-beta-Windows-CPU-x86_64-portable.zip"
+      "portable_zip": "LocalSR-v0.7.4-beta-Windows-CPU-x86_64-portable.zip"
     },
     {
       "id": "windows-x86_64-directml",
-      "filename": "LocalSR-v0.7.3-beta-Windows-DirectML-x86_64.exe",
+      "filename": "LocalSR-v0.7.4-beta-Windows-DirectML-x86_64.exe",
       "platform": "windows",
       "architecture": "x86_64",
       "backend": "DirectML",
       "signing": "authenticode-valid",
       "update_target": "windows-x86_64-directml-native",
-      "portable_zip": "LocalSR-v0.7.3-beta-Windows-DirectML-x86_64-portable.zip"
+      "portable_zip": "LocalSR-v0.7.4-beta-Windows-DirectML-x86_64-portable.zip"
     },
     {
       "id": "linux-x86_64-cpu",
-      "filename": "LocalSR-v0.7.3-beta-Linux-CPU-x86_64.AppImage",
+      "filename": "LocalSR-v0.7.4-beta-Linux-CPU-x86_64.AppImage",
       "platform": "linux",
       "architecture": "x86_64",
       "backend": "CPU",
       "signing": "sha256",
       "update_target": "linux-x86_64-cpu-native",
-      "portable_zip": "LocalSR-v0.7.3-beta-Linux-CPU-x86_64-portable.zip"
+      "portable_zip": "LocalSR-v0.7.4-beta-Linux-CPU-x86_64-portable.zip"
     },
     {
       "id": "linux-x86_64-cpu-deb",
-      "filename": "LocalSR-v0.7.3-beta-Linux-CPU-amd64.deb",
+      "filename": "LocalSR-v0.7.4-beta-Linux-CPU-amd64.deb",
       "platform": "linux",
       "architecture": "x86_64",
       "backend": "CPU",
@@ -64,7 +64,7 @@
     },
     {
       "id": "linux-x86_64-cuda",
-      "filename": "LocalSR-v0.7.3-beta-Linux-CUDA-x86_64.AppImage",
+      "filename": "LocalSR-v0.7.4-beta-Linux-CUDA-x86_64.AppImage",
       "platform": "linux",
       "architecture": "x86_64",
       "backend": "CUDA",
@@ -73,7 +73,7 @@
     },
     {
       "id": "linux-x86_64-rocm",
-      "filename": "LocalSR-v0.7.3-beta-Linux-ROCm-x86_64.AppImage",
+      "filename": "LocalSR-v0.7.4-beta-Linux-ROCm-x86_64.AppImage",
       "platform": "linux",
       "architecture": "x86_64",
       "backend": "AMD-ROCm",
