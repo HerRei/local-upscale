@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+- **Free disk space on macOS matches Finder (#235).** LocalSR now includes the space macOS
+  frees on demand (such as local snapshots and system caches) when checking whether a job,
+  model or update fits on disk, instead of refusing jobs when Finder still shows enough room.
+- **Video jobs no longer reserve space for a lossless copy they do not write (#235).** When a
+  whole SDR video goes straight into the Mac's hardware encoder, LocalSR now checks room only
+  for the encoded output files rather than adding a full-size lossless intermediate.
+
 ## [0.7.3-beta] - 2026-12-11
 
 - **Zoomed previews stay sharp more often (#230).** LocalSR shows a sharp crop of the photo when

@@ -70,7 +70,7 @@ impl PortableCopy {
         PortableInfo {
             data_directory: self.data.to_string_lossy().into_owned(),
             folder_name: DATA_FOLDER.into(),
-            free_bytes: fs2::available_space(&self.data).ok(),
+            free_bytes: crate::free_space::available(&self.data).ok(),
         }
     }
 }

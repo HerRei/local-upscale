@@ -34,6 +34,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from localsr.core.disk_space import available_bytes
+
 from .. import __version__ as APP_VERSION
 from .preparation import PreparationTimeout, bounded_preparation
 
@@ -571,7 +573,7 @@ class _CoreMLImage(torch.nn.Module):
             return True
         needed = COMPILE_BYTES_PER_PIXEL * shape[0] * shape[1] + COMPILE_FREE_HEADROOM
         free = min(
-            shutil.disk_usage(path).free
+            available_bytes(path)
             for path in (_existing_parent(cache_directory()), Path(tempfile.gettempdir()))
         )
         if free >= needed:

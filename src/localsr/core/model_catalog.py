@@ -1,7 +1,6 @@
 import errno
 import hashlib
 import os
-import shutil
 import sys
 import threading
 import time
@@ -12,6 +11,8 @@ from enum import IntEnum, StrEnum
 from pathlib import Path
 from typing import BinaryIO
 from urllib.parse import urlparse
+
+from localsr.core.disk_space import available_bytes
 
 CATALOG_REVISION = "867e7c0ad519aba5d36b5bb4ef4a4a91781914c4"
 CATALOG_BASE_URL = (
@@ -2221,7 +2222,7 @@ def download_model(
         kept = 0
     required_disk = int((model.size_bytes - kept) * 1.15)
     try:
-        available_disk = shutil.disk_usage(destination.parent).free
+        available_disk = available_bytes(destination.parent)
     except OSError as error:
         _raise_for_storage_os_error(error)
         raise ModelDownloadError(f"Cannot check disk space in model folder: {error}") from error

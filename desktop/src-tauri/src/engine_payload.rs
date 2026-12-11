@@ -229,7 +229,7 @@ pub(crate) fn free_space(folder: &Path) -> io::Result<u64> {
     if let Some(bytes) = FREE_SPACE.with(|bytes| bytes.get()) {
         return Ok(bytes);
     }
-    fs2::available_space(folder)
+    crate::free_space::available(folder)
 }
 
 /// Whether `name` is `<prefix><process id>`, a folder an installation names.

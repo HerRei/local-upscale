@@ -30,7 +30,12 @@ from .face_compositing import blend_tile_outputs, classify_tile
 from .face_detection import FaceMask, detect_faces, face_mask_for_tile_core
 from .frame_interpolation import ORDERS, InterpolationTarget
 from .inference import InferenceEngine
-from .media_codecs import EXTERNAL_OUTPUT_CODECS, av1_film_grain_level, validate_output
+from .media_codecs import (
+    EXTERNAL_OUTPUT_CODECS,
+    SYSTEM_OUTPUT_CODECS,
+    av1_film_grain_level,
+    validate_output,
+)
 from .sdr_to_hdr import SdrToHdr
 from .steps import STEPS_BY_ID, resolved_step_params
 from .tiling import generate_tiles
@@ -46,6 +51,7 @@ from .video_io import (
     frame_rate_from_timestamps,
     probe_video,
     selected_frame_count,
+    streams_to_system,
     validate_hdr_encoder,
     written_seconds,
 )
@@ -554,6 +560,27 @@ def _run_video_job(
         fps=float(export_fps),
         video_bit_depth=config.video_bit_depth,
     )
+    export_hdr_format = (
+        sdr_to_hdr.hdr_format
+        if sdr_to_hdr is not None
+        else probe.hdr_format
+        if preserve_hdr
+        else ""
+    )
+    rate_unchanged = config.fps_override is None
+    whole_clip = config.start_frame is None and config.end_frame is None and rate_unchanged
+    needs_master = config.video_codec in (
+        EXTERNAL_OUTPUT_CODECS + SYSTEM_OUTPUT_CODECS
+    ) and not streams_to_system(
+        config.external_ffmpeg,
+        config.video_codec,
+        config.container,
+        export_hdr_format,
+        config.video_bit_depth,
+        output_width,
+        output_height,
+        whole_clip,
+    )
     require_video_room(
         {
             "temporary_directory": config.temporary_directory,
@@ -563,10 +590,9 @@ def _run_video_job(
         output_width,
         output_height,
         export_frames,
-        master=config.video_codec in EXTERNAL_OUTPUT_CODECS or config.video_codec == "prores_hq",
+        master=needs_master,
     )
 
-    rate_unchanged = config.fps_override is None
     raw_audio_source = (
         config.audio_path
         if isinstance(config.video_path, ImageSequence)

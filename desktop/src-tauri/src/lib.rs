@@ -22,6 +22,7 @@ mod engine_manager;
 mod engine_payload;
 mod error;
 mod found_marks;
+mod free_space;
 mod gpu_notice;
 mod grants;
 mod hand_off;

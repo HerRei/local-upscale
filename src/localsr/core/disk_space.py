@@ -16,6 +16,7 @@ import errno
 import os
 import shutil
 import sys
+import threading
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,7 +34,134 @@ _SLACK = 1 << 20
 # The output memmap holds uint8 or uint16 samples.
 _MEMMAP_CHANNELS = 3
 
+_ORIG_DISK_USAGE = shutil.disk_usage
 disk_usage = shutil.disk_usage
+
+_CF_LOCK = threading.Lock()
+_CF_STATE: tuple[Any, Any] | None | bool = False
+
+
+def _corefoundation_important_usage_lookup() -> tuple[Any, Any] | None:
+    """Load CoreFoundation's important-usage volume key once, or None when unavailable."""
+    global _CF_STATE
+    if _CF_STATE is not False:
+        return _CF_STATE if _CF_STATE else None
+    with _CF_LOCK:
+        if _CF_STATE is not False:
+            return _CF_STATE if _CF_STATE else None
+        try:
+            import ctypes
+
+            cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+            cf.CFURLCreateFromFileSystemRepresentation.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_char_p,
+                ctypes.c_ssize_t,
+                ctypes.c_bool,
+            ]
+            cf.CFURLCreateFromFileSystemRepresentation.restype = ctypes.c_void_p
+            cf.CFURLCopyResourcePropertyForKey.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+            ]
+            cf.CFURLCopyResourcePropertyForKey.restype = ctypes.c_bool
+            cf.CFNumberGetValue.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_int,
+                ctypes.c_void_p,
+            ]
+            cf.CFNumberGetValue.restype = ctypes.c_bool
+            cf.CFGetTypeID.argtypes = [ctypes.c_void_p]
+            cf.CFGetTypeID.restype = ctypes.c_ulong
+            cf.CFNumberGetTypeID.argtypes = []
+            cf.CFNumberGetTypeID.restype = ctypes.c_ulong
+            cf.CFRelease.argtypes = [ctypes.c_void_p]
+            cf.CFRelease.restype = None
+            key = ctypes.c_void_p.in_dll(cf, "kCFURLVolumeAvailableCapacityForImportantUsageKey")
+            _CF_STATE = (cf, key)
+        except Exception:  # noqa: BLE001
+            _CF_STATE = None
+        return _CF_STATE if _CF_STATE else None
+
+
+def _macos_important_usage_bytes(path: str | os.PathLike) -> int | None:
+    """Return macOS available capacity for important usage, or None on any failure."""
+    if sys.platform != "darwin":
+        return None
+    loaded = _corefoundation_important_usage_lookup()
+    if loaded is None:
+        return None
+    cf, key = loaded
+    import ctypes
+
+    url = None
+    value = ctypes.c_void_p()
+    error = ctypes.c_void_p()
+    try:
+        encoded = os.fsencode(path)
+        url = cf.CFURLCreateFromFileSystemRepresentation(
+            None, encoded, len(encoded), os.path.isdir(path)
+        )
+        if not url:
+            return None
+        ok = cf.CFURLCopyResourcePropertyForKey(url, key, ctypes.byref(value), ctypes.byref(error))
+        if not ok or not value.value:
+            return None
+        if cf.CFGetTypeID(value) != cf.CFNumberGetTypeID():
+            return None
+        number = ctypes.c_int64()
+        k_cf_number_sint64_type = 4
+        if not cf.CFNumberGetValue(value, k_cf_number_sint64_type, ctypes.byref(number)):
+            return None
+        result = int(number.value)
+        return result if result > 0 else None
+    except Exception:  # noqa: BLE001
+        return None
+    finally:
+        if value.value:
+            cf.CFRelease(value)
+        if error.value:
+            cf.CFRelease(error)
+        if url:
+            cf.CFRelease(url)
+
+
+_ORIG_IMPORTANT_USAGE = _macos_important_usage_bytes
+_important_usage_bytes: Callable[[str | os.PathLike], int | None] = _macos_important_usage_bytes
+
+
+def _disk_usage_fn() -> Callable[[str | os.PathLike], Any]:
+    return disk_usage if disk_usage is not _ORIG_DISK_USAGE else shutil.disk_usage
+
+
+def available_bytes(path: str | os.PathLike) -> int:
+    """Free bytes on the volume holding ``path``.
+
+    On macOS, returns ``kCFURLVolumeAvailableCapacityForImportantUsageKey`` when
+    available and larger than ``statvfs``, falling back to ``disk_usage(path).free``
+    on any error, missing/non-positive result, or smaller value (and when tests
+    monkeypatch ``disk_usage`` without patching the CoreFoundation lookup).
+    """
+    usage_fn = _disk_usage_fn()
+    statvfs_free = int(usage_fn(path).free)
+    if sys.platform != "darwin":
+        return statvfs_free
+    if usage_fn is not _ORIG_DISK_USAGE and _important_usage_bytes is _ORIG_IMPORTANT_USAGE:
+        return statvfs_free
+    try:
+        important = _important_usage_bytes(path)
+    except Exception:  # noqa: BLE001
+        return statvfs_free
+    if (
+        isinstance(important, int)
+        and not isinstance(important, bool)
+        and important > 0
+        and important > statvfs_free
+    ):
+        return important
+    return statvfs_free
 
 
 @dataclass(frozen=True)
@@ -71,9 +199,10 @@ def _system_devices() -> set[int]:
 
 def volume_of(folder: str | os.PathLike) -> Volume:
     path = _existing(folder)
-    usage = disk_usage(path)
+    total = int(_disk_usage_fn()(path).total)
+    free = available_bytes(path)
     device = os.stat(path).st_dev
-    return Volume(device, int(usage.free), int(usage.total), device in _system_devices())
+    return Volume(device, free, total, device in _system_devices())
 
 
 def reserve_for(volume: Volume) -> int:
