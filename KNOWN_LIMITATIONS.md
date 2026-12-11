@@ -1,12 +1,12 @@
 # Known limitations
 
-These apply to v0.7.2-beta. Please read them before starting a long job.
+These apply to v0.7.3-beta. Please read them before starting a long job.
 
 ## Platforms
 
-- Published packages: macOS on Apple Silicon (v0.7.2-beta); Windows CPU, DirectML
+- Published packages: macOS on Apple Silicon (v0.7.3-beta); Windows CPU, DirectML
   and NVIDIA CUDA installers and Linux CPU (AppImage and `.deb`), AMD ROCm and NVIDIA CUDA
-  AppImages, plus portable `.zip` copies for all three platforms (v0.7.2-beta; image editing
+  AppImages, plus portable `.zip` copies for all three platforms (v0.7.3-beta; image editing
   is tested only on the Mac). The CUDA and DirectML editions are **untested**: CUDA has never
   run on an NVIDIA GPU (the app labels it Labs), and DirectML's NAFNet denoising results still
   miss the accuracy tolerance. Intel XPU packages are held back; [Platforms](docs/platforms.md)
