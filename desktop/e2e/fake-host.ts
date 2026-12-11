@@ -128,6 +128,8 @@ export interface Scenario {
   installed?: string[];
   /** Catalog model ids that are not installed and that LocalSR may not download itself. */
   needsFile?: string[];
+  /** Optional `expected_size_bytes` overrides by model id for coming-soon stand-ins. */
+  expectedSizeBytes?: Record<string, number>;
   settings?: Record<string, unknown>;
   /** Saved recipes the host lists. */
   recipes?: Record<string, unknown>[];
@@ -855,6 +857,23 @@ function hostScript(scenario: Scenario): void {
       if (!model) throw new Error(`Fixture model ${id} is not in the catalog`);
       model.installed = false;
       model.automated_download_allowed = false;
+    }
+    if (scenario.expectedSizeBytes) {
+      const allModels = [
+        ...s.catalog.models,
+        ...s.catalog.video_models,
+        ...(s.catalog.photo_models ?? []),
+        ...s.catalog.interpolation_models,
+        ...(s.catalog.audio_models ?? []),
+        ...s.edit.models,
+        ...(s.edit.addons ?? []),
+        ...(s.edit.step_models ?? []),
+      ];
+      for (const [id, bytes] of Object.entries(scenario.expectedSizeBytes)) {
+        const model = allModels.find((m: Json) => m.model_id === id);
+        if (!model) throw new Error(`Fixture model ${id} is not in the catalog`);
+        model.expected_size_bytes = bytes;
+      }
     }
     if (scenario.relativeTime) {
       // A scenario that sets weights sets all of them: the others have none, so the library
@@ -2813,6 +2832,9 @@ function hostScript(scenario: Scenario): void {
           ...(snapshot.edit.addons ?? []),
           ...(snapshot.edit.step_models ?? []),
         ].find((m: Json) => m.model_id === modelId);
+        if (model?.availability === 'coming_soon') {
+          throw 'This model is coming soon; weights are not published yet.';
+        }
         const totalBytes = Number(model?.size_bytes ?? model?.total_size_bytes ?? 10_000_000);
         const runningCount = activeDownloads.filter((item) => item.status === 'downloading').length;
         const status: 'queued' | 'downloading' = runningCount < 3 ? 'downloading' : 'queued';

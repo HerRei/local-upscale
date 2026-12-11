@@ -660,6 +660,7 @@ test.describe('overflow and alignment', () => {
         all.map((row) => {
           const fit = row.querySelector<HTMLElement>('.row-fit span');
           return {
+            soon: row.classList.contains('soon'),
             row: row.scrollWidth - row.clientWidth,
             fit: fit ? fit.getBoundingClientRect().right - row.getBoundingClientRect().right : 0,
             line: !!fit,
@@ -668,8 +669,10 @@ test.describe('overflow and alignment', () => {
       );
       for (const entry of widths) {
         expect(entry.row).toBeLessThanOrEqual(0);
-        expect(entry.fit).toBeLessThanOrEqual(0);
-        expect(entry.line).toBe(true);
+        if (!entry.soon) {
+          expect(entry.fit).toBeLessThanOrEqual(0);
+          expect(entry.line).toBe(true);
+        }
       }
       expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
       await list.evaluate((el) => el.scrollTo(0, el.scrollHeight));

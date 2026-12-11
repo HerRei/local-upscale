@@ -6570,6 +6570,14 @@ select {
   background: var(--hairline-faint);
   color: var(--secondary);
 }
+.pill.soon {
+  border-color: var(--border);
+  background: transparent;
+  color: var(--secondary);
+}
+.row.soon .name {
+  color: var(--secondary);
+}
 /* On the lighter selected row the muted pills need the full text colour to stay readable. */
 .row.selected .pill.labs,
 .row.selected .pill.best,

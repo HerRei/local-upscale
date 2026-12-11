@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { available, isComingSoon } from './lib/comingSoon';
+  import { COMING_SOON_TIP, available, comingSoon, isComingSoon } from './lib/comingSoon';
   import { customModels } from './lib/customModels';
   import { downloadFailureText, progressBytes, type DownloadFailure } from './lib/downloadProgress';
   import {
@@ -309,6 +309,76 @@
   $: installedPhotoModels = photoBundles.filter((model) => model.installed);
   $: audioModels = available(snapshot.catalog.audio_models ?? []);
   $: editModels = available(snapshot.edit.models);
+
+  type ComingSoonModel = CatalogModel | CatalogVideoModel | EditModel;
+  const isSoonIllustration = (model: CatalogModel): boolean =>
+    model.purposes.includes('illustration') || model.purposes.includes('anime');
+  const isSoonPhotoUpscaler = (model: CatalogModel): boolean =>
+    !isSoonIllustration(model) &&
+    !model.purposes.includes('text') &&
+    model.native_scale > 1 &&
+    !model.purposes.includes('face') &&
+    (model.purposes.includes('photo') ||
+      model.purposes.includes('general') ||
+      model.purposes.includes('scans'));
+  function soonName(model: ComingSoonModel): string {
+    return 'native_scale' in model ? displayName(model) : model.name;
+  }
+  function soonRole(model: ComingSoonModel): string {
+    if ('native_scale' in model) return model.role || model.description;
+    if ('temporal_window' in model) return videoModelSummary(model);
+    return model.role || editFamilySummary(model.family) || model.description || '';
+  }
+  function soonDescription(model: ComingSoonModel): string {
+    if ('description' in model && model.description) return model.description;
+    if ('family' in model && model.family) return editFamilySummary(model.family);
+    return '';
+  }
+  function soonExpectedSize(model: ComingSoonModel): number {
+    return model.expected_size_bytes && model.expected_size_bytes > 0
+      ? model.expected_size_bytes
+      : 0;
+  }
+  function soonAuthor(model: ComingSoonModel): string {
+    return model.author?.trim() || 'LocalSR';
+  }
+  function soonLicense(model: ComingSoonModel): string {
+    if ('licenses' in model && model.licenses?.length) return photoModelLicences(model);
+    return model.license_name;
+  }
+  function soonSort<T extends ComingSoonModel>(list: readonly T[]): T[] {
+    return [...list].sort((left, right) => soonName(left).localeCompare(soonName(right)));
+  }
+
+  $: comingSoonCatalogModels = comingSoon(snapshot.catalog.models);
+  $: soonPhotos = soonSort<ComingSoonModel>([
+    ...comingSoonCatalogModels.filter(isSoonPhotoUpscaler),
+    ...comingSoon(snapshot.catalog.photo_models ?? []),
+  ]);
+  $: soonIllustration = soonSort<ComingSoonModel>(
+    comingSoonCatalogModels.filter(isSoonIllustration),
+  );
+  $: soonFix = soonSort<ComingSoonModel>([
+    ...comingSoonCatalogModels.filter(
+      (model) => !isSoonIllustration(model) && !isSoonPhotoUpscaler(model),
+    ),
+    ...comingSoon(snapshot.edit.step_models ?? []),
+  ]);
+  $: soonVideo = soonSort<ComingSoonModel>([
+    ...comingSoon(snapshot.catalog.video_models),
+    ...comingSoon(snapshot.catalog.interpolation_models ?? []),
+  ]);
+  $: soonAudio = soonSort<ComingSoonModel>(comingSoon(snapshot.catalog.audio_models ?? []));
+  $: soonEdit = soonSort<ComingSoonModel>(comingSoon(snapshot.edit.models));
+  $: allComingSoonModels = [
+    ...comingSoonCatalogModels,
+    ...comingSoon(snapshot.catalog.photo_models ?? []),
+    ...comingSoon(snapshot.catalog.video_models),
+    ...comingSoon(snapshot.catalog.interpolation_models ?? []),
+    ...comingSoon(snapshot.catalog.audio_models ?? []),
+    ...comingSoon(snapshot.edit.models),
+    ...comingSoon(snapshot.edit.step_models ?? []),
+  ];
   // The speed add-ons (Quick's Lightning file) list with their model while the engine can use them.
   $: editAddons = available(snapshot.edit.addons ?? []).filter((addon) =>
     (snapshot.engine?.features ?? []).includes(EDIT_LIGHTNING_FEATURE),
@@ -651,7 +721,7 @@
       label: 'Video (Labs)',
       count: videoFamilies.length + interpolationModels.length,
     },
-    ...(audioModels.length
+    ...(audioModels.length || soonAudio.length
       ? [{ id: 'audio' as GroupId, label: 'Audio', count: audioModels.length }]
       : []),
     {
@@ -750,27 +820,84 @@
       ...installedAudioModels,
       ...installedEditModels,
     ]);
-  $: selectedEdit =
-    (selectedId === '__custom__' ? customEdit : undefined) ??
-    editModels.find((model) => model.model_id === selectedId) ??
-    available(snapshot.edit.addons ?? []).find((model) => model.model_id === selectedId) ??
-    reflectionSizes.find((model) => model.model_id === selectedId) ??
-    (group === 'edit'
-      ? ((settings.edit_model_id === '__custom__' ? customEdit : undefined) ??
-        editModels.find((model) => model.model_id === settings.edit_model_id) ??
-        editFamilies.flatMap((family) => family.fitting)[0] ??
-        editModels[0])
-      : undefined);
-  $: selectedAudio =
-    audioModels.find((model) => model.model_id === selectedId) ??
-    (group === 'audio' ? audioModels[0] : undefined);
-  $: selectedInterpolation = interpolationModels.find((model) => model.model_id === selectedId);
-  $: selectedVideo =
-    [...videoModels, ...photoBundles].find((model) => model.model_id === selectedId) ??
-    (group === 'video' && !selectedInterpolation
-      ? (flashVsrModels[0] ??
-        [...videoModels].sort((left, right) => left.total_size_bytes - right.total_size_bytes)[0])
-      : undefined);
+  $: soonRows = ((): ComingSoonModel[] => {
+    switch (group) {
+      case 'photos':
+        return soonPhotos;
+      case 'illustration':
+        return soonIllustration;
+      case 'fix':
+        return soonFix;
+      case 'video':
+        return soonVideo;
+      case 'audio':
+        return soonAudio;
+      case 'edit':
+        return soonEdit;
+      default:
+        return [];
+    }
+  })();
+  $: hasAvailableInGroup = ((): boolean => {
+    switch (group) {
+      case 'job':
+        return Boolean(rows.length || jobVideoModels.length || jobBundles.length);
+      case 'photos':
+        return Boolean(rows.length || listedBundles.length);
+      case 'illustration':
+        return Boolean(rows.length);
+      case 'fix':
+        return Boolean(rows.length || reflectionShown.length);
+      case 'video':
+        return Boolean(videoModels.length || interpolationModels.length);
+      case 'audio':
+        return Boolean(audioModels.length);
+      case 'edit':
+        return Boolean(editFamilies.some((family) => family.members.length > 0) || customEdit);
+      case 'installed':
+        return Boolean(
+          rows.length ||
+          installedVideoModels.length ||
+          installedPhotoModels.length ||
+          installedInterpolationModels.length ||
+          installedAudioModels.length ||
+          installedEditModels.length,
+        );
+      case 'own':
+        return true;
+    }
+  })();
+  $: selectedSoon =
+    group === 'job' || group === 'installed' || group === 'own'
+      ? undefined
+      : (allComingSoonModels.find((model) => model.model_id === selectedId) ??
+        (!hasAvailableInGroup ? soonRows[0] : undefined));
+  $: selectedEdit = selectedSoon
+    ? undefined
+    : ((selectedId === '__custom__' ? customEdit : undefined) ??
+      editModels.find((model) => model.model_id === selectedId) ??
+      available(snapshot.edit.addons ?? []).find((model) => model.model_id === selectedId) ??
+      reflectionSizes.find((model) => model.model_id === selectedId) ??
+      (group === 'edit'
+        ? ((settings.edit_model_id === '__custom__' ? customEdit : undefined) ??
+          editModels.find((model) => model.model_id === settings.edit_model_id) ??
+          editFamilies.flatMap((family) => family.fitting)[0] ??
+          editModels[0])
+        : undefined));
+  $: selectedAudio = selectedSoon
+    ? undefined
+    : (audioModels.find((model) => model.model_id === selectedId) ??
+      (group === 'audio' ? audioModels[0] : undefined));
+  $: selectedInterpolation = selectedSoon
+    ? undefined
+    : interpolationModels.find((model) => model.model_id === selectedId);
+  $: selectedVideo = selectedSoon
+    ? undefined
+    : ([...videoModels, ...photoBundles].find((model) => model.model_id === selectedId) ??
+      (group === 'video' && !selectedInterpolation
+        ? (flashVsrModels[0] ??
+          [...videoModels].sort((left, right) => left.total_size_bytes - right.total_size_bytes)[0])
+        : undefined));
   $: selectedIsBundle = Boolean(
     selectedVideo && photoBundles.some((model) => model.model_id === selectedVideo?.model_id),
   );
@@ -781,7 +908,12 @@
         ownModels[0])
       : undefined;
   $: selected =
-    selectedEdit || selectedAudio || selectedVideo || selectedInterpolation || selectedOwn
+    selectedSoon ||
+    selectedEdit ||
+    selectedAudio ||
+    selectedVideo ||
+    selectedInterpolation ||
+    selectedOwn
       ? undefined
       : (available(snapshot.catalog.models).find((model) => model.model_id === selectedId) ??
         primaryRows[0] ??
@@ -1685,6 +1817,42 @@
             </div>
           </button>
         {/snippet}
+        {#snippet soonRow(model: ComingSoonModel)}
+          {@const name = soonName(model)}
+          {@const role = soonRole(model)}
+          <button
+            class="row soon"
+            type="button"
+            class:selected={selectedSoon?.model_id === model.model_id}
+            aria-pressed={selectedSoon?.model_id === model.model_id}
+            aria-label={`${name}, coming soon`}
+            on:click={() => selectRow(model)}
+          >
+            <div>
+              <div class="name">{name}</div>
+              {#if role}<div class="role">{role}</div>{/if}
+              <div class="pills">
+                <span class="pill soon">Soon</span>{#if soonLicense(model)}<span class="pill"
+                    >{soonLicense(model)}</span
+                  >{/if}
+              </div>
+            </div>
+            <span aria-hidden="true"></span>
+            <div class="right"><span>Coming soon</span></div>
+          </button>
+        {/snippet}
+        {#snippet soonSection(list: ComingSoonModel[])}
+          {#if list.length}
+            <div class="list-head">
+              <div class="label-with-tip">
+                Coming soon<HelpTip label="Coming soon" text={COMING_SOON_TIP} />
+              </div>
+            </div>
+            {#each list as model (model.model_id)}
+              {@render soonRow(model)}
+            {/each}
+          {/if}
+        {/snippet}
         {#if context.slot === 'try'}
           <div class="list-head">For this job<span>Pick 2 to 4 installed models</span></div>
           {#if trialModels.filter((model) => model.installed && !trialReason(model)).length < 2}
@@ -1764,11 +1932,15 @@
               {@render interpolationRow(model)}
             {/each}
           {/if}
+          {@render soonSection(soonVideo)}
         {:else if group === 'audio'}
-          <div class="list-head">
-            Audio<span>{audioModels.length === 1 ? '1 model' : `${audioModels.length} models`}</span
-            >
-          </div>
+          {#if audioModels.length}
+            <div class="list-head">
+              Audio<span
+                >{audioModels.length === 1 ? '1 model' : `${audioModels.length} models`}</span
+              >
+            </div>
+          {/if}
           {#each audioModels as model (model.model_id)}
             {@const dl = downloadMap.get(model.model_id)}
             {@const dlError = downloadErrors[model.model_id]}
@@ -1797,6 +1969,7 @@
               </div>
             </button>
           {/each}
+          {@render soonSection(soonAudio)}
         {:else if group === 'edit'}
           {#each editFamilies as family (family.id)}
             {@const visible =
@@ -1933,6 +2106,7 @@
           <button class="list-more custom-edit-link" type="button" on:click={openCustomEdit}
             >Use your own edit model…</button
           >
+          {@render soonSection(soonEdit)}
         {:else if group === 'own'}
           <div class="list-head">Your own file</div>
           {#each ownModels as model (model.path)}
@@ -1992,15 +2166,17 @@
             {#if tutorialNote}<p class="own-note">{tutorialNote}</p>{/if}
           </div>
         {:else}
-          <div class="list-head">
-            {#if group === 'job' && jobVideoModels.length}<div class="label-with-tip">
-                Frame by frame<HelpTip label="Frame by frame" text={FRAME_BY_FRAME_TIP} />
-              </div>{:else}{group === 'job'
-                ? 'For this job'
-                : group === 'installed'
-                  ? `INSTALLED · ${formatBytes(installedBytes)}`
-                  : groups.find((item) => item.id === group)?.label}{/if}<span>{listHead}</span>
-          </div>
+          {#if group === 'installed' || group === 'job' || hasAvailableInGroup || !soonRows.length}
+            <div class="list-head">
+              {#if group === 'job' && jobVideoModels.length}<div class="label-with-tip">
+                  Frame by frame<HelpTip label="Frame by frame" text={FRAME_BY_FRAME_TIP} />
+                </div>{:else}{group === 'job'
+                  ? 'For this job'
+                  : group === 'installed'
+                    ? `INSTALLED · ${formatBytes(installedBytes)}`
+                    : groups.find((item) => item.id === group)?.label}{/if}<span>{listHead}</span>
+            </div>
+          {/if}
           {#each primaryRows as model (model.model_id)}
             {#if group === 'installed'}
               <div class="row installed-row" class:selected={selected?.model_id === model.model_id}>
@@ -2264,12 +2440,13 @@
               </div>
             {/each}
           {/if}
-          {#if !rows.length && !(group === 'job' && (jobVideoModels.length || jobBundles.length)) && !(group === 'photos' && listedBundles.length) && !(group === 'installed' && (installedVideoModels.length || installedPhotoModels.length || installedInterpolationModels.length || installedAudioModels.length || installedEditModels.length))}
+          {#if !hasAvailableInGroup && !soonRows.length}
             <p class="library-empty">
               Nothing verified is listed here yet. Import your own file, or suggest a model on the
               project page.
             </p>
           {/if}
+          {@render soonSection(soonRows)}
         {/if}
       </section>
 
@@ -2418,7 +2595,45 @@
               </p>{/if}
           </div>
         {/if}
-        {#if selectedVideo && group !== 'own'}
+        {#if selectedSoon && group !== 'own'}
+          {@const soonTitle = soonName(selectedSoon)}
+          {@const soonRoleText = soonRole(selectedSoon)}
+          {@const soonDesc = soonDescription(selectedSoon)}
+          {@const soonSize = soonExpectedSize(selectedSoon)}
+          {@const soonLic = soonLicense(selectedSoon)}
+          <div class="title-block">
+            <div class="title-line">
+              <h3>{soonTitle}</h3>
+              <span class="pill soon">Soon</span>
+            </div>
+            {#if soonRoleText}<div class="role" title={soonRoleText}>{soonRoleText}</div>{/if}
+          </div>
+          {#if soonDesc}<p class="model-description">{soonDesc}</p>{/if}
+          <dl class="kv">
+            <div style="position: relative">
+              <dt class="label-with-tip">
+                Status<HelpTip label="Status" text={COMING_SOON_TIP} />
+              </dt>
+              <dd>Coming soon</dd>
+            </div>
+            {#if soonLic}
+              <div>
+                <dt>License</dt>
+                <dd>{soonLic}</dd>
+              </div>
+            {/if}
+            {#if soonSize}
+              <div>
+                <dt>Size</dt>
+                <dd>about {formatBytes(soonSize)}</dd>
+              </div>
+            {/if}
+            <div>
+              <dt>By</dt>
+              <dd>{soonAuthor(selectedSoon)}</dd>
+            </div>
+          </dl>
+        {:else if selectedVideo && group !== 'own'}
           <div>
             <h3>{selectedVideo.name}</h3>
             <div class="role">

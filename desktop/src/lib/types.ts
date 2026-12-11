@@ -97,6 +97,8 @@ export interface EditModel {
   task?: string;
   name: string;
   family: string;
+  role?: string;
+  description?: string;
   quantization: string;
   /** The library's name for this size where the quantization gives none (`Small`). */
   variant_name?: string;

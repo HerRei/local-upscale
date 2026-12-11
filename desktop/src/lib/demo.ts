@@ -16,6 +16,79 @@ for (const model of [
   model.installed = false;
 }
 
+// Ensure every catalog group in the demo preview has at least one coming-soon stand-in
+// (`photos`, `fix` and `video` already carry entries from model-catalog.json).
+const demoIllustrationSoon: CatalogManifest['models'][number] = {
+  model_id: 'localsr_illustration_m_soon',
+  name: 'LocalSR Illustration M',
+  display_name: 'LocalSR Illustration M',
+  filename: '',
+  role: 'Detailed upscaler for drawn art and anime',
+  stage: 'upscale',
+  description: '4× illustration and anime upscaler. Planned model; weights are not published yet.',
+  size_bytes: 0,
+  expected_size_bytes: 240_000_000,
+  sha256: '',
+  download_url: '',
+  architecture: 'PULSE',
+  native_scale: 4,
+  purposes: ['illustration', 'anime'],
+  quality_tier: 4,
+  speed_tier: 2,
+  recommended_halo: 32,
+  source_url: 'https://github.com/HerRei/localsr-models',
+  license_name: 'CC BY 4.0',
+  license_url: 'https://creativecommons.org/licenses/by/4.0/',
+  author: 'LocalSR',
+  memory_factor: 1,
+  time_factor: 1,
+  speed_factor: 1,
+  vram_estimate_mb: 0,
+  pair_with: '',
+  commercial_use_status: 'allowed',
+  commercial_use_allowed: true,
+  preset_eligible: false,
+  automated_download_allowed: false,
+  redistribution_allowed: false,
+  attribution_required: true,
+  terms_acceptance_required: false,
+  rights_status: 'attribution',
+  engine_id: 'localsr.pytorch-spandrel',
+  support_tier: 'supported',
+  availability: 'coming_soon',
+  installed: false,
+};
+catalog.models.push(demoIllustrationSoon);
+
+const demoAudioSoon: NonNullable<CatalogManifest['audio_models']>[number] = {
+  model_id: 'localsr_audio_clean_soon',
+  name: 'LocalSR Audio Clean',
+  summary: 'Removes room echo and background hiss from speech',
+  description:
+    'Speech denoising and de-reverb model for video soundtracks. Planned model; weights are not published yet.',
+  family: 'localsr_audio',
+  engine_kind: 'onnx_audio',
+  files: [],
+  license_name: 'CC BY 4.0',
+  license_url: 'https://creativecommons.org/licenses/by/4.0/',
+  author: 'LocalSR',
+  source_url: 'https://github.com/HerRei/localsr-models',
+  min_unified_memory_gb: 0,
+  min_vram_gb: 0,
+  temporal_window: 0,
+  temporal_overlap: 0,
+  commercial_use_allowed: true,
+  automated_download_allowed: false,
+  terms_acceptance_required: false,
+  engine_id: 'localsr.onnx',
+  support_tier: 'supported',
+  availability: 'coming_soon',
+  expected_size_bytes: 48_000_000,
+  total_size_bytes: 0,
+  installed: false,
+};
+catalog.audio_models = [...(catalog.audio_models ?? []), demoAudioSoon];
+
 // One catalog file lists the bundles, their speed add-ons and the steps' models; the host splits
 // them into `edit.models`, `edit.addons` and `edit.step_models` (`catalog_in`, `addons_in` and
 // `step_models_in` in src-tauri/src/editing.rs).
@@ -26,7 +99,31 @@ const editEntries: EditModel[] = (rawEditModels as unknown as EditModel[]).map((
   installed: false,
   total_size_bytes: model.files.reduce((total, file) => total + file.size_bytes, 0),
 }));
-const editModels = editEntries.filter((model) => !model.kind);
+const demoEditSoon: EditModel = {
+  model_id: 'localsr_edit_soon',
+  name: 'LocalSR Edit',
+  family: 'localsr-edit',
+  role: 'Edits a photo from a written instruction',
+  description: 'Compact prompt-guided photo editor. Planned model; weights are not published yet.',
+  quantization: 'Q4_K_M',
+  files: [],
+  min_unified_memory_gb: 0,
+  min_vram_gb: 0,
+  default_steps: 20,
+  cfg_scale: 4,
+  author: 'LocalSR',
+  license_name: 'PolyForm-Shield-1.0.0',
+  license_url: 'https://polyformproject.org/licenses/shield/1.0.0/',
+  source_url: 'https://github.com/HerRei/localsr-app-models',
+  commercial_use_allowed: true,
+  attribution_required: true,
+  terms_acceptance_required: false,
+  automated_download_allowed: false,
+  availability: 'coming_soon',
+  installed: false,
+  total_size_bytes: 0,
+};
+const editModels = [...editEntries.filter((model) => !model.kind), demoEditSoon];
 const editAddons = editEntries.filter((model) => model.kind === 'speed_addon');
 const editStepModels = editEntries.filter((model) => model.kind === 'step_model');
 

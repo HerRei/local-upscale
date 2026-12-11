@@ -5,7 +5,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import ModelLibrary from './ModelLibrary.svelte';
-import { available, comingSoon } from './lib/comingSoon';
+import { COMING_SOON_TIP, available, comingSoon } from './lib/comingSoon';
 import { demoSnapshot } from './lib/demo';
 import {
   EXAMPLES,
@@ -2249,5 +2249,261 @@ describe('Model removal confirmation', () => {
     // text encoder, vision projector, and VAE files in qwen-image-edit-2511/, leaving 40.8 GB on disk.
     const dialog = screen.getByRole('dialog', { name: 'Model library' });
     expect(within(dialog).getByText('40.8 GB on this computer')).toBeTruthy();
+  });
+});
+
+describe('Coming soon', () => {
+  const openGroup = async (user: ReturnType<typeof userEvent.setup>, name: RegExp) => {
+    await user.click(screen.getByRole('button', { name }));
+  };
+
+  it('stand-ins sit under Coming soon at the end of their group', async () => {
+    const user = userEvent.setup();
+    renderLibrary(undefined, {
+      slot: 'primary',
+      task: 'upscale',
+      content: 'photo',
+      quality: 'quick',
+    });
+    const list = screen.getByLabelText('Models');
+
+    // Never in For this job, Installed, or Your own file.
+    expect(within(list).queryByText('Coming soon')).toBeNull();
+    expect(list.querySelectorAll('.row.soon')).toHaveLength(0);
+
+    for (const groupPattern of [
+      /^Upscale photos/,
+      /^Illustration/,
+      /^Fix noise, blur, JPEG, colour/,
+      /^Video \(Labs\)/,
+      /^Audio/,
+      /^Edit with a prompt/,
+    ]) {
+      await openGroup(user, groupPattern);
+      const items = [...list.querySelectorAll('.list-head, .row, .list-more')];
+      const soonHeadIdx = items.findIndex(
+        (node) => node.classList.contains('list-head') && node.textContent?.includes('Coming soon'),
+      );
+      expect(soonHeadIdx, `Coming soon head in ${groupPattern}`).toBeGreaterThan(0);
+
+      const beforeHead = items.slice(0, soonHeadIdx);
+      const afterHead = items.slice(soonHeadIdx + 1);
+      expect(beforeHead.some((node) => node.classList.contains('soon'))).toBe(false);
+      expect(afterHead.length).toBeGreaterThan(0);
+      expect(afterHead.every((node) => node.classList.contains('soon'))).toBe(true);
+
+      const names = afterHead.map((node) => node.querySelector('.name')?.textContent?.trim() ?? '');
+      const sortedNames = [...names].sort((left, right) => left.localeCompare(right));
+      expect(names).toEqual(sortedNames);
+
+      for (const row of afterHead) {
+        expect(row.querySelector('.time')).toBeNull();
+        expect(row.querySelector('.row-fit')).toBeNull();
+        expect(row.querySelector('.right b')).toBeNull();
+        expect(row.querySelector('.right')?.textContent?.trim()).toBe('Coming soon');
+        expect(row.querySelector('.pill.soon')?.textContent?.trim()).toBe('Soon');
+        const name = row.querySelector('.name')?.textContent?.trim() ?? '';
+        expect(row.getAttribute('aria-label')).toBe(`${name}, coming soon`);
+      }
+    }
+
+    // Two stand-in sizes of one family stay two separate rows.
+    await openGroup(user, /^Upscale photos/);
+    expect(within(list).getByRole('button', { name: 'LocalSR Scans M, coming soon' })).toBeTruthy();
+    expect(within(list).getByRole('button', { name: 'LocalSR Scans S, coming soon' })).toBeTruthy();
+
+    await openGroup(user, /^Video \(Labs\)/);
+    expect(
+      within(list).getByRole('button', { name: 'LocalSR Video SR ×2, coming soon' }),
+    ).toBeTruthy();
+    expect(
+      within(list).getByRole('button', { name: 'LocalSR Video SR ×4, coming soon' }),
+    ).toBeTruthy();
+
+    await openGroup(user, /^Installed/);
+    expect(within(list).queryByText('Coming soon')).toBeNull();
+    expect(list.querySelectorAll('.row.soon')).toHaveLength(0);
+
+    await openGroup(user, /^Your own file/);
+    expect(within(list).queryByText('Coming soon')).toBeNull();
+    expect(list.querySelectorAll('.row.soon')).toHaveLength(0);
+
+    // An older catalog without coming_soon entries shows no Coming soon head.
+    cleanup();
+    renderLibrary((snapshot) => {
+      snapshot.catalog = {
+        ...snapshot.catalog,
+        models: available(snapshot.catalog.models),
+        video_models: available(snapshot.catalog.video_models),
+        audio_models: available(snapshot.catalog.audio_models ?? []),
+      };
+      snapshot.edit = {
+        ...snapshot.edit,
+        models: available(snapshot.edit.models),
+      };
+    });
+    await openGroup(user, /^Fix noise, blur, JPEG, colour/);
+    expect(screen.getByLabelText('Models').querySelectorAll('.row.soon')).toHaveLength(0);
+    expect(within(screen.getByLabelText('Models')).queryByText('Coming soon')).toBeNull();
+
+    // When a group has no available rows, Coming soon is the first thing in the list.
+    cleanup();
+    renderLibrary((snapshot) => {
+      snapshot.catalog = {
+        ...snapshot.catalog,
+        models: comingSoon(snapshot.catalog.models),
+        photo_models: [],
+      };
+    });
+    await openGroup(user, /^Upscale photos/);
+    const onlySoonList = screen.getByLabelText('Models');
+    const firstChild = onlySoonList.querySelector('.list-head, .row, .library-empty');
+    expect(firstChild?.classList.contains('list-head')).toBe(true);
+    expect(firstChild?.textContent).toContain('Coming soon');
+    expect(onlySoonList.querySelector('.library-empty')).toBeNull();
+  });
+
+  it('a stand-in has no download, trial or use button', async () => {
+    const user = userEvent.setup();
+    renderLibrary(
+      (snapshot) => {
+        snapshot.catalog = {
+          ...snapshot.catalog,
+          models: snapshot.catalog.models.map((m) =>
+            m.model_id === 'localsr_colour_v2' ? { ...m, expected_size_bytes: 240_000_000 } : m,
+          ),
+        };
+      },
+      { slot: 'primary', task: 'upscale', content: 'photo', quality: 'quick' },
+      { tryOnPhoto: vi.fn() },
+    );
+
+    await user.click(screen.getByRole('button', { name: /^Fix noise, blur, JPEG, colour/ }));
+    const row = screen.getByRole('button', { name: 'LocalSR Colour v2, coming soon' });
+    await user.click(row);
+
+    expect(row.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByLabelText('Models').querySelectorAll('.row.selected')).toHaveLength(1);
+
+    const detail = screen.getByLabelText('Model details');
+    expect(within(detail).getByRole('heading', { name: 'LocalSR Colour v2' })).toBeTruthy();
+    expect(detail.querySelector('.title-line .pill.soon')?.textContent).toBe('Soon');
+    expect(within(detail).getByText('Colour for black-and-white photos')).toBeTruthy();
+    expect(within(detail).getByText('Status')).toBeTruthy();
+    expect(within(detail).getByText('Coming soon')).toBeTruthy();
+    expect(within(detail).getByText('about 240 MB')).toBeTruthy();
+    expect(within(detail).getByText('PolyForm-Shield-1.0.0')).toBeTruthy();
+    expect(within(detail).getByText('By')).toBeTruthy();
+
+    await user.click(within(detail).getByRole('button', { name: 'About Status' }));
+    expect(within(detail).getByText(COMING_SOON_TIP)).toBeTruthy();
+
+    expect(detail.querySelector('.example-frame')).toBeNull();
+    expect(detail.querySelector('.facts')).toBeNull();
+    expect(within(detail).queryByText('SHA-256 checked before use')).toBeNull();
+    expect(within(detail).queryByRole('button', { name: /^Download/ })).toBeNull();
+    expect(within(detail).queryByRole('button', { name: 'Try on this photo' })).toBeNull();
+    expect(within(detail).queryByRole('button', { name: 'Use for this job' })).toBeNull();
+    expect(within(detail).queryByRole('button', { name: /^Make my / })).toBeNull();
+    expect(
+      within(detail).queryByRole('button', { name: /Choose externally downloaded checkpoint/ }),
+    ).toBeNull();
+
+    // Without expected_size_bytes, Size is omitted.
+    await user.click(
+      screen.getByRole('button', { name: 'LocalSR Astro Deconvolution, coming soon' }),
+    );
+    expect(within(detail).queryByText('Size')).toBeNull();
+    expect(within(detail).queryByRole('button', { name: /^Download/ })).toBeNull();
+  });
+
+  it('the group count leaves stand-ins out', () => {
+    const countOf = (label: RegExp) =>
+      Number(/(\d+)\s*$/.exec(screen.getByRole('button', { name: label }).textContent ?? '')![1]);
+
+    renderLibrary();
+    const withStandIns = {
+      photos: countOf(/^Upscale photos/),
+      illustration: countOf(/^Illustration/),
+      fix: countOf(/^Fix noise, blur, JPEG, colour/),
+      video: countOf(/^Video \(Labs\)/),
+      audio: countOf(/^Audio/),
+      edit: countOf(/^Edit with a prompt/),
+    };
+    cleanup();
+
+    renderLibrary((snapshot) => {
+      snapshot.catalog = {
+        ...snapshot.catalog,
+        models: available(snapshot.catalog.models),
+        video_models: available(snapshot.catalog.video_models),
+        audio_models: available(snapshot.catalog.audio_models ?? []),
+        photo_models: available(snapshot.catalog.photo_models ?? []),
+        interpolation_models: available(snapshot.catalog.interpolation_models),
+      };
+      snapshot.edit = {
+        ...snapshot.edit,
+        models: available(snapshot.edit.models),
+      };
+    });
+    expect({
+      photos: countOf(/^Upscale photos/),
+      illustration: countOf(/^Illustration/),
+      fix: countOf(/^Fix noise, blur, JPEG, colour/),
+      video: countOf(/^Video \(Labs\)/),
+      audio: countOf(/^Audio/),
+      edit: countOf(/^Edit with a prompt/),
+    }).toEqual(withStandIns);
+  });
+
+  it('an entry that becomes available is a normal row', async () => {
+    const user = userEvent.setup();
+    const { snapshot, rerender } = renderLibrary();
+
+    const fixCount = () =>
+      Number(
+        /(\d+)\s*$/.exec(
+          screen.getByRole('button', { name: /^Fix noise, blur, JPEG, colour/ }).textContent ?? '',
+        )![1],
+      );
+    const beforeCount = fixCount();
+    await user.click(screen.getByRole('button', { name: /^Fix noise, blur, JPEG, colour/ }));
+    const soonRow = screen.getByRole('button', { name: 'LocalSR Colour v2, coming soon' });
+    expect(soonRow.classList.contains('soon')).toBe(true);
+
+    const updated = structuredClone(snapshot);
+    const colour = updated.catalog.models.find((m) => m.model_id === 'localsr_colour_v2')!;
+    delete colour.availability;
+    colour.filename = 'localsr_colour_v2.safetensors';
+    colour.size_bytes = 240_000_000;
+    colour.sha256 = 'deadbeef';
+    colour.download_url = 'https://example.com/localsr_colour_v2.safetensors';
+    colour.automated_download_allowed = true;
+
+    await rerender({ snapshot: updated });
+
+    expect(fixCount()).toBe(beforeCount + 1);
+    const list = screen.getByLabelText('Models');
+    expect(
+      within(list).queryByRole('button', { name: 'LocalSR Colour v2, coming soon' }),
+    ).toBeNull();
+    const normalRow = within(list).getByRole('button', { name: /^LocalSR Colour v2/ });
+    expect(normalRow.classList.contains('soon')).toBe(false);
+    expect(normalRow.querySelector('.time')).toBeTruthy();
+
+    const items = [...list.querySelectorAll('.list-head, .row')];
+    const soonHeadIdx = items.findIndex(
+      (node) => node.classList.contains('list-head') && node.textContent?.includes('Coming soon'),
+    );
+    const normalIdx = items.indexOf(normalRow);
+    expect(normalIdx).toBeGreaterThanOrEqual(0);
+    expect(normalIdx).toBeLessThan(soonHeadIdx);
+
+    await user.click(normalRow);
+    expect(
+      within(screen.getByLabelText('Model details')).getByRole('button', {
+        name: 'Download 240 MB',
+      }),
+    ).toBeTruthy();
   });
 });
