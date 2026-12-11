@@ -236,6 +236,7 @@ def test_the_engine_answers_a_capabilities_request_with_its_hardware():
     assert answer["type"] == "capabilities_info", answer
     assert any(device["id"] == "cpu" for device in answer["data"]["devices"])
     assert "gpu_suggestion" in answer["data"]
+    assert answer["data"]["device_choice"]["code"] in {"picked", "only_device", "cpu_faster"}
 
 
 def test_batch_request_is_additive_and_carries_individual_job_payloads():

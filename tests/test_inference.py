@@ -132,9 +132,72 @@ def test_directml_resolution_fails_honestly_when_no_adapter_is_available(monkeyp
         _resolve_torch_device("directml:0")
 
 
-def test_qnn_is_rejected_until_the_engine_has_a_conversion_pipeline():
-    with pytest.raises(RuntimeError, match="not available"):
-        _resolve_torch_device("qnn-npu")
+def test_qnn_routes_supported_architectures_and_falls_back_to_cpu_for_unsupported(monkeypatch):
+    from localsr.core import inference, qnn_devices
+    from localsr.core.inference import InferenceEngine
+    from localsr.core.model_adapter import NormalizedModelInfo
+    from localsr.core.onnx_runtime import NPU_ARCHITECTURES, OnnxRoute
+
+    with pytest.raises(RuntimeError, match="ONNX Runtime"):
+        _resolve_torch_device("qnn:0")
+
+    monkeypatch.setattr(qnn_devices, "device_for", lambda _key: None)
+    with pytest.raises(RuntimeError, match="no longer available through QNN"):
+        inference._onnx_route("qnn:0")
+
+    fake_ep = object()
+    monkeypatch.setattr(
+        qnn_devices,
+        "device_for",
+        lambda key: (
+            {
+                "key": "0",
+                "kind": "NPU",
+                "name": "Snapdragon X Elite NPU",
+                "backend_path": "QnnHtp.dll",
+                "driver": "qnn:2.9.0|ort:1.31.1",
+                "ep_device": fake_ep,
+            }
+            if key == "0"
+            else None
+        ),
+    )
+    route = inference._onnx_route("qnn:0")
+    assert route == OnnxRoute(
+        provider="QNNExecutionProvider",
+        device_index=0,
+        ep_device=fake_ep,
+        identity="qnn:2.9.0|ort:1.31.1",
+        label="Snapdragon X Elite NPU (QNN)",
+        persist=True,
+        device="qnn:0",
+        kind="NPU",
+        backend_path="QnnHtp.dll",
+    )
+
+    loads = []
+
+    class _Adapter:
+        def load(self, path, device, precision, **kwargs):
+            loads.append((path, device.type, precision, kwargs.get("onnx_route")))
+            return object(), None
+
+    engine = InferenceEngine(_Adapter())
+    notes = []
+    engine.status_callback = notes.append
+    monkeypatch.setattr(engine, "_attach_status", lambda _model: None)
+
+    supported = sorted(NPU_ARCHITECTURES)[0]
+    for arch in (supported, "HAT", "RealPLKSR", "DDColor", "BiRefNet", "HVI-CIDNet"):
+        info = NormalizedModelInfo(arch, 4, 3, 3, True, True, 1, 1, f"{arch}.pth", [])
+        engine.load_model(f"{arch}.pth", "qnn:0", "fp16", info)
+
+    assert loads[0] == (f"{supported}.pth", "cpu", torch.float32, route)
+    for index, arch in enumerate(("HAT", "RealPLKSR", "DDColor", "BiRefNet", "HVI-CIDNet"), 1):
+        assert loads[index] == (f"{arch}.pth", "cpu", torch.float32, None)
+        assert (
+            f"{arch} does not run on Snapdragon X Elite NPU (QNN), so it runs on the CPU." in notes
+        )
 
 
 def test_inference_dimensions():

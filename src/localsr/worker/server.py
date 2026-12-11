@@ -2700,6 +2700,7 @@ class WorkerServer:
             "directml",
             "xpu",
             "openvino",
+            "qnn",
         }:
             raise ValueError(
                 "SeedVR2 does not support this GPU backend. Choose frame-by-frame video "

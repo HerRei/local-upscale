@@ -160,6 +160,7 @@ ROUTE_CONFIGS = {
         ("fp32", {"load_config": _OPENVINO_FP32}, "all"),
         ("fp32-accuracy-basic", {"load_config": _OPENVINO_ACCURACY}, "basic"),
     ),
+    "QNNExecutionProvider": (("npu-fp16", {}, "all"),),
     "CPUExecutionProvider": (("default", {}, "all"),),
 }
 # The NPU has one precision; its compiled programs are kept in the check cache, because
@@ -216,7 +217,52 @@ def _provider_options(route, options: dict, keep=frozenset()) -> dict:
         return dict(options)
     cache = _npu_cache_directory()
     _trim_npu_cache(cache, keep=keep)
+    if route.provider == "QNNExecutionProvider":
+        return {
+            **options,
+            "backend_path": route.backend_path or "QnnHtp.dll",
+            "htp_performance_mode": "burst",
+            "enable_htp_fp16_precision": "1",
+        }
     return {**options, "load_config": json.dumps({"NPU": {"CACHE_DIR": str(cache)}})}
+
+
+def _qnn_context_path(route: "OnnxRoute", graph_hash: str, config_name: str = "npu-fp16") -> Path:
+    import onnxruntime as ort
+
+    ort_version = str(getattr(ort, "__version__", "") or "")
+    digest = hashlib.sha256(
+        "|".join((graph_hash, config_name, route.identity, f"ort{ort_version}")).encode("utf-8")
+    ).hexdigest()[:24]
+    return _npu_cache_directory() / f"qnn-{digest}_ctx.onnx"
+
+
+def _configure_qnn_context(options, ctx_path: Path) -> None:
+    ctx_path.parent.mkdir(parents=True, exist_ok=True)
+    add_entry = getattr(options, "add_session_config_entry", None)
+    if callable(add_entry):
+        add_entry("ep.context_enable", "1")
+        add_entry("ep.context_embed_mode", "1")
+        add_entry("ep.context_file_path", str(ctx_path))
+
+
+def _open_ep_session(ort, graph: bytes, options, route: "OnnxRoute", provider_options: dict):
+    if route.ep_device is not None:
+        options.add_provider_for_devices([route.ep_device], provider_options)
+        return ort.InferenceSession(graph, sess_options=options)
+    if route.provider == "OpenVINOExecutionProvider":
+        raise ValueError("The OpenVINO route needs an OpenVINO device")
+    if route.provider not in ort.get_available_providers():
+        raise RuntimeError(f"Requested ONNX provider is unavailable: {route.provider}")
+    providers: list = [route.provider]
+    if route.provider == "DmlExecutionProvider":
+        providers = [
+            (route.provider, {"device_id": str(route.device_index), **provider_options}),
+            "CPUExecutionProvider",
+        ]
+    elif route.provider == "QNNExecutionProvider":
+        providers = [(route.provider, provider_options), "CPUExecutionProvider"]
+    return ort.InferenceSession(graph, sess_options=options, providers=providers)
 
 
 def _session_options(architecture: str, optimization):
@@ -241,9 +287,23 @@ def compile_into_cache(route, graph: bytes, architecture: str = "") -> None:
     import onnxruntime as ort
 
     ort.disable_telemetry_events()
-    options = _session_options(architecture, NPU_ROUTE_CONFIGS[0][2])
-    options.add_provider_for_devices([route.ep_device], _provider_options(route, {}))
-    ort.InferenceSession(graph, sess_options=options)
+    config_name, config_opts, optimization = NPU_ROUTE_CONFIGS[0]
+    options = _session_options(architecture, optimization)
+    provider_opts = _provider_options(route, config_opts)
+    if route.provider == "QNNExecutionProvider":
+        graph_hash = hashlib.sha256(graph).hexdigest()[:24]
+        ctx_path = _qnn_context_path(route, graph_hash, config_name)
+        ctx_path.unlink(missing_ok=True)
+        _configure_qnn_context(options, ctx_path)
+        try:
+            session = _open_ep_session(ort, graph, options, route, provider_opts)
+        except BaseException:
+            ctx_path.unlink(missing_ok=True)
+            raise
+        del session
+        _trim_npu_cache(_npu_cache_directory(), keep={ctx_path.name})
+        return
+    _open_ep_session(ort, graph, options, route, provider_opts)
 
 
 class GpuRouteRejected(RuntimeError):
@@ -265,10 +325,11 @@ class OnnxRoute:
     # Without a known device and driver identity a verdict lasts only for this process:
     # a later driver must be checked again.
     persist: bool = True
-    # The app's device id ("directml:0", "openvino:<uuid>"), for the preflight process.
+    # The app's device id ("directml:0", "openvino:<uuid>", "qnn:0"), for the preflight process.
     device: str = ""
-    # OpenVINO's device kind: "GPU", or "NPU" for an Intel NPU, which computes in FP16.
+    # "GPU", or "NPU" for an Intel/Qualcomm NPU, which computes in FP16.
     kind: str = "GPU"
+    backend_path: str = ""
 
     def __post_init__(self):
         if self.provider not in ROUTE_CONFIGS or self.device_index < 0:
@@ -463,47 +524,73 @@ class _OnnxImage(torch.nn.Module):
         onnx.checker.check_model(graph)
         return graph
 
-    def _create(self, graph: bytes, config: tuple):
+    def _create(self, graph: bytes, config: tuple, graph_hash: str = ""):
         import onnxruntime as ort
 
         name, provider_options, optimization = config
         self._check_cancelled()
         ort.disable_telemetry_events()
-        options = _session_options(self.architecture, optimization)
-        # Which provider got which node (ONNX Runtime 1.24); read after creation.
-        options.add_session_config_entry("session.record_ep_graph_assignment_info", "1")
-        # Windows keeps a profile open while its session lives; a leftover file must not
-        # turn into an error.
+
         trace = tempfile.TemporaryDirectory(
             prefix="localsr-onnx-profile-", ignore_cleanup_errors=True
         )
-        options.enable_profiling = True
-        options.profile_file_prefix = str(Path(trace.name) / "execution")
+
+        def build_options():
+            opts = _session_options(self.architecture, optimization)
+            # Which provider got which node (ONNX Runtime 1.24); read after creation.
+            opts.add_session_config_entry("session.record_ep_graph_assignment_info", "1")
+            # Windows keeps a profile open while its session lives; a leftover file must not
+            # turn into an error.
+            opts.enable_profiling = True
+            opts.profile_file_prefix = str(Path(trace.name) / "execution")
+            return opts
+
         session = None
+        ctx_path: Path | None = None
         try:
-            if self.provider == "OpenVINOExecutionProvider":
-                options.add_provider_for_devices(
-                    [self.route.ep_device],
-                    _provider_options(self.route, provider_options, self.programs),
-                )
-                session = ort.InferenceSession(graph, sess_options=options)
+            resolved_provider_opts = _provider_options(self.route, provider_options, self.programs)
+            if self.provider == "QNNExecutionProvider":
+                resolved_hash = graph_hash or hashlib.sha256(graph).hexdigest()[:24]
+                ctx_path = _qnn_context_path(self.route, resolved_hash, name)
+                if ctx_path.is_file() and ctx_path.stat().st_size > 0:
+                    try:
+                        session = _open_ep_session(
+                            ort,
+                            ctx_path.read_bytes(),
+                            build_options(),
+                            self.route,
+                            resolved_provider_opts,
+                        )
+                    except Exception as error:
+                        if _is_device_lost(error) or _is_memory_error(error):
+                            raise
+                        self._check_cancelled()
+                        logger.info(
+                            "Cached QNN context %s could not be loaded (%s); recompiling",
+                            ctx_path.name,
+                            error,
+                        )
+                        ctx_path.unlink(missing_ok=True)
+                        session = None
+                if session is None:
+                    options = build_options()
+                    _configure_qnn_context(options, ctx_path)
+                    try:
+                        session = _open_ep_session(
+                            ort, graph, options, self.route, resolved_provider_opts
+                        )
+                    except BaseException:
+                        ctx_path.unlink(missing_ok=True)
+                        raise
             else:
-                if self.provider not in ort.get_available_providers():
-                    raise RuntimeError(f"Requested ONNX provider is unavailable: {self.provider}")
-                providers = [self.provider]
-                if self.provider == "DmlExecutionProvider":
-                    providers = [
-                        (
-                            self.provider,
-                            {"device_id": str(self.device_index), **provider_options},
-                        ),
-                        "CPUExecutionProvider",
-                    ]
-                session = ort.InferenceSession(graph, sess_options=options, providers=providers)
+                session = _open_ep_session(
+                    ort, graph, build_options(), self.route, resolved_provider_opts
+                )
             session.disable_fallback()
             if self.route.kind == "NPU":
+                keep = self.programs | ({ctx_path.name} if ctx_path is not None else set())
                 # Compiling just wrote this model's program; keep the cache within its limit.
-                _trim_npu_cache(_npu_cache_directory(), keep=self.programs)
+                _trim_npu_cache(_npu_cache_directory(), keep=keep)
             if self.provider not in session.get_providers():
                 raise RuntimeError(f"{self.provider} failed to initialize; select CPU explicitly.")
         except BaseException:
@@ -687,7 +774,7 @@ class _OnnxImage(torch.nn.Module):
                 with self._watch():
                     session, trace = self._prepare(
                         "Preparing the model",
-                        lambda config=config: self._create(state["graph"], config),
+                        lambda config=config: self._create(state["graph"], config, state["hash"]),
                         self._discard_late_session,
                     )
             except (InterruptedError, GpuRouteRejected):
@@ -927,6 +1014,7 @@ class _OnnxImage(torch.nn.Module):
                 "shape": list(image.shape),
                 "architecture": self.architecture,
                 "device": self._label(),
+                "device_id": self.route.device,
                 "placement": state.get("placement"),
             },
         )

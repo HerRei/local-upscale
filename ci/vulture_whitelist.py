@@ -45,6 +45,8 @@ mps_driver_allocated_memory
 mps_recommended_max_memory
 mps_tensor_allocated_memory
 npu_hint
+npu_architectures
+device_choice
 oom
 output_sha256  # JobCompleted field serialized by asdict() and recorded by the Rust host
 output_temporary_directory

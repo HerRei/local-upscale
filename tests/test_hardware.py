@@ -143,9 +143,15 @@ def test_directml_driver_failure_preserves_cpu_capabilities(monkeypatch, failure
     assert [d["id"] for d in hardware.get_capability_report()["devices"]] == ["cpu"]
 
 
-def test_capability_report_does_not_advertise_unimplemented_qnn(monkeypatch):
+def _setup_fake_win_arm64(monkeypatch, tmp_path, *, machine="ARM64", platform="win32"):
+    from localsr.core import qnn_devices
+
     gib = 1024**3
-    monkeypatch.setattr(hardware.sys, "platform", "win32")
+    qnn_devices.clear_cache()
+    monkeypatch.setenv("LOCALSR_ONNX_GATE_CACHE", str(tmp_path))
+    monkeypatch.setattr(hardware.sys, "platform", platform)
+    monkeypatch.setattr(qnn_devices.platform, "machine", lambda: machine)
+    monkeypatch.setattr(qnn_devices.platform, "version", lambda: "10.0.26100")
     monkeypatch.setattr(hardware, "_system_memory", lambda: (16 * gib, 8 * gib))
     monkeypatch.setattr(hardware, "_system_pressure_snapshot", lambda _total, _available: {})
     monkeypatch.setattr(hardware.torch.backends.mps, "is_available", lambda: False)
@@ -157,15 +163,198 @@ def test_capability_report_does_not_advertise_unimplemented_qnn(monkeypatch):
         raising=False,
     )
     monkeypatch.setenv("LOCALSR_SKIP_DIRECTML_PROBE", "1")
+    return qnn_devices
+
+
+def _fake_ort_with_qnn(*, providers=None, session_factory=None, ep_devices=None, registered=None):
+    class _SessionOptions:
+        def __init__(self):
+            self.entries = {}
+            self.ep_devices = []
+
+        def add_session_config_entry(self, key, value):
+            self.entries[key] = value
+
+        def add_provider_for_devices(self, devices, options):
+            self.ep_devices.append((devices, options))
+
+    def _default_session(graph, sess_options=None, providers=None):
+        if session_factory is not None:
+            return session_factory(graph, sess_options=sess_options, providers=providers)
+        return SimpleNamespace(
+            disable_fallback=lambda: None,
+            get_providers=lambda: ["QNNExecutionProvider"],
+        )
+
+    return SimpleNamespace(
+        __version__="1.31.1",
+        SessionOptions=_SessionOptions,
+        InferenceSession=_default_session,
+        disable_telemetry_events=lambda: None,
+        get_available_providers=lambda: list(providers or []),
+        get_ep_devices=lambda: list(ep_devices or []),
+        register_execution_provider_library=lambda name, path: (
+            registered.append((name, path)) if registered is not None else None
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("platform_name", "machine"),
+    [("darwin", "arm64"), ("linux", "aarch64"), ("win32", "AMD64")],
+)
+def test_qnn_never_appears_off_windows_arm64(monkeypatch, tmp_path, platform_name, machine):
+    _setup_fake_win_arm64(monkeypatch, tmp_path, machine=machine, platform=platform_name)
     monkeypatch.setitem(
         sys.modules,
         "onnxruntime",
-        SimpleNamespace(get_available_providers=lambda: ["QNNExecutionProvider"]),
+        _fake_ort_with_qnn(providers=["QNNExecutionProvider"]),
     )
 
     report = hardware.get_capability_report()
 
-    assert all(not device["type"].startswith("qnn") for device in report["devices"])
+    assert all(not device["id"].startswith("qnn:") for device in report["devices"])
+    assert report["npu_architectures"] is None
+    assert report["device_choice"] == {"device_id": "cpu", "code": "only_device"}
+
+
+def test_qnn_is_absent_when_provider_is_missing_or_htp_session_fails(monkeypatch, tmp_path):
+    qnn_devices = _setup_fake_win_arm64(monkeypatch, tmp_path)
+    monkeypatch.setitem(
+        sys.modules,
+        "onnxruntime",
+        _fake_ort_with_qnn(providers=["CPUExecutionProvider"]),
+    )
+    monkeypatch.delitem(sys.modules, "onnxruntime_qnn", raising=False)
+
+    report = hardware.get_capability_report()
+    assert [d["id"] for d in report["devices"]] == ["cpu"]
+    assert report["device_choice"] == {"device_id": "cpu", "code": "only_device"}
+
+    # Provider is reported, but creating a session on QnnHtp.dll fails.
+    probe_calls = []
+
+    def failing_session(graph, sess_options=None, providers=None):
+        probe_calls.append((sess_options, providers))
+        raise RuntimeError("QnnHtp.dll failed to load")
+
+    monkeypatch.setitem(
+        sys.modules,
+        "onnxruntime",
+        _fake_ort_with_qnn(providers=["QNNExecutionProvider"], session_factory=failing_session),
+    )
+    report = hardware.get_capability_report()
+    assert [d["id"] for d in report["devices"]] == ["cpu"]
+    assert len(probe_calls) == 1
+
+    # The negative verdict is cached across fresh in-memory state.
+    qnn_devices.clear_cache()
+    assert hardware.get_capability_report()["devices"][0]["id"] == "cpu"
+    assert len(probe_calls) == 1
+
+
+def test_qnn_npu_discovery_caches_probe_and_reports_c24_fields(monkeypatch, tmp_path):
+    qnn_devices = _setup_fake_win_arm64(monkeypatch, tmp_path)
+    probe_calls = []
+    registered = []
+    ep_device = SimpleNamespace(
+        ep_name="QNNExecutionProvider",
+        device=SimpleNamespace(type="OrtHardwareDeviceType.NPU", metadata={}),
+        ep_metadata={"FULL_DEVICE_NAME": "Snapdragon X Elite NPU", "version": "2.9.0"},
+    )
+
+    def ok_session(graph, sess_options=None, providers=None):
+        probe_calls.append((graph, sess_options.entries, sess_options.ep_devices, providers))
+        return SimpleNamespace(
+            disable_fallback=lambda: None,
+            get_providers=lambda: ["QNNExecutionProvider"],
+        )
+
+    monkeypatch.setitem(
+        sys.modules,
+        "onnxruntime",
+        _fake_ort_with_qnn(
+            providers=["CPUExecutionProvider"],
+            ep_devices=[ep_device],
+            registered=registered,
+            session_factory=ok_session,
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "onnxruntime_qnn",
+        SimpleNamespace(
+            __version__="2.9.0",
+            get_library_path=lambda: "C:/qnn/onnxruntime_providers_qnn.dll",
+            get_qnn_htp_path=lambda: "C:/qnn/QnnHtp.dll",
+        ),
+    )
+
+    report = hardware.get_capability_report()
+
+    qnn_dev = next(d for d in report["devices"] if d["id"] == "qnn:0")
+    assert qnn_dev["type"] == "npu"
+    assert qnn_dev["name"] == "Snapdragon X Elite NPU (QNN)"
+    assert qnn_dev["supports_fp16"] is False
+    assert qnn_dev["is_integrated"] is True
+    assert report["npu_architectures"] == ["SPAN", "ESRGAN", "FBCNN", "NAFNet"]
+    assert report["device_choice"] == {"device_id": "qnn:0", "code": "picked"}
+    assert report["gpu_suggestion"] is None
+    assert registered == [("QNNExecutionProvider", "C:/qnn/onnxruntime_providers_qnn.dll")]
+    assert len(probe_calls) == 1
+    assert probe_calls[0][1]["session.disable_cpu_ep_fallback"] == "1"
+    assert probe_calls[0][2][0][1] == {"backend_path": "C:/qnn/QnnHtp.dll"}
+
+    # Probe verdict stays cached on disk across process restarts (cleared memory cache).
+    qnn_devices.clear_cache()
+    report_again = hardware.get_capability_report()
+    assert any(d["id"] == "qnn:0" for d in report_again["devices"])
+    assert len(probe_calls) == 1
+
+
+def test_device_choice_reports_cpu_faster_when_speed_check_favours_cpu(monkeypatch, tmp_path):
+    import json
+
+    _setup_fake_win_arm64(monkeypatch, tmp_path, machine="AMD64", platform="win32")
+    monkeypatch.delenv("LOCALSR_SKIP_DIRECTML_PROBE", raising=False)
+    from localsr.core import onnx_runtime, windows_adapters
+
+    monkeypatch.setattr(onnx_runtime, "directml_available", lambda: True)
+    monkeypatch.setattr(
+        windows_adapters,
+        "directml_adapters",
+        lambda **_: [
+            {
+                "index": 0,
+                "name": "NVIDIA GeForce GT 1030",
+                "dedicated_memory": 2 * 1024**3,
+                "shared_memory": 4 * 1024**3,
+                "uma": False,
+            }
+        ],
+    )
+    (tmp_path / "verdicts.json").write_text(
+        json.dumps(
+            {
+                "gt1030": {
+                    "accepted": True,
+                    "device": "NVIDIA GeForce GT 1030 (DirectML)",
+                    "device_id": "directml:0",
+                    "gpu_ms": 950.0,
+                    "cpu_ms": 210.0,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    report = hardware.get_capability_report()
+
+    assert report["device_choice"] == {
+        "device_id": "cpu",
+        "code": "cpu_faster",
+        "slower_name": "NVIDIA GeForce GT 1030",
+    }
 
 
 def test_discovers_rocm_and_intel_integrated_xpu(monkeypatch):

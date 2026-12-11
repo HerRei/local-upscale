@@ -130,7 +130,7 @@ def _resolve_torch_device(device_str: str) -> torch.device:
             )
         return torch_directml.device(index)
     if device_str.startswith("qnn"):
-        raise RuntimeError("QNN acceleration is not available in the PyTorch/Spandrel engine yet.")
+        raise RuntimeError("QNN devices run through ONNX Runtime, not PyTorch.")
     return torch.device(device_str)
 
 
@@ -254,7 +254,7 @@ def _clear_gpu_memory_limit(device: torch.device) -> None:
 
 
 def _onnx_route(device_str: str):
-    """The ONNX Runtime route for a DirectML or OpenVINO device id, or None for PyTorch."""
+    """The ONNX Runtime route for a DirectML, OpenVINO or QNN device id, or None for PyTorch."""
     kind, _, key = device_str.partition(":")
     if kind == "directml":
         from .onnx_runtime import OnnxRoute, directml_available
@@ -338,6 +338,35 @@ def _onnx_route(device_str: str):
             persist=device.get("driver") is not None,
             device=device_str,
             kind=kind,
+        )
+    if kind == "qnn":
+        from .hardware import display_name
+        from .onnx_runtime import OnnxRoute
+        from .qnn_devices import device_for
+
+        try:
+            index = int(key)
+        except ValueError as error:
+            raise RuntimeError(f"Invalid QNN device identifier: {device_str}") from error
+        if index < 0:
+            raise RuntimeError(f"Invalid QNN device identifier: {device_str}")
+        device = device_for(key)
+        if device is None:
+            raise RuntimeError(
+                "The selected Snapdragon NPU is no longer available through QNN. "
+                "Choose another device in the Hardware settings."
+            )
+        driver = device.get("driver")
+        return OnnxRoute(
+            "QNNExecutionProvider",
+            device_index=index,
+            ep_device=device.get("ep_device"),
+            identity=str(driver or ""),
+            label=f"{display_name(device['name'])} (QNN)",
+            persist=bool(driver),
+            device=device_str,
+            kind="NPU",
+            backend_path=str(device.get("backend_path") or ""),
         )
     return None
 
