@@ -1,6 +1,6 @@
 # Releasing
 
-Current release: **v0.7.3-beta** for macOS, Windows and Linux. Release notes live in
+Current release: **v0.7.3-beta**; release candidate: **v0.8.0-beta** for macOS, Windows and Linux. Release notes live in
 [`releases/`](releases/), one file per tag; that file is the GitHub release
 body.
 
