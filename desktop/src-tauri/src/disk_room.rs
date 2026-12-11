@@ -357,7 +357,7 @@ fn on_system_volume(path: &Path) -> bool {
 fn real_volume(folder: &Path) -> std::io::Result<Volume> {
     let path = existing(folder);
     Ok(Volume {
-        free: fs2::available_space(path)?,
+        free: crate::free_space::available(path)?,
         total: fs2::total_space(path)?,
         system: on_system_volume(path),
     })

@@ -671,10 +671,14 @@ def test_subprocess_disk_full_messages_are_flagged_as_disk_full(tmp_path):
     sys.platform != "darwin" or not os.access("/usr/bin/sips", os.X_OK),
     reason="macOS sips required",
 )
-def test_heic_save_to_full_volume_reports_disk_full_and_leaves_no_partial_file(tmp_path):
+def test_heic_save_to_full_volume_reports_disk_full_and_leaves_no_partial_file(
+    tmp_path, monkeypatch
+):
     import subprocess
 
     from localsr.core.image_io import _encode_with_macos
+
+    monkeypatch.setattr(disk_space, "disk_usage", shutil.disk_usage)
 
     dmg = tmp_path / "tiny.dmg"
     mnt = tmp_path / "mnt"
@@ -727,3 +731,58 @@ def test_heic_save_to_full_volume_reports_disk_full_and_leaves_no_partial_file(t
         assert "sips --help" not in fields["error_message"]
     finally:
         subprocess.run(["hdiutil", "detach", "-force", str(mnt)], capture_output=True)
+
+
+def test_available_bytes_uses_important_usage_when_larger_on_macos(tmp_path, monkeypatch):
+    monkeypatch.setattr(disk_space.sys, "platform", "darwin")
+    monkeypatch.setattr(
+        disk_space,
+        "disk_usage",
+        lambda _path: shutil._ntuple_diskusage(200 * GB, 150 * GB, 50 * GB),
+    )
+    monkeypatch.setattr(disk_space, "_important_usage_bytes", lambda _path: 90 * GB)
+    assert disk_space.available_bytes(tmp_path) == 90 * GB
+    assert disk_space.volume_of(tmp_path).free == 90 * GB
+
+    monkeypatch.setattr(disk_space, "_important_usage_bytes", lambda _path: 30 * GB)
+    assert disk_space.available_bytes(tmp_path) == 50 * GB
+    assert disk_space.volume_of(tmp_path).free == 50 * GB
+
+    for fallback in (0, -1, None):
+        monkeypatch.setattr(disk_space, "_important_usage_bytes", lambda _path, v=fallback: v)
+        assert disk_space.available_bytes(tmp_path) == 50 * GB
+
+    def broken(_path):
+        raise OSError("CoreFoundation lookup failed")
+
+    monkeypatch.setattr(disk_space, "_important_usage_bytes", broken)
+    assert disk_space.available_bytes(tmp_path) == 50 * GB
+
+
+def test_available_bytes_uses_disk_usage_on_non_macos(tmp_path, monkeypatch):
+    monkeypatch.setattr(disk_space.sys, "platform", "linux")
+    monkeypatch.setattr(
+        disk_space,
+        "disk_usage",
+        lambda _path: shutil._ntuple_diskusage(200 * GB, 150 * GB, 50 * GB),
+    )
+    monkeypatch.setattr(
+        disk_space,
+        "_important_usage_bytes",
+        lambda _path: pytest.fail("macOS CoreFoundation lookup must not run off darwin"),
+    )
+    assert disk_space.available_bytes(tmp_path) == 50 * GB
+    assert disk_space.volume_of(tmp_path).free == 50 * GB
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS CoreFoundation required")
+def test_available_bytes_on_macos_uses_real_corefoundation_for_home(monkeypatch):
+    monkeypatch.setattr(disk_space, "disk_usage", shutil.disk_usage)
+    home = Path.home()
+    statvfs_free = shutil.disk_usage(home).free
+    cf_free = disk_space._important_usage_bytes(home)
+    available = disk_space.available_bytes(home)
+    assert isinstance(cf_free, int) and cf_free > 0
+    assert isinstance(available, int) and available > 0
+    assert cf_free >= statvfs_free - GB
+    assert available >= statvfs_free - GB

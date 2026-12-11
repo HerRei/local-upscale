@@ -64,11 +64,14 @@ def tree(tmp_path: Path) -> Path:
     # Exercise a fresh release bump, independent of notes already drafted for it.
     changelog = tmp_path / "CHANGELOG.md"
     text = changelog.read_text(encoding="utf-8")
-    next_heading = f"## [{bump_version.next_patch(VERSION)}] - Unreleased\n"
-    if next_heading in text:
-        before, after = text.split(next_heading, 1)
-        text = before + after[after.index(f"## [{VERSION}]") :]
-        changelog.write_text(text, encoding="utf-8")
+    for heading in (
+        "## [Unreleased]\n",
+        f"## [{bump_version.next_patch(VERSION)}] - Unreleased\n",
+    ):
+        if heading in text:
+            before, after = text.split(heading, 1)
+            text = before + after[after.index(f"## [{VERSION}]") :]
+            changelog.write_text(text, encoding="utf-8")
     return tmp_path
 
 

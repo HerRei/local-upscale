@@ -1787,7 +1787,7 @@ pub async fn download_update(state: State<'_, Arc<AppState>>, app: AppHandle) ->
             .and_then(|s| s.checked_add(256 * 1024 * 1024))
             .ok_or_else(|| invalid("Update size overflow"))?
     };
-    require_space(fs2::available_space(&directory)?, needed)?;
+    require_space(crate::free_space::available(&directory)?, needed)?;
     status.stage = "downloading".into();
     status.downloaded = 0;
     publish(&state, &app, &mut status);
@@ -1958,7 +1958,7 @@ pub async fn download_update(state: State<'_, Arc<AppState>>, app: AppHandle) ->
                         .and_then(|s| s.checked_add(joining))
                         .and_then(|s| s.checked_add(256 * 1024 * 1024))
                         .ok_or_else(|| invalid("Update size overflow"))?;
-                    require_space(fs2::available_space(&directory)?, fallback_need)?;
+                    require_space(crate::free_space::available(&directory)?, fallback_need)?;
                 }
             }
         }
@@ -2001,7 +2001,7 @@ pub async fn download_update(state: State<'_, Arc<AppState>>, app: AppHandle) ->
                             publish(&state, &app, &mut status);
                         }
                         require_space(
-                            fs2::available_space(&directory)?,
+                            crate::free_space::available(&directory)?,
                             parts_size
                                 .saturating_sub(parts_present)
                                 .saturating_add(unpacked_need)
@@ -5173,7 +5173,7 @@ fn install_checked(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
         }
     }
     require_space(
-        fs2::available_space(&directory)?,
+        crate::free_space::available(&directory)?,
         contract.unpacked_size.max(checked.engine_unpacked_size) + 256 * 1024 * 1024,
     )?;
     state.persist_settings()?;
@@ -5568,7 +5568,7 @@ fn install_package(
                 )
             })?;
             require_space(
-                fs2::available_space(folder)?,
+                crate::free_space::available(folder)?,
                 checked.contract.unpacked_size + 256 * 1024 * 1024,
             )?;
             // The installer runs after this process exits: the next start confirms the
@@ -6219,7 +6219,10 @@ fn replace_appimage(
     let parent = appimage
         .parent()
         .ok_or_else(|| invalid("The AppImage has no folder"))?;
-    require_space(fs2::available_space(parent)?, file.size + 256 * 1024 * 1024)?;
+    require_space(
+        crate::free_space::available(parent)?,
+        file.size + 256 * 1024 * 1024,
+    )?;
     update_storage::replace_executable(
         appimage,
         journal,

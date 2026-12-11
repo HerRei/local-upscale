@@ -2189,3 +2189,233 @@ def test_media_probe_failed_never_leaks_full_path_for_audio_only_missing_or_corr
         message = failure["data"]["error_message"]
         assert "secret_parent" not in message, f"full path leaked: {message}"
         assert "/" not in message and "\\" not in message, f"path separator leaked: {message}"
+
+
+def _fake_system_bridge(*supported: tuple[str, str]):
+    from types import SimpleNamespace
+
+    from localsr.core.media_bridge import MediaBridge
+    from localsr.core.system_codecs import SystemCodecsError
+
+    def encoder_for(codec, *, hdr=False, container="mp4", video_bit_depth=8):
+        if (codec, container) in supported and not hdr and video_bit_depth == 8:
+            return f"fake-{codec}"
+        raise SystemCodecsError(f"unsupported {(codec, container, hdr, video_bit_depth)}")
+
+    system = SimpleNamespace(
+        label="FakeSystem",
+        encoder_for=encoder_for,
+        can_encode=lambda codec, *a, **kw: any(c == codec for c, _ in supported),
+        readable=lambda *_a, **_kw: False,
+    )
+    user = SimpleNamespace(encoder_for=lambda codec, *, hdr=False, **_kw: f"user-{codec}")
+    return MediaBridge(system=system, user=user)
+
+
+def test_streams_to_system_and_video_room_master_flag(tmp_path, monkeypatch):
+    from localsr.core import disk_space, media_bridge, video_io, video_pipeline
+    from localsr.core.video_io import VideoProbe
+
+    bridge = _fake_system_bridge(
+        ("h264", "mp4"), ("hevc", "mp4"), ("hevc", "mov"), ("prores", "mov")
+    )
+    no_system = _fake_system_bridge()
+
+    assert video_io.streams_to_system(bridge, "h264", "mp4", "", 8, 64, 48, True) is True
+    assert video_io.streams_to_system(bridge, "hevc", "mp4", "", 8, 64, 48, True) is True
+    assert video_io.streams_to_system(bridge, "prores", "mov", "", 8, 64, 48, True) is True
+    assert video_io.streams_to_system(bridge, "h264", "mp4", "", 8, 64, 48, False) is False
+    assert video_io.streams_to_system(bridge, "hevc", "mp4", "", 10, 64, 48, True) is False
+    assert video_io.streams_to_system(bridge, "prores_hq", "mov", "", 8, 64, 48, True) is False
+    assert video_io.streams_to_system(bridge, "hevc", "mp4", "PQ", 8, 64, 48, True) is False
+    assert video_io.streams_to_system(bridge, "h264", "mp4", "", 8, 63, 48, True) is False
+    assert video_io.streams_to_system(bridge, "h264", "mp4", "", 8, 64, 47, True) is False
+    assert video_io.streams_to_system(no_system, "h264", "mp4", "", 8, 64, 48, True) is False
+    assert video_io.streams_to_system(None, "h264", "mp4", "", 8, 64, 48, True) is False
+
+    seen_master: list[bool] = []
+    probe_state = {"width": 32, "height": 24, "hdr": ""}
+
+    def fake_probe(_path, *_a, **_kw):
+        return VideoProbe(
+            width=probe_state["width"],
+            height=probe_state["height"],
+            fps=30.0,
+            frame_count=10,
+            codec="vp9",
+            duration_seconds=10 / 30.0,
+            hdr_format=probe_state["hdr"],
+            has_audio=False,
+        )
+
+    class StopAfterRoom(RuntimeError):
+        pass
+
+    def fake_room(data, width, height, frames, master=False):
+        seen_master.append(master)
+        raise StopAfterRoom
+
+    monkeypatch.setattr(video_pipeline, "probe_video", fake_probe)
+    monkeypatch.setattr(video_pipeline, "require_video_room", fake_room)
+    monkeypatch.setattr(media_bridge, "validate_export", lambda *a, **kw: None)
+    monkeypatch.setattr(video_pipeline, "validate_hdr_encoder", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        disk_space, "disk_usage", lambda _p: shutil._ntuple_diskusage(10**15, 0, 10**15)
+    )
+
+    adapter = DummyAdapter(2)
+    engine = InferenceEngine(adapter)
+    no_cbs = {
+        "frame_started_cb": None,
+        "frame_completed_cb": None,
+        "enhanced_frame_cb": None,
+        "progress_cb": None,
+        "tile_callback": None,
+        "tile_progress_cb": None,
+        "warning_callback": None,
+        "source_frame_cb": None,
+        "stage_cb": None,
+    }
+
+    def check_master(**overrides):
+        seen_master.clear()
+        params = {
+            "video_path": str(tmp_path / "in.mp4"),
+            "model_path": "dummy",
+            "output_video_path": str(tmp_path / "out.mp4"),
+            "model_info": adapter.model_info,
+            "device_str": "cpu",
+            "precision_str": "fp32",
+            "tile_size": 64,
+            "halo": 4,
+            "safe_memory": False,
+            "external_ffmpeg": bridge,
+            **overrides,
+        }
+        cfg = VideoJobConfig(**params)
+        with pytest.raises(StopAfterRoom):
+            video_pipeline._run_video_job(cfg, engine, threading.Event(), **no_cbs)
+        return seen_master[-1]
+
+    # Whole SDR 8-bit H.264 / HEVC with accepting system encoder -> no master.
+    assert check_master(video_codec="h264", container="mp4") is False
+    assert check_master(video_codec="hevc", container="mp4") is False
+    # Trimmed, FPS override, 10-bit, HDR, odd size (prores), or no system encoder -> master.
+    assert check_master(video_codec="hevc", container="mp4", start_frame=1) is True
+    assert check_master(video_codec="hevc", container="mp4", end_frame=8) is True
+    assert check_master(video_codec="hevc", container="mp4", fps_override=60.0) is True
+    assert check_master(video_codec="hevc", container="mp4", video_bit_depth=10) is True
+    assert (
+        check_master(
+            video_codec="hevc", container="mp4", sdr_to_hdr={"format": "pq", "strength": 0.5}
+        )
+        is True
+    )
+    probe_state["hdr"] = "PQ"
+    hat_info = NormalizedModelInfo(
+        architecture="HAT",
+        scale=2,
+        in_channels=3,
+        out_channels=3,
+        tiling_supported=True,
+        half_supported=False,
+        size_requirements_min=1,
+        size_requirements_mult=1,
+        filename="hat.pth",
+        warnings=[],
+    )
+    assert (
+        check_master(video_codec="hevc", container="mp4", hdr_mode="preserve", model_info=hat_info)
+        is True
+    )
+    probe_state["hdr"] = ""
+    probe_state["width"] = 31
+    assert check_master(video_codec="prores", container="mov", output_scale=1) is True
+    probe_state["width"] = 32
+    assert check_master(video_codec="h264", container="mp4", external_ffmpeg=no_system) is True
+
+
+def test_1080p_4x_streamed_hevc_does_not_count_lossless_master(tmp_path, monkeypatch):
+    from localsr.core import disk_space, video_pipeline
+    from localsr.core.video_io import VideoProbe
+    from localsr.core.video_pipeline import VideoJobResult
+
+    bridge = _fake_system_bridge(("hevc", "mp4"))
+    monkeypatch.delenv("LOCALSR_DISK_RESERVE_BYTES", raising=False)
+    monkeypatch.setattr(
+        disk_space,
+        "disk_usage",
+        lambda _p: shutil._ntuple_diskusage(500_000_000_000, 391_690_000_000, 108_310_000_000),
+    )
+    monkeypatch.setattr(
+        video_pipeline,
+        "probe_video",
+        lambda _p, *_a, **_kw: VideoProbe(
+            width=1920,
+            height=1080,
+            fps=30.0,
+            frame_count=6510,
+            codec="h264",
+            duration_seconds=217.0,
+            has_audio=False,
+        ),
+    )
+
+    recorded: list[tuple[int, int, int, bool]] = []
+    orig_room = disk_space.require_video_room
+
+    def spy_room(data, width, height, frames, master=False):
+        recorded.append((width, height, frames, master))
+        return orig_room(data, width, height, frames, master=master)
+
+    monkeypatch.setattr(video_pipeline, "require_video_room", spy_room)
+    monkeypatch.setattr(
+        video_pipeline,
+        "_run_video_frames",
+        lambda *a, **kw: VideoJobResult(
+            output_path=str(tmp_path / "out.mp4"),
+            frames_processed=6510,
+            elapsed_seconds=1.0,
+            inference_seconds=1.0,
+        ),
+    )
+
+    adapter = DummyAdapter(4)
+    engine = InferenceEngine(adapter)
+    no_cbs = {
+        "frame_started_cb": None,
+        "frame_completed_cb": None,
+        "enhanced_frame_cb": None,
+        "progress_cb": None,
+        "tile_callback": None,
+        "tile_progress_cb": None,
+        "warning_callback": None,
+        "source_frame_cb": None,
+        "stage_cb": None,
+    }
+    base_cfg = VideoJobConfig(
+        video_path=str(tmp_path / "in.mp4"),
+        model_path="dummy",
+        output_video_path=str(tmp_path / "out.mp4"),
+        model_info=adapter.model_info,
+        device_str="cpu",
+        precision_str="fp32",
+        tile_size=64,
+        halo=4,
+        safe_memory=False,
+        video_codec="hevc",
+        container="mp4",
+        external_ffmpeg=bridge,
+    )
+    video_pipeline._run_video_job(base_cfg, engine, threading.Event(), **no_cbs)
+    assert recorded == [(7680, 4320, 6510, False)]
+    need = disk_space.video_bytes(7680, 4320, 6510, master=False)
+    assert need == 21_600_714_752
+    assert 21_000_000_000 < need < 22_000_000_000
+
+    # When trimmed, a master IS needed (~216 GB) and 108.31 GB free refuses it.
+    from dataclasses import replace
+
+    trimmed_cfg = replace(base_cfg, start_frame=0, end_frame=6510)
+    with pytest.raises(disk_space.DiskFullError, match="Not enough free disk space"):
+        video_pipeline._run_video_job(trimmed_cfg, engine, threading.Event(), **no_cbs)
