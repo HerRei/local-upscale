@@ -95,6 +95,9 @@ mod tests {
         );
     }
 
+    // Windows answers for the drive the path would be on, so a missing folder still has a
+    // free-space figure there; statvfs on macOS and Linux needs the path to exist.
+    #[cfg(not(windows))]
     #[test]
     fn missing_path_returns_error() {
         let missing = Path::new("/nonexistent_localsr_free_space_probe_path");
