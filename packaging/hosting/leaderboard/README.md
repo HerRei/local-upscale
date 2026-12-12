@@ -104,10 +104,11 @@ At most 32 connections are handled at once (`--max-handlers`); more get a quick 
 must arrive in full within 15 seconds. Caddy reads the whole body before it passes a request on.
 
 At most 5000 stored runs, hidden ones included (`--max-rows`). Past that, new runs get 503 "full"
-and the board stays as it is. Memory grows with the number of distinct machines; 5000 of them
-measured about 96 MB after a submission, under the unit's `MemoryMax=128M`. To make room, delete
-runs (hiding does not free a place): `list --oldest ""` shows the oldest ids, `delete` removes
-them. Raise `--max-rows` only together with `MemoryMax`.
+and the board stays as it is. Memory grows with the number of distinct machines: 5000 of them
+peaked at about 100 MB (a submission, then 32 reads at once; Python 3.15 on macOS), under the
+unit's `MemoryMax=128M`. To make room, delete runs (hiding does not free a place):
+`list --oldest ""` shows the oldest ids, `delete` removes them. Raise `--max-rows` only together
+with `MemoryMax`.
 
 ## Tests
 
