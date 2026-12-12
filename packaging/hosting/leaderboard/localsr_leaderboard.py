@@ -406,8 +406,11 @@ class Store:
         self.db.executescript(SCHEMA)
         self.lock = threading.Lock()
 
-    def add(self, sub: dict, now: float, cap: int | None = None, dup_window=7 * 86400) -> str:
-        """Store a validated submission: "added", "duplicate" or "busy" (the hourly cap).
+    def add(
+        self, sub: dict, now: float, cap: int | None = None, read_only=None, dup_window=7 * 86400
+    ) -> str:
+        """Store a validated submission: "added", "duplicate", "busy" (the hourly cap) or
+        "read_only" (the `read_only` callable said so, asked again right before the insert).
 
         The duplicate check, the cap and the insert happen in one transaction under the lock."""
         fp = fingerprint(sub)
@@ -415,7 +418,8 @@ class Store:
         with self.lock:
             self.db.execute("BEGIN IMMEDIATE")
             try:
-                status = self._add(sub, fp, hour, cap, int(now - dup_window) // 3600 * 3600)
+                since = int(now - dup_window) // 3600 * 3600
+                status = self._add(sub, fp, hour, cap, since, read_only)
                 self.db.execute("COMMIT" if status == "added" else "ROLLBACK")
             except BaseException:
                 if self.db.in_transaction:
@@ -423,7 +427,7 @@ class Store:
                 raise
             return status
 
-    def _add(self, sub: dict, fp: str, hour: int, cap: int | None, since: int) -> str:
+    def _add(self, sub: dict, fp: str, hour: int, cap: int | None, since: int, read_only) -> str:
         if self.db.execute(
             "SELECT 1 FROM submissions WHERE fingerprint=? AND created_hour>=? LIMIT 1", (fp, since)
         ).fetchone():
@@ -431,6 +435,8 @@ class Store:
         row = self.db.execute("SELECT accepted FROM hourly WHERE hour=?", (hour,)).fetchone()
         if cap is not None and row and row[0] >= cap:
             return "busy"
+        if read_only is not None and read_only():
+            return "read_only"
         sc = sub["scores"]
         self.db.execute(
             "INSERT INTO submissions(created_hour,fingerprint,group_key,os,suite_tier,app_version,"
@@ -1004,7 +1010,10 @@ def make_handler(app: App):
                 sub = validate(json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_keys))
             except (Invalid, ValueError, RecursionError) as error:
                 return self.json(422, {"message": f"Rejected: {error}"})
-            if app.store.add(sub, now, app.global_cap) == "busy":
+            status = app.store.add(sub, now, app.global_cap, app.read_only)
+            if status == "read_only":
+                return self.json(503, {"message": "The leaderboard is read-only right now."})
+            if status == "busy":
                 return self.json(
                     429,
                     {"message": "The leaderboard is busy. Try again later."},
