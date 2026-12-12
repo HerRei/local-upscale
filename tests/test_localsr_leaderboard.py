@@ -56,6 +56,8 @@ def cpu_named(name):
 BAD = {
     "bucket score without a workload in it": npu_score_without_npu_work,
     "unknown top-level field": lambda: {**SAMPLE, "user_id": "x"},
+    "domain as a model id": lambda: mutate(["workloads", 0, "model_id"], "cheap-pills.example.com"),
+    "address as a model id": lambda: mutate(["workloads", 0, "model_id"], "10.0.0.1:8080"),
     "unknown nested field": lambda: mutate(["hardware", "cpu", "serial"], "x"),
     "missing field": lambda: {k: v for k, v in SAMPLE.items() if k != "integrity"},
     "schema 2": lambda: mutate(["schema_version"], 2),
