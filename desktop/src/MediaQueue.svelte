@@ -485,6 +485,7 @@
           aria-posinset={drawnIndexes[index] + 1}
           class:selected={media.selected}
           class:running={run.kind === 'running'}
+          class:several={run.lines.length > 1}
         >
           <button
             class="media-select"

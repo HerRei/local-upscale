@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render } from '@testing-library/svelte';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import MediaQueue from './MediaQueue.svelte';
 import type { JobRecord, MediaItem } from './lib/types';
@@ -541,6 +543,20 @@ describe('Inputs list with jobs of several kinds (EQ-3)', () => {
       'Waiting · 1 of 2 · Edit "First"',
       'Waiting · 2 of 2 · Edit "Second"',
     ]);
+  });
+
+  it('a row with several job lines keeps room under the last one, from tokens only', () => {
+    const jobs = [
+      job(1, { id: 'a', status: 'running', progress: 38 }),
+      { ...job(1, { id: 'b', kind: 'edit', label: 'First' }), created_at: 2000 },
+      job(2, { status: 'running' }),
+    ];
+    const { container } = render(MediaQueue, props(jobs));
+    expect(row(container, 1).classList.contains('several')).toBe(true);
+    expect(row(container, 2).classList.contains('several')).toBe(false);
+    const css = readFileSync(join(process.cwd(), 'src/styles.css'), 'utf8');
+    const rule = css.match(/\.media-row\.several\s*\{([^}]*)\}/);
+    expect(rule?.[1]).toMatch(/padding-bottom:\s*var\(--space-\d\)/);
   });
 
   it('names an upscale or restore only when the file has another job', () => {

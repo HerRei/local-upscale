@@ -1529,6 +1529,10 @@ select:focus-visible {
 .media-row:hover {
   background: var(--row-hover);
 }
+/* The last job line of a file with several would sit on the progress line at the row's edge. */
+.media-row.several {
+  padding-bottom: var(--space-5);
+}
 /* Lighter at the thumbnail and fading out, so it reads differently from the flat selected grey. */
 .media-row.running {
   background: linear-gradient(90deg, var(--raised), var(--panel));
