@@ -152,7 +152,7 @@ jobs:
           "$PYTHON" -m pip install --disable-pip-version-check -e ".[dev,video,face]"
           # The GPU check's tests run the exported graphs on ONNX Runtime's CPU provider;
           # onnxruntime comes from pyproject.toml, while onnx stays test-only here.
-          "$PYTHON" -m pip install --disable-pip-version-check "onnx==1.22.0"
+          "$PYTHON" -m pip install --disable-pip-version-check "onnx==1.22.0" "numpy<2"
           "$PYTHON" -m pip install --disable-pip-version-check build
           "$PYTHON" -m pyright --pythonpath "$PYTHON"
           echo "Python random-order seed: 38037"
@@ -217,7 +217,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $python -m pip install --disable-pip-version-check --no-cache-dir -e ".[dev,video,face]"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $python -m pip install --disable-pip-version-check --no-cache-dir "onnx==1.22.0"
+          & $python -m pip install --disable-pip-version-check --no-cache-dir "onnx==1.22.0" "numpy<2"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $python -c "import torch, torchvision; print(f'torch={torch.__version__} torchvision={torchvision.__version__} cpu_capability={torch.backends.cpu.get_cpu_capability()}')"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -261,7 +261,7 @@ jobs:
           PYTHON="$RUNNER_TEMP/venv/bin/python"
           "$PYTHON" -m pip install --disable-pip-version-check --upgrade "pip==26.2.1"
           "$PYTHON" -m pip install --disable-pip-version-check -e ".[dev,video,face]"
-          "$PYTHON" -m pip install --disable-pip-version-check "onnx==1.22.0"
+          "$PYTHON" -m pip install --disable-pip-version-check "onnx==1.22.0" "numpy<2"
           "$PYTHON" -m pytest tests/ -v
 
   devdiag-positive-control:

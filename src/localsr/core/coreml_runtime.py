@@ -9,6 +9,7 @@ slower than the PyTorch MPS path. The verdict is stored per Mac, macOS version
 and toolchain, so later jobs skip the gate. Anything that fails keeps PyTorch.
 """
 
+import contextlib
 import copy
 import errno
 import functools
@@ -80,6 +81,12 @@ WHOLE_FRAME_ARCHITECTURES = {"SPAN"}
 COMPILE_BYTES_PER_PIXEL = 1600
 COMPILE_FREE_HEADROOM = 3 * 1024**3
 SIDE_ALIGNMENT = 16
+# RRDBNet uses convolutions, activations, elementwise ops, scale-factor nearest
+# upsampling and aligned pixel-unshuffle, so tracing at a small aligned side
+# produces the identical MIL program without running the 23-block CPU forward
+# pass at full tile resolution.
+SMALL_TRACE_ARCHITECTURES = frozenset({"ESRGAN", "RealESRGAN"})
+SMALL_TRACE_SIDE = 16
 # One budget for everything a job waits for before Core ML runs its first tile:
 # converting, compiling and loading, across all compute units together. When it is
 # spent the job continues on PyTorch.
@@ -340,6 +347,15 @@ class _Program:
         self.directory = root / name
         self.compiled = self.directory / "model.mlmodelc"
         self.verdicts_path = self.directory / "verdicts.json"
+        self.trace_shape: tuple[int, int] | None = None
+
+    def _trace_shape(self) -> tuple[int, int]:
+        if self.architecture not in SMALL_TRACE_ARCHITECTURES:
+            return self.shape
+        candidate = self.trace_shape or (SMALL_TRACE_SIDE, SMALL_TRACE_SIDE)
+        if candidate[0] <= self.shape[0] and candidate[1] <= self.shape[1]:
+            return candidate
+        return self.shape
 
     def _verdict_key(self, unit: str) -> str:
         return f"{unit}|{self.chip}|{self.macos}"
@@ -418,6 +434,40 @@ class _Program:
             if entry.is_dir() and (stale_program or abandoned):
                 shutil.rmtree(entry, ignore_errors=True)
 
+    @contextlib.contextmanager
+    def _static_shuffle(self, source: torch.nn.Module, trace_shape: tuple[int, int]):
+        """Trace a shuffle-factor ESRGAN without the size arithmetic of its forward pass.
+
+        spandrel pads the input to a multiple of the shuffle factor and crops the output
+        to ``size * scale``. Traced, that becomes integer operations on the tensor size,
+        which coremltools casts with ``int(array)``; NumPy 2.4 rejects that for a
+        one-element array, so RealESRGAN x2 failed to convert there and ran on PyTorch.
+        The traced shape and the program shape are both aligned to the factor, so the
+        pad and the crop do nothing and the forward pass is just unshuffle plus the body.
+        Any other shape keeps the original forward pass.
+        """
+        patched = []
+        if self.architecture in SMALL_TRACE_ARCHITECTURES and self.shape is not None:
+            for part in source.modules():
+                factor = getattr(part, "shuffle_factor", None)
+                body = getattr(part, "model", None)
+                aligned = isinstance(factor, int) and factor > 0
+                aligned = aligned and all(
+                    side % factor == 0 for shape in (trace_shape, self.shape) for side in shape
+                )
+                if aligned and isinstance(body, torch.nn.Module):
+
+                    def forward(image, _factor=factor, _body=body):
+                        return _body(torch.pixel_unshuffle(image, downscale_factor=_factor))
+
+                    part.forward = forward
+                    patched.append(part)
+        try:
+            yield
+        finally:
+            for part in patched:
+                del part.forward
+
     def ensure_compiled(self, source: torch.nn.Module, input_channels: int) -> None:
         if (self.compiled / "coremldata.bin").exists():
             return
@@ -437,11 +487,13 @@ class _Program:
             started = time.perf_counter()
             _move_tensor_attributes(source, torch.device("cpu"))
             with torch.inference_mode(False), torch.no_grad():
-                example = torch.rand(1, input_channels, *self.shape)
-                traced = torch.jit.trace(source, example, check_trace=False)
+                trace_shape = self._trace_shape()
+                example = torch.rand(1, input_channels, *trace_shape)
+                with self._static_shuffle(source, trace_shape):
+                    traced = torch.jit.trace(source, example, check_trace=False)
             program = ct.convert(
                 traced,
-                inputs=[ct.TensorType(name="image", shape=example.shape)],
+                inputs=[ct.TensorType(name="image", shape=(1, input_channels, *self.shape))],
                 outputs=[ct.TensorType(name="restored")],
                 convert_to="mlprogram",
                 compute_precision=ct.precision.FLOAT16,
@@ -709,6 +761,8 @@ class _CoreMLImage(torch.nn.Module):
             return state
         try:
             program = _Program(cache_directory(), self.architecture, self.identity, shape)
+            if self.architecture in SMALL_TRACE_ARCHITECTURES:
+                program.trace_shape = self._shape_for(SMALL_TRACE_SIDE, SMALL_TRACE_SIDE)
         except Exception:  # noqa: BLE001
             # A broken coremltools installation must not fail the job.
             logger.warning("Core ML is unavailable; using PyTorch", exc_info=True)
