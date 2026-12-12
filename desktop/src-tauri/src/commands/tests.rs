@@ -16897,3 +16897,12 @@ fn apxh_12_stopping_a_probe_clears_the_running_item() {
     assert_eq!(progress["items"][1]["state"], "waiting");
     assert_eq!(progress["done"], 0);
 }
+
+#[test]
+fn apxh_13_model_probe_clamps_the_reference_tile() {
+    let (_directory, state, pipe) = host_probe_state();
+    lock(&state.settings).unwrap().tile_size = 0;
+    crate::speed_probe::start_checked(&state, &host_probe_scope("hat_s_x4")).unwrap();
+    let request: Value = serde_json::from_str(&pipe.try_recv().unwrap()).unwrap();
+    assert_eq!(request["data"]["items"][0]["tile"], 64);
+}

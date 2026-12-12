@@ -2587,3 +2587,39 @@ fn apxh_05_new_samples_survive_a_clock_rollback() {
     assert_eq!((rows[0].samples, rows[0].measured_at), (2, 1000));
     assert_eq!(rows[0].seconds, 8.0);
 }
+
+#[test]
+fn apxh_13_invalid_legacy_benchmark_cv_does_not_corrupt_windows() {
+    use serde_json::json;
+    for cv in [f64::INFINITY, -5.0] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("queue.db")).unwrap();
+        let catalog = crate::catalog::load_catalog_in(dir.path()).unwrap();
+        let mut benchmark: crate::types::BenchmarkResult = serde_json::from_value(json!({
+            "workload_version":"localsr-benchmark-v3", "backend":"mps", "device":"mps",
+            "model_id":"span_photo_x4", "model_name":"SPAN", "scale":4,
+            "input_width":256, "input_height":256, "warmup_count":1, "measured_frame_count":3,
+            "median_inference_ms":10, "p95_inference_ms":11, "end_to_end_fps":10,
+            "processed_megapixels_per_second":5, "total_elapsed_seconds":8, "score":1000,
+            "device_results":[{"device":"mps","device_type":"mps","device_name":"M1",
+                "model_id":"span_photo_x4","thermal_state":"","warmup_iterations":1,"stable":true,
+                "seconds_per_input_mp":8.0,"scenes":[]}]
+        }))
+        .unwrap();
+        benchmark.device_results[0].cv_percent = Some(cv);
+        db.seed_speeds(&catalog, Some(&benchmark)).unwrap();
+        let row = db.speed_rows().unwrap().pop().unwrap();
+        db.record_speed(&crate::speeds::Sample {
+            key: row.key,
+            source: row.source,
+            point: crate::speeds::SpeedPoint {
+                seconds: 0.5,
+                measured_at: 2,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+        let row = db.speed_rows().unwrap().pop().unwrap();
+        assert_eq!((row.seconds, row.samples, row.spread), (0.5, 2, 0.0));
+    }
+}

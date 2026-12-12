@@ -191,7 +191,11 @@ impl Database {
                         point: SpeedPoint {
                             seconds: seconds / f64::from(model.native_scale.max(1)).powi(2),
                             measured_at: at,
-                            spread: row.cv_percent.unwrap_or_default() / 100.0,
+                            spread: row
+                                .cv_percent
+                                .filter(|cv| cv.is_finite() && *cv >= 0.0)
+                                .unwrap_or_default()
+                                / 100.0,
                             ..Default::default()
                         },
                         source: MeasuredSource::Benchmark,

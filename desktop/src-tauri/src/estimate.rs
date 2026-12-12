@@ -1102,7 +1102,7 @@ pub(crate) fn reference_work(
         stage: stage.into(),
         device: device.into(),
         precision: settings.precision.clone(),
-        tile: settings.tile_size,
+        tile: settings.tile_size.clamp(64, 1024),
         halo: settings.halo.max(model.map_or(0, |m| m.recommended_halo)),
         neural_engine: route_neural(
             model,
