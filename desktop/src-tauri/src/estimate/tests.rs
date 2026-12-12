@@ -292,3 +292,47 @@ fn apxh_09_rejects_rates_that_underflow_or_overflow() {
         Some((2.0, 0.0))
     );
 }
+
+#[test]
+fn apxh_11_added_step_cancels_the_common_base_range() {
+    let (_dir, db) = database();
+    let catalog = catalog();
+    let request = photo_request();
+    let base_work = &work_for(&catalog, &request, &photo())[0];
+    let mut added_work = base_work.clone();
+    added_work.model_id = "ddcolor_modelscope".into();
+    added_work.stage = "colour".into();
+    added_work.unit = "run";
+    added_work.units = 1.0;
+    let mut measured = sample(&catalog, &added_work, MeasuredSource::Probe, speeds::now());
+    measured.point.seconds = 1.0;
+    db.record_speed(&measured).unwrap();
+    let capabilities = CapabilityInfo::default();
+    let estimator = Estimator::new(&db, &catalog, &capabilities, None, false).unwrap();
+    let base = estimator.model(base_work, &request["data"]).0;
+    let added = estimator.model(&added_work, &request["data"]).0;
+    assert_eq!(base.source, EstimateSource::Catalog);
+    assert_eq!(added.source, EstimateSource::Probe);
+    let after = Estimate::sum([base.clone(), added.clone()]).unwrap();
+    let delta = after.added_after(Some(base)).unwrap();
+    assert_eq!(
+        (delta.low, delta.seconds, delta.high),
+        (added.low, added.seconds, added.high)
+    );
+    assert_eq!(delta.source, EstimateSource::Probe);
+    assert_eq!(delta.parts.len(), 1);
+}
+
+#[test]
+fn apxh_11_mixed_whole_job_delta_keeps_the_weakest_source() {
+    let before = Estimate::rough("upscale", 20.0);
+    let mut after = Estimate::rough("job", 25.0);
+    after.source = EstimateSource::Job;
+    after.parts[0].source = EstimateSource::Job;
+    after.whole_job = true;
+    let delta = after.added_after(Some(before)).unwrap();
+    assert_eq!(delta.source, EstimateSource::Catalog);
+    assert!(!delta.whole_job);
+    assert_eq!(delta.low, 0.0);
+    assert!(delta.high > delta.seconds);
+}

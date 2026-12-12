@@ -46,6 +46,10 @@ pub struct EstimatePart {
     pub stale: Option<Stale>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub anchor_model_id: Option<String>,
+    #[serde(skip)]
+    work: Option<Work>,
+    #[serde(skip)]
+    bounds: (f64, f64),
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -120,7 +124,7 @@ pub(crate) struct Estimator<'a> {
     context: speeds::SpeedContext,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Work {
     pub model_id: String,
     pub stage: String,
@@ -363,6 +367,8 @@ impl Estimate {
                 samples: None,
                 stale: None,
                 anchor_model_id: None,
+                work: None,
+                bounds: (0.0, 0.0),
             },
             0.0,
             None,
@@ -371,7 +377,7 @@ impl Estimate {
     }
 
     fn from_part(
-        part: EstimatePart,
+        mut part: EstimatePart,
         spread: f64,
         class_name: Option<String>,
         device_name: Option<String>,
@@ -384,6 +390,7 @@ impl Estimate {
                 part.seconds * (1.0 + spread),
             )
         };
+        part.bounds = (low, high);
         Self {
             seconds: part.seconds,
             low,
@@ -424,15 +431,42 @@ impl Estimate {
     }
 
     pub(crate) fn added_after(mut self, before: Option<Self>) -> Option<Self> {
-        let Some(before) = before else {
+        let Some(mut before) = before else {
             return Some(self);
         };
         self.seconds -= before.seconds;
-        if self.seconds <= 0.0 {
+        if !self.seconds.is_finite() || self.seconds <= 0.0 {
             return None;
         }
-        self.low = (self.low - before.high).max(0.0);
-        self.high = (self.high - before.low).max(self.seconds);
+        // The range of an identical stage cancels along with its point estimate.
+        let mut common_spread = 0.0;
+        self.parts.retain(|part| {
+            if part.work.is_some() {
+                if let Some(index) = before.parts.iter().position(|prior| prior == part) {
+                    before.parts.remove(index);
+                    common_spread += part.bounds.1 - part.bounds.0;
+                    return false;
+                }
+            }
+            true
+        });
+        self.low = (self.low - before.high + common_spread).clamp(0.0, self.seconds);
+        self.high = (self.high - before.low - common_spread).max(self.seconds);
+        if !self.low.is_finite() || !self.high.is_finite() {
+            return None;
+        }
+        self.whole_job = false;
+        if let Some((weakest, class_name)) = self
+            .parts
+            .iter()
+            .map(|part| (part, &self.class_name))
+            .chain(before.parts.iter().map(|part| (part, &before.class_name)))
+            .max_by_key(|(part, _)| (part_rank(part), std::cmp::Reverse(part.measured_at)))
+        {
+            self.source = weakest.source;
+            self.measured_at = weakest.measured_at;
+            self.class_name = class_name.clone();
+        }
         Some(self)
     }
 
@@ -733,6 +767,8 @@ impl<'a> Estimator<'a> {
             samples: None,
             stale: None,
             anchor_model_id: None,
+            work: Some(work.clone()),
+            bounds: (0.0, 0.0),
         };
         let direct = self.measured(work, false);
         let anchor =
@@ -814,6 +850,8 @@ impl<'a> Estimator<'a> {
             samples: Some(runs.len()),
             stale: (speeds::now().saturating_sub(at) > 120 * 86_400).then_some(Stale::Age),
             anchor_model_id: None,
+            work: None,
+            bounds: (0.0, 0.0),
         };
         let mut estimate = Estimate::from_part(part, spread, None, device_name);
         estimate.whole_job = true;
@@ -904,6 +942,8 @@ impl<'a> Estimator<'a> {
                         samples: None,
                         stale: None,
                         anchor_model_id: None,
+                        work: None,
+                        bounds: (0.0, 0.0),
                     },
                     0.0,
                     None,
