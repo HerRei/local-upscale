@@ -115,6 +115,10 @@ ALLOWED_WAITS = {
     ("core/gpu_guard.py", "process.wait()"): "the preflight child was just killed",
     ("core/onnx_runtime.py", "watcher.join()"): "the watcher ends within 0.1 s of the event",
     ("core/system_codecs.py", "process.wait()"): "the process was just killed",
+    (
+        "core/video_chain.py",
+        "worker.join()",
+    ): "the resize thread checks the stop flag every 20 ms and ends after its current frame",
     ("core/video_pipeline.py", "worker.join()"): "the frame producer stops with its consumer",
     ("desktop_launcher.py", "return subprocess.run("): "the app's launcher, not the engine",
     ("worker/edit_guard.py", "return process.wait()"): "the guarded process ends with the job",
