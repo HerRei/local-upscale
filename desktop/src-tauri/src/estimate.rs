@@ -168,16 +168,16 @@ fn catalog_unit(model: Option<&CatalogModel>) -> &'static str {
     }
 }
 
+pub(crate) fn supports_neural_engine(model: &CatalogModel) -> bool {
+    !model.shared_tile_statistics
+        && matches!(
+            model.architecture.as_str(),
+            "SPAN" | "ESRGAN" | "FBCNN" | "PULSE"
+        )
+}
+
 fn route_neural(model: Option<&CatalogModel>, device: &str, neural: bool) -> bool {
-    neural
-        && matches!(device, "mps" | "neural-engine")
-        && model.is_some_and(|m| {
-            !m.shared_tile_statistics
-                && matches!(
-                    m.architecture.as_str(),
-                    "SPAN" | "ESRGAN" | "FBCNN" | "PULSE"
-                )
-        })
+    neural && matches!(device, "mps" | "neural-engine") && model.is_some_and(supports_neural_engine)
 }
 
 fn photo_target(data: &Value, media: &MediaItem) -> Option<crate::target_size::TargetPlan> {

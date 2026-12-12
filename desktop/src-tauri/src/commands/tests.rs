@@ -16828,3 +16828,38 @@ fn apxh_03_missing_probe_metadata_does_not_drop_later_items() {
         items[2]["model_id"].as_str().unwrap()
     );
 }
+
+#[test]
+fn apxh_10_benchmark_lists_only_eligible_neural_engine_routes() {
+    let (_directory, state) = estimate_state();
+    let app = tauri::test::mock_app();
+    app.manage(state.clone());
+    lock(&state.capabilities).unwrap().devices = vec![crate::types::DeviceInfo {
+        id: "mps".into(),
+        device_type: "mps".into(),
+        neural_engine: true,
+        ..Default::default()
+    }];
+    for model in &mut lock(&state.catalog).unwrap().models {
+        model.installed = matches!(
+            model.model_id.as_str(),
+            "realplksr_nomoswebphoto_x4" | "span_photo_x4" | "fbcnn_color"
+        );
+        if model.model_id == "fbcnn_color" {
+            model.shared_tile_statistics = true;
+        }
+        if model.model_id == "realplksr_nomoswebphoto_x4" {
+            model.architecture = "PLKSR".into();
+        }
+    }
+    let plan = serde_json::to_value(crate::benchmark_speeds::benchmark_plan(app.state()).unwrap())
+        .unwrap();
+    let rows = serde_json::to_value(
+        crate::benchmark_speeds::speed_rows(app.state(), Some("neural-engine".into())).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(plan["model_speeds"]["models"], 3);
+    assert_eq!(plan["model_speeds"]["estimate"]["seconds"], 28.0);
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["model_id"], "span_photo_x4");
+}

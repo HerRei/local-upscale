@@ -147,14 +147,7 @@ pub fn benchmark_plan(
         catalog
             .models
             .iter()
-            .filter(|m| {
-                m.installed
-                    && eligible(m)
-                    && matches!(
-                        m.architecture.as_str(),
-                        "SPAN" | "ESRGAN" | "FBCNN" | "PULSE" | "PLKSR"
-                    )
-            })
+            .filter(|m| m.installed && eligible(m) && crate::estimate::supports_neural_engine(m))
             .count()
     } else {
         0
@@ -220,12 +213,7 @@ pub fn speed_rows(
             let bundle = crate::catalog::photo_model(&catalog, &row.model_id);
             let (label, group, role) = match (model, bundle) {
                 (Some(m), _) if m.installed => {
-                    if device == "neural-engine"
-                        && !matches!(
-                            m.architecture.as_str(),
-                            "SPAN" | "ESRGAN" | "FBCNN" | "PULSE"
-                        )
-                    {
+                    if device == "neural-engine" && !crate::estimate::supports_neural_engine(m) {
                         continue;
                     }
                     (

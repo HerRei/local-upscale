@@ -105,7 +105,9 @@ def run_benchmark(monkeypatch, *, store, clock=None, **options):
     monkeypatch.setattr(benchmark_v3, "MEASURE_TARGET_SECONDS", 0.5)
     monkeypatch.setattr(benchmark_v3, "WARMUP_MAX_SECONDS", 0.5)
     monkeypatch.setattr("localsr.core.coreml_runtime.coreml_units_for", lambda arch: ("all",))
-    monkeypatch.setattr(benchmark_v3, "coreml_units_for", lambda arch: ("all",))
+    monkeypatch.setattr(
+        benchmark_v3, "coreml_units_for", lambda arch: (benchmark_v3.NEURAL_ENGINE,)
+    )
     engine = ModelEngine(clock)
     adapter = SimpleNamespace(
         inspect=lambda path: SimpleNamespace(
@@ -156,6 +158,28 @@ def test_the_phase_times_installed_models_on_the_recommended_device_and_the_neur
     scored = {d["preset"] for d in payload["device_results"]}
     assert scored == {"quick"}
     json.dumps(payload, allow_nan=False)
+
+
+def test_the_model_speed_phase_only_adds_real_neural_engine_routes(monkeypatch):
+    from localsr.core.coreml_runtime import CORE_ML_GPU, NEURAL_ENGINE
+
+    gpu_only = CATALOG_BY_ID["realplksr_nomoswebphoto_x4"]
+    shared = CATALOG_BY_ID["denoise_realplksr_1x"]
+    store = FakeStore({SPAN.model_id, gpu_only.model_id, shared.model_id})
+    unit_choices = {
+        SPAN.architecture: (NEURAL_ENGINE, CORE_ML_GPU),
+        gpu_only.architecture: (CORE_ML_GPU,),
+    }
+    monkeypatch.setattr(benchmark_v3, "coreml_units_for", unit_choices.get)
+    items = benchmark_v3.plan_model_speed_items(
+        devices=DEVICES,
+        winner_id="mps",
+        store=store,
+        precision="auto",
+        tile=256,
+        include_kandinsky=False,
+    )
+    assert {item.model_id for item in items if item.neural_engine} == {SPAN.model_id}
 
 
 def test_the_phase_uses_the_requests_precision_and_tile_and_at_most_a_few_seconds(monkeypatch):
