@@ -326,7 +326,7 @@ pub(crate) fn start_edit_checked(
     if let (Err(_), Some(folder)) = (&admission, &reference_folder) {
         let _ = fs::remove_dir_all(folder);
     }
-    admission?;
+    hold_queued_models(state, &admission?);
     // Consume the launch plan ONLY after job admission succeeds, so failed checks never burn it.
     state
         .run_outputs
@@ -3038,7 +3038,7 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     }))?;
     let ui_json = ui_json(input.ui.as_ref())?;
     let mut admitted = Vec::with_capacity(runnable.len());
-    lock(&state.database)?.admit_jobs(|reserved| {
+    let queued = lock(&state.database)?.admit_jobs(|reserved| {
         runnable
             .iter()
             .map(
@@ -3102,6 +3102,7 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
             )
             .collect()
     })?;
+    hold_queued_models(state, &queued);
     // The files left out are named on their rows until the next Start that names them.
     {
         let mut reasons = lock(&state.skip_reasons)?;
@@ -3533,7 +3534,24 @@ fn queued_paths_allowed(state: &AppState, request: &Value) -> bool {
         .filter_map(|stage| named(&stage["mask_path"]))
         .chain(named(&data["mask_path"]))
         .all(|path| mask_allowed(state, &path));
-    let models = [
+    let job_id = data["job_id"].as_str().unwrap_or_default();
+    let models = request_model_paths(request)
+        .iter()
+        .all(|path| state.grants.check_queued_model_path(path, job_id).is_ok());
+    let references = data["reference_paths"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(named)
+        .all(|path| reference_allowed(state, &path));
+    inputs && masks && models && references
+}
+
+/// Every model file and folder a request has the engine read: its model, face model and
+/// bundles, each stage's model and your own edit model's files. Empty fields name nothing.
+fn request_model_paths(request: &Value) -> Vec<PathBuf> {
+    let data = &request["data"];
+    [
         "model_path",
         "face_model_path",
         "bundle_dir",
@@ -3542,22 +3560,36 @@ fn queued_paths_allowed(state: &AppState, request: &Value) -> bool {
     ]
     .iter()
     .map(|key| &data[*key])
-    .chain(stages.iter().map(|stage| &stage["model_path"]))
+    .chain(
+        data["stages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|stage| &stage["model_path"]),
+    )
     .chain(
         data["custom_files"]
             .as_object()
             .into_iter()
             .flat_map(|files| files.values()),
     )
-    .filter_map(named)
-    .all(|path| state.grants.check_model_path(&path).is_ok());
-    let references = data["reference_paths"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(named)
-        .all(|path| reference_allowed(state, &path));
-    inputs && masks && models && references
+    .filter_map(Value::as_str)
+    .filter(|path| !path.is_empty())
+    .map(PathBuf::from)
+    .collect()
+}
+
+/// Keeps your own model files that the jobs just queued name usable for those jobs while
+/// they wait, also after the settings stop naming them (EQ-5, `GrantRegistry::
+/// hold_models_for_job`). Read from the requests the host built, not from the queue file.
+fn hold_queued_models(state: &AppState, queued: &[NewJob]) {
+    for job in queued {
+        if let Ok(request) = serde_json::from_str::<Value>(&job.request_json) {
+            state
+                .grants
+                .hold_models_for_job(&job.id, &request_model_paths(&request));
+        }
+    }
 }
 
 /// A photo replaced, moved or deleted since its job was queued (EQ H-4). A photo job or an
@@ -3919,7 +3951,7 @@ pub(crate) fn retry_job_on_cpu_checked(state: &AppState, job_id: &str) -> AppRes
     let new_job_id = Uuid::new_v4().to_string();
     let media_id = source.media_id.clone();
     let ui_json = source.ui_json;
-    database.admit_jobs(|reserved| {
+    let queued = database.admit_jobs(|reserved| {
         let retry_output = reserve_retry_output(output_path, reserved);
         request["data"]["job_id"] = Value::String(new_job_id.clone());
         request["data"]["device"] = Value::String(cpu_device.clone());
@@ -3933,6 +3965,7 @@ pub(crate) fn retry_job_on_cpu_checked(state: &AppState, job_id: &str) -> AppRes
         }])
     })?;
     drop(database);
+    hold_queued_models(state, &queued);
     crate::stay_awake::sync(state);
     Ok(())
 }
@@ -4470,7 +4503,7 @@ fn admit_model_trials(
     )?;
     let engine = lock(&state.engine)?.clone();
     let mut ids = Vec::with_capacity(candidates.len());
-    database.admit_jobs(|reserved| {
+    let queued = database.admit_jobs(|reserved| {
         candidates
             .iter()
             .map(|candidate| -> AppResult<NewJob> {
@@ -4503,6 +4536,7 @@ fn admit_model_trials(
             .collect()
     })?;
     drop(database);
+    hold_queued_models(state, &queued);
     if lock(&state.runtime)?.active_job_id.is_empty() {
         worker::set_queue_paused_locked(state, false);
     }

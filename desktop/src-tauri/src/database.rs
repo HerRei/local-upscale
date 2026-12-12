@@ -1169,8 +1169,8 @@ impl Database {
     /// none of them is a job that already waits or runs inside it. `build` receives every
     /// output path that unfinished jobs reserve and returns the jobs to insert; nothing is
     /// written if it fails or if one job is already in the queue (EQ H-2: a file can have
-    /// several jobs in the queue, but not the same one twice).
-    pub fn admit_jobs<F>(&self, build: F) -> AppResult<()>
+    /// several jobs in the queue, but not the same one twice). Returns the jobs it queued.
+    pub fn admit_jobs<F>(&self, build: F) -> AppResult<Vec<NewJob>>
     where
         F: FnOnce(&mut ReservedOutputs) -> AppResult<Vec<NewJob>>,
     {
@@ -1222,7 +1222,7 @@ impl Database {
             )?;
         }
         transaction.commit()?;
-        Ok(())
+        Ok(jobs)
         })
     }
 

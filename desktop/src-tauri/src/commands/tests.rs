@@ -5187,7 +5187,7 @@ fn a_quick_edit_queues_only_with_the_engine_feature_and_the_installed_lightning_
 
 /// A state that can edit photo "m1" on the Mac in Quick: the engine lists `edit_lightning`,
 /// the Lightning file is installed, and your own Qwen Image Edit 2511 files are chosen.
-fn own_qwen_edit_state(dir: &Path) -> AppState {
+pub(crate) fn own_qwen_edit_state(dir: &Path) -> AppState {
     let state = AppState::from_paths(AppPaths::under(&dir.join("app"))).unwrap();
     let addons = crate::editing::addons_in(&state.model_root()).unwrap();
     let folder = state.model_root().join(&addons[0].family);

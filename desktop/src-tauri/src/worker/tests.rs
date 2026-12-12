@@ -6936,6 +6936,198 @@ fn a_settings_save_during_a_run_leaves_the_waiting_jobs_request_unchanged() {
     assert_eq!(after, before);
 }
 
+/// EQ-5: Save to changed while a job runs. The waiting job keeps the folder it was added with
+/// and is sent to write there; the old folder is not kept as a grant for anything new.
+#[test]
+fn a_folder_change_during_a_run_leaves_the_waiting_jobs_output_and_lets_it_write() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = ready_to_start(root);
+    choose_output(&state, &root.join("A"));
+    crate::commands::start_jobs_checked(&state, start_into(&root.join("A"))).unwrap();
+    let queued = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    lock(&state.runtime)
+        .unwrap()
+        .begin_active_job("running".into());
+    choose_output(&state, &root.join("B"));
+    assert!(state.grants.check_output_folder(&root.join("A")).is_err());
+    assert_eq!(
+        lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .unwrap()
+            .request_json,
+        queued.request_json
+    );
+    // The running job ends; the waiting one is sent into A.
+    lock(&state.runtime).unwrap().take_active_job();
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, false).unwrap());
+    let sent: Value = serde_json::from_str(
+        &receiver
+            .try_recv()
+            .unwrap_or_else(|_| panic!("not sent: {}", failure(&state, &queued.id))),
+    )
+    .unwrap();
+    let output = PathBuf::from(sent["data"]["output_path"].as_str().unwrap());
+    assert_eq!(
+        output.parent().unwrap(),
+        std::fs::canonicalize(root.join("A")).unwrap()
+    );
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+/// EQ-5 / H-5: your own edit model's files changed while an edit of them waits. The waiting
+/// edit still runs with the files it was queued with (chosen in LocalSR's dialog, kept for
+/// that job alone); once it ended, the old files are no longer allowed.
+#[test]
+fn a_waiting_edit_of_your_own_model_runs_after_its_files_were_changed_mid_run() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let state = Arc::new(crate::commands::tests::own_qwen_edit_state(dir));
+    // The files were saved in the settings: they are the saved model grants.
+    let saved = lock(&state.settings).unwrap().clone();
+    crate::commands::save_settings_checked(&state, saved).unwrap();
+    let old = lock(&state.settings).unwrap().custom_edit_model.clone();
+    crate::commands::start_edit_checked(
+        &state,
+        crate::editing::StartEditInput {
+            media_id: "m1".into(),
+            media_ids: Vec::new(),
+            launch_ids: Vec::new(),
+            model_id: crate::editing::CUSTOM_EDIT_MODEL_ID.into(),
+            prompt: "Remove the scratches".into(),
+            runtime_path: String::new(),
+            device: "mps".into(),
+            max_dimension: 512,
+            steps: 40,
+            seed: 42,
+            accepted_terms: false,
+            output_directory: String::new(),
+            edit_text_encoder: "auto".into(),
+            edit_vae: "auto".into(),
+            edit_vram_limit_mb: None,
+            edit_allow_any_size: None,
+            edit_allow_over_minimum: None,
+            speed: "full".into(),
+            reference_ids: Vec::new(),
+        },
+    )
+    .unwrap();
+    let id = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap()
+        .id;
+    // Another job runs; the person chooses other files and saves.
+    lock(&state.runtime)
+        .unwrap()
+        .begin_active_job("running".into());
+    let other = dir.join("own2");
+    std::fs::create_dir_all(&other).unwrap();
+    let mut changed = lock(&state.settings).unwrap().clone();
+    for (slot, name) in [
+        (
+            &mut changed.custom_edit_model.diffusion_path,
+            "diffusion.gguf",
+        ),
+        (
+            &mut changed.custom_edit_model.text_encoder_path,
+            "text_encoder.gguf",
+        ),
+        (&mut changed.custom_edit_model.vision_path, "vision.gguf"),
+        (&mut changed.custom_edit_model.vae_path, "vae.safetensors"),
+    ] {
+        let path = other.join(name);
+        std::fs::write(&path, b"other weights").unwrap();
+        state.grants.grant_model_file(&path);
+        *slot = path.to_string_lossy().into_owned();
+    }
+    crate::commands::save_settings_checked(&state, changed).unwrap();
+    // The old files are no longer granted for anything new, only for the edit that waits.
+    let old_file = Path::new(&old.diffusion_path);
+    assert!(state.grants.check_model_file(old_file).is_err());
+    assert!(state
+        .grants
+        .check_queued_model_path(old_file, "other")
+        .is_err());
+    // The running job ends; the waiting edit is sent with its own files.
+    lock(&state.runtime).unwrap().take_active_job();
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    begin_dispatch(&state, false).unwrap();
+    let sent: Value = serde_json::from_str(
+        &receiver
+            .try_recv()
+            .unwrap_or_else(|_| panic!("not sent: {}", failure(&state, &id))),
+    )
+    .unwrap();
+    assert_eq!(
+        sent["data"]["custom_files"]["diffusion"],
+        json!(old.diffusion_path)
+    );
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+    // Once that edit ended, the old files are no longer usable.
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&id, "completed", "", "")
+        .unwrap();
+    lock(&state.runtime).unwrap().take_active_job();
+    begin_dispatch(&state, false).unwrap();
+    assert!(state.grants.check_queued_model_path(old_file, &id).is_err());
+}
+
+/// EQ-5: a queue row cannot get a model file held: the host holds files only for the jobs it
+/// queued, at that moment, and only files granted then.
+#[test]
+fn a_model_file_is_held_only_for_the_job_the_host_queued() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let state = Arc::new(crate::commands::tests::own_qwen_edit_state(dir));
+    let saved = lock(&state.settings).unwrap().clone();
+    crate::commands::save_settings_checked(&state, saved).unwrap();
+    let old = lock(&state.settings).unwrap().custom_edit_model.clone();
+    let held = PathBuf::from(&old.diffusion_path);
+    state
+        .grants
+        .hold_models_for_job("queued-by-host", &[held.clone()]);
+    // A file that was never granted is not held, whatever job asks.
+    let stranger = dir.join("stranger.gguf");
+    std::fs::write(&stranger, b"x").unwrap();
+    state
+        .grants
+        .hold_models_for_job("queued-by-host", &[stranger.clone()]);
+    assert!(state
+        .grants
+        .check_queued_model_path(&stranger, "queued-by-host")
+        .is_err());
+    // The settings stop naming the file: only the job it was held for may use it.
+    let mut changed = lock(&state.settings).unwrap().clone();
+    changed.custom_edit_model = Default::default();
+    crate::commands::save_settings_checked(&state, changed).unwrap();
+    assert!(state
+        .grants
+        .check_queued_model_path(&held, "queued-by-host")
+        .is_ok());
+    assert!(state
+        .grants
+        .check_queued_model_path(&held, "hostile-row")
+        .is_err());
+    // The job is not in the queue (the row is gone): the hold goes at the next dispatch.
+    begin_dispatch(&state, false).unwrap();
+    assert!(state
+        .grants
+        .check_queued_model_path(&held, "queued-by-host")
+        .is_err());
+}
+
 #[test]
 fn an_engine_waiting_for_its_file_list_says_how_to_get_it_online_and_offline() {
     let waiting = AppError::Worker(ENGINE_AWAITS_FILE_LIST.into());

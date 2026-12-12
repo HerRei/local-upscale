@@ -1232,7 +1232,7 @@ pub fn dispatch_next_locked(state: &Arc<AppState>, app: &AppHandle) -> AppResult
 /// Send the next job or photo batch (batches only where `batches` holds: on a Mac);
 /// true when something was sent or a job was failed, so the window needs to know.
 fn begin_dispatch(state: &Arc<AppState>, batches: bool) -> AppResult<bool> {
-    sweep_reference_copies(state);
+    tidy_before_dispatch(state);
     let mut changed = false;
     let outcome = loop {
         match dispatch_once(state, batches)? {
@@ -1246,16 +1246,22 @@ fn begin_dispatch(state: &Arc<AppState>, batches: bool) -> AppResult<bool> {
     outcome
 }
 
-/// Removes the copies of reference images that no job waiting or running names (EQ H-3).
-/// Runs under the scheduler lock, as Start does, so the copies of an edit being queued are
-/// never removed before its job is in the queue.
-fn sweep_reference_copies(state: &AppState) {
+/// Removes the copies of reference images that no job waiting or running names (EQ H-3), and
+/// lets go of the model files held for jobs that ended (EQ-5). Runs under the scheduler lock,
+/// as Start does, so nothing an edit being queued needs goes before its job is in the queue.
+fn tidy_before_dispatch(state: &AppState) {
     let Ok(requests) = lock(&state.database).and_then(|database| database.unfinished_requests())
     else {
         return;
     };
     let keep = crate::reference_copies::named_folders(&requests);
     crate::reference_copies::sweep(&state.paths.next_root, &keep);
+    let waiting_or_running = requests
+        .iter()
+        .filter_map(|request| request["data"]["job_id"].as_str())
+        .map(str::to_owned)
+        .collect();
+    state.grants.release_model_holds(&waiting_or_running);
 }
 
 enum Dispatch {
