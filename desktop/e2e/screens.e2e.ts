@@ -163,7 +163,13 @@ test.describe('screens @visual', () => {
     // The model's 69 MB is still to download (the plan's size); the detector comes with the first job.
     const facesValue = page.getByRole('button', { name: /^Faces options/ });
     await expect(facesValue).toContainText('70% · 69 MB');
-    if ((await facesValue.getAttribute('aria-expanded')) === 'true') await facesValue.click();
+    // Ticking opens the options inline and scrolls them into view; let that land before closing,
+    // or the panel's scroll position depends on which came first.
+    await expect(facesValue).toHaveAttribute('aria-expanded', 'true');
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => done(null))));
+    await facesValue.click();
+    // The pointer would stay on the button, and WebKit draws its hover state only sometimes.
+    await page.mouse.move(0, 0);
     await shoot(page, 'panel-finish-faces');
     await facesValue.click();
     await expect(page.getByRole('slider', { name: 'Strength' })).toBeVisible();
@@ -175,9 +181,13 @@ test.describe('screens @visual', () => {
     await openApp(page, grainy);
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
-    await page.getByRole('button', { name: /^More \(/ }).click();
+    // The Finish list shows every row once one is ticked or the list was opened before.
+    const more = page.getByRole('button', { name: /^More \(/ });
+    if (await more.count()) await more.click();
     await page.getByRole('checkbox', { name: 'Film grain', exact: true }).check();
-    await page.getByRole('button', { name: /^Film grain options/ }).click();
+    // Ticking opens the options inline; a click would close them again.
+    const grainValue = page.getByRole('button', { name: /^Film grain options/ });
+    if ((await grainValue.getAttribute('aria-expanded')) !== 'true') await grainValue.click();
     await expect(page.getByRole('slider', { name: 'Size' })).toBeVisible();
     await shoot(page, 'panel-finish-grain');
   });
