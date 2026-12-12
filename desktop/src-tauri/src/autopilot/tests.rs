@@ -756,7 +756,10 @@ fn settings_that_were_not_measured_get_no_suggestion() {
             }]
         }),
         ("not_photo", |s| s.content = "illustration".into()),
-        ("quality", |s| s.quality = "custom".into()),
+        ("quality", |s| {
+            s.quality = "custom".into();
+            s.selected_model_id.clear();
+        }),
         ("size", |s| s.output_scale = 3),
         ("main_model", |s| {
             s.selected_model_id = "kandinsky_imagesr_2_q8".into()
@@ -787,6 +790,66 @@ fn a_remembered_checkpoint_file_is_the_main_model_only_while_it_is_picked() {
         ("none", "main_model")
     );
     assert_eq!(plan.reason.args["model_id"], "custom");
+}
+
+#[test]
+fn w10_custom_catalog_upscaler_stays_selected_through_use_and_undo() {
+    let harness = Harness::new();
+    harness.settings(|s| {
+        s.quality = "custom".into();
+        s.selected_model_id = "hat_s_x4".into();
+        s.output_scale = 3;
+        s.target_size = Some(crate::target_size::TargetSizeSetting {
+            kind: "long_edge".into(),
+            pixels: 12_000,
+            ..Default::default()
+        });
+    });
+    harness.checked(json!({
+        "content": {"level": "strong", "severity": 0.9, "sure": true, "evidence": {"kind": "photo"}},
+        "upscale": {"level": "clear", "severity": 0.7, "sure": true, "evidence": {"recommended_scale": 1}},
+        "noise": found("strong", true)
+    }));
+    let plan = harness.plan();
+    assert_eq!(plan.check, "checked");
+    assert_eq!(plan.state, "suggest");
+    let change = plan.change.unwrap();
+    assert_eq!(change.upscaler_model_id, None);
+    assert_eq!(change.output_scale, None);
+    assert!(change.fixes.iter().any(|fix| fix.fix == "noise"));
+    use_checked(&harness.state, &plan.plan_id).unwrap();
+    assert_eq!(harness.plan().state, "matches");
+    for undo in [false, true] {
+        if undo {
+            undo_checked(&harness.state).unwrap();
+        }
+        let settings = lock(&harness.state.settings).unwrap();
+        assert_eq!(settings.quality, "custom");
+        assert_eq!(settings.selected_model_id, "hat_s_x4");
+        assert_eq!(settings.output_scale, 3);
+        assert_eq!(settings.target_size.as_ref().unwrap().pixels, 12_000);
+        assert_eq!(settings.fix_stages.is_empty(), undo);
+    }
+}
+
+#[test]
+fn w10_plain_table_checks_a_catalog_model_and_still_requires_its_measured_baseline() {
+    let harness = Harness::new();
+    harness.settings(|s| s.quality = "custom".into());
+    harness.checked(noise("strong"));
+    let plan = harness.plan();
+    assert_eq!(plan.check, "checked");
+    assert_eq!(plan.state, "suggest");
+    assert_eq!(plan.change.unwrap().upscaler_model_id, None);
+    harness.settings(|s| s.selected_model_id = "hat_s_x4".into());
+    let plan = harness.plan();
+    assert_eq!(plan.check, "checked");
+    assert_eq!(plan.reason.code, "upscaler_not_measured");
+    harness.settings(|s| s.selected_model_id = "__custom__".into());
+    let plan = harness.plan();
+    assert_eq!(plan.check, "not_offered");
+    assert_eq!(plan.reason.code, "main_model");
+    assert_eq!(args(&plan, "model_id"), "custom");
 }
 
 #[test]

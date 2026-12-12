@@ -3,6 +3,40 @@ use crate::paths::AppPaths;
 use crate::types::{RecipeStage, StepStageSelection};
 
 #[test]
+fn w10_saving_a_preset_or_model_switch_keeps_the_supplied_size() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(AppPaths::under(directory.path())).unwrap();
+    let target = crate::target_size::TargetSizeSetting {
+        kind: "long_edge".into(),
+        pixels: 3000,
+        ..Default::default()
+    };
+    for (quality, model) in [
+        ("custom", "hat_s_x4"),
+        ("best", "realplksr_nomoswebphoto_x4"),
+        ("quick", "localsr_quick_x4_v1"),
+    ] {
+        save_settings_checked(
+            &state,
+            UiSettings {
+                task: "upscale".into(),
+                quality: quality.into(),
+                selected_model_id: model.into(),
+                output_scale: 3,
+                target_size: Some(target.clone()),
+                ..UiSettings::default()
+            },
+        )
+        .unwrap();
+        let settings = lock(&state.settings).unwrap();
+        assert_eq!(settings.quality, quality);
+        assert_eq!(settings.selected_model_id, model);
+        assert_eq!(settings.output_scale, 3);
+        assert_eq!(settings.target_size, Some(target.clone()));
+    }
+}
+
+#[test]
 fn the_download_page_is_the_one_the_release_publishes() {
     let release: serde_json::Value =
         serde_json::from_str(include_str!("../../../../ci/public-beta-release.json")).unwrap();

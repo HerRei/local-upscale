@@ -835,6 +835,18 @@ fn has_extended_signals(findings: &[AutopilotFinding]) -> bool {
         .any(|found| SCENE_SIGNALS.contains(&found.defect.as_str()))
 }
 
+fn keeps_catalog_upscaler(inputs: &Inputs) -> bool {
+    inputs.settings.quality == "custom"
+        && inputs.selected[0].kind == "image"
+        && inputs.catalog.models.iter().any(|model| {
+            model.model_id == inputs.settings.selected_model_id
+                && !model.is_coming_soon()
+                && model.native_scale > 1
+                && (model.stage == "upscale"
+                    || model.purposes.iter().any(|purpose| purpose == "upscale"))
+        })
+}
+
 fn not_offered(inputs: &Inputs) -> Option<AutopilotReason> {
     let settings = inputs.settings;
     let media = match inputs.selected.as_slice() {
@@ -884,9 +896,6 @@ fn not_offered(inputs: &Inputs) -> Option<AutopilotReason> {
     ) {
         return Some(reason("not_photo", &[("content", json!(settings.content))]));
     }
-    if !matches!(settings.quality.as_str(), "quick" | "best") {
-        return Some(reason("quality", &[("quality", json!(settings.quality))]));
-    }
     let main = settings.selected_model_id.as_str();
     // `custom_model_path` alone is the remembered file: jobs use it only while it is picked.
     if main == "__custom__" {
@@ -899,6 +908,9 @@ fn not_offered(inputs: &Inputs) -> Option<AutopilotReason> {
         .any(|model| !model.is_coming_soon() && model.model_id == main)
     {
         return Some(reason("main_model", &[("model_id", json!(main))]));
+    }
+    if !matches!(settings.quality.as_str(), "quick" | "best") && !keeps_catalog_upscaler(inputs) {
+        return Some(reason("quality", &[("quality", json!(settings.quality))]));
     }
     None
 }
@@ -1316,7 +1328,11 @@ fn decide_full_recipe(inputs: &Inputs, findings: &[AutopilotFinding], quality: &
         2 => 2,
         _ => 4,
     };
-    let chosen_upscaler = (target_scale > 1)
+    let keeps_upscaler = keeps_catalog_upscaler(inputs);
+    if keeps_upscaler && target_scale == 1 && current_scale > 1 {
+        target_scale = current_scale;
+    }
+    let chosen_upscaler = (target_scale > 1 && !keeps_upscaler)
         .then(|| {
             choose_preset_upscaler(
                 inputs.catalog,
@@ -2093,7 +2109,14 @@ fn plan_for_with_model(
         if inputs.busy {
             break 'decided Decision::nothing("none", reason("busy", &[]));
         }
-        let mut decision = decide(inputs, &plan.findings, &settings.quality, false);
+        // A picked stock model has no preset tier of its own. Use Best's fix policy and
+        // keep the selected upscaler, including any explicit target size.
+        let quality = if keeps_catalog_upscaler(inputs) {
+            "best"
+        } else {
+            &settings.quality
+        };
+        let mut decision = decide(inputs, &plan.findings, quality, false);
         if decision.state == "nothing_at_quality" && settings.quality == "quick" {
             let best = decide(inputs, &plan.findings, "best", true);
             if let Some(change) = best.change.filter(|_| best.state != "nothing_at_quality") {
