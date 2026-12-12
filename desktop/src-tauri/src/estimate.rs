@@ -688,6 +688,21 @@ impl<'a> Estimator<'a> {
             && speeds::model_digest(self.catalog, &key.model_id).as_ref() == Some(&key.model_sha256)
     }
 
+    fn row_stale(&self, row: &SpeedRow) -> Option<Stale> {
+        if !row.context.engine_version.is_empty()
+            && !self.context.engine_version.is_empty()
+            && row.context.engine_version != self.context.engine_version
+        {
+            Some(Stale::Version)
+        } else if row.measured_at > 0
+            && speeds::now().saturating_sub(row.measured_at) > 120 * 86_400
+        {
+            Some(Stale::Age)
+        } else {
+            None
+        }
+    }
+
     fn measured(&self, work: &Work, anchor: bool) -> Option<&SpeedRow> {
         self.rows
             .iter()
@@ -710,8 +725,8 @@ impl<'a> Estimator<'a> {
                         0.0
                     }
                 };
-                source_rank(a)
-                    .cmp(&source_rank(b))
+                (self.row_stale(a).is_some(), source_rank(a))
+                    .cmp(&(self.row_stale(b).is_some(), source_rank(b)))
                     .then_with(|| distance(a).total_cmp(&distance(b)))
                     .then_with(|| b.measured_at.cmp(&a.measured_at))
                     .then_with(|| {
@@ -751,18 +766,7 @@ impl<'a> Estimator<'a> {
             };
             part.seconds = row.seconds * work.units * scale;
             part.measured_at = (row.measured_at > 0).then_some(row.measured_at);
-            part.stale = if !row.context.engine_version.is_empty()
-                && !self.context.engine_version.is_empty()
-                && row.context.engine_version != self.context.engine_version
-            {
-                Some(Stale::Version)
-            } else if row.measured_at > 0
-                && speeds::now().saturating_sub(row.measured_at) > 120 * 86_400
-            {
-                Some(Stale::Age)
-            } else {
-                None
-            };
+            part.stale = self.row_stale(row);
             if let Some(row) = direct {
                 part.source = match row.source {
                     MeasuredSource::Job => {
@@ -833,13 +837,28 @@ impl<'a> Estimator<'a> {
         media: &MediaItem,
         loaded: &mut HashSet<(String, String, String, bool)>,
     ) -> Option<Estimate> {
-        if let Some(whole) = self.whole_job(request, media) {
-            return Some(whole);
+        let whole = self.whole_job(request, media);
+        if whole
+            .as_ref()
+            .is_some_and(|estimate| estimate.parts[0].stale.is_none())
+        {
+            return whole;
+        }
+        let works = work_for(self.catalog, request, media);
+        // Keep an old whole-job measurement until every stage has a fresh, direct rate.
+        if whole.is_some()
+            && (works.is_empty()
+                || !works.iter().all(|work| {
+                    self.measured(work, false)
+                        .is_some_and(|row| source_rank(row) < 2 && self.row_stale(row).is_none())
+                }))
+        {
+            return whole;
         }
         let data = &request["data"];
         let safe = data["safe_memory"] == true;
         let mut parts = Vec::new();
-        for work in work_for(self.catalog, request, media) {
+        for work in works {
             let (mut estimate, load) = self.model(&work, data);
             if let Some(seconds) = load {
                 if safe

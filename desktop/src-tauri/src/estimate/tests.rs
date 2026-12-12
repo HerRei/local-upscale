@@ -1,4 +1,5 @@
 use super::*;
+use crate::speeds::{Sample, SpeedKey, SpeedPoint};
 
 fn photo_request() -> Value {
     json!({"type":"job_request","data":{"device":"cpu","output_scale":4,"precision":"auto",
@@ -12,6 +13,37 @@ fn photo() -> MediaItem {
         "preview_data_url":"", "probe_status":"", "error":"", "selected":true
     }))
     .unwrap()
+}
+
+fn catalog() -> CatalogManifest {
+    crate::catalog::load_catalog_in(tempfile::tempdir().unwrap().path()).unwrap()
+}
+
+fn database() -> (tempfile::TempDir, Database) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("queue.db")).unwrap();
+    (dir, db)
+}
+
+fn sample(catalog: &CatalogManifest, work: &Work, source: MeasuredSource, at: u64) -> Sample {
+    Sample {
+        key: SpeedKey {
+            model_id: work.model_id.clone(),
+            model_sha256: speeds::model_digest(catalog, &work.model_id).unwrap(),
+            device: work.device.clone(),
+            backend: speeds::backend_for_device(&work.device).into(),
+            precision: "fp32".into(),
+            tile: work.tile,
+            halo: work.halo,
+            unit: work.unit.into(),
+        },
+        point: SpeedPoint {
+            seconds: 0.5,
+            measured_at: at,
+            ..Default::default()
+        },
+        source,
+    }
 }
 
 #[test]
@@ -65,4 +97,86 @@ fn apxh_01_auto_uses_the_precision_observed_on_its_route() {
             .unwrap();
         assert_eq!(explicit.source, EstimateSource::Catalog);
     }
+}
+
+#[test]
+fn apxh_02_fresh_measurement_replaces_stale_stage_speed() {
+    let (_dir, db) = database();
+    let catalog = catalog();
+    let request = photo_request();
+    let work = &work_for(&catalog, &request, &photo())[0];
+    let capabilities = CapabilityInfo::default();
+    let now = speeds::now();
+    let mut version = sample(&catalog, work, MeasuredSource::Job, now - 1);
+    version.point.context.engine_version = "test old".into();
+    let engine = EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "test".into(),
+        engine_version: "new".into(),
+        features: vec![],
+        model_formats: vec![],
+        video_engines: vec![],
+    };
+    let aged = sample(&catalog, work, MeasuredSource::Job, now - 121 * 86_400);
+    for (stale, expected) in [(aged, Stale::Age), (version, Stale::Version)] {
+        for _ in 0..2 {
+            db.record_speed(&stale).unwrap();
+        }
+        let current = Estimator::new(&db, &catalog, &capabilities, Some(&engine), false).unwrap();
+        assert_eq!(
+            current.model(work, &request["data"]).0.parts[0].stale,
+            Some(expected)
+        );
+        db.record_speed(&sample(&catalog, work, MeasuredSource::Probe, now))
+            .unwrap();
+        let current = Estimator::new(&db, &catalog, &capabilities, Some(&engine), false).unwrap();
+        let estimate = current.model(work, &request["data"]).0;
+        assert_eq!(estimate.source, EstimateSource::Probe);
+        assert_eq!(estimate.parts[0].stale, None);
+        db.forget_speeds().unwrap();
+    }
+}
+
+#[test]
+fn apxh_02_old_whole_job_yields_to_a_fresh_measured_breakdown() {
+    let (_dir, db) = database();
+    let catalog = catalog();
+    let request = photo_request();
+    let media = photo();
+    let (key, units) =
+        crate::queue_timing::work_profile_of(request.clone(), media.width, media.height, 0, "");
+    let work = &work_for(&catalog, &request, &media)[0];
+    let now = speeds::now();
+    let capabilities = CapabilityInfo::default();
+    let mut estimator = Estimator::new(&db, &catalog, &capabilities, None, false).unwrap();
+    let old = now - 121 * 86_400;
+    estimator.runs.insert(
+        key.clone(),
+        vec![
+            WorkRun {
+                key: key.clone(),
+                units,
+                seconds: 20.0,
+                measured_at: old
+            };
+            2
+        ],
+    );
+    let estimate = estimator
+        .job(&request, &media, &mut HashSet::new())
+        .unwrap();
+    assert!(estimate.whole_job);
+    assert_eq!(estimate.parts[0].stale, Some(Stale::Age));
+    estimator.rows.push({
+        db.record_speed(&sample(&catalog, work, MeasuredSource::Benchmark, now))
+            .unwrap();
+        db.speed_rows().unwrap().pop().unwrap()
+    });
+    let estimate = estimator
+        .job(&request, &media, &mut HashSet::new())
+        .unwrap();
+    assert_eq!(estimate.source, EstimateSource::Benchmark);
+    assert!(!estimate.whole_job);
+    assert!(estimate.parts.iter().all(|part| part.stale.is_none()));
 }
