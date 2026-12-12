@@ -848,19 +848,23 @@ class InferenceEngine:
         if path is not None:
             self._parked.pop(path, None)
             entry = self._loaded_models.pop(path, None)
+            devices = [] if entry is None else [entry[1]]
             self._loaded_backend_ids.pop(path, None)
             self._loaded_stamps.pop(path, None)
             self._drop_prepared_backends(path)
             del entry
+            # The adapter's parsed descriptor is the loaded module itself (moved in place).
+            self._release_parsed(path)
             if self._active_path == path:
                 self._active_path = next(iter(self._loaded_models), None)
             self._sync_legacy_fields()
             gc.collect()
+            self._clear_device_caches(devices)
         else:
             self._parked.clear()
-            for _, (model, _, _) in self._loaded_models.items():
-                del model
+            devices = [device for _, device, _ in self._loaded_models.values()]
             self._loaded_models.clear()
+            self._release_parsed()
             self._loaded_backend_ids.clear()
             self._loaded_stamps.clear()
             if memory_pressure:
@@ -868,6 +872,23 @@ class InferenceEngine:
             self._active_path = None
             self._sync_legacy_fields()
             gc.collect()
+            self._clear_device_caches(devices)
+
+    def _release_parsed(self, path: str | None = None) -> None:
+        release = getattr(self.model_adapter, "release_parsed", None)
+        if release is not None:
+            release(path)
+
+    @staticmethod
+    def _clear_device_caches(devices) -> None:
+        """Hand the freed weights back to the driver, once per kind of device."""
+        for kind in {device.type: device for device in devices}.values():
+            try:
+                _clear_device_cache(kind)
+            except Exception:  # noqa: BLE001
+                logging.getLogger(__name__).debug(
+                    "Could not empty the %s cache", kind.type, exc_info=True
+                )
 
     def release_under_memory_pressure(self) -> None:
         """Release all loaded models and prepared backend caches under memory pressure."""

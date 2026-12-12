@@ -400,7 +400,9 @@ def _localsr_version() -> str:
 class _OnnxImage(torch.nn.Module):
     def __init__(self, descriptor, route: OnnxRoute):
         super().__init__()
-        self.source = _RawImage(descriptor)
+        # The export copy is built per export and freed again (_export): holding it beside the
+        # reference would keep a second full fp32 copy of the weights for the whole job.
+        self._descriptor = descriptor
         # PyTorch on the CPU is the reference a GPU route must reproduce.
         self.reference_model = descriptor.model
         self.reference_call = descriptor._call_fn
@@ -518,11 +520,12 @@ class _OnnxImage(torch.nn.Module):
         import onnx
 
         buffer = io.BytesIO()
+        source = _RawImage(self._descriptor)
         with torch.inference_mode(False), torch.no_grad():
             # Use an ordinary tensor: tracing may save tensors for shape logic.
             sample = image.detach().clone()
             torch.onnx.export(
-                self.source,
+                source,
                 (sample,),
                 buffer,
                 input_names=["image"],
