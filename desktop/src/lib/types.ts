@@ -145,8 +145,6 @@ export interface EditModel {
   total_size_bytes: number;
 }
 
-export type EditStepModel = EditModel;
-
 export interface CustomEditModel {
   family: string;
   diffusion_path: string;
