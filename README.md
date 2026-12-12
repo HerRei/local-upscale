@@ -175,7 +175,7 @@ Please report bugs on [GitHub Issues](https://github.com/HerRei/local-upscale/is
 with your app version, model, device and the steps that led to the problem.
 *Copy diagnostics* in the app adds the hardware details. Security reports go to
 [SECURITY.md](SECURITY.md), and anything else to
-[hermes.reisner@gmail.com](mailto:hermes.reisner@gmail.com).
+[me@hermesreisner.com](mailto:me@hermesreisner.com).
 
 To build LocalSR from source or send a change, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
