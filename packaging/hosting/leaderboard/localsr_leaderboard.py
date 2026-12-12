@@ -62,7 +62,9 @@ MIN_PSNR_DB = 40.0  # the engine's own gates are 45 to 50 dB
 MAX_CV_PERCENT = 8.0
 APP_VERSION = re.compile(r"\d{1,3}\.\d{1,3}\.\d{1,3}(?:-[0-9A-Za-z.]{1,16})?")
 BENCH_VERSION = re.compile(r"localsr-benchmark-v3(?:\.[0-9]{1,3}){0,2}")
-TOKEN = re.compile(r"[A-Za-z0-9._:+-]{1,64}")
+# Catalog model ids are letters, digits, "_" and "-" only; no dot or colon, so no domain or address
+# can reach the public page through one.
+MODEL_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 BACKEND = re.compile(r"[A-Za-z0-9 ._+-]{1,24}")
 ARCH = re.compile(r"[a-z0-9_]{0,12}")
 THERMAL = re.compile(r"[A-Za-z0-9 ._-]{1,32}")
@@ -319,7 +321,7 @@ def validate(data) -> dict:
         workloads.append(
             {
                 "preset": w["preset"],
-                "model_id": _text(w["model_id"], f"workloads[{i}].model_id", 64, TOKEN),
+                "model_id": _text(w["model_id"], f"workloads[{i}].model_id", 64, MODEL_ID),
                 "device_type": device,
                 "score": score,
                 "seconds_per_input_mp": seconds,
