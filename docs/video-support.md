@@ -1,9 +1,10 @@
 # Video support and local acceptance
 
 Standard video processes each frame and exports SDR. The beta also offers
-HLG/PQ preservation with HAT as a Labs option. SeedVR2, de-flicker and video face
-processing have their own Labs limits. Platform coverage is in [Platforms](platforms.md) and
-the verified formats are listed in [Testing](testing.md).
+HLG/PQ preservation with HAT as a Labs option. SeedVR2, FlashVSR, frame interpolation and
+de-flicker are Labs too; [Known limitations](../KNOWN_LIMITATIONS.md#labs-features) gives the
+reason for each. Platform coverage is in [Platforms](platforms.md) and the verified formats are
+listed in [Testing](testing.md). [Edge cases](#edge-cases) collects the finer limits.
 
 ## Media contract
 
@@ -212,7 +213,7 @@ the PyTorch model. Real-weight worker runs on Linux CPU have exercised both
 orders with audio; Mac MPS performance and memory, system HEVC timing and the
 desktop controls still need acceptance on macOS.
 
-### Stabilise · Labs
+### Stabilise
 
 Stabilise is off by default. A ticked **Stabilise** row, first under **Fix**, evens out the
 camera's path (`src/localsr/core/stabilise.py`). The choice is the smoothing: **Light**
@@ -285,7 +286,7 @@ the parameter overhead alone was about 1 % (`Notes/070-work/vtemp`).
 
 ### De-flicker
 
-De-flicker is off by default and remains Labs. Since 0.6.0 it decides everything from the original video, not from the upscaled frames, and works with every frame-by-frame model (`src/localsr/core/deflicker.py`):
+De-flicker is off by default and remains Labs: on test clips it removed about 40 % of the still-area shimmer (below). Since 0.6.0 it decides everything from the original video, not from the upscaled frames, and works with every frame-by-frame model (`src/localsr/core/deflicker.py`):
 
 - **Source flicker.** Each frame is compared with its three neighbours on each side, aligned by optical flow on a small copy (longer side at most 320 px). Per block of a 16 × 12 grid the median brightness ratio gives a smooth gain map, which is applied to the output. A median keeps real light changes as steps; a small dead zone leaves clean clips untouched; gains stay within 0.8 to 1.25.
 - **Shimmer in still areas.** Where the original does not change (judged on a copy of at most 640 px, against its noise level), the output is blended with the previous output frame; a global brightness change is carried over instead of blended away. Motion gets no blending.
@@ -381,7 +382,7 @@ test, not evidence that a full 4K/8K job is practical or that the restoration is
 perceptually faithful. Use the frame-by-frame engine when SeedVR2 exceeds the
 available memory or time budget.
 
-Video face processing remains Labs because reused masks are not motion tracking. Checkpoint distribution rights are a separate application gate.
+Faces on video tracks each face (found every sixth frame and followed in between) and stays Labs for its quality; see [Models](models/README.md#faces-and-other-steps).
 
 ## Visual local benchmark
 
@@ -435,3 +436,63 @@ quality. We chose 4.26 for its stronger text and line-art result and small
 advantage on testsrc2, accepting a small mandelbrot regression and the measured
 CPU cost. The upstream author recommends 4.25 for most scenes. Checkpoint
 provenance and verified hashes are in [model licenses](model-licenses.md).
+
+## Edge cases
+
+These came from [Known limitations](../KNOWN_LIMITATIONS.md), which keeps only the limits most
+people meet.
+
+- **Network sources.** The built-in video decoder opens local files only; it does not fetch
+  network playlist segments.
+- **Linux comparison at mixed frame rates.** On Linux, comparing videos with different frame
+  rates can show one side a frame early after a frame step or seek (GStreamer in WebKitGTK);
+  playback and same-rate comparisons stay in step.
+- **Interlacing.** Interlacing is deinterlaced when the file is tagged, when a field order is set
+  by hand in the Scan row, or when the scan check finds it. The scan check reads only the first
+  120 frames (about four seconds): a video that opens on a still title says "unclear" and is kept
+  as it is, and one that mixes film and video later on is treated as what its start is. Film
+  (inverse telecine) undoes a regular 3:2 pulldown to 23.976 fps, and runs only on frames at 29.97
+  or 30 fps (by the file's rate and its timestamps); a broken cadence (edits made after the
+  pulldown) leaves a few frames deinterlaced instead of matched. At other rates the check pairs
+  fields that match but drops no frame, and 2:2 or other pulldowns are not undone. A pulldown that
+  was field-matched already but kept its repeated frame (one in five) is found as film from that
+  repeat. A video LocalSR cannot decode is checked on its first 120 frames, which the system codecs
+  or your FFmpeg convert first; a check stops after 60 s. On macOS, a clip the system decoder opens
+  carries no field flags, so Double rate there assumes top field first: set the order by hand if
+  motion jumps back and forth.
+- **`.mov` files.** The extension says little about compatibility: the codec, colour metadata,
+  transforms and audio tracks all matter. Spatial audio and unsupported tracks are dropped with a
+  warning.
+- **Formats not offered.** ProRes 4444 and DNxHD/DNxHR are not offered. Image sequences accept and
+  export 8- and 16-bit integer PNG and TIFF only (no EXR, no alpha-preserving sequence export),
+  unprofiled stills are treated as SDR RGB, and separate 48 kHz PCM WAV soundtracks are written on
+  export and not re-attached on import. Sequence output is checked with ffprobe and decoders.
+- **Slow motion in other programs.** A player that ignores frame times and trusts the header plays
+  slow motion right; an editor that assumes a constant rate on a variable-rate source may not.
+- **Temporal denoise.** It holds back up to four frames on each side while it looks ahead and never
+  averages across a cut. Fast motion, motion blur, objects that turn or are uncovered, and flicker
+  that changes whole frames are kept as they are rather than averaged, so noise stays on them and a
+  moving object is only denoised where it moved little. A clip with almost no noise is left almost
+  unchanged, and noise that is the same in neighbouring frames (compression blocks, a fixed-pattern
+  sensor) is not noise to it. On 4K video, motion estimation took about 1.36 s per frame at
+  strength 75 and 1.65 s at 100 on an M1 Pro, with about 1.4 to 1.5 GB of RAM.
+- **Film grain.** The live preview while a video exports shows the frames before the grain.
+- **SDR to HDR** is a fixed, standard curve (Report ITU-R BT.2446-1 Method C), not a model: it
+  brightens highlights by their level alone, so it cannot tell a lamp from a white wall, and large
+  clipped areas (an overexposed sky) become large bright areas at high strength. Colours stay
+  within BT.709; nothing is made more saturated than the source. The source is taken to be BT.709
+  (also for BT.601 standard-definition video, whose primaries differ slightly). It runs with the
+  frame-by-frame engine only and needs a 10-bit export (HEVC, AV1, VP9 or FFV1; not H.264 or
+  ProRes). HDR10 metadata: HEVC gets the mastering display and the measured MaxCLL/MaxFALL; AV1
+  gets the mastering display only (its encoder starts before the light levels are known); VP9 and
+  FFV1 carry the BT.2020/PQ colour tags only. HEVC through your FFmpeg gets the metadata from x265
+  only, not from a hardware encoder. HLG export on macOS is tagged Dolby Vision 8.4 by the system
+  encoder. A video that is already HDR skips the step: it stays HDR when HDR is kept, and is saved
+  as SDR when the HDR setting converts to SDR.
+- **Dehalo and Natural sharpen** run at the final output size after Text and Faces, for SDR only
+  (refused when HDR is preserved, including mixed SDR/PQ clips). On video, Natural sharpen resets
+  its noise average at scene cuts using a 32×32 luma thumbnail difference rather than container cut
+  metadata. On 16-bit photos, luminance weights follow linear matrix ICC profiles; non-linear or LUT
+  profiles fall back to Rec.709 weights.
+- **Time estimates** are measured from completed tiles and frames, so they appear only after the
+  first results and change with the scene.

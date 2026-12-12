@@ -1274,7 +1274,7 @@ def _run_background_stage(runner, image, _stage, _index, _data, _progress, _note
 
 # Steps whose model is run again on the CPU when the graphics memory is not enough: Remove
 # background is one 1024 px pass that no tile size, output scale or Safe memory setting makes
-# smaller, and a Mac with 8 GB allows the GPU about 3.3 GiB (see KNOWN_LIMITATIONS.md).
+# smaller, and a Mac with 8 GB allows the GPU about 3.3 GiB (see docs/models/README.md).
 CPU_RETRY_STEPS = frozenset({"remove_background"})
 # Steps that run in FP16 on the Apple GPU when the precision is Auto. Measured on an M1 Pro with
 # the real BiRefNet weights on six CC0 photos: the matte is the FP32 one to within 0.00017 mean

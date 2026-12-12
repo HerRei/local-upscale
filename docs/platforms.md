@@ -4,56 +4,58 @@ Each LocalSR package bundles the app, a frozen Python worker and one PyTorch
 build for its engine. You install one download and nothing else; models are
 fetched on demand.
 
-| Package | Engine | Status | Tested on |
+| Package | Engine | Status | Runs on (our machines and user reports) |
 | --- | --- | --- | --- |
-| macOS · Apple Silicon | MPS | Published (v0.7.4-beta) | MacBook Pro M1 Pro, 16 GB |
-| Windows · x86-64 | CPU | Published (v0.7.4-beta) · not code-signed | Windows 11 virtual machine, 4 cores (v0.2.0-beta); earlier builds: Core i7-8550U |
-| Windows · x86-64 | DirectML (AMD, Intel, NVIDIA GPUs, integrated ones included) | Published (v0.7.4-beta) · **untested** · not code-signed | Earlier test builds: Intel UHD 620, driver 24.20.100.6286 |
-| Windows · x86-64 | OpenVINO (Intel GPUs and NPUs), in every Windows download (CPU, CUDA and DirectML from v0.7.0-beta; DirectML only before) | From v0.3.2-beta · **untested** · not code-signed | Not yet run on Windows |
-| Windows · x86-64 | NVIDIA CUDA | Published (v0.7.4-beta) · **untested** · not code-signed | Not yet run on an NVIDIA GPU |
-| Linux · x86-64 | CPU | Published (v0.7.4-beta) | Earlier builds: Fedora 44 |
-| Linux · x86-64 | AMD ROCm | Published (v0.7.4-beta) | Earlier builds: Radeon RX 9060 XT 16 GB, ROCm 7.2 |
-| Linux · x86-64 | NVIDIA CUDA | Published (v0.7.4-beta) · **untested** | Not yet run on an NVIDIA GPU |
+| macOS · Apple Silicon | MPS and Neural Engine | Published (v0.7.4-beta) | MacBook Pro M1 Pro, 16 GB |
+| Windows · x86-64 | CPU | Published (v0.7.4-beta) · not code-signed | Windows 11 virtual machine, 4 cores (v0.2.0-beta); Core i7-8550U |
+| Windows · x86-64 | DirectML (AMD, Intel, NVIDIA GPUs, integrated ones included) | Published (v0.7.4-beta) · not code-signed | Intel UHD 620, driver 24.20.100.6286; GeForce RTX 5070 (user report, #149, #150) |
+| Windows · x86-64 | OpenVINO (Intel GPUs and NPUs), in every Windows download (CPU, CUDA and DirectML from v0.7.0-beta; DirectML only before) | From v0.3.2-beta · not code-signed | Core i7-12700H graphics listed as an OpenVINO device (#230); same engine as the Linux row below |
+| Windows · x86-64 | NVIDIA CUDA | Published (v0.7.4-beta) · not code-signed | GeForce RTX 3050 Laptop 4 GB (#219, #230), RTX 4070 (#160, #194), RTX 5050 (#177) |
+| Linux · x86-64 | CPU | Published (v0.7.4-beta) | Fedora 44 |
+| Linux · x86-64 | AMD ROCm | Published (v0.7.4-beta) | Radeon RX 9060 XT 16 GB, ROCm 7.2 |
+| Linux · x86-64 | NVIDIA CUDA | Published (v0.7.4-beta) | GeForce RTX 5080 (#185) |
 | Linux · x86-64 | OpenVINO (Intel GPUs and NPUs), in every Linux download (CPU, CUDA and ROCm from v0.7.0-beta; CPU only before) | From v0.3.2-beta | Intel Arc Graphics (Arrow Lake, Core Ultra 7 270K Plus), Fedora 44, see below |
 | Linux · x86-64 | Intel XPU | Withheld | — |
 
-"Tested" means the recorded checks in [Testing](testing.md) passed on that
-machine with that package: images, video with audio, cancellation, worker
-recovery, benchmarks and, where applicable, an installed upgrade. It does not
-mean every model and resolution works on every GPU of that family.
+The issue numbers are reports on [GitHub Issues](https://github.com/HerRei/local-upscale/issues)
+from people running LocalSR on that hardware. Our own machines ran the recorded checks in
+[Testing](testing.md): images, video with audio, cancellation, worker recovery, benchmarks and,
+where applicable, an installed upgrade. Neither means that every model and resolution works on
+every GPU of that family: memory differs, and so do drivers.
 
 The Windows and Linux packages of v0.7.4-beta were built on GitHub-hosted runners
 (`.github/workflows/windows-installers.yml` and `linux-appimages.yml`) with the
 allowlisted LGPL media runtime, passed the codec policy and an automated smoke test
-of the installed app, and ship with their corresponding-source bundles. The Windows
-CPU installer of v0.2.0-beta was also installed and used in a Windows 11 virtual
-machine; later versions passed the same automated build and smoke tests. They update
-themselves in the app like the Mac build ([Updates](updates.md)); that path is covered
-by the automated tests but has not yet been tried on a real Windows or Linux
-installation. The CUDA and DirectML packages are published **untested**: they pass
-the same automated checks on runners without a GPU, but CUDA has never run on an
-NVIDIA GPU and DirectML has not produced results within the accuracy tolerance on
-one. The CUDA and ROCm downloads exceed GitHub's 2 GB file limit and come in parts.
+of the installed app, and ship with their corresponding-source bundles. They update
+themselves in the app like the Mac build ([Updates](updates.md)); people update the
+Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7.0 and
+0.7.1). The CUDA and ROCm downloads exceed GitHub's 2 GB file limit and come in parts.
 
-## What is untested or withheld
+## Engines in detail, and what is withheld
 
-- **CUDA (Windows and Linux)** is published untested. The CUDA engine needs an
-  NVIDIA GPU with compute capability 7.5 or higher (Turing, including the RTX 20
-  series) and driver 580 or newer. Older cards such as the GTX 1070 can use DirectML
-  on Windows. The CUDA engine contains only the NVIDIA
+- **CUDA (Windows and Linux).** Runs on NVIDIA cards with compute capability 7.5 or
+  higher (Turing, including the RTX 20 series) and driver 580 or newer; the RTX 50 series
+  needs CUDA 13, which the engine uses since v0.5.2-beta (#149). Older cards such as the
+  GTX 1070 can use DirectML on Windows (#208). The CUDA engine contains only the NVIDIA
   libraries that NVIDIA's CUDA Toolkit EULA and cuDNN supplement identify as
   distributable (`packaging/nvidia/redistributables.json`, checked on every build);
   files the license does not list are left out. The Windows engine ships as verified parts next to
-  the installer. Nobody has run either package on an NVIDIA GPU yet.
+  the installer.
 - **AMD ROCm (Linux).** PyTorch's ROCm wheel bundles libnuma and libelf built on
   AlmaLinux. The package ships Ubuntu 22.04's own builds instead, found by soname under
   every file name they appear as (every library that uses them is link-checked with
   `ldd -r`), and its source bundle carries their Ubuntu sources. AMD's aqlprofile is MIT-licensed in
   [ROCm/rocm-systems](https://github.com/ROCm/rocm-systems).
 - **DirectML** moved from `torch-directml` (Torch 2.4.1) to ONNX Runtime
-  DirectML 1.24.4 on Torch 2.13. It is published untested: the worker passed its
-  source-level checks on the UHD 620 PC, but NAFNet SIDD photo comparisons are still
-  outside the fixed GPU tolerance, so denoising results can differ from the CPU's.
+  DirectML 1.24.4 on Torch 2.13. The worker passed its source-level checks on the UHD 620
+  PC, and a user confirmed it on an RTX 5070 (#150). On the UHD 620, NAFNet SIDD photo
+  comparisons stayed outside the fixed GPU tolerance; the GPU check below catches such a
+  model and stops with a message to use the CPU. A working start does not prove that a
+  card runs every model: some operators run on the CPU (for example `aten::roll` on
+  DirectML, [Testing](testing.md)), and drivers vary. The RealPLKSR denoiser shares the
+  whole photo's brightness statistics between its tiles on the Apple GPU, CUDA, ROCm and
+  the CPU; on DirectML and OpenVINO it runs as an ONNX program that cannot, so on a very
+  noisy photo a faint step in tone can show on the tile borders there.
 - **Reflections (Labs) is not on Windows yet.** It needs the `--cond-file` and `--one-step`
   options of LocalSR's patch to stable-diffusion.cpp, which the editing runtimes built from
   source have (macOS Metal, Linux CPU and Vulkan). The Windows editions ship upstream's prebuilt
@@ -121,8 +123,8 @@ one. The CUDA and ROCm downloads exceed GitHub's 2 GB file limit and come in par
 - **DirectML.** A new installation selects a DirectML adapter automatically,
   preferring discrete graphics and then the most memory. An existing installation
   keeps its hardware choice. Any DXGI adapter with Direct3D 12 support (feature
-  level 11_0 or higher with a WDDM 2.x driver) can be selected;
-  only the UHD 620 has been run. Some graph nodes execute on the CPU. SeedVR2 has no
+  level 11_0 or higher with a WDDM 2.x driver) can be selected. Some graph nodes
+  execute on the CPU. SeedVR2 has no
   DirectML implementation.
 - **The GPU check (DirectML and OpenVINO, from v0.3.2-beta).** These routes run the
   model as an ONNX graph in FP32. The first time a model runs on a GPU, at each tile

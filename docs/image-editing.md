@@ -407,8 +407,31 @@ Upstream references:
 - https://github.com/leejet/stable-diffusion.cpp/blob/f036d778c08c8dc7173adda072848cd89f22e47f/docs/models/flux3.md
 
 Automated tests use simulated memory profiles and small fixtures, not real
-weights. On real hardware FLUX.2 klein 4B Q4_0, Mage-Flow-Edit-Turbo Q6_K (CPU on Mac)
+weights. On our machines FLUX.2 klein 4B Q4_0, Mage-Flow-Edit-Turbo Q6_K (CPU on Mac)
 and Qwen Image Edit 2511 Q2_K with and without Lightning have run at 512 px on a 16 GB
-M1 Pro, and Q4_K_M with and without Lightning on a 16 GB graphics card; the other Qwen
-bundles and larger sizes are estimates. See
-[Known limitations](../KNOWN_LIMITATIONS.md#image-editing).
+M1 Pro, and Q4_K_M with and without Lightning on a 16 GB graphics card; memory profiles of
+the other Qwen bundles and sizes are estimated from their files. People run Edit on NVIDIA
+cards with CUDA: FLUX.2 klein 4B at 1024 px and Qwen Image Edit on an RTX 4070 (#194), and
+FLUX.2 klein 4B Q4_0 at 768 px in one to two minutes on a 4 GB RTX 3050 Laptop (#219).
+
+### Limits in detail
+
+These came from [Known limitations](../KNOWN_LIMITATIONS.md#edit-with-a-prompt).
+
+- Mage-Flow-Edit-Turbo runs on the CPU on every system: on Metal its diffusion transformer gave
+  blank white output, and under Vulkan on an AMD RX 9060 XT a collage of faces and noise. It then
+  needs system memory instead of graphics memory and takes longer than a GPU edit (about 96 s at
+  512 px on the M1 Pro, and about a minute on a 24-core Intel Core Ultra 7 270K Plus).
+- A 16 GB Mac uses FLUX.2 klein 4B or Mage-Flow-Edit-Turbo by default. Qwen Image Edit 2511
+  Compact (Q2_K) is listed there too, with the note "Needs most of the memory": a 512 px edit
+  needs about 11 GB free with Quick and about 9.5 GB with Best, so it is refused while other apps
+  hold the memory. Quick (Lightning, 4 steps) is about nine times faster than Best (40 steps) and
+  follows the instruction less reliably when it removes an object or replaces a background.
+- A batch edits its photos one after another and loads the model again for each one; its time is
+  known before it starts only once two edits of every photo size in it were measured, so a folder
+  of mixed shapes often shows no time until it runs. Photos cannot be added to a running Edit
+  batch.
+- The editing models are separate downloads of 5 to 28 GB. Qwen Image 2.1 is not offered for
+  download because its licence allows research and evaluation only; **Use your own edit model…**
+  takes your own files for Qwen Image Edit 2511, Qwen Image 2.1, FLUX.2 klein or
+  Mage-Flow-Edit-Turbo.

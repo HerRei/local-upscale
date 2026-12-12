@@ -453,7 +453,7 @@ test.describe('video Compare sync (real PyAV clips)', () => {
     ]);
     await expect.poll(() => sampleFrames(canvases)).toEqual([0, 0]);
     // GStreamer (WebKit on Linux) shows the previous frame of a mixed-rate playback
-    // copy after a seek; KNOWN_LIMITATIONS.md lists it.
+    // copy after a seek; docs/video-support.md (Edge cases) lists it.
     const linuxWebKit = browserName === 'webkit' && process.platform === 'linux';
     if (!linuxWebKit) {
       const next = transport.getByRole('button', { name: 'Next frame' });

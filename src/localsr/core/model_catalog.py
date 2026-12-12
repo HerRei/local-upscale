@@ -74,7 +74,7 @@ class ModelPurpose(StrEnum):
     INPAINT = "inpaint"
     # Brightens dark photos (Low light, Labs); never a fix, upscaler or preset choice.
     LOWLIGHT = "lowlight"
-    # Finds the lines of text in a photo (Text, Labs); never a fix, upscaler or preset choice.
+    # Finds the lines of text in a photo (Text); never a fix, upscaler or preset choice.
     TEXT = "text"
     # Restores aligned face crops (Faces); never a fix, upscaler or preset choice.
     FACE_RECOVERY = "face_recovery"

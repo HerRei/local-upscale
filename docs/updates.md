@@ -131,6 +131,35 @@ the user chooses another one (`portable_copy::OutputFallback`).
 To update by hand, unpack the new zip, quit LocalSR, and move `LocalSR-Data` from the old
 folder into the new one. Store editions and the .deb are never portable.
 
+Where a portable copy differs from an installed one (moved here from
+[Known limitations](../KNOWN_LIMITATIONS.md)):
+
+- It does not start from a folder it cannot write to (a read-only stick or share, a CD, a zip
+  opened in place): a message says so, and nothing is written. There is no "run without saving"
+  mode: the engines live in the same `next` folder as the queue and the settings.
+- Approvals of your own `.pth`, `.pt` and `.ckpt` files are asked again on another computer or
+  account: their key stays with the account (the macOS Keychain, Windows DPAPI, the Linux keyring),
+  never in the folder. On Linux without a keyring, approvals last until LocalSR quits. Approvals in
+  the settings of a folder that someone hands you are always asked again.
+- LocalSR's own files stay in the folder; the system and the graphics driver keep caches of their
+  own. On macOS the window's web data stays in `~/Library/WebKit/com.localsr.desktop.next` (it
+  holds only the welcome note's "seen" flag), macOS keeps its own preferences and window state for
+  the app, and Core ML keeps compiled models in `~/Library/Caches/localsr-worker`. Windows' and the
+  GPU drivers' shader caches stay where the system keeps them.
+- macOS runs a downloaded app that was not moved in Finder from a random read-only place (App
+  Translocation). LocalSR asks macOS where the original is and keeps its data beside that; if
+  macOS cannot say, the copy runs as an ordinary one with its data in the account. The first start
+  from Downloads can ask for access to the Downloads folder.
+- Windows relies on the WebView2 runtime that Windows 10 and 11 include; a zip cannot install it
+  as the installer does. Starting `LocalSR.exe` from inside the zip without unpacking it shows a
+  message instead.
+- One LocalSR runs at a time. A second start of another copy (a portable and an installed one, or
+  two portable ones) brings the running one forward on Windows and macOS. On Linux, where an
+  AppImage runs from a new place each time, a portable copy has its own single-instance name, so it
+  and an installed copy can run side by side, each with its own data.
+- A file over 4 GB cannot go on a FAT32 drive: such a model download is refused before it starts.
+  Use exFAT or NTFS.
+
 ### Anonymous update-check count
 
 After a successful check, direct builds send one request, at most once per UTC day, to
