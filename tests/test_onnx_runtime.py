@@ -1349,6 +1349,34 @@ def test_a_model_the_npu_cannot_run_falls_back_to_the_cpu_and_says_so(monkeypatc
     assert messages == ["HAT does not run on Intel(R) AI Boost (NPU), so it runs on the CPU."]
 
 
+def test_pulse_runs_on_the_npu(monkeypatch):
+    """PULSE passed the NPU gate on Intel AI Boost (12 MP, 64x8 and 96x12: >= 59.7 dB and max
+    difference 2 against the CPU, 6-8x faster per tile), so it loads on the NPU route."""
+    from localsr.core import inference
+    from localsr.core.model_adapter import NormalizedModelInfo
+    from localsr.core.onnx_runtime import OnnxRoute
+
+    npu = OnnxRoute(
+        "OpenVINOExecutionProvider", ep_device=object(), kind="NPU", label="Intel(R) AI Boost (NPU)"
+    )
+    monkeypatch.setattr(inference, "_onnx_route", lambda device: npu)
+    loads = []
+
+    class _Adapter:
+        def load(self, path, device, precision, **kwargs):
+            loads.append(kwargs.get("onnx_route"))
+            return object(), None
+
+    engine = inference.InferenceEngine(_Adapter())
+    messages = []
+    engine.status_callback = messages.append
+    monkeypatch.setattr(engine, "_attach_status", lambda model: None)
+    info = NormalizedModelInfo("PULSE", 4, 3, 3, True, True, 1, 1, "pulse.pth", [])
+    engine.load_model("pulse.pth", "openvino:80d1", "fp32", info)
+    assert loads == [npu]
+    assert not any("does not run on" in message for message in messages)
+
+
 def test_desktop_names_the_same_npu_architectures_as_the_worker():
     import re
     from pathlib import Path

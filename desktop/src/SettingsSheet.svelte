@@ -756,9 +756,9 @@
               </p>
             {:else if npuSelected}
               <p class="settings-note">
-                The NPU runs SPAN, Real-ESRGAN, FBCNN and NAFNet models; others run on the CPU.
-                LocalSR compiles a model once for the NPU, which can take a minute, and checks once
-                that its result matches the CPU's.
+                The NPU runs SPAN, PULSE, Real-ESRGAN, FBCNN and NAFNet models; others run on the
+                CPU. LocalSR compiles a model once for the NPU, which can take a minute, and checks
+                once that its result matches the CPU's.
               </p>
             {/if}
           </div>
