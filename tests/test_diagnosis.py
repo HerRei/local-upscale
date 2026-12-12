@@ -1277,6 +1277,26 @@ def test_upscale_chooses_4x_2x_and_same_and_catches_already_upscaled_photos(tmp_
     assert prior["defects"]["upscale"]["evidence"]["recommended_scale"] == 1
 
 
+def test_upscale_evidence_carries_the_detail_ratio_and_the_long_side(tmp_path):
+    """The guide's rule reads how much fine detail a picture has and how big it is."""
+    wide = diagnosis.check_photo(save(tmp_path / "wide.png", scene(1000, 640)))
+    tall = diagnosis.check_photo(save(tmp_path / "tall.png", scene(640, 1000)))
+    for result in (wide, tall):
+        evidence = result["defects"]["upscale"]["evidence"]
+        assert evidence["long_side"] == 1000
+        assert isinstance(evidence["hf_ratio"], float) and evidence["hf_ratio"] >= 0.0
+    assert wide["defects"]["upscale"]["evidence"]["width"] == 1000
+    # The ratio is the one the already-upscaled decision used: a smooth blow-up has little.
+    tiny = Image.fromarray(scene(600, 450))
+    blown_up = np.asarray(tiny.resize((2400, 1800), Image.Resampling.BILINEAR))
+    prior = diagnosis.check_photo(save(tmp_path / "up.png", blown_up))
+    detailed = diagnosis.check_photo(save(tmp_path / "detail.png", scene(2400, 1800)))
+    assert (
+        prior["defects"]["upscale"]["evidence"]["hf_ratio"]
+        < detailed["defects"]["upscale"]["evidence"]["hf_ratio"]
+    )
+
+
 def test_faces_reports_no_faces_and_distinguishes_degraded_from_sharp_portraits(
     tmp_path, monkeypatch
 ):

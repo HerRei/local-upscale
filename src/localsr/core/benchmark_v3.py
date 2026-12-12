@@ -21,6 +21,7 @@ import numpy as np
 import psutil
 import torch
 
+from . import speed_probe
 from .benchmark import percentile
 from .benchmark_v2 import (
     PROGRESS_INTERVAL_SECONDS,
@@ -41,6 +42,7 @@ from .hardware import cpu_memory_format, cpu_supports_avx2, get_capability_repor
 from .inference import InferenceEngine
 from .model_catalog import MODEL_CATALOG, ModelPurpose, ModelStore
 from .presets import PresetMode, select_model_for_preset
+from .speed_probe import FIXED_SIDE, ProbeItem
 
 WORKLOAD_VERSION = "localsr-benchmark-v3"
 PRECISION = "fp32"
@@ -65,6 +67,15 @@ THREAD_PROBE_SECONDS = 8.0
 THREAD_PROBE_MIN_ITERATIONS = 3
 NEURAL_ENGINE_DEVICE_ID = "neural-engine"
 CLEANUP_SCENE = SceneSpec("s3-cleanup", 1024, 768, 256, "pipeline-cleanup")
+# The cleanup workload is timed for at least this long (it was 12 iterations or 2 s, about
+# half a second on an M1 Pro, which made its spread large), and for at least 4 iterations.
+CLEANUP_MIN_SECONDS = 3.0
+CLEANUP_MIN_ITERATIONS = 4
+# Model speeds (not scored): each model's timed passes stop at these (the load is not part of it).
+MODEL_SPEED_MIN_SECONDS = 2.0
+MODEL_SPEED_CAP_SECONDS = 4.0
+MODEL_SPEED_STAGES = frozenset({"upscale", "deblock", "restore", "background"})
+MODEL_SPEED_KANDINSKY_FACTOR = 4
 
 
 def compute_psnr(first: np.ndarray, second: np.ndarray) -> float:
@@ -313,9 +324,14 @@ class BenchmarkV3Result:
     model_id: str
     model_name: str
     scale: int = 4
+    # How long each installed model takes on this computer, not part of the score. Only
+    # present when the phase ran (a benchmark request can skip it).
+    model_speeds: list[dict] | None = None
 
     def to_dict(self) -> dict[str, object]:
         payload = asdict(self)
+        if self.model_speeds is None:
+            del payload["model_speeds"]
         valid_results = [
             d
             for d in self.device_results
@@ -860,8 +876,15 @@ def run_benchmark_v3(
     preview_callback: Callable[[dict], None] | None = None,
     tile_callback: Callable[..., None] | None = None,
     clock: Callable[[], float] = time.perf_counter,
+    include_model_speeds: bool = False,
+    include_kandinsky: bool = False,
+    speed_precision: str = "auto",
+    speed_tile: int = 256,
 ) -> BenchmarkV3Result:
-    """Run localsr-benchmark-v3 across every available device and installed preset model."""
+    """Run localsr-benchmark-v3 across every available device and installed preset model.
+
+    ``include_model_speeds`` adds the unscored phase that times every installed model (and
+    Kandinsky with ``include_kandinsky``) at ``speed_precision`` and ``speed_tile``."""
     started_at = clock()
     available_models, missing_presets = resolve_benchmark_preset_models(store=store)
     if not available_models:
@@ -875,7 +898,20 @@ def run_benchmark_v3(
         raise RuntimeError("No compute devices are available for benchmarking.")
 
     stages_per_device = len(V3_SCENES) + 2
-    total_stages = len(available_models) * len(devices) * stages_per_device
+    scored_stages = len(available_models) * len(devices) * stages_per_device
+    speed_store = store or ModelStore()
+    total_stages = scored_stages
+    if include_model_speeds:
+        total_stages += len(
+            plan_model_speed_items(
+                devices,
+                None,
+                speed_store,
+                precision=speed_precision,
+                tile=speed_tile,
+                include_kandinsky=include_kandinsky,
+            )
+        )
 
     previous_threads = torch.get_num_threads()
     previous_neural_engine = getattr(engine, "neural_engine_enabled", True)
@@ -1026,6 +1062,24 @@ def run_benchmark_v3(
         )
         overall_winner_sec = round(geo, 3) if geo is not None else None
 
+    model_speeds: list[dict] | None = None
+    if include_model_speeds:
+        model_speeds = _run_model_speeds(
+            engine=engine,
+            model_adapter=model_adapter,
+            store=speed_store,
+            devices=devices,
+            winner_id=overall_winner_id,
+            precision=speed_precision,
+            tile=speed_tile,
+            include_kandinsky=include_kandinsky,
+            cancel_event=cancel_event,
+            progress_callback=progress_callback,
+            stage_offset=scored_stages,
+            stage_count=total_stages,
+            clock=clock,
+        )
+
     serialized = [item.to_dict() for item in raw_results]
     verified_entries = [
         d
@@ -1076,7 +1130,154 @@ def run_benchmark_v3(
         model_id=primary_model.model_id,
         model_name=primary_model.name,
         scale=int(primary_model.native_scale),
+        model_speeds=model_speeds,
     )
+
+
+def plan_model_speed_items(
+    devices: list[dict],
+    winner_id: str | None,
+    store: ModelStore,
+    *,
+    precision: str,
+    tile: int,
+    include_kandinsky: bool,
+) -> list[ProbeItem]:
+    """The models the speed phase times: every installed image model of the catalog on the
+    recommended device (its GPU, when the winner is the Neural Engine), plus the Neural
+    Engine for those Core ML runs, and Kandinsky only when asked for.
+
+    With no winner yet (``winner_id`` is None) the plan is what a computer with these devices
+    could at most time, to count the phase's stages before the scored phase has run."""
+    winner = next((d for d in devices if d["id"] == winner_id), None)
+    if winner is None:
+        winner = next((d for d in devices if d["type"] != "cpu"), None) or next(iter(devices), None)
+    if winner is None:
+        return []
+    base = str(winner["base_device_id"])
+    neural_engine = next((d for d in devices if d.get("neural_engine")), None)
+    items: list[ProbeItem] = []
+    for model in MODEL_CATALOG:
+        if model.stage not in MODEL_SPEED_STAGES or not store.is_installed(model):
+            continue
+        kind = "fixed" if model.architecture in FIXED_SIDE else "tiled"
+        path = str(store.path_for(model))
+        common = {
+            "model_id": model.model_id,
+            "kind": kind,
+            "path": path,
+            "precision": precision,
+            "tile": tile,
+            "halo": int(model.recommended_halo),
+        }
+        items.append(ProbeItem(device=base, neural_engine=False, **common))
+        if neural_engine is not None and kind == "tiled" and coreml_units_for(model.architecture):
+            items.append(
+                ProbeItem(device=str(neural_engine["base_device_id"]), neural_engine=True, **common)
+            )
+    if include_kandinsky and str(winner["type"]) != "cpu":
+        from .model_catalog import PHOTO_MODEL_CATALOG
+
+        for photo in PHOTO_MODEL_CATALOG:
+            if store.is_bundle_installed(photo):
+                items.append(
+                    ProbeItem(
+                        model_id=photo.model_id,
+                        kind="kandinsky",
+                        device=base,
+                        precision=precision,
+                        bundle=str(store.bundle_dir_for(photo)),
+                        factor=MODEL_SPEED_KANDINSKY_FACTOR,
+                    )
+                )
+    return items
+
+
+def _run_model_speeds(
+    *,
+    engine: InferenceEngine,
+    model_adapter: object,
+    store: ModelStore,
+    devices: list[dict],
+    winner_id: str | None,
+    precision: str,
+    tile: int,
+    include_kandinsky: bool,
+    cancel_event: threading.Event,
+    progress_callback: Callable[[StageUpdate], None] | None,
+    stage_offset: int,
+    stage_count: int,
+    clock: Callable[[], float],
+) -> list[dict]:
+    """Time the planned models. The rows are a speed probe's, without the job id and with the
+    Unix time they were measured. A cancel ends the whole benchmark."""
+    if winner_id is None:
+        return []
+    items = plan_model_speed_items(
+        devices,
+        winner_id,
+        store,
+        precision=precision,
+        tile=tile,
+        include_kandinsky=include_kandinsky,
+    )
+    rows: list[dict] = []
+    position = {"index": 0}
+
+    def stage_name(item: ProbeItem) -> str:
+        device = NEURAL_ENGINE_DEVICE_ID if item.neural_engine else item.device
+        return f"models:{device}:{item.model_id}"
+
+    def emit(event: Literal["started", "completed"], item: ProbeItem) -> None:
+        if progress_callback is not None:
+            progress_callback(
+                StageUpdate(
+                    event=event,
+                    stage=stage_name(item),
+                    stage_index=stage_offset + position["index"],
+                    stage_count=stage_count,
+                    completed_units=0,
+                    total_units=0,
+                    fraction=1.0 if event == "completed" else 0.0,
+                )
+            )
+
+    last: dict[str, ProbeItem] = {}
+
+    def on_start(item: ProbeItem) -> None:
+        last["item"] = item
+        emit("started", item)
+
+    def send_row(row: dict) -> None:
+        row = {key: value for key, value in row.items() if key != "job_id"}
+        row["measured_at"] = int(time.time())
+        rows.append(row)
+        emit("completed", last["item"])
+        position["index"] += 1
+
+    def resolve(item: ProbeItem) -> str:
+        location = item.bundle if item.kind == "kandinsky" else item.path
+        if not location:
+            raise FileNotFoundError(item.model_id)
+        return location
+
+    _, cancelled = speed_probe.run_speed_probe(
+        items,
+        "model-speeds",
+        engine=engine,
+        model_adapter=model_adapter,
+        resolve=resolve,
+        kandinsky=speed_probe.EngineKandinsky(engine, cancel_event),
+        cancel_event=cancel_event,
+        send_item=send_row,
+        clock=clock,
+        minimum_seconds=MODEL_SPEED_MIN_SECONDS,
+        cap_seconds=MODEL_SPEED_CAP_SECONDS,
+        on_start=on_start,
+    )
+    if cancelled:
+        raise InterruptedError("benchmark cancelled")
+    return rows
 
 
 def _run_v3_builtin_cleanup(
@@ -1103,7 +1304,7 @@ def _run_v3_builtin_cleanup(
 
         timings: list[float] = []
         started = clock()
-        while len(timings) < 4 or (clock() - started < 2.0 and len(timings) < 12):
+        while len(timings) < CLEANUP_MIN_ITERATIONS or clock() - started < CLEANUP_MIN_SECONDS:
             if cancel_event.is_set():
                 raise InterruptedError("benchmark cancelled")
             t0 = clock()

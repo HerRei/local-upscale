@@ -195,6 +195,13 @@ def _fixed_pass(model: Any) -> int | None:
     return FIXED_PASS_PIXELS.get(model.architecture) if model else None
 
 
+def _is_photo_bundle(stage: PipelineStage) -> bool:
+    """Whether the stage runs a generative photo bundle (Kandinsky) in 1024 px tiles."""
+    from localsr.core import kandinsky_sr
+
+    return bool(stage.model_id) and kandinsky_sr.photo_model(stage.model_id) is not None
+
+
 def _subject(stage: PipelineStage) -> str:
     """What a stage is called in the speed table: its model, or its step if it has none."""
     if stage.model_id:
@@ -288,6 +295,10 @@ class ImageJobProgress:
         self.done_pixels = 0
         self.measurable = True
         self.resolved = ("", "")
+        # The largest core tile, and its halo, the stage ran with (input pixels).
+        self.tile_core = 0
+        self.tile_halo: int | None = None
+        self.loaded_at_start: bool | None = None
 
     def configure_work(
         self,
@@ -377,6 +388,7 @@ class ImageJobProgress:
         self.stage_started_at = self.clock()
         self.work_finished_at = None
         self._reset_measurement()
+        self.loaded_at_start = self._is_loaded(stage)
         self.emit_start(index, stage)
 
     def work_finished(self) -> None:
@@ -398,8 +410,7 @@ class ImageJobProgress:
         )
 
     def complete(self, index: int, stage: PipelineStage) -> None:
-        if index == self.active_index:
-            self._learn_speed(index)
+        timing = self._learn_speed(index) if index == self.active_index else None
         self.emit(
             StageCompleted(
                 job_id=self.job_id,
@@ -408,46 +419,82 @@ class ImageJobProgress:
                 stage_kind=stage.kind,
                 step=stage.step_id,
                 fix=stage.fix or "",
+                timing=timing,
             )
         )
 
-    def _learn_speed(self, index: int) -> None:
+    def _is_loaded(self, stage: PipelineStage) -> bool | None:
+        """Whether the stage's model was already loaded when the stage began, or None when the
+        engine cannot say."""
+        if self.backend is None:
+            return None
+        try:
+            return self.backend(stage) is not None
+        except Exception:  # noqa: BLE001 - a missing label must not stop a job
+            return None
+
+    def _timing(self, seconds: float, units: float, unit: str) -> dict[str, Any]:
+        """The sample `stage_completed` carries: only what is known is in it."""
+        timing: dict[str, Any] = {"seconds": seconds, "units": units, "unit": unit}
+        backend, precision = self.resolved
+        if backend:
+            timing["backend"] = backend
+        if precision:
+            timing["precision"] = precision
+        if self.tile_core > 0 and self.tile_halo is not None:
+            timing["tile"] = self.tile_core
+            timing["halo"] = self.tile_halo
+        if backend and self.loaded_at_start is not None:
+            timing["cold"] = not self.loaded_at_start
+        return timing
+
+    def _learn_speed(self, index: int) -> dict[str, Any] | None:
         """Put the finished stage's measured speed in the speed table, and compare it with
         what was expected of it. A stage that was cut short, restarted at a smaller tile
-        size or did no tiled work leaves nothing."""
+        size or did no tiled work leaves nothing. Returns the sample, for `stage_completed`."""
         measurable, self.measurable = self.measurable, False
-        if not measurable or self.rate is not None or self.speed_table is None:
-            return
+        if not measurable or self.rate is not None:
+            return None
         stage = self.pipeline.stages[index]
         model = CATALOG_BY_ID.get(stage.model_id)
         fixed = _fixed_pass(model)
+        unit = "run" if fixed else "out_mp"
+        timing_units: float | None = None
         if self.done_tiles == 0:
             # A step that reports no tiles (Reflections, Remove background, Low light, Dust &
             # scratches) is timed from its start to the end of its work: the photo's pixels
             # in, or one run for a fixed-size pass.
             if self.stage_started_at is None:
-                return
+                return None
             end = self.work_finished_at if self.work_finished_at is not None else self.clock()
             seconds = end - self.stage_started_at
             units = 1.0 if fixed else self.work_units[index]
             if seconds < MIN_LEARNED_SECONDS:
-                return
+                return None
         else:
             if self.first_started_at is None:
-                return
+                return None
             if self.done_tiles >= WARMUP_TILE_MIN_TILES:
                 seconds = self.last_done_at - self.first_done_at
                 pixels = self.done_pixels - self.first_done_pixels
+                tiles = self.done_tiles - 1
             else:
                 seconds = self.last_done_at - self.first_started_at
                 pixels = self.done_pixels
+                tiles = self.done_tiles
             units = 1.0 if fixed else pixels / 1e6
             if self.active_span > 1:
                 # Its tile events mix the primary's and the faces', so the planned work stands,
                 # less the share of it the measured stretch left out.
                 units = self.work_units[index] * pixels / self.done_pixels
+            if _is_photo_bundle(stage):
+                # Kandinsky's tiles are 1024 px output tiles: the host counts them as such.
+                unit, timing_units = "tile1024", float(tiles)
         if seconds <= 0 or units <= 0:
-            return
+            return None
+        timing = self._timing(seconds, units if timing_units is None else timing_units, unit)
+        if self.speed_table is None:
+            return timing
         seconds_per_unit = seconds / units
         backend, precision = self.resolved
         self.speed_table.record(
@@ -461,6 +508,7 @@ class ImageJobProgress:
             end = index + self.active_span
             self.expected_seconds += sum(self.weights[index:end])
             self.measured_seconds += seconds_per_unit * self.work_units[index]
+        return timing
 
     def _calibration(self) -> float:
         """How much slower (above 1) or faster the finished stages (or, before any stage has
@@ -782,6 +830,16 @@ class ImageJobProgress:
             )
         )
 
+    def _note_tile_shape(self, tile: Any) -> None:
+        """Remember the biggest core tile and its halo (input pixels), for the timing sample."""
+        core = max(int(getattr(tile, "core_w", 0) or 0), int(getattr(tile, "core_h", 0) or 0))
+        if core <= 0:
+            return
+        if core >= self.tile_core:
+            self.tile_core = core
+            width = int(getattr(tile, "halo_w", 0) or 0) - int(getattr(tile, "core_w", 0) or 0)
+            self.tile_halo = max(0, width // 2) if width >= 0 else None
+
     def tile(
         self,
         phase: str,
@@ -801,6 +859,7 @@ class ImageJobProgress:
             self.resolved = self._resolve_backend()
         if output_width > 0 and output_height > 0:
             self.stage_pixels_total = int(output_width) * int(output_height)
+        self._note_tile_shape(tile)
         tile_work_total = (
             int(getattr(tile, "stage_compute_pixels", 0) or 0) if tile is not None else 0
         )

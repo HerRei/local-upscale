@@ -65,6 +65,26 @@ Compatibility rules:
   jobs under that request: one per catalog model, the newest when several backends ran it.
   A pair measured together (a model with its face model) and a custom checkpoint are left
   out. A request the schema refuses, or a missing record, answers with an empty list.
+- `stage_completed` may carry `timing`, one measured speed sample of the stage that just
+  ended: `seconds` and `units` of the measured stretch (a stage of three tiles or more leaves
+  its first tile out of both), `unit` (`out_mp`, `run` for a fixed-size pass, `tile1024` for
+  Kandinsky), and, when the engine knows them, `backend` and `precision` as resolved, `tile`
+  and `halo` (input pixels) and `cold` (the model was loaded for this stage). A stage that
+  was cut short, restarted at a smaller tile size, or timed inside a batch sends none; a host
+  that does not read the field loses nothing.
+- An engine that lists the feature `speed_probe_v1` answers `speed_probe_request`
+  (`job_id`, `items`: `model_id`, `kind` `tiled`, `fixed` or `kandinsky`, `device`,
+  `precision`, `path` or, for Kandinsky, `bundle`, optional `tile`, `halo`, `neural_engine`,
+  `factor`) by timing each installed library model: the cold load, one warm pass, then passes
+  over a scene of 2 x 2 tiles until there are 3 and 2 s have passed, never past 8 s (a fixed
+  size model times one run, Kandinsky one 1024 px output tile). It sends one `speed_probe_item`
+  per finished item (`model_id`, `device`, `neural_engine`, `backend`, `precision`, `tile`,
+  `halo`, `unit`, `seconds` per unit, `samples`, `cv_percent`, `load_seconds`, `status`
+  `ok`, `missing`, `route_rejected` or `failed`, and a plain `reason`), then `speed_probe_done`
+  (`items` sent, `cancelled`, and `error_message` when the whole request failed). A cancel
+  keeps the items already sent. A model that is not installed is `missing`: nothing is ever
+  downloaded, and only the library's own files are timed. The probe takes the job slot and is
+  refused with `speed_probe_done` and an error while a job runs.
 - An engine that lists the feature `video_inverse_telecine` answers `scan_check_request`
   (`request_id`, `media_path`, optional `external_ffmpeg`) with `scan_check` (`request_id`,
   `media_path`, `scan`, `field_order`, `frames`, `combed`, `progressive`, `residual`,

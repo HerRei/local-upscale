@@ -77,6 +77,8 @@ from localsr.protocol.messages import (
     ProtocolError,
     RegionFailed,
     ScanCheckInfo,
+    SpeedProbeDone,
+    SpeedProbeItem,
     TextDetectFailed,
     TileUpdate,
     VideoFrameCompleted,
@@ -102,6 +104,7 @@ from localsr.worker.request_validation import (
     validate_probe,
     validate_region_request,
     validate_scan_check_request,
+    validate_speed_probe_request,
     validate_text_detect_request,
     validate_video_job,
 )
@@ -338,6 +341,8 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     features.append("patch_preview")
     features.append("patch_remove")
     features.append("model_speeds")
+    # `speed_probe_request`: times installed models, downloads nothing.
+    features.append("speed_probe_v1")
     features.append("dust_find")
     features.append("video_slow_motion")
     # 10-bit SDR export, and image sequences written or read by a video job.
@@ -485,6 +490,7 @@ JOB_REQUESTS = frozenset(
         "edit_job_request",
         "video_job_request",
         "benchmark_request",
+        "speed_probe_request",
     }
 )
 
@@ -1632,6 +1638,9 @@ class WorkerServer:
                         _release_adapter(self.model_adapter)
                         _release_engine_under_pressure(self.engine)
 
+                elif req_type == "speed_probe_request":
+                    self._handle_speed_probe(data)
+
             except queue.Empty:
                 self._release_when_idle(time.monotonic())
                 continue
@@ -1728,6 +1737,95 @@ class WorkerServer:
             ):
                 return None
         return request_key(data)
+
+    def _handle_speed_probe(self, data: Any) -> None:
+        """One speed probe, in the job slot: refused while the worker is busy, never a download."""
+        job_id = usable_job_id(data) or ""
+        try:
+            validate_speed_probe_request(data)
+        except InvalidRequest as error:
+            if job_id:
+                send_message(SpeedProbeDone(job_id=job_id, items=0, error_message=str(error)))
+            else:
+                send_message(LogMessage(level="error", message=f"Protocol error: {error}"))
+            return
+        if self.active_job_id is not None:
+            send_message(
+                SpeedProbeDone(
+                    job_id=job_id, items=0, error_message="The inference worker is already busy."
+                )
+            )
+            return
+        self._activate_job(job_id)
+        try:
+            WorkerServer._run_speed_probe(self, job_id, data)
+        except Exception as error:  # noqa: BLE001
+            traceback.print_exc(file=sys.stderr)
+            self.restart_after_job = _device_lost(error)
+            send_message(
+                SpeedProbeDone(
+                    job_id=job_id,
+                    items=getattr(error, "items_sent", 0),
+                    error_message=str(error),
+                    restart_required=self.restart_after_job,
+                )
+            )
+            self._restart_if_required()
+        finally:
+            self._deactivate_job(job_id)
+            _release_adapter(self.model_adapter)
+            _release_engine_under_pressure(self.engine)
+
+    def _resolve_probe_item(self, item) -> str:
+        """The place of a catalog model's file (or bundle) for a probe item, after checking it
+        is the library's own copy. A model that is not there is a FileNotFoundError."""
+        import localsr.core.kandinsky_sr as kandinsky_sr
+        from localsr.core.speed_probe import NotTimed
+
+        if item.kind == "kandinsky":
+            photo = kandinsky_sr.photo_model(item.model_id)
+            if photo is None:
+                raise NotTimed("This is not a Kandinsky model of the library.")
+            try:
+                return str(
+                    kandinsky_sr.verify_bundle(
+                        photo, item.bundle, cancel_event=self.cancel_event, store=self.model_store
+                    )
+                )
+            except ValueError as error:
+                raise NotTimed(str(error)) from error
+        model = CATALOG_BY_ID.get(item.model_id)
+        if model is None:
+            raise NotTimed("Only models of the library are timed.")
+        try:
+            supplied = Path(item.path).resolve(strict=True)
+            expected = self.model_store.path_for(model).resolve(strict=True)
+        except OSError as error:
+            raise FileNotFoundError(item.path) from error
+        if supplied != expected:
+            raise NotTimed("The file is not the library's copy of this model.")
+        if not self.model_store.is_installed(model):
+            raise NotTimed("The file failed its check against the library. Download it again.")
+        return str(expected)
+
+    def _run_speed_probe(self, job_id: str, data: dict) -> None:
+        import localsr.core.speed_probe as speed_probe
+
+        items = [speed_probe.ProbeItem.from_request(entry) for entry in data["items"]]
+        sent, cancelled = speed_probe.run_speed_probe(
+            items,
+            job_id,
+            engine=self.engine,
+            model_adapter=self.model_adapter,
+            resolve=lambda item: WorkerServer._resolve_probe_item(self, item),
+            kandinsky=speed_probe.EngineKandinsky(
+                self.engine, self.cancel_event, self.engine.status_callback
+            ),
+            cancel_event=self.cancel_event,
+            send_item=lambda row: send_message(SpeedProbeItem(**row)),
+            fatal=_device_lost,
+        )
+        send_message(SpeedProbeDone(job_id=job_id, items=sent, cancelled=cancelled))
 
     def _run_benchmark(self, job_id: str, data: dict) -> None:
         """Authenticate and execute the fixed, production-path benchmark."""
@@ -2036,6 +2134,10 @@ class WorkerServer:
             cancel_event=self.cancel_event,
             store=self.model_store,
             capabilities=capabilities,
+            include_model_speeds=not data.get("skip_model_speeds", False),
+            include_kandinsky=bool(data.get("include_kandinsky", False)),
+            speed_precision=str(data.get("precision") or "auto"),
+            speed_tile=int(data.get("tile") or 256),
             progress_callback=stage_progress,
             preview_callback=lambda render: send_message(
                 BenchmarkPreview(job_id=job_id, render=render)
@@ -3490,6 +3592,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.remove_objects",
     "localsr.core.repair",
     "localsr.core.sharpen_steps",
+    "localsr.core.speed_probe",
     "localsr.core.steps",
     "localsr.core.video_chain",
     "localsr.core.video_engines",

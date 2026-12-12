@@ -259,6 +259,7 @@ _PATCH_SPEC = _compile_request_spec(_SCHEMA, "patchRequest")
 _REGION_SPEC = _compile_request_spec(_SCHEMA, "regionRequest")
 _DIAGNOSE_SPEC = _compile_request_spec(_SCHEMA, "diagnoseRequest")
 _BENCHMARK_SPEC = _compile_request_spec(_SCHEMA, "benchmarkRequest")
+_SPEED_PROBE_SPEC = _compile_request_spec(_SCHEMA, "speedProbeRequest")
 _PATCH_REGION_SPEC = _compile_object_spec(
     _SCHEMA,
     _SCHEMA["$defs"]["patchRequest"]["allOf"][1]["properties"]["data"]["properties"]["region"],
@@ -564,6 +565,17 @@ def validate_diagnose_request(data: Any) -> None:
 
 def validate_benchmark_request(data: Any) -> None:
     _validate_object(data, _BENCHMARK_SPEC, "benchmark request")
+
+
+def validate_speed_probe_request(data: Any) -> None:
+    _validate_object(data, _SPEED_PROBE_SPEC, "speed probe request")
+    for item in data["items"]:
+        where = f"speed probe item {item['model_id']}"
+        needs = "bundle" if item["kind"] == "kandinsky" else "path"
+        if not isinstance(item.get(needs), str) or not item[needs]:
+            raise InvalidRequest(f"The {where} needs a {needs}.")
+        if any("\0" in str(item.get(key) or "") for key in ("path", "bundle", "device")):
+            raise InvalidRequest(f"The {where} holds a NUL character.")
 
 
 def validate_probe(data: Any) -> None:
