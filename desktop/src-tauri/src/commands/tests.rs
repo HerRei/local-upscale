@@ -15807,6 +15807,30 @@ fn an_idle_engine_is_asked_once_to_prepare_the_next_photo_jobs_model() {
     assert!(prepare_request(&state).unwrap().is_none());
 }
 
+/// EQ H-7: between two jobs the engine is idle, but the next job is already waiting: the
+/// engine loads that job's model, so it is not asked to prepare the panel's meanwhile.
+#[test]
+fn no_model_is_prepared_while_a_job_waits() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, _ids, receiver) = prepare_state(directory.path());
+    let edit = json!({"type": "edit_job_request", "data": {"job_id": "edit",
+        "model_id": "qwen_edit_2511_q2_k", "prompt": "Make the sky warmer"}});
+    lock(&state.database)
+        .unwrap()
+        .insert_job("edit", "media", &edit.to_string())
+        .unwrap();
+    assert!(lock(&state.runtime).unwrap().active_job_id.is_empty());
+    prepare_next_photo_job(&state).unwrap();
+    assert_eq!(receiver.try_iter().count(), 0);
+    // Once nothing waits, the panel's model is prepared again.
+    lock(&state.database)
+        .unwrap()
+        .finish_job("edit", "completed", "", "")
+        .unwrap();
+    prepare_next_photo_job(&state).unwrap();
+    assert_eq!(receiver.try_iter().count(), 1);
+}
+
 #[test]
 fn the_prepare_uses_the_device_the_job_falls_back_to() {
     let directory = tempfile::tempdir().unwrap();

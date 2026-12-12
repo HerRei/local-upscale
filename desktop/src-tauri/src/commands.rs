@@ -10278,6 +10278,11 @@ pub(crate) fn prepare_next_photo_job(state: &AppState) -> AppResult<()> {
     if !lock(&state.runtime)?.active_job_id.is_empty() {
         return Ok(());
     }
+    // A job that waits (between two jobs, or with the queue paused) loads its own model when
+    // it is sent; the panel's model would only take its memory meanwhile (EQ H-7).
+    if lock(&state.database)?.has_inflight_jobs()? {
+        return Ok(());
+    }
     let Some((input, features)) = prepare_input(state)? else {
         return Ok(());
     };
