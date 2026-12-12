@@ -49,6 +49,7 @@ npu_architectures
 device_choice
 oom
 output_sha256  # JobCompleted field serialized by asdict() and recorded by the Rust host
+notes_are_info  # JobCompleted field serialized by asdict(); the host reads it to tell facts from skipped fixes
 output_temporary_directory
 p05_ms
 p95_inference_ms
