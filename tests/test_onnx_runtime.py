@@ -1647,11 +1647,22 @@ def test_cancelling_during_an_npu_compile_kills_the_child_at_once(monkeypatch, t
     npu, children, _ = npu_engine(monkeypatch, tmp_path, SLEEPING_CHILD)
     cancel = threading.Event()
     npu.model.cancel_event = cancel
-    threading.Timer(0.5, cancel.set).start()
-    started = time.monotonic()
+    cancelled_at = []
+
+    def cancel_once_the_child_runs():
+        # A fixed timer raced a busy machine: the cancel came before the child started.
+        deadline = time.monotonic() + 30
+        while not children and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.2)
+        cancelled_at.append(time.monotonic())
+        cancel.set()
+
+    threading.Thread(target=cancel_once_the_child_runs, daemon=True).start()
     with pytest.raises(InterruptedError):
         npu(torch.rand(1, 3, 8, 8))
-    assert time.monotonic() - started < 2
+    assert children, "the compile child never started"
+    assert time.monotonic() - cancelled_at[0] < 2
     assert children[0].poll() is not None
 
 
