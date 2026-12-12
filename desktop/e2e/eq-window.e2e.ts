@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openApp, showPane } from './app';
-import { hostCalls, type Scenario } from './fake-host';
-import { editBatch, ready } from './fixtures';
+import { emit, hostCalls, type Scenario } from './fake-host';
+import { editBatch, ready, scratched } from './fixtures';
 
 // The window side of the edit queue (EQ-1 to EQ-7): the panel stays open while jobs run, the
 // button adds to the queue for every task, rows carry one line per job, and the names come
@@ -89,6 +89,51 @@ for (const appearance of ['light', 'dark'] as const) {
     await look(page, `eq6-labels-${appearance}`);
   });
 
+  test(`paint is closed on the photo being processed, open on another (${appearance})`, async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...scratched,
+      photos: 2,
+      running: true,
+      jobPhotos: 1,
+      settings: {
+        ...scratched.settings,
+        step_stages: [{ step: 'repair' }],
+        appearance,
+      },
+    });
+    await showPane(page, 'enhance');
+    const paint = page.locator('.fix-value[data-paints="repair"]');
+    await expect(paint).toBeDisabled();
+    await expect(paint).toHaveAttribute(
+      'title',
+      'This photo is being processed. Paint on it when it is done.',
+    );
+    await look(page, `r2-5-paint-closed-${appearance}`);
+    await showPane(page, 'media');
+    await rows(page).nth(1).locator('.media-select').click();
+    await showPane(page, 'enhance');
+    await expect(paint).toBeEnabled();
+  });
+
+  test(`the library keeps a model a job in the queue uses (${appearance})`, async ({ page }) => {
+    await openApp(page, {
+      ...ready,
+      photos: 3,
+      running: true,
+      modelsInQueue: ['localsr_quick_x4_v1'],
+      settings: { ...ready.settings, appearance },
+    });
+    await emit(page, 'native-menu-action', 'view.models');
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: /^Installed/ }).click();
+    const remove = library.getByRole('button', { name: 'Remove LocalSR Photo S' });
+    await expect(remove).toBeDisabled();
+    await expect(remove).toHaveAttribute('title', 'A job in the queue uses this model.');
+    await look(page, `r2-6-library-in-queue-${appearance}`);
+  });
+
   test(`the Edit panel shows no free-memory note while a job runs (${appearance})`, async ({
     page,
   }) => {
@@ -119,26 +164,38 @@ test('the Add button keeps the bar its width when a setting changes', async ({ p
   expect((await add.boundingBox())!.width).toBe(width);
 });
 
-test('a photo is added again with another setting while a job runs', async ({ page }) => {
-  await openApp(page, { ...ready, photos: 3, running: true, jobPhotos: 1, selected: 2 });
-  await showPane(page, 'enhance');
-  const addOne = bar(page).getByRole('button', { name: 'Add this one' });
-  await addOne.click();
-  await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
-  // The same photo with the same settings is offered once.
-  await expect(addOne).toBeDisabled();
-  await expect(addOne).toHaveAttribute(
-    'title',
-    'This file is already in the queue with these settings.',
-  );
-  await page.getByRole('radio', { name: '2×', exact: true }).click();
-  await expect(addOne).toBeEnabled();
-  await addOne.click();
-  await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(2);
-  const sent = (await hostCalls(page, 'start_jobs')).map(
-    (call) => (call.args as { input: { media_ids: string[] } }).input.media_ids,
-  );
-  expect(sent).toEqual([['photo-2'], ['photo-2']]);
-  await showPane(page, 'media');
-  await expect(lines(page, 1)).toHaveCount(2);
-});
+for (const appearance of ['light', 'dark'] as const) {
+  test(`a photo is added again with another setting while a job runs (${appearance})`, async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...ready,
+      photos: 3,
+      running: true,
+      jobPhotos: 1,
+      selected: 2,
+      settings: { ...ready.settings, appearance },
+    });
+    await showPane(page, 'enhance');
+    const addOne = bar(page).getByRole('button', { name: 'Add this one' });
+    await addOne.click();
+    await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
+    // The same photo with the same settings is offered once.
+    await expect(addOne).toBeDisabled();
+    await expect(addOne).toHaveAttribute(
+      'title',
+      'This file is already in the queue with these settings.',
+    );
+    await page.getByRole('radio', { name: '2×', exact: true }).click();
+    await expect(addOne).toBeEnabled();
+    await addOne.click();
+    await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(2);
+    const sent = (await hostCalls(page, 'start_jobs')).map(
+      (call) => (call.args as { input: { media_ids: string[] } }).input.media_ids,
+    );
+    expect(sent).toEqual([['photo-2'], ['photo-2']]);
+    await showPane(page, 'media');
+    await expect(lines(page, 1)).toHaveCount(2);
+    await look(page, `r2-1-second-setting-rows-${appearance}`);
+  });
+}

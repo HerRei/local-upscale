@@ -80,6 +80,8 @@ export interface Scenario {
   jobKind?: 'upscale' | 'restore' | 'edit' | 'video';
   jobLabel?: string;
   jobModelName?: string;
+  /** `runtime.models_in_queue`: the catalog models a running or waiting job names (C32). */
+  modelsInQueue?: string[];
   /** With `running`: multi-step job entries for `runtime.job_steps`. */
   jobSteps?: {
     kind: string;
@@ -1187,6 +1189,7 @@ function hostScript(scenario: Scenario): void {
       }),
     );
     s.runtime.worker = scenario.worker ?? 'unavailable';
+    if (scenario.modelsInQueue) s.runtime.models_in_queue = scenario.modelsInQueue;
     if (scenario.running) {
       const rows = scenario.rows ?? {};
       const running = Object.entries(rows).find(
