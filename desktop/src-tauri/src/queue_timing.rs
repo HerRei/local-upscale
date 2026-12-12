@@ -67,7 +67,7 @@ pub fn work_profile_of(
     // Kandinsky ImageSR runs its own 1024 px tiles at x1, x2 or x4, whatever the tile setting.
     // (A photo that is only resized runs no model, not even one with a mode at the same size.)
     let photo_bundle = (!video && !resized_only)
-        .then(|| photo_bundle_factor(data))
+        .then(|| photo_bundle_factor(data, None))
         .flatten();
     let skipped_upscale_stage = output_scale_one
         && photo_bundle.is_none()
@@ -191,7 +191,10 @@ const PHOTO_BUNDLE_TILE: u32 = 1024;
 
 /// The factor a photo job's main photo bundle runs at: x1 at 1×, else the smallest of x2 and
 /// x4 that reaches the scale (`factor_for` in the engine). None without such a model.
-pub(crate) fn photo_bundle_factor(data: &serde_json::Map<String, Value>) -> Option<u32> {
+pub(crate) fn photo_bundle_factor(
+    data: &serde_json::Map<String, Value>,
+    target_scale: Option<u32>,
+) -> Option<u32> {
     let scales = data
         .get("stages")
         .and_then(Value::as_array)?
@@ -199,9 +202,9 @@ pub(crate) fn photo_bundle_factor(data: &serde_json::Map<String, Value>) -> Opti
         .find(|stage| stage["kind"] == "upscale")
         .and_then(|stage| stage["model_id"].as_str())
         .and_then(crate::catalog::photo_bundle_scales)?;
-    let scale = data
-        .get("output_scale")
-        .and_then(Value::as_u64)
+    let scale = target_scale
+        .map(u64::from)
+        .or_else(|| data.get("output_scale").and_then(Value::as_u64))
         .unwrap_or(4);
     Some(if scale <= 1 && scales.contains(&1) {
         1

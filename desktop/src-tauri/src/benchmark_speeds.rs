@@ -21,6 +21,8 @@ pub(crate) fn save(state: &AppState, result: &BenchmarkResult) -> AppResult<()> 
             engine.as_ref(),
             MeasuredSource::Benchmark,
             result.completed_at_unix,
+            // The benchmark's Kandinsky workload has always timed one x4 tile.
+            4,
         )
     });
     lock(&state.database)?.record_speeds(samples)

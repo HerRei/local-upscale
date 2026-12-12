@@ -20,6 +20,17 @@ pub struct SpeedKey {
     pub unit: String,
 }
 
+// Kandinsky has different inference work at each factor even though its output tile is always
+// 1024 pixels. Keep the factor in the stored unit so old rows with unknown factors can't match.
+pub(crate) fn speed_unit(unit: &str, factor: u32) -> &str {
+    match (unit, factor) {
+        ("tile1024", 1) => "tile1024_x1",
+        ("tile1024", 2) => "tile1024_x2",
+        ("tile1024", 4) => "tile1024_x4",
+        _ => unit,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MeasuredSource {
@@ -242,10 +253,10 @@ pub fn stage_completed(state: &AppState, data: &Value) -> crate::error::AppResul
     if !timing.units.is_finite() || timing.units <= 0.0 {
         return Ok(());
     }
-    let Some(request) = lock(&state.database)?.job_request(job)? else {
+    let Some(message) = lock(&state.database)?.job_request(job)? else {
         return Ok(());
     };
-    let request = &request["data"];
+    let request = &message["data"];
     // The combined upscale and face pass reports one timing for both models.
     if data["stage_kind"] == "upscale"
         && (request["face_model_path"]
@@ -259,6 +270,27 @@ pub fn stage_completed(state: &AppState, data: &Value) -> crate::error::AppResul
     }
     let Some(model_sha256) = model_digest(&*lock(&state.catalog)?, &model_id) else {
         return Ok(());
+    };
+    let factor = if timing.unit == "tile1024" {
+        let media = {
+            let db = lock(&state.database)?;
+            let Some(media_id) = db.job_media_id(job)? else {
+                return Ok(());
+            };
+            db.get_media(&media_id)?
+        };
+        let Some(media) = media else {
+            return Ok(());
+        };
+        let Some(work) = crate::estimate::work_for(&*lock(&state.catalog)?, &message, &media)
+            .into_iter()
+            .find(|work| work.model_id == model_id && work.unit == "tile1024")
+        else {
+            return Ok(());
+        };
+        work.factor
+    } else {
+        1
     };
     let Some(device) = request["device"].as_str() else {
         return Ok(());
@@ -282,7 +314,7 @@ pub fn stage_completed(state: &AppState, data: &Value) -> crate::error::AppResul
             precision: timing.precision.unwrap_or_default(),
             tile: timing.tile.unwrap_or_default(),
             halo: timing.halo.unwrap_or_default(),
-            unit: timing.unit,
+            unit: speed_unit(&timing.unit, factor).into(),
         },
         point: SpeedPoint {
             seconds: timing.seconds / timing.units,
@@ -362,6 +394,7 @@ impl ModelSpeedMeasurement {
         engine: Option<&EngineInfo>,
         source: MeasuredSource,
         fallback_date: u64,
+        factor: u32,
     ) -> Option<Sample> {
         let seconds = self.seconds.filter(|s| s.is_finite() && *s > 0.0)?;
         if self.status != "ok"
@@ -389,7 +422,7 @@ impl ModelSpeedMeasurement {
                 precision: self.precision.clone(),
                 tile: self.tile,
                 halo: self.halo,
-                unit: self.unit.clone(),
+                unit: speed_unit(&self.unit, factor).into(),
             },
             point: SpeedPoint {
                 seconds,

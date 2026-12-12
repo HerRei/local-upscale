@@ -210,3 +210,73 @@ fn apxh_07_video_audio_has_no_unmeasured_whole_job_estimate() {
         .job(&request, &media, &mut HashSet::new())
         .is_some());
 }
+
+#[test]
+fn apxh_08_resample_only_legacy_request_skips_inference() {
+    let catalog = catalog();
+    let request = json!({"type":"job_request","data":{
+        "device":"cpu","model_id":"span_photo_x4","model_path":"/models/span.pth",
+        "target_size":{"max_width":500}
+    }});
+    assert!(work_for(&catalog, &request, &photo()).is_empty());
+}
+
+#[test]
+fn apxh_08_kandinsky_work_uses_the_engine_factor() {
+    let catalog = catalog();
+    let mut request = json!({"type":"job_request","data":{"device":"mps","output_scale":3,
+        "stages":[{"kind":"upscale","model_id":"kandinsky_imagesr_2_q8"}]}});
+    for scale in [Some(3), None] {
+        request["data"]["output_scale"] = json!(scale);
+        let work = &work_for(&catalog, &request, &photo())[0];
+        assert_eq!(work.factor, 4);
+        assert_eq!(
+            work.units,
+            crate::queue_timing::photo_bundle_tiles(1000, 1000, 4) as f64
+        );
+    }
+}
+
+#[test]
+fn apxh_08_kandinsky_job_speeds_stay_with_the_measured_factor() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(crate::paths::AppPaths::under(dir.path())).unwrap();
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_media("photo", "/in.png", "in.png", "image")
+            .unwrap();
+        db.update_media_probe(
+            "/in.png", "image", 1000, 1000, 1, 0.0, 0.0, "", "", "", false, "",
+        )
+        .unwrap();
+    }
+    let model = "kandinsky_imagesr_2_q8";
+    let mut request = json!({"type":"job_request","data":{"device":"mps","precision":"auto",
+        "stages":[{"kind":"upscale","model_id":model}]}});
+    for (factor, rate) in [(2, 8.0), (4, 24.0)] {
+        request["data"]["output_scale"] = json!(factor);
+        let id = format!("job-{factor}");
+        lock(&state.database)
+            .unwrap()
+            .insert_job(&id, "photo", &request.to_string())
+            .unwrap();
+        speeds::stage_started(
+            &state,
+            &json!({"job_id":id,"stage_index":0,"model_id":model}),
+        );
+        speeds::stage_completed(&state, &json!({"job_id":id,"stage_index":0,"stage_kind":"upscale",
+            "timing":{"seconds":rate,"units":1.0,"unit":"tile1024","backend":"mps","precision":"float16"}})).unwrap();
+    }
+    for (factor, rate) in [(2, 8.0), (4, 24.0)] {
+        request["data"]["output_scale"] = json!(factor);
+        let estimate = for_jobs(&state, &[(request.clone(), &photo())], false)
+            .unwrap()
+            .unwrap();
+        let part = &estimate.parts[0];
+        assert_eq!(part.source, EstimateSource::Job);
+        assert_eq!(
+            part.seconds,
+            rate * crate::queue_timing::photo_bundle_tiles(1000, 1000, factor) as f64
+        );
+    }
+}

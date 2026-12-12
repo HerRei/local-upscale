@@ -498,6 +498,7 @@ pub(crate) fn item(state: &AppState, data: &Value) -> AppResult<()> {
                 engine.as_ref(),
                 MeasuredSource::Probe,
                 speeds::now(),
+                work.factor,
             ) {
                 match lock(&state.database)?.record_speed(&sample) {
                     Ok(()) => true,

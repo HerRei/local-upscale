@@ -248,22 +248,17 @@ pub(crate) fn work_for(catalog: &CatalogManifest, request: &Value, media: &Media
     let target = (!video).then(|| photo_target(data, media)).flatten();
     let factor = target.as_ref().map_or(scaled, |plan| plan.model_scale);
     let resample_only = target.as_ref().is_some_and(|plan| plan.resample_only);
-    let photo_bundle = data
-        .as_object()
-        .and_then(crate::queue_timing::photo_bundle_factor);
+    let photo_bundle = data.as_object().and_then(|data| {
+        crate::queue_timing::photo_bundle_factor(data, target.as_ref().map(|plan| plan.model_scale))
+    });
     if let Some(bundle_factor) = photo_bundle.filter(|_| !video && !resample_only) {
         stages.push(work(
             &id,
             "upscale",
             "tile1024",
-            crate::queue_timing::photo_bundle_tiles(
-                media.width,
-                media.height,
-                target
-                    .as_ref()
-                    .map_or(bundle_factor, |plan| plan.model_scale),
-            ) as f64,
-            factor,
+            crate::queue_timing::photo_bundle_tiles(media.width, media.height, bundle_factor)
+                as f64,
+            bundle_factor,
         ));
     } else if video && text(data, "model_kind", "spandrel_image") != "spandrel_image" {
         if scaled > 1 || integer(data, "target_resolution", 0) > 0 {
@@ -303,7 +298,7 @@ pub(crate) fn work_for(catalog: &CatalogManifest, request: &Value, media: &Media
                     factor,
                 ));
             }
-        } else if !id.is_empty() || !text(data, "model_path", "").is_empty() {
+        } else if !resample_only && (!id.is_empty() || !text(data, "model_path", "").is_empty()) {
             let scale = catalog_model(catalog, &id).map_or(factor, |m| m.native_scale.max(1));
             let unit = catalog_unit(catalog_model(catalog, &id));
             let units = if unit == "run" {
@@ -661,7 +656,7 @@ impl<'a> Estimator<'a> {
         let expected = speeds::backend_for_device(&work.device);
         let backend = speeds::backend_for_device(&key.backend);
         same_device
-            && key.unit == work.unit
+            && key.unit == speeds::speed_unit(work.unit, work.factor)
             && neural == work.neural_engine
             && (neural
                 || backend == expected

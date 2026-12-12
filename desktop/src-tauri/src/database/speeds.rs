@@ -220,7 +220,7 @@ fn record(connection: &Connection, sample: &Sample, seed: bool) -> AppResult<()>
         || key.backend.is_empty()
         || !matches!(
             key.unit.as_str(),
-            "out_mp" | "run" | "tile1024" | "frame" | "edit"
+            "out_mp" | "run" | "tile1024_x1" | "tile1024_x2" | "tile1024_x4" | "frame" | "edit"
         )
     {
         return Ok(());
