@@ -70,8 +70,6 @@ export interface FairBenchmarkSummary {
   hardware: HardwareCombo;
 }
 
-export type LeaderboardSource = 'all' | 'community' | 'reference';
-
 export type LeaderboardOsFilter = 'all' | 'macOS' | 'Windows' | 'Linux';
 
 export interface LeaderboardEntry {
@@ -89,7 +87,6 @@ export interface LeaderboardEntry {
   gpuScore: number | null;
   cpuScore: number | null;
   npuScore: number | null;
-  reference: boolean;
   runs?: number;
   minOverall?: number;
   maxOverall?: number;
@@ -97,9 +94,10 @@ export interface LeaderboardEntry {
 }
 
 export type PlacedLeaderboardEntry = LeaderboardEntry & {
-  rank: number;
+  /** The place in the category and system filter; null for this computer's unshared row. */
+  rank: number | null;
   isCurrent?: boolean;
-  isUploaded?: boolean;
+  isShared?: boolean;
 };
 
 export interface PeerHardwareComparison {
@@ -108,38 +106,54 @@ export interface PeerHardwareComparison {
   deltaPercent: number;
 }
 
+/** The box in the result card: `{r} of {m}` over the category name, or `would be {r} of {m}`. */
+export interface RankBox {
+  label: string;
+  text: string;
+  wouldBe: boolean;
+}
+
 export interface LeaderboardPlacement {
   bucket: LeaderboardBucket;
   score: number | null;
+  /** The real rank of the shared row; null while the result is not shared. */
   rank: number | null;
+  /** The computers listed in this category and system filter. */
   total: number;
-  percentile: number | null;
-  communityCount: number;
-  communityRuns: number;
-  referenceCount: number;
+  /** Where an unshared result would stand; never counted in `total` of the other rows. */
+  wouldBe: { rank: number; total: number } | null;
+  rankBox: RankBox | null;
   vsRefRatio: number | null;
-  rankHeadline: string;
-  rankSubline: string;
   peerComparison: PeerHardwareComparison | null;
   entries: PlacedLeaderboardEntry[];
 }
 
 export interface ComputePlacementOptions {
   communityEntries?: LeaderboardEntry[];
-  source?: LeaderboardSource;
   osFilter?: LeaderboardOsFilter;
-  isUploaded?: boolean;
+  /** This run was shared: its hardware row on the board is this computer's. */
+  isShared?: boolean;
   serverRank?: number | null;
   serverTotal?: number | null;
 }
 
 export type WindowedLeaderboardItem =
   | { type: 'entry'; entry: PlacedLeaderboardEntry }
-  | { type: 'gap'; hiddenCount: number; fromRank: number; toRank: number };
+  | {
+      type: 'gap';
+      hiddenCount: number;
+      fromRank: number | null;
+      toRank: number | null;
+      /** The limit that shows the hidden rows and the own row. */
+      revealLimit: number;
+    };
 
 export interface WindowedLeaderboardResult {
   items: WindowedLeaderboardItem[];
+  /** The computers that match, without the own unshared row. */
   totalMatched: number;
+  /** How many of them are in `items`. */
+  shown: number;
   hasMore: boolean;
 }
 
@@ -214,147 +228,8 @@ const PRESET_WEIGHTS: Record<string, number> = {
   cleanup: 0.15,
 };
 
-/**
- * Bundled reference hardware baselines (Ref = 1000 on Apple M1 Pro).
- * Clearly marked `reference: true` in the UI so users get immediate local placement even offline.
- */
-export const REFERENCE_LEADERBOARD: LeaderboardEntry[] = [
-  {
-    id: 'ref-rtx4090',
-    combo: 'Ryzen 9 7950X · RTX 4090 (24 GB) · 64 GB RAM · Windows',
-    cpu: 'AMD Ryzen 9 7950X',
-    gpu: 'NVIDIA GeForce RTX 4090',
-    npu: null,
-    ramGb: 64,
-    unifiedMemory: false,
-    os: 'Windows',
-    overall: 4650,
-    gpuScore: 4920,
-    cpuScore: 1320,
-    npuScore: null,
-    reference: true,
-  },
-  {
-    id: 'ref-m4max',
-    combo: 'Apple M4 Max · 40-core GPU · ANE · 64 GB Unified · macOS',
-    cpu: 'Apple M4 Max',
-    gpu: 'Apple M4 Max GPU',
-    npu: 'Apple Neural Engine',
-    ramGb: 64,
-    unifiedMemory: true,
-    os: 'macOS',
-    overall: 2940,
-    gpuScore: 3080,
-    cpuScore: 1210,
-    npuScore: 1850,
-    reference: true,
-  },
-  {
-    id: 'ref-rtx4070',
-    combo: 'Core i7-14700K · RTX 4070 (12 GB) · 32 GB RAM · Windows',
-    cpu: 'Intel Core i7-14700K',
-    gpu: 'NVIDIA GeForce RTX 4070',
-    npu: null,
-    ramGb: 32,
-    unifiedMemory: false,
-    os: 'Windows',
-    overall: 2510,
-    gpuScore: 2680,
-    cpuScore: 1090,
-    npuScore: null,
-    reference: true,
-  },
-  {
-    id: 'ref-rx9060xt',
-    combo: 'Core Ultra 7 265K · RX 9060 XT (16 GB) · Intel NPU · 64 GB RAM · Linux',
-    cpu: 'Intel Core Ultra 7 265K',
-    gpu: 'AMD Radeon RX 9060 XT',
-    npu: 'Intel AI Boost NPU',
-    ramGb: 64,
-    unifiedMemory: false,
-    os: 'Linux',
-    overall: 2180,
-    gpuScore: 2310,
-    cpuScore: 1140,
-    npuScore: 960,
-    reference: true,
-  },
-  {
-    id: 'ref-m3pro',
-    combo: 'Apple M3 Pro · 18-core GPU · ANE · 36 GB Unified · macOS',
-    cpu: 'Apple M3 Pro',
-    gpu: 'Apple M3 Pro GPU',
-    npu: 'Apple Neural Engine',
-    ramGb: 36,
-    unifiedMemory: true,
-    os: 'macOS',
-    overall: 1560,
-    gpuScore: 1620,
-    cpuScore: 890,
-    npuScore: 1380,
-    reference: true,
-  },
-  {
-    id: 'ref-rtx3060',
-    combo: 'Ryzen 5 5600X · RTX 3060 (12 GB) · 32 GB RAM · Windows',
-    cpu: 'AMD Ryzen 5 5600X',
-    gpu: 'NVIDIA GeForce RTX 3060',
-    npu: null,
-    ramGb: 32,
-    unifiedMemory: false,
-    os: 'Windows',
-    overall: 1340,
-    gpuScore: 1410,
-    cpuScore: 680,
-    npuScore: null,
-    reference: true,
-  },
-  {
-    id: 'ref-m1pro',
-    combo: 'Apple M1 Pro · 16-core GPU · ANE · 16 GB Unified · macOS',
-    cpu: 'Apple M1 Pro',
-    gpu: 'Apple M1 Pro GPU',
-    npu: 'Apple Neural Engine',
-    ramGb: 16,
-    unifiedMemory: true,
-    os: 'macOS',
-    overall: 1000,
-    gpuScore: 1000,
-    cpuScore: 620,
-    npuScore: 1020,
-    reference: true,
-  },
-  {
-    id: 'ref-m1',
-    combo: 'Apple M1 · 8-core GPU · ANE · 8 GB Unified · macOS',
-    cpu: 'Apple M1',
-    gpu: 'Apple M1 GPU',
-    npu: 'Apple Neural Engine',
-    ramGb: 8,
-    unifiedMemory: true,
-    os: 'macOS',
-    overall: 640,
-    gpuScore: 610,
-    cpuScore: 470,
-    npuScore: 910,
-    reference: true,
-  },
-  {
-    id: 'ref-cpu-laptop',
-    combo: 'Core i5-1240P · Integrated · 16 GB RAM · Windows',
-    cpu: 'Intel Core i5-1240P',
-    gpu: null,
-    npu: null,
-    ramGb: 16,
-    unifiedMemory: false,
-    os: 'Windows',
-    overall: 340,
-    gpuScore: null,
-    cpuScore: 340,
-    npuScore: null,
-    reference: true,
-  },
-];
+/** The score of a computer as fast as the calibration machine (an Apple M1 Pro). */
+const REF_SCORE = 1000;
 
 function classifyDeviceBucket(deviceType: string, deviceId: string): 'cpu' | 'gpu' | 'npu' {
   const t = deviceType.toLowerCase();
@@ -808,7 +683,6 @@ function normalizeHardwareKey(entry: {
 export function aggregateCommunityEntries(entries: LeaderboardEntry[]): LeaderboardEntry[] {
   const groups = new Map<string, LeaderboardEntry[]>();
   for (const entry of entries) {
-    if (entry.reference) continue;
     const key = normalizeHardwareKey(entry);
     const list = groups.get(key);
     if (list) list.push(entry);
@@ -854,7 +728,6 @@ export function aggregateCommunityEntries(entries: LeaderboardEntry[]): Leaderbo
       gpuScore: medianOf(gpus),
       cpuScore: medianOf(cpus),
       npuScore: medianOf(npus),
-      reference: false,
       runs: totalRuns,
       minOverall: Number.isFinite(minOverall) ? minOverall : sample.overall,
       maxOverall: Number.isFinite(maxOverall) ? maxOverall : sample.overall,
@@ -945,7 +818,6 @@ export function parseCommunityEntries(raw: unknown): LeaderboardEntry[] {
       gpuScore: validScore(scores?.gpu ?? rec.gpuScore ?? rec.gpu_score),
       cpuScore: validScore(scores?.cpu ?? rec.cpuScore ?? rec.cpu_score),
       npuScore: validScore(scores?.npu ?? rec.npuScore ?? rec.npu_score),
-      reference: false,
       runs,
       minOverall: Math.min(minOverall, overall),
       maxOverall: Math.max(maxOverall, overall),
@@ -955,8 +827,14 @@ export function parseCommunityEntries(raw: unknown): LeaderboardEntry[] {
   return aggregateCommunityEntries(parsed);
 }
 
-/** Split an entry into a concise chip headline and a memory/OS/spread subline so neither truncates. */
-export function formatEntryHardware(entry: LeaderboardEntry): {
+/**
+ * Split an entry into the chips of line 1 and the memory, system and spread of line 2.
+ * The spread is the overall score's, so it is only named in the Overall category.
+ */
+export function formatEntryHardware(
+  entry: LeaderboardEntry,
+  bucket: LeaderboardBucket = 'overall',
+): {
   headline: string;
   details: string;
 } {
@@ -978,25 +856,81 @@ export function formatEntryHardware(entry: LeaderboardEntry): {
     const shortNpu = entry.npu === 'Apple Neural Engine' ? 'Neural Engine' : entry.npu;
     chips.push(shortNpu);
   }
-  const meta: string[] = [];
+  const memory: string[] = [];
   if (entry.ramGb > 0) {
-    meta.push(entry.unifiedMemory ? `${entry.ramGb} GB Unified` : `${entry.ramGb} GB RAM`);
+    memory.push(entry.unifiedMemory ? `${entry.ramGb} GB Unified` : `${entry.ramGb} GB RAM`);
   }
-  if (entry.os) meta.push(entry.os);
-  if (
-    !entry.reference &&
-    (entry.runs ?? 1) >= 2 &&
-    entry.minOverall &&
-    entry.maxOverall &&
-    entry.maxOverall > entry.minOverall
-  ) {
-    meta.push(`${entry.minOverall.toLocaleString()}–${entry.maxOverall.toLocaleString()} pts`);
+  if (entry.os) memory.push(entry.os);
+  const parts = [memory.join(', ')].filter(Boolean);
+  const runs = entry.runs ?? 1;
+  if (runs > 1) {
+    parts.push(`${runs.toLocaleString()} results`);
+    if (
+      bucket === 'overall' &&
+      entry.minOverall &&
+      entry.maxOverall &&
+      entry.maxOverall > entry.minOverall
+    ) {
+      parts.push(`${entry.minOverall.toLocaleString()}–${entry.maxOverall.toLocaleString()}`);
+    }
   }
   return {
     headline: chips.join(' + '),
-    details: meta.join(', '),
+    details: parts.join(' · '),
   };
 }
+
+function scoreInBucket(entry: LeaderboardEntry, bucket: LeaderboardBucket): number | null {
+  switch (bucket) {
+    case 'gpu':
+      return entry.gpuScore;
+    case 'cpu':
+      return entry.cpuScore;
+    case 'npu':
+      return entry.npuScore;
+    default:
+      return entry.overall;
+  }
+}
+
+function byCodeUnit(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * The order and ranks of the public page (C28): the category's score, highest first; equal
+ * scores share a rank (1, 2, 2, 4) and are listed by name, then id. A computer without a score
+ * in the category is not listed.
+ */
+export function rankEntries(
+  entries: LeaderboardEntry[],
+  bucket: LeaderboardBucket,
+): Array<LeaderboardEntry & { rank: number }> {
+  const scored = entries.filter((entry) => scoreInBucket(entry, bucket) !== null);
+  scored.sort(
+    (a, b) =>
+      scoreInBucket(b, bucket)! - scoreInBucket(a, bucket)! ||
+      byCodeUnit(a.combo.toLowerCase(), b.combo.toLowerCase()) ||
+      byCodeUnit(a.id, b.id),
+  );
+  let rank = 0;
+  let previous: number | null = null;
+  return scored.map((entry, index) => {
+    const score = scoreInBucket(entry, bucket)!;
+    if (score !== previous) {
+      rank = index + 1;
+      previous = score;
+    }
+    return { ...entry, rank };
+  });
+}
+
+const BUCKET_LABEL: Record<LeaderboardBucket, string> = {
+  overall: 'Overall',
+  gpu: 'GPU',
+  cpu: 'CPU',
+  npu: 'NPU',
+};
 
 export function computePlacement(
   summary: FairBenchmarkSummary | null,
@@ -1005,25 +939,12 @@ export function computePlacement(
 ): LeaderboardPlacement {
   const {
     communityEntries = [],
-    source = 'all',
     osFilter = 'all',
-    isUploaded = false,
+    isShared = false,
     serverRank = null,
     serverTotal = null,
   } = options;
 
-  const scoreOf = (entry: LeaderboardEntry): number | null => {
-    switch (bucket) {
-      case 'gpu':
-        return entry.gpuScore;
-      case 'cpu':
-        return entry.cpuScore;
-      case 'npu':
-        return entry.npuScore;
-      default:
-        return entry.overall;
-    }
-  };
   const currentScore =
     summary === null
       ? null
@@ -1034,11 +955,7 @@ export function computePlacement(
           : bucket === 'npu'
             ? summary.npuScore
             : summary.overallScore;
-
-  const refBaselineEntry = REFERENCE_LEADERBOARD.find((e) => e.id === 'ref-m1pro');
-  const refAnchor = refBaselineEntry ? scoreOf(refBaselineEntry) : 1000;
-  const vsRefRatio =
-    currentScore !== null && refAnchor && refAnchor > 0 ? currentScore / refAnchor : null;
+  const vsRefRatio = currentScore !== null ? currentScore / REF_SCORE : null;
 
   const currentDraft: LeaderboardEntry | null =
     summary && currentScore !== null
@@ -1057,146 +974,98 @@ export function computePlacement(
           gpuScore: summary.gpuScore,
           cpuScore: summary.cpuScore,
           npuScore: summary.npuScore,
-          reference: false,
           suiteTier: summary.suiteTier,
         }
       : null;
   const currentKey = currentDraft ? normalizeHardwareKey(currentDraft) : '';
 
-  const includeRef = source === 'all' || source === 'reference';
-  const includeCommunity = source === 'all' || source === 'community';
+  const listed = rankEntries(
+    communityEntries.filter((entry) => osFilter === 'all' || entry.os === osFilter),
+    bucket,
+  );
+  const total = listed.length;
 
-  const pool: Array<LeaderboardEntry & { isCurrent?: boolean; isUploaded?: boolean }> = [];
-  if (includeRef) {
-    for (const entry of REFERENCE_LEADERBOARD) {
-      if (scoreOf(entry) === null) continue;
-      if (osFilter !== 'all' && entry.os !== osFilter) continue;
-      pool.push({ ...entry });
-    }
-  }
-
+  // The same hardware on the board: the peers to compare with. After sharing, one of the
+  // results is this computer's own and is not a peer.
   let peerComparison: PeerHardwareComparison | null = null;
-  if (includeCommunity) {
-    for (const entry of communityEntries) {
-      const s = scoreOf(entry);
-      if (s === null) continue;
-      const key = normalizeHardwareKey(entry);
-      if (currentDraft && currentScore !== null && key === currentKey) {
-        // When the user just uploaded a 1-run entry for this exact hardware, merge it into `This machine`
-        // instead of showing two identical rows back-to-back; keep multi-run aggregates so owners can compare against peers.
-        if (isUploaded && (entry.runs ?? 1) === 1 && Math.abs(s - currentScore) <= 2) {
-          continue;
-        }
-        const deltaPercent = Math.round(((currentScore - s) / Math.max(1, s)) * 100);
+  let sharedRowId: string | null = null;
+  if (currentDraft && currentScore !== null) {
+    const same = communityEntries.find((entry) => normalizeHardwareKey(entry) === currentKey);
+    const sameScore = same ? scoreInBucket(same, bucket) : null;
+    if (same && sameScore !== null) {
+      const peers = Math.max(0, (same.runs ?? 1) - (isShared ? 1 : 0));
+      if (peers > 0) {
         peerComparison = {
-          runs: entry.runs ?? 1,
-          medianScore: s,
-          deltaPercent,
+          runs: peers,
+          medianScore: sameScore,
+          deltaPercent: Math.round(((currentScore - sameScore) / Math.max(1, sameScore)) * 100),
         };
       }
-      if (osFilter !== 'all' && entry.os !== osFilter) continue;
-      pool.push({ ...entry });
+      if (isShared) sharedRowId = same.id;
     }
   }
 
-  const communityRows = pool.filter((e) => !e.reference);
-  const communityCount = communityRows.length;
-  const communityRuns = communityRows.reduce((sum, e) => sum + Math.max(1, e.runs ?? 1), 0);
-  const referenceCount = pool.filter((e) => e.reference).length;
+  const entries: PlacedLeaderboardEntry[] = listed.map((entry) =>
+    entry.id === sharedRowId ? { ...entry, isCurrent: true, isShared: true } : entry,
+  );
 
+  // An unshared result stands where its score falls, without a rank, behind equal scores.
+  // It never changes another row's rank. An empty board has nothing to stand in.
+  let wouldBe: LeaderboardPlacement['wouldBe'] = null;
   if (
     currentDraft &&
     currentScore !== null &&
+    !isShared &&
+    listed.length > 0 &&
     (osFilter === 'all' || currentDraft.os === osFilter)
   ) {
-    pool.push({
-      ...currentDraft,
-      isCurrent: true,
-      isUploaded,
-    });
+    const higher = listed.filter((entry) => scoreInBucket(entry, bucket)! > currentScore).length;
+    const at = listed.filter((entry) => scoreInBucket(entry, bucket)! >= currentScore).length;
+    entries.splice(at, 0, { ...currentDraft, rank: null, isCurrent: true, isShared: false });
+    wouldBe = { rank: higher + 1, total: Math.max(total, higher + 1) };
   }
 
-  pool.sort((a, b) => {
-    const diff = (scoreOf(b) ?? 0) - (scoreOf(a) ?? 0);
-    if (diff !== 0) return diff;
-    if (a.isCurrent) return -1;
-    if (b.isCurrent) return 1;
-    return a.combo.localeCompare(b.combo);
-  });
-
-  const entries: PlacedLeaderboardEntry[] = pool.map((entry, index) => ({
-    ...entry,
-    rank: index + 1,
-  }));
-
-  const currentPlaced = entries.find((entry) => entry.isCurrent);
-  const localRank = currentPlaced ? currentPlaced.rank : null;
-  const total = entries.length;
-
-  // Use live server rank when viewing overall unfiltered board right after upload and community rows weren't fetched yet.
-  const useServerPlacement =
+  const sharedRow = entries.find((entry) => entry.isCurrent && entry.isShared);
+  let rank = sharedRow?.rank ?? null;
+  let rankTotal = total;
+  // Right after sharing, before the board reloads, the server's own answer stands in.
+  if (
+    rank === null &&
+    isShared &&
     bucket === 'overall' &&
     osFilter === 'all' &&
-    communityCount === 0 &&
     serverRank !== null &&
     serverRank > 0 &&
     serverTotal !== null &&
-    serverTotal >= serverRank;
+    serverTotal >= serverRank
+  ) {
+    rank = serverRank;
+    rankTotal = serverTotal;
+  }
 
-  const effectiveRank = useServerPlacement ? serverRank : localRank;
-  const effectiveTotal = useServerPlacement ? serverTotal : total;
-
-  const percentile =
-    effectiveRank !== null && effectiveTotal > 1
-      ? Math.max(
-          1,
-          Math.min(99, Math.round(((effectiveTotal - effectiveRank) / (effectiveTotal - 1)) * 100)),
-        )
-      : effectiveRank === 1
-        ? 99
-        : null;
-
-  let rankHeadline = '';
-  let rankSubline = '';
-  const bucketTag = bucket === 'overall' ? 'Overall' : bucket.toUpperCase();
-  if (effectiveRank !== null && effectiveTotal > 0) {
-    if (communityCount > 0 || useServerPlacement) {
-      const topShare = Math.max(1, Math.ceil((effectiveRank / effectiveTotal) * 100));
-      if (effectiveRank === 1 && effectiveTotal < 20) {
-        rankHeadline = `#1 ${bucketTag}`;
-      } else if (topShare <= 50) {
-        rankHeadline = `Top ${topShare}%`;
-      } else {
-        rankHeadline = `#${effectiveRank.toLocaleString()} of ${effectiveTotal.toLocaleString()}`;
-      }
-      const runsLabel = useServerPlacement
-        ? `${effectiveTotal.toLocaleString()} uploaded runs`
-        : `${communityRuns.toLocaleString()} community ${communityRuns === 1 ? 'run' : 'runs'}`;
-      rankSubline = `#${effectiveRank.toLocaleString()} of ${effectiveTotal.toLocaleString()} (${runsLabel})`;
-    } else {
-      const ratioText =
-        vsRefRatio !== null
-          ? vsRefRatio >= 10
-            ? `${vsRefRatio.toFixed(1)}×`
-            : `${vsRefRatio.toFixed(2).replace(/\.00$/, '.0')}×`
-          : `#${effectiveRank}`;
-      rankHeadline = `${ratioText} M1 Pro ref.`;
-      rankSubline = `#${effectiveRank} of ${effectiveTotal} (${bucketTag} baselines)`;
-    }
+  let rankBox: RankBox | null = null;
+  if (rank !== null) {
+    rankBox = {
+      label: BUCKET_LABEL[bucket],
+      text: `${rank.toLocaleString()} of ${rankTotal.toLocaleString()}`,
+      wouldBe: false,
+    };
+  } else if (wouldBe) {
+    rankBox = {
+      label: BUCKET_LABEL[bucket],
+      text: `would be ${wouldBe.rank.toLocaleString()} of ${wouldBe.total.toLocaleString()}`,
+      wouldBe: true,
+    };
   }
 
   return {
     bucket,
     score: currentScore,
-    rank: effectiveRank,
-    total: effectiveTotal,
-    percentile,
-    communityCount,
-    communityRuns,
-    referenceCount,
+    rank,
+    total: rankTotal,
+    wouldBe,
+    rankBox,
     vsRefRatio,
-    rankHeadline,
-    rankSubline,
     peerComparison,
     entries,
   };
@@ -1220,47 +1089,41 @@ export function windowLeaderboardEntries(
             entry.gpuBackend ?? '',
             entry.npu ?? '',
             entry.os,
-            entry.isCurrent ? 'this machine' : '',
-            entry.reference ? 'reference baseline' : 'community uploaded',
+            entry.isCurrent ? 'this computer' : '',
           ]
             .join(' ')
             .toLowerCase();
           return tokens.every((tok) => haystack.includes(tok));
         });
 
-  if (matched.length <= limit) {
-    return {
-      items: matched.map((entry) => ({ type: 'entry', entry })),
-      totalMatched: matched.length,
-      hasMore: false,
-    };
-  }
+  // The unshared row is not a computer of the board: the foot counts the others.
+  const counted = matched.filter((entry) => !(entry.isCurrent && !entry.isShared)).length;
+  const done = (items: WindowedLeaderboardItem[], hasMore: boolean): WindowedLeaderboardResult => ({
+    items,
+    totalMatched: counted,
+    shown: items.filter(
+      (item) => item.type === 'entry' && !(item.entry.isCurrent && !item.entry.isShared),
+    ).length,
+    hasMore,
+  });
+  const asItems = (list: PlacedLeaderboardEntry[]): WindowedLeaderboardItem[] =>
+    list.map((entry) => ({ type: 'entry', entry }));
 
-  if (tokens.length > 0) {
-    return {
-      items: matched.slice(0, limit).map((entry) => ({ type: 'entry', entry })),
-      totalMatched: matched.length,
-      hasMore: true,
-    };
-  }
+  if (matched.length <= limit) return done(asItems(matched), false);
+  if (tokens.length > 0) return done(asItems(matched.slice(0, limit)), true);
 
   const currentIdx = matched.findIndex((entry) => entry.isCurrent);
-  if (currentIdx < 0 || currentIdx < limit) {
-    return {
-      items: matched.slice(0, limit).map((entry) => ({ type: 'entry', entry })),
-      totalMatched: matched.length,
-      hasMore: true,
-    };
-  }
+  if (currentIdx < 0 || currentIdx < limit) return done(asItems(matched.slice(0, limit)), true);
 
-  // Pin Top rows + a neighborhood around `This machine` so the user never has to hunt through hundreds of uploads.
+  // The top rows and a neighbourhood around this computer, so nobody hunts through hundreds.
   const topCount = Math.max(5, limit - 5);
-  const aroundStart = Math.max(topCount, currentIdx - 2);
-  const aroundEnd = Math.min(matched.length, aroundStart + 5);
-  const items: WindowedLeaderboardItem[] = matched
-    .slice(0, topCount)
-    .map((entry) => ({ type: 'entry', entry }));
-
+  const around = limit - topCount;
+  const aroundStart = Math.max(
+    topCount,
+    Math.min(currentIdx - Math.floor(around / 2), matched.length - around),
+  );
+  const aroundEnd = Math.min(matched.length, aroundStart + around);
+  const items = asItems(matched.slice(0, topCount));
   const hiddenCount = aroundStart - topCount;
   if (hiddenCount > 0) {
     items.push({
@@ -1268,17 +1131,11 @@ export function windowLeaderboardEntries(
       hiddenCount,
       fromRank: matched[topCount].rank,
       toRank: matched[aroundStart - 1].rank,
+      revealLimit: Math.min(matched.length, currentIdx + Math.ceil(around / 2) + 1),
     });
   }
-  for (let i = aroundStart; i < aroundEnd; i += 1) {
-    items.push({ type: 'entry', entry: matched[i] });
-  }
-
-  return {
-    items,
-    totalMatched: matched.length,
-    hasMore: aroundEnd < matched.length || hiddenCount > 0,
-  };
+  for (let i = aroundStart; i < aroundEnd; i += 1) items.push({ type: 'entry', entry: matched[i] });
+  return done(items, aroundEnd < matched.length || hiddenCount > 0);
 }
 
 export function formatPlainBenchmarkSummary(
@@ -1288,7 +1145,7 @@ export function formatPlainBenchmarkSummary(
   const lines = [
     `LocalSR ${appVersion} Benchmark (${summary.benchmarkVersion} · ${summary.suiteTier})`,
     `Hardware: ${summary.hardware.display}`,
-    `Overall Score: ${summary.overallScore ?? '—'} (Ref = 1000)`,
+    `Overall score: ${summary.overallScore ?? '—'} (1,000 is the speed of an Apple M1 Pro)`,
     `CPU: ${summary.cpuScore ?? '—'} · GPU: ${summary.gpuScore ?? '—'} · NPU: ${summary.npuScore ?? '—'}`,
     `Stability: ${summary.stable ? 'Stable' : 'Unstable'} (max CV ${summary.maxCvPercent.toFixed(1)}%, thermal: ${summary.thermalState})`,
     '',

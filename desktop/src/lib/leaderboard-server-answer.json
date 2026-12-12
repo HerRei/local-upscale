@@ -1,0 +1,2029 @@
+{
+ "board": {
+  "message": "",
+  "entries": [
+   {
+    "id": "comm-ff98811789aa",
+    "hardware_combo": "Mid Box \u00b7 Mid Box \u00b7 16 GB Unified \u00b7 Windows",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Mid Box"
+     },
+     "gpu": {
+      "name": "Mid Box",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": null,
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "Windows"
+    },
+    "scores": {
+     "overall": 3030,
+     "cpu": 3030,
+     "gpu": 3030,
+     "npu": null
+    },
+    "runs": 3,
+    "min_overall": 3000,
+    "max_overall": 3059,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-7958695611b1",
+    "hardware_combo": "Alpha Box \u00b7 Alpha Box \u00b7 Apple Neural Engine \u00b7 16 GB Unified \u00b7 macOS",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Alpha Box"
+     },
+     "gpu": {
+      "name": "Alpha Box",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": {
+      "name": "Apple Neural Engine"
+     },
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "macOS"
+    },
+    "scores": {
+     "overall": 2115,
+     "cpu": 2000,
+     "gpu": 2000,
+     "npu": 2286
+    },
+    "runs": 1,
+    "min_overall": 2115,
+    "max_overall": 2115,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-db5aa71b9ebb",
+    "hardware_combo": "Zeta Box \u00b7 Zeta Box \u00b7 Apple Neural Engine \u00b7 16 GB Unified \u00b7 macOS",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Zeta Box"
+     },
+     "gpu": {
+      "name": "Zeta Box",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": {
+      "name": "Apple Neural Engine"
+     },
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "macOS"
+    },
+    "scores": {
+     "overall": 2115,
+     "cpu": 2000,
+     "gpu": 2000,
+     "npu": 2286
+    },
+    "runs": 1,
+    "min_overall": 2115,
+    "max_overall": 2115,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-ccf0a6fbf9eb",
+    "hardware_combo": "Apple Mx \u00b7 Apple Mx \u00b7 Apple Neural Engine \u00b7 16 GB Unified \u00b7 macOS",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Apple Mx"
+     },
+     "gpu": {
+      "name": "Apple Mx",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": {
+      "name": "Apple Neural Engine"
+     },
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "macOS"
+    },
+    "scores": {
+     "overall": 1594,
+     "cpu": 1508,
+     "gpu": 1508,
+     "npu": 1723
+    },
+    "runs": 2,
+    "min_overall": 1586,
+    "max_overall": 1603,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-97dd756de478",
+    "hardware_combo": "Filler 12 \u00b7 Filler 12 \u00b7 Apple Neural Engine \u00b7 16 GB Unified \u00b7 macOS",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Filler 12"
+     },
+     "gpu": {
+      "name": "Filler 12",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": {
+      "name": "Apple Neural Engine"
+     },
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "macOS"
+    },
+    "scores": {
+     "overall": 1269,
+     "cpu": 1200,
+     "gpu": 1200,
+     "npu": 1371
+    },
+    "runs": 1,
+    "min_overall": 1269,
+    "max_overall": 1269,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-4d9dad0930e0",
+    "hardware_combo": "Filler 13 \u00b7 Filler 13 \u00b7 16 GB Unified \u00b7 Windows",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Filler 13"
+     },
+     "gpu": {
+      "name": "Filler 13",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": null,
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "Windows"
+    },
+    "scores": {
+     "overall": 1250,
+     "cpu": 1250,
+     "gpu": 1250,
+     "npu": null
+    },
+    "runs": 1,
+    "min_overall": 1250,
+    "max_overall": 1250,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-094ac2501978",
+    "hardware_combo": "Filler 11 \u00b7 Filler 11 \u00b7 16 GB Unified \u00b7 Linux",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Filler 11"
+     },
+     "gpu": {
+      "name": "Filler 11",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": null,
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "Linux"
+    },
+    "scores": {
+     "overall": 1150,
+     "cpu": 1150,
+     "gpu": 1150,
+     "npu": null
+    },
+    "runs": 1,
+    "min_overall": 1150,
+    "max_overall": 1150,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-65fd66c0217c",
+    "hardware_combo": "Filler 09 \u00b7 Filler 09 \u00b7 Apple Neural Engine \u00b7 16 GB Unified \u00b7 macOS",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Filler 09"
+     },
+     "gpu": {
+      "name": "Filler 09",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": {
+      "name": "Apple Neural Engine"
+     },
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "macOS"
+    },
+    "scores": {
+     "overall": 1111,
+     "cpu": 1050,
+     "gpu": 1050,
+     "npu": 1200
+    },
+    "runs": 1,
+    "min_overall": 1111,
+    "max_overall": 1111,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-149ef75ed618",
+    "hardware_combo": "Filler 10 \u00b7 Filler 10 \u00b7 16 GB Unified \u00b7 Windows",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Filler 10"
+     },
+     "gpu": {
+      "name": "Filler 10",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": null,
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "Windows"
+    },
+    "scores": {
+     "overall": 1100,
+     "cpu": 1100,
+     "gpu": 1100,
+     "npu": null
+    },
+    "runs": 1,
+    "min_overall": 1100,
+    "max_overall": 1100,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-dd93f36ed65c",
+    "hardware_combo": "Tie One \u00b7 Tie One \u00b7 Apple Neural Engine \u00b7 16 GB Unified \u00b7 macOS",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Tie One"
+     },
+     "gpu": {
+      "name": "Tie One",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": {
+      "name": "Apple Neural Engine"
+     },
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "macOS"
+    },
+    "scores": {
+     "overall": 1058,
+     "cpu": 1000,
+     "gpu": 1000,
+     "npu": 1143
+    },
+    "runs": 1,
+    "min_overall": 1058,
+    "max_overall": 1058,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-d964a323b661",
+    "hardware_combo": "Tie Two \u00b7 Tie Two \u00b7 Apple Neural Engine \u00b7 16 GB Unified \u00b7 macOS",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Tie Two"
+     },
+     "gpu": {
+      "name": "Tie Two",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": {
+      "name": "Apple Neural Engine"
+     },
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "macOS"
+    },
+    "scores": {
+     "overall": 1058,
+     "cpu": 1000,
+     "gpu": 1000,
+     "npu": 1143
+    },
+    "runs": 1,
+    "min_overall": 1058,
+    "max_overall": 1058,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-1f10b68e2cc2",
+    "hardware_combo": "Filler 08 \u00b7 Filler 08 \u00b7 16 GB Unified \u00b7 Linux",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Filler 08"
+     },
+     "gpu": {
+      "name": "Filler 08",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": null,
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "Linux"
+    },
+    "scores": {
+     "overall": 1000,
+     "cpu": 1000,
+     "gpu": 1000,
+     "npu": null
+    },
+    "runs": 1,
+    "min_overall": 1000,
+    "max_overall": 1000,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-2495c26f2a4c",
+    "hardware_combo": "Quick Box \u00b7 Quick Box \u00b7 16 GB Unified \u00b7 Linux",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Quick Box"
+     },
+     "gpu": {
+      "name": "Quick Box",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": null,
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "Linux"
+    },
+    "scores": {
+     "overall": 1000,
+     "cpu": 1000,
+     "gpu": 1000,
+     "npu": null
+    },
+    "runs": 1,
+    "min_overall": 1000,
+    "max_overall": 1000,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-a8c3f8af6355",
+    "hardware_combo": "Filler 06 \u00b7 Filler 06 \u00b7 Apple Neural Engine \u00b7 16 GB Unified \u00b7 macOS",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Filler 06"
+     },
+     "gpu": {
+      "name": "Filler 06",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": {
+      "name": "Apple Neural Engine"
+     },
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "macOS"
+    },
+    "scores": {
+     "overall": 952,
+     "cpu": 900,
+     "gpu": 900,
+     "npu": 1028
+    },
+    "runs": 1,
+    "min_overall": 952,
+    "max_overall": 952,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-284372391acc",
+    "hardware_combo": "Filler 07 \u00b7 Filler 07 \u00b7 16 GB Unified \u00b7 Windows",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Filler 07"
+     },
+     "gpu": {
+      "name": "Filler 07",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": null,
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "Windows"
+    },
+    "scores": {
+     "overall": 950,
+     "cpu": 950,
+     "gpu": 950,
+     "npu": null
+    },
+    "runs": 1,
+    "min_overall": 950,
+    "max_overall": 950,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-955afe80b6aa",
+    "hardware_combo": "Filler 05 \u00b7 Filler 05 \u00b7 16 GB Unified \u00b7 Linux",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Filler 05"
+     },
+     "gpu": {
+      "name": "Filler 05",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": null,
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "Linux"
+    },
+    "scores": {
+     "overall": 850,
+     "cpu": 850,
+     "gpu": 850,
+     "npu": null
+    },
+    "runs": 1,
+    "min_overall": 850,
+    "max_overall": 850,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-5465682502c4",
+    "hardware_combo": "Filler 04 \u00b7 Filler 04 \u00b7 16 GB Unified \u00b7 Windows",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Filler 04"
+     },
+     "gpu": {
+      "name": "Filler 04",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": null,
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "Windows"
+    },
+    "scores": {
+     "overall": 800,
+     "cpu": 800,
+     "gpu": 800,
+     "npu": null
+    },
+    "runs": 1,
+    "min_overall": 800,
+    "max_overall": 800,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-7184f56f8904",
+    "hardware_combo": "Filler 03 \u00b7 Filler 03 \u00b7 Apple Neural Engine \u00b7 16 GB Unified \u00b7 macOS",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Filler 03"
+     },
+     "gpu": {
+      "name": "Filler 03",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": {
+      "name": "Apple Neural Engine"
+     },
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "macOS"
+    },
+    "scores": {
+     "overall": 793,
+     "cpu": 750,
+     "gpu": 750,
+     "npu": 857
+    },
+    "runs": 1,
+    "min_overall": 793,
+    "max_overall": 793,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-522007702876",
+    "hardware_combo": "Filler 02 \u00b7 Filler 02 \u00b7 16 GB Unified \u00b7 Linux",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Filler 02"
+     },
+     "gpu": {
+      "name": "Filler 02",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": null,
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "Linux"
+    },
+    "scores": {
+     "overall": 700,
+     "cpu": 700,
+     "gpu": 700,
+     "npu": null
+    },
+    "runs": 1,
+    "min_overall": 700,
+    "max_overall": 700,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-1605f60203c0",
+    "hardware_combo": "Filler 01 \u00b7 Filler 01 \u00b7 16 GB Unified \u00b7 Windows",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Filler 01"
+     },
+     "gpu": {
+      "name": "Filler 01",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": null,
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "Windows"
+    },
+    "scores": {
+     "overall": 650,
+     "cpu": 650,
+     "gpu": 650,
+     "npu": null
+    },
+    "runs": 1,
+    "min_overall": 650,
+    "max_overall": 650,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-7851be226000",
+    "hardware_combo": "Filler 00 \u00b7 Filler 00 \u00b7 Apple Neural Engine \u00b7 16 GB Unified \u00b7 macOS",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Filler 00"
+     },
+     "gpu": {
+      "name": "Filler 00",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": {
+      "name": "Apple Neural Engine"
+     },
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "macOS"
+    },
+    "scores": {
+     "overall": 635,
+     "cpu": 600,
+     "gpu": 600,
+     "npu": 686
+    },
+    "runs": 1,
+    "min_overall": 635,
+    "max_overall": 635,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-11398356556c",
+    "hardware_combo": "Slow Box \u00b7 Slow Box \u00b7 16 GB Unified \u00b7 Windows",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Slow Box"
+     },
+     "gpu": {
+      "name": "Slow Box",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": null,
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "Windows"
+    },
+    "scores": {
+     "overall": 500,
+     "cpu": 500,
+     "gpu": 500,
+     "npu": null
+    },
+    "runs": 1,
+    "min_overall": 500,
+    "max_overall": 500,
+    "app_version": "0.8.0"
+   }
+  ],
+  "total_entries": 22,
+  "total_runs": 25,
+  "updated_at": "2026-09-21T14:13:00Z",
+  "leaderboard_url": "https://leaderboard.localsr.com/"
+ },
+ "expected": {
+  "overall": {
+   "all": [
+    [
+     "comm-ff98811789aa",
+     1
+    ],
+    [
+     "comm-7958695611b1",
+     2
+    ],
+    [
+     "comm-db5aa71b9ebb",
+     2
+    ],
+    [
+     "comm-ccf0a6fbf9eb",
+     4
+    ],
+    [
+     "comm-97dd756de478",
+     5
+    ],
+    [
+     "comm-4d9dad0930e0",
+     6
+    ],
+    [
+     "comm-094ac2501978",
+     7
+    ],
+    [
+     "comm-65fd66c0217c",
+     8
+    ],
+    [
+     "comm-149ef75ed618",
+     9
+    ],
+    [
+     "comm-dd93f36ed65c",
+     10
+    ],
+    [
+     "comm-d964a323b661",
+     10
+    ],
+    [
+     "comm-1f10b68e2cc2",
+     12
+    ],
+    [
+     "comm-2495c26f2a4c",
+     12
+    ],
+    [
+     "comm-a8c3f8af6355",
+     14
+    ],
+    [
+     "comm-284372391acc",
+     15
+    ],
+    [
+     "comm-955afe80b6aa",
+     16
+    ],
+    [
+     "comm-5465682502c4",
+     17
+    ],
+    [
+     "comm-7184f56f8904",
+     18
+    ],
+    [
+     "comm-522007702876",
+     19
+    ],
+    [
+     "comm-1605f60203c0",
+     20
+    ],
+    [
+     "comm-7851be226000",
+     21
+    ],
+    [
+     "comm-11398356556c",
+     22
+    ]
+   ],
+   "macOS": [
+    [
+     "comm-7958695611b1",
+     1
+    ],
+    [
+     "comm-db5aa71b9ebb",
+     1
+    ],
+    [
+     "comm-ccf0a6fbf9eb",
+     3
+    ],
+    [
+     "comm-97dd756de478",
+     4
+    ],
+    [
+     "comm-65fd66c0217c",
+     5
+    ],
+    [
+     "comm-dd93f36ed65c",
+     6
+    ],
+    [
+     "comm-d964a323b661",
+     6
+    ],
+    [
+     "comm-a8c3f8af6355",
+     8
+    ],
+    [
+     "comm-7184f56f8904",
+     9
+    ],
+    [
+     "comm-7851be226000",
+     10
+    ]
+   ],
+   "Windows": [
+    [
+     "comm-ff98811789aa",
+     1
+    ],
+    [
+     "comm-4d9dad0930e0",
+     2
+    ],
+    [
+     "comm-149ef75ed618",
+     3
+    ],
+    [
+     "comm-284372391acc",
+     4
+    ],
+    [
+     "comm-5465682502c4",
+     5
+    ],
+    [
+     "comm-1605f60203c0",
+     6
+    ],
+    [
+     "comm-11398356556c",
+     7
+    ]
+   ],
+   "Linux": [
+    [
+     "comm-094ac2501978",
+     1
+    ],
+    [
+     "comm-1f10b68e2cc2",
+     2
+    ],
+    [
+     "comm-2495c26f2a4c",
+     2
+    ],
+    [
+     "comm-955afe80b6aa",
+     4
+    ],
+    [
+     "comm-522007702876",
+     5
+    ]
+   ]
+  },
+  "gpu": {
+   "all": [
+    [
+     "comm-ff98811789aa",
+     1
+    ],
+    [
+     "comm-7958695611b1",
+     2
+    ],
+    [
+     "comm-db5aa71b9ebb",
+     2
+    ],
+    [
+     "comm-ccf0a6fbf9eb",
+     4
+    ],
+    [
+     "comm-4d9dad0930e0",
+     5
+    ],
+    [
+     "comm-97dd756de478",
+     6
+    ],
+    [
+     "comm-094ac2501978",
+     7
+    ],
+    [
+     "comm-149ef75ed618",
+     8
+    ],
+    [
+     "comm-65fd66c0217c",
+     9
+    ],
+    [
+     "comm-1f10b68e2cc2",
+     10
+    ],
+    [
+     "comm-2495c26f2a4c",
+     10
+    ],
+    [
+     "comm-dd93f36ed65c",
+     10
+    ],
+    [
+     "comm-d964a323b661",
+     10
+    ],
+    [
+     "comm-284372391acc",
+     14
+    ],
+    [
+     "comm-a8c3f8af6355",
+     15
+    ],
+    [
+     "comm-955afe80b6aa",
+     16
+    ],
+    [
+     "comm-5465682502c4",
+     17
+    ],
+    [
+     "comm-7184f56f8904",
+     18
+    ],
+    [
+     "comm-522007702876",
+     19
+    ],
+    [
+     "comm-1605f60203c0",
+     20
+    ],
+    [
+     "comm-7851be226000",
+     21
+    ],
+    [
+     "comm-11398356556c",
+     22
+    ]
+   ],
+   "macOS": [
+    [
+     "comm-7958695611b1",
+     1
+    ],
+    [
+     "comm-db5aa71b9ebb",
+     1
+    ],
+    [
+     "comm-ccf0a6fbf9eb",
+     3
+    ],
+    [
+     "comm-97dd756de478",
+     4
+    ],
+    [
+     "comm-65fd66c0217c",
+     5
+    ],
+    [
+     "comm-dd93f36ed65c",
+     6
+    ],
+    [
+     "comm-d964a323b661",
+     6
+    ],
+    [
+     "comm-a8c3f8af6355",
+     8
+    ],
+    [
+     "comm-7184f56f8904",
+     9
+    ],
+    [
+     "comm-7851be226000",
+     10
+    ]
+   ],
+   "Windows": [
+    [
+     "comm-ff98811789aa",
+     1
+    ],
+    [
+     "comm-4d9dad0930e0",
+     2
+    ],
+    [
+     "comm-149ef75ed618",
+     3
+    ],
+    [
+     "comm-284372391acc",
+     4
+    ],
+    [
+     "comm-5465682502c4",
+     5
+    ],
+    [
+     "comm-1605f60203c0",
+     6
+    ],
+    [
+     "comm-11398356556c",
+     7
+    ]
+   ],
+   "Linux": [
+    [
+     "comm-094ac2501978",
+     1
+    ],
+    [
+     "comm-1f10b68e2cc2",
+     2
+    ],
+    [
+     "comm-2495c26f2a4c",
+     2
+    ],
+    [
+     "comm-955afe80b6aa",
+     4
+    ],
+    [
+     "comm-522007702876",
+     5
+    ]
+   ]
+  },
+  "cpu": {
+   "all": [
+    [
+     "comm-ff98811789aa",
+     1
+    ],
+    [
+     "comm-7958695611b1",
+     2
+    ],
+    [
+     "comm-db5aa71b9ebb",
+     2
+    ],
+    [
+     "comm-ccf0a6fbf9eb",
+     4
+    ],
+    [
+     "comm-4d9dad0930e0",
+     5
+    ],
+    [
+     "comm-97dd756de478",
+     6
+    ],
+    [
+     "comm-094ac2501978",
+     7
+    ],
+    [
+     "comm-149ef75ed618",
+     8
+    ],
+    [
+     "comm-65fd66c0217c",
+     9
+    ],
+    [
+     "comm-1f10b68e2cc2",
+     10
+    ],
+    [
+     "comm-2495c26f2a4c",
+     10
+    ],
+    [
+     "comm-dd93f36ed65c",
+     10
+    ],
+    [
+     "comm-d964a323b661",
+     10
+    ],
+    [
+     "comm-284372391acc",
+     14
+    ],
+    [
+     "comm-a8c3f8af6355",
+     15
+    ],
+    [
+     "comm-955afe80b6aa",
+     16
+    ],
+    [
+     "comm-5465682502c4",
+     17
+    ],
+    [
+     "comm-7184f56f8904",
+     18
+    ],
+    [
+     "comm-522007702876",
+     19
+    ],
+    [
+     "comm-1605f60203c0",
+     20
+    ],
+    [
+     "comm-7851be226000",
+     21
+    ],
+    [
+     "comm-11398356556c",
+     22
+    ]
+   ],
+   "macOS": [
+    [
+     "comm-7958695611b1",
+     1
+    ],
+    [
+     "comm-db5aa71b9ebb",
+     1
+    ],
+    [
+     "comm-ccf0a6fbf9eb",
+     3
+    ],
+    [
+     "comm-97dd756de478",
+     4
+    ],
+    [
+     "comm-65fd66c0217c",
+     5
+    ],
+    [
+     "comm-dd93f36ed65c",
+     6
+    ],
+    [
+     "comm-d964a323b661",
+     6
+    ],
+    [
+     "comm-a8c3f8af6355",
+     8
+    ],
+    [
+     "comm-7184f56f8904",
+     9
+    ],
+    [
+     "comm-7851be226000",
+     10
+    ]
+   ],
+   "Windows": [
+    [
+     "comm-ff98811789aa",
+     1
+    ],
+    [
+     "comm-4d9dad0930e0",
+     2
+    ],
+    [
+     "comm-149ef75ed618",
+     3
+    ],
+    [
+     "comm-284372391acc",
+     4
+    ],
+    [
+     "comm-5465682502c4",
+     5
+    ],
+    [
+     "comm-1605f60203c0",
+     6
+    ],
+    [
+     "comm-11398356556c",
+     7
+    ]
+   ],
+   "Linux": [
+    [
+     "comm-094ac2501978",
+     1
+    ],
+    [
+     "comm-1f10b68e2cc2",
+     2
+    ],
+    [
+     "comm-2495c26f2a4c",
+     2
+    ],
+    [
+     "comm-955afe80b6aa",
+     4
+    ],
+    [
+     "comm-522007702876",
+     5
+    ]
+   ]
+  },
+  "npu": {
+   "all": [
+    [
+     "comm-7958695611b1",
+     1
+    ],
+    [
+     "comm-db5aa71b9ebb",
+     1
+    ],
+    [
+     "comm-ccf0a6fbf9eb",
+     3
+    ],
+    [
+     "comm-97dd756de478",
+     4
+    ],
+    [
+     "comm-65fd66c0217c",
+     5
+    ],
+    [
+     "comm-dd93f36ed65c",
+     6
+    ],
+    [
+     "comm-d964a323b661",
+     6
+    ],
+    [
+     "comm-a8c3f8af6355",
+     8
+    ],
+    [
+     "comm-7184f56f8904",
+     9
+    ],
+    [
+     "comm-7851be226000",
+     10
+    ]
+   ],
+   "macOS": [
+    [
+     "comm-7958695611b1",
+     1
+    ],
+    [
+     "comm-db5aa71b9ebb",
+     1
+    ],
+    [
+     "comm-ccf0a6fbf9eb",
+     3
+    ],
+    [
+     "comm-97dd756de478",
+     4
+    ],
+    [
+     "comm-65fd66c0217c",
+     5
+    ],
+    [
+     "comm-dd93f36ed65c",
+     6
+    ],
+    [
+     "comm-d964a323b661",
+     6
+    ],
+    [
+     "comm-a8c3f8af6355",
+     8
+    ],
+    [
+     "comm-7184f56f8904",
+     9
+    ],
+    [
+     "comm-7851be226000",
+     10
+    ]
+   ],
+   "Windows": [],
+   "Linux": []
+  }
+ },
+ "post": {
+  "message": "Thanks. Your result is on the leaderboard.",
+  "rank": 2,
+  "percentile": 95,
+  "total_entries": 22,
+  "leaderboard_url": "https://leaderboard.localsr.com/",
+  "entries": [
+   {
+    "id": "comm-ff98811789aa",
+    "hardware_combo": "Mid Box \u00b7 Mid Box \u00b7 16 GB Unified \u00b7 Windows",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Mid Box"
+     },
+     "gpu": {
+      "name": "Mid Box",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": null,
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "Windows"
+    },
+    "scores": {
+     "overall": 3030,
+     "cpu": 3030,
+     "gpu": 3030,
+     "npu": null
+    },
+    "runs": 3,
+    "min_overall": 3000,
+    "max_overall": 3059,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-7958695611b1",
+    "hardware_combo": "Alpha Box \u00b7 Alpha Box \u00b7 Apple Neural Engine \u00b7 16 GB Unified \u00b7 macOS",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Alpha Box"
+     },
+     "gpu": {
+      "name": "Alpha Box",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": {
+      "name": "Apple Neural Engine"
+     },
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "macOS"
+    },
+    "scores": {
+     "overall": 2115,
+     "cpu": 2000,
+     "gpu": 2000,
+     "npu": 2286
+    },
+    "runs": 1,
+    "min_overall": 2115,
+    "max_overall": 2115,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-db5aa71b9ebb",
+    "hardware_combo": "Zeta Box \u00b7 Zeta Box \u00b7 Apple Neural Engine \u00b7 16 GB Unified \u00b7 macOS",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Zeta Box"
+     },
+     "gpu": {
+      "name": "Zeta Box",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": {
+      "name": "Apple Neural Engine"
+     },
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "macOS"
+    },
+    "scores": {
+     "overall": 2115,
+     "cpu": 2000,
+     "gpu": 2000,
+     "npu": 2286
+    },
+    "runs": 1,
+    "min_overall": 2115,
+    "max_overall": 2115,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-ccf0a6fbf9eb",
+    "hardware_combo": "Apple Mx \u00b7 Apple Mx \u00b7 Apple Neural Engine \u00b7 16 GB Unified \u00b7 macOS",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Apple Mx"
+     },
+     "gpu": {
+      "name": "Apple Mx",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": {
+      "name": "Apple Neural Engine"
+     },
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "macOS"
+    },
+    "scores": {
+     "overall": 1594,
+     "cpu": 1508,
+     "gpu": 1508,
+     "npu": 1723
+    },
+    "runs": 2,
+    "min_overall": 1586,
+    "max_overall": 1603,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-97dd756de478",
+    "hardware_combo": "Filler 12 \u00b7 Filler 12 \u00b7 Apple Neural Engine \u00b7 16 GB Unified \u00b7 macOS",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Filler 12"
+     },
+     "gpu": {
+      "name": "Filler 12",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": {
+      "name": "Apple Neural Engine"
+     },
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "macOS"
+    },
+    "scores": {
+     "overall": 1269,
+     "cpu": 1200,
+     "gpu": 1200,
+     "npu": 1371
+    },
+    "runs": 1,
+    "min_overall": 1269,
+    "max_overall": 1269,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-4d9dad0930e0",
+    "hardware_combo": "Filler 13 \u00b7 Filler 13 \u00b7 16 GB Unified \u00b7 Windows",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Filler 13"
+     },
+     "gpu": {
+      "name": "Filler 13",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": null,
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "Windows"
+    },
+    "scores": {
+     "overall": 1250,
+     "cpu": 1250,
+     "gpu": 1250,
+     "npu": null
+    },
+    "runs": 1,
+    "min_overall": 1250,
+    "max_overall": 1250,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-094ac2501978",
+    "hardware_combo": "Filler 11 \u00b7 Filler 11 \u00b7 16 GB Unified \u00b7 Linux",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Filler 11"
+     },
+     "gpu": {
+      "name": "Filler 11",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": null,
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "Linux"
+    },
+    "scores": {
+     "overall": 1150,
+     "cpu": 1150,
+     "gpu": 1150,
+     "npu": null
+    },
+    "runs": 1,
+    "min_overall": 1150,
+    "max_overall": 1150,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-65fd66c0217c",
+    "hardware_combo": "Filler 09 \u00b7 Filler 09 \u00b7 Apple Neural Engine \u00b7 16 GB Unified \u00b7 macOS",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Filler 09"
+     },
+     "gpu": {
+      "name": "Filler 09",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": {
+      "name": "Apple Neural Engine"
+     },
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "macOS"
+    },
+    "scores": {
+     "overall": 1111,
+     "cpu": 1050,
+     "gpu": 1050,
+     "npu": 1200
+    },
+    "runs": 1,
+    "min_overall": 1111,
+    "max_overall": 1111,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-149ef75ed618",
+    "hardware_combo": "Filler 10 \u00b7 Filler 10 \u00b7 16 GB Unified \u00b7 Windows",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Filler 10"
+     },
+     "gpu": {
+      "name": "Filler 10",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": null,
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "Windows"
+    },
+    "scores": {
+     "overall": 1100,
+     "cpu": 1100,
+     "gpu": 1100,
+     "npu": null
+    },
+    "runs": 1,
+    "min_overall": 1100,
+    "max_overall": 1100,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-dd93f36ed65c",
+    "hardware_combo": "Tie One \u00b7 Tie One \u00b7 Apple Neural Engine \u00b7 16 GB Unified \u00b7 macOS",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Tie One"
+     },
+     "gpu": {
+      "name": "Tie One",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": {
+      "name": "Apple Neural Engine"
+     },
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "macOS"
+    },
+    "scores": {
+     "overall": 1058,
+     "cpu": 1000,
+     "gpu": 1000,
+     "npu": 1143
+    },
+    "runs": 1,
+    "min_overall": 1058,
+    "max_overall": 1058,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-d964a323b661",
+    "hardware_combo": "Tie Two \u00b7 Tie Two \u00b7 Apple Neural Engine \u00b7 16 GB Unified \u00b7 macOS",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Tie Two"
+     },
+     "gpu": {
+      "name": "Tie Two",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": {
+      "name": "Apple Neural Engine"
+     },
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "macOS"
+    },
+    "scores": {
+     "overall": 1058,
+     "cpu": 1000,
+     "gpu": 1000,
+     "npu": 1143
+    },
+    "runs": 1,
+    "min_overall": 1058,
+    "max_overall": 1058,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-1f10b68e2cc2",
+    "hardware_combo": "Filler 08 \u00b7 Filler 08 \u00b7 16 GB Unified \u00b7 Linux",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Filler 08"
+     },
+     "gpu": {
+      "name": "Filler 08",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": null,
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "Linux"
+    },
+    "scores": {
+     "overall": 1000,
+     "cpu": 1000,
+     "gpu": 1000,
+     "npu": null
+    },
+    "runs": 1,
+    "min_overall": 1000,
+    "max_overall": 1000,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-2495c26f2a4c",
+    "hardware_combo": "Quick Box \u00b7 Quick Box \u00b7 16 GB Unified \u00b7 Linux",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Quick Box"
+     },
+     "gpu": {
+      "name": "Quick Box",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": null,
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "Linux"
+    },
+    "scores": {
+     "overall": 1000,
+     "cpu": 1000,
+     "gpu": 1000,
+     "npu": null
+    },
+    "runs": 1,
+    "min_overall": 1000,
+    "max_overall": 1000,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-a8c3f8af6355",
+    "hardware_combo": "Filler 06 \u00b7 Filler 06 \u00b7 Apple Neural Engine \u00b7 16 GB Unified \u00b7 macOS",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Filler 06"
+     },
+     "gpu": {
+      "name": "Filler 06",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": {
+      "name": "Apple Neural Engine"
+     },
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "macOS"
+    },
+    "scores": {
+     "overall": 952,
+     "cpu": 900,
+     "gpu": 900,
+     "npu": 1028
+    },
+    "runs": 1,
+    "min_overall": 952,
+    "max_overall": 952,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-284372391acc",
+    "hardware_combo": "Filler 07 \u00b7 Filler 07 \u00b7 16 GB Unified \u00b7 Windows",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Filler 07"
+     },
+     "gpu": {
+      "name": "Filler 07",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": null,
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "Windows"
+    },
+    "scores": {
+     "overall": 950,
+     "cpu": 950,
+     "gpu": 950,
+     "npu": null
+    },
+    "runs": 1,
+    "min_overall": 950,
+    "max_overall": 950,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-955afe80b6aa",
+    "hardware_combo": "Filler 05 \u00b7 Filler 05 \u00b7 16 GB Unified \u00b7 Linux",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Filler 05"
+     },
+     "gpu": {
+      "name": "Filler 05",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": null,
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "Linux"
+    },
+    "scores": {
+     "overall": 850,
+     "cpu": 850,
+     "gpu": 850,
+     "npu": null
+    },
+    "runs": 1,
+    "min_overall": 850,
+    "max_overall": 850,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-5465682502c4",
+    "hardware_combo": "Filler 04 \u00b7 Filler 04 \u00b7 16 GB Unified \u00b7 Windows",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Filler 04"
+     },
+     "gpu": {
+      "name": "Filler 04",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": null,
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "Windows"
+    },
+    "scores": {
+     "overall": 800,
+     "cpu": 800,
+     "gpu": 800,
+     "npu": null
+    },
+    "runs": 1,
+    "min_overall": 800,
+    "max_overall": 800,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-7184f56f8904",
+    "hardware_combo": "Filler 03 \u00b7 Filler 03 \u00b7 Apple Neural Engine \u00b7 16 GB Unified \u00b7 macOS",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Filler 03"
+     },
+     "gpu": {
+      "name": "Filler 03",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": {
+      "name": "Apple Neural Engine"
+     },
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "macOS"
+    },
+    "scores": {
+     "overall": 793,
+     "cpu": 750,
+     "gpu": 750,
+     "npu": 857
+    },
+    "runs": 1,
+    "min_overall": 793,
+    "max_overall": 793,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-522007702876",
+    "hardware_combo": "Filler 02 \u00b7 Filler 02 \u00b7 16 GB Unified \u00b7 Linux",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Filler 02"
+     },
+     "gpu": {
+      "name": "Filler 02",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": null,
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "Linux"
+    },
+    "scores": {
+     "overall": 700,
+     "cpu": 700,
+     "gpu": 700,
+     "npu": null
+    },
+    "runs": 1,
+    "min_overall": 700,
+    "max_overall": 700,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-1605f60203c0",
+    "hardware_combo": "Filler 01 \u00b7 Filler 01 \u00b7 16 GB Unified \u00b7 Windows",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Filler 01"
+     },
+     "gpu": {
+      "name": "Filler 01",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": null,
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "Windows"
+    },
+    "scores": {
+     "overall": 650,
+     "cpu": 650,
+     "gpu": 650,
+     "npu": null
+    },
+    "runs": 1,
+    "min_overall": 650,
+    "max_overall": 650,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-7851be226000",
+    "hardware_combo": "Filler 00 \u00b7 Filler 00 \u00b7 Apple Neural Engine \u00b7 16 GB Unified \u00b7 macOS",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Filler 00"
+     },
+     "gpu": {
+      "name": "Filler 00",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": {
+      "name": "Apple Neural Engine"
+     },
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "macOS"
+    },
+    "scores": {
+     "overall": 635,
+     "cpu": 600,
+     "gpu": 600,
+     "npu": 686
+    },
+    "runs": 1,
+    "min_overall": 635,
+    "max_overall": 635,
+    "app_version": "0.8.0"
+   },
+   {
+    "id": "comm-11398356556c",
+    "hardware_combo": "Slow Box \u00b7 Slow Box \u00b7 16 GB Unified \u00b7 Windows",
+    "suite_tier": "standard",
+    "hardware": {
+     "cpu": {
+      "name": "Slow Box"
+     },
+     "gpu": {
+      "name": "Slow Box",
+      "backend": "Metal",
+      "vram_gb": null,
+      "unified_memory": true
+     },
+     "npu": null,
+     "ram_gb": 16,
+     "unified_memory": true,
+     "os": "Windows"
+    },
+    "scores": {
+     "overall": 500,
+     "cpu": 500,
+     "gpu": 500,
+     "npu": null
+    },
+    "runs": 1,
+    "min_overall": 500,
+    "max_overall": 500,
+    "app_version": "0.8.0"
+   }
+  ]
+ },
+ "post_group": "comm-db5aa71b9ebb"
+}
