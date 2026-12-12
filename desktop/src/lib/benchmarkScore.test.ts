@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildLeaderboardSubmission,
   computePlacement,
+  rankEntries,
   extractHardwareCombo,
   formatPlainBenchmarkSummary,
   parseCommunityEntries,
@@ -10,6 +11,8 @@ import {
   weightedGeometricMean,
   windowLeaderboardEntries,
 } from './benchmarkScore';
+import * as benchmarkScoreModule from './benchmarkScore';
+import serverAnswer from './leaderboard-server-answer.json';
 import type { BenchmarkResult, CapabilityInfo } from './types';
 
 const MAC_CAPS: CapabilityInfo = {
@@ -194,18 +197,6 @@ describe('benchmarkScore', () => {
     expect(payload.scores.npu).toBeNull();
   });
 
-  it('computes placement against reference leaderboard and formats plain text summary', () => {
-    const summary = summarizeBenchmark(sampleV3Result(), MAC_CAPS)!;
-    const place = computePlacement(summary, 'overall');
-    expect(place.rank).toBeGreaterThanOrEqual(1);
-    expect(place.percentile).toBeGreaterThan(0);
-    expect(place.entries.some((e) => e.isCurrent)).toBe(true);
-
-    const text = formatPlainBenchmarkSummary(summary, '0.7.0');
-    expect(text).toContain('LocalSR 0.7.0 Benchmark');
-    expect(text).toContain('Apple M1 Pro');
-  });
-
   it('avoids duplicate backend parentheses in hardware combo and ignores legacy v2.1 reports', () => {
     const capsWithParen = {
       ...MAC_CAPS,
@@ -222,62 +213,205 @@ describe('benchmarkScore', () => {
     expect(summarizeBenchmark(legacyReport, MAC_CAPS)).toBeNull();
   });
 
-  it('aggregates duplicate community uploads by median and windows large boards around This machine', () => {
+
+  it('formats the plain summary without naming a reference machine as an entry', () => {
     const summary = summarizeBenchmark(sampleV3Result(), MAC_CAPS)!;
-    const sub1 = buildLeaderboardSubmission(summary, '0.7.0', false)!;
-    const sub2 = { ...sub1, scores: { ...sub1.scores, overall: 1120 } };
-    const sub3 = { ...sub1, scores: { ...sub1.scores, overall: 980 } };
-    const manyFaster = Array.from({ length: 30 }, (_, idx) => ({
-      id: `fast-${idx}`,
-      combo: `Workstation GPU #${idx + 1}`,
-      cpu: `Threadripper #${idx + 1}`,
-      gpu: `RTX GPU #${idx + 1}`,
-      ram_gb: 64,
-      os: 'Linux',
-      overall: 5000 - idx * 50,
-      gpu_score: 5200 - idx * 50,
-      cpu_score: 1400,
-    }));
+    const text = formatPlainBenchmarkSummary(summary, '0.8.0');
+    expect(text).toContain('LocalSR 0.8.0 Benchmark');
+    expect(text).toContain('Apple M1 Pro');
+  });
+});
 
-    const parsed = parseCommunityEntries([sub1, sub2, sub3, ...manyFaster]);
-    const m1Peer = parsed.find((e) => e.cpu === 'Apple M1 Pro');
-    expect(m1Peer?.runs).toBe(3);
-    expect(m1Peer?.minOverall).toBe(980);
-    expect(m1Peer?.maxOverall).toBe(1120);
+// ---------------------------------------------------------------------------------------------
+// The public leaderboard (spec section 4): no invented entries, the server's order and ties.
+// ---------------------------------------------------------------------------------------------
 
-    const place = computePlacement(summary, 'overall', {
-      communityEntries: parsed,
-      source: 'community',
-      isUploaded: true,
-    });
-    expect(place.communityCount).toBe(31);
-    expect(place.communityRuns).toBe(33);
-    expect(place.peerComparison?.runs).toBe(3);
-    expect(place.rank).toBeGreaterThan(25);
-    // Even in the lower half of a 32-entry board, headline never claims a bogus "Top 99%"
-    expect(place.rankHeadline).toContain(`#${place.rank}`);
+function boardEntries() {
+  return parseCommunityEntries(serverAnswer.board.entries);
+}
 
-    const win = windowLeaderboardEntries(place.entries, '', 10);
-    expect(win.items.some((i) => i.type === 'gap')).toBe(true);
-    expect(win.items.some((i) => i.type === 'entry' && i.entry.isCurrent === true)).toBe(true);
+function mySummary(score: number, os = 'macOS') {
+  const base = summarizeBenchmark(sampleV3Result(), MAC_CAPS)!;
+  return {
+    ...base,
+    overallScore: score,
+    cpuScore: score,
+    gpuScore: score,
+    npuScore: score,
+    hardware: { ...base.hardware, os, cpuName: 'My Own Chip', gpuName: 'My Own Chip' },
+  };
+}
 
-    // Search preserves true rank rather than resetting to #1
-    const filtered = windowLeaderboardEntries(place.entries, 'this machine', 10);
-    expect(filtered.items).toHaveLength(1);
-    expect(filtered.items[0].type === 'entry' && filtered.items[0].entry.rank).toBe(place.rank);
+describe('public leaderboard placement', () => {
+  it('has no bundled entries: nothing exists without a fetch', () => {
+    expect('REFERENCE_LEADERBOARD' in benchmarkScoreModule).toBe(false);
+    const summary = summarizeBenchmark(sampleV3Result(), MAC_CAPS)!;
+    const place = computePlacement(summary, 'overall');
+    expect(place.entries).toEqual([]);
+    expect(place.rankBox).toBeNull();
+    expect(place.wouldBe).toBeNull();
   });
 
-  it('keeps header rankSubline equal to the current entry rank including on exact ties', () => {
-    const base = summarizeBenchmark(sampleV3Result(), MAC_CAPS)!;
-    for (const score of [353, 340, 1000, 640]) {
-      const summary = { ...base, overallScore: score, cpuScore: score };
-      for (const bucket of ['overall', 'cpu'] as const) {
-        const place = computePlacement(summary, bucket);
-        const current = place.entries.find((entry) => entry.isCurrent);
-        expect(current).toBeDefined();
-        expect(place.rank).toBe(current!.rank);
-        expect(place.rankSubline).toContain(`#${current!.rank} of ${place.entries.length}`);
+  it('an empty board gives no row and no rank, not even for the own unshared result', () => {
+    const summary = summarizeBenchmark(sampleV3Result(), MAC_CAPS)!;
+    const place = computePlacement(summary, 'overall', { communityEntries: [], isShared: false });
+    expect(place.entries).toHaveLength(0);
+    expect(place.rankBox).toBeNull();
+  });
+
+  it('ties share a rank (1, 2, 2, 4) and are listed by name', () => {
+    const mk = (id: string, combo: string, overall: number) => ({
+      id,
+      combo,
+      cpu: combo,
+      gpu: null,
+      npu: null,
+      ramGb: 8,
+      unifiedMemory: false,
+      os: 'Linux',
+      overall,
+      gpuScore: null,
+      cpuScore: overall,
+      npuScore: null,
+    });
+    const ranked = rankEntries(
+      [mk('z', 'Zeta', 900), mk('t', 'top', 1200), mk('a', 'alpha', 900), mk('l', 'low', 100)],
+      'overall',
+    );
+    expect(ranked.map((e) => [e.combo, e.rank])).toEqual([
+      ['top', 1],
+      ['alpha', 2],
+      ['Zeta', 2],
+      ['low', 4],
+    ]);
+  });
+
+  it.each(['overall', 'gpu', 'cpu', 'npu'] as const)(
+    'gives the server page the same order and ranks in %s, for every system filter (C28)',
+    (bucket) => {
+      for (const os of ['all', 'macOS', 'Windows', 'Linux'] as const) {
+        const place = computePlacement(null, bucket, {
+          communityEntries: boardEntries(),
+          osFilter: os,
+        });
+        expect(place.entries.map((e) => [e.id, e.rank])).toEqual(
+          serverAnswer.expected[bucket][os],
+        );
       }
-    }
+    },
+  );
+
+  it('keeps the own unshared row at "–" and never shifts another rank', () => {
+    const board = boardEntries();
+    const without = computePlacement(null, 'overall', { communityEntries: board });
+    const score = without.entries[5].overall; // lands among the ties of the sixth entry
+    const withMine = computePlacement(mySummary(score), 'overall', {
+      communityEntries: board,
+      isShared: false,
+    });
+    const mine = withMine.entries.find((e) => e.isCurrent)!;
+    expect(mine.rank).toBeNull();
+    expect(mine.isShared).toBe(false);
+    const others = withMine.entries.filter((e) => !e.isCurrent);
+    expect(others.map((e) => [e.id, e.rank])).toEqual(without.entries.map((e) => [e.id, e.rank]));
+    const higher = without.entries.filter((e) => e.overall > score).length;
+    expect(withMine.wouldBe).toEqual({ rank: higher + 1, total: board.length });
+    expect(withMine.rankBox).toEqual({
+      label: 'Overall',
+      text: `would be ${higher + 1} of ${board.length}`,
+      wouldBe: true,
+    });
+    // the row stands behind every entry with the same score
+    const at = withMine.entries.indexOf(mine);
+    expect(withMine.entries.slice(0, at).every((e) => e.overall >= score)).toBe(true);
+    expect(withMine.entries.slice(at + 1).every((e) => e.overall < score)).toBe(true);
+  });
+
+  it('a score below the whole board reads "would be" with a total that contains it', () => {
+    const board = boardEntries();
+    const place = computePlacement(mySummary(1), 'overall', { communityEntries: board });
+    expect(place.wouldBe).toEqual({ rank: board.length + 1, total: board.length + 1 });
+  });
+
+  it('marks the shared result as This computer with its real rank', () => {
+    const board = boardEntries();
+    const first = board.find((e) => e.cpu === 'Zeta Box')!;
+    const summary = mySummary(first.overall);
+    summary.hardware = {
+      ...summary.hardware,
+      cpuName: first.cpu,
+      gpuName: first.gpu,
+      npuName: first.npu,
+      ramGb: first.ramGb,
+      unifiedMemory: first.unifiedMemory,
+      os: first.os,
+    };
+    const place = computePlacement(summary, 'overall', {
+      communityEntries: board,
+      isShared: true,
+    });
+    const mine = place.entries.filter((e) => e.isCurrent);
+    expect(mine).toHaveLength(1);
+    expect(mine[0].id).toBe(first.id);
+    expect(mine[0].isShared).toBe(true);
+    expect(mine[0].rank).not.toBeNull();
+    expect(place.rankBox?.text).toBe(`${mine[0].rank} of ${board.length}`);
+    expect(place.entries).toHaveLength(board.length);
+  });
+
+  it('ranks inside the chosen category and system filter', () => {
+    const board = boardEntries();
+    const place = computePlacement(mySummary(1500), 'npu', {
+      communityEntries: board,
+      osFilter: 'macOS',
+    });
+    const inMac = serverAnswer.expected.npu.macOS.length;
+    expect(place.entries.filter((e) => !e.isCurrent)).toHaveLength(inMac);
+    expect(place.wouldBe?.total).toBe(inMac);
+    expect(place.rankBox?.label).toBe('NPU');
+  });
+
+  it('search does not renumber', () => {
+    const place = computePlacement(null, 'overall', { communityEntries: boardEntries() });
+    const target = place.entries[9];
+    const found = windowLeaderboardEntries(place.entries, target.cpu, 12);
+    const row = found.items.find((i) => i.type === 'entry' && i.entry.id === target.id);
+    expect(row && row.type === 'entry' && row.entry.rank).toBe(target.rank);
+  });
+
+  it('shows 12 rows: the top 7 and 5 around the own row with a gap line', () => {
+    const board = boardEntries();
+    const place = computePlacement(mySummary(1), 'overall', { communityEntries: board });
+    const win = windowLeaderboardEntries(place.entries, '', 12);
+    const entries = win.items.filter((i) => i.type === 'entry');
+    expect(entries).toHaveLength(12);
+    expect(win.items.filter((i) => i.type === 'gap')).toHaveLength(1);
+    expect(win.items[7].type).toBe('gap');
+    expect(entries.slice(0, 7).map((i) => i.type === 'entry' && i.entry.rank)).toEqual(
+      place.entries.slice(0, 7).map((e) => e.rank),
+    );
+    expect(entries.at(-1)?.type === 'entry' && entries.at(-1)!.entry.isCurrent).toBe(true);
+    // 23 rows in all, 12 shown, 11 hidden between rank 8 and the last community entry
+    const gap = win.items[7];
+    expect(gap.type === 'gap' && gap.hiddenCount).toBe(place.entries.length - 12);
+  });
+
+  it('counts the others for the same hardware as peers, not the own shared run', () => {
+    const board = boardEntries();
+    const peer = board.find((e) => (e.runs ?? 1) === 3)!;
+    const summary = mySummary(peer.overall + 20);
+    summary.hardware = {
+      ...summary.hardware,
+      cpuName: peer.cpu,
+      gpuName: peer.gpu,
+      npuName: peer.npu,
+      ramGb: peer.ramGb,
+      unifiedMemory: peer.unifiedMemory,
+      os: peer.os,
+    };
+    const unshared = computePlacement(summary, 'overall', { communityEntries: board });
+    expect(unshared.peerComparison?.runs).toBe(3);
+    const shared = computePlacement(summary, 'overall', { communityEntries: board, isShared: true });
+    expect(shared.peerComparison?.runs).toBe(2);
   });
 });
