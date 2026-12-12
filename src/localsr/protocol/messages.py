@@ -885,6 +885,56 @@ class ModelSpeeds:
 
 
 @dataclass
+class SpeedProbeItem:
+    """The timing of one installed model (engine feature speed_probe_v1).
+
+    ``unit`` is what ``seconds`` counts: "out_mp" (one output megapixel), "run" (one fixed-size
+    pass) or "tile1024" (one 1024 px output tile). ``status`` is "ok", "missing" (not installed;
+    nothing is downloaded), "route_rejected" (this device must not run it) or "failed"; only
+    "ok" carries numbers, and ``reason`` says in plain words why not.
+    """
+
+    job_id: str
+    model_id: str
+    device: str
+    backend: str
+    precision: str
+    tile: int
+    halo: int
+    unit: str
+    seconds: float | None
+    samples: int
+    cv_percent: float | None
+    load_seconds: float | None
+    status: str
+    reason: str = ""
+    neural_engine: bool = False
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "speed_probe_item", "data": asdict(self)}, allow_nan=False)
+
+
+@dataclass
+class SpeedProbeDone:
+    """The end of a speed probe: ``items`` were sent. A cancel keeps them (``cancelled``); a
+    failure of the whole request is in ``error_message``."""
+
+    job_id: str
+    items: int
+    cancelled: bool = False
+    error_message: str = ""
+    restart_required: bool = False
+
+    def to_json(self) -> str:
+        data = asdict(self)
+        if not data["error_message"]:
+            del data["error_message"]
+        if not data["restart_required"]:
+            del data["restart_required"]
+        return json.dumps({"type": "speed_probe_done", "data": data})
+
+
+@dataclass
 class ScanCheckInfo:
     """The scan check of one video (engine feature video_inverse_telecine): what FFmpeg's
     idet saw in its first frames. ``scan`` is film, interlaced, progressive or unknown;

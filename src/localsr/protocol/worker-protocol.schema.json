@@ -20,6 +20,7 @@
     { "$ref": "#/$defs/cancelRequest" },
     { "$ref": "#/$defs/setLowPriorityRequest" },
     { "$ref": "#/$defs/modelSpeedsRequest" },
+    { "$ref": "#/$defs/speedProbeRequest" },
     { "$ref": "#/$defs/scanCheckRequest" },
     { "$ref": "#/$defs/dustFindRequest" },
     { "$ref": "#/$defs/textDetectRequest" },
@@ -212,6 +213,47 @@
                 "device": { "type": "string", "minLength": 1 },
                 "precision": { "enum": ["fp32", "fp16", "bf16", "auto"] },
                 "neural_engine": { "type": "boolean" }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
+    "speedProbeRequest": {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "type": { "const": "speed_probe_request" },
+            "data": {
+              "type": "object",
+              "required": ["job_id", "items"],
+              "description": "Times installed models (engine feature speed_probe_v1) and downloads nothing. Each item answers with one speed_probe_item, then speed_probe_done ends the request.",
+              "properties": {
+                "job_id": { "type": "string", "minLength": 1 },
+                "items": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 32,
+                  "items": {
+                    "type": "object",
+                    "required": ["model_id", "kind", "device", "precision"],
+                    "properties": {
+                      "model_id": { "type": "string", "minLength": 1 },
+                      "path": { "type": "string", "minLength": 1 },
+                      "bundle": { "type": "string", "minLength": 1 },
+                      "kind": { "enum": ["tiled", "fixed", "kandinsky"] },
+                      "device": { "type": "string", "minLength": 1 },
+                      "precision": { "enum": ["fp32", "fp16", "bf16", "auto"] },
+                      "tile": { "type": "integer", "minimum": 64, "maximum": 1024 },
+                      "halo": { "type": "integer", "minimum": 0, "maximum": 128 },
+                      "neural_engine": { "type": "boolean" },
+                      "factor": { "enum": [1, 2, 4] }
+                    },
+                    "additionalProperties": false
+                  }
+                }
               },
               "additionalProperties": false
             }
@@ -720,6 +762,8 @@
                 "preview_ready",
                 "preview_failed",
                 "model_speeds",
+                "speed_probe_item",
+                "speed_probe_done",
                 "scan_check",
                 "dust_found",
                 "dust_find_failed",
