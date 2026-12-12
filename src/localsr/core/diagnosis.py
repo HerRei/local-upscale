@@ -1668,7 +1668,9 @@ def _attach_scene_signals(
             "already_upscaled": signals.upscale.already_upscaled,
             "width": signals.width,
             "height": signals.height,
+            "long_side": max(signals.width, signals.height),
             "megapixels": signals.upscale.megapixels,
+            "hf_ratio": signals.upscale.hf_ratio,
         },
     }
     defects["content"] = {

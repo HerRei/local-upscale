@@ -1,6 +1,6 @@
 import json
 from dataclasses import asdict, dataclass, field
-from typing import Protocol
+from typing import Any, Protocol
 
 # The worker protocol is deliberately versioned independently from the desktop
 # application.  Version 1 is a backwards-compatible superset of the original
@@ -237,11 +237,18 @@ class BenchmarkRequest:
     device: str
     workload: str = "v1"
     models: list[dict[str, str]] | None = None
+    # v3's unscored model-speeds phase: leave it out, include Kandinsky, and the precision and
+    # tile it times at. Left out of the message when not set.
+    skip_model_speeds: bool | None = None
+    include_kandinsky: bool | None = None
+    precision: str | None = None
+    tile: int | None = None
 
     def to_json(self) -> str:
         data = asdict(self)
-        if data["models"] is None:
-            del data["models"]
+        for key in ("models", "skip_model_speeds", "include_kandinsky", "precision", "tile"):
+            if data[key] is None:
+                del data[key]
         return json.dumps({"type": "benchmark_request", "data": data})
 
 
@@ -341,9 +348,18 @@ class StageCompleted:
     stage_kind: str
     step: str = ""
     fix: str = ""
+    # One measured speed sample of a stage that ran to its end: seconds, units, unit
+    # ("out_mp", "run" or "tile1024"), and, when known, backend, precision, tile, halo and cold
+    # (the model was loaded for this stage). A stage that was cut short sends none, and an old
+    # host never sees the field. A stage of three tiles or more leaves its first tile out of
+    # both seconds and units (warm-up).
+    timing: dict[str, Any] | None = None
 
     def to_json(self) -> str:
-        return json.dumps({"type": "stage_completed", "data": asdict(self)})
+        data = asdict(self)
+        if data["timing"] is None:
+            del data["timing"]
+        return json.dumps({"type": "stage_completed", "data": data})
 
 
 @dataclass
@@ -875,6 +891,56 @@ class ModelSpeeds:
 
     def to_json(self) -> str:
         return json.dumps({"type": "model_speeds", "data": asdict(self)})
+
+
+@dataclass
+class SpeedProbeItem:
+    """The timing of one installed model (engine feature speed_probe_v1).
+
+    ``unit`` is what ``seconds`` counts: "out_mp" (one output megapixel), "run" (one fixed-size
+    pass) or "tile1024" (one 1024 px output tile). ``status`` is "ok", "missing" (not installed;
+    nothing is downloaded), "route_rejected" (this device must not run it) or "failed"; only
+    "ok" carries numbers, and ``reason`` says in plain words why not.
+    """
+
+    job_id: str
+    model_id: str
+    device: str
+    backend: str
+    precision: str
+    tile: int
+    halo: int
+    unit: str
+    seconds: float | None
+    samples: int
+    cv_percent: float | None
+    load_seconds: float | None
+    status: str
+    reason: str = ""
+    neural_engine: bool = False
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "speed_probe_item", "data": asdict(self)}, allow_nan=False)
+
+
+@dataclass
+class SpeedProbeDone:
+    """The end of a speed probe: ``items`` were sent. A cancel keeps them (``cancelled``); a
+    failure of the whole request is in ``error_message``."""
+
+    job_id: str
+    items: int
+    cancelled: bool = False
+    error_message: str = ""
+    restart_required: bool = False
+
+    def to_json(self) -> str:
+        data = asdict(self)
+        if not data["error_message"]:
+            del data["error_message"]
+        if not data["restart_required"]:
+            del data["restart_required"]
+        return json.dumps({"type": "speed_probe_done", "data": data})
 
 
 @dataclass
