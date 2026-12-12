@@ -307,10 +307,42 @@ export interface MediaItem {
   remove_rev?: number;
   /** How many strokes paint the area of each other step that takes one on this photo (Noise, Natural sharpen, ...); a step without paint is not listed and runs on the whole photo. Dust & scratches and Remove objects have their own counts above. Present with the host feature `step_areas`. */
   step_areas?: Record<string, number>;
+  /** The photo's or video's own Enhance settings; absent when it uses the shared ones (C18). */
+  own_settings?: EnhanceSettings | null;
+  /** Why the last Start left this file out; absent when it was not left out (C19). */
+  skip_reason?: string;
   probe_stage?: string;
   probe_started_at?: number;
   error: string;
   selected: boolean;
+}
+
+/**
+ * The part of the Enhance settings one file can keep for itself: what the image contains, the
+ * Fix and Finish rows, the size, the preset and the model picks. Not the output, hardware or
+ * advanced settings, which stay shared (C18). The host reads every field it is sent.
+ */
+export interface EnhanceSettings {
+  quality: Quality | '';
+  content: Exclude<ContentKind, 'face'>;
+  fixes: FixKind[];
+  preset_pins: Record<string, string>;
+  selected_model_id: string;
+  selected_video_model_id: string;
+  fix_stages: FixStageSelection[];
+  step_stages?: StepStageSelection[];
+  primary_params?: Record<string, number>;
+  output_scale: number;
+  target_size?: TargetSizeSetting | null;
+}
+
+/** How a queue of two or more jobs ended (C19); `seconds` runs from the first job queued to the last one finished. */
+export interface QueueSummary {
+  done: number;
+  failed: number;
+  cancelled: number;
+  skipped: number;
+  seconds: number;
 }
 
 export interface JobRecord {
@@ -874,6 +906,8 @@ export interface RuntimeStatus {
   /** What the engine said about the hardware route during this job; outlives progress ticks
    *  (worker.rs keeps it in the host's snapshot until the job ends). */
   hardware_note: string;
+  /** Sent once every job of a queue of two or more has ended; the next queue clears it (C19). */
+  queue_summary?: QueueSummary;
   /** How long a cancelled job may take to stop before the engine is restarted. */
   cancel_grace_seconds?: number;
   /** Queued jobs left from before LocalSR closed that this start-up continues. */

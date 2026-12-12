@@ -156,6 +156,9 @@ pub struct AppState {
     /// Low priority chosen in Advanced for the work of this session; the saved setting
     /// is only the default. None follows the default.
     pub run_low_priority: Mutex<Option<bool>>,
+    /// Why Start left a file out, by media id; in memory, replaced by the next Start that
+    /// names the file (`MediaItem::skip_reason`).
+    pub skip_reasons: Mutex<HashMap<String, String>>,
     pub stay_awake: crate::stay_awake::StayAwake,
     /// What happened to the preview's full-resolution crops, for a problem report.
     pub crop_trace: crate::crop_trace::CropTrace,
@@ -302,6 +305,7 @@ impl AppState {
             gpu_download_notice_cache: Mutex::new(None),
             tray_state: Mutex::new(None),
             run_low_priority: Mutex::new(None),
+            skip_reasons: Mutex::new(HashMap::new()),
             stay_awake: crate::stay_awake::StayAwake::default(),
             crop_trace: crate::crop_trace::CropTrace::default(),
             patch: Mutex::new(crate::patch_preview::PatchBook::default()),
@@ -350,7 +354,7 @@ impl AppState {
         // mutex would deadlock the first frontend bootstrap.
         self.reconcile_catalog_on_disk()?;
         let catalog = lock(&self.catalog)?.clone();
-        let (media, mut jobs, runtime) = {
+        let (mut media, mut jobs, runtime, queue_summary) = {
             let database = lock(&self.database)?;
             let mut runtime = lock(&self.runtime)?;
             crate::compare::refresh(&database, &mut runtime.compare)?;
@@ -358,9 +362,19 @@ impl AppState {
                 database.list_media()?,
                 database.list_jobs()?,
                 runtime.clone(),
+                database.queue_summary()?,
             )
         };
         let mut runtime = runtime;
+        runtime.queue_summary = queue_summary;
+        {
+            let reasons = lock(&self.skip_reasons)?;
+            if !reasons.is_empty() {
+                for item in &mut media {
+                    item.skip_reason = reasons.get(&item.id).cloned();
+                }
+            }
+        }
         let patching = lock(&self.engine)?
             .as_ref()
             .is_some_and(|engine| engine.features.iter().any(|f| f == "patch_preview"));

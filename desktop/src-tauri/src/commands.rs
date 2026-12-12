@@ -1361,6 +1361,7 @@ pub(crate) fn remove_media_checked(state: &AppState, id: &str) -> AppResult<()> 
         let database = lock(&state.database)?;
         let existing = database.get_media(id)?;
         database.remove_media_guarded(id, &engine_jobs)?;
+        lock(&state.skip_reasons)?.remove(id);
         let mut runtime = lock(&state.runtime)?;
         let mut stale = Vec::new();
         if let Some(media) = &existing {
@@ -1486,11 +1487,86 @@ pub(crate) fn clear_media_checked(state: &AppState) -> AppResult<()> {
     crate::updates::ensure_not_installing(state)?;
     ensure_queue_idle(state)?;
     clear_all_media_and_previews(state)?;
+    lock(&state.skip_reasons)?.clear();
     state.grants.clear_media();
     state.run_outputs.clear();
     crate::repair_mask::remove_all_masks(&crate::repair_mask::masks_root(&state.paths.next_root));
     crate::found_marks::remove_all_found(&crate::found_marks::found_root(&state.paths.next_root));
     Ok(())
+}
+
+/// Gives one photo or video its own Enhance settings (`Some`), or takes them away so it uses
+/// the shared ones again (`None`). A job queued before the change keeps what it was queued with.
+#[tauri::command]
+pub async fn set_media_settings(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    media_id: String,
+    settings: Option<crate::types::EnhanceSettings>,
+) -> AppResult<()> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        set_media_settings_checked(&state, &media_id, settings.as_ref())?;
+        emit_state_changed(&app);
+        Ok(())
+    })
+    .await
+    .map_err(|error| AppError::Config(format!("Could not save the settings: {error}")))?
+}
+
+pub(crate) fn set_media_settings_checked(
+    state: &AppState,
+    media_id: &str,
+    settings: Option<&crate::types::EnhanceSettings>,
+) -> AppResult<()> {
+    crate::updates::ensure_not_installing(state)?;
+    if let Some(own) = settings {
+        // The same checks the saved settings go through, on the shared settings with these
+        // laid over them.
+        let shared = lock(&state.settings)?.clone();
+        validate_settings(&own.over_settings(&shared))?;
+    }
+    // Start reads each file's own settings under this lock.
+    let _scheduler = lock(&state.scheduler)?;
+    if !lock(&state.database)?.set_own_settings(media_id, settings)? {
+        return Err(AppError::Validation(
+            "that file is no longer in the queue".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The input and model of one file that has its own settings, checked as Start checks the
+/// shared ones. An error blocks this file only.
+fn own_start_input(
+    state: &AppState,
+    shared: &StartBatchInput,
+    own: &crate::types::EnhanceSettings,
+) -> AppResult<(StartBatchInput, ModelSelection)> {
+    let mut input = own.over_input(shared);
+    prepare_start_input(state, &mut input, StartScope::Job)?;
+    let selection = resolve_model_selection(state, &input)?;
+    validate_checkpoint_engine(&selection, lock(&state.engine)?.as_ref())?;
+    Ok((input, selection))
+}
+
+/// The reason a file is left out, as one sentence for the media list: the first clause of the
+/// refusal, capitalised, with a full stop.
+fn skip_reason_sentence(reason: &str) -> String {
+    let clause = reason
+        .split(';')
+        .next()
+        .unwrap_or(reason)
+        .split(", and this one")
+        .next()
+        .unwrap_or(reason)
+        .trim()
+        .trim_end_matches('.');
+    let mut characters = clause.chars();
+    match characters.next() {
+        Some(first) => format!("{}{}.", first.to_uppercase(), characters.as_str()),
+        None => String::new(),
+    }
 }
 
 /// The strokes painted on a photo for Dust & scratches.
@@ -2841,17 +2917,34 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     // A step that needs paint runs on the photos that have it. A photo left with nothing to run
     // is not queued.
     let mut painted_inputs = Vec::with_capacity(media.len());
+    // Files left out of this start, each with the reason and the message Start gives when no
+    // file is left to run.
+    let mut skipped: Vec<(String, String, String)> = Vec::new();
     for item in media {
-        let photo_input = input_for_photo(state, &input, &item, true)?;
+        // A file with its own settings runs with them, checked like the shared ones; one that
+        // cannot run blocks only itself.
+        let (base_input, own_selection) = match &item.own_settings {
+            None => (None, None),
+            Some(own) => match own_start_input(state, &input, own) {
+                Ok((own_input, own_selection)) => (Some(own_input), Some(own_selection)),
+                Err(error) => {
+                    let message = error.to_string();
+                    skipped.push((item.id.clone(), message.clone(), message));
+                    continue;
+                }
+            },
+        };
+        let base_input = base_input.as_ref().unwrap_or(&input);
+        let photo_input = input_for_photo(state, base_input, &item, true)?;
         if photo_has_work(&photo_input) {
-            if let Some(target) = photo_input
+            let refusal = if let Some(target) = photo_input
                 .target_size
                 .as_ref()
                 .filter(|_| photo_input.task == "upscale" && item.width > 0 && item.height > 0)
             {
                 target
                     .validate_for_photo(&photo_input.output_format, item.width, item.height)
-                    .map_err(|reason| AppError::Validation(format!("Size: {reason}.")))?;
+                    .err()
             } else if matches!(photo_input.task.as_str(), "upscale" | "denoise")
                 && item.width > 0
                 && item.height > 0
@@ -2867,9 +2960,21 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
                     item.width,
                     item.height,
                 )
-                .map_err(|reason| AppError::Validation(format!("Size: {reason}.")))?;
+                .err()
+            } else {
+                None
+            };
+            // One photo that cannot be written at this size and format is left out, and the
+            // rest start.
+            if let Some(reason) = refusal {
+                skipped.push((
+                    item.id.clone(),
+                    skip_reason_sentence(&reason),
+                    format!("Size: {reason}."),
+                ));
+                continue;
             }
-            painted_inputs.push((item, photo_input));
+            painted_inputs.push((item, photo_input, own_selection));
         }
     }
     // A painted photo takes the Dust & scratches model with it; it is refused, not started
@@ -2878,14 +2983,19 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     {
         let features = engine_features(state)?;
         let catalog = lock(&state.catalog)?;
-        for (item, photo_input) in painted_inputs {
+        for (item, photo_input, own_selection) in painted_inputs {
             let extra =
                 optional_step_models(&catalog, &state.model_root(), &features, &photo_input, None)?;
-            let photo_selection = selection_with_step_models(&selection, extra);
+            let photo_selection =
+                selection_with_step_models(own_selection.as_ref().unwrap_or(&selection), extra);
             runnable.push((item, photo_input, photo_selection));
         }
     }
     if runnable.is_empty() {
+        // Every file that was asked for is left out: say why, as Start always did.
+        if let Some((_, _, message)) = skipped.first() {
+            return Err(AppError::Validation(message.clone()));
+        }
         return Err(AppError::Validation(
             "Paint over the marks on a photo first.".into(),
         ));
@@ -3010,6 +3120,17 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
             )
             .collect()
     })?;
+    // The files left out are named on their rows until the next Start that names them.
+    {
+        let mut reasons = lock(&state.skip_reasons)?;
+        for id in &input.media_ids {
+            reasons.remove(id);
+        }
+        for (id, reason, _) in &skipped {
+            reasons.insert(id.clone(), reason.clone());
+        }
+    }
+    lock(&state.database)?.note_skipped(u32::try_from(skipped.len()).unwrap_or(u32::MAX));
     // Consume the launch plan ONLY after job admission succeeds, so failed checks never burn it.
     state
         .run_outputs

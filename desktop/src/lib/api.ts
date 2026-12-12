@@ -7,6 +7,7 @@ import { SnapshotTracker, type SnapshotChanges } from './snapshotChanges';
 import type {
   AppSnapshot,
   CustomEditModel,
+  EnhanceSettings,
   EngineCatalogEntry,
   EngineDownloadStatus,
   FixKind,
@@ -180,6 +181,11 @@ export const dismissUntrustedLaunchRequest = (requestId: string): Promise<void> 
   invoke('dismiss_untrusted_launch_request', { requestId });
 export const selectMedia = (id: string): Promise<void> => invoke('select_media', { id });
 export const removeMedia = (id: string): Promise<void> => invoke('remove_media', { id });
+/** Gives a photo or video its own Enhance settings, or (`null`) takes them away so it uses the shared ones again. */
+export const setMediaSettings = (
+  mediaId: string,
+  settings: EnhanceSettings | null,
+): Promise<void> => invoke('set_media_settings', { mediaId, settings });
 export const clearMedia = (): Promise<void> => invoke('clear_media');
 /** Looks for the dust and scratches of a photo by itself; the marks are kept apart from the paint. */
 export const findMarks = (mediaId: string, sensitivity: number): Promise<FoundSummary> =>

@@ -259,8 +259,34 @@ pub struct MediaItem {
     /// photo. Dust & scratches and Remove objects have their own counts above.
     #[serde(default)]
     pub step_areas: std::collections::BTreeMap<String, u32>,
+    /// The photo's or video's own Enhance settings (C18); absent when it uses the shared ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_settings: Option<EnhanceSettings>,
+    /// Why Start left this file out (C19); absent when it was not left out. Kept in memory
+    /// until the next Start that names the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_reason: Option<String>,
     pub error: String,
     pub selected: bool,
+}
+
+/// The part of the Enhance settings a single photo or video can keep for itself: what the
+/// image contains, the Fix and Finish rows, the size, the preset and the model picks. Not the
+/// output folder or format, the hardware or the advanced settings; those stay shared.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct EnhanceSettings {
+    pub quality: String,
+    pub content: String,
+    pub fixes: Vec<String>,
+    pub preset_pins: BTreeMap<String, String>,
+    pub selected_model_id: String,
+    pub selected_video_model_id: String,
+    pub fix_stages: Vec<FixStageSelection>,
+    pub step_stages: Vec<StepStageSelection>,
+    pub primary_params: Option<serde_json::Map<String, serde_json::Value>>,
+    pub output_scale: u32,
+    pub target_size: Option<crate::target_size::TargetSizeSetting>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -1252,6 +1278,57 @@ pub struct AutopilotApplied {
     pub fields: serde_json::Map<String, serde_json::Value>,
 }
 
+impl EnhanceSettings {
+    /// The shared settings with this file's own laid over them, as the checks of the settings
+    /// file see them.
+    pub fn over_settings(&self, shared: &UiSettings) -> UiSettings {
+        let mut settings = shared.clone();
+        settings.quality = self.quality.clone();
+        settings.content = self.content.clone();
+        settings.fixes = self.fixes.clone();
+        settings.preset_pins = self.preset_pins.clone();
+        settings.selected_model_id = self.selected_model_id.clone();
+        settings.selected_video_model_id = self.selected_video_model_id.clone();
+        settings.fix_stages = self.fix_stages.clone();
+        settings.step_stages = self.step_stages.clone();
+        settings.primary_params = self.primary_params.clone();
+        settings.output_scale = self.output_scale;
+        settings.target_size = self.target_size.clone();
+        settings
+    }
+
+    /// The Start input with this file's own settings laid over the shared ones. The recipe
+    /// name stays out: a recipe is shared.
+    pub fn over_input(&self, shared: &StartBatchInput) -> StartBatchInput {
+        let mut input = shared.clone();
+        input.model_id = self.selected_model_id.clone();
+        input.video_model_id = self.selected_video_model_id.clone();
+        input.fix_stages = self.fix_stages.clone();
+        input.step_stages = self.step_stages.clone();
+        input.primary_params = self.primary_params.clone();
+        input.output_scale = self.output_scale;
+        input.target_size = self.target_size.clone();
+        if let Some(ui) = input.ui.as_mut() {
+            ui.quality = self.quality.clone();
+            ui.content = self.content.clone();
+            ui.fixes = self.fixes.clone();
+            ui.recipe_name.clear();
+        }
+        input
+    }
+}
+
+/// What a queue of two or more jobs came to: jobs by outcome, the files Start left out, and
+/// the time from the queue's first job being queued to its last one finishing.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct QueueSummary {
+    pub done: u32,
+    pub failed: u32,
+    pub cancelled: u32,
+    pub skipped: u32,
+    pub seconds: f64,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct RuntimeStatus {
     #[serde(default)]
@@ -1298,6 +1375,10 @@ pub struct RuntimeStatus {
     /// `status_detail`; this stays until the job ends.
     #[serde(default)]
     pub hardware_note: String,
+    /// How the last queue of two or more jobs ended (C19). Set once every job of the queue has
+    /// finished; the next Start that begins a new queue clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_summary: Option<QueueSummary>,
     /// The engine stopped too often and the host gave up restarting it; `retry_engine`
     /// may start it again. A protocol mismatch or any other failure never sets this.
     #[serde(default)]
@@ -1627,6 +1708,7 @@ impl Default for RuntimeStatus {
             live_memory_pressure_percent: 0.0,
             thermal_status: "Not exposed by this backend".into(),
             hardware_note: String::new(),
+            queue_summary: None,
             engine_retry: false,
             cancel_grace_seconds: 0,
             resumed_queued_jobs: 0,
