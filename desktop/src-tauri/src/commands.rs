@@ -5235,6 +5235,55 @@ pub struct LeaderboardFetchResponse {
     pub leaderboard_url: Option<String>,
 }
 
+/// Why a leaderboard request failed (C29). The window shows its own sentence for each code and
+/// never the raw error. `detail` is only the server's own plain-text reason for a refusal.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct LeaderboardError {
+    pub code: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl LeaderboardError {
+    fn code(code: &'static str) -> Self {
+        Self { code, detail: None }
+    }
+}
+
+/// The code for an answer that is not a success. 429 is the server's own "busy"; the rest is a
+/// refusal (a read-only server answers 503, a rejected result 422).
+fn leaderboard_status_error(status: u16, detail: Option<String>) -> LeaderboardError {
+    match status {
+        429 => LeaderboardError::code("busy"),
+        _ => LeaderboardError {
+            code: "refused",
+            detail,
+        },
+    }
+}
+
+fn leaderboard_endpoint() -> Option<&'static str> {
+    option_env!("LOCALSR_LEADERBOARD_URL")
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+/// A build without an address, or with one that is not https, has no leaderboard.
+fn usable_leaderboard_endpoint(endpoint: Option<&str>) -> Result<&str, LeaderboardError> {
+    match endpoint {
+        Some(value) if value.starts_with("https://") => Ok(value),
+        _ => Err(LeaderboardError::code("not_configured")),
+    }
+}
+
+fn leaderboard_client() -> Result<reqwest::Client, LeaderboardError> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+        .map_err(|_| LeaderboardError::code("unreachable"))
+}
+
 fn sanitize_leaderboard_url(raw: Option<&str>) -> Option<String> {
     let trimmed = raw?.trim();
     if trimmed.starts_with("https://") {
@@ -5244,64 +5293,61 @@ fn sanitize_leaderboard_url(raw: Option<&str>) -> Option<String> {
     }
 }
 
-#[tauri::command]
-pub async fn fetch_benchmark_leaderboard() -> AppResult<LeaderboardFetchResponse> {
-    let endpoint = option_env!("LOCALSR_LEADERBOARD_URL")
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let Some(endpoint) = endpoint else {
-        return Ok(LeaderboardFetchResponse {
-            status: "endpoint_not_configured".into(),
-            message: "Public leaderboard isn't live yet. Showing built-in reference baselines."
-                .into(),
-            entries: serde_json::Value::Array(Vec::new()),
-            total_runs: None,
-            updated_at: None,
-            leaderboard_url: None,
-        });
-    };
-    if !endpoint.starts_with("https://") {
-        return Err(AppError::Validation(
-            "Leaderboard endpoint must use HTTPS.".into(),
-        ));
+/// The most the window is told about: the server lists at most this many rows per board.
+const LEADERBOARD_MAX_ENTRIES: usize = 1200;
+/// Ceilings for what is read from the server, so a hostile or broken answer cannot fill memory.
+const LEADERBOARD_GET_LIMIT: usize = 2 * 1024 * 1024;
+const LEADERBOARD_POST_LIMIT: usize = 64 * 1024;
+
+/// Reads an answer chunk by chunk and stops at the first chunk that passes `limit`.
+async fn read_limited_body<S, B, E>(stream: S, limit: usize) -> Result<Vec<u8>, LeaderboardError>
+where
+    S: futures_util::Stream<Item = Result<B, E>>,
+    B: AsRef<[u8]>,
+{
+    use futures_util::StreamExt;
+    futures_util::pin_mut!(stream);
+    let mut body = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| LeaderboardError::code("unreachable"))?;
+        if body.len() + chunk.as_ref().len() > limit {
+            return Err(LeaderboardError::code("refused"));
+        }
+        body.extend_from_slice(chunk.as_ref());
     }
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(8))
-        .build()
-        .map_err(|error| {
-            AppError::Config(format!("Could not prepare leaderboard request: {error}"))
-        })?;
-    let response = client
-        .get(endpoint)
-        .header("Accept", "application/json")
-        .header(
-            "User-Agent",
-            format!("LocalSR/{}", env!("CARGO_PKG_VERSION")),
-        )
-        .send()
-        .await
-        .map_err(|error| {
-            AppError::Config(format!("Could not reach leaderboard server: {error}"))
-        })?;
-    if !response.status().is_success() {
-        return Err(AppError::Config(format!(
-            "Leaderboard server returned HTTP {}.",
-            response.status().as_u16()
-        )));
+    Ok(body)
+}
+
+async fn read_leaderboard_answer(
+    response: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, LeaderboardError> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit as u64)
+    {
+        return Err(LeaderboardError::code("refused"));
     }
-    let body: serde_json::Value = response.json().await.unwrap_or(serde_json::Value::Null);
-    let entries = if body.is_array() {
-        body.clone()
-    } else if body["entries"].is_array() {
-        body["entries"].clone()
-    } else {
-        serde_json::Value::Array(Vec::new())
+    read_limited_body(response.bytes_stream(), limit).await
+}
+
+fn capped_entries(rows: &[serde_json::Value]) -> serde_json::Value {
+    serde_json::Value::Array(rows.iter().take(LEADERBOARD_MAX_ENTRIES).cloned().collect())
+}
+
+/// The board answer, or a refusal when the body is not a board. An empty board is a board.
+fn fetch_answer_from_bytes(bytes: &[u8]) -> Result<LeaderboardFetchResponse, LeaderboardError> {
+    let refused = || LeaderboardError::code("refused");
+    let body: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| refused())?;
+    let rows = match &body {
+        serde_json::Value::Array(rows) => rows,
+        serde_json::Value::Object(_) => body["entries"].as_array().ok_or_else(refused)?,
+        _ => return Err(refused()),
     };
     Ok(LeaderboardFetchResponse {
         status: "ok".into(),
         message: body["message"].as_str().unwrap_or("").to_owned(),
-        entries,
+        entries: capped_entries(rows),
         total_runs: body["total_runs"]
             .as_u64()
             .or_else(|| body["total_entries"].as_u64()),
@@ -5310,71 +5356,131 @@ pub async fn fetch_benchmark_leaderboard() -> AppResult<LeaderboardFetchResponse
     })
 }
 
-#[tauri::command]
-pub async fn submit_benchmark_leaderboard(
-    payload: serde_json::Value,
-) -> AppResult<LeaderboardSubmitResponse> {
-    let endpoint = option_env!("LOCALSR_LEADERBOARD_URL")
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let Some(endpoint) = endpoint else {
-        return Ok(LeaderboardSubmitResponse {
-            status: "endpoint_not_configured".into(),
-            message: "The public LocalSR leaderboard server isn't live yet. Your anonymized submission JSON is ready to copy or export locally.".into(),
-            rank: None,
-            percentile: None,
-            total_entries: None,
-            leaderboard_url: None,
-            entries: None,
-        });
-    };
-    if !endpoint.starts_with("https://") {
-        return Err(AppError::Validation(
-            "Leaderboard endpoint must use HTTPS.".into(),
-        ));
+/// The answer to a share, or a refusal when it is not what the server sends. Only a well-formed
+/// answer may be reported as uploaded.
+fn submit_answer_from_bytes(bytes: &[u8]) -> Result<LeaderboardSubmitResponse, LeaderboardError> {
+    let refused = || LeaderboardError::code("refused");
+    let answer: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| refused())?;
+    if !answer.is_object() {
+        return Err(refused());
     }
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(8))
-        .build()
-        .map_err(|error| {
-            AppError::Config(format!("Could not prepare leaderboard upload: {error}"))
-        })?;
-    let response = client
-        .post(endpoint)
+    let number_or_absent = |key: &str| answer[key].is_null() || answer[key].is_u64();
+    let message_ok = answer["message"].is_null() || answer["message"].is_string();
+    let entries_ok = answer["entries"].is_null() || answer["entries"].is_array();
+    let has_content = answer["message"].is_string() || answer["rank"].is_u64();
+    if !(number_or_absent("rank")
+        && number_or_absent("percentile")
+        && number_or_absent("total_entries")
+        && message_ok
+        && entries_ok
+        && has_content)
+    {
+        return Err(refused());
+    }
+    Ok(LeaderboardSubmitResponse {
+        status: "uploaded".into(),
+        message: answer["message"].as_str().unwrap_or("").to_owned(),
+        rank: answer["rank"].as_u64(),
+        percentile: answer["percentile"].as_u64(),
+        total_entries: answer["total_entries"].as_u64(),
+        leaderboard_url: sanitize_leaderboard_url(answer["leaderboard_url"].as_str()),
+        entries: answer["entries"]
+            .as_array()
+            .map(|rows| capped_entries(rows)),
+    })
+}
+
+async fn fetch_leaderboard_from(
+    endpoint: Option<&str>,
+) -> Result<LeaderboardFetchResponse, LeaderboardError> {
+    let endpoint = usable_leaderboard_endpoint(endpoint)?;
+    let response = leaderboard_client()?
+        .get(endpoint)
+        .header("Accept", "application/json")
         .header(
             "User-Agent",
             format!("LocalSR/{}", env!("CARGO_PKG_VERSION")),
         )
-        .json(&payload)
         .send()
         .await
-        .map_err(|error| {
-            AppError::Config(format!("Could not reach leaderboard server: {error}"))
-        })?;
+        .map_err(|_| LeaderboardError::code("unreachable"))?;
     if !response.status().is_success() {
-        return Err(AppError::Config(format!(
-            "Leaderboard server returned HTTP {}.",
-            response.status().as_u16()
-        )));
+        return Err(leaderboard_status_error(response.status().as_u16(), None));
     }
-    let body: serde_json::Value = response.json().await.unwrap_or(serde_json::Value::Null);
-    Ok(LeaderboardSubmitResponse {
-        status: "uploaded".into(),
-        message: body["message"]
+    fetch_answer_from_bytes(&read_leaderboard_answer(response, LEADERBOARD_GET_LIMIT).await?)
+}
+
+#[tauri::command]
+pub async fn fetch_benchmark_leaderboard() -> Result<LeaderboardFetchResponse, LeaderboardError> {
+    fetch_leaderboard_from(leaderboard_endpoint()).await
+}
+
+/// `body` is the text the window showed under "Show the exact data": it is sent as it is, so
+/// what leaves the computer is what the person read.
+async fn submit_leaderboard_to(
+    endpoint: Option<&str>,
+    body: String,
+) -> Result<LeaderboardSubmitResponse, LeaderboardError> {
+    let endpoint = usable_leaderboard_endpoint(endpoint)?;
+    if !serde_json::from_str::<serde_json::Value>(&body).is_ok_and(|value| value.is_object()) {
+        return Err(LeaderboardError::code("refused"));
+    }
+    let response = leaderboard_client()?
+        .post(endpoint)
+        .header("Content-Type", "application/json")
+        .header(
+            "User-Agent",
+            format!("LocalSR/{}", env!("CARGO_PKG_VERSION")),
+        )
+        .body(body)
+        .send()
+        .await
+        .map_err(|_| LeaderboardError::code("unreachable"))?;
+    if !response.status().is_success() {
+        let status = response.status().as_u16();
+        let bytes = read_leaderboard_answer(response, LEADERBOARD_POST_LIMIT)
+            .await
+            .unwrap_or_default();
+        let answer: serde_json::Value =
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+        let detail = answer["message"]
             .as_str()
-            .unwrap_or("Anonymous benchmark result submitted to the LocalSR leaderboard.")
-            .to_owned(),
-        rank: body["rank"].as_u64(),
-        percentile: body["percentile"].as_u64(),
-        total_entries: body["total_entries"].as_u64(),
-        leaderboard_url: sanitize_leaderboard_url(body["leaderboard_url"].as_str()),
-        entries: if body["entries"].is_array() {
-            Some(body["entries"].clone())
-        } else {
-            None
-        },
-    })
+            .map(|text| text.chars().take(300).collect::<String>());
+        return Err(leaderboard_status_error(status, detail));
+    }
+    submit_answer_from_bytes(&read_leaderboard_answer(response, LEADERBOARD_POST_LIMIT).await?)
+}
+
+#[tauri::command]
+pub async fn submit_benchmark_leaderboard(
+    body: String,
+) -> Result<LeaderboardSubmitResponse, LeaderboardError> {
+    submit_leaderboard_to(leaderboard_endpoint(), body).await
+}
+
+/// Only the public board's own address is opened: the address comes from the server's answer.
+fn is_public_board_url(url: &str) -> bool {
+    url == "https://leaderboard.localsr.com"
+        || url
+            .strip_prefix("https://leaderboard.localsr.com/")
+            .is_some_and(|rest| !rest.contains(['@', '\\', ' ']))
+}
+
+#[tauri::command]
+pub fn open_leaderboard_page(url: String) -> AppResult<()> {
+    if !is_public_board_url(&url) {
+        return Err(AppError::Validation(
+            "That is not the address of the public leaderboard.".into(),
+        ));
+    }
+    open::that_detached(&url)
+        .map_err(|error| AppError::Config(format!("could not open the leaderboard: {error}")))
+}
+
+/// Whether this build has a leaderboard address; nothing is sent to find out.
+#[tauri::command]
+pub fn benchmark_leaderboard_configured() -> bool {
+    usable_leaderboard_endpoint(leaderboard_endpoint()).is_ok()
 }
 
 #[tauri::command]

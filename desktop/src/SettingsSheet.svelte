@@ -39,9 +39,8 @@
   export let onFetchBenchmarkLeaderboard: () => Promise<api.LeaderboardFetchResponse> = () =>
     api.fetchBenchmarkLeaderboard();
   export let onSubmitBenchmarkLeaderboard: (
-    payload: unknown,
-  ) => Promise<api.LeaderboardSubmitResponse> = (payload) =>
-    api.submitBenchmarkLeaderboard(payload);
+    body: string,
+  ) => Promise<api.LeaderboardSubmitResponse> = (body) => api.submitBenchmarkLeaderboard(body);
   export let engines: EngineManagerSnapshot | undefined = undefined;
   export let updateStatus: api.UpdateStatus | undefined = undefined;
   export let section: SettingsSection = 'general';
