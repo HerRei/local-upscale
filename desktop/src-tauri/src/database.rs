@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -1165,30 +1165,42 @@ impl Database {
         Ok(jobs)
     }
 
-    /// Queue jobs in one transaction, with the check that none of their media
-    /// already has unfinished work and the output-name reservation inside it.
-    /// `build` receives every output path that unfinished jobs reserve and
-    /// returns the jobs to insert; nothing is written if it fails.
-    pub fn admit_jobs<F>(&self, media_ids: &[&str], build: F) -> AppResult<()>
+    /// Queue jobs in one transaction, with the output-name reservation and the check that
+    /// none of them is a job that already waits or runs inside it. `build` receives every
+    /// output path that unfinished jobs reserve and returns the jobs to insert; nothing is
+    /// written if it fails or if one job is already in the queue (EQ H-2: a file can have
+    /// several jobs in the queue, but not the same one twice).
+    pub fn admit_jobs<F>(&self, build: F) -> AppResult<()>
     where
         F: FnOnce(&mut ReservedOutputs) -> AppResult<Vec<NewJob>>,
     {
         self.durable(|| {
         let transaction = self.connection.unchecked_transaction()?;
-        for media_id in media_ids {
-            let busy: bool = transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM jobs WHERE media_id=?1 AND status IN ('queued','starting','running','cancelling'))",
-                [media_id],
-                |row| row.get(0),
-            )?;
-            if busy {
+        let mut reserved: ReservedOutputs = self.unfinished_output_paths()?.into_iter().collect();
+        let jobs = build(&mut reserved)?;
+        // The jobs of each file that wait or run, and those admitted with them, by what they do.
+        let mut queued: HashMap<&str, HashSet<String>> = HashMap::new();
+        for job in &jobs {
+            let media = job.media_id.as_str();
+            if !queued.contains_key(media) {
+                let mut statement = transaction.prepare_cached(
+                    "SELECT request_json FROM jobs WHERE media_id=?1 AND status IN ('queued','starting','running')",
+                )?;
+                let keys = statement
+                    .query_map([media], |row| row.get::<_, String>(0))?
+                    .map(|request| request.map(|request| same_job_key(&request)))
+                    .collect::<rusqlite::Result<HashSet<_>>>()?;
+                queued.insert(media, keys);
+            }
+            let fresh = queued
+                .get_mut(media)
+                .is_some_and(|keys| keys.insert(same_job_key(&job.request_json)));
+            if !fresh {
                 return Err(AppError::Validation(
-                    "one or more selected items are already running or queued".into(),
+                    already_queued_text(&job.request_json).into(),
                 ));
             }
         }
-        let mut reserved: ReservedOutputs = self.unfinished_output_paths()?.into_iter().collect();
-        let jobs = build(&mut reserved)?;
         let now = now_millis();
         // A queue that is empty starts a new run; jobs added while one runs join it.
         if !jobs.is_empty() && !self.has_inflight_jobs()? {
@@ -2258,6 +2270,35 @@ fn estimate_from_runs(
         .map(|(_, measured_units, seconds)| (*measured_units, *seconds))
         .collect();
     crate::queue_timing::typical_seconds_per_unit(&same).map(|speed| speed * units)
+}
+
+/// What makes two requests the same job (EQ H-2): the request without its id, its output
+/// names and the tile size, which depends on the memory free when it was queued or sent.
+/// Anything else (another instruction, seed, mask, model, scale or format) is another job.
+fn same_job_key(request_json: &str) -> String {
+    let Ok(mut request) = serde_json::from_str::<serde_json::Value>(request_json) else {
+        return request_json.to_owned();
+    };
+    if let Some(data) = request
+        .get_mut("data")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        for key in ["job_id", "output_path", "output_video_path", "tile_size"] {
+            data.remove(key);
+        }
+    }
+    request.to_string()
+}
+
+/// The refusal when a job is already in the queue, for an edit or for any other job.
+fn already_queued_text(request_json: &str) -> &'static str {
+    let edit = serde_json::from_str::<serde_json::Value>(request_json)
+        .is_ok_and(|request| request["type"] == "edit_job_request");
+    if edit {
+        "This edit is already in the queue."
+    } else {
+        "This file is already in the queue with these settings."
+    }
 }
 
 /// Where a saved job request writes its result: an image or edit output, or a video.

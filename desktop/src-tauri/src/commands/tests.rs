@@ -6067,7 +6067,7 @@ fn retry_job_on_cpu_queues_only_the_failed_job_on_cpu_without_changing_device_id
     let launched = Uuid::new_v4().to_string();
     {
         let db = lock(&state.database).unwrap();
-        db.admit_jobs(&[media_id.as_str()], |_| {
+        db.admit_jobs(|_| {
             Ok(vec![NewJob {
                 id: launched.clone(),
                 media_id: media_id.clone(),
@@ -10411,7 +10411,9 @@ pub(crate) mod edit_batches {
             .unwrap()
             .set_job_status(id, "running")
             .unwrap();
-        lock(&state.runtime).unwrap().begin_active_job(id.to_owned());
+        lock(&state.runtime)
+            .unwrap()
+            .begin_active_job(id.to_owned());
     }
 
     /// EQ H-1: an edit is added to a queue that runs, behind the jobs already in it.
@@ -10437,6 +10439,68 @@ pub(crate) mod edit_batches {
         assert_ne!(next.id, first);
         assert_eq!(queued(&state)[0].1["data"]["job_id"], json!(next.id));
         assert_eq!(lock(&state.runtime).unwrap().active_job_id, first);
+    }
+
+    /// EQ H-2: a photo can have several edits in the queue; only the same edit again (the
+    /// same request apart from its id and output name) is refused.
+    #[test]
+    fn two_instructions_on_one_photo_both_queue_and_the_same_edit_twice_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = edit_state(directory.path());
+        start_edit_checked(&state, edit_input(&["a"])).unwrap();
+        let mut warmer = edit_input(&["a"]);
+        warmer.prompt = "Make the sky warmer".into();
+        start_edit_checked(&state, warmer.clone()).unwrap();
+        // Another seed is another edit too.
+        let mut reseeded = edit_input(&["a"]);
+        reseeded.seed = 7;
+        start_edit_checked(&state, reseeded).unwrap();
+        assert_eq!(queued(&state).len(), 3);
+        for again in [edit_input(&["a"]), warmer] {
+            let error = start_edit_checked(&state, again).unwrap_err().to_string();
+            assert_eq!(error, "This edit is already in the queue.");
+        }
+        // A batch in which one photo already has this edit queues nothing.
+        let error = start_edit_checked(&state, edit_input(&["b", "a"]))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, "This edit is already in the queue.");
+        assert_eq!(queued(&state).len(), 3);
+        // The same edit is refused while it runs, and taken again once it ended.
+        let first = queued(&state)[0].1["data"]["job_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        running(&state, &first);
+        assert!(start_edit_checked(&state, edit_input(&["a"])).is_err());
+        lock(&state.database)
+            .unwrap()
+            .finish_job(&first, "completed", "", "")
+            .unwrap();
+        lock(&state.runtime).unwrap().take_active_job();
+        start_edit_checked(&state, edit_input(&["a"])).unwrap();
+        assert_eq!(queued(&state).len(), 3);
+    }
+
+    /// EQ H-2: an edit of a photo whose upscale waits or runs is queued too.
+    #[test]
+    fn an_edit_of_a_photo_with_an_upscale_in_the_queue_is_queued() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = edit_state(directory.path());
+        let upscale = json!({"type": "job_request", "data": {"job_id": "up",
+            "image_path": directory.path().join("a.png"), "output_path": "/out/a.png",
+            "model_path": "", "output_format": "png", "device": "cpu"}});
+        lock(&state.database)
+            .unwrap()
+            .insert_job("up", "a", &upscale.to_string())
+            .unwrap();
+        start_edit_checked(&state, edit_input(&["a"])).unwrap();
+        running(&state, "up");
+        let mut second = edit_input(&["a"]);
+        second.prompt = "Make the sky warmer".into();
+        start_edit_checked(&state, second).unwrap();
+        let photos: Vec<String> = queued(&state).into_iter().map(|(media, _)| media).collect();
+        assert_eq!(photos, ["a", "a"]);
     }
 
     #[test]

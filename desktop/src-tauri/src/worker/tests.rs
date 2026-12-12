@@ -6677,6 +6677,31 @@ mod edit_batches {
     }
 }
 
+/// EQ H-2: the same photo can be queued again with other settings; the same job again is
+/// refused while it waits.
+#[test]
+fn a_photo_is_queued_again_with_another_scale_but_not_twice_with_the_same_settings() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = ready_to_start(root);
+    choose_output(&state, &root.join("out"));
+    crate::commands::start_jobs_checked(&state, start_into(&root.join("out"))).unwrap();
+    let mut twice = start_into(&root.join("out"));
+    twice.output_scale = 2;
+    crate::commands::start_jobs_checked(&state, twice).unwrap();
+    let error = crate::commands::start_jobs_checked(&state, start_into(&root.join("out")))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        error,
+        "This file is already in the queue with these settings."
+    );
+    assert_eq!(
+        lock(&state.database).unwrap().queued_job_count().unwrap(),
+        2
+    );
+}
+
 #[test]
 fn an_engine_waiting_for_its_file_list_says_how_to_get_it_online_and_offline() {
     let waiting = AppError::Worker(ENGINE_AWAITS_FILE_LIST.into());

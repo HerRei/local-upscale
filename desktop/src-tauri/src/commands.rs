@@ -245,10 +245,9 @@ pub(crate) fn start_edit_checked(
     }
     let reference_paths = resolve_edit_reference_paths(state, &input.reference_ids, &model)?;
     let mut admitted = Vec::with_capacity(photos.len());
-    let photo_ids: Vec<&str> = photos.iter().map(|media| media.id.as_str()).collect();
     // One job per photo in list order, each with its own id and output name, in one
     // transaction: all of them are queued or none.
-    lock(&state.database)?.admit_jobs(&photo_ids, |reserved| {
+    lock(&state.database)?.admit_jobs(|reserved| {
         photos
             .iter()
             .map(|media| -> AppResult<NewJob> {
@@ -325,31 +324,15 @@ pub(crate) fn start_edit_checked(
 }
 
 /// The photos an edit runs on, each checked as Start checks the items of a batch (with its
-/// texts): media the user added, a photo, its preview ready, the file still there, and not
-/// already running or queued.
+/// texts): media the user added, a photo, its preview ready and the file still there. A photo
+/// whose other jobs wait or run is taken; the same edit twice is refused when it is admitted.
 fn edit_photos(state: &AppState, ids: &[String]) -> AppResult<Vec<crate::types::MediaItem>> {
     if ids.len() > MAX_MEDIA_ITEMS {
         return Err(AppError::Validation("invalid batch size".into()));
     }
     let database = lock(&state.database)?;
-    let inflight: HashSet<String> = database
-        .list_jobs()?
-        .into_iter()
-        .filter(|job| {
-            matches!(
-                job.status.as_str(),
-                "queued" | "starting" | "running" | "cancelling"
-            )
-        })
-        .map(|job| job.media_id)
-        .collect();
     let mut photos = Vec::with_capacity(ids.len());
     for id in ids {
-        if inflight.contains(id) {
-            return Err(AppError::Validation(
-                "one or more selected items are already running or queued".into(),
-            ));
-        }
         let media = database
             .get_media(id)?
             .ok_or_else(|| AppError::Validation("a selected media item no longer exists".into()))?;
@@ -2835,26 +2818,12 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     }
     let selection = resolve_model_selection(state, &input)?;
     validate_checkpoint_engine(&selection, lock(&state.engine)?.as_ref())?;
+    // A file whose other jobs wait or run is taken (EQ H-2); the same job twice is refused
+    // when it is admitted.
     let media = {
         let database = lock(&state.database)?;
-        let inflight_media: HashSet<String> = database
-            .list_jobs()?
-            .into_iter()
-            .filter(|job| {
-                matches!(
-                    job.status.as_str(),
-                    "queued" | "starting" | "running" | "cancelling"
-                )
-            })
-            .map(|job| job.media_id)
-            .collect();
         let mut selected = Vec::new();
         for id in &input.media_ids {
-            if inflight_media.contains(id) {
-                return Err(AppError::Validation(
-                    "one or more selected items are already running or queued".into(),
-                ));
-            }
             selected.push(database.get_media(id)?.ok_or_else(|| {
                 AppError::Validation("a selected media item no longer exists".into())
             })?);
@@ -3060,9 +3029,8 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
         ..input.ui.clone().unwrap_or_default()
     }))?;
     let ui_json = ui_json(input.ui.as_ref())?;
-    let media_ids: Vec<&str> = runnable.iter().map(|(item, ..)| item.id.as_str()).collect();
     let mut admitted = Vec::with_capacity(runnable.len());
-    lock(&state.database)?.admit_jobs(&media_ids, |reserved| {
+    lock(&state.database)?.admit_jobs(|reserved| {
         runnable
             .iter()
             .map(
@@ -3907,7 +3875,7 @@ pub(crate) fn retry_job_on_cpu_checked(state: &AppState, job_id: &str) -> AppRes
     let new_job_id = Uuid::new_v4().to_string();
     let media_id = source.media_id.clone();
     let ui_json = source.ui_json;
-    database.admit_jobs(&[media_id.as_str()], |reserved| {
+    database.admit_jobs(|reserved| {
         let retry_output = reserve_retry_output(output_path, reserved);
         request["data"]["job_id"] = Value::String(new_job_id.clone());
         request["data"]["device"] = Value::String(cpu_device.clone());
@@ -4458,7 +4426,7 @@ fn admit_model_trials(
     )?;
     let engine = lock(&state.engine)?.clone();
     let mut ids = Vec::with_capacity(candidates.len());
-    database.admit_jobs(&[media_id], |reserved| {
+    database.admit_jobs(|reserved| {
         candidates
             .iter()
             .map(|candidate| -> AppResult<NewJob> {
