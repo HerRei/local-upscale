@@ -366,6 +366,9 @@
   /** The row that holds the focus stays drawn, with the rows next to it, wherever the list
    *  is scrolled: the focus stays where it was, as with every row drawn. */
   function focusMoved(event: FocusEvent): void {
+    // Focus moving inside the list fires focusout before focusin. Letting go of the row in
+    // between could undraw the very row that takes the focus next, and the focus would be lost.
+    if (event.type === 'focusout' && listEl?.contains(event.relatedTarget as Node | null)) return;
     const target = event.target as HTMLElement;
     const row = target.closest?.('.media-row');
     const index = row ? drawnRows().indexOf(row as HTMLElement) : -1;

@@ -73,6 +73,28 @@ test('Tab walks on past the rows drawn at first', async ({ page, browserName }) 
   expect(focused.inView).toBe(true);
 });
 
+test('Shift+Tab walks back from the last row before the list has handled its scroll', async ({
+  page,
+  browserName,
+}) => {
+  // Focus scrolls the list at once, but its scroll event comes a frame later. Keys pressed in
+  // between (CI did this once) must still walk the rows: hold the event back to make it certain.
+  const back = tabKey(browserName).replace('Tab', 'Shift+Tab');
+  await page.evaluate(() =>
+    document.addEventListener('scroll', (event) => event.stopImmediatePropagation(), true),
+  );
+  const focusedPlace = () =>
+    page.evaluate(() =>
+      Number(document.activeElement?.closest('.media-row')?.getAttribute('aria-posinset') ?? 0),
+    );
+  await page.getByRole('button', { name: 'Add folder…', exact: true }).focus();
+  await page.keyboard.press(back);
+  expect(await focusedPlace()).toBe(500);
+  await page.keyboard.press(back);
+  await page.keyboard.press(back);
+  await expect.poll(focusedPlace).toBe(499);
+});
+
 test('Shift+Tab from below the list lands on its last row and walks back from there', async ({
   page,
   browserName,
