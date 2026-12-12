@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Progress from './Progress.svelte';
   import { detectPlatform, fileManagerName, systemPlatform } from './lib/platform';
   import { trackScrollbarWidth } from './lib/scrollbarWidth';
   import {
@@ -9492,31 +9493,24 @@
     {#if livePreviewWarning}<span class="inline-warning preview-warning" role="status"
         >Preview warning: {livePreviewWarning} Processing continues normally.</span
       >{/if}
-    {#if snapshot.runtime.active_job_id}<div
+    {#if snapshot.runtime.active_job_id}<Progress
         class="progress"
-        role="progressbar"
-        aria-label="Job progress"
-        aria-valuemin="0"
-        aria-valuemax="100"
-        aria-valuenow={Math.round(snapshot.runtime.progress)}
-      >
-        <i style={`width:${snapshot.runtime.progress}%`}></i>
-      </div>{:else if downloadStatus}<div
+        edge="top"
+        sheen
+        label="Job progress"
+        value={snapshot.runtime.progress / 100}
+      />{:else if downloadStatus}<Progress
         class="progress"
-        role="progressbar"
-        aria-label="Download progress"
-        aria-valuemin="0"
-        aria-valuemax="100"
-        aria-valuenow={Math.round(downloadStatus.percent)}
-        aria-valuetext={[
+        edge="top"
+        label="Download progress"
+        value={downloadStatus.percent / 100}
+        valueText={[
           `${Math.round(downloadStatus.percent)}%`,
           downloadStatus.detail.replace(/ · /g, ', '),
         ]
           .filter(Boolean)
           .join(', ')}
-      >
-        <i style={`width:${downloadStatus.percent}%`}></i>
-      </div>{/if}
+      />{/if}
     <div class="status-actions">
       {#if snapshot.runtime.engine_retry}<button
           class="button"
@@ -10172,12 +10166,12 @@
                 >
               </div>
               <span>{snapshot.runtime.status_detail}</span>
-              <div
-                class="download-track benchmark-progress"
-                aria-label={`Benchmark ${Math.round(snapshot.runtime.progress)}%`}
-              >
-                <i style={`width:${snapshot.runtime.progress}%`}></i>
-              </div>
+              <Progress
+                class="benchmark-progress"
+                gap="9px"
+                label={`Benchmark ${Math.round(snapshot.runtime.progress)}%`}
+                value={snapshot.runtime.progress / 100}
+              />
             </div>
           {/if}
 

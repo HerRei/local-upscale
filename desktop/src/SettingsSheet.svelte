@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Progress from './Progress.svelte';
   import { onDestroy, onMount, tick } from 'svelte';
   import BenchmarkPanel from './BenchmarkPanel.svelte';
   import FileName from './FileName.svelte';
@@ -984,12 +985,12 @@
               >
             </div>
             {#if movingModels}
-              <progress
+              <Progress
                 class="download-progress"
-                max="100"
-                value={modelMoveProgress?.progress ?? 0}
-                aria-label="Moving models"
-              ></progress>
+                gap="var(--space-3)"
+                value={(modelMoveProgress?.progress ?? 0) / 100}
+                label="Moving models"
+              />
             {:else if !modelDirectoryMissing && settings.model_directory}
               <div class="eyebrow-actions">
                 <button

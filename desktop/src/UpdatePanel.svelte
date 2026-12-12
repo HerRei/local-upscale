@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Progress from './Progress.svelte';
   import { onMount } from 'svelte';
   import * as api from './lib/api';
   import InlineMessage from './InlineMessage.svelte';
@@ -129,8 +130,10 @@
       <p role="status">{status.message}</p>
       {#if status.version}<h3>{sizeText ? `${status.version} · ${sizeText}` : status.version}</h3>
         <p class="notes">{status.notes}</p>{/if}
-      {#if status.stage === 'downloading'}<progress max={status.size || 1} value={status.downloaded}
-        ></progress>
+      {#if status.stage === 'downloading'}<Progress
+          value={status.downloaded / (status.size || 1)}
+          label="Update download"
+        />
         <p>{downloadDetailText || 'Downloading…'}</p>{/if}
       {#if processing}<p class="notice">
           {status.managed_by_store
@@ -262,9 +265,6 @@
     border: 1px solid var(--button-border);
     padding: var(--space-5);
     border-radius: var(--radius);
-  }
-  progress {
-    width: 100%;
   }
   select {
     margin: var(--space-3) 0 0;

@@ -11086,7 +11086,7 @@ describe('Model folder and Windows CPU GPU download notice', () => {
 
     expect(await within(settingsDialog).findByText('Moving 7 of 15 files…')).toBeTruthy();
     expect(within(settingsDialog).getByText('47%')).toBeTruthy();
-    expect(settingsDialog.querySelector('progress.download-progress')).toBeTruthy();
+    expect(settingsDialog.querySelector('[role="progressbar"].download-progress')).toBeTruthy();
     expect(
       (within(settingsDialog).getByRole('button', { name: 'Done' }) as HTMLButtonElement).disabled,
     ).toBe(true);
@@ -11462,7 +11462,7 @@ describe('Engine manager UI and recommendation card', () => {
     });
     expect(await screen.findByText('Downloading NVIDIA engine · 47%')).toBeTruthy();
     expect(within(card).getByText('2.1 of 4.6 GB')).toBeTruthy();
-    expect(card.querySelector('progress')).toBeTruthy();
+    expect(card.querySelector('[role="progressbar"]')).toBeTruthy();
 
     await user.click(within(card).getByRole('button', { name: 'Cancel' }));
     expect(api.cancelEngineInstall).toHaveBeenCalledTimes(1);
@@ -11656,7 +11656,7 @@ describe('Engine manager UI and recommendation card', () => {
     expect(await within(cudaRow).findByText('2.1 of 4.6 GB')).toBeTruthy();
     expect(within(cudaRow).queryByText('4.6 GB · Not installed')).toBeNull();
     expect(within(cudaRow).queryByText('4.6 GB')).toBeNull();
-    expect(cudaRow.querySelector('progress')).toBeTruthy();
+    expect(cudaRow.querySelector('[role="progressbar"]')).toBeTruthy();
     await user.click(within(cudaRow).getByRole('button', { name: 'Cancel' }));
     expect(api.cancelEngineInstall).toHaveBeenCalledTimes(1);
     engineStatusHandler?.({
@@ -13933,7 +13933,7 @@ describe('Enhance panel foot', () => {
       },
     });
     await waitFor(() => expect(within(foot).queryByText('Upscale · HAT-S ×4')).toBeNull());
-    expect(foot.querySelector('progress, [role="progressbar"]')).toBeNull();
+    expect(foot.querySelector('[role="progressbar"]')).toBeNull();
   });
 
   it('shows pending download cost for non-downloading models, hides at zero, and shows the 3-sentence tip', async () => {

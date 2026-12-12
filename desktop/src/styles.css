@@ -1535,22 +1535,6 @@ select:focus-visible {
 .media-row.selected {
   background: var(--row-selected);
 }
-/* The running picture's own progress, inside the row's bottom edge. */
-.row-progress {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 2px;
-  background: var(--border);
-}
-.row-progress i {
-  position: relative;
-  display: block;
-  height: 100%;
-  overflow: hidden;
-  background: var(--accent-hi);
-}
 .media-select {
   min-width: 0;
   height: 100%;
@@ -3119,7 +3103,6 @@ select {
   color: var(--secondary);
   font-size: var(--text-sm);
 }
-.download-track,
 .meter-clip > i {
   display: block;
   height: 3px;
@@ -3128,39 +3111,10 @@ select {
   border-radius: var(--radius);
   background: var(--meter-track);
 }
-.download-track i,
 .meter-clip > i {
   display: block;
   height: 100%;
   background: var(--accent-hi);
-}
-.download-progress {
-  appearance: none;
-  display: block;
-  width: 100%;
-  height: 3px;
-  margin-top: var(--space-3);
-  border: 0 solid;
-  border-radius: var(--radius);
-  overflow: clip;
-  background: var(--meter-track);
-}
-.download-progress::-webkit-progress-bar {
-  background: transparent;
-}
-.download-progress::-webkit-progress-value {
-  background: var(--accent-hi);
-  border-radius: var(--radius);
-  transition: inline-size 0.2s;
-}
-.download-progress::-moz-progress-bar {
-  background: var(--accent-hi);
-  border-radius: var(--radius);
-}
-@media (prefers-reduced-motion: reduce) {
-  .download-progress::-webkit-progress-value {
-    transition: none;
-  }
 }
 /* Memory pressure is information, not an action: grey, so terracotta stays on Start and
    progress. */
@@ -4160,59 +4114,6 @@ select {
   background: color-mix(in srgb, var(--accent) 16%, var(--raised));
   color: var(--accent-text);
 }
-.progress {
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: -3px;
-  height: 3px;
-  background: var(--well-checker);
-}
-.progress i {
-  position: relative;
-  display: block;
-  height: 100%;
-  overflow: hidden;
-  background: var(--accent-hi);
-}
-/* A moving shine shows that work continues between progress updates. It is a layer as wide as
-   the whole line, moved by transform on the compositor and clipped by the filled part, so a
-   change of the fill's width neither restarts it nor makes it jump. */
-.progress,
-.row-progress {
-  container-type: inline-size;
-}
-.progress i::after,
-.row-progress i::after {
-  content: '';
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: 100cqw;
-  background: linear-gradient(
-    100deg,
-    transparent 40%,
-    var(--row-progress-sheen) 50%,
-    transparent 60%
-  );
-  animation: progress-shine 1.6s linear infinite;
-}
-@keyframes progress-shine {
-  from {
-    transform: translateX(-100%);
-  }
-  to {
-    transform: translateX(100%);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .progress i::after,
-  .row-progress i::after {
-    animation: none;
-    display: none;
-  }
-}
 
 .modal-backdrop {
   position: fixed;
@@ -4421,9 +4322,6 @@ select {
   margin-top: 3px;
   color: var(--secondary);
   font-size: var(--text-sm);
-}
-.benchmark-progress {
-  margin: 9px 0 0;
 }
 .benchmark-hero {
   display: grid;
@@ -5838,9 +5736,6 @@ select {
 .library-download-item.is-error {
   border-color: var(--danger-pill-border);
   background: var(--danger-pill-bg);
-}
-.library-download-item .download-progress {
-  margin-top: 0;
 }
 .library-download-top {
   display: flex;
@@ -7397,7 +7292,6 @@ label.setting-label {
   border: 1px solid var(--danger-border);
 }
 /* Tracks drawn in a border colour would be too close to their fill. */
-[data-contrast='high'] .row-progress,
 [data-contrast='high'] .benchmark-reference-track {
   background: var(--divider);
 }
@@ -7478,9 +7372,6 @@ label.setting-label {
   .switch:checked::before {
     background: HighlightText;
   }
-  .progress i,
-  .row-progress i,
-  .download-track i,
   .meter-clip > i {
     forced-color-adjust: none;
     background: Highlight;
@@ -7961,82 +7852,7 @@ label.setting-label {
   bottom: 0;
   z-index: 7;
 }
-.patch-progress {
-  appearance: none;
-  border: 0 solid;
-  overflow: clip;
-  flex: 1 1 auto;
-  min-width: 68px;
-  width: 100%;
-  height: 5px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--text) 16%, var(--recess));
-  container-type: inline-size;
-  --patch-progress-size: 36%;
-  --patch-progress-duration: 1.2s;
-  --patch-sheen-duration: 1.35s;
-  --patch-progress-fill: linear-gradient(
-    90deg,
-    var(--accent) 0%,
-    color-mix(in oklab, var(--accent-hi, var(--accent)) 74%, white) 50%,
-    var(--accent) 100%
-  );
-  --patch-progress-anim: patch-progress-sheen var(--patch-sheen-duration) linear infinite;
-}
-.patch-progress:dir(rtl) {
-  --patch-progress-indeterminate-anim: patch-progress-slide var(--patch-progress-duration) infinite
-    linear reverse;
-}
-.patch-progress::-webkit-progress-bar {
-  background: transparent;
-}
-.patch-progress::-webkit-progress-value {
-  background: var(--patch-progress-fill);
-  background-size: 200% 100%;
-  border-radius: 999px;
-  transition: inline-size 0.25s ease;
-  animation: var(--patch-progress-anim);
-}
-.patch-progress::-moz-progress-bar {
-  background: var(--patch-progress-fill);
-  background-size: 200% 100%;
-  border-radius: 999px;
-  transition: inline-size 0.25s ease;
-  animation: var(--patch-progress-anim);
-}
-.patch-progress:indeterminate {
-  --patch-progress-fill: var(--accent);
-  --patch-progress-anim: var(
-    --patch-progress-indeterminate-anim,
-    patch-progress-slide var(--patch-progress-duration) infinite linear
-  );
-}
-@keyframes patch-progress-sheen {
-  from {
-    background-position: 200% 0;
-  }
-  to {
-    background-position: -200% 0;
-  }
-}
-@keyframes patch-progress-slide {
-  from,
-  to {
-    inline-size: var(--patch-progress-size);
-    margin-right: auto;
-  }
-  from {
-    translate: -100%;
-  }
-  to {
-    translate: 100cqi;
-  }
-}
 @media (prefers-reduced-motion: reduce) {
-  .patch-progress {
-    --patch-progress-duration: 8s;
-    --patch-sheen-duration: 8s;
-  }
   .patch-frame-outline.computing,
   .patch-frame.unmeasured.computing,
   .hold-m-hint {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Progress from './Progress.svelte';
   import { onMount, tick } from 'svelte';
   import { COMING_SOON_TIP, available, comingSoon, isComingSoon } from './lib/comingSoon';
   import { customModels } from './lib/customModels';
@@ -1545,12 +1546,11 @@
                 >
               </div>
               {#if item.status === 'downloading'}
-                <progress
+                <Progress
                   class="download-progress"
-                  value={item.progress}
-                  max="100"
-                  aria-label={`${name} download progress`}
-                ></progress>
+                  value={item.progress / 100}
+                  label={`${name} download progress`}
+                />
               {/if}
             </div>
           {/each}

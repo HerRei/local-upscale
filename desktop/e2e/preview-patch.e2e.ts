@@ -191,7 +191,7 @@ test.describe('preview patch', () => {
     await turnOn(page);
     const loading = page.getByRole('status', { name: 'Previewing' });
     await expect(loading).toBeVisible();
-    await expect(loading.locator('progress.patch-progress')).toHaveCount(1);
+    await expect(loading.locator('[role="progressbar"].patch-progress')).toHaveCount(1);
     await expect(toggleSwitch(page)).toBeDisabled();
     await expect(toggleSwitch(page)).toHaveAttribute('aria-checked', 'true');
     await expect(loading).toHaveCount(0);

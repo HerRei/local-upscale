@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Progress from './Progress.svelte';
   import { SingleDownloadLine } from './lib/downloadProgress';
   import type { EngineOffer } from './lib/engines';
   import type { EngineDownloadStatus } from './lib/types';
@@ -52,8 +53,12 @@
         {#if downloadDetailText}
           <span class="engine-progress-detail">{downloadDetailText}</span>
         {/if}
-        <progress class="download-progress" max={download.total || 1} value={download.downloaded}
-        ></progress>
+        <Progress
+          class="download-progress"
+          gap="var(--space-3)"
+          value={download.downloaded / (download.total || 1)}
+          label={`Downloading ${offer.shortName} engine`}
+        />
       {:else if download.stage === 'installing'}
         <span>Unpacking and verifying {offer.shortName} engine…</span>
       {:else}
