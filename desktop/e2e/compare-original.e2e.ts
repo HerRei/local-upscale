@@ -2,6 +2,11 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { classicScrollbars, contrastOnPage, openApp } from './app';
 import { withOutputs } from './fixtures';
 
+// Safari, and so WebKit on macOS, skips buttons with a plain Tab unless the "Press Tab to
+// highlight each item" preference is on; Option+Tab does it.
+const tabKey = (browserName: string) =>
+  browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab';
+
 async function box(locator: Locator) {
   const rect = await locator.boundingBox();
   if (!rect) throw new Error('element has no bounding box');
@@ -174,6 +179,7 @@ test.describe('Compare on small windows: hide the original', () => {
 
   test('four slots keep three boxes two across, removing the original removes the button, and ? names both', async ({
     page,
+    browserName,
   }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await openApp(page, { ...withOutputs, worker: 'ready' });
@@ -204,7 +210,7 @@ test.describe('Compare on small windows: hide the original', () => {
     await expect(
       page.locator('.compare-pane').getByRole('button', { name: 'Show the original in the boxes' }),
     ).toHaveAttribute('aria-pressed', 'true');
-    await page.keyboard.press('Tab');
+    await page.keyboard.press(tabKey(browserName));
     await expect(
       page.getByRole('button', { name: 'Remove Original from the compare' }),
     ).toBeFocused();

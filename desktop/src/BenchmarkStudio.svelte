@@ -214,7 +214,7 @@
 
 <style>
   .render-studio {
-    margin: 16px 0;
+    margin: var(--space-6) 0;
     border: 1px solid var(--benchmark-stage-border);
     border-radius: var(--radius-surface);
     overflow: hidden;
@@ -224,8 +224,8 @@
   footer {
     display: flex;
     justify-content: space-between;
-    gap: 12px;
-    padding: 12px 16px;
+    gap: var(--space-5);
+    padding: var(--space-5) var(--space-6);
     font-size: 12px;
   }
   header span,
@@ -263,7 +263,7 @@
     position: absolute;
     inset: 0;
     display: flex;
-    gap: 12px;
+    gap: var(--space-5);
     align-items: center;
     justify-content: center;
     font-size: 13px;
@@ -279,7 +279,7 @@
   }
   p {
     margin: 0;
-    padding: 0 16px 14px;
+    padding: 0 var(--space-6) 14px;
     font-size: 11px;
     line-height: 1.6;
   }

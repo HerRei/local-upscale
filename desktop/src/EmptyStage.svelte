@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { themeColor } from './lib/themeColor';
 
   export let addFiles: () => void;
   export let dropping = false;
@@ -13,19 +14,19 @@
   // A small dusk landscape: sharp on the right of the divider, pixelated on the left.
   function paintScene(context: CanvasRenderingContext2D, width: number, height: number): void {
     const sky = context.createLinearGradient(0, 0, 0, height);
-    sky.addColorStop(0, '#2a4a86');
-    sky.addColorStop(0.55, '#d9876a');
-    sky.addColorStop(1, '#f2c48d');
+    sky.addColorStop(0, themeColor('--empty-sky-top'));
+    sky.addColorStop(0.55, themeColor('--empty-sky-mid'));
+    sky.addColorStop(1, themeColor('--empty-sky-bottom'));
     context.fillStyle = sky;
     context.fillRect(0, 0, width, height);
-    context.fillStyle = '#ffe7b8';
+    context.fillStyle = themeColor('--empty-sun');
     context.beginPath();
     context.arc(width * 0.7, height * 0.46, height * 0.1, 0, Math.PI * 2);
     context.fill();
     const ridges: [string, number, number][] = [
-      ['#6b5a7a', 0.55, 0.18],
-      ['#3f3c5c', 0.68, 0.14],
-      ['#1f2338', 0.82, 0.1],
+      [themeColor('--empty-ridge-far'), 0.55, 0.18],
+      [themeColor('--empty-ridge-mid'), 0.68, 0.14],
+      [themeColor('--empty-ridge-near'), 0.82, 0.1],
     ];
     ridges.forEach(([color, base, amplitude], index) => {
       context.fillStyle = color;
@@ -173,7 +174,7 @@
     bottom: 22px;
     transform: translateX(-50%);
     color: var(--secondary);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
     white-space: nowrap;
   }
   .workflow-link:focus-visible {
@@ -200,14 +201,14 @@
     display: grid;
     justify-items: center;
     gap: 14px;
-    padding: 24px;
+    padding: var(--space-7);
   }
   .shot {
     display: block;
     position: relative;
     width: 216px;
     height: 144px;
-    margin-bottom: 4px;
+    margin-bottom: var(--space-2);
     overflow: hidden;
     border-radius: var(--radius-surface);
     box-shadow:
@@ -244,11 +245,11 @@
   .chip {
     position: absolute;
     top: 8px;
-    padding: 4px 6px;
+    padding: var(--space-2) var(--space-3);
     border-radius: var(--radius);
     background: var(--badge-backdrop);
     color: var(--badge-text);
-    font-size: calc(10px * var(--ui-scale));
+    font-size: var(--text-xs);
     font-weight: 600;
     line-height: 1;
   }
@@ -266,18 +267,18 @@
   .subtitle {
     margin-top: -6px;
     color: var(--secondary);
-    font-size: calc(13px * var(--ui-scale));
+    font-size: var(--text-lg);
   }
   .capabilities {
     display: flex;
     flex-wrap: wrap;
     justify-content: center;
-    gap: 6px 14px;
-    margin: 2px 0 0;
+    gap: var(--space-3) 14px;
+    margin: var(--space-1) 0 0;
     padding: 0;
     list-style: none;
     color: var(--tertiary);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
   }
   .capabilities span + span::before {
     content: '·';

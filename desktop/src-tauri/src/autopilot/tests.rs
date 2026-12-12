@@ -1683,3 +1683,54 @@ fn autopilot_never_suggests_models_requiring_terms_acceptance() {
         );
     }
 }
+
+#[test]
+fn autopilot_never_suggests_coming_soon_models() {
+    let harness = Harness::with_features(&[
+        FEATURE,
+        "fix_strength",
+        "stage_params_and_masks",
+        "image_multi_fix",
+        "image_faces",
+        "image_lowlight",
+    ]);
+    {
+        let mut catalog = lock(&harness.state.catalog).unwrap();
+        // Keep only coming-soon models (plus give them fake automated_download_allowed /
+        // preset_eligible / installed flags to verify availability == "coming_soon" alone blocks them).
+        catalog.models.retain(|m| m.is_coming_soon());
+        for model in &mut catalog.models {
+            model.installed = true;
+            model.automated_download_allowed = true;
+            model.preset_eligible = true;
+        }
+    }
+    harness.settings(|s| {
+        s.task = "upscale".into();
+        s.output_scale = 4;
+    });
+    harness.checked(json!({
+        "noise": {"severity": 0.80, "level": "strong", "sure": true, "evidence": {"iso": 3200, "crops_over": 8}},
+        "jpeg": {"severity": 0.75, "level": "strong", "sure": true, "evidence": {"blockiness": 2.4}},
+        "blur": {"severity": 0.75, "level": "strong", "sure": true, "evidence": {"kind": "defocus", "sharp_crops": 0, "blurred_crops": 8}},
+        "halos": {"severity": 0.0, "level": "none", "sure": true, "evidence": {}},
+        "lowlight": {"severity": 0.85, "level": "strong", "sure": true, "evidence": {"median_luma": 25.0, "dark_share": 0.7}},
+        "text": {"severity": 0.0, "level": "none", "sure": true, "evidence": {}},
+        "faces": {"severity": 0.85, "level": "strong", "sure": true, "evidence": {"count": 2, "needs_restore": true}},
+        "upscale": {"severity": 0.80, "level": "strong", "sure": true, "evidence": {"recommended_scale": 4, "reason": "small", "already_upscaled": false}},
+        "content": {"severity": 0.80, "level": "strong", "sure": true, "evidence": {"kind": "photo", "subkind": "photo", "monochrome": false, "tone": "colour", "film_grain": false, "media": "image"}}
+    }));
+
+    let plan = harness.plan();
+    if let Some(change) = plan.change {
+        assert_eq!(change.upscaler_model_id, None, "{change:?}");
+        assert!(change.fixes.is_empty(), "{change:?}");
+        assert!(
+            !change
+                .steps
+                .iter()
+                .any(|s| s.step == "faces" || s.step == "lowlight"),
+            "{change:?}"
+        );
+    }
+}

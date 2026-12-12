@@ -660,6 +660,7 @@ test.describe('overflow and alignment', () => {
         all.map((row) => {
           const fit = row.querySelector<HTMLElement>('.row-fit span');
           return {
+            soon: row.classList.contains('soon'),
             row: row.scrollWidth - row.clientWidth,
             fit: fit ? fit.getBoundingClientRect().right - row.getBoundingClientRect().right : 0,
             line: !!fit,
@@ -668,8 +669,10 @@ test.describe('overflow and alignment', () => {
       );
       for (const entry of widths) {
         expect(entry.row).toBeLessThanOrEqual(0);
-        expect(entry.fit).toBeLessThanOrEqual(0);
-        expect(entry.line).toBe(true);
+        if (!entry.soon) {
+          expect(entry.fit).toBeLessThanOrEqual(0);
+          expect(entry.line).toBe(true);
+        }
       }
       expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
       await list.evaluate((el) => el.scrollTo(0, el.scrollHeight));
@@ -968,6 +971,28 @@ test.describe('hold M and hint (spec A)', () => {
     await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible();
     await expect(page.locator('#settings-hold-compare')).toHaveCount(0);
   });
+});
+
+test('the interface scale grows text set with the size tokens', async ({ page }) => {
+  // The tokens use var(--ui-scale); they must be computed where the window sets the scale (.app-shell), not on
+  // :root, where the scale is always 1.
+  const sizes = async () =>
+    page.evaluate(() =>
+      ['.panel-head-title', '.fix-name'].map((selector) => {
+        const el = document.querySelector(selector);
+        return el ? parseFloat(getComputedStyle(el).fontSize) : NaN;
+      }),
+    );
+  await openApp(page, ready);
+  await showPane(page, 'enhance');
+  const normal = await sizes();
+  await openApp(page, { ...ready, settings: { ...ready.settings, interface_scale: 125 } });
+  await showPane(page, 'enhance');
+  const scaled = await sizes();
+  for (const [i, size] of normal.entries()) {
+    expect(size).toBeGreaterThan(0);
+    expect(scaled[i]).toBeCloseTo(size * 1.25, 1);
+  }
 });
 
 test('with scrollbars that take room, the Enhance column keeps its content width and cuts nothing at 125 %', async ({

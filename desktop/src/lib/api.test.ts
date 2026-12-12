@@ -11,6 +11,7 @@ vi.mock('@tauri-apps/api/path', () => ({
 }));
 
 import {
+  bootstrap,
   cancelEngineInstall,
   chooseCustomModel,
   chooseEditModelFile,
@@ -36,6 +37,7 @@ import {
   getStepStrokes,
   importImageSequence,
   setRepairStrokes,
+  setMediaSettings,
   setStepStrokes,
   setImageSequenceFps,
   installEngine,
@@ -45,6 +47,7 @@ import {
   listenForWorker,
   planJob,
   refreshEngineCatalog,
+  refreshSnapshot,
   removeEngine,
   saveCustomEditModel,
   resetModelDirectory,
@@ -57,6 +60,71 @@ import { demoSnapshot } from './demo';
 afterEach(() => {
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   listen.mockReset();
+});
+
+describe('the host state', () => {
+  it('crosses whole once, then as the changes since the revision the window holds', async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    const { media, jobs, ...sections } = demoSnapshot();
+    invoke.mockReset();
+    invoke.mockResolvedValueOnce({
+      revision: 4,
+      since: 0,
+      full: true,
+      sections,
+      media: { order: media.map((item) => item.id), items: media },
+      jobs: { order: jobs.map((job) => job.id), items: jobs },
+    });
+    const first = await bootstrap();
+    expect(invoke).toHaveBeenLastCalledWith('get_snapshot_changes', { since: 0 });
+    expect(first.media).toEqual(media);
+
+    const runtime = { ...first.runtime, progress: 50 };
+    invoke.mockResolvedValueOnce({ revision: 5, since: 4, full: false, sections: { runtime } });
+    const second = await refreshSnapshot();
+    expect(invoke).toHaveBeenLastCalledWith('get_snapshot_changes', { since: 4 });
+    expect(second.runtime.progress).toBe(50);
+    expect(second.media).toBe(first.media);
+    expect(second.settings).toBe(first.settings);
+    // The caller may replace a part of its copy without changing the next answer's base.
+    second.settings = { ...second.settings, task: 'denoise' };
+
+    invoke.mockResolvedValueOnce({ revision: 5, since: 5, full: false, sections: {} });
+    const third = await refreshSnapshot();
+    expect(third.settings).toBe(first.settings);
+    expect(third.runtime).toBe(second.runtime);
+  });
+
+  it('asks for the whole state when an answer does not fit the copy the window holds', async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    const { media, jobs, ...sections } = demoSnapshot();
+    const full = (revision: number) => ({
+      revision,
+      since: 0,
+      full: true,
+      sections,
+      media: { order: media.map((item) => item.id), items: media },
+      jobs: { order: jobs.map((job) => job.id), items: jobs },
+    });
+    invoke.mockReset();
+    invoke.mockResolvedValueOnce(full(1));
+    await bootstrap();
+    invoke
+      .mockResolvedValueOnce({
+        revision: 3,
+        since: 2,
+        full: false,
+        sections: {},
+        media: { order: ['not-held'], items: [] },
+      })
+      .mockResolvedValueOnce(full(3));
+    const state = await refreshSnapshot();
+    expect(invoke.mock.calls.slice(-2)).toEqual([
+      ['get_snapshot_changes', { since: 1 }],
+      ['get_snapshot_changes', { since: 0 }],
+    ]);
+    expect(state.media).toEqual(media);
+  });
 });
 
 describe('worker messages from the host', () => {
@@ -363,6 +431,31 @@ it('reads and writes the strokes of a painted step by its id', async () => {
     mediaId: 'm1',
     step: 'noise',
     strokes,
+  });
+});
+
+it('gives a file its own settings, or takes them away with null', async () => {
+  const own = {
+    quality: 'best' as const,
+    content: 'photo' as const,
+    fixes: [],
+    preset_pins: {},
+    selected_model_id: 'hat_s_x4',
+    selected_video_model_id: '',
+    fix_stages: [],
+    output_scale: 2,
+  };
+  invoke.mockResolvedValueOnce(undefined);
+  await setMediaSettings('m1', own);
+  expect(invoke).toHaveBeenLastCalledWith('set_media_settings', {
+    mediaId: 'm1',
+    settings: own,
+  });
+  invoke.mockResolvedValueOnce(undefined);
+  await setMediaSettings('m1', null);
+  expect(invoke).toHaveBeenLastCalledWith('set_media_settings', {
+    mediaId: 'm1',
+    settings: null,
   });
 });
 

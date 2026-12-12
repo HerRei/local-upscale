@@ -2,8 +2,10 @@ import { mount } from 'svelte';
 import App from './App.svelte';
 import './styles.css';
 import { captureFrontendErrors } from './lib/frontendErrors';
+import { devdiagRecord } from './lib/devdiagGate';
 
 captureFrontendErrors();
+devdiagRecord('startup', 'window');
 
 const target = document.getElementById('app');
 

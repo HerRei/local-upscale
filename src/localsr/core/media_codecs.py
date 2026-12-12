@@ -18,6 +18,12 @@ import av
 from av.bitstream import BitStreamFilterContext
 from av.codec.codec import Properties
 
+# Engine features (worker `engine_info`): `video_bit_depth` 10 on an SDR video job, and
+# SVT-AV1 film-grain synthesis/denoise options on AV1 video export. Whether the chosen codec
+# can be written on this computer is checked per job (`validate_export`).
+from .media_features import AV1_FILM_GRAIN_FEATURE as AV1_FILM_GRAIN_FEATURE
+from .media_features import HIGH_DEPTH_SDR_FEATURE as HIGH_DEPTH_SDR_FEATURE
+
 BUNDLED_OUTPUT_CODECS = ("av1", "vp9", "ffv1")
 EXTERNAL_OUTPUT_CODECS = ("h264", "hevc")
 # Apple ProRes uses macOS AVFoundation or, for 422 HQ, the user's FFmpeg.
@@ -71,11 +77,6 @@ class VideoEncodeSpec:
     options: dict[str, str] = field(default_factory=dict)
 
 
-# Engine feature (worker `engine_info`): `video_bit_depth` 10 on an SDR video job. Whether the
-# chosen codec can be written on this computer is checked per job (`validate_export`).
-HIGH_DEPTH_SDR_FEATURE = "video_high_depth_sdr"
-# Engine feature: SVT-AV1 film-grain synthesis/denoise options on AV1 video export.
-AV1_FILM_GRAIN_FEATURE = "video_av1_film_grain"
 _MAX_SVT_FILM_GRAIN_LEVEL = 50
 
 

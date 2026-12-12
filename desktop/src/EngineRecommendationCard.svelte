@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Progress from './Progress.svelte';
   import { SingleDownloadLine } from './lib/downloadProgress';
   import type { EngineOffer } from './lib/engines';
   import type { EngineDownloadStatus } from './lib/types';
@@ -52,8 +53,12 @@
         {#if downloadDetailText}
           <span class="engine-progress-detail">{downloadDetailText}</span>
         {/if}
-        <progress class="download-progress" max={download.total || 1} value={download.downloaded}
-        ></progress>
+        <Progress
+          class="download-progress"
+          gap="var(--space-3)"
+          value={download.downloaded / (download.total || 1)}
+          label={`Downloading ${offer.shortName} engine`}
+        />
       {:else if download.stage === 'installing'}
         <span>Unpacking and verifying {offer.shortName} engine…</span>
       {:else}
@@ -88,7 +93,7 @@
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
-    gap: 12px;
+    gap: var(--space-5);
     padding: 10px 14px;
     border-bottom: 1px solid var(--border);
     background: var(--panel);
@@ -117,12 +122,12 @@
   }
   .text {
     display: grid;
-    gap: 4px;
+    gap: var(--space-2);
     min-width: 0;
   }
   .text span {
     color: var(--text);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
   }
   .text .engine-progress-detail {
     color: var(--secondary);
@@ -133,16 +138,16 @@
   }
   .buttons {
     display: flex;
-    gap: 6px;
+    gap: var(--space-3);
     flex-wrap: wrap;
   }
   .notice-button {
-    padding: 6px 11px;
+    padding: var(--space-3) 11px;
     border: 1px solid var(--border);
     border-radius: var(--radius);
     background: var(--raised);
     color: var(--text);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
   }
   .notice-button.primary {
     border-color: var(--accent);

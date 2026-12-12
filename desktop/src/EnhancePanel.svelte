@@ -2528,12 +2528,12 @@
   .top-section {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--space-4);
   }
   .recipe-bar {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 6px;
+    gap: var(--space-3);
   }
   .recipe-bar.single {
     grid-template-columns: 1fr;
@@ -2542,7 +2542,7 @@
     display: flex;
     justify-content: flex-start;
     margin-top: -2px;
-    padding-left: 2px;
+    padding-left: var(--space-1);
   }
   .recipe-save-inline {
     font-size: calc(11.5px * var(--ui-scale));
@@ -2552,19 +2552,19 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    margin-top: 2px;
+    gap: var(--space-4);
+    margin-top: var(--space-1);
     min-height: calc(24px * var(--ui-scale));
   }
   .edit-lightning-key {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--space-3);
     min-width: 0;
   }
   .edit-lightning-meta {
     color: var(--tertiary);
-    font-size: calc(11px * var(--ui-scale));
+    font-size: var(--text-sm);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -2573,7 +2573,7 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    padding: 0 8px;
+    padding: 0 var(--space-4);
     min-height: 24px;
     font-size: calc(11.5px * var(--ui-scale));
   }
@@ -2586,7 +2586,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
+    gap: var(--space-3);
     padding: 0 9px;
   }
   .auto-recipe-btn {
@@ -2594,7 +2594,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 6px;
+    gap: var(--space-3);
     border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
     background: color-mix(in srgb, var(--accent) 13%, var(--raised));
     color: var(--text);
@@ -2614,32 +2614,32 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: var(--space-4);
     min-width: 0;
     min-height: calc(24px * var(--ui-scale));
     color: var(--secondary);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
   }
   .preset-block {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: var(--space-2);
   }
   .preset-meta {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: var(--space-4);
     padding-left: 0;
     min-height: 16px;
-    font-size: calc(11px * var(--ui-scale));
+    font-size: var(--text-sm);
     line-height: 1.3;
     color: var(--tertiary);
   }
   .preset-meta-copy {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--space-3);
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -2670,7 +2670,7 @@
   .video-target-pop {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--space-4);
   }
   .video-target-head {
     color: var(--secondary);
@@ -2684,7 +2684,7 @@
   }
   .video-target-pill {
     min-height: 28px;
-    padding: 0 6px;
+    padding: 0 var(--space-3);
     border: 1px solid var(--hairline);
     border-radius: var(--radius);
     background: var(--recess);
@@ -2705,12 +2705,12 @@
   .video-target-note {
     margin: 0;
     color: var(--tertiary);
-    font-size: calc(11px * var(--ui-scale));
+    font-size: var(--text-sm);
     line-height: 1.35;
   }
   .upscale-model-row {
     grid-template-columns: 76px minmax(0, 1fr) auto;
-    margin-top: 8px;
+    margin-top: var(--space-4);
     padding: 0;
     gap: 0;
   }
@@ -2726,10 +2726,10 @@
     position: relative;
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--space-3);
     min-height: 34px;
-    padding: 0 4px 0 11px;
-    font-size: calc(12px * var(--ui-scale));
+    padding: 0 var(--space-2) 0 11px;
+    font-size: var(--text-md);
   }
   .upscale-model-row .plan-end {
     min-height: 34px;
@@ -2739,7 +2739,7 @@
     padding-left: 11px;
   }
   .upscale-model-row .try-others {
-    margin-top: 2px;
+    margin-top: var(--space-1);
   }
   .upscale-model-row .try-others .link-button {
     padding-block: 0;

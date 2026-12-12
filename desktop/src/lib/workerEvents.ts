@@ -188,6 +188,18 @@ function keptPart(snapshot: AppSnapshot, envelope: WorkerEnvelope): string {
   return keptTilesText(finished, Number(data.total_tiles ?? 0));
 }
 
+const DEFLICKERING_TITLE = 'De-flickering';
+
+/**
+ * De-flicker runs three frames behind the upscaler, one frame between two of its frames, so
+ * frame events keep coming after it until the last frame. Once it names the status line,
+ * they move the counts and the progress but leave the line to it: otherwise the title
+ * would switch back and forth with every frame.
+ */
+function framesNameTheStatus(runtime: RuntimeStatus): boolean {
+  return runtime.status_title !== DEFLICKERING_TITLE;
+}
+
 function previewUrlFromData(data: Record<string, unknown>): string {
   if (typeof data.preview_url === 'string' && data.preview_url) return data.preview_url;
   return typeof data.jpeg_base64 === 'string' && data.jpeg_base64
@@ -470,8 +482,10 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       // message was coalesced away by a newer pulse.
       next.runtime.frames_processed = Math.max(next.runtime.frames_processed ?? 0, frame);
       next.runtime.progress = total > 0 ? (fraction / total) * 100 : 0;
-      next.runtime.status_title = 'Enhancing video';
-      next.runtime.status_detail = `Frame ${frame + 1} of ${total || '?'}${count > 1 && done > 0 ? ` · Tile ${Math.min(done, count)} / ${count}` : ''} · ${remaining > 0 ? `ETA ≈ ${formatDuration(remaining)}` : fraction > 0 ? 'Finishing frame' : 'ETA: measuring first tile…'}`;
+      if (framesNameTheStatus(next.runtime)) {
+        next.runtime.status_title = 'Enhancing video';
+        next.runtime.status_detail = `Frame ${frame + 1} of ${total || '?'}${count > 1 && done > 0 ? ` · Tile ${Math.min(done, count)} / ${count}` : ''} · ${remaining > 0 ? `ETA ≈ ${formatDuration(remaining)}` : fraction > 0 ? 'Finishing frame' : 'ETA: measuring first tile…'}`;
+      }
       next.runtime.elapsed_seconds = Number(data.elapsed_seconds ?? 0);
       next.runtime.estimated_remaining_seconds = remaining;
       next.runtime.active_tile_size = Number(data.active_tile_size ?? 0);
@@ -492,7 +506,7 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       if (data.stage === 'deflickering') {
         // Between two upscaled frames: the progress and the estimate stay as they are.
         const eta = next.runtime.estimated_remaining_seconds;
-        next.runtime.status_title = 'De-flickering';
+        next.runtime.status_title = DEFLICKERING_TITLE;
         next.runtime.status_detail = `Frame ${Number(data.completed ?? 0)} of ${Number(data.total ?? 0)}${eta > 0 ? ` · ETA ≈ ${formatDuration(eta)}` : ''}`;
         break;
       }
@@ -556,8 +570,10 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
         const floor = Math.min(99, (next.runtime.frames_processed / total) * 100);
         next.runtime.progress = Math.max(next.runtime.progress, floor);
       }
-      next.runtime.status_title = 'Enhancing video';
-      next.runtime.status_detail = `Frame ${frame + 1} of ${total || '?'} · ${next.runtime.estimated_remaining_seconds > 0 ? `ETA ≈ ${formatDuration(next.runtime.estimated_remaining_seconds)}` : 'ETA: measuring first tile…'}`;
+      if (framesNameTheStatus(next.runtime)) {
+        next.runtime.status_title = 'Enhancing video';
+        next.runtime.status_detail = `Frame ${frame + 1} of ${total || '?'} · ${next.runtime.estimated_remaining_seconds > 0 ? `ETA ≈ ${formatDuration(next.runtime.estimated_remaining_seconds)}` : 'ETA: measuring first tile…'}`;
+      }
       break;
     }
     case 'video_frame_completed': {
@@ -568,8 +584,10 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       if (done > 0 && total > 0) next.runtime.progress = (done / total) * 100;
       const elapsed = Number(data.elapsed_seconds ?? 0);
       const remaining = Number(data.estimated_remaining_seconds ?? 0);
-      next.runtime.status_title = 'Enhancing video';
-      next.runtime.status_detail = `Frame ${done} of ${total || '?'}${remaining > 0 ? ` · ETA ≈ ${formatDuration(remaining)}` : ''}`;
+      if (framesNameTheStatus(next.runtime)) {
+        next.runtime.status_title = 'Enhancing video';
+        next.runtime.status_detail = `Frame ${done} of ${total || '?'}${remaining > 0 ? ` · ETA ≈ ${formatDuration(remaining)}` : ''}`;
+      }
       if (done > 0 && elapsed > 0) {
         next.runtime.elapsed_seconds = elapsed;
         next.runtime.estimated_remaining_seconds = remaining;

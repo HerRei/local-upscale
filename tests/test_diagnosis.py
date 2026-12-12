@@ -1393,3 +1393,54 @@ def test_video_clips_are_checked_for_scale_scan_content_and_flicker(tmp_path):
     inter_res = diagnosis.check_photo(interlaced_clip)
     assert inter_res["defects"]["scan"]["evidence"]["scan"] == "interlaced"
     assert inter_res["defects"]["content"]["evidence"]["kind"] == "old_video"
+
+
+def test_bw_content_fixture_sources_are_recorded():
+    fixtures_dir = Path(__file__).parent / "fixtures" / "content_bw"
+    sources = json.loads((fixtures_dir / "sources.json").read_text(encoding="utf-8"))
+    assert {item["file"] for item in sources} == {p.name for p in fixtures_dir.glob("*.jpg")}
+    for item in sources:
+        assert item["licence"] in {"Public domain", "CC0"}
+        assert item["commons_page"].startswith("https://commons.wikimedia.org/wiki/")
+        assert item["image_url"].startswith("https://upload.wikimedia.org/")
+        assert item["original_sha256"] and item["title"]
+
+
+def test_antique_bw_portraits_read_as_photo_and_find_faces_while_bw_illustrations_stay_illustration(
+    tmp_path, monkeypatch
+):
+    from localsr.core.model_catalog import ModelStore
+
+    faces_dir = Path(__file__).parent / "fixtures" / "faces"
+    bw_dir = Path(__file__).parent / "fixtures" / "content_bw"
+    sources = json.loads((bw_dir / "sources.json").read_text(encoding="utf-8"))
+    portraits = [faces_dir / "two_faces.jpg", faces_dir / "single_portrait.jpg"] + [
+        bw_dir / item["file"] for item in sources if item["kind"] == "portrait"
+    ]
+    illustrations = [bw_dir / item["file"] for item in sources if item["kind"] == "illustration"]
+    assert len(portraits) >= 6 and len(illustrations) >= 3
+
+    # Verify with the Haar fallback (fresh install without face_landmarker.task downloaded).
+    empty_store = ModelStore(tmp_path / "empty_models")
+    monkeypatch.setattr(diagnosis, "_model_store", lambda: empty_store)
+    for portrait in portraits:
+        res = diagnosis.check_photo(portrait)
+        content = res["defects"]["content"]
+        faces = res["defects"]["faces"]
+        assert content["evidence"]["kind"] == "photo", (portrait.name, content)
+        assert content["sure"] is True, (portrait.name, content)
+        assert faces["sure"] is True, (portrait.name, faces)
+        expected_min = 2 if portrait.name == "two_faces.jpg" else 1
+        assert faces["evidence"]["count"] >= expected_min, (portrait.name, faces)
+
+    for illus in illustrations:
+        res = diagnosis.check_photo(illus)
+        content = res["defects"]["content"]
+        assert content["evidence"]["kind"] == "illustration", (illus.name, content)
+        assert content["sure"] is True, (illus.name, content)
+
+    # Grayscale cel/line illustration also stays classified as illustration.
+    anime_bw = np.asarray(Image.fromarray(_anime_picture()).convert("L").convert("RGB"))
+    anime_bw_res = diagnosis.check_photo(save(tmp_path / "anime_bw.png", anime_bw))
+    assert anime_bw_res["defects"]["content"]["evidence"]["kind"] == "illustration"
+    assert anime_bw_res["defects"]["content"]["sure"] is True

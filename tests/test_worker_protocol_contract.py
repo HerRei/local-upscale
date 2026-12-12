@@ -1,4 +1,5 @@
 import json
+import re
 import tomllib
 from pathlib import Path
 
@@ -236,6 +237,7 @@ def test_the_engine_answers_a_capabilities_request_with_its_hardware():
     assert answer["type"] == "capabilities_info", answer
     assert any(device["id"] == "cpu" for device in answer["data"]["devices"])
     assert "gpu_suggestion" in answer["data"]
+    assert answer["data"]["device_choice"]["code"] in {"picked", "only_device", "cpu_faster"}
 
 
 def test_batch_request_is_additive_and_carries_individual_job_payloads():
@@ -480,7 +482,8 @@ REQUEST_SCHEMAS = {
 # Dataclass fields that stay out of the schema on purpose: none today.
 DATACLASS_ONLY_FIELDS: dict[str, set[str]] = {}
 # Schema properties without a dataclass field: the pathRequest bag also serves
-# preview_request, and the host sends the external ffmpeg path with probes.
+# preview_request (job_id: a photo job's finished picture, before its file is saved), and
+# the host sends the external ffmpeg path with probes.
 SCHEMA_ONLY_FIELDS = {
     "MediaProbeRequest": {
         "image_path",
@@ -488,6 +491,7 @@ SCHEMA_ONLY_FIELDS = {
         "slot",
         "generation",
         "target_id",
+        "job_id",
         "external_ffmpeg",
     },
 }
@@ -548,6 +552,8 @@ def test_every_response_type_has_a_host_or_ui_handler_except_the_listed_ones():
     schema = _schema()
     response = _schema_properties(schema, schema["$defs"]["workerResponse"])["type"]["enum"]
     host = (ROOT / "desktop" / "src-tauri" / "src" / "worker.rs").read_text(encoding="utf-8")
+    # The event gate's ordering rule names types it orders, not types it handles.
+    host = re.sub(r"\nfn keeps_held\(.*?\n\}\n", "\n", host, flags=re.S)
     reducer = (ROOT / "desktop" / "src" / "lib" / "workerEvents.ts").read_text(encoding="utf-8")
     unhandled = {
         name for name in response if f'"{name}"' not in host and f"'{name}'" not in reducer

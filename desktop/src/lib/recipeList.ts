@@ -1,4 +1,5 @@
 import { customModels, defaultCustomModelName } from './customModels';
+import { available } from './comingSoon';
 import { editFamilyLabel, editSpeedAddon, editStepsFor, editVariantName } from './editing';
 import { outputSummary } from './enhancePanel';
 import { fixStageKind, FIX_ROW_LABELS } from './fixStages';
@@ -144,7 +145,7 @@ export function recipePlanLine(recipe: Recipe, catalog: CatalogSubset): string {
       if (recipe.model_id === '__custom__') {
         stages.push(makePlanStage('restore', 'primary', 'Fix'));
       } else if (!recipe.stages && recipe.model_id) {
-        const model = catalog.models.find((entry) => entry.model_id === recipe.model_id);
+        const model = available(catalog.models).find((entry) => entry.model_id === recipe.model_id);
         if (model && model.native_scale === 1) {
           const fix = fixesOf(model).find(
             (candidate): candidate is Exclude<FixKind, 'faces'> => candidate !== 'faces',
@@ -160,7 +161,9 @@ export function recipePlanLine(recipe: Recipe, catalog: CatalogSubset): string {
       }
     } else {
       for (const selection of fixStages) {
-        const model = catalog.models.find((entry) => entry.model_id === selection.model_id);
+        const model = available(catalog.models).find(
+          (entry) => entry.model_id === selection.model_id,
+        );
         stages.push(
           makePlanStage(
             fixStageKind(model, selection.fix),
@@ -183,7 +186,7 @@ export function recipePlanLine(recipe: Recipe, catalog: CatalogSubset): string {
           : `Upscale ×${recipe.output_scale}`;
     const bundle = isVideo
       ? undefined
-      : catalog.photo_models?.find((entry) => entry.model_id === recipe.model_id);
+      : available(catalog.photo_models ?? []).find((entry) => entry.model_id === recipe.model_id);
     stages.push(
       bundle
         ? { ...makePlanStage(kind, 'primary', label), photoModel: bundle }
@@ -342,21 +345,23 @@ function catalogModelNames(catalog: CatalogSubset, modelIds: readonly string[]):
   const names: string[] = [];
   for (const id of modelIds) {
     if (!id || id === 'frame_by_frame' || id === '__custom__') continue;
-    const image = catalog.models.find((entry) => entry.model_id === id);
+    const image = available(catalog.models).find((entry) => entry.model_id === id);
     if (image) {
       names.push(displayName(image));
       continue;
     }
-    const video = [...(catalog.video_models ?? []), ...(catalog.photo_models ?? [])].find(
-      (entry) => entry.model_id === id,
-    );
+    const video = [
+      ...available(catalog.video_models ?? []),
+      ...available(catalog.photo_models ?? []),
+    ].find((entry) => entry.model_id === id);
     if (video) {
       names.push(videoModelShortName(video));
       continue;
     }
-    const extra = [...(catalog.interpolation_models ?? []), ...(catalog.audio_models ?? [])].find(
-      (entry) => entry.model_id === id,
-    );
+    const extra = [
+      ...available(catalog.interpolation_models ?? []),
+      ...available(catalog.audio_models ?? []),
+    ].find((entry) => entry.model_id === id);
     if (extra) names.push(extra.name.split(' — ')[0]);
   }
   return names;
@@ -536,7 +541,7 @@ function recipeStagesForDetail(
       previewSettings.selected_model_id &&
       previewSettings.selected_model_id !== '__custom__'
     ) {
-      const model = snapshot.catalog.models.find(
+      const model = available(snapshot.catalog.models).find(
         (entry) => entry.model_id === previewSettings.selected_model_id,
       );
       if (model && model.native_scale === 1) {
@@ -555,7 +560,7 @@ function recipeStagesForDetail(
     Boolean(previewSettings.selected_video_model_id) &&
     previewSettings.selected_video_model_id !== 'frame_by_frame';
   const selectedVideoModel = usingTemporalVideo
-    ? snapshot.catalog.video_models.find(
+    ? available(snapshot.catalog.video_models).find(
         (entry) => entry.model_id === previewSettings.selected_video_model_id,
       )
     : undefined;
@@ -600,7 +605,7 @@ function editRecipeStep(recipe: Recipe, snapshot: AppSnapshot): EditRecipeStep {
   const custom = recipe.edit_model_id === '__custom__';
   const model = custom
     ? (snapshot.edit.custom_model ?? undefined)
-    : snapshot.edit.models.find((entry) => entry.model_id === recipe.edit_model_id);
+    : available(snapshot.edit.models).find((entry) => entry.model_id === recipe.edit_model_id);
   const addon =
     recipe.edit_speed === 'lightning'
       ? editSpeedAddon(model, snapshot.edit.addons, snapshot.engine?.features ?? [])

@@ -90,11 +90,11 @@
     position: relative;
     display: flex;
     align-items: center;
-    margin: 8px 0 2px;
+    margin: var(--space-4) 0 var(--space-1);
   }
   .picker-label {
     color: var(--secondary);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
   }
   .picker {
     display: flex;
@@ -105,13 +105,13 @@
     align-items: flex-start;
     gap: 7px;
     width: 100%;
-    padding: 6px 7px;
+    padding: var(--space-3) 7px;
     border: 0;
     border-radius: var(--radius);
     background: transparent;
     color: var(--text);
     font: inherit;
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
     text-align: left;
   }
   .picker-option.chosen {
@@ -145,7 +145,7 @@
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 2px 6px;
+    gap: var(--space-1) var(--space-3);
   }
   .picker-name {
     min-width: 0;
@@ -154,7 +154,7 @@
   }
   .picker-sub {
     color: var(--secondary);
-    font-size: calc(11px * var(--ui-scale));
+    font-size: var(--text-sm);
     line-height: 1.4;
   }
 </style>

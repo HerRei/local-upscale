@@ -58,6 +58,7 @@
           <div
             class="setup-mock-half left"
             data-theme="dark"
+            data-polarity="dark"
             data-palette={colourBlind ? 'colour-blind' : 'default'}
           >
             <div class="setup-mock-bar"><span></span><span></span><span></span></div>
@@ -69,6 +70,7 @@
           <div
             class="setup-mock-half right"
             data-theme="light"
+            data-polarity="light"
             data-palette={colourBlind ? 'colour-blind' : 'default'}
           >
             <div class="setup-mock-bar"></div>
@@ -86,6 +88,7 @@
           class:setup-mock-christmas={option.id === 'christmas'}
           aria-hidden="true"
           data-theme={option.id}
+          data-polarity={option.id === 'light' ? 'light' : 'dark'}
           data-palette={colourBlind ? 'colour-blind' : 'default'}
         >
           <div class="setup-mock-bar"><span></span><span></span><span></span></div>

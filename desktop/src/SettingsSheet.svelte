@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Progress from './Progress.svelte';
   import { onDestroy, onMount, tick } from 'svelte';
   import BenchmarkPanel from './BenchmarkPanel.svelte';
   import FileName from './FileName.svelte';
@@ -756,9 +757,9 @@
               </p>
             {:else if npuSelected}
               <p class="settings-note">
-                The NPU runs SPAN, Real-ESRGAN, FBCNN and NAFNet models; others run on the CPU.
-                LocalSR compiles a model once for the NPU, which can take a minute, and checks once
-                that its result matches the CPU's.
+                The NPU runs SPAN, PULSE, Real-ESRGAN, FBCNN and NAFNet models; others run on the
+                CPU. LocalSR compiles a model once for the NPU, which can take a minute, and checks
+                once that its result matches the CPU's.
               </p>
             {/if}
           </div>
@@ -984,12 +985,12 @@
               >
             </div>
             {#if movingModels}
-              <progress
+              <Progress
                 class="download-progress"
-                max="100"
-                value={modelMoveProgress?.progress ?? 0}
-                aria-label="Moving models"
-              ></progress>
+                gap="var(--space-3)"
+                value={(modelMoveProgress?.progress ?? 0) / 100}
+                label="Moving models"
+              />
             {:else if !modelDirectoryMissing && settings.model_directory}
               <div class="eyebrow-actions">
                 <button

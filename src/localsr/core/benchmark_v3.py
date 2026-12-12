@@ -369,9 +369,12 @@ def _verify_backend_execution(
         return True, None
     if dev_type in {"directml", "openvino", "npu"}:
         active_model = getattr(engine, "active_model", None)
-        expected_provider = (
-            "DmlExecutionProvider" if dev_type == "directml" else "OpenVINOExecutionProvider"
-        )
+        if dev_type == "directml":
+            expected_provider = "DmlExecutionProvider"
+        elif str(device_entry.get("id", "")).startswith("qnn:"):
+            expected_provider = "QNNExecutionProvider"
+        else:
+            expected_provider = "OpenVINOExecutionProvider"
         if getattr(active_model, "execution_provider", None) == expected_provider:
             if (
                 not getattr(active_model, "execution_verified", False)

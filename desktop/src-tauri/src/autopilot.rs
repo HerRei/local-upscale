@@ -486,10 +486,9 @@ fn has_feature(features: &[String], feature: &str) -> bool {
 }
 
 fn diagnosis_model(catalog: &CatalogManifest) -> Option<&CatalogModel> {
-    catalog
-        .models
-        .iter()
-        .find(|model| model.purposes.iter().any(|p| p == DIAGNOSIS_PURPOSE))
+    catalog.models.iter().find(|model| {
+        !model.is_coming_soon() && model.purposes.iter().any(|p| p == DIAGNOSIS_PURPOSE)
+    })
 }
 
 fn local_diagnosis_path(state: &AppState, settings: &UiSettings) -> Option<String> {
@@ -891,7 +890,7 @@ fn not_offered(inputs: &Inputs) -> Option<AutopilotReason> {
         .catalog
         .photo_models
         .iter()
-        .any(|model| model.model_id == main)
+        .any(|model| !model.is_coming_soon() && model.model_id == main)
     {
         return Some(reason("main_model", &[("model_id", json!(main))]));
     }
@@ -962,7 +961,8 @@ fn pinned_model<'a>(
 ) -> Option<&'a CatalogModel> {
     let id = settings.preset_pins.get(&format!("fix/{fix}/{quality}"))?;
     catalog.models.iter().find(|model| {
-        model.model_id == *id
+        !model.is_coming_soon()
+            && model.model_id == *id
             && model.native_scale == 1
             && model.fixes.iter().any(|found| found == fix)
             && model.commercial_use_allowed == Some(true)
@@ -1048,7 +1048,8 @@ fn choose_preset_upscaler<'a>(
     ] {
         if let Some(pin_id) = settings.preset_pins.get(&pin_slot) {
             if let Some(pinned) = catalog.models.iter().find(|m| {
-                m.model_id == *pin_id
+                !m.is_coming_soon()
+                    && m.model_id == *pin_id
                     && m.native_scale > 1
                     && m.purposes.iter().any(|p| p == "upscale")
                     && m.commercial_use_allowed == Some(true)
@@ -1064,7 +1065,8 @@ fn choose_preset_upscaler<'a>(
         .models
         .iter()
         .filter(|m| {
-            m.preset_eligible
+            !m.is_coming_soon()
+                && m.preset_eligible
                 && m.commercial_use_allowed == Some(true)
                 && !m.terms_acceptance_required
                 && m.automated_download_allowed
@@ -1102,7 +1104,8 @@ fn choose_blur_fix<'a>(
         .models
         .iter()
         .filter(|m| {
-            m.preset_eligible
+            !m.is_coming_soon()
+                && m.preset_eligible
                 && m.commercial_use_allowed == Some(true)
                 && !m.terms_acceptance_required
                 && m.automated_download_allowed
@@ -1127,7 +1130,7 @@ fn step_detector_download(catalog: &CatalogManifest, step_id: &str) -> u64 {
                 .iter()
                 .find(|m| m.model_id == dl.id)
                 .map_or(Some(dl.size_bytes), |m| {
-                    (!m.installed).then_some(m.size_bytes)
+                    (!m.is_coming_soon() && !m.installed).then_some(m.size_bytes)
                 })
         })
         .sum()
@@ -1158,12 +1161,11 @@ fn pick_table_fix<'a>(
         if plan.fix != fix {
             continue;
         }
-        let Some(model) = inputs
-            .catalog
-            .models
-            .iter()
-            .find(|model| model.model_id == plan.model_id && model.sha256 == plan.sha256)
-        else {
+        let Some(model) = inputs.catalog.models.iter().find(|model| {
+            !model.is_coming_soon()
+                && model.model_id == plan.model_id
+                && model.sha256 == plan.sha256
+        }) else {
             continue;
         };
         if model.terms_acceptance_required || !model.automated_download_allowed {
@@ -1461,7 +1463,8 @@ fn decide_full_recipe(inputs: &Inputs, findings: &[AutopilotFinding], quality: &
 
     if sure_active("faces") && has_feature(inputs.features, "image_faces") {
         if let Some(face_model) = inputs.catalog.models.iter().find(|m| {
-            m.purposes.iter().any(|p| p == "face_recovery")
+            !m.is_coming_soon()
+                && m.purposes.iter().any(|p| p == "face_recovery")
                 && !m.terms_acceptance_required
                 && m.automated_download_allowed
                 && !too_heavy(m, inputs.capabilities, &settings.device_id)
@@ -1488,7 +1491,8 @@ fn decide_full_recipe(inputs: &Inputs, findings: &[AutopilotFinding], quality: &
 
     if !is_video && sure_active("lowlight") && has_feature(inputs.features, "image_lowlight") {
         if let Some(ll_model) = inputs.catalog.models.iter().find(|m| {
-            m.purposes.iter().any(|p| p == "lowlight")
+            !m.is_coming_soon()
+                && m.purposes.iter().any(|p| p == "lowlight")
                 && !m.terms_acceptance_required
                 && m.automated_download_allowed
                 && !too_heavy(m, inputs.capabilities, &settings.device_id)
@@ -1803,11 +1807,10 @@ fn decide(
         return Decision::nothing("none", reason("size", &[("scale", json!(size))]));
     };
     if size > 1 && !as_if_pressed {
-        let upscaler = inputs
-            .catalog
-            .models
-            .iter()
-            .find(|model| model.model_id == settings.selected_model_id);
+        let upscaler =
+            inputs.catalog.models.iter().find(|model| {
+                !model.is_coming_soon() && model.model_id == settings.selected_model_id
+            });
         if baseline.model_id != settings.selected_model_id
             || upscaler.is_none_or(|model| model.sha256 != baseline.sha256)
         {
@@ -1854,12 +1857,11 @@ fn decide(
         if !allowed.contains(&plan.fix.as_str()) {
             continue;
         }
-        let Some(model) = inputs
-            .catalog
-            .models
-            .iter()
-            .find(|model| model.model_id == plan.model_id && model.sha256 == plan.sha256)
-        else {
+        let Some(model) = inputs.catalog.models.iter().find(|model| {
+            !model.is_coming_soon()
+                && model.model_id == plan.model_id
+                && model.sha256 == plan.sha256
+        }) else {
             continue;
         };
         if model.terms_acceptance_required || !model.automated_download_allowed {

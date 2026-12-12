@@ -68,8 +68,7 @@ function check(result: Awaited<ReturnType<typeof sample>>, label: string) {
 
 for (const [name, selector] of [
   ['the sweep over the picture', '.edit-sweep.on'],
-  ['the status bar line', '.status-bar .progress i'],
-  ["the Inputs row's line", '.media-list .row-progress i'],
+  ['the status bar sheen', '.status-bar .progress .sheen'],
 ] as const)
   test(`${name} keeps running without a restart`, async ({ page }) => {
     // The suite runs with reduced motion; the animations are what is under test here.
@@ -101,27 +100,28 @@ for (const [name, selector] of [
     check(result, name);
   });
 
-for (const [name, track] of [
-  ['status bar', '.status-bar .progress'],
-  ['row', '.media-list .row-progress'],
-] as const)
-  test(`the ${name} shine is as wide as the whole line, whatever the fill`, async ({ page }) => {
-    await page.emulateMedia({ reducedMotion: 'no-preference' });
-    await openApp(page, running);
-    const widths = await page.evaluate((selector) => {
-      const line = document.querySelector(selector) as HTMLElement;
-      const fill = line.querySelector('i') as HTMLElement;
-      return {
-        line: line.getBoundingClientRect().width,
-        fill: fill.getBoundingClientRect().width,
-        shine: parseFloat(getComputedStyle(fill, '::after').width),
-        name: getComputedStyle(fill, '::after').animationName,
-      };
-    }, track);
-    expect(widths.fill).toBeLessThan(widths.line * 0.9);
-    expect(widths.shine).toBeCloseTo(widths.line, 0);
-    expect(widths.name).toBe('progress-shine');
+test('the status bar sheen is as wide as the whole line, whatever the fill; the row line is plain', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await openApp(page, running);
+  const widths = await page.evaluate(() => {
+    const line = document.querySelector('.status-bar .progress') as HTMLElement;
+    const fill = line.querySelector('i') as HTMLElement;
+    const sheen = line.querySelector('.sheen') as HTMLElement;
+    return {
+      line: line.getBoundingClientRect().width,
+      fill: fill.getBoundingClientRect().width,
+      sheen: sheen.getBoundingClientRect().width,
+      name: getComputedStyle(sheen).animationName,
+      rowSheen: document.querySelectorAll('.media-list .sheen').length,
+    };
   });
+  expect(widths.fill).toBeLessThan(widths.line * 0.9);
+  expect(widths.sheen).toBeCloseTo(widths.line, 0);
+  expect(widths.name).toBe('progress-shine');
+  expect(widths.rowSheen).toBe(0);
+});
 
 test('the sweep layer stays mounted while no edit runs, so showing it restarts nothing', async ({
   page,

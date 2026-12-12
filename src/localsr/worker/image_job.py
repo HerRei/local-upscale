@@ -29,6 +29,7 @@ from localsr.core.faces.model import NonFiniteOutput
 from localsr.core.grain import add_grain
 from localsr.core.image_io import (
     ImageManager,
+    _picture_of_planes,
     require_output_format,
     resize_rgb_planes,
     source_size,
@@ -76,11 +77,14 @@ from localsr.protocol.messages import (
     JobFailed,
     LivePreviewWarning,
     LogMessage,
+    PreviewReady,
+    ResultPictureReady,
     StageResult,
     WarningMessage,
     WorkerMessage,
 )
 from localsr.worker.job_progress import ImageJobProgress, region_pixels
+from localsr.worker.result_preview import PICTURE_PREVIEW_FORMATS, picture_preview
 
 # 8-bit ImageManager.save allocates ~8 B/px (Pillow image + strips) plus encoder
 # buffers; 16 B/px (32 B/px for 16-bit) keeps an overlapped save within a
@@ -91,6 +95,82 @@ _FALLBACK_AVAILABLE_MEMORY = 1 * 2**30
 STAGE_PICTURE_JPEG_QUALITY = 82
 # Full-size step files fall back to JPEG at this quality when free space on their volume is low.
 STEP_FILE_JPEG_QUALITY = 92
+# The size the host asks every finished result's preview at (RESULT_PREVIEW_MAX_DIMENSION in
+# desktop/src-tauri/src/worker.rs).
+RESULT_PREVIEW_MAX_DIMENSION = 2048
+
+
+class ResultPicturePreview:
+    """The result's preview, made from its pixels in a thread while its file is written.
+
+    The order a job's messages keep: its last tile; result_picture_ready (no pixels) once the
+    preview exists, after which a preview_request with the job_id is answered from it; then
+    job_completed, sent only after the file is complete and renamed into place, or
+    job_failed / job_cancelled. Once the file is in place, a lossless file's preview (its
+    pixels are the picture's) is also kept for the host's request by the file's path, so
+    that request decodes nothing.
+    """
+
+    def __init__(
+        self,
+        job_id: str,
+        output_path: str,
+        output_format: str,
+        emit: Callable[[WorkerMessage], None] | None = None,
+        previews: Any = None,
+    ) -> None:
+        self.job_id = job_id
+        self.output_path = output_path
+        self.lossless = output_format.lower() in PICTURE_PREVIEW_FORMATS
+        self.emit = emit
+        # A ResultPreviewService (offer, withdraw, remember) or None.
+        self.previews = previews
+        self._thread: threading.Thread | None = None
+        self._message: PreviewReady | None = None
+
+    def start(self, picture: Image.Image, icc_profile: bytes | None) -> None:
+        """Called with the picture as it is written (upright, RGB or RGBA, 8-bit)."""
+        if self.previews is None:
+            return
+
+        def render() -> None:
+            try:
+                message = picture_preview(
+                    picture, self.output_path, RESULT_PREVIEW_MAX_DIMENSION, icc_profile
+                )
+            except Exception:  # noqa: BLE001 - the saved file's own preview follows
+                traceback.print_exc(file=sys.stderr)
+                return
+            if not isinstance(message, PreviewReady):
+                return
+            self._message = message
+            self.previews.offer(self.job_id, message)
+            if self.emit is not None:
+                self.emit(
+                    ResultPictureReady(
+                        job_id=self.job_id, width=message.width, height=message.height
+                    )
+                )
+
+        self._thread = threading.Thread(target=render, name="result-picture-preview", daemon=True)
+        self._thread.start()
+
+    def _join_render(self) -> None:
+        if self._thread is not None:
+            self._thread.join()
+            self._thread = None
+
+    def drop(self) -> None:
+        """The file was not saved: the picture is no longer offered."""
+        self._join_render()
+        if self.previews is not None:
+            self.previews.withdraw(self.job_id)
+
+    def keep(self) -> None:
+        """After the file is complete and in place: keep its preview for the host."""
+        self._join_render()
+        if self.lossless and self.previews is not None and self._message is not None:
+            self.previews.remember(self._message, RESULT_PREVIEW_MAX_DIMENSION)
 
 
 def overlap_pixel_threshold(bit_depth: int = 8) -> int:
@@ -146,6 +226,7 @@ class _SaveTask:
     emit: Callable[[WorkerMessage], None]
     log: Callable[[str], None]
     progress: ImageJobProgress | None = None
+    preview: ResultPicturePreview | None = None
 
 
 def _alpha_plane_8bit(alpha: Any) -> Image.Image:
@@ -158,6 +239,24 @@ def _alpha_plane_8bit(alpha: Any) -> Image.Image:
     if array.dtype == np.uint16:
         return Image.fromarray(np.rint(array / 257.0).astype(np.uint8), mode="L")
     return alpha.convert("L")
+
+
+def _rgb_picture_of_chw(pixels: np.ndarray) -> Image.Image:
+    """Build an RGB Pillow image from (1 or >=3, H, W) pixels without transposing uint8."""
+    array = np.asarray(pixels)
+    if array.ndim == 3 and array.dtype == np.uint8:
+        channels, height, width = array.shape
+        if channels >= 3:
+            return _picture_of_planes(array[:3])
+        if channels == 1:
+            picture = Image.new("RGB", (width, height))
+            for top in range(0, height, 256):
+                band = Image.fromarray(np.ascontiguousarray(array[0, top : top + 256, :]), mode="L")
+                picture.paste(Image.merge("RGB", (band, band, band)), (0, top))
+            return picture
+    if array.shape[0] == 1:
+        array = np.repeat(array, 3, axis=0)
+    return Image.fromarray(np.ascontiguousarray(array[:3].transpose(1, 2, 0)))
 
 
 class StepFiles:
@@ -235,10 +334,7 @@ class StepFiles:
         path = self.path_of(index, variation, jpeg=jpeg)
         partial = path + ".part"
         try:
-            array = np.asarray(pixels)
-            if array.shape[0] == 1:
-                array = np.repeat(array, 3, axis=0)
-            picture = Image.fromarray(np.ascontiguousarray(array[:3].transpose(1, 2, 0)))
+            picture = _rgb_picture_of_chw(pixels)
             if jpeg:
                 picture.save(partial, format="JPEG", quality=STEP_FILE_JPEG_QUALITY)
             else:
@@ -357,7 +453,10 @@ class SavePipeline:
                 # The photo is finished: a stop that comes now, for it or for a later photo,
                 # does not throw it away.
                 if task.progress is not None:
-                    with task.progress.saving(detail=save_message):
+                    with task.progress.saving(
+                        detail=save_message,
+                        strips=lambda: getattr(task.manager, "wrote_in_strips", False),
+                    ):
                         save_notes = save_output(
                             task.manager,
                             task.writer,
@@ -365,6 +464,7 @@ class SavePipeline:
                             task.info,
                             task.data,
                             threading.Event(),
+                            task.preview,
                         )
                 else:
                     save_notes = save_output(
@@ -374,6 +474,7 @@ class SavePipeline:
                         task.info,
                         task.data,
                         threading.Event(),
+                        task.preview,
                     )
             except InterruptedError:
                 task.emit(JobCancelled(job_id=task.job_id))
@@ -429,12 +530,37 @@ def save_output(
     info: NormalizedModelInfo,
     data: Mapping[str, Any],
     cancel_event: threading.Event,
+    preview: ResultPicturePreview | None = None,
 ) -> list[str]:
     """Write a finished image atomically in the job's format, as every image job does.
 
-    Returns what the save left out or changed, as sentences for the job's notes.
+    ``preview`` gets the picture as it is written, and keeps its preview once the file is in
+    place. Returns what the save left out or changed, as sentences for the job's notes.
     """
     bit_depth = int(data.get("output_bit_depth") or 8)
+    try:
+        _save_picture(manager, writer, image, info, data, cancel_event, bit_depth, preview)
+    except BaseException:
+        if preview is not None:
+            preview.drop()
+        raise
+    if preview is not None:
+        preview.keep()
+    notes = list(manager.notes)
+    if data.get("target_pixels"):
+        width, height = data["target_pixels"]
+        size = f"{width} \N{MULTIPLICATION SIGN} {height} px"
+        if data.get("resample_only"):
+            notes.append(f"Resized to {size}; no model ran.")
+        else:
+            notes.append(
+                f"Made at \N{MULTIPLICATION SIGN}{info.scale} and resized to {size} "
+                f"(\N{MULTIPLICATION SIGN}{data['target_factor']:.2f} of the photo)."
+            )
+    return notes
+
+
+def _save_picture(manager, writer, image, info, data, cancel_event, bit_depth, preview):
     identity_kw: dict[str, Any] = {}
     if data.get("expected_output_dir_identity") is not None:
         identity_kw["expected_dir_identity"] = data["expected_output_dir_identity"]
@@ -458,19 +584,8 @@ def save_output(
         **({"raw_source": data["image_path"]} if str(data["output_format"]) == "dng" else {}),
         **({"target_pixels": tuple(data["target_pixels"])} if data.get("target_pixels") else {}),
         **({"ppi": int(data["output_ppi"])} if data.get("output_ppi") else {}),
+        **({"on_picture": preview.start} if preview is not None else {}),
     )
-    notes = list(manager.notes)
-    if data.get("target_pixels"):
-        width, height = data["target_pixels"]
-        size = f"{width} \N{MULTIPLICATION SIGN} {height} px"
-        if data.get("resample_only"):
-            notes.append(f"Resized to {size}; no model ran.")
-        else:
-            notes.append(
-                f"Made at \N{MULTIPLICATION SIGN}{info.scale} and resized to {size} "
-                f"(\N{MULTIPLICATION SIGN}{data['target_factor']:.2f} of the photo)."
-            )
-    return notes
 
 
 def _stage_arrays(stage_input: Any, stage_output: Any) -> tuple[np.ndarray, np.ndarray]:
@@ -788,10 +903,7 @@ def encode_stage_picture(
     """8-bit CHW ``pixels`` reduced to ``max_dimension`` on the long side, as a Base64 JPEG
     with its width and height. A picture with a transparent pixel (``alpha``, its plane) is a
     PNG instead, so the viewer can show the transparency."""
-    array = np.asarray(pixels)
-    if array.shape[0] == 1:
-        array = np.repeat(array, 3, axis=0)
-    picture = Image.fromarray(np.ascontiguousarray(array[:3].transpose(1, 2, 0)))
+    picture = _rgb_picture_of_chw(pixels)
     if alpha is not None:
         plane = _alpha_plane_8bit(alpha)
         if plane.size != picture.size:
@@ -1609,9 +1721,13 @@ class ImageJobRunner:
         keep_partial: Callable[[], bool] | None = None,
         save_pipeline: SavePipeline | None = None,
         overlap_save: bool = False,
+        result_previews: Any = None,
     ) -> None:
         # Whether a stop keeps the finished tiles of the upscaling step (the host asks).
         self.keep_partial = keep_partial
+        # Keeps a finished result's preview for the host's request (ResultPicturePreview).
+        # The server's ResultPreviewService: the finished picture's preview goes there.
+        self.result_previews = result_previews
         self.engine = engine
         self.model_adapter = model_adapter
         self.cancel_event = cancel_event
@@ -1713,6 +1829,7 @@ class ImageJobRunner:
                     output_bit_depth=bit_depth,
                     output_scale=int(data["output_scale"]) if data.get("output_scale") else None,
                     target_pixels=target_pixels,
+                    alpha=manager.alpha_channel is not None,
                 )
                 self._log("Starting inference pipeline...")
                 processing_started_at = time.monotonic()
@@ -1855,6 +1972,7 @@ class ImageJobRunner:
                                 emit=self.emit,
                                 log=self._log,
                                 progress=progress,
+                                preview=self._result_preview(job_id, data),
                             )
                         )
                     except BaseException:
@@ -1865,8 +1983,14 @@ class ImageJobRunner:
                     self.save_pipeline.drain()
                 self._log("Writing final output...")
                 save_message = emit_save_status(self.emit, job_id, writer, info, data)
-                with progress.saving(detail=save_message):
-                    notes.extend(self._save(manager, writer, image, info, data))
+                with progress.saving(
+                    detail=save_message, strips=lambda: getattr(manager, "wrote_in_strips", False)
+                ):
+                    notes.extend(
+                        self._save(
+                            manager, writer, image, info, data, self._result_preview(job_id, data)
+                        )
+                    )
                 notes.extend(self._take_engine_notes())
             if step_files is not None:
                 step_files.finish()
@@ -2733,9 +2857,19 @@ class ImageJobRunner:
         image: dict[str, Any],
         info: NormalizedModelInfo,
         data: Mapping[str, Any],
+        preview: ResultPicturePreview | None = None,
     ) -> list[str]:
         # The image is finished; a stop during the write does not throw it away.
-        return save_output(manager, writer, image, info, data, threading.Event())
+        return save_output(manager, writer, image, info, data, threading.Event(), preview)
+
+    def _result_preview(self, job_id: str, data: Mapping[str, Any]) -> ResultPicturePreview:
+        return ResultPicturePreview(
+            job_id,
+            str(data["output_path"]),
+            str(data["output_format"]),
+            self.emit,
+            self.result_previews,
+        )
 
     def _stop_keeps(self) -> bool:
         """Whether a stop came that keeps the finished part."""

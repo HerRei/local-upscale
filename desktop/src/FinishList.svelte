@@ -228,8 +228,17 @@
   }
 
   let expandedRow: string | null = null;
+  // An opened tray is scrolled clear of the panel's sticky foot, as in FixList.
+  async function revealExpanded(id: string): Promise<void> {
+    await tick();
+    if (expandedRow !== id) return;
+    const row = listEl?.querySelector<HTMLElement>(`.fix-row[data-step="${id}"]`);
+    const tray = row?.parentElement?.querySelector<HTMLElement>('.inline-tray');
+    if (row && tray) revealInScroller(row, tray);
+  }
   function toggleExpanded(id: string): void {
     expandedRow = expandedRow === id ? null : id;
+    if (expandedRow) void revealExpanded(id);
   }
   $: if (inlineExpand) {
     if (settingsLocked) {
@@ -248,6 +257,7 @@
     if (inlineExpand) {
       if (checked && row.id !== TEXT_STEP) {
         expandedRow = row.id;
+        void revealExpanded(row.id);
       } else if (!checked && expandedRow === row.id) {
         expandedRow = null;
       }

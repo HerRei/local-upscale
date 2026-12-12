@@ -4,6 +4,11 @@ use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const AVAILABILITY_COMING_SOON: &str = "coming_soon";
+
+pub fn coming_soon_error_message(name: &str) -> String {
+    format!("{name} is coming soon and can't be used yet.")
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct CatalogManifest {
@@ -87,9 +92,19 @@ pub struct CatalogModel {
     #[serde(default)]
     pub content: Vec<String>,
     #[serde(default)]
+    pub availability: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_size_bytes: Option<u64>,
+    #[serde(default)]
     pub installed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_path: Option<String>,
+}
+
+impl CatalogModel {
+    pub fn is_coming_soon(&self) -> bool {
+        self.availability == AVAILABILITY_COMING_SOON
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -144,6 +159,12 @@ pub struct CatalogVideoModel {
     pub engine_id: String,
     pub support_tier: String,
     #[serde(default)]
+    pub architecture: String,
+    #[serde(default)]
+    pub availability: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_size_bytes: Option<u64>,
+    #[serde(default)]
     pub total_size_bytes: u64,
     #[serde(default)]
     pub installed: bool,
@@ -170,6 +191,12 @@ pub struct CatalogVideoModel {
     /// The licence of each part of a bundle whose parts have different ones.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub licenses: Vec<ComponentLicense>,
+}
+
+impl CatalogVideoModel {
+    pub fn is_coming_soon(&self) -> bool {
+        self.availability == AVAILABILITY_COMING_SOON
+    }
 }
 
 fn is_zero(value: &u64) -> bool {
@@ -232,8 +259,34 @@ pub struct MediaItem {
     /// photo. Dust & scratches and Remove objects have their own counts above.
     #[serde(default)]
     pub step_areas: std::collections::BTreeMap<String, u32>,
+    /// The photo's or video's own Enhance settings (C18); absent when it uses the shared ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_settings: Option<EnhanceSettings>,
+    /// Why Start left this file out (C19); absent when it was not left out. Kept in memory
+    /// until the next Start that names the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_reason: Option<String>,
     pub error: String,
     pub selected: bool,
+}
+
+/// The part of the Enhance settings a single photo or video can keep for itself: what the
+/// image contains, the Fix and Finish rows, the size, the preset and the model picks. Not the
+/// output folder or format, the hardware or the advanced settings; those stay shared.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct EnhanceSettings {
+    pub quality: String,
+    pub content: String,
+    pub fixes: Vec<String>,
+    pub preset_pins: BTreeMap<String, String>,
+    pub selected_model_id: String,
+    pub selected_video_model_id: String,
+    pub fix_stages: Vec<FixStageSelection>,
+    pub step_stages: Vec<StepStageSelection>,
+    pub primary_params: Option<serde_json::Map<String, serde_json::Value>>,
+    pub output_scale: u32,
+    pub target_size: Option<crate::target_size::TargetSizeSetting>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -1016,6 +1069,24 @@ pub struct LastSteps {
     pub directory: std::path::PathBuf,
 }
 
+/// A photo job whose finished result is being written: from the engine's status that the
+/// write began (or its `result_picture_ready`) until the job's `job_completed`, `job_failed` or
+/// `job_cancelled`. Only `job_completed` says the file is in place. Kept by job id, as an
+/// earlier photo of a batch can still be saving after the next one started.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct SavingResult {
+    pub job_id: String,
+    /// The finished picture's size in pixels once the engine holds it in memory; 0 until
+    /// then, and for a save that never offers it (16-bit, DNG, a kept part).
+    pub width: u32,
+    pub height: u32,
+    /// The finished picture's preview in the preview folder, made from the pixels being
+    /// written; empty until it arrived, and for a photo the window does not show.
+    pub preview_url: String,
+    pub preview_width: u32,
+    pub preview_height: u32,
+}
+
 /// The step files the running lone photo job is asked to write.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StepFilesRun {
@@ -1225,6 +1296,57 @@ pub struct AutopilotApplied {
     pub fields: serde_json::Map<String, serde_json::Value>,
 }
 
+impl EnhanceSettings {
+    /// The shared settings with this file's own laid over them, as the checks of the settings
+    /// file see them.
+    pub fn over_settings(&self, shared: &UiSettings) -> UiSettings {
+        let mut settings = shared.clone();
+        settings.quality = self.quality.clone();
+        settings.content = self.content.clone();
+        settings.fixes = self.fixes.clone();
+        settings.preset_pins = self.preset_pins.clone();
+        settings.selected_model_id = self.selected_model_id.clone();
+        settings.selected_video_model_id = self.selected_video_model_id.clone();
+        settings.fix_stages = self.fix_stages.clone();
+        settings.step_stages = self.step_stages.clone();
+        settings.primary_params = self.primary_params.clone();
+        settings.output_scale = self.output_scale;
+        settings.target_size = self.target_size.clone();
+        settings
+    }
+
+    /// The Start input with this file's own settings laid over the shared ones. The recipe
+    /// name stays out: a recipe is shared.
+    pub fn over_input(&self, shared: &StartBatchInput) -> StartBatchInput {
+        let mut input = shared.clone();
+        input.model_id = self.selected_model_id.clone();
+        input.video_model_id = self.selected_video_model_id.clone();
+        input.fix_stages = self.fix_stages.clone();
+        input.step_stages = self.step_stages.clone();
+        input.primary_params = self.primary_params.clone();
+        input.output_scale = self.output_scale;
+        input.target_size = self.target_size.clone();
+        if let Some(ui) = input.ui.as_mut() {
+            ui.quality = self.quality.clone();
+            ui.content = self.content.clone();
+            ui.fixes = self.fixes.clone();
+            ui.recipe_name.clear();
+        }
+        input
+    }
+}
+
+/// What a queue of two or more jobs came to: jobs by outcome, the files Start left out, and
+/// the time from the queue's first job being queued to its last one finishing.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct QueueSummary {
+    pub done: u32,
+    pub failed: u32,
+    pub cancelled: u32,
+    pub skipped: u32,
+    pub seconds: f64,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct RuntimeStatus {
     #[serde(default)]
@@ -1271,6 +1393,10 @@ pub struct RuntimeStatus {
     /// `status_detail`; this stays until the job ends.
     #[serde(default)]
     pub hardware_note: String,
+    /// How the last queue of two or more jobs ended (C19). Set once every job of the queue has
+    /// finished; the next Start that begins a new queue clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_summary: Option<QueueSummary>,
     /// The engine stopped too often and the host gave up restarting it; `retry_engine`
     /// may start it again. A protocol mismatch or any other failure never sets this.
     #[serde(default)]
@@ -1305,6 +1431,9 @@ pub struct RuntimeStatus {
     /// Set when a lone photo job with step results ends (S6 keeps its full-size files).
     #[serde(default)]
     pub last_steps: Option<LastSteps>,
+    /// The photo jobs whose results are being written, in the order their saves began.
+    #[serde(default)]
+    pub saving: Vec<SavingResult>,
     /// The preview patch's two variants; present when the engine lists `patch_preview`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patches: Option<Patches>,
@@ -1565,6 +1694,16 @@ impl RuntimeStatus {
             .filter(|url| !url.is_empty())
             .collect()
     }
+
+    /// Ends every save the engine was making (it stopped or was stopped); returns their
+    /// pictures for the caller to release from the preview folder.
+    pub fn take_saving(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.saving)
+            .into_iter()
+            .map(|entry| entry.preview_url)
+            .filter(|url| !url.is_empty())
+            .collect()
+    }
 }
 
 impl Default for RuntimeStatus {
@@ -1600,6 +1739,7 @@ impl Default for RuntimeStatus {
             live_memory_pressure_percent: 0.0,
             thermal_status: "Not exposed by this backend".into(),
             hardware_note: String::new(),
+            queue_summary: None,
             engine_retry: false,
             cancel_grace_seconds: 0,
             resumed_queued_jobs: 0,
@@ -1612,6 +1752,7 @@ impl Default for RuntimeStatus {
             main_model: String::new(),
             job_steps: Vec::new(),
             last_steps: None,
+            saving: Vec::new(),
             patches: None,
             autopilot: None,
             job_step_names: Vec::new(),
@@ -1808,6 +1949,11 @@ pub struct AppSnapshot {
     pub default_model_directory: String,
     #[serde(default)]
     pub model_directory_missing: bool,
+    /// Installed catalog files that are one file on disk under several family folders (a
+    /// hard link, `shared_files`): `family/filename` to the file's SHA-256. The window counts
+    /// each such file once in the size it shows for the installed models.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub shared_model_files: std::collections::HashMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_download_notice: Option<String>,
     #[serde(default)]
@@ -1975,9 +2121,16 @@ mod tests {
     fn catalog_models_without_the_preset_flag_stay_preset_eligible() {
         let catalog: serde_json::Value =
             serde_json::from_str(include_str!("../resources/model-catalog.json")).unwrap();
+        let mut coming_soon_count = 0usize;
         for entry in catalog["models"].as_array().unwrap() {
             let model: CatalogModel = serde_json::from_value(entry.clone()).unwrap();
-            let excluded = model.model_id.contains("dat2")
+            if model.is_coming_soon() {
+                coming_soon_count += 1;
+                assert!(!model.preset_eligible, "{}", model.model_id);
+                assert!(!model.automated_download_allowed, "{}", model.model_id);
+            }
+            let excluded = model.is_coming_soon()
+                || model.model_id.contains("dat2")
                 || model.model_id == "birefnet_general"
                 || model.model_id == "migan"
                 || model.model_id == "cidnet_lowlight"
@@ -1988,9 +2141,29 @@ mod tests {
             assert_eq!(model.preset_eligible, !excluded, "{}", model.model_id);
             let mut older = entry.clone();
             older.as_object_mut().unwrap().remove("preset_eligible");
+            older.as_object_mut().unwrap().remove("availability");
+            older.as_object_mut().unwrap().remove("expected_size_bytes");
             let older: CatalogModel = serde_json::from_value(older).unwrap();
             assert!(older.preset_eligible, "{}", model.model_id);
+            assert!(!older.is_coming_soon(), "{}", model.model_id);
+            assert_eq!(older.expected_size_bytes, None, "{}", model.model_id);
         }
+        assert!(coming_soon_count > 0);
+    }
+
+    #[test]
+    fn older_catalog_entries_without_availability_or_architecture_deserialize_as_available() {
+        let catalog: serde_json::Value =
+            serde_json::from_str(include_str!("../resources/model-catalog.json")).unwrap();
+        let mut video_entry = catalog["video_models"][0].clone();
+        let obj = video_entry.as_object_mut().unwrap();
+        obj.remove("availability");
+        obj.remove("expected_size_bytes");
+        obj.remove("architecture");
+        let parsed: CatalogVideoModel = serde_json::from_value(video_entry).unwrap();
+        assert!(!parsed.is_coming_soon());
+        assert_eq!(parsed.expected_size_bytes, None);
+        assert_eq!(parsed.architecture, "");
     }
 
     #[test]

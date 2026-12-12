@@ -378,24 +378,28 @@ These apply to v0.7.4-beta. Please read them before starting a long job.
   resets its noise average at scene cuts using a 32×32 luma thumbnail difference heuristic rather
   than container cut metadata. On 16-bit photos, luminance weights follow linear matrix ICC profiles;
   non-linear or LUT profiles fall back to Rec.709 weights.
-- **Suggestions** (**Settings → Labs**, photo check with `localsr_diagnosis_v1`, hybrid: the neural
-  network reads noise and the pixel/table rules read JPEG blocking) checks photos only, one at a
-  time, with Content on Photo, Quality on Quick or Best, Size on Same size, 2× or 4× and the
-  preset's upscaler (not offered for HDR photos, photos under 96 px on a side, Edit, Illustration,
-  Custom size or when another step is ticked). It checks only for noise and JPEG compression (not
-  blur, low light, dust, halos or text) and suggests at most one fix; `localsr_diagnosis_v1` is not
-  hosted yet and the bundled suggestion table currently ships as an unmeasured pilot prior
-  (`"measured": false`), which blocks release until both are in place. It is released against the
-  real gates rather than the synthetic noise gate 7.1 (0.9 Spearman), which stays a target for the
-  next model: on PolyU real camera noise pairs v7 reached AUROC 0.94 (0.943 overall; Canon 600D 0.88
-  lowest, others 0.93 to 1.00), clean synthetic pictures never received a sure finding (45/45), and
-  the JPEG rules reached Spearman 0.92 against leave-one-out SSIM-Y (0.93 against recipe quality,
-  63/63 monotone steps), while held-out synthetic noise reached Spearman 0.81 (0.74 on texture
-  scenes, 0.87 on other scenes). Noise suggestions are only offered when the calibrated finding is
-  `sure` (margin 0.02, crop IQR spread ≤ 0.05): on the fit split 53.7 % of clear or strong noise
-  pictures are `sure` (1.2 % clean false, 0.6 % wrong) and on held-out synthetic 58 % (0 % clean
-  false), while on the 100 real PolyU noisy shots 8 read clear or strong and 0 of 8 are `sure`
-  (53 none, 39 slight), so real camera noise rarely receives a noise suggestion yet.
+- **Suggestions** (**Settings → Labs**, powered by `localsr_diagnosis_v2` hosted on
+  `HerRei/localsr-app-models` `v1` in hybrid mode with analytical pixel/file-tag checks and the
+  measured suggestion table in `desktop/src-tauri/resources/autopilot.json`) inspects one item at a
+  time — photos, or videos when **Method** is set to **Per frame** — on **Quick** or **Best**
+  (not offered for HDR files, inputs under 96 px on a side, Edit, custom checkpoints, Creative
+  upscalers, or multi-selection). For photos it checks content type (`photo`, `illustration`,
+  `film`), monochrome/halftone scan traits, recommended scale (`Same`, `2×`, `4×`), faces, noise,
+  JPEG/compression blocking, blur, low light, edge halos, and text; for videos it also checks
+  scan/telecine, brightness flicker, and camera shake, and suggests a complete multi-field recipe
+  via **Suggest** (**Preview**, **Apply recipe** / **Use**, **Undo**, and optional **Run Suggest
+  automatically on open**). Paint-based or large generative steps (**Dust & scratches**, **Remove
+  objects**, **Reflections**) and **Colour** are not auto-ticked (black-and-white inputs only
+  surface a colourisation note). Held-out synthetic noise reached Spearman 0.81 against gate 7.1's
+  0.9 target (0.74 on texture scenes, 0.87 on others), while on PolyU real camera noise pairs the
+  noise network reached AUROC 0.94 (0.943 overall; Canon 600D 0.88 lowest, others 0.93 to 1.00),
+  clean synthetic pictures never received a `sure` noise finding (45/45), and the JPEG rules reached
+  Spearman 0.92 against leave-one-out SSIM-Y (0.93 against recipe quality, 63/63 monotone steps).
+  Fix suggestions only fire on calibrated `sure` findings (margin 0.02, crop IQR spread ≤ 0.05):
+  on the fit split 53.7 % of clear or strong noise pictures are `sure` (1.2 % clean false, 0.6 %
+  wrong) and on held-out synthetic 58 % (0 % clean false), while on the 100 real PolyU noisy shots
+  8 read clear or strong and 0 of 8 are `sure` (53 none, 39 slight), so real camera noise rarely
+  triggers a noise fix yet.
 - **Target size (Exact output size)** resizes with Lanczos only (no model runs) when the target is
   under 5 % above the photo's size, and fits print sizes into the sheet without cropping. Format
   edge limits (WebP 16,383 px, JPEG 65,500 px, others 65,535 px), the 1 gigapixel cap and estimated

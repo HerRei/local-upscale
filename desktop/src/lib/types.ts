@@ -1,4 +1,5 @@
 export type TaskKind = 'upscale' | 'denoise' | 'edit' | 'video';
+export type ModelAvailability = 'available' | 'coming_soon';
 export type SettingsSection =
   'general' | 'appearance' | 'performance' | 'benchmark' | 'storage' | 'privacy' | 'labs';
 export type MediaKind = 'image' | 'video' | 'unknown';
@@ -59,6 +60,8 @@ export interface CatalogModel {
   stage?: StageKind;
   fixes?: FixKind[];
   content?: ContentKind[];
+  availability?: ModelAvailability;
+  expected_size_bytes?: number;
   installed: boolean;
   installed_path?: string;
 }
@@ -94,6 +97,8 @@ export interface EditModel {
   task?: string;
   name: string;
   family: string;
+  role?: string;
+  description?: string;
   quantization: string;
   /** The library's name for this size where the quantization gives none (`Small`). */
   variant_name?: string;
@@ -134,6 +139,8 @@ export interface EditModel {
   attribution_required?: boolean;
   terms_acceptance_required: boolean;
   automated_download_allowed: boolean;
+  availability?: ModelAvailability;
+  expected_size_bytes?: number;
   installed: boolean;
   total_size_bytes: number;
 }
@@ -223,6 +230,9 @@ export interface CatalogVideoModel {
   terms_acceptance_required: boolean;
   engine_id: string;
   support_tier: string;
+  architecture?: string;
+  availability?: ModelAvailability;
+  expected_size_bytes?: number;
   total_size_bytes: number;
   installed: boolean;
   installed_path?: string;
@@ -297,10 +307,42 @@ export interface MediaItem {
   remove_rev?: number;
   /** How many strokes paint the area of each other step that takes one on this photo (Noise, Natural sharpen, ...); a step without paint is not listed and runs on the whole photo. Dust & scratches and Remove objects have their own counts above. Present with the host feature `step_areas`. */
   step_areas?: Record<string, number>;
+  /** The photo's or video's own Enhance settings; absent when it uses the shared ones (C18). */
+  own_settings?: EnhanceSettings | null;
+  /** Why the last Start left this file out; absent when it was not left out (C19). */
+  skip_reason?: string;
   probe_stage?: string;
   probe_started_at?: number;
   error: string;
   selected: boolean;
+}
+
+/**
+ * The part of the Enhance settings one file can keep for itself: what the image contains, the
+ * Fix and Finish rows, the size, the preset and the model picks. Not the output, hardware or
+ * advanced settings, which stay shared (C18). The host reads every field it is sent.
+ */
+export interface EnhanceSettings {
+  quality: Quality | '';
+  content: Exclude<ContentKind, 'face'>;
+  fixes: FixKind[];
+  preset_pins: Record<string, string>;
+  selected_model_id: string;
+  selected_video_model_id: string;
+  fix_stages: FixStageSelection[];
+  step_stages?: StepStageSelection[];
+  primary_params?: Record<string, number>;
+  output_scale: number;
+  target_size?: TargetSizeSetting | null;
+}
+
+/** How a queue of two or more jobs ended (C19); `seconds` runs from the first job queued to the last one finished. */
+export interface QueueSummary {
+  done: number;
+  failed: number;
+  cancelled: number;
+  skipped: number;
+  seconds: number;
 }
 
 export interface JobRecord {
@@ -685,6 +727,22 @@ export interface JobStep {
   kept: boolean;
 }
 
+/**
+ * A photo job whose finished result is being written, by job id (`types.rs`, `SavingResult`):
+ * from the engine's status that the write began until the job's `job_completed`, `job_failed`
+ * or `job_cancelled`. Only `job_completed` says the file is in place.
+ */
+export interface SavingResult {
+  job_id: string;
+  /** The finished picture's size once the engine holds it in memory; 0 until then. */
+  width: number;
+  height: number;
+  /** The finished picture's preview, from the pixels being written; empty until it arrived. */
+  preview_url: string;
+  preview_width: number;
+  preview_height: number;
+}
+
 export interface LastSteps {
   job_id: string;
   media_id: string;
@@ -864,6 +922,8 @@ export interface RuntimeStatus {
   /** What the engine said about the hardware route during this job; outlives progress ticks
    *  (worker.rs keeps it in the host's snapshot until the job ends). */
   hardware_note: string;
+  /** Sent once every job of a queue of two or more has ended; the next queue clears it (C19). */
+  queue_summary?: QueueSummary;
   /** How long a cancelled job may take to stop before the engine is restarted. */
   cancel_grace_seconds?: number;
   /** Queued jobs left from before LocalSR closed that this start-up continues. */
@@ -884,6 +944,8 @@ export interface RuntimeStatus {
   /** The running photo job's steps; empty outside a job of two or more steps. */
   job_steps?: JobStep[];
   last_steps?: LastSteps | null;
+  /** The photo jobs whose results are being written, in the order their saves began. */
+  saving?: SavingResult[];
 }
 
 export interface BenchmarkRender {
@@ -1122,6 +1184,11 @@ export interface AppSnapshot {
   edit: EditSetup;
   default_model_directory?: string;
   model_directory_missing?: boolean;
+  /**
+   * Installed catalog files that are one file on disk under several family folders (a hard
+   * link): `family/filename` to the file's SHA-256. The window counts each such file once.
+   */
+  shared_model_files?: Record<string, string>;
   gpu_download_notice?: string | null;
   linux_menu_offer?: boolean;
   linux_menu_installed?: boolean;

@@ -16,10 +16,18 @@ use std::path::Path;
 pub fn available(path: &Path) -> std::io::Result<u64> {
     let statvfs_free = fs2::available_space(path)?;
     #[cfg(target_os = "macos")]
-    if let Some(important) = macos_important_usage(path) {
-        return Ok(important.max(statvfs_free));
+    let free = combine_available(statvfs_free, macos_important_usage(path));
+    #[cfg(not(target_os = "macos"))]
+    let free = statvfs_free;
+    Ok(free)
+}
+
+#[cfg(target_os = "macos")]
+fn combine_available(statvfs_free: u64, important: Option<u64>) -> u64 {
+    match important.filter(|&n| n > 0) {
+        Some(n) => n.max(statvfs_free),
+        None => statvfs_free,
     }
-    Ok(statvfs_free)
 }
 
 #[cfg(target_os = "macos")]
@@ -102,6 +110,15 @@ mod tests {
     fn missing_path_returns_error() {
         let missing = Path::new("/nonexistent_localsr_free_space_probe_path");
         assert!(available(missing).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn combine_available_takes_larger_of_important_and_statvfs() {
+        assert_eq!(combine_available(200, Some(100)), 200);
+        assert_eq!(combine_available(200, Some(500)), 500);
+        assert_eq!(combine_available(200, Some(0)), 200);
+        assert_eq!(combine_available(200, None), 200);
     }
 
     #[cfg(target_os = "macos")]

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import rawCatalog from '../../src-tauri/resources/model-catalog.json';
-import type { CatalogManifest, DeviceInfo } from './types';
+import { available, comingSoon } from './comingSoon';
+import type { CatalogManifest, CatalogVideoModel, DeviceInfo } from './types';
 import {
   videoAvailability,
   videoEngineName,
@@ -186,10 +187,13 @@ describe('per-model availability and library helpers', () => {
 
   it('covers every video model of the shipped catalog', () => {
     // A new engine kind in the catalog needs its own rule here before it ships.
-    const shipped = rawCatalog.video_models;
+    const allVideoModels = rawCatalog.video_models as unknown as CatalogVideoModel[];
+    const shipped = available(allVideoModels);
     expect(new Set(shipped.map((model) => model.engine_kind))).toEqual(
       new Set(['seedvr2', 'flashvsr']),
     );
+    expect(comingSoon(allVideoModels)).toHaveLength(6);
+    expect(new Set(comingSoon(allVideoModels).map((model) => model.model_id)).size).toBe(6);
     const state = videoAvailability(shipped, macEngine, mac(16), 'mps');
     expect(Object.keys(state)).toContain('flashvsr_v11');
     expect(ids(state)).toEqual([]);
@@ -226,9 +230,11 @@ describe('per-model availability and library helpers', () => {
     expect(videoEngineName('flashvsr')).toBe('FlashVSR');
   });
 
-  it('lists video models only for video Upscale', () => {
+  it('lists video models only for video Upscale and skips coming-soon entries', () => {
     const catalog = rawCatalog as unknown as CatalogManifest;
-    expect(videoModelsForJob(catalog, 'video', 'upscale')).toHaveLength(6);
+    const listed = videoModelsForJob(catalog, 'video', 'upscale');
+    expect(listed).toHaveLength(6);
+    expect(listed.every((model) => model.availability !== 'coming_soon')).toBe(true);
     expect(videoModelsForJob(catalog, 'video', 'denoise')).toEqual([]);
     expect(videoModelsForJob(catalog, 'upscale')).toEqual([]);
     expect(videoModelsForJob(catalog, 'denoise')).toEqual([]);

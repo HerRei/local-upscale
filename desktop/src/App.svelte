@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Progress from './Progress.svelte';
   import { detectPlatform, fileManagerName, systemPlatform } from './lib/platform';
   import { trackScrollbarWidth } from './lib/scrollbarWidth';
   import {
@@ -31,6 +32,7 @@
     supportsHdrPreservation as catalogSupportsHdrPreservation,
   } from './lib/plan';
   import { onMount, tick } from 'svelte';
+  import { available, withStoredModels } from './lib/comingSoon';
   import PreviewPane from './PreviewPane.svelte';
   import ComparePane from './ComparePane.svelte';
   import {
@@ -238,7 +240,8 @@
     type StepNameSettings,
   } from './lib/jobSteps';
   import { formatBytes, formatDuration, formatVideoClock } from './lib/format';
-  import { plainEngineError, recommendedEngineOffer } from './lib/engines';
+  import { engineDisplayName, plainEngineError, recommendedEngineOffer } from './lib/engines';
+  import { setErrorContext } from './lib/errorContext';
   import {
     choosePhotoBundleForPreset,
     chooseVideoBundleForPreset,
@@ -1009,7 +1012,7 @@
   $: defaultSettings = withListedDevice(snapshot.settings, snapshot.capabilities);
   $: settings = withListedDevice({ ...snapshot.settings, ...sessionChoice }, snapshot.capabilities);
   // Editing bundle, device and capacity checks.
-  $: editModels = snapshot.edit.models;
+  $: editModels = available(snapshot.edit.models);
   $: editingDevice = editDevice(snapshot.capabilities, settings);
   $: editModel =
     settings.edit_model_id === '__custom__'
@@ -1140,7 +1143,7 @@
   $: selectedModel = compatibleModels.find(
     (model) => model.model_id === settings.selected_model_id,
   );
-  $: selectedVideoModel = snapshot.catalog.video_models.find(
+  $: selectedVideoModel = available(snapshot.catalog.video_models).find(
     (model) => model.model_id === settings.selected_video_model_id,
   );
   // The fixes this job runs, in order. In Restore the last one is the model itself.
@@ -1161,7 +1164,9 @@
     ? upscalerBeforeSameSize === '__custom__'
       ? undefined
       : upscalerBeforeSameSize
-        ? snapshot.catalog.models.find((model) => model.model_id === upscalerBeforeSameSize)
+        ? available(snapshot.catalog.models).find(
+            (model) => model.model_id === upscalerBeforeSameSize,
+          )
         : choosePresetModel(
             snapshot,
             settings.task === 'video' ? 'video' : 'upscale',
@@ -1190,7 +1195,7 @@
       : '';
   // Each video model is judged by its own engine: the worker must list it and the device must suit it.
   $: videoAvailable = videoAvailability(
-    snapshot.catalog.video_models,
+    available(snapshot.catalog.video_models),
     snapshot.engine,
     snapshot.capabilities,
     settings.device_id,
@@ -1333,7 +1338,7 @@
         ? taskMedia.length === 0 || taskMedia.some((media) => media.has_audio !== false)
         : selectedMedia?.has_audio !== false;
   $: audioDisabled = settings.task === 'video' && !audioHasSource;
-  $: audioModels = snapshot.catalog.audio_models ?? [];
+  $: audioModels = available(snapshot.catalog.audio_models ?? []);
   $: selectedAudioModel = resolveAudioModel(audioModels, settings.video_audio_model);
   $: interpolationSupported =
     snapshot.engine?.features.includes(stepFeature('interpolate')) === true;
@@ -2314,6 +2319,7 @@
     snapshot.runtime.worker === 'ready' &&
     Boolean(settings.task) &&
     hdrModelCompatible &&
+    !videoFormatBlockReason &&
     (!usingTemporalVideo || !temporalUnavailableReason) &&
     !photoModelReason &&
     (settings.task !== 'edit' || !editBlockReason);
@@ -2375,6 +2381,13 @@
     lastFailureRaw = snapshot.runtime.status_detail;
   }
   $: lastFailure = plainFailureReason(lastFailureRaw);
+  // The app-wide lines of every `Copy details`: version and the engine in use.
+  $: setErrorContext({
+    version: snapshot.app_version,
+    engine: snapshot.engines?.active_backend
+      ? engineDisplayName(snapshot.engines.active_backend)
+      : '',
+  });
   $: failedMediaId =
     lastFailureMediaId ||
     (lastFailureJobId
@@ -2977,54 +2990,79 @@
    *  brings the saved ones. */
   let settingsWrites = 0;
 
+  /** Whether two objects hold the same values (by identity) under the same keys. */
+  function sameFields(left: object, right: object): boolean {
+    const a = left as Record<string, unknown>;
+    const b = right as Record<string, unknown>;
+    const keys = Object.keys(a);
+    return (
+      keys.length === Object.keys(b).length &&
+      keys.every((key) => Object.prototype.hasOwnProperty.call(b, key) && a[key] === b[key])
+    );
+  }
+
   async function refresh(): Promise<void> {
     if (!api.isTauri()) return;
     const order = ++refreshesStarted;
     const writesBefore = settingsWrites;
     try {
+      // The parts of `latest` are shared with the next answer (`api.refreshSnapshot`): replace
+      // them, never change them in place.
       const latest = await api.refreshSnapshot();
       if (order < refreshShown) return;
       refreshShown = order;
       if (settingsWrites !== writesBefore) latest.settings = snapshot.settings;
+      // An answer from before a click must not take its highlight back.
+      if (selecting && order <= selecting.before)
+        latest.media = withSelected(latest.media, selecting.id);
       if (snapshot.media.length > 0 && latest.media.length > 0) {
         const pendingById = new Map<string, MediaItem>();
         for (const item of snapshot.media) {
           if (item.probe_status === 'pending') pendingById.set(item.id, item);
         }
         if (pendingById.size > 0) {
-          for (const media of latest.media) {
-            if (media.probe_status === 'pending') {
-              const previous = pendingById.get(media.id);
-              if (previous) {
-                media.probe_stage = previous.probe_stage;
-                media.probe_started_at = previous.probe_started_at;
-              }
+          let carried = false;
+          const media = latest.media.map((item) => {
+            const previous = item.probe_status === 'pending' ? pendingById.get(item.id) : undefined;
+            if (
+              !previous ||
+              (item.probe_stage === previous.probe_stage &&
+                item.probe_started_at === previous.probe_started_at)
+            ) {
+              return item;
             }
-          }
+            carried = true;
+            return {
+              ...item,
+              probe_stage: previous.probe_stage,
+              probe_started_at: previous.probe_started_at,
+            };
+          });
+          if (carried) latest.media = media;
         }
       }
+      const sameJob =
+        latest.runtime.active_job_id &&
+        latest.runtime.active_job_id === snapshot.runtime.active_job_id;
       // Preserve a progressive worker preview only while the same active job
       // is being refreshed. Carrying it across media changes would compare a
       // newly selected source with an unrelated previous result.
-      if (
-        !latest.runtime.result_preview_data_url &&
-        latest.runtime.active_job_id &&
-        latest.runtime.active_job_id === snapshot.runtime.active_job_id
-      ) {
-        latest.runtime.result_preview_data_url = snapshot.runtime.result_preview_data_url;
-      }
+      const carryPreview = sameJob && !latest.runtime.result_preview_data_url;
       // The window counts a photo's finished tiles from its progress; the host's snapshot
       // has no such count to replace it with.
-      if (
-        latest.runtime.active_job_id &&
-        latest.runtime.active_job_id === snapshot.runtime.active_job_id
-      ) {
-        latest.runtime.tiles_completed ??= snapshot.runtime.tiles_completed;
-        latest.runtime.tiles_total ??= snapshot.runtime.tiles_total;
-        latest.runtime.main_model ??= snapshot.runtime.main_model;
-        latest.runtime.job_steps ??= snapshot.runtime.job_steps;
+      if (sameJob) {
+        const runtime = { ...latest.runtime };
+        if (carryPreview)
+          runtime.result_preview_data_url = snapshot.runtime.result_preview_data_url;
+        runtime.tiles_completed ??= snapshot.runtime.tiles_completed;
+        runtime.tiles_total ??= snapshot.runtime.tiles_total;
+        runtime.main_model ??= snapshot.runtime.main_model;
+        runtime.job_steps ??= snapshot.runtime.job_steps;
+        if (!sameFields(runtime, latest.runtime)) latest.runtime = runtime;
       }
-      snapshot = latest;
+      // An answer with nothing new leaves the window's state, and everything that follows
+      // from it, as it is.
+      if (!sameFields(latest, snapshot)) snapshot = latest;
       if (!latest.settings.crash_reports) {
         crashNotice = false;
       }
@@ -3153,27 +3191,14 @@
       return;
     }
     // Tile pixels go to the live canvas; completed counts also keep the stop question current.
+    // A fast model finishes many tiles a second: the count goes out with the next pulse.
     if (message.type === 'tile_update') {
       if (
         message.data.job_id === snapshot.runtime.active_job_id &&
         message.data.phase === 'completed' &&
-        typeof message.data.completed_tiles === 'number' &&
-        (!snapshot.runtime.main_model || snapshot.runtime.main_model === 'running')
+        typeof message.data.completed_tiles === 'number'
       ) {
-        snapshot = {
-          ...snapshot,
-          runtime: {
-            ...snapshot.runtime,
-            tiles_completed: Math.max(
-              snapshot.runtime.tiles_completed ?? 0,
-              message.data.completed_tiles,
-            ),
-            tiles_total:
-              typeof message.data.total_tiles === 'number'
-                ? message.data.total_tiles
-                : snapshot.runtime.tiles_total,
-          },
-        };
+        queueRuntimePulse(message);
       }
       if (activeJobMediaId && selectedMedia?.id !== activeJobMediaId) return;
       if (selectedMedia?.kind === 'video' && videoChoice.pinned) return;
@@ -3402,10 +3427,32 @@
     for (const pulse of batch) {
       const jobId = String(pulse.data.job_id ?? '');
       if (jobId && jobId !== next.runtime.active_job_id) continue;
-      next = applyWorkerEnvelope(next, pulse);
-      changed = true;
+      const applied =
+        pulse.type === 'tile_update'
+          ? withFinishedTiles(next, pulse)
+          : applyWorkerEnvelope(next, pulse);
+      changed ||= applied !== next;
+      next = applied;
     }
     if (changed) snapshot = next;
+  }
+
+  /** The finished-tile count of a completed tile; only the main model's tiles can be kept. */
+  function withFinishedTiles(state: AppSnapshot, message: WorkerEnvelope): AppSnapshot {
+    const completed = message.data.completed_tiles;
+    const mainModel = state.runtime.main_model;
+    if (typeof completed !== 'number' || (mainModel && mainModel !== 'running')) return state;
+    return {
+      ...state,
+      runtime: {
+        ...state.runtime,
+        tiles_completed: Math.max(state.runtime.tiles_completed ?? 0, completed),
+        tiles_total:
+          typeof message.data.total_tiles === 'number'
+            ? message.data.total_tiles
+            : state.runtime.tiles_total,
+      },
+    };
   }
 
   function discardRuntimePulse(): void {
@@ -3418,10 +3465,11 @@
   function ensureEditModel(): void {
     if (snapshot.settings.edit_model_id === '__custom__' && snapshot.edit.custom_model) return;
     const device = editDevice(snapshot.capabilities, snapshot.settings);
-    const current = snapshot.edit.models.find(
+    const availableEdits = available(snapshot.edit.models);
+    const current = availableEdits.find(
       (model) => model.model_id === snapshot.settings.edit_model_id,
     );
-    const anyFits = snapshot.edit.models.some((model) =>
+    const anyFits = availableEdits.some((model) =>
       editModelFits(model, snapshot.capabilities, device),
     );
     const currentExpert = editExpert(
@@ -3460,11 +3508,11 @@
       Boolean(snapshot.runtime.active_job_id) ||
       snapshot.jobs.some((job) => job.status === 'queued' || job.status === 'starting');
     if (busy) return;
-    const addon = snapshot.edit.addons?.find(
+    const addon = available(snapshot.edit.addons ?? []).find(
       (item) => item.kind === 'speed_addon' && item.speed === 'lightning',
     );
     if (!addon) return;
-    const bundleInstalled = snapshot.edit.models.some(
+    const bundleInstalled = available(snapshot.edit.models).some(
       (model) => model.family === addon.family && model.installed,
     );
     updateSettings({ edit_speed: bundleInstalled && !addon.installed ? 'full' : 'lightning' });
@@ -3472,13 +3520,27 @@
 
   /** Migrate loaded Upscale 1×, no-chip video Restore, and Faces settings. */
   function normalizeLoadedSettings(): void {
-    const current = snapshot.settings;
-    const byId = (id: string): CatalogModel | undefined =>
-      snapshot.catalog.models.find((model) => model.model_id === id);
-    const quality: 'quick' | 'best' =
-      current.quality === 'quick' || current.quality === 'best' ? current.quality : 'best';
+    const scrubbed = withStoredModels(snapshot.settings, snapshot.catalog, snapshot.edit);
     const patch: Partial<UiSettings> = {};
     let changed = false;
+    if (scrubbed !== snapshot.settings) {
+      snapshot = { ...snapshot, settings: scrubbed };
+      Object.assign(patch, {
+        selected_model_id: scrubbed.selected_model_id,
+        selected_video_model_id: scrubbed.selected_video_model_id,
+        video_audio_model: scrubbed.video_audio_model,
+        edit_model_id: scrubbed.edit_model_id,
+        fix_stages: scrubbed.fix_stages,
+        step_stages: scrubbed.step_stages,
+        preset_pins: scrubbed.preset_pins,
+      });
+      changed = true;
+    }
+    const current = snapshot.settings;
+    const byId = (id: string): CatalogModel | undefined =>
+      available(snapshot.catalog.models).find((model) => model.model_id === id);
+    const quality: 'quick' | 'best' =
+      current.quality === 'quick' || current.quality === 'best' ? current.quality : 'best';
 
     const cleanFixes = current.fixes.filter((fix) => fix !== 'faces');
     if (cleanFixes.length !== current.fixes.length) {
@@ -3652,7 +3714,7 @@
     // The saved pins with this job's picks over the pressed quality's slots.
     const pins = pinsFor(current, sessionPicks);
     const byId = (id: string): CatalogModel | undefined =>
-      snapshot.catalog.models.find((model) => model.model_id === id);
+      available(snapshot.catalog.models).find((model) => model.model_id === id);
     const keepPrimary = current.quality === 'custom';
     const currentVideoTask = effectiveVideoTask(current);
     const isRestoring = isRestoreTask(current);
@@ -3905,7 +3967,9 @@
     // stay. In Restore the last fix is the model, so a new last fix brings its model
     // and the overlap that model needs.
     const final = fix_stages[fix_stages.length - 1];
-    const model = snapshot.catalog.models.find((entry) => entry.model_id === final.model_id);
+    const model = available(snapshot.catalog.models).find(
+      (entry) => entry.model_id === final.model_id,
+    );
     updateSettings({
       fix_stages,
       fixes: fix_stages.map((selection) => selection.fix),
@@ -4674,17 +4738,51 @@
     }
   }
 
+  /** The item clicked, and the last refresh started before the host took the click (all of
+   *  them while it has not answered): their answers may still show the old selection. */
+  let selecting: { id: string; before: number } | undefined;
+
+  /** `media` with `id` (none when undefined) as the selected item; the same array if it is. */
+  function withSelected(media: MediaItem[], id: string | undefined): MediaItem[] {
+    let changed = false;
+    const next = media.map((item) => {
+      if (item.selected === (item.id === id)) return item;
+      changed = true;
+      return { ...item, selected: item.id === id };
+    });
+    return changed ? next : media;
+  }
+
+  function showSelected(id: string | undefined): void {
+    const media = withSelected(snapshot.media, id);
+    if (media !== snapshot.media) snapshot = { ...snapshot, media };
+  }
+
   async function selectQueueMedia(id: string, restoreLive = true): Promise<void> {
     if (restoreLive && id === activeJobMediaId && pairChoices[id]?.pinned)
       pairChoices = without(pairChoices, id);
     if (settings.task && settings.task !== 'video') lastImageTask = settings.task;
+    // The row and its preview answer the click in the next frame; the host's state follows.
+    const before = snapshot.media.find((media) => media.selected)?.id;
+    if (snapshot.media.some((media) => media.id === id)) {
+      selecting = { id, before: Infinity };
+      showSelected(id);
+    }
     try {
       await api.selectMedia(id);
     } catch (error) {
+      if (selecting?.id === id) selecting = undefined;
+      if (snapshot.media.find((media) => media.selected)?.id === id) showSelected(before);
       showModal('Could not select the item', String(error));
+      // `before` is what the window showed, which an earlier click may have guessed: the
+      // host says what is selected.
+      void refresh();
       return;
     }
+    // The host has the click: what it answers from now on is the selection.
+    if (selecting?.id === id) selecting = { id, before: refreshesStarted };
     await refresh();
+    if (selecting?.id === id) selecting = undefined;
     ensureTaskMatchesSelection();
     if (restoreLive) mainTab = 'preview';
     page = 'preview';
@@ -7546,6 +7644,8 @@
 
   async function cancelSelectedImage(): Promise<void> {
     if (!selectedMedia || stopPrompt) return;
+    // A tile finished since the last pulse counts: it can be kept.
+    flushRuntimePulse();
     const activeId = snapshot.runtime.active_job_id;
     const stopsActive = Boolean(activeId && activeJobMediaId === selectedMedia.id);
     const choice = settings.stopped_job_result ?? 'ask';
@@ -7587,6 +7687,8 @@
 
   async function cancelWork(): Promise<void> {
     if (cancelling || stopPrompt) return;
+    // A tile finished since the last pulse counts: it can be kept.
+    flushRuntimePulse();
     const activeId = snapshot.runtime.active_job_id;
     const choice = settings.stopped_job_result ?? 'ask';
     if (activeId && activeJobCanKeepPartial() && choice === 'ask') {
@@ -9391,31 +9493,24 @@
     {#if livePreviewWarning}<span class="inline-warning preview-warning" role="status"
         >Preview warning: {livePreviewWarning} Processing continues normally.</span
       >{/if}
-    {#if snapshot.runtime.active_job_id}<div
+    {#if snapshot.runtime.active_job_id}<Progress
         class="progress"
-        role="progressbar"
-        aria-label="Job progress"
-        aria-valuemin="0"
-        aria-valuemax="100"
-        aria-valuenow={Math.round(snapshot.runtime.progress)}
-      >
-        <i style={`width:${snapshot.runtime.progress}%`}></i>
-      </div>{:else if downloadStatus}<div
+        edge="top"
+        sheen
+        label="Job progress"
+        value={snapshot.runtime.progress / 100}
+      />{:else if downloadStatus}<Progress
         class="progress"
-        role="progressbar"
-        aria-label="Download progress"
-        aria-valuemin="0"
-        aria-valuemax="100"
-        aria-valuenow={Math.round(downloadStatus.percent)}
-        aria-valuetext={[
+        edge="top"
+        label="Download progress"
+        value={downloadStatus.percent / 100}
+        valueText={[
           `${Math.round(downloadStatus.percent)}%`,
           downloadStatus.detail.replace(/ · /g, ', '),
         ]
           .filter(Boolean)
           .join(', ')}
-      >
-        <i style={`width:${downloadStatus.percent}%`}></i>
-      </div>{/if}
+      />{/if}
     <div class="status-actions">
       {#if snapshot.runtime.engine_retry}<button
           class="button"
@@ -10071,12 +10166,12 @@
                 >
               </div>
               <span>{snapshot.runtime.status_detail}</span>
-              <div
-                class="download-track benchmark-progress"
-                aria-label={`Benchmark ${Math.round(snapshot.runtime.progress)}%`}
-              >
-                <i style={`width:${snapshot.runtime.progress}%`}></i>
-              </div>
+              <Progress
+                class="benchmark-progress"
+                gap="9px"
+                label={`Benchmark ${Math.round(snapshot.runtime.progress)}%`}
+                value={snapshot.runtime.progress / 100}
+              />
             </div>
           {/if}
 

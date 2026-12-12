@@ -2285,10 +2285,17 @@ def uint8_chw_to_rgb_hwc(array_chw: np.ndarray) -> np.ndarray:
     """
     if array_chw.ndim != 3:
         raise ValueError("Expected a (C, H, W) array.")
-    if array_chw.shape[0] == 1:
-        array_chw = np.repeat(array_chw, 3, axis=0)
-    if array_chw.shape[0] < 3:
+    channels, height, width = array_chw.shape
+    if channels != 1 and channels < 3:
         raise ValueError("Expected at least one or three channels.")
+    if array_chw.dtype == np.uint8 and height > 0 and width > 0:
+        if channels == 1:
+            band = Image.fromarray(np.ascontiguousarray(array_chw[0]), mode="L")
+            return np.array(Image.merge("RGB", (band, band, band)), copy=True)
+        bands = [Image.fromarray(np.ascontiguousarray(array_chw[c]), mode="L") for c in range(3)]
+        return np.array(Image.merge("RGB", bands), copy=True)
+    if channels == 1:
+        array_chw = np.repeat(array_chw, 3, axis=0)
     return np.ascontiguousarray(array_chw[:3].transpose(1, 2, 0))
 
 

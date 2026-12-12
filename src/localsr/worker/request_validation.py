@@ -251,6 +251,7 @@ _IMAGE_JOB_SPEC = _compile_request_spec(_SCHEMA, "jobRequest")
 _VIDEO_JOB_SPEC = _compile_request_spec(_SCHEMA, "videoJobRequest")
 _EDIT_JOB_SPEC = _compile_request_spec(_SCHEMA, "editJobRequest")
 _MODEL_SPEEDS_SPEC = _compile_request_spec(_SCHEMA, "modelSpeedsRequest")
+_PREPARE_SPEC = _compile_request_spec(_SCHEMA, "prepareRequest")
 _SCAN_CHECK_SPEC = _compile_request_spec(_SCHEMA, "scanCheckRequest")
 _DUST_FIND_SPEC = _compile_request_spec(_SCHEMA, "dustFindRequest")
 _TEXT_DETECT_SPEC = _compile_request_spec(_SCHEMA, "textDetectRequest")
@@ -486,6 +487,10 @@ def validate_edit_job(data: Any) -> None:
         )
 
 
+def validate_prepare_request(data: Any) -> None:
+    _validate_object(data, _PREPARE_SPEC, "prepare request")
+
+
 def validate_model_speeds_request(data: Any) -> None:
     _validate_object(data, _MODEL_SPEEDS_SPEC, "model speeds request")
 
@@ -537,6 +542,10 @@ def validate_patch_request(data: Any) -> None:
 
 def validate_region_request(data: Any) -> None:
     _validate_object(data, _REGION_SPEC, "compare region request")
+    try:
+        require_ordinary_source(data["image_path"])
+    except ValueError as error:
+        raise InvalidRequest(str(error)) from None
 
 
 def validate_diagnose_request(data: Any) -> None:

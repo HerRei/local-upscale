@@ -1124,6 +1124,73 @@ describe('stopping a video', () => {
     expect(snapshot.runtime.status_detail).toContain('Frame 6 of 52');
     expect(snapshot.runtime.progress).toBe(40);
   });
+
+  it('keeps de-flickering on the status line while frame events move the progress', () => {
+    // De-flicker runs three frames behind the upscaler, one frame between two of its
+    // frames, so frame events keep arriving after it until the job's last frame.
+    let snapshot = demoSnapshot();
+    snapshot = applyWorkerEnvelope(snapshot, { type: 'job_started', data: { job_id: 'v1' } });
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'video_frame_completed',
+      data: {
+        job_id: 'v1',
+        frames_processed: 4,
+        total_frames: 52,
+        elapsed_seconds: 4,
+        estimated_remaining_seconds: 48,
+      },
+    });
+    expect(snapshot.runtime.status_title).toBe('Enhancing video');
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'video_stage_progress',
+      data: { job_id: 'v1', stage: 'deflickering', completed: 6, total: 52 },
+    });
+    const frameEvents = [
+      {
+        type: 'video_frame_completed',
+        data: {
+          job_id: 'v1',
+          frames_processed: 9,
+          total_frames: 52,
+          elapsed_seconds: 9,
+          estimated_remaining_seconds: 43,
+        },
+      },
+      { type: 'video_frame_started', data: { job_id: 'v1', frame_index: 9, total_frames: 52 } },
+      {
+        type: 'video_tile_progress',
+        data: {
+          job_id: 'v1',
+          frame_index: 9,
+          completed_tiles: 1,
+          total_tiles: 4,
+          total_frames: 52,
+          elapsed_seconds: 9.5,
+          estimated_remaining_seconds: 42,
+        },
+      },
+    ];
+    for (const event of frameEvents) {
+      snapshot = applyWorkerEnvelope(snapshot, event);
+      expect(snapshot.runtime.status_title).toBe('De-flickering');
+      expect(snapshot.runtime.status_detail).toBe('Frame 6 of 52 · ETA ≈ ' + formatDuration(48));
+    }
+    expect(snapshot.runtime.frames_processed).toBe(9);
+    expect(snapshot.runtime.progress).toBeCloseTo((9.25 / 52) * 100);
+    expect(snapshot.runtime.estimated_remaining_seconds).toBe(42);
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'video_stage_progress',
+      data: { job_id: 'v1', stage: 'deflickering', completed: 7, total: 52 },
+    });
+    expect(snapshot.runtime.status_detail).toBe('Frame 7 of 52 · ETA ≈ ' + formatDuration(42));
+    // The next job's frames name the status line again.
+    snapshot = applyWorkerEnvelope(snapshot, { type: 'job_started', data: { job_id: 'v2' } });
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'video_frame_started',
+      data: { job_id: 'v2', frame_index: 0, total_frames: 10 },
+    });
+    expect(snapshot.runtime.status_title).toBe('Enhancing video');
+  });
 });
 
 describe('structural sharing', () => {

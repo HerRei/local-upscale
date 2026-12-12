@@ -666,8 +666,8 @@ describe('SettingsSheet', () => {
 
     expect(screen.getByText('Moving 1 of 2 files…')).toBeTruthy();
     expect(screen.getByText('50%')).toBeTruthy();
-    const progress = document.querySelector('progress.download-progress') as HTMLProgressElement;
-    expect(progress.value).toBe(50);
+    const progress = document.querySelector('[role="progressbar"].download-progress');
+    expect(progress?.getAttribute('aria-valuenow')).toBe('50');
     expect(
       (screen.getByRole('button', { name: /^Model folder / }) as HTMLButtonElement).disabled,
     ).toBe(true);

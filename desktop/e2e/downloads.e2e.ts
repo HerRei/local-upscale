@@ -276,6 +276,26 @@ test.describe('downloads', () => {
     await expect(page.locator('.foot-cost')).toHaveCount(0);
   });
 
+  test('a failed library download reads as one plain inline message with Copy details', async ({
+    page,
+  }) => {
+    await openApp(page, { ...ready, installed: [], concurrentDownloads: true });
+    await emit(page, 'native-menu-action', 'view.models');
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: /^Upscale photos/ }).click();
+    await library.getByRole('button', { name: /^HAT-S ×4/ }).click();
+    await library.getByRole('button', { name: /^Download / }).click();
+    await failDownload(page, 'hat_s_x4', 'Error: checksum mismatch');
+
+    const message = library
+      .getByRole('alert')
+      .filter({ has: page.getByRole('button', { name: 'Copy details' }) });
+    await expect(message).toHaveCount(1);
+    await expect(message).toContainText('checksum mismatch');
+    await expect(message).not.toContainText('Error:');
+    await expect(library.locator('.download-error')).toHaveCount(0);
+  });
+
   test('the upscaler can be changed while Start waits for a download, and the job uses it', async ({
     page,
   }) => {

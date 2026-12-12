@@ -170,4 +170,13 @@ describe('reflections, where it can run', () => {
     expect(dereflectNeeds(large, mac(64).device)).toBe('is not offered on a Mac');
     expect(dereflectNeeds(small, mac(16).device)).toBe('needs 16 GB of memory');
   });
+
+  it('dereflectModels excludes coming-soon step models', () => {
+    const masked = {
+      step_models: (snapshot.edit.step_models ?? []).map((model) =>
+        model.task === 'dereflect' ? { ...model, availability: 'coming_soon' as const } : model,
+      ),
+    };
+    expect(dereflectModels(masked)).toEqual([]);
+  });
 });

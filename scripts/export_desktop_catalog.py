@@ -18,12 +18,13 @@ from localsr.core.model_catalog import (  # noqa: E402
     AUDIO_MODEL_CATALOG,
     CATALOG_REVISION,
     INTERPOLATION_MODEL_CATALOG,
-    MODEL_CATALOG,
     PHOTO_MODEL_CATALOG,
     STEP_DOWNLOADS,
-    VIDEO_MODEL_CATALOG,
     CatalogModel,
+    ModelAvailability,
     ModelPurpose,
+    all_catalog_models,
+    all_video_models,
 )
 
 DEFAULT_OUTPUT = ROOT / "desktop" / "src-tauri" / "resources" / "model-catalog.json"
@@ -47,12 +48,17 @@ def _license_policy(name: str, commercial_status: str, license_url: str) -> dict
 
 def _encode_catalog_model(model: CatalogModel) -> dict:
     entry = asdict(model)
+    entry["availability"] = str(model.availability)
     entry["purposes"] = [purpose.value for purpose in model.purposes]
     entry["quality_tier"] = int(model.quality_tier)
     entry["speed_tier"] = int(model.speed_tier)
     entry.update(
         _license_policy(model.license_name, model.commercial_use_status, model.license_url)
     )
+    if model.availability == ModelAvailability.COMING_SOON:
+        entry["automated_download_allowed"] = False
+        entry["redistribution_allowed"] = False
+        entry["preset_eligible"] = False
     # Dust & scratches and Text detector run on ONNX Runtime inside their step, not through Spandrel.
     entry["engine_id"] = (
         "localsr.onnx" if model.filename.endswith(".onnx") else "localsr.pytorch-spandrel"
@@ -87,16 +93,21 @@ def _encode_catalog_model(model: CatalogModel) -> dict:
 
 
 def build_manifest() -> dict:
-    models = [_encode_catalog_model(model) for model in MODEL_CATALOG]
+    models = [_encode_catalog_model(model) for model in all_catalog_models()]
     step_downloads = [_encode_catalog_model(model) for model in STEP_DOWNLOADS.values()]
 
     video_models = []
-    for model in VIDEO_MODEL_CATALOG:
+    for model in all_video_models():
         entry = asdict(model)
+        entry["availability"] = str(model.availability)
         entry["files"] = [asdict(file) for file in model.files]
+        entry["scales"] = list(model.scales)
         entry["quality_tier"] = int(model.quality_tier)
         entry["speed_tier"] = int(model.speed_tier)
         entry.update(_license_policy(model.license_name, "allowed", model.license_url))
+        if model.availability == ModelAvailability.COMING_SOON:
+            entry["automated_download_allowed"] = False
+            entry["redistribution_allowed"] = False
         entry["engine_id"] = f"localsr.video.{model.engine_kind}"
         entry["support_tier"] = "labs"
         video_models.append(entry)
@@ -104,7 +115,9 @@ def build_manifest() -> dict:
     interpolation_models = []
     for model in INTERPOLATION_MODEL_CATALOG:
         entry = asdict(model)
+        entry["availability"] = str(model.availability)
         entry["files"] = [asdict(file) for file in model.files]
+        entry["scales"] = list(model.scales)
         entry.update(_license_policy(model.license_name, "allowed", model.license_url))
         entry["engine_id"] = "localsr.video.rife"
         entry["support_tier"] = "labs"
@@ -113,7 +126,9 @@ def build_manifest() -> dict:
     audio_models = []
     for model in AUDIO_MODEL_CATALOG:
         entry = asdict(model)
+        entry["availability"] = str(model.availability)
         entry["files"] = [asdict(file) for file in model.files]
+        entry["scales"] = list(model.scales)
         entry.update(_license_policy(model.license_name, "allowed", model.license_url))
         entry["engine_id"] = f"localsr.audio.{model.engine_kind}"
         entry["support_tier"] = "supported"
@@ -122,6 +137,7 @@ def build_manifest() -> dict:
     photo_models = []
     for model in PHOTO_MODEL_CATALOG:
         entry = asdict(model)
+        entry["availability"] = str(model.availability)
         entry["files"] = [asdict(file) for file in model.files]
         entry["licenses"] = [asdict(part) for part in model.licenses]
         entry["scales"] = list(model.scales)

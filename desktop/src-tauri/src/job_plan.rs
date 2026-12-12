@@ -215,7 +215,7 @@ pub fn remembered_fix_model<'a>(
 ) -> Option<&'a CatalogModel> {
     let id = pins.get(&fix_slot(fix, quality))?;
     let model = catalog.models.iter().find(|entry| &entry.model_id == id)?;
-    (fits_fix(model, fix) && rights_allow_preset(model)).then_some(model)
+    (!model.is_coming_soon() && fits_fix(model, fix) && rights_allow_preset(model)).then_some(model)
 }
 
 pub fn resolve_audio_model<'a>(
@@ -226,11 +226,14 @@ pub fn resolve_audio_model<'a>(
         return None;
     }
     if !model_id.is_empty() {
-        if let Some(found) = audio_models.iter().find(|model| model.model_id == model_id) {
+        if let Some(found) = audio_models
+            .iter()
+            .find(|model| !model.is_coming_soon() && model.model_id == model_id)
+        {
             return Some(found);
         }
     }
-    audio_models.first()
+    audio_models.iter().find(|model| !model.is_coming_soon())
 }
 
 pub fn interpolation_label(target: &str) -> Option<String> {
@@ -305,9 +308,11 @@ pub fn active_step_stages<'a>(
 
 /// Whether a catalog model is one of the models a step stage takes (its `model_task`).
 pub fn serves_step(model: &CatalogModel, step: &StepDefinition) -> bool {
-    step.model_task
-        .as_deref()
-        .is_some_and(|task| model.purposes.iter().any(|purpose| purpose == task))
+    !model.is_coming_soon()
+        && step
+            .model_task
+            .as_deref()
+            .is_some_and(|task| model.purposes.iter().any(|purpose| purpose == task))
 }
 
 /// The catalog model a step that runs without a model may use (Dust & scratches fills wider
@@ -407,6 +412,9 @@ fn attach_step_downloads(
             .step_downloads
             .iter()
             .find(|entry| entry.model_id == download.id);
+        if catalog_entry.is_some_and(|entry| entry.is_coming_soon()) {
+            continue;
+        }
         let installed = catalog_entry.is_some_and(|entry| entry.installed);
         if installed {
             continue;
@@ -652,7 +660,7 @@ pub fn resolve_plan(
     let mut stages = Vec::new();
     let mut seen_downloads = HashSet::new();
     if settings.task == "edit" {
-        if let Some(model) = options.edit_model {
+        if let Some(model) = options.edit_model.filter(|model| !model.is_coming_soon()) {
             stages.push(PlanStage {
                 kind: "edit".into(),
                 role: "primary".into(),
@@ -679,10 +687,9 @@ pub fn resolve_plan(
             });
             // Quick runs the add-on as well: a stage only the download code reads, so a
             // missing file is fetched with the model (`edit_addon` in lib/plan.ts).
-            if let Some(addon) = options
-                .edit_addon
-                .filter(|addon| edit_speed(settings, model, addon) == LIGHTNING_SPEED)
-            {
+            if let Some(addon) = options.edit_addon.filter(|addon| {
+                !addon.is_coming_soon() && edit_speed(settings, model, addon) == LIGHTNING_SPEED
+            }) {
                 stages.push(PlanStage {
                     kind: "edit_addon".into(),
                     role: "step".into(),
@@ -712,8 +719,12 @@ pub fn resolve_plan(
         return stages;
     }
 
-    let by_id =
-        |id: &str| -> Option<&CatalogModel> { catalog.models.iter().find(|m| m.model_id == id) };
+    let by_id = |id: &str| -> Option<&CatalogModel> {
+        catalog
+            .models
+            .iter()
+            .find(|m| !m.is_coming_soon() && m.model_id == id)
+    };
     let step_stages = active_step_stages(
         steps,
         settings,
@@ -775,8 +786,12 @@ pub fn resolve_plan(
 
     if no_restore_model {
         // Same size with no chip selected runs only video options.
-    } else if let (true, Some(video)) = (options.using_temporal_video, options.selected_video_model)
-    {
+    } else if let (true, Some(video)) = (
+        options.using_temporal_video,
+        options
+            .selected_video_model
+            .filter(|video| !video.is_coming_soon()),
+    ) {
         let label = if settings.video_target_resolution > 0 {
             "Upscale".into()
         } else {
@@ -856,7 +871,8 @@ pub fn resolve_plan(
         });
     } else if let (false, Some(bundle)) = (
         restoring,
-        crate::catalog::photo_model(catalog, &settings.selected_model_id),
+        crate::catalog::photo_model(catalog, &settings.selected_model_id)
+            .filter(|bundle| !bundle.is_coming_soon()),
     ) {
         // Kandinsky ImageSR: the bundle's row, downloaded with all its files.
         stages.push(PlanStage {
@@ -955,7 +971,10 @@ pub fn resolve_plan(
     };
     if settings.task == "video" && !options.using_temporal_video && target != "off" {
         if let (Some(interpolation), Some(label)) = (
-            catalog.interpolation_models.first(),
+            catalog
+                .interpolation_models
+                .iter()
+                .find(|model| !model.is_coming_soon()),
             interpolation_label(target),
         ) {
             let stage = PlanStage {
@@ -2262,5 +2281,55 @@ mod tests {
         assert!(!clean_stage.can_download);
         assert_eq!(clean_stage.size_bytes, 0);
         assert!(clean_stage.download_ids.is_empty());
+    }
+
+    #[test]
+    fn resolve_plan_skips_coming_soon_models_across_primary_fix_step_and_video() {
+        let catalog = crate::catalog::bundled_catalog().unwrap();
+        let steps = crate::steps::registry();
+        let repair_step = steps.step("repair").unwrap();
+        assert_eq!(
+            optional_step_model(&catalog, repair_step, &["image_repair_model".into()])
+                .map(|m| m.model_id.as_str()),
+            Some("migan")
+        );
+        let mut without_migan = catalog.clone();
+        without_migan.models.retain(|m| m.model_id != "migan");
+        assert!(
+            optional_step_model(&without_migan, repair_step, &["image_repair_model".into()])
+                .is_none()
+        );
+
+        let stand_in_upscaler = catalog
+            .models
+            .iter()
+            .find(|m| m.is_coming_soon() && m.native_scale > 1)
+            .unwrap();
+        let stand_in_video = catalog
+            .video_models
+            .iter()
+            .find(|m| m.is_coming_soon())
+            .unwrap();
+        let settings = UiSettings {
+            task: "upscale".into(),
+            selected_model_id: stand_in_upscaler.model_id.clone(),
+            output_scale: 4,
+            ..UiSettings::default()
+        };
+        assert!(resolve_plan(&catalog, steps, &settings, &PlanOptions::default()).is_empty());
+
+        let video_settings = UiSettings {
+            task: "video".into(),
+            video_task: "upscale".into(),
+            selected_video_model_id: stand_in_video.model_id.clone(),
+            output_scale: 2,
+            ..UiSettings::default()
+        };
+        let video_options = PlanOptions {
+            using_temporal_video: true,
+            selected_video_model: Some(stand_in_video),
+            ..PlanOptions::default()
+        };
+        assert!(resolve_plan(&catalog, steps, &video_settings, &video_options).is_empty());
     }
 }

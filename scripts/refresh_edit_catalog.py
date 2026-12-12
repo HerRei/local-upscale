@@ -530,7 +530,7 @@ def main():
                 "cfg_scale": 2.5,
                 "author": "Qwen",
                 "license_name": "Apache-2.0",
-                "license_url": "https://huggingface.co/Qwen/Qwen-Image-Edit-2511/blob/main/LICENSE",
+                "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
                 "source_url": "https://huggingface.co/Qwen/Qwen-Image-Edit-2511",
                 "commercial_use_allowed": True,
                 "attribution_required": True,

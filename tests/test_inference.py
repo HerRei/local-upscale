@@ -132,9 +132,72 @@ def test_directml_resolution_fails_honestly_when_no_adapter_is_available(monkeyp
         _resolve_torch_device("directml:0")
 
 
-def test_qnn_is_rejected_until_the_engine_has_a_conversion_pipeline():
-    with pytest.raises(RuntimeError, match="not available"):
-        _resolve_torch_device("qnn-npu")
+def test_qnn_routes_supported_architectures_and_falls_back_to_cpu_for_unsupported(monkeypatch):
+    from localsr.core import inference, qnn_devices
+    from localsr.core.inference import InferenceEngine
+    from localsr.core.model_adapter import NormalizedModelInfo
+    from localsr.core.onnx_runtime import NPU_ARCHITECTURES, OnnxRoute
+
+    with pytest.raises(RuntimeError, match="ONNX Runtime"):
+        _resolve_torch_device("qnn:0")
+
+    monkeypatch.setattr(qnn_devices, "device_for", lambda _key: None)
+    with pytest.raises(RuntimeError, match="no longer available through QNN"):
+        inference._onnx_route("qnn:0")
+
+    fake_ep = object()
+    monkeypatch.setattr(
+        qnn_devices,
+        "device_for",
+        lambda key: (
+            {
+                "key": "0",
+                "kind": "NPU",
+                "name": "Snapdragon X Elite NPU",
+                "backend_path": "QnnHtp.dll",
+                "driver": "qnn:2.9.0|ort:1.31.1",
+                "ep_device": fake_ep,
+            }
+            if key == "0"
+            else None
+        ),
+    )
+    route = inference._onnx_route("qnn:0")
+    assert route == OnnxRoute(
+        provider="QNNExecutionProvider",
+        device_index=0,
+        ep_device=fake_ep,
+        identity="qnn:2.9.0|ort:1.31.1",
+        label="Snapdragon X Elite NPU (QNN)",
+        persist=True,
+        device="qnn:0",
+        kind="NPU",
+        backend_path="QnnHtp.dll",
+    )
+
+    loads = []
+
+    class _Adapter:
+        def load(self, path, device, precision, **kwargs):
+            loads.append((path, device.type, precision, kwargs.get("onnx_route")))
+            return object(), None
+
+    engine = InferenceEngine(_Adapter())
+    notes = []
+    engine.status_callback = notes.append
+    monkeypatch.setattr(engine, "_attach_status", lambda _model: None)
+
+    supported = sorted(NPU_ARCHITECTURES)[0]
+    for arch in (supported, "HAT", "RealPLKSR", "DDColor", "BiRefNet", "HVI-CIDNet"):
+        info = NormalizedModelInfo(arch, 4, 3, 3, True, True, 1, 1, f"{arch}.pth", [])
+        engine.load_model(f"{arch}.pth", "qnn:0", "fp16", info)
+
+    assert loads[0] == (f"{supported}.pth", "cpu", torch.float32, route)
+    for index, arch in enumerate(("HAT", "RealPLKSR", "DDColor", "BiRefNet", "HVI-CIDNet"), 1):
+        assert loads[index] == (f"{arch}.pth", "cpu", torch.float32, None)
+        assert (
+            f"{arch} does not run on Snapdragon X Elite NPU (QNN), so it runs on the CPU." in notes
+        )
 
 
 def test_inference_dimensions():
@@ -555,8 +618,10 @@ def test_auto_precision_resolution_without_gpu(monkeypatch):
     from localsr.core.inference import AUTO_FP16_NOTE, resolve_precision
 
     gate = {
-        "SPAN": {"passed": True, "min_psnr": 60.0, "speedup": 1.8},
-        "HAT": {"passed": False, "min_psnr": None, "speedup": 0.0},
+        "mps-apple": {
+            "SPAN": {"passed": True, "min_psnr": 60.0, "speedup": 1.8},
+            "HAT": {"passed": False, "min_psnr": None, "speedup": 0.0},
+        }
     }
 
     # MPS + no Core ML + passed gate + half_supported -> fp16 + note
@@ -584,7 +649,7 @@ def test_auto_precision_resolution_without_gpu(monkeypatch):
         torch.float32,
         False,
     )
-    # Every other device keeps fp32 under auto (CUDA and others are not measured yet).
+    # Every other device keeps fp32 under auto when the table has no entry for its backend.
     for other_device in ("cpu", "cuda", "xpu", "privateuseone"):
         assert resolve_precision(
             "auto", other_device, "SPAN", True, coreml_active=False, gate=gate
@@ -670,17 +735,239 @@ def test_committed_fp16_gate_lists_only_catalog_architectures():
     from localsr.core.model_catalog import MODEL_CATALOG
 
     gate_path = Path(__file__).resolve().parents[1] / "src" / "localsr" / "core" / "fp16_gate.json"
-    gate = json.loads(gate_path.read_text(encoding="utf-8"))
-    assert gate, "fp16_gate.json must not be empty"
+    table = json.loads(gate_path.read_text(encoding="utf-8"))
+    assert table, "fp16_gate.json must not be empty"
 
     # The catalog names two Spandrel architectures differently (as in test_coreml_runtime.py).
     catalog_name = {"ESRGAN": "RealESRGAN", "PLKSR": "RealPLKSR"}
     catalog_archs = {model.architecture for model in MODEL_CATALOG}
-    mapped = {catalog_name.get(arch, arch) for arch in gate}
-    assert mapped <= catalog_archs
-    for entry in gate.values():
-        assert isinstance(entry["passed"], bool)
-        assert "min_psnr" in entry
-        assert "speedup" in entry
-        assert isinstance(entry["measured_on"], str) and entry["measured_on"]
-        assert isinstance(entry["date"], str) and entry["date"]
+    for backend, gate in table.items():
+        assert isinstance(gate, dict) and gate, backend
+        mapped = {catalog_name.get(arch, arch) for arch in gate}
+        assert mapped <= catalog_archs
+        for entry in gate.values():
+            assert isinstance(entry["passed"], bool)
+            assert "min_psnr" in entry
+            assert "speedup" in entry
+            assert isinstance(entry["measured_on"], str) and entry["measured_on"]
+            assert isinstance(entry["date"], str) and entry["date"]
+
+
+# The decisions the committed table made when it was a flat, Apple-only table (2026-11-27).
+APPLE_DECISIONS = {
+    "ESRGAN": True,
+    "HAT": False,
+    "PLKSR": False,
+    "PULSE": True,
+    "SPAN": True,
+    "RealESRGAN": True,
+    "RealPLKSR": False,
+    "SomethingNew": False,
+}
+
+
+def test_committed_table_is_keyed_by_backend_and_apple_decisions_are_unchanged():
+    from localsr.core.inference import load_fp16_gate, resolve_precision
+
+    table = load_fp16_gate()
+    assert set(table) == {"mps-apple"}  # no ROCm or CUDA entry without a real gate run
+    for arch, fp16 in APPLE_DECISIONS.items():
+        expected = (torch.float16, True) if fp16 else (torch.float32, False)
+        assert resolve_precision("auto", "mps", arch, True) == expected, arch
+        assert resolve_precision("auto", "mps", arch, False) == (torch.float32, False), arch
+    # No other backend gets anything from the Apple entries.
+    for device in ("cuda", "xpu", "cpu"):
+        assert resolve_precision("auto", device, "SPAN", True) == (torch.float32, False)
+
+
+def _entry(**overrides):
+    entry = {
+        "passed": True,
+        "min_psnr": 50.0,
+        "max_abs_error": 8,
+        "nan_inf": False,
+        "speedup": 1.4,
+    }
+    entry.update(overrides)
+    return entry
+
+
+def test_resolve_precision_reads_only_its_own_backend():
+    from localsr.core.inference import resolve_precision
+
+    gate = {
+        "rocm-gfx1200": {"PULSE": _entry(), "SPAN": _entry()},
+        "mps-apple": {"HAT": _entry()},
+    }
+    fp16 = (torch.float16, True)
+    fp32 = (torch.float32, False)
+
+    def auto(arch, backend, device="cuda"):
+        return resolve_precision("auto", device, arch, True, gate=gate, backend=backend)
+
+    assert auto("PULSE", "rocm-gfx1200") == fp16
+    assert auto("SPAN", "rocm-gfx1200") == fp16
+    # Another GPU, a card with no entry and a missing name all stay FP32.
+    assert auto("PULSE", "cuda-sm89") == fp32
+    assert auto("PULSE", "rocm-gfx1100") == fp32
+    assert auto("PULSE", None, device="xpu") == fp32
+    # The Apple entry is invisible to ROCm and the ROCm entry to Apple.
+    assert auto("HAT", "rocm-gfx1200") == fp32
+    assert auto("PULSE", "mps-apple", device="mps") == fp32
+    # Explicit precisions and the CPU are unaffected by the table.
+    assert resolve_precision("fp16", "cuda", "HAT", True, gate=gate, backend="x") == (
+        torch.float16,
+        False,
+    )
+    for requested, device in (("fp32", "cuda"), ("auto", "cpu")):
+        assert resolve_precision(
+            requested, device, "PULSE", True, gate=gate, backend="rocm-gfx1200"
+        ) == (torch.float32, False)
+    # A model that cannot run half stays FP32.
+    assert resolve_precision("auto", "cuda", "PULSE", False, gate=gate, backend="rocm-gfx1200") == (
+        torch.float32,
+        False,
+    )
+
+
+def test_non_apple_entry_needs_the_measured_bar_not_just_passed():
+    from localsr.core.inference import FP16_PASS_SPEEDUP, resolve_precision
+
+    assert FP16_PASS_SPEEDUP == 1.15
+    fp16 = (torch.float16, True)
+    fp32 = (torch.float32, False)
+
+    def auto(entry):
+        gate = {"rocm-gfx1200": {"PULSE": entry}}
+        return resolve_precision("auto", "cuda", "PULSE", True, gate=gate, backend="rocm-gfx1200")
+
+    assert auto(_entry(speedup=1.15)) == fp16
+    assert auto(_entry(speedup=1.149)) == fp32
+    assert auto(_entry(speedup=None)) == fp32
+    assert auto(_entry(min_psnr=44.99)) == fp32
+    assert auto(_entry(min_psnr=45.0, max_abs_error=16)) == fp16
+    assert auto(_entry(max_abs_error=17)) == fp32
+    assert auto(_entry(nan_inf=True)) == fp32
+    assert auto(_entry(passed=False)) == fp32
+    assert auto(_entry(passed="yes")) == fp32
+    assert auto({}) == fp32
+
+
+def test_realesrgan_never_runs_fp16_off_apple():
+    from localsr.core.inference import resolve_precision
+
+    gate = {
+        "rocm-gfx1200": {"ESRGAN": _entry(), "RealESRGAN": _entry()},
+        "cuda-sm89": {"ESRGAN": _entry()},
+    }
+    for backend in gate:
+        for arch in ("ESRGAN", "RealESRGAN"):
+            assert resolve_precision("auto", "cuda", arch, True, gate=gate, backend=backend) == (
+                torch.float32,
+                False,
+            )
+
+
+def _fake_cuda(monkeypatch, *, hip, name="gfx1200", major=12, minor=0, index=0):
+    import localsr.core.inference as inference
+
+    seen = []
+
+    def get_device_properties(device):
+        seen.append(device)
+        return SimpleNamespace(gcnArchName=name, major=major, minor=minor)
+
+    monkeypatch.setattr(inference.torch.cuda, "get_device_properties", get_device_properties)
+    monkeypatch.setattr(inference.torch.cuda, "current_device", lambda: index)
+    monkeypatch.setattr(inference.torch.version, "hip", hip, raising=False)
+    return seen
+
+
+def test_fp16_backend_key_names_the_backend(monkeypatch):
+    from localsr.core.inference import fp16_backend_key
+
+    assert fp16_backend_key("mps") == "mps-apple"
+    assert fp16_backend_key("cpu") is None
+    assert fp16_backend_key("xpu") is None
+
+    seen = _fake_cuda(monkeypatch, hip="6.4.1", name="gfx1200")
+    assert fp16_backend_key("cuda") == "rocm-gfx1200"
+    assert seen == [0]
+    _fake_cuda(monkeypatch, hip="6.4.1", name="gfx90a:sramecc+:xnack-")
+    assert fp16_backend_key("cuda") == "rocm-gfx90a"
+    seen = _fake_cuda(monkeypatch, hip=None, major=8, minor=9, index=1)
+    assert fp16_backend_key("cuda") == "cuda-sm89"
+    assert seen == [1]
+    assert fp16_backend_key("cuda", 3) == "cuda-sm89"
+    assert seen == [1, 3]
+    # A ROCm build that reports no usable gfx name has no backend key.
+    _fake_cuda(monkeypatch, hip="6.4.1", name="")
+    assert fp16_backend_key("cuda") is None
+
+
+def test_auto_picks_fp16_on_a_rocm_card_with_an_entry(monkeypatch):
+    import localsr.core.inference as inference
+    from localsr.core.inference import AUTO_FP16_NOTE, InferenceEngine
+
+    _fake_cuda(monkeypatch, hip="6.4.1", name="gfx1200")
+    monkeypatch.setattr(inference, "load_fp16_gate", lambda: {"rocm-gfx1200": {"PULSE": _entry()}})
+    monkeypatch.setattr(inference, "_apply_gpu_memory_limit", lambda _d, _s: None)
+    fake = SimpleNamespace(type="cuda", index=0, __eq__=lambda s, o: True)
+    monkeypatch.setattr(inference, "_resolve_torch_device", lambda _d: fake)
+
+    class FakeModel(nn.Module):
+        def to(self, *args, **kwargs):
+            return self
+
+        def eval(self):
+            return self
+
+    class FakeAdapter(DummyAdapter):
+        def __init__(self, arch):
+            super().__init__(4)
+            self.model_info.architecture = arch
+            self.model_info.half_supported = True
+
+        def load(self, path, device, precision, **_kwargs):
+            return FakeModel(), None
+
+    adapter = FakeAdapter("PULSE")
+    engine = InferenceEngine(adapter)
+    _dev, precision = engine.load_model("pulse.pth", "cuda:0", "auto", adapter.model_info)
+    assert precision == torch.float16
+    notes = engine.take_notes()
+    assert notes and AUTO_FP16_NOTE not in notes  # not the Apple wording
+    other = FakeAdapter("SPAN")
+    engine = InferenceEngine(other)
+    _dev, precision = engine.load_model("span.pth", "cuda:0", "auto", other.model_info)
+    assert precision == torch.float32
+    assert engine.take_notes() == []
+
+
+def _load_gate_script():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "fp16_gate.py"
+    spec = importlib.util.spec_from_file_location("fp16_gate_script", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_gate_script_keeps_the_shared_pass_bar_and_other_backends():
+    import localsr.core.inference as inference
+
+    script = _load_gate_script()
+    assert script.PASS_PSNR_DB == inference.FP16_PASS_PSNR_DB == 45.0
+    assert script.PASS_MAX_ABS_ERROR == inference.FP16_PASS_MAX_ABS_ERROR == 16
+    assert script.PASS_SPEEDUP == inference.FP16_PASS_SPEEDUP == 1.15
+
+    apple = {"SPAN": _entry()}
+    merged = script.merge_backend_entry({"mps-apple": apple}, "rocm-gfx1200", {"PULSE": _entry()})
+    assert merged == {"mps-apple": apple, "rocm-gfx1200": {"PULSE": _entry()}}
+    # A re-run replaces only its own backend; a missing or odd file starts a fresh table.
+    again = script.merge_backend_entry(merged, "rocm-gfx1200", {"SPAN": _entry()})
+    assert again["rocm-gfx1200"] == {"SPAN": _entry()} and again["mps-apple"] == apple
+    assert script.merge_backend_entry({}, "cuda-sm89", {}) == {"cuda-sm89": {}}
+    assert script.merge_backend_entry([], "cuda-sm89", {}) == {"cuda-sm89": {}}

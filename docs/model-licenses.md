@@ -610,7 +610,8 @@ describes the bundles and what they need.
   vision encoders and the Qwen Image VAE.
 - **Qwen Image Edit 2511 Small** (`qwen_edit_2511_small`) — LocalSR's own quantisation of
   [Qwen-Image-Edit-2511](https://huggingface.co/Qwen/Qwen-Image-Edit-2511) by Qwen,
-  Apache-2.0 (Qwen's [LICENSE](https://huggingface.co/Qwen/Qwen-Image-Edit-2511/blob/main/LICENSE)).
+  [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) (the model card's `license: apache-2.0`;
+  the repository has no separate `LICENSE` file).
   Made by LocalSR from Unsloth's Q8_0 GGUF
   ([unsloth/Qwen-Image-Edit-2511-GGUF](https://huggingface.co/unsloth/Qwen-Image-Edit-2511-GGUF),
   revision `52838251db242ddd8e8d0118de36c71006d7c397`) with `sd-cli -M convert` into a Q2_K mix
@@ -710,3 +711,42 @@ LocalSR has not re-checked those.
 
 Editing weights are optional downloads, verified like every other model and never included in
 installers.
+
+## Planned 0.8.0 models (coming soon; no weights yet)
+
+The catalog lists the planned 0.8.0 models with `availability: "coming_soon"` so the model
+library can show what is in development before any weights pass their blind tests. None of
+these entries has a published download URL, byte size, or SHA-256 yet; the engine refuses to
+download or run them in normal jobs until real weights are trained, cleared, and pinned.
+
+- **LocalSR Dust v3 (`localsr_dust_v3`)** — 1× dust and scratch detector/fill for Dust & scratches
+  (planned U-Net / DINOv2-Dust), planned under CC BY 4.0 in `HerRei/localsr-models`. No weights yet.
+- **LocalSR Text v3 (`localsr_text_v3`)** — text restoration for the Text step (planned PULSE /
+  NAFNet-TextSR, 2×–4×), planned under CC BY 4.0 in `HerRei/localsr-models`. No weights yet.
+- **LocalSR Scans S & M (`localsr_scans_s_x4_v1`, `localsr_scans_m_x4_v1`) and Descreen (`localsr_descreen_x1`)** —
+  ×4 scan upscalers (PULSE 64×8 and 96×12) and a 1× print-scan halftone descreener
+  (`NAFNet-Descreen-DCT`), planned under CC BY 4.0 in `HerRei/localsr-models`. No weights yet.
+- **LocalSR Colour v2 (`localsr_colour_v2`)** — 1× black-and-white photo colourisation (`DDColor`),
+  planned under PolyForm Shield 1.0.0 in `HerRei/localsr-app-models` with the same output/notice
+  terms as `localsr_faces_x1` and `localsr_diagnosis_v2`. No weights yet.
+- **LocalSR Face Realistic (`localsr_face_realistic_x1`)** — Stage 2 realistic face restoration
+  (~30M pure-conv, 512 px aligned face crops) for the Faces step, planned under PolyForm Shield
+  1.0.0 in `HerRei/localsr-app-models`. No weights yet.
+- **LocalSR Astro Denoise & Astro Deconvolution (`localsr_astro_denoise_x1`, `localsr_astro_deconv_x1`)** —
+  linear-light 1× astrophotography denoiser (`AstroDenoise-NAFNet`, 18.01M parameters) and star PSF
+  deconvolution (`AstroDeconv-NAFNet`, 21.73M parameters) for 32-bit FITS masters and nightscapes,
+  planned under CC BY 4.0 in `HerRei/localsr-models`. No weights yet.
+- **LocalSR RAW Bayer & RAW X-Trans (`localsr_raw_bayer_x1`, `localsr_raw_xtrans_x1`)** —
+  sensor-space 1× joint demosaic and denoise models (`RAW-NAFNet` 2×2 Bayer 28.02M and 6×6 X-Trans
+  21.75M) writing Linear DNG output, planned under CC BY 4.0 in `HerRei/localsr-models`. No weights yet.
+- **Planned temporal video models (in `video_models`):**
+  - **LocalSR Video Denoise (`localsr_video_denoise`)** — 1× temporal video denoiser
+    (`Gated Shift-NAFNet`, 7-frame window, 6.45M parameters), planned under CC BY 4.0. No weights yet.
+  - **LocalSR Video SR ×2 & ×4 (`localsr_vsr_x2`, `localsr_vsr_x4`)** — 2× and 4× multi-frame
+    temporal video upscalers (`Gated Shift-PLK-U`, 7-frame window, ~10.3M parameters), planned under
+    CC BY 4.0. No weights yet.
+  - **LocalSR Deint Clean & Analog VHS/DVD (`localsr_deint_clean`, `localsr_analog_vhs_dvd`)** —
+    1× parity-aware neural bob-deinterlacer (`Shift-NAFNet`, 5-field window, 3.62M parameters) and
+    analog VHS/MiniDV/DVD restorer (7-field window, 5.56M parameters), planned under CC BY 4.0. No weights yet.
+  - **LocalSR Video Flicker Fix (`localsr_video_flicker`)** — 1× post-upscale temporal flicker-fix
+    pass (`TemporalFix / BC2`, 4-frame window), planned under CC BY 4.0. No weights yet.

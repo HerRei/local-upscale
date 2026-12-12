@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import UpdatePanel from './UpdatePanel.svelte';
-import { updateDialogOpen, updateState } from './lib/updates';
+import { updateDialogOpen, updateError, updateState } from './lib/updates';
 const api = vi.hoisted(() => ({
   updateStatus: vi.fn(),
   listenForUpdates: vi.fn(async () => () => {}),
@@ -251,4 +251,14 @@ it('locks channel switching and update checks while swap recovery restart is pen
   expect(screen.getByLabelText('Release channel').matches(':disabled')).toBe(true);
   expect(screen.getByRole('button', { name: 'Check for updates' }).matches(':disabled')).toBe(true);
   expect(api.discardUpdate).not.toHaveBeenCalled();
+});
+
+it('shows an update failure as a plain inline message with Copy details', async () => {
+  updateError.set('Error: signature check failed');
+  onTestFinished(() => updateError.set(''));
+  render(UpdatePanel);
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toContain('signature check failed');
+  expect(alert.textContent).not.toContain('Error:');
+  expect(within(alert).getByRole('button', { name: 'Copy details' })).toBeTruthy();
 });

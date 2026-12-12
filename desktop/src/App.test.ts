@@ -43,7 +43,7 @@ import { progressBytes } from './lib/downloadProgress';
 import { formatBytes } from './lib/format';
 import { modelDisplayName } from './lib/modelNames';
 import { PROMPT_EXAMPLES, PROMPT_EXAMPLE_FAMILIES, examplesFor } from './lib/promptExamples';
-import { applyWorkerEnvelope } from './lib/workerEvents';
+import { applyWorkerEnvelope, resultPreviewForSelectedMedia } from './lib/workerEvents';
 import type { RepairStroke } from './lib/maskPaint';
 import type {
   AppSnapshot,
@@ -375,6 +375,13 @@ const api = vi.hoisted(() => ({
 }));
 
 vi.mock('./lib/api', () => api);
+
+// The real reducers, counted: `resultPreviewForSelectedMedia` runs once per change of the
+// window's whole state, so its calls count the full updates a burst of messages causes.
+vi.mock('./lib/workerEvents', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./lib/workerEvents')>();
+  return { ...actual, resultPreviewForSelectedMedia: vi.fn(actual.resultPreviewForSelectedMedia) };
+});
 
 const planFetch = vi.hoisted(() => ({
   mock: vi.fn(),
@@ -9334,6 +9341,19 @@ describe('Dialogs and refused host calls', () => {
       await shown('Could not select the item');
     });
 
+    it('puts the highlight back on the item the host kept selected', async () => {
+      const user = await mountWith(readySnapshot([image('first', true), image('second')]));
+      api.selectMedia.mockRejectedValueOnce(refusal);
+      await user.click(screen.getByRole('button', { name: /^second\.png/ }));
+      await shown('Could not select the item');
+      expect(screen.getByRole('button', { name: /^first\.png/ }).getAttribute('aria-current')).toBe(
+        'true',
+      );
+      expect(
+        screen.getByRole('button', { name: /^second\.png/ }).hasAttribute('aria-current'),
+      ).toBe(false);
+    });
+
     it('says so for Remove', async () => {
       const user = await mountWith(readySnapshot([image('first', true), image('second')]));
       api.removeMedia.mockRejectedValueOnce(refusal);
@@ -11066,7 +11086,7 @@ describe('Model folder and Windows CPU GPU download notice', () => {
 
     expect(await within(settingsDialog).findByText('Moving 7 of 15 files…')).toBeTruthy();
     expect(within(settingsDialog).getByText('47%')).toBeTruthy();
-    expect(settingsDialog.querySelector('progress.download-progress')).toBeTruthy();
+    expect(settingsDialog.querySelector('[role="progressbar"].download-progress')).toBeTruthy();
     expect(
       (within(settingsDialog).getByRole('button', { name: 'Done' }) as HTMLButtonElement).disabled,
     ).toBe(true);
@@ -11442,7 +11462,7 @@ describe('Engine manager UI and recommendation card', () => {
     });
     expect(await screen.findByText('Downloading NVIDIA engine · 47%')).toBeTruthy();
     expect(within(card).getByText('2.1 of 4.6 GB')).toBeTruthy();
-    expect(card.querySelector('progress')).toBeTruthy();
+    expect(card.querySelector('[role="progressbar"]')).toBeTruthy();
 
     await user.click(within(card).getByRole('button', { name: 'Cancel' }));
     expect(api.cancelEngineInstall).toHaveBeenCalledTimes(1);
@@ -11636,7 +11656,7 @@ describe('Engine manager UI and recommendation card', () => {
     expect(await within(cudaRow).findByText('2.1 of 4.6 GB')).toBeTruthy();
     expect(within(cudaRow).queryByText('4.6 GB · Not installed')).toBeNull();
     expect(within(cudaRow).queryByText('4.6 GB')).toBeNull();
-    expect(cudaRow.querySelector('progress')).toBeTruthy();
+    expect(cudaRow.querySelector('[role="progressbar"]')).toBeTruthy();
     await user.click(within(cudaRow).getByRole('button', { name: 'Cancel' }));
     expect(api.cancelEngineInstall).toHaveBeenCalledTimes(1);
     engineStatusHandler?.({
@@ -12445,6 +12465,122 @@ describe('Stopping a running photo', () => {
         'Stopped. 0 of 1 finished, 1 kept unfinished.',
       ),
     );
+  });
+
+  it('highlights a clicked item in the next frame, before the host has answered', async () => {
+    const user = await mountWith(readySnapshot([image('first', true), image('second')]));
+    let answer: () => void = () => undefined;
+    api.selectMedia.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (answer = resolve)),
+    );
+    const refreshes = api.refreshSnapshot.mock.calls.length;
+    await user.click(screen.getByRole('button', { name: /^second\.png/ }));
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    expect(screen.getByRole('button', { name: /^second\.png/ }).getAttribute('aria-current')).toBe(
+      'true',
+    );
+    expect(screen.getByRole('button', { name: /^first\.png/ }).hasAttribute('aria-current')).toBe(
+      false,
+    );
+    expect(api.refreshSnapshot.mock.calls.length).toBe(refreshes);
+    answer();
+    await waitFor(() => expect(api.refreshSnapshot.mock.calls.length).toBe(refreshes + 1));
+  });
+
+  it('keeps the highlight on a clicked item when an older state arrives first', async () => {
+    const before = readySnapshot([image('first', true), image('second')]);
+    const user = await mountWith(before);
+    let answer: () => void = () => undefined;
+    api.selectMedia.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (answer = resolve)),
+    );
+    await user.click(screen.getByRole('button', { name: /^second\.png/ }));
+    // The host announces a change made before the click; its state still selects the first.
+    api.refreshSnapshot.mockResolvedValueOnce(structuredClone(before));
+    (api.listenForStateChange.mock.calls[0][0] as () => void)();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(screen.getByRole('button', { name: /^second\.png/ }).getAttribute('aria-current')).toBe(
+      'true',
+    );
+    answer();
+  });
+
+  it('shows the host selection again after it refused two clicks in a row', async () => {
+    const user = await mountWith(
+      readySnapshot([image('first', true), image('second'), image('third')]),
+    );
+    const refusals: Array<(error: Error) => void> = [];
+    const refused = () => new Promise<void>((_, reject) => refusals.push(reject));
+    api.selectMedia.mockImplementationOnce(refused).mockImplementationOnce(refused);
+    await user.click(screen.getByRole('button', { name: /^second\.png/ }));
+    await user.click(screen.getByRole('button', { name: /^third\.png/ }));
+    refusals[0](new Error('The engine is busy'));
+    refusals[1](new Error('The engine is busy'));
+    // The host kept the first item selected.
+    const current = () =>
+      [...document.querySelectorAll('.media-select[aria-current="true"] strong')].map(
+        (name) => name.textContent,
+      );
+    await waitFor(() => expect(current()).toEqual(['first.png']));
+  });
+
+  it('lets a burst of finished tiles update the window with the progress pulse, not once per tile', async () => {
+    await mountWith(runningPhotoSnapshot());
+    const emitWorker = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const fullUpdates = vi.mocked(resultPreviewForSelectedMedia);
+    fullUpdates.mockClear();
+    // A fast model finishes a tile every few milliseconds; each message arrives on its own.
+    for (let done = 1; done <= 20; done += 1) {
+      emitWorker({
+        type: 'tile_update',
+        data: {
+          job_id: 'img-1',
+          phase: 'completed',
+          completed_tiles: done,
+          total_tiles: 96,
+          output_x: 0,
+          output_y: 0,
+          output_width: 256,
+          output_height: 256,
+          image_width: 2560,
+          image_height: 1920,
+        },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(fullUpdates.mock.calls.length).toBeLessThanOrEqual(1);
+    // The count still arrives: the Stop question names every finished tile.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Stop photo.png?' });
+    expect(dialog.textContent).toContain('20 of 96 tiles are finished.');
+  });
+
+  it('counts a tile finished just before Stop in the Stop question', async () => {
+    const user = await mountWith(runningPhotoSnapshot());
+    const emitWorker = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    emitWorker({
+      type: 'tile_update',
+      data: {
+        job_id: 'img-1',
+        phase: 'completed',
+        completed_tiles: 1,
+        total_tiles: 40,
+        output_x: 0,
+        output_y: 0,
+        output_width: 256,
+        output_height: 256,
+        image_width: 2560,
+        image_height: 1920,
+      },
+    });
+    // Stop right away, before the next progress pulse: the first tile can already be kept.
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Stop photo.png?' });
+    expect(dialog.textContent).toContain('1 of 40 tiles is finished.');
   });
 
   it('updates the open stop dialog live from tile_update and progress and omits the 8 s kill promise while saving kept tiles', async () => {
@@ -13797,7 +13933,7 @@ describe('Enhance panel foot', () => {
       },
     });
     await waitFor(() => expect(within(foot).queryByText('Upscale · HAT-S ×4')).toBeNull());
-    expect(foot.querySelector('progress, [role="progressbar"]')).toBeNull();
+    expect(foot.querySelector('[role="progressbar"]')).toBeNull();
   });
 
   it('shows pending download cost for non-downloading models, hides at zero, and shows the 3-sentence tip', async () => {
@@ -20659,6 +20795,77 @@ describe('Image sequence as a video', () => {
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText('Could not open the image sequence')).toBeTruthy();
     expect(within(dialog).getByText(/Wait for the current queue to finish/)).toBeTruthy();
+  });
+
+  it('disables frame interpolation options with PNG 16-bit sequence and blocks Start when both are set', async () => {
+    const seqOut = readySnapshot([video('clip', true)]);
+    seqOut.engine!.features.push('video_interpolation');
+    Object.assign(seqOut.settings, {
+      task: 'video',
+      video_task: 'upscale',
+      selected_video_model_id: 'frame_by_frame',
+      selected_model_id: 'hat_s_x4',
+      output_scale: 2,
+      video_container: 'sequence',
+      video_codec: 'png16',
+      video_interpolation: 'off',
+    });
+    await mountWith(seqOut);
+    const frameSelect = document.getElementById('frame-rate') as HTMLSelectElement;
+    expect(frameSelect).toBeTruthy();
+    expect(frameSelect.title).toBe('Not available with 16-bit image sequence.');
+    const options = Array.from(frameSelect.options);
+    expect(options.find((opt) => opt.value === 'off')?.disabled).toBe(false);
+    const addedFrameOptions = options.filter((opt) => opt.value !== 'off');
+    expect(addedFrameOptions.length).toBeGreaterThan(0);
+    expect(addedFrameOptions.every((opt) => opt.disabled)).toBe(true);
+
+    cleanup();
+    const conflict = structuredClone(seqOut);
+    conflict.catalog.interpolation_models.forEach((model) => (model.installed = true));
+    conflict.settings.video_interpolation = 'x2';
+    await mountWith(conflict);
+    await waitFor(() => {
+      const startBtn = document.querySelector('.status-actions .start') as HTMLButtonElement | null;
+      expect(startBtn).toBeTruthy();
+      expect(startBtn!.disabled).toBe(true);
+      expect(startBtn!.title).toBe('Turn off added frames first: they work on 8-bit pictures.');
+    });
+  });
+
+  it('blocks download-then-start with PNG 16-bit sequence and frame interpolation when the interpolation model is missing', async () => {
+    const conflict = readySnapshot([video('clip', true)]);
+    conflict.engine!.features.push('video_interpolation');
+    conflict.catalog.interpolation_models.forEach((model) => (model.installed = false));
+    Object.assign(conflict.settings, {
+      task: 'video',
+      video_task: 'upscale',
+      selected_video_model_id: 'frame_by_frame',
+      selected_model_id: 'hat_s_x4',
+      output_scale: 2,
+      video_container: 'sequence',
+      video_codec: 'png16',
+      video_interpolation: 'x2',
+    });
+    const user = await mountWith(conflict);
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: /Download .* then/ })).toBeNull();
+      const startBtn = document.querySelector('.status-actions .start') as HTMLButtonElement | null;
+      expect(startBtn).toBeTruthy();
+      expect(startBtn!.disabled).toBe(true);
+      expect(startBtn!.title).toBe('Turn off added frames first: they work on 8-bit pictures.');
+    });
+    await user.click(document.querySelector('.status-actions .start') as HTMLButtonElement);
+    expect(api.downloadModel).not.toHaveBeenCalled();
+    expect(api.startJobs).not.toHaveBeenCalled();
+
+    await chooseMenuItem('file.start');
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      within(dialog).getByText('Turn off added frames first: they work on 8-bit pictures.'),
+    ).toBeTruthy();
+    expect(api.downloadModel).not.toHaveBeenCalled();
+    expect(api.startJobs).not.toHaveBeenCalled();
   });
 });
 

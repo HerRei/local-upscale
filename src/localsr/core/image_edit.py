@@ -39,8 +39,6 @@ from localsr.core.edit_memory import (
 )
 from localsr.core.face_compositing import load_mask
 from localsr.core.image_formats import PILLOW_INPUT_FORMATS, is_system_decoded
-from localsr.core.image_io import WIDE_GREY_MODES, _narrow_wide_grey, _to_srgb, open_photo
-from localsr.core.image_io_16bit import apply_exif_orientation, read_tiff_16
 from localsr.core.memory_errors import (
     EDIT_OUT_OF_MEMORY_MESSAGE,
     DeviceOutOfMemoryError,
@@ -928,6 +926,11 @@ def _open_oriented_srgb(
     expected_source_file_identity: Any = None,
     too_large_message: str = "The source image is too large for a safe edit.",
 ) -> Image.Image:
+    # Loaded here, not with the module: the engine's handshake reads the runtime checks
+    # below, and the photo readers bring PyTorch with them.
+    from localsr.core.image_io import WIDE_GREY_MODES, _narrow_wide_grey, _to_srgb, open_photo
+    from localsr.core.image_io_16bit import apply_exif_orientation, read_tiff_16
+
     source_ctx = open_photo(path, expected_source_file_identity=expected_source_file_identity)
     with source_ctx as source:
         if source.width * source.height > 100_000_000:

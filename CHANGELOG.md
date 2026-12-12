@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.8.0-beta] - Unreleased
+
+- **Work in progress.** These notes grow as 0.8.0 features land; see the 0.7.4 notes for the latest
+  published fixes.
+- **Linux: the FFmpeg installed on your computer starts on newer systems.** LocalSR started it
+  with LocalSR's own libraries first in line, so on newer distributions such as Fedora 45 it did
+  not start, and H.264 and HEVC videos could be neither opened nor exported through it. It now
+  runs with your system's own libraries.
+
 ## [0.7.4-beta] - 2026-12-11
 
 - **Free disk space on macOS matches Finder (#235).** LocalSR counted only the space that is
@@ -530,10 +539,14 @@
   output at a glance. Once the same kind of job has run twice, the panel shows about how long
   Start will take. The new blue accent follows your Mac’s accent colour, and the colour-blind
   palette is easier to distinguish.
-- **Suggestions (Labs).** Turn on **Suggestions** under **Settings > Labs** to add **Check this
-  photo** (**Found** and **Suggested** under Content): LocalSR checks up to nine 224 px crops of
-  a photo for noise and JPEG damage and suggests at most one fix (**Use** applies it, **Undo**
-  reverts it; currently rule-based, with a catalog slot ready for a check model).
+- **Suggestions (Labs).** Turn on **Suggestions** under **Settings > Labs** (or click **Suggest**
+  in the Enhance panel) to inspect a single photo or frame-by-frame video with LocalSR Photo Check
+  v2 (`localsr_diagnosis_v2`, hybrid with analytical measures) and suggest a complete recipe —
+  Content, Size/Upscaler, fixes (Blur, JPEG/Compression, Noise with models and strengths), Finish
+  steps (Faces, Low light, Dehalo, Text), and video Scan, Stabilise and De-flicker — with
+  **Preview**, **Apply recipe** / **Use**, **Undo** and optional **Run Suggest automatically on
+  open** *(corrected from an earlier draft line that described the stage-A single-fix **Check this
+  photo** pilot)*.
 - **Downloads show in one place, with size and time left.** Model downloads live in the
   status bar (and the library’s tray) with how much has arrived and how long is left,
   without repeating percentages across the panel. Interrupted downloads stay in the

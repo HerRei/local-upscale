@@ -206,4 +206,17 @@ describe('pickerOptions', () => {
       })[0].role,
     ).toBe('Labs');
   });
+
+  it('pickerOptions excludes coming-soon stand-ins even if named as preset or chosen', () => {
+    const soon = model('stand_in', { availability: 'coming_soon' });
+    const options = pickerOptions({
+      models: [soon, ...library],
+      quickId: soon.model_id,
+      bestId: 'b',
+      chosenId: soon.model_id,
+      device: device(16),
+      scale: 4,
+    });
+    expect(options.some((option) => option.modelId === soon.model_id)).toBe(false);
+  });
 });

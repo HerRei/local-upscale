@@ -1,7 +1,7 @@
 {
   "name": "localsr-desktop",
   "private": true,
-  "version": "0.7.4-beta",
+  "version": "0.8.0-beta",
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
@@ -16,19 +16,25 @@
     "format": "prettier --write \"src/**/*.{svelte,ts,css}\"",
     "format:check": "prettier --check \"src/**/*.{svelte,ts,css}\"",
     "e2e": "playwright test",
-    "e2e:update": "playwright test --grep @visual --update-snapshots"
+    "e2e:update": "playwright test --grep @visual --update-snapshots",
+    "u1:audit": "playwright test --config perf/u1/u1.config.ts audit.u1.ts",
+    "u1:contrast": "playwright test --config perf/u1/u1.config.ts contrast.u1.ts",
+    "u1:keyboard": "playwright test --config perf/u1/u1.config.ts keyboard.u1.ts",
+    "u1:minwin": "playwright test --config perf/u1/u1.config.ts minwin.u1.ts"
   },
   "dependencies": {
     "@tauri-apps/api": "2.13.0",
     "svelte": "5.60.0"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
     "@playwright/test": "1.65.2",
     "@sveltejs/vite-plugin-svelte": "7.3.3",
     "@tauri-apps/cli": "2.13.0",
     "@testing-library/svelte": "^5.4.2",
     "@testing-library/user-event": "^14.6.13",
     "@types/node": "26.6.6",
+    "axe-core": "4.14.1",
     "esbuild": "0.28.2",
     "fast-check": "^4.11.0",
     "jsdom": "^30.1.3",

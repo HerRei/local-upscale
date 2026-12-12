@@ -184,9 +184,12 @@ it('dispatches only at Done with all choices and preserves hidden Store fields',
 
 it('shows save errors and disables both actions while saving', async () => {
   const user = userEvent.setup();
-  render(SetupScreen, { saving: true, error: 'Could not save' });
+  render(SetupScreen, { saving: true, error: 'Error: Could not save' });
   await next(user);
-  expect(screen.getByRole('alert').textContent).toBe('Could not save');
+  const alert = screen.getByRole('alert');
+  expect(alert.textContent).toContain('Could not save');
+  expect(alert.textContent).not.toContain('Error:');
+  expect(within(alert).getByRole('button', { name: 'Copy details' })).toBeTruthy();
   expect((screen.getByRole('button', { name: 'Back' }) as HTMLButtonElement).disabled).toBe(true);
   expect((screen.getByRole('button', { name: 'Saving…' }) as HTMLButtonElement).disabled).toBe(
     true,

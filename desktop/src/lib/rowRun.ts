@@ -1,3 +1,4 @@
+import { plainError } from './plainError';
 import { stepLabel, type StepNameSettings } from './jobSteps';
 import { queueModelState } from './queue-timing';
 import type { JobRecord, JobStep } from './types';
@@ -165,52 +166,13 @@ export function interruptedReason(error?: string): string {
   return error;
 }
 
-const RAW_FFMPEG_STDERR =
-  /\[[\w.,/#-]+\s*@\s*0x[0-9a-f]+\]|Conversion failed!|Error (?:while )?(?:opening|initializing) (?:encoder|output stream)/i;
-
 /**
- * Turns a raw worker/FFmpeg failure into one plain sentence for visible status text and tooltips,
- * leaving full logs for the log/diagnostics view. Plain human messages pass through untouched.
+ * Plain text for a failed job (status text, tooltips); empty when there is no reason. The wording
+ * lives in `plainError`.
  */
 export function plainFailureReason(error?: string): string {
-  const trimmed = (error ?? '').trim();
-  if (!trimmed) return '';
-  const externalFfmpeg = /^External FFmpeg failed during ([^:]+):/i.exec(trimmed);
-  if (externalFfmpeg) {
-    const stage = externalFfmpeg[1].toLowerCase();
-    if (stage.includes('encode')) {
-      return 'FFmpeg could not encode the video; try another codec or format.';
-    }
-    if (stage.includes('decode')) {
-      return 'FFmpeg could not read the source video.';
-    }
-    return 'FFmpeg could not finish exporting the video.';
-  }
-  if (RAW_FFMPEG_STDERR.test(trimmed)) {
-    const beforeBracket = trimmed.split(RAW_FFMPEG_STDERR)[0]?.trim() ?? '';
-    const cleaned = beforeBracket.replace(/[:;\s]+$/, '');
-    if (cleaned && !/^(?:ffmpeg|external ffmpeg)/i.test(cleaned)) {
-      const sentence = cleaned.split(/\r?\n/)[0].trim();
-      if (sentence) return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
-    }
-    return 'Could not export the video with the chosen codec or format.';
-  }
-  if (/Traceback \(most recent call last\):/.test(trimmed)) {
-    const lines = trimmed
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean);
-    const last = lines.at(-1)?.replace(/^[A-Za-z_][\w.]*Error:\s*/, '') ?? '';
-    return last || 'Could not finish the job.';
-  }
-  if (/[\r\n]/.test(trimmed)) {
-    const first = trimmed
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find(Boolean);
-    return first ?? '';
-  }
-  return trimmed;
+  if (!(error ?? '').trim()) return '';
+  return plainError(error).message;
 }
 
 /** Calculate each row once, sharing the index of jobs and the current batch's times. */
@@ -262,6 +224,55 @@ export function queueRowStates(
     });
   }
   return rows;
+}
+
+/**
+ * The row of the active job's picture with its live progress and step. Live state changes only
+ * that row, so the other rows can come from `queueRowStates` without it and stay as they are
+ * while a job runs.
+ */
+export function liveQueueRow(
+  jobs: JobRecord[],
+  rows: Map<string, QueueRowState>,
+  activeJobId: string,
+  live: ActiveJobLive,
+): { mediaId: string; state: QueueRowState } | undefined {
+  if (!activeJobId) return undefined;
+  const mediaId = jobs.find((job) => job.id === activeJobId)?.media_id;
+  if (mediaId === undefined) return undefined;
+  const base = rows.get(mediaId) ?? EMPTY_QUEUE_ROW;
+  return { mediaId, state: { ...base, run: rowRun(jobs, mediaId, activeJobId, live) } };
+}
+
+const sameRun = (left: RowRun, right: RowRun): boolean =>
+  left.kind === right.kind &&
+  left.progress === right.progress &&
+  left.text === right.text &&
+  left.title === right.title;
+
+/**
+ * `next`, with each row that reads the same as in `previous` replaced by the previous object,
+ * so a list that compares rows by identity redraws only the rows that changed.
+ */
+export function keepSameRows(
+  previous: Map<string, QueueRowState> | undefined,
+  next: Map<string, QueueRowState>,
+): Map<string, QueueRowState> {
+  if (!previous) return next;
+  for (const [id, row] of next) {
+    const before = previous.get(id);
+    if (
+      before &&
+      before.worked === row.worked &&
+      before.failed === row.failed &&
+      before.interrupted === row.interrupted &&
+      before.cancelled === row.cancelled &&
+      sameRun(before.run, row.run)
+    ) {
+      next.set(id, before);
+    }
+  }
+  return next;
 }
 
 /** The list follows the work only while the user has left it alone. */

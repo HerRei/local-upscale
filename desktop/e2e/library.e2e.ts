@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openApp, showPane } from './app';
+import { openApp, openUpscalerLibrary, showPane } from './app';
 import { empty, glass, photoTimes, ready, upscale, withEdits, withOutputs } from './fixtures';
 import { emit, failDownload, finishDownload, hostCalls, progressDownload } from './fake-host';
 
@@ -798,5 +798,110 @@ test.describe('Model library times and sizes', () => {
     expect((await frame.boundingBox())?.y).toBe(first?.y);
     const role = library.locator('.detail .title-block .role');
     expect(await role.evaluate((node) => node.getBoundingClientRect().height)).toBeLessThan(20);
+  });
+});
+
+test.describe('Coming soon models', () => {
+  const COMING_SOON_TIP =
+    'These models are still being trained or tested. Each one ships in an update when it does better than what LocalSR uses today in a blind test. Until then LocalSR works as it does now.';
+
+  test('a coming-soon model can be read but not downloaded', async ({ page }) => {
+    await openApp(page, {
+      ...ready,
+      expectedSizeBytes: { localsr_colour_v2: 240_000_000 },
+    });
+    await showPane(page, 'enhance');
+    await openUpscalerLibrary(page);
+    const library = page.getByRole('dialog', { name: 'Model library' });
+
+    // Never in For this job.
+    await expect(library.getByRole('button', { name: /^For this job/ })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(library.getByLabel('Models').locator('.row.soon')).toHaveCount(0);
+
+    await library.getByRole('button', { name: /^Fix noise, blur, JPEG, colour/ }).click();
+    const list = library.getByLabel('Models');
+    const soonHead = list.locator('.list-head', { hasText: 'Coming soon' });
+    await expect(soonHead).toBeVisible();
+
+    await soonHead.getByRole('button', { name: 'About Coming soon' }).click();
+    const tip = page.getByRole('tooltip').filter({ visible: true });
+    await expect(tip).toHaveText(COMING_SOON_TIP);
+    await page.keyboard.press('Escape');
+    await expect(tip).toHaveCount(0);
+
+    const row = list.getByRole('button', { name: 'LocalSR Colour v2, coming soon' });
+    await row.scrollIntoViewIfNeeded();
+    await expect(row).toContainText('Coming soon');
+    await expect(row).toContainText('Soon');
+    await expect(row.locator('.time')).toHaveCount(0);
+
+    // Click and keyboard selection both open the stand-in details pane with no download/use button.
+    await row.click();
+    const detail = library.getByLabel('Model details');
+    await expect(detail.getByRole('heading', { name: 'LocalSR Colour v2' })).toBeVisible();
+    await expect(detail.locator('.title-line .pill.soon')).toHaveText('Soon');
+    await expect(detail.getByText('Status')).toBeVisible();
+    await expect(detail.getByText('Coming soon')).toBeVisible();
+    await expect(detail.getByText('about 240 MB')).toBeVisible();
+    await expect(detail.getByText('PolyForm-Shield-1.0.0')).toBeVisible();
+    await expect(detail.getByText('By')).toBeVisible();
+    await expect(detail.getByRole('button', { name: /^Download/ })).toHaveCount(0);
+    await expect(detail.getByRole('button', { name: 'Use for this job' })).toHaveCount(0);
+    await expect(detail.getByRole('button', { name: 'Try on this photo' })).toHaveCount(0);
+
+    await detail.getByRole('button', { name: 'About Status' }).click();
+    await expect(page.getByRole('tooltip').filter({ visible: true })).toHaveText(COMING_SOON_TIP);
+    await page.keyboard.press('Escape');
+
+    // Keyboard Enter/Space on another stand-in selects it.
+    const astro = list.getByRole('button', { name: 'LocalSR Astro Deconvolution, coming soon' });
+    await astro.focus();
+    await page.keyboard.press('Enter');
+    await expect(
+      detail.getByRole('heading', { name: 'LocalSR Astro Deconvolution' }),
+    ).toBeVisible();
+    await expect(detail.getByText('Size')).toHaveCount(0);
+
+    // Stand-ins appear under Coming soon in every catalog group, never in Installed or Your own file.
+    for (const group of [
+      /^Upscale photos/,
+      /^Illustration/,
+      /^Video \(Labs\)/,
+      /^Audio/,
+      /^Edit with a prompt/,
+    ]) {
+      await library.getByRole('button', { name: group }).click();
+      await expect(list.locator('.list-head', { hasText: 'Coming soon' })).toBeVisible();
+      expect(await list.locator('.row.soon').count()).toBeGreaterThan(0);
+    }
+    for (const group of [/^Installed/, /^Your own file/]) {
+      await library.getByRole('button', { name: group }).click();
+      await expect(list.locator('.row.soon')).toHaveCount(0);
+    }
+  });
+
+  test('coming-soon library @visual', async ({ page }) => {
+    await openApp(page, {
+      ...ready,
+      expectedSizeBytes: { localsr_colour_v2: 240_000_000 },
+    });
+    await emit(page, 'native-menu-action', 'view.models');
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: /^Fix noise, blur, JPEG, colour/ }).click();
+    const row = library.getByRole('button', { name: 'LocalSR Colour v2, coming soon' });
+    await row.scrollIntoViewIfNeeded();
+    await row.click();
+    await expect(
+      library.getByLabel('Model details').getByRole('heading', { name: 'LocalSR Colour v2' }),
+    ).toBeVisible();
+    await page.mouse.move(0, 0);
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      await Promise.all([...document.images].map((img) => img.decode().catch(() => {})));
+    });
+    await expect(page).toHaveScreenshot('library-coming-soon.png');
   });
 });

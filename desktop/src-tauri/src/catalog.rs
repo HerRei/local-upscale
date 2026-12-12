@@ -130,6 +130,11 @@ fn refresh_single_file_models(
     root_present: bool,
 ) {
     for model in models {
+        if model.is_coming_soon() {
+            model.installed = false;
+            model.installed_path = None;
+            continue;
+        }
         let path = model_root.join(&model.filename);
         // Discovery must stay metadata-only. Download installation performs
         // the full SHA-256 check and the isolated worker re-verifies risky
@@ -147,6 +152,11 @@ pub fn refresh_install_state_in(catalog: &mut CatalogManifest, model_root: &Path
     refresh_single_file_models(&mut catalog.step_downloads, model_root, root_present);
     for model in bundles_mut(catalog) {
         model.total_size_bytes = model.files.iter().map(|file| file.size_bytes).sum();
+        if model.is_coming_soon() || model.files.is_empty() {
+            model.installed = false;
+            model.installed_path = None;
+            continue;
+        }
         let bundle = model_root.join(&model.family);
         model.installed = root_present
             && model
@@ -165,6 +175,11 @@ pub fn reconcile_live_install_state_in(catalog: &mut CatalogManifest, model_root
     reconcile_single_file_models(&mut catalog.step_downloads, model_root, root_present);
     for model in bundles_mut(catalog) {
         model.total_size_bytes = model.files.iter().map(|file| file.size_bytes).sum();
+        if model.is_coming_soon() || model.files.is_empty() {
+            model.installed = false;
+            model.installed_path = None;
+            continue;
+        }
         let bundle = model_root.join(&model.family);
         let expected = bundle.to_string_lossy();
         if !model.installed || model.installed_path.as_deref() == Some(expected.as_ref()) {
@@ -184,6 +199,11 @@ fn reconcile_single_file_models(
     root_present: bool,
 ) {
     for model in models {
+        if model.is_coming_soon() {
+            model.installed = false;
+            model.installed_path = None;
+            continue;
+        }
         let path = model_root.join(&model.filename);
         let expected = path.to_string_lossy();
         if !model.installed || model.installed_path.as_deref() == Some(expected.as_ref()) {
@@ -640,5 +660,40 @@ mod tests {
         assert!(!paths.model_root.join("startup.tmp").exists());
         assert!(custom_dir.join("external.tmp").exists());
         assert!(custom_dir.join("external.part").exists());
+    }
+
+    #[test]
+    fn coming_soon_models_and_empty_file_video_bundles_are_never_installed() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        std::fs::create_dir_all(&paths.model_root).unwrap();
+
+        let mut catalog = bundled_catalog().unwrap();
+        // Even if the family directory exists on disk, a coming-soon video entry with empty
+        // `files` (where `[].iter().all(..)` is true in Rust) must stay uninstalled.
+        for video in catalog.video_models.iter().filter(|m| m.is_coming_soon()) {
+            assert!(video.files.is_empty(), "{}", video.model_id);
+            std::fs::create_dir_all(paths.model_root.join(&video.family)).unwrap();
+        }
+
+        refresh_install_state(&mut catalog, &paths);
+        for model in catalog.models.iter().filter(|m| m.is_coming_soon()) {
+            assert!(!model.installed, "{}", model.model_id);
+            assert_eq!(model.installed_path, None, "{}", model.model_id);
+        }
+        for video in bundles(&catalog).filter(|m| m.is_coming_soon()) {
+            assert!(!video.installed, "{}", video.model_id);
+            assert_eq!(video.installed_path, None, "{}", video.model_id);
+        }
+
+        reconcile_live_install_state_in(&mut catalog, &paths.model_root);
+        for model in catalog.models.iter().filter(|m| m.is_coming_soon()) {
+            assert!(!model.installed, "{}", model.model_id);
+            assert_eq!(model.installed_path, None, "{}", model.model_id);
+        }
+        for video in bundles(&catalog).filter(|m| m.is_coming_soon()) {
+            assert!(!video.installed, "{}", video.model_id);
+            assert_eq!(video.installed_path, None, "{}", video.model_id);
+        }
     }
 }

@@ -1,3 +1,4 @@
+import { available } from './comingSoon';
 import { REMOVE_STEP, REPAIR_STEP } from './fixRows';
 import { optionalStepModel, type PlanStage, servesStep } from './plan';
 import { STEPS } from './steps';
@@ -22,7 +23,7 @@ export function withStepStage(
 /** The model the Backgr. row chooses: the first catalog model that serves the step. */
 export function backgroundModel(models: readonly CatalogModel[]): CatalogModel | undefined {
   const step = STEPS.find((candidate) => candidate.id === BACKGROUND_STEP);
-  return step ? models.find((model) => servesStep(model, step)) : undefined;
+  return step ? available(models).find((model) => servesStep(model, step)) : undefined;
 }
 
 /** Whether the background is set to be removed. */

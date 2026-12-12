@@ -281,9 +281,16 @@ class CapabilitiesInfo:
     # A GPU this edition cannot use and the download (or driver) that would use it.
     gpu_suggestion: dict | None = None
     npu_hint: dict | None = None
+    npu_architectures: list[str] | None = None
+    device_choice: dict | None = None
 
     def to_json(self) -> str:
-        return json.dumps({"type": "capabilities_info", "data": asdict(self)})
+        data = asdict(self)
+        if data["npu_architectures"] is None:
+            del data["npu_architectures"]
+        if data["device_choice"] is None:
+            del data["device_choice"]
+        return json.dumps({"type": "capabilities_info", "data": data})
 
 
 @dataclass
@@ -408,6 +415,8 @@ class PreviewReady:
     slot: str = ""
     generation: int = 0
     target_id: str = ""
+    # Set when the request asked for a job's finished picture by its job_id.
+    job_id: str = ""
 
     def to_json(self) -> str:
         return json.dumps({"type": "preview_ready", "data": asdict(self)})
@@ -420,9 +429,26 @@ class PreviewFailed:
     slot: str = ""
     generation: int = 0
     target_id: str = ""
+    job_id: str = ""
 
     def to_json(self) -> str:
         return json.dumps({"type": "preview_failed", "data": asdict(self)})
+
+
+@dataclass
+class ResultPictureReady:
+    """A photo job's finished picture exists in the engine and its preview can be asked for
+    with a preview_request carrying this job_id. It has no pixels, and it does not mean the
+    file is saved: only job_completed, sent after the file is complete and renamed into
+    place, says that. It comes after the job's last tile and before its job_completed,
+    job_failed or job_cancelled."""
+
+    job_id: str
+    width: int
+    height: int
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "result_picture_ready", "data": asdict(self)})
 
 
 @dataclass

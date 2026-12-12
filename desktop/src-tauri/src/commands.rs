@@ -141,6 +141,11 @@ pub(crate) fn start_edit_checked(
                 .into_iter()
                 .find(|model| model.model_id == input.model_id)
                 .ok_or_else(|| AppError::Validation("Unknown editing model.".into()))?;
+            if model.is_coming_soon() {
+                return Err(AppError::Validation(
+                    crate::types::coming_soon_error_message(&model.name),
+                ));
+            }
             let bundle_dir = state
                 .model_root()
                 .join(&model.family)
@@ -849,6 +854,24 @@ pub async fn get_snapshot(state: State<'_, Arc<AppState>>) -> AppResult<AppSnaps
     snapshot_async(Arc::clone(&state)).await
 }
 
+/// The window's state as changes since a revision it holds (0 for none): only the parts and
+/// the media and job items that differ cross to the window (`snapshot_changes.rs`).
+#[tauri::command]
+pub async fn get_snapshot_changes(
+    state: State<'_, Arc<AppState>>,
+    since: u64,
+) -> AppResult<crate::snapshot_changes::SnapshotChanges> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        // One answer at a time, so revisions follow the order of the states they describe.
+        let mut ledger = lock(&state.snapshot_ledger)?;
+        let snapshot = state.snapshot()?;
+        ledger.changes(&snapshot, since)
+    })
+    .await
+    .map_err(|error| AppError::Config(format!("Could not read snapshot: {error}")))?
+}
+
 #[tauri::command]
 pub fn take_launch_intents(state: State<'_, Arc<AppState>>) -> AppResult<Vec<LaunchIntent>> {
     Ok(std::mem::take(&mut *lock(&state.launch_intents)?))
@@ -1301,10 +1324,22 @@ pub fn use_result_as_input(
 pub fn select_media(state: State<'_, Arc<AppState>>, app: AppHandle, id: String) -> AppResult<()> {
     native_menu::set_comparison_labels(&app, false);
     crate::updates::ensure_not_installing(&state)?;
-    let _scheduler = lock(&state.scheduler)?;
-    crate::updates::ensure_not_installing(&state)?;
-    lock(&state.database)?.select_media(&id)?;
+    let photo = {
+        let _scheduler = lock(&state.scheduler)?;
+        crate::updates::ensure_not_installing(&state)?;
+        let database = lock(&state.database)?;
+        database.select_media(&id)?;
+        database
+            .get_media(&id)?
+            .is_some_and(|media| media.kind == "image")
+    };
     emit_state_changed(&app);
+    if photo {
+        // Only a head start for the job, which loads the model itself otherwise.
+        if let Err(error) = prepare_next_photo_job(&state) {
+            eprintln!("Could not ask the engine to prepare the model: {error}");
+        }
+    }
     Ok(())
 }
 
@@ -1326,6 +1361,7 @@ pub(crate) fn remove_media_checked(state: &AppState, id: &str) -> AppResult<()> 
         let database = lock(&state.database)?;
         let existing = database.get_media(id)?;
         database.remove_media_guarded(id, &engine_jobs)?;
+        lock(&state.skip_reasons)?.remove(id);
         let mut runtime = lock(&state.runtime)?;
         let mut stale = Vec::new();
         if let Some(media) = &existing {
@@ -1451,11 +1487,86 @@ pub(crate) fn clear_media_checked(state: &AppState) -> AppResult<()> {
     crate::updates::ensure_not_installing(state)?;
     ensure_queue_idle(state)?;
     clear_all_media_and_previews(state)?;
+    lock(&state.skip_reasons)?.clear();
     state.grants.clear_media();
     state.run_outputs.clear();
     crate::repair_mask::remove_all_masks(&crate::repair_mask::masks_root(&state.paths.next_root));
     crate::found_marks::remove_all_found(&crate::found_marks::found_root(&state.paths.next_root));
     Ok(())
+}
+
+/// Gives one photo or video its own Enhance settings (`Some`), or takes them away so it uses
+/// the shared ones again (`None`). A job queued before the change keeps what it was queued with.
+#[tauri::command]
+pub async fn set_media_settings(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    media_id: String,
+    settings: Option<crate::types::EnhanceSettings>,
+) -> AppResult<()> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        set_media_settings_checked(&state, &media_id, settings.as_ref())?;
+        emit_state_changed(&app);
+        Ok(())
+    })
+    .await
+    .map_err(|error| AppError::Config(format!("Could not save the settings: {error}")))?
+}
+
+pub(crate) fn set_media_settings_checked(
+    state: &AppState,
+    media_id: &str,
+    settings: Option<&crate::types::EnhanceSettings>,
+) -> AppResult<()> {
+    crate::updates::ensure_not_installing(state)?;
+    if let Some(own) = settings {
+        // The same checks the saved settings go through, on the shared settings with these
+        // laid over them.
+        let shared = lock(&state.settings)?.clone();
+        validate_settings(&own.over_settings(&shared))?;
+    }
+    // Start reads each file's own settings under this lock.
+    let _scheduler = lock(&state.scheduler)?;
+    if !lock(&state.database)?.set_own_settings(media_id, settings)? {
+        return Err(AppError::Validation(
+            "that file is no longer in the queue".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The input and model of one file that has its own settings, checked as Start checks the
+/// shared ones. An error blocks this file only.
+fn own_start_input(
+    state: &AppState,
+    shared: &StartBatchInput,
+    own: &crate::types::EnhanceSettings,
+) -> AppResult<(StartBatchInput, ModelSelection)> {
+    let mut input = own.over_input(shared);
+    prepare_start_input(state, &mut input, StartScope::Job)?;
+    let selection = resolve_model_selection(state, &input)?;
+    validate_checkpoint_engine(&selection, lock(&state.engine)?.as_ref())?;
+    Ok((input, selection))
+}
+
+/// The reason a file is left out, as one sentence for the media list: the first clause of the
+/// refusal, capitalised, with a full stop.
+fn skip_reason_sentence(reason: &str) -> String {
+    let clause = reason
+        .split(';')
+        .next()
+        .unwrap_or(reason)
+        .split(", and this one")
+        .next()
+        .unwrap_or(reason)
+        .trim()
+        .trim_end_matches('.');
+    let mut characters = clause.chars();
+    match characters.next() {
+        Some(first) => format!("{}{}.", first.to_uppercase(), characters.as_str()),
+        None => String::new(),
+    }
 }
 
 /// The strokes painted on a photo for Dust & scratches.
@@ -1759,6 +1870,25 @@ pub(crate) fn save_settings_checked(state: &AppState, settings: UiSettings) -> A
         ));
     }
     validate_settings(&settings)?;
+    {
+        let edit_entries = crate::editing::bundled_entries()?;
+        let catalog = lock(&state.catalog)?;
+        refuse_if_coming_soon(&catalog, edit_entries, &settings.selected_model_id)?;
+        refuse_if_coming_soon(&catalog, edit_entries, &settings.selected_video_model_id)?;
+        refuse_if_coming_soon(&catalog, edit_entries, &settings.edit_model_id)?;
+        refuse_if_coming_soon(&catalog, edit_entries, &settings.video_audio_model)?;
+        for stage in &settings.fix_stages {
+            refuse_if_coming_soon(&catalog, edit_entries, &stage.model_id)?;
+        }
+        for stage in &settings.step_stages {
+            if let Some(model_id) = stage.chosen_model() {
+                refuse_if_coming_soon(&catalog, edit_entries, model_id)?;
+            }
+        }
+        for model_id in settings.preset_pins.values() {
+            refuse_if_coming_soon(&catalog, edit_entries, model_id)?;
+        }
+    }
     state.programs.check(&settings.external_ffmpeg_path)?;
     if !settings.output_directory.trim().is_empty() {
         state
@@ -2200,6 +2330,24 @@ fn rebuild_presets_menu(state: &AppState, app: &AppHandle) -> AppResult<()> {
 pub(crate) fn save_recipe_checked(state: &AppState, mut recipe: Recipe) -> AppResult<()> {
     crate::updates::ensure_not_installing(state)?;
     recipe.name = recipe.name.trim().chars().take(60).collect();
+    {
+        let edit_entries = crate::editing::bundled_entries()?;
+        let catalog = lock(&state.catalog)?;
+        refuse_if_coming_soon(&catalog, edit_entries, &recipe.model_id)?;
+        refuse_if_coming_soon(&catalog, edit_entries, &recipe.video_model_id)?;
+        refuse_if_coming_soon(&catalog, edit_entries, &recipe.video_audio_model)?;
+        if let Some(edit_id) = recipe.edit_model_id.as_deref() {
+            refuse_if_coming_soon(&catalog, edit_entries, edit_id)?;
+        }
+        for stage in &recipe.stages {
+            refuse_if_coming_soon(&catalog, edit_entries, &stage.model_id)?;
+        }
+        for stage in &recipe.step_stages {
+            if let Some(model_id) = stage.chosen_model() {
+                refuse_if_coming_soon(&catalog, edit_entries, model_id)?;
+            }
+        }
+    }
     if recipe.task == "edit" && !recipe.name.is_empty() {
         let recipe = edit_recipe_checked(recipe)?;
         return store_recipe(state, recipe);
@@ -2563,7 +2711,7 @@ pub(crate) fn plan_job_checked(
     let selected_video_model = catalog
         .video_models
         .iter()
-        .find(|model| model.model_id == video_id);
+        .find(|model| !model.is_coming_soon() && model.model_id == video_id);
     let edit_id = options
         .edit_model_id
         .as_deref()
@@ -2571,7 +2719,9 @@ pub(crate) fn plan_job_checked(
     let edit_model = if edit_id == crate::editing::CUSTOM_EDIT_MODEL_ID {
         custom_edit.as_ref()
     } else {
-        edit_models.iter().find(|model| model.model_id == edit_id)
+        edit_models
+            .iter()
+            .find(|model| !model.is_coming_soon() && model.model_id == edit_id)
     };
     // Quick is offered for a catalog model whose family has an add-on, on an engine that
     // runs it (`editSpeedAddon` in lib/editing.ts).
@@ -2767,17 +2917,34 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     // A step that needs paint runs on the photos that have it. A photo left with nothing to run
     // is not queued.
     let mut painted_inputs = Vec::with_capacity(media.len());
+    // Files left out of this start, each with the reason and the message Start gives when no
+    // file is left to run.
+    let mut skipped: Vec<(String, String, String)> = Vec::new();
     for item in media {
-        let photo_input = input_for_photo(state, &input, &item, true)?;
+        // A file with its own settings runs with them, checked like the shared ones; one that
+        // cannot run blocks only itself.
+        let (base_input, own_selection) = match &item.own_settings {
+            None => (None, None),
+            Some(own) => match own_start_input(state, &input, own) {
+                Ok((own_input, own_selection)) => (Some(own_input), Some(own_selection)),
+                Err(error) => {
+                    let message = error.to_string();
+                    skipped.push((item.id.clone(), message.clone(), message));
+                    continue;
+                }
+            },
+        };
+        let base_input = base_input.as_ref().unwrap_or(&input);
+        let photo_input = input_for_photo(state, base_input, &item, true)?;
         if photo_has_work(&photo_input) {
-            if let Some(target) = photo_input
+            let refusal = if let Some(target) = photo_input
                 .target_size
                 .as_ref()
                 .filter(|_| photo_input.task == "upscale" && item.width > 0 && item.height > 0)
             {
                 target
                     .validate_for_photo(&photo_input.output_format, item.width, item.height)
-                    .map_err(|reason| AppError::Validation(format!("Size: {reason}.")))?;
+                    .err()
             } else if matches!(photo_input.task.as_str(), "upscale" | "denoise")
                 && item.width > 0
                 && item.height > 0
@@ -2793,9 +2960,21 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
                     item.width,
                     item.height,
                 )
-                .map_err(|reason| AppError::Validation(format!("Size: {reason}.")))?;
+                .err()
+            } else {
+                None
+            };
+            // One photo that cannot be written at this size and format is left out, and the
+            // rest start.
+            if let Some(reason) = refusal {
+                skipped.push((
+                    item.id.clone(),
+                    skip_reason_sentence(&reason),
+                    format!("Size: {reason}."),
+                ));
+                continue;
             }
-            painted_inputs.push((item, photo_input));
+            painted_inputs.push((item, photo_input, own_selection));
         }
     }
     // A painted photo takes the Dust & scratches model with it; it is refused, not started
@@ -2804,14 +2983,19 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     {
         let features = engine_features(state)?;
         let catalog = lock(&state.catalog)?;
-        for (item, photo_input) in painted_inputs {
+        for (item, photo_input, own_selection) in painted_inputs {
             let extra =
                 optional_step_models(&catalog, &state.model_root(), &features, &photo_input, None)?;
-            let photo_selection = selection_with_step_models(&selection, extra);
+            let photo_selection =
+                selection_with_step_models(own_selection.as_ref().unwrap_or(&selection), extra);
             runnable.push((item, photo_input, photo_selection));
         }
     }
     if runnable.is_empty() {
+        // Every file that was asked for is left out: say why, as Start always did.
+        if let Some((_, _, message)) = skipped.first() {
+            return Err(AppError::Validation(message.clone()));
+        }
         return Err(AppError::Validation(
             "Paint over the marks on a photo first.".into(),
         ));
@@ -2936,6 +3120,17 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
             )
             .collect()
     })?;
+    // The files left out are named on their rows until the next Start that names them.
+    {
+        let mut reasons = lock(&state.skip_reasons)?;
+        for id in &input.media_ids {
+            reasons.remove(id);
+        }
+        for (id, reason, _) in &skipped {
+            reasons.insert(id.clone(), reason.clone());
+        }
+    }
+    lock(&state.database)?.note_skipped(u32::try_from(skipped.len()).unwrap_or(u32::MAX));
     // Consume the launch plan ONLY after job admission succeeds, so failed checks never burn it.
     state
         .run_outputs
@@ -4132,6 +4327,11 @@ fn trial_candidates(
                 .ok_or_else(|| {
                     AppError::Validation("Try others uses installed catalog models.".into())
                 })?;
+            if model.is_coming_soon() {
+                return Err(AppError::Validation(
+                    crate::types::coming_soon_error_message(&model.name),
+                ));
+            }
             let name = crate::results::catalog_label(&catalog, model_id)
                 .unwrap_or_else(|| model.name.clone());
             if !model.installed {
@@ -4860,7 +5060,8 @@ fn benchmark_preset_candidates(models: &[CatalogModel]) -> Vec<(&'static str, &C
     let eligible: Vec<&CatalogModel> = models
         .iter()
         .filter(|model| {
-            model.native_scale >= 4
+            !model.is_coming_soon()
+                && model.native_scale >= 4
                 && model.preset_eligible
                 && model.commercial_use_allowed == Some(true)
                 && (model.purposes.iter().any(|p| p == "photo")
@@ -6245,6 +6446,11 @@ pub(crate) fn import_catalog_model_checked(
             .chain(&catalog.step_downloads)
             .find(|model| model.model_id == model_id)
             .ok_or_else(|| AppError::Validation("unknown catalog model".into()))?;
+        if model.is_coming_soon() {
+            return Err(AppError::Validation(
+                crate::types::coming_soon_error_message(&model.name),
+            ));
+        }
         (
             catalog::safe_model_filename(&model.filename)?.to_owned(),
             model.size_bytes,
@@ -9110,6 +9316,46 @@ struct ResolvedStepModel {
 /// A catalog model a fix or a step stage runs: known, fit for it and installed. Like the
 /// main model, it travels as a catalog path; the worker checks the file against the
 /// catalog's SHA-256 before it reads it.
+fn coming_soon_name_for_id(
+    catalog: &crate::types::CatalogManifest,
+    edit_entries: &[crate::editing::EditModel],
+    model_id: &str,
+) -> Option<String> {
+    if model_id.is_empty() {
+        return None;
+    }
+    catalog
+        .models
+        .iter()
+        .chain(&catalog.step_downloads)
+        .find(|model| model.is_coming_soon() && model.model_id == model_id)
+        .map(|model| model.name.clone())
+        .or_else(|| {
+            crate::catalog::bundles(catalog)
+                .find(|model| model.is_coming_soon() && model.model_id == model_id)
+                .map(|model| model.name.clone())
+        })
+        .or_else(|| {
+            edit_entries
+                .iter()
+                .find(|model| model.is_coming_soon() && model.model_id == model_id)
+                .map(|model| model.name.clone())
+        })
+}
+
+fn refuse_if_coming_soon(
+    catalog: &crate::types::CatalogManifest,
+    edit_entries: &[crate::editing::EditModel],
+    model_id: &str,
+) -> AppResult<()> {
+    if let Some(name) = coming_soon_name_for_id(catalog, edit_entries, model_id) {
+        return Err(AppError::Validation(
+            crate::types::coming_soon_error_message(&name),
+        ));
+    }
+    Ok(())
+}
+
 fn installed_stage_model<'a>(
     catalog: &'a crate::types::CatalogManifest,
     model_id: &str,
@@ -9123,6 +9369,11 @@ fn installed_stage_model<'a>(
         .iter()
         .find(|model| model.model_id == model_id)
         .ok_or_else(|| AppError::Validation(format!("choose a model for {what}")))?;
+    if model.is_coming_soon() {
+        return Err(AppError::Validation(
+            crate::types::coming_soon_error_message(&model.name),
+        ));
+    }
     if !fits(model) {
         return Err(AppError::Validation(misfit));
     }
@@ -9151,6 +9402,14 @@ fn installed_step_bundle(
     missing: Option<&mut Vec<String>>,
 ) -> AppResult<(String, String)> {
     let models = crate::editing::step_models_in(model_root)?;
+    if let Some(soon) = models
+        .iter()
+        .find(|model| model.is_coming_soon() && model.model_id == model_id)
+    {
+        return Err(AppError::Validation(
+            crate::types::coming_soon_error_message(&soon.name),
+        ));
+    }
     let model = crate::editing::step_model(
         &models,
         step.model_task.as_deref().unwrap_or_default(),
@@ -9399,6 +9658,81 @@ fn resolve_model_selection_with(
     let features = engine_features(state)?;
     let target_skips_model = target_needs_no_model(state, input)?;
     let catalog = lock(&state.catalog)?;
+    if input.task == "video" && input.video_model_id != "frame_by_frame" {
+        if let Some(soon) = catalog
+            .video_models
+            .iter()
+            .find(|model| model.is_coming_soon() && model.model_id == input.video_model_id)
+        {
+            return Err(AppError::Validation(
+                crate::types::coming_soon_error_message(&soon.name),
+            ));
+        }
+    } else if input.model_id != "__custom__" && !input.model_id.is_empty() {
+        if let Some(name) = catalog
+            .models
+            .iter()
+            .find(|model| model.is_coming_soon() && model.model_id == input.model_id)
+            .map(|model| model.name.as_str())
+            .or_else(|| {
+                catalog
+                    .photo_models
+                    .iter()
+                    .find(|model| model.is_coming_soon() && model.model_id == input.model_id)
+                    .map(|model| model.name.as_str())
+            })
+        {
+            return Err(AppError::Validation(
+                crate::types::coming_soon_error_message(name),
+            ));
+        }
+    }
+    if input.task == "video" && input.video_clean_audio && !input.video_audio_model.is_empty() {
+        if let Some(soon) = catalog
+            .audio_models
+            .iter()
+            .find(|model| model.is_coming_soon() && model.model_id == input.video_audio_model)
+        {
+            return Err(AppError::Validation(
+                crate::types::coming_soon_error_message(&soon.name),
+            ));
+        }
+    }
+    for selection in &input.fix_stages {
+        if let Some(soon) = catalog
+            .models
+            .iter()
+            .find(|model| model.is_coming_soon() && model.model_id == selection.model_id)
+        {
+            return Err(AppError::Validation(
+                crate::types::coming_soon_error_message(&soon.name),
+            ));
+        }
+    }
+    for selection in &input.step_stages {
+        if let Some(id) = selection.chosen_model() {
+            if let Some(name) = catalog
+                .models
+                .iter()
+                .find(|model| model.is_coming_soon() && model.model_id == id)
+                .map(|model| model.name.clone())
+                .or_else(|| {
+                    crate::editing::step_models_in(&state.model_root())
+                        .ok()
+                        .and_then(|models| {
+                            models
+                                .into_iter()
+                                .find(|model| model.is_coming_soon() && model.model_id == id)
+                                .map(|model| model.name)
+                        })
+                })
+            {
+                return Err(AppError::Validation(
+                    crate::types::coming_soon_error_message(&name),
+                ));
+            }
+        }
+    }
     let skip_upscale = upscale_skips_sr(input) || no_restore_model(input) || target_skips_model;
     if input.task == "video" && input.video_model_id != "frame_by_frame" && !skip_upscale {
         if input.video_task == "denoise" {
@@ -9655,9 +9989,13 @@ fn resolve_interpolation(
     if input.task != "video" || input.video_interpolation == "off" {
         return Ok(None);
     }
-    let model = catalog.interpolation_models.first().ok_or_else(|| {
-        AppError::Validation("this build has no frame interpolation model".into())
-    })?;
+    let model = catalog
+        .interpolation_models
+        .iter()
+        .find(|model| !model.is_coming_soon())
+        .ok_or_else(|| {
+            AppError::Validation("this build has no frame interpolation model".into())
+        })?;
     if !model.installed {
         return Err(AppError::Validation(
             "download the frame interpolation model first".into(),
@@ -9681,10 +10019,15 @@ fn resolve_audio_denoise(
             catalog
                 .audio_models
                 .iter()
-                .find(|model| model.model_id == input.video_audio_model)
+                .find(|model| !model.is_coming_soon() && model.model_id == input.video_audio_model)
         })
         .flatten()
-        .or_else(|| catalog.audio_models.first())
+        .or_else(|| {
+            catalog
+                .audio_models
+                .iter()
+                .find(|model| !model.is_coming_soon())
+        })
         .ok_or_else(|| AppError::Validation("this build has no audio cleanup model".into()))?;
     if !model.installed {
         return Err(AppError::Validation(
@@ -9761,6 +10104,155 @@ fn build_job_message(
         selection,
         None,
     )
+}
+
+/// Whether any cleanup step (`BeforeFixes`) runs in the native editing runtime and therefore
+/// releases every loaded model before the upscaler (`release_for_native_runtime` in `image_job.py`).
+fn cleanup_uses_native_runtime(
+    state: &AppState,
+    features: &[String],
+    step_stages: &[crate::types::StepStageSelection],
+) -> bool {
+    let steps = crate::steps::registry();
+    step_stages.iter().any(|selection| {
+        let Some((step, crate::steps::StepPlacement::BeforeFixes)) =
+            steps.step_stage(&selection.step)
+        else {
+            return false;
+        };
+        if step.native_bundle {
+            return true;
+        }
+        step.id == REMOVE_STEP
+            && !matches!(
+                removal_model(&state.model_root(), features, selection, None),
+                Ok(RemovalModel::None | RemovalModel::Gan)
+            )
+    })
+}
+
+/// The settings a photo job started now would run with, when a prepare can help it, from the
+/// checks that read nothing but the settings and the engine: None for an engine without the
+/// feature, a video or edit task, safe-memory mode (the engine then loads one model at a time
+/// and keeps nothing it does not need), a recipe with a fix (the fix runs alone first: the
+/// job releases every other model before it, image_job.py), a cleanup step that releases every
+/// model for the native editing runtime, Kandinsky ImageSR (a bundle the engine loads its own
+/// way), or a device Start would refuse. The device is the one the job runs on
+/// (`resolve_device`, with its fallback to the CPU).
+fn prepare_input(state: &AppState) -> AppResult<Option<(StartBatchInput, Vec<String>)>> {
+    let features = match lock(&state.engine)?.as_ref() {
+        Some(info) => info.features.clone(),
+        None => return Ok(None),
+    };
+    if !features.iter().any(|feature| feature == "model_prepare") {
+        return Ok(None);
+    }
+    let settings = lock(&state.settings)?.clone();
+    let task = if settings.task.is_empty() {
+        "upscale"
+    } else {
+        settings.task.as_str()
+    };
+    if settings.safe_memory || matches!(task, "video" | "edit") {
+        return Ok(None);
+    }
+    let mut input = preview_batch_input(state, &settings, None, task)?;
+    if !input.fix_stages.is_empty()
+        || cleanup_uses_native_runtime(state, &features, &input.step_stages)
+        || crate::catalog::photo_model(&*lock(&state.catalog)?, &input.model_id).is_some()
+    {
+        return Ok(None);
+    }
+    let Ok(device) = resolve_device(state, &input.device) else {
+        return Ok(None);
+    };
+    input.device = device;
+    Ok(Some((input, features)))
+}
+
+/// The prepare_request for the model a photo job started now with the current settings would
+/// load, at its device, tile size and precision, or None when there is nothing to prepare
+/// (`prepare_input`, or a recipe without an upscaling model). The app asks through
+/// `prepare_next_photo_job`, which checks its dedupe between the two steps.
+#[cfg(test)]
+pub(crate) fn prepare_request(state: &AppState) -> AppResult<Option<Value>> {
+    let Some((input, features)) = prepare_input(state)? else {
+        return Ok(None);
+    };
+    prepare_request_for(state, input, &features)
+}
+
+/// The prepare_request for these settings. Resolving the model reads a custom checkpoint
+/// whole (its digest), so this runs after the checks and the once-a-minute dedupe.
+fn prepare_request_for(
+    state: &AppState,
+    mut input: StartBatchInput,
+    features: &[String],
+) -> AppResult<Option<Value>> {
+    // Settings a job would refuse leave nothing to prepare.
+    let Ok(selection) = resolve_model_selection(state, &input) else {
+        return Ok(None);
+    };
+    let ModelSelection::Image {
+        path,
+        approved_checkpoint_sha256,
+        skip_upscale,
+        preprocess,
+        ..
+    } = &selection
+    else {
+        return Ok(None);
+    };
+    if *skip_upscale || path.is_empty() || !preprocess.is_empty() || Path::new(path).is_dir() {
+        return Ok(None);
+    }
+    apply_effective_tile_size(state, &mut input, &selection)?;
+    let precision = if input.precision == "auto" && !features.iter().any(|f| f == "precision_auto")
+    {
+        "fp32".to_owned()
+    } else {
+        input.precision.clone()
+    };
+    Ok(Some(json!({"type": "prepare_request", "data": {
+        "model_path": path,
+        "device": input.device,
+        "precision": precision,
+        "tile_size": input.tile_size,
+        "halo": input.halo,
+        "neural_engine": input.neural_engine,
+        "approved_checkpoint_sha256": approved_checkpoint_sha256,
+    }})))
+}
+
+/// The same settings ask again only after this long: many photos added at once ask once, and
+/// a photo selected after the engine gave its idle models back asks again.
+pub(crate) const PREPARE_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Ask an idle engine to get the next photo job's model ready (`prepare_request`). The engine
+/// keeps a prepared model as it keeps a job's. Called from select_media, a sync command, so
+/// the same settings within the minute return before the model is resolved.
+pub(crate) fn prepare_next_photo_job(state: &AppState) -> AppResult<()> {
+    if !lock(&state.runtime)?.active_job_id.is_empty() {
+        return Ok(());
+    }
+    let Some((input, features)) = prepare_input(state)? else {
+        return Ok(());
+    };
+    let settings = serde_json::to_value(&input)?;
+    let now = std::time::Instant::now();
+    {
+        let mut last = lock(&state.worker.last_prepare)?;
+        if last.as_ref().is_some_and(|(sent, at)| {
+            *sent == settings && now.duration_since(*at) < PREPARE_AGAIN_AFTER
+        }) {
+            return Ok(());
+        }
+        *last = Some((settings, now));
+    }
+    let Some(request) = prepare_request_for(state, input, &features)? else {
+        return Ok(());
+    };
+    crate::worker::send(state, &request)
 }
 
 fn apply_effective_tile_size(

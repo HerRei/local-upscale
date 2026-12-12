@@ -919,4 +919,18 @@ describe('System memory sizing for CPU edit parts and custom edit models (#219)'
       }),
     ).toBeNull();
   });
+
+  it('recommendAnyEditModel and editSpeedAddon ignore coming-soon stand-ins', () => {
+    const soonModels = models.map((model) => ({ ...model, availability: 'coming_soon' as const }));
+    const roomyCaps = {
+      ...demoSnapshot().capabilities,
+      system_memory: 32 * EDIT_GIB,
+      memory_available: 24 * EDIT_GIB,
+    };
+    expect(recommendAnyEditModel(soonModels, roomyCaps, gpu('cuda:0', 48))).toBeUndefined();
+
+    const qwen = models.find((model) => model.family === 'qwen-image-edit-2511')!;
+    const soonAddon: EditModel = { ...lightning, availability: 'coming_soon' };
+    expect(editSpeedAddon(qwen, [soonAddon], ['edit_lightning'])).toBeUndefined();
+  });
 });

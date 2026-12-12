@@ -1074,7 +1074,10 @@ mod tests {
 
     #[cfg(unix)]
     fn wait_until_stopped(pid: u32) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // 15 s, not 5: a loaded CI runner once needed just over 5 s to end the helper
+        // (12-12: gone by the time the message was built). A missed kill still fails,
+        // because the helper sleeps for 60 s.
+        let deadline = Instant::now() + Duration::from_secs(15);
         while crate::process_tree::process_is_running(pid) && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(20));
         }

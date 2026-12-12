@@ -8,6 +8,7 @@
     { "$ref": "#/$defs/handshakeRequest" },
     { "$ref": "#/$defs/emptyRequest" },
     { "$ref": "#/$defs/pathRequest" },
+    { "$ref": "#/$defs/prepareRequest" },
     { "$ref": "#/$defs/regionRequest" },
     { "$ref": "#/$defs/diagnoseRequest" },
     { "$ref": "#/$defs/patchRequest" },
@@ -166,6 +167,30 @@
               "required": ["low_priority"],
               "properties": {
                 "low_priority": { "type": "boolean" }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
+    "prepareRequest": {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "type": { "const": "prepare_request" },
+            "data": {
+              "type": "object",
+              "required": ["model_path", "device", "precision", "tile_size", "halo", "neural_engine"],
+              "properties": {
+                "model_path": { "type": "string", "minLength": 1 },
+                "device": { "type": "string", "minLength": 1 },
+                "precision": { "enum": ["fp32", "fp16", "bf16", "auto"] },
+                "tile_size": { "type": "integer", "minimum": 32, "maximum": 2048 },
+                "halo": { "type": "integer", "minimum": 0, "maximum": 256 },
+                "neural_engine": { "type": "boolean" },
+                "approved_checkpoint_sha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" }
               },
               "additionalProperties": false
             }
@@ -376,6 +401,7 @@
                 "slot": { "enum": ["showing", "against", "slot1", "slot2", "slot3", "slot4"] },
                 "generation": { "type": "integer", "minimum": 0 },
                 "target_id": { "type": "string" },
+                "job_id": { "type": "string", "minLength": 1 },
                 "max_dimension": { "type": "integer", "minimum": 64, "maximum": 2048 },
                 "image_sequence": { "type": "boolean", "default": false },
                 "sequence_fps": { "type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 1000 },
@@ -718,6 +744,7 @@
                 "tile_update",
                 "live_preview_frame",
                 "live_preview_warning",
+                "result_picture_ready",
                 "log",
                 "warning",
                 "engine_status",

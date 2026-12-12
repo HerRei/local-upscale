@@ -1,6 +1,8 @@
 <script lang="ts">
+  import Progress from './Progress.svelte';
   import { onMount } from 'svelte';
   import * as api from './lib/api';
+  import InlineMessage from './InlineMessage.svelte';
   import { SingleDownloadLine } from './lib/downloadProgress';
   import { modal } from './lib/modal';
   import { updateDialogOpen, updateError, updateState } from './lib/updates';
@@ -128,8 +130,10 @@
       <p role="status">{status.message}</p>
       {#if status.version}<h3>{sizeText ? `${status.version} · ${sizeText}` : status.version}</h3>
         <p class="notes">{status.notes}</p>{/if}
-      {#if status.stage === 'downloading'}<progress max={status.size || 1} value={status.downloaded}
-        ></progress>
+      {#if status.stage === 'downloading'}<Progress
+          value={status.downloaded / (status.size || 1)}
+          label="Update download"
+        />
         <p>{downloadDetailText || 'Downloading…'}</p>{/if}
       {#if processing}<p class="notice">
           {status.managed_by_store
@@ -154,7 +158,7 @@
           >
         </div>
       {/if}
-      {#if error}<p role="alert" class="error">{error}</p>{/if}
+      {#if error}<InlineMessage raw={error} />{/if}
       <div class="update-actions">
         {#if status.managed_by_store}<button
             class="button primary"
@@ -208,7 +212,7 @@
     background: var(--backdrop-strong);
     display: grid;
     place-items: center;
-    padding: 24px;
+    padding: var(--space-7);
   }
   /* Matches the app's other dialogs (.modal in styles.css). */
   .update-dialog {
@@ -220,15 +224,15 @@
     border: 1px solid var(--surface-border);
     border-radius: var(--radius-surface);
     box-shadow: 0 24px 80px var(--shadow-modal);
-    font-size: calc(13px * var(--ui-scale));
+    font-size: var(--text-lg);
   }
   h2 {
     margin: 0 0 9px;
     font-size: calc(16px * var(--ui-scale));
   }
   h3 {
-    margin: 14px 0 6px;
-    font-size: calc(13px * var(--ui-scale));
+    margin: 14px 0 var(--space-3);
+    font-size: var(--text-lg);
   }
   p {
     margin: 0 0 10px;
@@ -237,7 +241,7 @@
   }
   label {
     display: block;
-    margin-top: 12px;
+    margin-top: var(--space-5);
   }
   .detail {
     font-size: 12px;
@@ -249,7 +253,7 @@
   .update-actions {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px;
+    gap: var(--space-4);
     justify-content: flex-end;
     margin-top: 18px;
   }
@@ -259,22 +263,16 @@
   .notice {
     background: var(--button-surface);
     border: 1px solid var(--button-border);
-    padding: 12px;
+    padding: var(--space-5);
     border-radius: var(--radius);
   }
-  .error {
-    color: var(--danger-text-muted);
-  }
-  progress {
-    width: 100%;
-  }
   select {
-    margin: 6px 0 0;
+    margin: var(--space-3) 0 0;
   }
   .notice label {
     display: flex;
     gap: 10px;
     line-height: 1.4;
-    margin: 12px 0;
+    margin: var(--space-5) 0;
   }
 </style>

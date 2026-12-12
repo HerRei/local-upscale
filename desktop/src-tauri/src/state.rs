@@ -64,6 +64,9 @@ pub struct WorkerControl {
     pub queue_paused: AtomicBool,
     /// Job IDs that belong to the current queue/batch run, used to summarize failures when the run ends.
     pub run_job_ids: Mutex<Vec<String>>,
+    /// The settings the last prepare_request was made for and when, so adding many photos
+    /// asks once (`commands::prepare_next_photo_job`).
+    pub last_prepare: Mutex<Option<(serde_json::Value, std::time::Instant)>>,
 }
 
 impl Default for WorkerControl {
@@ -88,6 +91,7 @@ impl Default for WorkerControl {
             engine_ready_seen: AtomicBool::new(false),
             queue_paused: AtomicBool::new(false),
             run_job_ids: Mutex::new(Vec::new()),
+            last_prepare: Mutex::new(None),
         }
     }
 }
@@ -152,6 +156,9 @@ pub struct AppState {
     /// Low priority chosen in Advanced for the work of this session; the saved setting
     /// is only the default. None follows the default.
     pub run_low_priority: Mutex<Option<bool>>,
+    /// Why Start left a file out, by media id; in memory, replaced by the next Start that
+    /// names the file (`MediaItem::skip_reason`).
+    pub skip_reasons: Mutex<HashMap<String, String>>,
     pub stay_awake: crate::stay_awake::StayAwake,
     /// What happened to the preview's full-resolution crops, for a problem report.
     pub crop_trace: crate::crop_trace::CropTrace,
@@ -171,6 +178,8 @@ pub struct AppState {
     output_fallback: Option<crate::portable_copy::OutputFallback>,
     /// The last copy saved through Save as, for `reveal_saved_copy` during this session.
     pub last_saved_copy: Mutex<Option<PathBuf>>,
+    /// The recent revisions of the window's state (`get_snapshot_changes`).
+    pub snapshot_ledger: Mutex<crate::snapshot_changes::SnapshotLedger>,
 }
 
 impl AppState {
@@ -296,6 +305,7 @@ impl AppState {
             gpu_download_notice_cache: Mutex::new(None),
             tray_state: Mutex::new(None),
             run_low_priority: Mutex::new(None),
+            skip_reasons: Mutex::new(HashMap::new()),
             stay_awake: crate::stay_awake::StayAwake::default(),
             crop_trace: crate::crop_trace::CropTrace::default(),
             patch: Mutex::new(crate::patch_preview::PatchBook::default()),
@@ -306,6 +316,7 @@ impl AppState {
             text_detect: crate::found_marks::FoundBook::default(),
             output_fallback,
             last_saved_copy: Mutex::new(None),
+            snapshot_ledger: Mutex::new(crate::snapshot_changes::SnapshotLedger::default()),
         })
     }
 
@@ -343,7 +354,7 @@ impl AppState {
         // mutex would deadlock the first frontend bootstrap.
         self.reconcile_catalog_on_disk()?;
         let catalog = lock(&self.catalog)?.clone();
-        let (media, mut jobs, runtime) = {
+        let (mut media, mut jobs, runtime, queue_summary) = {
             let database = lock(&self.database)?;
             let mut runtime = lock(&self.runtime)?;
             crate::compare::refresh(&database, &mut runtime.compare)?;
@@ -351,9 +362,19 @@ impl AppState {
                 database.list_media()?,
                 database.list_jobs()?,
                 runtime.clone(),
+                database.queue_summary()?,
             )
         };
         let mut runtime = runtime;
+        runtime.queue_summary = queue_summary;
+        {
+            let reasons = lock(&self.skip_reasons)?;
+            if !reasons.is_empty() {
+                for item in &mut media {
+                    item.skip_reason = reasons.get(&item.id).cloned();
+                }
+            }
+        }
         let patching = lock(&self.engine)?
             .as_ref()
             .is_some_and(|engine| engine.features.iter().any(|f| f == "patch_preview"));
@@ -375,6 +396,10 @@ impl AppState {
         let model_root = effective_model_root(&self.paths, &settings);
         let model_directory_missing =
             !settings.model_directory.trim().is_empty() && !model_root.is_dir();
+        let shared_model_files = crate::shared_files::linked_files(
+            &model_root,
+            &crate::shared_files::known_files_in(&catalog),
+        );
         let (edit_models, edit_addons, edit_step_models) =
             crate::editing::setup_entries_in(&model_root)?;
         let edit = crate::editing::EditSetup {
@@ -457,6 +482,7 @@ impl AppState {
             edit,
             default_model_directory: self.paths.model_root.to_string_lossy().into_owned(),
             model_directory_missing,
+            shared_model_files,
             gpu_download_notice,
             linux_menu_offer,
             linux_menu_installed,

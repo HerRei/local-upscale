@@ -197,9 +197,19 @@ pub struct EditModel {
     #[serde(default)]
     pub automated_download_allowed: bool,
     #[serde(default)]
+    pub availability: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_size_bytes: Option<u64>,
+    #[serde(default)]
     pub installed: bool,
     #[serde(default)]
     pub total_size_bytes: u64,
+}
+
+impl EditModel {
+    pub fn is_coming_soon(&self) -> bool {
+        self.availability == crate::types::AVAILABILITY_COMING_SOON
+    }
 }
 
 fn default_steps() -> u32 {
@@ -378,6 +388,10 @@ pub fn entries_in(model_root: &Path) -> AppResult<Vec<EditModel>> {
     let mut models = bundled_entries()?.to_vec();
     let root_present = model_root.is_dir();
     for model in &mut models {
+        if model.is_coming_soon() || model.files.is_empty() {
+            model.installed = false;
+            continue;
+        }
         model.installed = root_present
             && model.files.iter().all(|file| {
                 model_root
@@ -439,7 +453,8 @@ pub fn step_model<'a>(
     model_id: &str,
 ) -> Option<&'a EditModel> {
     models.iter().find(|model| {
-        model.kind.as_deref() == Some(STEP_MODEL_KIND)
+        !model.is_coming_soon()
+            && model.kind.as_deref() == Some(STEP_MODEL_KIND)
             && model.task.as_deref() == Some(task)
             && model.model_id == model_id
     })
@@ -457,7 +472,8 @@ pub fn speed_addon<'a>(
     speed: &str,
 ) -> Option<&'a EditModel> {
     addons.iter().find(|addon| {
-        addon.kind.as_deref() == Some(SPEED_ADDON_KIND)
+        !addon.is_coming_soon()
+            && addon.kind.as_deref() == Some(SPEED_ADDON_KIND)
             && addon.family == family
             && addon.speed.as_deref() == Some(speed)
     })
@@ -666,6 +682,8 @@ pub fn custom_edit_model(custom: &CustomEditModel) -> Option<EditModel> {
         attribution_required: false,
         terms_acceptance_required: false,
         automated_download_allowed: false,
+        availability: String::new(),
+        expected_size_bytes: None,
         installed,
         total_size_bytes,
     })

@@ -1858,7 +1858,7 @@
     max-width: 38%;
     color: var(--text);
     background: var(--panel);
-    padding: 8px;
+    padding: var(--space-4);
   }
   .right-state {
     left: auto;
@@ -1889,25 +1889,25 @@
     min-height: 78px;
     border-top: 1px solid var(--hairline-faint);
     background: var(--header-bg);
-    font-size: calc(11px * var(--ui-scale));
+    font-size: var(--text-sm);
     line-height: 1.3;
   }
   .details-column {
     position: relative;
     min-width: 0;
-    padding: 6px 16px;
+    padding: var(--space-3) var(--space-6);
   }
   .details-column > [role='group'] {
     display: grid;
     grid-auto-rows: min-content;
-    gap: 2px;
+    gap: var(--space-1);
     justify-items: start;
     min-width: 0;
   }
   .details-title {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--space-3);
     width: 100%;
     min-width: 0;
   }
@@ -1933,7 +1933,7 @@
     color: var(--secondary);
   }
   .details-line > span + span {
-    margin-left: 12px;
+    margin-left: var(--space-5);
   }
   /* The same tag whether it is only a note (a video) or shows the finished tiles (a photo). */
   .unfinished-mark {
@@ -1962,7 +1962,7 @@
     gap: 3px;
     width: max-content;
     max-width: min(400px, calc(100vw - 48px));
-    padding: 8px 10px;
+    padding: var(--space-4) 10px;
     border: 1px solid var(--border);
     border-radius: var(--radius-surface);
     background: var(--raised);
@@ -1990,11 +1990,11 @@
     display: flex;
     align-items: center;
     min-width: 0;
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
   }
   .compare-names .names {
     display: flex;
-    gap: 4px;
+    gap: var(--space-2);
     min-width: 0;
     white-space: nowrap;
   }
@@ -2010,7 +2010,7 @@
     flex: none;
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: var(--space-5);
     margin-left: auto;
   }
   .view-switch button:disabled {
@@ -2018,19 +2018,19 @@
     cursor: default;
   }
   .done {
-    padding: 4px 10px;
+    padding: var(--space-2) 10px;
     min-height: 0;
   }
   .compare-slots {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px 8px;
+    gap: var(--space-3) var(--space-4);
     min-height: 36px;
-    padding: 5px 16px;
+    padding: 5px var(--space-6);
     border-bottom: 1px solid var(--hairline-faint);
     background: var(--header-bg);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
   }
   .compare-slots.two-up {
     position: relative;
@@ -2041,7 +2041,7 @@
   }
   .compare-slots.two-up .compare-slot {
     justify-self: start;
-    margin-left: 16px;
+    margin-left: var(--space-6);
     min-width: 0;
     max-width: calc(100% - 44px);
   }
@@ -2058,9 +2058,9 @@
   .compare-slot {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--space-3);
     max-width: 100%;
-    padding: 2px 2px 2px 3px;
+    padding: var(--space-1) var(--space-1) var(--space-1) 3px;
     border: 1px solid var(--border);
     border-radius: var(--radius);
     background: var(--recess);
@@ -2081,7 +2081,7 @@
     display: inline-flex;
     min-width: 0;
     color: var(--secondary);
-    font-size: calc(11px * var(--ui-scale));
+    font-size: var(--text-sm);
     white-space: nowrap;
   }
   .slot-remove {
@@ -2102,16 +2102,16 @@
   }
   .compare-slots-note {
     color: var(--tertiary);
-    font-size: calc(11px * var(--ui-scale));
+    font-size: var(--text-sm);
   }
   /* Under the transport, in line with it. */
   .video-comparison > .compare-slots-note {
-    padding: 0 16px 6px;
+    padding: 0 var(--space-6) var(--space-3);
   }
   .original-chip.side {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--space-3);
     max-width: calc(50% - 20px);
     overflow: hidden;
     white-space: nowrap;
@@ -2126,14 +2126,14 @@
     text-align: center;
   }
   .compare-well .canvas-empty h2 {
-    margin: 0 0 6px;
+    margin: 0 0 var(--space-3);
     font-size: calc(14px * var(--ui-scale));
     font-weight: 600;
   }
   .compare-well .canvas-empty p {
     margin: 0;
     color: var(--secondary);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
     line-height: 1.5;
   }
   .boxes {
@@ -2141,7 +2141,7 @@
     inset: 0;
     display: grid;
     grid-auto-rows: minmax(0, 1fr);
-    gap: 2px;
+    gap: var(--space-1);
     background: var(--border);
   }
   .box {
@@ -2155,11 +2155,11 @@
   .box-bar {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--space-4);
     min-width: 0;
     padding: 0 10px;
     background: var(--header-bg);
-    font-size: calc(11px * var(--ui-scale));
+    font-size: var(--text-sm);
   }
   .box-bar strong {
     overflow: hidden;

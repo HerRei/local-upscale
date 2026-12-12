@@ -1,3 +1,4 @@
+import { available, isComingSoon } from './comingSoon';
 import { strengthOf, withStrength } from './fixRows';
 import {
   CREATIVITY_DEFAULT,
@@ -46,7 +47,7 @@ function editRecipePatch(
   const known =
     modelId === '__custom__'
       ? Boolean(snapshot.edit?.custom_model)
-      : Boolean(snapshot.edit?.models.some((model) => model.model_id === modelId));
+      : available(snapshot.edit?.models ?? []).some((model) => model.model_id === modelId);
   return {
     task: 'edit',
     ...(known ? { edit_model_id: modelId } : {}),
@@ -68,7 +69,20 @@ export function recipeSettingsPatch(
   if (recipe.task === 'edit') return editRecipePatch(recipe, snapshot);
   const fix_stages = recipeFixStages(recipe, snapshot.catalog);
   const step_stages = recipeStepStages(recipe);
-  const recipeModel = snapshot.catalog.models.find((model) => model.model_id === recipe.model_id);
+  const recipeModel = available(snapshot.catalog.models).find(
+    (model) => model.model_id === recipe.model_id,
+  );
+  const comingSoonIds = new Set(
+    [
+      ...snapshot.catalog.models,
+      ...(snapshot.catalog.photo_models ?? []),
+      ...(snapshot.catalog.video_models ?? []),
+      ...(snapshot.catalog.audio_models ?? []),
+    ]
+      .filter((entry) => isComingSoon(entry))
+      .map((entry) => entry.model_id),
+  );
+  const usableModelId = comingSoonIds.has(recipe.model_id) ? '' : recipe.model_id;
   const targetRestoring = isRestoreRecipe(recipe, snapshot.catalog);
   const targetTask: TaskKind =
     recipe.task === 'upscale' && targetRestoring ? 'denoise' : recipe.task;
@@ -85,7 +99,7 @@ export function recipeSettingsPatch(
       (targetTask === 'video'
         ? ''
         : recipeModel?.native_scale === 1
-          ? recipe.model_id
+          ? usableModelId
           : (choosePresetModel(
               snapshot as AppSnapshot,
               'denoise',
@@ -93,7 +107,7 @@ export function recipeSettingsPatch(
               recipe.content || current.content,
               current.preset_pins,
             )?.model_id ?? '')))
-    : recipe.model_id;
+    : usableModelId;
 
   const recipeTarget =
     targetTask === 'upscale' && !targetRestoring ? (recipe.target_size ?? null) : null;
@@ -101,9 +115,10 @@ export function recipeSettingsPatch(
     task: targetTask,
     ...(targetTask === 'video' ? { video_task: targetVideoTask } : {}),
     selected_model_id: targetModelId,
-    selected_video_model_id: targetRestoring
-      ? 'frame_by_frame'
-      : recipe.video_model_id || 'frame_by_frame',
+    selected_video_model_id:
+      targetRestoring || !recipe.video_model_id || comingSoonIds.has(recipe.video_model_id)
+        ? 'frame_by_frame'
+        : recipe.video_model_id,
     fix_stages,
     step_stages,
     custom_model_path: recipe.custom_model_path ?? '',
@@ -135,7 +150,10 @@ export function recipeSettingsPatch(
     video_interpolation_order: recipe.video_interpolation_order || 'after_upscale',
     video_slow_motion: recipe.video_slow_motion ?? false,
     video_clean_audio: recipe.video_clean_audio ?? false,
-    video_audio_model: recipe.video_audio_model ?? '',
+    video_audio_model:
+      recipe.video_audio_model && !comingSoonIds.has(recipe.video_audio_model)
+        ? recipe.video_audio_model
+        : '',
     allow_unsafe_pickle_model: false,
     quality: recipe.quality || 'custom',
     content: recipe.content || current.content,
@@ -175,7 +193,9 @@ export function isRestoreRecipe(
   if (
     recipe.task === 'upscale' &&
     recipe.output_scale === 1 &&
-    photoModelRunsAt1x(catalog?.photo_models?.find((model) => model.model_id === recipe.model_id))
+    photoModelRunsAt1x(
+      available(catalog?.photo_models ?? []).find((model) => model.model_id === recipe.model_id),
+    )
   )
     return false;
   return (
@@ -201,13 +221,17 @@ export function recipeFixStages(
   stages.forEach((stage, index) => {
     if (!isFixStageKind(stage.kind)) return;
     if (index > primary) return;
-    const model = catalog.models.find((entry) => entry.model_id === stage.model_id);
-    const fixes = model
-      ? fixesOf(model).filter((fix): fix is Exclude<FixKind, 'faces'> => fix !== 'faces')
+    const rawModel = catalog.models.find((entry) => entry.model_id === stage.model_id);
+    const model = rawModel && !isComingSoon(rawModel) ? rawModel : undefined;
+    const fixes = rawModel
+      ? fixesOf(rawModel).filter((fix): fix is Exclude<FixKind, 'faces'> => fix !== 'faces')
       : [];
-    const fix = stage.fix ?? (chip && (!model || fixes.includes(chip)) ? chip : fixes[0]);
+    const fix = stage.fix ?? (chip && (!rawModel || fixes.includes(chip)) ? chip : fixes[0]);
     if (fix && !result.some((selection) => selection.fix === fix)) {
-      const entry: FixStageSelection = { fix, model_id: stage.model_id };
+      const entry: FixStageSelection = {
+        fix,
+        model_id: rawModel && isComingSoon(rawModel) ? '' : stage.model_id,
+      };
       const strength = stage.params?.strength;
       result.push(
         typeof strength === 'number' && strength >= 0 && strength < 1
@@ -314,6 +338,23 @@ export function recipeMatches(
       (recipe.edit_speed === undefined || current.edit_speed === recipe.edit_speed)
     );
   }
+  const comingSoonIds = new Set(
+    [
+      ...catalog.models,
+      ...(catalog.photo_models ?? []),
+      ...(catalog.video_models ?? []),
+      ...(catalog.audio_models ?? []),
+    ]
+      .filter((entry) => isComingSoon(entry))
+      .map((entry) => entry.model_id),
+  );
+  if (
+    comingSoonIds.has(recipe.model_id) ||
+    (recipe.video_model_id && comingSoonIds.has(recipe.video_model_id)) ||
+    (recipe.video_audio_model && comingSoonIds.has(recipe.video_audio_model)) ||
+    (recipe.stages ?? []).some((stage) => comingSoonIds.has(stage.model_id))
+  )
+    return false;
   const restoring = isRestoreRecipe(recipe, catalog);
   const effectiveTask = recipe.task === 'upscale' && restoring ? 'denoise' : recipe.task;
   if (current.task !== effectiveTask) return false;
@@ -325,7 +366,7 @@ export function recipeMatches(
         current.selected_video_model_id)
   )
     return false;
-  const recipeModel = catalog.models.find((model) => model.model_id === recipe.model_id);
+  const recipeModel = available(catalog.models).find((model) => model.model_id === recipe.model_id);
   const scale = restoring
     ? 1
     : Math.min(recipeModel?.native_scale ?? recipe.output_scale, recipe.output_scale);
@@ -342,10 +383,12 @@ export function recipeMatches(
           ? recipe.model_id
           : current.selected_model_id))
     : recipe.model_id;
-  const defaultAudioId = catalog.audio_models?.[0]?.model_id ?? '';
+  const defaultAudioId = available(catalog.audio_models ?? [])[0]?.model_id ?? '';
   // A photo bundle's creativity is part of the recipe: a recipe saved at one level loses its
   // tick at another.
-  const bundleRecipe = catalog.photo_models?.some((model) => model.model_id === recipe.model_id);
+  const bundleRecipe = available(catalog.photo_models ?? []).some(
+    (model) => model.model_id === recipe.model_id,
+  );
   const usingTemporalVideo =
     effectiveTask === 'video' &&
     !restoring &&

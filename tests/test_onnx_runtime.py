@@ -465,7 +465,7 @@ def test_out_of_memory_while_opening_is_not_a_verdict(monkeypatch, tmp_path):
 
     converted, _ = gated(monkeypatch, tmp_path, ("a", "b"))
 
-    def no_memory(self, graph, config):
+    def no_memory(self, graph, config, graph_hash=""):
         raise RuntimeError("Failed to allocate memory for the graph")
 
     monkeypatch.setattr(onnx_runtime._OnnxImage, "_create", no_memory)
@@ -714,11 +714,11 @@ def test_a_cancelled_switch_to_the_next_configuration_is_tried_again(monkeypatch
     create = onnx_runtime._OnnxImage._create
     interrupted = []
 
-    def cancelled_once(self, graph, config):
+    def cancelled_once(self, graph, config, graph_hash=""):
         if config[0] == "sound" and not interrupted:
             interrupted.append(config[0])
             raise InterruptedError("Cancelled")
-        return create(self, graph, config)
+        return create(self, graph, config, graph_hash)
 
     monkeypatch.setattr(onnx_runtime._OnnxImage, "_create", cancelled_once)
     # A flat tile caches the state while "broken" is still being checked; the next,
@@ -850,9 +850,9 @@ def test_a_profile_that_stays_unreadable_is_tried_once_more_then_the_cpu_runs(
     create = onnx_runtime._OnnxImage._create
     created = []
 
-    def counted(self, graph, config):
+    def counted(self, graph, config, graph_hash=""):
         created.append(config[0])
-        return create(self, graph, config)
+        return create(self, graph, config, graph_hash)
 
     monkeypatch.setattr(onnx_runtime._OnnxImage, "_close_profile", unreadable)
     monkeypatch.setattr(onnx_runtime._OnnxImage, "_create", counted)
@@ -884,9 +884,9 @@ def _recording_notes(monkeypatch, tmp_path):
 
     create = onnx_runtime._OnnxImage._create
 
-    def recording_create(self, graph, config):
+    def recording_create(self, graph, config, graph_hash=""):
         seen["create"].append(len(list(tmp_path.glob("running-*.json"))))
-        session, trace = create(self, graph, config)
+        session, trace = create(self, graph, config, graph_hash)
         return Session(session), trace
 
     reference = onnx_runtime._OnnxImage._reference
@@ -1349,6 +1349,34 @@ def test_a_model_the_npu_cannot_run_falls_back_to_the_cpu_and_says_so(monkeypatc
     assert messages == ["HAT does not run on Intel(R) AI Boost (NPU), so it runs on the CPU."]
 
 
+def test_pulse_runs_on_the_npu(monkeypatch):
+    """PULSE passed the NPU gate on Intel AI Boost (12 MP, 64x8 and 96x12: >= 59.7 dB and max
+    difference 2 against the CPU, 6-8x faster per tile), so it loads on the NPU route."""
+    from localsr.core import inference
+    from localsr.core.model_adapter import NormalizedModelInfo
+    from localsr.core.onnx_runtime import OnnxRoute
+
+    npu = OnnxRoute(
+        "OpenVINOExecutionProvider", ep_device=object(), kind="NPU", label="Intel(R) AI Boost (NPU)"
+    )
+    monkeypatch.setattr(inference, "_onnx_route", lambda device: npu)
+    loads = []
+
+    class _Adapter:
+        def load(self, path, device, precision, **kwargs):
+            loads.append(kwargs.get("onnx_route"))
+            return object(), None
+
+    engine = inference.InferenceEngine(_Adapter())
+    messages = []
+    engine.status_callback = messages.append
+    monkeypatch.setattr(engine, "_attach_status", lambda model: None)
+    info = NormalizedModelInfo("PULSE", 4, 3, 3, True, True, 1, 1, "pulse.pth", [])
+    engine.load_model("pulse.pth", "openvino:80d1", "fp32", info)
+    assert loads == [npu]
+    assert not any("does not run on" in message for message in messages)
+
+
 def test_desktop_names_the_same_npu_architectures_as_the_worker():
     import re
     from pathlib import Path
@@ -1455,7 +1483,7 @@ def test_the_npu_cache_is_trimmed_again_after_a_compile_adds_to_it(monkeypatch, 
         descriptor(), route=OnnxRoute("OpenVINOExecutionProvider", ep_device=object(), kind="NPU")
     )
     session, trace = converted.model._create(b"graph", ("npu-fp16", {}, "all"))
-    trace.cleanup()
+    assert trace is None
     assert sorted(path.name for path in cache.iterdir()) == ["new.blob"]
 
 
@@ -1475,7 +1503,9 @@ def test_a_session_that_never_opens_stops_the_job_with_a_sentence_and_stores_not
     converted, _ = gated(monkeypatch, tmp_path, ("a", "b"))
     release = threading.Event()
     monkeypatch.setattr(
-        onnx_runtime._OnnxImage, "_create", lambda self, graph, config: release.wait()
+        onnx_runtime._OnnxImage,
+        "_create",
+        lambda self, graph, config, graph_hash="": release.wait(),
     )
     statuses = []
     converted.set_status_callback(statuses.append)
@@ -1511,7 +1541,9 @@ def test_cancelling_while_a_session_opens_returns_at_once(monkeypatch, tmp_path)
     release, cancel = threading.Event(), threading.Event()
     converted.set_cancel_event(cancel)
     monkeypatch.setattr(
-        onnx_runtime._OnnxImage, "_create", lambda self, graph, config: release.wait()
+        onnx_runtime._OnnxImage,
+        "_create",
+        lambda self, graph, config, graph_hash="": release.wait(),
     )
     threading.Timer(0.2, cancel.set).start()
     started = time.monotonic()
@@ -1567,7 +1599,7 @@ def npu_engine(monkeypatch, tmp_path, child):
     monkeypatch.setattr(
         onnx_runtime._OnnxImage,
         "_create",
-        lambda self, graph, config: sessions.append(config) or (object(), None),
+        lambda self, graph, config, graph_hash="": sessions.append(config) or (object(), None),
     )
     monkeypatch.setattr(onnx_runtime._OnnxImage, "_release_session", staticmethod(lambda s: None))
     route = OnnxRoute(
@@ -1615,11 +1647,22 @@ def test_cancelling_during_an_npu_compile_kills_the_child_at_once(monkeypatch, t
     npu, children, _ = npu_engine(monkeypatch, tmp_path, SLEEPING_CHILD)
     cancel = threading.Event()
     npu.model.cancel_event = cancel
-    threading.Timer(0.5, cancel.set).start()
-    started = time.monotonic()
+    cancelled_at = []
+
+    def cancel_once_the_child_runs():
+        # A fixed timer raced a busy machine: the cancel came before the child started.
+        deadline = time.monotonic() + 30
+        while not children and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.2)
+        cancelled_at.append(time.monotonic())
+        cancel.set()
+
+    threading.Thread(target=cancel_once_the_child_runs, daemon=True).start()
     with pytest.raises(InterruptedError):
         npu(torch.rand(1, 3, 8, 8))
-    assert time.monotonic() - started < 2
+    assert children, "the compile child never started"
+    assert time.monotonic() - cancelled_at[0] < 2
     assert children[0].poll() is not None
 
 
@@ -1659,3 +1702,262 @@ def test_the_cache_trim_spares_the_program_being_opened(tmp_path):
     os.utime(tmp_path / "mine.blob", (1, 1))  # the oldest
     _trim_npu_cache(tmp_path, limit=100, keep={"mine.blob"})
     assert sorted(path.name for path in tmp_path.iterdir()) == ["mine.blob"]
+
+
+def _snapshot_session_options(options, entries: list[tuple[str, str]]) -> dict:
+    attrs = (
+        "enable_profiling",
+        "profile_file_prefix",
+        "execution_mode",
+        "execution_order",
+        "enable_cpu_mem_arena",
+        "enable_mem_pattern",
+        "enable_mem_reuse",
+        "graph_optimization_level",
+        "inter_op_num_threads",
+        "intra_op_num_threads",
+        "log_severity_level",
+        "log_verbosity_level",
+        "logid",
+        "optimized_model_filepath",
+        "use_deterministic_compute",
+        "use_per_session_threads",
+    )
+    return {
+        "attrs": {name: getattr(options, name) for name in attrs},
+        "entries": list(entries),
+    }
+
+
+@pytest.mark.parametrize("architecture", ["SPAN", "NAFNet"])
+def test_npu_job_and_compile_child_build_identical_session_options(
+    monkeypatch, tmp_path, architecture
+):
+    import onnxruntime as ort
+
+    from localsr.core import onnx_runtime
+
+    monkeypatch.setenv("LOCALSR_ONNX_GATE_CACHE", str(tmp_path))
+    recorded: list[dict] = []
+    entries_by_id: dict[int, list[tuple[str, str]]] = {}
+    real_add_entry = ort.SessionOptions.add_session_config_entry
+
+    def tracked_add_entry(self, key, value):
+        entries_by_id.setdefault(id(self), []).append((key, value))
+        return real_add_entry(self, key, value)
+
+    monkeypatch.setattr(ort.SessionOptions, "add_session_config_entry", tracked_add_entry)
+
+    def capture_ep_session(ort_mod, graph, options, route, provider_options):
+        recorded.append(
+            {
+                "options": _snapshot_session_options(options, entries_by_id.pop(id(options), [])),
+                "provider_options": dict(provider_options),
+            }
+        )
+        return SimpleNamespace(
+            disable_fallback=lambda: None,
+            get_providers=lambda: ["OpenVINOExecutionProvider"],
+            end_profiling=lambda: "",
+        )
+
+    monkeypatch.setattr(onnx_runtime, "_open_ep_session", capture_ep_session)
+
+    route = OnnxRoute(
+        "OpenVINOExecutionProvider",
+        ep_device=object(),
+        kind="NPU",
+        device="openvino:npu",
+        identity="npu",
+    )
+    onnx_runtime.compile_into_cache(route, b"fake-graph", architecture=architecture)
+    converted = OnnxImageDescriptor(descriptor(), route=route)
+    converted.model.architecture = architecture
+    config = onnx_runtime._route_configs(route)[0]
+    _session, trace = converted.model._create(b"fake-graph", config)
+    try:
+        assert len(recorded) == 2
+        child_call, job_call = recorded
+        assert child_call == job_call
+        assert job_call["options"]["attrs"]["enable_profiling"] is False
+        assert trace is None
+    finally:
+        if trace is not None:
+            trace.cleanup()
+
+
+def test_npu_first_run_accepted_from_placement_without_profile(monkeypatch, tmp_path):
+    from localsr.core import onnx_runtime
+
+    original = descriptor()
+    image = torch.rand(1, 3, 8, 8)
+    ok_dir = tmp_path / "accepted"
+    converted, _ = gated(monkeypatch, ok_dir, ("npu-fp16",), kind="NPU")
+    traces: list[object] = []
+    create = onnx_runtime._OnnxImage._create
+
+    def spy_create(self, graph, config, graph_hash=""):
+        session, trace = create(self, graph, config, graph_hash)
+        traces.append(trace)
+        return session, trace
+
+    monkeypatch.setattr(onnx_runtime._OnnxImage, "_create", spy_create)
+    monkeypatch.setattr(
+        onnx_runtime,
+        "_placement",
+        lambda session, provider: {
+            "nodes": 10,
+            "cpu_nodes": 2,
+            "cpu_subgraphs": 1,
+            "cpu_heavy": [],
+        },
+    )
+    np.testing.assert_allclose(converted(image).numpy(), original(image).numpy(), atol=1e-6)
+    assert traces == [None]
+    assert converted.execution_verified
+    verdicts = json.loads((ok_dir / "verdicts.json").read_text(encoding="utf-8"))
+    (entry,) = verdicts.values()
+    assert entry["accepted"] is True
+    assert entry["placement"]["nodes"] == 10
+
+
+def test_npu_first_run_missing_placement_uses_could_not_tell_path(monkeypatch, tmp_path):
+    from localsr.core import onnx_runtime
+
+    original = descriptor()
+    image = torch.rand(1, 3, 8, 8)
+    unknown_dir = tmp_path / "unknown"
+    unknown, _ = gated(monkeypatch, unknown_dir, ("npu-fp16",), kind="NPU")
+    created_sessions: list[str] = []
+    create = onnx_runtime._OnnxImage._create
+
+    def count_create(self, graph, config, graph_hash=""):
+        created_sessions.append(config[0])
+        return create(self, graph, config, graph_hash)
+
+    monkeypatch.setattr(onnx_runtime._OnnxImage, "_create", count_create)
+    monkeypatch.setattr(onnx_runtime, "_placement", lambda session, provider: None)
+    statuses: list[str] = []
+    unknown.set_status_callback(statuses.append)
+    for _ in range(3):
+        np.testing.assert_allclose(unknown(image).numpy(), original(image).numpy(), atol=1e-6)
+    assert len(created_sessions) == 2
+    assert not unknown.execution_verified
+    assert not (unknown_dir / "verdicts.json").exists()
+    assert any("could not tell where" in msg for msg in statuses)
+    assert any("still could not tell where" in msg for msg in statuses)
+
+
+def test_npu_first_run_all_cpu_placement_rejects_route(monkeypatch, tmp_path):
+    from localsr.core import onnx_runtime
+    from localsr.core.onnx_runtime import GpuRouteRejected
+
+    image = torch.rand(1, 3, 8, 8)
+    cpu_dir = tmp_path / "all-cpu"
+    rejected, _ = gated(monkeypatch, cpu_dir, ("npu-fp16",), kind="NPU")
+    monkeypatch.setattr(
+        onnx_runtime,
+        "_placement",
+        lambda session, provider: {
+            "nodes": 8,
+            "cpu_nodes": 8,
+            "cpu_subgraphs": 1,
+            "cpu_heavy": ["Conv"],
+        },
+    )
+    with pytest.raises(GpuRouteRejected):
+        rejected(image)
+    verdicts = json.loads((cpu_dir / "verdicts.json").read_text(encoding="utf-8"))
+    (bad_entry,) = verdicts.values()
+    assert bad_entry["accepted"] is False
+    assert bad_entry["reason"] == "no node ran on the GPU"
+
+    # A cached accepted verdict still rejects on first run if placement shows all-CPU.
+    ok_dir = tmp_path / "cached-all-cpu"
+    warm, _ = gated(monkeypatch, ok_dir, ("npu-fp16",), kind="NPU")
+    monkeypatch.setattr(
+        onnx_runtime,
+        "_placement",
+        lambda session, provider: {
+            "nodes": 8,
+            "cpu_nodes": 0,
+            "cpu_subgraphs": 0,
+            "cpu_heavy": [],
+        },
+    )
+    warm(image)
+    again, _ = gated(monkeypatch, ok_dir, ("npu-fp16",), kind="NPU")
+    monkeypatch.setattr(
+        onnx_runtime,
+        "_placement",
+        lambda session, provider: {
+            "nodes": 8,
+            "cpu_nodes": 8,
+            "cpu_subgraphs": 1,
+            "cpu_heavy": ["Conv"],
+        },
+    )
+    with pytest.raises(GpuRouteRejected):
+        again(image)
+
+
+def test_non_npu_routes_still_enable_profiling_and_use_the_profile(monkeypatch, tmp_path):
+    from localsr.core import onnx_runtime
+    from localsr.core.onnx_runtime import GpuRouteRejected
+
+    original = descriptor()
+    image = torch.rand(1, 3, 8, 8)
+
+    # Even with placement missing, a GPU route still enables profiling and uses its trace.
+    gpu, _ = gated(monkeypatch, tmp_path / "gpu-profile", ("only",), kind="GPU")
+    traces: list[object] = []
+    create = onnx_runtime._OnnxImage._create
+
+    def spy_create(self, graph, config, graph_hash=""):
+        session, trace = create(self, graph, config, graph_hash)
+        traces.append(trace)
+        return session, trace
+
+    monkeypatch.setattr(onnx_runtime._OnnxImage, "_create", spy_create)
+    monkeypatch.setattr(onnx_runtime, "_placement", lambda session, provider: None)
+    np.testing.assert_allclose(gpu(image).numpy(), original(image).numpy(), atol=1e-6)
+    assert len(traces) == 1 and traces[0] is not None
+    assert gpu.execution_verified
+
+    # A GPU profile reporting a different provider rejects, even if placement looks non-CPU.
+    gpu_other, _ = gated(monkeypatch, tmp_path / "gpu-wrong-ep", ("only",), kind="GPU")
+    monkeypatch.setattr(
+        onnx_runtime,
+        "_placement",
+        lambda session, provider: {"nodes": 5, "cpu_nodes": 0, "cpu_subgraphs": 0, "cpu_heavy": []},
+    )
+    monkeypatch.setattr(
+        onnx_runtime._OnnxImage, "_close_profile", lambda self, state: {"DmlExecutionProvider"}
+    )
+    with pytest.raises(GpuRouteRejected):
+        gpu_other(image)
+
+    # OpenVINO GPU (kind="GPU") also enables profiling.
+    seen_opts = []
+    monkeypatch.setattr(
+        onnx_runtime,
+        "_open_ep_session",
+        lambda ort_mod, graph, options, route, provider_options: (
+            seen_opts.append(options.enable_profiling)
+            or SimpleNamespace(
+                disable_fallback=lambda: None,
+                get_providers=lambda: ["OpenVINOExecutionProvider"],
+                end_profiling=lambda: "",
+            )
+        ),
+    )
+    ov_gpu = OnnxImageDescriptor(
+        descriptor(), route=OnnxRoute("OpenVINOExecutionProvider", ep_device=object(), kind="GPU")
+    )
+    _session, ov_trace = ov_gpu.model._create(b"fake-graph", ("fp32", {}, "all"))
+    try:
+        assert ov_trace is not None
+        assert seen_opts == [True]
+    finally:
+        if ov_trace is not None:
+            ov_trace.cleanup()

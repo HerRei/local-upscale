@@ -1200,6 +1200,13 @@ def main() -> int:
                 )
         if removed_linuxdeploy_symlinks:
             subprocess.run(["sudo", "ldconfig"], capture_output=True)
+    # A release must not carry the developer diagnostics: scan the window build, the
+    # engine and the host binary every build produces, locally and in CI alike.
+    scanner = [sys.executable, str(ROOT / "scripts" / "check_release_has_no_devdiag.py")]
+    host_name = "localsr-next.exe" if os.name == "nt" else "localsr-next"
+    run([*scanner, "window", str(DESKTOP / "dist")])
+    run([*scanner, "engine", str(ENGINE_DIR)])
+    run([*scanner, "host", str(cargo_target / ("debug" if args.debug else "release") / host_name)])
     print(
         f"LocalSR built for {platform.system()} {platform.machine()}. "
         "This build uses the Tauri desktop and the separate Python inference worker.",

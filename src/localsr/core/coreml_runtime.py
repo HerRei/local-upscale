@@ -554,6 +554,31 @@ class _CoreMLImage(torch.nn.Module):
         ):
             self.shape = shape
 
+    def load_program(self) -> None:
+        """Convert or read and load the program for the prepared shape, as the first tile
+        would, without running one (a prepare_request: worker/prepare.py). A program not yet
+        checked against PyTorch keeps that check for the first real tile."""
+        shape = self.shape
+        if shape is None or shape[0] * shape[1] > self.maximum_pixels:
+            return
+        state = self._state(shape)
+        if state["runner"] is None and state["remaining"]:
+            try:
+                self._next_runner(state)
+            except InterruptedError:
+                # The prepare was stopped: the job tries the units again (prepare()).
+                state["retry"] = True
+                raise
+        if state["runner"] is not None and not state["pending"]:
+            self._check_cancelled()
+            # A program's first prediction can still hold lazy set-up; a blank tile takes it.
+            try:
+                self._predict(state["runner"], torch.zeros(1, self.input_channels, *shape))
+            except Exception:  # noqa: BLE001 - the first real tile meets and handles it
+                logger.debug("Core ML warm-up prediction failed", exc_info=True)
+        # The job's own budget starts with the job.
+        self.deadline = None
+
     def whole_frame_shape(self, height: int, width: int, halo: int) -> tuple[int, int] | None:
         """The program shape for one whole frame, if this model can run it."""
         if self.architecture not in WHOLE_FRAME_ARCHITECTURES:
@@ -1057,6 +1082,9 @@ class CoreMLImageDescriptor:
 
     def prepare_tiles(self, tile_size: int, halo: int, frame: tuple[int, int] | None = None):
         self.model.prepare(tile_size, halo, frame)
+
+    def load_program(self) -> None:
+        self.model.load_program()
 
     def whole_frame_shape(self, height: int, width: int, halo: int) -> tuple[int, int] | None:
         return self.model.whole_frame_shape(height, width, halo)

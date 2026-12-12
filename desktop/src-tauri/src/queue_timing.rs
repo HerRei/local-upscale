@@ -320,6 +320,53 @@ pub fn attach_typical_speeds(jobs: &mut [crate::types::JobRecord]) {
     }
 }
 
+/// The jobs of one queue run that share a status: how many, when the first was queued and
+/// when the last one changed (milliseconds since the epoch).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutcomeRow {
+    pub status: String,
+    pub count: u32,
+    pub first_created: i64,
+    pub last_updated: i64,
+}
+
+/// What a queue of two or more jobs came to once none of them waits or runs (C19). `None`
+/// while a job is unfinished, and for fewer than two jobs. `skipped` is the files Start left
+/// out of this queue; they are not jobs and do not make a queue.
+pub fn summarize(rows: &[OutcomeRow], skipped: u32) -> Option<crate::types::QueueSummary> {
+    let mut summary = crate::types::QueueSummary {
+        skipped,
+        ..Default::default()
+    };
+    let mut jobs = 0_u32;
+    let mut first = i64::MAX;
+    let mut last = i64::MIN;
+    for row in rows {
+        match row.status.as_str() {
+            "completed" => summary.done += row.count,
+            "failed" | "interrupted" => summary.failed += row.count,
+            "cancelled" => summary.cancelled += row.count,
+            _ => return None,
+        }
+        jobs += row.count;
+        first = first.min(row.first_created);
+        last = last.max(row.last_updated);
+    }
+    if jobs < 2 {
+        return None;
+    }
+    summary.seconds = (last.saturating_sub(first).max(0) as f64) / 1000.0;
+    Some(summary)
+}
+
+/// Where the current queue run began: the last job row before its first job, and how many
+/// files Start left out of it. Kept by the database, which sees every job being queued.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct QueueRun {
+    pub after_rowid: Option<i64>,
+    pub skipped: u32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -825,5 +872,64 @@ mod tests {
         );
         // At the same size the bundle's own x1 mode would still run; a resize never runs it.
         assert!(work_profile(&job(json!(1), json!(null)), 1000, 750, 1, "").1 > 0.0);
+    }
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::*;
+
+    fn rows(counts: &[(&str, u32)], first: i64, last: i64) -> Vec<OutcomeRow> {
+        counts
+            .iter()
+            .map(|(status, count)| OutcomeRow {
+                status: (*status).into(),
+                count: *count,
+                first_created: first,
+                last_updated: last,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn counts_each_outcome_and_the_time_from_first_queued_to_last_finished() {
+        let summary = summarize(
+            &rows(&[("completed", 14), ("cancelled", 2)], 1_000, 541_000),
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            summary,
+            crate::types::QueueSummary {
+                done: 14,
+                failed: 0,
+                cancelled: 2,
+                skipped: 0,
+                seconds: 540.0,
+            }
+        );
+    }
+
+    #[test]
+    fn an_interrupted_job_counts_as_failed() {
+        let summary =
+            summarize(&rows(&[("completed", 1), ("interrupted", 1)], 0, 2_000), 0).unwrap();
+        assert_eq!((summary.done, summary.failed), (1, 1));
+    }
+
+    #[test]
+    fn a_single_job_is_no_queue_and_a_running_job_means_not_ended() {
+        assert_eq!(summarize(&rows(&[("completed", 1)], 0, 1_000), 3), None);
+        assert_eq!(summarize(&[], 0), None);
+        assert_eq!(
+            summarize(&rows(&[("completed", 3), ("running", 1)], 0, 1_000), 0),
+            None
+        );
+    }
+
+    #[test]
+    fn a_clock_that_ran_backwards_gives_zero_seconds() {
+        let summary = summarize(&rows(&[("completed", 2)], 5_000, 1_000), 0).unwrap();
+        assert_eq!(summary.seconds, 0.0);
     }
 }

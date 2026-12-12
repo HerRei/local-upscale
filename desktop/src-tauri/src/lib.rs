@@ -12,6 +12,16 @@ mod crash_reports;
 mod crop_trace;
 mod database;
 mod dereflect;
+#[cfg(feature = "devdiag")]
+mod devdiag;
+#[cfg(not(feature = "devdiag"))]
+mod devdiag {
+    macro_rules! record {
+        ($kind:expr, $id:expr $(,)?) => {{}};
+        ($kind:expr, $id:expr, $($key:expr => $val:expr),+ $(,)?) => {{}};
+    }
+    pub(crate) use record;
+}
 mod disk_room;
 mod distribution;
 mod downloads;
@@ -57,6 +67,8 @@ mod results;
 mod run_report;
 mod scan_check;
 mod settings;
+mod shared_files;
+mod snapshot_changes;
 mod state;
 mod stay_awake;
 mod step_results;
@@ -372,218 +384,236 @@ fn build_application(
         eprintln!("LocalSR webview content process terminated; reloading");
         let _ = webview.reload();
     });
-    builder
-        .setup(move |app| {
-            let state = Arc::new(AppState::new()?);
-            if let Err(error) = cache_cleanup::cleanup_at_start(&state) {
-                eprintln!("LocalSR could not clean the model cache: {error}");
-            }
-            // A Windows installer that finished while LocalSR was closed.
-            updates::confirm_pending_install(
-                &state.paths.next_root,
-                &app.package_info().version.to_string(),
-            );
-            if let Some(problem) = token_problem.clone() {
-                state.add_startup_notice(problem);
-            }
-            let policy = launch_policy();
-            let initial_intents =
-                launch::parse_os_arguments(initial_args.clone(), &initial_cwd, &policy).intents();
-            for intent in initial_intents {
-                let intent = accept_launch_intent(&state, intent, &policy);
-                lock(&state.launch_intents)?.push(intent);
-            }
-            #[cfg(target_os = "macos")]
-            if let Ok(mut early) = EARLY_OPENED_PATHS.lock() {
-                for paths in early.drain(..) {
-                    for intent in launch::intents_for_opened_paths(&paths, &policy) {
-                        let intent = accept_launch_intent(&state, intent, &policy);
-                        lock(&state.launch_intents)?.push(intent);
-                    }
+    let builder = builder.setup(move |app| {
+        let state = Arc::new(AppState::new()?);
+        #[cfg(feature = "devdiag")]
+        if let Err(error) = devdiag::init_sink(&state.paths.next_root.join("devdiag")) {
+            eprintln!("LocalSR could not initialize devdiag sink: {error}");
+        }
+        devdiag::record!("startup", "host", "version" => env!("CARGO_PKG_VERSION"));
+        if let Err(error) = cache_cleanup::cleanup_at_start(&state) {
+            eprintln!("LocalSR could not clean the model cache: {error}");
+        }
+        // A Windows installer that finished while LocalSR was closed.
+        updates::confirm_pending_install(
+            &state.paths.next_root,
+            &app.package_info().version.to_string(),
+        );
+        if let Some(problem) = token_problem.clone() {
+            state.add_startup_notice(problem);
+        }
+        let policy = launch_policy();
+        let initial_intents =
+            launch::parse_os_arguments(initial_args.clone(), &initial_cwd, &policy).intents();
+        for intent in initial_intents {
+            let intent = accept_launch_intent(&state, intent, &policy);
+            lock(&state.launch_intents)?.push(intent);
+        }
+        #[cfg(target_os = "macos")]
+        if let Ok(mut early) = EARLY_OPENED_PATHS.lock() {
+            for paths in early.drain(..) {
+                for intent in launch::intents_for_opened_paths(&paths, &policy) {
+                    let intent = accept_launch_intent(&state, intent, &policy);
+                    lock(&state.launch_intents)?.push(intent);
                 }
             }
-            app.manage(state.clone());
-            // The graphics card check (nvidia-smi can be slow) runs in the background;
-            // the window refreshes when it has the final answer.
-            let detecting_app = app.handle().clone();
-            gpu_notice::warm_engine_recommendation(&state.paths.next_root, move || {
-                state::emit_state_changed(&detecting_app)
-            });
-            app.asset_protocol_scope()
-                .allow_directory(&state.paths.preview_root, false)
-                .map_err(|error| {
-                    crate::error::AppError::Config(format!(
-                        "could not authorize the preview cache: {error}"
-                    ))
-                })?;
-            if !smoke_test {
-                show_startup_notices(app.handle(), &state);
+        }
+        app.manage(state.clone());
+        // The graphics card check (nvidia-smi can be slow) runs in the background;
+        // the window refreshes when it has the final answer.
+        let detecting_app = app.handle().clone();
+        gpu_notice::warm_engine_recommendation(&state.paths.next_root, move || {
+            state::emit_state_changed(&detecting_app)
+        });
+        app.asset_protocol_scope()
+            .allow_directory(&state.paths.preview_root, false)
+            .map_err(|error| {
+                crate::error::AppError::Config(format!(
+                    "could not authorize the preview cache: {error}"
+                ))
+            })?;
+        if !smoke_test {
+            show_startup_notices(app.handle(), &state);
+        }
+        *lock(&state.bundled_engine_path)? = worker::bundled_engine_executable(app.handle());
+        let pins = lock(&state.settings)?.recipe_pins.clone();
+        native_menu::install(app, &lock(&state.recipes)?, &pins)?;
+        tray::install(app.handle());
+        #[cfg(target_os = "macos")]
+        macos_window::configure_main_window(app.handle());
+        fit_main_window(app.handle());
+        let startup_state = state.clone();
+        let startup_app = app.handle().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if !crate::distribution::managed_by_store() {
+                engine_manager::recover_engine_files_at_startup(&startup_state);
+                engine_manager::anchor_installed_engines_at_start(&startup_state, &startup_app);
             }
-            *lock(&state.bundled_engine_path)? = worker::bundled_engine_executable(app.handle());
-            let pins = lock(&state.settings)?.recipe_pins.clone();
-            native_menu::install(app, &lock(&state.recipes)?, &pins)?;
-            tray::install(app.handle());
-            #[cfg(target_os = "macos")]
-            macos_window::configure_main_window(app.handle());
-            fit_main_window(app.handle());
-            let startup_state = state.clone();
-            let startup_app = app.handle().clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                if !crate::distribution::managed_by_store() {
-                    engine_manager::recover_engine_files_at_startup(&startup_state);
-                    engine_manager::anchor_installed_engines_at_start(&startup_state, &startup_app);
-                }
-                worker::start_or_report(&startup_state, &startup_app);
-            });
-            if smoke_test {
-                start_smoke_monitor(app.handle().clone(), state);
-            }
-            Ok(())
-        })
-        .invoke_handler(tauri::generate_handler![
-            updates::update_status,
-            updates::skip_update,
-            updates::open_update_discover,
-            updates::open_store_updates,
-            updates::check_update,
-            updates::check_update_at_launch,
-            updates::download_update,
-            updates::install_update,
-            updates::cancel_update,
-            updates::discard_update,
-            updates::recover_update_settings,
-            engine_manager::refresh_engine_catalog,
-            engine_manager::install_engine,
-            engine_manager::cancel_engine_install,
-            engine_manager::use_engine,
-            engine_manager::verify_engine,
-            engine_manager::remove_engine,
-            engine_manager::choose_engine_manifest,
-            engine_manager::import_engine,
-            commands::open_bug_report,
-            commands::list_crash_reports,
-            commands::delete_crash_report,
-            commands::delete_all_crash_reports,
-            commands::record_frontend_error,
-            cache_cleanup::cache_size,
-            cache_cleanup::clear_cache,
-            commands::bootstrap,
-            commands::get_snapshot,
-            commands::open_model_license,
-            commands::open_example_source,
-            model_speeds::model_speeds,
-            scan_check::scan_check,
-            commands::take_launch_intents,
-            commands::add_request_media,
-            commands::approve_untrusted_launch_request,
-            commands::dismiss_untrusted_launch_request,
-            commands::scan_media_folder,
-            commands::add_media,
-            commands::import_image_sequence,
-            commands::set_image_sequence_fps,
-            commands::choose_media_files,
-            commands::choose_media_folder,
-            commands::choose_output_directory,
-            commands::preview_output_name,
-            commands::choose_model_directory,
-            commands::set_model_directory,
-            commands::reset_model_directory,
-            commands::dismiss_gpu_download_notice,
-            commands::dismiss_linux_menu_prompt,
-            commands::install_linux_menu,
-            commands::uninstall_linux_menu,
-            commands::choose_custom_model,
-            commands::checkpoint_consent,
-            commands::choose_benchmark_export,
-            commands::select_media,
-            commands::remove_media,
-            commands::clear_media,
-            commands::get_repair_strokes,
-            commands::set_repair_strokes,
-            commands::get_step_strokes,
-            commands::set_step_strokes,
-            found_marks::find_marks,
-            found_marks::cancel_find_marks,
-            found_marks::clear_found_marks,
-            found_marks::get_found_marks,
-            found_marks::get_found_mask,
-            text_detect::text_detect,
-            text_detect::cancel_text_detect,
-            commands::clear_results,
-            commands::save_settings,
-            commands::set_preference,
-            system_accent::system_accent,
-            commands::set_run_low_priority,
-            commands::set_privacy_choice,
-            commands::save_recipe,
-            commands::delete_recipe,
-            commands::plan_job,
-            commands::start_jobs,
-            commands::open_edit_link,
-            commands::start_edit,
-            commands::choose_edit_references,
-            commands::add_edit_references,
-            commands::remove_edit_references,
-            commands::start_benchmark,
-            commands::export_benchmark,
-            commands::fetch_benchmark_leaderboard,
-            commands::submit_benchmark_leaderboard,
-            commands::prepare_video_comparison,
-            commands::prepare_compare_video,
-            commands::cancel_video_comparison,
-            commands::request_image_comparison,
-            commands::request_compare,
-            commands::request_compare_regions,
-            commands::clear_compare_regions,
-            commands::request_preview_regions,
-            patch_preview::request_patch_preview,
-            patch_preview::cancel_patch_preview,
-            autopilot::request_diagnosis,
-            autopilot::use_suggestion,
-            autopilot::undo_suggestion,
-            commands::clear_preview_regions,
-            commands::note_preview_crop,
-            commands::retry_engine,
-            commands::retry_job_on_cpu,
-            commands::cancel_jobs,
-            commands::cancel_jobs_for_media,
-            commands::start_model_trials,
-            commands::estimate_model_trials,
-            commands::estimate_start,
-            commands::estimate_edit,
-            commands::list_media_results,
-            commands::list_all_media_results,
-            commands::refresh_capabilities,
-            commands::probe_path,
-            commands::download_model,
-            commands::cancel_download,
-            commands::remove_model,
-            commands::import_catalog_model,
-            commands::open_result,
-            commands::open_user_guide,
-            commands::open_download_page,
-            commands::reveal_data_folder,
-            commands::open_custom_model_tutorial,
-            commands::open_privacy_page,
-            commands::reveal_result,
-            commands::save_result_as,
-            commands::reveal_saved_copy,
-            commands::use_result_as_input,
-            commands::open_output_directory,
-            commands::detect_external_ffmpeg,
-            commands::choose_external_ffmpeg,
-            commands::choose_edit_runtime,
-            commands::choose_edit_model_file,
-            commands::save_custom_edit_model,
-            commands::open_ffmpeg_download_page,
-            commands::ffmpeg_install_hint,
-            commands::open_terminal_with_install_command,
-            commands::diagnostic_summary,
-            commands::integration_status,
-            commands::install_integrations,
-            commands::uninstall_integrations,
-        ])
-        .build(context)
+            worker::start_or_report(&startup_state, &startup_app);
+        });
+        if smoke_test {
+            start_smoke_monitor(app.handle().clone(), state);
+        }
+        Ok(())
+    });
+
+    macro_rules! localsr_invoke_handler {
+        ($($extra:path),* $(,)?) => {
+            tauri::generate_handler![
+                updates::update_status,
+                updates::skip_update,
+                updates::open_update_discover,
+                updates::open_store_updates,
+                updates::check_update,
+                updates::check_update_at_launch,
+                updates::download_update,
+                updates::install_update,
+                updates::cancel_update,
+                updates::discard_update,
+                updates::recover_update_settings,
+                engine_manager::refresh_engine_catalog,
+                engine_manager::install_engine,
+                engine_manager::cancel_engine_install,
+                engine_manager::use_engine,
+                engine_manager::verify_engine,
+                engine_manager::remove_engine,
+                engine_manager::choose_engine_manifest,
+                engine_manager::import_engine,
+                commands::open_bug_report,
+                commands::list_crash_reports,
+                commands::delete_crash_report,
+                commands::delete_all_crash_reports,
+                commands::record_frontend_error,
+                cache_cleanup::cache_size,
+                cache_cleanup::clear_cache,
+                commands::bootstrap,
+                commands::get_snapshot,
+                commands::get_snapshot_changes,
+                commands::open_model_license,
+                commands::open_example_source,
+                model_speeds::model_speeds,
+                scan_check::scan_check,
+                commands::take_launch_intents,
+                commands::add_request_media,
+                commands::approve_untrusted_launch_request,
+                commands::dismiss_untrusted_launch_request,
+                commands::scan_media_folder,
+                commands::add_media,
+                commands::import_image_sequence,
+                commands::set_image_sequence_fps,
+                commands::choose_media_files,
+                commands::choose_media_folder,
+                commands::choose_output_directory,
+                commands::preview_output_name,
+                commands::choose_model_directory,
+                commands::set_model_directory,
+                commands::reset_model_directory,
+                commands::dismiss_gpu_download_notice,
+                commands::dismiss_linux_menu_prompt,
+                commands::install_linux_menu,
+                commands::uninstall_linux_menu,
+                commands::choose_custom_model,
+                commands::checkpoint_consent,
+                commands::choose_benchmark_export,
+                commands::select_media,
+                commands::remove_media,
+                commands::clear_media,
+                commands::get_repair_strokes,
+                commands::set_repair_strokes,
+                commands::get_step_strokes,
+                commands::set_step_strokes,
+                commands::set_media_settings,
+                found_marks::find_marks,
+                found_marks::cancel_find_marks,
+                found_marks::clear_found_marks,
+                found_marks::get_found_marks,
+                found_marks::get_found_mask,
+                text_detect::text_detect,
+                text_detect::cancel_text_detect,
+                commands::clear_results,
+                commands::save_settings,
+                commands::set_preference,
+                system_accent::system_accent,
+                commands::set_run_low_priority,
+                commands::set_privacy_choice,
+                commands::save_recipe,
+                commands::delete_recipe,
+                commands::plan_job,
+                commands::start_jobs,
+                commands::open_edit_link,
+                commands::start_edit,
+                commands::choose_edit_references,
+                commands::add_edit_references,
+                commands::remove_edit_references,
+                commands::start_benchmark,
+                commands::export_benchmark,
+                commands::fetch_benchmark_leaderboard,
+                commands::submit_benchmark_leaderboard,
+                commands::prepare_video_comparison,
+                commands::prepare_compare_video,
+                commands::cancel_video_comparison,
+                commands::request_image_comparison,
+                commands::request_compare,
+                commands::request_compare_regions,
+                commands::clear_compare_regions,
+                commands::request_preview_regions,
+                patch_preview::request_patch_preview,
+                patch_preview::cancel_patch_preview,
+                autopilot::request_diagnosis,
+                autopilot::use_suggestion,
+                autopilot::undo_suggestion,
+                commands::clear_preview_regions,
+                commands::note_preview_crop,
+                commands::retry_engine,
+                commands::retry_job_on_cpu,
+                commands::cancel_jobs,
+                commands::cancel_jobs_for_media,
+                commands::start_model_trials,
+                commands::estimate_model_trials,
+                commands::estimate_start,
+                commands::estimate_edit,
+                commands::list_media_results,
+                commands::list_all_media_results,
+                commands::refresh_capabilities,
+                commands::probe_path,
+                commands::download_model,
+                commands::cancel_download,
+                commands::remove_model,
+                commands::import_catalog_model,
+                commands::open_result,
+                commands::open_user_guide,
+                commands::open_download_page,
+                commands::reveal_data_folder,
+                commands::open_custom_model_tutorial,
+                commands::open_privacy_page,
+                commands::reveal_result,
+                commands::save_result_as,
+                commands::reveal_saved_copy,
+                commands::use_result_as_input,
+                commands::open_output_directory,
+                commands::detect_external_ffmpeg,
+                commands::choose_external_ffmpeg,
+                commands::choose_edit_runtime,
+                commands::choose_edit_model_file,
+                commands::save_custom_edit_model,
+                commands::open_ffmpeg_download_page,
+                commands::ffmpeg_install_hint,
+                commands::open_terminal_with_install_command,
+                commands::diagnostic_summary,
+                commands::integration_status,
+                commands::install_integrations,
+                commands::uninstall_integrations,
+                $($extra,)*
+            ]
+        };
+    }
+
+    #[cfg(feature = "devdiag")]
+    let builder = builder.invoke_handler(localsr_invoke_handler!(devdiag::devdiag_report));
+    #[cfg(not(feature = "devdiag"))]
+    let builder = builder.invoke_handler(localsr_invoke_handler!());
+
+    builder.build(context)
 }
 
 /// The single-instance plugin could not hand this launch to the instance that holds its
