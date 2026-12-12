@@ -5293,6 +5293,103 @@ fn sanitize_leaderboard_url(raw: Option<&str>) -> Option<String> {
     }
 }
 
+/// The most the window is told about: the server lists at most this many rows per board.
+const LEADERBOARD_MAX_ENTRIES: usize = 1200;
+/// Ceilings for what is read from the server, so a hostile or broken answer cannot fill memory.
+const LEADERBOARD_GET_LIMIT: usize = 2 * 1024 * 1024;
+const LEADERBOARD_POST_LIMIT: usize = 64 * 1024;
+
+/// Reads an answer chunk by chunk and stops at the first chunk that passes `limit`.
+async fn read_limited_body<S, B, E>(stream: S, limit: usize) -> Result<Vec<u8>, LeaderboardError>
+where
+    S: futures_util::Stream<Item = Result<B, E>>,
+    B: AsRef<[u8]>,
+{
+    use futures_util::StreamExt;
+    futures_util::pin_mut!(stream);
+    let mut body = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| LeaderboardError::code("unreachable"))?;
+        if body.len() + chunk.as_ref().len() > limit {
+            return Err(LeaderboardError::code("refused"));
+        }
+        body.extend_from_slice(chunk.as_ref());
+    }
+    Ok(body)
+}
+
+async fn read_leaderboard_answer(
+    response: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, LeaderboardError> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit as u64)
+    {
+        return Err(LeaderboardError::code("refused"));
+    }
+    read_limited_body(response.bytes_stream(), limit).await
+}
+
+fn capped_entries(rows: &[serde_json::Value]) -> serde_json::Value {
+    serde_json::Value::Array(rows.iter().take(LEADERBOARD_MAX_ENTRIES).cloned().collect())
+}
+
+/// The board answer, or a refusal when the body is not a board. An empty board is a board.
+fn fetch_answer_from_bytes(bytes: &[u8]) -> Result<LeaderboardFetchResponse, LeaderboardError> {
+    let refused = || LeaderboardError::code("refused");
+    let body: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| refused())?;
+    let rows = match &body {
+        serde_json::Value::Array(rows) => rows,
+        serde_json::Value::Object(_) => body["entries"].as_array().ok_or_else(refused)?,
+        _ => return Err(refused()),
+    };
+    Ok(LeaderboardFetchResponse {
+        status: "ok".into(),
+        message: body["message"].as_str().unwrap_or("").to_owned(),
+        entries: capped_entries(rows),
+        total_runs: body["total_runs"]
+            .as_u64()
+            .or_else(|| body["total_entries"].as_u64()),
+        updated_at: body["updated_at"].as_str().map(str::to_owned),
+        leaderboard_url: sanitize_leaderboard_url(body["leaderboard_url"].as_str()),
+    })
+}
+
+/// The answer to a share, or a refusal when it is not what the server sends. Only a well-formed
+/// answer may be reported as uploaded.
+fn submit_answer_from_bytes(bytes: &[u8]) -> Result<LeaderboardSubmitResponse, LeaderboardError> {
+    let refused = || LeaderboardError::code("refused");
+    let answer: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| refused())?;
+    if !answer.is_object() {
+        return Err(refused());
+    }
+    let number_or_absent = |key: &str| answer[key].is_null() || answer[key].is_u64();
+    let message_ok = answer["message"].is_null() || answer["message"].is_string();
+    let entries_ok = answer["entries"].is_null() || answer["entries"].is_array();
+    let has_content = answer["message"].is_string() || answer["rank"].is_u64();
+    if !(number_or_absent("rank")
+        && number_or_absent("percentile")
+        && number_or_absent("total_entries")
+        && message_ok
+        && entries_ok
+        && has_content)
+    {
+        return Err(refused());
+    }
+    Ok(LeaderboardSubmitResponse {
+        status: "uploaded".into(),
+        message: answer["message"].as_str().unwrap_or("").to_owned(),
+        rank: answer["rank"].as_u64(),
+        percentile: answer["percentile"].as_u64(),
+        total_entries: answer["total_entries"].as_u64(),
+        leaderboard_url: sanitize_leaderboard_url(answer["leaderboard_url"].as_str()),
+        entries: answer["entries"]
+            .as_array()
+            .map(|rows| capped_entries(rows)),
+    })
+}
+
 async fn fetch_leaderboard_from(
     endpoint: Option<&str>,
 ) -> Result<LeaderboardFetchResponse, LeaderboardError> {
@@ -5310,24 +5407,7 @@ async fn fetch_leaderboard_from(
     if !response.status().is_success() {
         return Err(leaderboard_status_error(response.status().as_u16(), None));
     }
-    let body: serde_json::Value = response.json().await.unwrap_or(serde_json::Value::Null);
-    let entries = if body.is_array() {
-        body.clone()
-    } else if body["entries"].is_array() {
-        body["entries"].clone()
-    } else {
-        serde_json::Value::Array(Vec::new())
-    };
-    Ok(LeaderboardFetchResponse {
-        status: "ok".into(),
-        message: body["message"].as_str().unwrap_or("").to_owned(),
-        entries,
-        total_runs: body["total_runs"]
-            .as_u64()
-            .or_else(|| body["total_entries"].as_u64()),
-        updated_at: body["updated_at"].as_str().map(str::to_owned),
-        leaderboard_url: sanitize_leaderboard_url(body["leaderboard_url"].as_str()),
-    })
+    fetch_answer_from_bytes(&read_leaderboard_answer(response, LEADERBOARD_GET_LIMIT).await?)
 }
 
 #[tauri::command]
@@ -5358,26 +5438,17 @@ async fn submit_leaderboard_to(
         .map_err(|_| LeaderboardError::code("unreachable"))?;
     if !response.status().is_success() {
         let status = response.status().as_u16();
-        let answer: serde_json::Value = response.json().await.unwrap_or(serde_json::Value::Null);
+        let bytes = read_leaderboard_answer(response, LEADERBOARD_POST_LIMIT)
+            .await
+            .unwrap_or_default();
+        let answer: serde_json::Value =
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
         let detail = answer["message"]
             .as_str()
             .map(|text| text.chars().take(300).collect::<String>());
         return Err(leaderboard_status_error(status, detail));
     }
-    let answer: serde_json::Value = response.json().await.unwrap_or(serde_json::Value::Null);
-    Ok(LeaderboardSubmitResponse {
-        status: "uploaded".into(),
-        message: answer["message"].as_str().unwrap_or("").to_owned(),
-        rank: answer["rank"].as_u64(),
-        percentile: answer["percentile"].as_u64(),
-        total_entries: answer["total_entries"].as_u64(),
-        leaderboard_url: sanitize_leaderboard_url(answer["leaderboard_url"].as_str()),
-        entries: if answer["entries"].is_array() {
-            Some(answer["entries"].clone())
-        } else {
-            None
-        },
-    })
+    submit_answer_from_bytes(&read_leaderboard_answer(response, LEADERBOARD_POST_LIMIT).await?)
 }
 
 #[tauri::command]

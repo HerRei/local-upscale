@@ -16285,3 +16285,127 @@ fn a_build_knows_whether_it_has_a_leaderboard_without_asking_anyone() {
     );
     assert!(usable_leaderboard_endpoint(Some("http://leaderboard.localsr.com/")).is_err());
 }
+
+mod leaderboard_answers {
+    use super::*;
+    use futures_util::stream;
+
+    fn chunks(sizes: &[usize]) -> impl futures_util::Stream<Item = Result<Vec<u8>, ()>> {
+        stream::iter(
+            sizes
+                .iter()
+                .map(|size| Ok::<_, ()>(vec![b' '; *size]))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    #[test]
+    fn an_answer_is_read_up_to_its_ceiling_and_no_further() {
+        let rt = leaderboard_runtime();
+        let ok = rt
+            .block_on(read_limited_body(chunks(&[100, 100]), 200))
+            .unwrap();
+        assert_eq!(ok.len(), 200);
+        let over = rt
+            .block_on(read_limited_body(chunks(&[100, 101]), 200))
+            .unwrap_err();
+        assert_eq!(over, LeaderboardError::code("refused"));
+    }
+
+    #[test]
+    fn reading_stops_at_the_first_chunk_past_the_ceiling() {
+        let rt = leaderboard_runtime();
+        let pulled = std::cell::Cell::new(0usize);
+        let source = stream::iter((0..1000).map(|_| {
+            pulled.set(pulled.get() + 1);
+            Ok::<_, ()>(vec![b'x'; 10])
+        }));
+        let error = rt.block_on(read_limited_body(source, 35)).unwrap_err();
+        assert_eq!(error.code, "refused");
+        assert!(pulled.get() <= 5, "pulled {} chunks", pulled.get());
+    }
+
+    #[test]
+    fn the_ceilings_are_two_megabytes_for_the_board_and_64_kb_for_an_answer() {
+        assert_eq!(LEADERBOARD_GET_LIMIT, 2 * 1024 * 1024);
+        assert_eq!(LEADERBOARD_POST_LIMIT, 64 * 1024);
+    }
+
+    #[test]
+    fn a_board_that_is_not_json_or_not_a_board_is_refused_never_empty() {
+        for body in [
+            "",
+            "not json",
+            "null",
+            "3",
+            "\"x\"",
+            "{}",
+            "{\"entries\": 5}",
+            "{\"entries\": {\"a\": 1}}",
+        ] {
+            assert_eq!(
+                fetch_answer_from_bytes(body.as_bytes()).unwrap_err(),
+                LeaderboardError::code("refused"),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_board_in_either_shape_is_kept_and_an_empty_one_is_still_a_board() {
+        let a = fetch_answer_from_bytes(b"[{\"id\":\"a\"}]").unwrap();
+        assert_eq!(a.entries.as_array().unwrap().len(), 1);
+        let b = fetch_answer_from_bytes(
+            b"{\"entries\":[],\"total_runs\":0,\"updated_at\":\"2026-12-12T08:00:00Z\"}",
+        )
+        .unwrap();
+        assert_eq!(b.entries.as_array().unwrap().len(), 0);
+        assert_eq!(b.status, "ok");
+        assert_eq!(b.total_runs, Some(0));
+    }
+
+    #[test]
+    fn no_more_than_1200_entries_reach_the_window() {
+        assert_eq!(LEADERBOARD_MAX_ENTRIES, 1200);
+        let rows: Vec<String> = (0..1500).map(|i| format!("{{\"id\":\"r{i}\"}}")).collect();
+        let body = format!("{{\"entries\":[{}]}}", rows.join(","));
+        let board = fetch_answer_from_bytes(body.as_bytes()).unwrap();
+        let kept = board.entries.as_array().unwrap();
+        assert_eq!(kept.len(), 1200);
+        assert_eq!(kept[0]["id"], "r0");
+        let posted = submit_answer_from_bytes(
+            format!(
+                "{{\"message\":\"ok\",\"rank\":1,\"entries\":[{}]}}",
+                rows.join(",")
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(posted.entries.unwrap().as_array().unwrap().len(), 1200);
+    }
+
+    #[test]
+    fn an_answer_to_a_share_that_is_not_the_expected_shape_is_refused_never_uploaded() {
+        for body in [
+            "",
+            "not json",
+            "null",
+            "[]",
+            "{}",
+            "{\"rank\": \"first\"}",
+            "{\"message\": \"ok\", \"entries\": 7}",
+            "{\"message\": 5}",
+        ] {
+            assert_eq!(
+                submit_answer_from_bytes(body.as_bytes()).unwrap_err(),
+                LeaderboardError::code("refused"),
+                "{body}"
+            );
+        }
+        let good =
+            submit_answer_from_bytes(b"{\"message\":\"Thanks.\",\"rank\":2,\"total_entries\":22}")
+                .unwrap();
+        assert_eq!(good.status, "uploaded");
+        assert_eq!(good.rank, Some(2));
+    }
+}
