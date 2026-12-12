@@ -1835,6 +1835,11 @@ pub struct AppSnapshot {
     pub default_model_directory: String,
     #[serde(default)]
     pub model_directory_missing: bool,
+    /// Installed catalog files that are one file on disk under several family folders (a
+    /// hard link, `shared_files`): `family/filename` to the file's SHA-256. The window counts
+    /// each such file once in the size it shows for the installed models.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub shared_model_files: std::collections::HashMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_download_notice: Option<String>,
     #[serde(default)]

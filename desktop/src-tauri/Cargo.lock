@@ -2455,6 +2455,7 @@ dependencies = [
  "rfd",
  "ring",
  "rusqlite",
+ "same-file",
  "security-framework-sys",
  "semver",
  "serde",

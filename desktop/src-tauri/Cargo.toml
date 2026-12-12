@@ -37,6 +37,7 @@ tar = "0.4"
 fastcdc = "5.0"
 zstd = "0.14"
 reflink-copy = "0.1"
+same-file = "1"
 open = { version = "5.4.2", features = ["shellexecute-on-windows"] }
 reqwest = { version = "0.13.4", default-features = false, features = ["rustls", "stream"] }
 rusqlite = { version = "0.40.2", features = ["bundled"] }

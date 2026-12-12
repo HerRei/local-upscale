@@ -67,6 +67,7 @@ mod results;
 mod run_report;
 mod scan_check;
 mod settings;
+mod shared_files;
 mod snapshot_changes;
 mod state;
 mod stay_awake;

@@ -382,6 +382,10 @@ impl AppState {
         let model_root = effective_model_root(&self.paths, &settings);
         let model_directory_missing =
             !settings.model_directory.trim().is_empty() && !model_root.is_dir();
+        let shared_model_files = crate::shared_files::linked_files(
+            &model_root,
+            &crate::shared_files::known_files_in(&catalog),
+        );
         let (edit_models, edit_addons, edit_step_models) =
             crate::editing::setup_entries_in(&model_root)?;
         let edit = crate::editing::EditSetup {
@@ -464,6 +468,7 @@ impl AppState {
             edit,
             default_model_directory: self.paths.model_root.to_string_lossy().into_owned(),
             model_directory_missing,
+            shared_model_files,
             gpu_download_notice,
             linux_menu_offer,
             linux_menu_installed,

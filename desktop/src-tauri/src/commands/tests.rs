@@ -13657,6 +13657,87 @@ fn live_deleted_model_flips_uninstalled_in_snapshot_and_refuses_start_jobs() {
 }
 
 #[test]
+fn removing_one_family_keeps_the_file_it_shares_with_another_family() {
+    use std::io::{Read, Write};
+    let directory = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(directory.path());
+    fs::create_dir_all(&paths.model_root).unwrap();
+    let state = AppState::from_paths(paths.clone()).unwrap();
+    let bundled = crate::catalog::bundled_catalog().unwrap();
+    let find = |id: &str| {
+        bundled
+            .video_models
+            .iter()
+            .find(|model| model.model_id == id)
+            .unwrap()
+            .clone()
+    };
+    let (three, seven) = (find("seedvr2_3b_q4"), find("seedvr2_7b_q4"));
+    assert_ne!(three.family, seven.family);
+    let vae = "ema_vae_fp16.safetensors";
+    let three_vae = paths.model_root.join(&three.family).join(vae);
+    for bundle in [&three, &seven] {
+        let dir = paths.model_root.join(&bundle.family);
+        fs::create_dir_all(&dir).unwrap();
+        for file in &bundle.files {
+            let path = dir.join(&file.filename);
+            if file.filename == vae && bundle.family == seven.family {
+                // The second family's name for the first family's file.
+                fs::hard_link(&three_vae, &path).unwrap();
+            } else {
+                // Files of their catalog sizes (sparse: no space is used).
+                fs::File::create(&path)
+                    .unwrap()
+                    .set_len(file.size_bytes)
+                    .unwrap();
+            }
+            if file.filename == vae && bundle.family == three.family {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .write_all(b"vae-bytes")
+                    .unwrap();
+            }
+        }
+    }
+    state.refresh_catalog().unwrap();
+    let shared = state.snapshot().unwrap().shared_model_files;
+    let keys = [
+        format!("{}/{vae}", three.family),
+        format!("{}/{vae}", seven.family),
+    ];
+    assert_eq!(shared.len(), 2, "{shared:?}");
+    for key in &keys {
+        assert_eq!(
+            shared[key],
+            "20678548f420d98d26f11442d3528f8b8c94e57ee046ef93dbb7633da8612ca1"
+        );
+    }
+    let installed = |id: &str| {
+        lock(&state.catalog)
+            .unwrap()
+            .video_models
+            .iter()
+            .any(|model| model.model_id == id && model.installed)
+    };
+    assert!(installed("seedvr2_3b_q4") && installed("seedvr2_7b_q4"));
+
+    remove_model_checked(&state, "seedvr2_3b_q4").unwrap();
+    assert!(!three_vae.exists());
+    assert!(!installed("seedvr2_3b_q4"));
+    assert!(installed("seedvr2_7b_q4"), "the other family still works");
+    let mut kept = [0_u8; 9];
+    fs::File::open(paths.model_root.join(&seven.family).join(vae))
+        .unwrap()
+        .read_exact(&mut kept)
+        .unwrap();
+    assert_eq!(&kept, b"vae-bytes");
+    // One name left: nothing is shared any more.
+    assert!(state.snapshot().unwrap().shared_model_files.is_empty());
+}
+
+#[test]
 fn remove_model_refuses_uninstalled_or_queued_edit_and_video_bundles_while_allowing_unneeded_sibling(
 ) {
     let directory = tempfile::tempdir().unwrap();
