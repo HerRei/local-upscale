@@ -1,6 +1,7 @@
 <script lang="ts">
   import { createEventDispatcher, tick } from 'svelte';
   import * as api from './lib/api';
+  import InlineMessage from './InlineMessage.svelte';
   import { modal } from './lib/modal';
   import type { UiSettings } from './lib/types';
   import ThemePicker from './ThemePicker.svelte';
@@ -241,7 +242,7 @@
           />
         </div>
       </section>
-      {#if error}<p class="setup-error" role="alert">{error}</p>{/if}
+      {#if error}<div class="setup-error"><InlineMessage raw={error} /></div>{/if}
       <div class="setup-footer">
         <p class="setup-note">You can change all of this later in Settings.</p>
         <div class="setup-buttons">
@@ -306,6 +307,5 @@
   }
   .setup-error {
     margin: 10px 0 0;
-    color: var(--danger-text);
   }
 </style>

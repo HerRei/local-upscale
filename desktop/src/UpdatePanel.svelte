@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import * as api from './lib/api';
+  import InlineMessage from './InlineMessage.svelte';
   import { SingleDownloadLine } from './lib/downloadProgress';
   import { modal } from './lib/modal';
   import { updateDialogOpen, updateError, updateState } from './lib/updates';
@@ -154,7 +155,7 @@
           >
         </div>
       {/if}
-      {#if error}<p role="alert" class="error">{error}</p>{/if}
+      {#if error}<InlineMessage raw={error} />{/if}
       <div class="update-actions">
         {#if status.managed_by_store}<button
             class="button primary"
@@ -261,9 +262,6 @@
     border: 1px solid var(--button-border);
     padding: var(--space-5);
     border-radius: var(--radius);
-  }
-  .error {
-    color: var(--danger-text-muted);
   }
   progress {
     width: 100%;

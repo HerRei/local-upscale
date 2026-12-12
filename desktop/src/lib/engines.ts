@@ -1,3 +1,4 @@
+import { plainError } from './plainError';
 import { formatBytes } from './format';
 import type {
   EngineCatalogEntry,
@@ -222,12 +223,5 @@ export function engineListRows(engines: EngineManagerSnapshot): EngineListRow[] 
 }
 
 export function plainEngineError(raw: unknown): string {
-  const text = String(raw ?? '')
-    .trim()
-    .replace(/^(Error|network error|I\/O error):\s*/i, '');
-  if (!text) return 'The engine operation failed.';
-  if (/error sending request|dns error|timed out|connection refused/i.test(text)) {
-    return 'Could not reach the download server. Check your internet connection and try again.';
-  }
-  return text;
+  return plainError(raw, 'The engine operation failed.').message;
 }

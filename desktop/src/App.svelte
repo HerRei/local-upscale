@@ -239,7 +239,8 @@
     type StepNameSettings,
   } from './lib/jobSteps';
   import { formatBytes, formatDuration, formatVideoClock } from './lib/format';
-  import { plainEngineError, recommendedEngineOffer } from './lib/engines';
+  import { engineDisplayName, plainEngineError, recommendedEngineOffer } from './lib/engines';
+  import { setErrorContext } from './lib/errorContext';
   import {
     choosePhotoBundleForPreset,
     chooseVideoBundleForPreset,
@@ -2379,6 +2380,13 @@
     lastFailureRaw = snapshot.runtime.status_detail;
   }
   $: lastFailure = plainFailureReason(lastFailureRaw);
+  // The app-wide lines of every `Copy details`: version and the engine in use.
+  $: setErrorContext({
+    version: snapshot.app_version,
+    engine: snapshot.engines?.active_backend
+      ? engineDisplayName(snapshot.engines.active_backend)
+      : '',
+  });
   $: failedMediaId =
     lastFailureMediaId ||
     (lastFailureJobId

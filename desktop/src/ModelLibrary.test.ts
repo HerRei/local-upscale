@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import ModelLibrary from './ModelLibrary.svelte';
 import { COMING_SOON_TIP, available, comingSoon } from './lib/comingSoon';
 import { demoSnapshot } from './lib/demo';
+import { resetErrorContext, setErrorContext } from './lib/errorContext';
 import { formatBytes } from './lib/format';
 import {
   EXAMPLES,
@@ -2555,5 +2556,31 @@ describe('Coming soon', () => {
         name: 'Download 240 MB',
       }),
     ).toBeTruthy();
+  });
+});
+
+describe('ModelLibrary download error', () => {
+  it('copies the app lines, the model line and the raw text with Copy details', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    resetErrorContext();
+    setErrorContext({ version: '0.8.0-beta', engine: 'CPU' });
+    renderLibrary(undefined, {}, { downloadErrors: { hat_s_x4: 'Error: checksum mismatch' } });
+    const row = screen
+      .getAllByRole('button', { name: /^HAT-S ×4/ })
+      .find((button) => button.classList.contains('row'))!;
+    await user.click(row);
+    const detail = screen.getByLabelText('Model details');
+    const alert = within(detail).getByRole('alert');
+    expect(alert.textContent).toContain('checksum mismatch');
+    expect(alert.textContent).not.toContain('Error:');
+    await user.click(within(alert).getByRole('button', { name: 'Copy details' }));
+    const lines = String(writeText.mock.calls[0][0]).split('\n');
+    expect(lines[0]).toBe('LocalSR 0.8.0-beta');
+    expect(lines).toContain('Engine: CPU');
+    expect(lines.some((line) => /^Model: HAT-S .*\(hat_s_x4\)$/.test(line))).toBe(true);
+    expect(lines.at(-1)).toBe('Error: checksum mismatch');
+    resetErrorContext();
   });
 });
