@@ -72,7 +72,7 @@ pub struct Improve {
     pub of: usize,
     pub seconds: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub blocked: Option<String>,
+    pub blocked: Option<crate::speed_probe::Block>,
 }
 
 #[derive(Deserialize)]
@@ -907,11 +907,11 @@ pub(crate) fn probe_duration(work: &Work) -> f64 {
     }
 }
 
-fn improve_for(
+pub(crate) fn improve_for(
     estimate: &mut Estimate,
     catalog: &CatalogManifest,
     works: Vec<Work>,
-    blocked: Option<String>,
+    blocked: Option<crate::speed_probe::Block>,
 ) {
     if !estimate
         .parts
@@ -920,32 +920,19 @@ fn improve_for(
     {
         return;
     }
-    let mut seen = HashSet::new();
+    let work = crate::speed_probe::unique_work(works);
     let mut models = 0;
     let mut seconds = 0.0;
-    for work in works.iter().filter(|work| !work.model_id.is_empty()) {
-        if !seen.insert((
-            &work.model_id,
-            &work.device,
-            &work.precision,
-            work.tile,
-            work.halo,
-            work.neural_engine,
-            work.factor,
-        )) {
-            continue;
-        }
-        let installed = catalog_model(catalog, &work.model_id).is_some_and(|m| m.installed)
-            || crate::catalog::photo_model(catalog, &work.model_id).is_some_and(|m| m.installed);
-        if installed && matches!(work.unit, "out_mp" | "run" | "tile1024") {
+    for item in &work {
+        if crate::speed_probe::request_item(catalog, item).is_some() {
             models += 1;
-            seconds += probe_duration(work);
+            seconds += probe_duration(item);
         }
     }
     if models > 0 {
         estimate.improve = Some(Improve {
             models,
-            of: seen.len(),
+            of: work.len(),
             seconds,
             blocked,
         });
@@ -973,18 +960,12 @@ pub(crate) fn for_jobs(
     let Some(mut estimate) = Estimate::sum(parts) else {
         return Ok(None);
     };
-    let blocked =
-        if queued || db.has_inflight_jobs()? || !lock(&state.runtime)?.active_job_id.is_empty() {
-            Some("queue_busy".into())
-        } else if lock(&state.runtime)?.worker != "ready"
-            || !engine
-                .as_ref()
-                .is_some_and(|e| e.features.iter().any(|f| f == "speed_probe_v1"))
-        {
-            Some("engine_not_ready".into())
-        } else {
-            None
-        };
+    drop(db);
+    let blocked = if queued {
+        Some(crate::speed_probe::Block::QueueBusy)
+    } else {
+        crate::speed_probe::blocked(state)?
+    };
     improve_for(
         &mut estimate,
         &catalog,
@@ -1012,6 +993,66 @@ pub fn model_times(
     model_times_for(&state, device, media_id, None)
 }
 
+pub(crate) fn reference_work(
+    catalog: &CatalogManifest,
+    settings: &crate::types::UiSettings,
+    id: &str,
+    device: &str,
+    photo: Option<&MediaItem>,
+    neural_override: Option<bool>,
+) -> Work {
+    let model = catalog_model(catalog, id);
+    let (factor, stage, unit) = if let Some(model) = model {
+        let scale = model.native_scale.max(1);
+        (
+            scale,
+            if scale > 1 { "upscale" } else { "restore" },
+            catalog_unit(Some(model)),
+        )
+    } else if crate::catalog::photo_model(catalog, id).is_some() {
+        (4, "upscale", "tile1024")
+    } else if catalog.video_models.iter().any(|m| m.model_id == id) {
+        (1, "upscale", "frame")
+    } else if catalog
+        .interpolation_models
+        .iter()
+        .any(|m| m.model_id == id)
+    {
+        (1, "interpolate", "frame")
+    } else {
+        (1, "restore", "out_mp")
+    };
+    let (width, height) = photo.filter(|m| m.width > 0 && m.height > 0).map_or(
+        if factor > 1 {
+            (1000, 1000)
+        } else {
+            (4000, 3000)
+        },
+        |m| (m.width, m.height),
+    );
+    let units = match unit {
+        "out_mp" => mp(width, height) * f64::from(factor).powi(2),
+        "tile1024" => crate::queue_timing::photo_bundle_tiles(width, height, factor) as f64,
+        _ => 1.0,
+    };
+    Work {
+        model_id: id.into(),
+        stage: stage.into(),
+        device: device.into(),
+        precision: settings.precision.clone(),
+        tile: settings.tile_size,
+        halo: settings.halo.max(model.map_or(0, |m| m.recommended_halo)),
+        neural_engine: route_neural(
+            model,
+            device,
+            neural_override.unwrap_or(settings.neural_engine || device == "neural-engine"),
+        ),
+        unit,
+        units,
+        factor,
+    }
+}
+
 pub(crate) fn model_times_for(
     state: &AppState,
     device: String,
@@ -1029,81 +1070,27 @@ pub(crate) fn model_times_for(
         .transpose()?
         .flatten();
     let estimator = Estimator::new(&db, &catalog, &capabilities, engine.as_ref(), false)?;
+    drop(db);
+    let blocked = crate::speed_probe::blocked(state)?;
     let mut times = Vec::new();
-    for (id, scale, stage, unit) in catalog
+    for id in catalog
         .models
         .iter()
         .filter(|m| !m.is_coming_soon())
-        .map(|m| {
-            (
-                m.model_id.as_str(),
-                m.native_scale.max(1),
-                if m.native_scale > 1 {
-                    "upscale"
-                } else {
-                    "restore"
-                },
-                catalog_unit(Some(m)),
-            )
-        })
-        .chain(
-            catalog
-                .photo_models
-                .iter()
-                .map(|m| (m.model_id.as_str(), 4, "upscale", "tile1024")),
-        )
-        .chain(
-            catalog
-                .video_models
-                .iter()
-                .map(|m| (m.model_id.as_str(), 1, "upscale", "frame")),
-        )
-        .chain(
-            catalog
-                .interpolation_models
-                .iter()
-                .map(|m| (m.model_id.as_str(), 1, "interpolate", "frame")),
-        )
+        .map(|m| &m.model_id)
+        .chain(catalog.photo_models.iter().map(|m| &m.model_id))
+        .chain(catalog.video_models.iter().map(|m| &m.model_id))
+        .chain(catalog.interpolation_models.iter().map(|m| &m.model_id))
     {
-        let (width, height) = photo
-            .as_ref()
-            .filter(|m| m.width > 0 && m.height > 0)
-            .map_or(
-                if scale > 1 {
-                    (1000, 1000)
-                } else {
-                    (4000, 3000)
-                },
-                |m| (m.width, m.height),
-            );
-        let units = match unit {
-            "out_mp" => mp(width, height) * f64::from(scale).powi(2),
-            "tile1024" => crate::queue_timing::photo_bundle_tiles(width, height, scale) as f64,
-            _ => 1.0,
-        };
-        let model = catalog_model(&catalog, id);
-        let work = Work {
-            model_id: id.into(),
-            stage: stage.into(),
-            device: device.clone(),
-            precision: settings.precision.clone(),
-            tile: settings.tile_size,
-            halo: settings.halo.max(model.map_or(0, |m| m.recommended_halo)),
-            neural_engine: route_neural(
-                model,
-                &device,
-                neural_override.unwrap_or(settings.neural_engine || device == "neural-engine"),
-            ),
-            unit,
-            units,
-            factor: scale,
-        };
+        let work = reference_work(
+            &catalog,
+            &settings,
+            id,
+            &device,
+            photo.as_ref(),
+            neural_override,
+        );
         let (mut estimate, _) = estimator.model(&work, &Value::Null);
-        let blocked = if db.has_inflight_jobs()? {
-            Some("queue_busy".into())
-        } else {
-            None
-        };
         improve_for(&mut estimate, &catalog, vec![work], blocked);
         times.push(ModelTime {
             model_id: id.into(),
@@ -1161,7 +1148,17 @@ pub(crate) fn attach_queue_estimates(
         let Some(request) = db.job_request(&job.id)? else {
             continue;
         };
-        job.estimate = estimator.job(&request, item, &mut loaded);
+        job.estimate = estimator
+            .job(&request, item, &mut loaded)
+            .map(|mut estimate| {
+                improve_for(
+                    &mut estimate,
+                    catalog,
+                    work_for(catalog, &request, item),
+                    Some(crate::speed_probe::Block::QueueBusy),
+                );
+                estimate
+            });
     }
     Ok(())
 }

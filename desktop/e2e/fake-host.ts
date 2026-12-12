@@ -2,6 +2,7 @@ import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync } fr
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Page } from '@playwright/test';
+import type { Estimate, ModelTimeAnswer } from '../src/lib/types';
 
 /**
  * Declarative description of what the fake host reports. Everything not named here
@@ -205,6 +206,9 @@ export interface Scenario {
   concurrentDownloads?: boolean;
   /** What `estimate_start` answers: the seconds measured runs of this work would give, or none. */
   estimateSeconds?: number | null;
+  startEstimate?: Estimate | null;
+  editEstimate?: Estimate | null;
+  modelTimes?: ModelTimeAnswer[];
   /** Override plan_job behaviour for loading and error tests. */
   plan?: 'error' | { delayMs: number };
   /**
@@ -2178,8 +2182,9 @@ function hostScript(scenario: Scenario): void {
         return planLocally(snapshot!, args.settings, args.options ?? {});
       }
       case 'estimate_start':
-        return scenario.estimateSeconds ?? null;
+        return args.estimateV1 ? scenario.startEstimate ?? null : scenario.estimateSeconds ?? null;
       case 'estimate_edit': {
+        if (args.estimateV1) return scenario.editEstimate ?? null;
         const same = (call: HostCall) => {
           const a = (call.args as { input: Json }).input;
           const b = args.input as Json;
@@ -3039,6 +3044,8 @@ function hostScript(scenario: Scenario): void {
           scenario.diagnosticSummary ??
           JSON.stringify({ platform: 'macos', app_version: '0.4.0-beta' }, null, 2)
         );
+      case 'model_times':
+        return scenario.modelTimes ?? [];
       case 'model_speeds':
         return {
           speeds: scenario.modelSpeeds?.speeds ?? [],

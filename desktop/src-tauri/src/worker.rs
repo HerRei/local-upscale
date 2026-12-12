@@ -1919,6 +1919,7 @@ fn handle_worker_envelope(
             | "benchmark_completed"
             | "benchmark_cancelled"
             | "benchmark_failed"
+            | "speed_probe_done"
     );
     if envelope.message_type == "video_stage_progress"
         && string(&envelope.data, "stage") == "partial_finalizing"
@@ -1927,7 +1928,13 @@ fn handle_worker_envelope(
     }
     // Once cancelling, late progress must not restore "Enhancing" or enable
     // controls. Measurements may still update while the GPU drains.
-    if cancellation.is_cancelling(&job_id) && !terminal && envelope.message_type != "video_memory" {
+    if cancellation.is_cancelling(&job_id)
+        && !terminal
+        && !matches!(
+            envelope.message_type.as_str(),
+            "video_memory" | "speed_probe_item"
+        )
+    {
         return;
     }
     // A photo saved off screen needs no full preview: nothing would show it.
@@ -2049,6 +2056,7 @@ fn handle_worker_envelope(
             | "benchmark_completed"
             | "benchmark_cancelled"
             | "benchmark_failed"
+            | "speed_probe_done"
     ) {
         if let Err(error) = dispatch_next(state, app) {
             set_worker_failure(state, app, error.to_string());
@@ -2314,6 +2322,7 @@ fn accept_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppResul
             | "benchmark_completed"
             | "benchmark_cancelled"
             | "benchmark_failed"
+            | "speed_probe_done"
     ) {
         crate::stay_awake::sync(state);
     }
@@ -2376,6 +2385,8 @@ fn is_job_scoped(message_type: &str) -> bool {
             | "benchmark_completed"
             | "benchmark_cancelled"
             | "benchmark_failed"
+            | "speed_probe_done"
+            | "speed_probe_item"
     )
 }
 
@@ -2623,6 +2634,15 @@ fn end_saving(state: &AppState, envelope: &WorkerEnvelope) -> AppResult<()> {
 }
 
 fn apply_job_messages(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppResult<()> {
+    match envelope.message_type.as_str() {
+        "stage_started" => crate::speeds::stage_started(state, &envelope.data),
+        "stage_completed" => {
+            if let Err(error) = crate::speeds::stage_completed(state, &envelope.data) {
+                eprintln!("LocalSR could not save a stage speed: {error}");
+            }
+        }
+        _ => {}
+    }
     let id = string(&envelope.data, "job_id");
     let (member, background, batch_keep, batch_ids) = {
         let runtime = lock(&state.runtime)?;
@@ -3143,7 +3163,6 @@ pub(crate) fn apply_job_envelope(
             }
         }
         "stage_started" => {
-            crate::speeds::stage_started(state, data);
             let kind = string(data, "stage_kind");
             let model_id = string(data, "model_id");
             // The name the library shows, not the catalog id; an edit model reports its name.
@@ -3198,9 +3217,6 @@ pub(crate) fn apply_job_envelope(
             };
         }
         "stage_completed" => {
-            if let Err(error) = crate::speeds::stage_completed(state, data) {
-                eprintln!("LocalSR could not save a stage speed: {error}");
-            }
             let mut runtime = lock(&state.runtime)?;
             let Some(at) = job_step_index(&runtime, data) else {
                 let stage = stage_label(&string(data, "stage_kind"));
@@ -3561,6 +3577,13 @@ pub(crate) fn apply_job_envelope(
                     };
                     cleanup_stale_previews(state, vec![stale])?;
                 }
+            }
+        }
+        "speed_probe_item" => crate::speed_probe::item(state, data)?,
+        "speed_probe_done" => {
+            let mut runtime = lock(&state.runtime)?;
+            if crate::speed_probe::done(&mut runtime, data) {
+                hold_until_restart(&mut runtime, data);
             }
         }
         "benchmark_started" => {
@@ -4591,6 +4614,7 @@ fn clear_pending_on_engine_exit(state: &AppState) {
         .fail_all("The engine stopped before it answered.");
     state.scan_checks.clear_all();
     state.model_speeds.clear_all();
+    crate::speed_probe::engine_exited(state);
     if let Ok(mut stages) = state.worker.timed_stages.lock() {
         stages.clear();
     }

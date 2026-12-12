@@ -1372,6 +1372,10 @@ pub struct QueueSummary {
 pub struct RuntimeStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub benchmark: Option<crate::benchmark_speeds::BenchmarkProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_probe: Option<crate::speed_probe::ProbeProgress>,
+    #[serde(default)]
+    pub speed_revision: u64,
     #[serde(default)]
     pub compare: crate::compare::CompareState,
     #[serde(default)]
@@ -1740,6 +1744,8 @@ impl Default for RuntimeStatus {
     fn default() -> Self {
         Self {
             benchmark: None,
+            speed_probe: None,
+            speed_revision: 0,
             compare: crate::compare::CompareState::default(),
             comparison_pair: ComparisonPair::default(),
             preview_original: PreviewOriginalRegion::default(),

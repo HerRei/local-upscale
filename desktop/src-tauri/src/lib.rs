@@ -72,6 +72,7 @@ mod scan_check;
 mod settings;
 mod shared_files;
 mod snapshot_changes;
+mod speed_probe;
 mod speeds;
 mod state;
 mod stay_awake;
@@ -553,6 +554,8 @@ fn build_application(
                 benchmark_speeds::benchmark_plan,
                 benchmark_speeds::speed_rows,
                 speeds::forget_speeds,
+                speed_probe::improve_estimate,
+                speed_probe::cancel_improve_estimate,
                 commands::export_benchmark,
                 commands::fetch_benchmark_leaderboard,
                 commands::submit_benchmark_leaderboard,

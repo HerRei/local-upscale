@@ -513,6 +513,13 @@ fn engine_features(state: &AppState) -> AppResult<Vec<String>> {
 fn running_job_device(state: &AppState) -> AppResult<Option<String>> {
     let ids = {
         let runtime = lock(&state.runtime)?;
+        if let Some(device) = runtime
+            .speed_probe
+            .as_ref()
+            .and_then(|probe| probe.active_device())
+        {
+            return Ok(Some(device));
+        }
         let mut ids = runtime.active_batch_job_ids.clone();
         if !runtime.active_job_id.is_empty() {
             ids.insert(0, runtime.active_job_id.clone());
@@ -2213,6 +2220,29 @@ fn current_plan(state: &AppState) -> AppResult<(Option<AutopilotPlan>, String)> 
         busy,
     );
     Ok((plan, settings_revision(&settings)))
+}
+
+pub(crate) fn estimate_plan_input(
+    state: &AppState,
+    plan_id: &str,
+) -> AppResult<(String, crate::types::StartBatchInput)> {
+    let (plan, revision) = current_plan(state)?;
+    let changed = || AppError::Validation("The photo or the settings changed.".into());
+    let plan = plan
+        .filter(|plan| plan.plan_id == plan_id)
+        .ok_or_else(changed)?;
+    let mut settings = lock(&state.settings)?.clone();
+    if settings_revision(&settings) != revision {
+        return Err(changed());
+    }
+    let change = plan.change.as_ref().ok_or_else(changed)?;
+    let photo = lock(&state.database)?
+        .get_media(&plan.media_id)?
+        .ok_or_else(changed)?;
+    write_change(&mut settings, change, &plan.media_id, plan_id);
+    let input =
+        crate::commands::preview_batch_input(state, &settings, Some(&photo), &settings.task)?;
+    Ok((plan.media_id, input))
 }
 
 // ---------------------------------------------------------------------------------------------

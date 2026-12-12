@@ -308,6 +308,7 @@ pub fn forget_speeds(
     app: tauri::AppHandle,
 ) -> crate::error::AppResult<()> {
     lock(&state.database)?.forget_speeds()?;
+    lock(&state.runtime)?.speed_revision += 1;
     crate::state::emit_state_changed(&app);
     Ok(())
 }

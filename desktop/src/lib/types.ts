@@ -901,7 +901,30 @@ export interface PatchReplace {
   model_id: string;
 }
 
+export type ImproveEstimateScope =
+  | { kind: 'start'; media_ids: string[]; input: StartBatchInput }
+  | { kind: 'edit'; input: StartEditInput }
+  | { kind: 'plan'; plan_id: string }
+  | { kind: 'trials'; media_id: string; model_ids: string[]; base: StartBatchInput }
+  | { kind: 'model'; model_id: string; device: string };
+
+export interface SpeedProbeProgress {
+  state: 'running' | 'done' | 'stopped' | 'failed';
+  scope_key: string;
+  done: number;
+  total: number;
+  fraction: number;
+  current_model_id: string;
+  items: {
+    model_id: string;
+    state: 'waiting' | 'running' | 'measured' | 'missing' | 'rejected' | 'failed';
+    code?: 'route' | 'memory' | 'engine';
+  }[];
+}
+
 export interface RuntimeStatus {
+  speed_probe?: SpeedProbeProgress;
+  speed_revision?: number;
   benchmark?: {
     phase: BenchmarkPhaseId;
     phases: { id: BenchmarkPhaseId; state: 'waiting' | 'running' | 'done' | 'skipped' }[];
