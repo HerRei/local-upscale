@@ -7860,9 +7860,10 @@ fn an_engine_that_stops_ends_every_save_it_was_making() {
 
 #[test]
 fn the_save_status_is_the_one_the_engine_sends() {
-    let engine = include_str!("../../../../src/localsr/worker/image_job.py");
+    // Photo and edit jobs both take their save line from save_status_message.
+    let engine = include_str!("../../../../src/localsr/core/output_publish.py");
     assert!(
         engine.contains(&format!("f\"{SAVE_STATUS_PREFIX}{{width:,}}")),
-        "emit_save_status in image_job.py no longer starts with {SAVE_STATUS_PREFIX:?}"
+        "save_status_message in output_publish.py no longer starts with {SAVE_STATUS_PREFIX:?}"
     );
 }

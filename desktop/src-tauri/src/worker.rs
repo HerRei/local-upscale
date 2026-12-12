@@ -4912,9 +4912,9 @@ fn finished_notice(state: &AppState, data: &Value) -> Option<String> {
     })
 }
 
-/// The start of the status the engine sends as a photo's result begins to be written
-/// (`emit_save_status` in src/localsr/worker/image_job.py), e.g. "Writing a 6,400 × 4,268
-/// PNG (27 MP).".
+/// The start of the status the engine sends as a photo's or an edit's result begins to be
+/// written (`save_status_message` in src/localsr/core/output_publish.py), e.g. "Writing a
+/// 6,400 × 4,268 PNG (27 MP).".
 const SAVE_STATUS_PREFIX: &str = "Writing a ";
 
 fn is_save_start(envelope: &WorkerEnvelope) -> bool {
