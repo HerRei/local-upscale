@@ -189,7 +189,7 @@ def validate(data) -> dict:
     )
     out["app_version"] = _text(top["app_version"], "app_version", 24, APP_VERSION)
     tier = top["suite_tier"]
-    if tier not in ("standard", "quick"):
+    if not isinstance(tier, str) or tier not in ("standard", "quick"):
         raise Invalid("suite_tier must be standard or quick")
     out["suite_tier"] = tier
     out["hardware_combo"] = _text(top["hardware_combo"], "hardware_combo", 180)
@@ -230,7 +230,7 @@ def validate(data) -> dict:
             "name": _text(npu["name"], "npu.name", 80),
             "backend": _text(npu["backend"], "npu.backend", 24, BACKEND),
         }
-    if hw["os"] not in OS_NAMES:
+    if not isinstance(hw["os"], str) or hw["os"] not in OS_NAMES:
         raise Invalid("hardware.os is not a known label")
     out["hardware"] = {
         "cpu": ocpu,
@@ -256,7 +256,8 @@ def validate(data) -> dict:
             ),
             f"workloads[{i}]",
         )
-        if w["preset"] not in REF_SEC_PER_MP:
+        # A dict lookup with a list or object would raise TypeError: check the type first.
+        if not isinstance(w["preset"], str) or w["preset"] not in REF_SEC_PER_MP:
             raise Invalid(f"workloads[{i}].preset is unknown")
         device = _text(
             w["device_type"], f"workloads[{i}].device_type", 24, re.compile(r"[a-z0-9_.-]{1,24}")
@@ -851,6 +852,14 @@ def make_handler(app: App):
                 extra or {"Cache-Control": "no-store"},
             )
 
+        def url(self):
+            """The parsed request target, or None after answering 400 for one urlsplit refuses."""
+            try:
+                return urlsplit(self.path)
+            except ValueError:
+                self.json(400, {"message": "Bad request."})
+                return None
+
         def do_HEAD(self):
             self.do_GET()
 
@@ -861,7 +870,9 @@ def make_handler(app: App):
             self.guarded(self.post)
 
         def get(self):
-            url = urlsplit(self.path)
+            url = self.url()
+            if url is None:
+                return
             q = parse_qs(url.query)
             if url.path == "/healthz":
                 return self.json(200, {"ok": True, "read_only": app.read_only()})
@@ -902,7 +913,10 @@ def make_handler(app: App):
             return m.group(0) if m else b"\0"
 
         def post(self):
-            path = urlsplit(self.path).path
+            url = self.url()
+            if url is None:
+                return
+            path = url.path
             if path not in ("/v1/submissions", "/v1/leaderboard"):
                 return self.json(404, {"message": "not found"})
             if app.read_only():
