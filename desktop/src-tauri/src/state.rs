@@ -171,6 +171,8 @@ pub struct AppState {
     output_fallback: Option<crate::portable_copy::OutputFallback>,
     /// The last copy saved through Save as, for `reveal_saved_copy` during this session.
     pub last_saved_copy: Mutex<Option<PathBuf>>,
+    /// The recent revisions of the window's state (`get_snapshot_changes`).
+    pub snapshot_ledger: Mutex<crate::snapshot_changes::SnapshotLedger>,
 }
 
 impl AppState {
@@ -306,6 +308,7 @@ impl AppState {
             text_detect: crate::found_marks::FoundBook::default(),
             output_fallback,
             last_saved_copy: Mutex::new(None),
+            snapshot_ledger: Mutex::new(crate::snapshot_changes::SnapshotLedger::default()),
         })
     }
 

@@ -278,6 +278,290 @@ fn high_frequency_worker_events_are_sampled_but_final_progress_is_forwarded() {
 }
 
 #[test]
+fn held_back_progress_goes_out_latest_first_when_its_interval_ends() {
+    let started = Instant::now();
+    let at = |ms: u64| started + Duration::from_millis(ms);
+    let mut gate = WorkerEventGate::default();
+    let progress = |completed: u64| WorkerEnvelope {
+        message_type: "progress".into(),
+        data: json!({"job_id": "job-1", "completed_tiles": completed, "total_tiles": 100}),
+    };
+    let tiles = |out: Vec<WorkerEnvelope>| -> Vec<u64> {
+        out.iter()
+            .map(|envelope| envelope.data["completed_tiles"].as_u64().unwrap_or(0))
+            .collect()
+    };
+    assert_eq!(tiles(gate.admit(progress(1), at(0))), vec![1]);
+    // A burst inside the interval: only the newest waits, none goes out yet.
+    for completed in 2..=9 {
+        assert!(gate
+            .admit(progress(completed), at(completed * 5))
+            .is_empty());
+    }
+    assert_eq!(gate.next_due(), Some(at(100)));
+    assert!(gate.take_due(at(99)).is_empty());
+    assert_eq!(tiles(gate.take_due(at(100))), vec![9]);
+    assert_eq!(gate.next_due(), None);
+    // The interval counts from what was last sent.
+    assert!(gate.admit(progress(10), at(150)).is_empty());
+    assert_eq!(gate.next_due(), Some(at(200)));
+    // A fresh value past the interval replaces the held one.
+    assert_eq!(tiles(gate.admit(progress(11), at(201))), vec![11]);
+    assert_eq!(gate.next_due(), None);
+
+    // Tile positions pass held progress; the window keeps the higher count.
+    assert!(gate.admit(progress(12), at(210)).is_empty());
+    let tile = WorkerEnvelope {
+        message_type: "tile_update".into(),
+        data: json!({"job_id": "job-1", "phase": "started", "completed_tiles": 12}),
+    };
+    assert_eq!(gate.admit(tile, at(211)).len(), 1);
+    // A stage or the end of the job sends what is held first, so nothing arrives after it.
+    let completed = WorkerEnvelope {
+        message_type: "job_completed".into(),
+        data: json!({"job_id": "job-1"}),
+    };
+    let out = gate.admit(completed, at(212));
+    assert_eq!(
+        out.iter()
+            .map(|envelope| envelope.message_type.as_str())
+            .collect::<Vec<_>>(),
+        vec!["progress", "job_completed"]
+    );
+    assert_eq!(gate.next_due(), None);
+
+    // What a job held back does not reach the next one.
+    let other = |completed: u64| WorkerEnvelope {
+        message_type: "progress".into(),
+        data: json!({"job_id": "job-2", "completed_tiles": completed, "total_tiles": 10}),
+    };
+    assert_eq!(gate.admit(other(1), at(300)).len(), 1);
+    assert!(gate.admit(other(2), at(310)).is_empty());
+    assert_eq!(tiles(gate.admit(progress(50), at(320))), vec![50]);
+    assert_eq!(gate.next_due(), None);
+    // The last tile is never held.
+    assert_eq!(tiles(gate.admit(progress(100), at(321))), vec![100]);
+}
+
+fn kinds(out: &[WorkerEnvelope]) -> Vec<String> {
+    out.iter()
+        .map(|envelope| {
+            let phase = string(&envelope.data, "phase");
+            if phase.is_empty() {
+                envelope.message_type.clone()
+            } else {
+                format!("{} {phase}", envelope.message_type)
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn a_tile_reset_sends_what_is_held_first() {
+    let started = Instant::now();
+    let at = |ms: u64| started + Duration::from_millis(ms);
+    for kind in ["tile_update", "benchmark_tile"] {
+        let mut gate = WorkerEventGate::default();
+        let tile = |completed: u64| {
+            envelope(
+                kind,
+                json!({"job_id": "job-1", "phase": "completed", "completed_tiles": completed,
+                       "total_tiles": 40, "jpeg_base64": "AAAA"}),
+            )
+        };
+        let progress = |completed: u64| {
+            envelope(
+                "progress",
+                json!({"job_id": "job-1", "completed_tiles": completed, "total_tiles": 40}),
+            )
+        };
+        assert_eq!(gate.admit(tile(1), at(0)).len(), 1);
+        assert_eq!(gate.admit(progress(1), at(0)).len(), 1);
+        assert!(gate.admit(tile(2), at(10)).is_empty());
+        assert!(gate.admit(progress(2), at(11)).is_empty());
+        // A smaller tile after running out of memory: the old grid's tile and count must
+        // not reach the window after the reset that clears it.
+        let out = gate.admit(
+            envelope(kind, json!({"job_id": "job-1", "phase": "reset"})),
+            at(20),
+        );
+        assert_eq!(
+            kinds(&out),
+            vec![
+                format!("{kind} completed"),
+                "progress".to_string(),
+                format!("{kind} reset")
+            ]
+        );
+        assert_eq!(gate.next_due(), None);
+    }
+}
+
+#[test]
+fn events_sent_ahead_of_a_stage_count_toward_their_interval() {
+    let started = Instant::now();
+    let at = |ms: u64| started + Duration::from_millis(ms);
+    let mut gate = WorkerEventGate::default();
+    let progress = |completed: u64| {
+        envelope(
+            "progress",
+            json!({"job_id": "job-1", "completed_tiles": completed, "total_tiles": 100}),
+        )
+    };
+    assert_eq!(gate.admit(progress(1), at(0)).len(), 1);
+    assert!(gate.admit(progress(2), at(10)).is_empty());
+    let stage = envelope(
+        "stage_started",
+        json!({"job_id": "job-1", "stage_index": 1}),
+    );
+    assert_eq!(
+        kinds(&gate.admit(stage, at(20))),
+        vec!["progress", "stage_started"]
+    );
+    // Sent 90 ms after the one that went out ahead of the stage: held, not sent.
+    assert!(gate.admit(progress(3), at(110)).is_empty());
+    assert_eq!(gate.next_due(), Some(at(120)));
+}
+
+#[test]
+fn per_frame_stage_progress_and_memory_reports_keep_frame_events_to_their_rate() {
+    let started = Instant::now();
+    let at = |ms: u64| started + Duration::from_millis(ms);
+    let mut gate = WorkerEventGate::default();
+    let frames = |out: Vec<WorkerEnvelope>| {
+        out.iter()
+            .filter(|envelope| envelope.message_type == "video_frame_completed")
+            .count()
+    };
+    let frame = |done: u64| {
+        envelope(
+            "video_frame_completed",
+            json!({"job_id": "job-1", "frames_processed": done, "total_frames": 300}),
+        )
+    };
+    // One second at 30 frames a second, with de-flicker on: each frame brings its stage
+    // progress, a memory sample, a log line and a warning.
+    let mut sent = 0;
+    for index in 0..30u64 {
+        let ms = index * 33;
+        sent += frames(gate.take_due(at(ms)));
+        sent += frames(gate.admit(frame(index + 1), at(ms)));
+        let reports = [
+            envelope(
+                "video_stage_progress",
+                json!({"job_id": "job-1", "stage": "deflickering", "completed": index + 1,
+                       "total": 300}),
+            ),
+            envelope("video_memory", json!({"job_id": "job-1"})),
+            envelope("log", json!({"level": "info", "message": "frame"})),
+            envelope("warning", json!({"message": "slow disk"})),
+        ];
+        for (offset, report) in (1..).zip(reports) {
+            sent += frames(gate.admit(report, at(ms + offset)));
+        }
+    }
+    sent += frames(gate.take_due(at(1000)));
+    assert!(sent <= 11, "{sent} frame events went out in one second");
+    // A new stage still sends what is held first.
+    assert!(gate.admit(frame(40), at(1010)).is_empty());
+    let saving = envelope(
+        "video_stage_progress",
+        json!({"job_id": "job-1", "stage": "saving"}),
+    );
+    assert_eq!(
+        kinds(&gate.admit(saving, at(1020))),
+        vec!["video_frame_completed", "video_stage_progress"]
+    );
+}
+
+/// A flusher on its own thread, as for an engine: what it sends, and a note when it ends.
+fn flusher_for(
+    gate: &Arc<SharedGate>,
+) -> (
+    mpsc::Receiver<(Instant, WorkerEnvelope)>,
+    mpsc::Receiver<()>,
+) {
+    let (sent, received) = mpsc::channel();
+    let (ended, flusher_ended) = mpsc::channel();
+    let gate = gate.clone();
+    thread::spawn(move || {
+        run_flusher(&gate, |envelope| {
+            let _ = sent.send((Instant::now(), envelope));
+        });
+        let _ = ended.send(());
+    });
+    (received, flusher_ended)
+}
+
+fn progress_of(completed: u64) -> WorkerEnvelope {
+    envelope(
+        "progress",
+        json!({"job_id": "job-1", "completed_tiles": completed, "total_tiles": 100}),
+    )
+}
+
+#[test]
+fn the_flusher_sends_a_held_event_once_it_is_due_and_ends_with_the_engine() {
+    let gate = Arc::new(SharedGate::default());
+    let (received, flusher_ended) = flusher_for(&gate);
+    let first = Instant::now();
+    let mut now_sent = Vec::new();
+    let mut send_now = |envelope: WorkerEnvelope| now_sent.push(envelope);
+    assert_eq!(
+        admit_into(&gate, progress_of(1), first, &mut send_now),
+        Some(true)
+    );
+    let later = first + Duration::from_millis(10);
+    assert_eq!(
+        admit_into(&gate, progress_of(2), later, &mut send_now),
+        Some(false)
+    );
+    let (when, held) = received
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the held progress goes out");
+    assert_eq!(held.data["completed_tiles"], 2);
+    assert!(when >= first + Duration::from_millis(100));
+    close_gate(&gate);
+    flusher_ended
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the flusher ends with the engine");
+    assert_eq!(now_sent.len(), 1);
+}
+
+#[test]
+fn the_flusher_ends_without_sending_what_is_held_when_the_engine_stops() {
+    let gate = Arc::new(SharedGate::default());
+    let (received, flusher_ended) = flusher_for(&gate);
+    let now = Instant::now();
+    assert_eq!(admit_into(&gate, progress_of(1), now, |_| {}), Some(true));
+    assert_eq!(admit_into(&gate, progress_of(2), now, |_| {}), Some(false));
+    close_gate(&gate);
+    flusher_ended
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the flusher ends with the engine");
+    assert!(received.try_recv().is_err());
+    assert_eq!(gate.state.lock().unwrap().0.next_due(), None);
+}
+
+#[test]
+fn the_flusher_ends_when_the_reader_fails_while_holding_the_gate() {
+    let gate = Arc::new(SharedGate::default());
+    let (_received, flusher_ended) = flusher_for(&gate);
+    // Let the flusher wait for work first, as it does while an engine runs.
+    thread::sleep(Duration::from_millis(50));
+    let reader_gate = gate.clone();
+    let reader = thread::spawn(move || {
+        let _close_gate = CloseGateOnDrop(reader_gate.clone());
+        let _holding = reader_gate.state.lock();
+        panic!("the reader failed");
+    });
+    assert!(reader.join().is_err());
+    flusher_ended
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the flusher ends after the reader failed");
+}
+
+#[test]
 fn ordinary_progress_preserves_the_active_image_stage() {
     let directory = tempfile::tempdir().unwrap();
     let state =
@@ -3856,6 +4140,55 @@ fn de_flickering_is_named_and_keeps_the_progress_and_estimate() {
     assert_eq!(runtime.status_detail, "Frame 6 of 52 · ETA 1:30");
     assert_eq!(runtime.progress, 42.0);
     assert_eq!(runtime.estimated_remaining_seconds, 90.0);
+}
+
+#[test]
+fn de_flickering_keeps_the_status_line_while_frame_events_move_the_progress() {
+    // De-flicker runs three frames behind the upscaler, one frame between two of its
+    // frames, so frame events keep arriving after it until the job's last frame.
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    {
+        let mut runtime = lock(&state.runtime).unwrap();
+        runtime.active_job_id = "a".into();
+        runtime.estimated_remaining_seconds = 90.0;
+    }
+    apply_worker_envelope(
+        &state,
+        &envelope(
+            "video_stage_progress",
+            json!({"job_id": "a", "stage": "deflickering", "completed": 6, "total": 52}),
+        ),
+    )
+    .unwrap();
+    for (kind, data) in [
+        (
+            "video_frame_completed",
+            json!({"job_id": "a", "frames_processed": 9, "total_frames": 52,
+                   "elapsed_seconds": 9.0, "estimated_remaining_seconds": 43.0}),
+        ),
+        (
+            "video_frame_started",
+            json!({"job_id": "a", "frame_index": 9, "total_frames": 52}),
+        ),
+        (
+            "video_tile_progress",
+            json!({"job_id": "a", "frame_index": 9, "total_frames": 52, "completed_tiles": 1,
+                   "total_tiles": 4, "elapsed_seconds": 9.5, "estimated_remaining_seconds": 42.0}),
+        ),
+    ] {
+        apply_worker_envelope(&state, &envelope(kind, data)).unwrap();
+        let runtime = lock(&state.runtime).unwrap();
+        assert_eq!(runtime.status_title, "De-flickering", "after {kind}");
+        assert_eq!(
+            runtime.status_detail, "Frame 6 of 52 · ETA 1:30",
+            "after {kind}"
+        );
+    }
+    let runtime = lock(&state.runtime).unwrap();
+    assert_eq!(runtime.frames_processed, 9);
+    assert!((runtime.progress - 9.25 / 52.0 * 100.0).abs() < 1e-9);
+    assert_eq!(runtime.estimated_remaining_seconds, 42.0);
 }
 
 #[test]

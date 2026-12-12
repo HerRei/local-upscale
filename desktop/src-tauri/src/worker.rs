@@ -90,6 +90,32 @@ impl VerifiedRun {
     }
 }
 
+/// Which sampler an event goes through; a held event waits per sampler, latest wins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sampler {
+    Progress,
+    Tile,
+    BenchmarkTile,
+    VideoStarted,
+    VideoPreview,
+    VideoProgress,
+    BenchmarkProgress,
+}
+
+/// What happens to an engine event on its way to the window.
+#[derive(Debug, PartialEq, Eq)]
+enum Pass {
+    Now,
+    /// Sampled out for now: kept as the newest of its kind until `Instant`.
+    Hold(Sampler, Instant),
+    Drop,
+}
+
+/// Thins the engine's high-frequency events to what the window can show: each kind at most
+/// once per interval, the newest value winning. An event held back goes out when its
+/// interval ends (`take_due`) unless a newer one of its kind replaces it; a tile reset, a
+/// stage or a job starting or ending sends the held ones first (`keeps_held`), so none
+/// arrives after it and a job's last progress is never lost.
 #[derive(Default)]
 struct WorkerEventGate {
     job_id: String,
@@ -100,10 +126,18 @@ struct WorkerEventGate {
     last_video_progress: Option<Instant>,
     last_video_preview: Option<Instant>,
     last_benchmark_progress: Option<Instant>,
+    held: Vec<(Sampler, Instant, WorkerEnvelope)>,
+    /// The stage of the last `video_stage_progress`: more of the same stage is not a new one.
+    video_stage: String,
 }
 
 impl WorkerEventGate {
+    #[cfg(test)]
     fn should_forward(&mut self, envelope: &WorkerEnvelope, now: Instant) -> bool {
+        self.pass(envelope, now) == Pass::Now
+    }
+
+    fn pass(&mut self, envelope: &WorkerEnvelope, now: Instant) -> Pass {
         let data = &envelope.data;
         let job_id = string(data, "job_id");
         if !job_id.is_empty() && job_id != self.job_id {
@@ -114,60 +148,67 @@ impl WorkerEventGate {
             // The following regular progress envelope carries the same bounded
             // percentage and ETA. Keep the typed stage event in the protocol,
             // but do not duplicate a high-frequency webview event.
-            "stage_progress" => false,
-            "benchmark_stage_progress" => false,
+            "stage_progress" => Pass::Drop,
+            "benchmark_stage_progress" => Pass::Drop,
             "progress" => sampled(
+                Sampler::Progress,
                 &mut self.last_progress,
                 now,
                 is_last_item(data, "completed_tiles", "total_tiles"),
                 Duration::from_millis(100),
             ),
             "tile_update" => match string(data, "phase").as_str() {
-                "reset" => true,
+                "reset" => Pass::Now,
                 // Position and completion metadata must stay paired even for
                 // fast models. Only expensive JPEG payloads are sampled.
-                "started" => true,
-                "completed" if string(data, "jpeg_base64").is_empty() => true,
+                "started" => Pass::Now,
+                "completed" if string(data, "jpeg_base64").is_empty() => Pass::Now,
                 "completed" => sampled(
+                    Sampler::Tile,
                     &mut self.last_tile_completed,
                     now,
                     is_last_item(data, "completed_tiles", "total_tiles"),
                     Duration::from_millis(80),
                 ),
-                _ => false,
+                _ => Pass::Drop,
             },
             "video_frame_started" => sampled(
+                Sampler::VideoStarted,
                 &mut self.last_video_started,
                 now,
                 false,
                 Duration::from_millis(120),
             ),
             "video_frame_completed" if !string(data, "jpeg_base64").is_empty() => sampled(
+                Sampler::VideoPreview,
                 &mut self.last_video_preview,
                 now,
                 false,
                 Duration::from_millis(150),
             ),
             "video_frame_completed" | "video_tile_progress" => sampled(
+                Sampler::VideoProgress,
                 &mut self.last_video_progress,
                 now,
                 is_last_item(data, "frames_processed", "total_frames"),
                 Duration::from_millis(100),
             ),
-            "live_preview_frame" => true,
+            "live_preview_frame" => Pass::Now,
             "benchmark_tile" => match string(data, "phase").as_str() {
-                "reset" => true,
-                "started" => true,
-                "completed" if string(data, "jpeg_base64").is_empty() => true,
+                "reset" => Pass::Now,
+                "started" => Pass::Now,
+                "completed" if string(data, "jpeg_base64").is_empty() => Pass::Now,
                 "completed" => sampled(
+                    Sampler::BenchmarkTile,
                     &mut self.last_benchmark_tile_completed,
                     now,
                     is_last_item(data, "completed_tiles", "total_tiles"),
                     Duration::from_millis(75),
                 ),
-                _ => false,
+                _ => Pass::Drop,
             },
             "benchmark_progress" => sampled(
+                Sampler::BenchmarkProgress,
                 &mut self.last_benchmark_progress,
                 now,
                 is_last_item(data, "completed_frames", "total_frames"),
@@ -181,9 +222,85 @@ impl WorkerEventGate {
             | "benchmark_cancelled"
             | "benchmark_failed" => {
                 self.job_id.clear();
-                true
+                Pass::Now
             }
-            _ => true,
+            _ => Pass::Now,
+        }
+    }
+
+    /// The events to send now for `envelope`, in order: none, the held ones it must follow,
+    /// itself. An event the sampler holds back replaces the held one of its kind.
+    fn admit(&mut self, envelope: WorkerEnvelope, now: Instant) -> Vec<WorkerEnvelope> {
+        let before = self.job_id.clone();
+        let pass = self.pass(&envelope, now);
+        // A new job: what the last one held back is out of date.
+        if self.job_id != before && !self.job_id.is_empty() {
+            self.held.clear();
+        }
+        let same_stage = envelope.message_type == "video_stage_progress" && {
+            let stage = string(&envelope.data, "stage");
+            let same = stage == self.video_stage;
+            self.video_stage = stage;
+            same
+        };
+        match pass {
+            Pass::Drop => Vec::new(),
+            Pass::Hold(sampler, due) => {
+                self.held.retain(|(kind, _, _)| *kind != sampler);
+                self.held.push((sampler, due, envelope));
+                Vec::new()
+            }
+            Pass::Now => {
+                let sampler = sampler_of(&envelope);
+                let mut out = Vec::new();
+                if let Some(sampler) = sampler {
+                    // This one is newer than the held one of its kind.
+                    self.held.retain(|(kind, _, _)| *kind != sampler);
+                }
+                if !keeps_held(&envelope, same_stage) {
+                    let held = std::mem::take(&mut self.held);
+                    for (sampler, _, held) in held {
+                        // Sent now: the next of its kind waits a whole interval.
+                        *self.last_sent(sampler) = Some(now);
+                        out.push(held);
+                    }
+                }
+                out.push(envelope);
+                out
+            }
+        }
+    }
+
+    /// When the first held event is due, if any is held.
+    fn next_due(&self) -> Option<Instant> {
+        self.held.iter().map(|(_, due, _)| *due).min()
+    }
+
+    /// The held events whose interval has ended, oldest first; each counts as sent now.
+    fn take_due(&mut self, now: Instant) -> Vec<WorkerEnvelope> {
+        let mut out = Vec::new();
+        let mut index = 0;
+        while index < self.held.len() {
+            if self.held[index].1 <= now {
+                let (sampler, _, envelope) = self.held.remove(index);
+                *self.last_sent(sampler) = Some(now);
+                out.push(envelope);
+            } else {
+                index += 1;
+            }
+        }
+        out
+    }
+
+    fn last_sent(&mut self, sampler: Sampler) -> &mut Option<Instant> {
+        match sampler {
+            Sampler::Progress => &mut self.last_progress,
+            Sampler::Tile => &mut self.last_tile_completed,
+            Sampler::BenchmarkTile => &mut self.last_benchmark_tile_completed,
+            Sampler::VideoStarted => &mut self.last_video_started,
+            Sampler::VideoPreview => &mut self.last_video_preview,
+            Sampler::VideoProgress => &mut self.last_video_progress,
+            Sampler::BenchmarkProgress => &mut self.last_benchmark_progress,
         }
     }
 
@@ -196,19 +313,149 @@ impl WorkerEventGate {
         self.last_video_progress = None;
         self.last_video_preview = None;
         self.last_benchmark_progress = None;
+        self.video_stage.clear();
     }
 }
 
-fn sampled(last: &mut Option<Instant>, now: Instant, force: bool, interval: Duration) -> bool {
-    let interval_elapsed = match last {
-        Some(previous) => now.duration_since(*previous) >= interval,
-        None => true,
+/// The gate between an engine's reader and its flusher, and whether the engine stopped.
+#[derive(Default)]
+struct SharedGate {
+    state: std::sync::Mutex<(WorkerEventGate, bool)>,
+    wake: std::sync::Condvar,
+}
+
+/// Passes `envelope` through the gate and sends what goes out now, holding the gate so the
+/// flusher cannot send in between. Whether anything went out; `None` once the gate broke.
+fn admit_into(
+    gate: &SharedGate,
+    envelope: WorkerEnvelope,
+    now: Instant,
+    mut send: impl FnMut(WorkerEnvelope),
+) -> Option<bool> {
+    let mut guard = gate.state.lock().ok()?;
+    let due = guard.0.next_due();
+    let out = guard.0.admit(envelope, now);
+    let sent = !out.is_empty();
+    for envelope in out {
+        send(envelope);
+    }
+    // The flusher sleeps until the first held event is due: wake it only when that is sooner.
+    if guard
+        .0
+        .next_due()
+        .is_some_and(|next| due.is_none_or(|due| next < due))
+    {
+        gate.wake.notify_one();
+    }
+    Some(sent)
+}
+
+/// Sends each held event once its interval ends, until the engine stops.
+fn run_flusher(gate: &SharedGate, mut send: impl FnMut(WorkerEnvelope)) {
+    let Ok(mut guard) = gate.state.lock() else {
+        return;
     };
-    if force || interval_elapsed {
-        *last = Some(now);
-        true
-    } else {
-        false
+    loop {
+        if guard.1 {
+            return;
+        }
+        let now = Instant::now();
+        guard = match guard.0.next_due() {
+            None => match gate.wake.wait(guard) {
+                Ok(guard) => guard,
+                Err(_) => return,
+            },
+            Some(due) if due > now => match gate.wake.wait_timeout(guard, due - now) {
+                Ok((guard, _)) => guard,
+                Err(_) => return,
+            },
+            Some(_) => {
+                for envelope in guard.0.take_due(now) {
+                    send(envelope);
+                }
+                guard
+            }
+        };
+    }
+}
+
+/// The engine stopped: what was held back is out of date, and the flusher ends. A reader
+/// that panicked while holding the gate leaves it poisoned; it is closed all the same.
+fn close_gate(gate: &SharedGate) {
+    let mut guard = gate
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.0.held.clear();
+    guard.1 = true;
+    drop(guard);
+    gate.wake.notify_all();
+}
+
+/// Closes the gate when the reader ends, however it ends.
+struct CloseGateOnDrop(Arc<SharedGate>);
+
+impl Drop for CloseGateOnDrop {
+    fn drop(&mut self) {
+        close_gate(&self.0);
+    }
+}
+
+/// The sampler a forwarded event belongs to, so a held older one of its kind is dropped.
+fn sampler_of(envelope: &WorkerEnvelope) -> Option<Sampler> {
+    let jpeg = !string(&envelope.data, "jpeg_base64").is_empty();
+    let completed = string(&envelope.data, "phase") == "completed";
+    match envelope.message_type.as_str() {
+        "progress" => Some(Sampler::Progress),
+        "tile_update" if completed && jpeg => Some(Sampler::Tile),
+        "benchmark_tile" if completed && jpeg => Some(Sampler::BenchmarkTile),
+        "video_frame_started" => Some(Sampler::VideoStarted),
+        "video_frame_completed" if jpeg => Some(Sampler::VideoPreview),
+        "video_frame_completed" | "video_tile_progress" => Some(Sampler::VideoProgress),
+        "benchmark_progress" => Some(Sampler::BenchmarkProgress),
+        _ => None,
+    }
+}
+
+/// Whether `envelope` may go out before the events held back: the frequent updates within a
+/// stage (`same_stage`: a `video_stage_progress` of the stage already running, as de-flicker
+/// sends for each frame). A held event then reaches the window within its interval, after
+/// newer events of other kinds; where they share a field (the progress, the frames done) it
+/// can set that back by up to one interval until the next event. A tile reset, a new stage,
+/// a job starting or ending and anything else send the held events first.
+fn keeps_held(envelope: &WorkerEnvelope, same_stage: bool) -> bool {
+    match envelope.message_type.as_str() {
+        // A reset clears the tiles drawn so far: an older tile must not follow it.
+        "tile_update" | "benchmark_tile" => string(&envelope.data, "phase") != "reset",
+        "video_stage_progress" => same_stage,
+        "progress"
+        | "video_frame_started"
+        | "video_frame_completed"
+        | "video_tile_progress"
+        | "benchmark_progress"
+        | "live_preview_frame"
+        | "video_memory"
+        | "log"
+        | "warning" => true,
+        _ => false,
+    }
+}
+
+fn sampled(
+    sampler: Sampler,
+    last: &mut Option<Instant>,
+    now: Instant,
+    force: bool,
+    interval: Duration,
+) -> Pass {
+    match last {
+        Some(previous) if !force && now.duration_since(*previous) < interval => {
+            Pass::Hold(sampler, *previous + interval)
+        }
+        _ => {
+            *last = Some(now);
+            Pass::Now
+        }
     }
 }
 
@@ -437,9 +684,21 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
     let overflowed = Arc::new(AtomicBool::new(false));
     let reader_overflowed = overflowed.clone();
     let starting_install = pending_start.clone();
+    // The gate and the thread that sends what it held back once its interval ends. Both
+    // threads send while holding the gate, so events reach the window in order.
+    let gate = Arc::new(SharedGate::default());
+    let flusher_gate = gate.clone();
+    let flusher_state = state.clone();
+    let flusher_app = app.clone();
     thread::spawn(move || {
+        run_flusher(&flusher_gate, |envelope| {
+            handle_worker_envelope(&flusher_state, &flusher_app, envelope, generation)
+        })
+    });
+    thread::spawn(move || {
+        // However the reader ends, even in a panic, the flusher ends with it.
+        let close_gate = CloseGateOnDrop(gate.clone());
         let mut pending_start = pending_start;
-        let mut event_gate = WorkerEventGate::default();
         let mut reader = BufReader::new(stdout);
         let mut line = Vec::new();
         loop {
@@ -459,17 +718,19 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
                     if reader_state.worker.generation.load(Ordering::SeqCst) != generation {
                         break;
                     }
-                    if event_gate.should_forward(&envelope, Instant::now()) {
-                        handle_worker_envelope(&reader_state, &reader_app, envelope, generation);
-                        if reader_state.worker.engine_ready_seen.load(Ordering::SeqCst) {
-                            if let Some((id, token)) = pending_start.take() {
-                                // Deleting the backup takes a while; the reader keeps
-                                // forwarding worker messages meanwhile.
-                                let confirm_state = reader_state.clone();
-                                thread::spawn(move || {
-                                    confirm_engine_start(&confirm_state, &id, &token)
-                                });
-                            }
+                    let Some(sent) = admit_into(&gate, envelope, Instant::now(), |envelope| {
+                        handle_worker_envelope(&reader_state, &reader_app, envelope, generation)
+                    }) else {
+                        break;
+                    };
+                    if sent && reader_state.worker.engine_ready_seen.load(Ordering::SeqCst) {
+                        if let Some((id, token)) = pending_start.take() {
+                            // Deleting the backup takes a while; the reader keeps
+                            // forwarding worker messages meanwhile.
+                            let confirm_state = reader_state.clone();
+                            thread::spawn(move || {
+                                confirm_engine_start(&confirm_state, &id, &token)
+                            });
                         }
                     }
                 }
@@ -484,6 +745,8 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
             // One large preview must not keep its buffer for the rest of the session.
             line.shrink_to(READ_BUFFER_KEEP_BYTES);
         }
+        // The engine stopped: what was held back is out of date.
+        drop(close_gate);
         reader_drained.store(true, Ordering::SeqCst);
     });
 
@@ -1904,6 +2167,14 @@ fn engine_crashed(status: &std::io::Result<std::process::ExitStatus>) -> bool {
 /// the status line does not alternate between two wordings.
 const VIDEO_FRAMES_TITLE: &str = "Enhancing video";
 
+/// De-flicker runs three frames behind the upscaler, one frame between two of its frames, so
+/// frame events keep coming after it until the last frame. Once it names the status line,
+/// they move the counts and the progress but leave the line to it: otherwise the title
+/// would switch back and forth with every frame.
+fn frames_name_the_status(runtime: &RuntimeStatus) -> bool {
+    runtime.status_title != video_stage_title("deflickering")
+}
+
 const STABLE_RUN: Duration = Duration::from_secs(60);
 /// Failed starts in a row after which the host gives up and shows the failure.
 const MAX_FAILED_STARTS: u32 = 3;
@@ -2975,17 +3246,19 @@ pub(crate) fn apply_job_envelope(
                     (runtime.frames_processed as f64 / total as f64 * 100.0).clamp(0.0, 99.0);
                 runtime.progress = runtime.progress.max(floor);
             }
-            runtime.status_title = VIDEO_FRAMES_TITLE.into();
-            runtime.status_detail = format!(
-                "Frame {} of {}{}",
-                frame.saturating_add(1),
-                total,
-                if runtime.estimated_remaining_seconds > 0.0 {
-                    eta_suffix(runtime.estimated_remaining_seconds)
-                } else {
-                    " · ETA: measuring first tile…".into()
-                }
-            );
+            if frames_name_the_status(&runtime) {
+                runtime.status_title = VIDEO_FRAMES_TITLE.into();
+                runtime.status_detail = format!(
+                    "Frame {} of {}{}",
+                    frame.saturating_add(1),
+                    total,
+                    if runtime.estimated_remaining_seconds > 0.0 {
+                        eta_suffix(runtime.estimated_remaining_seconds)
+                    } else {
+                        " · ETA: measuring first tile…".into()
+                    }
+                );
+            }
         }
         "video_tile_progress" => {
             let frame = integer(data, "frame_index") as f64;
@@ -3002,31 +3275,33 @@ pub(crate) fn apply_job_envelope(
             } else {
                 0.0
             };
-            runtime.status_title = VIDEO_FRAMES_TITLE.into();
             runtime.elapsed_seconds = seconds(data, "elapsed_seconds");
             runtime.estimated_remaining_seconds = seconds(data, "estimated_remaining_seconds");
             runtime.active_tile_size = count32(data, "active_tile_size");
-            runtime.status_detail = format!(
-                "Frame {} of {}{}{}",
-                (frame as u64).saturating_add(1),
-                total as u64,
-                if count > 1.0 && done > 0.0 {
-                    format!(
-                        " · Tile {} / {}",
-                        (done as u64).min(count as u64),
-                        count as u64
-                    )
-                } else {
-                    String::new()
-                },
-                if runtime.estimated_remaining_seconds > 0.0 {
-                    eta_suffix(runtime.estimated_remaining_seconds)
-                } else if fraction == 0.0 {
-                    " · ETA: measuring first tile…".into()
-                } else {
-                    " · Finishing frame".into()
-                }
-            );
+            if frames_name_the_status(&runtime) {
+                runtime.status_title = VIDEO_FRAMES_TITLE.into();
+                runtime.status_detail = format!(
+                    "Frame {} of {}{}{}",
+                    (frame as u64).saturating_add(1),
+                    total as u64,
+                    if count > 1.0 && done > 0.0 {
+                        format!(
+                            " · Tile {} / {}",
+                            (done as u64).min(count as u64),
+                            count as u64
+                        )
+                    } else {
+                        String::new()
+                    },
+                    if runtime.estimated_remaining_seconds > 0.0 {
+                        eta_suffix(runtime.estimated_remaining_seconds)
+                    } else if fraction == 0.0 {
+                        " · ETA: measuring first tile…".into()
+                    } else {
+                        " · Finishing frame".into()
+                    }
+                );
+            }
         }
         "video_frame_completed" => {
             let id = string(data, "job_id");
@@ -3050,13 +3325,15 @@ pub(crate) fn apply_job_envelope(
             runtime.progress = progress;
             let elapsed = seconds(data, "elapsed_seconds");
             let remaining = seconds(data, "estimated_remaining_seconds");
-            runtime.status_title = VIDEO_FRAMES_TITLE.into();
-            runtime.status_detail = format!(
-                "Frame {} of {}{}",
-                integer(data, "frames_processed"),
-                integer(data, "total_frames"),
-                eta_suffix(remaining)
-            );
+            if frames_name_the_status(&runtime) {
+                runtime.status_title = VIDEO_FRAMES_TITLE.into();
+                runtime.status_detail = format!(
+                    "Frame {} of {}{}",
+                    integer(data, "frames_processed"),
+                    integer(data, "total_frames"),
+                    eta_suffix(remaining)
+                );
+            }
             if completed > 0.0 && elapsed > 0.0 {
                 runtime.elapsed_seconds = elapsed;
                 runtime.estimated_remaining_seconds = remaining;

@@ -2999,16 +2999,103 @@ function hostScript(scenario: Scenario): void {
     convertFileSrc: (path: string) => path,
     invoke: async (command: string, args: Json = {}) => {
       calls.push({ command, args: structuredClone(args) });
-      if (command in failures) throw failures[command];
-      if (command in failOnce) {
-        const text = failOnce[command];
-        delete failOnce[command];
-        throw text;
+      if (command === 'get_snapshot_changes') {
+        // Refusing or fixing `get_snapshot` in a test applies to the changes too.
+        return snapshotChanges(await answerOf('get_snapshot', {}), Number(args.since ?? 0));
       }
-      if (command in answers && command !== 'choose_edit_references') return answers[command];
-      return handle(command, args);
+      return answerOf(command, args);
     },
   };
+
+  async function answerOf(command: string, args: Json): Promise<unknown> {
+    if (command in failures) throw failures[command];
+    if (command in failOnce) {
+      const text = failOnce[command];
+      delete failOnce[command];
+      throw text;
+    }
+    if (command in answers && command !== 'choose_edit_references') return answers[command];
+    return handle(command, args);
+  }
+
+  // The host's `get_snapshot_changes` (src-tauri/src/snapshot_changes.rs): the snapshot as the
+  // top-level parts and media and job items that changed since a revision the window holds.
+  type ListPrints = { order: string[]; items: Map<string, string> };
+  type Prints = { sections: Map<string, string>; lists: Record<string, ListPrints> };
+  const recentStates: Array<{ revision: number; prints: Prints }> = [];
+  let lastRevision = 0;
+  function samePrints(left: Prints, right: Prints): boolean {
+    const sameMap = (a: Map<string, string>, b: Map<string, string>) =>
+      a.size === b.size && [...a].every(([key, value]) => b.get(key) === value);
+    return (
+      sameMap(left.sections, right.sections) &&
+      ['media', 'jobs'].every(
+        (name) =>
+          left.lists[name].order.join('\n') === right.lists[name].order.join('\n') &&
+          sameMap(left.lists[name].items, right.lists[name].items),
+      )
+    );
+  }
+  function snapshotChanges(state: unknown, since: number): Json {
+    const fields = { ...(JSON.parse(JSON.stringify(state)) as Json) };
+    const lists: Record<string, Json[]> = {};
+    for (const name of ['media', 'jobs']) {
+      lists[name] = Array.isArray(fields[name]) ? fields[name] : [];
+      delete fields[name];
+    }
+    const prints: Prints = {
+      sections: new Map(Object.entries(fields).map(([key, value]) => [key, JSON.stringify(value)])),
+      lists: Object.fromEntries(
+        Object.entries(lists).map(([name, items]) => [
+          name,
+          {
+            order: items.map((item) => String(item.id)),
+            items: new Map(items.map((item) => [String(item.id), JSON.stringify(item)])),
+          },
+        ]),
+      ),
+    };
+    const newest = recentStates[recentStates.length - 1];
+    if (!newest || !samePrints(newest.prints, prints)) {
+      lastRevision += 1;
+      recentStates.push({ revision: lastRevision, prints });
+      if (recentStates.length > 8) recentStates.shift();
+    }
+    const revision = recentStates[recentStates.length - 1].revision;
+    const base = since ? recentStates.find((kept) => kept.revision === since)?.prints : undefined;
+    if (!base) {
+      return {
+        revision,
+        since: 0,
+        full: true,
+        sections: fields,
+        media: { order: prints.lists.media.order, items: lists.media },
+        jobs: { order: prints.lists.jobs.order, items: lists.jobs },
+      };
+    }
+    const changes: Json = {
+      revision,
+      since,
+      full: false,
+      sections: Object.fromEntries(
+        Object.entries(fields).filter(
+          ([key]) => base.sections.get(key) !== prints.sections.get(key),
+        ),
+      ),
+    };
+    const removed = [...base.sections.keys()].filter((key) => !prints.sections.has(key));
+    if (removed.length) changes.removed = removed;
+    for (const name of ['media', 'jobs']) {
+      const before = base.lists[name];
+      const now = prints.lists[name];
+      const order = before.order.join('\n') === now.order.join('\n') ? undefined : now.order;
+      const items = lists[name].filter(
+        (item) => before.items.get(String(item.id)) !== now.items.get(String(item.id)),
+      );
+      if (order || items.length) changes[name] = order ? { order, items } : { items };
+    }
+    return changes;
+  }
 }
 
 // Generated from ffmpeg testsrc2, H.264/yuv420p at 15 and 60 fps, four seconds.

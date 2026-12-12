@@ -5,8 +5,11 @@
     EMPTY_QUEUE_ROW,
     followAllowed,
     interruptedReason,
+    keepSameRows,
+    liveQueueRow,
     plainFailureReason,
     queueRowStates,
+    type QueueRowState,
   } from './lib/rowRun';
   import { tick } from 'svelte';
   import FileName from './FileName.svelte';
@@ -18,22 +21,78 @@
   import { needThumbnail } from './lib/needThumbnail';
   import type { JobRecord, JobStep, MediaItem } from './lib/types';
 
-  export let groups: OutputGroup[];
-  export let thumbnailsActive = false;
-  export let requestThumbnail: ((media: MediaItem) => void) | undefined = undefined;
-  export let picks: ComparePick[];
-  export let togglePick: (pick: ComparePick) => void;
-  export let clearPicks: () => void;
-  export let clearOutputs: () => void;
-  export let shown: ComparePick | null = null;
-  export let showResult: (pick: ComparePick) => void;
-  export let openCompare: () => void;
-  export let compareActive: boolean;
-  export let historyError = '';
-  let tab: 'inputs' | 'outputs' = 'inputs';
+  interface Props {
+    groups: OutputGroup[];
+    thumbnailsActive?: boolean;
+    requestThumbnail?: ((media: MediaItem) => void) | undefined;
+    picks: ComparePick[];
+    togglePick: (pick: ComparePick) => void;
+    clearPicks: () => void;
+    clearOutputs: () => void;
+    shown?: ComparePick | null;
+    showResult: (pick: ComparePick) => void;
+    openCompare: () => void;
+    compareActive: boolean;
+    historyError?: string;
+    items: MediaItem[];
+    jobs: JobRecord[];
+    activeJobId: string;
+    /** Live progress and step list of the active job, passed without remapping `jobs`. */
+    activeProgress?: number | undefined;
+    activeJobSteps?: readonly JobStep[];
+    stepNameSettings?: StepNameSettings | undefined;
+    /** The jobs of the batch the engine was sent; they cannot be removed from under it. */
+    engineJobIds?: string[];
+    compactHidden?: boolean;
+    scopeWarning: boolean;
+    scopeHint: string;
+    benchmarkRunning: boolean;
+    inflightMediaIds: Set<string>;
+    addFiles: (replace?: boolean) => Promise<void>;
+    locked?: boolean;
+    selectQueueMedia: (id: string) => Promise<void>;
+    addFolder: () => Promise<void>;
+    removeMedia: (id: string) => Promise<void>;
+    clearMedia: () => void;
+  }
+
+  let {
+    groups,
+    thumbnailsActive = false,
+    requestThumbnail = undefined,
+    picks,
+    togglePick,
+    clearPicks,
+    clearOutputs,
+    shown = null,
+    showResult,
+    openCompare,
+    compareActive,
+    historyError = '',
+    items,
+    jobs,
+    activeJobId,
+    activeProgress = undefined,
+    activeJobSteps = [],
+    stepNameSettings = undefined,
+    engineJobIds = [],
+    compactHidden = false,
+    scopeWarning,
+    scopeHint,
+    benchmarkRunning,
+    inflightMediaIds,
+    addFiles,
+    locked = false,
+    selectQueueMedia,
+    addFolder,
+    removeMedia,
+    clearMedia,
+  }: Props = $props();
+
+  let tab: 'inputs' | 'outputs' = $state('inputs');
   /** Inputs whose outputs the user hid, for the session. */
-  let foldedOutputs = new Set<string>();
-  $: outputCount = groups.reduce((n, group) => n + group.outputs.length, 0);
+  let foldedOutputs = $state(new Set<string>());
+  let outputCount = $derived(groups.reduce((n, group) => n + group.outputs.length, 0));
   function tabKey(event: KeyboardEvent): void {
     const next = tabFromKey(event.key, tab === 'inputs' ? 0 : 1, 2);
     if (next === null) return;
@@ -43,30 +102,50 @@
       .querySelectorAll<HTMLButtonElement>('[role="tab"]')
       [next]?.focus();
   }
-  export let items: MediaItem[];
-  export let jobs: JobRecord[];
-  export let activeJobId: string;
-  /** Live progress and step list of the active job, passed without remapping `jobs`. */
-  export let activeProgress: number | undefined = undefined;
-  export let activeJobSteps: readonly JobStep[] = [];
-  export let stepNameSettings: StepNameSettings | undefined = undefined;
-  /** The jobs of the batch the engine was sent; they cannot be removed from under it. */
-  export let engineJobIds: string[] = [];
-  export let compactHidden = false;
-  export let scopeWarning: boolean;
-  export let scopeHint: string;
-  export let benchmarkRunning: boolean;
-  export let inflightMediaIds: Set<string>;
-  export let addFiles: (replace?: boolean) => Promise<void>;
-  export let locked = false;
-  export let selectQueueMedia: (id: string) => Promise<void>;
-  export let addFolder: () => Promise<void>;
-  export let removeMedia: (id: string) => Promise<void>;
-  export let clearMedia: () => void;
+
+  // The window hands over new objects whenever any of its state changes (a progress tick ten
+  // times a second). These keep what did not change, so a row redraws only when its own
+  // picture, job or live state did.
+  const list = $derived(items);
+  const jobList = $derived(jobs);
+  const batchJobIds = $derived(engineJobIds);
+  const thumbsActive = $derived(thumbnailsActive);
+  const thumbRequest = $derived(requestThumbnail);
+  let keptInflight: Set<string> | undefined;
+  const inflight = $derived.by(() => {
+    const next = inflightMediaIds;
+    if (
+      keptInflight &&
+      keptInflight.size === next.size &&
+      [...next].every((id) => keptInflight!.has(id))
+    )
+      return keptInflight;
+    keptInflight = next;
+    return next;
+  });
+  let keptRows: Map<string, QueueRowState> | undefined;
+  /** Every row without the active job's live state, each kept while it reads the same. */
+  const rows = $derived.by(() => {
+    keptRows = keepSameRows(keptRows, queueRowStates(jobList, activeJobId, batchJobIds));
+    return keptRows;
+  });
+  const activeMediaId = $derived(
+    activeJobId ? (jobList.find((job) => job.id === activeJobId)?.media_id ?? '') : '',
+  );
+  /** The active job's row with its live progress and step: the one row a tick changes. */
+  const liveRow = $derived(
+    liveQueueRow(jobList, rows, activeJobId, {
+      progress: activeProgress,
+      steps: activeJobSteps,
+      stepNameSettings,
+    })?.state,
+  );
+  const rowState = (id: string): QueueRowState =>
+    (id === activeMediaId ? liveRow : undefined) ?? rows.get(id) ?? EMPTY_QUEUE_ROW;
 
   /** The row that held the keyboard goes with the item; the focus moves to the row that takes its place. */
   async function removeRow(id: string, worked = false): Promise<void> {
-    const index = items.findIndex((item) => item.id === id);
+    const index = list.findIndex((item) => item.id === id);
     await removeMedia(id);
     if (worked) return;
     await tick();
@@ -74,32 +153,204 @@
     const buttons = document.querySelectorAll<HTMLButtonElement>(
       '.media-list .remove:enabled:not([aria-disabled="true"])',
     );
-    buttons[Math.min(index, buttons.length - 1)]?.focus();
+    // The buttons are those of the rows drawn: the first at or after the one removed.
+    const position = drawnIndexes.findIndex((drawnIndex) => drawnIndex >= index);
+    buttons[position < 0 ? buttons.length - 1 : Math.min(position, buttons.length - 1)]?.focus();
   }
 
   /** When the user last scrolled or used the list; the list follows the work only after 10 s of calm. */
   let listUsedAt = -Infinity;
   const listUsed = () => (listUsedAt = Date.now());
-  let listEl: HTMLElement | undefined;
-  let runningIds = new Set<string>();
-  $: rowStates = queueRowStates(jobs, activeJobId, engineJobIds, {
-    progress: activeProgress,
-    steps: activeJobSteps,
-    stepNameSettings,
+  let listEl: HTMLElement | undefined = $state();
+  // Wheel and touch only note that the list was used; they must not hold up scrolling.
+  $effect(() => {
+    const element = listEl;
+    if (!element) return;
+    element.addEventListener('wheel', listUsed, { passive: true });
+    element.addEventListener('touchstart', listUsed, { passive: true });
+    return () => {
+      element.removeEventListener('wheel', listUsed);
+      element.removeEventListener('touchstart', listUsed);
+    };
   });
-  $: followWork(
-    new Set(
-      items
-        .filter((media) => rowStates.get(media.id)?.run.kind === 'running')
-        .map((media) => media.id),
-    ),
+  let runningIds = new Set<string>();
+  const runningKey = $derived(
+    list
+      .filter((media) => rowState(media.id).run.kind === 'running')
+      .map((media) => media.id)
+      .join('\u0000'),
   );
+  $effect(() => {
+    void followWork(new Set(runningKey ? runningKey.split('\u0000') : []));
+  });
+
+  // A long list draws the rows in and near the visible part and a few others (`drawnIndexes`);
+  // empty blocks of the height of the rows not drawn keep the scroll bar and every position as
+  // if all were drawn (blocks, not the list's padding: WebKit leaves a scrolling box's bottom
+  // padding out of what it scrolls). A short list draws every row and no block.
+  /** How far beyond the visible part rows are drawn, so Tab and quick scrolling find them. */
+  const DRAWN_BEYOND_PX = 1600;
+  let scrollTop = $state(0);
+  let viewHeight = $state(0);
+  /** Heights of rows that were drawn, by media id; others count as `rowHeight`. */
+  const heights = new Map<string, number>();
+  let rowHeight = 64;
+  let heightsVersion = 0;
+  let heightsChanged = $state(0);
+  let focusedId = $state('');
+  const offsets = $derived.by(() => {
+    void heightsChanged;
+    const tops = new Float64Array(list.length + 1);
+    for (let index = 0; index < list.length; index += 1) {
+      tops[index + 1] = tops[index] + (heights.get(list[index].id) ?? rowHeight);
+    }
+    return tops;
+  });
+  /** The first index whose row ends below `y`. */
+  function rowAt(y: number): number {
+    let low = 0;
+    let high = list.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (offsets[middle + 1] <= y) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  }
+  const focusedIndex = $derived(focusedId ? list.findIndex((media) => media.id === focusedId) : -1);
+  /** The list's height; before it has one, the window's stands in for it. */
+  const shownHeight = $derived(
+    viewHeight || (typeof window === 'undefined' ? 0 : window.innerHeight),
+  );
+  /** Where the list shows from: a list that got shorter ends higher up, also before the
+   *  browser has moved its scroll position. */
+  const shownTop = $derived(
+    Math.min(scrollTop, Math.max(0, (offsets[list.length] ?? 0) - shownHeight)),
+  );
+  /** The indexes drawn, in order: the rows in and near the visible part; wherever it is, the
+   *  row that holds the keyboard with the rows next to it, which Tab and Shift+Tab reach; and
+   *  the first and last rows, where Tab from above and Shift+Tab from below the list land. */
+  const drawnIndexes = $derived.by(() => {
+    const first = rowAt(shownTop - DRAWN_BEYOND_PX);
+    const last = Math.min(list.length, rowAt(shownTop + shownHeight + DRAWN_BEYOND_PX) + 1);
+    const wanted = new Set([0, list.length - 1]);
+    if (focusedIndex >= 0) {
+      for (const index of [focusedIndex - 1, focusedIndex, focusedIndex + 1]) wanted.add(index);
+    }
+    const apart = [...wanted]
+      .filter((index) => index >= 0 && index < list.length && (index < first || index >= last))
+      .sort((a, b) => a - b);
+    const indexes = apart.filter((index) => index < first);
+    for (let index = first; index < last; index += 1) indexes.push(index);
+    indexes.push(...apart.filter((index) => index >= last));
+    return indexes;
+  });
+  const drawn = $derived(drawnIndexes.map((index) => list[index]));
+  /** The row elements drawn, in the order of `drawn`. */
+  const drawnRows = (): HTMLElement[] =>
+    listEl ? [...listEl.querySelectorAll<HTMLElement>(':scope > .media-row')] : [];
+  /** The height of the rows not drawn just above the drawn row at `position`. */
+  function gapBefore(position: number): number {
+    const above = position > 0 ? offsets[drawnIndexes[position - 1] + 1] : 0;
+    return (offsets[drawnIndexes[position]] ?? 0) - above;
+  }
+  const padBottom = $derived(
+    drawnIndexes.length
+      ? (offsets[list.length] ?? 0) - (offsets[drawnIndexes[drawnIndexes.length - 1] + 1] ?? 0)
+      : 0,
+  );
+
+  $effect(() => {
+    const element = listEl;
+    if (!element) return;
+    const scrolled = () => (scrollTop = element.scrollTop);
+    const resized = () => (viewHeight = element.clientHeight);
+    resized();
+    scrolled();
+    element.addEventListener('scroll', scrolled, { passive: true });
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(resized);
+    observer?.observe(element);
+    return () => {
+      element.removeEventListener('scroll', scrolled);
+      observer?.disconnect();
+    };
+  });
+  /** Learns the exact heights of the rows drawn (a row at 110 % is 70.4 px; `offsetHeight`
+   *  would round it); a change moves the rows below. When every row drawn changed, as with a
+   *  new interface scale, the rows not drawn are taken to have changed with them. */
+  function measureRows(): void {
+    const rows = drawn;
+    const children = drawnRows();
+    const measured: [string, number][] = [];
+    for (let index = 0; index < rows.length && index < children.length; index += 1) {
+      const height = children[index].getBoundingClientRect().height;
+      if (height) measured.push([rows[index].id, height]);
+    }
+    if (!measured.length) return;
+    const known = measured.filter(([id]) => heights.has(id));
+    if (
+      !heights.size ||
+      (known.length > 1 && known.every(([id, height]) => heights.get(id) !== height))
+    ) {
+      heights.clear();
+      rowHeight = measured[0][1];
+    }
+    let changed = false;
+    for (const [id, height] of measured) {
+      if (heights.get(id) === height) continue;
+      heights.set(id, height);
+      changed = true;
+    }
+    // Written without being read, so the effect below does not wait on its own change.
+    if (changed) heightsChanged = ++heightsVersion;
+  }
+  let rowObserver: ResizeObserver | undefined;
+  $effect(() => {
+    if (!listEl || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measureRows);
+    rowObserver = observer;
+    return () => {
+      observer.disconnect();
+      if (rowObserver === observer) rowObserver = undefined;
+    };
+  });
+  // Measure the rows drawn, and again whenever one of them changes size without being drawn
+  // again (a new interface scale, a line that wraps).
+  $effect(() => {
+    const element = listEl;
+    void drawn;
+    if (!element) return;
+    measureRows();
+    const observer = rowObserver;
+    const children = drawnRows();
+    for (const child of children) observer?.observe(child);
+    return () => {
+      for (const child of children) observer?.unobserve(child);
+    };
+  });
+
+  /** Scrolls the list so the row at `index` is in view, as `scrollIntoView` with `nearest`. */
+  async function revealRow(index: number): Promise<void> {
+    if (index < 0 || !listEl) return;
+    if (!drawnIndexes.includes(index)) {
+      const top = offsets[index];
+      const bottom = offsets[index + 1];
+      if (top < listEl.scrollTop) listEl.scrollTop = top;
+      else if (bottom > listEl.scrollTop + listEl.clientHeight)
+        listEl.scrollTop = bottom - listEl.clientHeight;
+      scrollTop = listEl.scrollTop;
+      await tick();
+    }
+    drawnRows()[drawnIndexes.indexOf(index)]?.scrollIntoView?.({
+      block: 'nearest',
+    });
+  }
+
   /** Shows the Inputs tab with this input in view: a result that was just added as one. */
   export async function showInput(id: string): Promise<void> {
     tab = 'inputs';
     await tick();
-    const rows = [...(listEl?.querySelectorAll<HTMLElement>('.media-row') ?? [])];
-    rows[items.findIndex((media) => media.id === id)]?.scrollIntoView?.({ block: 'nearest' });
+    await revealRow(list.findIndex((media) => media.id === id));
   }
 
   /** A picture that starts running scrolls into view; focus and selection stay where they are. */
@@ -108,9 +359,16 @@
     runningIds = now;
     if (!started.length || !followAllowed(listUsedAt, Date.now())) return;
     await tick();
-    const rows = [...(listEl?.querySelectorAll<HTMLElement>('.media-row') ?? [])];
-    const index = items.findIndex((media) => media.id === started[0]);
-    rows[index]?.scrollIntoView?.({ block: 'nearest' });
+    await revealRow(list.findIndex((media) => media.id === started[0]));
+  }
+
+  /** The row that holds the focus stays drawn, with the rows next to it, wherever the list
+   *  is scrolled: the focus stays where it was, as with every row drawn. */
+  function focusMoved(event: FocusEvent): void {
+    const target = event.target as HTMLElement;
+    const row = target.closest?.('.media-row');
+    const index = row ? drawnRows().indexOf(row as HTMLElement) : -1;
+    focusedId = event.type === 'focusin' && index >= 0 ? (drawn[index]?.id ?? '') : '';
   }
 </script>
 
@@ -122,31 +380,31 @@
       role="tablist"
       tabindex="-1"
       aria-label="Media"
-      on:keydown={tabKey}
+      onkeydown={tabKey}
     >
       <button
         role="tab"
         aria-selected={tab === 'inputs'}
         tabindex={tab === 'inputs' ? 0 : -1}
         class:active={tab === 'inputs'}
-        on:click={() => (tab = 'inputs')}
-        >Inputs{#if items.length}{' '}<span class="tab-count">{items.length}</span>{/if}</button
+        onclick={() => (tab = 'inputs')}
+        >Inputs{#if list.length}{' '}<span class="tab-count">{list.length}</span>{/if}</button
       >
       <button
         role="tab"
         aria-selected={tab === 'outputs'}
         tabindex={tab === 'outputs' ? 0 : -1}
         class:active={tab === 'outputs'}
-        on:click={() => (tab = 'outputs')}
+        onclick={() => (tab = 'outputs')}
         >Outputs{#if outputCount}{' '}<span class="tab-count">{outputCount}</span>{/if}</button
       >
     </div>
-    {#if items.length && tab === 'inputs'}<button
+    {#if list.length && tab === 'inputs'}<button
         class="icon-button add-media"
         title="Add Media…"
         aria-label="Add Media…"
         disabled={locked || benchmarkRunning}
-        on:click={() => addFiles(false)}
+        onclick={() => addFiles(false)}
         ><svg
           xmlns="http://www.w3.org/2000/svg"
           width="16"
@@ -177,7 +435,7 @@
       error={historyError}
       bind:folded={foldedOutputs}
     />
-  {:else if items.length === 0}
+  {:else if list.length === 0}
     <div class="empty-card">
       <div class="empty-plus" aria-hidden="true">
         <svg
@@ -193,30 +451,36 @@
       <strong>Add media to begin</strong>
       <p>Images, camera RAW, or video clips. A folder becomes a batch.</p>
       <div class="empty-actions">
-        <button class="button" disabled={benchmarkRunning} on:click={() => addFiles(false)}
+        <button class="button" disabled={benchmarkRunning} onclick={() => addFiles(false)}
           >Add files…</button
         >
-        <button class="button" disabled={benchmarkRunning} on:click={addFolder}>Add folder…</button>
+        <button class="button" disabled={benchmarkRunning} onclick={addFolder}>Add folder…</button>
       </div>
     </div>
   {:else}
-    {#if items.length === 1 && scopeWarning}
+    {#if list.length === 1 && scopeWarning}
       <p class="mode-scope warning">{scopeHint}</p>
     {/if}
-    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div
       class="media-list"
+      role="list"
       bind:this={listEl}
-      on:wheel|passive={listUsed}
-      on:touchstart|passive={listUsed}
-      on:pointerdown={listUsed}
-      on:keydown={listUsed}
+      onpointerdown={listUsed}
+      onkeydown={listUsed}
+      onfocusin={focusMoved}
+      onfocusout={focusMoved}
     >
-      {#each items as media (media.id)}
-        {@const state = rowStates.get(media.id) ?? EMPTY_QUEUE_ROW}
+      {#each drawn as media, index (media.id)}
+        {@const state = rowState(media.id)}
         {@const run = state.run}
+        {@const gap = gapBefore(index)}
+        {#if gap}<div class="media-gap" aria-hidden="true" style:height="{gap}px"></div>{/if}
         <div
           class="media-row"
+          role="listitem"
+          aria-setsize={list.length}
+          aria-posinset={drawnIndexes[index] + 1}
           class:selected={media.selected}
           class:running={run.kind === 'running'}
         >
@@ -224,14 +488,14 @@
             class="media-select"
             type="button"
             aria-current={media.selected ? 'true' : undefined}
-            on:click={() => selectQueueMedia(media.id)}
+            onclick={() => selectQueueMedia(media.id)}
           >
             <div
               class="thumb"
               use:needThumbnail={{
                 media,
-                active: thumbnailsActive,
-                request: requestThumbnail,
+                active: thumbsActive,
+                request: thumbRequest,
               }}
             >
               {#if media.preview_data_url}<img
@@ -240,7 +504,7 @@
                   decoding="async"
                   width="44"
                   height="44"
-                  on:error={() => requestThumbnail?.(media)}
+                  onerror={() => thumbRequest?.(media)}
                 />{:else}<span>{media.kind === 'video' ? 'VID' : 'IMG'}</span>{/if}
               {#if media.kind === 'video'}<b>▶</b>{/if}
             </div>
@@ -256,14 +520,14 @@
                       : 'Preparing preview…'}</span
               >
               {#if media.hdr_format}<small class="queue-state">{media.hdr_format} HDR</small>{/if}
-              {#if !inflightMediaIds.has(media.id) && state.failed}<small
+              {#if !inflight.has(media.id) && state.failed}<small
                   class="queue-state failed"
                   title={plainFailureReason(state.failed.error) || undefined}
                   >Could not finish</small
-                >{:else if !inflightMediaIds.has(media.id) && state.interrupted}<small
+                >{:else if !inflight.has(media.id) && state.interrupted}<small
                   class="queue-state"
                   title={interruptedReason(state.interrupted.error)}>Interrupted</small
-                >{:else if !inflightMediaIds.has(media.id) && state.cancelled}<small
+                >{:else if !inflight.has(media.id) && state.cancelled}<small
                   class="queue-state"
                   title={state.cancelled.error}>Cancelled</small
                 >{/if}
@@ -279,7 +543,10 @@
             title={state.worked ? CANNOT_REMOVE : undefined}
             aria-label={`Remove ${media.name}`}
             {...state.worked ? { 'aria-description': CANNOT_REMOVE } : {}}
-            on:click|stopPropagation={() => removeRow(media.id, state.worked)}
+            onclick={(event) => {
+              event.stopPropagation();
+              void removeRow(media.id, state.worked);
+            }}
             ><svg
               xmlns="http://www.w3.org/2000/svg"
               width="16"
@@ -307,22 +574,27 @@
           {/if}
         </div>
       {/each}
+      {#if padBottom}<div
+          class="media-gap"
+          aria-hidden="true"
+          style:height="{padBottom}px"
+        ></div>{/if}
     </div>
   {/if}
 
-  {#if items.length && tab === 'inputs'}
+  {#if list.length && tab === 'inputs'}
     <div class="media-actions">
       <button
         class="button"
         title="Add every image in a folder as a batch"
         disabled={benchmarkRunning || Boolean(activeJobId)}
-        on:click={addFolder}>Add folder…</button
+        onclick={addFolder}>Add folder…</button
       >
       <button
         class="button"
         disabled={Boolean(activeJobId)}
         title={activeJobId ? 'Cannot clear the list while a queue runs.' : undefined}
-        on:click={clearMedia}>Clear</button
+        onclick={clearMedia}>Clear</button
       >
     </div>
   {/if}
