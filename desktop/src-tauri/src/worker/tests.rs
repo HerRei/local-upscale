@@ -2625,6 +2625,15 @@ fn finished_notice_names_the_completed_file_and_respects_the_notification_settin
         finished_notice(&state, &json!({"job_id": "a", "notes": "Blur fix skipped"})).as_deref(),
         Some("a is ready. A fix was skipped; open LocalSR for details.")
     );
+    // An edit's notes only say where it ran; that is not a skipped fix.
+    assert_eq!(
+        finished_notice(
+            &state,
+            &json!({"job_id": "a", "notes": "Text encoder and VAE ran on the GPU.", "notes_are_info": true})
+        )
+        .as_deref(),
+        Some("a is ready.")
+    );
     assert_eq!(
         finished_notice(
             &state,

@@ -4900,7 +4900,12 @@ fn finished_notice(state: &AppState, data: &Value) -> Option<String> {
         Some(name) => format!("{name} is ready."),
         None => "Your enhanced media is ready.".to_owned(),
     };
-    Some(if string(data, "notes").is_empty() {
+    // An edit's notes say where it ran; only an upscale's notes name a fix that was left out.
+    let notes_are_info = data
+        .get("notes_are_info")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    Some(if string(data, "notes").is_empty() || notes_are_info {
         base
     } else {
         format!("{base} A fix was skipped; open LocalSR for details.")

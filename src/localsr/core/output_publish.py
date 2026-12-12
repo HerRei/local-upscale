@@ -1431,3 +1431,14 @@ def require_output_name(path: str | os.PathLike) -> None:
                 f'The output file name "{shown}" is too long for this folder '
                 f"(at most {limit} characters). Shorten the name and try again."
             ) from None
+
+
+def save_status_message(width: int, height: int, output_format: str) -> str:
+    """The status line shown while a finished picture is written, for every kind of job."""
+    megapixels = width * height / 1_000_000
+    # A large result takes long to write; the old model message would read as still running.
+    size = f"{megapixels:.1f}" if megapixels < 10 else f"{megapixels:.0f}"
+    return (
+        f"Writing a {width:,} \N{MULTIPLICATION SIGN} {height:,} "
+        f"{str(output_format).upper()} ({size} MP)."
+    )
