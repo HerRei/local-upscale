@@ -1198,7 +1198,7 @@ pub struct AutopilotPlan {
     /// entry: what `use_suggestion` must name to apply this plan.
     pub plan_id: String,
     pub media_id: String,
-    /// The pressed Quality: `quick`, `best`, or `custom`, which gets no suggestion.
+    /// The pressed Quality: `quick`, `best`, or `custom`.
     pub quality: String,
     /// The planner table's data version, and whether the search measured it. A plan from an
     /// unmeasured table carries the note `not_measured`.
@@ -1224,6 +1224,10 @@ pub struct AutopilotPlan {
     pub added_cost: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate: Option<crate::estimate::Estimate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explain: Option<Vec<AutopilotExplainItem>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternatives: Vec<AutopilotAlternative>,
     /// What the change needs downloaded before Start; `Use` never downloads.
     pub download_bytes: u64,
     /// The suggestion `Use` applied, for whichever photo; `Undo` reverts it.
@@ -1309,11 +1313,47 @@ pub struct AutopilotReason {
     pub args: BTreeMap<String, serde_json::Value>,
 }
 
+/// One decision in the plan, in panel order. A rejected option names the catalog entry or step.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct AutopilotExplainItem {
+    pub element: String,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen: Option<String>,
+    pub because: Vec<AutopilotReason>,
+    pub rejected: Vec<AutopilotRejected>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<crate::estimate::Estimate>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct AutopilotRejected {
+    pub id: String,
+    pub reason: AutopilotReason,
+}
+
+/// A complete suggestion to use or preview in place of the main plan, with comparable job times.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct AutopilotAlternative {
+    pub kind: String,
+    pub plan_id: String,
+    pub change: AutopilotChange,
+    pub estimate: crate::estimate::Estimate,
+    pub main_estimate: crate::estimate::Estimate,
+    pub saved_seconds: f64,
+    pub download_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sets_preset: Option<String>,
+    pub notes: Vec<AutopilotReason>,
+}
+
 /// What `Use` wrote: the photo it was for and each field with the value it set.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 pub struct AutopilotApplied {
     pub media_id: String,
     pub plan_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     pub fields: serde_json::Map<String, serde_json::Value>,
 }
 
