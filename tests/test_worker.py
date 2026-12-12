@@ -1699,7 +1699,7 @@ def test_image_job_reports_auto_fp16_in_job_notes(tmp_path, monkeypatch):
     monkeypatch.setattr(
         inference,
         "load_fp16_gate",
-        lambda: {"SPAN": {"passed": True, "min_psnr": 60.0, "speedup": 1.8}},
+        lambda: {"mps-apple": {"SPAN": {"passed": True, "min_psnr": 60.0, "speedup": 1.8}}},
     )
     monkeypatch.setattr(coreml_runtime, "coreml_units_for", lambda _arch: ())
     monkeypatch.setattr(
