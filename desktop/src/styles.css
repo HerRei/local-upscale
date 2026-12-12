@@ -47,7 +47,7 @@
   --dur-1: 120ms;
   --dur-2: 200ms;
   --ease: ease-out;
-  --disabled-opacity: 0.5;
+  --disabled-opacity: 0.4;
   /* Fixed tokens (same in every theme and polarity). */
   --accent-edge: transparent;
   --on-accent: #fff;
@@ -92,6 +92,14 @@
   --preview-hud-bg: color-mix(in srgb, var(--side-placeholder-bg) 84%, transparent);
 }
 
+/* Reduced motion: every transition that uses the duration tokens becomes instant. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-1: 0ms;
+    --dur-2: 0ms;
+  }
+}
+
 /* Sizes that follow the interface scale. A custom property that uses var() is computed where it is
    declared, so these are declared again on .app-shell, where the window sets --ui-scale; on :root alone
    they would stay at scale 1. */
@@ -116,6 +124,8 @@
   --focus: rgba(255, 255, 255, 0.72);
   --shadow-1: rgba(0, 0, 0, 0.5);
   --shadow-2: rgba(0, 0, 0, 0.65);
+  /* The photo on the dark well: a soft shadow. */
+  --photo-edge: 0 18px 60px var(--shadow-medium);
   --shadow-medium: rgba(0, 0, 0, 0.5);
   --shadow-hairline: rgba(0, 0, 0, 0.4);
   --shadow-handle: rgba(0, 0, 0, 0.42);
@@ -163,6 +173,8 @@
   --focus: rgba(0, 0, 0, 0.72);
   --shadow-1: rgba(0, 0, 0, 0.18);
   --shadow-2: rgba(0, 0, 0, 0.28);
+  /* On the light well the photo has a hairline, not a heavy shadow: a white photo stays visible. */
+  --photo-edge: 0 0 0 1px var(--shadow-hairline);
   --shadow-medium: rgba(0, 0, 0, 0.5);
   --shadow-hairline: rgba(0, 0, 0, 0.4);
   --shadow-handle: rgba(0, 0, 0, 0.42);
@@ -1014,9 +1026,8 @@ select:focus {
   outline: none;
 }
 select:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
 }
 
 /* A dialog takes the focus itself when it opens; the controls inside show the ring. */
@@ -1035,11 +1046,11 @@ select:focus-visible {
 }
 .startup-failure h1 {
   margin: 0 0 10px;
-  font-size: 20px;
+  font-size: var(--text-2xl);
 }
 .startup-failure p {
   color: var(--secondary);
-  font-size: 13px;
+  font-size: var(--text-lg);
   line-height: 1.5;
 }
 .startup-failure pre {
@@ -1051,7 +1062,7 @@ select:focus-visible {
   color: var(--danger-text);
   white-space: pre-wrap;
   font:
-    11px ui-monospace,
+    var(--text-sm) ui-monospace,
     monospace;
 }
 
@@ -1254,11 +1265,11 @@ select:focus-visible {
     .range-head > b,
     button:not(.disclosure)
   ) {
-  opacity: 0.38;
+  opacity: var(--disabled-opacity);
   cursor: not-allowed;
 }
 .advanced-controls .field-grid input:disabled {
-  opacity: 0.38;
+  opacity: var(--disabled-opacity);
   cursor: not-allowed;
 }
 .enhance-pane {
@@ -1455,7 +1466,7 @@ select:focus-visible {
 }
 .icon-button:disabled {
   cursor: default;
-  opacity: 0.4;
+  opacity: var(--disabled-opacity);
 }
 
 .mode-scope {
@@ -1649,7 +1660,7 @@ select:focus-visible {
 .remove:disabled,
 .remove[aria-disabled='true'] {
   cursor: default;
-  opacity: 0.4;
+  opacity: var(--disabled-opacity);
 }
 .media-actions {
   display: grid;
@@ -1753,7 +1764,7 @@ select:focus-visible {
 }
 .step-chip:disabled {
   cursor: default;
-  opacity: 0.4;
+  opacity: var(--disabled-opacity);
 }
 .step-chip .activity-dot {
   width: 6px;
@@ -2167,7 +2178,7 @@ select:focus-visible {
 }
 .paint-action:disabled {
   cursor: default;
-  opacity: 0.38;
+  opacity: var(--disabled-opacity);
 }
 .canvas-well.comparing {
   cursor: col-resize;
@@ -2176,7 +2187,7 @@ select:focus-visible {
   position: absolute;
   flex: none;
   transform-origin: center;
-  box-shadow: 0 18px 60px var(--shadow-medium);
+  box-shadow: var(--photo-edge);
   will-change: transform;
 }
 .image-stage.video-stage {
@@ -2263,7 +2274,7 @@ select:focus-visible {
   height: 100%;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 100ms ease-out;
+  transition: opacity var(--dur-1) var(--ease);
 }
 .progressive-image.visible {
   opacity: 1;
@@ -2300,7 +2311,7 @@ select:focus-visible {
 }
 .compare-line:focus-visible span {
   outline: 2px solid var(--focus);
-  outline-offset: 2px;
+  outline-offset: 1px;
 }
 .compare-line span {
   position: absolute;
@@ -2316,7 +2327,7 @@ select:focus-visible {
   border-radius: 50%;
   background: var(--compare-handle-bg);
   box-shadow: 0 4px 14px var(--shadow-handle);
-  font-size: 15px;
+  font-size: var(--text-xl);
   pointer-events: auto;
   cursor: col-resize;
 }
@@ -2333,7 +2344,7 @@ select:focus-visible {
   border-radius: var(--radius);
   background: var(--hud-bg);
   opacity: 0;
-  transition: opacity 160ms ease-out;
+  transition: opacity var(--dur-2) var(--ease);
 }
 /* With label chips along the bottom, the zoom control sits above them. */
 .canvas-well:has(.divider-labels) .zoom-hud {
@@ -2365,7 +2376,7 @@ select:focus-visible {
 }
 .zoom-hud button:disabled {
   cursor: default;
-  opacity: 0.35;
+  opacity: var(--disabled-opacity);
 }
 .zoom-hud span {
   min-width: 52px;
@@ -2502,7 +2513,7 @@ select:focus-visible {
   z-index: 2;
   pointer-events: none;
   opacity: 0;
-  transition: opacity 0.2s;
+  transition: opacity var(--dur-2);
 }
 .inspector-scroll::before {
   top: 0;
@@ -2654,7 +2665,7 @@ select:focus-visible {
   line-height: 1;
 }
 .size-native-sub {
-  font-size: calc(8.5px * var(--ui-scale));
+  font-size: var(--text-xs);
   font-weight: 400;
   letter-spacing: 0.01em;
   line-height: 1;
@@ -2681,7 +2692,7 @@ select:focus-visible {
 }
 .seg-inline button:disabled {
   cursor: not-allowed;
-  opacity: 0.38;
+  opacity: var(--disabled-opacity);
 }
 .panel-row {
   position: relative;
@@ -2760,7 +2771,7 @@ select:focus-visible {
   user-select: none;
 }
 .fix-check.disabled {
-  opacity: 0.38;
+  opacity: var(--disabled-opacity);
   cursor: not-allowed;
 }
 .fix-check.disabled input[type='checkbox'] {
@@ -2787,7 +2798,7 @@ select:focus-visible {
   font-size: var(--text-sm);
 }
 .fix-row.disabled .fix-tag {
-  opacity: 0.38;
+  opacity: var(--disabled-opacity);
 }
 .fix-row > .pop-anchor {
   flex: 1 1 0;
@@ -3043,7 +3054,7 @@ select {
 }
 .live-setting:focus-visible {
   outline: 2px solid var(--focus);
-  outline-offset: 2px;
+  outline-offset: 1px;
   border-radius: var(--radius);
 }
 /* One drawn checkbox for the whole app. "Run at low priority" cannot be an <input>: the
@@ -3088,10 +3099,10 @@ select {
 }
 :where(input[type='checkbox']:not(.switch)):focus-visible {
   outline: 2px solid var(--focus);
-  outline-offset: 2px;
+  outline-offset: 1px;
 }
 :where(input[type='checkbox']:not(.switch)):disabled {
-  opacity: 0.38;
+  opacity: var(--disabled-opacity);
   cursor: not-allowed;
 }
 /* A locked pane dims the whole label, box included; the box is not dimmed a second time. */
@@ -3242,7 +3253,7 @@ select {
   font-size: calc(11.5px * var(--ui-scale));
 }
 .seg-inline.placement button:disabled {
-  opacity: 0.38;
+  opacity: var(--disabled-opacity);
   cursor: not-allowed;
 }
 .expert-checks {
@@ -3589,7 +3600,7 @@ select {
     .directory-field > b,
     .engine-active-label
   ) {
-  opacity: 0.38;
+  opacity: var(--disabled-opacity);
   cursor: not-allowed;
 }
 .pop-sep {
@@ -3638,7 +3649,7 @@ select {
 }
 .saved-recipe button:disabled {
   cursor: not-allowed;
-  opacity: 0.4;
+  opacity: var(--disabled-opacity);
 }
 .recipe-check {
   display: grid;
@@ -3733,7 +3744,7 @@ select {
   color: var(--text);
 }
 .tray-chevron {
-  transition: transform 0.12s ease;
+  transition: transform var(--dur-1) var(--ease);
 }
 .tray-chevron.open {
   transform: rotate(90deg);
@@ -3881,7 +3892,7 @@ select {
 }
 .tray-note-dot {
   color: var(--warning-text);
-  font-weight: 700;
+  font-weight: var(--weight-semibold);
   flex: none;
 }
 .tray-foot {
@@ -3977,14 +3988,14 @@ select {
 }
 .button:disabled {
   cursor: default;
-  opacity: 0.38;
+  opacity: var(--disabled-opacity);
 }
 /* Colour appears only when there is something to start. */
 .button.primary:disabled {
   background: var(--raised);
   color: var(--secondary);
   box-shadow: none;
-  opacity: 0.6;
+  opacity: var(--disabled-opacity);
 }
 .status-bar {
   position: relative;
@@ -4107,7 +4118,7 @@ select {
   background: var(--hover);
 }
 .preview-menu [role='menuitem']:disabled {
-  opacity: 0.4;
+  opacity: var(--disabled-opacity);
   cursor: default;
 }
 .preview-menu kbd {
@@ -4135,7 +4146,6 @@ select {
   display: grid;
   place-items: center;
   background: var(--modal-backdrop);
-  backdrop-filter: blur(4px);
 }
 .modal {
   width: min(560px, calc(100vw - 40px));
@@ -4167,8 +4177,8 @@ select {
   margin: 0 0 var(--space-5);
   padding: var(--space-4) 10px;
   border: 1px solid var(--surface-border);
-  border-radius: var(--radius-control);
-  background: var(--surface-subtle);
+  border-radius: var(--radius-surface);
+  background: var(--recess);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: var(--text-sm);
   line-height: 1.45;
@@ -4458,7 +4468,7 @@ select {
   left: 50%;
   transform: translateX(-50%);
   color: var(--tertiary);
-  font-size: 10px;
+  font-size: var(--text-xs);
 }
 .benchmark-facts {
   display: grid;
@@ -4806,7 +4816,7 @@ select {
 }
 .video-transport button[aria-disabled='true'] {
   cursor: default;
-  opacity: 0.35;
+  opacity: var(--disabled-opacity);
 }
 .video-transport .transport-step {
   min-width: 26px;
@@ -4896,7 +4906,7 @@ select {
 }
 .transport-scrubber:focus-visible::-webkit-slider-thumb {
   outline: 2px solid var(--focus);
-  outline-offset: 2px;
+  outline-offset: 1px;
 }
 .transport-scrubber::-moz-range-track {
   height: 2px;
@@ -4941,7 +4951,7 @@ select {
 }
 .section-handle:focus-visible {
   outline: 2px solid var(--focus);
-  outline-offset: 2px;
+  outline-offset: 1px;
 }
 .video-transport .transport-mark {
   min-width: 26px;
@@ -5275,7 +5285,7 @@ select {
   text-underline-offset: 2px;
 }
 .link-button:disabled {
-  opacity: 0.38;
+  opacity: var(--disabled-opacity);
   cursor: not-allowed;
 }
 .enhance-pane .link-button,
@@ -5434,7 +5444,7 @@ select {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--recess);
-  transition: border-color 0.12s ease;
+  transition: border-color var(--dur-1) var(--ease);
 }
 .composer:has(> .edit-prompt:focus-visible) {
   outline: 2px solid var(--focus);
@@ -5506,7 +5516,7 @@ select {
   background: var(--thumb-badge-bg);
   color: var(--text);
   opacity: 0;
-  transition: opacity 100ms ease-out;
+  transition: opacity var(--dur-1) var(--ease);
 }
 .ref-tile:hover .ref-remove,
 .ref-remove:focus-visible {
@@ -6640,7 +6650,7 @@ select {
   border: 0;
   background: transparent;
   color: var(--tertiary);
-  font-size: calc(9px * var(--ui-scale));
+  font-size: var(--text-xs);
   font-weight: 600;
   line-height: 1;
   vertical-align: 1px;
@@ -6678,8 +6688,8 @@ select {
   border-color: var(--warning);
 }
 .help-tip:focus-visible {
-  outline: 1px solid var(--focus);
-  outline-offset: -4px;
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 .help-tip-text {
   position: absolute;
@@ -6775,7 +6785,7 @@ select {
   border-radius: var(--radius);
   background: var(--text);
   color: var(--base);
-  font-size: 10px;
+  font-size: var(--text-xs);
   font-weight: 600;
 }
 .compare-request-error {
@@ -6989,7 +6999,7 @@ label.setting-label {
   height: calc(12px * var(--ui-scale));
   border-radius: 50%;
   background: var(--text);
-  transition: transform 0.14s ease;
+  transition: transform var(--dur-1) var(--ease);
 }
 .switch:checked {
   background: var(--text);
@@ -7501,7 +7511,7 @@ label.setting-label {
 }
 .patch-toggle:disabled {
   cursor: default;
-  opacity: 0.4;
+  opacity: var(--disabled-opacity);
 }
 .patch-layer {
   position: absolute;
@@ -7652,8 +7662,8 @@ label.setting-label {
   border-radius: 999px;
   background: var(--recess);
   transition:
-    background 0.14s ease,
-    border-color 0.14s ease;
+    background var(--dur-1) var(--ease),
+    border-color var(--dur-1) var(--ease);
 }
 .patch-toggle-btn.on .patch-switch-track {
   border-color: var(--text);
@@ -7665,7 +7675,7 @@ label.setting-label {
   border-radius: 50%;
   background: var(--text);
   transform: translateX(0);
-  transition: transform 0.14s ease;
+  transition: transform var(--dur-1) var(--ease);
 }
 .patch-toggle-btn.on .patch-switch-thumb {
   background: var(--base);
@@ -8010,7 +8020,7 @@ label.setting-label {
 }
 .patch-action:disabled {
   cursor: default;
-  opacity: 0.4;
+  opacity: var(--disabled-opacity);
 }
 .patch-action:disabled:hover {
   background: var(--raised);
@@ -8445,7 +8455,7 @@ label.setting-label {
   height: 100%;
   border-radius: 999px;
   background: var(--accent);
-  transition: width 0.2s ease;
+  transition: width var(--dur-2) var(--ease);
 }
 .benchmark-hero-top {
   display: flex;
@@ -8456,7 +8466,7 @@ label.setting-label {
 }
 .benchmark-hero-score {
   font-size: calc(28px * var(--ui-scale));
-  font-weight: 650;
+  font-weight: var(--weight-semibold);
   line-height: 1.05;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
@@ -8598,7 +8608,7 @@ label.setting-label {
 }
 .benchmark-table-wrap:focus-visible {
   outline: 2px solid var(--focus);
-  outline-offset: 2px;
+  outline-offset: 1px;
   border-radius: var(--radius);
 }
 .benchmark-table {
@@ -8687,7 +8697,7 @@ label.setting-label {
 }
 .benchmark-search-input:focus-visible {
   outline: 2px solid var(--focus);
-  outline-offset: -1px;
+  outline-offset: -2px;
 }
 .benchmark-board-filters {
   display: flex;

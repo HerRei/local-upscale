@@ -55,12 +55,10 @@
     inset: 10% 2%;
     border-radius: 50%;
     background: radial-gradient(ellipse, var(--illustration-halo), transparent 68%);
-    animation: halo 7s ease-in-out infinite;
   }
   .back-frame {
     transform: rotate(8deg);
     transform-origin: 140px 80px;
-    animation: back-float 7s ease-in-out infinite;
   }
   .back-frame rect {
     fill: var(--illustration-back-fill);
@@ -70,9 +68,6 @@
     stroke: var(--illustration-back-detail);
     stroke-width: 3;
     stroke-linecap: round;
-  }
-  .picture-frame {
-    animation: float 6s ease-in-out infinite;
   }
   .picture {
     fill: var(--illustration-frame-fill);
@@ -95,17 +90,14 @@
     fill: var(--illustration-sun);
     opacity: 0.18;
     transform-origin: 172px 77px;
-    animation: glow 4s ease-in-out infinite;
   }
   .sheen {
     fill: var(--illustration-highlight);
     opacity: 0;
     transform-origin: 132px 100px;
-    animation: sheen 9s ease-in-out infinite;
   }
   .play {
     transform-origin: 213px 134px;
-    animation: play-float 5s ease-in-out infinite;
   }
   .play circle:not(.play-ring) {
     fill: var(--illustration-play-fill);
@@ -118,7 +110,6 @@
     stroke-width: 1.5;
     opacity: 0;
     transform-origin: 213px 134px;
-    animation: ring 5s ease-out infinite;
   }
   .play-mark {
     fill: var(--illustration-highlight);
@@ -126,39 +117,60 @@
   .pixels rect {
     fill: var(--illustration-pixel);
   }
-  .pixel-a {
-    animation:
-      drift 6.5s ease-in-out infinite,
-      breathe 5s ease-in-out infinite;
-  }
-  .pixel-b {
-    animation:
-      drift 8s ease-in-out -2s infinite,
-      breathe 6s ease-in-out -1s infinite;
-  }
-  .pixel-c {
-    animation:
-      drift 7s ease-in-out -4s infinite,
-      breathe 5.5s ease-in-out -3s infinite;
-  }
   .spark {
     stroke: var(--illustration-spark);
     stroke-width: 2;
     stroke-linecap: round;
     transform-origin: 231px 31px;
-    animation: twinkle 4.5s ease-in-out infinite;
   }
   .scan {
     opacity: 0;
     stroke: var(--overlay-text);
     stroke-width: 2;
-    animation: scan 8s ease-in-out infinite;
+  }
+  /* Nothing moves while the window is idle: the picture is still. Only the working view, which
+     says that something is happening, animates. */
+  .active .halo {
+    animation: halo 7s ease-in-out infinite;
+  }
+  .active .back-frame {
+    animation: back-float 7s ease-in-out infinite;
+  }
+  .active .picture-frame {
+    animation: float 6s ease-in-out infinite;
+  }
+  .active .sun-glow {
+    animation: glow 4s ease-in-out infinite;
+  }
+  .active .sheen {
+    animation: sheen 9s ease-in-out infinite;
+  }
+  .active .play {
+    animation: play-float 5s ease-in-out infinite;
+  }
+  .active .play-ring {
+    animation: ring 5s ease-out infinite;
+  }
+  .active .pixel-a {
+    animation:
+      drift 1.6s ease-in-out infinite,
+      breathe 1.6s ease-in-out infinite;
+  }
+  .active .pixel-b {
+    animation:
+      drift 1.6s ease-in-out -2s infinite,
+      breathe 1.6s ease-in-out -1s infinite;
+  }
+  .active .pixel-c {
+    animation:
+      drift 1.6s ease-in-out -4s infinite,
+      breathe 1.6s ease-in-out -3s infinite;
+  }
+  .active .spark {
+    animation: twinkle 4.5s ease-in-out infinite;
   }
   .active .scan {
     animation: scan 2.4s ease-in-out infinite;
-  }
-  .active .pixels rect {
-    animation-duration: 1.6s;
   }
   .still * {
     animation: none !important;

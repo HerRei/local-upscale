@@ -3308,11 +3308,11 @@
     z-index: 2;
     pointer-events: none;
     opacity: 0;
-    transition: opacity 160ms ease-out;
+    transition: opacity var(--dur-2) var(--ease);
   }
   .mask-peek.on {
     opacity: 1;
-    transition: opacity 100ms ease-in;
+    transition: opacity var(--dur-1) var(--ease);
   }
   @media (prefers-reduced-motion: reduce) {
     .active-tile,

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openApp } from './app';
 import { emit } from './fake-host';
-import { ready } from './fixtures';
+import { empty, ready, withOutputs } from './fixtures';
 
 // The three "working" indicators keep one DOM node and one running animation for a whole job:
 // nothing may restart them while progress, the clock tick and the status text change.
@@ -129,4 +129,45 @@ test('the sweep layer stays mounted while no edit runs, so showing it restarts n
   await openApp(page, ready);
   await expect(page.locator('.edit-sweep')).toHaveCount(1);
   await expect(page.locator('.edit-sweep')).toHaveCSS('opacity', '0');
+});
+
+// Nothing loops while the window is idle (the empty start, a photo added and waiting, a finished
+// photo): the pictures are still. Reduced motion is off here, so a loop would really run.
+for (const [name, scenario] of [
+  ['the empty start', empty],
+  ['a photo waiting', ready],
+  ['a finished photo', withOutputs],
+] as const)
+  test(`${name}: no animation runs at idle`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await openApp(page, scenario);
+    await page.waitForTimeout(1500);
+    const running = await page.evaluate(() =>
+      document
+        .getAnimations()
+        .filter((a) => a.playState === 'running')
+        .map((a) => {
+          const target = (a.effect as KeyframeEffect | null)?.target as Element | null;
+          return `${'animationName' in a ? (a as CSSAnimation).animationName : 'transition'} on ${target?.tagName}.${target?.getAttribute('class') ?? ''}`;
+        }),
+    );
+    expect(running).toEqual([]);
+  });
+
+test('the empty start paints no frame loop', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.addInitScript(() => {
+    (window as unknown as { __raf: number }).__raf = 0;
+    const raf = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (callback) => {
+      (window as unknown as { __raf: number }).__raf += 1;
+      return raf(callback);
+    };
+  });
+  await openApp(page, empty);
+  await page.waitForTimeout(500);
+  const before = await page.evaluate(() => (window as unknown as { __raf: number }).__raf);
+  await page.waitForTimeout(1500);
+  const after = await page.evaluate(() => (window as unknown as { __raf: number }).__raf);
+  expect(after - before).toBe(0);
 });
