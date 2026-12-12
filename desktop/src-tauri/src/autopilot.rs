@@ -513,6 +513,13 @@ fn engine_features(state: &AppState) -> AppResult<Vec<String>> {
 fn running_job_device(state: &AppState) -> AppResult<Option<String>> {
     let ids = {
         let runtime = lock(&state.runtime)?;
+        if let Some(device) = runtime
+            .speed_probe
+            .as_ref()
+            .and_then(|probe| probe.active_device())
+        {
+            return Ok(Some(device));
+        }
         let mut ids = runtime.active_batch_job_ids.clone();
         if !runtime.active_job_id.is_empty() {
             ids.insert(0, runtime.active_job_id.clone());
@@ -2159,8 +2166,31 @@ pub(crate) fn status_for(
         } else {
             None
         };
-    let mut book = lock(&state.autopilot).ok()?;
-    plan_for_with_model(&inputs, &mut book, identity.as_ref(), local_sha)
+    let mut plan = {
+        let mut book = lock(&state.autopilot).ok()?;
+        plan_for_with_model(&inputs, &mut book, identity.as_ref(), local_sha)?
+    };
+    if let ([photo], Some(change)) = (inputs.selected.as_slice(), plan.change.as_ref()) {
+        if plan.state == "suggest" {
+            let mut proposed = settings.clone();
+            write_change(&mut proposed, change, &plan.media_id, &plan.plan_id);
+            let estimate = |settings: &UiSettings| -> Option<crate::estimate::Estimate> {
+                let input = crate::commands::preview_batch_input(
+                    state,
+                    settings,
+                    Some(photo),
+                    &settings.task,
+                )
+                .ok()?;
+                crate::commands::estimate_start_answer(state, vec![photo.id.clone()], input)
+                    .ok()
+                    .flatten()
+            };
+            plan.estimate =
+                estimate(&proposed).and_then(|after| after.added_after(estimate(settings)));
+        }
+    }
+    Some(plan)
 }
 
 /// The plan computed afresh from the state, and the settings revision it was computed from.
@@ -2190,6 +2220,29 @@ fn current_plan(state: &AppState) -> AppResult<(Option<AutopilotPlan>, String)> 
         busy,
     );
     Ok((plan, settings_revision(&settings)))
+}
+
+pub(crate) fn estimate_plan_input(
+    state: &AppState,
+    plan_id: &str,
+) -> AppResult<(String, crate::types::StartBatchInput)> {
+    let (plan, revision) = current_plan(state)?;
+    let changed = || AppError::Validation("The photo or the settings changed.".into());
+    let plan = plan
+        .filter(|plan| plan.plan_id == plan_id)
+        .ok_or_else(changed)?;
+    let mut settings = lock(&state.settings)?.clone();
+    if settings_revision(&settings) != revision {
+        return Err(changed());
+    }
+    let change = plan.change.as_ref().ok_or_else(changed)?;
+    let photo = lock(&state.database)?
+        .get_media(&plan.media_id)?
+        .ok_or_else(changed)?;
+    write_change(&mut settings, change, &plan.media_id, plan_id);
+    let input =
+        crate::commands::preview_batch_input(state, &settings, Some(&photo), &settings.task)?;
+    Ok((plan.media_id, input))
 }
 
 // ---------------------------------------------------------------------------------------------

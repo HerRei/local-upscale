@@ -2466,3 +2466,113 @@ fn host_cost_bench() {
          progress(running)={progress_running:.4}ms finish_job={finish_ms:.4}ms"
     );
 }
+
+fn host_speed_key(device: &str, backend: &str) -> crate::speeds::SpeedKey {
+    crate::speeds::SpeedKey {
+        model_id: "span_photo_x4".into(),
+        model_sha256: "current-checkpoint".into(),
+        device: device.into(),
+        backend: backend.into(),
+        precision: "fp32".into(),
+        tile: 256,
+        halo: 16,
+        unit: "out_mp".into(),
+    }
+}
+
+fn host_record_speed(db: &Database, device: &str, backend: &str, seconds: f64, at: u64) {
+    db.record_speed(&crate::speeds::Sample {
+        key: host_speed_key(device, backend),
+        point: crate::speeds::SpeedPoint {
+            seconds,
+            measured_at: at,
+            ..Default::default()
+        },
+        source: crate::speeds::MeasuredSource::Job,
+    })
+    .unwrap();
+}
+
+#[test]
+fn host_speed_uses_the_lower_middle_of_the_newest_five() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("queue.db")).unwrap();
+    for (i, seconds) in [10.0, 6.0, 8.0, 9.0, 7.0, 5.0].into_iter().enumerate() {
+        host_record_speed(&db, "mps", "mps", seconds, i as u64 + 1);
+        if i == 3 {
+            assert_eq!(db.speed_rows().unwrap()[0].seconds, 8.0);
+        }
+    }
+    let row = &db.speed_rows().unwrap()[0];
+    assert_eq!((row.seconds, row.samples, row.measured_at), (7.0, 5, 6));
+    assert_eq!(row.spread, 1.0 / 7.0);
+}
+
+#[test]
+fn host_speed_three_consecutive_outliers_replace_the_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("queue.db")).unwrap();
+    for (i, seconds) in [3.0, 3.0, 3.0, 20.0, 21.0, 3.0, 22.0, 20.0, 21.0]
+        .into_iter()
+        .enumerate()
+    {
+        host_record_speed(&db, "mps", "mps", seconds, i as u64 + 1);
+        if i == 4 || i == 7 {
+            let row = &db.speed_rows().unwrap()[0];
+            assert_eq!(row.seconds, 3.0);
+            assert_eq!(row.measured_at, if i == 4 { 3 } else { 6 });
+        }
+    }
+    let row = &db.speed_rows().unwrap()[0];
+    assert_eq!((row.seconds, row.samples, row.measured_at), (21.0, 3, 9));
+}
+
+#[test]
+fn host_speed_neural_engine_samples_never_mix_with_gpu_samples() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("queue.db")).unwrap();
+    host_record_speed(&db, "mps", "mps", 3.0, 1);
+    host_record_speed(&db, "mps", "coreml", 1.0, 2);
+    let rows = db.speed_rows().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row.samples, 1);
+        assert_eq!(
+            row.seconds,
+            if row.key.backend == "coreml" {
+                1.0
+            } else {
+                3.0
+            }
+        );
+    }
+}
+
+#[test]
+fn host_speed_seeds_once_even_after_forgetting_and_reopening() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.db");
+    let db = Database::open(&path).unwrap();
+    let catalog = crate::catalog::load_catalog_in(dir.path()).unwrap();
+    db.save_engine_speeds(
+        "mps|auto|true",
+        &[serde_json::json!({
+            "model_id": "span_photo_x4", "unit": "megapixel", "backend": "coreml",
+            "seconds": 1.25, "updated": 531.5
+        })],
+    )
+    .unwrap();
+    db.seed_speeds(&catalog, None).unwrap();
+    let rows = db.speed_rows().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (rows[0].seconds, rows[0].samples, rows[0].measured_at),
+        (1.25, 1, 531)
+    );
+    assert_eq!(rows[0].key.backend, "coreml");
+    db.forget_speeds().unwrap();
+    drop(db);
+    let db = Database::open(&path).unwrap();
+    db.seed_speeds(&catalog, None).unwrap();
+    assert!(db.speed_rows().unwrap().is_empty());
+}

@@ -6436,7 +6436,7 @@ fn a_benchmark_asked_for_while_work_runs_leaves_that_work_s_cancellation_alone()
             runtime.active_batch_job_ids = batch;
         }
         lock(&state.worker.cancellation).unwrap().job_id = "running".into();
-        let error = start_benchmark_checked(&state).unwrap_err();
+        let error = start_benchmark_checked(&state, StartBenchmarkInput::default()).unwrap_err();
         assert!(
             error.to_string().contains("wait for the current work"),
             "{error}"
@@ -16800,4 +16800,195 @@ mod leaderboard_answers {
         assert_eq!(good.status, "uploaded");
         assert_eq!(good.rank, Some(2));
     }
+}
+#[test]
+fn host_estimate_matches_t1_when_two_runs_exist() {
+    let (_directory, state) = estimate_state();
+    for (media, seconds) in [("a", 12.0), ("b", 4.0)] {
+        start_jobs_checked(
+            &state,
+            StartBatchInput {
+                media_ids: vec![media.into()],
+                ..estimate_input(4)
+            },
+        )
+        .unwrap();
+        let db = lock(&state.database).unwrap();
+        let job = db.next_queued_job().unwrap().unwrap();
+        db.finish_job(&job.id, "completed", "out.png", "").unwrap();
+        db.record_job_duration(&job.id, seconds).unwrap();
+    }
+    let ids = vec!["c".into()];
+    let old = estimate_start_checked(&state, ids.clone(), estimate_input(4)).unwrap();
+    let estimate = estimate_start_answer(&state, ids, estimate_input(4))
+        .unwrap()
+        .unwrap();
+    assert_eq!(Some(estimate.seconds), old);
+    assert!(estimate.whole_job);
+    assert_eq!(estimate.source, crate::estimate::EstimateSource::Job);
+    assert!(estimate.measured_at.is_some());
+}
+
+#[test]
+fn host_estimate_catalog_only_plan_has_a_range() {
+    let (_directory, state) = estimate_state();
+    let estimate = estimate_start_answer(&state, vec!["c".into()], estimate_input(4))
+        .unwrap()
+        .unwrap();
+    assert_eq!(estimate.source, crate::estimate::EstimateSource::Catalog);
+    assert!(
+        0.0 < estimate.low && estimate.low < estimate.seconds && estimate.seconds < estimate.high
+    );
+    assert_eq!(estimate.parts.len(), 3);
+    assert!(estimate.measured_at.is_none());
+}
+
+#[test]
+fn host_estimate_span_12_mp_png_matches_measured_job() {
+    let (_directory, state) = estimate_state();
+    let mut media = lock(&state.database)
+        .unwrap()
+        .get_media("c")
+        .unwrap()
+        .unwrap();
+    (media.width, media.height) = (4000, 3000);
+    let request = json!({"type":"job_request","data":{
+        "device":"mps", "precision":"auto", "output_scale":4, "output_format":"png",
+        "tile_size":256, "halo":16, "neural_engine":false,
+        "stages":[{"kind":"upscale","model_id":"span_photo_x4"}]
+    }});
+    let estimate = crate::estimate::for_jobs(&state, &[(request, &media)], false)
+        .unwrap()
+        .unwrap();
+    assert!(
+        (estimate.seconds - 17.6).abs() <= 17.6 * 0.2,
+        "{estimate:?}"
+    );
+}
+
+fn host_probe_state() -> (
+    tempfile::TempDir,
+    Arc<AppState>,
+    std::sync::mpsc::Receiver<String>,
+) {
+    let (directory, state) = estimate_state();
+    lock(&state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .push("speed_probe_v1".into());
+    lock(&state.runtime).unwrap().worker = "ready".into();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    (directory, state, receiver)
+}
+
+fn host_probe_scope(model: &str) -> crate::speed_probe::Scope {
+    crate::speed_probe::Scope::Model {
+        model_id: model.into(),
+        device: "cpu".into(),
+    }
+}
+
+#[test]
+fn host_probe_refuses_running_and_waiting_jobs() {
+    let (_directory, state, pipe) = host_probe_state();
+    lock(&state.runtime)
+        .unwrap()
+        .begin_active_job("running".into());
+    let check = || {
+        let error =
+            crate::speed_probe::start_checked(&state, &host_probe_scope("hat_s_x4")).unwrap_err();
+        assert_eq!(
+            serde_json::to_value(error).unwrap(),
+            json!({"code":"queue_busy"})
+        );
+        assert!(pipe.try_recv().is_err());
+    };
+    check();
+    lock(&state.runtime).unwrap().take_active_job();
+    lock(&state.database)
+        .unwrap()
+        .insert_job("waiting", "a", "{}")
+        .unwrap();
+    check();
+}
+
+#[test]
+fn host_probe_start_keeps_finished_rows_and_queues_the_job() {
+    let (_directory, state, pipe) = host_probe_state();
+    crate::speed_probe::start_checked(&state, &host_probe_scope("hat_s_x4")).unwrap();
+    let request: Value = serde_json::from_str(&pipe.try_recv().unwrap()).unwrap();
+    assert_eq!(request["type"], "speed_probe_request");
+    assert_eq!(request["data"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(request["data"]["items"][0]["model_id"], "hat_s_x4");
+    let job = request["data"]["job_id"].as_str().unwrap();
+    let emit = |kind: &str, data: Value| {
+        crate::worker::apply_job_envelope(
+            &state,
+            &crate::types::WorkerEnvelope {
+                message_type: kind.into(),
+                data,
+            },
+        )
+        .unwrap()
+    };
+    emit(
+        "speed_probe_item",
+        json!({
+            "job_id": job, "model_id":"hat_s_x4", "device":"cpu", "backend":"cpu",
+            "precision":"fp32", "tile":256, "halo":16, "unit":"out_mp",
+            "seconds":0.4, "samples":3, "status":"ok"
+        }),
+    );
+    start_jobs_checked(
+        &state,
+        StartBatchInput {
+            media_ids: vec!["a".into()],
+            ..estimate_input(4)
+        },
+    )
+    .unwrap();
+    let stop: Value = serde_json::from_str(&pipe.try_recv().unwrap()).unwrap();
+    assert_eq!(stop["type"], "cancel_request");
+    assert_eq!(stop["data"]["job_id"], job);
+    assert_eq!(lock(&state.runtime).unwrap().active_job_id, job);
+    emit(
+        "speed_probe_done",
+        json!({"job_id":job, "items":1, "cancelled":true}),
+    );
+    let db = lock(&state.database).unwrap();
+    assert!(db.next_queued_job().unwrap().is_some());
+    let rows = db.speed_rows().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].source, crate::speeds::MeasuredSource::Probe);
+    assert_eq!(rows[0].seconds, 0.4);
+    let runtime = serde_json::to_value(&*lock(&state.runtime).unwrap()).unwrap();
+    assert_eq!(runtime["speed_probe"]["state"], "stopped");
+    assert_eq!(runtime["speed_probe"]["items"][0]["state"], "measured");
+    assert_eq!(runtime["active_job_id"], "");
+}
+
+#[test]
+fn host_probe_sends_nothing_for_missing_models_or_an_old_engine() {
+    let (_directory, state, pipe) = host_probe_state();
+    crate::speed_probe::start_checked(&state, &host_probe_scope("span_photo_x4")).unwrap();
+    assert!(pipe.try_recv().is_err());
+    let runtime = serde_json::to_value(&*lock(&state.runtime).unwrap()).unwrap();
+    assert_eq!(runtime["speed_probe"]["items"][0]["state"], "missing");
+    assert!(lock(&state.downloads).unwrap().is_empty());
+    lock(&state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .clear();
+    let error =
+        crate::speed_probe::start_checked(&state, &host_probe_scope("hat_s_x4")).unwrap_err();
+    assert_eq!(
+        serde_json::to_value(error).unwrap(),
+        json!({"code":"engine_not_ready"})
+    );
+    assert!(pipe.try_recv().is_err());
 }

@@ -64,6 +64,8 @@ pub struct WorkerControl {
     pub queue_paused: AtomicBool,
     /// Job IDs that belong to the current queue/batch run, used to summarize failures when the run ends.
     pub run_job_ids: Mutex<Vec<String>>,
+    /// Model IDs from stage_started, paired with stage_completed by job and index.
+    pub timed_stages: Mutex<HashMap<String, HashMap<u64, String>>>,
     /// The settings the last prepare_request was made for and when, so adding many photos
     /// asks once (`commands::prepare_next_photo_job`).
     pub last_prepare: Mutex<Option<(serde_json::Value, std::time::Instant)>>,
@@ -91,6 +93,7 @@ impl Default for WorkerControl {
             engine_ready_seen: AtomicBool::new(false),
             queue_paused: AtomicBool::new(false),
             run_job_ids: Mutex::new(Vec::new()),
+            timed_stages: Mutex::new(HashMap::new()),
             last_prepare: Mutex::new(None),
         }
     }
@@ -255,6 +258,9 @@ impl AppState {
         let model_root = effective_model_root(&paths, &settings);
         let catalog = load_catalog_in(&model_root)?;
         let latest_benchmark = settings::load_benchmark(&paths);
+        if let Err(error) = database.seed_speeds(&catalog, latest_benchmark.as_ref()) {
+            eprintln!("LocalSR could not copy earlier speed measurements: {error}");
+        }
         let programs = crate::programs::GrantedPrograms::default();
         programs.grant(&settings.external_ffmpeg_path);
         let media = database.list_media()?;
@@ -399,6 +405,14 @@ impl AppState {
         let recipes = lock(&self.recipes)?.clone();
         let capabilities = lock(&self.capabilities)?.clone();
         let engine = lock(&self.engine)?.clone();
+        crate::estimate::attach_queue_estimates(
+            self,
+            &catalog,
+            &capabilities,
+            engine.as_ref(),
+            &mut jobs,
+            &media,
+        )?;
         let latest_benchmark = lock(&self.latest_benchmark)?.clone();
         let model_root = effective_model_root(&self.paths, &settings);
         let model_directory_missing =

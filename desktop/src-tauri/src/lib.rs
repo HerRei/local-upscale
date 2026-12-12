@@ -2,6 +2,7 @@ pub mod app_archive_engine;
 #[cfg(target_os = "linux")]
 mod appimage_gstreamer;
 mod autopilot;
+mod benchmark_speeds;
 mod cache_cleanup;
 mod cancellation;
 mod catalog;
@@ -31,6 +32,7 @@ mod engine_files;
 mod engine_manager;
 mod engine_payload;
 mod error;
+mod estimate;
 mod found_marks;
 mod free_space;
 mod gpu_notice;
@@ -72,6 +74,8 @@ mod scan_check;
 mod settings;
 mod shared_files;
 mod snapshot_changes;
+mod speed_probe;
+mod speeds;
 mod state;
 mod stay_awake;
 mod step_results;
@@ -549,6 +553,11 @@ fn build_application(
                 commands::add_edit_references,
                 commands::remove_edit_references,
                 commands::start_benchmark,
+                benchmark_speeds::benchmark_plan,
+                benchmark_speeds::speed_rows,
+                speeds::forget_speeds,
+                speed_probe::improve_estimate,
+                speed_probe::cancel_improve_estimate,
                 commands::export_benchmark,
                 commands::fetch_benchmark_leaderboard,
                 commands::submit_benchmark_leaderboard,
@@ -574,6 +583,7 @@ fn build_application(
                 commands::start_model_trials,
                 commands::estimate_model_trials,
                 commands::estimate_start,
+                estimate::model_times,
                 commands::estimate_edit,
                 commands::list_media_results,
                 commands::list_all_media_results,

@@ -161,19 +161,8 @@ pub(crate) fn start_edit_checked(
         crate::protocol::EditSpeed::Lightning => Some(lightning_lora_path(state, &model.family)?),
         crate::protocol::EditSpeed::Full => None,
     };
-    let (settings_vram_limit_mb, settings_allow_any_size, settings_allow_over_minimum) = {
-        let settings = lock(&state.settings)?;
-        (
-            settings.edit_vram_limit_mb,
-            settings.edit_allow_any_size,
-            settings.edit_allow_over_minimum,
-        )
-    };
-    let edit_vram_limit_mb = input.edit_vram_limit_mb.unwrap_or(settings_vram_limit_mb);
-    let edit_allow_any_size = input.edit_allow_any_size.unwrap_or(settings_allow_any_size);
-    let edit_allow_over_minimum = input
-        .edit_allow_over_minimum
-        .unwrap_or(settings_allow_over_minimum);
+    let (edit_vram_limit_mb, edit_allow_any_size, edit_allow_over_minimum) =
+        edit_expert_options(state, &input)?;
     let device = lock(&state.capabilities)?
         .devices
         .iter()
@@ -326,7 +315,11 @@ pub(crate) fn start_edit_checked(
     if let (Err(_), Some(folder)) = (&admission, &reference_folder) {
         let _ = fs::remove_dir_all(folder);
     }
-    hold_queued_models(state, &admission?);
+    let queued = admission?;
+    hold_queued_models(state, &queued);
+    if !queued.is_empty() {
+        crate::speed_probe::stop_for_start(state);
+    }
     // Consume the launch plan ONLY after job admission succeeds, so failed checks never burn it.
     state
         .run_outputs
@@ -396,17 +389,71 @@ fn edit_photos(state: &AppState, ids: &[String]) -> AppResult<Vec<crate::types::
 pub async fn estimate_edit(
     state: State<'_, Arc<AppState>>,
     input: crate::editing::StartEditInput,
-) -> AppResult<Option<f64>> {
+    estimate_v1: Option<bool>,
+) -> AppResult<Value> {
     let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || estimate_edit_checked(&state, &input))
-        .await
-        .map_err(|error| AppError::Config(format!("Could not estimate the edit: {error}")))?
+    tauri::async_runtime::spawn_blocking(move || {
+        if estimate_v1 == Some(true) {
+            return Ok(serde_json::to_value(estimate_edit_answer(&state, &input)?)?);
+        }
+        Ok(serde_json::to_value(estimate_edit_checked(
+            &state, &input,
+        )?)?)
+    })
+    .await
+    .map_err(|error| AppError::Config(format!("Could not estimate the edit: {error}")))?
 }
 
 pub(crate) fn estimate_edit_checked(
     state: &AppState,
     input: &crate::editing::StartEditInput,
 ) -> AppResult<Option<f64>> {
+    let Some((request, photos)) = edit_estimate_items(state, input)? else {
+        return Ok(None);
+    };
+    let items = photos
+        .iter()
+        .map(|media| (request.to_string(), media))
+        .collect::<Vec<_>>();
+    lock(&state.database)?.estimate_requests_seconds(&items)
+}
+
+fn estimate_edit_answer(
+    state: &AppState,
+    input: &crate::editing::StartEditInput,
+) -> AppResult<Option<crate::estimate::Estimate>> {
+    let Some((request, photos)) = edit_estimate_items(state, input)? else {
+        return Ok(None);
+    };
+    let items = photos
+        .iter()
+        .map(|photo| (request.clone(), photo))
+        .collect::<Vec<_>>();
+    crate::estimate::for_jobs(state, &items, false)
+}
+
+fn edit_expert_options(
+    state: &AppState,
+    input: &crate::editing::StartEditInput,
+) -> AppResult<(u64, bool, bool)> {
+    let settings = lock(&state.settings)?;
+    Ok((
+        input
+            .edit_vram_limit_mb
+            .unwrap_or(settings.edit_vram_limit_mb),
+        input
+            .edit_allow_any_size
+            .unwrap_or(settings.edit_allow_any_size),
+        input
+            .edit_allow_over_minimum
+            .unwrap_or(settings.edit_allow_over_minimum),
+    ))
+}
+
+pub(crate) fn edit_estimate_items(
+    state: &AppState,
+    input: &crate::editing::StartEditInput,
+) -> AppResult<Option<(Value, Vec<crate::types::MediaItem>)>> {
     // Your own files differ from one run to the next under one id: no honest number.
     if input.model_id == crate::editing::CUSTOM_EDIT_MODEL_ID {
         return Ok(None);
@@ -422,6 +469,8 @@ pub(crate) fn estimate_edit_checked(
     if ids.len() > MAX_MEDIA_ITEMS {
         return Err(AppError::Validation("invalid batch size".into()));
     }
+    let (edit_vram_limit_mb, edit_allow_any_size, edit_allow_over_minimum) =
+        edit_expert_options(state, input)?;
     let database = lock(&state.database)?;
     let mut photos = Vec::with_capacity(ids.len());
     for id in &ids {
@@ -432,9 +481,8 @@ pub(crate) fn estimate_edit_checked(
             _ => return Ok(None),
         }
     }
-    // The work profile reads only the model, speed, steps, device, size and reference count;
-    // the placeholders never run. Each photo's size is its own work: a batch is the sum, under
-    // the rule of a photo batch (`estimate_requests_seconds`).
+    // The work profile uses the execution settings and the reference count. The paths are
+    // placeholders, and a photo's own dimensions determine its work units.
     let reference_placeholders = vec!["reference".to_owned(); input.reference_ids.len()];
     let request = build_edit_request(
         "estimate",
@@ -445,19 +493,14 @@ pub(crate) fn estimate_edit_checked(
         Path::new(""),
         input,
         None,
-        0,
-        false,
-        false,
+        edit_vram_limit_mb,
+        edit_allow_any_size,
+        edit_allow_over_minimum,
         None,
         None,
         reference_placeholders,
     );
-    let request = serde_json::to_string(&request)?;
-    let items: Vec<(String, &crate::types::MediaItem)> = photos
-        .iter()
-        .map(|media| (request.clone(), media))
-        .collect();
-    database.estimate_requests_seconds(&items)
+    Ok(Some((serde_json::to_value(request)?, photos)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3103,6 +3146,9 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
             .collect()
     })?;
     hold_queued_models(state, &queued);
+    if !queued.is_empty() {
+        crate::speed_probe::stop_for_start(state);
+    }
     // The files left out are named on their rows until the next Start that names them.
     {
         let mut reasons = lock(&state.skip_reasons)?;
@@ -4555,6 +4601,7 @@ fn admit_model_trials(
     })?;
     drop(database);
     hold_queued_models(state, &queued);
+    crate::speed_probe::stop_for_start(state);
     if lock(&state.runtime)?.active_job_id.is_empty() {
         worker::set_queue_paused_locked(state, false);
     }
@@ -4568,12 +4615,41 @@ fn ui_json(ui: Option<&ResultUi>) -> AppResult<String> {
         .unwrap_or_default())
 }
 
+pub(crate) fn trial_estimate_items(
+    state: &AppState,
+    media_id: &str,
+    model_ids: &[String],
+    base: &StartBatchInput,
+) -> AppResult<Vec<(Value, crate::types::MediaItem)>> {
+    let candidates = trial_candidates(state, media_id, model_ids, base, false)?;
+    let engine = lock(&state.engine)?.clone();
+    let media = lock(&state.database)?
+        .get_media(media_id)?
+        .ok_or_else(|| AppError::Validation("The selected image is no longer queued.".into()))?;
+    candidates
+        .iter()
+        .map(|candidate| {
+            let request = build_job_message_for_engine(
+                "estimate",
+                &media,
+                Path::new(""),
+                &state.paths.work_root,
+                &candidate.input,
+                &candidate.selection,
+                engine.as_ref(),
+            )?;
+            Ok((request, media.clone()))
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct TrialEstimate {
     model_id: String,
     model_label: String,
     /// Measured run time of the same work on this device; None when unknown.
     seconds: Option<f64>,
+    estimate: Option<crate::estimate::Estimate>,
 }
 
 /// Run times for "Try others…" before anything is queued, from earlier jobs
@@ -4597,6 +4673,9 @@ pub fn estimate_model_trials(
             .collect()
     };
     let engine = lock(&state.engine)?.clone();
+    let catalog = lock(&state.catalog)?.clone();
+    let capabilities = lock(&state.capabilities)?.clone();
+    let blocked = crate::speed_probe::blocked(&state)?;
     let database = lock(&state.database)?;
     let media = database
         .get_media(&media_id)?
@@ -4605,7 +4684,7 @@ pub fn estimate_model_trials(
     let requests = candidates
         .iter()
         .map(|candidate| {
-            Ok(build_job_message_for_engine(
+            build_job_message_for_engine(
                 "estimate",
                 &media,
                 Path::new(""),
@@ -4613,21 +4692,38 @@ pub fn estimate_model_trials(
                 &candidate.input,
                 &candidate.selection,
                 engine.as_ref(),
-            )?
-            .to_string())
+            )
         })
-        .collect::<AppResult<Vec<String>>>()?;
+        .collect::<AppResult<Vec<Value>>>()?;
     // One read of the measured runs serves every candidate.
-    let seconds = database.estimate_each_seconds(&requests, &media)?;
+    let seconds = database.estimate_each_seconds(
+        &requests.iter().map(Value::to_string).collect::<Vec<_>>(),
+        &media,
+    )?;
+    let estimator =
+        crate::estimate::Estimator::new(&database, &catalog, &capabilities, engine.as_ref(), true)?;
     Ok(candidates
         .iter()
         .zip(labels)
-        .zip(seconds)
-        .map(|((candidate, model_label), seconds)| TrialEstimate {
-            model_label,
-            model_id: candidate.input.model_id.clone(),
-            seconds,
-        })
+        .zip(seconds.into_iter().zip(requests))
+        .map(
+            |((candidate, model_label), (seconds, request))| TrialEstimate {
+                model_label,
+                model_id: candidate.input.model_id.clone(),
+                seconds,
+                estimate: estimator
+                    .job(&request, &media, &mut Default::default())
+                    .map(|mut estimate| {
+                        crate::estimate::improve_for(
+                            &mut estimate,
+                            &catalog,
+                            crate::estimate::work_for(&catalog, &request, &media),
+                            blocked,
+                        );
+                        estimate
+                    }),
+            },
+        )
         .collect())
 }
 
@@ -4640,24 +4736,64 @@ pub async fn estimate_start(
     state: State<'_, Arc<AppState>>,
     media_ids: Vec<String>,
     input: StartBatchInput,
-) -> AppResult<Option<f64>> {
+    estimate_v1: Option<bool>,
+) -> AppResult<Value> {
     let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || estimate_start_checked(&state, media_ids, input))
-        .await
-        .map_err(|error| AppError::Config(format!("Could not estimate the run: {error}")))?
+    // Existing windows read a scalar. W1 opts in to the C34 estimate.
+    tauri::async_runtime::spawn_blocking(move || {
+        if estimate_v1 == Some(true) {
+            return Ok(serde_json::to_value(estimate_start_answer(
+                &state, media_ids, input,
+            )?)?);
+        }
+        Ok(serde_json::to_value(estimate_start_checked(
+            &state, media_ids, input,
+        )?)?)
+    })
+    .await
+    .map_err(|error| AppError::Config(format!("Could not estimate the run: {error}")))?
 }
 
 pub(crate) fn estimate_start_checked(
     state: &AppState,
     media_ids: Vec<String>,
-    mut input: StartBatchInput,
+    input: StartBatchInput,
 ) -> AppResult<Option<f64>> {
+    let items = start_estimate_items(state, media_ids, input, false)?;
+    let pairs = items
+        .iter()
+        .map(|(request, media)| (request.to_string(), media))
+        .collect::<Vec<_>>();
+    lock(&state.database)?.estimate_requests_seconds(&pairs)
+}
+
+pub(crate) fn estimate_start_answer(
+    state: &AppState,
+    media_ids: Vec<String>,
+    input: StartBatchInput,
+) -> AppResult<Option<crate::estimate::Estimate>> {
+    let items = start_estimate_items(state, media_ids, input, true)?;
+    let refs = items
+        .iter()
+        .map(|(request, media)| (request.clone(), media))
+        .collect::<Vec<_>>();
+    crate::estimate::for_jobs(state, &refs, false)
+}
+
+pub(crate) fn start_estimate_items(
+    state: &AppState,
+    media_ids: Vec<String>,
+    mut input: StartBatchInput,
+    allow_missing: bool,
+) -> AppResult<Vec<(Value, crate::types::MediaItem)>> {
     if media_ids.is_empty() || input.task == "edit" {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     input.media_ids.clone_from(&media_ids);
     prepare_start_input(state, &mut input, StartScope::Job)?;
-    let selection = resolve_model_selection(state, &input)?;
+    let mut missing = Vec::new();
+    let selection =
+        resolve_model_selection_with(state, &input, allow_missing.then_some(&mut missing))?;
     validate_checkpoint_engine(&selection, lock(&state.engine)?.as_ref())?;
     let engine = lock(&state.engine)?.clone();
     let features = engine_features(state)?;
@@ -4666,15 +4802,14 @@ pub(crate) fn estimate_start_checked(
         let database = lock(&state.database)?;
         for id in &media_ids {
             let Some(item) = database.get_media(id)? else {
-                return Ok(None);
+                return Ok(Vec::new());
             };
             if item.probe_status != "ready" {
-                return Ok(None);
+                return Ok(Vec::new());
             }
             media.push(item);
         }
     }
-    let mut requests = Vec::with_capacity(media_ids.len());
     let mut items = Vec::with_capacity(media_ids.len());
     for media in media {
         // As Start queues it: a step that needs paint only on a painted photo, and a photo
@@ -4706,12 +4841,9 @@ pub(crate) fn estimate_start_checked(
             &photo_selection,
             engine.as_ref(),
         )?;
-        requests.push(message.to_string());
-        items.push(media);
+        items.push((message, media));
     }
-    let pairs: Vec<(String, &crate::types::MediaItem)> =
-        requests.into_iter().zip(items.iter()).collect();
-    lock(&state.database)?.estimate_requests_seconds(&pairs)
+    Ok(items)
 }
 
 /// The finished attempts of one media for the result choosers, with catalog
@@ -5193,13 +5325,12 @@ pub fn start_benchmark(
     app: AppHandle,
     input: Option<StartBenchmarkInput>,
 ) -> AppResult<()> {
-    let _requested_device = input.and_then(|value| value.device);
-    start_benchmark_checked(&state)?;
+    start_benchmark_checked(&state, input.unwrap_or_default())?;
     emit_state_changed(&app);
     Ok(())
 }
 
-fn start_benchmark_checked(state: &Arc<AppState>) -> AppResult<()> {
+fn start_benchmark_checked(state: &Arc<AppState>, input: StartBenchmarkInput) -> AppResult<()> {
     let _scheduler = lock(&state.scheduler)?;
     if state
         .updates
@@ -5215,7 +5346,15 @@ fn start_benchmark_checked(state: &Arc<AppState>) -> AppResult<()> {
             "wait for the inference worker to become ready".into(),
         ));
     }
-    let workload = benchmark_workload(lock(&state.engine)?.as_ref())?;
+    let engine = lock(&state.engine)?.clone();
+    let workload = benchmark_workload(engine.as_ref())?;
+    let model_speeds_supported = engine
+        .as_ref()
+        .is_some_and(|e| e.features.iter().any(|f| f == "speed_probe_v1"));
+    let include_speeds = model_speeds_supported && input.model_speeds.unwrap_or(true);
+    // The scored phase always compares all available devices.
+    let _requested_device = input.device;
+
     let installed_models = {
         let catalog = lock(&state.catalog)?;
         let candidates = benchmark_preset_candidates(&catalog.models);
@@ -5254,6 +5393,14 @@ fn start_benchmark_checked(state: &Arc<AppState>) -> AppResult<()> {
         "device": "all",
         "models": installed_models,
     }});
+    if model_speeds_supported {
+        let settings = lock(&state.settings)?;
+        message["data"]["skip_model_speeds"] = json!(!include_speeds);
+        message["data"]["include_kandinsky"] =
+            json!(input.kandinsky.unwrap_or(false) && include_speeds);
+        message["data"]["precision"] = json!(settings.precision);
+        message["data"]["tile"] = json!(settings.tile_size.clamp(64, 1024));
+    }
     {
         // Lock order: cancellation before runtime. Busy is checked before `prepare`, which
         // would otherwise replace a running benchmark's or batch's scratch bookkeeping.
@@ -5266,6 +5413,9 @@ fn start_benchmark_checked(state: &Arc<AppState>) -> AppResult<()> {
         }
         cancellation.prepare(&job_id, &mut message)?;
         runtime.begin_active_job(job_id.clone());
+        runtime.benchmark = Some(crate::benchmark_speeds::BenchmarkProgress::new(
+            include_speeds,
+        ));
         runtime.status_title = "Benchmark preparing".into();
         runtime.status_detail = "Loading the LocalSR v3 benchmark workload.".into();
         runtime.progress = 0.0;
@@ -7277,7 +7427,7 @@ pub(crate) fn preview_output_name_with_date(
     Ok(OutputNamePreview { name })
 }
 
-fn preview_batch_input(
+pub(crate) fn preview_batch_input(
     state: &AppState,
     settings: &UiSettings,
     media: Option<&crate::types::MediaItem>,
@@ -8516,7 +8666,7 @@ fn validate_system_outputs(input: &StartBatchInput, media: &Value) -> AppResult<
 /// The device a run uses. A device this computer does not report is refused, except
 /// the one saved in the settings: it stays saved, since the device may come back,
 /// and the run uses the CPU, which is always there.
-fn resolve_device(state: &AppState, requested: &str) -> AppResult<String> {
+pub(crate) fn resolve_device(state: &AppState, requested: &str) -> AppResult<String> {
     let capabilities = lock(&state.capabilities)?;
     let reported = |id: &str| capabilities.devices.iter().any(|device| device.id == id);
     if reported(requested) {

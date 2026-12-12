@@ -1919,6 +1919,7 @@ fn handle_worker_envelope(
             | "benchmark_completed"
             | "benchmark_cancelled"
             | "benchmark_failed"
+            | "speed_probe_done"
     );
     if envelope.message_type == "video_stage_progress"
         && string(&envelope.data, "stage") == "partial_finalizing"
@@ -1927,7 +1928,13 @@ fn handle_worker_envelope(
     }
     // Once cancelling, late progress must not restore "Enhancing" or enable
     // controls. Measurements may still update while the GPU drains.
-    if cancellation.is_cancelling(&job_id) && !terminal && envelope.message_type != "video_memory" {
+    if cancellation.is_cancelling(&job_id)
+        && !terminal
+        && !matches!(
+            envelope.message_type.as_str(),
+            "video_memory" | "speed_probe_item"
+        )
+    {
         return;
     }
     // A photo saved off screen needs no full preview: nothing would show it.
@@ -2049,6 +2056,7 @@ fn handle_worker_envelope(
             | "benchmark_completed"
             | "benchmark_cancelled"
             | "benchmark_failed"
+            | "speed_probe_done"
     ) {
         if let Err(error) = dispatch_next(state, app) {
             set_worker_failure(state, app, error.to_string());
@@ -2293,6 +2301,12 @@ fn accept_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppResul
     apply_worker_envelope(state, envelope)?;
     if matches!(
         envelope.message_type.as_str(),
+        "job_completed" | "video_job_completed" | "job_cancelled" | "job_failed"
+    ) {
+        lock(&state.worker.timed_stages)?.remove(&string(&envelope.data, "job_id"));
+    }
+    if matches!(
+        envelope.message_type.as_str(),
         "job_completed" | "video_job_completed"
     ) {
         state.worker.finished_job.store(true, Ordering::SeqCst);
@@ -2308,6 +2322,7 @@ fn accept_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppResul
             | "benchmark_completed"
             | "benchmark_cancelled"
             | "benchmark_failed"
+            | "speed_probe_done"
     ) {
         crate::stay_awake::sync(state);
     }
@@ -2370,6 +2385,8 @@ fn is_job_scoped(message_type: &str) -> bool {
             | "benchmark_completed"
             | "benchmark_cancelled"
             | "benchmark_failed"
+            | "speed_probe_done"
+            | "speed_probe_item"
     )
 }
 
@@ -2617,6 +2634,15 @@ fn end_saving(state: &AppState, envelope: &WorkerEnvelope) -> AppResult<()> {
 }
 
 fn apply_job_messages(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppResult<()> {
+    match envelope.message_type.as_str() {
+        "stage_started" => crate::speeds::stage_started(state, &envelope.data),
+        "stage_completed" => {
+            if let Err(error) = crate::speeds::stage_completed(state, &envelope.data) {
+                eprintln!("LocalSR could not save a stage speed: {error}");
+            }
+        }
+        _ => {}
+    }
     let id = string(&envelope.data, "job_id");
     let (member, background, batch_keep, batch_ids) = {
         let runtime = lock(&state.runtime)?;
@@ -3553,6 +3579,13 @@ pub(crate) fn apply_job_envelope(
                 }
             }
         }
+        "speed_probe_item" => crate::speed_probe::item(state, data)?,
+        "speed_probe_done" => {
+            let mut runtime = lock(&state.runtime)?;
+            if crate::speed_probe::done(&mut runtime, data) {
+                hold_until_restart(&mut runtime, data);
+            }
+        }
         "benchmark_started" => {
             let mut runtime = lock(&state.runtime)?;
             runtime.begin_active_job(string(data, "job_id"));
@@ -3603,6 +3636,13 @@ pub(crate) fn apply_job_envelope(
             let total_units = integer(data, "total_units");
             let mut runtime = lock(&state.runtime)?;
             runtime.progress = percentage(data, "percentage");
+            if let Some(benchmark) = runtime.benchmark.as_mut() {
+                benchmark.stage(
+                    &string(data, "stage"),
+                    integer(data, "stage_index"),
+                    integer(data, "stage_count"),
+                );
+            }
             runtime.status_title = "Benchmark running".into();
             runtime.status_detail = if event == "progress" && completed_units > 0 {
                 if total_units > 0 {
@@ -3634,6 +3674,9 @@ pub(crate) fn apply_job_envelope(
                     .as_secs(),
             );
             settings::save_benchmark(&state.paths, &result)?;
+            if let Err(error) = crate::benchmark_speeds::save(state, &result) {
+                eprintln!("LocalSR could not save benchmark speed measurements: {error}");
+            }
             *lock(&state.latest_benchmark)? = Some(result.clone());
             let mut runtime = lock(&state.runtime)?;
             runtime.take_active_job();
@@ -4571,6 +4614,10 @@ fn clear_pending_on_engine_exit(state: &AppState) {
         .fail_all("The engine stopped before it answered.");
     state.scan_checks.clear_all();
     state.model_speeds.clear_all();
+    crate::speed_probe::engine_exited(state);
+    if let Ok(mut stages) = state.worker.timed_stages.lock() {
+        stages.clear();
+    }
     crate::patch_preview::engine_started(state);
     crate::autopilot::engine_started(state);
 }
@@ -4871,9 +4918,7 @@ fn should_emit_state_changed(message_type: &str) -> bool {
             | "video_memory"
             | "video_frame_completed"
             | "benchmark_progress"
-            | "benchmark_stage_started"
             | "benchmark_stage_progress"
-            | "benchmark_stage_completed"
             | "benchmark_preview"
             | "benchmark_tile"
             | "live_preview_frame"

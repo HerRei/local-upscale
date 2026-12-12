@@ -8449,3 +8449,63 @@ fn the_save_status_is_the_one_the_engine_sends() {
         "save_status_message in output_publish.py no longer starts with {SAVE_STATUS_PREFIX:?}"
     );
 }
+
+#[test]
+fn completed_benchmark_records_only_successful_catalog_model_speeds() {
+    let directory = tempfile::tempdir().unwrap();
+    let state =
+        Arc::new(AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap());
+    let id = "benchmark-model-speeds";
+    let send = |rows: Option<Value>| {
+        lock(&state.runtime).unwrap().begin_active_job(id.into());
+        let mut result = json!({
+            "workload_version": "localsr-benchmark-v3.1", "backend": "mps",
+            "device": "mps", "model_id": "span_photo_x4", "model_name": "SPAN",
+            "scale": 4, "input_width": 256, "input_height": 256, "warmup_count": 1,
+            "measured_frame_count": 3, "median_inference_ms": 10, "p95_inference_ms": 11,
+            "end_to_end_fps": 10, "processed_megapixels_per_second": 5, "total_elapsed_seconds": 8,
+            "peak_memory_bytes": null, "score": 1000
+        });
+        if let Some(rows) = rows {
+            result["model_speeds"] = rows;
+        }
+        assert!(accept_envelope(
+            &state,
+            &envelope(
+                "benchmark_completed",
+                json!({
+                    "job_id":id, "result":result,
+                })
+            )
+        )
+        .unwrap());
+    };
+    send(None);
+    assert!(lock(&state.database)
+        .unwrap()
+        .speed_rows()
+        .unwrap()
+        .is_empty());
+    let good = json!({
+        "model_id":"span_photo_x4", "device":"mps", "backend":"mps+coreml", "precision":"float32",
+        "tile":256, "halo":16, "unit":"out_mp", "seconds":0.028, "samples":3, "cv_percent":4,
+        "load_seconds":1.2, "status":"ok", "neural_engine":true, "measured_at":1234
+    });
+    let mut rejected = good.clone();
+    rejected["status"] = json!("route_rejected");
+    rejected["device"] = json!("cuda:0");
+    let mut unknown = good.clone();
+    unknown["model_id"] = json!("external-checkpoint");
+    send(Some(json!([good, rejected, unknown])));
+    let rows = lock(&state.database).unwrap().speed_rows().unwrap();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row.source, crate::speeds::MeasuredSource::Benchmark);
+    assert_eq!(
+        (row.seconds, row.measured_at, row.load_seconds),
+        (0.028, 1234, Some(1.2))
+    );
+    assert_eq!(row.key.backend, "mps+coreml");
+    let saved = serde_json::to_value(settings::load_benchmark(&state.paths).unwrap()).unwrap();
+    assert_eq!(saved["model_speeds"][0]["seconds"], 0.028);
+}

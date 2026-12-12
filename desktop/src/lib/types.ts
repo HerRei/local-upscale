@@ -346,6 +346,7 @@ export interface QueueSummary {
 }
 
 export interface JobRecord {
+  estimate?: Estimate | null;
   /** The primary model of the recorded request, and its catalog name. */
   model_id?: string;
   model_label?: string;
@@ -848,6 +849,7 @@ export interface AutopilotApplied {
 
 /** Suggestions for the selected photo; `RuntimeStatus.autopilot` while they are switched on. */
 export interface AutopilotPlan {
+  estimate?: Estimate | null;
   plan_id: string;
   media_id: string;
   quality: string;
@@ -899,7 +901,36 @@ export interface PatchReplace {
   model_id: string;
 }
 
+export type ImproveEstimateScope =
+  | { kind: 'start'; media_ids: string[]; input: StartBatchInput }
+  | { kind: 'edit'; input: StartEditInput }
+  | { kind: 'plan'; plan_id: string }
+  | { kind: 'trials'; media_id: string; model_ids: string[]; base: StartBatchInput }
+  | { kind: 'model'; model_id: string; device: string };
+
+export interface SpeedProbeProgress {
+  state: 'running' | 'done' | 'stopped' | 'failed';
+  scope_key: string;
+  done: number;
+  total: number;
+  fraction: number;
+  current_model_id: string;
+  items: {
+    model_id: string;
+    state: 'waiting' | 'running' | 'measured' | 'missing' | 'rejected' | 'failed';
+    code?: 'route' | 'memory' | 'engine';
+  }[];
+}
+
 export interface RuntimeStatus {
+  speed_probe?: SpeedProbeProgress;
+  speed_revision?: number;
+  benchmark?: {
+    phase: BenchmarkPhaseId;
+    phases: { id: BenchmarkPhaseId; state: 'waiting' | 'running' | 'done' | 'skipped' }[];
+    model_index?: number;
+    model_total?: number;
+  };
   /** Sent when the engine lists `patch_preview`. */
   patches?: { a: PatchState; b: PatchState };
   /** Suggestions for the selected photo; absent while they are switched off. */
@@ -1049,7 +1080,46 @@ export interface BenchmarkedModelSummary {
   recommended_seconds_per_input_mp?: number | null;
 }
 
+export type BenchmarkPhaseId = 'quick' | 'best' | 'cleanup' | 'model_speeds';
+
+export interface BenchmarkModelSpeed {
+  model_id: string;
+  model_sha256?: string | null;
+  device: string;
+  backend: string;
+  precision: string;
+  tile: number;
+  halo: number;
+  unit: 'out_mp' | 'run' | 'tile1024';
+  seconds: number | null;
+  samples: number;
+  cv_percent: number | null;
+  load_seconds: number | null;
+  status: 'ok' | 'missing' | 'route_rejected' | 'failed';
+  reason: string;
+  neural_engine: boolean;
+  measured_at: number | null;
+}
+
+export interface BenchmarkPlanAnswer {
+  score: Estimate;
+  model_speeds: { models: number; estimate: Estimate };
+  kandinsky?: { installed: boolean; estimate: Estimate } | null;
+}
+
+export interface BenchmarkSpeedRow {
+  model_id: string;
+  name: string;
+  group: 'upscale' | 'fix' | 'redraw';
+  role: string;
+  device_id: string;
+  device_name: string;
+  estimate: Estimate | null;
+  state: 'idle' | 'waiting' | 'running' | 'measured' | 'skipped' | 'rejected';
+}
+
 export interface BenchmarkResult {
+  model_speeds?: BenchmarkModelSpeed[];
   workload_version: string;
   backend: string;
   device: string;
@@ -1401,7 +1471,40 @@ export interface ComparisonPair {
   showing: ComparisonSlot;
   against: ComparisonSlot;
 }
+export type EstimateSource = 'job' | 'probe' | 'benchmark' | 'anchor' | 'shared' | 'catalog';
+
+export interface EstimatePart {
+  model_id: string;
+  stage: string;
+  seconds: number;
+  source: EstimateSource;
+  measured_at: number | null;
+  samples?: number;
+  stale?: 'age' | 'version';
+  anchor_model_id?: string;
+}
+
+export type ImproveEstimateBlock =
+  | 'queue_busy' | 'engine_not_ready' | 'downloading' | 'updating' | 'benchmark_running';
+
+export interface Estimate {
+  seconds: number;
+  low: number;
+  high: number;
+  source: EstimateSource;
+  measured_at: number | null;
+  parts: EstimatePart[];
+  whole_job?: boolean;
+  device_name?: string;
+  class_name?: string;
+  shared_count?: number;
+  improve?: { models: number; of: number; seconds: number; blocked?: ImproveEstimateBlock };
+}
+
+export type ModelTimeAnswer = { model_id: string; estimate: Estimate | null };
+
 export interface TrialEstimate {
+  estimate?: Estimate | null;
   model_id: string;
   model_label: string;
   seconds: number | null;

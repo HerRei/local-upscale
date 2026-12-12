@@ -295,6 +295,10 @@ const RECENT_RUNS: usize = 5;
 /// slept, a small image is mostly fixed costs. So runs much smaller than the largest are
 /// left out and the lower middle value of the rest is taken, not the latest or the average.
 pub fn typical_seconds_per_unit(runs: &[(f64, f64)]) -> Option<f64> {
+    typical_rate_and_spread(runs).map(|(rate, _)| rate)
+}
+
+pub(crate) fn typical_rate_and_spread(runs: &[(f64, f64)]) -> Option<(f64, f64)> {
     let recent: Vec<(f64, f64)> = runs
         .iter()
         .copied()
@@ -313,7 +317,12 @@ pub fn typical_seconds_per_unit(runs: &[(f64, f64)]) -> Option<f64> {
         .map(|(units, seconds)| seconds / units)
         .collect();
     rates.sort_by(f64::total_cmp);
-    Some(rates[(rates.len() - 1) / 2])
+    let middle = rates[(rates.len() - 1) / 2];
+    for rate in &mut rates {
+        *rate = (*rate - middle).abs();
+    }
+    rates.sort_by(f64::total_cmp);
+    Some((middle, rates[(rates.len() - 1) / 2] / middle))
 }
 
 /// Fills in each job's typical speed from the completed runs of its own workload in `jobs`

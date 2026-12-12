@@ -1,3 +1,5 @@
+mod speeds;
+
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -446,6 +448,7 @@ impl Database {
             );
             ",
         )?;
+        speeds::create_tables(&connection)?;
         if let Err(error) = backfill_saved_model_runs(&connection) {
             eprintln!("LocalSR could not copy earlier job speeds: {error}");
         }
@@ -1152,6 +1155,7 @@ impl Database {
                 work_units,
                 elapsed_seconds: row.get(14)?,
                 seconds_per_unit: 0.0,
+                estimate: None,
                 kind,
                 label,
                 model_name: None,
@@ -1688,9 +1692,9 @@ impl Database {
     }
 
     /// Every completed, measured job as (work profile, units, seconds), newest first.
-    fn completed_runs(&self) -> AppResult<Vec<(String, f64, f64)>> {
+    pub(crate) fn completed_runs(&self) -> AppResult<Vec<crate::estimate::WorkRun>> {
         let mut statement = self.connection.prepare(
-            "SELECT jobs.request_json, media.width, media.height, media.frame_count, media.hdr_format, jobs.elapsed_seconds
+            "SELECT jobs.request_json, media.width, media.height, media.frame_count, media.hdr_format, jobs.elapsed_seconds, jobs.updated_at
                FROM jobs JOIN media ON media.id = jobs.media_id
               WHERE jobs.status='completed' AND jobs.elapsed_seconds > 0
               ORDER BY jobs.updated_at DESC, jobs.rowid DESC",
@@ -1706,7 +1710,15 @@ impl Database {
                 &row.get::<_, String>(4)?,
             );
             if !key.is_empty() && units > 0.0 {
-                runs.push((key, units, row.get::<_, f64>(5)?));
+                let seconds: f64 = row.get(5)?;
+                if seconds.is_finite() {
+                    runs.push(crate::estimate::WorkRun {
+                        key,
+                        units,
+                        seconds,
+                        measured_at: (row.get::<_, i64>(6)?.max(0) / 1000) as u64,
+                    });
+                }
             }
         }
         Ok(runs)
@@ -1824,15 +1836,19 @@ impl Database {
     /// The output file the saved request of a job names, which is the only file the
     /// engine may report as that job's result. None for a job that was never queued.
     pub fn requested_output(&self, id: &str) -> AppResult<Option<String>> {
+        Ok(self
+            .job_request(id)?
+            .and_then(|request| request_output(&request).map(str::to_owned)))
+    }
+
+    pub fn job_request(&self, id: &str) -> AppResult<Option<serde_json::Value>> {
         let request: Option<String> = self
             .connection
             .query_row("SELECT request_json FROM jobs WHERE id=?1", [id], |row| {
                 row.get(0)
             })
             .optional()?;
-        Ok(request
-            .and_then(|request| serde_json::from_str::<serde_json::Value>(&request).ok())
-            .and_then(|request| request_output(&request).map(str::to_owned)))
+        Ok(request.and_then(|request| serde_json::from_str(&request).ok()))
     }
 
     pub fn unfinished_job_needs_model(&self, path: &Path) -> AppResult<bool> {
@@ -2312,7 +2328,7 @@ impl Database {
 }
 
 fn estimate_from_runs(
-    runs: &[(String, f64, f64)],
+    runs: &[crate::estimate::WorkRun],
     request: &str,
     media: &MediaItem,
 ) -> Option<f64> {
@@ -2328,8 +2344,8 @@ fn estimate_from_runs(
     }
     let same: Vec<(f64, f64)> = runs
         .iter()
-        .filter(|(candidate, _, _)| *candidate == key)
-        .map(|(_, measured_units, seconds)| (*measured_units, *seconds))
+        .filter(|run| run.key == key)
+        .map(|run| (run.units, run.seconds))
         .collect();
     crate::queue_timing::typical_seconds_per_unit(&same).map(|speed| speed * units)
 }
