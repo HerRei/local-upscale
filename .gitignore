@@ -24,6 +24,7 @@ Thumbs.db
 .vscode/
 *.swp
 desktop/node_modules/
+desktop/perf/u1/out/
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
 

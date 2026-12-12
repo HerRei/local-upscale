@@ -81,6 +81,14 @@ jobs:
       - name: Run the UI tests against the Vite dev server
         working-directory: desktop
         run: npx playwright test --grep-invert @visual --shard=${{ matrix.shard }}/2
+      # The window audit (axe, geometry, keyboard) needs no pixel baselines, so it runs on
+      # one shard only.
+      - name: Run the window audit and the keyboard audit
+        if: matrix.shard == 1
+        working-directory: desktop
+        run: |
+          npm run u1:audit
+          npm run u1:keyboard
       - name: Keep the report of a failed run
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
