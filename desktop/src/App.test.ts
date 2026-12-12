@@ -20696,6 +20696,41 @@ describe('Image sequence as a video', () => {
       expect(startBtn!.title).toBe('Turn off added frames first: they work on 8-bit pictures.');
     });
   });
+
+  it('blocks download-then-start with PNG 16-bit sequence and frame interpolation when the interpolation model is missing', async () => {
+    const conflict = readySnapshot([video('clip', true)]);
+    conflict.engine!.features.push('video_interpolation');
+    conflict.catalog.interpolation_models.forEach((model) => (model.installed = false));
+    Object.assign(conflict.settings, {
+      task: 'video',
+      video_task: 'upscale',
+      selected_video_model_id: 'frame_by_frame',
+      selected_model_id: 'hat_s_x4',
+      output_scale: 2,
+      video_container: 'sequence',
+      video_codec: 'png16',
+      video_interpolation: 'x2',
+    });
+    const user = await mountWith(conflict);
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: /Download .* then/ })).toBeNull();
+      const startBtn = document.querySelector('.status-actions .start') as HTMLButtonElement | null;
+      expect(startBtn).toBeTruthy();
+      expect(startBtn!.disabled).toBe(true);
+      expect(startBtn!.title).toBe('Turn off added frames first: they work on 8-bit pictures.');
+    });
+    await user.click(document.querySelector('.status-actions .start') as HTMLButtonElement);
+    expect(api.downloadModel).not.toHaveBeenCalled();
+    expect(api.startJobs).not.toHaveBeenCalled();
+
+    await chooseMenuItem('file.start');
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      within(dialog).getByText('Turn off added frames first: they work on 8-bit pictures.'),
+    ).toBeTruthy();
+    expect(api.downloadModel).not.toHaveBeenCalled();
+    expect(api.startJobs).not.toHaveBeenCalled();
+  });
 });
 
 describe('Remove objects', () => {
