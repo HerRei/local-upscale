@@ -6,7 +6,6 @@ import functools
 import glob
 import json
 import os
-import resource
 import shutil
 import subprocess
 import sys
@@ -21,6 +20,7 @@ from ..workload import (
     REPO_ROOT,
     PhaseHooks,
     install_audit_hook,
+    peak_host_rss_mb,
     redirect_cache_env,
     run_bounded_workload,
 )
@@ -55,17 +55,6 @@ def _read_linux_fdinfo_compute_ns(pid: int) -> int | None:
                     except ValueError:
                         pass
     return total if found else None
-
-
-def _host_rss_mb() -> float:
-    try:
-        import psutil
-
-        return round(psutil.Process().memory_info().rss / (1024 * 1024), 1)
-    except Exception:
-        ru = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        divisor = (1024 * 1024) if sys.platform == "darwin" else 1024
-        return round(ru / divisor, 1)
 
 
 @contextmanager
@@ -366,7 +355,7 @@ def run_onnx_backend(
     }.get(backend, f"onnx-{backend}")
 
     plat = f"{sys.platform}-{os.uname().machine}" if hasattr(os, "uname") else sys.platform
-    host_rss = _host_rss_mb()
+    host_rss = peak_host_rss_mb()
     summary, pf_events = summarize_onnx(
         cap["ort_jsons"],
         platform=plat,

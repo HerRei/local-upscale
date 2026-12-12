@@ -6,6 +6,7 @@ import contextlib
 import functools
 import math
 import os
+import shutil
 import statistics
 import sys
 import threading
@@ -128,13 +129,30 @@ def check_free_disk_gb(path: Path, min_gb: float = 6.0) -> float:
     probe = path.expanduser().resolve()
     while not probe.exists() and probe.parent != probe:
         probe = probe.parent
-    st = os.statvfs(probe)
-    free_gb = (st.f_bavail * st.f_frsize) / (1024**3)
+    free_gb = shutil.disk_usage(probe).free / (1024**3)
     if free_gb < min_gb:
         raise RuntimeError(
             f"Refusing trace: only {free_gb:.2f} GiB free at {probe} (require >= {min_gb:.1f} GiB)"
         )
     return round(free_gb, 2)
+
+
+def peak_host_rss_mb() -> float | None:
+    """Peak resident memory of this process in MiB: ``ru_maxrss`` on macOS and Linux, the
+    peak working set on Windows (which has no ``resource`` module), else None."""
+    try:
+        import resource
+    except ImportError:
+        try:
+            import psutil
+
+            peak = getattr(psutil.Process().memory_info(), "peak_wset", None)
+        except Exception:  # noqa: BLE001 - psutil missing or refused: no number, no guess
+            return None
+        return None if peak is None else round(peak / (1024 * 1024), 1)
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    # ru_maxrss is in bytes on macOS and in KiB on Linux.
+    return round(peak / (1024 * 1024 if sys.platform == "darwin" else 1024), 1)
 
 
 def install_audit_hook(*, block_network: bool = True) -> None:

@@ -5,7 +5,6 @@ from __future__ import annotations
 import gzip
 import json
 import os
-import resource
 import sys
 from contextlib import nullcontext
 from pathlib import Path
@@ -16,20 +15,10 @@ from ..summarize import summarize_kineto
 from ..workload import (
     PhaseHooks,
     install_audit_hook,
+    peak_host_rss_mb,
     redirect_cache_env,
     run_bounded_workload,
 )
-
-
-def _host_rss_mb() -> float:
-    try:
-        import psutil
-
-        return round(psutil.Process().memory_info().rss / (1024 * 1024), 1)
-    except Exception:
-        ru = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        divisor = (1024 * 1024) if sys.platform == "darwin" else 1024
-        return round(ru / divisor, 1)
 
 
 def run_kineto_backend(
@@ -143,7 +132,7 @@ def run_kineto_backend(
             "torch.profiler did not emit a trace; verify wait + warmup + active steps completed."
         )
 
-    host_rss = _host_rss_mb()
+    host_rss = peak_host_rss_mb()
     memory_peak: dict[str, Any] = {"host_rss_mb": host_rss}
     peak_mem_mb = host_rss
     if is_gpu:

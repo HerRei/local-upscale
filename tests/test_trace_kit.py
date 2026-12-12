@@ -139,12 +139,48 @@ def test_redirect_cache_env_and_disk_check(tmp_path, monkeypatch):
         assert expected.is_relative_to(out_dir / "cache")
 
     monkeypatch.setattr(
-        os,
-        "statvfs",
-        lambda _p: SimpleNamespace(f_bavail=1024, f_frsize=4096),  # ~4 MB
+        workload.shutil,
+        "disk_usage",
+        lambda _p: SimpleNamespace(total=1 << 40, used=(1 << 40) - (4 << 20), free=4 << 20),
     )
     with pytest.raises(RuntimeError, match="only .* GiB free"):
         workload.check_free_disk_gb(out_dir, min_gb=6.0)
+
+
+def test_trace_backends_load_where_the_resource_module_does_not_exist():
+    """Windows has no ``resource`` module; the ONNX tracer (DirectML, QNN) runs there."""
+    code = (
+        "import sys; sys.modules['resource'] = None\n"
+        "from scripts.trace import workload\n"
+        "from scripts.trace.backends import onnx_ep, torch_kineto\n"
+        "print(workload.peak_host_rss_mb())\n"
+    )
+    res = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    peak = res.stdout.strip()
+    if sys.platform == "win32":
+        assert float(peak) > 0
+    else:
+        # Without ``resource`` only Windows' peak working set is left: no number, no guess.
+        assert peak == "None"
+
+
+def test_peak_host_rss_is_a_peak_not_the_current_size():
+    psutil = pytest.importorskip("psutil")
+    held = bytearray(96 * 1024 * 1024)
+    held[::4096] = b"x" * len(held[::4096])
+    del held
+    current = psutil.Process().memory_info().rss / (1024 * 1024)
+    peak = workload.peak_host_rss_mb()
+    assert peak is not None
+    assert peak >= current - 0.05  # the peak is rounded to 0.1 MiB
+    assert peak >= 96
 
 
 def test_audit_hook_blocks_pictures_and_network_in_subprocess():
