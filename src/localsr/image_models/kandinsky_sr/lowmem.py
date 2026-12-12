@@ -1,0 +1,609 @@
+"""Kandinsky ImageSR in less memory (prototype, KLM lane): for 4-8 GB graphics cards and 8 GB Macs.
+
+Every technique here keeps the arithmetic of the resident pipeline (``engine.py``):
+
+- **Block streaming**: the 50 transformer blocks stay in host memory (pinned on CUDA and
+  ROCm); each one is copied into one of two device slots just before it runs, and on CUDA and
+  ROCm the next block is copied on a side stream while the current one computes. The slots run
+  the blocks' own code on the same values, so the output is the resident output.
+- **Chunked attention**: the transformer's self-attention takes its 4096 queries in chunks, so
+  the score matrix (20 x 4096 x 4096) is never whole where no fused kernel exists (Apple GPUs,
+  older cards). Every query row's softmax is the same.
+- **Banded VAE**: the VAE's convolutions at 256 px and more run in horizontal bands with a
+  one-row halo, and each GroupNorm uses the statistics of the whole tensor (gathered band by
+  band), so the result is the whole-tile VAE's up to rounding, unlike Diffusers' tiling.
+- **Direct Q8 expansion**: Q8 weights expand straight into the compute dtype (the FP32 product
+  is exact and rounded once, as before) without the FP32 copies of the whole layer.
+
+``LowMemoryPlan`` says which are on; ``apply_plan`` puts a plan on a loaded pipeline.
+"""
+
+from __future__ import annotations
+
+import copy
+from collections.abc import Iterator
+from dataclasses import dataclass
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+# Below this many rows a VAE tensor is processed whole (the latent-size mid block, 128 px).
+BAND_MIN_ROWS = 256
+
+
+@dataclass(frozen=True)
+class LowMemoryPlan:
+    """Which memory savers run. The default is the resident pipeline."""
+
+    stream_blocks: bool = False
+    attention_chunk: int | None = None
+    vae_band_rows: int | None = None
+    direct_q8: bool = False
+    # With streaming: the Q8 blocks stay in the memory-mapped GGUF file instead of a host copy,
+    # so the system can drop and re-read them (8 GB Macs); see MappedQ8Linear.
+    mapped: bool = False
+
+    @classmethod
+    def parse(cls, text: str | None) -> LowMemoryPlan:
+        """``"stream,attn:1024,vae:128,direct,map"``; empty or None is the resident plan."""
+        values: dict = {}
+        for part in (text or "").split(","):
+            part = part.strip()
+            if not part:
+                continue
+            name, _, number = part.partition(":")
+            if name == "stream":
+                values["stream_blocks"] = True
+            elif name == "attn":
+                values["attention_chunk"] = int(number)
+            elif name == "vae":
+                values["vae_band_rows"] = int(number)
+            elif name == "direct":
+                values["direct_q8"] = True
+            elif name == "map":
+                values["mapped"] = True
+            else:
+                raise ValueError(f"Unknown low-memory option {part!r}")
+        return cls(**values)
+
+    @property
+    def is_resident(self) -> bool:
+        return self == LowMemoryPlan()
+
+
+# ----- block streaming ------------------------------------------------------------------------
+
+
+def _tensors(module: nn.Module) -> dict[str, torch.Tensor]:
+    named = dict(module.named_parameters())
+    named.update(dict(module.named_buffers()))
+    return named
+
+
+class StreamedBlocks(nn.Module):
+    """Stands in for ``visual_transformer_blocks``: iterating it yields two device slots in
+    turn, each holding the next block's weights by the time the caller runs it."""
+
+    def __init__(self, blocks: nn.ModuleList, device: torch.device, *, pin: bool | None = None):
+        super().__init__()
+        if len(blocks) == 0:
+            raise ValueError("No blocks to stream.")
+        self.device = torch.device(device)
+        if pin is None:
+            pin = self.device.type == "cuda"
+        signatures = [
+            {name: (tuple(t.shape), t.dtype) for name, t in _tensors(block).items()}
+            for block in blocks
+        ]
+        if any(signature != signatures[0] for signature in signatures):
+            raise ValueError("Streamed blocks must all have the same tensors.")
+        host: list[dict[str, torch.Tensor]] = []
+        for block in blocks:
+            tensors = _tensors(block)
+            state = {}
+            for name, tensor in tensors.items():
+                value = tensor.detach().to("cpu")
+                if pin:
+                    value = value.pin_memory()
+                state[name] = value
+            host.append(state)
+            if block is not blocks[0]:
+                # Let go of the block's own copy now (the first one is the slots' template), so
+                # loading never holds two copies of the weights in host memory.
+                block.to("meta")
+        # Host copies are plain attributes: moving the module does not move them.
+        object.__setattr__(self, "_host", host)
+        template = copy.deepcopy(blocks[0])
+        blocks[0].to("meta")
+        self.slots = nn.ModuleList([copy.deepcopy(template).to(self.device) for _ in range(2)])
+        del template
+        self._slot_tensors = [_tensors(slot) for slot in self.slots]
+        self._cuda = self.device.type == "cuda"
+        self._copy_stream = torch.cuda.Stream(self.device) if self._cuda else None
+        self.copied_bytes = 0
+
+    def __len__(self) -> int:
+        return len(self._host)
+
+    def _load(self, index: int, slot: int) -> None:
+        targets = self._slot_tensors[slot]
+        for name, value in self._host[index].items():
+            targets[name].copy_(value, non_blocking=self._cuda)
+            self.copied_bytes += value.numel() * value.element_size()
+
+    def __iter__(self) -> Iterator[nn.Module]:
+        count = len(self._host)
+        if not self._cuda:
+            for index in range(count):
+                self._load(index, index % 2)
+                yield self.slots[index % 2]
+            return
+        compute = torch.cuda.current_stream(self.device)
+        copier = self._copy_stream
+        ready = [torch.cuda.Event(), torch.cuda.Event()]
+        free = [torch.cuda.Event(), torch.cuda.Event()]
+        copier.wait_stream(compute)
+        with torch.cuda.stream(copier):
+            for index in range(min(2, count)):
+                self._load(index, index)
+                ready[index].record(copier)
+        for index in range(count):
+            slot = index % 2
+            compute.wait_event(ready[slot])
+            yield self.slots[slot]
+            # The caller has queued block ``index``; its slot takes block index + 2 after it.
+            free[slot].record(compute)
+            following = index + 2
+            if following < count:
+                copier.wait_event(free[slot])
+                with torch.cuda.stream(copier):
+                    self._load(following, slot)
+                    ready[slot].record(copier)
+        # Host buffers stay alive; make later work on the slots wait for the last copies.
+        compute.wait_stream(copier)
+
+
+def stream_transformer_blocks(
+    transformer: nn.Module, device: torch.device, *, pin: bool | None = None
+) -> StreamedBlocks:
+    """Move ``transformer`` to ``device`` except its blocks, which then stream from the host."""
+    blocks = transformer.visual_transformer_blocks
+    if isinstance(blocks, StreamedBlocks):
+        return blocks
+    streamed = StreamedBlocks(blocks, device, pin=pin)
+    transformer.visual_transformer_blocks = streamed
+    for name, child in transformer.named_children():
+        if name != "visual_transformer_blocks":
+            child.to(device)
+    for name, buffer in list(transformer.named_buffers(recurse=False)):
+        transformer._buffers[name] = buffer.to(device)
+    return streamed
+
+
+# ----- chunked transformer attention ---------------------------------------------------------
+
+
+class ChunkedKandinskyAttention:
+    """``Kandinsky5AttnProcessor`` for self-attention without a sparse mask, with the queries
+    in chunks of ``chunk`` (Diffusers' native backend: one SDPA call over all of them)."""
+
+    def __init__(self, chunk: int) -> None:
+        if chunk < 1:
+            raise ValueError("The attention chunk must be at least one query.")
+        self.chunk = chunk
+
+    def __call__(
+        self, attn, hidden_states, encoder_hidden_states=None, rotary_emb=None, sparse_params=None
+    ):
+        if encoder_hidden_states is not None or sparse_params is not None:
+            raise ValueError("The chunked attention covers self-attention without a mask only.")
+        query = attn.to_query(hidden_states)
+        key = attn.to_key(hidden_states)
+        value = attn.to_value(hidden_states)
+        shape = query.shape[:-1]
+        query = query.reshape(*shape, attn.num_heads, -1)
+        key = key.reshape(*shape, attn.num_heads, -1)
+        value = value.reshape(*shape, attn.num_heads, -1)
+        query = attn.query_norm(query.float()).type_as(query)
+        key = attn.key_norm(key.float()).type_as(key)
+
+        def apply_rotary(x, rope):
+            x_ = x.reshape(*x.shape[:-1], -1, 1, 2).to(torch.float32)
+            x_out = (rope * x_).sum(dim=-1)
+            return x_out.reshape(*x.shape).to(torch.bfloat16)
+
+        if rotary_emb is not None:
+            query = apply_rotary(query, rotary_emb).type_as(query)
+            key = apply_rotary(key, rotary_emb).type_as(key)
+        query, key, value = (x.permute(0, 2, 1, 3) for x in (query, key, value))
+        parts = [
+            F.scaled_dot_product_attention(part, key, value, dropout_p=0.0, is_causal=False)
+            for part in query.split(self.chunk, dim=2)
+        ]
+        hidden_states = torch.cat(parts, dim=2).permute(0, 2, 1, 3)
+        return attn.out_layer(hidden_states.flatten(-2, -1))
+
+
+def chunk_transformer_attention(transformer: nn.Module, chunk: int) -> None:
+    from diffusers.models.transformers.transformer_kandinsky import Kandinsky5Attention
+
+    for module in transformer.modules():
+        if isinstance(module, Kandinsky5Attention):
+            module.set_processor(ChunkedKandinskyAttention(chunk))
+
+
+# ----- banded VAE -----------------------------------------------------------------------------
+
+
+def _bands(height: int, rows: int) -> list[tuple[int, int]]:
+    return [(top, min(top + rows, height)) for top in range(0, height, rows)]
+
+
+def _group_stats(x: torch.Tensor, groups: int, eps: float, rows: int):
+    """Per-group mean and 1/std of ``x`` (N, C, H, W) as F.group_norm takes them, gathered in
+    row bands with FP32 partial sums (Chan's pairwise combination)."""
+    n, c, h, w = x.shape
+    count = torch.zeros((), dtype=torch.float32, device=x.device)
+    mean = torch.zeros(n, groups, dtype=torch.float32, device=x.device)
+    m2 = torch.zeros(n, groups, dtype=torch.float32, device=x.device)
+    for top, bottom in _bands(h, rows):
+        part = x[:, :, top:bottom].float().reshape(n, groups, -1)
+        part_count = float(part.shape[-1])
+        part_var, part_mean = torch.var_mean(part, dim=-1, unbiased=False)
+        total = count + part_count
+        delta = part_mean - mean
+        mean = mean + delta * (part_count / total)
+        m2 = m2 + part_var * part_count + delta * delta * (count * part_count / total)
+        count = total
+        del part
+    var = m2 / count
+    return mean, torch.rsqrt(var + eps)
+
+
+def _normalize(x: torch.Tensor, norm: nn.GroupNorm, stats, act: nn.Module | None):
+    """GroupNorm of a band with whole-tensor statistics (computed in FP32), then the
+    activation, rounded to the dtype the whole tensor's GroupNorm would give."""
+    mean, rstd = stats
+    n, c, h, w = x.shape
+    groups = norm.num_groups
+    compute = torch.float32
+    shaped = x.to(compute).reshape(n, groups, c // groups, h, w)
+    normed = (shaped - mean.view(n, groups, 1, 1, 1)) * rstd.view(n, groups, 1, 1, 1)
+    normed = normed.reshape(n, c, h, w)
+    if norm.affine:
+        normed = normed * norm.weight.to(compute).view(1, c, 1, 1) + norm.bias.to(compute).view(
+            1, c, 1, 1
+        )
+    # The dtype F.group_norm gives here: autocast keeps it in FP32 on CUDA, not on the CPU.
+    out_dtype = F.group_norm(x[:1, :, :1, :1], groups, norm.weight, norm.bias, norm.eps).dtype
+    normed = normed.to(out_dtype)
+    return act(normed) if act is not None else normed
+
+
+def _autocast_dtype(device_type: str) -> torch.dtype | None:
+    """The low dtype autocast casts convolutions to on ``device_type``, or None when it is off."""
+    try:
+        if torch.is_autocast_enabled(device_type):
+            return torch.get_autocast_dtype(device_type)
+    except RuntimeError:  # a device autocast does not know (meta)
+        pass
+    return None
+
+
+def _conv_band(
+    conv: nn.Conv2d, source: torch.Tensor, top: int, bottom: int, prepare
+) -> torch.Tensor:
+    """Rows ``top:bottom`` of ``conv(prepare(source))`` for a 3x3 (padding 1) or 1x1 conv."""
+    height = source.shape[2]
+    halo = conv.kernel_size[0] // 2
+    start, stop = max(0, top - halo), min(height, bottom + halo)
+    band = prepare(source[:, :, start:stop])
+    pad_top = halo - (top - start)
+    pad_bottom = halo - (stop - bottom)
+    if pad_top or pad_bottom:
+        band = F.pad(band, (0, 0, pad_top, pad_bottom))
+    padding = conv.padding if isinstance(conv.padding, tuple) else (conv.padding, conv.padding)
+    weight, bias = conv.weight, conv.bias
+    low = _autocast_dtype(band.device.type)
+    if low is not None:
+        band, weight = band.to(low), weight.to(low)
+        bias = None if bias is None else bias.to(low)
+    elif band.dtype != weight.dtype:
+        band = band.to(weight.dtype)
+    return F.conv2d(band, weight, bias, conv.stride, (0, padding[1]), conv.dilation, conv.groups)
+
+
+def _resnet(resnet: nn.Module, box: list, rows: int) -> torch.Tensor:
+    """Diffusers' ResnetBlock2D (no time embedding, no up/down sampling) in row bands."""
+    if (
+        resnet.upsample is not None
+        or resnet.downsample is not None
+        or resnet.time_emb_proj is not None
+    ):
+        raise ValueError("Banded resnets cover the VAE's plain blocks only.")
+    x = box.pop()
+    n, _, h, w = x.shape
+    act = resnet.nonlinearity
+    stats1 = _group_stats(x, resnet.norm1.num_groups, resnet.norm1.eps, rows)
+    out_channels = resnet.conv1.out_channels
+    h1 = None
+    out = None
+    for top, bottom in _bands(h, rows):
+        part = _conv_band(
+            resnet.conv1, x, top, bottom, lambda b: _normalize(b, resnet.norm1, stats1, act)
+        )
+        if h1 is None:
+            h1 = torch.empty(n, out_channels, h, w, dtype=part.dtype, device=x.device)
+        h1[:, :, top:bottom] = part
+        del part
+        if resnet.conv_shortcut is not None:
+            short = _conv_band(resnet.conv_shortcut, x, top, bottom, lambda b: b)
+            if out is None:
+                out = torch.empty(n, out_channels, h, w, dtype=short.dtype, device=x.device)
+            out[:, :, top:bottom] = short
+            del short
+    if out is None:
+        out = x  # no shortcut: the input is the residual; nothing else holds it
+    del x
+    stats2 = _group_stats(h1, resnet.norm2.num_groups, resnet.norm2.eps, rows)
+    for top, bottom in _bands(h, rows):
+        part = _conv_band(
+            resnet.conv2,
+            h1,
+            top,
+            bottom,
+            lambda b: resnet.dropout(_normalize(b, resnet.norm2, stats2, act)),
+        )
+        out[:, :, top:bottom] = (out[:, :, top:bottom] + part) / resnet.output_scale_factor
+        del part
+    return out
+
+
+def _upsample(upsampler: nn.Module, box: list, rows: int) -> torch.Tensor:
+    """Nearest 2x and the 3x3 conv of Diffusers' Upsample2D, in output row bands."""
+    x = box.pop()
+    n, c, h, w = x.shape
+    conv = upsampler.conv
+    out = None
+    for top, bottom in _bands(2 * h, rows):
+        start, stop = max(0, top - 1), min(2 * h, bottom + 1)
+        source = x[:, :, start // 2 : (stop + 1) // 2]
+        enlarged = F.interpolate(source, scale_factor=2.0, mode="nearest")
+        offset = start - 2 * (start // 2)
+        enlarged = enlarged[:, :, offset : offset + (stop - start)]
+        pad_top, pad_bottom = 1 - (top - start), 1 - (stop - bottom)
+        if pad_top or pad_bottom:
+            enlarged = F.pad(enlarged, (0, 0, pad_top, pad_bottom))
+        weight, bias = conv.weight, conv.bias
+        low = _autocast_dtype(enlarged.device.type)
+        if low is not None:
+            enlarged, weight = enlarged.to(low), weight.to(low)
+            bias = None if bias is None else bias.to(low)
+        elif enlarged.dtype != weight.dtype:
+            enlarged = enlarged.to(weight.dtype)
+        part = F.conv2d(enlarged, weight, bias, 1, (0, 1))
+        del enlarged
+        if out is None:
+            out = torch.empty(n, part.shape[1], 2 * h, 2 * w, dtype=part.dtype, device=x.device)
+        out[:, :, top:bottom] = part
+        del part
+    del x
+    return out
+
+
+def _downsample(downsampler: nn.Module, box: list, rows: int) -> torch.Tensor:
+    """Diffusers' Downsample2D (pad right and bottom by one, 3x3 conv of stride 2) in bands."""
+    x = box.pop()
+    n, c, h, w = x.shape
+    conv = downsampler.conv
+    out_h = h // 2
+    out = None
+    for top, bottom in _bands(out_h, max(1, rows // 2)):
+        start, stop = 2 * top, min(h, 2 * bottom + 1)
+        band = x[:, :, start:stop]
+        pad_bottom = (2 * bottom + 1) - stop
+        band = F.pad(band, (0, 1, 0, pad_bottom))
+        part = conv(band)
+        if out is None:
+            out = torch.empty(
+                n, part.shape[1], out_h, part.shape[3], dtype=part.dtype, device=x.device
+            )
+        out[:, :, top:bottom] = part
+        del part, band
+    del x
+    return out
+
+
+def _norm_act_conv(norm, act, conv, box: list, rows: int) -> torch.Tensor:
+    x = box.pop()
+    stats = _group_stats(x, norm.num_groups, norm.eps, rows)
+    parts = [
+        _conv_band(conv, x, top, bottom, lambda b: _normalize(b, norm, stats, act))
+        for top, bottom in _bands(x.shape[2], rows)
+    ]
+    del x
+    return torch.cat(parts, dim=2)
+
+
+def _large(x: torch.Tensor) -> bool:
+    return x.shape[2] >= BAND_MIN_ROWS
+
+
+def _step(banded, whole, module, sample: torch.Tensor, rows: int, large: bool) -> torch.Tensor:
+    """``banded(module, box, rows)`` when ``large``, else the module itself. The input goes in
+    a box the banded function empties, so it is freed as soon as that function lets go."""
+    if not large:
+        return whole(sample)
+    box = [sample]
+    del sample
+    return banded(module, box, rows)
+
+
+def banded_decode(decoder: nn.Module, z: torch.Tensor, rows: int) -> torch.Tensor:
+    """Diffusers' Decoder.forward with every layer at 256 px or more in row bands."""
+    sample = decoder.conv_in(z)
+    sample = decoder.mid_block(sample, None)
+    for up_block in decoder.up_blocks:
+        for resnet in up_block.resnets:
+            sample = _step(
+                _resnet, lambda s, r=resnet: r(s, None), resnet, sample, rows, _large(sample)
+            )
+        for upsampler in up_block.upsamplers or ():
+            large = 2 * sample.shape[2] >= BAND_MIN_ROWS
+            sample = _step(_upsample, upsampler, upsampler, sample, rows, large)
+    tail = (decoder.conv_norm_out, decoder.conv_act, decoder.conv_out)
+    return _step(
+        lambda parts, box, r: _norm_act_conv(*parts, box, r),
+        lambda s: decoder.conv_out(decoder.conv_act(decoder.conv_norm_out(s))),
+        tail,
+        sample,
+        rows,
+        _large(sample),
+    )
+
+
+def banded_encode(encoder: nn.Module, x: torch.Tensor, rows: int) -> torch.Tensor:
+    """Diffusers' Encoder.forward with every layer at 256 px or more in row bands."""
+    if _large(x):
+        sample = torch.cat(
+            [
+                _conv_band(encoder.conv_in, x, top, bottom, lambda b: b)
+                for top, bottom in _bands(x.shape[2], rows)
+            ],
+            dim=2,
+        )
+    else:
+        sample = encoder.conv_in(x)
+    for down_block in encoder.down_blocks:
+        for resnet in down_block.resnets:
+            sample = _step(
+                _resnet, lambda s, r=resnet: r(s, None), resnet, sample, rows, _large(sample)
+            )
+        for downsampler in down_block.downsamplers or ():
+            sample = _step(_downsample, downsampler, downsampler, sample, rows, _large(sample))
+    sample = encoder.mid_block(sample)
+    return encoder.conv_out(encoder.conv_act(encoder.conv_norm_out(sample)))
+
+
+def use_banded_vae(vae: nn.Module, rows: int) -> None:
+    """Make ``vae.encoder`` and ``vae.decoder`` run in bands of ``rows`` rows."""
+    if rows < 2:
+        raise ValueError("VAE bands need at least 2 rows.")
+    encoder, decoder = vae.encoder, vae.decoder
+    encoder.forward = lambda sample: banded_encode(encoder, sample, rows)
+    decoder.forward = lambda sample, latent_embeds=None: banded_decode(decoder, sample, rows)
+
+
+# ----- direct Q8 expansion, memory-mapped Q8 and the plan -------------------------------------
+
+
+class MappedQ8Linear(nn.Module):
+    """A Q8_0 linear layer that keeps GGUF's own blocks (an FP16 scale, then 32 int8 values: 34
+    bytes) as they are, for example as a view of the memory-mapped file: nothing is copied into
+    host memory, and the system can drop the pages under pressure and read them back.
+
+    The weight is expanded like ``Q8Linear`` with ``direct``: the same values, rounded once."""
+
+    def __init__(
+        self, in_features: int, out_features: int, compute_dtype: torch.dtype, raw: torch.Tensor
+    ):
+        super().__init__()
+        from .engine import Q8_BLOCK, Q8_BLOCK_BYTES
+
+        if (
+            in_features % Q8_BLOCK
+            or raw.dtype != torch.uint8
+            or raw.numel() != out_features * (in_features // Q8_BLOCK) * Q8_BLOCK_BYTES
+        ):
+            raise ValueError("The Q8_0 blocks do not match the layer.")  # fmt: skip
+        self.in_features = in_features
+        self.out_features = out_features
+        self.compute_dtype = compute_dtype
+        self.register_buffer(
+            "raw", raw.reshape(out_features, in_features // Q8_BLOCK, Q8_BLOCK_BYTES)
+        )
+        self.register_parameter("bias", None)
+
+    def weight(self) -> torch.Tensor:
+        values = self.raw[..., 2:].view(torch.int8)
+        scales = self.raw[..., :2].view(torch.float16).to(torch.float32)
+        out = torch.empty(
+            (self.out_features, self.in_features), dtype=self.compute_dtype, device=self.raw.device
+        )
+        torch.mul(values, scales, out=out.view(self.out_features, -1, values.shape[-1]))
+        return out
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        weight = self.weight()
+        bias = None if self.bias is None else self.bias.to(weight.dtype)
+        return F.linear(x.to(weight.dtype), weight, bias)
+
+
+def apply_plan(pipeline: nn.Module, plan: LowMemoryPlan) -> None:
+    """Put ``plan`` on a loaded ``KandinskyImageSR`` (whose transformer is on its device or,
+    for streaming, may still be on the CPU)."""
+    from .engine import Q8Linear
+
+    transformer = pipeline.transformer
+    if plan.direct_q8:
+        for module in transformer.modules():
+            if isinstance(module, Q8Linear):
+                module.direct = True
+    if plan.attention_chunk:
+        chunk_transformer_attention(transformer, plan.attention_chunk)
+    if plan.stream_blocks and pipeline.device.type != "cpu":
+        stream_transformer_blocks(transformer, pipeline.device)
+    if plan.vae_band_rows:
+        use_banded_vae(pipeline.vae, plan.vae_band_rows)
+    pipeline.low_memory = plan
+
+
+# ----- choosing a plan for a CUDA or ROCm GPU -------------------------------------------------
+
+_MIB = 2**20
+# Live tensors of one 1024 px tile at their peak, in MiB, for BF16 or FP16 compute and VAE (decode
+# under autocast): counted on the meta device (KLM scripts/memacct.py, raw/memacct.jsonl). The
+# resident pipeline's peak is the attention scores on the math path (2 x 1280 MiB); with the
+# savers it is the decoder's full-size tensors at 1024 px.
+_ACTIVATION_MIB = {"resident": 2826, "savers": 1547, "small": 1291}
+_TRANSFORMER_MIB = {True: 4047, False: 7563}  # all weights on the device: Q8, BF16
+_BLOCK_MIB = {True: 80.7, False: 151.0}  # one of the 50 blocks
+_OUTSIDE_BLOCKS_MIB = 10.4
+_VAE_MIB = 160
+# Allocator and kernel workspace on top of the live tensors: the resident Q8 plan counts 7033 MiB
+# and was measured at 8 GiB on ROCm (the catalog's peak_vram_bytes). KLM job A re-measures it.
+_OVERHEAD = 1.17
+
+PLAN_LADDER: tuple[tuple[LowMemoryPlan, str], ...] = (
+    (LowMemoryPlan(), "resident"),
+    (LowMemoryPlan(attention_chunk=1024, vae_band_rows=128, direct_q8=True), "savers"),
+    (LowMemoryPlan(True, 1024, 128, True), "savers"),
+    (LowMemoryPlan(True, 512, 64, True), "small"),
+)
+
+
+def plan_need_bytes(plan: LowMemoryPlan, activations: str, *, quantized: bool) -> int:
+    """Graphics memory one tile needs under ``plan`` (weights on the device, live tensors, margin)."""
+    if plan.stream_blocks:
+        weights = _OUTSIDE_BLOCKS_MIB + 2 * _BLOCK_MIB[quantized]
+    else:
+        weights = _TRANSFORMER_MIB[quantized]
+    return int((weights + _VAE_MIB + _ACTIVATION_MIB[activations]) * _OVERHEAD * _MIB)
+
+
+def choose_plan(
+    free_bytes: int, *, quantized: bool, resident_peak_bytes: int | None = None
+) -> tuple[LowMemoryPlan | None, int]:
+    """The first plan of ``PLAN_LADDER`` that fits ``free_bytes`` of a CUDA or ROCm GPU, and what
+    it needs; ``(None, need of the smallest plan)`` when none fits. The resident plan needs the
+    catalog's measured peak when one is given."""
+    need = 0
+    for plan, activations in PLAN_LADDER:
+        if plan.is_resident and resident_peak_bytes:
+            need = int(resident_peak_bytes)
+        else:
+            need = plan_need_bytes(plan, activations, quantized=quantized)
+        if free_bytes >= need:
+            return plan, need
+    return None, need
