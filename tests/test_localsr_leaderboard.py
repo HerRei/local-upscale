@@ -160,11 +160,11 @@ def test_global_hourly_cap(served):
 
 def test_duplicate_is_suppressed_inside_the_window(served, sample):
     app, base = served
-    assert json.loads(post(base, sample, headers={"X-Forwarded-For": "1.1.1.1"})[1])[
-        "message"
-    ].startswith("Thanks")
+    first = json.loads(post(base, sample, headers={"X-Forwarded-For": "1.1.1.1"})[1])
+    assert first["message"].startswith("Thanks")
     r = json.loads(post(base, sample, headers={"X-Forwarded-For": "2.2.2.2"})[1])
-    assert r["message"] == "Already on the leaderboard." and r["total_entries"] == 1
+    # The same answer for a new and a repeated run: nobody can test whether a result is stored.
+    assert r == first and r["total_entries"] == 1
     assert app.store.db.execute("SELECT COUNT(*) FROM submissions").fetchone()[0] == 1
     app.clock_state["t"] += 8 * 86400  # window over
     post(base, sample, headers={"X-Forwarded-For": "3.3.3.3"})
@@ -615,3 +615,12 @@ def test_a_body_shorter_than_its_length_is_a_400(served):
         out += chunk
     s.close()
     assert out[9:12] == b"400", out[:60]
+
+
+def test_duplicate_json_keys_are_rejected(served, sample):
+    app, base = served
+    raw = json.dumps(sample).replace('"ram_gb": 16', '"ram_gb": 99999, "ram_gb": 16', 1)
+    assert raw.count('"ram_gb"') == 2
+    status, body, _ = post(base, raw=raw.encode())
+    assert status == 422 and b"duplicate" in body
+    assert app.store.db.execute("SELECT COUNT(*) FROM submissions").fetchone()[0] == 0
