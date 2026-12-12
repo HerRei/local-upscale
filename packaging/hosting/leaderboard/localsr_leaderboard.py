@@ -19,6 +19,7 @@ import argparse
 import hashlib
 import html
 import io
+import ipaddress
 import json
 import math
 import os
@@ -65,6 +66,12 @@ BACKEND = re.compile(r"[A-Za-z0-9 ._+-]{1,24}")
 ARCH = re.compile(r"[a-z0-9_]{0,12}")
 THERMAL = re.compile(r"[A-Za-z0-9 ._-]{1,32}")
 URLISH = re.compile(r"https?:|://|\S+@\S+\.[A-Za-z]{2,}|[A-Za-z]:\\|^/", re.IGNORECASE)
+# A bare domain: dot-separated labels ending in a letters-only, TLD-like label ("www.example.com",
+# "evil.io"). "2.80GHz" and "ATI-4.8.101" do not match: their last label is not letters only.
+DOMAINISH = re.compile(
+    r"(?<![\w.-])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,24}(?![\w.-])", re.IGNORECASE
+)
+IPV4ISH = re.compile(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS submissions(
@@ -78,6 +85,7 @@ CREATE TABLE IF NOT EXISTS submissions(
     app_version TEXT NOT NULL,
     overall INTEGER NOT NULL,
     cpu_score INTEGER, gpu_score INTEGER, npu_score INTEGER,
+    label TEXT NOT NULL,
     payload TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS submissions_group ON submissions(group_key);
 CREATE INDEX IF NOT EXISTS submissions_fp ON submissions(fingerprint, created_hour);
@@ -147,10 +155,24 @@ def _text(value, where: str, maxlen: int, pattern=None, allow_empty=False) -> st
     if pattern is not None:
         if not pattern.fullmatch(value):
             raise Invalid(f"{where} has a bad format")
-    elif any(c in value for c in '<>"\\') or URLISH.search(value):
-        # Hardware names never contain these; a URL, e-mail or path would be a leak.
+    elif any(c in value for c in '<>"\\') or URLISH.search(value) or _addressish(value):
+        # Hardware names never contain these; a URL, e-mail, path or address would be a leak,
+        # and a domain on the public page would be an advert.
         raise Invalid(f"{where} does not look like a hardware name")
     return value
+
+
+def _addressish(value: str) -> bool:
+    if DOMAINISH.search(value) or IPV4ISH.search(value):
+        return True
+    for token in re.split(r"[\s()\[\],;/]+", value):
+        if token.count(":") >= 2:
+            try:
+                ipaddress.ip_address(token)
+                return True
+            except ValueError:
+                pass
+    return False
 
 
 def bucket_of(device_type: str) -> str:
@@ -452,7 +474,7 @@ class Store:
         sc = sub["scores"]
         self.db.execute(
             "INSERT INTO submissions(created_hour,fingerprint,group_key,os,suite_tier,app_version,"
-            "overall,cpu_score,gpu_score,npu_score,payload) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            "overall,cpu_score,gpu_score,npu_score,label,payload) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 hour,
                 fp,
@@ -464,6 +486,7 @@ class Store:
                 sc["cpu"],
                 sc["gpu"],
                 sc["npu"],
+                combo_of(sub["hardware"]),
                 json.dumps(sub, sort_keys=True, separators=(",", ":")),
             ),
         )
@@ -479,18 +502,25 @@ class Store:
         """Visible runs merged per hardware combination, medians per bucket."""
         with self.lock:
             rows = self.db.execute(
-                "SELECT id,group_key,overall,cpu_score,gpu_score,npu_score,app_version "
+                "SELECT id,group_key,overall,cpu_score,gpu_score,npu_score,app_version,label "
                 "FROM submissions WHERE hidden=0 ORDER BY id"
             ).fetchall()
         by: dict[str, list] = {}
         for r in rows:
             by.setdefault(r[1], []).append(r)
-        # The run closest to the median stands for the group's workload times.
-        reps = {}
+        # The run closest to the median stands for the group's workload times. The hardware shown
+        # is the most common original label, ties to the earliest, so one spelling variant
+        # cannot rename a group.
+        reps, labels = {}, {}
         for key, runs in by.items():
             median_overall = statistics.median(r[2] for r in runs)
             reps[key] = min(runs, key=lambda r, m=median_overall: (abs(r[2] - m), -r[0]))[0]
-        payloads = self._payloads(list(reps.values()))
+            count, first = {}, {}
+            for r in runs:
+                count[r[7]] = count.get(r[7], 0) + 1
+                first.setdefault(r[7], r[0])
+            labels[key] = first[max(count, key=lambda label: (count[label], -first[label]))]
+        payloads = self._payloads(sorted(set(reps.values()) | set(labels.values())))
         out = []
         for key, runs in by.items():
 
@@ -501,7 +531,11 @@ class Store:
             overalls = [r[2] for r in runs]
             full = payloads[reps[key]]
             # Only what the page and the JSON show; the rest of the payload stays on disk.
-            sub = {k: full[k] for k in ("hardware", "workloads", "suite_tier")}
+            sub = {
+                "hardware": payloads[labels[key]]["hardware"],
+                "workloads": full["workloads"],
+                "suite_tier": full["suite_tier"],
+            }
             out.append(
                 {
                     "id": "comm-" + hashlib.sha1(key.encode()).hexdigest()[:12],
