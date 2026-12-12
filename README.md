@@ -86,11 +86,11 @@ v0.8.0-beta is in preparation; the downloads below are still v0.7.3-beta.
 The [download page](https://localsr.com/download/) and
 [GitHub Releases](https://github.com/HerRei/local-upscale/releases) have the same files.
 
-- **macOS v0.7.3-beta:** Apple Silicon (M1 or newer) and macOS 14 or later. Signed
+- **macOS v0.7.4-beta:** Apple Silicon (M1 or newer) and macOS 14 or later. Signed
   and notarized, and it updates itself.
-- **Windows v0.7.3-beta:** Windows 10 or 11 on x86-64. The installer is unsigned,
+- **Windows v0.7.4-beta:** Windows 10 or 11 on x86-64. The installer is unsigned,
   so SmartScreen warns first: choose **More info**, then **Run anyway**.
-- **Linux v0.7.3-beta:** an x86-64 AppImage, or a .deb for Ubuntu 22.04+ and
+- **Linux v0.7.4-beta:** an x86-64 AppImage, or a .deb for Ubuntu 22.04+ and
   Debian 12+.
 
 On Windows and Linux, LocalSR checks your graphics card when it first starts and

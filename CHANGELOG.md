@@ -9,6 +9,17 @@
   not start, and H.264 and HEVC videos could be neither opened nor exported through it. It now
   runs with your system's own libraries.
 
+## [0.7.4-beta] - 2026-12-11
+
+- **Free disk space on macOS matches Finder (#235).** LocalSR counted only the space that is
+  free right now and left out what macOS frees on demand, such as local Time Machine snapshots
+  and caches. Finder counts both, so LocalSR could refuse a job while Finder showed enough
+  room. Jobs, model and engine downloads and updates now use the same figure as Finder.
+- **Videos ask for the space they really need (#235).** For H.264 and HEVC, LocalSR reserved
+  room for a full-size lossless copy of the video. When the Mac's hardware encoder takes the
+  video directly (a whole SDR clip at 8 bits), that copy is never written, so it is no longer
+  counted. A 3½-minute 1080p clip upscaled 4× needed about 216 GB before and about 22 GB now.
+
 ## [0.7.3-beta] - 2026-12-11
 
 - **Zoomed previews stay sharp more often (#230).** LocalSR shows a sharp crop of the photo when
