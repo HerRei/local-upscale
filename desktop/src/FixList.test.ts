@@ -422,6 +422,28 @@ describe('FixList', () => {
       expect(start.paintRemove).toHaveBeenCalledTimes(1);
     });
 
+    it('the Remove objects and Dust & scratches buttons are closed on the processed photo', () => {
+      const closed = {
+        ...props('image', { step_stages: [{ step: 'remove' }, { step: 'repair' }] }, [
+          'image_remove_objects',
+          'image_repair',
+        ]),
+        removeFacts: facts(2),
+        mediaFacts: facts(1),
+        paintRemove: vi.fn(),
+        paintRepair: vi.fn(),
+        paintClosed: true,
+      };
+      render(FixList, closed);
+      for (const step of ['remove', 'repair']) {
+        const value = document.querySelector<HTMLButtonElement>(
+          `.fix-value[data-paints="${step}"]`,
+        )!;
+        expect(value.disabled).toBe(true);
+        expect(value.title).toBe('This photo is being processed. Paint on it when it is done.');
+      }
+    });
+
     it('a stored row of an engine without the feature says to update', () => {
       render(FixList, props('image', { step_stages: [{ step: 'remove' }] }, []));
       expect(
@@ -526,6 +548,15 @@ describe('FixList', () => {
       const paint = screen.getByRole('button', { name: 'Paint…' }) as HTMLButtonElement;
       expect(paint.disabled).toBe(true);
       expect(paint.title).toBe('Open a photo first.');
+    });
+
+    it("Paint… is closed, with the composer's title, on the photo a running job is processing", async () => {
+      const user = userEvent.setup();
+      render(FixList, noiseProps({ paintClosed: true }));
+      await open(user);
+      const paint = screen.getByRole('button', { name: 'Paint…' }) as HTMLButtonElement;
+      expect(paint.disabled).toBe(true);
+      expect(paint.title).toBe('This photo is being processed. Paint on it when it is done.');
     });
 
     it('the row carries a ring and its hidden text only for a painted area', () => {

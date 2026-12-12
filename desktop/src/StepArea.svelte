@@ -1,9 +1,12 @@
 <script lang="ts">
+  import { PAINT_CLOSED } from './lib/maskPaint';
   /* The line `Area` in the popover of a ticked row: the whole photo, or a painted part of it. */
   /** The open photo has paint for this step. */
   export let painted = false;
   /** A photo is open: painting needs one. */
   export let photoOpen = true;
+  /** The open photo is the one a running job is processing: it takes no paint now. */
+  export let paintClosed = false;
   export let paint: () => void;
   /** Takes the paint off: the step works on the whole photo again. */
   export let whole: () => void;
@@ -18,7 +21,7 @@
         type="button"
         class="link-button"
         title="Change the painted area"
-        disabled={!photoOpen}
+        disabled={!photoOpen || paintClosed}
         on:click={paint}>Change</button
       ><span class="area-sep" aria-hidden="true">·</span><button
         type="button"
@@ -31,8 +34,12 @@
       <button
         type="button"
         class="link-button"
-        title={photoOpen ? 'Paint where this step should work' : 'Open a photo first.'}
-        disabled={!photoOpen}
+        title={paintClosed
+          ? PAINT_CLOSED
+          : photoOpen
+            ? 'Paint where this step should work'
+            : 'Open a photo first.'}
+        disabled={!photoOpen || paintClosed}
         on:click={paint}>Paint…</button
       >
     {/if}

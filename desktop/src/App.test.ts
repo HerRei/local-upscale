@@ -24412,6 +24412,30 @@ describe('Edit queue: the window while jobs run (EQ-1, EQ-2)', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('closes the Fix list paint button on the photo being processed, not on another', async () => {
+    const build = (selected: 'p1' | 'p2') => {
+      const snapshot = during(
+        'denoise',
+        [image('p1', selected === 'p1'), image('p2', selected === 'p2')],
+        [runJob('p1')],
+      );
+      snapshot.engine!.features.push('image_repair', 'stage_params_and_masks');
+      Object.assign(snapshot.settings, { output_scale: 1, selected_model_id: '' });
+      snapshot.settings.step_stages = [{ step: 'repair' }];
+      return snapshot;
+    };
+    const paint = () =>
+      document.querySelector<HTMLButtonElement>('.fix-value[data-paints="repair"]')!;
+    await mountWith(build('p1'));
+    await waitFor(() => expect(paint()).toBeTruthy());
+    expect(paint().disabled).toBe(true);
+    expect(paint().title).toBe('This photo is being processed. Paint on it when it is done.');
+    cleanup();
+    await mountWith(build('p2'));
+    await waitFor(() => expect(paint()).toBeTruthy());
+    expect(paint().disabled).toBe(false);
+  });
+
   it('Ctrl+R adds during a run and names the reason when it cannot', async () => {
     const snapshot = during(
       'upscale',

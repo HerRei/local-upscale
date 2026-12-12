@@ -419,3 +419,6 @@ export function paintBounds(strokes: readonly RepairStroke[], image: Size): Pain
   if (cl >= cr || ct >= cb) return null;
   return { left: cl, top: ct, right: cr, bottom: cb, inverted: false };
 }
+
+/** The `title` of a paint control on the photo a running job is processing (EQ-1). */
+export const PAINT_CLOSED = 'This photo is being processed. Paint on it when it is done.';

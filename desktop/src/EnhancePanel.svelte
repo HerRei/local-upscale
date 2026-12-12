@@ -1926,6 +1926,7 @@
                   {removeFacts}
                   {paintRemove}
                   areas={areaFacts}
+                  paintClosed={paintClosedHere}
                   {paintArea}
                   {clearArea}
                   {radioGroupKeydown}
@@ -1969,6 +1970,7 @@
                   {removeFacts}
                   {paintRemove}
                   areas={areaFacts}
+                  paintClosed={paintClosedHere}
                   {paintArea}
                   {clearArea}
                   {radioGroupKeydown}
@@ -2000,6 +2002,7 @@
                   {updateSettings}
                   {radioGroupKeydown}
                   areas={areaFacts}
+                  paintClosed={paintClosedHere}
                   {paintArea}
                   {clearArea}
                   {textFacts}
@@ -2076,6 +2079,7 @@
                   {removeFacts}
                   {paintRemove}
                   areas={areaFacts}
+                  paintClosed={paintClosedHere}
                   {paintArea}
                   {clearArea}
                   {radioGroupKeydown}
@@ -2141,6 +2145,7 @@
                   {updateSettings}
                   {radioGroupKeydown}
                   areas={areaFacts}
+                  paintClosed={paintClosedHere}
                   {paintArea}
                   {clearArea}
                   {textFacts}
