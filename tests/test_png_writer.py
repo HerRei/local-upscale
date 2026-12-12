@@ -8,6 +8,7 @@ import sys
 import threading
 import tracemalloc
 import zlib
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -138,14 +139,26 @@ def _save(manager, planes, destination, **extra):
     return seen
 
 
+def _dir_identity(path: Path) -> dict[str, int]:
+    """The folder's identity as the platform's publisher checks it (Windows: volume and index)."""
+    if os.name == "posix":
+        stat = os.stat(path)
+        return {"dev": int(stat.st_dev), "ino": int(stat.st_ino)}
+    from localsr.core.output_publish import _open_verified_windows_dir, _win_nt_helpers
+
+    _, kernel32, *_ = _win_nt_helpers()
+    handle, identity = _open_verified_windows_dir(path)
+    kernel32.CloseHandle(handle)
+    return identity
+
+
 @pytest.mark.parametrize("grayscale", [False, True])
 @pytest.mark.parametrize("identities", [False, True])
 def test_a_large_png_result_is_the_file_pillow_writes(tmp_path, monkeypatch, grayscale, identities):
     planes = _photo_like(1601, 1203, seed=2)
     extra = {}
     if identities:
-        stat = tmp_path.stat()
-        extra["expected_dir_identity"] = {"dev": stat.st_dev, "ino": stat.st_ino}
+        extra["expected_dir_identity"] = _dir_identity(tmp_path)
     manager = ImageManager()
     manager.grayscale = grayscale
     _save(manager, planes, tmp_path / "pillow.png", **dict(extra))

@@ -89,14 +89,18 @@ def inverse_telecine_available() -> bool:
     except (OSError, ValueError, AttributeError):
         pass
     available = _ask_media_runtime()
+    # Diagnosis and the handshake may ask at once, each on a thread of its own.
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        # Diagnosis and the handshake may ask at once, each on a thread of its own.
-        temporary = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         temporary.write_text(
             json.dumps({"key": key, "inverse_telecine": available}), encoding="utf-8"
         )
         os.replace(temporary, path)
     except OSError:
-        pass
+        # Windows refuses the replace while the other thread replaces the same file.
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
     return available
