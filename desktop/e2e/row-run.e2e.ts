@@ -43,7 +43,7 @@ test('a running row keeps its height and carries a line as wide as the row, fill
   expect(fill.width / barBox.width).toBeCloseTo(0.38, 1);
   await expect(running.locator('.queue-state')).toHaveText('Running · 38%');
   await expect(rows(page).nth(0).locator('.queue-state')).toHaveText('Done · 31 s');
-  await expect(idle.locator('.queue-state')).toHaveText('Queued');
+  await expect(idle.locator('.queue-state')).toHaveText(/^Waiting · \d of 5$/);
   await expect(page.locator('.media-list').getByRole('progressbar')).toHaveCount(1);
   await look(page, 'selected-running-first-other');
 });
@@ -102,17 +102,19 @@ test.describe('adding to a running queue', () => {
       4: { status: 'running', progress: 38 },
     },
   };
-  const add = (page: Page) => page.getByRole('button', { name: /^Add (selected|\d+) to queue$/ });
+  const add = (page: Page) => page.getByRole('button', { name: /^Add \d+ to queue$/ });
 
-  test('offers nothing while every input has a job in this run', async ({ page }) => {
+  test('offers the finished photos again, not the ones waiting or running', async ({ page }) => {
     await openApp(page, { ...queue, photos: 7 });
     await expect(page.getByRole('button', { name: 'Cancel queue' })).toBeVisible();
-    await expect(add(page)).toHaveCount(0);
+    await expect(add(page)).toHaveText('Add 3 to queue');
   });
 
-  test('offers the inputs added after the queue started, only those', async ({ page }) => {
+  test('counts the inputs added after the queue started with the finished ones', async ({
+    page,
+  }) => {
     await openApp(page, { ...queue, photos: 9, jobPhotos: 7 });
-    await expect(add(page)).toHaveText('Add 2 to queue');
+    await expect(add(page)).toHaveText('Add 5 to queue');
   });
 });
 

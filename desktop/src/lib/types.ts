@@ -311,6 +311,8 @@ export interface MediaItem {
   own_settings?: EnhanceSettings | null;
   /** Why the last Start left this file out; absent when it was not left out (C19). */
   skip_reason?: string;
+  /** C31: the state of this run's job for this file that equals the job the panel would queue now. */
+  queue_match?: 'waiting' | 'running' | 'ended' | null;
   probe_stage?: string;
   probe_started_at?: number;
   error: string;

@@ -1,0 +1,120 @@
+import { expect, test, type Page } from '@playwright/test';
+import { openApp, showPane } from './app';
+import { hostCalls, type Scenario } from './fake-host';
+import { editBatch, ready } from './fixtures';
+
+// The window side of the edit queue (EQ-1 to EQ-7): the panel stays open while jobs run, the
+// button adds to the queue for every task, rows carry one line per job, and the names come
+// from the running job. EQW_SHOTS names a folder for the Light and Dark pictures.
+
+const SHOTS = process.env.EQW_SHOTS;
+async function look(page: Page, name: string) {
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}.png` });
+}
+
+const bar = (page: Page) => page.locator('.status-bar');
+const rows = (page: Page) => page.locator('.media-list .media-row');
+const lines = (page: Page, n: number) => rows(page).nth(n).locator('.queue-state');
+
+/** `editBatch` with photo 1 running as an upscale job, in the given appearance. */
+const editWhileUpscaleRuns = (appearance: 'light' | 'dark'): Scenario => ({
+  ...editBatch,
+  running: true,
+  jobPhotos: 1,
+  rows: { 1: { status: 'running', progress: 40 } },
+  jobKind: 'upscale',
+  jobModelName: 'RealPLKSR Photo',
+  settings: { ...editBatch.settings, appearance },
+});
+
+async function openEdit(page: Page, scenario: Scenario): Promise<void> {
+  await openApp(page, scenario);
+  await showPane(page, 'enhance');
+  const notNow = page.getByRole('button', { name: 'Not now' });
+  if (await notNow.isVisible()) await notNow.click();
+}
+
+const sentEdits = (page: Page) =>
+  hostCalls(page, 'start_edit').then((calls) =>
+    calls.map((call) => (call.args as { input: { media_ids: string[]; prompt: string } }).input),
+  );
+
+for (const appearance of ['light', 'dark'] as const) {
+  test(`upscale running, add two edits of the same photo, a duplicate is refused (${appearance})`, async ({
+    page,
+  }) => {
+    await openEdit(page, editWhileUpscaleRuns(appearance));
+    await expect(page.getByText('Locked while running')).toHaveCount(0);
+    const instruction = page.getByLabel('What to change', { exact: true });
+    await instruction.fill('Remove the cable on the left');
+    const addOne = bar(page).getByRole('button', { name: 'Add this one' });
+    await expect(bar(page).getByRole('button', { name: 'Add all 12' })).toBeEnabled();
+    await expect(addOne).toBeEnabled();
+    await look(page, `eq2-button-running-${appearance}`);
+    await addOne.click();
+    await expect.poll(async () => (await sentEdits(page)).length).toBe(1);
+    expect((await sentEdits(page))[0].media_ids).toEqual(['photo-1']);
+    // The same edit twice is offered once.
+    await expect(addOne).toBeDisabled();
+    await expect(addOne).toHaveAttribute('title', 'This edit is already in the queue.');
+    await instruction.fill('Make the sky warmer');
+    await expect(addOne).toBeEnabled();
+    await addOne.click();
+    await expect.poll(async () => (await sentEdits(page)).length).toBe(2);
+    await showPane(page, 'media');
+    await expect(lines(page, 0)).toHaveText([
+      'Running · 40%',
+      'Waiting · 1 of 2 · Edit "Remove the cable on the left"',
+      'Waiting · 2 of 2 · Edit "Make the sky warmer"',
+    ]);
+    // Adding moved neither the view's tab nor the selected photo.
+    await expect(rows(page).nth(0).locator('.media-select')).toHaveAttribute(
+      'aria-current',
+      'true',
+    );
+    await look(page, `eq3-mixed-rows-${appearance}`);
+  });
+
+  test(`the status names the running job, not the panel (${appearance})`, async ({ page }) => {
+    await openEdit(page, {
+      ...ready,
+      photos: 3,
+      running: true,
+      jobKind: 'edit',
+      jobLabel: 'Warmer sky',
+      settings: { ...ready.settings, appearance },
+    });
+    await expect(bar(page).locator('.status-detail')).toContainText('Edit "Warmer sky"');
+    await expect(bar(page).locator('.status-detail')).not.toContainText('Upscale');
+    await look(page, `eq6-labels-${appearance}`);
+  });
+
+  test(`the Edit panel shows no free-memory note while a job runs (${appearance})`, async ({
+    page,
+  }) => {
+    await openEdit(page, editWhileUpscaleRuns(appearance));
+    await page.getByLabel('What to change', { exact: true }).fill('Make the sky warmer');
+    await expect(page.locator('.enhance-pane')).not.toContainText('free right now');
+    await look(page, `eq7-notes-${appearance}`);
+  });
+}
+
+test('the panel stays open while a job runs and a change is saved', async ({ page }) => {
+  await openApp(page, { ...ready, photos: 3, running: true });
+  await showPane(page, 'enhance');
+  await expect(page.getByText('Locked while running')).toHaveCount(0);
+  await expect(page.getByRole('group', { name: 'Processing settings' })).toBeEnabled();
+  const before = (await hostCalls(page, 'save_settings')).length;
+  await page.getByRole('button', { name: /^Best/ }).click();
+  await expect
+    .poll(async () => (await hostCalls(page, 'save_settings')).length)
+    .toBeGreaterThan(before);
+});
+
+test('the Add button keeps the bar its width when a setting changes', async ({ page }) => {
+  await openEdit(page, editWhileUpscaleRuns('dark'));
+  const add = bar(page).getByRole('button', { name: 'Add all 12' });
+  const width = (await add.boundingBox())!.width;
+  await page.getByLabel('What to change', { exact: true }).fill('A');
+  expect((await add.boundingBox())!.width).toBe(width);
+});

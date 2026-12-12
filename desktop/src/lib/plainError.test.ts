@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { plainError } from './plainError';
+import { jobFailureSentence, plainError } from './plainError';
 
 const FALLBACK = 'LocalSR could not finish this.';
 
@@ -63,5 +63,30 @@ describe('plainError', () => {
     expect(plainError('', 'The engine operation failed.').message).toBe(
       'The engine operation failed.',
     );
+  });
+});
+
+describe('jobFailureSentence', () => {
+  it('has one sentence for each code a host sends for a job that could not run at its turn', () => {
+    expect(
+      (
+        [
+          'memory_at_start',
+          'source_changed',
+          'path_not_allowed',
+          'model_missing',
+          'folder_not_writable',
+          'cannot_run',
+        ] as const
+      ).map((code) => jobFailureSentence(code, { name: 'Harbour.jpg' })),
+    ).toEqual([
+      "There was not enough free memory when this job's turn came. Close other apps and try again, or choose a smaller model or size.",
+      'Harbour.jpg was changed or moved after this job was added. Add it again.',
+      'This file is no longer in a folder LocalSR may use. Add it again.',
+      'The model for this job is no longer installed. Download it and add the job again.',
+      "The folder for this result can't be written to any more. Choose another folder and add the job again.",
+      'This job cannot run. Add it to the queue again.',
+    ]);
+    expect(jobFailureSentence(undefined, { name: 'x' })).toBe('');
   });
 });
