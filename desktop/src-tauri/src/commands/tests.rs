@@ -15392,3 +15392,88 @@ fn coming_soon_models_are_refused_for_settings_recipes_trials_imports_and_jobs()
         .iter()
         .any(|(_, model)| model.is_coming_soon()));
 }
+
+#[test]
+fn an_idle_engine_is_asked_once_to_prepare_the_next_photo_jobs_model() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, ids) = trial_state(directory.path(), 1, upscaler);
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.task = "upscale".into();
+        settings.selected_model_id = ids[0].clone();
+        settings.device_id = "mps".into();
+        settings.neural_engine = true;
+    }
+    let (sender, receiver) = std::sync::mpsc::channel::<String>();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    let sent = || receiver.try_iter().collect::<Vec<_>>();
+    let mut engine = crate::types::EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "test".into(),
+        engine_version: "0".into(),
+        features: Vec::new(),
+        model_formats: Vec::new(),
+        video_engines: Vec::new(),
+    };
+    // An engine without the feature is not asked.
+    *lock(&state.engine).unwrap() = Some(engine.clone());
+    prepare_next_photo_job(&state).unwrap();
+    assert!(sent().is_empty());
+    engine.features.push("model_prepare".into());
+    *lock(&state.engine).unwrap() = Some(engine);
+
+    // The request names what the job would load, at the job's tile size and precision.
+    let request = prepare_request(&state)
+        .unwrap()
+        .expect("a model to prepare");
+    let settings = lock(&state.settings).unwrap().clone();
+    let mut photo = preview_batch_input(&state, &settings, None, "upscale").unwrap();
+    let selection = resolve_model_selection(&state, &photo).unwrap();
+    apply_effective_tile_size(&state, &mut photo, &selection).unwrap();
+    let ModelSelection::Image { path, .. } = &selection else {
+        panic!("an image selection");
+    };
+    assert_eq!(request["type"], "prepare_request");
+    assert_eq!(request["data"]["model_path"], path.as_str());
+    assert_eq!(request["data"]["device"], "mps");
+    assert_eq!(request["data"]["tile_size"], photo.tile_size);
+    assert_eq!(request["data"]["halo"], photo.halo);
+    assert_eq!(request["data"]["precision"], "fp32");
+    assert_eq!(request["data"]["neural_engine"], true);
+
+    // Sent once; again for other settings, or a minute later (the engine may have given its
+    // idle models back by then).
+    prepare_next_photo_job(&state).unwrap();
+    prepare_next_photo_job(&state).unwrap();
+    assert_eq!(sent().len(), 1);
+    {
+        let mut last = lock(&state.worker.last_prepare).unwrap();
+        let (_, at) = last.as_mut().unwrap();
+        *at = at.checked_sub(PREPARE_AGAIN_AFTER).unwrap();
+    }
+    prepare_next_photo_job(&state).unwrap();
+    assert_eq!(sent().len(), 1);
+    // Another tile overlap stands for any other setting the request carries.
+    lock(&state.settings).unwrap().halo = 16;
+    prepare_next_photo_job(&state).unwrap();
+    let again = sent();
+    assert_eq!(again.len(), 1);
+    assert!(again[0].contains("\"halo\":16"));
+
+    // Not while a job runs, not in safe-memory mode, not for video.
+    lock(&state.settings).unwrap().halo = 24;
+    lock(&state.runtime).unwrap().active_job_id = "job".into();
+    prepare_next_photo_job(&state).unwrap();
+    assert!(sent().is_empty());
+    lock(&state.runtime).unwrap().active_job_id.clear();
+    lock(&state.settings).unwrap().safe_memory = true;
+    assert!(prepare_request(&state).unwrap().is_none());
+    lock(&state.settings).unwrap().safe_memory = false;
+    lock(&state.settings).unwrap().task = "video".into();
+    assert!(prepare_request(&state).unwrap().is_none());
+    // A model the job could not use leaves nothing to prepare.
+    lock(&state.settings).unwrap().task = "upscale".into();
+    lock(&state.settings).unwrap().selected_model_id = "no_such_model".into();
+    assert!(prepare_request(&state).unwrap().is_none());
+}

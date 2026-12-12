@@ -3,6 +3,7 @@
 import base64
 import io
 import json
+import math
 import os
 import subprocess
 import sys
@@ -154,43 +155,7 @@ def render_result_preview(data):
             if image.mode in ("1", "L", "RGB") and "transparency" in image.info:
                 image = image.convert("LA" if image.mode in ("1", "L") else "RGBA")
             image.thumbnail((maximum, maximum), Image.Resampling.LANCZOS)
-            image = ImageOps.exif_transpose(image)
-            profile = image.info.get("icc_profile")
-            transparent = image.mode in ("RGBA", "LA", "PA") or (
-                image.mode == "P" and "transparency" in image.info
-            )
-            alpha = None
-            if transparent:
-                with_alpha = image.convert("LA" if image.mode == "LA" else "RGBA")
-                alpha = with_alpha.getchannel("A")
-                image = with_alpha.convert("L" if image.mode == "LA" else "RGB")
-            if profile:
-                try:
-                    source_img = image.convert("RGB") if image.mode == "P" else image
-                    image = ImageCms.profileToProfile(
-                        source_img,
-                        ImageCms.ImageCmsProfile(io.BytesIO(profile)),
-                        ImageCms.createProfile("sRGB"),
-                        outputMode="RGB",
-                    )
-                except (ImageCms.PyCMSError, OSError, ValueError) as error:
-                    warnings.warn(
-                        f"Invalid preview ICC profile: {error}", RuntimeWarning, stacklevel=2
-                    )
-            image = image.convert("RGB")
-            if alpha is not None:
-                image.putalpha(alpha)
-            from localsr.core.live_preview import encode_picture
-
-            return PreviewReady(
-                image_path=path,
-                width=width,
-                height=height,
-                # PNG when the picture has transparency, else JPEG (the field keeps its name).
-                jpeg_base64=encode_picture(image, 82),
-                preview_width=image.width,
-                preview_height=image.height,
-            )
+            return _preview_message(ImageOps.exif_transpose(image), path, width, height)
     except Image.DecompressionBombError:
         # A normal camera photo enlarged 4× can exceed Pillow's input limit.
         # These are completed, host-authorized exports. Decode them separately
@@ -198,6 +163,84 @@ def render_result_preview(data):
         return _render_large_result(data)
     except Exception as error:  # noqa: BLE001 - a bad preview must not stop the worker
         return PreviewFailed(image_path=path, error_message=str(error))
+
+
+def _preview_message(image, path, width, height):
+    """The preview of a picture already reduced to the preview's size: shown in sRGB, as a
+    JPEG, or a PNG when the picture has transparency."""
+    profile = image.info.get("icc_profile")
+    transparent = image.mode in ("RGBA", "LA", "PA") or (
+        image.mode == "P" and "transparency" in image.info
+    )
+    alpha = None
+    if transparent:
+        with_alpha = image.convert("LA" if image.mode == "LA" else "RGBA")
+        alpha = with_alpha.getchannel("A")
+        image = with_alpha.convert("L" if image.mode == "LA" else "RGB")
+    if profile:
+        try:
+            source_img = image.convert("RGB") if image.mode == "P" else image
+            image = ImageCms.profileToProfile(
+                source_img,
+                ImageCms.ImageCmsProfile(io.BytesIO(profile)),
+                ImageCms.createProfile("sRGB"),
+                outputMode="RGB",
+            )
+        except (ImageCms.PyCMSError, OSError, ValueError) as error:
+            warnings.warn(f"Invalid preview ICC profile: {error}", RuntimeWarning, stacklevel=2)
+    image = image.convert("RGB")
+    if alpha is not None:
+        image.putalpha(alpha)
+    from localsr.core.live_preview import encode_picture
+
+    return PreviewReady(
+        image_path=path,
+        width=width,
+        height=height,
+        # PNG when the picture has transparency, else JPEG (the field keeps its name).
+        jpeg_base64=encode_picture(image, 82),
+        preview_width=image.width,
+        preview_height=image.height,
+    )
+
+
+def thumbnail_size(width, height, maximum):
+    """The size Image.thumbnail((maximum, maximum)) gives a width x height picture."""
+    if maximum >= width and maximum >= height:
+        return width, height
+    aspect = width / height
+
+    def round_aspect(number, key):
+        return max(min(math.floor(number), math.ceil(number), key=key), 1)
+
+    if 1 >= aspect:
+        return round_aspect(maximum * aspect, key=lambda n: abs(aspect - n / maximum)), maximum
+    return maximum, round_aspect(
+        maximum / aspect, key=lambda n: 0 if n == 0 else abs(aspect - maximum / n)
+    )
+
+
+# Lossless 8-bit files decode to the pixels they were written from, so their preview can be
+# made from those pixels before the file is complete.
+PICTURE_PREVIEW_FORMATS = frozenset({"png", "tif", "tiff"})
+
+
+def picture_preview(picture, path, maximum, icc_profile=None):
+    """The preview render_result_preview makes of a lossless 8-bit export, made from the
+    picture (RGB or RGBA, upright) the export is written from: a Pillow picture or a
+    PlanesPicture. The picture is not changed."""
+    maximum = max(64, min(2048, int(maximum)))
+    width, height = picture.size
+    size = thumbnail_size(width, height, maximum)
+    if not isinstance(picture, Image.Image):
+        # A large PNG result written from its planes (core/png_writer.PlanesPicture).
+        reduced = picture.reduced(size)
+    elif size != picture.size:
+        reduced = picture.resize(size, Image.Resampling.LANCZOS, reducing_gap=2.0)
+    else:
+        reduced = picture.copy()
+    reduced.info = {"icc_profile": icc_profile} if icc_profile else {}
+    return _preview_message(reduced, str(path), width, height)
 
 
 def _render_large_result(data):
@@ -273,12 +316,19 @@ class ResultPreviewService:
         self.thread = None
         self.cache = OrderedDict()
         self.generations = {"pair": 0, "compare": 0}
+        # The latest photo job's finished picture, as (job_id, preview), before and after
+        # its file is saved (ResultPicturePreview in worker/image_job.py).
+        self.result = None
 
     def submit(self, data):
         if not isinstance(data, dict):
             self.emit(
                 PreviewFailed(image_path="", error_message="Preview request must be an object.")
             )
+            return
+        job_id = data.get("job_id")
+        if isinstance(job_id, str) and job_id:
+            self._answer_result(job_id)
             return
         with self.condition:
             if self.closed:
@@ -305,6 +355,59 @@ class ResultPreviewService:
                 self.thread = threading.Thread(target=self._run, name="result-preview", daemon=True)
                 self.thread.start()
             self.condition.notify()
+
+    def offer(self, job_id, message):
+        """The finished picture of a job, whose file may not exist yet: a request with that
+        job_id is answered from it until the next job's picture replaces it."""
+        with self.condition:
+            self.result = (job_id, message)
+
+    def withdraw(self, job_id):
+        """A job whose file was not saved: its picture is no longer offered."""
+        with self.condition:
+            if self.result is not None and self.result[0] == job_id:
+                self.result = None
+
+    def _answer_result(self, job_id):
+        with self.condition:
+            result = self.result if self.result is not None and self.result[0] == job_id else None
+        if result is None:
+            self.emit(
+                PreviewFailed(
+                    image_path="",
+                    error_message="That result's picture is no longer available.",
+                    job_id=job_id,
+                )
+            )
+            return
+        # No path: the picture belongs to the job, and its file is not known to be saved.
+        self.emit(replace(result[1], image_path="", job_id=job_id))
+
+    def remember(self, message, max_dimension):
+        """Keep the preview of a file that is complete and in place, made from the pixels it
+        was written from (picture_preview), under the key a request for that file finds."""
+        try:
+            stat = os.stat(message.image_path)
+        except OSError:
+            return
+        key = (
+            message.image_path,
+            max_dimension,
+            stat.st_mtime_ns,
+            stat.st_ctime_ns,
+            stat.st_size,
+        )
+        with self.condition:
+            self._keep(key, message)
+
+    def _keep(self, key, message):
+        self.cache[key] = message
+        self.cache.move_to_end(key)
+        while (
+            len(self.cache) > _CACHE_SIZE
+            or sum(len(item.jpeg_base64) for item in self.cache.values()) > _CACHE_BYTES
+        ):
+            self.cache.popitem(last=False)
 
     def close(self):
         with self.condition:
@@ -334,18 +437,15 @@ class ResultPreviewService:
                 )
             except OSError:
                 cache_key = None
-            if cache_key is not None and cache_key in self.cache:
-                message = self.cache[cache_key]
-                self.cache.move_to_end(cache_key)
-            else:
+            with self.condition:
+                message = self.cache.get(cache_key) if cache_key is not None else None
+                if message is not None:
+                    self.cache.move_to_end(cache_key)
+            if message is None:
                 message = render_result_preview(data)
                 if isinstance(message, PreviewReady) and cache_key is not None:
-                    self.cache[cache_key] = message
-                    while (
-                        len(self.cache) > _CACHE_SIZE
-                        or sum(len(item.jpeg_base64) for item in self.cache.values()) > _CACHE_BYTES
-                    ):
-                        self.cache.popitem(last=False)
+                    with self.condition:
+                        self._keep(cache_key, message)
             # Every answer, a cache hit and a failure from the large-result
             # child or its timeout included, names the request it answers.
             if isinstance(message, (PreviewReady, PreviewFailed)):

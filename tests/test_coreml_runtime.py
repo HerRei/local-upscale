@@ -388,6 +388,38 @@ def test_matching_core_ml_is_accepted_stored_and_reused(fake_coreml):
     assert fake_coreml.runners[-1].calls == 1
 
 
+def test_a_prepared_program_is_loaded_and_warmed_before_the_first_tile(fake_coreml):
+    # An earlier job accepted the Neural Engine for this model and shape.
+    run(CoreMLImageDescriptor(fake_coreml.original, units=(NEURAL_ENGINE,), identity="pre"))
+    loads = len(fake_coreml.loads)
+    prepared = CoreMLImageDescriptor(fake_coreml.original, units=(NEURAL_ENGINE,), identity="pre")
+    prepared.prepare_tiles(16, 4)
+    prepared.load_program()
+    assert len(fake_coreml.loads) == loads + 1
+    runner = fake_coreml.runners[-1]
+    assert runner.calls == 1, "a blank tile took the first prediction"
+    assert prepared.model.deadline is None, "the job's budget is the job's own"
+    # The job's first tile uses that program: no second load, one more prediction.
+    output = run(prepared)
+    torch.testing.assert_close(
+        output, padded_reference(fake_coreml.original, image(20, 20)[None], 32)
+    )
+    assert len(fake_coreml.loads) == loads + 1
+    assert runner.calls == 2
+
+
+def test_a_prepared_program_not_yet_checked_keeps_the_check_for_a_real_tile(fake_coreml):
+    prepared = CoreMLImageDescriptor(fake_coreml.original, units=(NEURAL_ENGINE,), identity="new")
+    prepared.prepare_tiles(16, 4)
+    prepared.load_program()
+    runner = fake_coreml.runners[-1]
+    assert runner.calls == 0
+    assert NEURAL_ENGINE not in FakeProgram.stores[("new", (32, 32))]
+    run(prepared)
+    assert FakeProgram.stores[("new", (32, 32))][NEURAL_ENGINE]["accepted"]
+    assert len(fake_coreml.loads) == 1
+
+
 def test_mismatch_falls_through_to_the_next_unit_then_pytorch(fake_coreml):
     fake_coreml.behaviours.update({NEURAL_ENGINE: "garbage", CORE_ML_GPU: "garbage"})
     converted = CoreMLImageDescriptor(

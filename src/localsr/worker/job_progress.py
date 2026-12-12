@@ -58,6 +58,9 @@ SAVE_SECONDS_PER_MP: dict[tuple[str, int], float] = {
     ("tif", 16): 0.032,
     ("tiff", 16): 0.032,
     ("dng", 16): 0.029,
+    # An 8-bit PNG of png_writer.MIN_PIXELS or more, written in strips on several cores
+    # (core/png_writer.py): a 192 MP result in 2.8 s on the M1 Pro, eight strips at once.
+    ("png-strips", 8): 0.015,
 }
 DEFAULT_SAVE_SECONDS_PER_MP = 0.05
 
@@ -72,8 +75,14 @@ _machine_factor: float | None = None
 _measured_rates: dict[tuple[str, int], float] = {}
 
 
-def _save_key(output_format: str, bit_depth: int) -> tuple[str, int]:
-    return output_format.lower().lstrip("."), 16 if int(bit_depth) == 16 else 8
+def _save_key(output_format: str, bit_depth: int, megapixels: float = 0.0) -> tuple[str, int]:
+    fmt, depth = output_format.lower().lstrip("."), 16 if int(bit_depth) == 16 else 8
+    if fmt == "png" and depth == 8:
+        from localsr.core import png_writer
+
+        if megapixels * 1_000_000 >= png_writer.MIN_PIXELS:
+            return "png-strips", 8
+    return fmt, depth
 
 
 def _probe_image() -> Any:
@@ -114,7 +123,7 @@ def record_save(output_format: str, bit_depth: int, megapixels: float, seconds: 
     """Remember how fast this computer saved this format, for the next estimate."""
     if not output_format or megapixels < 1.0 or seconds <= 0.0:
         return
-    _measured_rates[_save_key(output_format, bit_depth)] = seconds / megapixels
+    _measured_rates[_save_key(output_format, bit_depth, megapixels)] = seconds / megapixels
 
 
 def estimate_save_seconds(
@@ -126,14 +135,19 @@ def estimate_save_seconds(
     """Estimate seconds to encode and write an output image of the given size and format."""
     if output_width <= 0 or output_height <= 0 or not output_format:
         return 0.0
-    fmt, depth = _save_key(output_format, bit_depth)
     megapixels = output_width * output_height / 1_000_000.0
+    fmt, depth = _save_key(output_format, bit_depth, megapixels)
     measured = _measured_rates.get((fmt, depth))
     if measured is not None:
         return megapixels * measured
     rate = SAVE_SECONDS_PER_MP.get((fmt, depth))
     if rate is None:
         rate = SAVE_SECONDS_PER_MP.get((fmt, 8), DEFAULT_SAVE_SECONDS_PER_MP)
+    if fmt == "png-strips":
+        from localsr.core import png_writer
+
+        # The table's Mac wrote eight strips at once; fewer cores write fewer.
+        rate *= 8 / png_writer.workers()
     return megapixels * rate * machine_save_factor()
 
 

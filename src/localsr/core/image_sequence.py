@@ -25,14 +25,15 @@ from .image_io_16bit import (
     write_tiff_16,
 )
 from .media_codecs import stream_decodable
+
+# Engine features (worker `engine_info`): a numbered PNG or TIFF sequence written as the result
+# of a video job (container "sequence"), and one opened as the input of a video job.
+from .media_features import SEQUENCE_INPUT_FEATURE as SEQUENCE_INPUT_FEATURE
+from .media_features import SEQUENCE_OUTPUT_FEATURE as SEQUENCE_OUTPUT_FEATURE
 from .output_publish import OutputExistsError, _rename_without_replacing
 from .pixel_budget import require_pixel_budget
 from .video_audio import OPUS_RATE, add_converted_audio_stream, opus_packets
 
-# Engine features (worker `engine_info`): a numbered PNG or TIFF sequence written as the result
-# of a video job (container "sequence"), and one opened as the input of a video job.
-SEQUENCE_OUTPUT_FEATURE = "video_sequence_output"
-SEQUENCE_INPUT_FEATURE = "video_sequence_input"
 SEQUENCE_CODECS = {"png16": "png", "tiff16": "tiff"}
 _EXTENSIONS = {".png", ".tif", ".tiff"}
 _NUMBERED = re.compile(r"(.*?)([0-9]+)$")

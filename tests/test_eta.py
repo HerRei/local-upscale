@@ -632,8 +632,9 @@ def test_save_estimate_is_included_at_40_percent_and_counts_down_during_save(mon
     tif16 = estimate_save_seconds(6400, 4800, "tif", 16)
     dng16 = estimate_save_seconds(6400, 4800, "dng", 16)
     assert jpg8 > 0
-    assert png8 > tif8 > jpg8
-    assert webp8 > png8
+    # An 8-bit PNG this large is written in strips on several cores (png_writer).
+    assert tif8 > png8 > 0
+    assert webp8 > tif8 > jpg8
     assert png16 > tif16 > 0
     assert dng16 > 0
 
@@ -723,6 +724,28 @@ def test_a_slower_computer_gets_a_longer_save_estimate_and_a_save_sets_the_next(
     # A save under 1 MP is too short to measure and teaches nothing.
     jp.record_save("png", 8, 0.5, 30.0)
     assert math.isclose(jp.estimate_save_seconds(6400, 4800, "png", 8), 9.0, rel_tol=1e-6)
+
+
+def test_a_large_8bit_png_is_estimated_at_the_strip_writers_speed(monkeypatch):
+    """An 8-bit PNG of 16 MP or more is written in strips on several cores (png_writer), about
+    four times faster than Pillow on one core: a 192 MP result takes about 3 s, not the 12.7 s
+    of Pillow's rate, and the countdown and the job's remaining time say so."""
+    from localsr.core import png_writer
+    from localsr.worker import job_progress as jp
+
+    monkeypatch.setattr(png_writer, "workers", lambda: 8)
+    assert math.isclose(jp.estimate_save_seconds(4000, 3000, "png", 8), 12 * 0.066)
+    assert math.isclose(jp.estimate_save_seconds(16000, 12000, "png", 8), 192 * 0.015)
+    assert math.isclose(jp.estimate_save_seconds(16000, 12000, "png", 16), 192 * 0.056)
+    # Fewer cores write fewer strips at once.
+    monkeypatch.setattr(png_writer, "workers", lambda: 2)
+    assert math.isclose(jp.estimate_save_seconds(16000, 12000, "png", 8), 4 * 192 * 0.015)
+    # A small PNG's save says nothing about a large one's, and the other way round.
+    jp.record_save("png", 8, 12.0, 6.0)
+    assert math.isclose(jp.estimate_save_seconds(16000, 12000, "png", 8), 4 * 192 * 0.015)
+    jp.record_save("png", 8, 192.0, 3.84)
+    assert math.isclose(jp.estimate_save_seconds(16000, 12000, "png", 8), 3.84)
+    assert math.isclose(jp.estimate_save_seconds(4000, 3000, "png", 8), 6.0)
 
 
 def test_a_failed_save_teaches_no_speed(monkeypatch):

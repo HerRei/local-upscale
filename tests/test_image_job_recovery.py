@@ -480,7 +480,7 @@ def test_a_stop_while_a_finished_photo_is_written_does_not_throw_it_away(tmp_pat
     real_save = image_job.save_output
     stopping = {}
 
-    def save_while_stopped(manager, writer, image, info, data, cancel_event):
+    def save_while_stopped(manager, writer, image, info, data, cancel_event, preview=None):
         # Stop (discard) comes after the last tile, while the file is being written.
         stopping["server"]._request_cancel("job-0")
         return real_save(manager, writer, image, info, data, cancel_event)

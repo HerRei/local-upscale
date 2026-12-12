@@ -220,11 +220,11 @@ def feature_available() -> bool:
     check, and on a Mac some bundle has been measured."""
     import sys
 
+    if sys.platform == "darwin" and not runs_on_unified_memory():
+        return False
     from localsr.core.dereflect import bundled_runtime
     from localsr.core.image_edit import check_runtime, supports_mask
 
-    if sys.platform == "darwin" and not runs_on_unified_memory():
-        return False
     if not bundles():
         return False
     runtime = bundled_runtime()

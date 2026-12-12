@@ -155,6 +155,9 @@ impl WorkerEventGate {
                 Duration::from_millis(100),
             ),
             "live_preview_frame" => true,
+            // A job's finished picture exists in the engine (the message has no pixels): its
+            // preview can be asked for by job_id. Only job_completed says the file is saved.
+            "result_picture_ready" => true,
             "benchmark_tile" => match string(data, "phase").as_str() {
                 "reset" => true,
                 "started" => true,
@@ -2355,6 +2358,8 @@ pub(crate) fn apply_job_envelope(
                 )));
             }
             state.worker.engine_ready_seen.store(true, Ordering::SeqCst);
+            // A new engine has no model loaded yet.
+            *lock(&state.worker.last_prepare)? = None;
             crate::autopilot::engine_ready(state, &info);
             let compare_shortfall = crate::compare::engine_shortfall(&info.features);
             *lock(&state.engine)? = Some(info);
@@ -2503,6 +2508,13 @@ pub(crate) fn apply_job_envelope(
                 }
             }
             cleanup_stale_previews(state, stale)?;
+            if media_kind == "image" {
+                // A photo was added: an idle engine gets the next job's model ready. A
+                // failure here only leaves the job to load it, so it is not passed on.
+                if let Err(error) = crate::commands::prepare_next_photo_job(state) {
+                    eprintln!("Could not ask the engine to prepare the model: {error}");
+                }
+            }
         }
         "media_probe_failed" => {
             let path = string(data, "media_path");

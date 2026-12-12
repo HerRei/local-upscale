@@ -1306,10 +1306,22 @@ pub fn use_result_as_input(
 pub fn select_media(state: State<'_, Arc<AppState>>, app: AppHandle, id: String) -> AppResult<()> {
     native_menu::set_comparison_labels(&app, false);
     crate::updates::ensure_not_installing(&state)?;
-    let _scheduler = lock(&state.scheduler)?;
-    crate::updates::ensure_not_installing(&state)?;
-    lock(&state.database)?.select_media(&id)?;
+    let photo = {
+        let _scheduler = lock(&state.scheduler)?;
+        crate::updates::ensure_not_installing(&state)?;
+        let database = lock(&state.database)?;
+        database.select_media(&id)?;
+        database
+            .get_media(&id)?
+            .is_some_and(|media| media.kind == "image")
+    };
     emit_state_changed(&app);
+    if photo {
+        // Only a head start for the job, which loads the model itself otherwise.
+        if let Err(error) = prepare_next_photo_job(&state) {
+            eprintln!("Could not ask the engine to prepare the model: {error}");
+        }
+    }
     Ok(())
 }
 
@@ -9953,6 +9965,88 @@ fn build_job_message(
         selection,
         None,
     )
+}
+
+/// The prepare_request for the model a photo job started now with the current settings would
+/// load, at its tile size, or None when there is nothing to prepare: a video or edit task, a
+/// recipe without an upscaling model, safe-memory mode (the engine then loads one model at a
+/// time and keeps nothing it does not need), or an engine without the feature.
+pub(crate) fn prepare_request(state: &AppState) -> AppResult<Option<Value>> {
+    let features = match lock(&state.engine)?.as_ref() {
+        Some(info) => info.features.clone(),
+        None => return Ok(None),
+    };
+    if !features.iter().any(|feature| feature == "model_prepare") {
+        return Ok(None);
+    }
+    let settings = lock(&state.settings)?.clone();
+    let task = if settings.task.is_empty() {
+        "upscale"
+    } else {
+        settings.task.as_str()
+    };
+    if settings.safe_memory || matches!(task, "video" | "edit") {
+        return Ok(None);
+    }
+    let mut input = preview_batch_input(state, &settings, None, task)?;
+    // Settings a job would refuse leave nothing to prepare.
+    let Ok(selection) = resolve_model_selection(state, &input) else {
+        return Ok(None);
+    };
+    let ModelSelection::Image {
+        path,
+        approved_checkpoint_sha256,
+        skip_upscale,
+        ..
+    } = &selection
+    else {
+        return Ok(None);
+    };
+    if *skip_upscale || path.is_empty() {
+        return Ok(None);
+    }
+    apply_effective_tile_size(state, &mut input, &selection)?;
+    let precision = if input.precision == "auto" && !features.iter().any(|f| f == "precision_auto")
+    {
+        "fp32".to_owned()
+    } else {
+        input.precision.clone()
+    };
+    Ok(Some(json!({"type": "prepare_request", "data": {
+        "model_path": path,
+        "device": input.device,
+        "precision": precision,
+        "tile_size": input.tile_size,
+        "halo": input.halo,
+        "neural_engine": input.neural_engine,
+        "approved_checkpoint_sha256": approved_checkpoint_sha256,
+    }})))
+}
+
+/// The same prepare_request goes again only after this long: many photos added at once ask
+/// once, and a photo selected after the engine gave its idle models back asks again.
+pub(crate) const PREPARE_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Ask an idle engine to get the next photo job's model ready (`prepare_request`). The engine
+/// keeps a prepared model as it keeps a job's.
+pub(crate) fn prepare_next_photo_job(state: &AppState) -> AppResult<()> {
+    if !lock(&state.runtime)?.active_job_id.is_empty() {
+        return Ok(());
+    }
+    let Some(request) = prepare_request(state)? else {
+        return Ok(());
+    };
+    let now = std::time::Instant::now();
+    {
+        let mut last = lock(&state.worker.last_prepare)?;
+        if last.as_ref().is_some_and(|(sent, at)| {
+            *sent == request && now.duration_since(*at) < PREPARE_AGAIN_AFTER
+        }) {
+            return Ok(());
+        }
+        *last = Some((request.clone(), now));
+    }
+    crate::worker::send(state, &request)
 }
 
 fn apply_effective_tile_size(

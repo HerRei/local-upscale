@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import torch
 
@@ -82,6 +83,113 @@ def clean_device_name(name: str) -> str:
     )
 
 
+class _VmStatistics64(ctypes.Structure):
+    """``vm_statistics64`` from <mach/vm_statistics.h>, what vm_stat prints."""
+
+    _fields_ = [
+        ("free_count", ctypes.c_uint32),
+        ("active_count", ctypes.c_uint32),
+        ("inactive_count", ctypes.c_uint32),
+        ("wire_count", ctypes.c_uint32),
+        ("zero_fill_count", ctypes.c_uint64),
+        ("reactivations", ctypes.c_uint64),
+        ("pageins", ctypes.c_uint64),
+        ("pageouts", ctypes.c_uint64),
+        ("faults", ctypes.c_uint64),
+        ("cow_faults", ctypes.c_uint64),
+        ("lookups", ctypes.c_uint64),
+        ("hits", ctypes.c_uint64),
+        ("purges", ctypes.c_uint64),
+        ("purgeable_count", ctypes.c_uint32),
+        ("speculative_count", ctypes.c_uint32),
+        ("decompressions", ctypes.c_uint64),
+        ("compressions", ctypes.c_uint64),
+        ("swapins", ctypes.c_uint64),
+        ("swapouts", ctypes.c_uint64),
+        ("compressor_page_count", ctypes.c_uint32),
+        ("throttled_count", ctypes.c_uint32),
+        ("external_page_count", ctypes.c_uint32),
+        ("internal_page_count", ctypes.c_uint32),
+        ("total_uncompressed_pages_in_compressor", ctypes.c_uint64),
+    ]
+
+
+class _SwapUsage(ctypes.Structure):
+    """``struct xsw_usage`` from <sys/sysctl.h>, what ``sysctl vm.swapusage`` prints."""
+
+    _fields_ = [
+        ("total", ctypes.c_uint64),
+        ("available", ctypes.c_uint64),
+        ("used", ctypes.c_uint64),
+        ("page_size", ctypes.c_uint32),
+        ("encrypted", ctypes.c_int),
+    ]
+
+
+_HOST_VM_INFO64 = 4
+_MACOS_KERNEL: dict[str, Any] = {}
+
+
+def _macos_kernel() -> Any:
+    """libSystem with the host port, looked up once: each mach_host_self() call adds a
+    reference to the port, so it is not asked for every reading."""
+    if "library" not in _MACOS_KERNEL:
+        library = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        library.mach_host_self.restype = ctypes.c_uint32
+        library.host_statistics64.argtypes = [
+            ctypes.c_uint32,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        library.host_page_size.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_size_t)]
+        library.sysctlbyname.argtypes = [
+            ctypes.c_char_p,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_size_t),
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+        ]
+        _MACOS_KERNEL["host"] = library.mach_host_self()
+        _MACOS_KERNEL["library"] = library
+    return _MACOS_KERNEL["library"]
+
+
+def _macos_vm_counters() -> tuple[_VmStatistics64, int] | None:
+    """The kernel's page counters and page size, as vm_stat reads them; None if unreadable."""
+    try:
+        library = _macos_kernel()
+        host = _MACOS_KERNEL["host"]
+        counters = _VmStatistics64()
+        count = ctypes.c_uint32(ctypes.sizeof(counters) // 4)
+        if library.host_statistics64(host, _HOST_VM_INFO64, ctypes.byref(counters), count):
+            return None
+        page_size = ctypes.c_size_t()
+        if library.host_page_size(host, ctypes.byref(page_size)) or not page_size.value:
+            return None
+        return counters, int(page_size.value)
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
+def _macos_sysctl(name: str, value: ctypes.Structure | ctypes.c_int) -> bool:
+    try:
+        size = ctypes.c_size_t(ctypes.sizeof(value))
+        failed = _macos_kernel().sysctlbyname(
+            name.encode(), ctypes.byref(value), ctypes.byref(size), None, 0
+        )
+        return not failed and size.value == ctypes.sizeof(value)
+    except (OSError, AttributeError, ValueError):
+        return False
+
+
+def _macos_reclaimable(counters: _VmStatistics64, page_size: int) -> int:
+    """vm_stat's free + inactive + speculative + purgeable pages: its "free" leaves the
+    speculative pages out, so free + speculative is the kernel's free count."""
+    pages = counters.free_count + counters.inactive_count + counters.purgeable_count
+    return int(pages) * page_size
+
+
 def _system_memory() -> tuple[int, int]:
     if sys.platform == "win32":
 
@@ -107,6 +215,9 @@ def _system_memory() -> tuple[int, int]:
     total = page_size * os.sysconf("SC_PHYS_PAGES")
 
     if sys.platform == "darwin":
+        read = _macos_vm_counters()
+        if read is not None:
+            return total, _macos_reclaimable(*read)
         try:
             output = subprocess.check_output(
                 ["vm_stat"], stdin=subprocess.DEVNULL, text=True, timeout=2
@@ -204,33 +315,47 @@ def _system_pressure_snapshot(total_ram: int, available_ram: int) -> dict:
     swap_used = 0
 
     if sys.platform == "darwin":
-        try:
-            pressure_output = subprocess.check_output(
-                ["memory_pressure", "-Q"], stdin=subprocess.DEVNULL, text=True, timeout=2
-            )
-            measured = _parse_macos_pressure(pressure_output)
-            if measured is not None:
-                pressure_percent = measured
-        except (OSError, subprocess.SubprocessError, ValueError):
-            pass
-        try:
-            vm_output = subprocess.check_output(
-                ["vm_stat"], stdin=subprocess.DEVNULL, text=True, timeout=2
-            )
-            page_match = re.search(r"page size of (\d+) bytes", vm_output)
-            page_size = int(page_match.group(1)) if page_match else 4096
-            compressed_match = re.search(r"Pages occupied by compressor:\s+(\d+)\.", vm_output)
-            if compressed_match:
-                compressed_memory = int(compressed_match.group(1)) * page_size
-        except (OSError, subprocess.SubprocessError, ValueError):
-            pass
-        try:
-            swap_output = subprocess.check_output(
-                ["sysctl", "vm.swapusage"], stdin=subprocess.DEVNULL, text=True, timeout=2
-            )
-            swap_total, swap_used = _parse_macos_swap(swap_output)
-        except (OSError, subprocess.SubprocessError, ValueError):
-            pass
+        # memory_pressure -Q prints the kernel's memorystatus level as "free percentage".
+        free_level = ctypes.c_int()
+        if _macos_sysctl("kern.memorystatus_level", free_level):
+            pressure_percent = max(0.0, min(100.0, 100.0 - float(free_level.value)))
+        else:
+            try:
+                pressure_output = subprocess.check_output(
+                    ["memory_pressure", "-Q"], stdin=subprocess.DEVNULL, text=True, timeout=2
+                )
+                measured = _parse_macos_pressure(pressure_output)
+                if measured is not None:
+                    pressure_percent = measured
+            except (OSError, subprocess.SubprocessError, ValueError):
+                pass
+        read = _macos_vm_counters()
+        if read is not None:
+            counters, page_size = read
+            compressed_memory = int(counters.compressor_page_count) * page_size
+        else:
+            try:
+                vm_output = subprocess.check_output(
+                    ["vm_stat"], stdin=subprocess.DEVNULL, text=True, timeout=2
+                )
+                page_match = re.search(r"page size of (\d+) bytes", vm_output)
+                page_size = int(page_match.group(1)) if page_match else 4096
+                compressed_match = re.search(r"Pages occupied by compressor:\s+(\d+)\.", vm_output)
+                if compressed_match:
+                    compressed_memory = int(compressed_match.group(1)) * page_size
+            except (OSError, subprocess.SubprocessError, ValueError):
+                pass
+        swap = _SwapUsage()
+        if _macos_sysctl("vm.swapusage", swap):
+            swap_total, swap_used = int(swap.total), int(swap.used)
+        else:
+            try:
+                swap_output = subprocess.check_output(
+                    ["sysctl", "vm.swapusage"], stdin=subprocess.DEVNULL, text=True, timeout=2
+                )
+                swap_total, swap_used = _parse_macos_swap(swap_output)
+            except (OSError, subprocess.SubprocessError, ValueError):
+                pass
     elif sys.platform.startswith("linux"):
         meminfo = Path("/proc/meminfo")
         if meminfo.exists():

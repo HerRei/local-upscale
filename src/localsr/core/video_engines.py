@@ -14,6 +14,7 @@ import logging
 import platform
 import subprocess
 import sys
+import threading
 from importlib.metadata import PackageNotFoundError, version
 from importlib.util import find_spec
 
@@ -98,7 +99,18 @@ def mlx_usable() -> bool:
     """
     if sys.modules.get("mlx.core") is not None:
         return True
-    return _mlx_child_check()
+    with _MLX_CHECK_LOCK:
+        return _mlx_child_check()
+
+
+_MLX_CHECK_LOCK = threading.Lock()
+
+
+def start_mlx_check() -> None:
+    """Start the MLX check in the background where FlashVSR would use it, so the handshake
+    finds its answer (mlx_usable waits for a check under way rather than starting another)."""
+    if sys.platform == "darwin" and platform.machine().lower() == "arm64" and mlx_installed():
+        threading.Thread(target=mlx_usable, name="mlx-check", daemon=True).start()
 
 
 @functools.cache

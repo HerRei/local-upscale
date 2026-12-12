@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import traceback
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -87,6 +88,7 @@ from localsr.protocol.messages import (
     WarningMessage,
     WorkerReady,
 )
+from localsr.worker.prepare import LIGHT_REQUESTS, ModelPreparer
 from localsr.worker.request_validation import (
     InvalidRequest,
     usable_job_id,
@@ -97,6 +99,7 @@ from localsr.worker.request_validation import (
     validate_image_job,
     validate_model_speeds_request,
     validate_patch_request,
+    validate_prepare_request,
     validate_probe,
     validate_region_request,
     validate_scan_check_request,
@@ -175,6 +178,20 @@ def _run_video_job_fn():
 
         run_video_job = runner
     return run_video_job
+
+
+def _request_model(data: Any) -> str | None:
+    """The upscaling model a job or photo batch request names, if any."""
+    if isinstance(data, dict) and isinstance(data.get("jobs"), list) and data["jobs"]:
+        data = data["jobs"][0]
+    path = data.get("model_path") if isinstance(data, dict) else None
+    return path if isinstance(path, str) else None
+
+
+def _memory_snapshot(device: str) -> dict:
+    from localsr.core.hardware import get_memory_snapshot
+
+    return get_memory_snapshot(device)
 
 
 def _with_current_memory_fn():
@@ -315,6 +332,11 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     if generative_fill_available():
         features.append(GENERATIVE_FEATURE)
     features.append("compare_regions")
+    # prepare_request: load the next photo job's model while the engine is idle.
+    features.append("model_prepare")
+    # A photo job sends result_picture_ready before its job_completed, and a preview_request
+    # with its job_id answers with the finished picture (worker/image_job.py).
+    features.append("result_picture_ready")
     # Suggestions' photo check, when the engine carries the module that reads a photo.
     from localsr.worker.diagnosis import FEATURE as DIAGNOSIS_FEATURE
     from localsr.worker.diagnosis import feature_available as diagnosis_available
@@ -328,8 +350,12 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     features.append("dust_find")
     features.append("video_slow_motion")
     # 10-bit SDR export, and image sequences written or read by a video job.
-    from localsr.core.image_sequence import SEQUENCE_INPUT_FEATURE, SEQUENCE_OUTPUT_FEATURE
-    from localsr.core.media_codecs import AV1_FILM_GRAIN_FEATURE, HIGH_DEPTH_SDR_FEATURE
+    from localsr.core.media_features import (
+        AV1_FILM_GRAIN_FEATURE,
+        HIGH_DEPTH_SDR_FEATURE,
+        SEQUENCE_INPUT_FEATURE,
+        SEQUENCE_OUTPUT_FEATURE,
+    )
 
     features.extend(
         [
@@ -341,7 +367,7 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     )
     # Film and detect on the Deinterlace step, and scan_check_request: FFmpeg's fieldmatch,
     # decimate and idet, in media runtimes built since 0.7.0.
-    from localsr.core.video_normalization import inverse_telecine_available
+    from localsr.core.media_features import inverse_telecine_available
 
     if inverse_telecine_available():
         features.append("video_inverse_telecine")
@@ -355,16 +381,46 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         features.append("video_seedvr2")
     if "flashvsr" in engines:
         features.append("video_flashvsr")
-    if importlib.util.find_spec("cv2") is not None:
-        try:
-            cv2 = importlib.import_module("cv2")
-        except (ImportError, OSError):
-            pass
-        else:
-            # The face detector's networks are TFLite files that OpenCV 4.9 and later reads.
-            if hasattr(getattr(cv2, "dnn", None), "readNetFromTFLite"):
-                features.extend(["face_detection", "face_aware"])
+    if _reads_tflite():
+        features.extend(["face_detection", "face_aware"])
     return features
+
+
+# The OpenCV distributions whose version says whether OpenCV reads TFLite networks.
+OPENCV_DISTRIBUTIONS = (
+    "opencv-python-headless",
+    "opencv-python",
+    "opencv-contrib-python-headless",
+    "opencv-contrib-python",
+)
+
+
+def _reads_tflite() -> bool:
+    """Whether OpenCV reads the face detector's networks, TFLite files (4.9 and later):
+    from the installed distribution's version, without loading OpenCV (0.2 s), which the
+    frozen engine carries the metadata of (packaging/tauri_worker.spec). An OpenCV installed
+    another way is loaded and asked."""
+    if importlib.util.find_spec("cv2") is None:
+        return False
+    from importlib.metadata import PackageNotFoundError, version
+
+    for name in OPENCV_DISTRIBUTIONS:
+        try:
+            numbers = [int(part) for part in version(name).split(".")[:2]]
+        except (PackageNotFoundError, ValueError):
+            continue
+        return tuple(numbers) >= (4, 9)
+    try:
+        cv2 = importlib.import_module("cv2")
+    except (ImportError, OSError):
+        return False
+    return hasattr(getattr(cv2, "dnn", None), "readNetFromTFLite")
+
+
+def _handshake_lists() -> tuple[list[str], list[str]]:
+    """The features and video engines the engine_info lists."""
+    engines = _video_engines()
+    return _engine_features(engines), engines
 
 
 def _converts_to_hdr(raw_stages) -> bool:
@@ -538,6 +594,7 @@ class WorkerServer:
         self._idle_released = False
         self.approved_model_cache: dict[str, str] = {}
         self.result_previews = ResultPreviewService(send_message)
+        self.preparer = ModelPreparer(self._prepare_model, send_message, _memory_snapshot)
         from localsr.worker.compare_regions import RegionService
 
         self.compare_regions = RegionService(send_message)
@@ -608,6 +665,37 @@ class WorkerServer:
                 pass
 
         threading.Thread(target=warm, name="model-warmup", daemon=True).start()
+
+    def _prepare_model(self, data: dict, stopped: Callable[[], bool]) -> None:
+        """Load the model a photo job with these settings loads, then its Neural Engine
+        program for the job's tile size (a prepare_request; see worker/prepare.py)."""
+        adapter = self.model_adapter
+        approved = adapter.approved_checkpoint
+        digest = data.get("approved_checkpoint_sha256")
+        adapter.approved_checkpoint = (data["model_path"], digest) if digest else None
+        engine = self.engine
+        path = data["model_path"]
+        try:
+            self._check_approved_checkpoint(data)
+            engine.neural_engine_enabled = bool(data["neural_engine"])
+            # Nothing reaches a job's status line or notes from here.
+            engine.status_callback = None
+            adapter.status_callback = None
+            info = adapter.inspect(path)
+            engine.load_model(path, data["device"], data["precision"], info, safe_memory=False)
+            if stopped():
+                return
+            engine.prepare_tiles(int(data["tile_size"]), int(data["halo"]), path)
+            entry = engine.loaded_entry(path)
+            model = entry[0] if entry is not None else None
+            load_program = getattr(model, "load_program", None)
+            if callable(load_program):
+                model.set_cancel_event(None)
+                load_program()
+        finally:
+            adapter.release()
+            adapter.approved_checkpoint = approved
+            engine.take_notes()
 
     def _check_approved_checkpoint(self, data: dict) -> None:
         digest = data.get("approved_checkpoint_sha256")
@@ -1132,6 +1220,7 @@ class WorkerServer:
         if self._idle_released or now - self._idle_since < IDLE_RELEASE_SECONDS:
             return
         self._idle_released = True
+        self.preparer.finish()
         self._release_lowlight_analyses()
         _release_adapter(self._model_adapter)
         _release_engine_under_pressure(self._engine)
@@ -1146,6 +1235,11 @@ class WorkerServer:
     def run(self):
         reader_thread = threading.Thread(target=self.reader_thread_func, daemon=True)
         reader_thread.start()
+        # The MLX check runs a child process (0.1 s, longer for a frozen engine); it starts
+        # now, so it runs while the host answers worker_ready, not after its handshake.
+        from localsr.core.video_engines import start_mlx_check
+
+        start_mlx_check()
 
         send_message(WorkerReady())
         send_message(LogMessage(level="info", message="Worker started and ready."))
@@ -1161,6 +1255,9 @@ class WorkerServer:
                     self.shutdown_event.set()
                     self.running = False
                     break
+                if req_type not in LIGHT_REQUESTS:
+                    # The engine's models are this request's alone from here on.
+                    self.preparer.finish(_request_model(data))
 
                 if not isinstance(data, dict):
                     send_message(
@@ -1188,14 +1285,14 @@ class WorkerServer:
                             )
                         )
                         continue
-                    video_engines = _video_engines()
+                    features, video_engines = _handshake_lists()
                     send_message(
                         EngineInfo(
                             protocol_version=PROTOCOL_VERSION,
                             minimum_protocol_version=MIN_PROTOCOL_VERSION,
                             engine_id="localsr.pytorch-spandrel",
                             engine_version=__version__,
-                            features=_engine_features(video_engines),
+                            features=features,
                             model_formats=[".safetensors", ".pth", ".pt", ".ckpt"],
                             video_engines=video_engines,
                         )
@@ -1322,6 +1419,14 @@ class WorkerServer:
 
                 elif req_type == "image_batch_request":
                     self._run_image_batch(data.get("jobs"))
+
+                elif req_type == "prepare_request":
+                    if not _accepts(data, validate_prepare_request):
+                        continue
+                    with self.state_lock:
+                        busy = self.active_job_id is not None
+                    if not busy:
+                        self.preparer.start(data)
 
                 elif req_type == "job_request":
                     if not _accepts(data, validate_image_job):
@@ -2016,6 +2121,7 @@ class WorkerServer:
             keep_partial=lambda: self._keep_partial_for_job(job_id),
             save_pipeline=self._batch_save_pipeline,
             overlap_save=self._batch_has_more,
+            result_previews=self.result_previews,
         ).run(job_id, data)
 
     @staticmethod
@@ -3245,6 +3351,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.live_preview",
     "localsr.core.media_bridge",
     "localsr.core.media_codecs",
+    "localsr.core.media_features",
     "localsr.core.model_adapter",
     "localsr.core.onnx_runtime",
     "localsr.core.remove_generative",

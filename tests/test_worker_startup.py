@@ -52,6 +52,58 @@ def test_importing_worker_server_defers_heavy_modules():
     assert loaded == [], f"Unexpected heavy modules loaded on import: {loaded}"
 
 
+# What answering the handshake may not import: engine_info comes from installed files and
+# versions, and these load on the warm-up thread after it (over a second on a Mac, while the
+# window waits for the engine).
+HANDSHAKE_DEFERRED_MODULES = (
+    "torch",
+    "av",
+    "cv2",
+    "spandrel",
+    "coremltools",
+    "onnxruntime",
+    "mlx",
+    "tifffile",
+    "rawpy",
+)
+
+
+def test_answering_the_handshake_defers_heavy_modules():
+    """The first start of a media runtime asks PyAV for its filters and keeps the answer
+    (media_features); every later start answers the handshake without PyAV."""
+    code = (
+        "import json, sys\n"
+        "from localsr.worker import server\n"
+        "features = server._engine_features()\n"
+        f"targets = {HANDSHAKE_DEFERRED_MODULES!r}\n"
+        "loaded = [m for m in targets if m in sys.modules or any(k.startswith(m + '.') for k in sys.modules)]\n"
+        "print(json.dumps({'loaded': loaded, 'features': len(features)}))\n"
+    )
+    reports = []
+    for _ in range(2):
+        completed = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=_worker_env(),
+            timeout=60,
+            check=True,
+        )
+        reports.append(json.loads(completed.stdout.strip().splitlines()[-1]))
+    assert reports[0]["features"] == reports[1]["features"] > 0
+    assert set(reports[0]["loaded"]) <= {"av"}
+    assert reports[1]["loaded"] == [], f"The handshake imported: {reports[1]['loaded']}"
+
+
+def test_the_handshake_lists_match_the_feature_and_engine_checks():
+    from localsr.worker import server
+
+    features, engines = server._handshake_lists()
+    assert engines == server._video_engines()
+    assert features == server._engine_features(engines)
+
+
 def test_worker_startup_ready_handshake_and_capabilities():
     process = subprocess.Popen(
         [sys.executable, "-u", "-m", "localsr.worker"],
@@ -188,3 +240,35 @@ def test_the_import_check_names_every_module_that_is_missing(capsys):
     assert report["checked"] == 3
     assert sorted(report["failed"]) == ["localsr.no_such_module", "no_such_package"]
     assert report["failed"]["no_such_package"].startswith("ModuleNotFoundError")
+
+
+def test_the_media_runtime_answer_is_kept_per_build(monkeypatch):
+    import av.filter
+
+    from localsr.core import media_features
+
+    asked = []
+    real = av.filter.filters_available
+
+    class Filters:
+        def __iter__(self):
+            asked.append(1)
+            return iter(real)
+
+    monkeypatch.setattr(av.filter, "filters_available", Filters())
+    expected = set(media_features.INVERSE_TELECINE_FILTERS) <= set(real)
+    assert media_features.inverse_telecine_available() is expected
+    assert media_features.inverse_telecine_available() is expected
+    assert len(asked) == 1
+    # Another build of the media runtime is asked again.
+    monkeypatch.setattr(media_features, "_media_runtime_key", lambda: "another build")
+    assert media_features.inverse_telecine_available() is expected
+    assert len(asked) == 2
+    # A damaged file is asked again and replaced.
+    media_features.probe_cache_path().write_text("{not json", encoding="utf-8")
+    assert media_features.inverse_telecine_available() is expected
+    assert len(asked) == 3
+    kept = json.loads(media_features.probe_cache_path().read_text(encoding="utf-8"))
+    assert kept == {"key": "another build", "inverse_telecine": expected}
+    folder = media_features.probe_cache_path().parent
+    assert [path.name for path in folder.iterdir() if path.name.endswith(".tmp")] == []

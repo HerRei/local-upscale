@@ -427,6 +427,74 @@ def test_macos_pressure_and_swap_parsers():
     assert hardware._pressure_level(90.0) == "high"
 
 
+macos_only = pytest.mark.skipif(sys.platform != "darwin", reason="reads the macOS VM counters")
+
+
+@macos_only
+def test_macos_memory_readings_start_no_program(monkeypatch):
+    """A job reads memory every second; the readings come from the kernel in this process.
+    Four programs per reading (vm_stat twice, memory_pressure, sysctl) cost a fast photo job
+    about 7 % of its time."""
+    import subprocess
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("a memory reading started a program")
+
+    monkeypatch.setattr(subprocess, "check_output", refuse)
+    monkeypatch.setattr(subprocess, "run", refuse)
+    monkeypatch.setattr(subprocess, "Popen", refuse)
+    total, available = hardware._system_memory()
+    readings = hardware._system_pressure_snapshot(total, available)
+    assert total > 0 and 0 < available <= total
+    assert 0.0 <= readings["system_memory_pressure_percent"] <= 100.0
+    assert readings["system_swap_total"] >= readings["system_swap_used"] >= 0
+    assert readings["system_compressed_memory"] >= 0
+
+
+@macos_only
+def test_macos_memory_readings_mean_what_the_system_tools_say():
+    """The in-process readings agree with vm_stat, memory_pressure -Q and sysctl
+    vm.swapusage, read just before and just after (memory moves in between)."""
+    import re
+    import subprocess
+
+    def tools():
+        vm = subprocess.check_output(["vm_stat"], text=True)
+        page = int(re.search(r"page size of (\d+) bytes", vm).group(1))
+        pages = {k.lower(): int(v) for k, v in re.findall(r"Pages ([\w ]+):\s+(\d+)\.", vm)}
+        reclaimable = sum(pages[k] for k in ("free", "inactive", "speculative", "purgeable"))
+        pressure = hardware._parse_macos_pressure(
+            subprocess.check_output(["memory_pressure", "-Q"], text=True)
+        )
+        swap_total, swap_used = hardware._parse_macos_swap(
+            subprocess.check_output(["sysctl", "vm.swapusage"], text=True)
+        )
+        return {
+            "available": reclaimable * page,
+            "pressure": pressure,
+            "compressed": pages["occupied by compressor"] * page,
+            "swap_total": swap_total,
+            "swap_used": swap_used,
+        }
+
+    before = tools()
+    total, available = hardware._system_memory()
+    readings = hardware._system_pressure_snapshot(total, available)
+    after = tools()
+    mib, gib = 1024**2, 1024**3
+
+    def agrees(value, key, slack):
+        low, high = sorted((before[key], after[key]))
+        assert low - slack <= value <= high + slack, (key, value, before[key], after[key])
+
+    agrees(available, "available", gib / 4)
+    agrees(readings["system_memory_pressure_percent"], "pressure", 2.0)
+    agrees(readings["system_compressed_memory"], "compressed", gib / 4)
+    # sysctl prints swap in MiB with two decimals.
+    agrees(readings["system_swap_total"], "swap_total", 0.01 * mib)
+    agrees(readings["system_swap_used"], "swap_used", 64 * mib)
+
+
 def test_mps_snapshot_exposes_allocator_and_pressure(monkeypatch):
     gib = 1024**3
     monkeypatch.setattr(hardware, "_system_memory", lambda: (16 * gib, 5 * gib))

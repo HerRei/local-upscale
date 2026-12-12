@@ -122,6 +122,14 @@ ALLOWED_WAITS = {
         "worker/image_job.py",
         "thread.join()",
     ): "the save thread exits after the active save finishes and _closed is set",
+    (
+        "worker/image_job.py",
+        "self._thread.join()",
+    ): "the result's preview is computed from pixels in memory, and job_completed must follow it",
+    (
+        "worker/prepare.py",
+        "thread.join()",
+    ): "a prepare loads through the engine's bounded steps; the job would load the same itself",
 }
 BOUNDED_CALLS = {"join", "wait", "communicate"}
 SUBPROCESS_CALLS = {"run", "check_output", "check_call", "call"}
