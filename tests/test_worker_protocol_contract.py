@@ -1,4 +1,5 @@
 import json
+import re
 import tomllib
 from pathlib import Path
 
@@ -551,6 +552,8 @@ def test_every_response_type_has_a_host_or_ui_handler_except_the_listed_ones():
     schema = _schema()
     response = _schema_properties(schema, schema["$defs"]["workerResponse"])["type"]["enum"]
     host = (ROOT / "desktop" / "src-tauri" / "src" / "worker.rs").read_text(encoding="utf-8")
+    # The event gate's ordering rule names types it orders, not types it handles.
+    host = re.sub(r"\nfn keeps_held\(.*?\n\}\n", "\n", host, flags=re.S)
     reducer = (ROOT / "desktop" / "src" / "lib" / "workerEvents.ts").read_text(encoding="utf-8")
     unhandled = {
         name for name in response if f'"{name}"' not in host and f"'{name}'" not in reducer
