@@ -29,6 +29,7 @@ from localsr.core.faces.model import NonFiniteOutput
 from localsr.core.grain import add_grain
 from localsr.core.image_io import (
     ImageManager,
+    _picture_of_planes,
     require_output_format,
     resize_rgb_planes,
     source_size,
@@ -240,6 +241,24 @@ def _alpha_plane_8bit(alpha: Any) -> Image.Image:
     return alpha.convert("L")
 
 
+def _rgb_picture_of_chw(pixels: np.ndarray) -> Image.Image:
+    """Build an RGB Pillow image from (1 or >=3, H, W) pixels without transposing uint8."""
+    array = np.asarray(pixels)
+    if array.ndim == 3 and array.dtype == np.uint8:
+        channels, height, width = array.shape
+        if channels >= 3:
+            return _picture_of_planes(array[:3])
+        if channels == 1:
+            picture = Image.new("RGB", (width, height))
+            for top in range(0, height, 256):
+                band = Image.fromarray(np.ascontiguousarray(array[0, top : top + 256, :]), mode="L")
+                picture.paste(Image.merge("RGB", (band, band, band)), (0, top))
+            return picture
+    if array.shape[0] == 1:
+        array = np.repeat(array, 3, axis=0)
+    return Image.fromarray(np.ascontiguousarray(array[:3].transpose(1, 2, 0)))
+
+
 class StepFiles:
     """Full-size pictures of the steps before the main model, written one file per step on a
     background thread so the next step starts at once (the idea of ``SavePipeline``).
@@ -315,10 +334,7 @@ class StepFiles:
         path = self.path_of(index, variation, jpeg=jpeg)
         partial = path + ".part"
         try:
-            array = np.asarray(pixels)
-            if array.shape[0] == 1:
-                array = np.repeat(array, 3, axis=0)
-            picture = Image.fromarray(np.ascontiguousarray(array[:3].transpose(1, 2, 0)))
+            picture = _rgb_picture_of_chw(pixels)
             if jpeg:
                 picture.save(partial, format="JPEG", quality=STEP_FILE_JPEG_QUALITY)
             else:
@@ -887,10 +903,7 @@ def encode_stage_picture(
     """8-bit CHW ``pixels`` reduced to ``max_dimension`` on the long side, as a Base64 JPEG
     with its width and height. A picture with a transparent pixel (``alpha``, its plane) is a
     PNG instead, so the viewer can show the transparency."""
-    array = np.asarray(pixels)
-    if array.shape[0] == 1:
-        array = np.repeat(array, 3, axis=0)
-    picture = Image.fromarray(np.ascontiguousarray(array[:3].transpose(1, 2, 0)))
+    picture = _rgb_picture_of_chw(pixels)
     if alpha is not None:
         plane = _alpha_plane_8bit(alpha)
         if plane.size != picture.size:

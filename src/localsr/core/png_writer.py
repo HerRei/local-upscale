@@ -380,7 +380,28 @@ class PlanesPicture:
         self.size = (int(planes.shape[2]), int(planes.shape[1]))
         self.width, self.height = self.size
 
+    def _strip_image(self, top: int, bottom: int) -> Image.Image:
+        bands = [
+            Image.fromarray(np.ascontiguousarray(self.planes[c, top:bottom, :]), mode="L")
+            for c in range(3)
+        ]
+        rgb = Image.merge("RGB", bands)
+        if not self.grayscale:
+            return rgb
+        luma = rgb.convert("L")
+        return Image.merge("RGB", (luma, luma, luma))
+
+    def _can_merge(self) -> bool:
+        return (
+            self.planes.ndim == 3
+            and self.planes.shape[0] == 3
+            and self.planes.dtype == np.uint8
+            and self.width > 0
+        )
+
     def rows(self, top: int, bottom: int) -> np.ndarray:
+        if self._can_merge() and bottom > top:
+            return np.asarray(self._strip_image(top, bottom))
         strip = np.ascontiguousarray(np.transpose(self.planes[:, top:bottom, :], (1, 2, 0)))
         if not self.grayscale:
             return strip
@@ -396,13 +417,23 @@ class PlanesPicture:
         width, height = self.size
         factor_x = int(width / size[0] / 2.0) or 1
         factor_y = int(height / size[1] / 2.0) or 1
+        direct_strip = self._can_merge() and type(self).rows is PlanesPicture.rows
         if factor_x == 1 and factor_y == 1:
-            whole = Image.fromarray(self.rows(0, height), mode="RGB")
+            whole = (
+                self._strip_image(0, height)
+                if direct_strip
+                else Image.fromarray(self.rows(0, height), mode="RGB")
+            )
             return whole.resize(size, Image.Resampling.LANCZOS, reducing_gap=2.0)
         reduced = Image.new("RGB", (-(-width // factor_x), -(-height // factor_y)))
         step = factor_y * max(1, 256 // factor_y)
         for top in range(0, height, step):
-            strip = Image.fromarray(self.rows(top, min(height, top + step)), mode="RGB")
+            bottom = min(height, top + step)
+            strip = (
+                self._strip_image(top, bottom)
+                if direct_strip
+                else Image.fromarray(self.rows(top, bottom), mode="RGB")
+            )
             reduced.paste(strip.reduce((factor_x, factor_y)), (0, top // factor_y))
         box = (0, 0, width / factor_x, height / factor_y)
         return reduced.resize(size, Image.Resampling.LANCZOS, box=box)

@@ -789,6 +789,15 @@ def _picture_of_planes(planes: np.ndarray) -> Image.Image:
     """
     _, height, width = planes.shape
     picture = Image.new("RGB", (width, height))
+    if planes.ndim == 3 and planes.shape[0] == 3 and planes.dtype == np.uint8:
+        for top in range(0, height, 256):
+            bottom = top + 256
+            bands = [
+                Image.fromarray(np.ascontiguousarray(planes[c, top:bottom, :]), mode="L")
+                for c in range(3)
+            ]
+            picture.paste(Image.merge("RGB", bands), (0, top))
+        return picture
     for top in range(0, height, 256):
         strip = np.ascontiguousarray(np.transpose(planes[:, top : top + 256, :], (1, 2, 0)))
         picture.paste(Image.fromarray(strip, mode="RGB"), (0, top))
@@ -808,6 +817,8 @@ def resize_rgb_planes(planes: np.ndarray, size: tuple[int, int]) -> np.ndarray:
     if planes.dtype == np.uint16:
         return np.stack([_resize_uint16_plane(plane, size) for plane in planes])
     picture = _picture_of_planes(planes).resize(size, Image.Resampling.LANCZOS)
+    if picture.mode == "RGB":
+        return np.stack([np.asarray(band) for band in picture.split()])
     return np.ascontiguousarray(np.asarray(picture).transpose(2, 0, 1))
 
 
@@ -1544,7 +1555,8 @@ class ImageManager:
                 # the transparent parts would show, and half-transparent parts at full
                 # strength; on white the file looks as the picture does on a page.
                 flat = Image.new("RGB", out_img.size, (255, 255, 255))
-                flat.paste(out_img.convert("RGB"), mask=scaled_alpha)
+                rgb_img = out_img if out_img.mode == "RGB" else out_img.convert("RGB")
+                flat.paste(rgb_img, mask=scaled_alpha)
                 out_img = flat
                 self.notes.append(
                     "JPEG cannot store transparency: the transparent parts were saved on white."
