@@ -1,0 +1,408 @@
+"""A PNG writer for large 8-bit RGB results, on several cores and without a full-size copy.
+
+Pillow writes a PNG on one core, from a full-size picture (4 bytes a pixel): for a photo of
+12 MP enlarged 4x (192 MP), about 11 s and 768 MB on an M1 Pro. This writer reads the
+result's planes in strips of rows, filters each row as Pillow does, and deflates the strips
+on several cores into one zlib stream, each strip primed with the 32 KB of filtered rows
+before it, as pigz does, so the file stays about as small as Pillow's. Deflate runs in the
+zlib-ng library Pillow itself writes PNGs with when it is a library of its own (macOS,
+Linux), else in Python's zlib. The chunks around the pixels (ICC profile, density, EXIF) are
+Pillow's own, taken from a one-pixel picture saved with the same options.
+
+The file is written to an open handle; making it visible under its final name stays with
+the caller (output_publish), after this returns.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import glob
+import io
+import os
+import struct
+import sys
+import zlib
+from collections import deque
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, BinaryIO
+
+import numpy as np
+from PIL import Image
+
+# Rows per strip: about 3 MB of a 16,000 px wide picture, enough for deflate to stream well.
+STRIP_ROWS = 64
+# The window deflate looks back over; a strip is primed with this much before it.
+WINDOW = 32 * 1024
+# Pillow writes IDAT chunks of this size; the reader does not care, it keeps the file tidy.
+IDAT_BYTES = 1 << 20
+# Below this many pixels, Pillow's own writer is fast enough and this one adds nothing.
+MIN_PIXELS = 16_000_000
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+def workers() -> int:
+    """The strips deflated at once: the performance cores, as the other work then waits."""
+    return max(1, min(8, (os.cpu_count() or 2) - 2))
+
+
+class _ZStream(ctypes.Structure):
+    """zlib's z_stream (zlib-ng keeps it in its zlib-compatible build)."""
+
+    _fields_ = [
+        ("next_in", ctypes.c_void_p),
+        ("avail_in", ctypes.c_uint),
+        ("total_in", ctypes.c_ulong),
+        ("next_out", ctypes.c_void_p),
+        ("avail_out", ctypes.c_uint),
+        ("total_out", ctypes.c_ulong),
+        ("msg", ctypes.c_char_p),
+        ("state", ctypes.c_void_p),
+        ("zalloc", ctypes.c_void_p),
+        ("zfree", ctypes.c_void_p),
+        ("opaque", ctypes.c_void_p),
+        ("data_type", ctypes.c_int),
+        ("adler", ctypes.c_ulong),
+        ("reserved", ctypes.c_ulong),
+    ]
+
+
+def _pillow_zlib() -> ctypes.CDLL | None:
+    """The zlib-ng library beside Pillow's own modules, if it is a library of its own.
+
+    A packaged engine (PyInstaller) keeps Pillow's libraries in its own folder, not in
+    PIL/.dylibs or pillow.libs, beside a plain zlib it must not take for zlib-ng."""
+    import PIL
+
+    folder = os.path.dirname(PIL.__file__)
+    patterns = (
+        [os.path.join(folder, ".dylibs", "libz*.dylib")]
+        if sys.platform == "darwin"
+        else [os.path.join(os.path.dirname(folder), "pillow.libs", "libz*.so*")]
+    )
+    bundle = getattr(sys, "_MEIPASS", None) if getattr(sys, "frozen", False) else None
+    if bundle:
+        suffix = {"darwin": ".dylib", "win32": ".dll"}.get(sys.platform, ".so*")
+        for place in (bundle, os.path.join(bundle, "pillow.libs")):
+            patterns.append(os.path.join(place, f"libz*zlib-ng*{suffix}"))
+            # Linux wheels name it libz-<hash>.so.1.3.1.zlib-ng.
+            patterns.append(os.path.join(place, "libz*.so*zlib-ng"))
+    for pattern in patterns:
+        for path in sorted(glob.glob(pattern)):
+            try:
+                library = ctypes.CDLL(path)
+                library.zlibVersion.restype = ctypes.c_char_p
+                if not library.zlibVersion().startswith(b"1."):
+                    continue
+                library.deflateInit2_.argtypes = [
+                    ctypes.POINTER(_ZStream),
+                    ctypes.c_int,
+                    ctypes.c_int,
+                    ctypes.c_int,
+                    ctypes.c_int,
+                    ctypes.c_int,
+                    ctypes.c_char_p,
+                    ctypes.c_int,
+                ]
+                library.deflateSetDictionary.argtypes = [
+                    ctypes.POINTER(_ZStream),
+                    ctypes.c_char_p,
+                    ctypes.c_uint,
+                ]
+                library.deflate.argtypes = [ctypes.POINTER(_ZStream), ctypes.c_int]
+                library.deflateEnd.argtypes = [ctypes.POINTER(_ZStream)]
+                library.deflateBound.argtypes = [ctypes.POINTER(_ZStream), ctypes.c_ulong]
+                library.deflateBound.restype = ctypes.c_ulong
+                return library
+            except (OSError, AttributeError):
+                continue
+    return None
+
+
+_NATIVE: ctypes.CDLL | None | bool = False
+
+
+def _native() -> ctypes.CDLL | None:
+    global _NATIVE
+    if _NATIVE is False:
+        _NATIVE = _pillow_zlib()
+    return _NATIVE or None
+
+
+def _python_deflate(lines: bytes, prime: bytes, last: bool, level: int) -> bytes:
+    compressor = (
+        zlib.compressobj(level, zlib.DEFLATED, -15, zdict=prime)
+        if prime
+        else zlib.compressobj(level, zlib.DEFLATED, -15)
+    )
+    return compressor.compress(lines) + compressor.flush(
+        zlib.Z_FINISH if last else zlib.Z_SYNC_FLUSH
+    )
+
+
+def _without_native(lines: bytes, prime: bytes, last: bool, level: int) -> bytes:
+    """A library that will not start (memory, a version it refuses) is not used again: this
+    strip and the rest go to Python's zlib, whose strips join the others' unchanged (each
+    ends on a byte boundary)."""
+    global _NATIVE
+    _NATIVE = None
+    return _python_deflate(lines, prime, last, level)
+
+
+def _raw_deflate(lines: bytes, prime: bytes, last: bool, level: int) -> bytes:
+    """Raw deflate of ``lines`` with ``prime`` as the window before it, ended with a sync
+    flush, or as the end of the stream when ``last``."""
+    library = _native()
+    if library is None:
+        return _python_deflate(lines, prime, last, level)
+    stream = _ZStream()
+    version = library.zlibVersion()
+    if library.deflateInit2_(
+        ctypes.byref(stream), level, 8, -15, 8, 0, version, ctypes.sizeof(_ZStream)
+    ):
+        return _without_native(lines, prime, last, level)
+    try:
+        if prime and library.deflateSetDictionary(ctypes.byref(stream), prime, len(prime)):
+            return _without_native(lines, prime, last, level)
+        capacity = int(library.deflateBound(ctypes.byref(stream), len(lines))) + 64
+        output = ctypes.create_string_buffer(capacity)
+        source = ctypes.c_char_p(lines)
+        stream.next_in = ctypes.cast(source, ctypes.c_void_p)
+        stream.avail_in = len(lines)
+        stream.next_out = ctypes.cast(output, ctypes.c_void_p)
+        stream.avail_out = capacity
+        # Z_FINISH ends with Z_STREAM_END (1) once all is written; Z_SYNC_FLUSH (2) with Z_OK
+        # (0), which a full buffer also returns with output still pending.
+        status = library.deflate(ctypes.byref(stream), 4 if last else 2)
+        if status != (1 if last else 0) or stream.avail_in or (not last and not stream.avail_out):
+            raise OSError("The PNG encoder failed.")
+        return output.raw[: capacity - stream.avail_out]
+    finally:
+        library.deflateEnd(ctypes.byref(stream))
+
+
+def _chunk(kind: bytes, data: bytes) -> bytes:
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+
+def _chunks(encoded: bytes) -> list[tuple[bytes, bytes]]:
+    position, found = len(_PNG_SIGNATURE), []
+    while position < len(encoded):
+        (length,) = struct.unpack(">I", encoded[position : position + 4])
+        kind = encoded[position + 4 : position + 8]
+        found.append((kind, encoded[position + 8 : position + 8 + length]))
+        position += 12 + length
+    return found
+
+
+def _pillow_chunks(mode: str, options: dict[str, Any]) -> tuple[list, list]:
+    """The chunks Pillow writes before and after the pixels for these save options."""
+    encoded = io.BytesIO()
+    Image.new(mode, (1, 1)).save(encoded, format="PNG", **options)
+    chunks = _chunks(encoded.getvalue())
+    kinds = [kind for kind, _ in chunks]
+    first, last = kinds.index(b"IDAT"), len(kinds) - 1 - kinds[::-1].index(b"IDAT")
+    before = chunks[1:first]
+    after = [chunk for chunk in chunks[last + 1 :] if chunk[0] != b"IEND"]
+    return before, after
+
+
+# What a filtered byte costs in the filter choice: its distance from zero as a signed byte.
+_COST = np.minimum(np.arange(256), 256 - np.arange(256)).astype(np.uint8)
+
+
+# Pillow tries the filters in this order and keeps an earlier one on a tie (Average only
+# when asked to optimise, which LocalSR does not).
+_FILTER_ORDER = np.array([0, 2, 1, 4], dtype=np.uint8)
+
+# Rows are filtered in parts of about this many bytes: the filter choice needs some 30 bytes
+# of scratch a byte, and several strips are filtered at once.
+FILTER_BYTES = 256 * 1024
+
+
+def filter_rows(rows: np.ndarray, prior: np.ndarray | None, channels: int) -> bytes:
+    """PNG scanlines of ``rows`` (height x width*channels bytes), ``prior`` being the row
+    above the first. Each row takes the filter whose bytes lie closest to zero, as Pillow
+    (after libpng) chooses it among None, Up, Sub and Paeth."""
+    height, span = rows.shape
+    lines = np.empty((height, span + 1), dtype=np.uint8)
+    step = max(1, FILTER_BYTES // max(1, span))
+    for top in range(0, height, step):
+        bottom = min(height, top + step)
+        above_first = prior if top == 0 else rows[top - 1]
+        _filter_into(rows[top:bottom], above_first, channels, lines[top:bottom])
+    return lines.tobytes()
+
+
+def _filter_into(
+    rows: np.ndarray, prior: np.ndarray | None, channels: int, lines: np.ndarray
+) -> None:
+    height, span = rows.shape
+    above = np.empty_like(rows)
+    above[1:] = rows[:-1]
+    above[0] = 0 if prior is None else prior
+    left = np.zeros_like(rows)
+    left[:, channels:] = rows[:, :-channels]
+    upper_left = np.zeros_like(rows)
+    upper_left[:, channels:] = above[:, :-channels]
+    a, b, c = (part.astype(np.int16) for part in (left, above, upper_left))
+    pa = np.abs(b - c)
+    pb = np.abs(a - c)
+    pc = np.abs(a + b - 2 * c)
+    paeth = np.where((pa <= pb) & (pa <= pc), left, np.where(pb <= pc, above, upper_left))
+    del a, b, c, pa, pb, pc
+    candidates = np.empty((4, height, span), dtype=np.uint8)
+    candidates[0] = rows
+    np.subtract(rows, above, out=candidates[1])
+    np.subtract(rows, left, out=candidates[2])
+    np.subtract(rows, paeth, out=candidates[3])
+    costs = np.empty((4, height), dtype=np.uint64)
+    for index in range(4):
+        _COST[candidates[index]].sum(axis=1, dtype=np.uint64, out=costs[index])
+    chosen = np.argmin(costs, axis=0)
+    lines[:, 0] = _FILTER_ORDER[chosen]
+    lines[:, 1:] = candidates[chosen, np.arange(height)]
+
+
+def adler32_combine(first: int, second: int, second_length: int) -> int:
+    """The Adler-32 of two byte strings one after the other, from theirs (zlib's own sum)."""
+    base = 65521
+    remainder = second_length % base
+    sum1 = first & 0xFFFF
+    sum2 = (remainder * sum1) % base
+    sum1 += (second & 0xFFFF) + base - 1
+    sum2 += ((first >> 16) & 0xFFFF) + ((second >> 16) & 0xFFFF) + base - remainder
+    if sum1 >= base:
+        sum1 -= base
+    if sum1 >= base:
+        sum1 -= base
+    if sum2 >= base << 1:
+        sum2 -= base << 1
+    if sum2 >= base:
+        sum2 -= base
+    return sum1 | (sum2 << 16)
+
+
+def _strip(
+    rows: Callable[[int, int], np.ndarray],
+    top: int,
+    bottom: int,
+    width: int,
+    level: int,
+    last: bool,
+) -> tuple[bytes, int, int]:
+    """Filter and deflate rows ``top`` to ``bottom``, primed with the filtered rows before."""
+    span = width * 3 + 1
+    start = max(0, top - -(-WINDOW // span))
+    read_from = max(0, start - 1)
+    block = np.ascontiguousarray(rows(read_from, bottom), dtype=np.uint8)
+    if block.shape != (bottom - read_from, width, 3):
+        raise ValueError("The picture's rows do not match its size.")
+    block = block.reshape(bottom - read_from, width * 3)
+    prior = None
+    if read_from < start:
+        prior, block = block[0], block[1:]
+    lines = filter_rows(block, prior, 3)
+    cut = (top - start) * span
+    prime, lines = lines[:cut][-WINDOW:], lines[cut:]
+    return _raw_deflate(lines, prime, last, level), zlib.adler32(lines), len(lines)
+
+
+def write_png(
+    handle: BinaryIO,
+    size: tuple[int, int],
+    rows: Callable[[int, int], np.ndarray],
+    *,
+    options: dict[str, Any] | None = None,
+    level: int = 6,
+    strip_rows: int = STRIP_ROWS,
+    threads: int | None = None,
+    cancelled: Callable[[], bool] | None = None,
+) -> None:
+    """Write an 8-bit RGB PNG of ``size`` whose rows ``rows(top, bottom)`` gives as a
+    (bottom - top) x width x 3 array; it is called from several threads at once. ``options``
+    are the ones Pillow's PNG save takes for metadata (icc_profile, exif, dpi)."""
+    width, height = size
+    threads = threads or workers()
+    before, after = _pillow_chunks("RGB", dict(options or {}))
+    handle.write(_PNG_SIGNATURE)
+    handle.write(_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)))
+    for kind, data in before:
+        handle.write(_chunk(kind, data))
+    pending = bytearray(zlib.compress(b"", level)[:2])
+    checksum = 1
+    tops = list(range(0, height, strip_rows))
+    in_flight: deque = deque()
+
+    def write_idat(final: bool) -> None:
+        while len(pending) >= IDAT_BYTES or (final and pending):
+            handle.write(_chunk(b"IDAT", bytes(pending[:IDAT_BYTES])))
+            del pending[:IDAT_BYTES]
+
+    def collect() -> None:
+        nonlocal checksum
+        body, strip_sum, length = in_flight.popleft().result()
+        checksum = adler32_combine(checksum, strip_sum, length)
+        pending.extend(body)
+        write_idat(False)
+
+    with ThreadPoolExecutor(max_workers=threads, thread_name_prefix="png") as pool:
+        try:
+            for index, top in enumerate(tops):
+                if cancelled is not None and cancelled():
+                    raise InterruptedError("Cancelled during image export.")
+                bottom = min(height, top + strip_rows)
+                last = index == len(tops) - 1
+                in_flight.append(pool.submit(_strip, rows, top, bottom, width, level, last))
+                while len(in_flight) > 2 * threads:
+                    collect()
+            while in_flight:
+                collect()
+        finally:
+            for future in in_flight:
+                future.cancel()
+    pending.extend(struct.pack(">I", checksum))
+    write_idat(True)
+    for kind, data in after:
+        handle.write(_chunk(kind, data))
+    handle.write(_chunk(b"IEND", b""))
+
+
+class PlanesPicture:
+    """An 8-bit RGB result read from its (3, height, width) planes in strips of rows, without
+    a full-size copy. ``grayscale`` keeps only the luma, as Pillow's convert("L") makes it."""
+
+    mode = "RGB"
+
+    def __init__(self, planes: np.ndarray, grayscale: bool = False) -> None:
+        self.planes = planes
+        self.grayscale = grayscale
+        self.size = (int(planes.shape[2]), int(planes.shape[1]))
+        self.width, self.height = self.size
+
+    def rows(self, top: int, bottom: int) -> np.ndarray:
+        strip = np.ascontiguousarray(np.transpose(self.planes[:, top:bottom, :], (1, 2, 0)))
+        if not self.grayscale:
+            return strip
+        luma = np.asarray(Image.fromarray(strip, mode="RGB").convert("L"))
+        return np.repeat(luma[:, :, None], 3, axis=2)
+
+    def getexif(self) -> Image.Exif:
+        return Image.Exif()
+
+    def reduced(self, size: tuple[int, int]) -> Image.Image:
+        """``resize(size, LANCZOS, reducing_gap=2.0)`` of the picture, as Pillow makes it:
+        reduced by whole factors first (strip by strip here), then resampled."""
+        width, height = self.size
+        factor_x = int(width / size[0] / 2.0) or 1
+        factor_y = int(height / size[1] / 2.0) or 1
+        if factor_x == 1 and factor_y == 1:
+            whole = Image.fromarray(self.rows(0, height), mode="RGB")
+            return whole.resize(size, Image.Resampling.LANCZOS, reducing_gap=2.0)
+        reduced = Image.new("RGB", (-(-width // factor_x), -(-height // factor_y)))
+        step = factor_y * max(1, 256 // factor_y)
+        for top in range(0, height, step):
+            strip = Image.fromarray(self.rows(top, min(height, top + step)), mode="RGB")
+            reduced.paste(strip.reduce((factor_x, factor_y)), (0, top // factor_y))
+        box = (0, 0, width / factor_x, height / factor_y)
+        return reduced.resize(size, Image.Resampling.LANCZOS, box=box)

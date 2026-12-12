@@ -8,6 +8,13 @@ from fractions import Fraction
 import av
 import numpy as np
 
+# Whether the media runtime has FFmpeg's inverse telecine and interlace detector: read by the
+# handshake without loading PyAV, so it lives in media_features.
+from localsr.core.media_features import INVERSE_TELECINE_FILTERS as INVERSE_TELECINE_FILTERS
+from localsr.core.media_features import (
+    inverse_telecine_available as inverse_telecine_available,
+)
+
 # codec_context.field_order (AV_FIELD_PROGRESSIVE, TT, BB, TB, BT), named by the field
 # FFmpeg documents as shown first.
 _STREAM_FIELD_ORDERS = {1: "progressive", 2: "tff", 3: "bff", 4: "bff", 5: "tff"}
@@ -78,16 +85,6 @@ def flagged_field_order(frame: av.VideoFrame) -> str:
         split.push(picture)
         fields.extend(_pull_all(split))
     return "tff" if fields[2].to_ndarray(format="gray")[0::2].min() == 255 else "bff"
-
-
-# FFmpeg's inverse telecine (fieldmatch + decimate) and its interlace detector (idet). All
-# three are LGPL-2.1-or-later in FFmpeg 8.1.2 and listed in packaging/ffmpeg/codec-policy.json;
-# a media runtime built without them offers neither Film nor the scan check.
-INVERSE_TELECINE_FILTERS = ("fieldmatch", "decimate", "idet")
-
-
-def inverse_telecine_available() -> bool:
-    return set(INVERSE_TELECINE_FILTERS) <= set(av.filter.filters_available)
 
 
 # A 3:2 pulldown turns 23.976 or 24 fps film into 29.97 or 30 fps video; Film's decimate

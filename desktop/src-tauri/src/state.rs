@@ -64,6 +64,9 @@ pub struct WorkerControl {
     pub queue_paused: AtomicBool,
     /// Job IDs that belong to the current queue/batch run, used to summarize failures when the run ends.
     pub run_job_ids: Mutex<Vec<String>>,
+    /// The settings the last prepare_request was made for and when, so adding many photos
+    /// asks once (`commands::prepare_next_photo_job`).
+    pub last_prepare: Mutex<Option<(serde_json::Value, std::time::Instant)>>,
 }
 
 impl Default for WorkerControl {
@@ -88,6 +91,7 @@ impl Default for WorkerControl {
             engine_ready_seen: AtomicBool::new(false),
             queue_paused: AtomicBool::new(false),
             run_job_ids: Mutex::new(Vec::new()),
+            last_prepare: Mutex::new(None),
         }
     }
 }

@@ -400,6 +400,7 @@ class _Photo:
             output_bit_depth=self.bit_depth,
             output_scale=int(data["output_scale"]) if data.get("output_scale") else None,
             target_pixels=target_pixels,
+            alpha=manager.alpha_channel is not None,
         )
         self.completed = 0
         # The finished tiles, [x, y, width, height] in output pixels, for a kept part.
@@ -460,7 +461,9 @@ class _Photo:
         save_message = emit_save_status(
             self.batch.emit, self.data["job_id"], self.writer, self.info, self.data
         )
-        with self.progress.saving(detail=save_message):
+        with self.progress.saving(
+            detail=save_message, strips=lambda: getattr(self.manager, "wrote_in_strips", False)
+        ):
             notes = save_output(
                 self.manager, self.writer, self.image, self.info, self.data, threading.Event()
             )

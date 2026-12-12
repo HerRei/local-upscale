@@ -10,6 +10,7 @@ import tempfile
 import threading
 import warnings
 import zlib
+from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -18,6 +19,7 @@ import numpy as np
 import torch
 from PIL import Image, ImageCms, ImageOps, TiffImagePlugin, UnidentifiedImageError
 
+from localsr.core import png_writer
 from localsr.core.disk_space import available_bytes
 from localsr.core.dng_output import write_raw_dng
 from localsr.core.image_formats import (
@@ -759,6 +761,26 @@ def _dng_pixel_count(path: str | Path) -> int | None:
         return None
 
 
+def _save_png(picture: Any, target: BinaryIO | Path, options: dict, cancel_event) -> None:
+    """Write a PNG to an open file or a path: a PlanesPicture with the strip writer, any
+    other picture with Pillow."""
+    if not isinstance(picture, png_writer.PlanesPicture):
+        picture.save(target, format="PNG", **options)
+        return
+    cancelled = (lambda: cancel_event.is_set()) if cancel_event is not None else None
+    if isinstance(target, Path):
+        with open(target, "wb") as handle:
+            png_writer.write_png(
+                handle, picture.size, picture.rows, options=options, cancelled=cancelled
+            )
+        return
+    png_writer.write_png(target, picture.size, picture.rows, options=options, cancelled=cancelled)
+
+
+# The formats whose 8-bit picture ImageManager.save_from_writer hands to on_picture.
+PICTURE_FORMATS = frozenset({"jpg", "jpeg", "png", "tif", "tiff", "webp", "heic"})
+
+
 def _picture_of_planes(planes: np.ndarray) -> Image.Image:
     """An RGB picture of a (3, H, W) result, copied in strips.
 
@@ -802,6 +824,8 @@ class ImageManager:
         self.fill_transparent = True
         # A grey source has no colour, so save() keeps only the luma a model returns.
         self.grayscale = False
+        # Whether the last save_from_writer wrote its PNG in strips (png_writer).
+        self.wrote_in_strips = False
 
     def load(
         self,
@@ -1340,6 +1364,7 @@ class ImageManager:
         ppi: int | None = None,
         expected_dir_identity: dict[str, int] | None = None,
         expected_scratch_dir_identity: dict[str, int] | None = None,
+        on_picture: Callable[[Image.Image, bytes | None], None] | None = None,
     ):
         """
         Saves the memory-mapped numpy array to the final destination.
@@ -1373,6 +1398,7 @@ class ImageManager:
             **({"raw_source": raw_source} if raw_source is not None else {}),
             **({"target_pixels": target_pixels} if target_pixels is not None else {}),
             **({"ppi": ppi} if ppi is not None else {}),
+            **({"on_picture": on_picture} if on_picture is not None else {}),
         )
 
     def _alpha_at(self, size: tuple[int, int]) -> Image.Image:
@@ -1432,8 +1458,13 @@ class ImageManager:
         ppi: int | None = None,
         expected_dir_identity: dict[str, int] | None = None,
         expected_scratch_dir_identity: dict[str, int] | None = None,
+        on_picture: Callable[[Image.Image, bytes | None], None] | None = None,
     ):
+        """Write the result. ``on_picture`` gets the 8-bit picture as it is about to be
+        encoded (upright, RGB or RGBA) and the ICC profile written with it, and must not
+        change it; the file is not complete or in place when it is called."""
         self.last_published_sha256: str | None = None
+        self.wrote_in_strips = False
         require_output_bit_depth(format, output_bit_depth)
         # A target size is exact pixels and replaces the output scale.
         final_scale = (
@@ -1465,23 +1496,38 @@ class ImageManager:
             )
             return
 
-        out_img = _picture_of_planes(writer_mmap)
+        planes_size = (int(writer_mmap.shape[2]), int(writer_mmap.shape[1]))
+        if (
+            format.lower() == "png"
+            and self.alpha_channel is None
+            and writer_mmap.dtype == np.uint8
+            and writer_mmap.shape[0] == 3
+            and final_scale == scale
+            and (target_pixels is None or tuple(target_pixels) == planes_size)
+            and planes_size[0] * planes_size[1] >= png_writer.MIN_PIXELS
+        ):
+            # A large PNG is written from the planes in strips on several cores, without a
+            # full-size copy (png_writer); the pixels are the ones Pillow would write.
+            out_img: Any = png_writer.PlanesPicture(writer_mmap, grayscale=self.grayscale)
+            self.wrote_in_strips = True
+        else:
+            out_img = _picture_of_planes(writer_mmap)
 
-        if target_pixels is not None:
-            if out_img.size != tuple(target_pixels):
-                out_img = out_img.resize(tuple(target_pixels), Image.Resampling.LANCZOS)
-        elif final_scale != scale:
-            target_size = (
-                round(out_img.width * final_scale / scale),
-                round(out_img.height * final_scale / scale),
-            )
-            out_img = out_img.resize(target_size, Image.Resampling.LANCZOS)
+            if target_pixels is not None:
+                if out_img.size != tuple(target_pixels):
+                    out_img = out_img.resize(tuple(target_pixels), Image.Resampling.LANCZOS)
+            elif final_scale != scale:
+                target_size = (
+                    round(out_img.width * final_scale / scale),
+                    round(out_img.height * final_scale / scale),
+                )
+                out_img = out_img.resize(target_size, Image.Resampling.LANCZOS)
 
-        if self.grayscale:
-            # Colour-trained models add chroma to grey pages; a grey source
-            # has none, so keep the model's luma only.
-            luma = out_img.convert("L")
-            out_img = Image.merge("RGB", (luma, luma, luma))
+            if self.grayscale:
+                # Colour-trained models add chroma to grey pages; a grey source
+                # has none, so keep the model's luma only.
+                luma = out_img.convert("L")
+                out_img = Image.merge("RGB", (luma, luma, luma))
 
         if self.alpha_channel is not None and format.lower() in [
             "png",
@@ -1536,6 +1582,8 @@ class ImageManager:
         destination = Path(destination_path)
         if cancel_event is not None and cancel_event.is_set():
             raise InterruptedError("Cancelled before image export.")
+        if on_picture is not None and fmt in PICTURE_FORMATS:
+            on_picture(out_img, kwargs.get("icc_profile"))
         # The native host provides a per-job directory on the output's
         # filesystem, so even a force-stopped encode can be cleaned up.
         stage_dir = temporary_directory or destination.parent
@@ -1568,7 +1616,7 @@ class ImageManager:
                             tmp_handle, format="JPEG", quality=quality, subsampling=0, **kwargs
                         )
                     elif fmt == "png":
-                        out_img.save(tmp_handle, format="PNG", **kwargs)
+                        _save_png(out_img, tmp_handle, kwargs, cancel_event)
                     elif fmt in ["tif", "tiff"]:
                         out_img.save(
                             tmp_handle, format="TIFF", compression="tiff_deflate", **kwargs
@@ -1584,7 +1632,7 @@ class ImageManager:
                 if fmt in ["jpg", "jpeg"]:
                     out_img.save(tmp_path, format="JPEG", quality=quality, subsampling=0, **kwargs)
                 elif fmt == "png":
-                    out_img.save(tmp_path, format="PNG", **kwargs)
+                    _save_png(out_img, tmp_path, kwargs, cancel_event)
                 elif fmt in ["tif", "tiff"]:
                     out_img.save(tmp_path, format="TIFF", compression="tiff_deflate", **kwargs)
                 elif fmt == "webp":

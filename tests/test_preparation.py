@@ -122,6 +122,10 @@ ALLOWED_WAITS = {
         "worker/image_job.py",
         "thread.join()",
     ): "the save thread exits after the active save finishes and _closed is set",
+    (
+        "worker/image_job.py",
+        "self._thread.join()",
+    ): "the result's preview is computed from pixels in memory, and job_completed must follow it",
 }
 BOUNDED_CALLS = {"join", "wait", "communicate"}
 SUBPROCESS_CALLS = {"run", "check_output", "check_call", "call"}
@@ -244,8 +248,11 @@ def test_a_worker_that_ends_while_abandoned_work_still_runs_exits_without_finali
         call(release.wait, limit=0.1)
     exits = []
     monkeypatch.setattr(server_module, "detach_request_stream", lambda: None)
+    idle = SimpleNamespace(alive=lambda: False)
     monkeypatch.setattr(
-        server_module, "WorkerServer", lambda **_: SimpleNamespace(run=lambda: None)
+        server_module,
+        "WorkerServer",
+        lambda **_: SimpleNamespace(run=lambda: None, preparer=idle),
     )
     monkeypatch.setattr(server_module.os, "_exit", exits.append)
     monkeypatch.setattr(server_module.sys, "argv", ["worker"])

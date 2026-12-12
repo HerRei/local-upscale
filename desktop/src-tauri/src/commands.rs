@@ -1324,10 +1324,22 @@ pub fn use_result_as_input(
 pub fn select_media(state: State<'_, Arc<AppState>>, app: AppHandle, id: String) -> AppResult<()> {
     native_menu::set_comparison_labels(&app, false);
     crate::updates::ensure_not_installing(&state)?;
-    let _scheduler = lock(&state.scheduler)?;
-    crate::updates::ensure_not_installing(&state)?;
-    lock(&state.database)?.select_media(&id)?;
+    let photo = {
+        let _scheduler = lock(&state.scheduler)?;
+        crate::updates::ensure_not_installing(&state)?;
+        let database = lock(&state.database)?;
+        database.select_media(&id)?;
+        database
+            .get_media(&id)?
+            .is_some_and(|media| media.kind == "image")
+    };
     emit_state_changed(&app);
+    if photo {
+        // Only a head start for the job, which loads the model itself otherwise.
+        if let Err(error) = prepare_next_photo_job(&state) {
+            eprintln!("Could not ask the engine to prepare the model: {error}");
+        }
+    }
     Ok(())
 }
 
@@ -9971,6 +9983,128 @@ fn build_job_message(
         selection,
         None,
     )
+}
+
+/// The settings a photo job started now would run with, when a prepare can help it, from the
+/// checks that read nothing but the settings and the engine: None for an engine without the
+/// feature, a video or edit task, safe-memory mode (the engine then loads one model at a time
+/// and keeps nothing it does not need), a recipe with a fix (the fix runs alone first: the
+/// job releases every other model before it, image_job.py), Kandinsky ImageSR (a bundle the
+/// engine loads its own way), or a device Start would refuse. The device is the one the job
+/// runs on (`resolve_device`, with its fallback to the CPU).
+fn prepare_input(state: &AppState) -> AppResult<Option<(StartBatchInput, Vec<String>)>> {
+    let features = match lock(&state.engine)?.as_ref() {
+        Some(info) => info.features.clone(),
+        None => return Ok(None),
+    };
+    if !features.iter().any(|feature| feature == "model_prepare") {
+        return Ok(None);
+    }
+    let settings = lock(&state.settings)?.clone();
+    let task = if settings.task.is_empty() {
+        "upscale"
+    } else {
+        settings.task.as_str()
+    };
+    if settings.safe_memory || matches!(task, "video" | "edit") {
+        return Ok(None);
+    }
+    let mut input = preview_batch_input(state, &settings, None, task)?;
+    if !input.fix_stages.is_empty()
+        || crate::catalog::photo_model(&*lock(&state.catalog)?, &input.model_id).is_some()
+    {
+        return Ok(None);
+    }
+    let Ok(device) = resolve_device(state, &input.device) else {
+        return Ok(None);
+    };
+    input.device = device;
+    Ok(Some((input, features)))
+}
+
+/// The prepare_request for the model a photo job started now with the current settings would
+/// load, at its device, tile size and precision, or None when there is nothing to prepare
+/// (`prepare_input`, or a recipe without an upscaling model). The app asks through
+/// `prepare_next_photo_job`, which checks its dedupe between the two steps.
+#[cfg(test)]
+pub(crate) fn prepare_request(state: &AppState) -> AppResult<Option<Value>> {
+    let Some((input, features)) = prepare_input(state)? else {
+        return Ok(None);
+    };
+    prepare_request_for(state, input, &features)
+}
+
+/// The prepare_request for these settings. Resolving the model reads a custom checkpoint
+/// whole (its digest), so this runs after the checks and the once-a-minute dedupe.
+fn prepare_request_for(
+    state: &AppState,
+    mut input: StartBatchInput,
+    features: &[String],
+) -> AppResult<Option<Value>> {
+    // Settings a job would refuse leave nothing to prepare.
+    let Ok(selection) = resolve_model_selection(state, &input) else {
+        return Ok(None);
+    };
+    let ModelSelection::Image {
+        path,
+        approved_checkpoint_sha256,
+        skip_upscale,
+        preprocess,
+        ..
+    } = &selection
+    else {
+        return Ok(None);
+    };
+    if *skip_upscale || path.is_empty() || !preprocess.is_empty() || Path::new(path).is_dir() {
+        return Ok(None);
+    }
+    apply_effective_tile_size(state, &mut input, &selection)?;
+    let precision = if input.precision == "auto" && !features.iter().any(|f| f == "precision_auto")
+    {
+        "fp32".to_owned()
+    } else {
+        input.precision.clone()
+    };
+    Ok(Some(json!({"type": "prepare_request", "data": {
+        "model_path": path,
+        "device": input.device,
+        "precision": precision,
+        "tile_size": input.tile_size,
+        "halo": input.halo,
+        "neural_engine": input.neural_engine,
+        "approved_checkpoint_sha256": approved_checkpoint_sha256,
+    }})))
+}
+
+/// The same settings ask again only after this long: many photos added at once ask once, and
+/// a photo selected after the engine gave its idle models back asks again.
+pub(crate) const PREPARE_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Ask an idle engine to get the next photo job's model ready (`prepare_request`). The engine
+/// keeps a prepared model as it keeps a job's. Called from select_media, a sync command, so
+/// the same settings within the minute return before the model is resolved.
+pub(crate) fn prepare_next_photo_job(state: &AppState) -> AppResult<()> {
+    if !lock(&state.runtime)?.active_job_id.is_empty() {
+        return Ok(());
+    }
+    let Some((input, features)) = prepare_input(state)? else {
+        return Ok(());
+    };
+    let settings = serde_json::to_value(&input)?;
+    let now = std::time::Instant::now();
+    {
+        let mut last = lock(&state.worker.last_prepare)?;
+        if last.as_ref().is_some_and(|(sent, at)| {
+            *sent == settings && now.duration_since(*at) < PREPARE_AGAIN_AFTER
+        }) {
+            return Ok(());
+        }
+        *last = Some((settings, now));
+    }
+    let Some(request) = prepare_request_for(state, input, &features)? else {
+        return Ok(());
+    };
+    crate::worker::send(state, &request)
 }
 
 fn apply_effective_tile_size(

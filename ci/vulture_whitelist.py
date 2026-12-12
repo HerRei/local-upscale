@@ -151,6 +151,8 @@ custom_files  # EditJobRequest
 # ctypes structure field written for Windows to read (core/gpu_guard.py job object).
 LimitFlags  # JOBOBJECT_BASIC_LIMIT_INFORMATION
 _fields_  # ctypes Structure layout (scripts/verify_appimage_gstreamer.py GList)
+next_in  # z_stream fields zlib reads (core/png_writer.py)
+next_out  # z_stream
 
 ImageBatchRequest  # protocol/messages.py: additive batch envelope built by the Rust host
 

@@ -317,6 +317,7 @@ def test_worker_job_completion_and_cleanup(monkeypatch):
         output_scale=None,
         temporary_directory=None,
         cancel_event=None,
+        on_picture=None,
     ):
         save_kwargs_captured["output_writer"] = output_writer
         save_kwargs_captured["icc_profile"] = icc_profile
@@ -1117,7 +1118,7 @@ def test_pipelined_batch_overlaps_save_and_next_inference_with_per_photo_order(
     infer1_started_during_save0 = threading.Event()
     save_calls = []
 
-    def slow_save(manager, writer, image, info, data, cancel_event):
+    def slow_save(manager, writer, image, info, data, cancel_event, preview=None):
         job_id = data["job_id"]
         save_calls.append(("start", job_id))
         if job_id == "photo-0":
@@ -1172,7 +1173,7 @@ def test_pipelined_batch_enforces_depth_one_save_queue(tmp_path, monkeypatch):
     concurrent = {"now": 0, "max": 0}
     lock = threading.Lock()
 
-    def slow_save(manager, writer, image, info, data, cancel_event):
+    def slow_save(manager, writer, image, info, data, cancel_event, preview=None):
         with lock:
             concurrent["now"] += 1
             concurrent["max"] = max(concurrent["max"], concurrent["now"])
@@ -1233,7 +1234,7 @@ def test_pipelined_batch_skips_overlap_above_memory_threshold(tmp_path, monkeypa
     save0_finished = threading.Event()
     infer1_saw_save0_done = {"ok": False}
 
-    def slow_save(manager, writer, image, info, data, cancel_event):
+    def slow_save(manager, writer, image, info, data, cancel_event, preview=None):
         if data["job_id"] == "photo-0":
             save0_finished.set()
         return []
@@ -1281,7 +1282,7 @@ def test_pipelined_batch_drains_pending_save_when_next_photo_exceeds_threshold(
     save0_finished = threading.Event()
     infer1_saw_save0_done = {"ok": False}
 
-    def slow_save(manager, writer, image, info, data, cancel_event):
+    def slow_save(manager, writer, image, info, data, cancel_event, preview=None):
         if data["job_id"] == "photo-0":
             import time as _time
 
@@ -1316,7 +1317,7 @@ def test_pipelined_batch_cancel_during_pending_save(
     allow_save0 = threading.Event()
     saved = []
 
-    def slow_save(manager, writer, image, info, data, cancel_event):
+    def slow_save(manager, writer, image, info, data, cancel_event, preview=None):
         if data["job_id"] == "photo-0":
             save0_started.set()
             assert allow_save0.wait(timeout=5)
@@ -1374,7 +1375,7 @@ def test_pipelined_batch_save_error_fails_only_that_photo(tmp_path, monkeypatch)
         tmp_path, monkeypatch, 3
     )
 
-    def failing_save(manager, writer, image, info, data, cancel_event):
+    def failing_save(manager, writer, image, info, data, cancel_event, preview=None):
         if data["job_id"] == "photo-0":
             raise OSError("disk error")
         return []
