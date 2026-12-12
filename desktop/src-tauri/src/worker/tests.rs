@@ -2187,6 +2187,52 @@ fn a_queued_job_naming_a_file_outside_what_localsr_may_use_now_fails_unsent() {
         std::os::unix::fs::symlink(root.join("elsewhere").join("p.png"), &link).unwrap();
         link
     }));
+    // EQ H-3: the folder the host copies references into allows a plain file in a folder of
+    // its own there, nothing a queue row can make point elsewhere.
+    fn copies(root: &Path) -> (PathBuf, PathBuf) {
+        let next_root = crate::paths::AppPaths::under(root).next_root;
+        let folder = crate::reference_copies::copies_root(&next_root).join("f");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(root.join("elsewhere").join("p.png"), b"png").unwrap();
+        (next_root, folder)
+    }
+    let hard_link: Elsewhere = |root| {
+        // A second name in the copies' folder for a file outside it.
+        let (_, folder) = copies(root);
+        let link = folder.join("0-hard.png");
+        std::fs::hard_link(root.join("elsewhere").join("p.png"), &link).unwrap();
+        link
+    };
+    cases.push(("edit_job_request", "/data/reference_paths/0", hard_link));
+    cases.push(("edit_job_request", "/data/reference_paths/0", |root| {
+        // Out of the folder with `..`, to a file the host keeps beside it.
+        let (next_root, folder) = copies(root);
+        std::fs::write(next_root.join("settings.png"), b"png").unwrap();
+        folder.join("..").join("..").join("settings.png")
+    }));
+    cases.push(("edit_job_request", "/data/reference_paths/0", |root| {
+        // A file at the top of the copies' folder, in no folder of its own.
+        let (_, folder) = copies(root);
+        let top = folder.parent().unwrap().join("top.png");
+        std::fs::write(&top, b"png").unwrap();
+        top
+    }));
+    #[cfg(unix)]
+    cases.push(("edit_job_request", "/data/reference_paths/0", |root| {
+        // A link in a copy folder to a file outside it.
+        let (_, folder) = copies(root);
+        let link = folder.join("0-link.png");
+        std::os::unix::fs::symlink(root.join("elsewhere").join("p.png"), &link).unwrap();
+        link
+    }));
+    #[cfg(unix)]
+    cases.push(("edit_job_request", "/data/reference_paths/0", |root| {
+        // A copy folder that is a link to a folder outside.
+        let (_, folder) = copies(root);
+        let linked = folder.parent().unwrap().join("g");
+        std::os::unix::fs::symlink(root.join("elsewhere"), &linked).unwrap();
+        linked.join("p.png")
+    }));
     let dispatch = |state: &Arc<AppState>| -> Option<Value> {
         let (sender, receiver) = mpsc::channel();
         *lock(&state.worker.sender).unwrap() = Some(sender);
@@ -6674,6 +6720,104 @@ mod edit_batches {
         assert!(output.is_file());
         assert_eq!(of("b").status, "cancelled");
         assert_eq!(of("c").status, "cancelled");
+    }
+
+    /// LocalSR is quit and opened again with `directory`'s profile: the queue file and the
+    /// list of photos are what is left; references and every grant made in the session are not.
+    fn restarted(directory: &Path) -> (Arc<AppState>, mpsc::Receiver<String>) {
+        let paths = crate::paths::AppPaths::under(&directory.join("app"));
+        let state = Arc::new(AppState::from_paths(paths).unwrap());
+        *lock(&state.edit_runtime).unwrap() =
+            directory.join("sd-cli").to_string_lossy().into_owned();
+        *lock(&state.engine).unwrap() = Some(
+            serde_json::from_value(json!({"protocol_version": 1, "minimum_protocol_version": 1,
+                "engine_id": "e", "engine_version": "1",
+                "features": ["image", "image_edit", "edit_mask", "edit_references"],
+                "model_formats": [], "video_engines": []}))
+            .unwrap(),
+        );
+        lock(&state.runtime).unwrap().worker = "ready".into();
+        let (sender, receiver) = mpsc::channel();
+        *lock(&state.worker.sender).unwrap() = Some(sender);
+        (state, receiver)
+    }
+
+    fn first_queued(state: &AppState) -> String {
+        lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .unwrap()
+            .id
+    }
+
+    /// EQ H-3, the failing-first test of eq/h3-failing-test.rs with the edit queued as Start
+    /// queues it: the edit reads copies of its references that LocalSR made in its own folder
+    /// when it was queued, so it runs after a restart and after the person's file is gone.
+    #[test]
+    fn a_queued_edit_keeps_its_references_across_a_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        {
+            let state = edit_state(directory.path());
+            let reference = crate::commands::tests::edit_batches::ready_reference(
+                &state,
+                directory.path(),
+                "ref.png",
+            );
+            let mut input = edit_input(&["a"]);
+            input.reference_ids = vec![reference];
+            crate::commands::start_edit_checked(&state, input).unwrap();
+        }
+        // The reference the person picked is deleted after the edit was queued.
+        std::fs::remove_file(directory.path().join("refs").join("ref.png")).unwrap();
+        let (state, receiver) = restarted(directory.path());
+        let id = first_queued(&state);
+        begin_dispatch(&state, true).unwrap();
+        let sent: Value = serde_json::from_str(
+            &receiver
+                .try_recv()
+                .unwrap_or_else(|_| panic!("not sent: {}", failure(&state, &id))),
+        )
+        .unwrap();
+        assert_eq!(sent["type"], "edit_job_request");
+        let reference = PathBuf::from(sent["data"]["reference_paths"][0].as_str().unwrap());
+        assert_eq!(std::fs::read(&reference).unwrap(), b"reference ref.png");
+        lock(&state.worker.cancellation).unwrap().finish().unwrap();
+    }
+
+    /// EQ H-3: the copies go once no job that waits or runs names them, and only those.
+    #[test]
+    fn the_copies_of_references_go_when_their_edits_ended() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(edit_state(directory.path()));
+        let reference = crate::commands::tests::edit_batches::ready_reference(
+            &state,
+            directory.path(),
+            "ref.png",
+        );
+        let mut input = edit_input(&["a", "b"]);
+        input.reference_ids = vec![reference];
+        crate::commands::start_edit_checked(&state, input).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        *lock(&state.worker.sender).unwrap() = Some(sender);
+        let first = next_sent(&state, &receiver);
+        let copy = PathBuf::from(first["data"]["reference_paths"][0].as_str().unwrap());
+        complete(&state, &first);
+        // The second edit names the same copy: it stays.
+        let second = next_sent(&state, &receiver);
+        assert_eq!(
+            second["data"]["reference_paths"][0],
+            first["data"]["reference_paths"][0]
+        );
+        assert!(copy.is_file());
+        complete(&state, &second);
+        // Nothing is left to send; nothing names the copy any more.
+        assert!(!begin_dispatch(&state, true).unwrap());
+        assert!(!copy.exists());
+        assert!(!copy.parent().unwrap().exists());
+        // The folder itself stays, and nothing outside it was touched.
+        assert!(state.paths.next_root.join("edit-refs").is_dir());
+        assert!(directory.path().join("refs").join("ref.png").is_file());
     }
 }
 

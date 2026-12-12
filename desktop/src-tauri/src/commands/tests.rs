@@ -10405,6 +10405,38 @@ pub(crate) mod edit_batches {
         );
     }
 
+    /// A reference image the person chose for the next edit, loaded and ready: the file is
+    /// `refs/{name}` beside the photos, granted as choosing it in LocalSR's dialog grants it.
+    /// Returns its id.
+    pub(crate) fn ready_reference(state: &AppState, directory: &Path, name: &str) -> String {
+        let folder = directory.join("refs");
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(name);
+        fs::write(&path, format!("reference {name}")).unwrap();
+        state.grants.grant_media_file(&path);
+        {
+            let mut engine = lock(&state.engine).unwrap();
+            let features = &mut engine.as_mut().unwrap().features;
+            if !features.iter().any(|f| f == EDIT_REFERENCES_FEATURE) {
+                features.push(EDIT_REFERENCES_FEATURE.into());
+            }
+        }
+        let id = format!("ref-{name}");
+        lock(&state.edit_references)
+            .unwrap()
+            .push(crate::editing::StoredEditReference {
+                id: id.clone(),
+                path: path.to_string_lossy().into_owned(),
+                name: name.into(),
+                width: 64,
+                height: 64,
+                preview_data_url: String::new(),
+                status: "ready".into(),
+                error: String::new(),
+            });
+        id
+    }
+
     /// The engine runs job `id`, as after the host sent it.
     pub(crate) fn running(state: &AppState, id: &str) {
         lock(&state.database)
@@ -10501,6 +10533,43 @@ pub(crate) mod edit_batches {
         start_edit_checked(&state, second).unwrap();
         let photos: Vec<String> = queued(&state).into_iter().map(|(media, _)| media).collect();
         assert_eq!(photos, ["a", "a"]);
+    }
+
+    /// EQ H-3: reference images can be added and removed while a queue runs; a queued edit
+    /// keeps the references it was queued with.
+    #[test]
+    fn references_change_while_an_edit_waits_and_it_keeps_its_own() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = edit_state(directory.path());
+        let first = ready_reference(&state, directory.path(), "first.png");
+        let mut with_reference = edit_input(&["a"]);
+        with_reference.reference_ids = vec![first.clone()];
+        start_edit_checked(&state, with_reference).unwrap();
+        let (_, queued_edit) = queued(&state).pop().unwrap();
+        let copy = PathBuf::from(queued_edit["data"]["reference_paths"][0].as_str().unwrap());
+        // The edit reads a copy LocalSR made in its own folder, not the person's file.
+        assert_ne!(copy, directory.path().join("refs").join("first.png"));
+        assert!(
+            copy.starts_with(state.paths.next_root.join("edit-refs")),
+            "{copy:?}"
+        );
+        assert_eq!(fs::read(&copy).unwrap(), b"reference first.png");
+        // While it waits, the reference list changes.
+        let other = directory.path().join("other.png");
+        fs::write(&other, b"other").unwrap();
+        state.grants.grant_media_file(&other);
+        let (added, _) =
+            add_edit_references_checked(&state, vec![other.to_string_lossy().into_owned()])
+                .unwrap();
+        assert_eq!(added.added, 1);
+        remove_edit_references_checked(&state, &[first]).unwrap();
+        fs::remove_file(directory.path().join("refs").join("first.png")).unwrap();
+        let (_, still) = queued(&state).pop().unwrap();
+        assert_eq!(
+            still["data"]["reference_paths"],
+            queued_edit["data"]["reference_paths"]
+        );
+        assert!(copy.is_file());
     }
 
     #[test]
@@ -15360,8 +15429,13 @@ fn edit_references_add_probe_remove_start_refusals_and_estimate() {
     let wire: Value = serde_json::from_str(&job.request_json).unwrap();
     let sent_refs = wire["data"]["reference_paths"].as_array().unwrap();
     assert_eq!(sent_refs.len(), 2);
-    assert!(sent_refs[0].as_str().unwrap().ends_with("Lamp.jpg"));
-    assert!(sent_refs[1].as_str().unwrap().ends_with("Jacket.png"));
+    // The edit names copies made when it was queued (EQ H-3), in order, with the same content.
+    let copy = |index: usize| PathBuf::from(sent_refs[index].as_str().unwrap());
+    assert!(copy(0).starts_with(crate::reference_copies::copies_root(&state.paths.next_root)));
+    assert_eq!(fs::read(copy(0)).unwrap(), fs::read(&lamp).unwrap());
+    assert!(copy(0).to_string_lossy().ends_with(".jpg"));
+    assert_eq!(fs::read(copy(1)).unwrap(), fs::read(&jacket).unwrap());
+    assert!(copy(1).to_string_lossy().ends_with(".png"));
 }
 
 #[test]

@@ -2273,7 +2273,8 @@ fn estimate_from_runs(
 }
 
 /// What makes two requests the same job (EQ H-2): the request without its id, its output
-/// names and the tile size, which depends on the memory free when it was queued or sent.
+/// names and the tile size, which depends on the memory free when it was queued or sent, and
+/// with only the names of its reference copies.
 /// Anything else (another instruction, seed, mask, model, scale or format) is another job.
 fn same_job_key(request_json: &str) -> String {
     let Ok(mut request) = serde_json::from_str::<serde_json::Value>(request_json) else {
@@ -2285,6 +2286,22 @@ fn same_job_key(request_json: &str) -> String {
     {
         for key in ["job_id", "output_path", "output_video_path", "tile_size"] {
             data.remove(key);
+        }
+        // Each Start copies its references into a folder of its own; the copy's name says
+        // which image it is (`reference_copies::snapshot`).
+        if let Some(references) = data
+            .get_mut("reference_paths")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for reference in references.iter_mut() {
+                let name = reference
+                    .as_str()
+                    .and_then(|path| std::path::Path::new(path).file_name())
+                    .map(|name| name.to_string_lossy().into_owned());
+                if let Some(name) = name {
+                    *reference = serde_json::Value::String(name);
+                }
+            }
         }
     }
     request.to_string()

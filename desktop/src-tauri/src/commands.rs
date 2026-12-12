@@ -243,11 +243,20 @@ pub(crate) fn start_edit_checked(
             mask_paths.insert(media.id.clone(), mask.to_string_lossy().into_owned());
         }
     }
-    let reference_paths = resolve_edit_reference_paths(state, &input.reference_ids, &model)?;
+    // The edits read copies of the references made now (EQ H-3): the reference list and the
+    // files may change while they wait, and the copies are allowed after a restart.
+    let reference_originals = resolve_edit_reference_paths(state, &input.reference_ids, &model)?;
+    let (reference_folder, reference_paths) = if reference_originals.is_empty() {
+        (None, Vec::new())
+    } else {
+        let (folder, copies) =
+            crate::reference_copies::snapshot(&state.paths.next_root, &reference_originals)?;
+        (Some(folder), copies)
+    };
     let mut admitted = Vec::with_capacity(photos.len());
     // One job per photo in list order, each with its own id and output name, in one
     // transaction: all of them are queued or none.
-    lock(&state.database)?.admit_jobs(|reserved| {
+    let admission = lock(&state.database)?.admit_jobs(|reserved| {
         photos
             .iter()
             .map(|media| -> AppResult<NewJob> {
@@ -308,7 +317,11 @@ pub(crate) fn start_edit_checked(
                 })
             })
             .collect()
-    })?;
+    });
+    if let (Err(_), Some(folder)) = (&admission, &reference_folder) {
+        let _ = fs::remove_dir_all(folder);
+    }
+    admission?;
     // Consume the launch plan ONLY after job admission succeeds, so failed checks never burn it.
     state
         .run_outputs
@@ -603,11 +616,7 @@ pub(crate) fn add_edit_references_checked(
     paths: Vec<String>,
 ) -> AppResult<(AddEditReferencesResult, Vec<String>)> {
     crate::updates::ensure_not_installing(state)?;
-    if lock(&state.database)?.has_inflight_jobs()? {
-        return Err(AppError::Validation(
-            "Wait for the current queue to finish before changing reference images.".into(),
-        ));
-    }
+    // References change while a queue runs (EQ H-3): a queued edit reads its own copies.
     if paths.len() > MAX_MEDIA_ITEMS {
         return Err(AppError::Validation(
             "too many media files were selected".into(),
@@ -3494,8 +3503,9 @@ const QUEUED_PATH_NOT_ALLOWED: &str =
 
 /// Whether every file and folder a queued request has the engine read passes the checks
 /// LocalSR makes now, the same ones Start makes: the photo or video is media the user added,
-/// a stage mask is one the host drew or media the user added, and each model, bundle and own
-/// file is in a model folder or was chosen by the user. An empty or missing field names
+/// a stage mask is one the host drew or media the user added, a reference image is media the
+/// user added or a copy the host made of one, and each model, bundle and own file is in a
+/// model folder or was chosen by the user. An empty or missing field names
 /// nothing. The output folder was checked when the job was queued and is not checked again,
 /// so a job queued before another output folder was saved, also before a restart, still
 /// writes where it was queued to. The folders the host makes for the job
@@ -3542,8 +3552,16 @@ fn queued_paths_allowed(state: &AppState, request: &Value) -> bool {
         .into_iter()
         .flatten()
         .filter_map(named)
-        .all(|path| state.grants.check_media_input(&path).is_ok());
+        .all(|path| reference_allowed(state, &path));
     inputs && masks && models && references
+}
+
+/// A reference image the person added, or a copy the host made of one when the edit was
+/// queued (`reference_copies::is_copy`: a plain single-link file one folder down in the
+/// host's own folder), never a file because the queue file names it.
+fn reference_allowed(state: &AppState, reference: &Path) -> bool {
+    state.grants.check_media_input(reference).is_ok()
+        || crate::reference_copies::is_copy(&state.paths.next_root, reference)
 }
 
 /// A stage mask the host drew for a photo (`step_mask_path`), or media the user added.
