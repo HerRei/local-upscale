@@ -73,7 +73,10 @@ export interface FairBenchmarkSummary {
 export type LeaderboardOsFilter = 'all' | 'macOS' | 'Windows' | 'Linux';
 
 export interface LeaderboardEntry {
+  /** The server's id; used only to order equal rows (C28), never as a list key. */
   id: string;
+  /** The list key, made here. */
+  key: string;
   combo: string;
   cpu: string;
   gpu: string | null;
@@ -640,8 +643,18 @@ function cleanLabel(value: unknown, maxLen = 160): string {
     .slice(0, maxLen);
 }
 
+/** A number from a number or numeric text; an object or an array is never converted. */
+function numeric(value: unknown): number {
+  if (typeof value === 'number') return value;
+  if (typeof value === 'string' && value.trim() !== '') return Number(value);
+  return Number.NaN;
+}
+
+/** Most rows read from one answer; the server lists no more. */
+const MAX_COMMUNITY_ROWS = 1200;
+
 function validScore(value: unknown): number | null {
-  const num = typeof value === 'number' ? value : Number(value);
+  const num = numeric(value);
   if (!Number.isFinite(num) || num <= 0 || num > 999_999) return null;
   return Math.round(num);
 }
@@ -724,6 +737,7 @@ export function aggregateCommunityEntries(entries: LeaderboardEntry[]): Leaderbo
     aggregated.push({
       ...sample,
       id: `comm-${key}`,
+      key: '',
       overall: medianOf(overalls) ?? sample.overall,
       gpuScore: medianOf(gpus),
       cpuScore: medianOf(cpus),
@@ -747,7 +761,7 @@ export function parseCommunityEntries(raw: unknown): LeaderboardEntry[] {
       ? ((raw as Record<string, unknown>).entries as unknown[])
       : [];
   const parsed: LeaderboardEntry[] = [];
-  for (let i = 0; i < list.length; i += 1) {
+  for (let i = 0; i < Math.min(list.length, MAX_COMMUNITY_ROWS); i += 1) {
     const item = list[i];
     if (!item || typeof item !== 'object') continue;
     const rec = item as Record<string, unknown>;
@@ -770,13 +784,13 @@ export function parseCommunityEntries(raw: unknown): LeaderboardEntry[] {
     const cpu = cleanLabel(hwCpu?.name ?? hw?.cpu ?? rec.cpu, 80) || 'CPU';
     const gpu = cleanLabel(hwGpu?.name ?? hw?.gpu ?? rec.gpu, 80) || null;
     const gpuBackend = cleanLabel(hwGpu?.backend ?? rec.gpuBackend ?? rec.gpu_backend, 24) || null;
-    const gpuVramRaw = Number(hwGpu?.vram_gb ?? rec.gpuVramGb ?? rec.gpu_vram_gb ?? 0);
+    const gpuVramRaw = numeric(hwGpu?.vram_gb ?? rec.gpuVramGb ?? rec.gpu_vram_gb ?? 0);
     const gpuVramGb =
       Number.isFinite(gpuVramRaw) && gpuVramRaw > 0 && gpuVramRaw <= 512
         ? Math.round(gpuVramRaw)
         : null;
     const npu = cleanLabel(hwNpu?.name ?? hw?.npu ?? rec.npu, 80) || null;
-    const ramRaw = Number(hw?.ram_gb ?? rec.ramGb ?? rec.ram_gb ?? 0);
+    const ramRaw = numeric(hw?.ram_gb ?? rec.ramGb ?? rec.ram_gb ?? 0);
     const ramGb = Number.isFinite(ramRaw) && ramRaw > 0 && ramRaw <= 4096 ? Math.round(ramRaw) : 0;
     const unifiedMemory = Boolean(
       hw?.unified_memory ?? hwGpu?.unified_memory ?? rec.unifiedMemory ?? rec.unified_memory,
@@ -797,7 +811,7 @@ export function parseCommunityEntries(raw: unknown): LeaderboardEntry[] {
       .filter(Boolean)
       .join(', ');
     const combo = cleanLabel(rec.hardware_combo ?? rec.combo, 180) || fallbackCombo;
-    const runsRaw = Number(rec.runs ?? rec.sample_count ?? rec.count ?? 1);
+    const runsRaw = numeric(rec.runs ?? rec.sample_count ?? rec.count ?? 1);
     const runs =
       Number.isFinite(runsRaw) && runsRaw >= 1 ? Math.min(999_999, Math.round(runsRaw)) : 1;
     const minOverall = validScore(rec.min_overall ?? rec.minOverall) ?? overall;
@@ -805,6 +819,7 @@ export function parseCommunityEntries(raw: unknown): LeaderboardEntry[] {
 
     parsed.push({
       id: cleanLabel(rec.id, 64) || `community-${i}`,
+      key: '',
       combo,
       cpu,
       gpu,
@@ -824,7 +839,10 @@ export function parseCommunityEntries(raw: unknown): LeaderboardEntry[] {
       suiteTier,
     });
   }
-  return aggregateCommunityEntries(parsed);
+  return aggregateCommunityEntries(parsed).map((entry, index) => ({
+    ...entry,
+    key: `board:${index}`,
+  }));
 }
 
 /**
@@ -961,6 +979,7 @@ export function computePlacement(
     summary && currentScore !== null
       ? {
           id: 'this-machine',
+          key: 'own:this-machine',
           combo: summary.hardware.display,
           cpu: summary.hardware.cpuName,
           gpu: summary.hardware.gpuName,

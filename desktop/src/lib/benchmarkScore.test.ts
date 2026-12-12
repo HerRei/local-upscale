@@ -261,6 +261,7 @@ describe('public leaderboard placement', () => {
   it('ties share a rank (1, 2, 2, 4) and are listed by name', () => {
     const mk = (id: string, combo: string, overall: number) => ({
       id,
+      key: id,
       combo,
       cpu: combo,
       gpu: null,
@@ -413,5 +414,80 @@ describe('public leaderboard placement', () => {
       isShared: true,
     });
     expect(shared.peerComparison?.runs).toBe(2);
+  });
+});
+
+describe('a hostile or broken board answer', () => {
+  const row = (over: Record<string, unknown> = {}) => ({
+    id: 'x',
+    hardware_combo: 'Box',
+    hardware: { cpu: { name: 'Box' }, os: 'macOS', ram_gb: 16 },
+    scores: { overall: 1000 },
+    runs: 1,
+    ...over,
+  });
+
+  it('keeps at most 1200 rows', () => {
+    const rows = Array.from({ length: 1500 }, (_, i) =>
+      row({ id: `r${i}`, hardware: { cpu: { name: `Box ${i}` }, os: 'macOS', ram_gb: 16 } }),
+    );
+    expect(parseCommunityEntries(rows)).toHaveLength(1200);
+  });
+
+  it('reads only numbers and numeric text, never an object or an array', () => {
+    const hostile = {
+      valueOf() {
+        throw new Error('boom');
+      },
+    };
+    const rows = [
+      row({ id: 'a', scores: { overall: hostile } }),
+      row({ id: 'b', scores: { overall: [1500] } }),
+      row({ id: 'c', scores: { overall: { n: 1 } } }),
+      row({ id: 'd', hardware: { cpu: { name: 'D' }, os: 'macOS', ram_gb: hostile } }),
+      row({ id: 'e', hardware: { cpu: { name: 'E' }, os: 'macOS', ram_gb: [16] } }),
+      row({ id: 'f', runs: [9], hardware: { cpu: { name: 'F' }, os: 'macOS', ram_gb: 8 } }),
+      row({ id: 'g', hardware: { cpu: { name: 'G' }, gpu: { name: 'G', vram_gb: hostile } } }),
+    ];
+    let parsed: ReturnType<typeof parseCommunityEntries> = [];
+    expect(() => {
+      parsed = parseCommunityEntries(rows);
+    }).not.toThrow();
+    expect(parsed.map((entry) => entry.cpu).sort()).toEqual(['D', 'E', 'F', 'G']);
+    const byCpu = (cpu: string) => parsed.find((entry) => entry.cpu === cpu)!;
+    expect(byCpu('E').ramGb).toBe(0);
+    expect(byCpu('F').runs).toBe(1);
+    expect(byCpu('G').gpuVramGb).toBeNull();
+  });
+
+  it('still accepts numeric text from an older server', () => {
+    const [entry] = parseCommunityEntries([row({ scores: { overall: '1234' }, runs: '3' })]);
+    expect(entry.overall).toBe(1234);
+    expect(entry.runs).toBe(3);
+  });
+
+  it('gives every row its own key made here, whatever ids the server sends', () => {
+    const rows = ['A', 'B', 'C'].map((name) =>
+      row({
+        id: 'same',
+        hardware: { cpu: { name }, os: 'macOS', ram_gb: 16 },
+        hardware_combo: name,
+      }),
+    );
+    const entries = parseCommunityEntries(rows);
+    expect(entries).toHaveLength(3);
+    const keys = entries.map((entry) => entry.key);
+    expect(new Set(keys).size).toBe(3);
+    for (const key of keys) {
+      expect(key.startsWith('board:')).toBe(true);
+      expect(key).not.toContain('same');
+    }
+  });
+
+  it('keeps the own row key apart from every board key', () => {
+    const board = parseCommunityEntries([row({ id: 'this-machine' })]);
+    const place = computePlacement(mySummary(1), 'overall', { communityEntries: board });
+    const keys = place.entries.map((entry) => entry.key);
+    expect(new Set(keys).size).toBe(keys.length);
   });
 });
