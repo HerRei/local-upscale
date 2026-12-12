@@ -315,6 +315,8 @@ pub struct JobRecord {
     /// comparable runs were measured.
     #[serde(default)]
     pub seconds_per_unit: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<crate::estimate::Estimate>,
     /// What the job is: "upscale", "restore", "edit", "video" or "trial" (EQ H-8).
     #[serde(default)]
     pub kind: String,
@@ -1220,6 +1222,8 @@ pub struct AutopilotPlan {
     /// The time the change adds, in the catalog's units (`relative_time` × megapixels); negative
     /// when it replaces a slower model of the same fix.
     pub added_cost: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<crate::estimate::Estimate>,
     /// What the change needs downloaded before Start; `Use` never downloads.
     pub download_bytes: u64,
     /// The suggestion `Use` applied, for whichever photo; `Undo` reverts it.

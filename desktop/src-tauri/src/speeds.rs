@@ -186,7 +186,7 @@ pub fn model_digest(catalog: &CatalogManifest, model_id: &str) -> Option<String>
 }
 
 pub fn is_neural_engine(backend: &str) -> bool {
-    backend.starts_with("coreml") || backend == "neural-engine"
+    backend.contains("coreml") || backend == "neural-engine"
 }
 
 pub fn backend_for_device(device: &str) -> &str {

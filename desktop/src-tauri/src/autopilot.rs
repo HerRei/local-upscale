@@ -2159,8 +2159,31 @@ pub(crate) fn status_for(
         } else {
             None
         };
-    let mut book = lock(&state.autopilot).ok()?;
-    plan_for_with_model(&inputs, &mut book, identity.as_ref(), local_sha)
+    let mut plan = {
+        let mut book = lock(&state.autopilot).ok()?;
+        plan_for_with_model(&inputs, &mut book, identity.as_ref(), local_sha)?
+    };
+    if let ([photo], Some(change)) = (inputs.selected.as_slice(), plan.change.as_ref()) {
+        if plan.state == "suggest" {
+            let mut proposed = settings.clone();
+            write_change(&mut proposed, change, &plan.media_id, &plan.plan_id);
+            let estimate = |settings: &UiSettings| -> Option<crate::estimate::Estimate> {
+                let input = crate::commands::preview_batch_input(
+                    state,
+                    settings,
+                    Some(photo),
+                    &settings.task,
+                )
+                .ok()?;
+                crate::commands::estimate_start_answer(state, vec![photo.id.clone()], input)
+                    .ok()
+                    .flatten()
+            };
+            plan.estimate =
+                estimate(&proposed).and_then(|after| after.added_after(estimate(settings)));
+        }
+    }
+    Some(plan)
 }
 
 /// The plan computed afresh from the state, and the settings revision it was computed from.

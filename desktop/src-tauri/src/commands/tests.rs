@@ -16549,3 +16549,68 @@ mod own_settings_and_queue_end {
         assert_eq!(json["queue_summary"]["skipped"], 1);
     }
 }
+
+#[test]
+fn host_estimate_matches_t1_when_two_runs_exist() {
+    let (_directory, state) = estimate_state();
+    for (media, seconds) in [("a", 12.0), ("b", 4.0)] {
+        start_jobs_checked(
+            &state,
+            StartBatchInput {
+                media_ids: vec![media.into()],
+                ..estimate_input(4)
+            },
+        )
+        .unwrap();
+        let db = lock(&state.database).unwrap();
+        let job = db.next_queued_job().unwrap().unwrap();
+        db.finish_job(&job.id, "completed", "out.png", "").unwrap();
+        db.record_job_duration(&job.id, seconds).unwrap();
+    }
+    let ids = vec!["c".into()];
+    let old = estimate_start_checked(&state, ids.clone(), estimate_input(4)).unwrap();
+    let estimate = estimate_start_answer(&state, ids, estimate_input(4))
+        .unwrap()
+        .unwrap();
+    assert_eq!(Some(estimate.seconds), old);
+    assert!(estimate.whole_job);
+    assert_eq!(estimate.source, crate::estimate::EstimateSource::Job);
+    assert!(estimate.measured_at.is_some());
+}
+
+#[test]
+fn host_estimate_catalog_only_plan_has_a_range() {
+    let (_directory, state) = estimate_state();
+    let estimate = estimate_start_answer(&state, vec!["c".into()], estimate_input(4))
+        .unwrap()
+        .unwrap();
+    assert_eq!(estimate.source, crate::estimate::EstimateSource::Catalog);
+    assert!(
+        0.0 < estimate.low && estimate.low < estimate.seconds && estimate.seconds < estimate.high
+    );
+    assert_eq!(estimate.parts.len(), 3);
+    assert!(estimate.measured_at.is_none());
+}
+
+#[test]
+fn host_estimate_span_12_mp_png_matches_measured_job() {
+    let (_directory, state) = estimate_state();
+    let mut media = lock(&state.database)
+        .unwrap()
+        .get_media("c")
+        .unwrap()
+        .unwrap();
+    (media.width, media.height) = (4000, 3000);
+    let request = json!({"type":"job_request","data":{
+        "device":"mps", "precision":"auto", "output_scale":4, "output_format":"png",
+        "tile_size":256, "halo":16, "neural_engine":false,
+        "stages":[{"kind":"upscale","model_id":"span_photo_x4"}]
+    }});
+    let estimate = crate::estimate::for_jobs(&state, &[(request, &media)], false)
+        .unwrap()
+        .unwrap();
+    assert!(
+        (estimate.seconds - 17.6).abs() <= 17.6 * 0.2,
+        "{estimate:?}"
+    );
+}

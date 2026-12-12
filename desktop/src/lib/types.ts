@@ -346,6 +346,7 @@ export interface QueueSummary {
 }
 
 export interface JobRecord {
+  estimate?: Estimate | null;
   /** The primary model of the recorded request, and its catalog name. */
   model_id?: string;
   model_label?: string;
@@ -848,6 +849,7 @@ export interface AutopilotApplied {
 
 /** Suggestions for the selected photo; `RuntimeStatus.autopilot` while they are switched on. */
 export interface AutopilotPlan {
+  estimate?: Estimate | null;
   plan_id: string;
   media_id: string;
   quality: string;
@@ -1401,7 +1403,40 @@ export interface ComparisonPair {
   showing: ComparisonSlot;
   against: ComparisonSlot;
 }
+export type EstimateSource = 'job' | 'probe' | 'benchmark' | 'anchor' | 'shared' | 'catalog';
+
+export interface EstimatePart {
+  model_id: string;
+  stage: string;
+  seconds: number;
+  source: EstimateSource;
+  measured_at: number | null;
+  samples?: number;
+  stale?: 'age' | 'version';
+  anchor_model_id?: string;
+}
+
+export type ImproveEstimateBlock =
+  | 'queue_busy' | 'engine_not_ready' | 'downloading' | 'updating' | 'benchmark_running';
+
+export interface Estimate {
+  seconds: number;
+  low: number;
+  high: number;
+  source: EstimateSource;
+  measured_at: number | null;
+  parts: EstimatePart[];
+  whole_job?: boolean;
+  device_name?: string;
+  class_name?: string;
+  shared_count?: number;
+  improve?: { models: number; of: number; seconds: number; blocked?: ImproveEstimateBlock };
+}
+
+export type ModelTimeAnswer = { model_id: string; estimate: Estimate | null };
+
 export interface TrialEstimate {
+  estimate?: Estimate | null;
   model_id: string;
   model_label: string;
   seconds: number | null;

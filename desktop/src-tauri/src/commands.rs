@@ -396,17 +396,53 @@ fn edit_photos(state: &AppState, ids: &[String]) -> AppResult<Vec<crate::types::
 pub async fn estimate_edit(
     state: State<'_, Arc<AppState>>,
     input: crate::editing::StartEditInput,
-) -> AppResult<Option<f64>> {
+    estimate_v1: Option<bool>,
+) -> AppResult<Value> {
     let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || estimate_edit_checked(&state, &input))
-        .await
-        .map_err(|error| AppError::Config(format!("Could not estimate the edit: {error}")))?
+    tauri::async_runtime::spawn_blocking(move || {
+        if estimate_v1 == Some(true) {
+            return Ok(serde_json::to_value(estimate_edit_answer(&state, &input)?)?);
+        }
+        Ok(serde_json::to_value(estimate_edit_checked(
+            &state, &input,
+        )?)?)
+    })
+    .await
+    .map_err(|error| AppError::Config(format!("Could not estimate the edit: {error}")))?
 }
 
 pub(crate) fn estimate_edit_checked(
     state: &AppState,
     input: &crate::editing::StartEditInput,
 ) -> AppResult<Option<f64>> {
+    let Some((request, photos)) = edit_estimate_items(state, input)? else {
+        return Ok(None);
+    };
+    let items = photos
+        .iter()
+        .map(|media| (request.to_string(), media))
+        .collect::<Vec<_>>();
+    lock(&state.database)?.estimate_requests_seconds(&items)
+}
+
+fn estimate_edit_answer(
+    state: &AppState,
+    input: &crate::editing::StartEditInput,
+) -> AppResult<Option<crate::estimate::Estimate>> {
+    let Some((request, photos)) = edit_estimate_items(state, input)? else {
+        return Ok(None);
+    };
+    let items = photos
+        .iter()
+        .map(|photo| (request.clone(), photo))
+        .collect::<Vec<_>>();
+    crate::estimate::for_jobs(state, &items, false)
+}
+
+fn edit_estimate_items(
+    state: &AppState,
+    input: &crate::editing::StartEditInput,
+) -> AppResult<Option<(Value, Vec<crate::types::MediaItem>)>> {
     // Your own files differ from one run to the next under one id: no honest number.
     if input.model_id == crate::editing::CUSTOM_EDIT_MODEL_ID {
         return Ok(None);
@@ -452,12 +488,7 @@ pub(crate) fn estimate_edit_checked(
         None,
         reference_placeholders,
     );
-    let request = serde_json::to_string(&request)?;
-    let items: Vec<(String, &crate::types::MediaItem)> = photos
-        .iter()
-        .map(|media| (request.clone(), media))
-        .collect();
-    database.estimate_requests_seconds(&items)
+    Ok(Some((serde_json::to_value(request)?, photos)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4574,6 +4605,7 @@ pub struct TrialEstimate {
     model_label: String,
     /// Measured run time of the same work on this device; None when unknown.
     seconds: Option<f64>,
+    estimate: Option<crate::estimate::Estimate>,
 }
 
 /// Run times for "Try others…" before anything is queued, from earlier jobs
@@ -4597,6 +4629,8 @@ pub fn estimate_model_trials(
             .collect()
     };
     let engine = lock(&state.engine)?.clone();
+    let catalog = lock(&state.catalog)?.clone();
+    let capabilities = lock(&state.capabilities)?.clone();
     let database = lock(&state.database)?;
     let media = database
         .get_media(&media_id)?
@@ -4613,21 +4647,28 @@ pub fn estimate_model_trials(
                 &candidate.input,
                 &candidate.selection,
                 engine.as_ref(),
-            )?
-            .to_string())
+            )?)
         })
-        .collect::<AppResult<Vec<String>>>()?;
+        .collect::<AppResult<Vec<Value>>>()?;
     // One read of the measured runs serves every candidate.
-    let seconds = database.estimate_each_seconds(&requests, &media)?;
+    let seconds = database.estimate_each_seconds(
+        &requests.iter().map(Value::to_string).collect::<Vec<_>>(),
+        &media,
+    )?;
+    let estimator =
+        crate::estimate::Estimator::new(&database, &catalog, &capabilities, engine.as_ref(), true)?;
     Ok(candidates
         .iter()
         .zip(labels)
-        .zip(seconds)
-        .map(|((candidate, model_label), seconds)| TrialEstimate {
-            model_label,
-            model_id: candidate.input.model_id.clone(),
-            seconds,
-        })
+        .zip(seconds.into_iter().zip(requests))
+        .map(
+            |((candidate, model_label), (seconds, request))| TrialEstimate {
+                model_label,
+                model_id: candidate.input.model_id.clone(),
+                seconds,
+                estimate: estimator.job(&request, &media, &mut Default::default()),
+            },
+        )
         .collect())
 }
 
@@ -4640,24 +4681,64 @@ pub async fn estimate_start(
     state: State<'_, Arc<AppState>>,
     media_ids: Vec<String>,
     input: StartBatchInput,
-) -> AppResult<Option<f64>> {
+    estimate_v1: Option<bool>,
+) -> AppResult<Value> {
     let state = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || estimate_start_checked(&state, media_ids, input))
-        .await
-        .map_err(|error| AppError::Config(format!("Could not estimate the run: {error}")))?
+    // Existing windows read a scalar. W1 opts in to the C34 estimate.
+    tauri::async_runtime::spawn_blocking(move || {
+        if estimate_v1 == Some(true) {
+            return Ok(serde_json::to_value(estimate_start_answer(
+                &state, media_ids, input,
+            )?)?);
+        }
+        Ok(serde_json::to_value(estimate_start_checked(
+            &state, media_ids, input,
+        )?)?)
+    })
+    .await
+    .map_err(|error| AppError::Config(format!("Could not estimate the run: {error}")))?
 }
 
 pub(crate) fn estimate_start_checked(
     state: &AppState,
     media_ids: Vec<String>,
-    mut input: StartBatchInput,
+    input: StartBatchInput,
 ) -> AppResult<Option<f64>> {
+    let items = start_estimate_items(state, media_ids, input, false)?;
+    let pairs = items
+        .iter()
+        .map(|(request, media)| (request.to_string(), media))
+        .collect::<Vec<_>>();
+    lock(&state.database)?.estimate_requests_seconds(&pairs)
+}
+
+pub(crate) fn estimate_start_answer(
+    state: &AppState,
+    media_ids: Vec<String>,
+    input: StartBatchInput,
+) -> AppResult<Option<crate::estimate::Estimate>> {
+    let items = start_estimate_items(state, media_ids, input, true)?;
+    let refs = items
+        .iter()
+        .map(|(request, media)| (request.clone(), media))
+        .collect::<Vec<_>>();
+    crate::estimate::for_jobs(state, &refs, false)
+}
+
+pub(crate) fn start_estimate_items(
+    state: &AppState,
+    media_ids: Vec<String>,
+    mut input: StartBatchInput,
+    allow_missing: bool,
+) -> AppResult<Vec<(Value, crate::types::MediaItem)>> {
     if media_ids.is_empty() || input.task == "edit" {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     input.media_ids.clone_from(&media_ids);
     prepare_start_input(state, &mut input, StartScope::Job)?;
-    let selection = resolve_model_selection(state, &input)?;
+    let mut missing = Vec::new();
+    let selection =
+        resolve_model_selection_with(state, &input, allow_missing.then_some(&mut missing))?;
     validate_checkpoint_engine(&selection, lock(&state.engine)?.as_ref())?;
     let engine = lock(&state.engine)?.clone();
     let features = engine_features(state)?;
@@ -4666,15 +4747,14 @@ pub(crate) fn estimate_start_checked(
         let database = lock(&state.database)?;
         for id in &media_ids {
             let Some(item) = database.get_media(id)? else {
-                return Ok(None);
+                return Ok(Vec::new());
             };
             if item.probe_status != "ready" {
-                return Ok(None);
+                return Ok(Vec::new());
             }
             media.push(item);
         }
     }
-    let mut requests = Vec::with_capacity(media_ids.len());
     let mut items = Vec::with_capacity(media_ids.len());
     for media in media {
         // As Start queues it: a step that needs paint only on a painted photo, and a photo
@@ -4706,12 +4786,9 @@ pub(crate) fn estimate_start_checked(
             &photo_selection,
             engine.as_ref(),
         )?;
-        requests.push(message.to_string());
-        items.push(media);
+        items.push((message, media));
     }
-    let pairs: Vec<(String, &crate::types::MediaItem)> =
-        requests.into_iter().zip(items.iter()).collect();
-    lock(&state.database)?.estimate_requests_seconds(&pairs)
+    Ok(items)
 }
 
 /// The finished attempts of one media for the result choosers, with catalog
@@ -7171,7 +7248,7 @@ pub(crate) fn preview_output_name_with_date(
     Ok(OutputNamePreview { name })
 }
 
-fn preview_batch_input(
+pub(crate) fn preview_batch_input(
     state: &AppState,
     settings: &UiSettings,
     media: Option<&crate::types::MediaItem>,

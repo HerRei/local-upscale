@@ -405,6 +405,14 @@ impl AppState {
         let recipes = lock(&self.recipes)?.clone();
         let capabilities = lock(&self.capabilities)?.clone();
         let engine = lock(&self.engine)?.clone();
+        crate::estimate::attach_queue_estimates(
+            self,
+            &catalog,
+            &capabilities,
+            engine.as_ref(),
+            &mut jobs,
+            &media,
+        )?;
         let latest_benchmark = lock(&self.latest_benchmark)?.clone();
         let model_root = effective_model_root(&self.paths, &settings);
         let model_directory_missing =

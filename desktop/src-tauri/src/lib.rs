@@ -31,6 +31,7 @@ mod engine_files;
 mod engine_manager;
 mod engine_payload;
 mod error;
+mod estimate;
 mod found_marks;
 mod free_space;
 mod gpu_notice;
@@ -574,6 +575,7 @@ fn build_application(
                 commands::start_model_trials,
                 commands::estimate_model_trials,
                 commands::estimate_start,
+                estimate::model_times,
                 commands::estimate_edit,
                 commands::list_media_results,
                 commands::list_all_media_results,

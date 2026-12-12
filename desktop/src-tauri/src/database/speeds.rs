@@ -31,7 +31,6 @@ impl Database {
         Ok(())
     }
 
-    #[cfg(test)]
     pub fn speed_rows(&self) -> AppResult<Vec<crate::speeds::SpeedRow>> {
         let mut statement = self.connection.prepare(
             "SELECT model_id, model_sha256, device, backend, precision, tile, halo, unit,
