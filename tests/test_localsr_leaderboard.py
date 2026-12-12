@@ -1,0 +1,423 @@
+import copy
+import json
+import sqlite3
+
+import pytest
+from leaderboard_support import helpers as _helpers
+from leaderboard_support.helpers import SAMPLE, call, lb, make
+
+# The shared fixtures, registered for this module.
+sample = _helpers.sample
+served = _helpers.served
+
+# ------------------------------------------------------------ schema accept/reject
+
+
+def test_round_trip_of_the_apps_submission_is_accepted(sample):
+    assert lb.validate(sample)["scores"]["overall"] == 1058
+
+
+def test_sample_is_consistent_with_the_clients_formulas(sample):
+    for w in sample["workloads"]:
+        assert w["score"] == lb.task_score(w["preset"], w["seconds_per_input_mp"])
+    assert lb._bucket_score(sample["workloads"])[0] == 1058
+
+
+def mutate(path, value):
+    s = copy.deepcopy(SAMPLE)
+    cur = s
+    for p in path[:-1]:
+        cur = cur[p]
+    cur[path[-1]] = value
+    return s
+
+
+BAD = {
+    "unknown top-level field": lambda: {**SAMPLE, "user_id": "x"},
+    "unknown nested field": lambda: mutate(["hardware", "cpu", "serial"], "x"),
+    "missing field": lambda: {k: v for k, v in SAMPLE.items() if k != "integrity"},
+    "schema 2": lambda: mutate(["schema_version"], 2),
+    "schema true": lambda: mutate(["schema_version"], True),
+    "not an object": lambda: [SAMPLE],
+    "string score": lambda: mutate(["scores", "overall"], "1058"),
+    "nan score": lambda: mutate(["scores", "overall"], float("nan")),
+    "inf seconds": lambda: mutate(["workloads", 0, "seconds_per_input_mp"], float("inf")),
+    "negative ram": lambda: mutate(["hardware", "ram_gb"], -1),
+    "huge ram": lambda: mutate(["hardware", "ram_gb"], 10**6),
+    "bool as number": lambda: mutate(["hardware", "ram_gb"], True),
+    "bad app version": lambda: mutate(["app_version"], "0.8"),
+    "app version with text": lambda: mutate(["app_version"], "0.8.0 alice"),
+    "bad benchmark version": lambda: mutate(["benchmark_version"], "localsr-benchmark-v2.1"),
+    "unknown os": lambda: mutate(["hardware", "os"], "Plan9"),
+    "unknown tier": lambda: mutate(["suite_tier"], "cpu_only"),
+    "tier mismatch": lambda: mutate(["suite_tier"], "quick"),
+    "unstable": lambda: mutate(["integrity", "stable"], False),
+    "throttled": lambda: mutate(["integrity", "thermal_state"], "serious"),
+    "cv too high": lambda: mutate(["workloads", 0, "cv_percent"], 12.0),
+    "psnr below gate": lambda: mutate(["workloads", 0, "psnr_db"], 20.0),
+    "score vs seconds": lambda: mutate(["workloads", 0, "score"], 5000),
+    "overall inflated": lambda: mutate(["scores", "overall"], 9000),
+    "gpu score without gpu": lambda: {**mutate(["hardware", "gpu"], None)},
+    "bucket score dropped": lambda: mutate(["scores", "npu"], None),
+    "empty workloads": lambda: mutate(["workloads"], []),
+    "too many workloads": lambda: mutate(["workloads"], SAMPLE["workloads"] * 7),
+    "unknown preset": lambda: mutate(["workloads", 0, "preset"], "magic"),
+    "markup in cpu name": lambda: mutate(["hardware", "cpu", "name"], "<script>alert(1)</script>"),
+    "email in gpu name": lambda: mutate(["hardware", "gpu", "name"], "alice@example.com gpu"),
+    "path in npu name": lambda: mutate(["hardware", "npu", "name"], "C:\\Users\\alice\\npu"),
+    "control chars": lambda: mutate(["hardware", "cpu", "name"], "Apple\x00M1 Pro"),
+    "long name": lambda: mutate(["hardware", "cpu", "name"], "A" * 81),
+    "combo without cpu": lambda: mutate(["hardware_combo"], "Some other machine"),
+    "seconds too small": lambda: mutate(["workloads", 0, "seconds_per_input_mp"], 0.0001),
+    "fractional cores": lambda: mutate(["hardware", "cpu", "physical_cores"], 4.5),
+    "logical below physical": lambda: mutate(["hardware", "cpu", "logical_cores"], 2),
+}
+
+
+@pytest.mark.parametrize("name", sorted(BAD))
+def test_rejects(name):
+    with pytest.raises(lb.Invalid):
+        lb.validate(BAD[name]())
+
+
+def test_accepts_null_psnr_for_a_gpu_workload_with_identical_output(sample):
+    sample["workloads"][1]["psnr_db"] = None
+    lb.validate(sample)
+
+
+# ------------------------------------------------------------------ HTTP: submit
+
+
+def post(base, body=None, **kw):
+    return call(base + "/v1/submissions", body, **kw)
+
+
+def test_post_answers_with_the_fields_the_host_reads(served, sample):
+    _, base = served
+    status, body, _ = post(base, sample)
+    assert status == 200
+    r = json.loads(body)
+    assert r["rank"] == 1 and r["total_entries"] == 1 and r["percentile"] == 99
+    assert r["leaderboard_url"].startswith("https://")
+    assert isinstance(r["entries"], list) and len(r["entries"]) == 1
+    assert isinstance(r["message"], str)
+
+
+def test_post_to_the_get_url_works_because_the_app_uses_one_url_for_both(served, sample):
+    _, base = served
+    assert call(base + "/v1/leaderboard", sample)[0] == 200
+
+
+def test_non_json_oversize_and_wrong_path(served, sample):
+    _, base = served
+    assert post(base, raw=b"x", headers={"Content-Type": "text/plain"})[0] == 415
+    assert post(base, raw=b"{not json")[0] == 422
+    assert post(base, raw=b"x" * (lb.MAX_BODY + 1))[0] == 413
+    assert call(base + "/v1/other", sample)[0] == 404
+    assert call(base + "/v1/submissions", method="PUT", raw=b"{}")[0] == 405
+
+
+def test_invalid_submission_is_422_and_not_stored(served, sample):
+    app, base = served
+    sample["scores"]["overall"] = 9999
+    assert post(base, sample)[0] == 422
+    assert app.store.db.execute("SELECT COUNT(*) FROM submissions").fetchone()[0] == 0
+
+
+def test_rate_limit_per_client_is_in_memory_and_keyed_on_forwarded_address(served):
+    app, base = served
+    codes = [
+        post(base, make(f"CPU {i}", 1 + i / 10), headers={"X-Forwarded-For": "203.0.113.5"})[0]
+        for i in range(5)
+    ]
+    assert codes == [200, 200, 200, 429, 429]
+    # another client is unaffected
+    assert post(base, make("CPU other"), headers={"X-Forwarded-For": "198.51.100.9"})[0] == 200
+
+
+def test_global_hourly_cap(served):
+    app, base = served
+    app.global_cap = 2
+    app.limits.per_client = 100
+    codes = [
+        post(base, make(f"CPU {i}", 1 + i / 10), headers={"X-Forwarded-For": f"10.0.0.{i}"})[0]
+        for i in range(4)
+    ]
+    assert codes == [200, 200, 429, 429]
+    app.clock_state["t"] += 3700  # next clock hour
+    assert post(base, make("CPU next", 2.0))[0] == 200
+
+
+def test_duplicate_is_suppressed_inside_the_window(served, sample):
+    app, base = served
+    assert json.loads(post(base, sample, headers={"X-Forwarded-For": "1.1.1.1"})[1])[
+        "message"
+    ].startswith("Thanks")
+    r = json.loads(post(base, sample, headers={"X-Forwarded-For": "2.2.2.2"})[1])
+    assert r["message"] == "Already on the leaderboard." and r["total_entries"] == 1
+    assert app.store.db.execute("SELECT COUNT(*) FROM submissions").fetchone()[0] == 1
+    app.clock_state["t"] += 8 * 86400  # window over
+    post(base, sample, headers={"X-Forwarded-For": "3.3.3.3"})
+    assert app.store.db.execute("SELECT COUNT(*) FROM submissions").fetchone()[0] == 2
+
+
+def test_read_only_file_and_env_refuse_submissions_but_still_serve(
+    served, sample, monkeypatch, tmp_path
+):
+    app, base = served
+    (tmp_path / "READONLY").write_text("")
+    assert post(base, sample)[0] == 503
+    assert call(base + "/v1/leaderboard")[0] == 200
+    (tmp_path / "READONLY").unlink()
+    assert post(base, sample)[0] == 200
+    monkeypatch.setenv("LOCALSR_LB_READONLY", "1")
+    assert post(base, make("Other CPU"), headers={"X-Forwarded-For": "4.4.4.4"})[0] == 503
+
+
+# ------------------------------------------------------------------ HTTP: read
+
+
+def test_empty_board_json_and_html(served):
+    _, base = served
+    s, body, h = call(base + "/v1/leaderboard")
+    j = json.loads(body)
+    assert s == 200 and j["entries"] == [] and j["total_entries"] == 0 and j["total_runs"] == 0
+    assert j["leaderboard_url"].startswith("https://") and "No results yet" in j["message"]
+    s, page, _ = call(base + "/")
+    assert s == 200 and b"No results yet. Run the benchmark in LocalSR and share yours." in page
+    assert b"<table" not in page
+
+
+def test_nothing_is_seeded(tmp_path):
+    store = lb.Store(tmp_path / "x.sqlite3")
+    assert store.db.execute("SELECT COUNT(*) FROM submissions").fetchone()[0] == 0
+    assert store.groups() == []
+
+
+def test_get_is_cache_friendly_and_etag_revalidates(served, sample):
+    _, base = served
+    post(base, sample)
+    s, _, h = call(base + "/v1/leaderboard")
+    assert "max-age" in h["Cache-Control"] and h["ETag"]
+    s2, _, _ = call(base + "/v1/leaderboard", headers={"If-None-Match": h["ETag"]})
+    assert s2 == 304
+
+
+def test_payload_fields_the_app_parses(served, sample):
+    _, base = served
+    post(base, sample)
+    e = json.loads(call(base + "/v1/leaderboard")[1])["entries"][0]
+    assert (
+        e["hardware"]["cpu"]["name"] == "Apple M1 Pro"
+        and e["hardware"]["gpu"]["backend"] == "Metal"
+    )
+    assert e["scores"] == {"overall": 1058, "cpu": 1000, "gpu": 1000, "npu": 1143}
+    assert e["id"].startswith("comm-") and len(e["id"]) <= 64
+    assert e["hardware"]["os"] == "macOS" and e["suite_tier"] == "standard" and e["runs"] == 1
+    # nothing identifying beyond the submission
+    assert set(e) == {
+        "id",
+        "hardware_combo",
+        "suite_tier",
+        "hardware",
+        "scores",
+        "runs",
+        "min_overall",
+        "max_overall",
+        "app_version",
+    }
+
+
+def test_same_hardware_merges_with_median_and_spread(served):
+    _, base = served
+    for i, f in enumerate((0.9, 1.0, 1.1)):
+        post(base, make(overall_factor=f), headers={"X-Forwarded-For": f"9.9.9.{i}"})
+    e = json.loads(call(base + "/v1/leaderboard")[1])["entries"]
+    assert len(e) == 1 and e[0]["runs"] == 3
+    assert e[0]["min_overall"] < e[0]["scores"]["overall"] < e[0]["max_overall"]
+
+
+def test_hide_and_delete_remove_entries(served, sample):
+    app, base = served
+    post(base, sample)
+    app.cache = None
+    assert app.store.set_hidden([1], 1) == 1
+    assert json.loads(call(base + "/v1/leaderboard")[1])["entries"] == []
+    app.store.set_hidden([1], 0)
+    assert app.store.delete([1]) == 1
+    assert app.store.db.execute("SELECT COUNT(*) FROM submissions").fetchone()[0] == 0
+
+
+# --------------------------------------------------------------- HTML rendering
+
+
+def fill(store, rows):
+    for sub, t in rows:
+        store.add(sub, t)
+
+
+def test_page_order_units_filters_ties_and_paging(tmp_path):
+    store = lb.Store(tmp_path / "p.sqlite3")
+    rows = [(make(f"CPU {i:02d}", 0.5 + i / 20), 1_790_000_000 + i) for i in range(30)]
+    win = make("Win Box", 3.0)
+    win["hardware"]["os"] = "Windows"
+    win["hardware"]["npu"] = None
+    win["scores"]["npu"] = None
+    win["workloads"] = [w for w in win["workloads"] if w["device_type"] != "coreml"]
+    win["hardware_combo"] = "Win Box · Win Box (Metal) · 16 GB Unified · Windows"
+    win["scores"]["overall"] = lb.weighted_geomean([(lb._bucket_score(win["workloads"])[0], 1)])
+    # Rebuild the scores from the remaining workloads so the entry is consistent.
+    by = {}
+    for w in win["workloads"]:
+        by[w["preset"]] = max(by.get(w["preset"], 0), w["score"])
+    win["scores"]["overall"] = lb.weighted_geomean(
+        [(v, lb.PRESET_WEIGHTS[k]) for k, v in by.items()]
+    )
+    win["scores"]["cpu"] = lb._bucket_score(win["workloads"], "cpu")[0]
+    win["scores"]["gpu"] = lb._bucket_score(win["workloads"], "gpu")[0]
+    lb.validate(win)
+    fill(store, rows + [(win, 1_790_000_100)])
+    groups = store.groups()
+    page = lb.render_page(groups, "all", top=25, now=1_790_000_200)
+    # best result first: the Windows box is the fastest machine
+    overall = page.split("<h2>Overall</h2>")[1].split("<h2>GPU</h2>")[0]
+    assert overall.index("Win Box") < overall.index("CPU 29") < overall.index("CPU 28")
+    assert "Top 25 of 31 shown." in overall and "CPU 04" not in overall
+    assert "higher is better" in page and "lower is better" in page and "s/MP" in page
+    assert "0.42" in page  # seconds per MP of the Quick workload is shown
+    assert "0.8.0" in page  # the LocalSR version is shown
+    # the OS filter limits every table
+    win_only = lb.render_page(groups, "Windows", now=1_790_000_200)
+    assert "Win Box" in win_only and "CPU 29" not in win_only
+    assert "No results in this category yet." in win_only  # the Windows box has no NPU
+    mac_only = lb.render_page(groups, "macOS", now=1_790_000_200)
+    assert "Win Box" not in mac_only
+
+
+def test_ties_share_a_rank_and_sort_by_label(tmp_path):
+    store = lb.Store(tmp_path / "t.sqlite3")
+    store.add(make("Zeta CPU"), 1_790_000_000)
+    store.add(make("Alpha CPU"), 1_790_000_001)
+    store.add(make("Mid CPU", 2.0), 1_790_000_002)
+    ranked = lb.rank_groups(store.groups(), "overall")
+    assert [g["sub"]["hardware"]["cpu"]["name"] for g in ranked] == [
+        "Mid CPU",
+        "Alpha CPU",
+        "Zeta CPU",
+    ]
+    assert [g["rank"] for g in ranked] == [1, 2, 2]
+
+
+def _parse(page):
+    from html.parser import HTMLParser
+
+    tags, attrs = set(), []
+
+    class P(HTMLParser):
+        def handle_starttag(self, tag, a):
+            tags.add(tag)
+            attrs.extend(k for k, _ in a)
+
+    P().feed(page)
+    return tags, attrs
+
+
+HOSTILE = "<img src=x onerror=alert(1)>\"'&</td><script>alert(2)</script>"
+
+
+def test_hostile_hardware_text_is_escaped_in_page_and_never_markup(tmp_path):
+    store = lb.Store(tmp_path / "h.sqlite3")
+    sub = make("Safe CPU")
+    # Bypass validation on purpose: the page must be safe even for data validation let through.
+    sub["hardware"]["cpu"]["name"] = HOSTILE
+    sub["hardware"]["gpu"]["name"] = HOSTILE
+    sub["app_version"] = HOSTILE
+    sub["workloads"][0]["model_id"] = HOSTILE
+    store.add(sub, 1_790_000_000)
+    page = lb.render_page(store.groups(), "all", now=1_790_000_100)
+    tags, attrs = _parse(page)
+    assert "script" not in tags and "img" not in tags
+    assert not [a for a in attrs if a.startswith("on")]
+    assert "&lt;img src=x onerror=alert(1)&gt;" in page
+
+
+def test_validation_rejects_the_hostile_name_before_it_is_stored(served, sample):
+    app, base = served
+    sample["hardware"]["cpu"]["name"] = HOSTILE
+    sample["hardware_combo"] = HOSTILE
+    assert post(base, sample)[0] == 422
+
+
+def test_html_escaping_of_allowed_special_characters(served, sample):
+    _, base = served
+    sample["hardware"]["cpu"]["name"] = "Intel(R) Core(TM) i7 @ 3.6GHz & 'friends'"
+    sample["hardware_combo"] = sample["hardware"]["cpu"]["name"]
+    assert post(base, sample)[0] == 200
+    page = call(base + "/")[1].decode()
+    assert "&amp; &#x27;friends&#x27;" in page and "& 'friends'" not in page
+
+
+def test_long_names_are_cut_cleanly(tmp_path):
+    store = lb.Store(tmp_path / "l.sqlite3")
+    sub = make("X" * 80)
+    sub["hardware"]["gpu"]["name"] = "Y" * 80
+    store.add(sub, 1_790_000_000)
+    page = lb.render_page(store.groups(), now=1_790_000_100)
+    assert "…" in page and "Y" * 80 not in page
+
+
+def test_page_has_no_scripts_no_external_resources_and_dark_mode(tmp_path):
+    store = lb.Store(tmp_path / "s.sqlite3")
+    store.add(make(), 1_790_000_000)
+    page = lb.render_page(store.groups(), now=1_790_000_100)
+    assert "<script" not in page and "http://" not in page and "https://" not in page
+    assert "prefers-color-scheme:dark" in page and "color-scheme:light dark" in page
+
+
+def test_unknown_os_query_falls_back(served):
+    _, base = served
+    assert call(base + "/?os=%3Cscript%3E")[0] == 200
+
+
+# ------------------------------------------------------------------- privacy
+
+
+def test_no_ip_or_client_address_reaches_the_database_or_responses(served, sample):
+    app, base = served
+    post(base, sample, headers={"X-Forwarded-For": "203.0.113.77"})
+    dump = "\n".join(app.store.db.iterdump())
+    assert "203.0.113.77" not in dump and "127.0.0.1" not in dump
+    cols = [r[1] for r in app.store.db.execute("PRAGMA table_info(submissions)")]
+    assert not {"ip", "client", "ua", "user_agent", "host"} & set(cols)
+    status, body, headers = call(base + "/v1/leaderboard")
+    assert "set-cookie" not in {k.lower() for k in headers} and b"203.0.113.77" not in body
+
+
+def test_stored_timestamp_is_rounded_to_the_hour(served, sample):
+    app, base = served
+    post(base, sample)
+    hour = app.store.db.execute("SELECT created_hour FROM submissions").fetchone()[0]
+    assert hour % 3600 == 0
+
+
+def test_request_log_is_silent(served, sample, capsys):
+    _, base = served
+    post(base, sample, headers={"X-Forwarded-For": "203.0.113.78"})
+    call(base + "/")
+    out = capsys.readouterr()
+    assert "203.0.113.78" not in out.err + out.out and "127.0.0.1" not in out.err + out.out
+
+
+# ----------------------------------------------------------------- owner CLI
+
+
+def test_cli_list_hide_unhide_delete(tmp_path, capsys):
+    db = str(tmp_path / "c.sqlite3")
+    store = lb.Store(db)
+    store.add(make("Findable CPU"), 1_790_000_000)
+    assert lb.main(["list", "--db", db, "Findable"]) == 0
+    assert "Findable CPU" in capsys.readouterr().out
+    assert lb.main(["hide", "--db", db, "1"]) == 0 and store.groups() == []
+    assert lb.main(["unhide", "--db", db, "1"]) == 0 and len(store.groups()) == 1
+    assert lb.main(["delete", "--db", db, "1"]) == 0 and store.groups() == []
+    assert sqlite3.connect(db).execute("SELECT COUNT(*) FROM submissions").fetchone()[0] == 0
