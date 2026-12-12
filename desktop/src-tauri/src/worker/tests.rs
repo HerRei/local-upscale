@@ -6819,6 +6819,62 @@ mod edit_batches {
         assert!(state.paths.next_root.join("edit-refs").is_dir());
         assert!(directory.path().join("refs").join("ref.png").is_file());
     }
+
+    /// EQ H-4: a photo replaced by another file after its edit was queued fails that edit with
+    /// a sentence that says so, and the next edit is sent.
+    #[test]
+    fn a_photo_replaced_after_its_edit_was_queued_fails_that_edit_and_the_next_runs() {
+        let directory = tempfile::tempdir().unwrap();
+        let (state, receiver) = batch_of_three(directory.path());
+        let a_job = first_queued(&state);
+        // Another program saves a new file in a's place: written beside it, renamed over it.
+        let replacement = directory.path().join("a.tmp");
+        std::fs::write(&replacement, b"another picture").unwrap();
+        std::fs::rename(&replacement, directory.path().join("a.png")).unwrap();
+        let sent = next_sent(&state, &receiver);
+        assert_eq!(photo_of(&sent), "b");
+        assert!(
+            sent["data"]["expected_source_file_identity"].is_object(),
+            "{sent}"
+        );
+        assert_eq!(status(&state, &a_job), "failed");
+        assert_eq!(
+            failure(&state, &a_job),
+            "a.png was changed or moved after this job was added. Add it again."
+        );
+        lock(&state.worker.cancellation).unwrap().finish().unwrap();
+    }
+}
+
+/// EQ H-4: the same for a photo job: a source replaced after Start fails its job unsent.
+#[test]
+fn a_photo_replaced_after_it_was_queued_fails_its_job_unsent() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = ready_to_start(root);
+    choose_output(&state, &root.join("out"));
+    crate::commands::start_jobs_checked(&state, start_into(&root.join("out"))).unwrap();
+    let job = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let request: Value = serde_json::from_str(&job.request_json).unwrap();
+    assert!(
+        request["data"]["expected_source_file_identity"].is_object(),
+        "{request}"
+    );
+    let replacement = root.join("photos").join("a.tmp");
+    std::fs::write(&replacement, b"another picture").unwrap();
+    std::fs::rename(&replacement, root.join("photos").join("a.png")).unwrap();
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, false).unwrap());
+    assert!(receiver.try_recv().is_err());
+    assert_eq!(
+        failure(&state, &job.id),
+        "a.png was changed or moved after this job was added. Add it again."
+    );
 }
 
 /// EQ H-2: the same photo can be queued again with other settings; the same job again is

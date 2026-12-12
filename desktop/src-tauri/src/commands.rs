@@ -306,6 +306,11 @@ pub(crate) fn start_edit_checked(
                                 .lock()
                                 .ok()
                                 .and_then(|map| map.get(&media.path).copied())
+                        })
+                        // The photo as it is now (EQ H-4): another file there later fails
+                        // the edit when its turn comes (`queued_source_changed`).
+                        .or_else(|| {
+                            crate::verified_dir::regular_file_identity(Path::new(&media.path)).ok()
                         });
                 }
                 Ok(NewJob {
@@ -3082,6 +3087,11 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
                                     .lock()
                                     .ok()
                                     .and_then(|map| map.get(&item.path).copied())
+                            })
+                            // The photo as it is now (EQ H-4), as for an edit.
+                            .or_else(|| {
+                                crate::verified_dir::regular_file_identity(Path::new(&item.path))
+                                    .ok()
                             });
                     }
                     Ok(NewJob {
@@ -3554,6 +3564,28 @@ fn queued_paths_allowed(state: &AppState, request: &Value) -> bool {
         .filter_map(named)
         .all(|path| reference_allowed(state, &path));
     inputs && masks && models && references
+}
+
+/// A photo replaced, moved or deleted since its job was queued (EQ H-4). A photo job or an
+/// edit pins the photo's file identity when it is queued; when its turn comes, another file
+/// at that path, or none, fails the job unsent with a sentence that names the photo. Asked
+/// only after `queued_request_refusal` passed, so the path is one LocalSR may read.
+pub(crate) fn queued_source_changed(request_json: &str) -> Option<String> {
+    let request: Value = serde_json::from_str(request_json).ok()?;
+    let data = &request["data"];
+    let pinned = data
+        .get("expected_source_file_identity")
+        .filter(|pinned| !pinned.is_null())?;
+    let path = Path::new(data["image_path"].as_str()?);
+    let unchanged = serde_json::from_value::<crate::verified_dir::FileIdentity>(pinned.clone())
+        .ok()
+        .zip(crate::verified_dir::regular_file_identity(path).ok())
+        .is_some_and(|(pinned, now)| pinned == now);
+    let name = path
+        .file_name()
+        .map_or_else(|| "The photo".into(), |name| name.to_string_lossy());
+    (!unchanged)
+        .then(|| format!("{name} was changed or moved after this job was added. Add it again."))
 }
 
 /// A reference image the person added, or a copy the host made of one when the edit was

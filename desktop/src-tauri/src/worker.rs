@@ -1292,14 +1292,19 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
         return Ok(Dispatch::Idle);
     }
     // A queued job comes from the queue file: one it may not hold, or one that lets the
-    // engine load a pickle-based checkpoint without an approval the user still holds, fails.
-    let refused = |request_json: &str| crate::commands::queued_request_refusal(state, request_json);
+    // engine load a pickle-based checkpoint without an approval the user still holds, fails;
+    // so does one whose photo was replaced since it was queued.
+    let refused = |request_json: &str| -> Option<String> {
+        crate::commands::queued_request_refusal(state, request_json)
+            .map(str::to_owned)
+            .or_else(|| crate::commands::queued_source_changed(request_json))
+    };
     let fail = |id: &str, reason: &str| -> AppResult<Dispatch> {
         lock(&state.database)?.finish_job(id, "failed", "", reason)?;
         Ok(Dispatch::Failed)
     };
     if let Some(reason) = refused(&pending.request_json) {
-        return fail(&pending.id, reason);
+        return fail(&pending.id, &reason);
     }
     // Space changes while a queue runs: the next job is checked again before it is sent.
     if let Some(reason) = short_of_disk(state, &pending.request_json)? {
@@ -1326,7 +1331,7 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
         .enumerate()
         .find_map(|(index, job)| refused(&job.request_json).map(|reason| (index, reason)));
     match refusal {
-        Some((0, reason)) => return fail(&window[0].id, reason),
+        Some((0, reason)) => return fail(&window[0].id, &reason),
         Some((index, _)) => window.truncate(index),
         None => {}
     }
