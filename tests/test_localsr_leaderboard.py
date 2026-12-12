@@ -734,3 +734,21 @@ def test_read_only_is_checked_again_right_before_the_insert(served, sample, monk
     monkeypatch.setattr(app, "read_only", flips)
     assert post(base, sample)[0] == 503 and len(calls) >= 2
     assert app.store.db.execute("SELECT COUNT(*) FROM submissions").fetchone()[0] == 0
+
+
+def test_a_burst_of_connections_gets_answers_not_resets(served):
+    _, base = served
+    port, results = _port(base), []
+
+    def hit():
+        try:
+            results.append(_raw(port, b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n")[9:12])
+        except OSError as error:
+            results.append(type(error).__name__.encode())
+
+    threads = [threading.Thread(target=hit) for _ in range(60)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert set(results) <= {b"200", b"503"}, sorted(set(results))
