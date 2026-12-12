@@ -315,6 +315,12 @@ pub struct JobRecord {
     /// comparable runs were measured.
     #[serde(default)]
     pub seconds_per_unit: f64,
+    /// What the job is: "upscale", "restore", "edit", "video" or "trial" (EQ H-8).
+    #[serde(default)]
+    pub kind: String,
+    /// The job's own words for its row (EQ H-8, `results::job_label`).
+    #[serde(default)]
+    pub label: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

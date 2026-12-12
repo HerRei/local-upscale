@@ -1168,6 +1168,7 @@ fn model_trials_queue_ordinary_jobs_in_order_named_by_model() {
         recipe_name: "Mine".into(),
         fixes: vec![],
         launch_folder: false,
+        trial: false,
     });
     let jobs = admit_model_trials(&state, "media", &ids, &base).unwrap();
     assert_eq!(jobs.len(), 3);
@@ -10581,6 +10582,47 @@ pub(crate) mod edit_batches {
         assert!(copy.is_file());
     }
 
+    /// EQ H-8: each job says what kind it is and carries the short label its row shows; for
+    /// an edit, the instruction with its white space made single, cut to 40 characters.
+    #[test]
+    fn a_queued_edit_lists_its_kind_and_the_first_40_characters_of_its_instruction() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = edit_state(directory.path());
+        let mut long = edit_input(&["a"]);
+        long.prompt = "  Remove the cable on the left\n and   the bird on the right side  ".into();
+        start_edit_checked(&state, long).unwrap();
+        let mut forty = edit_input(&["b"]);
+        forty.prompt = "Make the sky warmer and the sea greener!".into();
+        assert_eq!(forty.prompt.chars().count(), 40);
+        start_edit_checked(&state, forty).unwrap();
+        let mut accented = edit_input(&["c"]);
+        accented.prompt = "Färbe den Himmel über dem See wärmer ein, bitte".into();
+        start_edit_checked(&state, accented).unwrap();
+        let jobs: Vec<Value> = lock(&state.database)
+            .unwrap()
+            .list_jobs()
+            .unwrap()
+            .into_iter()
+            .map(|job| serde_json::to_value(job).unwrap())
+            .collect();
+        let of = |media: &str| {
+            jobs.iter()
+                .find(|job| job["media_id"] == media)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(of("a")["kind"], "edit");
+        assert_eq!(
+            of("a")["label"],
+            "Remove the cable on the left and the bir…"
+        );
+        assert_eq!(of("b")["label"], "Make the sky warmer and the sea greener!");
+        assert_eq!(
+            of("c")["label"],
+            "Färbe den Himmel über dem See wärmer ein…"
+        );
+    }
+
     #[test]
     fn start_edit_uses_each_photos_edit_strokes_and_requires_edit_mask_feature() {
         use crate::repair_mask::{RepairStroke, StrokeMode};
@@ -15829,6 +15871,89 @@ fn no_model_is_prepared_while_a_job_waits() {
         .unwrap();
     prepare_next_photo_job(&state).unwrap();
     assert_eq!(receiver.try_iter().count(), 1);
+}
+
+/// EQ H-8: the kind and the label of each job in the list, read from its request.
+#[test]
+fn every_job_in_the_list_names_its_kind_and_label() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(AppPaths::under(directory.path())).unwrap();
+    let rows = [
+        (
+            "up4",
+            json!({"type": "job_request", "data": {"output_scale": 4,
+            "stages": [{"kind": "upscale", "model_id": "hat_s_x4", "model_path": "/m/hat.pth"}]}}),
+        ),
+        (
+            "up2",
+            json!({"type": "job_request", "data": {"output_scale": 2,
+            "stages": [{"kind": "upscale", "model_id": "hat_s_x4", "model_path": "/m/hat.pth"}]}}),
+        ),
+        (
+            "target",
+            json!({"type": "job_request", "data": {"target_size": {"long_edge": 4000},
+            "stages": [{"kind": "upscale", "model_id": "hat_s_x4", "model_path": "/m/hat.pth"}]}}),
+        ),
+        (
+            "restore",
+            json!({"type": "job_request", "data": {"output_scale": 1,
+            "stages": [{"kind": "restore", "fix": "noise", "model_id": "scunet_color_real_psnr",
+                        "model_path": "/m/scunet.pth"}]}}),
+        ),
+        (
+            "video",
+            json!({"type": "video_job_request", "data": {"video_model_id": "frame_by_frame"}}),
+        ),
+        (
+            "edit",
+            json!({"type": "edit_job_request", "data": {"prompt": "Make the sky warmer"}}),
+        ),
+    ];
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_media("m", "/in/photo.png", "photo.png", "image")
+            .unwrap();
+        for (id, request) in &rows {
+            db.insert_job(id, "m", &request.to_string()).unwrap();
+        }
+    }
+    let jobs: Vec<Value> = lock(&state.database)
+        .unwrap()
+        .list_jobs()
+        .unwrap()
+        .into_iter()
+        .map(|job| serde_json::to_value(job).unwrap())
+        .collect();
+    let of = |id: &str| -> (String, String) {
+        let job = jobs.iter().find(|job| job["id"] == id).unwrap();
+        (
+            job["kind"].as_str().unwrap_or("missing").to_owned(),
+            job["label"].as_str().unwrap_or("missing").to_owned(),
+        )
+    };
+    assert_eq!(of("up4"), ("upscale".into(), "Upscale 4×".into()));
+    assert_eq!(of("up2"), ("upscale".into(), "Upscale 2×".into()));
+    assert_eq!(of("target"), ("upscale".into(), "Upscale".into()));
+    assert_eq!(of("restore"), ("restore".into(), "Restore".into()));
+    assert_eq!(of("video"), ("video".into(), "Video".into()));
+    assert_eq!(of("edit"), ("edit".into(), "Make the sky warmer".into()));
+}
+
+/// EQ H-8: a model trial ("Try others") is listed as a trial, with its upscale's label.
+#[test]
+fn a_model_trial_is_listed_as_a_trial() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, ids) = trial_state(directory.path(), 2, upscaler);
+    state.grants.grant_output_folder(directory.path());
+    let mut base = input("upscale");
+    base.output_directory = directory.path().to_string_lossy().into_owned();
+    base.model_id = ids[0].clone();
+    admit_model_trials(&state, "media", &ids, &base).unwrap();
+    for job in lock(&state.database).unwrap().list_jobs().unwrap() {
+        let job = serde_json::to_value(job).unwrap();
+        assert_eq!(job["kind"], "trial", "{job}");
+        assert_eq!(job["label"], "Upscale 4×", "{job}");
+    }
 }
 
 #[test]

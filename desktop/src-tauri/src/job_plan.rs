@@ -1104,6 +1104,7 @@ pub fn build_start_input(
             recipe_name: request.recipe_name.to_owned(),
             fixes: settings.fixes.clone(),
             launch_folder: false,
+            trial: false,
         }),
         media_ids: request.media_ids.clone(),
         launch_ids: Vec::new(),

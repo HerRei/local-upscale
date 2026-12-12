@@ -93,6 +93,9 @@ pub struct ResultUi {
     /// never goes there again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub launch_folder: bool,
+    /// The job was one of a model trial's ("Try others"), listed with the kind `trial`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trial: bool,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -325,6 +328,35 @@ pub fn request_model(request: &Value) -> (String, String) {
         id.clone()
     };
     (id, label)
+}
+
+/// The words a queue row shows for a job (EQ H-8): an edit's instruction with its white space
+/// made single, cut to 40 characters with "…" when it was longer; else the kind of work,
+/// "Upscale 4×" with its scale, "Restore" or "Video".
+pub fn job_label(request: &Value, kind: &str) -> String {
+    const EDIT_LABEL_CHARACTERS: usize = 40;
+    match kind {
+        "edit" => {
+            let words = request["data"]["prompt"]
+                .as_str()
+                .unwrap_or_default()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if words.chars().count() <= EDIT_LABEL_CHARACTERS {
+                words
+            } else {
+                let cut: String = words.chars().take(EDIT_LABEL_CHARACTERS).collect();
+                format!("{}…", cut.trim_end())
+            }
+        }
+        "video" => "Video".into(),
+        "restore" => "Restore".into(),
+        _ => match request["data"]["output_scale"].as_u64() {
+            Some(scale) if scale >= 2 => format!("Upscale {scale}×"),
+            _ => "Upscale".into(),
+        },
+    }
 }
 
 pub fn request_kind(request: &Value) -> &'static str {

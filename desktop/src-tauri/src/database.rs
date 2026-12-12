@@ -1092,7 +1092,7 @@ impl Database {
 
     pub fn list_jobs(&self) -> AppResult<Vec<JobRecord>> {
         let mut statement = self.connection.prepare(&format!(
-            "SELECT jobs.id, jobs.media_id, media.name, media.kind, jobs.status, jobs.progress, jobs.output_path, jobs.error, jobs.created_at, jobs.request_json, media.width, media.height, media.frame_count, media.hdr_format, jobs.elapsed_seconds FROM jobs JOIN media ON media.id = jobs.media_id
+            "SELECT jobs.id, jobs.media_id, media.name, media.kind, jobs.status, jobs.progress, jobs.output_path, jobs.error, jobs.created_at, jobs.request_json, media.width, media.height, media.frame_count, media.hdr_format, jobs.elapsed_seconds, COALESCE(jobs.ui_json, '') FROM jobs JOIN media ON media.id = jobs.media_id
              WHERE jobs.status IN ('queued','starting','running','cancelling')
                 OR jobs.rowid IN (SELECT rowid FROM jobs ORDER BY created_at DESC, rowid DESC LIMIT 200)
                 OR jobs.rowid IN (SELECT MAX(rowid) FROM jobs WHERE status='completed' AND {NOT_A_SECTION} GROUP BY media_id)
@@ -1104,6 +1104,15 @@ impl Database {
             let (model_id, model_label) = request
                 .as_ref()
                 .map_or_else(Default::default, crate::results::request_model);
+            let (kind, label) = request.as_ref().map_or_else(Default::default, |request| {
+                let kind = crate::results::request_kind(request);
+                let trial = serde_json::from_str::<crate::results::ResultUi>(
+                    &row.get::<_, String>(15).unwrap_or_default(),
+                )
+                .is_ok_and(|ui| ui.trial);
+                let label = crate::results::job_label(request, kind);
+                (if trial { "trial" } else { kind }.to_owned(), label)
+            });
             let (work_key, work_units) = match request {
                 Some(request) => crate::queue_timing::work_profile_of(
                     request,
@@ -1130,6 +1139,8 @@ impl Database {
                 work_units,
                 elapsed_seconds: row.get(14)?,
                 seconds_per_unit: 0.0,
+                kind,
+                label,
             })
         })?;
         let mut jobs = rows.collect::<Result<Vec<_>, _>>()?;

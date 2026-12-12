@@ -4530,7 +4530,11 @@ fn admit_model_trials(
                     id,
                     media_id: media_id.to_owned(),
                     request_json: serde_json::to_string(&message)?,
-                    ui_json: ui_json(candidate.input.ui.as_ref())?,
+                    // Listed as a trial (EQ H-8); its results read as before.
+                    ui_json: ui_json(Some(&ResultUi {
+                        trial: true,
+                        ..candidate.input.ui.clone().unwrap_or_default()
+                    }))?,
                 })
             })
             .collect()
