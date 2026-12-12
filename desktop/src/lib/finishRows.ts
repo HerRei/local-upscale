@@ -80,7 +80,7 @@ function finishCopy(step: FinishStep, media: 'image' | 'video'): FinishCopy {
         label: 'Text',
         title: 'Keeps lettering readable when the photo is enlarged.',
         tip: 'Finds lines of lettering and rebuilds them from the original photo instead of letting the upscaler redraw them, which needs an enlargement. Downloads 4.7 MB once.',
-        tag: 'Labs',
+        tag: '',
       };
     case 'dehalo':
       return {

@@ -58,9 +58,9 @@ def test_rights_status_is_separate_from_support_tier() -> None:
     by_id = {entry["model_id"]: entry for entry in manifest["models"]}
     assert manifest["schema_version"] == 4
 
-    # Labs models with verified rights stay preset-eligible; Labs is validation only.
+    # The Best preset's model is supported; Labs is validation only, separate from rights.
     best = by_id["realplksr_nomoswebphoto_x4"]
-    assert best["support_tier"] == "labs"
+    assert best["support_tier"] == "supported"
     assert best["rights_status"] == "attribution"
     assert best["automated_download_allowed"] is True
 

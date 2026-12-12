@@ -101,4 +101,13 @@ describe('EmptyStage', () => {
     link.click();
     expect(openWorkflows).toHaveBeenCalledTimes(1);
   });
+
+  it('lists frame-by-frame video as a plain capability, without a Labs mark', () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    const view = render(EmptyStage, { addFiles: () => undefined, openWorkflows: () => undefined });
+    const chips = [...view.container.querySelectorAll('.capabilities > span')].map(
+      (chip) => chip.textContent,
+    );
+    expect(chips).toEqual(['Upscale 2–4×', 'Remove noise, blur, JPEG', 'Video']);
+  });
 });

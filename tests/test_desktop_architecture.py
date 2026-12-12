@@ -262,7 +262,9 @@ def test_desktop_catalog_fails_closed_for_unresolved_checkpoint_rights() -> None
         assert models[model_id]["license_name"] == "CC BY 4.0"
         assert models[model_id]["attribution_required"] is True
         assert models[model_id]["redistribution_allowed"] is True
-        assert models[model_id]["support_tier"] == "labs"
+    # The Best preset's model is supported; the anime model stays Labs (#97, #122).
+    assert models["realplksr_nomoswebphoto_x4"]["support_tier"] == "supported"
+    assert models["realplksr_hfa2k_anime_x4"]["support_tier"] == "labs"
 
 
 def test_tauri_preview_keeps_cargo_output_in_the_ephemeral_workspace() -> None:

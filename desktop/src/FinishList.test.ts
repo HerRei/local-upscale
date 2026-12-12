@@ -333,12 +333,12 @@ describe('FinishList', () => {
     const text = (extra: Record<string, unknown> = {}) =>
       props('image', [], { features: FEATURE, ...extra });
 
-    it('is a tick without a value, and carries Labs', async () => {
+    it('is a tick without a value and without a Labs tag', async () => {
       const user = userEvent.setup();
       const start = text();
       const view = render(FinishList, start);
       const box = screen.getByRole('checkbox', { name: 'Text' });
-      expect(box.closest('.fix-row')?.querySelector('.fix-tag')?.textContent).toBe('Labs');
+      expect(box.closest('.fix-row')?.querySelector('.fix-tag')).toBeNull();
       expect(box.closest('.fix-row')?.getAttribute('title')).toBe(
         'Keeps lettering readable when the photo is enlarged.',
       );
