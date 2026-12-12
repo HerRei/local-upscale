@@ -2101,7 +2101,9 @@ fn portable_paths(value: &mut serde_json::Value, root: &str) {
                 *text = format!("{{DIR}}{}", rest.replace('\\', "/"));
             }
         }
-        serde_json::Value::Array(items) => items.iter_mut().for_each(|item| portable_paths(item, root)),
+        serde_json::Value::Array(items) => {
+            items.iter_mut().for_each(|item| portable_paths(item, root))
+        }
         serde_json::Value::Object(map) => {
             let folder = map
                 .get("output_path")
