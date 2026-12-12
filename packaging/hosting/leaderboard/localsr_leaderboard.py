@@ -880,7 +880,7 @@ def main(argv=None) -> int:
     s = sub.add_parser("serve")
     s.add_argument("--db", required=True)
     s.add_argument("--host", default="127.0.0.1")
-    s.add_argument("--port", type=int, default=8792)
+    s.add_argument("--port", type=int, default=8794)
     s.add_argument("--read-only-file", help="while this file exists, submissions are refused")
     s.add_argument("--per-client", type=int, default=5, help="submissions per client and hour")
     s.add_argument(

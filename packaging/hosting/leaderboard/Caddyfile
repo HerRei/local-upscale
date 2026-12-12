@@ -27,7 +27,7 @@ http://:8793 {
         X-Content-Type-Options nosniff
         Referrer-Policy no-referrer
     }
-    reverse_proxy 127.0.0.1:8792 {
+    reverse_proxy 127.0.0.1:8794 {
         # The service reads the last X-Forwarded-For entry for its in-memory rate limit only.
         header_up X-Forwarded-For {client_ip}
         transport http {

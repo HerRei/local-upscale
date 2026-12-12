@@ -18,7 +18,7 @@ sudo install -d /opt/localsr-leaderboard
 sudo install -m 0644 localsr_leaderboard.py /opt/localsr-leaderboard/
 sudo install -m 0644 localsr-leaderboard.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now localsr-leaderboard
-curl -s http://127.0.0.1:8792/healthz
+curl -s http://127.0.0.1:8794/healthz
 ```
 
 Caddy: use `Caddyfile` (listens on 127.0.0.1:8793, 16 KB body limit, no access log, runtime
