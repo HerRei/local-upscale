@@ -4900,16 +4900,21 @@ fn finished_notice(state: &AppState, data: &Value) -> Option<String> {
         Some(name) => format!("{name} is ready."),
         None => "Your enhanced media is ready.".to_owned(),
     };
-    Some(if string(data, "notes").is_empty() {
+    // An edit's notes say where it ran; only an upscale's notes name a fix that was left out.
+    let notes_are_info = data
+        .get("notes_are_info")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    Some(if string(data, "notes").is_empty() || notes_are_info {
         base
     } else {
         format!("{base} A fix was skipped; open LocalSR for details.")
     })
 }
 
-/// The start of the status the engine sends as a photo's result begins to be written
-/// (`emit_save_status` in src/localsr/worker/image_job.py), e.g. "Writing a 6,400 × 4,268
-/// PNG (27 MP).".
+/// The start of the status the engine sends as a photo's or an edit's result begins to be
+/// written (`save_status_message` in src/localsr/core/output_publish.py), e.g. "Writing a
+/// 6,400 × 4,268 PNG (27 MP).".
 const SAVE_STATUS_PREFIX: &str = "Writing a ";
 
 fn is_save_start(envelope: &WorkerEnvelope) -> bool {

@@ -53,9 +53,16 @@ from localsr.core.output_publish import (
     owned_temporary,
     publish_output,
     require_output_name,
+    save_status_message,
     unlink_verified_child,
 )
-from localsr.protocol.messages import JobCompleted, LogMessage, ProgressUpdate, StageStarted
+from localsr.protocol.messages import (
+    EngineStatus,
+    JobCompleted,
+    LogMessage,
+    ProgressUpdate,
+    StageStarted,
+)
 
 CATALOG_PATH = Path(__file__).with_name("edit_catalog.json")
 REQUIRED_FLAGS = ("--max-vram", "--mmap", "--model-args", "--backend", "--vae-tiling")
@@ -1196,6 +1203,18 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
         finally:
             if kept_original is not None:
                 kept_original.close()
+        # The edit is finished. A cancel up to here stops it; once the write has begun the
+        # result is kept, so say it is being saved and publish with a cancel of its own.
+        if cancel.is_set():
+            raise InterruptedError("Editing cancelled.")
+        with Image.open(io.BytesIO(result_bytes), formats=PILLOW_INPUT_FORMATS) as written:
+            emit(
+                EngineStatus(
+                    job_id=job_id,
+                    message=save_status_message(written.width, written.height, "png"),
+                )
+            )
+        save_cancel = threading.Event()
         # Publish without overwriting an existing result, even in a filename race.
         publish_kw: dict[str, Any] = {}
         if expected_dir_identity is not None:
@@ -1213,7 +1232,7 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                 with staged_handle:
                     staged_handle.write(result_bytes)
                     staged_handle.flush()
-                published_sha256 = publish_output(staged_path, output, cancel, **publish_kw)
+                published_sha256 = publish_output(staged_path, output, save_cancel, **publish_kw)
             except BaseException:
                 unlink_verified_child(
                     stage_parent,
@@ -1226,7 +1245,7 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
             staged_path = owned_temporary(stage_parent, "edit")
             try:
                 staged_path.write_bytes(result_bytes)
-                published_sha256 = publish_output(staged_path, output, cancel, **publish_kw)
+                published_sha256 = publish_output(staged_path, output, save_cancel, **publish_kw)
             except BaseException:
                 try:
                     staged_path.unlink()
@@ -1240,6 +1259,8 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                 output_path=str(output),
                 notes=placement_note(model, plan, device)
                 + (f" Lightning: {steps} steps." if addon else ""),
+                # Where it ran is a fact, not a fix that was left out.
+                notes_are_info=True,
                 output_sha256=published_sha256 or "",
             )
         )
