@@ -114,6 +114,7 @@
     editSpeedAddon,
     editSystemMemoryState,
     editVariantName,
+    FREE_MEMORY_UNKNOWN,
   } from './lib/editing';
   import {
     isLegacyModel,
@@ -440,7 +441,7 @@
       editRunsQuick(settings, model, editAddons, snapshot.engine?.features ?? [])
         ? editAddons.find((addon) => addon.family === model.family)
         : undefined,
-      snapshot.runtime.live_system_ram_available,
+      busy ? FREE_MEMORY_UNKNOWN : snapshot.runtime.live_system_ram_available,
     );
   // A model's fit counts the speed add-on's memory when its edits run Quick.
   $: editFit = (model: EditModel) => {

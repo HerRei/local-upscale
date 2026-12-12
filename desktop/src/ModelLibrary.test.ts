@@ -546,6 +546,23 @@ describe('Mage-Flow-Edit-Turbo on a PC', () => {
     ).toBe('Larger than this GPU · about 5 GB of system memory free right now');
   });
 
+  it('says no "free right now" while a job runs, only what the computer has', async () => {
+    const user = userEvent.setup();
+    renderLibrary(
+      (snapshot) => {
+        pc(snapshot, 16);
+        snapshot.capabilities.system_ram_available = Math.round(8.9 * 1024 ** 3);
+      },
+      {},
+      { busy: true },
+    );
+    await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
+    await user.click(screen.getByRole('button', { name: /^Mage-Flow-Edit-Turbo/ }));
+    const detail = screen.getByLabelText('Model details');
+    expect(text(detail)).not.toContain('free right now');
+    expect(text(detail)).toContain('Fits this computer');
+  });
+
   it('shows Fits this computer with rounded-down free memory when available RAM is short for Mage-Flow', async () => {
     const user = userEvent.setup();
     renderLibrary((snapshot) => {

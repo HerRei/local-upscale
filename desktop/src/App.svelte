@@ -60,6 +60,7 @@
   import {
     addLabels,
     editJobLabel,
+    jobCountText,
     mediaInRun,
     queueMatch,
     queueRunSince,
@@ -117,6 +118,7 @@
     editStepsFor,
     editSystemMemoryState,
     recommendAnyEditModel,
+    FREE_MEMORY_UNKNOWN,
   } from './lib/editing';
   import { referenceBlockReason, referenceLimit } from './lib/editReferences';
   import {
@@ -1070,7 +1072,7 @@
         editSizeShown,
         editExpertState,
         editSpeedNow === 'lightning' ? editAddon : undefined,
-        snapshot.runtime.live_system_ram_available,
+        runBusy ? FREE_MEMORY_UNKNOWN : snapshot.runtime.live_system_ram_available,
       )
     : undefined;
   $: editRuntime = editRuntimeOverride || snapshot.edit.runtime_path;
@@ -1145,10 +1147,34 @@
       )?.reason ?? '')
     : '';
   // The step names read this: the upscale of a photo bundle at the same size is `Enhance`.
-  $: stepNameSettings = {
+  $: panelNameSettings = {
     ...settings,
     enhance: enhancesAtSameSize(snapshot.catalog, settings),
   };
+  // Whatever names the running job is read from the job, not from the panel (EQ-6): the panel
+  // describes the next job. The job's own words where the host sends them (C33); else the
+  // panel as it was when the job came up, so a change of size or task does not rename a step.
+  let jobNameSettings: typeof panelNameSettings | null = null;
+  let jobNameFor = '';
+  $: if (snapshot.runtime.active_job_id !== jobNameFor) {
+    jobNameFor = snapshot.runtime.active_job_id;
+    jobNameSettings = jobNameFor ? panelNameSettings : null;
+  }
+  $: stepNameSettings = (
+    jobNameSettings && snapshot.runtime.active_job_id
+      ? {
+          ...jobNameSettings,
+          ...(activeJob?.enhance !== undefined ? { enhance: activeJob.enhance } : {}),
+          ...(activeJob?.kind && activeJob.kind !== 'trial' && activeJob.kind !== 'edit'
+            ? {
+                task: (activeJob.kind === 'restore'
+                  ? 'denoise'
+                  : activeJob.kind) as typeof settings.task,
+              }
+            : {}),
+        }
+      : panelNameSettings
+  ) as typeof panelNameSettings;
   $: compatibleModels = modelsForTask(snapshot, settings.task, videoTask);
   $: selectedModel = compatibleModels.find(
     (model) => model.model_id === settings.selected_model_id,
@@ -1445,9 +1471,24 @@
     stepNameSettings,
     activeJobIsVideo,
   );
+  // When the job is not of the task the panel shows, the label starts with the job's kind.
+  $: jobKindWord =
+    activeJob?.kind === 'edit'
+      ? 'Edit'
+      : activeJob?.kind === 'restore'
+        ? 'Restore'
+        : activeJob?.kind === 'upscale'
+          ? 'Upscale'
+          : '';
+  $: jobIsOtherTask = Boolean(activeJob?.kind) && queueTask !== activeJob?.kind;
   $: viewerStepLabel =
-    activeJobMediaId && selectedMedia?.id === activeJobMediaId && activeJobSteps.length >= 2
-      ? skippedStepLabel || stepLabel(activeJobSteps, stepNameSettings, activeJobIsVideo)
+    activeJobMediaId && selectedMedia?.id === activeJobMediaId
+      ? activeJobSteps.length >= 2
+        ? (jobIsOtherTask && jobKindWord ? `${jobKindWord} · ` : '') +
+          (skippedStepLabel || stepLabel(activeJobSteps, stepNameSettings, activeJobIsVideo))
+        : jobIsOtherTask && activeJob?.kind === 'edit'
+          ? 'Edit'
+          : ''
       : '';
   $: activeStepTitle =
     snapshot.runtime.active_job_id &&
@@ -1477,8 +1518,16 @@
   // What the status bar adds to the engine's phase text while a picture is processed: the model,
   // the live frame and a note for an HDR source shown as SDR.
   let liveFrame = -1;
-  $: activityModel =
-    settings.task === 'edit'
+  $: jobWhat = activeJob?.kind
+    ? activeJob.kind === 'edit'
+      ? activeJob.label
+        ? `Edit "${activeJob.label}"`
+        : 'Edit'
+      : (activeJob.model_name ?? activeJob.model_label ?? '')
+    : '';
+  $: activityModel = jobWhat
+    ? jobWhat
+    : settings.task === 'edit'
       ? (editModel?.name ?? 'Editing model')
       : noRestoreModel
         ? (plan.find((s) => s.interpolationModel)?.interpolationModel?.name ??
@@ -3005,7 +3054,7 @@
                 .length
             : 0);
         if (resumedCount > 0) {
-          resumedQueueNote = `Continuing ${resumedCount} queued from before LocalSR closed.`;
+          resumedQueueNote = `Continuing ${jobCountText(resumedCount)} from before LocalSR closed.`;
         }
         normalizeLoadedSettings();
         if (snapshot.settings.task && snapshot.settings.task !== 'video') {
@@ -10073,7 +10122,7 @@
     capabilities={snapshot.capabilities}
     device={editingDevice}
     expert={editExpertState}
-    liveAvailableRam={snapshot.runtime.live_system_ram_available}
+    liveAvailableRam={runBusy ? FREE_MEMORY_UNKNOWN : snapshot.runtime.live_system_ram_available}
     {editRuntime}
     chooseRuntime={chooseEditRuntime}
     saved={async () => {

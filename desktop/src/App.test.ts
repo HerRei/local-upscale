@@ -22185,7 +22185,8 @@ describe('Text lines and sensitivity', () => {
     );
     const firstRow = document.querySelectorAll('.media-pane .media-row')[0];
     expect(firstRow?.querySelector('.queue-state')?.textContent).toBe('Interrupted');
-    expect(screen.getByText('Continuing 2 queued from before LocalSR closed.')).toBeTruthy();
+    expect(screen.getByText('Continuing 2 jobs from before LocalSR closed.')).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/queued from before/);
 
     // Once the resumed queue finishes, the continuing notice disappears and p1 shows Interrupted.
     state.runtime.active_job_id = '';
@@ -22200,7 +22201,7 @@ describe('Text lines and sensitivity', () => {
     (api.listenForStateChange.mock.calls[0][0] as () => void)();
 
     await waitFor(() =>
-      expect(screen.queryByText('Continuing 2 queued from before LocalSR closed.')).toBeNull(),
+      expect(screen.queryByText('Continuing 2 jobs from before LocalSR closed.')).toBeNull(),
     );
     expect(document.querySelector('.status-copy strong')?.textContent).toBe('Interrupted');
     expect(document.querySelector('.status-detail')?.textContent).toBe(
@@ -24388,5 +24389,114 @@ describe('Edit queue: the window while jobs run (EQ-1, EQ-2)', () => {
     );
     expect(api.startJobs).not.toHaveBeenCalled();
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});
+
+describe('Edit queue: names come from the running job (EQ-6)', () => {
+  const runJob = (extra: Partial<JobRecord>): JobRecord => ({
+    id: 'job-1',
+    media_id: 'p1',
+    media_name: 'p1.png',
+    media_kind: 'image',
+    status: 'running',
+    progress: 40,
+    output_path: '',
+    error: '',
+    created_at: 1_000,
+    ...extra,
+  });
+  const detail = () => document.querySelector('.status-detail')?.textContent ?? '';
+
+  it('panel on Edit while an upscale runs: the status names the upscale model', async () => {
+    const snapshot = editSnapshot(36);
+    snapshot.media = [image('p1', true), image('p2')];
+    snapshot.settings.task = 'edit';
+    snapshot.settings.edit_model_id = 'qwen_edit_2511_q3_k_s';
+    snapshot.runtime.active_job_id = 'job-1';
+    snapshot.jobs = [runJob({ kind: 'upscale', model_name: 'RealPLKSR Photo' })];
+    await mountWith(snapshot);
+    await waitFor(() => expect(detail()).toContain('RealPLKSR Photo'));
+    expect(detail()).not.toContain('Qwen');
+  });
+
+  it('panel on Upscale while an edit runs: the status reads Edit and the label', async () => {
+    const snapshot = readySnapshot([image('p1', true), image('p2')]);
+    snapshot.settings.task = 'upscale';
+    snapshot.runtime.active_job_id = 'job-1';
+    snapshot.jobs = [runJob({ kind: 'edit', label: 'Warmer sky', model_label: 'Qwen Image Edit' })];
+    await mountWith(snapshot);
+    await waitFor(() => expect(detail()).toContain('Edit "Warmer sky"'));
+    expect(detail()).not.toContain('Upscale');
+  });
+
+  it('changing the size mid-run does not rename the running step', async () => {
+    const steps = [
+      {
+        kind: 'restore',
+        fix: 'noise',
+        model_id: 'm1',
+        state: 'running',
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+      {
+        kind: 'upscale',
+        fix: '',
+        model_id: 'm2',
+        state: 'waiting',
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+    ] as unknown as NonNullable<AppSnapshot['runtime']['job_steps']>;
+    const snapshot = readySnapshot([image('p1', true)]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.output_scale = 4;
+    snapshot.runtime.active_job_id = 'job-1';
+    snapshot.runtime.job_steps = steps;
+    snapshot.jobs = [runJob({ kind: 'upscale' })];
+    const user = await mountWith(snapshot);
+    const label = () => document.querySelector('.step-label')?.textContent ?? '';
+    await waitFor(() => expect(label()).toMatch(/Step 1 of 2/));
+    const before = label();
+    const changed = structuredClone(snapshot);
+    changed.settings.output_scale = 1;
+    api.refreshSnapshot.mockResolvedValue(changed);
+    (api.listenForStateChange.mock.calls[0][0] as () => void)();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(label()).toBe(before);
+    expect(user).toBeTruthy();
+  });
+
+  it('the viewer label names the kind when the panel shows another task', async () => {
+    const steps = [
+      {
+        kind: 'restore',
+        fix: 'noise',
+        model_id: 'm1',
+        state: 'running',
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+      {
+        kind: 'upscale',
+        fix: '',
+        model_id: 'm2',
+        state: 'waiting',
+        note: '',
+        preview_url: '',
+        kept: false,
+      },
+    ] as unknown as NonNullable<AppSnapshot['runtime']['job_steps']>;
+    const snapshot = editSnapshot(36);
+    snapshot.media = [image('p1', true)];
+    snapshot.settings.task = 'edit';
+    snapshot.runtime.active_job_id = 'job-1';
+    snapshot.runtime.job_steps = steps;
+    snapshot.jobs = [runJob({ kind: 'upscale' })];
+    await mountWith(snapshot);
+    await waitFor(() => expect(document.body.textContent).toMatch(/Upscale · Step 1 of 2/));
   });
 });

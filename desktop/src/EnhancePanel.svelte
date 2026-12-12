@@ -35,6 +35,7 @@
     editStartNote,
     editSystemMemoryState,
     editVariantName,
+    FREE_MEMORY_UNKNOWN,
   } from './lib/editing';
   import {
     choosePhotoBundleForPreset,
@@ -433,7 +434,7 @@
         editSizeShown,
         editExpertState,
         editSpeed === 'lightning' ? editAddon : undefined,
-        snapshot.runtime.live_system_ram_available,
+        runBusy ? FREE_MEMORY_UNKNOWN : snapshot.runtime.live_system_ram_available,
       )
     : undefined;
   $: expertChanges = editExpertChanges(editExpertState);
@@ -2271,7 +2272,9 @@
             speed={editSpeed}
             addon={editAddon}
             capabilities={snapshot.capabilities}
-            liveAvailableRam={snapshot.runtime.live_system_ram_available}
+            liveAvailableRam={runBusy
+              ? FREE_MEMORY_UNKNOWN
+              : snapshot.runtime.live_system_ram_available}
             features={snapshot.engine?.features ?? []}
             updateSettings={chooseInAdvanced}
             defaults={defaultSettings}
