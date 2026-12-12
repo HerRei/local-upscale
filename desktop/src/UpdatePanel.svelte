@@ -208,7 +208,7 @@
     background: var(--backdrop-strong);
     display: grid;
     place-items: center;
-    padding: 24px;
+    padding: var(--space-7);
   }
   /* Matches the app's other dialogs (.modal in styles.css). */
   .update-dialog {
@@ -220,15 +220,15 @@
     border: 1px solid var(--surface-border);
     border-radius: var(--radius-surface);
     box-shadow: 0 24px 80px var(--shadow-modal);
-    font-size: calc(13px * var(--ui-scale));
+    font-size: var(--text-lg);
   }
   h2 {
     margin: 0 0 9px;
     font-size: calc(16px * var(--ui-scale));
   }
   h3 {
-    margin: 14px 0 6px;
-    font-size: calc(13px * var(--ui-scale));
+    margin: 14px 0 var(--space-3);
+    font-size: var(--text-lg);
   }
   p {
     margin: 0 0 10px;
@@ -237,7 +237,7 @@
   }
   label {
     display: block;
-    margin-top: 12px;
+    margin-top: var(--space-5);
   }
   .detail {
     font-size: 12px;
@@ -249,7 +249,7 @@
   .update-actions {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px;
+    gap: var(--space-4);
     justify-content: flex-end;
     margin-top: 18px;
   }
@@ -259,7 +259,7 @@
   .notice {
     background: var(--button-surface);
     border: 1px solid var(--button-border);
-    padding: 12px;
+    padding: var(--space-5);
     border-radius: var(--radius);
   }
   .error {
@@ -269,12 +269,12 @@
     width: 100%;
   }
   select {
-    margin: 6px 0 0;
+    margin: var(--space-3) 0 0;
   }
   .notice label {
     display: flex;
     gap: 10px;
     line-height: 1.4;
-    margin: 12px 0;
+    margin: var(--space-5) 0;
   }
 </style>

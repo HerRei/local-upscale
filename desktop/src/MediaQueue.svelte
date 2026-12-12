@@ -332,11 +332,11 @@
   /* The tab words carry 8 px of padding, so the row starts 8 px earlier to put their text
      where the pane's title used to be. */
   .pane-heading {
-    padding-left: 8px;
+    padding-left: var(--space-4);
   }
   .tab-count {
     color: var(--secondary);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
     font-weight: 400;
   }
 </style>

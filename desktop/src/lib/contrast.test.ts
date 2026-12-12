@@ -28,22 +28,42 @@ function tokensForSelector(target: string): string[] {
 function palette(light: boolean, accessible: boolean, high = false): Record<string, string> {
   const wanted = [
     ':root',
-    ...(light ? ['[data-theme="light"]'] : []),
+    ...(light
+      ? ['[data-polarity="light"]', '[data-theme="light"]']
+      : ['[data-polarity="dark"]', '[data-theme="dark"]']),
     ...(accessible ? ['[data-palette="colour-blind"]'] : []),
     ...(light && accessible ? ['[data-theme="light"][data-palette="colour-blind"]'] : []),
     ...(high ? ['[data-contrast="high"]'] : []),
-    ...(light && high ? ['[data-theme="light"][data-contrast="high"]'] : []),
+    ...(light && high ? ['[data-polarity="light"][data-contrast="high"]'] : []),
     ...(accessible && high ? ['[data-contrast="high"][data-palette="colour-blind"]'] : []),
     ...(light && accessible && high
-      ? ['[data-theme="light"][data-contrast="high"][data-palette="colour-blind"]']
+      ? ['[data-polarity="light"][data-contrast="high"][data-palette="colour-blind"]']
       : []),
   ];
-  const result: Record<string, string> = {};
+  const raw: Record<string, string> = {};
   for (const [, rawSelector, body] of rules) {
     const selectors = splitSelectors(rawSelector);
     if (!selectors.some((selector) => wanted.includes(selector))) continue;
     for (const [, name, value] of body.matchAll(/(--[\w-]+):\s*([^;]+);/g))
-      result[name] = value.trim();
+      raw[name] = value.trim();
+  }
+  const resolve = (value: string, depth = 0): string => {
+    if (depth > 8) return value;
+    const varMatch = value.match(/^var\((--[\w-]+)\)$/);
+    if (varMatch) return resolve(raw[varMatch[1]] ?? value, depth + 1);
+    const mixMatch = value.match(
+      /^color-mix\(in srgb,\s*(.+?)\s+(\d+(?:\.\d+)?)%,\s*transparent\)$/,
+    );
+    if (mixMatch) {
+      const inner = rgb(resolve(mixMatch[1].trim(), depth + 1));
+      const alpha = Number(mixMatch[2]) / 100;
+      return `rgba(${inner[0]}, ${inner[1]}, ${inner[2]}, ${alpha})`;
+    }
+    return value;
+  };
+  const result: Record<string, string> = {};
+  for (const [name, value] of Object.entries(raw)) {
+    result[name] = resolve(value);
   }
   return result;
 }
@@ -203,12 +223,14 @@ describe('high contrast token sets', () => {
   it('keep dark/light and colour-blind token sets symmetric and defined in :root', () => {
     const rootTokens = new Set(tokensForSelector(':root'));
     const block1 = new Set(tokensForSelector('[data-contrast="high"]'));
-    const block2 = new Set(tokensForSelector('[data-theme="light"][data-contrast="high"]'));
+    const block2 = new Set(tokensForSelector('[data-polarity="light"][data-contrast="high"]'));
     const block3 = new Set(
       tokensForSelector('[data-contrast="high"][data-palette="colour-blind"]'),
     );
     const block4 = new Set(
-      tokensForSelector('[data-theme="light"][data-contrast="high"][data-palette="colour-blind"]'),
+      tokensForSelector(
+        '[data-polarity="light"][data-contrast="high"][data-palette="colour-blind"]',
+      ),
     );
     const existingCb = new Set(tokensForSelector('[data-palette="colour-blind"]'));
 

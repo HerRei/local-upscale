@@ -808,34 +808,34 @@
 <style>
   .suggestion-rows {
     display: grid;
-    gap: 6px;
+    gap: var(--space-3);
   }
   .suggestion-line {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
-    gap: 4px 10px;
+    gap: var(--space-2) 10px;
     min-width: 0;
   }
   .suggestion-body {
     display: grid;
-    gap: 2px;
+    gap: var(--space-1);
     min-width: 0;
   }
   .suggestion-text {
     min-width: 0;
     overflow-wrap: anywhere;
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
   }
   .suggestion-cost {
     color: var(--secondary);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
   }
   .suggestion-buttons {
     display: flex;
     justify-content: flex-end;
-    gap: 6px;
-    margin-top: 4px;
+    gap: var(--space-3);
+    margin-top: var(--space-2);
   }
   .suggestion-action {
     color: var(--accent-text, var(--text));
@@ -851,7 +851,7 @@
   .recipe-draft {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--space-3);
     padding: 9px 10px;
     border: 1px solid color-mix(in srgb, var(--accent) 44%, var(--border));
     border-radius: var(--radius-surface);
@@ -865,16 +865,16 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: var(--space-4);
   }
   .recipe-draft-title-group {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: var(--space-2);
     min-width: 0;
   }
   .recipe-draft-title {
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
     font-weight: 600;
     color: var(--text);
   }
@@ -887,8 +887,8 @@
     display: flex;
     align-items: baseline;
     justify-content: space-between;
-    gap: 8px;
-    padding-bottom: 4px;
+    gap: var(--space-4);
+    padding-bottom: var(--space-2);
     border-bottom: 1px solid var(--section-divider);
     color: var(--secondary);
   }
@@ -896,26 +896,26 @@
     position: relative;
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: var(--space-2);
     color: var(--secondary);
     font-size: calc(11.5px * var(--ui-scale));
   }
   .recipe-draft-steps {
     list-style: none;
     margin: 0;
-    padding: 6px 8px;
+    padding: var(--space-3) var(--space-4);
     border: 1px solid var(--hairline);
     border-radius: var(--radius);
     background: var(--panel);
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: var(--space-2);
   }
   .recipe-draft-steps li {
     display: flex;
     align-items: baseline;
     justify-content: space-between;
-    gap: 8px;
+    gap: var(--space-4);
     font-size: calc(11.5px * var(--ui-scale));
   }
   .recipe-step-name {
@@ -924,7 +924,7 @@
   }
   .recipe-step-detail {
     color: var(--secondary);
-    font-size: calc(11px * var(--ui-scale));
+    font-size: var(--text-sm);
     text-align: right;
   }
   .link-button.muted {
