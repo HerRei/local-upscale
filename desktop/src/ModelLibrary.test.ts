@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import ModelLibrary from './ModelLibrary.svelte';
 import { COMING_SOON_TIP, available, comingSoon } from './lib/comingSoon';
 import { demoSnapshot } from './lib/demo';
+import { formatBytes } from './lib/format';
 import {
   EXAMPLES,
   exampleChoice,
@@ -2249,6 +2250,55 @@ describe('Model removal confirmation', () => {
     // text encoder, vision projector, and VAE files in qwen-image-edit-2511/, leaving 40.8 GB on disk.
     const dialog = screen.getByRole('dialog', { name: 'Model library' });
     expect(within(dialog).getByText('40.8 GB on this computer')).toBeTruthy();
+  });
+
+  describe('a file stored once under two families', () => {
+    const FLUX_PAIR = ['flux2_klein_4b_q4_0', 'flux3_image_klein_q4_k_m'];
+    const installFluxPair = (value: AppSnapshot) => {
+      for (const model of value.catalog.models) model.installed = false;
+      for (const model of value.catalog.video_models) model.installed = false;
+      for (const model of value.catalog.photo_models ?? []) model.installed = false;
+      for (const model of value.catalog.interpolation_models ?? []) model.installed = false;
+      for (const model of value.catalog.audio_models ?? []) model.installed = false;
+      for (const model of value.edit.models) model.installed = FLUX_PAIR.includes(model.model_id);
+      for (const addon of value.edit.addons ?? []) addon.installed = false;
+      for (const step of value.edit.step_models ?? []) step.installed = false;
+    };
+    const fluxPairBytes = () => {
+      const files = new Map<string, number>();
+      for (const model of demoSnapshot().edit.models) {
+        if (!FLUX_PAIR.includes(model.model_id)) continue;
+        for (const file of model.files)
+          files.set(`${model.family}/${file.filename}`, file.size_bytes);
+      }
+      return [...files.values()].reduce((total, bytes) => total + bytes, 0);
+    };
+    const vaeBytes = () =>
+      demoSnapshot()
+        .edit.models.find((model) => model.model_id === FLUX_PAIR[0])!
+        .files.find((file) => file.filename === 'flux2-vae.safetensors')!.size_bytes;
+
+    it('counts both copies when the files are separate on disk', () => {
+      renderLibrary(installFluxPair);
+      const dialog = screen.getByRole('dialog', { name: 'Model library' });
+      expect(
+        within(dialog).getByText(`${formatBytes(fluxPairBytes())} on this computer`),
+      ).toBeTruthy();
+    });
+
+    it('counts the file once when the host reports the two names as one file', () => {
+      renderLibrary((value) => {
+        installFluxPair(value);
+        value.shared_model_files = {
+          'flux2-klein-4b/flux2-vae.safetensors': 'aa',
+          'flux-3-image-klein/flux2-vae.safetensors': 'aa',
+        };
+      });
+      const dialog = screen.getByRole('dialog', { name: 'Model library' });
+      expect(
+        within(dialog).getByText(`${formatBytes(fluxPairBytes() - vaeBytes())} on this computer`),
+      ).toBeTruthy();
+    });
   });
 });
 

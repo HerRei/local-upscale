@@ -785,6 +785,7 @@
       )
     : rows;
   function uniqueBundleBytes(
+    shared: Record<string, string>,
     bundles: ReadonlyArray<{
       model_id: string;
       family?: string;
@@ -797,7 +798,9 @@
       if (bundle.files && bundle.files.length > 0) {
         const prefix = bundle.family || bundle.model_id;
         for (const file of bundle.files) {
-          seen.set(`${prefix}/${file.filename}`, file.size_bytes);
+          // A file stored once under several families is one file on this computer.
+          const path = `${prefix}/${file.filename}`;
+          seen.set(shared[path] ? `file:${shared[path]}` : path, file.size_bytes);
         }
       } else {
         seen.set(`bundle:${bundle.model_id}`, bundle.total_size_bytes);
@@ -813,7 +816,7 @@
       .filter((model) => model.installed)
       .reduce((total, model) => total + model.size_bytes, 0) +
     installedStepModels.reduce((total, model) => total + model.size_bytes, 0) +
-    uniqueBundleBytes([
+    uniqueBundleBytes(snapshot.shared_model_files ?? {}, [
       ...installedVideoModels,
       ...installedPhotoModels,
       ...installedInterpolationModels,

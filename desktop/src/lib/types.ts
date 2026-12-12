@@ -1132,6 +1132,11 @@ export interface AppSnapshot {
   edit: EditSetup;
   default_model_directory?: string;
   model_directory_missing?: boolean;
+  /**
+   * Installed catalog files that are one file on disk under several family folders (a hard
+   * link): `family/filename` to the file's SHA-256. The window counts each such file once.
+   */
+  shared_model_files?: Record<string, string>;
   gpu_download_notice?: string | null;
   linux_menu_offer?: boolean;
   linux_menu_installed?: boolean;
