@@ -2,6 +2,8 @@
   import { onMount, tick } from 'svelte';
   import { COMING_SOON_TIP, available, comingSoon, isComingSoon } from './lib/comingSoon';
   import { customModels } from './lib/customModels';
+  import InlineMessage from './InlineMessage.svelte';
+  import { plainError } from './lib/plainError';
   import { downloadFailureText, progressBytes, type DownloadFailure } from './lib/downloadProgress';
   import {
     DEREFLECT_FAMILY,
@@ -652,8 +654,12 @@
       const estimates = await estimateModelTrials(trialMedia.id, ids, trialBase);
       if (estimateKey === key) trialEstimates = estimates;
     } catch (error) {
-      if (estimateKey === key) estimateError = String(error);
+      if (estimateKey === key) estimateError = plainError(error).message;
     }
+  }
+
+  function modelLine(model: { model_id: string; name: string }): string {
+    return `Model: ${model.name} (${model.model_id})`;
   }
 
   function toggleTrial(id: string): void {
@@ -2593,9 +2599,10 @@
                 : `Run ${trialIds.length} model${trialIds.length === 1 ? '' : 's'}`}</button
             >
             <p>Pick 2 to 4. Results appear under Showing in the preview.</p>
-            {#if estimateError}<p role="status">
-                Run time estimate unavailable: {estimateError}
-              </p>{/if}
+            {#if estimateError}<InlineMessage
+                tone="warning"
+                message={`Run time estimate unavailable: ${estimateError}`}
+              />{/if}
           </div>
         {/if}
         {#if selectedSoon && group !== 'own'}
@@ -2773,7 +2780,7 @@
               {#if !selectedVideo.installed && !isComingSoon(selectedVideo)}
                 {@const dl = downloadMap.get(selectedVideo.model_id)}
                 {@const dlError = downloadErrors[selectedVideo.model_id]}
-                {#if dlError}<p class="download-error" role="alert">{dlError}</p>{/if}
+                {#if dlError}<InlineMessage raw={dlError} context={modelLine(selectedVideo)} />{/if}
                 <button
                   class="button primary"
                   type="button"
@@ -2882,7 +2889,10 @@
               {@const dl = downloadMap.get(selectedInterpolation.model_id)}
               {@const dlError = downloadErrors[selectedInterpolation.model_id]}
               <div class="pinned">
-                {#if dlError}<p class="download-error" role="alert">{dlError}</p>{/if}
+                {#if dlError}<InlineMessage
+                    raw={dlError}
+                    context={modelLine(selectedInterpolation)}
+                  />{/if}
                 <button
                   class="button primary"
                   type="button"
@@ -2943,7 +2953,7 @@
               {@const dl = downloadMap.get(selectedAudio.model_id)}
               {@const dlError = downloadErrors[selectedAudio.model_id]}
               <div class="pinned">
-                {#if dlError}<p class="download-error" role="alert">{dlError}</p>{/if}
+                {#if dlError}<InlineMessage raw={dlError} context={modelLine(selectedAudio)} />{/if}
                 <button
                   class="button primary"
                   type="button"
@@ -3107,7 +3117,7 @@
                     </span>
                   </span>
                 </label>
-                {#if addonErr}<p class="download-error" role="alert">{addonErr}</p>{/if}
+                {#if addonErr}<InlineMessage raw={addonErr} context={modelLine(familyAddon)} />{/if}
                 <div class="addon-toggle-actions">
                   {#if familyAddon.installed}
                     <span class="ok">✓ Installed</span>
@@ -3214,9 +3224,10 @@
               {#if selectedEdit.installed}
                 <div class="installed-badge">✓ Ready · files stay in place</div>
               {:else}
-                <p class="download-error" role="alert">
-                  One or more files are missing. Choose them again.
-                </p>
+                <InlineMessage
+                  message="One or more files are missing. Choose them again."
+                  context={modelLine(selectedEdit)}
+                />
               {/if}
               <div class="pinned">
                 {#if context.slot === 'edit' || context.task === 'edit'}
@@ -3247,7 +3258,10 @@
                         : 'terms'} and accept them.</label
                     >
                   {/if}
-                  {#if dlError}<p class="download-error" role="alert">{dlError}</p>{/if}
+                  {#if dlError}<InlineMessage
+                      raw={dlError}
+                      context={modelLine(selectedEdit)}
+                    />{/if}
                   <button
                     class="button primary"
                     type="button"
@@ -3405,7 +3419,7 @@
                     and restrictions.</label
                   >
                 {/if}
-                {#if dlError}<p class="download-error" role="alert">{dlError}</p>{/if}
+                {#if dlError}<InlineMessage raw={dlError} context={modelLine(selected)} />{/if}
                 <button
                   class="button primary"
                   type="button"

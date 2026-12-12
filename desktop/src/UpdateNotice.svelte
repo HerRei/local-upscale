@@ -1,5 +1,6 @@
 <script lang="ts">
   import * as api from './lib/api';
+  import InlineMessage from './InlineMessage.svelte';
   import { SingleDownloadLine } from './lib/downloadProgress';
   import {
     dismissVersion,
@@ -104,7 +105,7 @@
               : 'LocalSR restarts to finish the update.'}</span
         >
       {/if}
-      {#if error}<span class="error" role="alert">{error}</span>{/if}
+      {#if error}<InlineMessage raw={error} />{/if}
     </div>
     <div class="buttons">
       {#if status.stage === 'available'}
@@ -195,9 +196,6 @@
   .text span {
     color: var(--secondary);
     font-size: var(--text-md);
-  }
-  .text .error {
-    color: var(--danger-text-muted);
   }
   .progress {
     display: block;

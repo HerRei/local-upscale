@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import UpdateNotice from './UpdateNotice.svelte';
@@ -7,6 +7,7 @@ import {
   emptyUpdateStatus,
   startUpdateWatcher,
   updateDialogOpen,
+  updateError,
   updateState,
 } from './lib/updates';
 
@@ -194,4 +195,15 @@ it('shows size and time left under the title while keeping the percentage on the
 
   expect(await screen.findByText('112 of 310 MB · about 1 min left')).toBeTruthy();
   expect(screen.getByText('36%')).toBeTruthy();
+});
+
+it('shows an update failure as a plain inline message with Copy details', async () => {
+  updateState.set({ ...available, version: '2.0.0' });
+  updateError.set('Error: download interrupted');
+  onTestFinished(() => updateError.set(''));
+  render(UpdateNotice);
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toContain('download interrupted');
+  expect(alert.textContent).not.toContain('Error:');
+  expect(within(alert).getByRole('button', { name: 'Copy details' })).toBeTruthy();
 });
