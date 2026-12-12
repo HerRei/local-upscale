@@ -664,6 +664,7 @@ impl<'a> Estimator<'a> {
         let precision = match key.precision.as_str() {
             "float32" => "fp32",
             "float16" => "fp16",
+            "bfloat16" => "bf16",
             other => other,
         };
         let neural = speeds::is_neural_engine(&key.backend);
@@ -679,7 +680,11 @@ impl<'a> Estimator<'a> {
                 || precision == requested
                 || precision.is_empty()
                 || (requested == "auto"
-                    && (work.unit == "tile1024" || self.device(work).is_none())))
+                    && (work.unit == "tile1024"
+                        || self.device(work).is_none()
+                        || (work.device != "cpu"
+                            && row.context.requested_precision == "auto"
+                            && matches!(precision, "fp32" | "fp16" | "bf16")))))
             && speeds::model_digest(self.catalog, &key.model_id).as_ref() == Some(&key.model_sha256)
     }
 
@@ -1162,3 +1167,6 @@ pub(crate) fn attach_queue_estimates(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

@@ -169,6 +169,7 @@ def test_the_phase_uses_the_requests_precision_and_tile_and_at_most_a_few_second
     )
     rows = [r for r in result.to_dict()["model_speeds"] if r["model_id"] == SPAN.model_id]
     assert {r["tile"] for r in rows} == {128} and {r["precision"] for r in rows} == {"float16"}
+    assert {row["requested_precision"] for row in rows} == {"fp16"}
     assert {load[2] for load in engine.loads if "span" in load[0]} == {"fp16"}
     # 0.2-0.4 s per pass: the timed part of a model stops by the 4 s cap.
     assert all(2 <= r["samples"] <= 21 for r in rows)

@@ -55,6 +55,8 @@ pub struct SpeedContext {
     pub app_version: String,
     pub engine_version: String,
     pub backend_version: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub requested_precision: String,
 }
 
 impl SpeedContext {
@@ -65,6 +67,7 @@ impl SpeedContext {
                 .map(|info| format!("{} {}", info.engine_id, info.engine_version))
                 .unwrap_or_default(),
             backend_version: backend_version.into(),
+            requested_precision: String::new(),
         }
     }
 }
@@ -272,6 +275,11 @@ pub fn stage_completed(state: &AppState, data: &Value) -> crate::error::AppResul
         return Ok(());
     };
     let engine = lock(&state.engine)?;
+    let mut context = SpeedContext::current(
+        engine.as_ref(),
+        timing.backend_version.as_deref().unwrap_or(""),
+    );
+    context.requested_precision = request["precision"].as_str().unwrap_or("auto").into();
     let sample = Sample {
         key: SpeedKey {
             model_id,
@@ -286,10 +294,7 @@ pub fn stage_completed(state: &AppState, data: &Value) -> crate::error::AppResul
         point: SpeedPoint {
             seconds: timing.seconds / timing.units,
             measured_at: now(),
-            context: SpeedContext::current(
-                engine.as_ref(),
-                timing.backend_version.as_deref().unwrap_or(""),
-            ),
+            context,
             cold: timing.cold,
             load_seconds: timing
                 .load_seconds
@@ -322,6 +327,8 @@ pub struct ModelSpeedMeasurement {
     pub device: String,
     pub backend: String,
     pub precision: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub requested_precision: String,
     pub tile: u32,
     pub halo: u32,
     pub unit: String,
@@ -383,7 +390,10 @@ impl ModelSpeedMeasurement {
                     .filter(|cv| cv.is_finite() && *cv >= 0.0)
                     .unwrap_or_default()
                     / 100.0,
-                context: SpeedContext::current(engine, ""),
+                context: SpeedContext {
+                    requested_precision: self.requested_precision.clone(),
+                    ..SpeedContext::current(engine, "")
+                },
                 cold: None,
             },
             source,

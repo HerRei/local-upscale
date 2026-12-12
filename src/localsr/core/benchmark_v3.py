@@ -1251,6 +1251,7 @@ def _run_model_speeds(
     def send_row(row: dict) -> None:
         row = {key: value for key, value in row.items() if key != "job_id"}
         row["measured_at"] = int(time.time())
+        row["requested_precision"] = last["item"].precision
         rows.append(row)
         emit("completed", last["item"])
         position["index"] += 1

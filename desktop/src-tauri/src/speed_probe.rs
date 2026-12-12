@@ -463,7 +463,7 @@ pub(crate) fn item(state: &AppState, data: &Value) -> AppResult<()> {
     else {
         return Ok(());
     };
-    let Ok(row) = serde_json::from_value::<ModelSpeedMeasurement>(data.clone()) else {
+    let Ok(mut row) = serde_json::from_value::<ModelSpeedMeasurement>(data.clone()) else {
         return Ok(());
     };
     let device = if work.device == "neural-engine" {
@@ -474,6 +474,7 @@ pub(crate) fn item(state: &AppState, data: &Value) -> AppResult<()> {
     if row.model_id != work.model_id || row.device != device || row.unit != work.unit {
         return Ok(());
     }
+    row.requested_precision.clone_from(&work.precision);
     let (status, code) = match row.status.as_str() {
         "missing" => (ItemState::Missing, None),
         "route_rejected" => {
