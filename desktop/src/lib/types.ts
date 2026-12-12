@@ -902,6 +902,12 @@ export interface PatchReplace {
 }
 
 export interface RuntimeStatus {
+  benchmark?: {
+    phase: BenchmarkPhaseId;
+    phases: { id: BenchmarkPhaseId; state: 'waiting' | 'running' | 'done' | 'skipped' }[];
+    model_index?: number;
+    model_total?: number;
+  };
   /** Sent when the engine lists `patch_preview`. */
   patches?: { a: PatchState; b: PatchState };
   /** Suggestions for the selected photo; absent while they are switched off. */
@@ -1051,7 +1057,46 @@ export interface BenchmarkedModelSummary {
   recommended_seconds_per_input_mp?: number | null;
 }
 
+export type BenchmarkPhaseId = 'quick' | 'best' | 'cleanup' | 'model_speeds';
+
+export interface BenchmarkModelSpeed {
+  model_id: string;
+  model_sha256?: string | null;
+  device: string;
+  backend: string;
+  precision: string;
+  tile: number;
+  halo: number;
+  unit: 'out_mp' | 'run' | 'tile1024';
+  seconds: number | null;
+  samples: number;
+  cv_percent: number | null;
+  load_seconds: number | null;
+  status: 'ok' | 'missing' | 'route_rejected' | 'failed';
+  reason: string;
+  neural_engine: boolean;
+  measured_at: number | null;
+}
+
+export interface BenchmarkPlanAnswer {
+  score: Estimate;
+  model_speeds: { models: number; estimate: Estimate };
+  kandinsky?: { installed: boolean; estimate: Estimate } | null;
+}
+
+export interface BenchmarkSpeedRow {
+  model_id: string;
+  name: string;
+  group: 'upscale' | 'fix' | 'redraw';
+  role: string;
+  device_id: string;
+  device_name: string;
+  estimate: Estimate | null;
+  state: 'idle' | 'waiting' | 'running' | 'measured' | 'skipped' | 'rejected';
+}
+
 export interface BenchmarkResult {
+  model_speeds?: BenchmarkModelSpeed[];
   workload_version: string;
   backend: string;
   device: string;

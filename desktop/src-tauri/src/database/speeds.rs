@@ -31,6 +31,15 @@ impl Database {
         Ok(())
     }
 
+    pub fn record_speeds(&self, samples: impl IntoIterator<Item = Sample>) -> AppResult<()> {
+        let transaction = self.connection.unchecked_transaction()?;
+        for sample in samples {
+            record(&transaction, &sample, false)?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
     pub fn speed_rows(&self) -> AppResult<Vec<crate::speeds::SpeedRow>> {
         let mut statement = self.connection.prepare(
             "SELECT model_id, model_sha256, device, backend, precision, tile, halo, unit,

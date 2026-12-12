@@ -2,6 +2,7 @@ pub mod app_archive_engine;
 #[cfg(target_os = "linux")]
 mod appimage_gstreamer;
 mod autopilot;
+mod benchmark_speeds;
 mod cache_cleanup;
 mod cancellation;
 mod catalog;
@@ -549,6 +550,8 @@ fn build_application(
                 commands::add_edit_references,
                 commands::remove_edit_references,
                 commands::start_benchmark,
+                benchmark_speeds::benchmark_plan,
+                benchmark_speeds::speed_rows,
                 speeds::forget_speeds,
                 commands::export_benchmark,
                 commands::fetch_benchmark_leaderboard,

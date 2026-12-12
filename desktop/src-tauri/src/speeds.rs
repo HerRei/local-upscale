@@ -311,3 +311,81 @@ pub fn forget_speeds(
     crate::state::emit_state_changed(&app);
     Ok(())
 }
+
+/// Both the unscored benchmark phase and a one-off probe use these fields.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ModelSpeedMeasurement {
+    pub model_id: String,
+    pub model_sha256: Option<String>,
+    pub device: String,
+    pub backend: String,
+    pub precision: String,
+    pub tile: u32,
+    pub halo: u32,
+    pub unit: String,
+    pub seconds: Option<f64>,
+    pub samples: u32,
+    pub cv_percent: Option<f64>,
+    pub load_seconds: Option<f64>,
+    pub status: String,
+    pub reason: String,
+    pub neural_engine: bool,
+    pub measured_at: Option<u64>,
+}
+
+impl ModelSpeedMeasurement {
+    pub fn sample(
+        &self,
+        catalog: &CatalogManifest,
+        engine: Option<&EngineInfo>,
+        source: MeasuredSource,
+        fallback_date: u64,
+    ) -> Option<Sample> {
+        let seconds = self.seconds.filter(|s| s.is_finite() && *s > 0.0)?;
+        if self.status != "ok"
+            || self.samples == 0
+            || self.device.is_empty()
+            || self.backend.is_empty()
+            || !matches!(self.unit.as_str(), "out_mp" | "run" | "tile1024")
+        {
+            return None;
+        }
+        let digest = model_digest(catalog, &self.model_id)?;
+        if self
+            .model_sha256
+            .as_ref()
+            .is_some_and(|sha| !sha.eq_ignore_ascii_case(&digest))
+        {
+            return None;
+        }
+        Some(Sample {
+            key: SpeedKey {
+                model_id: self.model_id.clone(),
+                model_sha256: digest,
+                device: self.device.clone(),
+                backend: self.backend.clone(),
+                precision: self.precision.clone(),
+                tile: self.tile,
+                halo: self.halo,
+                unit: self.unit.clone(),
+            },
+            point: SpeedPoint {
+                seconds,
+                measured_at: self
+                    .measured_at
+                    .filter(|at| *at > 0)
+                    .unwrap_or(fallback_date),
+                load_seconds: self.load_seconds.filter(|s| s.is_finite() && *s >= 0.0),
+                spread: self
+                    .cv_percent
+                    .filter(|cv| cv.is_finite() && *cv >= 0.0)
+                    .unwrap_or_default()
+                    / 100.0,
+                context: SpeedContext::current(engine, ""),
+                cold: None,
+            },
+            source,
+        })
+    }
+}

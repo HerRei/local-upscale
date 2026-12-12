@@ -6436,7 +6436,7 @@ fn a_benchmark_asked_for_while_work_runs_leaves_that_work_s_cancellation_alone()
             runtime.active_batch_job_ids = batch;
         }
         lock(&state.worker.cancellation).unwrap().job_id = "running".into();
-        let error = start_benchmark_checked(&state).unwrap_err();
+        let error = start_benchmark_checked(&state, StartBenchmarkInput::default()).unwrap_err();
         assert!(
             error.to_string().contains("wait for the current work"),
             "{error}"

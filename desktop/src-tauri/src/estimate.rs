@@ -367,6 +367,24 @@ fn part_rank(part: &EstimatePart) -> u8 {
 }
 
 impl Estimate {
+    pub(crate) fn rough(stage: &str, seconds: f64) -> Self {
+        Self::from_part(
+            EstimatePart {
+                model_id: String::new(),
+                stage: stage.into(),
+                seconds,
+                source: EstimateSource::Catalog,
+                measured_at: None,
+                samples: None,
+                stale: None,
+                anchor_model_id: None,
+            },
+            0.0,
+            None,
+            None,
+        )
+    }
+
     fn from_part(
         part: EstimatePart,
         spread: f64,
@@ -991,6 +1009,15 @@ pub fn model_times(
     device: String,
     media_id: Option<String>,
 ) -> AppResult<Vec<ModelTime>> {
+    model_times_for(&state, device, media_id, None)
+}
+
+pub(crate) fn model_times_for(
+    state: &AppState,
+    device: String,
+    media_id: Option<String>,
+    neural_override: Option<bool>,
+) -> AppResult<Vec<ModelTime>> {
     let catalog = lock(&state.catalog)?.clone();
     let capabilities = lock(&state.capabilities)?.clone();
     let engine = lock(&state.engine)?.clone();
@@ -1065,7 +1092,7 @@ pub fn model_times(
             neural_engine: route_neural(
                 model,
                 &device,
-                settings.neural_engine || device == "neural-engine",
+                neural_override.unwrap_or(settings.neural_engine || device == "neural-engine"),
             ),
             unit,
             units,

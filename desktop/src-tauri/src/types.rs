@@ -1370,6 +1370,8 @@ pub struct QueueSummary {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct RuntimeStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub benchmark: Option<crate::benchmark_speeds::BenchmarkProgress>,
     #[serde(default)]
     pub compare: crate::compare::CompareState,
     #[serde(default)]
@@ -1638,6 +1640,8 @@ pub struct BenchmarkResult {
     pub completed_at_unix: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub benchmarked_models: Vec<BenchmarkedModelSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_speeds: Vec<crate::speeds::ModelSpeedMeasurement>,
 }
 
 impl BenchmarkResult {
@@ -1706,6 +1710,7 @@ impl RuntimeStatus {
         self.tiles_completed = 0;
         self.tiles_total = 0;
         self.main_model.clear();
+        self.benchmark = None;
         std::mem::take(&mut self.active_job_id)
     }
 
@@ -1734,6 +1739,7 @@ impl RuntimeStatus {
 impl Default for RuntimeStatus {
     fn default() -> Self {
         Self {
+            benchmark: None,
             compare: crate::compare::CompareState::default(),
             comparison_pair: ComparisonPair::default(),
             preview_original: PreviewOriginalRegion::default(),
@@ -1998,6 +2004,10 @@ pub struct AppSnapshot {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct StartBenchmarkInput {
+    #[serde(default)]
+    pub model_speeds: Option<bool>,
+    #[serde(default)]
+    pub kandinsky: Option<bool>,
     #[serde(default)]
     pub device: Option<String>,
 }

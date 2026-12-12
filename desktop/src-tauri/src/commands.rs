@@ -5270,13 +5270,12 @@ pub fn start_benchmark(
     app: AppHandle,
     input: Option<StartBenchmarkInput>,
 ) -> AppResult<()> {
-    let _requested_device = input.and_then(|value| value.device);
-    start_benchmark_checked(&state)?;
+    start_benchmark_checked(&state, input.unwrap_or_default())?;
     emit_state_changed(&app);
     Ok(())
 }
 
-fn start_benchmark_checked(state: &Arc<AppState>) -> AppResult<()> {
+fn start_benchmark_checked(state: &Arc<AppState>, input: StartBenchmarkInput) -> AppResult<()> {
     let _scheduler = lock(&state.scheduler)?;
     if state
         .updates
@@ -5292,7 +5291,15 @@ fn start_benchmark_checked(state: &Arc<AppState>) -> AppResult<()> {
             "wait for the inference worker to become ready".into(),
         ));
     }
-    let workload = benchmark_workload(lock(&state.engine)?.as_ref())?;
+    let engine = lock(&state.engine)?.clone();
+    let workload = benchmark_workload(engine.as_ref())?;
+    let model_speeds_supported = engine
+        .as_ref()
+        .is_some_and(|e| e.features.iter().any(|f| f == "speed_probe_v1"));
+    let include_speeds = model_speeds_supported && input.model_speeds.unwrap_or(true);
+    // The scored phase always compares all available devices.
+    let _requested_device = input.device;
+
     let installed_models = {
         let catalog = lock(&state.catalog)?;
         let candidates = benchmark_preset_candidates(&catalog.models);
@@ -5331,6 +5338,14 @@ fn start_benchmark_checked(state: &Arc<AppState>) -> AppResult<()> {
         "device": "all",
         "models": installed_models,
     }});
+    if model_speeds_supported {
+        let settings = lock(&state.settings)?;
+        message["data"]["skip_model_speeds"] = json!(!include_speeds);
+        message["data"]["include_kandinsky"] =
+            json!(input.kandinsky.unwrap_or(false) && include_speeds);
+        message["data"]["precision"] = json!(settings.precision);
+        message["data"]["tile"] = json!(settings.tile_size.clamp(64, 1024));
+    }
     {
         // Lock order: cancellation before runtime. Busy is checked before `prepare`, which
         // would otherwise replace a running benchmark's or batch's scratch bookkeeping.
@@ -5343,6 +5358,9 @@ fn start_benchmark_checked(state: &Arc<AppState>) -> AppResult<()> {
         }
         cancellation.prepare(&job_id, &mut message)?;
         runtime.begin_active_job(job_id.clone());
+        runtime.benchmark = Some(crate::benchmark_speeds::BenchmarkProgress::new(
+            include_speeds,
+        ));
         runtime.status_title = "Benchmark preparing".into();
         runtime.status_detail = "Loading the LocalSR v3 benchmark workload.".into();
         runtime.progress = 0.0;

@@ -3613,6 +3613,13 @@ pub(crate) fn apply_job_envelope(
             let total_units = integer(data, "total_units");
             let mut runtime = lock(&state.runtime)?;
             runtime.progress = percentage(data, "percentage");
+            if let Some(benchmark) = runtime.benchmark.as_mut() {
+                benchmark.stage(
+                    &string(data, "stage"),
+                    integer(data, "stage_index"),
+                    integer(data, "stage_count"),
+                );
+            }
             runtime.status_title = "Benchmark running".into();
             runtime.status_detail = if event == "progress" && completed_units > 0 {
                 if total_units > 0 {
@@ -3644,6 +3651,9 @@ pub(crate) fn apply_job_envelope(
                     .as_secs(),
             );
             settings::save_benchmark(&state.paths, &result)?;
+            if let Err(error) = crate::benchmark_speeds::save(state, &result) {
+                eprintln!("LocalSR could not save benchmark speed measurements: {error}");
+            }
             *lock(&state.latest_benchmark)? = Some(result.clone());
             let mut runtime = lock(&state.runtime)?;
             runtime.take_active_job();
@@ -4884,9 +4894,7 @@ fn should_emit_state_changed(message_type: &str) -> bool {
             | "video_memory"
             | "video_frame_completed"
             | "benchmark_progress"
-            | "benchmark_stage_started"
             | "benchmark_stage_progress"
-            | "benchmark_stage_completed"
             | "benchmark_preview"
             | "benchmark_tile"
             | "live_preview_frame"
