@@ -88,6 +88,16 @@ class Invalid(ValueError):
 # ---------------------------------------------------------------- validation
 
 
+def _unique_keys(pairs) -> dict:
+    """json object_pairs_hook: a key given twice is refused instead of the last one winning."""
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise Invalid(f"duplicate field {key!r}")
+        out[key] = value
+    return out
+
+
 def _obj(value, keys: dict, where: str) -> dict:
     """An object with exactly these keys (value = required). Unknown keys are rejected."""
     if not isinstance(value, dict):
@@ -955,7 +965,7 @@ def make_handler(app: App):
             if len(raw) != length:
                 return self.json(400, {"message": "The body is shorter than its Content-Length."})
             try:
-                sub = validate(json.loads(raw.decode("utf-8")))
+                sub = validate(json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_keys))
             except (Invalid, ValueError, RecursionError) as error:
                 return self.json(422, {"message": f"Rejected: {error}"})
             if app.store.accepted_this_hour(now) >= app.global_cap:
@@ -964,15 +974,14 @@ def make_handler(app: App):
                     {"message": "The leaderboard is busy. Try again later."},
                     {"Retry-After": "3600"},
                 )
-            _, duplicate = app.store.add(sub, now)
+            app.store.add(sub, now)
             groups = app.groups(fresh=True)
             place = placement(
                 groups, "comm-" + hashlib.sha1(group_key(sub).encode()).hexdigest()[:12]
             )
             body = {
-                "message": "Already on the leaderboard."
-                if duplicate
-                else "Thanks. Your result is on the leaderboard.",
+                # The same words for a new and a repeated run, so nobody can probe what is stored.
+                "message": "Thanks. Your result is on the leaderboard.",
                 **place,
                 "leaderboard_url": PUBLIC_URL,
                 "entries": board_payload(groups, now)["entries"],
