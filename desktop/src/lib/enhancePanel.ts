@@ -210,6 +210,10 @@ export interface EnhancePanelView {
   defaultSettings: UiSettings;
   selectedMedia: MediaItem | undefined;
   settingsLocked: boolean;
+  /** A job runs or waits. The panel stays open (EQ-1); a few controls still wait for it. */
+  runBusy: boolean;
+  /** The open photo is the one a running job works on: it takes no paint until that is done. */
+  paintClosedHere: boolean;
   movingModels: boolean;
   lockReason: string;
   activeQuality: Quality;

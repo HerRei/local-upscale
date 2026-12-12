@@ -311,6 +311,8 @@ export interface MediaItem {
   own_settings?: EnhanceSettings | null;
   /** Why the last Start left this file out; absent when it was not left out (C19). */
   skip_reason?: string;
+  /** C31: the state of this run's job for this file that equals the job the panel would queue now. */
+  queue_match?: 'waiting' | 'running' | 'ended' | null;
   probe_stage?: string;
   probe_started_at?: number;
   error: string;
@@ -363,6 +365,22 @@ export interface JobRecord {
   elapsed_seconds?: number;
   /** What one work unit typically took in comparable earlier runs; 0 or missing until two ran. */
   seconds_per_unit?: number;
+  /** What the job is. Older hosts leave it out; the window then reads the picture's kind. */
+  kind?: 'upscale' | 'restore' | 'edit' | 'video' | 'trial';
+  /** Why a job failed at its turn, as a code the window maps to a sentence (EQ-7). */
+  error_code?:
+    | 'memory_at_start'
+    | 'source_changed'
+    | 'path_not_allowed'
+    | 'model_missing'
+    | 'folder_not_writable'
+    | 'cannot_run';
+  /** The job's own words: for an edit the first 40 characters of the instruction. */
+  label?: string;
+  /** The model the job runs, by name; missing means the panel's model is shown (C33). */
+  model_name?: string;
+  /** Whether the job is an enhance run rather than a restore (C33); missing follows the panel. */
+  enhance?: boolean;
 }
 
 export interface DeviceInfo {
@@ -928,6 +946,8 @@ export interface RuntimeStatus {
   cancel_grace_seconds?: number;
   /** Queued jobs left from before LocalSR closed that this start-up continues. */
   resumed_queued_jobs?: number;
+  /** C32: ids of catalog models that running or waiting jobs name; missing means none. */
+  models_in_queue?: string[];
   queue_paused?: boolean;
   frames_processed?: number;
   total_frames?: number;
