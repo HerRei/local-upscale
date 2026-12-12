@@ -8872,3 +8872,93 @@ label.setting-label {
   background: transparent;
   color: var(--text);
 }
+
+/* The public leaderboard (spec 4.2, 4.3) */
+.benchmark-board-title .setting-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.benchmark-tabs {
+  flex: none;
+}
+.benchmark-board-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+.benchmark-board-state p {
+  margin: 0;
+}
+.benchmark-board-stats {
+  margin: 0 0 var(--space-4);
+  font-variant-numeric: tabular-nums;
+}
+.benchmark-board-failure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+.benchmark-board-headline {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.benchmark-board-details {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.benchmark-board-rank {
+  min-inline-size: 2ch;
+  text-align: right;
+}
+.benchmark-board-foot-actions,
+.benchmark-actions-right {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-5);
+}
+.benchmark-share-reason {
+  margin-top: var(--space-4);
+}
+.benchmark-share-sent {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.benchmark-share-list {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-2) var(--space-5);
+  margin: 0;
+  font-size: var(--text-sm);
+}
+.benchmark-share-list dt {
+  color: var(--secondary);
+}
+.benchmark-share-list dd {
+  margin: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.benchmark-share-not-sent {
+  margin: 0;
+}
+.benchmark-failure-detail {
+  margin-top: var(--space-2);
+  color: var(--secondary);
+  overflow-wrap: anywhere;
+}
+.benchmark-upload-dialog {
+  width: min(520px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+}

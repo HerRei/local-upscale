@@ -340,8 +340,8 @@ describe('public leaderboard placement', () => {
     summary.hardware = {
       ...summary.hardware,
       cpuName: first.cpu,
-      gpuName: first.gpu,
-      npuName: first.npu,
+      gpuName: first.gpu ?? '',
+      npuName: first.npu ?? '',
       ramGb: first.ramGb,
       unifiedMemory: first.unifiedMemory,
       os: first.os,
@@ -403,8 +403,8 @@ describe('public leaderboard placement', () => {
     summary.hardware = {
       ...summary.hardware,
       cpuName: peer.cpu,
-      gpuName: peer.gpu,
-      npuName: peer.npu,
+      gpuName: peer.gpu ?? '',
+      npuName: peer.npu ?? '',
       ramGb: peer.ramGb,
       unifiedMemory: peer.unifiedMemory,
       os: peer.os,

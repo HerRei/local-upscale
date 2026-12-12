@@ -393,7 +393,7 @@ export const exportBenchmark = async (): Promise<boolean> => {
 };
 
 export interface LeaderboardSubmitResponse {
-  status: 'uploaded' | 'endpoint_not_configured';
+  status: 'uploaded';
   message: string;
   rank?: number | null;
   percentile?: number | null;
@@ -403,7 +403,7 @@ export interface LeaderboardSubmitResponse {
 }
 
 export interface LeaderboardFetchResponse {
-  status: 'ok' | 'endpoint_not_configured';
+  status: 'ok';
   message: string;
   entries: unknown;
   total_runs?: number | null;
@@ -411,28 +411,18 @@ export interface LeaderboardFetchResponse {
   leaderboard_url?: string | null;
 }
 
+/** Both calls fail with `{ code }` (C29), see `leaderboardFailure` in lib/leaderboardShare.ts. */
 export const fetchBenchmarkLeaderboard = async (): Promise<LeaderboardFetchResponse> => {
-  if (!isTauri()) {
-    return {
-      status: 'endpoint_not_configured',
-      message: 'Public leaderboard is not live yet. Showing built-in reference baselines.',
-      entries: [],
-    };
-  }
+  if (!isTauri()) throw { code: 'not_configured' };
   return invoke<LeaderboardFetchResponse>('fetch_benchmark_leaderboard');
 };
 
+/** `body` is sent as it is: the text the person saw under "Show the exact data". */
 export const submitBenchmarkLeaderboard = async (
-  payload: unknown,
+  body: string,
 ): Promise<LeaderboardSubmitResponse> => {
-  if (!isTauri()) {
-    return {
-      status: 'endpoint_not_configured',
-      message:
-        "The public LocalSR leaderboard server isn't live yet. Your anonymized submission JSON is ready to copy or export locally.",
-    };
-  }
-  return invoke<LeaderboardSubmitResponse>('submit_benchmark_leaderboard', { payload });
+  if (!isTauri()) throw { code: 'not_configured' };
+  return invoke<LeaderboardSubmitResponse>('submit_benchmark_leaderboard', { body });
 };
 /** Suggest FFmpeg executables installed on this computer; LocalSR never bundles one. */
 export async function detectExternalFFmpeg(): Promise<string[]> {
@@ -470,6 +460,11 @@ export async function listenForSecondCopy(
 /** In-app tutorial for loading a custom checkpoint file. */
 export async function openPrivacyPage(): Promise<void> {
   if (isTauri()) await invoke('open_privacy_page');
+}
+
+/** Opens the public board's own page; the host refuses any other address. */
+export async function openLeaderboardPage(url: string): Promise<void> {
+  if (isTauri()) await invoke('open_leaderboard_page', { url });
 }
 
 export async function openCustomModelTutorial(): Promise<void> {

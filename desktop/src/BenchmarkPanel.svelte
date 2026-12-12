@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import HelpTip from './HelpTip.svelte';
+  import * as api from './lib/api';
   import { modal } from './lib/modal';
   import {
     buildLeaderboardSubmission,
@@ -13,14 +15,27 @@
     type LeaderboardBucket,
     type LeaderboardEntry,
     type LeaderboardOsFilter,
-    type LeaderboardSource,
   } from './lib/benchmarkScore';
+  import {
+    fetchFailureText,
+    finishedBenchmarkRun,
+    leaderboardFailure,
+    markBenchmarkAsked,
+    submissionLines,
+    submitFailureText,
+    trackBenchmarkRun,
+    wasBenchmarkAsked,
+    type LeaderboardFailure,
+  } from './lib/leaderboardShare';
   import type { LeaderboardFetchResponse, LeaderboardSubmitResponse } from './lib/api';
   import type { AppSnapshot } from './lib/types';
 
   const UPLOADED_STORAGE_KEY = 'localsr.benchmark.uploaded.v1';
   const LIVE_BOARD_OPT_IN_KEY = 'localsr.benchmark.live_board.v1';
   const DEFAULT_VISIBLE_LIMIT = 12;
+  const PRIVACY_URL = 'https://localsr.com/privacy/';
+  const SCORE_HELP =
+    "The score says how fast this computer upscales and cleans up LocalSR's test photos. 1,000 is the speed of an Apple M1 Pro, 2,000 is twice as fast. It is built from seconds per megapixel, and a test counts only when its picture matches the expected one.";
 
   interface PersistedUploadRecord {
     completedAtUnix: number;
@@ -40,41 +55,41 @@
   export let onRun: () => Promise<void> | void = () => {};
   export let onCancel: () => Promise<void> | void = () => {};
   export let onExport: () => Promise<void> | void = () => {};
-  export let onFetchLeaderboard: () => Promise<LeaderboardFetchResponse> = async () => ({
-    status: 'endpoint_not_configured',
-    message: 'Public leaderboard is not live yet. Showing built-in reference baselines.',
-    entries: [],
-  });
-  export let onSubmitLeaderboard: (
-    payload: unknown,
-  ) => Promise<LeaderboardSubmitResponse> = async () => ({
-    status: 'endpoint_not_configured',
-    message:
-      "The public LocalSR leaderboard server isn't live yet. Your anonymized submission JSON is ready to copy or export locally.",
-  });
+  export let onFetchLeaderboard: () => Promise<LeaderboardFetchResponse> = () =>
+    api.fetchBenchmarkLeaderboard();
+  export let onSubmitLeaderboard: (body: string) => Promise<LeaderboardSubmitResponse> = (body) =>
+    api.submitBenchmarkLeaderboard(body);
+  export let onOpenLeaderboard: (url: string) => Promise<void> = (url) =>
+    api.openLeaderboardPage(url);
+  export let onOpenPrivacy: () => Promise<void> = () => api.openPrivacyPage();
 
   let activeBucket: LeaderboardBucket = 'overall';
-  let boardSource: LeaderboardSource = 'all';
   let osFilter: LeaderboardOsFilter = 'all';
   let searchQuery = '';
   let visibleLimit = DEFAULT_VISIBLE_LIMIT;
 
   let communityEntries: LeaderboardEntry[] =
     initialCommunityEntries !== undefined ? parseCommunityEntries(initialCommunityEntries) : [];
+  // The board is on screen once one load of this session has answered.
+  let boardLoaded = initialCommunityEntries !== undefined;
   let loadingBoard = false;
-  let boardNote = '';
+  let boardFailure: LeaderboardFailure | null = null;
+  let boardLoadedAt: Date | null = initialCommunityEntries !== undefined ? new Date() : null;
+  let boardUpdatedAt: Date | null = null;
+  let boardTotalRuns: number | null = null;
   let boardLeaderboardUrl: string | null = null;
 
   let showUploadPrompt = false;
   let inspectPayload = false;
   let submitting = false;
   let submitResult: LeaderboardSubmitResponse | null = null;
-  let submitError = '';
+  let submitFailure: LeaderboardFailure | null = null;
+  let showFailureDetails = false;
   let persistedUpload: PersistedUploadRecord | null = null;
   let copiedFeedback = '';
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
-  let pendingUploadPrompt = false;
-  let lastPromptedTimestamp = snapshot.latest_benchmark?.completed_at_unix ?? 0;
+  let linkProblem: { where: 'dialog' | 'board'; url: string } | null = null;
+  let linkCopied = false;
 
   function readPersistedUpload(): PersistedUploadRecord | null {
     let raw: string | null = null;
@@ -94,7 +109,7 @@
     if (typeof parsed.completedAtUnix !== 'number' || parsed.completedAtUnix <= 0) return null;
     return {
       completedAtUnix: parsed.completedAtUnix,
-      message: typeof parsed.message === 'string' ? parsed.message : 'Uploaded to leaderboard.',
+      message: typeof parsed.message === 'string' ? parsed.message : '',
       rank: typeof parsed.rank === 'number' ? parsed.rank : null,
       percentile: typeof parsed.percentile === 'number' ? parsed.percentile : null,
       totalEntries: typeof parsed.totalEntries === 'number' ? parsed.totalEntries : null,
@@ -117,9 +132,10 @@
 
   onMount(() => {
     persistedUpload = readPersistedUpload();
+    // Only a board that was asked for once before loads by itself; nothing else is fetched.
     try {
-      if (communityEntries.length === 0 && localStorage.getItem(LIVE_BOARD_OPT_IN_KEY) === '1') {
-        void refreshLeaderboard(true);
+      if (!boardLoaded && localStorage.getItem(LIVE_BOARD_OPT_IN_KEY) === '1') {
+        void loadBoard();
       }
     } catch {
       // Ignore storage access errors.
@@ -128,10 +144,11 @@
 
   $: if (initialCommunityEntries !== undefined) {
     communityEntries = parseCommunityEntries(initialCommunityEntries);
+    boardLoaded = true;
   }
 
   $: currentCompletedAt = snapshot.latest_benchmark?.completed_at_unix ?? 0;
-  $: isCurrentRunUploaded = Boolean(
+  $: isCurrentRunShared = Boolean(
     submitResult?.status === 'uploaded' ||
     (persistedUpload &&
       currentCompletedAt > 0 &&
@@ -140,13 +157,13 @@
   $: activeServerRank =
     submitResult?.status === 'uploaded'
       ? (submitResult.rank ?? null)
-      : isCurrentRunUploaded
+      : isCurrentRunShared
         ? (persistedUpload?.rank ?? null)
         : null;
   $: activeServerTotal =
     submitResult?.status === 'uploaded'
       ? (submitResult.total_entries ?? null)
-      : isCurrentRunUploaded
+      : isCurrentRunShared
         ? (persistedUpload?.totalEntries ?? null)
         : null;
   $: activeLeaderboardUrl =
@@ -168,21 +185,19 @@
   $: submission = summary
     ? buildLeaderboardSubmission(summary, appVersion, Boolean(snapshot.latest_benchmark?.cpu_avx2))
     : null;
+  // The text that is sent and the text under "Show the exact data" are this one string.
   $: submissionJson = submission ? JSON.stringify(submission, null, 2) : '';
-  $: effectiveSource =
-    communityEntries.length === 0 && boardSource === 'community' ? 'all' : boardSource;
+  $: shareLines = submission ? submissionLines(submission) : [];
   $: placement = computePlacement(summary, activeBucket, {
     communityEntries,
-    source: effectiveSource,
     osFilter,
-    isUploaded: isCurrentRunUploaded,
+    isShared: isCurrentRunShared,
     serverRank: activeServerRank,
     serverTotal: activeServerTotal,
   });
-  $: totalCommunityRunsAll = communityEntries.reduce(
-    (sum, entry) => sum + Math.max(1, entry.runs ?? 1),
-    0,
-  );
+  $: totalCommunityRuns =
+    boardTotalRuns ??
+    communityEntries.reduce((sum, entry) => sum + Math.max(1, entry.runs ?? 1), 0);
   $: windowed = windowLeaderboardEntries(placement.entries, searchQuery, visibleLimit);
   $: maxAccelScore = Math.max(1, ...(summary?.accelerators.map((a) => a.score ?? 0) ?? [1]));
   $: maxLeaderboardScore = Math.max(1, ...placement.entries.map((entry) => entryScore(entry)));
@@ -192,32 +207,25 @@
     snapshot.runtime.status_title ||
     'Preparing benchmark workloads…';
 
-  // Reset pagination when switching bucket, source, OS filter, or search text.
+  // Reset pagination when switching category, system filter or search text.
   $: {
     void activeBucket;
-    void effectiveSource;
     void osFilter;
     void searchQuery;
     visibleLimit = DEFAULT_VISIBLE_LIMIT;
   }
 
-  // Prompt the user once after a benchmark run completes (even if latest_benchmark lands a tick after running turns false).
-  $: {
-    const completedAt = snapshot.latest_benchmark?.completed_at_unix ?? 0;
-    if (running) {
-      pendingUploadPrompt = true;
-    } else if (
-      pendingUploadPrompt &&
-      summary &&
-      summary.overallScore &&
-      completedAt !== lastPromptedTimestamp
-    ) {
-      pendingUploadPrompt = false;
-      lastPromptedTimestamp = completedAt;
-      submitResult = null;
-      submitError = '';
-      showUploadPrompt = true;
-    }
+  // The window and this panel both watch for the end of a run: the window when this panel is
+  // closed, so that the question waits here instead of opening over other work.
+  $: trackBenchmarkRun(running, currentCompletedAt);
+  $: if (
+    !running &&
+    $finishedBenchmarkRun !== null &&
+    $finishedBenchmarkRun === currentCompletedAt &&
+    !wasBenchmarkAsked(currentCompletedAt)
+  ) {
+    markBenchmarkAsked(currentCompletedAt);
+    if (summary?.overallScore && summary.uploadEligible && !isCurrentRunShared) openShareDialog();
   }
 
   function flashCopied(label: string): void {
@@ -242,16 +250,15 @@
     if (!submissionJson) return;
     try {
       await navigator.clipboard.writeText(submissionJson);
-      flashCopied('JSON copied');
+      flashCopied('Copied');
     } catch {
       flashCopied('Copy failed');
     }
   }
 
-  async function refreshLeaderboard(silentWhenUnconfigured = false): Promise<void> {
+  async function loadBoard(): Promise<void> {
     if (loadingBoard) return;
     loadingBoard = true;
-    if (!silentWhenUnconfigured) boardNote = '';
     try {
       try {
         localStorage.setItem(LIVE_BOARD_OPT_IN_KEY, '1');
@@ -259,85 +266,110 @@
         // Ignore storage errors.
       }
       const res = await onFetchLeaderboard();
+      communityEntries = parseCommunityEntries(res.entries);
+      boardLoaded = true;
+      boardFailure = null;
+      boardLoadedAt = new Date();
+      const updated = res.updated_at ? new Date(res.updated_at) : null;
+      boardUpdatedAt = updated && !Number.isNaN(updated.getTime()) ? updated : boardLoadedAt;
+      boardTotalRuns = typeof res.total_runs === 'number' ? res.total_runs : null;
       if (res.leaderboard_url && res.leaderboard_url.startsWith('https://')) {
         boardLeaderboardUrl = res.leaderboard_url;
       }
-      if (res.status === 'endpoint_not_configured') {
-        if (!silentWhenUnconfigured) {
-          boardNote =
-            res.message ||
-            'Public leaderboard is not live yet. Showing built-in reference baselines.';
-        }
-        return;
-      }
-      const parsed = parseCommunityEntries(res.entries);
-      communityEntries = parsed;
-      boardNote =
-        parsed.length === 0
-          ? 'No community runs uploaded yet. Be the first to submit a benchmark.'
-          : '';
     } catch (err) {
-      if (!silentWhenUnconfigured) {
-        boardNote = String(err).replace(/^Error:\s*/, '');
-      }
+      boardFailure = leaderboardFailure(err);
     } finally {
       loadingBoard = false;
     }
   }
 
-  async function confirmUpload(): Promise<void> {
-    if (!submission || !summary?.uploadEligible || submitting || isCurrentRunUploaded) return;
+  async function share(): Promise<void> {
+    if (!submission || !summary?.uploadEligible || submitting || isCurrentRunShared) return;
     submitting = true;
-    submitError = '';
+    submitFailure = null;
+    showFailureDetails = false;
     try {
-      const response = await onSubmitLeaderboard(submission);
+      const response = await onSubmitLeaderboard(submissionJson);
       submitResult = response;
-      if (response.status === 'uploaded') {
-        if (response.entries !== undefined) {
-          const parsed = parseCommunityEntries(response.entries);
-          if (parsed.length > 0) communityEntries = parsed;
-        } else {
-          void refreshLeaderboard(true);
-        }
-        if (currentCompletedAt > 0) {
-          savePersistedUpload({
-            completedAtUnix: currentCompletedAt,
-            message: response.message,
-            rank: response.rank ?? null,
-            percentile: response.percentile ?? null,
-            totalEntries: response.total_entries ?? null,
-            leaderboardUrl: response.leaderboard_url ?? null,
-          });
-        }
+      if (response.leaderboard_url && response.leaderboard_url.startsWith('https://')) {
+        boardLeaderboardUrl = response.leaderboard_url;
+      }
+      if (currentCompletedAt > 0) {
+        savePersistedUpload({
+          completedAtUnix: currentCompletedAt,
+          message: response.message,
+          rank: response.rank ?? null,
+          percentile: response.percentile ?? null,
+          totalEntries: response.total_entries ?? null,
+          leaderboardUrl: response.leaderboard_url ?? null,
+        });
+      }
+      // The dialog closes; the board reloads from the answer, or from the server when the
+      // answer carries none.
+      showUploadPrompt = false;
+      if (response.entries !== undefined) {
+        communityEntries = parseCommunityEntries(response.entries);
+        boardLoaded = true;
+        boardFailure = null;
+        boardLoadedAt = new Date();
+        boardUpdatedAt = boardLoadedAt;
+        boardTotalRuns = null;
+      } else {
+        void loadBoard();
       }
     } catch (err) {
-      submitError = String(err).replace(/^Error:\s*/, '');
+      submitFailure = leaderboardFailure(err);
     } finally {
       submitting = false;
     }
   }
 
-  function openUploadDialog(): void {
-    submitError = '';
-    if (isCurrentRunUploaded && persistedUpload && !submitResult) {
-      submitResult = {
-        status: 'uploaded',
-        message: persistedUpload.message,
-        rank: persistedUpload.rank,
-        percentile: persistedUpload.percentile,
-        total_entries: persistedUpload.totalEntries,
-        leaderboard_url: persistedUpload.leaderboardUrl,
-      };
-    } else if (!isCurrentRunUploaded) {
-      submitResult = null;
-    }
+  function openShareDialog(): void {
+    submitFailure = null;
+    showFailureDetails = false;
+    inspectPayload = false;
+    linkProblem = null;
     showUploadPrompt = true;
+  }
+
+  function dontShare(): void {
+    if (submitting) return;
+    showUploadPrompt = false;
+  }
+
+  async function openBoardPage(): Promise<void> {
+    if (!activeLeaderboardUrl) return;
+    linkProblem = null;
+    try {
+      await onOpenLeaderboard(activeLeaderboardUrl);
+    } catch {
+      linkProblem = { where: 'board', url: activeLeaderboardUrl };
+    }
+  }
+
+  async function openPrivacy(): Promise<void> {
+    linkProblem = null;
+    try {
+      await onOpenPrivacy();
+    } catch {
+      linkProblem = { where: 'dialog', url: PRIVACY_URL };
+    }
+  }
+
+  async function copyLink(): Promise<void> {
+    if (!linkProblem) return;
+    try {
+      await navigator.clipboard.writeText(linkProblem.url);
+      linkCopied = true;
+      setTimeout(() => (linkCopied = false), 2000);
+    } catch {
+      // Nothing to copy into; the link stays on screen.
+    }
   }
 
   function resetFilters(): void {
     searchQuery = '';
     osFilter = 'all';
-    boardSource = 'all';
   }
 
   function entryScore(entry: LeaderboardEntry): number {
@@ -348,20 +380,32 @@
   }
 
   function formatPeerComparison(deltaPercent: number, runs: number): string {
-    const noun = runs === 1 ? 'peer run' : 'peer runs';
+    const noun = runs === 1 ? 'other result' : 'other results';
     if (Math.abs(deltaPercent) <= 3) {
-      return `Matches ${runs} ${noun}`;
+      return `Same as ${runs} ${noun} for this hardware`;
     }
     const sign = deltaPercent > 0 ? '+' : '';
-    return `${sign}${deltaPercent}% vs ${runs} ${noun}`;
+    return `${sign}${deltaPercent}% against ${runs} ${noun} for this hardware`;
   }
+
+  function when(date: Date): string {
+    const time = date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    return date.toDateString() === new Date().toDateString()
+      ? `today ${time}`
+      : `${date.toLocaleDateString([], { day: 'numeric', month: 'short' })} ${time}`;
+  }
+
+  $: boardFailureText = boardFailure ? fetchFailureText(boardFailure.code) : '';
+  $: noLeaderboard = boardFailure?.code === 'not_configured';
+  $: canShare = Boolean(summary?.overallScore) && !noLeaderboard;
+  $: categoryLabel = activeBucket === 'overall' ? 'Overall' : activeBucket.toUpperCase();
 </script>
 
 <div class="benchmark-panel">
   <div class="setting-block benchmark-hw-card">
     <div class="benchmark-hw-top">
       <div>
-        <div class="setting-label">This machine</div>
+        <div class="setting-label">This computer</div>
         <p class="setting-desc benchmark-hw-combo">{hardware.display}</p>
       </div>
       <div class="benchmark-hw-actions">
@@ -382,8 +426,8 @@
     </div>
     <p class="setting-desc benchmark-hw-note">
       Tests CPU (with core-thread check), GPU, and Neural Engine across LocalSR's upscaling and
-      cleanup workloads with PSNR accuracy verification. Results stay local unless you choose to
-      upload after finishing.
+      cleanup workloads with PSNR accuracy verification. Results stay on this computer unless you
+      share them.
     </p>
     {#if legacyBenchmarkVersion && !running && !error}
       <p class="benchmark-upload-notice" role="status">
@@ -418,7 +462,9 @@
         <div class="benchmark-hero-score-wrap">
           <div class="benchmark-hero-score">{summary.overallScore?.toLocaleString() ?? '—'}</div>
           <div class="benchmark-hero-meta">
-            <span class="benchmark-hero-caption">Overall Score (Ref = 1,000)</span>
+            <span class="benchmark-hero-caption"
+              >Overall score<HelpTip label="Overall score" text={SCORE_HELP} /></span
+            >
             <span class="benchmark-pill" class:warn={!summary.stable}>
               {summary.stable
                 ? `Stable, ${summary.maxCvPercent.toFixed(1)}% CV`
@@ -435,10 +481,10 @@
             {/if}
           </div>
         </div>
-        {#if placement.rankHeadline}
+        {#if placement.rankBox}
           <div class="benchmark-rank-box">
-            <div class="benchmark-rank-main">{placement.rankHeadline}</div>
-            <div class="benchmark-rank-sub">{placement.rankSubline}</div>
+            <div class="benchmark-rank-main">{placement.rankBox.text}</div>
+            <div class="benchmark-rank-sub">{placement.rankBox.label}</div>
           </div>
         {/if}
       </div>
@@ -478,20 +524,37 @@
           >
           {#if copiedFeedback}<span class="benchmark-copied">{copiedFeedback}</span>{/if}
         </div>
-        <button
-          type="button"
-          class={isCurrentRunUploaded ? 'button compact' : 'button primary compact'}
-          on:click={openUploadDialog}
-          >{isCurrentRunUploaded ? 'Uploaded' : 'Upload to leaderboard…'}</button
-        >
+        {#if isCurrentRunShared}
+          <div class="benchmark-actions-right">
+            <button type="button" class="button compact" disabled>Shared</button>
+            {#if activeLeaderboardUrl}
+              <button type="button" class="link-button" on:click={() => void openBoardPage()}
+                >Open the full board</button
+              >
+            {/if}
+          </div>
+        {:else if canShare}
+          <button
+            type="button"
+            class="button compact"
+            disabled={!summary.uploadEligible}
+            title={summary.uploadEligible ? undefined : summary.ineligibleReason}
+            on:click={openShareDialog}>Share this result…</button
+          >
+        {/if}
       </div>
+      {#if canShare && !isCurrentRunShared && !summary.uploadEligible}
+        <p class="benchmark-upload-notice benchmark-share-reason" role="status">
+          {summary.ineligibleReason}
+        </p>
+      {/if}
     </div>
 
     <div class="setting-block benchmark-tasks-card">
       <div class="setting-label" id="benchmark-tasks-heading">Task breakdown</div>
       <p class="setting-desc">
-        Each workload is timed in seconds per input megapixel and normalized against a reference
-        Apple M1 Pro baseline (1,000 pts).
+        Each workload is timed in seconds per input megapixel and scored on the same speed scale as
+        the overall score.
       </p>
       <div class="benchmark-table-wrap" role="region" aria-labelledby="benchmark-tasks-heading">
         <table class="benchmark-table">
@@ -534,172 +597,223 @@
 
   <div class="setting-block benchmark-board-card">
     <div class="benchmark-board-head">
-      <div>
-        <div class="setting-label">Leaderboard placement</div>
-        <p class="setting-desc">
-          {#if communityEntries.length > 0}
-            Comparing against {totalCommunityRunsAll.toLocaleString()} uploaded community
-            {totalCommunityRunsAll === 1 ? 'run' : 'runs'}{effectiveSource === 'all'
-              ? ' and 9 reference baselines'
-              : ''}.
-          {:else}
-            Compare your CPU, GPU, NPU, and RAM setup against reference hardware baselines.
-          {/if}
-        </p>
+      <div class="benchmark-board-title">
+        <div class="setting-label">
+          Public leaderboard<HelpTip label="Public leaderboard" text={SCORE_HELP} />
+        </div>
       </div>
-      <div class="seg-inline" role="tablist" aria-label="Leaderboard category">
-        {#each ['overall', 'gpu', 'cpu', 'npu'] as bucket (bucket)}
-          <button
-            type="button"
-            role="tab"
-            class:active={activeBucket === bucket}
-            aria-selected={activeBucket === bucket}
-            on:click={() => (activeBucket = bucket as LeaderboardBucket)}
-            >{bucket === 'overall' ? 'Overall' : bucket.toUpperCase()}</button
-          >
-        {/each}
-      </div>
-    </div>
-
-    <div class="benchmark-board-toolbar">
-      <input
-        type="search"
-        class="benchmark-search-input"
-        aria-label="Filter leaderboard hardware"
-        placeholder="Filter CPU, GPU, OS…"
-        bind:value={searchQuery}
-      />
-      <div class="benchmark-board-filters">
-        <div class="seg-inline compact" role="group" aria-label="Operating system filter">
-          {#each ['all', 'macOS', 'Windows', 'Linux'] as os (os)}
+      {#if boardLoaded && communityEntries.length > 0}
+        <div
+          class="view-switch pane-tabs benchmark-tabs"
+          role="tablist"
+          aria-label="Leaderboard category"
+        >
+          {#each ['overall', 'gpu', 'cpu', 'npu'] as bucket (bucket)}
             <button
               type="button"
-              class:active={osFilter === os}
-              aria-pressed={osFilter === os}
-              on:click={() => (osFilter = os as LeaderboardOsFilter)}
-              >{os === 'all' ? 'All OS' : os}</button
+              role="tab"
+              class:active={activeBucket === bucket}
+              aria-selected={activeBucket === bucket}
+              on:click={() => (activeBucket = bucket as LeaderboardBucket)}
+              >{bucket === 'overall' ? 'Overall' : bucket.toUpperCase()}</button
             >
           {/each}
         </div>
+      {/if}
+    </div>
 
+    {#if noLeaderboard}
+      <p class="setting-desc benchmark-board-state" role="status">{boardFailureText}</p>
+    {:else if !boardLoaded}
+      {#if boardFailure}
+        <div class="benchmark-board-state" role="alert">
+          <p class="setting-desc">{boardFailureText}</p>
+          <button
+            type="button"
+            class="button compact"
+            disabled={loadingBoard}
+            on:click={() => void loadBoard()}>{loadingBoard ? 'Loading…' : 'Try again'}</button
+          >
+        </div>
+      {:else}
+        <div class="benchmark-board-state">
+          <p class="setting-desc">
+            See how other computers score. Loading it contacts localsr.com.
+          </p>
+          <button
+            type="button"
+            class="button compact"
+            disabled={loadingBoard}
+            on:click={() => void loadBoard()}>{loadingBoard ? 'Loading…' : 'Load the board'}</button
+          >
+        </div>
+      {/if}
+    {:else}
+      <p class="setting-desc benchmark-board-stats">
         {#if communityEntries.length > 0}
-          <div class="seg-inline compact" role="group" aria-label="Leaderboard source">
-            <button
-              type="button"
-              class:active={effectiveSource === 'all'}
-              aria-pressed={effectiveSource === 'all'}
-              on:click={() => (boardSource = 'all')}>All</button
-            >
-            <button
-              type="button"
-              class:active={effectiveSource === 'community'}
-              aria-pressed={effectiveSource === 'community'}
-              on:click={() => (boardSource = 'community')}
-              >Community ({communityEntries.length})</button
-            >
-            <button
-              type="button"
-              class:active={effectiveSource === 'reference'}
-              aria-pressed={effectiveSource === 'reference'}
-              on:click={() => (boardSource = 'reference')}>Baselines</button
-            >
+          {totalCommunityRuns.toLocaleString()}
+          {totalCommunityRuns === 1 ? 'result' : 'results'} from {communityEntries.length.toLocaleString()}
+          {communityEntries.length === 1 ? 'computer' : 'computers'}{boardUpdatedAt
+            ? ` · updated ${when(boardUpdatedAt)}`
+            : ''}
+        {/if}
+      </p>
+
+      {#if boardFailure}
+        <div
+          class="benchmark-upload-notice benchmark-board-note warn benchmark-board-failure"
+          role="alert"
+        >
+          <span
+            >{boardFailureText}{boardLoadedAt
+              ? ` Showing the board from ${when(boardLoadedAt)}.`
+              : ''}</span
+          >
+          <button
+            type="button"
+            class="link-button"
+            disabled={loadingBoard}
+            on:click={() => void loadBoard()}>{loadingBoard ? 'Loading…' : 'Try again'}</button
+          >
+        </div>
+      {/if}
+
+      {#if communityEntries.length === 0}
+        <div class="benchmark-board-empty benchmark-board-state">
+          <div>
+            <div class="setting-label">No results yet</div>
+            <p class="setting-desc">Run the benchmark and share your result to be the first.</p>
           </div>
           <button
             type="button"
             class="button compact"
             disabled={loadingBoard}
-            on:click={() => void refreshLeaderboard(false)}
-            >{loadingBoard ? 'Refreshing…' : 'Refresh'}</button
-          >
-        {:else}
-          <button
-            type="button"
-            class="button compact"
-            disabled={loadingBoard}
-            on:click={() => void refreshLeaderboard(false)}
-            >{loadingBoard ? 'Loading…' : 'Load community scores'}</button
-          >
-        {/if}
-      </div>
-    </div>
-
-    {#if boardNote}
-      <p class="benchmark-upload-notice benchmark-board-note" role="status">{boardNote}</p>
-    {/if}
-
-    {#if summary && !running && placement.score === null}
-      <p class="benchmark-upload-notice benchmark-board-note" role="status">
-        This machine has no verified {activeBucket.toUpperCase()} score in the latest benchmark run.
-      </p>
-    {/if}
-
-    {#if windowed.items.length === 0}
-      <div class="benchmark-board-empty">
-        <p class="setting-desc">No leaderboard entries match the current filter.</p>
-        <button type="button" class="button compact" on:click={resetFilters}>Reset filters</button>
-      </div>
-    {:else}
-      <div class="benchmark-board-list">
-        {#each windowed.items as item (item.type === 'entry' ? item.entry.id : `gap-${item.fromRank}`)}
-          {#if item.type === 'gap'}
-            <button
-              type="button"
-              class="benchmark-board-gap"
-              on:click={() => (visibleLimit = windowed.totalMatched)}
-            >
-              Show {item.hiddenCount.toLocaleString()}
-              {item.hiddenCount === 1 ? 'entry' : 'entries'} between #{item.fromRank} and #{item.toRank}
-            </button>
-          {:else}
-            {@const entry = item.entry}
-            {@const val = entryScore(entry)}
-            {@const hw = formatEntryHardware(entry)}
-            <div class="benchmark-board-row" class:current={entry.isCurrent}>
-              <span class="benchmark-board-rank">#{entry.rank}</span>
-              <div class="benchmark-board-info">
-                <div class="benchmark-board-combo">
-                  <span class="benchmark-board-headline">{hw.headline}</span>
-                  <span class="benchmark-board-badges">
-                    {#if entry.isCurrent}
-                      <span class="benchmark-pill accent"
-                        >{entry.isUploaded ? 'This machine (uploaded)' : 'This machine'}</span
-                      >
-                    {:else if entry.reference && communityEntries.length > 0}
-                      <span class="benchmark-pill muted">Baseline</span>
-                    {:else if !entry.reference && (entry.runs ?? 1) > 1}
-                      <span class="benchmark-pill muted">{entry.runs?.toLocaleString()} runs</span>
-                    {/if}
-                    {#if entry.suiteTier === 'quick'}
-                      <span class="benchmark-pill muted">Quick suite</span>
-                    {/if}
-                  </span>
-                </div>
-                {#if hw.details}
-                  <div class="benchmark-board-details">{hw.details}</div>
-                {/if}
-                <div class="benchmark-board-bar">
-                  <div
-                    class="benchmark-board-bar-fill"
-                    style={`width:${Math.max(4, Math.round((val / maxLeaderboardScore) * 100))}%`}
-                  ></div>
-                </div>
-              </div>
-              <span class="benchmark-board-score">{val.toLocaleString()}</span>
-            </div>
-          {/if}
-        {/each}
-      </div>
-
-      {#if windowed.hasMore}
-        <div class="benchmark-board-more">
-          <span class="setting-desc">
-            Showing {windowed.items.filter((i) => i.type === 'entry').length} of {windowed.totalMatched.toLocaleString()}
-            hardware configurations
-          </span>
-          <button type="button" class="button compact" on:click={() => (visibleLimit += 50)}
-            >Show more</button
+            on:click={() => void loadBoard()}>{loadingBoard ? 'Loading…' : 'Refresh'}</button
           >
         </div>
+      {:else}
+        <div class="benchmark-board-toolbar">
+          <input
+            type="search"
+            class="benchmark-search-input"
+            aria-label="Search hardware"
+            placeholder="Search hardware"
+            bind:value={searchQuery}
+          />
+          <div class="benchmark-board-filters">
+            <div class="seg-inline compact" role="group" aria-label="Operating system filter">
+              {#each ['all', 'macOS', 'Windows', 'Linux'] as os (os)}
+                <button
+                  type="button"
+                  class:active={osFilter === os}
+                  aria-pressed={osFilter === os}
+                  on:click={() => (osFilter = os as LeaderboardOsFilter)}
+                  >{os === 'all' ? 'All' : os}</button
+                >
+              {/each}
+            </div>
+            <button
+              type="button"
+              class="button compact"
+              disabled={loadingBoard}
+              on:click={() => void loadBoard()}>{loadingBoard ? 'Loading…' : 'Refresh'}</button
+            >
+          </div>
+        </div>
+
+        {#if summary && !running && placement.score === null}
+          <p class="benchmark-upload-notice benchmark-board-note" role="status">
+            This computer has no verified {categoryLabel} score in the latest benchmark run.
+          </p>
+        {/if}
+
+        {#if windowed.items.length === 0}
+          <div class="benchmark-board-empty">
+            <div>
+              <div class="setting-label">No computers match</div>
+            </div>
+            <button type="button" class="button compact" on:click={resetFilters}
+              >Reset filters</button
+            >
+          </div>
+        {:else}
+          <div class="benchmark-board-list">
+            {#each windowed.items as item (item.type === 'entry' ? item.entry.id : `gap-${item.fromRank}`)}
+              {#if item.type === 'gap'}
+                <button
+                  type="button"
+                  class="benchmark-board-gap"
+                  on:click={() => (visibleLimit = item.revealLimit)}
+                >
+                  Show {item.hiddenCount.toLocaleString()} more between {item.fromRank} and {item.toRank}
+                </button>
+              {:else}
+                {@const entry = item.entry}
+                {@const val = entryScore(entry)}
+                {@const hw = formatEntryHardware(entry, activeBucket)}
+                <div class="benchmark-board-row" class:current={entry.isCurrent}>
+                  <span class="benchmark-board-rank">{entry.rank ?? '–'}</span>
+                  <div class="benchmark-board-info">
+                    <div class="benchmark-board-combo">
+                      <span class="benchmark-board-headline" title={hw.headline}>{hw.headline}</span
+                      >
+                      <span class="benchmark-board-badges">
+                        {#if entry.isCurrent}
+                          <span class="benchmark-pill accent"
+                            >{entry.isShared ? 'This computer' : 'This computer · not shared'}</span
+                          >
+                        {/if}
+                        {#if entry.suiteTier === 'quick'}
+                          <span class="benchmark-pill muted">Quick test</span>
+                        {/if}
+                      </span>
+                    </div>
+                    {#if entry.isCurrent && !entry.isShared}
+                      <div class="benchmark-board-details">
+                        would be {placement.wouldBe?.rank.toLocaleString()} of {placement.wouldBe?.total.toLocaleString()}
+                      </div>
+                    {:else if hw.details}
+                      <div class="benchmark-board-details" title={hw.details}>{hw.details}</div>
+                    {/if}
+                    <div class="benchmark-board-bar">
+                      <div
+                        class="benchmark-board-bar-fill"
+                        style={`width:${Math.max(4, Math.round((val / maxLeaderboardScore) * 100))}%`}
+                      ></div>
+                    </div>
+                  </div>
+                  <span class="benchmark-board-score">{val.toLocaleString()}</span>
+                </div>
+              {/if}
+            {/each}
+          </div>
+
+          <div class="benchmark-board-more">
+            <span class="setting-desc">
+              Showing {windowed.shown.toLocaleString()} of {windowed.totalMatched.toLocaleString()} computers
+            </span>
+            <span class="benchmark-board-foot-actions">
+              {#if windowed.hasMore}
+                <button type="button" class="link-button" on:click={() => (visibleLimit += 50)}
+                  >Show more</button
+                >
+              {/if}
+              {#if activeLeaderboardUrl}
+                <button type="button" class="link-button" on:click={() => void openBoardPage()}
+                  >Open the full board</button
+                >
+              {/if}
+            </span>
+          </div>
+          {#if linkProblem?.where === 'board'}
+            <p class="benchmark-upload-notice benchmark-board-note" role="status">
+              No web browser is set up on this system.
+              <button type="button" class="link-button" on:click={() => void copyLink()}
+                >{linkCopied ? 'Copied' : 'Copy link'}</button
+              >
+            </p>
+          {/if}
+        {/if}
       {/if}
     {/if}
   </div>
@@ -712,73 +826,99 @@
       role="dialog"
       aria-modal="true"
       aria-labelledby="bench-upload-title"
+      aria-describedby="bench-upload-lead"
       tabindex="-1"
-      use:modal={() => (showUploadPrompt = false)}
+      use:modal={dontShare}
     >
-      <h3 id="bench-upload-title">Upload benchmark to the LocalSR leaderboard?</h3>
-      <p class="setting-desc">
-        Share your anonymous hardware combo ({summary.hardware.display}) and verified scores so
-        other users can compare real-world performance. No images, file paths, usernames, or device
-        identifiers are included.
+      <h3 id="bench-upload-title">Share this result on the public leaderboard?</h3>
+      <p class="setting-desc" id="bench-upload-lead">
+        Nothing has been sent. If you share, LocalSR sends the list below to
+        leaderboard.localsr.com, where anyone can see it.
       </p>
+
+      <div class="benchmark-share-sent">
+        <div class="setting-label">What is sent</div>
+        <dl class="benchmark-share-list">
+          {#each shareLines as line (line.label)}
+            <dt>{line.label}</dt>
+            <dd>{line.value}</dd>
+          {/each}
+        </dl>
+        <div class="benchmark-payload-toggle">
+          <button
+            type="button"
+            class="link-button"
+            aria-expanded={inspectPayload}
+            on:click={() => (inspectPayload = !inspectPayload)}
+            >{inspectPayload ? '▾' : '▸'} Show the exact data</button
+          >
+          {#if inspectPayload}
+            <button type="button" class="link-button" on:click={() => void copyPayloadJson()}
+              >{copiedFeedback === 'Copied' ? 'Copied' : 'Copy'}</button
+            >
+          {/if}
+        </div>
+        {#if inspectPayload}
+          <pre class="benchmark-payload-pre" aria-label="The exact data">{submissionJson}</pre>
+        {/if}
+      </div>
+
+      <p class="setting-desc benchmark-share-not-sent">
+        Not sent: files, pictures, file names, your name or an account. Your IP address is not
+        stored. A shared result has no ID, so the app cannot take it back later.
+        <button type="button" class="link-button" on:click={() => void openPrivacy()}
+          >Privacy</button
+        >
+      </p>
+      {#if linkProblem?.where === 'dialog'}
+        <p class="benchmark-upload-notice" role="status">
+          No web browser is set up on this system.
+          <button type="button" class="link-button" on:click={() => void copyLink()}
+            >{linkCopied ? 'Copied' : 'Copy link'}</button
+          >
+        </p>
+      {/if}
 
       {#if !summary.uploadEligible}
         <p class="benchmark-upload-notice warn" role="alert">{summary.ineligibleReason}</p>
       {/if}
-
-      {#if submitResult}
-        <p
-          class="benchmark-upload-notice"
-          class:ok={submitResult.status === 'uploaded'}
-          role="status"
-        >
-          {submitResult.message}
-          {#if submitResult.rank && submitResult.total_entries}
-            {' '}Live rank: #{submitResult.rank.toLocaleString()} of {submitResult.total_entries.toLocaleString()}.
+      {#if submitFailure}
+        <div class="benchmark-upload-notice warn" role="alert">
+          {submitFailureText(submitFailure.code)}
+          {#if submitFailure.code === 'unreachable'}
+            <button
+              type="button"
+              class="link-button"
+              disabled={submitting}
+              on:click={() => void share()}>Try again</button
+            >
+          {:else if submitFailure.code === 'refused' && submitFailure.detail}
+            <button
+              type="button"
+              class="link-button"
+              aria-expanded={showFailureDetails}
+              on:click={() => (showFailureDetails = !showFailureDetails)}>Details</button
+            >
+            {#if showFailureDetails}<div class="benchmark-failure-detail">
+                {submitFailure.detail}
+              </div>{/if}
           {/if}
-          {#if activeLeaderboardUrl}
-            {' '}Board: {activeLeaderboardUrl}
-          {/if}
-        </p>
-      {/if}
-      {#if submitError}
-        <p class="benchmark-upload-notice warn" role="alert">{submitError}</p>
-      {/if}
-
-      <div class="benchmark-payload-toggle">
-        <button
-          type="button"
-          class="link-button"
-          aria-expanded={inspectPayload}
-          on:click={() => (inspectPayload = !inspectPayload)}
-          >{inspectPayload ? 'Hide JSON payload' : 'Inspect exact JSON payload'}</button
-        >
-        <button type="button" class="link-button" on:click={() => void copyPayloadJson()}
-          >Copy JSON</button
-        >
-      </div>
-      {#if inspectPayload}
-        <pre class="benchmark-payload-pre">{submissionJson}</pre>
+        </div>
       {/if}
 
       <div class="benchmark-upload-actions">
         <button
           type="button"
           class="button"
-          data-autofocus
-          on:click={() => (showUploadPrompt = false)}
-          >{isCurrentRunUploaded ? 'Close' : 'Keep local'}</button
+          disabled={!summary.uploadEligible || submitting}
+          on:click={() => void share()}>{submitting ? 'Sharing…' : 'Share'}</button
         >
         <button
           type="button"
-          class="button primary"
-          disabled={!summary.uploadEligible || submitting || isCurrentRunUploaded}
-          on:click={() => void confirmUpload()}
-          >{submitting
-            ? 'Uploading…'
-            : isCurrentRunUploaded
-              ? 'Uploaded'
-              : 'Upload anonymously'}</button
+          class="button"
+          data-autofocus
+          disabled={submitting}
+          on:click={dontShare}>Don't share</button
         >
       </div>
     </div>
