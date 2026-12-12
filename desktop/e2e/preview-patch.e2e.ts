@@ -1259,7 +1259,7 @@ test.describe('preview patch, Kandinsky ImageSR', () => {
     await dismissBanner(page);
     await page
       .getByRole('radiogroup', { name: 'Method' })
-      .getByRole('radio', { name: 'Redraw · AI' })
+      .getByRole('radio', { name: 'Redraw' })
       .click();
     await showPane(page, 'preview');
     const update = page

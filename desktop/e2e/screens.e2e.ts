@@ -529,7 +529,7 @@ test.describe('screens @visual', () => {
     await shoot(page, 'panel-picker-noise');
   });
 
-  test('the Upscaler list under its row, with Quick and Best marked', async ({ page }) => {
+  test('the Upscale row offers Choose others…', async ({ page }) => {
     await openApp(page, ready);
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
@@ -659,7 +659,7 @@ test.describe('screens @visual', () => {
     await shoot(page, 'panel-kandinsky');
   });
 
-  test('Kandinsky ImageSR, the Creativity popover on the Balanced stop', async ({ page }) => {
+  test('Kandinsky ImageSR, the Creativity radios with Balanced checked', async ({ page }) => {
     await openApp(page, {
       ...kandinsky,
       installed: [...(kandinsky.installed ?? []), 'kandinsky_imagesr_2_q8'],
@@ -978,7 +978,7 @@ test.describe('screens @visual', () => {
     await shoot(page, 'edit-quality-mac');
   });
 
-  test('Edit quality on FLUX.2 klein: the row is in its place and greyed', async ({ page }) => {
+  test('Edit with FLUX.2 klein has no Lightning switch', async ({ page }) => {
     await openApp(page, {
       ...qwenMac16,
       settings: { ...qwenMac16.settings, edit_model_id: 'flux2_klein_4b_q4_0' },
@@ -1012,7 +1012,7 @@ test.describe('screens @visual', () => {
     await shoot(page, 'edit-quality-advanced');
   });
 
-  test('Model library, Edit with a prompt, the Lightning row selected', async ({ page }) => {
+  test('Model library, Qwen Lightning 4-step mode is checked', async ({ page }) => {
     await openApp(page, qwenMac16);
     await emit(page, 'native-menu-action', 'view.models');
     const library = page.getByRole('dialog', { name: 'Model library' });
