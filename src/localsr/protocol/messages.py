@@ -1,6 +1,6 @@
 import json
 from dataclasses import asdict, dataclass, field
-from typing import Protocol
+from typing import Any, Protocol
 
 # The worker protocol is deliberately versioned independently from the desktop
 # application.  Version 1 is a backwards-compatible superset of the original
@@ -341,9 +341,18 @@ class StageCompleted:
     stage_kind: str
     step: str = ""
     fix: str = ""
+    # One measured speed sample of a stage that ran to its end: seconds, units, unit
+    # ("out_mp", "run" or "tile1024"), and, when known, backend, precision, tile, halo and cold
+    # (the model was loaded for this stage). A stage that was cut short sends none, and an old
+    # host never sees the field. A stage of three tiles or more leaves its first tile out of
+    # both seconds and units (warm-up).
+    timing: dict[str, Any] | None = None
 
     def to_json(self) -> str:
-        return json.dumps({"type": "stage_completed", "data": asdict(self)})
+        data = asdict(self)
+        if data["timing"] is None:
+            del data["timing"]
+        return json.dumps({"type": "stage_completed", "data": data})
 
 
 @dataclass
