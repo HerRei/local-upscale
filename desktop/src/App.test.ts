@@ -20660,6 +20660,42 @@ describe('Image sequence as a video', () => {
     expect(within(dialog).getByText('Could not open the image sequence')).toBeTruthy();
     expect(within(dialog).getByText(/Wait for the current queue to finish/)).toBeTruthy();
   });
+
+  it('disables frame interpolation options with PNG 16-bit sequence and blocks Start when both are set', async () => {
+    const seqOut = readySnapshot([video('clip', true)]);
+    seqOut.engine!.features.push('video_interpolation');
+    Object.assign(seqOut.settings, {
+      task: 'video',
+      video_task: 'upscale',
+      selected_video_model_id: 'frame_by_frame',
+      selected_model_id: 'hat_s_x4',
+      output_scale: 2,
+      video_container: 'sequence',
+      video_codec: 'png16',
+      video_interpolation: 'off',
+    });
+    await mountWith(seqOut);
+    const frameSelect = document.getElementById('frame-rate') as HTMLSelectElement;
+    expect(frameSelect).toBeTruthy();
+    expect(frameSelect.title).toBe('Not available with 16-bit image sequence.');
+    const options = Array.from(frameSelect.options);
+    expect(options.find((opt) => opt.value === 'off')?.disabled).toBe(false);
+    const addedFrameOptions = options.filter((opt) => opt.value !== 'off');
+    expect(addedFrameOptions.length).toBeGreaterThan(0);
+    expect(addedFrameOptions.every((opt) => opt.disabled)).toBe(true);
+
+    cleanup();
+    const conflict = structuredClone(seqOut);
+    conflict.catalog.interpolation_models.forEach((model) => (model.installed = true));
+    conflict.settings.video_interpolation = 'x2';
+    await mountWith(conflict);
+    await waitFor(() => {
+      const startBtn = document.querySelector('.status-actions .start') as HTMLButtonElement | null;
+      expect(startBtn).toBeTruthy();
+      expect(startBtn!.disabled).toBe(true);
+      expect(startBtn!.title).toBe('Turn off added frames first: they work on 8-bit pictures.');
+    });
+  });
 });
 
 describe('Remove objects', () => {
