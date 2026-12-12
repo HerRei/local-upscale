@@ -982,3 +982,65 @@ def test_the_limiter_keeps_only_the_ipv6_prefix_and_no_more_hits_than_it_needs()
     (key,) = lim.hits
     assert key == "2001:db8:aa:bb::/64"
     assert len(lim.hits[key]) == 3
+
+
+# ------------------------------------------------------------- what the unit's filters rely on
+
+AUDIT_RUN = """
+import atexit, sys
+watched = {"socket.connect", "socket.getaddrinfo", "socket.gethostbyaddr",
+           "socket.gethostbyname", "socket.getnameinfo", "socket.sendto"}
+seen = []
+sys.addaudithook(lambda event, args: event in watched and seen.append(event))
+atexit.register(lambda: print("EVENTS", ",".join(sorted(set(seen))) or "none", flush=True))
+sys.path.insert(0, sys.argv[1])
+import localsr_leaderboard as lb
+try:
+    lb.main(sys.argv[2:])
+except KeyboardInterrupt:
+    pass
+"""
+
+
+def test_the_service_makes_no_lookups_and_no_outgoing_connections(tmp_path, sample):
+    """The unit blocks connect(); this shows a whole serve session never asks for it."""
+    import signal
+    import subprocess
+    import sys
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    proc = subprocess.Popen(
+        [sys.executable, "-c", AUDIT_RUN, str(Path(lb.__file__).parent), "serve",
+         "--db", str(tmp_path / "a.sqlite3"), "--port", str(port)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )  # fmt: skip
+    try:
+        assert "localsr-leaderboard on" in proc.stderr.readline()
+        base = f"http://127.0.0.1:{port}"
+        assert post(base, sample)[0] == 200
+        for path in ("/", "/v1/leaderboard", "/healthz", "/nope"):
+            call(base + path)
+    finally:
+        proc.send_signal(signal.SIGINT)
+        out, _ = proc.communicate(timeout=10)
+    assert "EVENTS none" in out, out
+
+
+def test_no_core_dumps_is_a_no_op_off_linux_and_sets_the_flag_on_linux(tmp_path):
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, ctypes; sys.path.insert(0, sys.argv[1]); import localsr_leaderboard as lb\n"
+        "done = lb.no_core_dumps()\n"
+        "dumpable = ctypes.CDLL(None).prctl(3, 0, 0, 0, 0) if sys.platform.startswith('linux') "
+        "else None\n"
+        "print(done, dumpable)"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code, str(Path(lb.__file__).parent)],
+        capture_output=True, text=True, check=True,
+    ).stdout.split()  # fmt: skip
+    assert out == (["True", "0"] if sys.platform.startswith("linux") else ["False", "None"])

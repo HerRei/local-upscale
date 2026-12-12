@@ -29,6 +29,15 @@ RestrictAddressFamilies=AF_INET AF_INET6
 IPAddressDeny=any
 IPAddressAllow=localhost
 CapabilityBoundingSet=
+# The service only accepts connections; it never connects out or looks a name up (a test runs
+# a whole session under an audit hook to show it). Native ABI only, so the 32-bit socketcall()
+# cannot get around the filter.
+SystemCallFilter=~connect
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+# No core files (the service also sets itself non-dumpable at start, which holds even when the
+# system pipes cores to a handler that would ignore this limit).
+LimitCORE=0
 UMask=0027
 Nice=10
 CPUQuota=20%
