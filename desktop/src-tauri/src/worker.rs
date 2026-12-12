@@ -36,6 +36,38 @@ fn helper_override_path(value: &std::ffi::OsStr, host_directory: &Path) -> PathB
     }
 }
 
+/// glibc allocator settings for the engine on Linux. By default glibc hands every large
+/// tensor straight back to the OS and takes it again for the next one, which costs a third
+/// to half of the engine's CPU time in page faults. These keep the memory while a job runs
+/// (no mmap'd chunks, no trimming, a 256 MiB top pad, one arena because inference runs on
+/// a worker thread); the engine returns it with `malloc_trim` when a job ends. They use
+/// `GLIBC_TUNABLES`, which glibc 2.26 and later reads for all four settings:
+/// https://sourceware.org/glibc/manual/html_node/Memory-Allocation-Tunables.html
+/// The legacy `MALLOC_*_` variables do not cover the arena limit under the same name on
+/// every version and are not set here. Nothing is returned when the user set
+/// `GLIBC_TUNABLES` or any `MALLOC_*` variable: their own tuning wins. Not OS-gated so
+/// every platform's tests cover it; the caller applies it on Linux only.
+pub(crate) fn linux_allocator_environment<I, K, V>(
+    environment: I,
+) -> Option<(&'static str, &'static str)>
+where
+    I: IntoIterator<Item = (K, V)>,
+    K: AsRef<std::ffi::OsStr>,
+    V: AsRef<std::ffi::OsStr>,
+{
+    let user_tuned = environment.into_iter().any(|(name, value)| {
+        let name = name.as_ref().to_string_lossy();
+        (name == "GLIBC_TUNABLES" || name.starts_with("MALLOC_")) && !value.as_ref().is_empty()
+    });
+    if user_tuned {
+        return None;
+    }
+    Some((
+        "GLIBC_TUNABLES",
+        "glibc.malloc.mmap_max=0:glibc.malloc.trim_threshold=68719476736:glibc.malloc.top_pad=268435456:glibc.malloc.arena_max=1",
+    ))
+}
+
 /// The environment of an engine process: helper paths from LocalSR's own environment, the
 /// cache folders of a portable copy, and never the general permission to load pickle-based
 /// checkpoints, which a job grants only through an approved checkpoint. Every engine
@@ -52,6 +84,11 @@ pub(crate) fn set_helper_overrides(command: &mut Command) -> std::io::Result<()>
     let copy = crate::portable_copy::current();
     for (name, folder) in crate::portable_copy::engine_environment(copy, user_set) {
         command.env(name, folder);
+    }
+    if cfg!(target_os = "linux") {
+        if let Some((name, value)) = linux_allocator_environment(env::vars_os()) {
+            command.env(name, value);
+        }
     }
     Ok(())
 }

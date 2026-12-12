@@ -489,6 +489,25 @@ JOB_REQUESTS = frozenset(
 )
 
 
+def _trim_glibc_heap() -> None:
+    """Give freed heap back to the OS once a job has ended (Linux with glibc only).
+
+    The host tells glibc not to return memory while a job runs (see the allocator settings
+    in the desktop worker launch); this is where it is returned instead. Any other libc,
+    or a missing symbol, does nothing."""
+    if not sys.platform.startswith("linux"):
+        return
+    try:
+        import ctypes
+
+        trim = ctypes.CDLL("libc.so.6").malloc_trim
+        trim.argtypes = [ctypes.c_size_t]
+        trim.restype = ctypes.c_int
+        trim(0)
+    except (OSError, AttributeError):
+        return
+
+
 def _release_adapter(adapter, *, clear_metadata: bool = False) -> None:
     if adapter is None:
         return
@@ -803,6 +822,7 @@ class WorkerServer:
             self.pending_cancel_whole_batch.discard(job_id)
             self.active_cancel_keep_partial = False
             self._clear_cancel_unless_shutting_down()
+        _trim_glibc_heap()
 
     def _activate_batch_member(self, job_id: str) -> bool:
         """Focus a photo the lanes handed back. False when it was cancelled while it waited.
@@ -857,6 +877,7 @@ class WorkerServer:
                 self.pending_cancel_keep_partial.pop(job_id, None)
             self.active_cancel_keep_partial = False
             self._clear_cancel_unless_shutting_down()
+        _trim_glibc_heap()
 
     def reader_thread_func(self):
         requests = self._requests if self._requests is not None else sys.stdin

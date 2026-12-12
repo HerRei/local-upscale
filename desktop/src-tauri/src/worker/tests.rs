@@ -7523,3 +7523,64 @@ fn crop_answers_that_leave_the_zoom_soft_are_kept_for_a_report() {
     assert!(recent[0].ends_with("engine_failed: original: Image exceeds the Compare cache budget"));
     assert!(recent[1].ends_with("store_failed: showing: access denied"));
 }
+
+#[test]
+fn linux_allocator_environment_sets_glibc_tunables_when_unconfigured() {
+    let expected = Some((
+        "GLIBC_TUNABLES",
+        "glibc.malloc.mmap_max=0:glibc.malloc.trim_threshold=68719476736:glibc.malloc.top_pad=268435456:glibc.malloc.arena_max=1",
+    ));
+    assert_eq!(
+        linux_allocator_environment([("PATH", "/usr/bin"), ("HOME", "/home/user")]),
+        expected
+    );
+    // Empty user overrides count as unset, matching portable-copy environment checks.
+    assert_eq!(
+        linux_allocator_environment([("GLIBC_TUNABLES", ""), ("MALLOC_ARENA_MAX", "")]),
+        expected
+    );
+}
+
+#[test]
+fn linux_allocator_environment_skips_when_user_set_malloc_or_glibc_tunables() {
+    for name in [
+        "GLIBC_TUNABLES",
+        "MALLOC_MMAP_MAX_",
+        "MALLOC_TRIM_THRESHOLD_",
+        "MALLOC_TOP_PAD_",
+        "MALLOC_ARENA_MAX",
+        "MALLOC_MMAP_THRESHOLD_",
+        "MALLOC_CHECK_",
+        "MALLOC_PERTURB_",
+    ] {
+        assert_eq!(
+            linux_allocator_environment([("PATH", "/usr/bin"), (name, "1")]),
+            None,
+            "expected {name} to suppress allocator defaults"
+        );
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn set_helper_overrides_leaves_linux_allocator_tunables_unset_on_other_oses() {
+    let mut command = Command::new("engine");
+    set_helper_overrides(&mut command).unwrap();
+    assert!(!command.get_envs().any(|(name, _)| {
+        name.to_str()
+            .is_some_and(|key| key == "GLIBC_TUNABLES" || key.starts_with("MALLOC_"))
+    }));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn set_helper_overrides_matches_linux_allocator_environment_decision() {
+    let mut command = Command::new("engine");
+    set_helper_overrides(&mut command).unwrap();
+    let expected = linux_allocator_environment(env::vars_os());
+    let found = command
+        .get_envs()
+        .find(|(name, _)| *name == "GLIBC_TUNABLES")
+        .and_then(|(_, value)| value.and_then(|raw| raw.to_str()));
+    assert_eq!(found, expected.map(|(_, value)| value));
+}
