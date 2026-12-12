@@ -18006,7 +18006,7 @@ describe('Stabilise', () => {
   const guide = () => document.querySelector('.crop-guide');
   const stage = (smoothing: string) => ({ step: 'stabilise', params: { smoothing } });
 
-  it('is the first checkbox of the group Fix, unticked, with Labs', async () => {
+  it('is the first checkbox of the group Fix, unticked, without a Labs tag', async () => {
     await mountWith(shakySnapshot());
     const boxes = within(screen.getByRole('group', { name: 'Motion & timing' })).getAllByRole(
       'checkbox',
@@ -18014,7 +18014,7 @@ describe('Stabilise', () => {
     expect(boxes[0]).toBe(box());
     expect(box()!.checked).toBe(false);
     const row = box()!.closest('.fix-row') as HTMLElement;
-    expect(within(row).getByText('Labs')).toBeTruthy();
+    expect(within(row).queryByText('Labs')).toBeNull();
     expect(row.getAttribute('title')).toBe(
       'Steadies shaky handheld video. The picture is enlarged a little so its moving edges stay out of view.',
     );

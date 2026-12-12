@@ -87,7 +87,9 @@ def _encode_catalog_model(model: CatalogModel) -> dict:
         entry["redistribution_allowed"] = (
             model.license_name == "CC BY 4.0" and model.commercial_use_status == "allowed"
         )
-        # License clarification does not broaden quality/hardware claims.
+    if model.model_id == "realplksr_hfa2k_anime_x4":
+        # Softens lines and screentones, darkens paper and washes out colour on
+        # manga and comic scans (#97, #122).
         entry["support_tier"] = "labs"
     return entry
 

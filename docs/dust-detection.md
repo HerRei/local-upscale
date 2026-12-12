@@ -105,6 +105,39 @@ looking at the marks first is right too. Nothing else changes: the default sensi
   clear rights (Bringing Old Photos Back to Life: MIT code and weights per its README, but the
   scratch detector's training data is unreleased and the mirrors call the weights research-only).
 
+## Painting marks and objects
+
+These details came from [Known limitations](../KNOWN_LIMITATIONS.md).
+
+- **Dust & scratches** repairs only the places you paint or it finds. Painted marks up to about
+  8 px wide are filled from the pixels right beside them (OpenCV's Telea method). Wider marks are
+  filled by MI-GAN, a 28 MB model downloaded with the first start that has paint: it continues the
+  surroundings into the gap, taking about a quarter of a second on the CPU for each group of
+  nearby marks, so a photo with many large marks takes some seconds longer. What counts is the
+  painted width: a hairline painted with a wide brush is filled as a wide mark (in tests MI-GAN did
+  better than Telea there too). A mark across a face, lettering or other fine detail can still come
+  out wrong, and a large mark on a perfectly smooth gradient can show faint texture. Marks are
+  strokes, so a scratch painted in four strokes counts as four marks. The window and the host draw
+  the paint separately and can differ by a pixel at a stroke's edge; the result follows the host.
+  On a trackpad, move the picture with Space held or the zoom controls while painting. Videos
+  cannot be repaired.
+- **Remove objects** fills the places you paint over an object, each object in a window about
+  twice its size around it. Classic (no model) copies patches from that window at full resolution:
+  it is good for thin things (cables, posts, small signs, specks on plain ground, objects up to
+  about 48 px thick) and poor for large objects, where it can copy another object of the photo
+  into the gap or leave a flat patch. GAN uses MI-GAN at 512 px: plausible ground and walls, soft
+  and sometimes smeared for objects larger than a few hundred pixels, because the window is reduced
+  to 512 px and enlarged again. Automatic picks Classic for thin objects and the learned fill for
+  thicker ones. There is no generative fill model in the catalog: tried on photos with 512 to
+  768 px windows, FLUX.2 klein (4 steps) painted a new scene into the hole instead of removing the
+  object, and Flex.2 preview (20 steps) painted a new object in most cases, at 15 to 75 minutes and
+  8 GiB per window on a CPU. Neither beat Classic and GAN, which at least invent nothing. Videos are
+  not supported.
+- Loading the photo for `find_marks` peaks at about 2.2 GB at 24 MP and 3.5 GB at 50 MP. At the
+  default it finds about half of the marks that change the picture by 25 grey levels or more on
+  smooth areas and marks about 16 other places per megapixel (`Many marks. Check them first.` warns
+  above 50 marks per megapixel from 20 marks on).
+
 ## Changing it
 
 Score the same ten photos with the same marks before and after any change, and keep the stops where

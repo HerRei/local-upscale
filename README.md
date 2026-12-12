@@ -59,14 +59,14 @@ anything.
 - Compare the original and the result with a slider, or hold M to see the original.
 - Enhance video frame by frame, with the source timing, rotation and audio kept.
 - Process a whole folder or a queue, and save a setup as a recipe.
-- Edit with a prompt, with FLUX.2 klein, Mage-Flow-Edit-Turbo or Qwen Image Edit.
-  This is experimental. [About editing](docs/image-editing.md).
+- Edit with a prompt, with FLUX.2 klein, Mage-Flow-Edit-Turbo or Qwen Image Edit, the whole
+  photo or only a painted area. [About editing](docs/image-editing.md).
 
 It opens JPEG, PNG, WebP, TIFF, AVIF, GIF, JPEG 2000 and camera RAW files, and on
 the Mac also HEIC and JPEG XL. It saves PNG, JPEG, TIFF or WebP, on the Mac also
-HEIC, and a camera RAW photo also as a DNG that Lightroom, Capture One or darktable
-keep editing. Videos can be MP4, MOV, MKV, WebM and other common formats, and are
-saved as AV1, VP9 or FFV1, or on the Mac also as HEVC or ProRes.
+HEIC, and a camera RAW photo also as a DNG for your RAW editor. Videos can be MP4,
+MOV, MKV, WebM and other common formats, and are saved as AV1, VP9 or FFV1, or on
+the Mac also as HEVC or ProRes.
 [Video support](docs/video-support.md).
 
 Quick uses LocalSR Photo S, my own model, or Photo M on graphics cards with 6 GB
@@ -81,6 +81,19 @@ v0.8.0-beta is in preparation; the downloads below are still v0.7.3-beta.
 [Draft release notes](docs/releases/v0.8.0-beta.md).
 <!-- /release-candidate -->
 
+## Runs on
+
+- **Mac:** Apple Silicon (M1 or newer) with macOS 14 or later. Models run on the Neural
+  Engine and the GPU.
+- **NVIDIA:** RTX 20 series cards and newer with CUDA, on Windows and Linux, with driver
+  580 or newer. Older NVIDIA cards run with DirectML on Windows.
+- **AMD:** ROCm on Linux and DirectML on Windows.
+- **Intel graphics:** DirectML on Windows and OpenVINO on Windows and Linux.
+- **Any computer:** every download also runs on the processor alone.
+
+On Windows and Linux, LocalSR checks your graphics card when it first starts and offers the
+engine for it. [Platforms and hardware](docs/platforms.md) has the details.
+
 ## Download
 
 The [download page](https://localsr.com/download/) and
@@ -93,10 +106,7 @@ The [download page](https://localsr.com/download/) and
 - **Linux v0.7.4-beta:** an x86-64 AppImage, or a .deb for Ubuntu 22.04+ and
   Debian 12+.
 
-On Windows and Linux, LocalSR checks your graphics card when it first starts and
-offers the faster engine for it (NVIDIA CUDA, DirectML for AMD and Intel graphics
-on Windows, AMD ROCm on Linux). On a Mac you can also install it with
-[Homebrew](https://brew.sh/):
+On a Mac you can also install it with [Homebrew](https://brew.sh/):
 
 ```bash
 brew install --cask herrei/tap/localsr
@@ -130,8 +140,9 @@ More on the [phone app page](https://localsr.com/phone/). The source is in
 - Large images and long videos can take hours. Try a small one first.
 - On Windows and Linux, phone videos (H.264, HEVC, AAC) need an FFmpeg you install
   yourself. On the Mac they open through the system.
+- The Windows installer is not code-signed, so SmartScreen warns before it runs.
 
-The full list is in [Known limitations](KNOWN_LIMITATIONS.md).
+[Known limitations](KNOWN_LIMITATIONS.md) lists the rest on one page, Labs features included.
 
 ## What leaves your computer
 

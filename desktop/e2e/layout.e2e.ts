@@ -757,7 +757,7 @@ test.describe('contrast and targets', () => {
       library.locator('.rail-item.active small'),
       row.locator('.time b'),
       row.locator('.time span').first(),
-      row.locator('.pill.labs'),
+      row.locator('.pill.best'),
       row.getByTitle('Runs well here · Apple GPU'),
     ];
     for (const label of checks) expect(await contrastOnPage(label)).toBeGreaterThanOrEqual(4.5);

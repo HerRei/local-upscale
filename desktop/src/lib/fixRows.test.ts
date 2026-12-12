@@ -539,7 +539,7 @@ describe('fixRows', () => {
 describe('fixRows, stabilise', () => {
   const features = ['video_stabilise'];
 
-  it('is the first video row, a common Labs step_stage row with the Smoothing choice', () => {
+  it('is the first video row, a common step_stage row with the Smoothing choice and no Labs tag', () => {
     const rows = fixRows('video', features);
     expect(rows.map((row) => row.id)).toEqual([
       'stabilise',
@@ -554,7 +554,7 @@ describe('fixRows, stabilise', () => {
     expect(row).toMatchObject({
       label: 'Stabilise',
       source: 'step_stage',
-      tag: 'Labs',
+      tag: '',
       common: true,
     });
     expect(row.choice).toMatchObject({

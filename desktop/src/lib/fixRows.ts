@@ -406,7 +406,7 @@ export const SETTING_ROWS: Record<string, keyof UiSettings> = {
   [AUDIO_STEP]: 'video_clean_audio',
 };
 
-export const LABS_ROWS = new Set<string>(['deflicker', 'stabilise', 'dereflect', 'lowlight']);
+export const LABS_ROWS = new Set<string>(['deflicker', 'dereflect', 'lowlight']);
 
 const COMMON_ROWS = new Set<string>([
   'blur',

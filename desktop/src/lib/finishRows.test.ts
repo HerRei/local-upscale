@@ -68,12 +68,9 @@ describe('finishRows', () => {
     expect(finishRows('video', [], ['text']).map((row) => row.id)).toEqual([]);
   });
 
-  it('carries Labs on Faces and Text only', () => {
+  it('carries Labs on Faces only', () => {
     const rows = finishRows('image', [...ALL_FEATURES, 'image_faces'], [], ['faces']);
-    expect(rows.filter((row) => row.tag === 'Labs').map((row) => row.id)).toEqual([
-      'text',
-      'faces',
-    ]);
+    expect(rows.filter((row) => row.tag === 'Labs').map((row) => row.id)).toEqual(['faces']);
   });
 
   it('the default entry of each step', () => {

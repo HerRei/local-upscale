@@ -45,7 +45,7 @@ A zip that runs from its own folder, also from a USB stick (exFAT or NTFS). Loca
 - `*.sha256` and `SHA256SUMS`: checksums to check a download by hand.
 - `*source-and-notices.tar.gz`: the source code and licence notices for each package.
 
-Portable copies have their own [known limitations](../KNOWN_LIMITATIONS.md#portable-copies-from-v070-beta).
+What a portable copy keeps, and where it differs from an installed one: [Portable copies](updates.md#portable-copies).
 
 ## Mac
 

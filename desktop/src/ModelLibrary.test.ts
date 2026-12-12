@@ -1934,12 +1934,19 @@ describe('Library details', () => {
     );
   });
 
-  it('keeps the role to one line with the whole text as its title, and Labs on the name line', () => {
+  it('keeps the role to one line with the whole text as its title, and no Labs on the Best model', () => {
     renderLibrary(timedMac, { select: 'realplksr_nomoswebphoto_x4' });
     const role = detail().querySelector('.title-block .role');
     expect(role?.getAttribute('title')).toBe('Photo detail, also from compressed JPEGs');
     const line = detail().querySelector('.title-block .title-line');
     expect(line?.querySelector('h3')?.textContent).toBe('RealPLKSR ×4 NomosWebPhoto');
+    expect(line?.querySelector('.pill.labs')).toBeNull();
+  });
+
+  it('shows Labs on the name line of a Labs model', () => {
+    renderLibrary(timedMac, { select: 'realplksr_hfa2k_anime_x4' });
+    const line = detail().querySelector('.title-block .title-line');
+    expect(line?.querySelector('h3')?.textContent).toBe('RealPLKSR ×4 HFA2k');
     expect(line?.querySelector('.pill.labs')?.textContent).toBe('Labs');
   });
 

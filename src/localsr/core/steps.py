@@ -584,7 +584,7 @@ STEPS: tuple[StepDefinition, ...] = (
         ),
     ),
     StepDefinition(
-        # Text (Labs): finds the lines of text in a photo (core/text_recovery.py), makes them
+        # Text: finds the lines of text in a photo (core/text_recovery.py), makes them
         # again from the photo as the main model received it by plain resampling (measured to
         # read back better than the catalog's upscalers), and mixes the result into the main
         # model's by a soft mask and a strength. It runs after the main model and Faces, because

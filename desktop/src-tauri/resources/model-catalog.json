@@ -701,7 +701,7 @@
       "speed_factor": 0.7,
       "speed_tier": 2,
       "stage": "upscale",
-      "support_tier": "labs",
+      "support_tier": "supported",
       "terms_acceptance_required": false,
       "time_factor": 0.7,
       "variant": "",

@@ -124,7 +124,7 @@
       <span class="capabilities" aria-hidden="true">
         <span>Upscale 2–4×</span>
         <span>Remove noise, blur, JPEG</span>
-        <span>Video · Labs</span>
+        <span>Video</span>
       </span>
     </span>
   </button>
