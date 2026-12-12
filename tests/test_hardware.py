@@ -297,7 +297,7 @@ def test_qnn_npu_discovery_caches_probe_and_reports_c24_fields(monkeypatch, tmp_
     assert qnn_dev["name"] == "Snapdragon X Elite NPU (QNN)"
     assert qnn_dev["supports_fp16"] is False
     assert qnn_dev["is_integrated"] is True
-    assert report["npu_architectures"] == ["SPAN", "ESRGAN", "FBCNN", "NAFNet"]
+    assert report["npu_architectures"] == ["SPAN", "PULSE", "ESRGAN", "FBCNN", "NAFNet"]
     assert report["device_choice"] == {"device_id": "qnn:0", "code": "picked"}
     assert report["gpu_suggestion"] is None
     assert registered == [("QNNExecutionProvider", "C:/qnn/onnxruntime_providers_qnn.dll")]
