@@ -8810,7 +8810,7 @@ label.setting-label {
   z-index: 60;
 }
 .benchmark-upload-dialog {
-  width: min(460px, calc(100vw - 32px));
+  width: min(520px, calc(100vw - 40px));
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -8957,8 +8957,6 @@ label.setting-label {
   color: var(--secondary);
   overflow-wrap: anywhere;
 }
-.benchmark-upload-dialog {
-  width: min(520px, calc(100vw - 32px));
-  max-height: calc(100vh - 48px);
-  overflow-y: auto;
+.benchmark-upload-actions .button:first-child {
+  min-inline-size: 7.5em;
 }

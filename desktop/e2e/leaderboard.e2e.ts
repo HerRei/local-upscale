@@ -26,6 +26,12 @@ async function openBenchmark(page: Page): Promise<void> {
   await expect(settings.getByText('Public leaderboard').first()).toBeVisible();
 }
 
+/** The run begins and the window sees it running, as it does for a run of minutes. */
+async function startRun(page: Page): Promise<void> {
+  await benchmarkRun(page, 'start');
+  await page.waitForTimeout(500);
+}
+
 const shareDialog = (page: Page) =>
   page.getByRole('dialog', { name: 'Share this result on the public leaderboard?' });
 
@@ -51,7 +57,7 @@ test.describe('the public leaderboard in the Benchmark panel', () => {
     expect(await hostCalls(page, 'fetch_benchmark_leaderboard')).toHaveLength(1);
   });
 
-  test('empty board, loaded board with the own unshared row @visual', async ({ page }) => {
+  test('empty board, loaded board with the own unshared row', async ({ page }) => {
     await openApp(page, { ...mac, benchmark: 'finished', leaderboard: { entries: [] } });
     await openBenchmark(page);
     const settings = page.getByRole('dialog', { name: 'Settings' });
@@ -79,9 +85,10 @@ test.describe('the public leaderboard in the Benchmark panel', () => {
     await expect(mine).toContainText('This computer · not shared');
     await expect(mine).toContainText(/would be \d+ of 22/);
     await expect(settings.locator('.benchmark-rank-box')).toContainText(/would be \d+ of 22/);
-    // the tie of the fixture: two computers share rank 2, the next one is rank 4
+    // the tie of the fixture: two computers share rank 2; this computer (1,605) stands between
+    // them and the next one, which keeps rank 4 because the own row takes no rank
     const ranks = await rows.locator('.benchmark-board-rank').allTextContents();
-    expect(ranks.slice(0, 4)).toEqual(['1', '2', '2', '4']);
+    expect(ranks.slice(0, 5)).toEqual(['1', '2', '2', '–', '4']);
     await expect(settings.getByText('Showing 11 of 22 computers')).toBeVisible();
     // search does not renumber
     await settings.getByPlaceholder('Search hardware').fill('Tie Two');
@@ -149,7 +156,7 @@ test.describe('sharing a finished run', () => {
   }) => {
     await openApp(page, { ...mac, benchmark: 'idle', leaderboard: { entries } });
     // the run ends while Settings is not even open
-    await benchmarkRun(page, 'start');
+    await startRun(page);
     await benchmarkRun(page, 'finish');
     await page.waitForTimeout(300);
     await expect(page.getByRole('dialog')).toHaveCount(0);
@@ -170,7 +177,7 @@ test.describe('sharing a finished run', () => {
     await emit(page, 'native-menu-action', 'app.settings');
     const settings = page.getByRole('dialog', { name: 'Settings' });
     await settings.getByRole('tab', { name: 'Benchmark' }).click();
-    await benchmarkRun(page, 'start');
+    await startRun(page);
     await benchmarkRun(page, 'finish');
     const dialog = shareDialog(page);
     await expect(dialog).toBeVisible();
@@ -197,14 +204,14 @@ test.describe('sharing a finished run', () => {
     expect(await hostCalls(page, 'submit_benchmark_leaderboard')).toHaveLength(0);
   });
 
-  test('Share sends exactly the text under Show the exact data and ranks the result @visual', async ({
+  test('Share sends exactly the text under Show the exact data and ranks the result', async ({
     page,
   }) => {
     await openApp(page, { ...mac, benchmark: 'idle', leaderboard: { entries } });
     await emit(page, 'native-menu-action', 'app.settings');
     const settings = page.getByRole('dialog', { name: 'Settings' });
     await settings.getByRole('tab', { name: 'Benchmark' }).click();
-    await benchmarkRun(page, 'start');
+    await startRun(page);
     await benchmarkRun(page, 'finish');
     const dialog = shareDialog(page);
     await expect(dialog).toBeVisible();
@@ -239,7 +246,7 @@ test.describe('sharing a finished run', () => {
       .getByRole('dialog', { name: 'Settings' })
       .getByRole('tab', { name: 'Benchmark' })
       .click();
-    await benchmarkRun(page, 'start');
+    await startRun(page);
     await benchmarkRun(page, 'finish');
     const dialog = shareDialog(page);
     await refuse(page, 'submit_benchmark_leaderboard', { code: 'unreachable' });

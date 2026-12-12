@@ -8492,7 +8492,8 @@
     if (!snapshot.latest_benchmark) return;
     try {
       await navigator.clipboard.writeText(JSON.stringify(snapshot.latest_benchmark, null, 2));
-      modalMessage = 'Benchmark JSON copied. The result remains local unless you share it.';
+      modalMessage =
+        'Benchmark JSON copied. The result stays on this computer unless you share it.';
     } catch (error) {
       modalMessage = `Could not copy benchmark JSON: ${String(error)}`;
     }
@@ -8502,7 +8503,7 @@
     try {
       if (await api.exportBenchmark()) {
         modalMessage =
-          'Benchmark JSON exported. Results stay local unless you choose to upload anonymously.';
+          'Benchmark JSON exported. Results stay on this computer unless you share them.';
       }
     } catch (error) {
       modalMessage = `Could not export benchmark JSON: ${String(error)}`;
