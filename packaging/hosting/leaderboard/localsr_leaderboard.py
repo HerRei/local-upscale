@@ -24,6 +24,7 @@ import json
 import math
 import os
 import re
+import socketserver
 import sqlite3
 import statistics
 import sys
@@ -957,6 +958,13 @@ class Server(ThreadingHTTPServer):
         self.slots = threading.BoundedSemaphore(max_handlers)
         super().__init__(address, handler)
 
+    def server_bind(self):
+        # HTTPServer.server_bind looks the host name up (socket.getfqdn). The service needs no
+        # name: skipping it means it makes no lookups and no outgoing connections at all, which
+        # the unit's SystemCallFilter=~connect relies on.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
     def process_request(self, request, client_address):
         if not self.slots.acquire(blocking=False):
             try:
@@ -1198,7 +1206,23 @@ def make_handler(app: App):
     return Handler
 
 
+def no_core_dumps() -> bool:
+    """On Linux, mark the process non-dumpable: no core file with stored runs or request data,
+    whatever the system's core handler, and no ptrace or /proc/<pid>/mem by the same user."""
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        PR_SET_DUMPABLE = 4
+        return libc.prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) == 0
+    except (OSError, AttributeError):
+        return False
+
+
 def serve(args) -> None:
+    no_core_dumps()
     store = Store(args.db)
     app = App(
         store,
