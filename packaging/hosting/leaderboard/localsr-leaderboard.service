@@ -9,7 +9,7 @@ User=localsr-leaderboard
 Group=localsr-leaderboard
 ExecStart=/usr/bin/python3 /opt/localsr-leaderboard/localsr_leaderboard.py serve \
     --db /var/lib/localsr-leaderboard/leaderboard.sqlite3 \
-    --host 127.0.0.1 --port 8792 \
+    --host 127.0.0.1 --port 8794 \
     --read-only-file /var/lib/localsr-leaderboard/READONLY
 Restart=always
 RestartSec=3

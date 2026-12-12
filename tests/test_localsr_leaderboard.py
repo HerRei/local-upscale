@@ -1,6 +1,8 @@
 import copy
 import json
+import re
 import sqlite3
+from pathlib import Path
 
 import pytest
 from leaderboard_support import helpers as _helpers
@@ -421,3 +423,33 @@ def test_cli_list_hide_unhide_delete(tmp_path, capsys):
     assert lb.main(["unhide", "--db", db, "1"]) == 0 and len(store.groups()) == 1
     assert lb.main(["delete", "--db", db, "1"]) == 0 and store.groups() == []
     assert sqlite3.connect(db).execute("SELECT COUNT(*) FROM submissions").fetchone()[0] == 0
+
+
+# ------------------------------------------------------------- deployment files
+
+HOSTING = Path(__file__).resolve().parents[1] / "packaging" / "hosting"
+LB_DIR = HOSTING / "leaderboard"
+
+
+def _cli_serve_args(monkeypatch, *extra):
+    seen = []
+    monkeypatch.setattr(lb, "serve", seen.append)
+    lb.main(["serve", "--db", "x.sqlite3", *extra])
+    return seen[0]
+
+
+def test_port_is_its_own_and_the_same_in_unit_proxy_cli_and_readme(monkeypatch):
+    unit = (LB_DIR / "localsr-leaderboard.service").read_text()
+    port = re.search(r"--port (\d+)", unit).group(1)
+    assert str(_cli_serve_args(monkeypatch).port) == port
+    proxy = "".join(p.read_text() for p in sorted(LB_DIR.glob("Caddyfile*")))
+    assert f"127.0.0.1:{port}" in proxy
+    assert f"127.0.0.1:{port}" in (LB_DIR / "README.md").read_text()
+    # No other hosted service may use it (8792 is the stats dashboard).
+    others = [
+        p
+        for p in HOSTING.rglob("*")
+        if p.is_file() and LB_DIR not in p.parents and "__pycache__" not in p.parts
+    ]
+    clashes = [p.name for p in others if re.search(rf"\b{port}\b", p.read_text(errors="ignore"))]
+    assert clashes == []
