@@ -46,6 +46,13 @@ def npu_score_without_npu_work():
     return s
 
 
+def cpu_named(name):
+    """The sample with this CPU name, the hardware label kept consistent with it."""
+    s = mutate(["hardware", "cpu", "name"], name)
+    s["hardware_combo"] = name
+    return s
+
+
 BAD = {
     "bucket score without a workload in it": npu_score_without_npu_work,
     "unknown top-level field": lambda: {**SAMPLE, "user_id": "x"},
@@ -85,6 +92,15 @@ BAD = {
     "markup in cpu name": lambda: mutate(["hardware", "cpu", "name"], "<script>alert(1)</script>"),
     "email in gpu name": lambda: mutate(["hardware", "gpu", "name"], "alice@example.com gpu"),
     "path in npu name": lambda: mutate(["hardware", "npu", "name"], "C:\\Users\\alice\\npu"),
+    "bare domain in cpu name": lambda: cpu_named("www.cheap-pills.example"),
+    "domain in gpu name": lambda: mutate(
+        ["hardware", "gpu", "name"], "Buy at shop.example.com now"
+    ),
+    "short domain in npu name": lambda: mutate(["hardware", "npu", "name"], "visit evil.io"),
+    "ipv4 in cpu name": lambda: cpu_named("Apple M1 Pro 192.168.1.20"),
+    "ipv4 with port": lambda: mutate(["hardware", "gpu", "name"], "GPU 10.0.0.7:8080"),
+    "ipv6 in gpu name": lambda: mutate(["hardware", "gpu", "name"], "GPU 2001:db8::1"),
+    "ipv6 in brackets": lambda: mutate(["hardware", "npu", "name"], "NPU [fe80::1%eth0]"),
     "control chars": lambda: mutate(["hardware", "cpu", "name"], "Apple\x00M1 Pro"),
     "long name": lambda: mutate(["hardware", "cpu", "name"], "A" * 81),
     "combo without cpu": lambda: mutate(["hardware_combo"], "Some other machine"),
@@ -810,3 +826,43 @@ def test_groups_take_app_version_from_its_column_and_cache_only_what_the_page_ne
     (g,) = store.groups()
     assert g["app_version"] == "0.8.0"
     assert set(g["sub"]) == {"hardware", "workloads", "suite_tier"}
+
+
+REAL_NAMES = [
+    "Ryzen 9 7950X",
+    "Apple M3 Pro",
+    "Intel(R) Core(TM) i7-1165G7 @ 2.80GHz",
+    "AMD Radeon RX 9060 XT",
+    "NVIDIA GeForce RTX 4090",
+    "13th Gen Intel(R) Core(TM) i9-13900K",
+    "Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz",
+    "AMD Ryzen AI 9 HX 370 w/ Radeon 890M",
+    "Snapdragon X Elite X1E-80-100",
+    "Qualcomm(R) Adreno(TM) X1-85 GPU",
+    "AMD Radeon Pro 5500M (OpenGL 4.1 ATI-4.8.101)",
+    "Intel® Core™ Ultra 7 155H",
+    "Apple M1 Max (10c)",
+    "Intel AI Boost",
+    "AMD EPYC 9654 96-Core Processor",
+]
+
+
+@pytest.mark.parametrize("name", REAL_NAMES)
+def test_real_hardware_names_pass_the_address_filter(name):
+    s = copy.deepcopy(SAMPLE)
+    s["hardware"]["cpu"]["name"] = name
+    s["hardware"]["gpu"]["name"] = name
+    s["hardware_combo"] = name
+    lb.validate(s)
+
+
+def test_a_spelling_variant_does_not_replace_the_group_label(tmp_path):
+    store = lb.Store(tmp_path / "label.sqlite3")
+    store.add(make("Label Target M9", 1.0), 1_790_000_000)
+    store.add(make("Label Target M9", 1.1), 1_790_000_001)
+    # The variant normalises to the same group and sits closest to the median.
+    store.add(make("LABEL-TARGET-M9 (12c)", 1.05), 1_790_000_002)
+    (g,) = store.groups()
+    assert g["runs"] == 3
+    assert g["sub"]["hardware"]["cpu"]["name"] == "Label Target M9"
+    assert lb.combo_of(g["sub"]["hardware"]).startswith("Label Target M9 · Label Target M9")
