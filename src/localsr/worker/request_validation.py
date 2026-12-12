@@ -542,6 +542,10 @@ def validate_patch_request(data: Any) -> None:
 
 def validate_region_request(data: Any) -> None:
     _validate_object(data, _REGION_SPEC, "compare region request")
+    try:
+        require_ordinary_source(data["image_path"])
+    except ValueError as error:
+        raise InvalidRequest(str(error)) from None
 
 
 def validate_diagnose_request(data: Any) -> None:

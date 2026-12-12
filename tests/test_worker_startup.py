@@ -104,6 +104,88 @@ def test_the_handshake_lists_match_the_feature_and_engine_checks():
     assert features == server._engine_features(engines)
 
 
+def test_non_macos_handshake_builds_video_engines_without_importing_torch(tmp_path):
+    fake_torch_dir = tmp_path / "torch"
+    fake_torch_dir.mkdir()
+    (fake_torch_dir / "version.py").write_text(
+        'from typing import Optional\ncuda: Optional[str] = "12.8"\nhip: Optional[str] = None\n',
+        encoding="utf-8",
+    )
+    code = f"""
+import importlib.metadata, json, platform, sys
+from types import SimpleNamespace
+from localsr.core import video_engines
+from localsr.worker import server
+
+real_version = importlib.metadata.version
+real_find_spec = video_engines.find_spec
+cases = [
+    ("linux", "x86_64", {{"torch": "2.13.0+cu130", "diffusers": "0.38.0"}}, None),
+    ("linux", "x86_64", {{"torch": "2.13.0+rocm7.2", "diffusers": "0.38.0"}}, None),
+    ("win32", "AMD64", {{"torch": "2.13.0+cu130", "diffusers": "0.38.0"}}, None),
+    ("win32", "AMD64", {{"torch": "2.4.1+cpu", "diffusers": "0.38.0"}}, None),
+    ("linux", "x86_64", {{"torch": "2.13.0+cpu", "diffusers": "0.38.0"}}, None),
+    ("linux", "x86_64", {{"torch": "2.13.0+xpu", "diffusers": "0.38.0"}}, None),
+    ("linux", "x86_64", {{"torch": "2.13.0", "diffusers": "0.38.0"}}, None),
+    ("linux", "x86_64", {{"torch": "2.13.0", "diffusers": "0.38.0"}}, {str(fake_torch_dir)!r}),
+]
+results = []
+for plat, arch, versions, torch_dir in cases:
+    sys.platform = plat
+    platform.machine = lambda a=arch: a
+    video_engines.version = lambda name, v=versions: v[name] if name in v else real_version(name)
+    if torch_dir is not None:
+        video_engines.find_spec = (
+            lambda name, d=torch_dir: SimpleNamespace(submodule_search_locations=[d])
+            if name == "torch"
+            else real_find_spec(name)
+        )
+    else:
+        video_engines.find_spec = real_find_spec
+    features, engines = server._handshake_lists()
+    torch_loaded = [m for m in sys.modules if m == "torch" or m.startswith("torch.")]
+    results.append({{
+        "plat": plat,
+        "torch": versions["torch"],
+        "torch_dir": torch_dir,
+        "engines": engines,
+        "has_flashvsr_feature": "video_flashvsr" in features,
+        "has_seedvr2_feature": "video_seedvr2" in features,
+        "torch_loaded": torch_loaded,
+    }})
+print(json.dumps(results))
+"""
+    completed = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=_worker_env(),
+        timeout=60,
+        check=True,
+    )
+    results = json.loads(completed.stdout.strip().splitlines()[-1])
+    for row in results:
+        assert row["torch_loaded"] == [], f"torch imported on {row}: {row['torch_loaded']}"
+    assert results[0]["engines"] == ["spandrel_image", "seedvr2", "flashvsr"]
+    assert results[0]["has_flashvsr_feature"] is True
+    assert results[1]["engines"] == ["spandrel_image", "seedvr2", "flashvsr"]
+    assert results[1]["has_flashvsr_feature"] is True
+    assert results[2]["engines"] == ["spandrel_image", "seedvr2", "flashvsr"]
+    assert results[2]["has_flashvsr_feature"] is True
+    assert results[3]["engines"] == ["spandrel_image"]
+    assert results[3]["has_seedvr2_feature"] is False
+    assert results[3]["has_flashvsr_feature"] is False
+    assert results[4]["engines"] == ["spandrel_image", "seedvr2"]
+    assert results[4]["has_flashvsr_feature"] is False
+    assert results[5]["engines"] == ["spandrel_image", "seedvr2"]
+    assert results[5]["has_flashvsr_feature"] is False
+    assert results[6]["engines"] == ["spandrel_image", "seedvr2"]
+    assert results[6]["has_flashvsr_feature"] is False
+    assert results[7]["engines"] == ["spandrel_image", "seedvr2", "flashvsr"]
+    assert results[7]["has_flashvsr_feature"] is True
+
+
 def test_worker_startup_ready_handshake_and_capabilities():
     process = subprocess.Popen(
         [sys.executable, "-u", "-m", "localsr.worker"],
