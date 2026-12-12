@@ -9,9 +9,20 @@ pub fn work_profile(
     frames: u64,
     hdr: &str,
 ) -> (String, f64) {
-    let Ok(mut message) = serde_json::from_str::<Value>(request) else {
+    let Ok(message) = serde_json::from_str::<Value>(request) else {
         return (String::new(), 0.0);
     };
+    work_profile_of(message, width, height, frames, hdr)
+}
+
+/// `work_profile` for a request that is already parsed (the caller needs the parse for more).
+pub fn work_profile_of(
+    mut message: Value,
+    width: u32,
+    height: u32,
+    frames: u64,
+    hdr: &str,
+) -> (String, f64) {
     // Editing has denoising steps and bounded output dimensions, not the source
     // image's restoration tiles: its work is one edit of the model, speed, steps, output
     // size and Expert settings on this device, and never borrows a restoration job's tile

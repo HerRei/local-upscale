@@ -93,7 +93,11 @@ fn save_bytes(preview_root: &Path, bytes: &[u8], extension: &str) -> AppResult<S
                 destination.display()
             )));
         }
-        Ok(meta) if meta.len() == bytes.len() as u64 => {
+        // A cache file counts only when it holds exactly these bytes (it may be torn).
+        Ok(meta)
+            if meta.len() == bytes.len() as u64
+                && fs::read(&destination).is_ok_and(|saved| saved == bytes) =>
+        {
             return asset_url_for_file(&destination);
         }
         Ok(_) => {}
@@ -108,8 +112,9 @@ fn save_bytes(preview_root: &Path, bytes: &[u8], extension: &str) -> AppResult<S
             .write(true)
             .create_new(true)
             .open(&temporary)?;
+        // No sync: this is a cache. A file a power cut lost or tore is found below (its
+        // length or bytes differ from the picture) and written again.
         file.write_all(bytes)?;
-        file.sync_all()?;
         drop(file);
         if rename_with_retries(&temporary, &destination).is_ok() {
             return Ok(destination.clone());
@@ -531,6 +536,57 @@ mod tests {
         let saved = confined_preview_path(&preview_root, &url).unwrap();
         assert_ne!(saved, held);
         assert_eq!(fs::read(saved).unwrap(), bytes);
+    }
+
+    #[test]
+    fn a_missing_or_torn_cache_file_is_written_again() {
+        // The cache is written without a sync, so after a power cut a file can be missing, cut
+        // short, or have its full length with nothing (zeros) in it. All three are rebuilt.
+        let dir = tempfile::tempdir().unwrap();
+        let preview_root = dir.path().join("previews");
+        let bytes = b"\xff\xd8\xff\xe0jpeg-cache-entry";
+        let url = save_jpeg_bytes(&preview_root, bytes).unwrap();
+        let path = confined_preview_path(&preview_root, &url).unwrap();
+        for torn in [
+            None,
+            Some(vec![]),
+            Some(bytes[..5].to_vec()),
+            Some(vec![0; bytes.len()]),
+        ] {
+            match &torn {
+                None => fs::remove_file(&path).unwrap(),
+                Some(content) => fs::write(&path, content).unwrap(),
+            }
+            let again = save_jpeg_bytes(&preview_root, bytes).unwrap();
+            assert_eq!(again, url, "{torn:?}");
+            assert_eq!(fs::read(&path).unwrap(), bytes, "{torn:?}");
+        }
+        let files: Vec<_> = fs::read_dir(&preview_root).unwrap().collect();
+        assert_eq!(files.len(), 1, "no temporary file stays behind");
+    }
+
+    /// `cargo test --lib preview_save_bench -- --ignored --nocapture`: the same run before
+    /// and after dropping the sync.
+    #[test]
+    #[ignore = "micro-benchmark: run by hand"]
+    fn preview_save_bench() {
+        let dir = tempfile::tempdir().unwrap();
+        let preview_root = dir.path().join("previews");
+        let mut times = Vec::new();
+        for n in 0..60u32 {
+            let mut bytes = vec![0xffu8, 0xd8, 0xff, 0xe0];
+            bytes.extend(
+                (0..300_000u32).map(|i| (i.wrapping_mul(2654435761).wrapping_add(n) >> 7) as u8),
+            );
+            let start = std::time::Instant::now();
+            save_jpeg_bytes(&preview_root, &bytes).unwrap();
+            times.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        println!(
+            "PREVIEWBENCH save_jpeg_bytes(300 kB, new file) median={:.3}ms",
+            times[times.len() / 2]
+        );
     }
 
     #[test]
