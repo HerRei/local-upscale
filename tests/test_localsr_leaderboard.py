@@ -752,3 +752,61 @@ def test_a_burst_of_connections_gets_answers_not_resets(served):
     for t in threads:
         t.join()
     assert set(results) <= {b"200", b"503"}, sorted(set(results))
+
+
+# ------------------------------------------------------------- size and the cache
+
+
+def test_a_full_board_refuses_new_runs_and_hidden_runs_count(served):
+    app, base = served
+    app.max_rows = 3
+    app.limits.per_client = 100
+    for i in range(3):
+        assert post(base, make(f"Full CPU {i}", 1 + i / 10))[0] == 200
+    app.store.set_hidden([1], 1)
+    status, body, headers = post(base, make("Full CPU 3", 1.4))
+    assert status == 503 and b"full" in body and headers["Cache-Control"] == "no-store"
+    assert post(base, make("Full CPU 2", 1.2))[0] == 200  # a repeat is still acknowledged
+    assert app.store.db.execute("SELECT COUNT(*) FROM submissions").fetchone()[0] == 3
+
+
+def _count_rebuilds(app, monkeypatch, delay=0.0):
+    calls, real = [], app.store.groups
+
+    def counted():
+        calls.append(1)
+        time.sleep(delay)
+        return real()
+
+    monkeypatch.setattr(app.store, "groups", counted)
+    return calls
+
+
+def test_a_repeated_run_reuses_the_cache(served, sample, monkeypatch):
+    app, base = served
+    calls = _count_rebuilds(app, monkeypatch)
+    post(base, sample, headers={"X-Forwarded-For": "1.1.1.1"})
+    assert len(calls) == 1
+    post(base, sample, headers={"X-Forwarded-For": "2.2.2.2"})
+    assert len(calls) == 1
+
+
+def test_cache_rebuilds_are_serialized(served, monkeypatch):
+    app, _ = served
+    calls = _count_rebuilds(app, monkeypatch, delay=0.2)
+    app.cache = None
+    threads = [threading.Thread(target=app.groups) for _ in range(10)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(calls) == 1
+
+
+def test_groups_take_app_version_from_its_column_and_cache_only_what_the_page_needs(tmp_path):
+    store = lb.Store(tmp_path / "v.sqlite3")
+    store.add(make("Column CPU"), 1_790_000_000)
+    store.db.execute("UPDATE submissions SET payload=json_set(payload,'$.app_version','9.9.9')")
+    (g,) = store.groups()
+    assert g["app_version"] == "0.8.0"
+    assert set(g["sub"]) == {"hardware", "workloads", "suite_tier"}

@@ -64,6 +64,7 @@ The page and the JSON refresh within 30 seconds.
 
 ```sh
 ... list  --db /var/lib/localsr-leaderboard/leaderboard.sqlite3 "RTX 4090"   # ids of matching runs
+... list  --db ... --oldest ""   # the 200 oldest runs, for pruning a full board
 ... hide  --db ... 12 13       # take runs off the board, keep them in the file
 ... unhide --db ... 12
 ... delete --db ... 12 13      # remove for good (also the path for a deletion request)
@@ -86,6 +87,12 @@ sudo rm    /var/lib/localsr-leaderboard/READONLY     # back to normal
 Body at most 16 KB (Caddy and the service), JSON only, 5 submissions per client and hour (in
 memory, lost on restart, never written down), 300 accepted submissions per clock hour overall,
 identical results are stored once for 7 days. Tune with `--per-client` and `--per-hour`.
+
+At most 5000 stored runs, hidden ones included (`--max-rows`). Past that, new runs get 503 "full"
+and the board stays as it is. Memory grows with the number of distinct machines; 5000 of them
+measured about 96 MB after a submission, under the unit's `MemoryMax=128M`. To make room, delete
+runs (hiding does not free a place): `list --oldest ""` shows the oldest ids, `delete` removes
+them. Raise `--max-rows` only together with `MemoryMax`.
 
 ## Tests
 

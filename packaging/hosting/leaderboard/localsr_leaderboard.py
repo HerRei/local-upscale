@@ -34,6 +34,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 MAX_BODY = 16 * 1024
+# Stored runs, hidden ones included, before new runs are refused as "full" (memory stays bounded).
+MAX_ROWS = 5000
 # How long a statement waits for another connection's lock (the owner CLI) before giving up.
 BUSY_TIMEOUT = 2.0
 SOCKET_TIMEOUT = 10
@@ -407,10 +409,17 @@ class Store:
         self.lock = threading.Lock()
 
     def add(
-        self, sub: dict, now: float, cap: int | None = None, read_only=None, dup_window=7 * 86400
+        self,
+        sub: dict,
+        now: float,
+        cap: int | None = None,
+        read_only=None,
+        max_rows: int | None = None,
+        dup_window=7 * 86400,
     ) -> str:
-        """Store a validated submission: "added", "duplicate", "busy" (the hourly cap) or
-        "read_only" (the `read_only` callable said so, asked again right before the insert).
+        """Store a validated submission: "added", "duplicate", "busy" (the hourly cap), "full"
+        (`max_rows` stored, hidden ones included) or "read_only" (the `read_only` callable said
+        so, asked again right before the insert).
 
         The duplicate check, the cap and the insert happen in one transaction under the lock."""
         fp = fingerprint(sub)
@@ -419,7 +428,7 @@ class Store:
             self.db.execute("BEGIN IMMEDIATE")
             try:
                 since = int(now - dup_window) // 3600 * 3600
-                status = self._add(sub, fp, hour, cap, since, read_only)
+                status = self._add(sub, fp, hour, cap, since, read_only, max_rows)
                 self.db.execute("COMMIT" if status == "added" else "ROLLBACK")
             except BaseException:
                 if self.db.in_transaction:
@@ -427,7 +436,7 @@ class Store:
                 raise
             return status
 
-    def _add(self, sub: dict, fp: str, hour: int, cap: int | None, since: int, read_only) -> str:
+    def _add(self, sub, fp, hour, cap, since, read_only, max_rows) -> str:
         if self.db.execute(
             "SELECT 1 FROM submissions WHERE fingerprint=? AND created_hour>=? LIMIT 1", (fp, since)
         ).fetchone():
@@ -435,6 +444,9 @@ class Store:
         row = self.db.execute("SELECT accepted FROM hourly WHERE hour=?", (hour,)).fetchone()
         if cap is not None and row and row[0] >= cap:
             return "busy"
+        if max_rows is not None:
+            if self.db.execute("SELECT COUNT(*) FROM submissions").fetchone()[0] >= max_rows:
+                return "full"
         if read_only is not None and read_only():
             return "read_only"
         sc = sub["scores"]
@@ -467,12 +479,18 @@ class Store:
         """Visible runs merged per hardware combination, medians per bucket."""
         with self.lock:
             rows = self.db.execute(
-                "SELECT id,group_key,overall,cpu_score,gpu_score,npu_score,payload FROM submissions "
-                "WHERE hidden=0 ORDER BY id"
+                "SELECT id,group_key,overall,cpu_score,gpu_score,npu_score,app_version "
+                "FROM submissions WHERE hidden=0 ORDER BY id"
             ).fetchall()
         by: dict[str, list] = {}
         for r in rows:
             by.setdefault(r[1], []).append(r)
+        # The run closest to the median stands for the group's workload times.
+        reps = {}
+        for key, runs in by.items():
+            median_overall = statistics.median(r[2] for r in runs)
+            reps[key] = min(runs, key=lambda r, m=median_overall: (abs(r[2] - m), -r[0]))[0]
+        payloads = self._payloads(list(reps.values()))
         out = []
         for key, runs in by.items():
 
@@ -481,16 +499,14 @@ class Store:
                 return round(statistics.median(vals)) if vals else None
 
             overalls = [r[2] for r in runs]
-            # The run closest to the median stands for the group's workload times.
-            median_overall = statistics.median(overalls)
-            rep = min(runs, key=lambda r: (abs(r[2] - median_overall), -r[0]))
-            sub = json.loads(rep[6])
-            latest = json.loads(runs[-1][6])
+            full = payloads[reps[key]]
+            # Only what the page and the JSON show; the rest of the payload stays on disk.
+            sub = {k: full[k] for k in ("hardware", "workloads", "suite_tier")}
             out.append(
                 {
                     "id": "comm-" + hashlib.sha1(key.encode()).hexdigest()[:12],
                     "sub": sub,
-                    "app_version": latest["app_version"],
+                    "app_version": runs[-1][6],
                     "runs": len(runs),
                     "overall": med(2),
                     "cpu": med(3),
@@ -502,14 +518,27 @@ class Store:
             )
         return out
 
+    def _payloads(self, ids: list[int]) -> dict[int, dict]:
+        out = {}
+        for i in range(0, len(ids), 500):
+            chunk = ids[i : i + 500]
+            with self.lock:
+                rows = self.db.execute(
+                    f"SELECT id,payload FROM submissions WHERE id IN ({','.join('?' * len(chunk))})",
+                    chunk,
+                ).fetchall()
+            out.update((r[0], json.loads(r[1])) for r in rows)
+        return out
+
     # ---- owner commands
-    def find(self, match: str):
+    def find(self, match: str, oldest: bool = False):
         like = f"%{match}%"
         with self.lock:
             return self.db.execute(
                 "SELECT id,created_hour,hidden,overall,os,app_version,"
                 "json_extract(payload,'$.hardware_combo') FROM submissions "
-                "WHERE json_extract(payload,'$.hardware_combo') LIKE ? ORDER BY id DESC LIMIT 200",
+                "WHERE json_extract(payload,'$.hardware_combo') LIKE ? "
+                f"ORDER BY id {'ASC' if oldest else 'DESC'} LIMIT 200",
                 (like,),
             ).fetchall()
 
@@ -752,22 +781,42 @@ class App:
         per_client=5,
         per_hour_global=300,
         clock=time.time,
+        max_rows=MAX_ROWS,
     ):
         self.store, self.readonly_file, self.clock = store, readonly_file, clock
         self.limits = Limits(per_client)
         self.global_cap = per_hour_global
-        self.cache: tuple[float, list] | None = None
+        self.max_rows = max_rows
+        # (built at, version, groups). `version` counts accepted inserts; a cache built at
+        # version v holds every run accepted up to v.
+        self.cache: tuple[float, int, list] | None = None
+        self.version = 0
+        self.version_lock = threading.Lock()
+        self.rebuild_lock = threading.Lock()
 
     def read_only(self) -> bool:
         return os.environ.get("LOCALSR_LB_READONLY") == "1" or bool(
             self.readonly_file and self.readonly_file.exists()
         )
 
-    def groups(self, fresh=False) -> list[dict]:
-        now = self.clock()
-        if fresh or not self.cache or now - self.cache[0] > 30:
-            self.cache = (now, self.store.groups())
-        return self.cache[1]
+    def inserted(self) -> int:
+        """Note an accepted insert; returns the version a cache must reach to include it."""
+        with self.version_lock:
+            self.version += 1
+            return self.version
+
+    def _fresh(self, need: int):
+        c = self.cache
+        return c is not None and c[1] >= need and self.clock() - c[0] <= 30
+
+    def groups(self, need: int = 0) -> list[dict]:
+        """The cached groups, rebuilt by one thread at a time when stale or older than `need`."""
+        if not self._fresh(need):
+            with self.rebuild_lock:
+                if not self._fresh(need):
+                    version = self.version  # read first: every run up to it is in the rows
+                    self.cache = (self.clock(), version, self.store.groups())
+        return self.cache[2]
 
 
 class _DeadlineReader(io.RawIOBase):
@@ -1012,7 +1061,13 @@ def make_handler(app: App):
                 sub = validate(json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_keys))
             except (Invalid, ValueError, RecursionError) as error:
                 return self.json(422, {"message": f"Rejected: {error}"})
-            status = app.store.add(sub, now, app.global_cap, app.read_only)
+            status = app.store.add(sub, now, app.global_cap, app.read_only, app.max_rows)
+            if status == "full":
+                return self.json(
+                    503,
+                    {"message": "The leaderboard is full right now. Try again later."},
+                    {"Retry-After": "3600", "Cache-Control": "no-store"},
+                )
             if status == "read_only":
                 return self.json(503, {"message": "The leaderboard is read-only right now."})
             if status == "busy":
@@ -1021,7 +1076,8 @@ def make_handler(app: App):
                     {"message": "The leaderboard is busy. Try again later."},
                     {"Retry-After": "3600", "Cache-Control": "no-store"},
                 )
-            groups = app.groups(fresh=True)
+            # A new run needs a cache that includes it; a repeated run reuses the cache.
+            groups = app.groups(app.inserted() if status == "added" else 0)
             place = placement(
                 groups, "comm-" + hashlib.sha1(group_key(sub).encode()).hexdigest()[:12]
             )
@@ -1048,6 +1104,7 @@ def serve(args) -> None:
         Path(args.read_only_file) if args.read_only_file else None,
         args.per_client,
         args.per_hour,
+        max_rows=args.max_rows,
     )
     server = Server((args.host, args.port), make_handler(app), args.max_handlers)
     print(f"localsr-leaderboard on {args.host}:{args.port}", file=sys.stderr, flush=True)
@@ -1069,6 +1126,12 @@ def main(argv=None) -> int:
     s.add_argument(
         "--per-hour", type=int, default=300, help="accepted submissions per clock hour, all clients"
     )
+    s.add_argument(
+        "--max-rows",
+        type=int,
+        default=MAX_ROWS,
+        help="stored runs (hidden ones too) before new runs are refused as full",
+    )
     for name, text in (
         ("list", "show runs whose hardware label contains TEXT (ids for hide and delete)"),
         ("hide", "hide runs by id; they stay in the file"),
@@ -1080,13 +1143,15 @@ def main(argv=None) -> int:
         c.add_argument(
             "items", nargs="+" if name != "list" else "?", help="TEXT" if name == "list" else "ids"
         )
+        if name == "list":
+            c.add_argument("--oldest", action="store_true", help="oldest runs first")
     a = p.parse_args(argv)
     if a.cmd == "serve":
         serve(a)
         return 0
     store = Store(a.db)
     if a.cmd == "list":
-        for r in store.find(a.items or ""):
+        for r in store.find(a.items or "", a.oldest):
             print(
                 f"{r[0]}\t{time.strftime('%Y-%m-%d %H:00', time.gmtime(r[1]))}\t{'HIDDEN' if r[2] else 'shown'}\t{r[3]}\t{r[5]}\t{r[6]}"
             )
