@@ -1,7 +1,10 @@
 import copy
 import json
 import re
+import socket
 import sqlite3
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -468,3 +471,68 @@ def test_proxy_config_is_a_site_block_for_the_shared_caddy():
     # Slow uploads are read by Caddy, not by one of the service's few threads.
     assert re.search(r"request_buffers\s+16KB", code) and re.search(r"max_size\s+16KB", code)
     assert not re.search(r"^\s*log\b", code, re.M)  # no access log for this host
+
+
+# ------------------------------------------------------------- slow clients
+
+
+def _port(base):
+    return int(base.rsplit(":", 1)[1])
+
+
+def _raw(port, data, timeout=5.0):
+    s = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+    s.sendall(data)
+    out = b""
+    try:
+        while chunk := s.recv(65536):
+            out += chunk
+    except (TimeoutError, ConnectionResetError):
+        pass
+    s.close()
+    return out
+
+
+def test_handlers_are_bounded_and_extra_connections_get_a_quick_503(tmp_path):
+    app = lb.App(lb.Store(tmp_path / "b.sqlite3"))
+    srv = lb.Server(("127.0.0.1", 0), lb.make_handler(app), max_handlers=2)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+    try:
+        idle = [socket.create_connection(("127.0.0.1", port)) for _ in range(2)]
+        for s in idle:
+            s.sendall(b"GET /healthz HTTP/1.1\r\n")  # never finishes its headers
+        time.sleep(0.3)
+        t0 = time.monotonic()
+        busy = _raw(port, b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n")
+        assert busy.startswith(b"HTTP/1.0 503") and time.monotonic() - t0 < 2
+        assert b"no-store" in busy
+        for s in idle:
+            s.close()
+        time.sleep(0.3)
+        assert _raw(port, b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n").startswith(b"HTTP/1.0 200")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_a_trickling_request_is_cut_at_the_deadline(served, monkeypatch):
+    monkeypatch.setattr(lb, "REQUEST_DEADLINE", 1.0, raising=False)
+    _, base = served
+    s = socket.create_connection(("127.0.0.1", _port(base)), timeout=5)
+    s.sendall(b"POST /v1/submissions HTTP/1.1\r\nHost: x\r\n")
+    t0, closed_after = time.monotonic(), None
+    while time.monotonic() - t0 < 4:
+        try:
+            s.sendall(b"X-Slow: a\r\n")  # one header line every 0.25 s, never the end
+            s.settimeout(0.25)
+            if s.recv(1) == b"":
+                closed_after = time.monotonic() - t0
+                break
+        except TimeoutError:
+            continue
+        except OSError:
+            closed_after = time.monotonic() - t0
+            break
+    s.close()
+    assert closed_after is not None and closed_after < 2.5

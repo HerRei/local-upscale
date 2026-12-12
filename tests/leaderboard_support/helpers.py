@@ -5,7 +5,6 @@ import sys
 import threading
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -120,11 +119,11 @@ def served(tmp_path):
         store, tmp_path / "READONLY", per_client=3, per_hour_global=50, clock=lambda: clock["t"]
     )
     app.clock_state = clock
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), lb.make_handler(app))
-    srv.daemon_threads = True
+    srv = lb.Server(("127.0.0.1", 0), lb.make_handler(app))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield app, f"http://127.0.0.1:{srv.server_address[1]}"
     srv.shutdown()
+    srv.server_close()
 
 
 def call(url, body=None, headers=None, method=None, raw=None):
