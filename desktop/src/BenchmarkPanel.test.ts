@@ -177,6 +177,18 @@ describe('BenchmarkPanel', () => {
     expect(onFetchLeaderboard).not.toHaveBeenCalled();
   });
 
+  it('explains the fixed score scale in both help tips', async () => {
+    render(BenchmarkPanel, { snapshot: makeSnapshot(true) });
+    for (const label of ['Overall score', 'Public leaderboard']) {
+      await fireEvent.focus(screen.getByRole('button', { name: `About ${label}` }));
+      const tip = screen.getByRole('tooltip');
+      expect(tip.textContent).toContain('1,000 is a fixed reference score.');
+      expect(tip.textContent).toContain('A score of 2,000 means twice the speed on this test.');
+      expect(tip.textContent).not.toContain('M1 Pro');
+      await fireEvent.blur(screen.getByRole('button', { name: `About ${label}` }));
+    }
+  });
+
   it('names no baseline, source filter or reference machine anywhere', async () => {
     const { container } = render(BenchmarkPanel, {
       snapshot: makeSnapshot(true),

@@ -37,7 +37,35 @@ const shareDialog = (page: Page) =>
 
 export async function shot(page: Page, name: string): Promise<void> {
   await page.evaluate(() => document.fonts.ready);
-  await page.screenshot({ path: `../../Notes/080-work/lba/shots/${name}.png`, fullPage: false });
+  await page.screenshot({ path: test.info().outputPath(`${name}.png`), fullPage: false });
+}
+
+for (const theme of ['light', 'dark'] as const) {
+  test(`benchmark score help and export in ${theme}`, async ({ page }) => {
+    await openApp(page, {
+      ...withBoard,
+      settings: { ...(mac.settings ?? {}), appearance: theme },
+    });
+    await openBenchmark(page);
+    const settings = page.getByRole('dialog', { name: 'Settings' });
+    await expect(settings.locator('.benchmark-hero-score')).toHaveText('1,605');
+    for (const label of ['Overall score', 'Public leaderboard']) {
+      await settings.getByRole('button', { name: `About ${label}` }).focus();
+      const tip = settings.getByRole('tooltip');
+      await expect(tip).toBeInViewport();
+      const tipBox = (await tip.boundingBox())!;
+      const panelBox = (await settings.locator('.settings-panel').boundingBox())!;
+      expect(tipBox.y).toBeGreaterThanOrEqual(panelBox.y);
+      expect(tipBox.y + tipBox.height).toBeLessThanOrEqual(panelBox.y + panelBox.height);
+      await expect(tip).toContainText('1,000 is a fixed reference score.');
+      await expect(tip).toContainText('A score of 2,000 means twice the speed on this test.');
+      await expect(tip).not.toContainText('M1 Pro');
+      await shot(page, `${theme}-${label === 'Overall score' ? 'score' : 'leaderboard'}-help`);
+    }
+    await settings.getByRole('button', { name: 'Export JSON…' }).click();
+    expect(await hostCalls(page, 'choose_benchmark_export')).toHaveLength(1);
+    expect(await hostCalls(page, 'submit_benchmark_leaderboard')).toHaveLength(0);
+  });
 }
 
 test.describe('the public leaderboard in the Benchmark panel', () => {
@@ -260,10 +288,9 @@ test.describe('sharing a finished run', () => {
   });
 });
 
-// Screenshots for review, Light and Dark: Notes/080-work/lba/shots/.
+// Screenshots for review, Light and Dark, in the test output directory.
 for (const theme of ['dark', 'light'] as const) {
-  test(`screenshots of the board and the share dialog, ${theme}`, async ({ page }, info) => {
-    test.skip(info.project.name !== 'chromium-1440', 'one set of pictures is enough');
+  test(`screenshots of the board and the share dialog, ${theme}`, async ({ page }) => {
     const look = { settings: { ...(mac.settings ?? {}), appearance: theme } };
     await openApp(page, { ...mac, ...look, benchmark: 'idle', leaderboard: { entries: [] } });
     await emit(page, 'native-menu-action', 'app.settings');
@@ -278,8 +305,7 @@ for (const theme of ['dark', 'light'] as const) {
 
   test(`screenshots of a loaded board, offline, the dialog and after Share, ${theme}`, async ({
     page,
-  }, info) => {
-    test.skip(info.project.name !== 'chromium-1440', 'one set of pictures is enough');
+  }) => {
     const look = { settings: { ...(mac.settings ?? {}), appearance: theme } };
     await openApp(page, { ...mac, ...look, benchmark: 'finished', leaderboard: { entries } });
     await emit(page, 'native-menu-action', 'app.settings');
