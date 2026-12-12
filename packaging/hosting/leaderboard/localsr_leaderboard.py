@@ -799,6 +799,8 @@ class Server(ThreadingHTTPServer):
     """At most `max_handlers` connections at once; the rest get a 503 without a thread."""
 
     daemon_threads = True
+    # socketserver's default listen backlog is 5: a burst of connects past it was reset.
+    request_queue_size = 128
 
     def __init__(self, address, handler, max_handlers: int = MAX_HANDLERS):
         self.slots = threading.BoundedSemaphore(max_handlers)
