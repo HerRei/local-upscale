@@ -304,9 +304,12 @@ pub fn typical_seconds_per_unit(runs: &[(f64, f64)]) -> Option<f64> {
 pub(crate) fn typical_rate_and_spread(runs: &[(f64, f64)]) -> Option<(f64, f64)> {
     let recent: Vec<(f64, f64)> = runs
         .iter()
-        .copied()
-        .filter(|(units, seconds)| {
-            units.is_finite() && seconds.is_finite() && *units > 0.0 && *seconds > 0.0
+        .filter_map(|&(units, seconds)| {
+            if !units.is_finite() || !seconds.is_finite() || units <= 0.0 || seconds <= 0.0 {
+                return None;
+            }
+            let rate = seconds / units;
+            (rate.is_finite() && rate > 0.0).then_some((units, rate))
         })
         .take(RECENT_RUNS)
         .collect();
@@ -317,7 +320,7 @@ pub(crate) fn typical_rate_and_spread(runs: &[(f64, f64)]) -> Option<(f64, f64)>
     let mut rates: Vec<f64> = recent
         .iter()
         .filter(|(units, _)| *units >= largest / 4.0)
-        .map(|(units, seconds)| seconds / units)
+        .map(|&(_, rate)| rate)
         .collect();
     rates.sort_by(f64::total_cmp);
     let middle = rates[(rates.len() - 1) / 2];
@@ -325,7 +328,8 @@ pub(crate) fn typical_rate_and_spread(runs: &[(f64, f64)]) -> Option<(f64, f64)>
         *rate = (*rate - middle).abs();
     }
     rates.sort_by(f64::total_cmp);
-    Some((middle, rates[(rates.len() - 1) / 2] / middle))
+    let spread = rates[(rates.len() - 1) / 2] / middle;
+    spread.is_finite().then_some((middle, spread))
 }
 
 /// Fills in each job's typical speed from the completed runs of its own workload in `jobs`

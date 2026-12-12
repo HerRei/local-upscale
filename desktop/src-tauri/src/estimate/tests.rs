@@ -280,3 +280,15 @@ fn apxh_08_kandinsky_job_speeds_stay_with_the_measured_factor() {
         );
     }
 }
+
+#[test]
+fn apxh_09_rejects_rates_that_underflow_or_overflow() {
+    use crate::queue_timing::typical_rate_and_spread;
+    for run in [(f64::MAX, f64::MIN_POSITIVE), (f64::MIN_POSITIVE, f64::MAX)] {
+        assert_eq!(typical_rate_and_spread(&[run; 2]), None);
+    }
+    assert_eq!(
+        typical_rate_and_spread(&[(f64::MAX, f64::MIN_POSITIVE), (1.0, 2.0), (1.0, 4.0)]),
+        Some((2.0, 0.0))
+    );
+}

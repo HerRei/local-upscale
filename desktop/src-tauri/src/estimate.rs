@@ -793,6 +793,10 @@ impl<'a> Estimator<'a> {
         let runs = self.runs.get(&key)?;
         let samples: Vec<_> = runs.iter().map(|r| (r.units, r.seconds)).collect();
         let (rate, spread) = crate::queue_timing::typical_rate_and_spread(&samples)?;
+        let seconds = rate * units;
+        if seconds <= 0.0 || !(seconds * (1.0 + spread)).is_finite() {
+            return None;
+        }
         let at = runs[0].measured_at;
         let device = text(&request["data"], "device", "cpu");
         let device_name = self
@@ -804,7 +808,7 @@ impl<'a> Estimator<'a> {
         let part = EstimatePart {
             model_id: crate::results::request_model(request).0,
             stage: "job".into(),
-            seconds: rate * units,
+            seconds,
             source: EstimateSource::Job,
             measured_at: Some(at),
             samples: Some(runs.len()),
