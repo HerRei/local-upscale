@@ -35,7 +35,7 @@
   const DEFAULT_VISIBLE_LIMIT = 12;
   const PRIVACY_URL = 'https://localsr.com/privacy/';
   const SCORE_HELP =
-    "The score says how fast this computer upscales and cleans up LocalSR's test photos. 1,000 is the speed of an Apple M1 Pro, 2,000 is twice as fast. It is built from seconds per megapixel, and a test counts only when its picture matches the expected one.";
+    "The score says how fast this computer upscales and cleans up LocalSR's test photos. 1,000 is a fixed reference score. A score of 2,000 means twice the speed on this test. It is built from seconds per megapixel, and a test counts only when its picture matches the expected one.";
 
   interface PersistedUploadRecord {
     completedAtUnix: number;

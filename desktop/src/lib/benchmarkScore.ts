@@ -214,7 +214,7 @@ export interface LeaderboardSubmission {
 }
 
 /**
- * Fixed reference throughput in seconds per input MP (calibrated to Apple M1 Pro = 1000).
+ * Fixed reference times in seconds per input MP for the score scale.
  * Geometric-mean normalization against fixed references is invariant to baseline rescaling
  * (Fleming & Wallace) and prevents partial installs from inflating scores.
  */
@@ -231,7 +231,7 @@ const PRESET_WEIGHTS: Record<string, number> = {
   cleanup: 0.15,
 };
 
-/** The score of a computer as fast as the calibration machine (an Apple M1 Pro). */
+/** Reference score used to compare results on the fixed scale. */
 const REF_SCORE = 1000;
 
 function classifyDeviceBucket(deviceType: string, deviceId: string): 'cpu' | 'gpu' | 'npu' {
@@ -1164,7 +1164,7 @@ export function formatPlainBenchmarkSummary(
   const lines = [
     `LocalSR ${appVersion} Benchmark (${summary.benchmarkVersion} · ${summary.suiteTier})`,
     `Hardware: ${summary.hardware.display}`,
-    `Overall score: ${summary.overallScore ?? '—'} (1,000 is the speed of an Apple M1 Pro)`,
+    `Overall score: ${summary.overallScore ?? '—'} (1,000 is a fixed reference score)`,
     `CPU: ${summary.cpuScore ?? '—'} · GPU: ${summary.gpuScore ?? '—'} · NPU: ${summary.npuScore ?? '—'}`,
     `Stability: ${summary.stable ? 'Stable' : 'Unstable'} (max CV ${summary.maxCvPercent.toFixed(1)}%, thermal: ${summary.thermalState})`,
     '',
