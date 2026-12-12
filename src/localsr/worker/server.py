@@ -2103,6 +2103,10 @@ class WorkerServer:
             cancel_event=self.cancel_event,
             store=self.model_store,
             capabilities=capabilities,
+            include_model_speeds=not data.get("skip_model_speeds", False),
+            include_kandinsky=bool(data.get("include_kandinsky", False)),
+            speed_precision=str(data.get("precision") or "auto"),
+            speed_tile=int(data.get("tile") or 256),
             progress_callback=stage_progress,
             preview_callback=lambda render: send_message(
                 BenchmarkPreview(job_id=job_id, render=render)

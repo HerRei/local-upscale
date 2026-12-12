@@ -237,11 +237,18 @@ class BenchmarkRequest:
     device: str
     workload: str = "v1"
     models: list[dict[str, str]] | None = None
+    # v3's unscored model-speeds phase: leave it out, include Kandinsky, and the precision and
+    # tile it times at. Left out of the message when not set.
+    skip_model_speeds: bool | None = None
+    include_kandinsky: bool | None = None
+    precision: str | None = None
+    tile: int | None = None
 
     def to_json(self) -> str:
         data = asdict(self)
-        if data["models"] is None:
-            del data["models"]
+        for key in ("models", "skip_model_speeds", "include_kandinsky", "precision", "tile"):
+            if data[key] is None:
+                del data[key]
         return json.dumps({"type": "benchmark_request", "data": data})
 
 

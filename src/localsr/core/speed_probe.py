@@ -251,6 +251,8 @@ def _probe_loaded_model(
     model_adapter: Any,
     cancel_event: threading.Event,
     clock: Callable[[], float],
+    minimum_seconds: float,
+    cap_seconds: float,
 ) -> dict[str, Any]:
     info = model_adapter.inspect(path)
     scale = int(getattr(info, "scale", 1) or 1)
@@ -320,7 +322,7 @@ def _probe_loaded_model(
     run_pass()
     sync()
     warm = max(1e-9, clock() - warm_started)
-    if warm >= CAP_SECONDS and item.kind == "tiled":
+    if warm >= cap_seconds and item.kind == "tiled":
         timings = [warm]
     elif passes == 1:
         timings = timed_passes(
@@ -332,7 +334,14 @@ def _probe_loaded_model(
             minimum_seconds=0.0,
         )
     else:
-        timings = timed_passes(run_pass, clock=clock, cancel_event=cancel_event, sync=sync)
+        timings = timed_passes(
+            run_pass,
+            clock=clock,
+            cancel_event=cancel_event,
+            sync=sync,
+            minimum_seconds=minimum_seconds,
+            cap_seconds=cap_seconds,
+        )
     seconds, cv_percent = _summary(timings, units)
     return _row(
         item,
@@ -385,6 +394,8 @@ def probe_item(
     cancel_event: threading.Event,
     clock: Callable[[], float] = time.perf_counter,
     fatal: Callable[[BaseException], bool] = lambda _error: False,
+    minimum_seconds: float = MIN_SECONDS,
+    cap_seconds: float = CAP_SECONDS,
 ) -> dict[str, Any]:
     """The message data for one item. Cancelling raises InterruptedError; a failure that
     ``fatal`` names (the device was lost) is raised too, every other one is a row."""
@@ -407,6 +418,8 @@ def probe_item(
             model_adapter=model_adapter,
             cancel_event=cancel_event,
             clock=clock,
+            minimum_seconds=minimum_seconds,
+            cap_seconds=cap_seconds,
         )
     except InterruptedError:
         raise
@@ -432,6 +445,9 @@ def run_speed_probe(
     send_item: Callable[[dict[str, Any]], None],
     clock: Callable[[], float] = time.perf_counter,
     fatal: Callable[[BaseException], bool] = lambda _error: False,
+    minimum_seconds: float = MIN_SECONDS,
+    cap_seconds: float = CAP_SECONDS,
+    on_start: Callable[[ProbeItem], None] | None = None,
 ) -> tuple[int, bool]:
     """Time each item in order and hand its row to ``send_item`` as soon as it is done, so a
     cancel keeps what is finished. Returns (items sent, cancelled)."""
@@ -441,6 +457,8 @@ def run_speed_probe(
         for item in items:
             if cancel_event.is_set():
                 return sent, True
+            if on_start is not None:
+                on_start(item)
             try:
                 row = probe_item(
                     item,
@@ -452,6 +470,8 @@ def run_speed_probe(
                     cancel_event=cancel_event,
                     clock=clock,
                     fatal=fatal,
+                    minimum_seconds=minimum_seconds,
+                    cap_seconds=cap_seconds,
                 )
             except InterruptedError:
                 return sent, True

@@ -686,6 +686,10 @@
                 "model_name": { "type": "string", "minLength": 1 },
                 "device": { "type": "string", "minLength": 1 },
                 "workload": { "enum": ["v1", "v2", "v3"] },
+                "skip_model_speeds": { "type": "boolean", "description": "v3 only: leave out the unscored phase that times every installed model." },
+                "include_kandinsky": { "type": "boolean", "description": "v3 only: the model-speeds phase also times installed Kandinsky bundles (about a minute on an M1 Pro)." },
+                "precision": { "enum": ["fp32", "fp16", "bf16", "auto"], "description": "v3 only: the precision the model-speeds phase times at (the score's own phase stays fp32). Default auto." },
+                "tile": { "type": "integer", "minimum": 64, "maximum": 1024, "description": "v3 only: the tile size the model-speeds phase times at. Default 256." },
                 "models": {
                   "type": "array",
                   "items": {

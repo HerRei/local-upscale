@@ -49,6 +49,7 @@ npu_architectures
 device_choice
 oom
 output_sha256  # JobCompleted field serialized by asdict() and recorded by the Rust host
+skip_model_speeds  # BenchmarkRequest field the host sends; the worker reads it from the JSON
 output_temporary_directory
 p05_ms
 p95_inference_ms
