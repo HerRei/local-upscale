@@ -1371,3 +1371,62 @@ def test_real_esrgan_small_trace_matches_pytorch(tmp_path, monkeypatch, shuffle_
     error = float(torch.mean((output.clamp(0, 1) - expected.clamp(0, 1)) ** 2))
     assert error < 1e-4
     assert converted.model.active_unit in {NEURAL_ENGINE, CORE_ML_GPU}
+
+
+def test_shuffle_esrgan_trace_has_no_size_arithmetic(tmp_path, monkeypatch):
+    """The trace must not hold integer operations on the tensor size.
+
+    spandrel's shuffle-factor forward pass (pad, crop to size * scale) adds them when
+    traced, and coremltools casts them with int(array), which NumPy 2.4 rejects:
+    RealESRGAN x2 then fell back to PyTorch.
+    """
+    from spandrel.architectures.ESRGAN.__arch.RRDB import RRDBNet
+
+    seen = {}
+
+    class Converted:
+        def save(self, path):
+            Path(path).mkdir()
+
+    def convert(traced, **options):
+        seen["graph"] = str(traced.graph)
+        return Converted()
+
+    def compile_model(package):
+        target = Path(package).with_suffix(".mlmodelc")
+        target.mkdir()
+        (target / "coremldata.bin").write_bytes(b"")
+        return str(target)
+
+    fake = SimpleNamespace(
+        __version__="test",
+        convert=convert,
+        TensorType=lambda **options: options,
+        precision=SimpleNamespace(FLOAT16="fp16"),
+        target=SimpleNamespace(macOS14="macOS14"),
+        models=SimpleNamespace(utils=SimpleNamespace(compile_model=compile_model)),
+    )
+    monkeypatch.setitem(__import__("sys").modules, "coremltools", fake)
+    network = RRDBNet(
+        in_nc=12, out_nc=3, num_filters=8, num_blocks=1, scale=4, shuffle_factor=2
+    ).eval()
+    program = coreml_runtime._Program(tmp_path, "ESRGAN", "shuffle", (64, 64))
+    program.trace_shape = (16, 16)
+    program.ensure_compiled(network, 3)
+    assert "aten::Int" not in seen["graph"]
+    assert "aten::remainder" not in seen["graph"]
+    assert "forward" not in vars(network)  # the shortcut is gone after the trace
+    # The shortcut computes the same output as the real forward pass on an aligned shape.
+    sample = torch.rand(1, 3, 16, 16)
+    with torch.no_grad():
+        plain = network(sample)
+        with program._static_shuffle(network, (16, 16)):
+            shortcut = network(sample)
+    torch.testing.assert_close(shortcut, plain)
+
+    # A shape that is not a multiple of the shuffle factor keeps the real padding.
+    seen.clear()
+    odd = coreml_runtime._Program(tmp_path, "ESRGAN", "shuffle-odd", (65, 65))
+    odd.trace_shape = (65, 65)
+    odd.ensure_compiled(network, 3)
+    assert "aten::remainder" in seen["graph"]

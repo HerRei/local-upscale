@@ -9,6 +9,7 @@ slower than the PyTorch MPS path. The verdict is stored per Mac, macOS version
 and toolchain, so later jobs skip the gate. Anything that fails keeps PyTorch.
 """
 
+import contextlib
 import copy
 import errno
 import functools
@@ -433,6 +434,40 @@ class _Program:
             if entry.is_dir() and (stale_program or abandoned):
                 shutil.rmtree(entry, ignore_errors=True)
 
+    @contextlib.contextmanager
+    def _static_shuffle(self, source: torch.nn.Module, trace_shape: tuple[int, int]):
+        """Trace a shuffle-factor ESRGAN without the size arithmetic of its forward pass.
+
+        spandrel pads the input to a multiple of the shuffle factor and crops the output
+        to ``size * scale``. Traced, that becomes integer operations on the tensor size,
+        which coremltools casts with ``int(array)``; NumPy 2.4 rejects that for a
+        one-element array, so RealESRGAN x2 failed to convert there and ran on PyTorch.
+        The traced shape and the program shape are both aligned to the factor, so the
+        pad and the crop do nothing and the forward pass is just unshuffle plus the body.
+        Any other shape keeps the original forward pass.
+        """
+        patched = []
+        if self.architecture in SMALL_TRACE_ARCHITECTURES and self.shape is not None:
+            for part in source.modules():
+                factor = getattr(part, "shuffle_factor", None)
+                body = getattr(part, "model", None)
+                aligned = isinstance(factor, int) and factor > 0
+                aligned = aligned and all(
+                    side % factor == 0 for shape in (trace_shape, self.shape) for side in shape
+                )
+                if aligned and isinstance(body, torch.nn.Module):
+
+                    def forward(image, _factor=factor, _body=body):
+                        return _body(torch.pixel_unshuffle(image, downscale_factor=_factor))
+
+                    part.forward = forward
+                    patched.append(part)
+        try:
+            yield
+        finally:
+            for part in patched:
+                del part.forward
+
     def ensure_compiled(self, source: torch.nn.Module, input_channels: int) -> None:
         if (self.compiled / "coremldata.bin").exists():
             return
@@ -452,8 +487,10 @@ class _Program:
             started = time.perf_counter()
             _move_tensor_attributes(source, torch.device("cpu"))
             with torch.inference_mode(False), torch.no_grad():
-                example = torch.rand(1, input_channels, *self._trace_shape())
-                traced = torch.jit.trace(source, example, check_trace=False)
+                trace_shape = self._trace_shape()
+                example = torch.rand(1, input_channels, *trace_shape)
+                with self._static_shuffle(source, trace_shape):
+                    traced = torch.jit.trace(source, example, check_trace=False)
             program = ct.convert(
                 traced,
                 inputs=[ct.TensorType(name="image", shape=(1, input_channels, *self.shape))],
