@@ -55,12 +55,14 @@ sudo -u localsr-leaderboard sqlite3 /var/lib/localsr-leaderboard/leaderboard.sql
 ```
 
 The file holds only the submissions (hardware names, scores, times, versions) and
-timestamps rounded to the hour.
+timestamps rounded to the hour. A backup taken before a `delete` still holds the deleted run:
+after a deletion request, delete it from the backups too (or replace them with a fresh one).
 
 ## Owner commands
 
 Run as the service user, e.g. `sudo -u localsr-leaderboard python3 /opt/localsr-leaderboard/localsr_leaderboard.py ...`.
-The page and the JSON refresh within 30 seconds.
+Changes show on the page and in the JSON with the next request (browsers may keep a copy for up
+to 60 seconds).
 
 ```sh
 ... list  --db /var/lib/localsr-leaderboard/leaderboard.sqlite3 "RTX 4090"   # ids of matching runs
@@ -69,6 +71,11 @@ The page and the JSON refresh within 30 seconds.
 ... unhide --db ... 12
 ... delete --db ... 12 13      # remove for good (also the path for a deletion request)
 ```
+
+`delete` removes the rows, then clears the write-ahead log (`wal_checkpoint(TRUNCATE)`) and
+rewrites the file (`VACUUM`), so no copy of the run stays in `leaderboard.sqlite3`, `-wal` or
+`-shm`. It works while the service runs. If it says "not finished", a reader held the log for
+a moment: run the same command again. Backups taken earlier are not touched (see Backup).
 
 A person asking to be removed can say which hardware they ran; the entry carries no other
 identity, so `list` by hardware text and delete the matching ids.
