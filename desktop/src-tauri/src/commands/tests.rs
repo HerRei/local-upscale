@@ -10405,19 +10405,38 @@ pub(crate) mod edit_batches {
         );
     }
 
+    /// The engine runs job `id`, as after the host sent it.
+    pub(crate) fn running(state: &AppState, id: &str) {
+        lock(&state.database)
+            .unwrap()
+            .set_job_status(id, "running")
+            .unwrap();
+        lock(&state.runtime).unwrap().begin_active_job(id.to_owned());
+    }
+
+    /// EQ H-1: an edit is added to a queue that runs, behind the jobs already in it.
     #[test]
-    fn a_batch_is_refused_while_the_queue_runs() {
+    fn an_edit_joins_a_running_queue_and_runs_after_it() {
         let directory = tempfile::tempdir().unwrap();
         let state = edit_state(directory.path());
         start_edit_checked(&state, edit_input(&["a"])).unwrap();
-        let error = start_edit_checked(&state, edit_input(&["b", "c"]))
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("the processing queue is already active"),
-            "{error}"
-        );
-        assert_eq!(queued(&state).len(), 1);
+        let first = queued(&state)[0].1["data"]["job_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        running(&state, &first);
+        start_edit_checked(&state, edit_input(&["b", "c"])).unwrap();
+        let waiting: Vec<String> = queued(&state).into_iter().map(|(media, _)| media).collect();
+        assert_eq!(waiting, ["b", "c"]);
+        // The running edit keeps the engine; the next to be sent is the first one added.
+        let next = lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .unwrap();
+        assert_ne!(next.id, first);
+        assert_eq!(queued(&state)[0].1["data"]["job_id"], json!(next.id));
+        assert_eq!(lock(&state.runtime).unwrap().active_job_id, first);
     }
 
     #[test]

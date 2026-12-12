@@ -98,7 +98,8 @@ pub(crate) fn start_edit_checked(
     input: crate::editing::StartEditInput,
 ) -> AppResult<()> {
     crate::updates::ensure_not_installing(state)?;
-    ensure_queue_idle(state)?;
+    // An edit joins a queue that runs (EQ H-1): it waits behind the jobs already in it.
+    ensure_not_moving_models(state)?;
     if lock(&state.runtime)?.worker != "ready" {
         return Err(AppError::Validation(
             "Wait for the editing worker to become ready.".into(),
