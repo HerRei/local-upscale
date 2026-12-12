@@ -166,6 +166,9 @@ class _DeterministicTraceEngine:
     def prepare_tiles(self, tile_size, halo, model_path):
         self.trace.append(["engine.prepare_tiles", tile_size, halo, model_path])
 
+    def after_tile(self, device, safe_memory):
+        pass
+
     @property
     def _loaded_device(self):
         return torch.device("cpu")

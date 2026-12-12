@@ -1267,8 +1267,6 @@ def process_frame_face_aware(
     process_frame path so the GUI's progress bar and progressive
     preview work during face-aware restoration.
     """
-    import gc
-
     if int(face_model_info.scale) != int(general_model_info.scale):
         raise ValueError("Face and primary checkpoints must have the same native scale.")
     if int(face_model_info.out_channels) != int(general_model_info.out_channels):
@@ -1438,17 +1436,8 @@ def process_frame_face_aware(
         if progress_callback is not None:
             progress_callback(i + 1, total_tiles, tile_size)
 
-        if safe_memory:
-            import torch as _torch
-
-            if device is not None:
-                if device.type == "mps":
-                    _torch.mps.empty_cache()
-                elif device.type == "cuda":
-                    _torch.cuda.empty_cache()
-                elif device.type == "xpu":
-                    _torch.xpu.empty_cache()
-            gc.collect()
+        if device is not None:
+            engine.after_tile(device, safe_memory)
 
     return out_array
 

@@ -48,7 +48,13 @@ from localsr.core.image_formats import (
     require_dng_source,
 )
 from localsr.core.image_io import ImageManager, require_output_format
-from localsr.core.inference import InferenceEngine, _fixed_window, _span_output_is_unstable
+from localsr.core.inference import (
+    InferenceEngine,
+    _all_finite,
+    _fixed_window,
+    _quantise_8bit,
+    _span_output_is_unstable,
+)
 from localsr.core.kandinsky_sr import photo_model
 from localsr.core.live_preview import LatestPreviewEncoder, PreviewPacket
 from localsr.core.model_adapter import ModelAdapter, NormalizedModelInfo
@@ -328,28 +334,29 @@ class _Lane:
             expected = (1, self.info.out_channels, self.shape[0] * scale, self.shape[1] * scale)
             if tuple(output.shape) != expected:
                 raise ValueError(f"Core ML returned a {tuple(output.shape)} tile, not {expected}.")
-            if not torch.isfinite(output).all():
+            if not _all_finite(output):
                 raise PhotoFallback("Model produced NaN or Infinity.")
             core = output[
                 0,
                 :,
                 top * scale : top * scale + tile.out_h,
                 left * scale : left * scale + tile.out_w,
-            ].float()
+            ]
             # The normal runner retries such regions with more context.
             if self.info.architecture == "SPAN" and _span_output_is_unstable(core):
                 raise PhotoFallback("SPAN produced extreme pixel values.")
             self.tiles += 1
             if photo.bit_depth == 16:
                 return (
-                    core.clamp(0, 1)
+                    core.to(torch.float32, copy=True)
+                    .clamp_(0, 1)
                     .mul_(65535.0)
                     .round_()
                     .to(torch.int32)
                     .numpy()
                     .astype(np.uint16, copy=False)
                 )
-            return core.clamp(0, 1).mul_(255).round_().byte().numpy()
+            return _quantise_8bit(core).numpy()
 
 
 class _Photo:
