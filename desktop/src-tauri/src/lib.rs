@@ -67,6 +67,7 @@ mod results;
 mod run_report;
 mod scan_check;
 mod settings;
+mod snapshot_changes;
 mod state;
 mod stay_awake;
 mod step_results;
@@ -486,6 +487,7 @@ fn build_application(
                 cache_cleanup::clear_cache,
                 commands::bootstrap,
                 commands::get_snapshot,
+                commands::get_snapshot_changes,
                 commands::open_model_license,
                 commands::open_example_source,
                 model_speeds::model_speeds,

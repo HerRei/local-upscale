@@ -90,6 +90,32 @@ impl VerifiedRun {
     }
 }
 
+/// Which sampler an event goes through; a held event waits per sampler, latest wins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sampler {
+    Progress,
+    Tile,
+    BenchmarkTile,
+    VideoStarted,
+    VideoPreview,
+    VideoProgress,
+    BenchmarkProgress,
+}
+
+/// What happens to an engine event on its way to the window.
+#[derive(Debug, PartialEq, Eq)]
+enum Pass {
+    Now,
+    /// Sampled out for now: kept as the newest of its kind until `Instant`.
+    Hold(Sampler, Instant),
+    Drop,
+}
+
+/// Thins the engine's high-frequency events to what the window can show: each kind at most
+/// once per interval, the newest value winning. An event held back goes out when its
+/// interval ends (`take_due`) unless a newer one of its kind replaces it; any other event
+/// sends the held ones first, so nothing arrives out of order and a job's last progress is
+/// never lost.
 #[derive(Default)]
 struct WorkerEventGate {
     job_id: String,
@@ -100,10 +126,16 @@ struct WorkerEventGate {
     last_video_progress: Option<Instant>,
     last_video_preview: Option<Instant>,
     last_benchmark_progress: Option<Instant>,
+    held: Vec<(Sampler, Instant, WorkerEnvelope)>,
 }
 
 impl WorkerEventGate {
+    #[cfg(test)]
     fn should_forward(&mut self, envelope: &WorkerEnvelope, now: Instant) -> bool {
+        self.pass(envelope, now) == Pass::Now
+    }
+
+    fn pass(&mut self, envelope: &WorkerEnvelope, now: Instant) -> Pass {
         let data = &envelope.data;
         let job_id = string(data, "job_id");
         if !job_id.is_empty() && job_id != self.job_id {
@@ -114,60 +146,67 @@ impl WorkerEventGate {
             // The following regular progress envelope carries the same bounded
             // percentage and ETA. Keep the typed stage event in the protocol,
             // but do not duplicate a high-frequency webview event.
-            "stage_progress" => false,
-            "benchmark_stage_progress" => false,
+            "stage_progress" => Pass::Drop,
+            "benchmark_stage_progress" => Pass::Drop,
             "progress" => sampled(
+                Sampler::Progress,
                 &mut self.last_progress,
                 now,
                 is_last_item(data, "completed_tiles", "total_tiles"),
                 Duration::from_millis(100),
             ),
             "tile_update" => match string(data, "phase").as_str() {
-                "reset" => true,
+                "reset" => Pass::Now,
                 // Position and completion metadata must stay paired even for
                 // fast models. Only expensive JPEG payloads are sampled.
-                "started" => true,
-                "completed" if string(data, "jpeg_base64").is_empty() => true,
+                "started" => Pass::Now,
+                "completed" if string(data, "jpeg_base64").is_empty() => Pass::Now,
                 "completed" => sampled(
+                    Sampler::Tile,
                     &mut self.last_tile_completed,
                     now,
                     is_last_item(data, "completed_tiles", "total_tiles"),
                     Duration::from_millis(80),
                 ),
-                _ => false,
+                _ => Pass::Drop,
             },
             "video_frame_started" => sampled(
+                Sampler::VideoStarted,
                 &mut self.last_video_started,
                 now,
                 false,
                 Duration::from_millis(120),
             ),
             "video_frame_completed" if !string(data, "jpeg_base64").is_empty() => sampled(
+                Sampler::VideoPreview,
                 &mut self.last_video_preview,
                 now,
                 false,
                 Duration::from_millis(150),
             ),
             "video_frame_completed" | "video_tile_progress" => sampled(
+                Sampler::VideoProgress,
                 &mut self.last_video_progress,
                 now,
                 is_last_item(data, "frames_processed", "total_frames"),
                 Duration::from_millis(100),
             ),
-            "live_preview_frame" => true,
+            "live_preview_frame" => Pass::Now,
             "benchmark_tile" => match string(data, "phase").as_str() {
-                "reset" => true,
-                "started" => true,
-                "completed" if string(data, "jpeg_base64").is_empty() => true,
+                "reset" => Pass::Now,
+                "started" => Pass::Now,
+                "completed" if string(data, "jpeg_base64").is_empty() => Pass::Now,
                 "completed" => sampled(
+                    Sampler::BenchmarkTile,
                     &mut self.last_benchmark_tile_completed,
                     now,
                     is_last_item(data, "completed_tiles", "total_tiles"),
                     Duration::from_millis(75),
                 ),
-                _ => false,
+                _ => Pass::Drop,
             },
             "benchmark_progress" => sampled(
+                Sampler::BenchmarkProgress,
                 &mut self.last_benchmark_progress,
                 now,
                 is_last_item(data, "completed_frames", "total_frames"),
@@ -181,9 +220,74 @@ impl WorkerEventGate {
             | "benchmark_cancelled"
             | "benchmark_failed" => {
                 self.job_id.clear();
-                true
+                Pass::Now
             }
-            _ => true,
+            _ => Pass::Now,
+        }
+    }
+
+    /// The events to send now for `envelope`, in order: none, the held ones it must follow,
+    /// itself. An event the sampler holds back replaces the held one of its kind.
+    fn admit(&mut self, envelope: WorkerEnvelope, now: Instant) -> Vec<WorkerEnvelope> {
+        let before = self.job_id.clone();
+        let pass = self.pass(&envelope, now);
+        // A new job: what the last one held back is out of date.
+        if self.job_id != before && !self.job_id.is_empty() {
+            self.held.clear();
+        }
+        match pass {
+            Pass::Drop => Vec::new(),
+            Pass::Hold(sampler, due) => {
+                self.held.retain(|(kind, _, _)| *kind != sampler);
+                self.held.push((sampler, due, envelope));
+                Vec::new()
+            }
+            Pass::Now => {
+                let sampler = sampler_of(&envelope);
+                let mut out = Vec::new();
+                if let Some(sampler) = sampler {
+                    // This one is newer than the held one of its kind.
+                    self.held.retain(|(kind, _, _)| *kind != sampler);
+                }
+                if !keeps_held(&envelope.message_type) {
+                    out.extend(self.held.drain(..).map(|(_, _, held)| held));
+                }
+                out.push(envelope);
+                out
+            }
+        }
+    }
+
+    /// When the first held event is due, if any is held.
+    fn next_due(&self) -> Option<Instant> {
+        self.held.iter().map(|(_, due, _)| *due).min()
+    }
+
+    /// The held events whose interval has ended, oldest first; each counts as sent now.
+    fn take_due(&mut self, now: Instant) -> Vec<WorkerEnvelope> {
+        let mut out = Vec::new();
+        let mut index = 0;
+        while index < self.held.len() {
+            if self.held[index].1 <= now {
+                let (sampler, _, envelope) = self.held.remove(index);
+                *self.last_sent(sampler) = Some(now);
+                out.push(envelope);
+            } else {
+                index += 1;
+            }
+        }
+        out
+    }
+
+    fn last_sent(&mut self, sampler: Sampler) -> &mut Option<Instant> {
+        match sampler {
+            Sampler::Progress => &mut self.last_progress,
+            Sampler::Tile => &mut self.last_tile_completed,
+            Sampler::BenchmarkTile => &mut self.last_benchmark_tile_completed,
+            Sampler::VideoStarted => &mut self.last_video_started,
+            Sampler::VideoPreview => &mut self.last_video_preview,
+            Sampler::VideoProgress => &mut self.last_video_progress,
+            Sampler::BenchmarkProgress => &mut self.last_benchmark_progress,
         }
     }
 
@@ -199,16 +303,54 @@ impl WorkerEventGate {
     }
 }
 
-fn sampled(last: &mut Option<Instant>, now: Instant, force: bool, interval: Duration) -> bool {
-    let interval_elapsed = match last {
-        Some(previous) => now.duration_since(*previous) >= interval,
-        None => true,
-    };
-    if force || interval_elapsed {
-        *last = Some(now);
-        true
-    } else {
-        false
+/// The sampler a forwarded event belongs to, so a held older one of its kind is dropped.
+fn sampler_of(envelope: &WorkerEnvelope) -> Option<Sampler> {
+    let jpeg = !string(&envelope.data, "jpeg_base64").is_empty();
+    let completed = string(&envelope.data, "phase") == "completed";
+    match envelope.message_type.as_str() {
+        "progress" => Some(Sampler::Progress),
+        "tile_update" if completed && jpeg => Some(Sampler::Tile),
+        "benchmark_tile" if completed && jpeg => Some(Sampler::BenchmarkTile),
+        "video_frame_started" => Some(Sampler::VideoStarted),
+        "video_frame_completed" if jpeg => Some(Sampler::VideoPreview),
+        "video_frame_completed" | "video_tile_progress" => Some(Sampler::VideoProgress),
+        "benchmark_progress" => Some(Sampler::BenchmarkProgress),
+        _ => None,
+    }
+}
+
+/// The frequent events that may pass held ones: the window takes the highest count of
+/// either, so their order does not matter. Any other event (a stage or job starting or
+/// ending) sends the held ones first.
+fn keeps_held(message_type: &str) -> bool {
+    matches!(
+        message_type,
+        "progress"
+            | "tile_update"
+            | "benchmark_tile"
+            | "video_frame_started"
+            | "video_frame_completed"
+            | "video_tile_progress"
+            | "benchmark_progress"
+            | "live_preview_frame"
+    )
+}
+
+fn sampled(
+    sampler: Sampler,
+    last: &mut Option<Instant>,
+    now: Instant,
+    force: bool,
+    interval: Duration,
+) -> Pass {
+    match last {
+        Some(previous) if !force && now.duration_since(*previous) < interval => {
+            Pass::Hold(sampler, *previous + interval)
+        }
+        _ => {
+            *last = Some(now);
+            Pass::Now
+        }
     }
 }
 
@@ -437,9 +579,45 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
     let overflowed = Arc::new(AtomicBool::new(false));
     let reader_overflowed = overflowed.clone();
     let starting_install = pending_start.clone();
+    // The gate and the thread that sends what it held back once its interval ends. Both
+    // threads send while holding the gate, so events reach the window in order.
+    let gate = Arc::new((
+        std::sync::Mutex::new((WorkerEventGate::default(), false)),
+        std::sync::Condvar::new(),
+    ));
+    let flusher_gate = gate.clone();
+    let flusher_state = state.clone();
+    let flusher_app = app.clone();
+    thread::spawn(move || {
+        let (lock_gate, wake) = &*flusher_gate;
+        let Ok(mut guard) = lock_gate.lock() else {
+            return;
+        };
+        loop {
+            if guard.1 {
+                break;
+            }
+            let now = Instant::now();
+            guard = match guard.0.next_due() {
+                None => match wake.wait(guard) {
+                    Ok(guard) => guard,
+                    Err(_) => return,
+                },
+                Some(due) if due > now => match wake.wait_timeout(guard, due - now) {
+                    Ok((guard, _)) => guard,
+                    Err(_) => return,
+                },
+                Some(_) => {
+                    for envelope in guard.0.take_due(now) {
+                        handle_worker_envelope(&flusher_state, &flusher_app, envelope, generation);
+                    }
+                    guard
+                }
+            };
+        }
+    });
     thread::spawn(move || {
         let mut pending_start = pending_start;
-        let mut event_gate = WorkerEventGate::default();
         let mut reader = BufReader::new(stdout);
         let mut line = Vec::new();
         loop {
@@ -459,17 +637,32 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
                     if reader_state.worker.generation.load(Ordering::SeqCst) != generation {
                         break;
                     }
-                    if event_gate.should_forward(&envelope, Instant::now()) {
-                        handle_worker_envelope(&reader_state, &reader_app, envelope, generation);
-                        if reader_state.worker.engine_ready_seen.load(Ordering::SeqCst) {
-                            if let Some((id, token)) = pending_start.take() {
-                                // Deleting the backup takes a while; the reader keeps
-                                // forwarding worker messages meanwhile.
-                                let confirm_state = reader_state.clone();
-                                thread::spawn(move || {
-                                    confirm_engine_start(&confirm_state, &id, &token)
-                                });
-                            }
+                    let sent = {
+                        let (lock_gate, wake) = &*gate;
+                        let Ok(mut guard) = lock_gate.lock() else {
+                            break;
+                        };
+                        let out = guard.0.admit(envelope, Instant::now());
+                        let sent = !out.is_empty();
+                        for envelope in out {
+                            handle_worker_envelope(
+                                &reader_state,
+                                &reader_app,
+                                envelope,
+                                generation,
+                            );
+                        }
+                        wake.notify_one();
+                        sent
+                    };
+                    if sent && reader_state.worker.engine_ready_seen.load(Ordering::SeqCst) {
+                        if let Some((id, token)) = pending_start.take() {
+                            // Deleting the backup takes a while; the reader keeps
+                            // forwarding worker messages meanwhile.
+                            let confirm_state = reader_state.clone();
+                            thread::spawn(move || {
+                                confirm_engine_start(&confirm_state, &id, &token)
+                            });
                         }
                     }
                 }
@@ -484,6 +677,12 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
             // One large preview must not keep its buffer for the rest of the session.
             line.shrink_to(READ_BUFFER_KEEP_BYTES);
         }
+        // The engine stopped: what was held back is out of date; the flusher ends.
+        if let Ok(mut guard) = gate.0.lock() {
+            guard.0.held.clear();
+            guard.1 = true;
+        }
+        gate.1.notify_one();
         reader_drained.store(true, Ordering::SeqCst);
     });
 

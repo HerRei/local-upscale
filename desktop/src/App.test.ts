@@ -43,7 +43,7 @@ import { progressBytes } from './lib/downloadProgress';
 import { formatBytes } from './lib/format';
 import { modelDisplayName } from './lib/modelNames';
 import { PROMPT_EXAMPLES, PROMPT_EXAMPLE_FAMILIES, examplesFor } from './lib/promptExamples';
-import { applyWorkerEnvelope } from './lib/workerEvents';
+import { applyWorkerEnvelope, resultPreviewForSelectedMedia } from './lib/workerEvents';
 import type { RepairStroke } from './lib/maskPaint';
 import type {
   AppSnapshot,
@@ -375,6 +375,13 @@ const api = vi.hoisted(() => ({
 }));
 
 vi.mock('./lib/api', () => api);
+
+// The real reducers, counted: `resultPreviewForSelectedMedia` runs once per change of the
+// window's whole state, so its calls count the full updates a burst of messages causes.
+vi.mock('./lib/workerEvents', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./lib/workerEvents')>();
+  return { ...actual, resultPreviewForSelectedMedia: vi.fn(actual.resultPreviewForSelectedMedia) };
+});
 
 const planFetch = vi.hoisted(() => ({
   mock: vi.fn(),
@@ -9334,6 +9341,19 @@ describe('Dialogs and refused host calls', () => {
       await shown('Could not select the item');
     });
 
+    it('puts the highlight back on the item the host kept selected', async () => {
+      const user = await mountWith(readySnapshot([image('first', true), image('second')]));
+      api.selectMedia.mockRejectedValueOnce(refusal);
+      await user.click(screen.getByRole('button', { name: /^second\.png/ }));
+      await shown('Could not select the item');
+      expect(screen.getByRole('button', { name: /^first\.png/ }).getAttribute('aria-current')).toBe(
+        'true',
+      );
+      expect(
+        screen.getByRole('button', { name: /^second\.png/ }).hasAttribute('aria-current'),
+      ).toBe(false);
+    });
+
     it('says so for Remove', async () => {
       const user = await mountWith(readySnapshot([image('first', true), image('second')]));
       api.removeMedia.mockRejectedValueOnce(refusal);
@@ -12445,6 +12465,103 @@ describe('Stopping a running photo', () => {
         'Stopped. 0 of 1 finished, 1 kept unfinished.',
       ),
     );
+  });
+
+  it('highlights a clicked item in the next frame, before the host has answered', async () => {
+    const user = await mountWith(readySnapshot([image('first', true), image('second')]));
+    let answer: () => void = () => undefined;
+    api.selectMedia.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (answer = resolve)),
+    );
+    const refreshes = api.refreshSnapshot.mock.calls.length;
+    await user.click(screen.getByRole('button', { name: /^second\.png/ }));
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    expect(screen.getByRole('button', { name: /^second\.png/ }).getAttribute('aria-current')).toBe(
+      'true',
+    );
+    expect(screen.getByRole('button', { name: /^first\.png/ }).hasAttribute('aria-current')).toBe(
+      false,
+    );
+    expect(api.refreshSnapshot.mock.calls.length).toBe(refreshes);
+    answer();
+    await waitFor(() => expect(api.refreshSnapshot.mock.calls.length).toBe(refreshes + 1));
+  });
+
+  it('keeps the highlight on a clicked item when an older state arrives first', async () => {
+    const before = readySnapshot([image('first', true), image('second')]);
+    const user = await mountWith(before);
+    let answer: () => void = () => undefined;
+    api.selectMedia.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (answer = resolve)),
+    );
+    await user.click(screen.getByRole('button', { name: /^second\.png/ }));
+    // The host announces a change made before the click; its state still selects the first.
+    api.refreshSnapshot.mockResolvedValueOnce(structuredClone(before));
+    (api.listenForStateChange.mock.calls[0][0] as () => void)();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(screen.getByRole('button', { name: /^second\.png/ }).getAttribute('aria-current')).toBe(
+      'true',
+    );
+    answer();
+  });
+
+  it('lets a burst of finished tiles update the window with the progress pulse, not once per tile', async () => {
+    await mountWith(runningPhotoSnapshot());
+    const emitWorker = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const fullUpdates = vi.mocked(resultPreviewForSelectedMedia);
+    fullUpdates.mockClear();
+    // A fast model finishes a tile every few milliseconds; each message arrives on its own.
+    for (let done = 1; done <= 20; done += 1) {
+      emitWorker({
+        type: 'tile_update',
+        data: {
+          job_id: 'img-1',
+          phase: 'completed',
+          completed_tiles: done,
+          total_tiles: 96,
+          output_x: 0,
+          output_y: 0,
+          output_width: 256,
+          output_height: 256,
+          image_width: 2560,
+          image_height: 1920,
+        },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(fullUpdates.mock.calls.length).toBeLessThanOrEqual(1);
+    // The count still arrives: the Stop question names every finished tile.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Stop photo.png?' });
+    expect(dialog.textContent).toContain('20 of 96 tiles are finished.');
+  });
+
+  it('counts a tile finished just before Stop in the Stop question', async () => {
+    const user = await mountWith(runningPhotoSnapshot());
+    const emitWorker = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    emitWorker({
+      type: 'tile_update',
+      data: {
+        job_id: 'img-1',
+        phase: 'completed',
+        completed_tiles: 1,
+        total_tiles: 40,
+        output_x: 0,
+        output_y: 0,
+        output_width: 256,
+        output_height: 256,
+        image_width: 2560,
+        image_height: 1920,
+      },
+    });
+    // Stop right away, before the next progress pulse: the first tile can already be kept.
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Stop photo.png?' });
+    expect(dialog.textContent).toContain('1 of 40 tiles is finished.');
   });
 
   it('updates the open stop dialog live from tile_update and progress and omits the 8 s kill promise while saving kept tiles', async () => {

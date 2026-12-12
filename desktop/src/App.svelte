@@ -2980,54 +2980,79 @@
    *  brings the saved ones. */
   let settingsWrites = 0;
 
+  /** Whether two objects hold the same values (by identity) under the same keys. */
+  function sameFields(left: object, right: object): boolean {
+    const a = left as Record<string, unknown>;
+    const b = right as Record<string, unknown>;
+    const keys = Object.keys(a);
+    return (
+      keys.length === Object.keys(b).length &&
+      keys.every((key) => Object.prototype.hasOwnProperty.call(b, key) && a[key] === b[key])
+    );
+  }
+
   async function refresh(): Promise<void> {
     if (!api.isTauri()) return;
     const order = ++refreshesStarted;
     const writesBefore = settingsWrites;
     try {
+      // The parts of `latest` are shared with the next answer (`api.refreshSnapshot`): replace
+      // them, never change them in place.
       const latest = await api.refreshSnapshot();
       if (order < refreshShown) return;
       refreshShown = order;
       if (settingsWrites !== writesBefore) latest.settings = snapshot.settings;
+      // An answer from before a click must not take its highlight back.
+      if (selecting && order <= selecting.before)
+        latest.media = withSelected(latest.media, selecting.id);
       if (snapshot.media.length > 0 && latest.media.length > 0) {
         const pendingById = new Map<string, MediaItem>();
         for (const item of snapshot.media) {
           if (item.probe_status === 'pending') pendingById.set(item.id, item);
         }
         if (pendingById.size > 0) {
-          for (const media of latest.media) {
-            if (media.probe_status === 'pending') {
-              const previous = pendingById.get(media.id);
-              if (previous) {
-                media.probe_stage = previous.probe_stage;
-                media.probe_started_at = previous.probe_started_at;
-              }
+          let carried = false;
+          const media = latest.media.map((item) => {
+            const previous = item.probe_status === 'pending' ? pendingById.get(item.id) : undefined;
+            if (
+              !previous ||
+              (item.probe_stage === previous.probe_stage &&
+                item.probe_started_at === previous.probe_started_at)
+            ) {
+              return item;
             }
-          }
+            carried = true;
+            return {
+              ...item,
+              probe_stage: previous.probe_stage,
+              probe_started_at: previous.probe_started_at,
+            };
+          });
+          if (carried) latest.media = media;
         }
       }
+      const sameJob =
+        latest.runtime.active_job_id &&
+        latest.runtime.active_job_id === snapshot.runtime.active_job_id;
       // Preserve a progressive worker preview only while the same active job
       // is being refreshed. Carrying it across media changes would compare a
       // newly selected source with an unrelated previous result.
-      if (
-        !latest.runtime.result_preview_data_url &&
-        latest.runtime.active_job_id &&
-        latest.runtime.active_job_id === snapshot.runtime.active_job_id
-      ) {
-        latest.runtime.result_preview_data_url = snapshot.runtime.result_preview_data_url;
-      }
+      const carryPreview = sameJob && !latest.runtime.result_preview_data_url;
       // The window counts a photo's finished tiles from its progress; the host's snapshot
       // has no such count to replace it with.
-      if (
-        latest.runtime.active_job_id &&
-        latest.runtime.active_job_id === snapshot.runtime.active_job_id
-      ) {
-        latest.runtime.tiles_completed ??= snapshot.runtime.tiles_completed;
-        latest.runtime.tiles_total ??= snapshot.runtime.tiles_total;
-        latest.runtime.main_model ??= snapshot.runtime.main_model;
-        latest.runtime.job_steps ??= snapshot.runtime.job_steps;
+      if (sameJob) {
+        const runtime = { ...latest.runtime };
+        if (carryPreview)
+          runtime.result_preview_data_url = snapshot.runtime.result_preview_data_url;
+        runtime.tiles_completed ??= snapshot.runtime.tiles_completed;
+        runtime.tiles_total ??= snapshot.runtime.tiles_total;
+        runtime.main_model ??= snapshot.runtime.main_model;
+        runtime.job_steps ??= snapshot.runtime.job_steps;
+        if (!sameFields(runtime, latest.runtime)) latest.runtime = runtime;
       }
-      snapshot = latest;
+      // An answer with nothing new leaves the window's state, and everything that follows
+      // from it, as it is.
+      if (!sameFields(latest, snapshot)) snapshot = latest;
       if (!latest.settings.crash_reports) {
         crashNotice = false;
       }
@@ -3156,27 +3181,14 @@
       return;
     }
     // Tile pixels go to the live canvas; completed counts also keep the stop question current.
+    // A fast model finishes many tiles a second: the count goes out with the next pulse.
     if (message.type === 'tile_update') {
       if (
         message.data.job_id === snapshot.runtime.active_job_id &&
         message.data.phase === 'completed' &&
-        typeof message.data.completed_tiles === 'number' &&
-        (!snapshot.runtime.main_model || snapshot.runtime.main_model === 'running')
+        typeof message.data.completed_tiles === 'number'
       ) {
-        snapshot = {
-          ...snapshot,
-          runtime: {
-            ...snapshot.runtime,
-            tiles_completed: Math.max(
-              snapshot.runtime.tiles_completed ?? 0,
-              message.data.completed_tiles,
-            ),
-            tiles_total:
-              typeof message.data.total_tiles === 'number'
-                ? message.data.total_tiles
-                : snapshot.runtime.tiles_total,
-          },
-        };
+        queueRuntimePulse(message);
       }
       if (activeJobMediaId && selectedMedia?.id !== activeJobMediaId) return;
       if (selectedMedia?.kind === 'video' && videoChoice.pinned) return;
@@ -3405,10 +3417,32 @@
     for (const pulse of batch) {
       const jobId = String(pulse.data.job_id ?? '');
       if (jobId && jobId !== next.runtime.active_job_id) continue;
-      next = applyWorkerEnvelope(next, pulse);
-      changed = true;
+      const applied =
+        pulse.type === 'tile_update'
+          ? withFinishedTiles(next, pulse)
+          : applyWorkerEnvelope(next, pulse);
+      changed ||= applied !== next;
+      next = applied;
     }
     if (changed) snapshot = next;
+  }
+
+  /** The finished-tile count of a completed tile; only the main model's tiles can be kept. */
+  function withFinishedTiles(state: AppSnapshot, message: WorkerEnvelope): AppSnapshot {
+    const completed = message.data.completed_tiles;
+    const mainModel = state.runtime.main_model;
+    if (typeof completed !== 'number' || (mainModel && mainModel !== 'running')) return state;
+    return {
+      ...state,
+      runtime: {
+        ...state.runtime,
+        tiles_completed: Math.max(state.runtime.tiles_completed ?? 0, completed),
+        tiles_total:
+          typeof message.data.total_tiles === 'number'
+            ? message.data.total_tiles
+            : state.runtime.tiles_total,
+      },
+    };
   }
 
   function discardRuntimePulse(): void {
@@ -4694,17 +4728,48 @@
     }
   }
 
+  /** The item clicked, and the last refresh started before the host took the click (all of
+   *  them while it has not answered): their answers may still show the old selection. */
+  let selecting: { id: string; before: number } | undefined;
+
+  /** `media` with `id` (none when undefined) as the selected item; the same array if it is. */
+  function withSelected(media: MediaItem[], id: string | undefined): MediaItem[] {
+    let changed = false;
+    const next = media.map((item) => {
+      if (item.selected === (item.id === id)) return item;
+      changed = true;
+      return { ...item, selected: item.id === id };
+    });
+    return changed ? next : media;
+  }
+
+  function showSelected(id: string | undefined): void {
+    const media = withSelected(snapshot.media, id);
+    if (media !== snapshot.media) snapshot = { ...snapshot, media };
+  }
+
   async function selectQueueMedia(id: string, restoreLive = true): Promise<void> {
     if (restoreLive && id === activeJobMediaId && pairChoices[id]?.pinned)
       pairChoices = without(pairChoices, id);
     if (settings.task && settings.task !== 'video') lastImageTask = settings.task;
+    // The row and its preview answer the click in the next frame; the host's state follows.
+    const before = snapshot.media.find((media) => media.selected)?.id;
+    if (snapshot.media.some((media) => media.id === id)) {
+      selecting = { id, before: Infinity };
+      showSelected(id);
+    }
     try {
       await api.selectMedia(id);
     } catch (error) {
+      if (selecting?.id === id) selecting = undefined;
+      if (snapshot.media.find((media) => media.selected)?.id === id) showSelected(before);
       showModal('Could not select the item', String(error));
       return;
     }
+    // The host has the click: what it answers from now on is the selection.
+    if (selecting?.id === id) selecting = { id, before: refreshesStarted };
     await refresh();
+    if (selecting?.id === id) selecting = undefined;
     ensureTaskMatchesSelection();
     if (restoreLive) mainTab = 'preview';
     page = 'preview';
@@ -7566,6 +7631,8 @@
 
   async function cancelSelectedImage(): Promise<void> {
     if (!selectedMedia || stopPrompt) return;
+    // A tile finished since the last pulse counts: it can be kept.
+    flushRuntimePulse();
     const activeId = snapshot.runtime.active_job_id;
     const stopsActive = Boolean(activeId && activeJobMediaId === selectedMedia.id);
     const choice = settings.stopped_job_result ?? 'ask';
@@ -7607,6 +7674,8 @@
 
   async function cancelWork(): Promise<void> {
     if (cancelling || stopPrompt) return;
+    // A tile finished since the last pulse counts: it can be kept.
+    flushRuntimePulse();
     const activeId = snapshot.runtime.active_job_id;
     const choice = settings.stopped_job_result ?? 'ask';
     if (activeId && activeJobCanKeepPartial() && choice === 'ask') {

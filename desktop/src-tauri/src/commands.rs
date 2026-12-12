@@ -854,6 +854,24 @@ pub async fn get_snapshot(state: State<'_, Arc<AppState>>) -> AppResult<AppSnaps
     snapshot_async(Arc::clone(&state)).await
 }
 
+/// The window's state as changes since a revision it holds (0 for none): only the parts and
+/// the media and job items that differ cross to the window (`snapshot_changes.rs`).
+#[tauri::command]
+pub async fn get_snapshot_changes(
+    state: State<'_, Arc<AppState>>,
+    since: u64,
+) -> AppResult<crate::snapshot_changes::SnapshotChanges> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        // One answer at a time, so revisions follow the order of the states they describe.
+        let mut ledger = lock(&state.snapshot_ledger)?;
+        let snapshot = state.snapshot()?;
+        ledger.changes(&snapshot, since)
+    })
+    .await
+    .map_err(|error| AppError::Config(format!("Could not read snapshot: {error}")))?
+}
+
 #[tauri::command]
 pub fn take_launch_intents(state: State<'_, Arc<AppState>>) -> AppResult<Vec<LaunchIntent>> {
     Ok(std::mem::take(&mut *lock(&state.launch_intents)?))

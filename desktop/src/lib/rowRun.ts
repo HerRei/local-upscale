@@ -264,6 +264,55 @@ export function queueRowStates(
   return rows;
 }
 
+/**
+ * The row of the active job's picture with its live progress and step. Live state changes only
+ * that row, so the other rows can come from `queueRowStates` without it and stay as they are
+ * while a job runs.
+ */
+export function liveQueueRow(
+  jobs: JobRecord[],
+  rows: Map<string, QueueRowState>,
+  activeJobId: string,
+  live: ActiveJobLive,
+): { mediaId: string; state: QueueRowState } | undefined {
+  if (!activeJobId) return undefined;
+  const mediaId = jobs.find((job) => job.id === activeJobId)?.media_id;
+  if (mediaId === undefined) return undefined;
+  const base = rows.get(mediaId) ?? EMPTY_QUEUE_ROW;
+  return { mediaId, state: { ...base, run: rowRun(jobs, mediaId, activeJobId, live) } };
+}
+
+const sameRun = (left: RowRun, right: RowRun): boolean =>
+  left.kind === right.kind &&
+  left.progress === right.progress &&
+  left.text === right.text &&
+  left.title === right.title;
+
+/**
+ * `next`, with each row that reads the same as in `previous` replaced by the previous object,
+ * so a list that compares rows by identity redraws only the rows that changed.
+ */
+export function keepSameRows(
+  previous: Map<string, QueueRowState> | undefined,
+  next: Map<string, QueueRowState>,
+): Map<string, QueueRowState> {
+  if (!previous) return next;
+  for (const [id, row] of next) {
+    const before = previous.get(id);
+    if (
+      before &&
+      before.worked === row.worked &&
+      before.failed === row.failed &&
+      before.interrupted === row.interrupted &&
+      before.cancelled === row.cancelled &&
+      sameRun(before.run, row.run)
+    ) {
+      next.set(id, before);
+    }
+  }
+  return next;
+}
+
 /** The list follows the work only while the user has left it alone. */
 export const followAllowed = (lastUserAt: number, now: number): boolean =>
   now - lastUserAt >= FOLLOW_IDLE_MS;

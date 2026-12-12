@@ -278,6 +278,72 @@ fn high_frequency_worker_events_are_sampled_but_final_progress_is_forwarded() {
 }
 
 #[test]
+fn held_back_progress_goes_out_latest_first_when_its_interval_ends() {
+    let started = Instant::now();
+    let at = |ms: u64| started + Duration::from_millis(ms);
+    let mut gate = WorkerEventGate::default();
+    let progress = |completed: u64| WorkerEnvelope {
+        message_type: "progress".into(),
+        data: json!({"job_id": "job-1", "completed_tiles": completed, "total_tiles": 100}),
+    };
+    let tiles = |out: Vec<WorkerEnvelope>| -> Vec<u64> {
+        out.iter()
+            .map(|envelope| envelope.data["completed_tiles"].as_u64().unwrap_or(0))
+            .collect()
+    };
+    assert_eq!(tiles(gate.admit(progress(1), at(0))), vec![1]);
+    // A burst inside the interval: only the newest waits, none goes out yet.
+    for completed in 2..=9 {
+        assert!(gate
+            .admit(progress(completed), at(completed * 5))
+            .is_empty());
+    }
+    assert_eq!(gate.next_due(), Some(at(100)));
+    assert!(gate.take_due(at(99)).is_empty());
+    assert_eq!(tiles(gate.take_due(at(100))), vec![9]);
+    assert_eq!(gate.next_due(), None);
+    // The interval counts from what was last sent.
+    assert!(gate.admit(progress(10), at(150)).is_empty());
+    assert_eq!(gate.next_due(), Some(at(200)));
+    // A fresh value past the interval replaces the held one.
+    assert_eq!(tiles(gate.admit(progress(11), at(201))), vec![11]);
+    assert_eq!(gate.next_due(), None);
+
+    // Tile positions pass held progress; the window keeps the higher count.
+    assert!(gate.admit(progress(12), at(210)).is_empty());
+    let tile = WorkerEnvelope {
+        message_type: "tile_update".into(),
+        data: json!({"job_id": "job-1", "phase": "started", "completed_tiles": 12}),
+    };
+    assert_eq!(gate.admit(tile, at(211)).len(), 1);
+    // A stage or the end of the job sends what is held first, so nothing arrives after it.
+    let completed = WorkerEnvelope {
+        message_type: "job_completed".into(),
+        data: json!({"job_id": "job-1"}),
+    };
+    let out = gate.admit(completed, at(212));
+    assert_eq!(
+        out.iter()
+            .map(|envelope| envelope.message_type.as_str())
+            .collect::<Vec<_>>(),
+        vec!["progress", "job_completed"]
+    );
+    assert_eq!(gate.next_due(), None);
+
+    // What a job held back does not reach the next one.
+    let other = |completed: u64| WorkerEnvelope {
+        message_type: "progress".into(),
+        data: json!({"job_id": "job-2", "completed_tiles": completed, "total_tiles": 10}),
+    };
+    assert_eq!(gate.admit(other(1), at(300)).len(), 1);
+    assert!(gate.admit(other(2), at(310)).is_empty());
+    assert_eq!(tiles(gate.admit(progress(50), at(320))), vec![50]);
+    assert_eq!(gate.next_due(), None);
+    // The last tile is never held.
+    assert_eq!(tiles(gate.admit(progress(100), at(321))), vec![100]);
+}
+
+#[test]
 fn ordinary_progress_preserves_the_active_image_stage() {
     let directory = tempfile::tempdir().unwrap();
     let state =

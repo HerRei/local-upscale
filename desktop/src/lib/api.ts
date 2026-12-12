@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { join } from '@tauri-apps/api/path';
 import { demoSnapshot } from './demo';
 import { systemPlatform } from './platform';
+import { SnapshotTracker, type SnapshotChanges } from './snapshotChanges';
 import type {
   AppSnapshot,
   CustomEditModel,
@@ -33,14 +34,34 @@ import type { PlanStage } from './plan';
 
 export const isTauri = (): boolean => '__TAURI_INTERNALS__' in window;
 
-export async function bootstrap(): Promise<AppSnapshot> {
-  if (!isTauri()) return demoSnapshot();
-  return invoke<AppSnapshot>('bootstrap');
+/** The host states the window holds by revision; refreshes ask only for what changed. */
+const hostStates = new SnapshotTracker();
+
+async function hostState(since: number): Promise<AppSnapshot> {
+  const changes = await invoke<SnapshotChanges>('get_snapshot_changes', { since });
+  // An answer whose base the window no longer holds: ask for the whole state instead.
+  const state =
+    hostStates.accept(changes) ??
+    hostStates.accept(await invoke<SnapshotChanges>('get_snapshot_changes', { since: 0 }));
+  if (!state) throw new Error('The host sent a state the window cannot read.');
+  // A fresh top-level object: the caller may replace parts of it, never the kept state.
+  return { ...state };
 }
 
+export async function bootstrap(): Promise<AppSnapshot> {
+  if (!isTauri()) return demoSnapshot();
+  hostStates.reset();
+  return hostState(0);
+}
+
+/**
+ * The host's current state. Parts and media and job items that did not change since the last
+ * answer keep their objects, so the window can tell by identity what changed. Treat the parts
+ * as read-only: they are shared with the next answer.
+ */
 export async function refreshSnapshot(): Promise<AppSnapshot> {
   if (!isTauri()) return demoSnapshot();
-  return invoke<AppSnapshot>('get_snapshot');
+  return hostState(hostStates.latest);
 }
 
 export async function getCacheSize(): Promise<number> {
