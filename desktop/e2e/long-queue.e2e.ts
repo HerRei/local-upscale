@@ -72,3 +72,27 @@ test('Tab walks on past the rows drawn at first', async ({ page, browserName }) 
   expect(focused.posinset).toBeGreaterThan(drawn);
   expect(focused.inView).toBe(true);
 });
+
+test('Shift+Tab from below the list lands on its last row and walks back from there', async ({
+  page,
+  browserName,
+}) => {
+  const back = tabKey(browserName).replace('Tab', 'Shift+Tab');
+  await page.getByRole('button', { name: 'Add folder…', exact: true }).focus();
+  const focusedRow = () =>
+    page.evaluate(() => {
+      const element = document.activeElement as HTMLElement;
+      const box = element.getBoundingClientRect();
+      const view = (element.closest('.media-list') as HTMLElement | null)?.getBoundingClientRect();
+      return {
+        posinset: Number(element.closest('.media-row')?.getAttribute('aria-posinset') ?? 0),
+        inView: Boolean(view && box.top >= view.top - 1 && box.bottom <= view.bottom + 1),
+      };
+    });
+  await page.keyboard.press(back);
+  await expect.poll(focusedRow).toEqual({ posinset: 500, inView: true });
+  // Its photo, then the row before it.
+  await page.keyboard.press(back);
+  await page.keyboard.press(back);
+  await expect.poll(focusedRow).toEqual({ posinset: 499, inView: true });
+});

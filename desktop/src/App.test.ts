@@ -12505,6 +12505,25 @@ describe('Stopping a running photo', () => {
     answer();
   });
 
+  it('shows the host selection again after it refused two clicks in a row', async () => {
+    const user = await mountWith(
+      readySnapshot([image('first', true), image('second'), image('third')]),
+    );
+    const refusals: Array<(error: Error) => void> = [];
+    const refused = () => new Promise<void>((_, reject) => refusals.push(reject));
+    api.selectMedia.mockImplementationOnce(refused).mockImplementationOnce(refused);
+    await user.click(screen.getByRole('button', { name: /^second\.png/ }));
+    await user.click(screen.getByRole('button', { name: /^third\.png/ }));
+    refusals[0](new Error('The engine is busy'));
+    refusals[1](new Error('The engine is busy'));
+    // The host kept the first item selected.
+    const current = () =>
+      [...document.querySelectorAll('.media-select[aria-current="true"] strong')].map(
+        (name) => name.textContent,
+      );
+    await waitFor(() => expect(current()).toEqual(['first.png']));
+  });
+
   it('lets a burst of finished tiles update the window with the progress pulse, not once per tile', async () => {
     await mountWith(runningPhotoSnapshot());
     const emitWorker = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;

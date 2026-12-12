@@ -153,8 +153,9 @@
     const buttons = document.querySelectorAll<HTMLButtonElement>(
       '.media-list .remove:enabled:not([aria-disabled="true"])',
     );
-    // The buttons are those of the rows drawn, which start at `start`.
-    buttons[Math.max(0, Math.min(index - start, buttons.length - 1))]?.focus();
+    // The buttons are those of the rows drawn: the first at or after the one removed.
+    const position = drawnIndexes.findIndex((drawnIndex) => drawnIndex >= index);
+    buttons[position < 0 ? buttons.length - 1 : Math.min(position, buttons.length - 1)]?.focus();
   }
 
   /** When the user last scrolled or used the list; the list follows the work only after 10 s of calm. */
@@ -183,10 +184,10 @@
     void followWork(new Set(runningKey ? runningKey.split('\u0000') : []));
   });
 
-  // A long list draws the rows in and near the visible part, and the focused one; empty
-  // blocks of the height of the rows above and below keep the scroll bar and every position
-  // as if all were drawn (blocks, not the list's padding: WebKit leaves a scrolling box's
-  // bottom padding out of what it scrolls). A short list draws every row and no block.
+  // A long list draws the rows in and near the visible part and a few others (`drawnIndexes`);
+  // empty blocks of the height of the rows not drawn keep the scroll bar and every position as
+  // if all were drawn (blocks, not the list's padding: WebKit leaves a scrolling box's bottom
+  // padding out of what it scrolls). A short list draws every row and no block.
   /** How far beyond the visible part rows are drawn, so Tab and quick scrolling find them. */
   const DRAWN_BEYOND_PX = 1600;
   let scrollTop = $state(0);
@@ -217,22 +218,47 @@
     return low;
   }
   const focusedIndex = $derived(focusedId ? list.findIndex((media) => media.id === focusedId) : -1);
-  const start = $derived.by(() => {
-    const first = rowAt(scrollTop - DRAWN_BEYOND_PX);
-    return focusedIndex >= 0 ? Math.min(first, focusedIndex) : first;
+  /** The list's height; before it has one, the window's stands in for it. */
+  const shownHeight = $derived(
+    viewHeight || (typeof window === 'undefined' ? 0 : window.innerHeight),
+  );
+  /** Where the list shows from: a list that got shorter ends higher up, also before the
+   *  browser has moved its scroll position. */
+  const shownTop = $derived(
+    Math.min(scrollTop, Math.max(0, (offsets[list.length] ?? 0) - shownHeight)),
+  );
+  /** The indexes drawn, in order: the rows in and near the visible part; wherever it is, the
+   *  row that holds the keyboard with the rows next to it, which Tab and Shift+Tab reach; and
+   *  the first and last rows, where Tab from above and Shift+Tab from below the list land. */
+  const drawnIndexes = $derived.by(() => {
+    const first = rowAt(shownTop - DRAWN_BEYOND_PX);
+    const last = Math.min(list.length, rowAt(shownTop + shownHeight + DRAWN_BEYOND_PX) + 1);
+    const wanted = new Set([0, list.length - 1]);
+    if (focusedIndex >= 0) {
+      for (const index of [focusedIndex - 1, focusedIndex, focusedIndex + 1]) wanted.add(index);
+    }
+    const apart = [...wanted]
+      .filter((index) => index >= 0 && index < list.length && (index < first || index >= last))
+      .sort((a, b) => a - b);
+    const indexes = apart.filter((index) => index < first);
+    for (let index = first; index < last; index += 1) indexes.push(index);
+    indexes.push(...apart.filter((index) => index >= last));
+    return indexes;
   });
-  const end = $derived.by(() => {
-    // Before the list has a size, the window's height stands in for it.
-    const height = viewHeight || (typeof window === 'undefined' ? 0 : window.innerHeight);
-    const last = Math.min(list.length, rowAt(scrollTop + height + DRAWN_BEYOND_PX) + 1);
-    return focusedIndex >= 0 ? Math.max(last, focusedIndex + 1) : last;
-  });
-  const drawn = $derived(list.slice(start, end));
+  const drawn = $derived(drawnIndexes.map((index) => list[index]));
   /** The row elements drawn, in the order of `drawn`. */
   const drawnRows = (): HTMLElement[] =>
     listEl ? [...listEl.querySelectorAll<HTMLElement>(':scope > .media-row')] : [];
-  const padTop = $derived(offsets[start] ?? 0);
-  const padBottom = $derived((offsets[list.length] ?? 0) - (offsets[end] ?? 0));
+  /** The height of the rows not drawn just above the drawn row at `position`. */
+  function gapBefore(position: number): number {
+    const above = position > 0 ? offsets[drawnIndexes[position - 1] + 1] : 0;
+    return (offsets[drawnIndexes[position]] ?? 0) - above;
+  }
+  const padBottom = $derived(
+    drawnIndexes.length
+      ? (offsets[list.length] ?? 0) - (offsets[drawnIndexes[drawnIndexes.length - 1] + 1] ?? 0)
+      : 0,
+  );
 
   $effect(() => {
     const element = listEl;
@@ -249,30 +275,64 @@
       observer?.disconnect();
     };
   });
-  // Learn the heights of the rows drawn; a change moves the rows below.
+  /** Learns the exact heights of the rows drawn (a row at 110 % is 70.4 px; `offsetHeight`
+   *  would round it); a change moves the rows below. When every row drawn changed, as with a
+   *  new interface scale, the rows not drawn are taken to have changed with them. */
+  function measureRows(): void {
+    const rows = drawn;
+    const children = drawnRows();
+    const measured: [string, number][] = [];
+    for (let index = 0; index < rows.length && index < children.length; index += 1) {
+      const height = children[index].getBoundingClientRect().height;
+      if (height) measured.push([rows[index].id, height]);
+    }
+    if (!measured.length) return;
+    const known = measured.filter(([id]) => heights.has(id));
+    if (
+      !heights.size ||
+      (known.length > 1 && known.every(([id, height]) => heights.get(id) !== height))
+    ) {
+      heights.clear();
+      rowHeight = measured[0][1];
+    }
+    let changed = false;
+    for (const [id, height] of measured) {
+      if (heights.get(id) === height) continue;
+      heights.set(id, height);
+      changed = true;
+    }
+    // Written without being read, so the effect below does not wait on its own change.
+    if (changed) heightsChanged = ++heightsVersion;
+  }
+  let rowObserver: ResizeObserver | undefined;
+  $effect(() => {
+    if (!listEl || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measureRows);
+    rowObserver = observer;
+    return () => {
+      observer.disconnect();
+      if (rowObserver === observer) rowObserver = undefined;
+    };
+  });
+  // Measure the rows drawn, and again whenever one of them changes size without being drawn
+  // again (a new interface scale, a line that wraps).
   $effect(() => {
     const element = listEl;
-    const rows = drawn;
+    void drawn;
     if (!element) return;
-    let changed = false;
+    measureRows();
+    const observer = rowObserver;
     const children = drawnRows();
-    for (let index = 0; index < rows.length && index < children.length; index += 1) {
-      const height = children[index].offsetHeight;
-      if (!height) continue;
-      if (!heights.size) rowHeight = height;
-      if (heights.get(rows[index].id) !== height) {
-        heights.set(rows[index].id, height);
-        changed = true;
-      }
-    }
-    // Written without being read, so this effect does not wait on its own change.
-    if (changed) heightsChanged = ++heightsVersion;
+    for (const child of children) observer?.observe(child);
+    return () => {
+      for (const child of children) observer?.unobserve(child);
+    };
   });
 
   /** Scrolls the list so the row at `index` is in view, as `scrollIntoView` with `nearest`. */
   async function revealRow(index: number): Promise<void> {
     if (index < 0 || !listEl) return;
-    if (index < start || index >= end) {
+    if (!drawnIndexes.includes(index)) {
       const top = offsets[index];
       const bottom = offsets[index + 1];
       if (top < listEl.scrollTop) listEl.scrollTop = top;
@@ -281,7 +341,7 @@
       scrollTop = listEl.scrollTop;
       await tick();
     }
-    drawnRows()[index - start]?.scrollIntoView?.({
+    drawnRows()[drawnIndexes.indexOf(index)]?.scrollIntoView?.({
       block: 'nearest',
     });
   }
@@ -302,24 +362,13 @@
     await revealRow(list.findIndex((media) => media.id === started[0]));
   }
 
-  /** The row that holds the keyboard stays drawn wherever the list is scrolled. A row
-   *  focused by a click is let go, so scrolling away from it does not draw every row between. */
+  /** The row that holds the focus stays drawn, with the rows next to it, wherever the list
+   *  is scrolled: the focus stays where it was, as with every row drawn. */
   function focusMoved(event: FocusEvent): void {
     const target = event.target as HTMLElement;
     const row = target.closest?.('.media-row');
     const index = row ? drawnRows().indexOf(row as HTMLElement) : -1;
-    focusedId =
-      event.type === 'focusin' && index >= 0 && keyboardFocus(target)
-        ? (drawn[index]?.id ?? '')
-        : '';
-  }
-
-  function keyboardFocus(element: HTMLElement): boolean {
-    try {
-      return element.matches(':focus-visible');
-    } catch {
-      return true;
-    }
+    focusedId = event.type === 'focusin' && index >= 0 ? (drawn[index]?.id ?? '') : '';
   }
 </script>
 
@@ -422,15 +471,16 @@
       onfocusin={focusMoved}
       onfocusout={focusMoved}
     >
-      {#if padTop}<div class="media-gap" aria-hidden="true" style:height="{padTop}px"></div>{/if}
       {#each drawn as media, index (media.id)}
         {@const state = rowState(media.id)}
         {@const run = state.run}
+        {@const gap = gapBefore(index)}
+        {#if gap}<div class="media-gap" aria-hidden="true" style:height="{gap}px"></div>{/if}
         <div
           class="media-row"
           role="listitem"
           aria-setsize={list.length}
-          aria-posinset={start + index + 1}
+          aria-posinset={drawnIndexes[index] + 1}
           class:selected={media.selected}
           class:running={run.kind === 'running'}
         >

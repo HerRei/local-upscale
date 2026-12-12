@@ -407,12 +407,21 @@ describe('row styles', () => {
 });
 
 describe('A long Inputs list', () => {
-  // jsdom has no layout: every row is 64 px high and the list shows 640 px.
+  // jsdom has no layout: every row is `rowPx` high (64 px unless a test scales it) and the
+  // list shows 640 px. As in a browser, `offsetHeight` rounds the height.
+  let rowPx = 64;
   beforeEach(() => {
+    rowPx = 64;
     vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (
       this: HTMLElement,
     ) {
-      return this.classList.contains('media-row') ? 64 : 0;
+      return this.classList.contains('media-row') ? Math.round(rowPx) : 0;
+    });
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: Element,
+    ) {
+      const height = this.classList.contains('media-row') ? rowPx : 0;
+      return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: height, width: 0, height } as DOMRect;
     });
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (
       this: HTMLElement,
@@ -420,18 +429,23 @@ describe('A long Inputs list', () => {
       return this.classList.contains('media-list') ? 640 : 0;
     });
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
 
   const list = (container: HTMLElement) => container.querySelector<HTMLElement>('.media-list')!;
   const names = (container: HTMLElement) =>
     [...container.querySelectorAll('.media-row strong')].map((name) => name.textContent);
-  /** Heights of the empty blocks before and after the drawn rows (0 when there is none). */
-  const gaps = (container: HTMLElement) => {
-    const children = [...list(container).children] as HTMLElement[];
-    const height = (element?: HTMLElement) =>
-      element?.classList.contains('media-gap') ? parseFloat(element.style.height) : 0;
-    return { before: height(children[0]), after: height(children[children.length - 1]) };
-  };
+  /** Heights of the empty blocks between the drawn rows, in order. */
+  const blocks = (container: HTMLElement) =>
+    [...list(container).querySelectorAll<HTMLElement>(':scope > .media-gap')].map((block) =>
+      parseFloat(block.style.height),
+    );
+  /** The height of the drawn rows and the blocks together: that of the whole list. */
+  const total = (container: HTMLElement, rowHeight = 64) =>
+    blocks(container).reduce((sum, height) => sum + height, 0) +
+    container.querySelectorAll('.media-row').length * rowHeight;
   const scrollTo = async (container: HTMLElement, top: number) => {
     list(container).scrollTop = top;
     await fireEvent.scroll(list(container));
@@ -445,22 +459,25 @@ describe('A long Inputs list', () => {
     expect(drawn.length).toBeGreaterThan(10);
     expect(drawn.length).toBeLessThan(60);
     expect(names(view.container)[0]).toBe('p1.jpg');
+    // The last row is drawn too, after a block for the rows between: Shift+Tab from below
+    // the list lands on it, as with every row drawn.
+    expect(names(view.container).at(-1)).toBe('p500.jpg');
     expect(drawn[0].getAttribute('aria-setsize')).toBe('500');
     expect(drawn[0].getAttribute('aria-posinset')).toBe('1');
-    const rows = drawn.length;
-    // Drawn rows and the block after them add up to 500 rows of 64 px.
-    expect(gaps(view.container)).toEqual({ before: 0, after: (500 - rows) * 64 });
+    expect(blocks(view.container)).toHaveLength(1);
+    // Drawn rows and blocks add up to 500 rows of 64 px.
+    expect(total(view.container)).toBe(500 * 64);
 
     await scrollTo(view.container, 200 * 64);
-    const now = view.container.querySelectorAll('.media-row');
     expect(names(view.container)).toContain('p201.jpg');
-    expect(names(view.container)).not.toContain('p1.jpg');
-    const first = Number(now[0].getAttribute('aria-posinset'));
-    expect(gaps(view.container).before).toBe((first - 1) * 64);
-    expect(gaps(view.container).before + now.length * 64 + gaps(view.container).after).toBe(
-      500 * 64,
-    );
-    expect(now[0].querySelector('strong')?.textContent).toBe(`p${first}.jpg`);
+    expect(names(view.container)).not.toContain('p2.jpg');
+    // So is the first: Tab from above the list lands on it.
+    expect(names(view.container)[0]).toBe('p1.jpg');
+    const second = row(view.container, 2);
+    const index = Number(second.getAttribute('aria-posinset'));
+    expect(second.querySelector('strong')?.textContent).toBe(`p${index}.jpg`);
+    expect(blocks(view.container)[0]).toBe((index - 2) * 64);
+    expect(total(view.container)).toBe(500 * 64);
   });
 
   it('keeps the row that holds the keyboard while the list scrolls away from it', async () => {
@@ -479,7 +496,26 @@ describe('A long Inputs list', () => {
     expect(names(view.container)).not.toContain('p3.jpg');
   });
 
-  it('lets a row focused by a click go when the list scrolls far from it', async () => {
+  it('draws the row that holds the keyboard with its neighbours, not every row between', async () => {
+    const view = render(MediaQueue, props([], 500));
+    await vi.advanceTimersByTimeAsync(0);
+    const select = row(view.container, 3).querySelector<HTMLButtonElement>('.media-select')!;
+    await fireEvent.keyDown(document.body, { key: 'Tab' });
+    select.focus();
+    await scrollTo(view.container, 300 * 64);
+    const drawn = names(view.container);
+    // Tab and Shift+Tab from it find the rows next to it (the first row is drawn anyway).
+    expect(drawn.slice(0, 4)).toEqual(['p1.jpg', 'p2.jpg', 'p3.jpg', 'p4.jpg']);
+    expect(row(view.container, 5).getAttribute('aria-posinset')).not.toBe('5');
+    expect(drawn).toContain('p301.jpg');
+    expect(drawn).not.toContain('p100.jpg');
+    expect(drawn.length).toBeLessThan(80);
+    expect(document.activeElement).toBe(select);
+    // The blocks between keep every row in its place.
+    expect(total(view.container)).toBe(500 * 64);
+  });
+
+  it('keeps a row focused by a click too, with its neighbours only', async () => {
     const view = render(MediaQueue, props([], 500));
     await vi.advanceTimersByTimeAsync(0);
     const select = row(view.container, 3).querySelector<HTMLButtonElement>('.media-select')!;
@@ -488,8 +524,48 @@ describe('A long Inputs list', () => {
     await fireEvent.mouseDown(select);
     select.focus();
     await scrollTo(view.container, 300 * 64);
-    expect(names(view.container)).not.toContain('p3.jpg');
+    expect(names(view.container)).toContain('p3.jpg');
+    expect(names(view.container)).not.toContain('p100.jpg');
     expect(view.container.querySelectorAll('.media-row').length).toBeLessThan(80);
+    expect(document.activeElement).toBe(select);
+  });
+
+  it('adds up the rows by their exact height at an interface scale of 110 %', async () => {
+    rowPx = 70.4;
+    const view = render(MediaQueue, props([], 500));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(total(view.container, 70.4)).toBeCloseTo(500 * 70.4, 3);
+  });
+
+  it('measures the rows again when a new interface scale changes their height', async () => {
+    const observers: ResizeObserverCallback[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          observers.push(callback);
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const view = render(MediaQueue, props([], 500));
+    await vi.advanceTimersByTimeAsync(0);
+    rowPx = 70.4;
+    for (const callback of observers) callback([], {} as ResizeObserver);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(total(view.container, 70.4)).toBeCloseTo(500 * 70.4, 3);
+  });
+
+  it('draws the rows of a list that got shorter while it was scrolled far down', async () => {
+    const view = render(MediaQueue, props([], 500));
+    await vi.advanceTimersByTimeAsync(0);
+    await scrollTo(view.container, 30_000);
+    await view.rerender(props([], 10));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(names(view.container)).toHaveLength(10);
+    expect(blocks(view.container)).toEqual([]);
   });
 
   it('brings a far input into view when asked to show it', async () => {

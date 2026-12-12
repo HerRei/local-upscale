@@ -4764,6 +4764,9 @@
       if (selecting?.id === id) selecting = undefined;
       if (snapshot.media.find((media) => media.selected)?.id === id) showSelected(before);
       showModal('Could not select the item', String(error));
+      // `before` is what the window showed, which an earlier click may have guessed: the
+      // host says what is selected.
+      void refresh();
       return;
     }
     // The host has the click: what it answers from now on is the selection.
