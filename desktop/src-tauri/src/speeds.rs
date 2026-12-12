@@ -318,26 +318,46 @@ pub fn forget_speeds(
     Ok(())
 }
 
+fn default_on_null<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 /// Both the unscored benchmark phase and a one-off probe use these fields.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ModelSpeedMeasurement {
+    #[serde(deserialize_with = "default_on_null")]
     pub model_id: String,
     pub model_sha256: Option<String>,
+    #[serde(deserialize_with = "default_on_null")]
     pub device: String,
+    #[serde(deserialize_with = "default_on_null")]
     pub backend: String,
+    #[serde(deserialize_with = "default_on_null")]
     pub precision: String,
     #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(deserialize_with = "default_on_null")]
     pub requested_precision: String,
+    #[serde(deserialize_with = "default_on_null")]
     pub tile: u32,
+    #[serde(deserialize_with = "default_on_null")]
     pub halo: u32,
+    #[serde(deserialize_with = "default_on_null")]
     pub unit: String,
     pub seconds: Option<f64>,
+    #[serde(deserialize_with = "default_on_null")]
     pub samples: u32,
     pub cv_percent: Option<f64>,
     pub load_seconds: Option<f64>,
+    #[serde(deserialize_with = "default_on_null")]
     pub status: String,
+    #[serde(deserialize_with = "default_on_null")]
     pub reason: String,
+    #[serde(deserialize_with = "default_on_null")]
     pub neural_engine: bool,
     pub measured_at: Option<u64>,
 }

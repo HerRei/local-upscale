@@ -8509,3 +8509,26 @@ fn completed_benchmark_records_only_successful_catalog_model_speeds() {
     let saved = serde_json::to_value(settings::load_benchmark(&state.paths).unwrap()).unwrap();
     assert_eq!(saved["model_speeds"][0]["seconds"], 0.028);
 }
+
+#[test]
+fn apxh_03_null_metadata_keeps_the_benchmark_result_readable() {
+    let result: crate::types::BenchmarkResult = serde_json::from_value(json!({
+        "workload_version":"localsr-benchmark-v3.1", "backend":"mps", "device":"mps",
+        "model_id":"span_photo_x4", "model_name":"SPAN", "scale":4,
+        "input_width":256, "input_height":256, "warmup_count":1, "measured_frame_count":3,
+        "median_inference_ms":10, "p95_inference_ms":11, "end_to_end_fps":10,
+        "processed_megapixels_per_second":5, "total_elapsed_seconds":8, "score":1000,
+        "model_speeds":[
+            {"model_id":"span_photo_x4","device":"mps","status":"route_rejected",
+                "unit":null,"backend":null,"precision":null,"tile":null,"halo":null,"samples":null,"reason":null},
+            {"model_id":"fbcnn_color","device":"mps","status":"ok","unit":"out_mp",
+                "backend":"mps","precision":"fp32","seconds":0.75,"samples":3}
+        ]
+    })).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(crate::paths::AppPaths::under(dir.path())).unwrap();
+    crate::benchmark_speeds::save(&state, &result).unwrap();
+    let rows = lock(&state.database).unwrap().speed_rows().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].key.model_id, "fbcnn_color");
+}

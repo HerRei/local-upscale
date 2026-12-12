@@ -463,21 +463,20 @@ pub(crate) fn item(state: &AppState, data: &Value) -> AppResult<()> {
     else {
         return Ok(());
     };
-    let Ok(mut row) = serde_json::from_value::<ModelSpeedMeasurement>(data.clone()) else {
-        return Ok(());
-    };
     let device = if work.device == "neural-engine" {
         "mps"
     } else {
         &work.device
     };
-    if row.model_id != work.model_id || row.device != device || row.unit != work.unit {
+    if data["model_id"] != work.model_id || data["device"] != device {
         return Ok(());
     }
+    let mut row: ModelSpeedMeasurement = serde_json::from_value(data.clone()).unwrap_or_default();
     row.requested_precision.clone_from(&work.precision);
-    let (status, code) = match row.status.as_str() {
-        "missing" => (ItemState::Missing, None),
-        "route_rejected" => {
+    // A failure can omit its unit. An unrecognized result still consumes the matched item.
+    let (status, code) = match (row.status.as_str(), row.unit.as_str()) {
+        ("missing", unit) if unit.is_empty() || unit == work.unit => (ItemState::Missing, None),
+        ("route_rejected", unit) if unit.is_empty() || unit == work.unit => {
             let reason = row.reason.to_ascii_lowercase();
             let memory = ["memory", "vram", "ram"]
                 .iter()
@@ -491,7 +490,7 @@ pub(crate) fn item(state: &AppState, data: &Value) -> AppResult<()> {
                 }),
             )
         }
-        "ok" => {
+        ("ok", unit) if unit == work.unit => {
             let catalog = lock(&state.catalog)?.clone();
             let engine = lock(&state.engine)?.clone();
             let saved = if let Some(sample) = row.sample(
