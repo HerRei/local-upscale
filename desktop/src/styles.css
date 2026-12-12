@@ -27,12 +27,6 @@
   /* Corners: square-cut like a crop frame. Controls 2 px, floating panels 4 px. */
   --radius: 2px;
   --radius-surface: 4px;
-  --text-xs: calc(10px * var(--ui-scale));
-  --text-sm: calc(11px * var(--ui-scale));
-  --text-md: calc(12px * var(--ui-scale));
-  --text-lg: calc(13px * var(--ui-scale));
-  --text-xl: calc(15px * var(--ui-scale));
-  --text-2xl: calc(20px * var(--ui-scale));
   --weight-regular: 400;
   --weight-medium: 500;
   --weight-semibold: 600;
@@ -53,9 +47,6 @@
   --dur-1: 120ms;
   --dur-2: 200ms;
   --ease: ease-out;
-  --icon-sm: calc(12px * var(--ui-scale));
-  --icon-md: calc(16px * var(--ui-scale));
-  --icon-lg: calc(20px * var(--ui-scale));
   --disabled-opacity: 0.5;
   /* Fixed tokens (same in every theme and polarity). */
   --accent-edge: transparent;
@@ -99,6 +90,22 @@
   --chip-bg: color-mix(in srgb, var(--side-placeholder-bg) 78%, transparent);
   --hud-bg: color-mix(in srgb, var(--side-placeholder-bg) 82%, transparent);
   --preview-hud-bg: color-mix(in srgb, var(--side-placeholder-bg) 84%, transparent);
+}
+
+/* Sizes that follow the interface scale. A custom property that uses var() is computed where it is
+   declared, so these are declared again on .app-shell, where the window sets --ui-scale; on :root alone
+   they would stay at scale 1. */
+:root,
+.app-shell {
+  --text-xs: calc(10px * var(--ui-scale));
+  --text-sm: calc(11px * var(--ui-scale));
+  --text-md: calc(12px * var(--ui-scale));
+  --text-lg: calc(13px * var(--ui-scale));
+  --text-xl: calc(15px * var(--ui-scale));
+  --text-2xl: calc(20px * var(--ui-scale));
+  --icon-sm: calc(12px * var(--ui-scale));
+  --icon-md: calc(16px * var(--ui-scale));
+  --icon-lg: calc(20px * var(--ui-scale));
 }
 
 :root,
