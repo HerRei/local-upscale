@@ -111,6 +111,13 @@ pub struct Database {
     interrupted_scratch: Vec<ScratchRecord>,
     /// The queue run in progress or just ended (`queue_summary`).
     queue_run: std::sync::Mutex<crate::queue_timing::QueueRun>,
+    /// Whether `synchronous` is NORMAL (a WAL database): then `durable` raises it to FULL.
+    relaxed: bool,
+    /// How many `durable` calls are open (they nest); FULL goes back to NORMAL at the last.
+    durable_depth: std::cell::Cell<usize>,
+    /// Tests count which writes ask for a full sync.
+    #[cfg(test)]
+    durable_calls: std::cell::Cell<usize>,
 }
 
 /// The final states of a job.
@@ -207,7 +214,9 @@ impl Database {
             std::fs::create_dir_all(parent)?;
         }
         let connection = Connection::open(path)?;
-        connection.pragma_update(None, "journal_mode", "WAL")?;
+        let journal: String =
+            connection.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+        let in_wal = journal.eq_ignore_ascii_case("wal");
         connection.pragma_update(None, "foreign_keys", "ON")?;
         connection.execute_batch(
             "
@@ -409,6 +418,11 @@ impl Database {
             "CREATE INDEX IF NOT EXISTS jobs_media_results_idx ON jobs(media_id, updated_at)",
             [],
         )?;
+        // The history lists of every media filter on hidden and status, newest first.
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS jobs_history_idx ON jobs(hidden, status, updated_at DESC)",
+            [],
+        )?;
         // Saved model run speeds survive media/job clearing forever, with paths and prompts
         // scrubbed before storage.
         connection.execute_batch(
@@ -435,13 +449,44 @@ impl Database {
         if let Err(error) = backfill_saved_model_runs(&connection) {
             eprintln!("LocalSR could not copy earlier job speeds: {error}");
         }
+        // From here on commits do not wait for the disk (see `durable` for the writes that do).
+        // Only a WAL database may relax this: a rollback journal needs FULL to stay intact.
+        if in_wal {
+            connection.pragma_update(None, "synchronous", "NORMAL")?;
+        }
         let mut database = Self {
             connection,
             interrupted_scratch: Vec::new(),
             queue_run: Default::default(),
+            relaxed: in_wal,
+            durable_depth: std::cell::Cell::new(0),
+            #[cfg(test)]
+            durable_calls: std::cell::Cell::new(0),
         };
         database.interrupted_scratch = database.interrupt_stale_jobs()?;
         Ok(database)
+    }
+
+    /// Run a write that must survive a power cut: synchronous is FULL for its commit, so the
+    /// log is on disk (and everything committed before it) when it returns. Every other write
+    /// leaves the commit to the next checkpoint or the next durable write. Nests.
+    fn durable<T>(&self, write: impl FnOnce() -> AppResult<T>) -> AppResult<T> {
+        #[cfg(test)]
+        self.durable_calls.set(self.durable_calls.get() + 1);
+        if !self.relaxed {
+            return write();
+        }
+        if self.durable_depth.get() == 0 {
+            self.connection.pragma_update(None, "synchronous", "FULL")?;
+        }
+        self.durable_depth.set(self.durable_depth.get() + 1);
+        let result = write();
+        self.durable_depth.set(self.durable_depth.get() - 1);
+        if self.durable_depth.get() == 0 {
+            self.connection
+                .pragma_update(None, "synchronous", "NORMAL")?;
+        }
+        result
     }
 
     pub fn close_for_update(&mut self) -> AppResult<()> {
@@ -506,15 +551,17 @@ impl Database {
         scratch: &Path,
         identity: Option<crate::verified_dir::FileIdentity>,
     ) -> AppResult<()> {
-        let identity_json = identity
-            .as_ref()
-            .and_then(|value| serde_json::to_string(value).ok())
-            .unwrap_or_default();
-        self.connection.execute(
-            "UPDATE jobs SET scratch_path=?2, scratch_identity_json=?3 WHERE id=?1",
-            params![id, scratch.to_string_lossy(), identity_json],
-        )?;
-        Ok(())
+        self.durable(|| {
+            let identity_json = identity
+                .as_ref()
+                .and_then(|value| serde_json::to_string(value).ok())
+                .unwrap_or_default();
+            self.connection.execute(
+                "UPDATE jobs SET scratch_path=?2, scratch_identity_json=?3 WHERE id=?1",
+                params![id, scratch.to_string_lossy(), identity_json],
+            )?;
+            Ok(())
+        })
     }
 
     /// Remember the scratch folder made for a job, capturing its directory identity when present.
@@ -528,11 +575,13 @@ impl Database {
 
     /// The recorded folder is gone or removed; it needs no more attention.
     pub fn forget_scratch(&self, id: &str) -> AppResult<()> {
-        self.connection.execute(
-            "UPDATE jobs SET scratch_path='', scratch_identity_json='' WHERE id=?1",
-            [id],
-        )?;
-        Ok(())
+        self.durable(|| {
+            self.connection.execute(
+                "UPDATE jobs SET scratch_path='', scratch_identity_json='' WHERE id=?1",
+                [id],
+            )?;
+            Ok(())
+        })
     }
 
     pub fn list_media(&self) -> AppResult<Vec<MediaItem>> {
@@ -624,20 +673,23 @@ impl Database {
         if !known {
             return Ok(false);
         }
-        match settings {
-            Some(settings) => {
-                self.connection.execute(
-                    "INSERT INTO media_settings (media_id, settings) VALUES (?1, ?2)
-                     ON CONFLICT(media_id) DO UPDATE SET settings = ?2",
-                    params![id, serde_json::to_string(settings)?],
-                )?;
+        // A photo's own settings are the user's choice: they must survive a power cut.
+        self.durable(|| {
+            match settings {
+                Some(settings) => {
+                    self.connection.execute(
+                        "INSERT INTO media_settings (media_id, settings) VALUES (?1, ?2)
+                         ON CONFLICT(media_id) DO UPDATE SET settings = ?2",
+                        params![id, serde_json::to_string(settings)?],
+                    )?;
+                }
+                None => {
+                    self.connection
+                        .execute("DELETE FROM media_settings WHERE media_id=?1", [id])?;
+                }
             }
-            None => {
-                self.connection
-                    .execute("DELETE FROM media_settings WHERE media_id=?1", [id])?;
-            }
-        }
-        Ok(true)
+            Ok(true)
+        })
     }
 
     pub fn pending_probe_paths(&self) -> AppResult<Vec<String>> {
@@ -745,23 +797,25 @@ impl Database {
     /// Stores how many marks the engine found on a photo (zero clears them) and a new revision
     /// of the paint, which names the mask file. Returns the revision, or `None` for an unknown id.
     pub fn set_found_marks(&self, id: &str, found: u32) -> AppResult<Option<u32>> {
-        let transaction = self.connection.unchecked_transaction()?;
-        let changed = transaction.execute(
-            "UPDATE media SET repair_found=?2 WHERE id=?1",
-            params![id, found],
-        )?;
-        if changed == 0 {
-            return Ok(None);
-        }
-        let revision = transaction.query_row(
-            "INSERT INTO step_paint (media_id, step, rev) VALUES (?1, 'repair', 1)
+        self.durable(|| {
+            let transaction = self.connection.unchecked_transaction()?;
+            let changed = transaction.execute(
+                "UPDATE media SET repair_found=?2 WHERE id=?1",
+                params![id, found],
+            )?;
+            if changed == 0 {
+                return Ok(None);
+            }
+            let revision = transaction.query_row(
+                "INSERT INTO step_paint (media_id, step, rev) VALUES (?1, 'repair', 1)
              ON CONFLICT(media_id, step) DO UPDATE SET rev = rev + 1
              RETURNING rev",
-            [id],
-            |row| row.get(0),
-        )?;
-        transaction.commit()?;
-        Ok(Some(revision))
+                [id],
+                |row| row.get(0),
+            )?;
+            transaction.commit()?;
+            Ok(Some(revision))
+        })
     }
 
     /// Stores one step's strokes on a photo, their count of marks, and a new revision of that
@@ -773,29 +827,34 @@ impl Database {
         strokes: &str,
         marks: u32,
     ) -> AppResult<Option<u32>> {
-        let known: bool = self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM media WHERE id=?1)",
-            [id],
-            |row| row.get(0),
-        )?;
-        if !known {
-            return Ok(None);
-        }
-        Ok(Some(self.connection.query_row(
+        self.durable(|| {
+            let known: bool = self.connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM media WHERE id=?1)",
+                [id],
+                |row| row.get(0),
+            )?;
+            if !known {
+                return Ok(None);
+            }
+            Ok(Some(self.connection.query_row(
             "INSERT INTO step_paint (media_id, step, strokes, marks, rev) VALUES (?1, ?2, ?3, ?4, 1)
              ON CONFLICT(media_id, step) DO UPDATE SET strokes = ?3, marks = ?4, rev = rev + 1
              RETURNING rev",
             params![id, step, strokes, marks],
             |row| row.get(0),
         )?))
+        })
     }
 
     pub fn clear_media(&self) -> AppResult<()> {
-        self.connection.execute("DELETE FROM media", [])?;
-        Ok(())
+        self.durable(|| {
+            self.connection.execute("DELETE FROM media", [])?;
+            Ok(())
+        })
     }
 
     pub fn insert_media(&self, id: &str, path: &str, name: &str, kind: &str) -> AppResult<bool> {
+        self.durable(|| {
         let selected = self.connection.query_row(
             "SELECT CASE WHEN EXISTS(SELECT 1 FROM media) THEN 0 ELSE 1 END",
             [],
@@ -806,6 +865,7 @@ impl Database {
             params![id, path, name, kind, selected, now_millis()],
         )?;
         Ok(changed == 1)
+        })
     }
 
     /// Insert or look up many media files in one transaction so large batches avoid thousands of
@@ -814,6 +874,7 @@ impl Database {
         &self,
         items: &[(String, String, String, &'static str)],
     ) -> AppResult<(Vec<String>, Vec<String>)> {
+        self.durable(|| {
         if items.is_empty() {
             return Ok((Vec::new(), Vec::new()));
         }
@@ -845,6 +906,7 @@ impl Database {
         drop(lookup_stmt);
         transaction.commit()?;
         Ok((to_probe, ids))
+        })
     }
 
     pub fn insert_image_sequence(
@@ -854,6 +916,7 @@ impl Database {
         name: &str,
         fps: Option<f64>,
     ) -> AppResult<()> {
+        self.durable(|| {
         let inserted = self.connection.execute(
             "INSERT OR IGNORE INTO media (id, path, name, kind, selected, created_at, image_sequence, sequence_fps, has_audio)
              VALUES (?1, ?2, ?3, 'video', NOT EXISTS(SELECT 1 FROM media), ?4, 1, ?5, 0)",
@@ -865,25 +928,28 @@ impl Database {
             ));
         }
         Ok(())
+        })
     }
 
     pub fn set_image_sequence_fps(&self, id: &str, fps: Option<f64>) -> AppResult<MediaItem> {
-        let media = self
-            .get_media(id)?
-            .filter(|item| item.image_sequence)
-            .ok_or_else(|| {
-                AppError::Validation("Choose an image sequence from the media queue.".into())
-            })?;
-        if media.probe_status == "pending" {
-            return Err(AppError::Validation(
-                "Wait for the image sequence to finish opening.".into(),
-            ));
-        }
-        self.connection.execute(
-            "UPDATE media SET sequence_fps=?2, probe_status='pending', error='' WHERE id=?1",
-            params![id, fps],
-        )?;
-        Ok(media)
+        self.durable(|| {
+            let media = self
+                .get_media(id)?
+                .filter(|item| item.image_sequence)
+                .ok_or_else(|| {
+                    AppError::Validation("Choose an image sequence from the media queue.".into())
+                })?;
+            if media.probe_status == "pending" {
+                return Err(AppError::Validation(
+                    "Wait for the image sequence to finish opening.".into(),
+                ));
+            }
+            self.connection.execute(
+                "UPDATE media SET sequence_fps=?2, probe_status='pending', error='' WHERE id=?1",
+                params![id, fps],
+            )?;
+            Ok(media)
+        })
     }
 
     pub fn select_media(&self, id: &str) -> AppResult<()> {
@@ -902,6 +968,7 @@ impl Database {
     /// (`engine_job_ids`), is refused; any other job it has goes with it (its results on disk
     /// stay). If it was selected, the picture being worked on becomes the selection.
     pub fn remove_media_guarded(&self, id: &str, engine_job_ids: &[String]) -> AppResult<()> {
+        self.durable(|| {
         let transaction = self.connection.unchecked_transaction()?;
         let mut statement = transaction.prepare("SELECT id, status FROM jobs WHERE media_id=?1")?;
         let jobs = statement
@@ -945,6 +1012,7 @@ impl Database {
         }
         transaction.commit()?;
         Ok(())
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1012,12 +1080,14 @@ impl Database {
     /// Every start queues through `admit_jobs`.
     #[cfg(test)]
     pub fn insert_job(&self, id: &str, media_id: &str, request_json: &str) -> AppResult<()> {
+        self.durable(|| {
         let now = now_millis();
         self.connection.execute(
             "INSERT INTO jobs (id, media_id, status, request_json, created_at, updated_at) VALUES (?1, ?2, 'queued', ?3, ?4, ?4)",
             params![id, media_id, request_json, now],
         )?;
         Ok(())
+        })
     }
 
     pub fn list_jobs(&self) -> AppResult<Vec<JobRecord>> {
@@ -1029,17 +1099,21 @@ impl Database {
              ORDER BY jobs.created_at DESC, jobs.rowid DESC",
         ))?;
         let rows = statement.query_map([], |row| {
-            let (work_key, work_units) = crate::queue_timing::work_profile(
-                &row.get::<_, String>(9)?,
-                row.get(10)?,
-                row.get(11)?,
-                u64::try_from(row.get::<_, i64>(12)?).unwrap_or_default(),
-                &row.get::<_, String>(13)?,
-            );
-            let (model_id, model_label) = crate::results::request_model(
-                &serde_json::from_str::<serde_json::Value>(&row.get::<_, String>(9)?)
-                    .unwrap_or_default(),
-            );
+            // One parse of the request serves both the model and the work profile.
+            let request = serde_json::from_str::<serde_json::Value>(&row.get::<_, String>(9)?).ok();
+            let (model_id, model_label) = request
+                .as_ref()
+                .map_or_else(Default::default, crate::results::request_model);
+            let (work_key, work_units) = match request {
+                Some(request) => crate::queue_timing::work_profile_of(
+                    request,
+                    row.get(10)?,
+                    row.get(11)?,
+                    u64::try_from(row.get::<_, i64>(12)?).unwrap_or_default(),
+                    &row.get::<_, String>(13)?,
+                ),
+                None => (String::new(), 0.0),
+            };
             Ok(JobRecord {
                 model_id,
                 model_label,
@@ -1099,6 +1173,7 @@ impl Database {
     where
         F: FnOnce(&mut ReservedOutputs) -> AppResult<Vec<NewJob>>,
     {
+        self.durable(|| {
         let transaction = self.connection.unchecked_transaction()?;
         for media_id in media_ids {
             let busy: bool = transaction.query_row(
@@ -1136,6 +1211,7 @@ impl Database {
         }
         transaction.commit()?;
         Ok(())
+        })
     }
 
     /// Notes files that Start left out of the queue run it just began.
@@ -1181,17 +1257,10 @@ impl Database {
         before: Option<&str>,
     ) -> AppResult<MediaResults> {
         let limit = limit.clamp(1, 50);
-        let total_count: i64 = self.connection.query_row(
-            "SELECT COUNT(*) FROM jobs WHERE media_id=?1 AND hidden=0 AND status IN ('completed','failed','cancelled','interrupted')",
-            [media_id],
-            |row| row.get(0),
-        )?;
-        let mut statement = self.connection.prepare(&format!(
-            "SELECT {} FROM jobs WHERE media_id=?1 AND hidden=0 AND status IN ('completed','failed','cancelled','interrupted')
-               AND (?2 IS NULL OR (updated_at, rowid) < (SELECT updated_at, rowid FROM jobs WHERE id=?2 AND media_id=?1))
-             ORDER BY updated_at DESC, rowid DESC LIMIT ?3",
-            crate::results::SUMMARY_COLUMNS
-        ))?;
+        let total_count: i64 = self
+            .connection
+            .query_row(MEDIA_COUNT_SQL, [media_id], |row| row.get(0))?;
+        let mut statement = self.connection.prepare(&media_page_sql())?;
         let mut results = statement
             .query_map(params![media_id, before, limit + 1], summary_from_row)?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1205,9 +1274,7 @@ impl Database {
         // chooser and the default do not depend on which page was loaded.
         // The clips of video sections are previews, not results of the video: they are not counted
         // and never the default.
-        let mut completed = self.connection.prepare(
-            "SELECT id, output_path, request_json FROM jobs WHERE media_id=?1 AND hidden=0 AND status='completed' ORDER BY updated_at DESC, rowid DESC",
-        )?;
+        let mut completed = self.connection.prepare(MEDIA_COMPLETED_SQL)?;
         let completed = completed
             .query_map([media_id], |row| {
                 Ok((
@@ -1218,11 +1285,7 @@ impl Database {
             })?
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
-            .filter(|(_, _, request)| {
-                !crate::results::is_section_request(
-                    &serde_json::from_str(request).unwrap_or_default(),
-                )
-            })
+            .filter(|(_, _, request)| !crate::results::is_section_json(request))
             .map(|(id, path, _)| (id, path))
             .collect::<Vec<_>>();
         let available: Vec<&String> = completed
@@ -1266,10 +1329,7 @@ impl Database {
                 next_before: None,
             })
             .collect();
-        let mut statement = self.connection.prepare(&format!(
-            "SELECT {}, media_id FROM jobs WHERE hidden=0 AND status IN ('completed','failed','cancelled','interrupted') ORDER BY updated_at DESC, rowid DESC",
-            crate::results::SUMMARY_COLUMNS
-        ))?;
+        let mut statement = self.connection.prepare(&all_results_sql())?;
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, String>(crate::results::SUMMARY_COLUMN_COUNT)?,
@@ -1300,6 +1360,7 @@ impl Database {
     /// history reads them) and no file is touched. Refused while any picture is being
     /// worked on, like removing it from the list.
     pub fn hide_all_results(&self, engine_job_ids: &[String]) -> AppResult<()> {
+        self.durable(|| {
         let transaction = self.connection.unchecked_transaction()?;
         let mut statement = transaction.prepare("SELECT id, status FROM jobs")?;
         let working = statement
@@ -1322,6 +1383,7 @@ impl Database {
         )?;
         transaction.commit()?;
         Ok(())
+        })
     }
 
     /// The saved file of one completed result of this media, for a preview.
@@ -1436,6 +1498,7 @@ impl Database {
     /// Cancel the queued jobs of one media and mark its active job as
     /// cancelling. Returns that active job, which the caller signals.
     pub fn cancel_jobs_for_media(&self, media_id: &str) -> AppResult<Option<String>> {
+        self.durable(|| {
         let transaction = self.connection.unchecked_transaction()?;
         let now = now_millis();
         transaction.execute(
@@ -1455,6 +1518,7 @@ impl Database {
         )?;
         transaction.commit()?;
         Ok(active)
+        })
     }
 
     /// A run time for a request that is not queued yet: the typical speed of recent
@@ -1887,6 +1951,7 @@ impl Database {
     /// Queue a started batch photo again, marked to run on its own (`run_alone`);
     /// a photo that never started or already ended is left as it is.
     pub fn requeue_alone(&self, id: &str) -> AppResult<()> {
+        self.durable(|| {
         let Some(request) = self
             .connection
             .query_row("SELECT request_json FROM jobs WHERE id=?1", [id], |row| {
@@ -1903,25 +1968,30 @@ impl Database {
             params![id, request.to_string(), now_millis()],
         )?;
         Ok(())
+        })
     }
 
     /// A job that started is now stopping; one that never started stays as it is.
     #[cfg(test)]
     pub fn mark_cancelling(&self, id: &str) -> AppResult<()> {
+        self.durable(|| {
         self.connection.execute(
             "UPDATE jobs SET status='cancelling', updated_at=?2 WHERE id=?1 AND status IN ('starting','running')",
             params![id, now_millis()],
         )?;
         Ok(())
+        })
     }
 
     /// A job already dispatched to the engine (including a batch member) is now stopping.
     pub fn mark_batch_cancelling(&self, id: &str) -> AppResult<()> {
+        self.durable(|| {
         self.connection.execute(
             "UPDATE jobs SET status='cancelling', updated_at=?2 WHERE id=?1 AND status IN ('queued','starting','running')",
             params![id, now_millis()],
         )?;
         Ok(())
+        })
     }
 
     /// Whether the engine has not started the job yet. A batch photo that started before
@@ -2013,6 +2083,7 @@ impl Database {
         error: &str,
         sha256: &str,
     ) -> AppResult<()> {
+        self.durable(|| {
         let progress = if status == "completed" { 100.0 } else { 0.0 };
         let valid_sha = if status == "completed"
             && sha256.len() == 64
@@ -2030,28 +2101,33 @@ impl Database {
             params![id, status, progress, output, error, valid_sha, now_millis()],
         )?;
         Ok(())
+        })
     }
 
     /// The kept part of a stopped job: frames and seconds of a video, tiles of a photo.
     pub fn record_partial(&self, id: &str, partial: &serde_json::Value) -> AppResult<()> {
-        self.connection.execute(
-            "UPDATE jobs SET partial_json=?2 WHERE id=?1 AND status='completed'",
-            params![id, partial.to_string()],
-        )?;
-        Ok(())
+        self.durable(|| {
+            self.connection.execute(
+                "UPDATE jobs SET partial_json=?2 WHERE id=?1 AND status='completed'",
+                params![id, partial.to_string()],
+            )?;
+            Ok(())
+        })
     }
 
     pub fn record_job_duration(&self, id: &str, seconds: f64) -> AppResult<()> {
-        if seconds.is_finite() && seconds > 0.0 {
-            let changed = self.connection.execute(
-                "UPDATE jobs SET elapsed_seconds=?2 WHERE id=?1 AND status='completed'",
-                params![id, seconds],
-            )?;
-            if changed > 0 {
-                self.save_completed_job_speed(id, seconds)?;
+        self.durable(|| {
+            if seconds.is_finite() && seconds > 0.0 {
+                let changed = self.connection.execute(
+                    "UPDATE jobs SET elapsed_seconds=?2 WHERE id=?1 AND status='completed'",
+                    params![id, seconds],
+                )?;
+                if changed > 0 {
+                    self.save_completed_job_speed(id, seconds)?;
+                }
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     fn save_completed_job_speed(&self, id: &str, seconds: f64) -> AppResult<()> {
@@ -2105,7 +2181,7 @@ impl Database {
 
     #[cfg(test)]
     pub fn cancel_queued_jobs(&self) -> AppResult<()> {
-        self.stop_queued_jobs("Cancelled before starting.")
+        self.durable(|| self.stop_queued_jobs("Cancelled before starting."))
     }
 
     pub fn cancel_queued_jobs_except(&self, exclude: &[String]) -> AppResult<()> {
@@ -2114,16 +2190,19 @@ impl Database {
 
     /// End every queued job as cancelled with `reason`; finished ones are not touched.
     pub fn stop_queued_jobs(&self, reason: &str) -> AppResult<()> {
-        self.connection.execute(
-            "UPDATE jobs SET status='cancelled', error=?2, updated_at=?1 WHERE status='queued'",
-            params![now_millis(), reason],
-        )?;
-        Ok(())
+        self.durable(|| {
+            self.connection.execute(
+                "UPDATE jobs SET status='cancelled', error=?2, updated_at=?1 WHERE status='queued'",
+                params![now_millis(), reason],
+            )?;
+            Ok(())
+        })
     }
 
     /// End every queued job as cancelled with `reason`, leaving jobs in `exclude` open
     /// so the engine's terminal replies settle them cleanly.
     pub fn stop_queued_jobs_except(&self, reason: &str, exclude: &[String]) -> AppResult<()> {
+        self.durable(|| {
         if exclude.is_empty() {
             return self.stop_queued_jobs(reason);
         }
@@ -2144,14 +2223,17 @@ impl Database {
         }
         transaction.commit()?;
         Ok(())
+        })
     }
 
     pub fn interrupt_active_job(&self, id: &str, reason: &str) -> AppResult<()> {
+        self.durable(|| {
         self.connection.execute(
             "UPDATE jobs SET status='interrupted', error=?2, updated_at=?3 WHERE id=?1 AND status IN ('starting','running','cancelling')",
             params![id, reason, now_millis()],
         )?;
         Ok(())
+        })
     }
 }
 
@@ -2188,6 +2270,30 @@ fn request_output(request: &serde_json::Value) -> Option<&str> {
 
 /// A stored image side as a `u32`; a value outside its range (a damaged row) is
 /// clamped, so one row cannot make the whole media list fail.
+/// The per-media history queries name the media index: with `jobs_history_idx` beside it,
+/// SQLite (without statistics) may walk every job of every media for one media's page.
+const MEDIA_COUNT_SQL: &str = "SELECT COUNT(*) FROM jobs INDEXED BY jobs_media_results_idx WHERE media_id=?1 AND hidden=0 AND status IN ('completed','failed','cancelled','interrupted')";
+const MEDIA_COMPLETED_SQL: &str = "SELECT id, output_path, request_json FROM jobs INDEXED BY jobs_media_results_idx WHERE media_id=?1 AND hidden=0 AND status='completed' ORDER BY updated_at DESC, rowid DESC";
+
+/// The page query of `list_media_results`.
+fn media_page_sql() -> String {
+    format!(
+        "SELECT {} FROM jobs INDEXED BY jobs_media_results_idx LEFT JOIN media ON media.id = jobs.media_id WHERE jobs.media_id=?1 AND jobs.hidden=0 AND jobs.status IN ('completed','failed','cancelled','interrupted')
+           AND (?2 IS NULL OR (jobs.updated_at, jobs.rowid) < (SELECT updated_at, rowid FROM jobs WHERE id=?2 AND media_id=?1))
+         ORDER BY jobs.updated_at DESC, jobs.rowid DESC LIMIT ?3",
+        crate::results::SUMMARY_COLUMNS
+    )
+}
+
+/// The query behind `list_all_media_results` (a function so a test can ask SQLite for its plan).
+fn all_results_sql() -> String {
+    format!(
+        "SELECT {}, jobs.media_id FROM {} WHERE jobs.hidden=0 AND jobs.status IN ('completed','failed','cancelled','interrupted') ORDER BY jobs.updated_at DESC, jobs.rowid DESC",
+        crate::results::SUMMARY_COLUMNS,
+        crate::results::SUMMARY_FROM
+    )
+}
+
 fn side(stored: i64) -> u32 {
     u32::try_from(stored.max(0)).unwrap_or(u32::MAX)
 }

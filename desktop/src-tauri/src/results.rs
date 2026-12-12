@@ -71,7 +71,9 @@ pub(crate) fn is_sequence_result(path: &Path) -> bool {
 
 /// The columns `summary_from_row` reads, in its order.
 pub const SUMMARY_COLUMNS: &str =
-    "id, updated_at, status, output_path, error, elapsed_seconds, request_json, ui_json, (SELECT fps FROM media WHERE media.id=jobs.media_id), (SELECT duration_seconds FROM media WHERE media.id=jobs.media_id), partial_json";
+    "jobs.id, jobs.updated_at, jobs.status, jobs.output_path, jobs.error, jobs.elapsed_seconds, jobs.request_json, jobs.ui_json, media.fps, media.duration_seconds, jobs.partial_json";
+/// The tables `SUMMARY_COLUMNS` reads: a job whose media row is gone still lists (fps and duration NULL).
+pub const SUMMARY_FROM: &str = "jobs LEFT JOIN media ON media.id = jobs.media_id";
 /// How many columns `SUMMARY_COLUMNS` has: a query that appends its own reads them after.
 pub const SUMMARY_COLUMN_COUNT: usize = 11;
 
@@ -183,6 +185,70 @@ pub struct MediaResults {
 pub fn is_section_request(request: &Value) -> bool {
     let data = &request["data"];
     data["start_frame"].is_number() || data["end_frame"].is_number()
+}
+
+/// `is_section_request` on the stored text, reading only the two frame fields instead of
+/// building the whole request tree. Text that is not a JSON object is no section. (The probes
+/// are map visitors on purpose: a derived struct would also accept a JSON array.)
+pub fn is_section_json(request: &str) -> bool {
+    use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
+
+    struct Frames(bool);
+    struct Probe(bool);
+
+    struct FramesVisitor;
+    impl<'de> Visitor<'de> for FramesVisitor {
+        type Value = Frames;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an object")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Frames, A::Error> {
+            // The last of a repeated key wins, as in `serde_json::Value`.
+            let (mut start, mut end) = (false, false);
+            while let Some(key) = map.next_key::<String>()? {
+                match key.as_str() {
+                    "start_frame" => start = map.next_value::<Value>()?.is_number(),
+                    "end_frame" => end = map.next_value::<Value>()?.is_number(),
+                    _ => {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+            }
+            Ok(Frames(start || end))
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for Frames {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            deserializer.deserialize_map(FramesVisitor)
+        }
+    }
+
+    struct ProbeVisitor;
+    impl<'de> Visitor<'de> for ProbeVisitor {
+        type Value = Probe;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an object")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Probe, A::Error> {
+            let mut section = false;
+            while let Some(key) = map.next_key::<String>()? {
+                if key == "data" {
+                    // A `data` that is no object stops the read: no section (as `Value` has no
+                    // frame fields there either).
+                    section = map.next_value::<Option<Frames>>()?.is_some_and(|f| f.0);
+                } else {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+            Ok(Probe(section))
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for Probe {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            deserializer.deserialize_map(ProbeVisitor)
+        }
+    }
+    serde_json::from_str::<Probe>(request).is_ok_and(|probe| probe.0)
 }
 
 /// The primary model of a recorded request: its id and a fallback label.
@@ -665,12 +731,18 @@ pub fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResultSumma
         .as_f64()
         .filter(|s| s.is_finite() && *s > 0.0)
         .unwrap_or(output_duration_seconds);
+    // One stat per row: it answers both "is it a file" and the size.
+    let output_info = if output_path.is_empty() {
+        None
+    } else {
+        std::fs::metadata(&output_path).ok()
+    };
     Ok(ResultSummary {
         job_id: row.get(0)?,
         completed_at: row.get(1)?,
         available: status == "completed"
             && !output_path.is_empty()
-            && (Path::new(&output_path).is_file()
+            && (output_info.as_ref().is_some_and(std::fs::Metadata::is_file)
                 || (data["container"] == "sequence"
                     && is_sequence_result(Path::new(&output_path)))),
         status,
@@ -680,9 +752,7 @@ pub fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResultSumma
             .and_then(|name| name.to_str())
             .unwrap_or_default()
             .to_owned(),
-        size_bytes: std::fs::metadata(&output_path)
-            .map(|m| m.len())
-            .unwrap_or(0),
+        size_bytes: output_info.map_or(0, |m| m.len()),
         output_path,
         model_id,
         model_label,
