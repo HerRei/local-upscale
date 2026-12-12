@@ -9985,13 +9985,39 @@ fn build_job_message(
     )
 }
 
+/// Whether any cleanup step (`BeforeFixes`) runs in the native editing runtime and therefore
+/// releases every loaded model before the upscaler (`release_for_native_runtime` in `image_job.py`).
+fn cleanup_uses_native_runtime(
+    state: &AppState,
+    features: &[String],
+    step_stages: &[crate::types::StepStageSelection],
+) -> bool {
+    let steps = crate::steps::registry();
+    step_stages.iter().any(|selection| {
+        let Some((step, crate::steps::StepPlacement::BeforeFixes)) =
+            steps.step_stage(&selection.step)
+        else {
+            return false;
+        };
+        if step.native_bundle {
+            return true;
+        }
+        step.id == REMOVE_STEP
+            && !matches!(
+                removal_model(&state.model_root(), features, selection, None),
+                Ok(RemovalModel::None | RemovalModel::Gan)
+            )
+    })
+}
+
 /// The settings a photo job started now would run with, when a prepare can help it, from the
 /// checks that read nothing but the settings and the engine: None for an engine without the
 /// feature, a video or edit task, safe-memory mode (the engine then loads one model at a time
 /// and keeps nothing it does not need), a recipe with a fix (the fix runs alone first: the
-/// job releases every other model before it, image_job.py), Kandinsky ImageSR (a bundle the
-/// engine loads its own way), or a device Start would refuse. The device is the one the job
-/// runs on (`resolve_device`, with its fallback to the CPU).
+/// job releases every other model before it, image_job.py), a cleanup step that releases every
+/// model for the native editing runtime, Kandinsky ImageSR (a bundle the engine loads its own
+/// way), or a device Start would refuse. The device is the one the job runs on
+/// (`resolve_device`, with its fallback to the CPU).
 fn prepare_input(state: &AppState) -> AppResult<Option<(StartBatchInput, Vec<String>)>> {
     let features = match lock(&state.engine)?.as_ref() {
         Some(info) => info.features.clone(),
@@ -10011,6 +10037,7 @@ fn prepare_input(state: &AppState) -> AppResult<Option<(StartBatchInput, Vec<Str
     }
     let mut input = preview_batch_input(state, &settings, None, task)?;
     if !input.fix_stages.is_empty()
+        || cleanup_uses_native_runtime(state, &features, &input.step_stages)
         || crate::catalog::photo_model(&*lock(&state.catalog)?, &input.model_id).is_some()
     {
         return Ok(None);
