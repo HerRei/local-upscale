@@ -315,6 +315,8 @@ def validate(data) -> dict:
         expect, present = _bucket_score(workloads, name)
         if present and (scores[name] is None or not _close(scores[name], expect)):
             raise Invalid(f"scores.{name} does not match the workloads")
+        if not present and scores[name] is not None:
+            raise Invalid(f"scores.{name} without a workload on that device")
     out["scores"] = scores
 
     ig = _obj(

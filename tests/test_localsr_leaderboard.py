@@ -37,7 +37,17 @@ def mutate(path, value):
     return s
 
 
+def npu_score_without_npu_work():
+    """Consistent in every other way: the NPU workload is gone, its bucket score is kept."""
+    s = copy.deepcopy(SAMPLE)
+    s["workloads"] = [w for w in s["workloads"] if w["device_type"] != "coreml"]
+    s["scores"]["overall"] = lb._bucket_score(s["workloads"])[0]
+    lb.validate({**s, "scores": {**s["scores"], "npu": None}})  # valid without the NPU score
+    return s
+
+
 BAD = {
+    "bucket score without a workload in it": npu_score_without_npu_work,
     "unknown top-level field": lambda: {**SAMPLE, "user_id": "x"},
     "unknown nested field": lambda: mutate(["hardware", "cpu", "serial"], "x"),
     "missing field": lambda: {k: v for k, v in SAMPLE.items() if k != "integrity"},
