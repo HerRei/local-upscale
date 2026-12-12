@@ -213,7 +213,6 @@ describe('benchmarkScore', () => {
     expect(summarizeBenchmark(legacyReport, MAC_CAPS)).toBeNull();
   });
 
-
   it('formats the plain summary without naming a reference machine as an entry', () => {
     const summary = summarizeBenchmark(sampleV3Result(), MAC_CAPS)!;
     const text = formatPlainBenchmarkSummary(summary, '0.8.0');
@@ -294,9 +293,7 @@ describe('public leaderboard placement', () => {
           communityEntries: boardEntries(),
           osFilter: os,
         });
-        expect(place.entries.map((e) => [e.id, e.rank])).toEqual(
-          serverAnswer.expected[bucket][os],
-        );
+        expect(place.entries.map((e) => [e.id, e.rank])).toEqual(serverAnswer.expected[bucket][os]);
       }
     },
   );
@@ -411,7 +408,10 @@ describe('public leaderboard placement', () => {
     };
     const unshared = computePlacement(summary, 'overall', { communityEntries: board });
     expect(unshared.peerComparison?.runs).toBe(3);
-    const shared = computePlacement(summary, 'overall', { communityEntries: board, isShared: true });
+    const shared = computePlacement(summary, 'overall', {
+      communityEntries: board,
+      isShared: true,
+    });
     expect(shared.peerComparison?.runs).toBe(2);
   });
 });
