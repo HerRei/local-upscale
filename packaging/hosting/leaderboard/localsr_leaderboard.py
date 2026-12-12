@@ -34,6 +34,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 MAX_BODY = 16 * 1024
+# How long a statement waits for another connection's lock (the owner CLI) before giving up.
+BUSY_TIMEOUT = 2.0
 SOCKET_TIMEOUT = 10
 # The request line, the headers and the body must all arrive within this many seconds.
 REQUEST_DEADLINE = 15.0
@@ -78,6 +80,8 @@ CREATE TABLE IF NOT EXISTS submissions(
 CREATE INDEX IF NOT EXISTS submissions_group ON submissions(group_key);
 CREATE INDEX IF NOT EXISTS submissions_fp ON submissions(fingerprint, created_hour);
 CREATE INDEX IF NOT EXISTS submissions_hour ON submissions(created_hour);
+-- Accepted runs per clock hour, for the hourly cap; a delete does not give a slot back.
+CREATE TABLE IF NOT EXISTS hourly(hour INTEGER PRIMARY KEY, accepted INTEGER NOT NULL);
 """
 
 
@@ -388,8 +392,13 @@ def combo_of(hw: dict) -> str:
 
 
 class Store:
+    """One SQLite connection shared by the handler threads; every use of it holds `lock`."""
+
     def __init__(self, path: Path | str):
-        self.db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
+        self.path = str(path)
+        self.db = sqlite3.connect(
+            self.path, check_same_thread=False, isolation_level=None, timeout=BUSY_TIMEOUT
+        )
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute(
             "PRAGMA secure_delete=ON"
@@ -397,48 +406,64 @@ class Store:
         self.db.executescript(SCHEMA)
         self.lock = threading.Lock()
 
-    def accepted_this_hour(self, now: float) -> int:
-        hour = int(now // 3600 * 3600)
-        return self.db.execute(
-            "SELECT COUNT(*) FROM submissions WHERE created_hour=?", (hour,)
-        ).fetchone()[0]
+    def add(self, sub: dict, now: float, cap: int | None = None, dup_window=7 * 86400) -> str:
+        """Store a validated submission: "added", "duplicate" or "busy" (the hourly cap).
 
-    def add(self, sub: dict, now: float, dup_window=7 * 86400):
-        """Store a validated submission. Returns (id, is_duplicate)."""
+        The duplicate check, the cap and the insert happen in one transaction under the lock."""
         fp = fingerprint(sub)
+        hour = int(now // 3600 * 3600)
         with self.lock:
-            row = self.db.execute(
-                "SELECT id FROM submissions WHERE fingerprint=? AND created_hour>=? ORDER BY id DESC",
-                (fp, int(now - dup_window) // 3600 * 3600),
-            ).fetchone()
-            if row:
-                return row[0], True
-            sc = sub["scores"]
-            cur = self.db.execute(
-                "INSERT INTO submissions(created_hour,fingerprint,group_key,os,suite_tier,app_version,"
-                "overall,cpu_score,gpu_score,npu_score,payload) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    int(now // 3600 * 3600),
-                    fp,
-                    group_key(sub),
-                    sub["hardware"]["os"],
-                    sub["suite_tier"],
-                    sub["app_version"],
-                    sc["overall"],
-                    sc["cpu"],
-                    sc["gpu"],
-                    sc["npu"],
-                    json.dumps(sub, sort_keys=True, separators=(",", ":")),
-                ),
-            )
-            return cur.lastrowid, False
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                status = self._add(sub, fp, hour, cap, int(now - dup_window) // 3600 * 3600)
+                self.db.execute("COMMIT" if status == "added" else "ROLLBACK")
+            except BaseException:
+                if self.db.in_transaction:
+                    self.db.execute("ROLLBACK")
+                raise
+            return status
+
+    def _add(self, sub: dict, fp: str, hour: int, cap: int | None, since: int) -> str:
+        if self.db.execute(
+            "SELECT 1 FROM submissions WHERE fingerprint=? AND created_hour>=? LIMIT 1", (fp, since)
+        ).fetchone():
+            return "duplicate"
+        row = self.db.execute("SELECT accepted FROM hourly WHERE hour=?", (hour,)).fetchone()
+        if cap is not None and row and row[0] >= cap:
+            return "busy"
+        sc = sub["scores"]
+        self.db.execute(
+            "INSERT INTO submissions(created_hour,fingerprint,group_key,os,suite_tier,app_version,"
+            "overall,cpu_score,gpu_score,npu_score,payload) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                hour,
+                fp,
+                group_key(sub),
+                sub["hardware"]["os"],
+                sub["suite_tier"],
+                sub["app_version"],
+                sc["overall"],
+                sc["cpu"],
+                sc["gpu"],
+                sc["npu"],
+                json.dumps(sub, sort_keys=True, separators=(",", ":")),
+            ),
+        )
+        self.db.execute(
+            "INSERT INTO hourly(hour,accepted) VALUES(?,1) "
+            "ON CONFLICT(hour) DO UPDATE SET accepted=accepted+1",
+            (hour,),
+        )
+        self.db.execute("DELETE FROM hourly WHERE hour<?", (hour - 86400,))
+        return "added"
 
     def groups(self) -> list[dict]:
         """Visible runs merged per hardware combination, medians per bucket."""
-        rows = self.db.execute(
-            "SELECT id,group_key,overall,cpu_score,gpu_score,npu_score,payload FROM submissions "
-            "WHERE hidden=0 ORDER BY id"
-        ).fetchall()
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT id,group_key,overall,cpu_score,gpu_score,npu_score,payload FROM submissions "
+                "WHERE hidden=0 ORDER BY id"
+            ).fetchall()
         by: dict[str, list] = {}
         for r in rows:
             by.setdefault(r[1], []).append(r)
@@ -474,12 +499,13 @@ class Store:
     # ---- owner commands
     def find(self, match: str):
         like = f"%{match}%"
-        return self.db.execute(
-            "SELECT id,created_hour,hidden,overall,os,app_version,"
-            "json_extract(payload,'$.hardware_combo') FROM submissions "
-            "WHERE json_extract(payload,'$.hardware_combo') LIKE ? ORDER BY id DESC LIMIT 200",
-            (like,),
-        ).fetchall()
+        with self.lock:
+            return self.db.execute(
+                "SELECT id,created_hour,hidden,overall,os,app_version,"
+                "json_extract(payload,'$.hardware_combo') FROM submissions "
+                "WHERE json_extract(payload,'$.hardware_combo') LIKE ? ORDER BY id DESC LIMIT 200",
+                (like,),
+            ).fetchall()
 
     def set_hidden(self, ids, hidden: int) -> int:
         with self.lock:
@@ -498,7 +524,7 @@ class Store:
 def rank_groups(groups: list[dict], bucket: str, os_name: str | None = None) -> list[dict]:
     """Groups with a score in the bucket, best first; ties share the next rank and sort by label."""
     scored = [
-        g
+        dict(g)  # a copy: the groups are shared by concurrent requests
         for g in groups
         if g[bucket] is not None
         and (os_name in (None, "all") or g["sub"]["hardware"]["os"] == os_name)
@@ -821,6 +847,14 @@ def make_handler(app: App):
                 method()
             except (TimeoutError, ConnectionError):  # the client is gone or too slow: quietly
                 self.close_connection = True
+            except sqlite3.OperationalError:  # locked by the owner CLI past BUSY_TIMEOUT
+                self.close_connection = True
+                if not self.answered:
+                    self.json(
+                        503,
+                        {"message": "The leaderboard is busy. Try again in a minute."},
+                        {"Retry-After": "30", "Cache-Control": "no-store"},
+                    )
             except Exception:
                 self.close_connection = True
                 if not self.answered:
@@ -970,13 +1004,12 @@ def make_handler(app: App):
                 sub = validate(json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_keys))
             except (Invalid, ValueError, RecursionError) as error:
                 return self.json(422, {"message": f"Rejected: {error}"})
-            if app.store.accepted_this_hour(now) >= app.global_cap:
+            if app.store.add(sub, now, app.global_cap) == "busy":
                 return self.json(
                     429,
                     {"message": "The leaderboard is busy. Try again later."},
-                    {"Retry-After": "3600"},
+                    {"Retry-After": "3600", "Cache-Control": "no-store"},
                 )
-            app.store.add(sub, now)
             groups = app.groups(fresh=True)
             place = placement(
                 groups, "comm-" + hashlib.sha1(group_key(sub).encode()).hexdigest()[:12]
