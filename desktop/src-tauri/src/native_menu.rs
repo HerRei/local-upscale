@@ -82,6 +82,31 @@ pub fn set_comparison_labels(app: &AppHandle, reference_is_result: bool) {
     }
 }
 
+/// The File menu's start item adds to the queue while a job runs, and starts one otherwise
+/// (the window's button and Ctrl+R / Cmd+R follow the same rule).
+fn start_label(job_running: bool) -> &'static str {
+    if job_running {
+        "Add to Queue"
+    } else {
+        "Start Processing"
+    }
+}
+
+/// Rename the start item in place. Like the comparison items, a rebuilt menu starts with the
+/// idle name until the next queue change.
+pub fn set_start_label<R: Runtime>(app: &AppHandle<R>, job_running: bool) {
+    let Some(menu) = app.menu() else { return };
+    let Ok(items) = menu.items() else { return };
+    for submenu in items.iter().filter_map(|item| item.as_submenu()) {
+        if let Some(item) = submenu
+            .get("file.start")
+            .and_then(|item| item.as_menuitem().cloned())
+        {
+            let _ = item.set_text(start_label(job_running));
+        }
+    }
+}
+
 pub fn install<R: Runtime>(app: &App<R>, recipes: &[Recipe], pins: &[String]) -> tauri::Result<()> {
     install_for_manager(app, recipes, pins)
 }
@@ -212,7 +237,7 @@ fn menu_layout(recipes: &[Recipe], pins: &[String]) -> Vec<SubmenuLayout> {
         LayoutEntry::Separator,
         entry("file.clear", "Clear Media Queue", None),
         LayoutEntry::Separator,
-        entry("file.start", "Start Processing", Some("CmdOrCtrl+R")),
+        entry("file.start", start_label(false), Some("CmdOrCtrl+R")),
         // Queue-wide, as the footer's Cancel queue; "Cancel runs for this image"
         // is the per-image action in the window.
         entry("file.cancel", "Cancel Queue", Some("CmdOrCtrl+.")),
@@ -582,6 +607,33 @@ mod tests {
                 "file.save-result-as",
                 "Save Result As…",
                 Some("CmdOrCtrl+Shift+S")
+            )
+        );
+    }
+
+    #[test]
+    fn the_start_item_says_add_to_queue_while_a_job_runs() {
+        assert_eq!(super::start_label(false), "Start Processing");
+        assert_eq!(super::start_label(true), "Add to Queue");
+        // The idle layout carries the idle word and the same shortcut.
+        let layout = super::menu_layout(&[], &[]);
+        let start = layout
+            .iter()
+            .flat_map(|submenu| submenu.items.iter())
+            .find_map(|item| match item {
+                super::LayoutEntry::Item {
+                    id,
+                    label,
+                    accelerator,
+                } if id == "file.start" => Some((label.clone(), accelerator.clone())),
+                _ => None,
+            })
+            .expect("the File menu has a start item");
+        assert_eq!(
+            start,
+            (
+                super::start_label(false).to_owned(),
+                Some("CmdOrCtrl+R".to_owned())
             )
         );
     }
