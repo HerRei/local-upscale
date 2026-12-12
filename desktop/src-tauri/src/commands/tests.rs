@@ -16863,3 +16863,37 @@ fn apxh_10_benchmark_lists_only_eligible_neural_engine_routes() {
     assert_eq!(rows.as_array().unwrap().len(), 1);
     assert_eq!(rows[0]["model_id"], "span_photo_x4");
 }
+
+#[test]
+fn apxh_12_stopping_a_probe_clears_the_running_item() {
+    let (_directory, state, pipe) = host_probe_state();
+    let id = crate::speed_probe::start_checked(
+        &state,
+        &crate::speed_probe::Scope::Start {
+            media_ids: vec!["a".into()],
+            input: Box::new(estimate_input(4)),
+        },
+    )
+    .unwrap();
+    pipe.try_recv().unwrap();
+    start_jobs_checked(
+        &state,
+        StartBatchInput {
+            media_ids: vec!["a".into()],
+            ..estimate_input(4)
+        },
+    )
+    .unwrap();
+    let cancel: Value = serde_json::from_str(&pipe.try_recv().unwrap()).unwrap();
+    assert_eq!(cancel["type"], "cancel_request");
+    let mut runtime = lock(&state.runtime).unwrap();
+    assert!(crate::speed_probe::done(
+        &mut runtime,
+        &json!({"job_id":id,"cancelled":true})
+    ));
+    let progress = serde_json::to_value(runtime.speed_probe.as_ref().unwrap()).unwrap();
+    assert_eq!(progress["state"], "stopped");
+    assert_eq!(progress["items"][0]["state"], "stopped");
+    assert_eq!(progress["items"][1]["state"], "waiting");
+    assert_eq!(progress["done"], 0);
+}

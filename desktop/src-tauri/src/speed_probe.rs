@@ -86,6 +86,7 @@ enum ItemState {
     Measured,
     Missing,
     Rejected,
+    Stopped,
     Failed,
 }
 
@@ -136,12 +137,14 @@ impl ProbeProgress {
     fn stop(&mut self, status: RunState) {
         self.state = status;
         self.current_model_id.clear();
-        if status == RunState::Failed {
-            for item in &mut self.items {
-                if matches!(item.state, ItemState::Running | ItemState::Waiting) {
+        for item in &mut self.items {
+            match (status, item.state) {
+                (RunState::Failed, ItemState::Running | ItemState::Waiting) => {
                     item.state = ItemState::Failed;
                     item.code = Some(ItemCode::Engine);
                 }
+                (RunState::Stopped, ItemState::Running) => item.state = ItemState::Stopped,
+                _ => {}
             }
         }
     }
