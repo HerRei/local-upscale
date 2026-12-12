@@ -208,7 +208,10 @@
     communityEntries.reduce((sum, entry) => sum + Math.max(1, entry.runs ?? 1), 0);
   $: windowed = windowLeaderboardEntries(placement.entries, searchQuery, visibleLimit);
   $: maxAccelScore = Math.max(1, ...(summary?.accelerators.map((a) => a.score ?? 0) ?? [1]));
-  $: maxLeaderboardScore = Math.max(1, ...placement.entries.map((entry) => entryScore(entry)));
+  $: maxLeaderboardScore = placement.entries.reduce(
+    (most, entry) => Math.max(most, entryScore(entry)),
+    1,
+  );
   $: progressPercent = Math.max(0, Math.min(100, Math.round(snapshot.runtime.progress ?? 0)));
   $: stageLabel =
     snapshot.runtime.status_detail ||
@@ -744,7 +747,7 @@
           </div>
         {:else}
           <div class="benchmark-board-list">
-            {#each windowed.items as item (item.type === 'entry' ? item.entry.id : `gap-${item.fromRank}`)}
+            {#each windowed.items as item (item.type === 'entry' ? item.entry.key : `gap-${item.fromRank}`)}
               {#if item.type === 'gap'}
                 <button
                   type="button"
