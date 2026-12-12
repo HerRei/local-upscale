@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 
 # 10-bit SDR export (media_codecs).
@@ -39,12 +40,19 @@ def probe_cache_path() -> Path:
 
 def _media_runtime_key() -> str | None:
     """The engine and PyAV build the answers belong to: paths, sizes and times of the engine's
-    executable and of PyAV's package, and PyAV's version. An update changes them."""
-    spec = importlib.util.find_spec("av")
-    if spec is None or not spec.origin:
-        return None
+    executable and of PyAV's package, and PyAV's version. An update changes them.
+
+    A packaged engine (PyInstaller) keeps PyAV's modules in its own folder without the
+    package's files (find_spec names an __init__.py that is not on disk): there the engine's
+    executable, which every build replaces, and PyAV's version name the build."""
+    paths = [sys.executable]
+    if not getattr(sys, "frozen", False):
+        spec = importlib.util.find_spec("av")
+        if spec is None or not spec.origin:
+            return None
+        paths.append(spec.origin)
     parts = []
-    for path in (sys.executable, spec.origin):
+    for path in paths:
         try:
             stat = os.stat(path)
         except OSError:
@@ -57,15 +65,22 @@ def _media_runtime_key() -> str | None:
     return "|".join(parts)
 
 
+def _ask_media_runtime() -> bool:
+    import av.filter
+
+    return set(INVERSE_TELECINE_FILTERS) <= set(av.filter.filters_available)
+
+
 def inverse_telecine_available() -> bool:
     """Whether the media runtime has FFmpeg's fieldmatch, decimate and idet.
 
     The answer is kept for the engine's build of PyAV (_media_runtime_key), so an engine start
-    finds it without loading PyAV (0.2 s); another build is asked again.
+    finds it without loading PyAV (0.2 s); another build is asked again, and one that cannot
+    be named is asked every time.
     """
     key = _media_runtime_key()
     if key is None:
-        return False
+        return _ask_media_runtime()
     path = probe_cache_path()
     try:
         kept = json.loads(path.read_text(encoding="utf-8"))
@@ -73,12 +88,11 @@ def inverse_telecine_available() -> bool:
             return kept["inverse_telecine"]
     except (OSError, ValueError, AttributeError):
         pass
-    import av.filter
-
-    available = set(INVERSE_TELECINE_FILTERS) <= set(av.filter.filters_available)
+    available = _ask_media_runtime()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        # Diagnosis and the handshake may ask at once, each on a thread of its own.
+        temporary = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         temporary.write_text(
             json.dumps({"key": key, "inverse_telecine": available}), encoding="utf-8"
         )

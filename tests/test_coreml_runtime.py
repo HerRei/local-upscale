@@ -1062,6 +1062,29 @@ def test_cancelling_while_core_ml_prepares_returns_at_once_and_the_engine_stays_
     assert again.model.active_unit == NEURAL_ENGINE
 
 
+def test_a_prepare_stopped_mid_compile_leaves_the_job_the_neural_engine(fake_coreml):
+    """A prepare (worker/prepare.py) stopped while the program loads ends at once, and the job
+    that follows on the same loaded model still tries the Neural Engine."""
+    fake_coreml.behaviours[NEURAL_ENGINE] = "hang"
+    prepared = CoreMLImageDescriptor(fake_coreml.original, units=(NEURAL_ENGINE,), identity="ps")
+    stop = threading.Event()
+    prepared.set_cancel_event(stop)
+    prepared.prepare_tiles(16, 4)
+    threading.Timer(0.2, stop.set).start()
+    started = time.monotonic()
+    with pytest.raises(InterruptedError):
+        prepared.load_program()
+    assert time.monotonic() - started < 2.0
+    fake_coreml.hang.set()
+    deadline = time.monotonic() + 2
+    while preparation.busy_slot("coreml") and time.monotonic() < deadline:
+        time.sleep(0.01)
+    fake_coreml.behaviours[NEURAL_ENGINE] = "match"
+    prepared.set_cancel_event(None)
+    run(prepared)
+    assert prepared.model.active_unit == NEURAL_ENGINE
+
+
 def test_an_out_of_memory_load_stores_nothing(fake_coreml):
     fake_coreml.behaviours[NEURAL_ENGINE] = "memory"
     converted = CoreMLImageDescriptor(fake_coreml.original, units=(NEURAL_ENGINE,), identity="mem")

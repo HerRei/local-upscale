@@ -12,7 +12,6 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -88,7 +87,7 @@ from localsr.protocol.messages import (
     WarningMessage,
     WorkerReady,
 )
-from localsr.worker.prepare import LIGHT_REQUESTS, ModelPreparer
+from localsr.worker.prepare import LIGHT_REQUESTS, ModelPreparer, request_key
 from localsr.worker.request_validation import (
     InvalidRequest,
     usable_job_id,
@@ -178,14 +177,6 @@ def _run_video_job_fn():
 
         run_video_job = runner
     return run_video_job
-
-
-def _request_model(data: Any) -> str | None:
-    """The upscaling model a job or photo batch request names, if any."""
-    if isinstance(data, dict) and isinstance(data.get("jobs"), list) and data["jobs"]:
-        data = data["jobs"][0]
-    path = data.get("model_path") if isinstance(data, dict) else None
-    return path if isinstance(path, str) else None
 
 
 def _memory_snapshot(device: str) -> dict:
@@ -483,6 +474,9 @@ def _release_engine_under_pressure(engine) -> None:
 # Models stay loaded between jobs so the next one starts at once; after this long
 # without any request they go back to the system.
 IDLE_RELEASE_SECONDS = 600.0
+# How long an exiting engine waits for a prepare to stop: it stops within a step (reading a
+# model's weights is the longest, about a second for a large one).
+PREPARE_EXIT_SECONDS = 3.0
 # Requests that start a job: the preview patch's Low light analyses give their memory back first.
 JOB_REQUESTS = frozenset(
     {
@@ -666,9 +660,11 @@ class WorkerServer:
 
         threading.Thread(target=warm, name="model-warmup", daemon=True).start()
 
-    def _prepare_model(self, data: dict, stopped: Callable[[], bool]) -> None:
+    def _prepare_model(self, data: dict, stop: threading.Event) -> None:
         """Load the model a photo job with these settings loads, then its Neural Engine
         program for the job's tile size (a prepare_request; see worker/prepare.py)."""
+        if stop.is_set():
+            return
         adapter = self.model_adapter
         approved = adapter.approved_checkpoint
         digest = data.get("approved_checkpoint_sha256")
@@ -683,15 +679,19 @@ class WorkerServer:
             adapter.status_callback = None
             info = adapter.inspect(path)
             engine.load_model(path, data["device"], data["precision"], info, safe_memory=False)
-            if stopped():
+            if stop.is_set():
                 return
             engine.prepare_tiles(int(data["tile_size"]), int(data["halo"]), path)
             entry = engine.loaded_entry(path)
             model = entry[0] if entry is not None else None
             load_program = getattr(model, "load_program", None)
             if callable(load_program):
-                model.set_cancel_event(None)
-                load_program()
+                # The prepare's stop ends the compile's wait, as a job's Stop ends its own.
+                model.set_cancel_event(stop)
+                try:
+                    load_program()
+                finally:
+                    model.set_cancel_event(None)
         finally:
             adapter.release()
             adapter.approved_checkpoint = approved
@@ -882,6 +882,7 @@ class WorkerServer:
             # On sys.stdin EOF (pipe closed), push shutdown_request so main loop exits cleanly
             self.shutdown_event.set()
             self.cancel_event.set()
+            self.preparer.stop()
             self.message_queue.put({"type": "shutdown_request"})
 
     def _read_line(self, line: str) -> None:
@@ -974,7 +975,12 @@ class WorkerServer:
                 self.active_cancel_keep_partial = False
             self.shutdown_event.set()
             self.cancel_event.set()
+            # The main loop may be waiting for a prepare (a job for its model): end it now.
+            self.preparer.stop()
         elif request_type == "cancel_request":
+            # A Stop may be for the job that waits for a prepare; the job would load the
+            # model itself, so a prepare is never worth keeping over a Stop.
+            self.preparer.stop()
             requested_job_id = data.get("job_id") if isinstance(data, dict) else None
             keep_partial = data.get("keep_partial") if isinstance(data, dict) else None
             whole_batch = data.get("whole_batch") if isinstance(data, dict) else None
@@ -1257,7 +1263,7 @@ class WorkerServer:
                     break
                 if req_type not in LIGHT_REQUESTS:
                     # The engine's models are this request's alone from here on.
-                    self.preparer.finish(_request_model(data))
+                    self.preparer.finish(self._prepared_for(data))
 
                 if not isinstance(data, dict):
                     send_message(
@@ -1595,9 +1601,24 @@ class WorkerServer:
             except Exception as e:  # noqa: BLE001
                 send_message(LogMessage(level="error", message=f"Worker loop error: {e}"))
 
+        # A prepare stops within a step; one still running then is in native code (main()).
+        self.preparer.finish(timeout=PREPARE_EXIT_SECONDS)
         self.result_previews.close()
         self.compare_regions.close()
         self.diagnosis.close()
+
+    def _prepared_for(self, data: Any) -> tuple | None:
+        """The prepare a request may wait for (``request_key``): none for a job asked to stop
+        before it started, or while the engine shuts down."""
+        jobs = data.get("jobs") if isinstance(data, dict) else None
+        job = jobs[0] if isinstance(jobs, list) and jobs else data
+        job_id = job.get("job_id") if isinstance(job, dict) else None
+        with self.state_lock:
+            if self.shutdown_event.is_set() or (
+                isinstance(job_id, str) and job_id in self.pending_cancel_job_ids
+            ):
+                return None
+        return request_key(data)
 
     def _run_benchmark(self, job_id: str, data: dict) -> None:
         """Authenticate and execute the fixed, production-path benchmark."""
@@ -3444,9 +3465,10 @@ def main():
             devdiag.close_sink()
         except ImportError:
             pass
-    if abandoned_work_running():
-        # A thread stuck in native code (an ONNX export, a driver compile) cannot be stopped,
-        # and Python aborts when it finalizes around one. Everything has been closed by now.
+    if abandoned_work_running() or server.preparer.alive():
+        # A thread stuck in native code (an ONNX export, a driver compile, a model being
+        # prepared) cannot be stopped, and Python aborts when it finalizes around one.
+        # Everything has been closed by now.
         sys.stdout.flush()
         sys.stderr.flush()
         os._exit(0)

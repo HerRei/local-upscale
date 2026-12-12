@@ -272,3 +272,99 @@ def test_the_media_runtime_answer_is_kept_per_build(monkeypatch):
     assert kept == {"key": "another build", "inverse_telecine": expected}
     folder = media_features.probe_cache_path().parent
     assert [path.name for path in folder.iterdir() if path.name.endswith(".tmp")] == []
+
+
+def _counted_filters(monkeypatch) -> tuple[list, bool]:
+    """PyAV's filter list, counting each time it is asked; and the media runtime's answer."""
+    import av.filter
+
+    from localsr.core import media_features
+
+    asked: list = []
+    real = av.filter.filters_available
+
+    class Filters:
+        def __iter__(self):
+            asked.append(1)
+            return iter(real)
+
+    monkeypatch.setattr(av.filter, "filters_available", Filters())
+    return asked, set(media_features.INVERSE_TELECINE_FILTERS) <= set(real)
+
+
+def test_the_packaged_engine_keeps_its_film_check(monkeypatch, tmp_path):
+    """A PyInstaller engine has PyAV's modules in its own folder without the package's files
+    (find_spec's origin, _internal/av/__init__.py, is not on disk): its answer is kept for
+    the engine's executable and PyAV's version, and it is never "no" for that reason."""
+    import importlib.util
+    from copy import copy
+
+    from localsr.core import media_features
+
+    asked, expected = _counted_filters(monkeypatch)
+    internal = tmp_path / "_internal"
+    (internal / "av").mkdir(parents=True)
+    find_spec = importlib.util.find_spec
+
+    def packaged_spec(name, *args, **kwargs):
+        spec = find_spec(name, *args, **kwargs)
+        if name == "av" and spec is not None:
+            spec = copy(spec)
+            spec.origin = str(internal / "av" / "__init__.py")
+        return spec
+
+    monkeypatch.setattr(importlib.util, "find_spec", packaged_spec)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(internal), raising=False)
+
+    key = media_features._media_runtime_key()
+    assert key is not None
+    assert os.path.realpath(sys.executable) in key
+    assert media_features.inverse_telecine_available() is expected
+    assert media_features.inverse_telecine_available() is expected
+    assert len(asked) == 1
+    # Without any key PyAV is asked each time, as before the answer was kept.
+    monkeypatch.setattr(media_features, "_media_runtime_key", lambda: None)
+    assert media_features.inverse_telecine_available() is expected
+    assert media_features.inverse_telecine_available() is expected
+    assert len(asked) == 3
+
+
+def test_two_threads_keep_the_media_runtime_answer_in_files_of_their_own(monkeypatch):
+    """Diagnosis and the handshake can ask at once: each writes its own temporary file."""
+    import threading
+
+    from localsr.core import media_features
+
+    _counted_filters(monkeypatch)
+    together = threading.Barrier(2, timeout=10)
+    write_text = Path.write_text
+
+    def written_together(self, *args, **kwargs):
+        result = write_text(self, *args, **kwargs)
+        if self.name.endswith(".tmp"):
+            together.wait()
+        return result
+
+    replaced: list[str] = []
+    replace = os.replace
+
+    def recorded(source, target):
+        replaced.append(os.fspath(source))
+        return replace(source, target)
+
+    monkeypatch.setattr(Path, "write_text", written_together)
+    monkeypatch.setattr(os, "replace", recorded)
+    # Each thread meets a build the other has not kept, so both write.
+    monkeypatch.setattr(
+        media_features, "_media_runtime_key", lambda: f"build {threading.get_ident()}"
+    )
+    threads = [threading.Thread(target=media_features.inverse_telecine_available) for _ in "ab"]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert len(replaced) == 2
+    assert len(set(replaced)) == 2, "both threads wrote the same temporary file"
+    folder = media_features.probe_cache_path().parent
+    assert [path.name for path in folder.iterdir() if path.name.endswith(".tmp")] == []

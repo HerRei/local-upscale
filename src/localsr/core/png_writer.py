@@ -68,7 +68,10 @@ class _ZStream(ctypes.Structure):
 
 
 def _pillow_zlib() -> ctypes.CDLL | None:
-    """The zlib-ng library beside Pillow's own modules, if it is a library of its own."""
+    """The zlib-ng library beside Pillow's own modules, if it is a library of its own.
+
+    A packaged engine (PyInstaller) keeps Pillow's libraries in its own folder, not in
+    PIL/.dylibs or pillow.libs, beside a plain zlib it must not take for zlib-ng."""
     import PIL
 
     folder = os.path.dirname(PIL.__file__)
@@ -77,6 +80,13 @@ def _pillow_zlib() -> ctypes.CDLL | None:
         if sys.platform == "darwin"
         else [os.path.join(os.path.dirname(folder), "pillow.libs", "libz*.so*")]
     )
+    bundle = getattr(sys, "_MEIPASS", None) if getattr(sys, "frozen", False) else None
+    if bundle:
+        suffix = {"darwin": ".dylib", "win32": ".dll"}.get(sys.platform, ".so*")
+        for place in (bundle, os.path.join(bundle, "pillow.libs")):
+            patterns.append(os.path.join(place, f"libz*zlib-ng*{suffix}"))
+            # Linux wheels name it libz-<hash>.so.1.3.1.zlib-ng.
+            patterns.append(os.path.join(place, "libz*.so*zlib-ng"))
     for pattern in patterns:
         for path in sorted(glob.glob(pattern)):
             try:
@@ -119,28 +129,41 @@ def _native() -> ctypes.CDLL | None:
     return _NATIVE or None
 
 
+def _python_deflate(lines: bytes, prime: bytes, last: bool, level: int) -> bytes:
+    compressor = (
+        zlib.compressobj(level, zlib.DEFLATED, -15, zdict=prime)
+        if prime
+        else zlib.compressobj(level, zlib.DEFLATED, -15)
+    )
+    return compressor.compress(lines) + compressor.flush(
+        zlib.Z_FINISH if last else zlib.Z_SYNC_FLUSH
+    )
+
+
+def _without_native(lines: bytes, prime: bytes, last: bool, level: int) -> bytes:
+    """A library that will not start (memory, a version it refuses) is not used again: this
+    strip and the rest go to Python's zlib, whose strips join the others' unchanged (each
+    ends on a byte boundary)."""
+    global _NATIVE
+    _NATIVE = None
+    return _python_deflate(lines, prime, last, level)
+
+
 def _raw_deflate(lines: bytes, prime: bytes, last: bool, level: int) -> bytes:
     """Raw deflate of ``lines`` with ``prime`` as the window before it, ended with a sync
     flush, or as the end of the stream when ``last``."""
     library = _native()
     if library is None:
-        compressor = (
-            zlib.compressobj(level, zlib.DEFLATED, -15, zdict=prime)
-            if prime
-            else zlib.compressobj(level, zlib.DEFLATED, -15)
-        )
-        return compressor.compress(lines) + compressor.flush(
-            zlib.Z_FINISH if last else zlib.Z_SYNC_FLUSH
-        )
+        return _python_deflate(lines, prime, last, level)
     stream = _ZStream()
     version = library.zlibVersion()
     if library.deflateInit2_(
         ctypes.byref(stream), level, 8, -15, 8, 0, version, ctypes.sizeof(_ZStream)
     ):
-        raise OSError("The PNG encoder could not start.")
+        return _without_native(lines, prime, last, level)
     try:
         if prime and library.deflateSetDictionary(ctypes.byref(stream), prime, len(prime)):
-            raise OSError("The PNG encoder could not start.")
+            return _without_native(lines, prime, last, level)
         capacity = int(library.deflateBound(ctypes.byref(stream), len(lines))) + 64
         output = ctypes.create_string_buffer(capacity)
         source = ctypes.c_char_p(lines)
@@ -148,9 +171,10 @@ def _raw_deflate(lines: bytes, prime: bytes, last: bool, level: int) -> bytes:
         stream.avail_in = len(lines)
         stream.next_out = ctypes.cast(output, ctypes.c_void_p)
         stream.avail_out = capacity
-        # Z_FINISH ends with Z_STREAM_END (1); Z_SYNC_FLUSH (2) with Z_OK (0).
+        # Z_FINISH ends with Z_STREAM_END (1) once all is written; Z_SYNC_FLUSH (2) with Z_OK
+        # (0), which a full buffer also returns with output still pending.
         status = library.deflate(ctypes.byref(stream), 4 if last else 2)
-        if status != (1 if last else 0) or stream.avail_in:
+        if status != (1 if last else 0) or stream.avail_in or (not last and not stream.avail_out):
             raise OSError("The PNG encoder failed.")
         return output.raw[: capacity - stream.avail_out]
     finally:

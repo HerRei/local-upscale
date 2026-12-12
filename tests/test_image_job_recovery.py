@@ -483,13 +483,16 @@ def test_a_stop_while_a_finished_photo_is_written_does_not_throw_it_away(tmp_pat
     def save_while_stopped(manager, writer, image, info, data, cancel_event, preview=None):
         # Stop (discard) comes after the last tile, while the file is being written.
         stopping["server"]._request_cancel("job-0")
-        return real_save(manager, writer, image, info, data, cancel_event)
+        return real_save(manager, writer, image, info, data, cancel_event, preview)
 
     monkeypatch.setattr(image_job, "save_output", save_while_stopped)
     messages = _run_photo(tmp_path, monkeypatch, _whole_output, stopping=stopping)
     terminal = _terminal(messages)
     assert [m["type"] for m in terminal] == ["job_completed"]
     assert terminal[0]["data"]["partial"] is False
+    # The kept photo's preview, made from the pixels as they were written, comes first.
+    kinds = [m["type"] for m in messages]
+    assert kinds.index("result_picture_ready") < kinds.index("job_completed")
     with Image.open(tmp_path / "photo_upscaled_2x.png") as result:
         assert (np.asarray(result) == 150).all()
 

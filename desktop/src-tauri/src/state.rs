@@ -64,7 +64,8 @@ pub struct WorkerControl {
     pub queue_paused: AtomicBool,
     /// Job IDs that belong to the current queue/batch run, used to summarize failures when the run ends.
     pub run_job_ids: Mutex<Vec<String>>,
-    /// The last prepare_request sent to this engine and when, so adding many photos asks once.
+    /// The settings the last prepare_request was made for and when, so adding many photos
+    /// asks once (`commands::prepare_next_photo_job`).
     pub last_prepare: Mutex<Option<(serde_json::Value, std::time::Instant)>>,
 }
 

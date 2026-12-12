@@ -7,6 +7,7 @@ compares every estimate it emits with the time that really remained in that simu
 from __future__ import annotations
 
 import math
+import os
 import random
 import threading
 import time
@@ -616,13 +617,22 @@ def test_fixed_shape_edge_tiles_1600x1200_4x_estimate_tracks_true_remaining(tmp_
         )
 
 
-def test_save_estimate_is_included_at_40_percent_and_counts_down_during_save(monkeypatch):
+# The runners CI uses have 3 or 4 cores, a Mac 8 or more.
+@pytest.mark.parametrize("cores", [3, 4, 10])
+def test_save_estimate_is_included_at_40_percent_and_counts_down_during_save(monkeypatch, cores):
     """Output save time is included in remaining time during inference (at 40% and beyond)
     and counts down during the save phase itself, varying by output format and bit depth."""
+    from localsr.core import png_writer
     from localsr.worker.job_progress import estimate_save_seconds
 
     monkeypatch.setattr("localsr.worker.job_progress.get_memory_snapshot", lambda _: {})
+    monkeypatch.setattr(os, "cpu_count", lambda: cores)
+    # The table's Mac writes eight strips at once (the strip writer's own estimate on fewer
+    # cores is tested with it).
+    monkeypatch.setattr(png_writer, "workers", lambda: 8)
 
+    # Below png_writer.MIN_PIXELS an 8-bit PNG is Pillow's, on one core.
+    assert estimate_save_seconds(4000, 3000, "png", 8) > estimate_save_seconds(4000, 3000, "tif", 8)
     # Format/bit-depth ordering reflects measured encoder speeds on 31 MP output.
     png8 = estimate_save_seconds(6400, 4800, "png", 8)
     jpg8 = estimate_save_seconds(6400, 4800, "jpg", 8)
@@ -743,9 +753,48 @@ def test_a_large_8bit_png_is_estimated_at_the_strip_writers_speed(monkeypatch):
     # A small PNG's save says nothing about a large one's, and the other way round.
     jp.record_save("png", 8, 12.0, 6.0)
     assert math.isclose(jp.estimate_save_seconds(16000, 12000, "png", 8), 4 * 192 * 0.015)
-    jp.record_save("png", 8, 192.0, 3.84)
+    jp.record_save("png", 8, 192.0, 3.84, strips=True)
     assert math.isclose(jp.estimate_save_seconds(16000, 12000, "png", 8), 3.84)
     assert math.isclose(jp.estimate_save_seconds(4000, 3000, "png", 8), 6.0)
+
+
+def test_the_save_estimate_follows_the_writer_the_save_takes(monkeypatch):
+    """Only a large 8-bit PNG at the model's own size and without alpha is written in strips
+    (image_io.save_from_writer); a resized or transparent one is Pillow's, so it is estimated
+    as Pillow's, and its save teaches nothing about the strips' speed."""
+    from localsr.core import png_writer
+    from localsr.worker import job_progress as jp
+
+    monkeypatch.setattr(png_writer, "workers", lambda: 8)
+    strips = jp.estimate_save_seconds(16000, 12000, "png", 8)
+    pillow = 192 * 0.066
+    assert math.isclose(strips, 192 * 0.015)
+    now = [1000.0]
+
+    def progress(width=4000, height=3000, **work):
+        made = ImageJobProgress("job", _pipeline(1), "cpu", [].append, Mock(), clock=lambda: now[0])
+        made.configure_work(width, height, 4, output_format="png", output_bit_depth=8, **work)
+        return made
+
+    assert math.isclose(progress().save_seconds, strips)
+    assert math.isclose(progress(target_pixels=(16000, 12000)).save_seconds, strips)
+    # With alpha (known when the photo is read).
+    assert math.isclose(progress(alpha=True).save_seconds, pillow)
+    # Resized from the model's 4x (Pillow resizes, then writes).
+    resized = progress(8000, 6000, output_scale=2)
+    assert math.isclose(resized.save_seconds, pillow)
+    assert math.isclose(progress(target_pixels=(16000, 11999)).save_seconds, 191.984 * 0.066)
+    with resized.saving(detail="Writing", interval=0):
+        now[0] += 12.0
+    assert math.isclose(jp.estimate_save_seconds(16000, 12000, "png", 8), strips)
+    assert math.isclose(progress(alpha=True).save_seconds, 12.0)
+    # A save that took Pillow after all (a step added alpha) is learnt as Pillow's.
+    with progress().saving(detail="Writing", interval=0, strips=lambda: False):
+        now[0] += 13.0
+    assert math.isclose(jp.estimate_save_seconds(16000, 12000, "png", 8), strips)
+    with progress().saving(detail="Writing", interval=0, strips=lambda: True):
+        now[0] += 3.84
+    assert math.isclose(jp.estimate_save_seconds(16000, 12000, "png", 8), 3.84)
 
 
 def test_a_failed_save_teaches_no_speed(monkeypatch):

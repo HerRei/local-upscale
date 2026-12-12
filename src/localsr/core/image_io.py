@@ -824,6 +824,8 @@ class ImageManager:
         self.fill_transparent = True
         # A grey source has no colour, so save() keeps only the luma a model returns.
         self.grayscale = False
+        # Whether the last save_from_writer wrote its PNG in strips (png_writer).
+        self.wrote_in_strips = False
 
     def load(
         self,
@@ -1462,6 +1464,7 @@ class ImageManager:
         encoded (upright, RGB or RGBA) and the ICC profile written with it, and must not
         change it; the file is not complete or in place when it is called."""
         self.last_published_sha256: str | None = None
+        self.wrote_in_strips = False
         require_output_bit_depth(format, output_bit_depth)
         # A target size is exact pixels and replaces the output scale.
         final_scale = (
@@ -1506,6 +1509,7 @@ class ImageManager:
             # A large PNG is written from the planes in strips on several cores, without a
             # full-size copy (png_writer); the pixels are the ones Pillow would write.
             out_img: Any = png_writer.PlanesPicture(writer_mmap, grayscale=self.grayscale)
+            self.wrote_in_strips = True
         else:
             out_img = _picture_of_planes(writer_mmap)
 

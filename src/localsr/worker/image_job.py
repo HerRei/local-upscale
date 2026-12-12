@@ -437,7 +437,10 @@ class SavePipeline:
                 # The photo is finished: a stop that comes now, for it or for a later photo,
                 # does not throw it away.
                 if task.progress is not None:
-                    with task.progress.saving(detail=save_message):
+                    with task.progress.saving(
+                        detail=save_message,
+                        strips=lambda: getattr(task.manager, "wrote_in_strips", False),
+                    ):
                         save_notes = save_output(
                             task.manager,
                             task.writer,
@@ -1813,6 +1816,7 @@ class ImageJobRunner:
                     output_bit_depth=bit_depth,
                     output_scale=int(data["output_scale"]) if data.get("output_scale") else None,
                     target_pixels=target_pixels,
+                    alpha=manager.alpha_channel is not None,
                 )
                 self._log("Starting inference pipeline...")
                 processing_started_at = time.monotonic()
@@ -1966,7 +1970,9 @@ class ImageJobRunner:
                     self.save_pipeline.drain()
                 self._log("Writing final output...")
                 save_message = emit_save_status(self.emit, job_id, writer, info, data)
-                with progress.saving(detail=save_message):
+                with progress.saving(
+                    detail=save_message, strips=lambda: getattr(manager, "wrote_in_strips", False)
+                ):
                     notes.extend(
                         self._save(
                             manager, writer, image, info, data, self._result_preview(job_id, data)

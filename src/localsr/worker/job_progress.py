@@ -75,14 +75,23 @@ _machine_factor: float | None = None
 _measured_rates: dict[tuple[str, int], float] = {}
 
 
-def _save_key(output_format: str, bit_depth: int, megapixels: float = 0.0) -> tuple[str, int]:
+def _save_key(output_format: str, bit_depth: int, strips: bool = False) -> tuple[str, int]:
     fmt, depth = output_format.lower().lstrip("."), 16 if int(bit_depth) == 16 else 8
-    if fmt == "png" and depth == 8:
-        from localsr.core import png_writer
-
-        if megapixels * 1_000_000 >= png_writer.MIN_PIXELS:
-            return "png-strips", 8
+    if fmt == "png" and depth == 8 and strips:
+        return "png-strips", 8
     return fmt, depth
+
+
+def writes_in_strips(
+    output_format: str, bit_depth: int, width: int, height: int, *, resized: bool, alpha: bool
+) -> bool:
+    """Whether the result is written by png_writer, as ImageManager.save_from_writer decides:
+    an 8-bit PNG of png_writer.MIN_PIXELS or more, at the model's own size, without alpha."""
+    if output_format.lower().lstrip(".") != "png" or int(bit_depth) == 16 or resized or alpha:
+        return False
+    from localsr.core import png_writer
+
+    return width * height >= png_writer.MIN_PIXELS
 
 
 def _probe_image() -> Any:
@@ -119,11 +128,14 @@ def machine_save_factor() -> float:
     return _machine_factor
 
 
-def record_save(output_format: str, bit_depth: int, megapixels: float, seconds: float) -> None:
-    """Remember how fast this computer saved this format, for the next estimate."""
+def record_save(
+    output_format: str, bit_depth: int, megapixels: float, seconds: float, *, strips: bool = False
+) -> None:
+    """Remember how fast this computer saved this format, for the next estimate; ``strips``
+    says the save was png_writer's."""
     if not output_format or megapixels < 1.0 or seconds <= 0.0:
         return
-    _measured_rates[_save_key(output_format, bit_depth, megapixels)] = seconds / megapixels
+    _measured_rates[_save_key(output_format, bit_depth, strips)] = seconds / megapixels
 
 
 def estimate_save_seconds(
@@ -131,12 +143,19 @@ def estimate_save_seconds(
     output_height: int,
     output_format: str,
     bit_depth: int = 8,
+    *,
+    strips: bool | None = None,
 ) -> float:
-    """Estimate seconds to encode and write an output image of the given size and format."""
+    """Estimate seconds to encode and write an output image of the given size and format;
+    ``strips`` says whether png_writer writes it (by default: when its size alone says so)."""
     if output_width <= 0 or output_height <= 0 or not output_format:
         return 0.0
     megapixels = output_width * output_height / 1_000_000.0
-    fmt, depth = _save_key(output_format, bit_depth, megapixels)
+    if strips is None:
+        strips = writes_in_strips(
+            output_format, bit_depth, output_width, output_height, resized=False, alpha=False
+        )
+    fmt, depth = _save_key(output_format, bit_depth, strips)
     measured = _measured_rates.get((fmt, depth))
     if measured is not None:
         return megapixels * measured
@@ -253,8 +272,9 @@ class ImageJobProgress:
         # down once saving starts.
         self.save_seconds = 0.0
         self.save_started_at: float | None = None
-        # Format, bit depth and megapixels of the result, to record how fast it was saved.
-        self.save_target: tuple[str, int, float] | None = None
+        # Format, bit depth and megapixels of the result, and whether png_writer is expected
+        # to write it, to record how fast it was saved.
+        self.save_target: tuple[str, int, float, bool] | None = None
         self.last_completed_tiles = 0
         self.last_total_tiles = 0
         self._reset_measurement()
@@ -279,6 +299,7 @@ class ImageJobProgress:
         output_bit_depth: int = 8,
         output_scale: int | None = None,
         target_pixels: tuple[int, int] | None = None,
+        alpha: bool = False,
     ) -> None:
         stages = self.pipeline.stages
         current = width * height
@@ -297,15 +318,23 @@ class ImageJobProgress:
             # references measure hardware, not relative speeds of individual models.
             fallback.append(work * (model.time_factor if model else 1.0))
         if output_format:
+            scale = int(upscale) if has_upscale else 1
+            planes = (int(width) * scale, int(height) * scale)
             if target_pixels is not None:
                 out_w, out_h = int(target_pixels[0]), int(target_pixels[1])
             elif has_upscale:
                 final_scale = int(output_scale) if output_scale is not None else int(upscale)
                 out_w, out_h = int(width) * final_scale, int(height) * final_scale
             else:
-                out_w, out_h = int(width), int(height)
-            self.save_seconds = estimate_save_seconds(out_w, out_h, output_format, output_bit_depth)
-            self.save_target = (str(output_format), int(output_bit_depth or 8), out_w * out_h / 1e6)
+                out_w, out_h = planes
+            depth = int(output_bit_depth or 8)
+            strips = writes_in_strips(
+                output_format, depth, out_w, out_h, resized=(out_w, out_h) != planes, alpha=alpha
+            )
+            self.save_seconds = estimate_save_seconds(
+                out_w, out_h, output_format, depth, strips=strips
+            )
+            self.save_target = (str(output_format), depth, out_w * out_h / 1e6, strips)
         else:
             self.save_seconds = 0.0
             self.save_target = None
@@ -572,8 +601,16 @@ class ImageJobProgress:
         )
 
     @contextmanager
-    def saving(self, *, detail: str = "", interval: float = 1.0) -> Iterator[None]:
-        """Count down the save estimate while the output image is written."""
+    def saving(
+        self,
+        *,
+        detail: str = "",
+        interval: float = 1.0,
+        strips: Callable[[], bool] | None = None,
+    ) -> Iterator[None]:
+        """Count down the save estimate while the output image is written. ``strips`` says,
+        once it is written, whether png_writer wrote it (ImageManager.wrote_in_strips), so the
+        save teaches the estimate of the writer that took it."""
         if self.save_seconds <= 0.0:
             yield
             return
@@ -596,8 +633,11 @@ class ImageJobProgress:
             if thread is not None:
                 thread.join(timeout=1.0)
         if self.save_target is not None:
-            output_format, bit_depth, megapixels = self.save_target
-            record_save(output_format, bit_depth, megapixels, self.clock() - started)
+            output_format, bit_depth, megapixels, expected = self.save_target
+            took_strips = strips() if strips is not None else expected
+            record_save(
+                output_format, bit_depth, megapixels, self.clock() - started, strips=took_strips
+            )
 
     def _remaining(self, now: float, completed: int, total: int) -> float:
         """Estimate future stages using the latest measured weighted work rate."""

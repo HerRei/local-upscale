@@ -563,8 +563,14 @@ class _CoreMLImage(torch.nn.Module):
             return
         state = self._state(shape)
         if state["runner"] is None and state["remaining"]:
-            self._next_runner(state)
+            try:
+                self._next_runner(state)
+            except InterruptedError:
+                # The prepare was stopped: the job tries the units again (prepare()).
+                state["retry"] = True
+                raise
         if state["runner"] is not None and not state["pending"]:
+            self._check_cancelled()
             # A program's first prediction can still hold lazy set-up; a blank tile takes it.
             try:
                 self._predict(state["runner"], torch.zeros(1, self.input_channels, *shape))

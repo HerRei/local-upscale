@@ -1,6 +1,10 @@
 """Large PNG results written from their planes in strips, on several cores."""
 
+import ctypes
 import io
+import os
+import shutil
+import sys
 import threading
 import tracemalloc
 import zlib
@@ -224,3 +228,64 @@ def test_a_stop_or_a_failure_mid_write_leaves_no_file(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="went away"):
         _save(ImageManager(), planes, tmp_path / "failed.png")
     assert list(tmp_path.iterdir()) == []
+
+
+def test_the_packaged_engine_deflates_with_pillows_zlib_ng(tmp_path, monkeypatch):
+    """PyInstaller moves Pillow's libraries out of PIL/.dylibs into the engine's own folder
+    (_internal/libz.1.3.1.zlib-ng.dylib), beside a plain zlib (libz.1.3.2.dylib)."""
+    found = png_writer._pillow_zlib()
+    if found is None:
+        pytest.skip("no zlib-ng library beside Pillow on this platform")
+    library = found._name
+    internal = tmp_path / "_internal"
+    (internal / "PIL").mkdir(parents=True)
+    shutil.copy(library, internal / os.path.basename(library))
+    import PIL
+
+    monkeypatch.setattr(PIL, "__file__", str(internal / "PIL" / "__init__.pyc"))
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(internal), raising=False)
+    packaged = png_writer._pillow_zlib()
+    assert packaged is not None, "the packaged engine deflates in Python's zlib"
+    assert os.path.dirname(packaged._name) == str(internal)
+    assert b"zlib-ng" in packaged.zlibVersion()
+
+
+class _Library:
+    """A zlib library with some of its functions replaced."""
+
+    def __init__(self, real, **replaced):
+        self._real = real
+        self.__dict__.update(replaced)
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+def _strip_bytes(size=20_000):
+    return np.random.default_rng(5).integers(0, 256, size, dtype=np.uint8).tobytes()
+
+
+@pytest.mark.parametrize("failing", ["deflateInit2_", "deflateSetDictionary"])
+def test_a_zlib_library_that_will_not_start_leaves_the_save_to_pythons_zlib(monkeypatch, failing):
+    real = png_writer._native()
+    if real is None:
+        pytest.skip("no zlib library beside Pillow on this platform")
+    monkeypatch.setattr(png_writer, "_NATIVE", _Library(real, **{failing: lambda *_a: -2}))
+    lines, prime = _strip_bytes(), _strip_bytes(png_writer.WINDOW)
+    deflated = png_writer._raw_deflate(lines, prime, True, 6)
+    assert zlib.decompressobj(-15, zdict=prime).decompress(deflated) == lines
+    assert png_writer._NATIVE is None, "later strips use Python's zlib at once"
+
+
+def test_a_strip_that_does_not_fit_its_buffer_fails_the_save(monkeypatch):
+    real = png_writer._native()
+    if real is None:
+        pytest.skip("no zlib library beside Pillow on this platform")
+    # A buffer far below what the strip needs: deflate takes all the input into its window
+    # and leaves the rest of its output pending, which a sync flush does not report.
+    monkeypatch.setattr(
+        png_writer, "_NATIVE", _Library(real, deflateBound=lambda *_a: ctypes.c_ulong(0).value)
+    )
+    with pytest.raises(OSError, match="PNG encoder"):
+        png_writer._raw_deflate(_strip_bytes(1_000), b"", False, 6)

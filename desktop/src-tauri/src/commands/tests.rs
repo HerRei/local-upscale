@@ -15393,10 +15393,10 @@ fn coming_soon_models_are_refused_for_settings_recipes_trials_imports_and_jobs()
         .any(|(_, model)| model.is_coming_soon()));
 }
 
-#[test]
-fn an_idle_engine_is_asked_once_to_prepare_the_next_photo_jobs_model() {
-    let directory = tempfile::tempdir().unwrap();
-    let (state, ids) = trial_state(directory.path(), 1, upscaler);
+/// A state with one upscaler selected for an MPS job on the Neural Engine, an engine that
+/// prepares, a computer that reports the CPU and the GPU, and the worker's messages.
+fn prepare_state(directory: &Path) -> (AppState, Vec<String>, std::sync::mpsc::Receiver<String>) {
+    let (state, ids) = trial_state(directory, 1, upscaler);
     {
         let mut settings = lock(&state.settings).unwrap();
         settings.task = "upscale".into();
@@ -15404,43 +15404,107 @@ fn an_idle_engine_is_asked_once_to_prepare_the_next_photo_jobs_model() {
         settings.device_id = "mps".into();
         settings.neural_engine = true;
     }
-    let (sender, receiver) = std::sync::mpsc::channel::<String>();
-    *lock(&state.worker.sender).unwrap() = Some(sender);
-    let sent = || receiver.try_iter().collect::<Vec<_>>();
-    let mut engine = crate::types::EngineInfo {
+    {
+        let mut capabilities = lock(&state.capabilities).unwrap();
+        capabilities.system_ram_total = 32 << 30;
+        capabilities.devices = vec![
+            crate::types::DeviceInfo {
+                id: "mps".into(),
+                name: "Apple GPU".into(),
+                device_type: "mps".into(),
+                free_memory: 24 << 30,
+                ..Default::default()
+            },
+            crate::types::DeviceInfo {
+                id: "cpu".into(),
+                name: "CPU".into(),
+                device_type: "cpu".into(),
+                ..Default::default()
+            },
+        ];
+    }
+    *lock(&state.engine).unwrap() = Some(crate::types::EngineInfo {
         protocol_version: 1,
         minimum_protocol_version: 1,
         engine_id: "test".into(),
         engine_version: "0".into(),
-        features: Vec::new(),
-        model_formats: Vec::new(),
+        features: vec!["model_prepare".into()],
+        model_formats: vec![".safetensors".into(), ".pth".into()],
         video_engines: Vec::new(),
-    };
+    });
+    let (sender, receiver) = std::sync::mpsc::channel::<String>();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    (state, ids, receiver)
+}
+
+/// The job Start sends for the current settings, as it builds it.
+fn started_photo_job(state: &AppState) -> Value {
+    let settings = lock(&state.settings).unwrap().clone();
+    let mut input = preview_batch_input(state, &settings, None, "upscale").unwrap();
+    input.media_ids = vec!["media".into()];
+    prepare_start_input(state, &mut input, StartScope::Patch).unwrap();
+    let selection = resolve_model_selection(state, &input).unwrap();
+    apply_effective_tile_size(state, &mut input, &selection).unwrap();
+    let engine = lock(&state.engine).unwrap().clone();
+    build_job_message_for_engine(
+        "job",
+        &plain_image("/in/photo.png"),
+        Path::new("/out/photo.png"),
+        Path::new("/work"),
+        &input,
+        &selection,
+        engine.as_ref(),
+    )
+    .unwrap()["data"]
+        .clone()
+}
+
+/// The prepare names what that job loads, field by field.
+fn assert_prepares_the_started_job(state: &AppState) {
+    let request = prepare_request(state).unwrap().expect("a model to prepare");
+    assert_eq!(request["type"], "prepare_request");
+    let job = started_photo_job(state);
+    for field in [
+        "model_path",
+        "device",
+        "precision",
+        "tile_size",
+        "halo",
+        "neural_engine",
+    ] {
+        assert_eq!(request["data"][field], job[field], "{field}");
+    }
+    assert_eq!(
+        request["data"]["approved_checkpoint_sha256"],
+        job.get("approved_checkpoint_sha256")
+            .cloned()
+            .unwrap_or(Value::Null)
+    );
+}
+
+#[test]
+fn an_idle_engine_is_asked_once_to_prepare_the_next_photo_jobs_model() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, _ids, receiver) = prepare_state(directory.path());
+    let sent = || receiver.try_iter().collect::<Vec<_>>();
     // An engine without the feature is not asked.
-    *lock(&state.engine).unwrap() = Some(engine.clone());
+    lock(&state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .clear();
     prepare_next_photo_job(&state).unwrap();
     assert!(sent().is_empty());
-    engine.features.push("model_prepare".into());
-    *lock(&state.engine).unwrap() = Some(engine);
-
-    // The request names what the job would load, at the job's tile size and precision.
-    let request = prepare_request(&state)
+    lock(&state.engine)
         .unwrap()
-        .expect("a model to prepare");
-    let settings = lock(&state.settings).unwrap().clone();
-    let mut photo = preview_batch_input(&state, &settings, None, "upscale").unwrap();
-    let selection = resolve_model_selection(&state, &photo).unwrap();
-    apply_effective_tile_size(&state, &mut photo, &selection).unwrap();
-    let ModelSelection::Image { path, .. } = &selection else {
-        panic!("an image selection");
-    };
-    assert_eq!(request["type"], "prepare_request");
-    assert_eq!(request["data"]["model_path"], path.as_str());
-    assert_eq!(request["data"]["device"], "mps");
-    assert_eq!(request["data"]["tile_size"], photo.tile_size);
-    assert_eq!(request["data"]["halo"], photo.halo);
-    assert_eq!(request["data"]["precision"], "fp32");
-    assert_eq!(request["data"]["neural_engine"], true);
+        .as_mut()
+        .unwrap()
+        .features
+        .push("model_prepare".into());
+
+    // The request names what the job would load, at the job's device, tile size and precision.
+    assert_prepares_the_started_job(&state);
 
     // Sent once; again for other settings, or a minute later (the engine may have given its
     // idle models back by then).
@@ -15476,4 +15540,117 @@ fn an_idle_engine_is_asked_once_to_prepare_the_next_photo_jobs_model() {
     lock(&state.settings).unwrap().task = "upscale".into();
     lock(&state.settings).unwrap().selected_model_id = "no_such_model".into();
     assert!(prepare_request(&state).unwrap().is_none());
+}
+
+#[test]
+fn the_prepare_uses_the_device_the_job_falls_back_to() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, _ids, _receiver) = prepare_state(directory.path());
+    // The saved device is gone (an eGPU unplugged): the job runs on the CPU.
+    lock(&state.settings).unwrap().device_id = "cuda:1".into();
+    assert_eq!(started_photo_job(&state)["device"], "cpu");
+    assert_prepares_the_started_job(&state);
+    // While the hardware is still being detected, Start refuses the job: nothing to prepare.
+    lock(&state.capabilities).unwrap().system_ram_total = 0;
+    assert!(prepare_request(&state).unwrap().is_none());
+}
+
+#[test]
+fn no_model_is_prepared_that_the_job_would_put_aside() {
+    use crate::types::FixStageSelection;
+
+    let directory = tempfile::tempdir().unwrap();
+    let (state, _ids, _receiver) = prepare_state(directory.path());
+    assert!(prepare_request(&state).unwrap().is_some());
+
+    // A fix runs alone first: the job releases every other model before it.
+    let fix_model = {
+        let mut catalog = lock(&state.catalog).unwrap();
+        let model = catalog
+            .models
+            .iter_mut()
+            .find(|m| {
+                m.native_scale == 1
+                    && !m.is_coming_soon()
+                    && m.fixes.iter().any(|f| f == "noise")
+                    && !m.purposes.iter().any(|p| p == "face" || p == "background")
+            })
+            .expect("a noise fix model");
+        model.installed = true;
+        model.installed_path = Some(directory.path().join("photo.png").to_string_lossy().into());
+        model.model_id.clone()
+    };
+    lock(&state.settings).unwrap().fix_stages = vec![FixStageSelection {
+        fix: "noise".into(),
+        model_id: fix_model,
+        params: None,
+        mask_path: None,
+    }];
+    let settings = lock(&state.settings).unwrap().clone();
+    let input = preview_batch_input(&state, &settings, None, "upscale").unwrap();
+    let ModelSelection::Image { preprocess, .. } = resolve_model_selection(&state, &input).unwrap()
+    else {
+        panic!("an image selection");
+    };
+    assert_eq!(preprocess.len(), 1, "the recipe runs its fix first");
+    assert!(prepare_request(&state).unwrap().is_none());
+    lock(&state.settings).unwrap().fix_stages.clear();
+
+    // Kandinsky ImageSR is a bundle folder the engine loads its own way.
+    let bundle = directory.path().join("kandinsky_imagesr_2");
+    fs::create_dir_all(&bundle).unwrap();
+    let bundle_id = {
+        let mut catalog = lock(&state.catalog).unwrap();
+        let model = catalog
+            .photo_models
+            .iter_mut()
+            .find(|model| model.model_id == "kandinsky_imagesr_2_q8")
+            .expect("Kandinsky ImageSR in the catalog");
+        model.installed = true;
+        model.installed_path = Some(bundle.to_string_lossy().into_owned());
+        model.model_id.clone()
+    };
+    lock(&state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .push(PHOTO_BUNDLE_FEATURE.into());
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.selected_model_id = bundle_id;
+        settings.output_scale = 2;
+    }
+    let settings = lock(&state.settings).unwrap().clone();
+    let input = preview_batch_input(&state, &settings, None, "upscale").unwrap();
+    assert!(
+        resolve_model_selection(&state, &input).is_ok(),
+        "the bundle is a model the job can use"
+    );
+    assert!(prepare_request(&state).unwrap().is_none());
+}
+
+#[test]
+fn a_photo_selected_again_within_the_minute_reads_no_checkpoint() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, _ids, receiver) = prepare_state(directory.path());
+    let checkpoint = directory.path().join("own.pth");
+    fs::write(&checkpoint, b"weights").unwrap();
+    state.grants.grant_model_file(&checkpoint);
+    set_custom_checkpoint_consent(&state, &checkpoint, true).unwrap();
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.selected_model_id = "__custom__".into();
+        settings.custom_model_path = checkpoint.to_string_lossy().into_owned();
+        settings.allow_unsafe_pickle_model = true;
+    }
+    prepare_next_photo_job(&state).unwrap();
+    let first = receiver.try_iter().collect::<Vec<_>>();
+    assert_eq!(first.len(), 1);
+    // Reading the checkpoint again would find other approved weights and ask again; a photo
+    // selected within the minute with the same settings does not read it at all.
+    fs::write(&checkpoint, b"other weights").unwrap();
+    set_custom_checkpoint_consent(&state, &checkpoint, true).unwrap();
+    prepare_next_photo_job(&state).unwrap();
+    assert!(receiver.try_iter().next().is_none());
 }
