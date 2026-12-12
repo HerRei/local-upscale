@@ -1446,8 +1446,8 @@
                   <span class="panel-label" id="method-label">Method</span><HelpTip
                     label="Method"
                     text={settings.task === 'video'
-                      ? 'Per frame runs fast frame-by-frame models with all Motion and Clean up tools, and Video AI runs multi-frame models (FlashVSR v1.1 or SeedVR2 · Labs) that keep detail steadier in motion.'
-                      : 'Faithful keeps original structure with fast classical models, and Redraw · AI runs Kandinsky ImageSR 2.0 (Labs) to invent fine hair, skin, and fabric texture.'}
+                      ? 'Per frame runs fast frame-by-frame models with all Motion and Clean up tools, and Redraw runs multi-frame models (FlashVSR v1.1 or SeedVR2 · Labs) that keep detail steadier in motion.'
+                      : 'Faithful keeps original structure with fast classical models, and Redraw runs Kandinsky ImageSR 2.0 (Labs) to invent fine hair, skin, and fabric texture.'}
                   />
                 </div>
                 <div
@@ -1480,7 +1480,7 @@
                       : !preferredPhotoBundle && !chosenPhotoModel}
                     title={settings.task === 'video'
                       ? videoAiUnavailableReason ||
-                        'Multi-frame temporal video AI (FlashVSR v1.1 / SeedVR2 · Labs)'
+                        'Multi-frame temporal video (FlashVSR v1.1 / SeedVR2 · Labs)'
                       : creativeUnavailableReason ||
                         'Kandinsky ImageSR 2.0 (Labs): redraws fine texture and detail'}
                     on:keydown={radioGroupKeydown}
@@ -1489,7 +1489,7 @@
                       else if (settings.task === 'video' && preferredVideoBundle)
                         pickVideoModel?.(preferredVideoBundle);
                       else if (preferredPhotoBundle) pickPhotoModel?.(preferredPhotoBundle);
-                    }}>{settings.task === 'video' ? 'Video AI' : 'Redraw · AI'}</button
+                    }}>Redraw</button
                   >
                 </div>
               </div>

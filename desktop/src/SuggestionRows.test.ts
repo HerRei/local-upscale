@@ -433,7 +433,7 @@ describe('Suggestions in YOUR PHOTO', () => {
   });
 
   describe('Suggest card fallbacks', () => {
-    it('offers a 1-click Switch to Per frame & suggest button when Video AI is selected', async () => {
+    it('offers a 1-click Switch to Per frame & suggest button when Redraw is selected', async () => {
       const user = userEvent.setup();
       const onMakePhotoPreset = vi.fn();
       const start = props(
@@ -448,7 +448,7 @@ describe('Suggestions in YOUR PHOTO', () => {
       (view.component as unknown as { triggerAutoRecipe: (id?: string) => void }).triggerAutoRecipe(
         'a',
       );
-      expect(await screen.findByText(/Video AI enhances the whole clip on its own/)).toBeTruthy();
+      expect(await screen.findByText(/Redraw enhances the whole clip on its own/)).toBeTruthy();
       const btn = screen.getByRole('button', { name: 'Switch to Per frame & suggest' });
       await user.click(btn);
       expect(onMakePhotoPreset).toHaveBeenCalledOnce();

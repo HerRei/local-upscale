@@ -19857,10 +19857,10 @@ describe('Kandinsky ImageSR', () => {
       await screen.findByRole('button', { name: 'Download 4.4 GB, then restore' }),
     ).toBeTruthy();
     expect(screen.queryByText(/Nothing to run/)).toBeNull();
-    // Generative photo models use Method (Faithful / Redraw · AI) in place of Content, and keep it enabled at 1×.
+    // Generative photo models use Method (Faithful / Redraw) in place of Content, and keep it enabled at 1×.
     const method = screen.getByRole('radiogroup', { name: 'Method' });
     const redrawRadio = within(method).getByRole('radio', {
-      name: 'Redraw · AI',
+      name: 'Redraw',
     }) as HTMLButtonElement;
     expect(redrawRadio.getAttribute('aria-checked')).toBe('true');
     expect(redrawRadio.disabled).toBe(false);
@@ -19892,7 +19892,7 @@ describe('Kandinsky ImageSR', () => {
     const user = await mountWith(snapshot);
     await pickKandinskyQ8(user);
     await user.click(screen.getByRole('radio', { name: 'Same size' }));
-    // Quick stays in Redraw · AI now; switching Method back to Faithful leaves Q8 for Same size's own task.
+    // Quick stays in Redraw now; switching Method back to Faithful leaves Q8 for Same size's own task.
     await user.click(screen.getByRole('button', { name: /^Quick/ }));
     expect(savedSettings()).toMatchObject({ task: 'upscale', selected_model_id: Q8 });
     await user.click(

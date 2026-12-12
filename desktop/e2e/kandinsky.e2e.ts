@@ -160,7 +160,7 @@ test.describe('Kandinsky ImageSR', () => {
     const after = await tops();
     // Preset reserves `.preset-meta` space, so neither Preset nor Method shifts vertically.
     await expect(
-      page.getByRole('radiogroup', { name: 'Method' }).getByRole('radio', { name: 'Redraw · AI' }),
+      page.getByRole('radiogroup', { name: 'Method' }).getByRole('radio', { name: 'Redraw' }),
     ).toHaveAttribute('aria-checked', 'true');
     expect(Math.abs(after.preset - before.preset)).toBeLessThanOrEqual(0.5);
     expect(Math.abs(after.method - before.method)).toBeLessThanOrEqual(0.5);

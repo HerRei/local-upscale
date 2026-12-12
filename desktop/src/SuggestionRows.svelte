@@ -391,7 +391,7 @@
     if (code === 'main_model') {
       if (isVideo) {
         return {
-          body: 'Video AI enhances the whole clip on its own, without per-frame clean-up steps.',
+          body: 'Redraw enhances the whole clip on its own, without per-frame clean-up steps.',
           actionLabel: 'Switch to Per frame & suggest',
         };
       }
