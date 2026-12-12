@@ -60,11 +60,16 @@ pub fn snapshot(next_root: &Path, originals: &[String]) -> AppResult<(PathBuf, V
 }
 
 /// A new folder only its user can open: the copies are of the person's own images.
+#[cfg(unix)]
 fn private_folder(folder: &Path) -> std::io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(folder)
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().mode(0o700).create(folder)
+}
+
+/// On Windows the folder takes the access rules of the folder it is created in.
+#[cfg(not(unix))]
+fn private_folder(folder: &Path) -> std::io::Result<()> {
+    fs::create_dir(folder)
 }
 
 fn copy_one(folder: &Path, index: usize, original: &Path) -> AppResult<String> {
