@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import queue
 import threading
 from collections import deque
 from collections.abc import Callable, Iterator
@@ -631,56 +632,164 @@ def _primary_upscale_stage(ctx: VideoChainContext) -> VideoStreamStage:
     return _stage
 
 
-def _resize_and_anchor_stage(ctx: VideoChainContext) -> VideoStreamStage:
-    """Convert model output to target RGB, resize when requested, and anchor HDR detail."""
-
-    def _stage(frames: Iterator[StreamFrame]) -> Iterator[StreamFrame]:
-        for item in frames:
-            source_rgb = item.source_rgb if item.source_rgb is not None else item.frame.rgb
-            out_chw = item.out_chw
-            if ctx.skip_primary_sr:
-                if ctx.preserve_hdr:
-                    if out_chw is not None and item.tensor is not None:
-                        out_rgb = item.tensor.permute(1, 2, 0).clamp(0, 1).numpy().copy()
-                        out_rgb = anchor_hdr_detail(source_rgb, out_rgb, ctx.transfer)
-                    else:
-                        out_rgb = item.frame.rgb
-                else:
-                    out_rgb = (
-                        uint8_chw_to_rgb_hwc(out_chw) if out_chw is not None else item.frame.rgb
-                    )
-            elif ctx.float_frames:
-                assert out_chw is not None
-                out_rgb = out_chw.transpose(1, 2, 0)
-                if ctx.output_scale != ctx.native_scale:
-                    out_rgb = (
-                        torch.nn.functional.interpolate(
-                            torch.from_numpy(out_chw).unsqueeze(0),
-                            size=(ctx.output_height, ctx.output_width),
-                            mode="bicubic",
-                            align_corners=False,
-                            antialias=True,
-                        )[0]
-                        .permute(1, 2, 0)
-                        .clamp(0, 1)
-                        .numpy()
-                        .copy()
-                    )
-                if ctx.preserve_hdr:
-                    out_rgb = anchor_hdr_detail(source_rgb, out_rgb, ctx.transfer)
+def _resize_and_anchor_frame(item: StreamFrame, ctx: VideoChainContext) -> StreamFrame:
+    """Convert one frame's model output to target RGB, resize when requested, and anchor HDR."""
+    source_rgb = item.source_rgb if item.source_rgb is not None else item.frame.rgb
+    out_chw = item.out_chw
+    if ctx.skip_primary_sr:
+        if ctx.preserve_hdr:
+            if out_chw is not None and item.tensor is not None:
+                out_rgb = item.tensor.permute(1, 2, 0).clamp(0, 1).numpy().copy()
+                out_rgb = anchor_hdr_detail(source_rgb, out_rgb, ctx.transfer)
             else:
-                assert out_chw is not None
-                out_rgb = uint8_chw_to_rgb_hwc(out_chw)
-                if ctx.output_scale != ctx.native_scale:
-                    out_rgb = np.array(
-                        Image.fromarray(out_rgb).resize(
-                            (ctx.output_width, ctx.output_height), Image.Resampling.LANCZOS
-                        ),
-                        dtype=np.uint8,
-                    )
-            yield replace(item.with_pixels(out_rgb), source_rgb=None, out_chw=None)
+                out_rgb = item.frame.rgb
+        else:
+            out_rgb = uint8_chw_to_rgb_hwc(out_chw) if out_chw is not None else item.frame.rgb
+    elif ctx.float_frames:
+        assert out_chw is not None
+        out_rgb = out_chw.transpose(1, 2, 0)
+        if ctx.output_scale != ctx.native_scale:
+            out_rgb = (
+                torch.nn.functional.interpolate(
+                    torch.from_numpy(out_chw).unsqueeze(0),
+                    size=(ctx.output_height, ctx.output_width),
+                    mode="bicubic",
+                    align_corners=False,
+                    antialias=True,
+                )[0]
+                .permute(1, 2, 0)
+                .clamp(0, 1)
+                .numpy()
+                .copy()
+            )
+        if ctx.preserve_hdr:
+            out_rgb = anchor_hdr_detail(source_rgb, out_rgb, ctx.transfer)
+    else:
+        assert out_chw is not None
+        out_rgb = uint8_chw_to_rgb_hwc(out_chw)
+        if ctx.output_scale != ctx.native_scale:
+            out_rgb = np.array(
+                Image.fromarray(out_rgb).resize(
+                    (ctx.output_width, ctx.output_height), Image.Resampling.LANCZOS
+                ),
+                dtype=np.uint8,
+            )
+    return replace(item.with_pixels(out_rgb), source_rgb=None, out_chw=None)
 
-    return _stage
+
+def _resize_and_anchor_stage(ctx: VideoChainContext) -> VideoStreamStage:
+    """Convert model output to target RGB, resize when requested, and anchor HDR detail.
+
+    When resizing or HDR detail adaptation runs, work executes on a dedicated worker thread
+    bounded to one frame in flight (``N = 1`` in the worker) so frame ``i``'s CPU resample
+    overlaps frame ``i + 1``'s inference without touching ``ctx.engine`` or changing bytes.
+    """
+    use_worker = (
+        not ctx.skip_primary_sr and ctx.output_scale != ctx.native_scale
+    ) or ctx.preserve_hdr
+
+    def _serial_stage(frames: Iterator[StreamFrame]) -> Iterator[StreamFrame]:
+        for item in frames:
+            yield _resize_and_anchor_frame(item, ctx)
+
+    if not use_worker:
+        return _serial_stage
+
+    def _worker_stage(frames: Iterator[StreamFrame]) -> Iterator[StreamFrame]:
+        in_queue: queue.Queue[StreamFrame | object] = queue.Queue(maxsize=1)
+        out_queue: queue.Queue[tuple[StreamFrame | None, BaseException | None]] = queue.Queue(
+            maxsize=1
+        )
+        stop = threading.Event()
+        sentinel = object()
+        worker: threading.Thread | None = None
+        pending = False
+
+        def work() -> None:
+            while not stop.is_set():
+                try:
+                    entry = in_queue.get(timeout=0.02)
+                except queue.Empty:
+                    continue
+                if entry is sentinel or stop.is_set():
+                    return
+                try:
+                    resized = _resize_and_anchor_frame(entry, ctx)  # type: ignore[arg-type]
+                    entry = None
+                except BaseException as error:  # noqa: BLE001 - re-raised by consumer
+                    entry = None
+                    while not stop.is_set():
+                        try:
+                            out_queue.put((None, error), timeout=0.02)
+                            return
+                        except queue.Full:
+                            continue
+                    return
+                while not stop.is_set():
+                    try:
+                        out_queue.put((resized, None), timeout=0.02)
+                        resized = None
+                        break
+                    except queue.Full:
+                        continue
+
+        def take_result() -> StreamFrame:
+            nonlocal pending
+            while True:
+                ctx.check_cancelled()
+                try:
+                    result, error = out_queue.get(timeout=0.02)
+                except queue.Empty:
+                    continue
+                pending = False
+                if error is not None:
+                    raise error
+                assert result is not None
+                return result
+
+        def submit(item: StreamFrame) -> None:
+            nonlocal worker, pending
+            if worker is None:
+                worker = threading.Thread(target=work, name="localsr-video-resize", daemon=True)
+                worker.start()
+            while True:
+                ctx.check_cancelled()
+                try:
+                    in_queue.put(item, timeout=0.02)
+                    pending = True
+                    return
+                except queue.Full:
+                    continue
+
+        try:
+            for item in frames:
+                ctx.check_cancelled()
+                if pending:
+                    ready = take_result()
+                    submit(item)
+                    yield ready
+                else:
+                    submit(item)
+            if pending:
+                yield take_result()
+        finally:
+            stop.set()
+            if worker is not None:
+                try:
+                    in_queue.put_nowait(sentinel)
+                except queue.Full:
+                    pass
+                while True:
+                    try:
+                        out_queue.get_nowait()
+                    except queue.Empty:
+                        break
+                worker.join()
+            close = getattr(frames, "close", None)
+            if callable(close):
+                close()
+
+    return _worker_stage
 
 
 def _postprocess_stage(stage: VideoFixStage, ctx: VideoChainContext) -> VideoStreamStage:
