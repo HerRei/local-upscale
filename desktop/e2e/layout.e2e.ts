@@ -522,7 +522,7 @@ test.describe('overflow and alignment', () => {
         });
         expect(found.dimmed.length).toBeGreaterThan(12);
         for (const [what, opacity] of found.dimmed) {
-          expect(opacity, what).toBeCloseTo(0.38, 2);
+          expect(opacity, what).toBeCloseTo(0.4, 2);
         }
         for (const [what, opacity] of found.full) expect(opacity, what).toBe(1);
       });
@@ -1023,4 +1023,49 @@ test('with scrollbars that take room, the Enhance column keeps its content width
         .map((el) => el.textContent),
     );
   expect(cut).toEqual([]);
+});
+
+// No rendered text in the Enhance panel is smaller than 10 px (the help-tip "?" and the "native"
+// label of the Size row were 9 and 8.5 px).
+test.describe('smallest text', () => {
+  const states = {
+    'Upscale, Mac': ready,
+    'Upscale, Windows': { ...windows, worker: 'ready' as const },
+    Edit: withEdit,
+    Video: video,
+    'Grain model': grainy,
+  };
+  for (const [name, scenario] of Object.entries(states)) {
+    test(`${name}: no text under 10 px in the Enhance panel`, async ({ page }) => {
+      await openApp(page, scenario);
+      await showPane(page, 'enhance');
+      const small = await page.locator('.enhance-pane').evaluate((root) => {
+        const found: string[] = [];
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const parent = node.parentElement;
+          if (!parent || !node.textContent?.trim()) continue;
+          const style = getComputedStyle(parent);
+          if (style.display === 'none' || style.visibility === 'hidden') continue;
+          const rect = parent.getBoundingClientRect();
+          if (rect.width === 0 || rect.height === 0) continue;
+          const px = parseFloat(style.fontSize);
+          if (px < 10)
+            found.push(
+              `${parent.className || parent.tagName}: ${px}px "${node.textContent.trim()}"`,
+            );
+        }
+        return found;
+      });
+      expect(small).toEqual([]);
+    });
+  }
+  test('the Size row shows the native label at 10 px or more', async ({ page }) => {
+    await openApp(page, ready);
+    await showPane(page, 'enhance');
+    const label = page.locator('.size-native-sub').first();
+    await expect(label).toBeVisible();
+    const px = await label.evaluate((node) => parseFloat(getComputedStyle(node).fontSize));
+    expect(px).toBeGreaterThanOrEqual(10);
+  });
 });

@@ -41,55 +41,22 @@ describe('EmptyStage', () => {
     expect(() => render(EmptyStage, { addFiles: () => undefined })).not.toThrow();
   });
 
-  it('pauses the animation loop when hidden and resumes when visible', () => {
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(mockCanvasContext());
+  it('paints one still picture and never starts a frame loop', () => {
+    const context = mockCanvasContext();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context);
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(240);
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(160);
-    vi.stubGlobal('matchMedia', () => ({ matches: false }) as MediaQueryList);
-    let nextId = 1;
-    const callbacks = new Map<number, FrameRequestCallback>();
-    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
-      const id = nextId++;
-      callbacks.set(id, cb);
-      return id;
-    });
-    const caf = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
-      callbacks.delete(id);
-    });
-
-    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
-    const view = render(EmptyStage, { addFiles: () => undefined });
-    expect(raf).toHaveBeenCalledTimes(1);
-
-    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
-    document.dispatchEvent(new Event('visibilitychange'));
-    expect(caf).toHaveBeenCalledWith(1);
-    expect(callbacks.size).toBe(0);
-
-    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
-    document.dispatchEvent(new Event('visibilitychange'));
-    expect(raf).toHaveBeenCalledTimes(2);
-    const cb = callbacks.get(2)!;
-    cb(16);
-    expect(raf).toHaveBeenCalledTimes(3);
-
-    view.unmount();
-    expect(caf).toHaveBeenCalledWith(3);
-  });
-
-  it('does not animate under prefers-reduced-motion even across visibility changes', () => {
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(mockCanvasContext());
-    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(240);
-    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(160);
-    vi.stubGlobal('matchMedia', () => ({ matches: true }) as MediaQueryList);
     const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1);
 
-    render(EmptyStage, { addFiles: () => undefined });
+    const view = render(EmptyStage, { addFiles: () => undefined });
     Object.defineProperty(document, 'hidden', { configurable: true, value: true });
     document.dispatchEvent(new Event('visibilitychange'));
     Object.defineProperty(document, 'hidden', { configurable: true, value: false });
     document.dispatchEvent(new Event('visibilitychange'));
+
     expect(raf).not.toHaveBeenCalled();
+    expect(context.drawImage).toHaveBeenCalledTimes(2);
+    expect(view.container.querySelector<HTMLElement>('.divider')?.style.left).toBe('50%');
   });
 
   it('offers the workflows as a link beside the well, not inside it', async () => {

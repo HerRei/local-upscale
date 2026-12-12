@@ -9,7 +9,6 @@
   let shot: HTMLSpanElement;
   let canvas: HTMLCanvasElement;
   let dividerLeft = 50;
-  let frame = 0;
 
   // A small dusk landscape: sharp on the right of the divider, pixelated on the left.
   function paintScene(context: CanvasRenderingContext2D, width: number, height: number): void {
@@ -65,39 +64,19 @@
     if (!sharpContext || !tinyContext) return;
     paintScene(sharpContext, width, height);
     paintScene(tinyContext, tiny.width, tiny.height);
-    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 
-    const draw = (time: number) => {
-      const phase = reduceMotion ? 0.5 : (Math.sin(time / 1100) * 0.5 + 0.5) * 0.7 + 0.15;
-      const x = width * phase;
-      context.imageSmoothingEnabled = false;
-      context.drawImage(tiny, 0, 0, width, height);
-      context.save();
-      context.beginPath();
-      context.rect(x, 0, width - x, height);
-      context.clip();
-      context.drawImage(sharp, 0, 0);
-      context.restore();
-      dividerLeft = phase * 100;
-      if (!reduceMotion && !document.hidden) frame = requestAnimationFrame(draw);
-      else frame = 0;
-    };
-    draw(0);
-    if (reduceMotion) return;
-    const onVisibility = () => {
-      if (document.hidden) {
-        cancelAnimationFrame(frame);
-        frame = 0;
-      } else if (!frame) {
-        frame = requestAnimationFrame(draw);
-      }
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibility);
-      cancelAnimationFrame(frame);
-      frame = 0;
-    };
+    // The picture is still: the divider rests in the middle.
+    const phase = 0.5;
+    const x = width * phase;
+    context.imageSmoothingEnabled = false;
+    context.drawImage(tiny, 0, 0, width, height);
+    context.save();
+    context.beginPath();
+    context.rect(x, 0, width - x, height);
+    context.clip();
+    context.drawImage(sharp, 0, 0);
+    context.restore();
+    dividerLeft = phase * 100;
   });
 </script>
 
@@ -155,7 +134,7 @@
     font: inherit;
     text-align: center;
     cursor: pointer;
-    transition: background 0.25s;
+    transition: background var(--dur-2);
   }
   .well:hover {
     background: var(--dropzone-fill);
@@ -165,7 +144,7 @@
   }
   .well:focus-visible {
     outline: 2px solid var(--focus);
-    outline-offset: 3px;
+    outline-offset: 1px;
   }
   /* The link sits outside the button, which cannot hold another control. */
   .workflow-link {
@@ -179,7 +158,7 @@
   }
   .workflow-link:focus-visible {
     outline: 2px solid var(--focus);
-    outline-offset: 3px;
+    outline-offset: 1px;
   }
   .edge {
     position: absolute;
@@ -194,7 +173,7 @@
     stroke: var(--dropzone-grid);
     stroke-width: 1.5;
     stroke-dasharray: 7 7;
-    transition: stroke 0.25s;
+    transition: stroke var(--dur-2);
   }
   .content {
     position: relative;
@@ -214,7 +193,7 @@
     box-shadow:
       0 18px 40px -14px var(--shadow-card-deep),
       0 0 0 1px var(--tint-subtle);
-    transition: box-shadow 0.25s;
+    transition: box-shadow var(--dur-2);
   }
   .shot canvas {
     position: absolute;

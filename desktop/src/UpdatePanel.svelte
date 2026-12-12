@@ -244,7 +244,7 @@
     margin-top: var(--space-5);
   }
   .detail {
-    font-size: 12px;
+    font-size: var(--text-md);
     color: var(--dialog-muted-text);
   }
   .notes {

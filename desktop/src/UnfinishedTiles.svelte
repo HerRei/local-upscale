@@ -54,7 +54,7 @@
   path {
     fill: none;
     vector-effect: non-scaling-stroke;
-    transition: opacity 140ms ease-out;
+    transition: opacity var(--dur-1) var(--ease);
   }
   .rest {
     fill: var(--unfinished-veil);
