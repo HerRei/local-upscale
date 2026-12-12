@@ -62,6 +62,13 @@ COMPUTE_UNITS = {
     "PULSE": (NEURAL_ENGINE, CORE_ML_GPU),
     "PLKSR": (CORE_ML_GPU,),
 }
+# A per-checkpoint exception to the architecture table, keyed by catalog model id. NAFNet as an
+# architecture stays on PyTorch (community checkpoints break in fp16), but LocalSR's own face
+# model passed the gate (every aligned face, PSNR and largest difference against CPU FP32;
+# Notes/080-work/fc), so it may use Core ML.
+COMPUTE_UNITS_BY_CHECKPOINT: dict[str, tuple[str, ...]] = {
+    "localsr_faces_x1": (NEURAL_ENGINE, CORE_ML_GPU),
+}
 # The Neural Engine uses far less energy than the GPU, so keep it unless the
 # PyTorch path is clearly faster on this Mac (newer GPUs can be).
 NEURAL_ENGINE_SPEED_MARGIN = 1.3
@@ -123,6 +130,15 @@ def coreml_units_for(architecture: str) -> tuple[str, ...]:
     if not units.get(architecture) or not coreml_available():
         return ()
     return units[architecture]
+
+
+def coreml_units_for_checkpoint(model_id: str | None) -> tuple[str, ...]:
+    """The Core ML compute units for one catalog checkpoint that is allowed on Core ML although
+    its architecture is not (see COMPUTE_UNITS_BY_CHECKPOINT)."""
+    if os.environ.get(DISABLE_ENV, "").strip().lower() in {"1", "true", "yes", "on"}:
+        return ()
+    units = COMPUTE_UNITS_BY_CHECKPOINT.get(model_id or "", ())
+    return units if units and coreml_available() else ()
 
 
 # Tests replace the policy without patching the module's constant.

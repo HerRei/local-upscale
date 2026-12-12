@@ -598,14 +598,17 @@ class InferenceEngine:
         )
         coreml_units: tuple[str, ...] = ()
         if onnx_route is None and device.type == "mps" and self.neural_engine_enabled:
-            from .coreml_runtime import coreml_units_for
+            from .coreml_runtime import coreml_units_for, coreml_units_for_checkpoint
+            from .model_catalog import CATALOG_BY_FILENAME
 
             # A model that shares the photo's statistics runs on PyTorch: a compiled program
             # cannot take them.
+            catalog_entry = CATALOG_BY_FILENAME.get(os.path.basename(model_path))
             coreml_units = (
                 ()
                 if getattr(model_info, "shared_tile_statistics", False)
                 else coreml_units_for(architecture)
+                or coreml_units_for_checkpoint(getattr(catalog_entry, "model_id", None))
             )
             if not coreml_units and architecture == "DDColor" and self.status_callback is not None:
                 self.status_callback(

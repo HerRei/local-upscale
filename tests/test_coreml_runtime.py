@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 import re
 import threading
 import time
@@ -616,6 +617,45 @@ def test_engine_uses_core_ml_only_for_listed_architectures_on_mps(monkeypatch):
     # Turning the setting off between jobs reloads a cached model without Core ML.
     engine.load_model("a.pth", "mps", "fp32", info)
     assert calls[-1] == {}
+
+
+def test_only_the_faces_checkpoint_of_the_nafnet_architecture_may_use_core_ml(monkeypatch):
+    monkeypatch.setattr(coreml_runtime, "coreml_available", lambda: True)
+    assert coreml_runtime.coreml_units_for("NAFNet") == ()
+    assert coreml_runtime.coreml_units_for_checkpoint("localsr_faces_x1") == (
+        NEURAL_ENGINE,
+        CORE_ML_GPU,
+    )
+    assert coreml_runtime.coreml_units_for_checkpoint("community_nafnet") == ()
+    assert coreml_runtime.coreml_units_for_checkpoint(None) == ()
+    monkeypatch.setenv(coreml_runtime.DISABLE_ENV, "1")
+    assert coreml_runtime.coreml_units_for_checkpoint("localsr_faces_x1") == ()
+    monkeypatch.delenv(coreml_runtime.DISABLE_ENV)
+    monkeypatch.setattr(coreml_runtime, "coreml_available", lambda: False)
+    assert coreml_runtime.coreml_units_for_checkpoint("localsr_faces_x1") == ()
+
+
+def test_engine_gives_core_ml_to_the_faces_checkpoint_not_to_other_nafnets(monkeypatch):
+    calls = []
+
+    class Adapter:
+        def load(self, path, device, precision, **options):
+            calls.append((os.path.basename(path), options))
+            return SimpleNamespace(), None
+
+    monkeypatch.setattr(coreml_runtime, "coreml_available", lambda: True)
+    monkeypatch.setattr(
+        "localsr.core.inference._resolve_torch_device", lambda _id: torch.device("mps")
+    )
+    monkeypatch.setattr("localsr.core.inference._apply_gpu_memory_limit", lambda *_: None)
+    engine = InferenceEngine(Adapter())
+    info = SimpleNamespace(architecture="NAFNet", half_supported=False)
+    engine.load_model("/models/localsr_faces_x1.safetensors", "mps", "fp32", info)
+    engine.load_model("/models/community_nafnet.pth", "mps", "fp32", info)
+    assert calls == [
+        ("localsr_faces_x1.safetensors", {"coreml_units": (NEURAL_ENGINE, CORE_ML_GPU)}),
+        ("community_nafnet.pth", {}),
+    ]
 
 
 def test_desktop_names_the_same_core_ml_architectures_as_the_worker():
