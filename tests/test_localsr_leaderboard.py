@@ -721,3 +721,16 @@ def test_a_locked_database_answers_503_after_a_bounded_wait(served, sample):
         other.execute("ROLLBACK")
         other.close()
     assert post(base, sample)[0] == 200
+
+
+def test_read_only_is_checked_again_right_before_the_insert(served, sample, monkeypatch):
+    app, base = served
+    calls = []
+
+    def flips():  # writable at the first check, read-only by the time of the insert
+        calls.append(1)
+        return len(calls) > 1
+
+    monkeypatch.setattr(app, "read_only", flips)
+    assert post(base, sample)[0] == 503 and len(calls) >= 2
+    assert app.store.db.execute("SELECT COUNT(*) FROM submissions").fetchone()[0] == 0
