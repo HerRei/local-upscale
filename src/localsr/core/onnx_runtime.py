@@ -265,7 +265,15 @@ def _open_ep_session(ort, graph: bytes, options, route: "OnnxRoute", provider_op
     return ort.InferenceSession(graph, sess_options=options, providers=providers)
 
 
+def _uses_profile(route: "OnnxRoute") -> bool:
+    """Non-NPU routes and QNN (which uses an explicit context file) profile their first run;
+    OpenVINO NPU routes omit profiling so they match the compile child's cache key."""
+    return route.kind != "NPU" or route.provider == "QNNExecutionProvider"
+
+
 def _session_options(architecture: str, optimization):
+    """Session options shared by the NPU compile child and the job's session so both
+    compute the same OpenVINO cache key."""
     import onnxruntime as ort
 
     options = ort.SessionOptions()
@@ -278,6 +286,9 @@ def _session_options(architecture: str, optimization):
         options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
     elif optimization == "basic":
         options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
+    # Which provider got which node (ONNX Runtime 1.24); read after creation without
+    # changing OpenVINO's NPU cache key.
+    options.add_session_config_entry("session.record_ep_graph_assignment_info", "1")
     return options
 
 
@@ -531,18 +542,20 @@ class _OnnxImage(torch.nn.Module):
         self._check_cancelled()
         ort.disable_telemetry_events()
 
-        trace = tempfile.TemporaryDirectory(
-            prefix="localsr-onnx-profile-", ignore_cleanup_errors=True
+        profiled = _uses_profile(self.route)
+        trace = (
+            tempfile.TemporaryDirectory(prefix="localsr-onnx-profile-", ignore_cleanup_errors=True)
+            if profiled
+            else None
         )
 
         def build_options():
             opts = _session_options(self.architecture, optimization)
-            # Which provider got which node (ONNX Runtime 1.24); read after creation.
-            opts.add_session_config_entry("session.record_ep_graph_assignment_info", "1")
-            # Windows keeps a profile open while its session lives; a leftover file must not
-            # turn into an error.
-            opts.enable_profiling = True
-            opts.profile_file_prefix = str(Path(trace.name) / "execution")
+            if trace is not None:
+                # Windows keeps a profile open while its session lives; a leftover file must not
+                # turn into an error.
+                opts.enable_profiling = True
+                opts.profile_file_prefix = str(Path(trace.name) / "execution")
             return opts
 
         session = None
@@ -791,6 +804,7 @@ class _OnnxImage(torch.nn.Module):
             state.update(
                 session=session,
                 trace=trace,
+                first_run=True,
                 config=config,
                 pending=pending,
                 placement=_placement(session, self.provider),
@@ -891,11 +905,11 @@ class _OnnxImage(torch.nn.Module):
                 watcher.join()
 
     def _close_profile(self, state: dict) -> set | None:
-        """The providers the first run used, from the session's profile; None when the
-        profile could not be read."""
+        """The providers the first run used, from the session's profile; None when no
+        profile was kept or it could not be read."""
         trace = state.pop("trace", None)
         if trace is None:
-            return set()
+            return None
         try:
             profile_path = Path(state["session"].end_profiling())
             events = json.loads(profile_path.read_text(encoding="utf-8"))
@@ -1059,15 +1073,19 @@ class _OnnxImage(torch.nn.Module):
         if state["pending"] and float(image.std()) < _DETAILED_TILE_STD:
             # Too flat to tell results apart: no GPU run, the CPU's result is used.
             return self._on_cpu(state, image)
-        first_run = "trace" in state
+        first_run = bool(state.get("first_run"))
         output = self._run(state["session"], image)
+        if first_run:
+            state.pop("first_run", None)
         providers = self._close_profile(state) if first_run else set()
         if output.shape != expected:
             raise ValueError("ONNX returned an invalid image shape")
         if first_run and providers is None:
             placement = state.get("placement")
-            if placement and placement["nodes"] > placement["cpu_nodes"]:
-                providers = {self.provider}
+            if placement and placement["nodes"] > 0:
+                providers = (
+                    {self.provider} if placement["nodes"] > placement["cpu_nodes"] else set()
+                )
             elif self._gated and not state.get("reprofiled"):
                 # Where the tile ran is unknown: no verdict, the CPU's result, and the
                 # configuration opens again once with a fresh profile for the next tile.
@@ -1141,7 +1159,7 @@ class _OnnxImage(torch.nn.Module):
             # A configuration that fails on its first tile (or during its check) is
             # rejected like one whose result differs, accepted before or not; memory
             # errors, a lost device and cancellation are not about the configuration.
-            fallible = self._gated and ("trace" in state or state.get("pending"))
+            fallible = self._gated and (bool(state.get("first_run")) or bool(state.get("pending")))
             try:
                 outcome, output = self._attempt(state, image, expected)
             except InterruptedError:
