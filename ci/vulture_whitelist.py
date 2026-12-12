@@ -260,3 +260,18 @@ _master_audio
 # The Python side's record of the desktop's EDIT_MASK_SOFTER_RATIO (lib/maskPaint.ts), which
 # decides when Edit shows the softer-mask note; the engine itself does not use it.
 MASK_SOFTER_RATIO
+# The leaderboard service (packaging/hosting/leaderboard): names socketserver and http.server
+# read or call themselves. handle_error is overridden so no traceback or peer address reaches
+# the journal; server_version and sys_version make the Server header just the service name.
+handle_error
+request_queue_size
+server_name
+server_port
+server_version
+sys_version
+close_connection
+do_HEAD
+do_POST
+do_PUT
+do_PATCH
+do_DELETE

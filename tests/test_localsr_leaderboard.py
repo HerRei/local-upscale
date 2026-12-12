@@ -996,17 +996,15 @@ seen = []
 sys.addaudithook(lambda event, args: event in watched and seen.append(event))
 atexit.register(lambda: print("EVENTS", ",".join(sorted(set(seen))) or "none", flush=True))
 sys.path.insert(0, sys.argv[1])
+import threading
 import localsr_leaderboard as lb
-try:
-    lb.main(sys.argv[2:])
-except KeyboardInterrupt:
-    pass
+threading.Thread(target=lb.main, args=(sys.argv[2:],), daemon=True).start()
+sys.stdin.read()  # the test closes stdin to end the session (a signal would not work on Windows)
 """
 
 
 def test_the_service_makes_no_lookups_and_no_outgoing_connections(tmp_path, sample):
     """The unit blocks connect(); this shows a whole serve session never asks for it."""
-    import signal
     import subprocess
     import sys
 
@@ -1016,7 +1014,7 @@ def test_the_service_makes_no_lookups_and_no_outgoing_connections(tmp_path, samp
     proc = subprocess.Popen(
         [sys.executable, "-c", AUDIT_RUN, str(Path(lb.__file__).parent), "serve",
          "--db", str(tmp_path / "a.sqlite3"), "--port", str(port)],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )  # fmt: skip
     try:
         assert "localsr-leaderboard on" in proc.stderr.readline()
@@ -1025,8 +1023,7 @@ def test_the_service_makes_no_lookups_and_no_outgoing_connections(tmp_path, samp
         for path in ("/", "/v1/leaderboard", "/healthz", "/nope"):
             call(base + path)
     finally:
-        proc.send_signal(signal.SIGINT)
-        out, _ = proc.communicate(timeout=10)
+        out, _ = proc.communicate(input="", timeout=10)
     assert "EVENTS none" in out, out
 
 
