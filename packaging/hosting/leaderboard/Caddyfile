@@ -1,0 +1,38 @@
+{
+    admin off
+    auto_https off
+    # Caddy's own runtime log can carry request details (client address) on errors: drop it.
+    log {
+        output discard
+    }
+    servers {
+        # The TLS front hop connects from loopback and sets X-Forwarded-For.
+        trusted_proxies static 127.0.0.1/32 ::1/128
+        client_ip_headers X-Forwarded-For
+    }
+}
+# leaderboard.localsr.com terminates TLS on the front hop (same arrangement as the stats site).
+http://:8793 {
+    bind 127.0.0.1
+    # No `log` directive for this site: Caddy writes no access log, so no address is recorded.
+    request_body {
+        max_size 16KB
+    }
+    @write not method GET HEAD POST
+    respond @write 405
+    @paths not path / /healthz /v1/leaderboard /v1/submissions
+    respond @paths 404
+    header {
+        -Server
+        X-Content-Type-Options nosniff
+        Referrer-Policy no-referrer
+    }
+    reverse_proxy 127.0.0.1:8792 {
+        # The service reads the last X-Forwarded-For entry for its in-memory rate limit only.
+        header_up X-Forwarded-For {client_ip}
+        transport http {
+            read_timeout 15s
+            write_timeout 15s
+        }
+    }
+}

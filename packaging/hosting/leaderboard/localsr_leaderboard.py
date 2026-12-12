@@ -1,0 +1,922 @@
+#!/usr/bin/env python3
+"""LocalSR public benchmark leaderboard.
+
+Accepts the anonymised result the app uploads after the user agrees (schema_version 1,
+desktop/src/lib/benchmarkScore.ts `LeaderboardSubmission`), keeps it in its own SQLite
+file and publishes it as JSON (the app) and as a plain HTML page (people).
+
+Privacy by construction: nothing but the submission is stored. No IP address, no hash of
+one, no cookie, no user or device id and no request log ever reaches disk. The per-client
+rate limiter lives in memory only. The board starts empty and only ever shows results that
+were submitted: there is no seed, demo or reference data.
+
+Stdlib only. `python localsr_leaderboard.py --help` lists serve and the owner commands.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import html
+import json
+import math
+import os
+import re
+import sqlite3
+import statistics
+import sys
+import threading
+import time
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+MAX_BODY = 16 * 1024
+SOCKET_TIMEOUT = 10
+PUBLIC_URL = "https://leaderboard.localsr.com/"
+OS_NAMES = ("macOS", "Windows", "Linux", "Desktop")
+BUCKETS = ("overall", "gpu", "cpu", "npu")
+# Seconds per input megapixel at score 1000 (an Apple M1 Pro); the app's
+# BENCHMARK_REF_SEC_PER_MP. The page and the scoring check use the same numbers.
+REF_SEC_PER_MP = {"quick": 0.48, "best": 1.85, "cleanup": 0.35, "restoration": 1.2}
+PRESET_WEIGHTS = {"quick": 0.42, "best": 0.43, "cleanup": 0.15}
+PRESET_LABELS = {
+    "quick": "Quick",
+    "best": "Best",
+    "cleanup": "Cleanup",
+    "restoration": "Restoration",
+}
+MIN_PSNR_DB = 40.0  # the engine's own gates are 45 to 50 dB
+MAX_CV_PERCENT = 8.0
+APP_VERSION = re.compile(r"\d{1,3}\.\d{1,3}\.\d{1,3}(?:-[0-9A-Za-z.]{1,16})?")
+BENCH_VERSION = re.compile(r"localsr-benchmark-v3(?:\.[0-9]{1,3}){0,2}")
+TOKEN = re.compile(r"[A-Za-z0-9._:+-]{1,64}")
+BACKEND = re.compile(r"[A-Za-z0-9 ._+-]{1,24}")
+ARCH = re.compile(r"[a-z0-9_]{0,12}")
+THERMAL = re.compile(r"[A-Za-z0-9 ._-]{1,32}")
+URLISH = re.compile(r"https?:|://|\S+@\S+\.[A-Za-z]{2,}|[A-Za-z]:\\|^/", re.IGNORECASE)
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS submissions(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_hour INTEGER NOT NULL,
+    hidden INTEGER NOT NULL DEFAULT 0,
+    fingerprint TEXT NOT NULL,
+    group_key TEXT NOT NULL,
+    os TEXT NOT NULL,
+    suite_tier TEXT NOT NULL,
+    app_version TEXT NOT NULL,
+    overall INTEGER NOT NULL,
+    cpu_score INTEGER, gpu_score INTEGER, npu_score INTEGER,
+    payload TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS submissions_group ON submissions(group_key);
+CREATE INDEX IF NOT EXISTS submissions_fp ON submissions(fingerprint, created_hour);
+CREATE INDEX IF NOT EXISTS submissions_hour ON submissions(created_hour);
+"""
+
+
+class Invalid(ValueError):
+    pass
+
+
+# ---------------------------------------------------------------- validation
+
+
+def _obj(value, keys: dict, where: str) -> dict:
+    """An object with exactly these keys (value = required). Unknown keys are rejected."""
+    if not isinstance(value, dict):
+        raise Invalid(f"{where} must be an object")
+    extra = set(value) - set(keys)
+    if extra:
+        raise Invalid(f"{where}: unknown field {sorted(extra)[0]!r}")
+    missing = set(keys) - set(value)
+    if missing:
+        raise Invalid(f"{where}: missing field {sorted(missing)[0]!r}")
+    return value
+
+
+def _num(value, where: str, lo: float, hi: float, integer=False, nullable=False):
+    if value is None and nullable:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise Invalid(f"{where} must be a number")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise Invalid(f"{where} must be finite")
+    if integer and (isinstance(value, float) and value != int(value)):
+        raise Invalid(f"{where} must be a whole number")
+    if not lo <= value <= hi:
+        raise Invalid(f"{where} out of range")
+    return int(value) if integer else float(value)
+
+
+def _bool(value, where: str) -> bool:
+    if not isinstance(value, bool):
+        raise Invalid(f"{where} must be true or false")
+    return value
+
+
+def _text(value, where: str, maxlen: int, pattern=None, allow_empty=False) -> str:
+    if not isinstance(value, str):
+        raise Invalid(f"{where} must be a string")
+    if (not value and not allow_empty) or len(value) > maxlen:
+        raise Invalid(f"{where} has a bad length")
+    if not value.isprintable() or value != value.strip() or "  " in value:
+        raise Invalid(f"{where} has unprintable or untidy characters")
+    if pattern is not None:
+        if not pattern.fullmatch(value):
+            raise Invalid(f"{where} has a bad format")
+    elif any(c in value for c in '<>"\\') or URLISH.search(value):
+        # Hardware names never contain these; a URL, e-mail or path would be a leak.
+        raise Invalid(f"{where} does not look like a hardware name")
+    return value
+
+
+def bucket_of(device_type: str) -> str:
+    kind = device_type.lower()
+    if kind == "cpu":
+        return "cpu"
+    if kind in ("coreml", "npu"):
+        return "npu"
+    return "gpu"
+
+
+def task_score(preset: str, seconds: float) -> int:
+    return max(1, round(1000 * REF_SEC_PER_MP.get(preset, 1.0) / seconds))
+
+
+def weighted_geomean(pairs):
+    pairs = [(s, w) for s, w in pairs if s > 0 and w > 0]
+    if not pairs:
+        return None
+    total = sum(w for _, w in pairs)
+    return round(math.exp(sum(w / total * math.log(s) for s, w in pairs)))
+
+
+def _bucket_score(workloads, bucket=None):
+    best: dict[str, int] = {}
+    for w in workloads:
+        if bucket is not None and bucket_of(w["device_type"]) != bucket:
+            continue
+        best[w["preset"]] = max(best.get(w["preset"], 0), w["score"])
+    return weighted_geomean([(s, PRESET_WEIGHTS.get(p, 0.25)) for p, s in best.items()]), bool(best)
+
+
+def _close(a: int, b: int) -> bool:
+    return abs(a - b) <= max(2, 0.02 * b)
+
+
+def validate(data) -> dict:
+    """Return the submission as a canonical dict, or raise Invalid."""
+    top = _obj(
+        data,
+        dict.fromkeys(
+            "schema_version benchmark_version app_version suite_tier hardware_combo hardware "
+            "scores workloads integrity".split()
+        ),
+        "submission",
+    )
+    if top["schema_version"] != 1 or isinstance(top["schema_version"], bool):
+        raise Invalid("schema_version must be 1")
+    out: dict = {"schema_version": 1}
+    out["benchmark_version"] = _text(
+        top["benchmark_version"], "benchmark_version", 32, BENCH_VERSION
+    )
+    out["app_version"] = _text(top["app_version"], "app_version", 24, APP_VERSION)
+    tier = top["suite_tier"]
+    if tier not in ("standard", "quick"):
+        raise Invalid("suite_tier must be standard or quick")
+    out["suite_tier"] = tier
+    out["hardware_combo"] = _text(top["hardware_combo"], "hardware_combo", 180)
+
+    hw = _obj(
+        top["hardware"],
+        dict.fromkeys("cpu gpu npu ram_gb unified_memory os arch".split()),
+        "hardware",
+    )
+    cpu = _obj(
+        hw["cpu"], dict.fromkeys("name physical_cores logical_cores avx2".split()), "hardware.cpu"
+    )
+    physical = _num(cpu["physical_cores"], "cpu.physical_cores", 0, 1024, integer=True)
+    logical = _num(cpu["logical_cores"], "cpu.logical_cores", 0, 2048, integer=True)
+    if logical < physical:
+        raise Invalid("cpu.logical_cores below physical_cores")
+    ocpu = {
+        "name": _text(cpu["name"], "cpu.name", 80),
+        "physical_cores": physical,
+        "logical_cores": logical,
+        "avx2": _bool(cpu["avx2"], "cpu.avx2"),
+    }
+    ogpu = None
+    if hw["gpu"] is not None:
+        gpu = _obj(
+            hw["gpu"], dict.fromkeys("name backend vram_gb unified_memory".split()), "hardware.gpu"
+        )
+        ogpu = {
+            "name": _text(gpu["name"], "gpu.name", 80),
+            "backend": _text(gpu["backend"], "gpu.backend", 24, BACKEND),
+            "vram_gb": _num(gpu["vram_gb"], "gpu.vram_gb", 1, 512, integer=True, nullable=True),
+            "unified_memory": _bool(gpu["unified_memory"], "gpu.unified_memory"),
+        }
+    onpu = None
+    if hw["npu"] is not None:
+        npu = _obj(hw["npu"], dict.fromkeys("name backend".split()), "hardware.npu")
+        onpu = {
+            "name": _text(npu["name"], "npu.name", 80),
+            "backend": _text(npu["backend"], "npu.backend", 24, BACKEND),
+        }
+    if hw["os"] not in OS_NAMES:
+        raise Invalid("hardware.os is not a known label")
+    out["hardware"] = {
+        "cpu": ocpu,
+        "gpu": ogpu,
+        "npu": onpu,
+        "ram_gb": _num(hw["ram_gb"], "ram_gb", 0, 4096, integer=True),
+        "unified_memory": _bool(hw["unified_memory"], "unified_memory"),
+        "os": hw["os"],
+        "arch": _text(hw["arch"], "arch", 12, ARCH, allow_empty=True),
+    }
+    if ocpu["name"] not in out["hardware_combo"]:
+        raise Invalid("hardware_combo does not match the hardware")
+
+    wl = top["workloads"]
+    if not isinstance(wl, list) or not 1 <= len(wl) <= 24:
+        raise Invalid("workloads must hold 1 to 24 entries")
+    workloads = []
+    for i, item in enumerate(wl):
+        w = _obj(
+            item,
+            dict.fromkeys(
+                "preset model_id device_type score seconds_per_input_mp psnr_db cv_percent".split()
+            ),
+            f"workloads[{i}]",
+        )
+        if w["preset"] not in REF_SEC_PER_MP:
+            raise Invalid(f"workloads[{i}].preset is unknown")
+        device = _text(
+            w["device_type"], f"workloads[{i}].device_type", 24, re.compile(r"[a-z0-9_.-]{1,24}")
+        )
+        seconds = _num(
+            w["seconds_per_input_mp"], f"workloads[{i}].seconds_per_input_mp", 0.005, 10_000
+        )
+        score = _num(w["score"], f"workloads[{i}].score", 1, 999_999, integer=True)
+        if not _close(score, task_score(w["preset"], seconds)):
+            raise Invalid(f"workloads[{i}].score does not match seconds_per_input_mp")
+        psnr = _num(w["psnr_db"], f"workloads[{i}].psnr_db", 0, 200, nullable=True)
+        # A null PSNR means the output was bit-identical; a measured one must pass the accuracy gate.
+        if psnr is not None and bucket_of(device) != "cpu" and psnr < MIN_PSNR_DB:
+            raise Invalid(f"workloads[{i}].psnr_db is below the accuracy gate")
+        cv = _num(w["cv_percent"], f"workloads[{i}].cv_percent", 0, MAX_CV_PERCENT)
+        workloads.append(
+            {
+                "preset": w["preset"],
+                "model_id": _text(w["model_id"], f"workloads[{i}].model_id", 64, TOKEN),
+                "device_type": device,
+                "score": score,
+                "seconds_per_input_mp": seconds,
+                "psnr_db": psnr,
+                "cv_percent": cv,
+            }
+        )
+    out["workloads"] = workloads
+    presets = {w["preset"] for w in workloads}
+    expected_tier = "standard" if {"quick", "best"} <= presets else "quick"
+    if not presets & {"quick", "best"} or tier != expected_tier:
+        raise Invalid("suite_tier does not match the workloads")
+
+    sc = _obj(top["scores"], dict.fromkeys("overall cpu gpu npu".split()), "scores")
+    scores = {"overall": _num(sc["overall"], "scores.overall", 1, 999_999, integer=True)}
+    for name in ("cpu", "gpu", "npu"):
+        scores[name] = _num(sc[name], f"scores.{name}", 1, 999_999, integer=True, nullable=True)
+    if scores["gpu"] is not None and ogpu is None:
+        raise Invalid("scores.gpu without a GPU")
+    if scores["npu"] is not None and onpu is None:
+        raise Invalid("scores.npu without an NPU")
+    overall, _ = _bucket_score(workloads)
+    if overall is None or not _close(scores["overall"], overall):
+        raise Invalid("scores.overall does not match the workloads")
+    for name in ("cpu", "gpu", "npu"):
+        expect, present = _bucket_score(workloads, name)
+        if present and (scores[name] is None or not _close(scores[name], expect)):
+            raise Invalid(f"scores.{name} does not match the workloads")
+    out["scores"] = scores
+
+    ig = _obj(
+        top["integrity"],
+        dict.fromkeys("stable max_cv_percent min_psnr_db thermal_state elapsed_seconds".split()),
+        "integrity",
+    )
+    if _bool(ig["stable"], "integrity.stable") is not True:
+        raise Invalid("only stable runs are accepted")
+    thermal = _text(ig["thermal_state"], "integrity.thermal_state", 32, THERMAL)
+    if re.search(r"serious|critical|throttl", thermal, re.IGNORECASE):
+        raise Invalid("throttled runs are not accepted")
+    out["integrity"] = {
+        "stable": True,
+        "max_cv_percent": _num(ig["max_cv_percent"], "integrity.max_cv_percent", 0, MAX_CV_PERCENT),
+        "min_psnr_db": _num(
+            ig["min_psnr_db"], "integrity.min_psnr_db", MIN_PSNR_DB, 200, nullable=True
+        ),
+        "thermal_state": thermal,
+        "elapsed_seconds": _num(ig["elapsed_seconds"], "integrity.elapsed_seconds", 0, 7200),
+    }
+    return out
+
+
+# ------------------------------------------------------------------ storage
+
+
+def _chip(name: str | None) -> str:
+    s = (name or "").lower()
+    s = re.sub(r"\(\d+c\)", "", s)
+    s = re.sub(r"\b(nvidia geforce|amd radeon|gpu|graphics)\b", "", s)
+    return re.sub(r"[^a-z0-9]+", " ", s).strip()
+
+
+def group_key(sub: dict) -> str:
+    hw = sub["hardware"]
+    return "|".join(
+        [
+            _chip(hw["cpu"]["name"]),
+            _chip((hw["gpu"] or {}).get("name")),
+            _chip((hw["npu"] or {}).get("name")),
+            str(hw["ram_gb"]),
+            "u" if hw["unified_memory"] else "d",
+            hw["os"].lower(),
+            sub["suite_tier"],
+        ]
+    )
+
+
+def fingerprint(sub: dict) -> str:
+    blob = json.dumps(sub, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(blob).hexdigest()
+
+
+def combo_of(hw: dict) -> str:
+    """The one-line hardware label, built here from the structured fields."""
+    cpu = hw["cpu"]
+    parts = [cpu["name"]]
+    gpu = hw["gpu"]
+    if gpu:
+        vram = f" ({gpu['vram_gb']} GB)" if gpu["vram_gb"] and not gpu["unified_memory"] else ""
+        parts.append(f"{gpu['name']}{vram}")
+    if hw["npu"]:
+        parts.append(hw["npu"]["name"])
+    if hw["ram_gb"]:
+        parts.append(f"{hw['ram_gb']} GB {'Unified' if hw['unified_memory'] else 'RAM'}")
+    parts.append(hw["os"])
+    return " · ".join(parts)
+
+
+class Store:
+    def __init__(self, path: Path | str):
+        self.db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute(
+            "PRAGMA secure_delete=ON"
+        )  # a deleted run is overwritten, not just unlinked
+        self.db.executescript(SCHEMA)
+        self.lock = threading.Lock()
+
+    def accepted_this_hour(self, now: float) -> int:
+        hour = int(now // 3600 * 3600)
+        return self.db.execute(
+            "SELECT COUNT(*) FROM submissions WHERE created_hour=?", (hour,)
+        ).fetchone()[0]
+
+    def add(self, sub: dict, now: float, dup_window=7 * 86400):
+        """Store a validated submission. Returns (id, is_duplicate)."""
+        fp = fingerprint(sub)
+        with self.lock:
+            row = self.db.execute(
+                "SELECT id FROM submissions WHERE fingerprint=? AND created_hour>=? ORDER BY id DESC",
+                (fp, int(now - dup_window) // 3600 * 3600),
+            ).fetchone()
+            if row:
+                return row[0], True
+            sc = sub["scores"]
+            cur = self.db.execute(
+                "INSERT INTO submissions(created_hour,fingerprint,group_key,os,suite_tier,app_version,"
+                "overall,cpu_score,gpu_score,npu_score,payload) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    int(now // 3600 * 3600),
+                    fp,
+                    group_key(sub),
+                    sub["hardware"]["os"],
+                    sub["suite_tier"],
+                    sub["app_version"],
+                    sc["overall"],
+                    sc["cpu"],
+                    sc["gpu"],
+                    sc["npu"],
+                    json.dumps(sub, sort_keys=True, separators=(",", ":")),
+                ),
+            )
+            return cur.lastrowid, False
+
+    def groups(self) -> list[dict]:
+        """Visible runs merged per hardware combination, medians per bucket."""
+        rows = self.db.execute(
+            "SELECT id,group_key,overall,cpu_score,gpu_score,npu_score,payload FROM submissions "
+            "WHERE hidden=0 ORDER BY id"
+        ).fetchall()
+        by: dict[str, list] = {}
+        for r in rows:
+            by.setdefault(r[1], []).append(r)
+        out = []
+        for key, runs in by.items():
+
+            def med(i, runs=runs):
+                vals = [r[i] for r in runs if r[i] is not None]
+                return round(statistics.median(vals)) if vals else None
+
+            overalls = [r[2] for r in runs]
+            # The run closest to the median stands for the group's workload times.
+            median_overall = statistics.median(overalls)
+            rep = min(runs, key=lambda r: (abs(r[2] - median_overall), -r[0]))
+            sub = json.loads(rep[6])
+            latest = json.loads(runs[-1][6])
+            out.append(
+                {
+                    "id": "comm-" + hashlib.sha1(key.encode()).hexdigest()[:12],
+                    "sub": sub,
+                    "app_version": latest["app_version"],
+                    "runs": len(runs),
+                    "overall": med(2),
+                    "cpu": med(3),
+                    "gpu": med(4),
+                    "npu": med(5),
+                    "min": min(overalls),
+                    "max": max(overalls),
+                }
+            )
+        return out
+
+    # ---- owner commands
+    def find(self, match: str):
+        like = f"%{match}%"
+        return self.db.execute(
+            "SELECT id,created_hour,hidden,overall,os,app_version,"
+            "json_extract(payload,'$.hardware_combo') FROM submissions "
+            "WHERE json_extract(payload,'$.hardware_combo') LIKE ? ORDER BY id DESC LIMIT 200",
+            (like,),
+        ).fetchall()
+
+    def set_hidden(self, ids, hidden: int) -> int:
+        with self.lock:
+            return sum(
+                self.db.execute("UPDATE submissions SET hidden=? WHERE id=?", (hidden, i)).rowcount
+                for i in ids
+            )
+
+    def delete(self, ids) -> int:
+        with self.lock:
+            return sum(
+                self.db.execute("DELETE FROM submissions WHERE id=?", (i,)).rowcount for i in ids
+            )
+
+
+def rank_groups(groups: list[dict], bucket: str, os_name: str | None = None) -> list[dict]:
+    """Groups with a score in the bucket, best first; ties share the next rank and sort by label."""
+    scored = [
+        g
+        for g in groups
+        if g[bucket] is not None
+        and (os_name in (None, "all") or g["sub"]["hardware"]["os"] == os_name)
+    ]
+    scored.sort(key=lambda g: (-g[bucket], combo_of(g["sub"]["hardware"]).lower(), g["id"]))
+    prev, rank = None, 0
+    for i, g in enumerate(scored, 1):
+        if g[bucket] != prev:
+            rank, prev = i, g[bucket]
+        g["rank"] = rank
+    return scored
+
+
+def time_summary(sub: dict, bucket: str) -> list[dict]:
+    """Best seconds per input MP per preset, within the bucket's devices."""
+    best: dict[str, dict] = {}
+    for w in sub["workloads"]:
+        if bucket != "overall" and bucket_of(w["device_type"]) != bucket:
+            continue
+        cur = best.get(w["preset"])
+        if cur is None or w["seconds_per_input_mp"] < cur["seconds_per_input_mp"]:
+            best[w["preset"]] = w
+    order = list(PRESET_LABELS)
+    return [best[p] for p in order if p in best]
+
+
+# --------------------------------------------------------------- JSON payload
+
+
+def entry_json(g: dict) -> dict:
+    sub, hw = g["sub"], g["sub"]["hardware"]
+    return {
+        "id": g["id"],
+        "hardware_combo": combo_of(hw),
+        "suite_tier": sub["suite_tier"],
+        "hardware": {
+            "cpu": {"name": hw["cpu"]["name"]},
+            "gpu": hw["gpu"]
+            and {k: hw["gpu"][k] for k in ("name", "backend", "vram_gb", "unified_memory")},
+            "npu": hw["npu"] and {"name": hw["npu"]["name"]},
+            "ram_gb": hw["ram_gb"],
+            "unified_memory": hw["unified_memory"],
+            "os": hw["os"],
+        },
+        "scores": {"overall": g["overall"], "cpu": g["cpu"], "gpu": g["gpu"], "npu": g["npu"]},
+        "runs": g["runs"],
+        "min_overall": g["min"],
+        "max_overall": g["max"],
+        "app_version": g["app_version"],
+    }
+
+
+def board_payload(groups: list[dict], now: float, limit: int = 300) -> dict:
+    """Bounded list: the top `limit` groups of every bucket. The app filters and ranks itself."""
+    chosen: dict[str, dict] = {}
+    for bucket in BUCKETS:
+        for g in rank_groups(groups, bucket)[:limit]:
+            chosen[g["id"]] = g
+    ranked = sorted(
+        chosen.values(),
+        key=lambda g: (-g["overall"], combo_of(g["sub"]["hardware"]).lower(), g["id"]),
+    )
+    return {
+        "message": ""
+        if groups
+        else "No results yet. Run the benchmark in LocalSR and share yours.",
+        "entries": [entry_json(g) for g in ranked],
+        "total_entries": len(groups),
+        "total_runs": sum(g["runs"] for g in groups),
+        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now // 60 * 60)),
+        "leaderboard_url": PUBLIC_URL,
+    }
+
+
+def placement(groups: list[dict], group_id: str) -> dict:
+    ranked = rank_groups(groups, "overall")
+    mine = next((g for g in ranked if g["id"] == group_id), None)
+    total = len(ranked)
+    rank = mine["rank"] if mine else None
+    pct = None
+    if rank is not None:
+        pct = max(1, min(99, round((total - rank) / (total - 1) * 100))) if total > 1 else 99
+    return {"rank": rank, "percentile": pct, "total_entries": total}
+
+
+# ------------------------------------------------------------------ HTML page
+
+CSS = """
+:root{color-scheme:light dark;--bg:#fff;--fg:#1a1a1a;--mut:#5c5c5c;--line:#d8d8d8;--row:#f6f6f6}
+@media(prefers-color-scheme:dark){:root{--bg:#161616;--fg:#e8e8e8;--mut:#a0a0a0;--line:#383838;--row:#1f1f1f}}
+body{margin:0 auto;padding:1.5rem 1rem 4rem;max-width:68rem;background:var(--bg);color:var(--fg);
+font:16px/1.5 system-ui,sans-serif}
+h1{font-size:1.6rem;margin:0 0 .25rem}h2{font-size:1.2rem;margin:2rem 0 .5rem}
+p,li{max-width:46rem}.mut{color:var(--mut)}
+nav a{margin-right:.9rem}a{color:inherit}
+table{border-collapse:collapse;width:100%;font-size:.92rem}
+th,td{text-align:left;padding:.35rem .5rem;border-bottom:1px solid var(--line);vertical-align:top}
+tbody tr:nth-child(even){background:var(--row)}
+.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.wrap{overflow-x:auto}
+"""
+
+
+def _e(value) -> str:
+    return html.escape(str(value), quote=True)
+
+
+def _clip(text: str, n: int) -> str:
+    return text if len(text) <= n else text[: n - 1].rstrip() + "…"
+
+
+def render_page(
+    groups: list[dict], os_name: str = "all", top: int = 25, now: float | None = None
+) -> str:
+    now = time.time() if now is None else now
+    total_runs = sum(g["runs"] for g in groups)
+    nav = " ".join(
+        f'<a href="{"/" if o == "all" else "/?os=" + o}"{" aria-current=page" if o == os_name else ""}>'
+        f"{'All systems' if o == 'all' else o}</a>"
+        for o in ("all", "macOS", "Windows", "Linux")
+    )
+    out = [
+        '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width,initial-scale=1">',
+        "<title>LocalSR benchmark leaderboard</title>",
+        '<meta name="description" content="Community benchmark results for LocalSR: seconds per megapixel on real hardware.">',
+        f"<style>{CSS}</style></head><body><main>",
+        "<h1>LocalSR benchmark leaderboard</h1>",
+        '<p class="mut">Results that people chose to share from the Benchmark panel in LocalSR. '
+        "Nothing here is a demo or an estimate. The score is speed: <strong>higher is better</strong>, "
+        "and 1000 points equals the speed of an Apple M1 Pro. Seconds per megapixel (s/MP) is the time to "
+        "process one megapixel of input: <strong>lower is better</strong>. Each row is one hardware "
+        "combination with the median of its runs.</p>",
+        f'<nav aria-label="Operating system">{nav}</nav>',
+    ]
+    if not groups:
+        out.append("<p>No results yet. Run the benchmark in LocalSR and share yours.</p>")
+    else:
+        out.append(
+            f'<p class="mut">{len(groups):,} hardware combination{"" if len(groups) == 1 else "s"} from {total_runs:,} run{"" if total_runs == 1 else "s"}.</p>'
+        )
+    for bucket in BUCKETS:
+        ranked = rank_groups(groups, bucket, os_name)
+        title = "Overall" if bucket == "overall" else bucket.upper()
+        out.append(f"<h2>{title}</h2>")
+        if not ranked:
+            out.append('<p class="mut">No results in this category yet.</p>')
+            continue
+        out.append(
+            '<div class="wrap"><table><thead><tr><th class="num">#</th><th>Hardware</th><th>System</th>'
+            '<th class="num">Score</th><th>Seconds per MP (lower is better)</th>'
+            '<th>LocalSR</th><th class="num">Runs</th></tr></thead><tbody>'
+        )
+        for g in ranked[:top]:
+            hw = g["sub"]["hardware"]
+            label = _clip(combo_of(hw), 140)
+            times = "; ".join(
+                f"{_e(PRESET_LABELS[w['preset']])} {w['seconds_per_input_mp']:.3g} "
+                f'<span class="mut">({_e(_clip(w["model_id"], 28))})</span>'
+                for w in time_summary(g["sub"], bucket)
+            )
+            spread = (
+                f' <span class="mut">({g["min"]:,}-{g["max"]:,} overall)</span>'
+                if g["runs"] > 1 and g["min"] != g["max"]
+                else ""
+            )
+            out.append(
+                f'<tr><td class="num">{g["rank"]}</td><td>{_e(label)}</td>'
+                f"<td>{_e(hw['os'])}{_e(' ' + hw['arch']) if hw['arch'] else ''}</td>"
+                f'<td class="num">{g[bucket]:,}{spread if bucket == "overall" else ""}</td>'
+                f"<td>{times}</td><td>{_e(g['app_version'])}</td>"
+                f'<td class="num">{g["runs"]:,}</td></tr>'
+            )
+        out.append("</tbody></table></div>")
+        if len(ranked) > top:
+            out.append(f'<p class="mut">Top {top} of {len(ranked):,} shown.</p>')
+    out.append(
+        '<p class="mut">Updated '
+        + _e(time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(now)))
+        + ". Uploads are optional, anonymous and only happen when a user presses the share button. "
+        "Machine data is self-reported by the app and not independently verified.</p></main></body></html>"
+    )
+    return "".join(out)
+
+
+# ------------------------------------------------------------------- limits
+
+
+class Limits:
+    """Per-client sliding windows, in memory only; nothing here is ever written down."""
+
+    def __init__(self, per_client=5, per_hour_global=300, window=3600.0):
+        self.per_client, self.per_hour_global, self.window = per_client, per_hour_global, window
+        self.hits: dict[str, deque] = {}
+        self.lock = threading.Lock()
+
+    def allow(self, client: str, now: float) -> bool:
+        with self.lock:
+            if len(self.hits) > 50_000:
+                for k in [k for k, q in self.hits.items() if not q or q[-1] < now - self.window]:
+                    del self.hits[k]
+            q = self.hits.setdefault(client, deque())
+            while q and q[0] < now - self.window:
+                q.popleft()
+            if len(q) >= self.per_client:
+                return False
+            q.append(now)
+            return True
+
+
+# ------------------------------------------------------------------- server
+
+
+class App:
+    def __init__(
+        self,
+        store: Store,
+        readonly_file: Path | None = None,
+        per_client=5,
+        per_hour_global=300,
+        clock=time.time,
+    ):
+        self.store, self.readonly_file, self.clock = store, readonly_file, clock
+        self.limits = Limits(per_client)
+        self.global_cap = per_hour_global
+        self.cache: tuple[float, list] | None = None
+
+    def read_only(self) -> bool:
+        return os.environ.get("LOCALSR_LB_READONLY") == "1" or bool(
+            self.readonly_file and self.readonly_file.exists()
+        )
+
+    def groups(self, fresh=False) -> list[dict]:
+        now = self.clock()
+        if fresh or not self.cache or now - self.cache[0] > 30:
+            self.cache = (now, self.store.groups())
+        return self.cache[1]
+
+
+def make_handler(app: App):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "localsr-leaderboard"
+        sys_version = ""
+        timeout = SOCKET_TIMEOUT
+
+        def log_message(self, *args):  # no request log: it would carry client addresses
+            pass
+
+        def client(self) -> str:
+            peer = self.client_address[0]
+            if peer in ("127.0.0.1", "::1"):  # Caddy on this host sets the real address
+                fwd = self.headers.get("X-Forwarded-For", "")
+                if fwd:
+                    return fwd.split(",")[-1].strip()[:64]
+            return peer
+
+        def send(self, status, body: bytes, ctype: str, extra=None):
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+            )
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def json(self, status, obj, extra=None):
+            self.send(
+                status,
+                json.dumps(obj, separators=(",", ":")).encode(),
+                "application/json",
+                extra or {"Cache-Control": "no-store"},
+            )
+
+        def do_HEAD(self):
+            self.do_GET()
+
+        def do_GET(self):
+            url = urlsplit(self.path)
+            q = parse_qs(url.query)
+            if url.path == "/healthz":
+                return self.json(200, {"ok": True, "read_only": app.read_only()})
+            if url.path == "/v1/leaderboard":
+                body = json.dumps(
+                    board_payload(app.groups(), app.clock()), separators=(",", ":")
+                ).encode()
+                etag = (
+                    '"'
+                    + hashlib.sha256(body.replace(self._updated(body), b"")).hexdigest()[:16]
+                    + '"'
+                )
+                if self.headers.get("If-None-Match") == etag:
+                    self.send_response(304)
+                    self.send_header("ETag", etag)
+                    self.send_header("Cache-Control", "public, max-age=60")
+                    self.end_headers()
+                    return
+                return self.send(
+                    200,
+                    body,
+                    "application/json",
+                    {"ETag": etag, "Cache-Control": "public, max-age=60"},
+                )
+            if url.path == "/":
+                os_name = q.get("os", ["all"])[0]
+                if os_name not in ("all", "macOS", "Windows", "Linux"):
+                    os_name = "all"
+                page = render_page(app.groups(), os_name, now=app.clock()).encode()
+                return self.send(
+                    200, page, "text/html; charset=utf-8", {"Cache-Control": "public, max-age=60"}
+                )
+            self.json(404, {"message": "not found"})
+
+        @staticmethod
+        def _updated(body: bytes) -> bytes:
+            m = re.search(rb'"updated_at":"[^"]*"', body)
+            return m.group(0) if m else b"\0"
+
+        def do_POST(self):
+            path = urlsplit(self.path).path
+            if path not in ("/v1/submissions", "/v1/leaderboard"):
+                return self.json(404, {"message": "not found"})
+            if app.read_only():
+                return self.json(503, {"message": "The leaderboard is read-only right now."})
+            ctype = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+            if ctype != "application/json":
+                return self.json(415, {"message": "JSON only."})
+            try:
+                length = int(self.headers.get("Content-Length", ""))
+            except ValueError:
+                return self.json(411, {"message": "Content-Length required."})
+            if length < 0 or length > MAX_BODY:
+                return self.json(413, {"message": "Submission too large."})
+            now = app.clock()
+            if not app.limits.allow(self.client(), now):
+                return self.json(
+                    429,
+                    {"message": "Too many submissions. Try again later."},
+                    {"Retry-After": "3600", "Cache-Control": "no-store"},
+                )
+            try:
+                raw = self.rfile.read(length)
+                sub = validate(json.loads(raw.decode("utf-8")))
+            except (Invalid, ValueError, RecursionError) as error:
+                return self.json(422, {"message": f"Rejected: {error}"})
+            if app.store.accepted_this_hour(now) >= app.global_cap:
+                return self.json(
+                    429,
+                    {"message": "The leaderboard is busy. Try again later."},
+                    {"Retry-After": "3600"},
+                )
+            _, duplicate = app.store.add(sub, now)
+            groups = app.groups(fresh=True)
+            place = placement(
+                groups, "comm-" + hashlib.sha1(group_key(sub).encode()).hexdigest()[:12]
+            )
+            body = {
+                "message": "Already on the leaderboard."
+                if duplicate
+                else "Thanks. Your result is on the leaderboard.",
+                **place,
+                "leaderboard_url": PUBLIC_URL,
+                "entries": board_payload(groups, now)["entries"],
+            }
+            self.json(200, body)
+
+        do_PUT = do_DELETE = do_PATCH = lambda self: self.json(
+            405, {"message": "method not allowed"}, {"Allow": "GET, HEAD, POST"}
+        )
+
+    return Handler
+
+
+def serve(args) -> None:
+    store = Store(args.db)
+    app = App(
+        store,
+        Path(args.read_only_file) if args.read_only_file else None,
+        args.per_client,
+        args.per_hour,
+    )
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(app))
+    server.daemon_threads = True
+    print(f"localsr-leaderboard on {args.host}:{args.port}", file=sys.stderr, flush=True)
+    server.serve_forever()
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("serve")
+    s.add_argument("--db", required=True)
+    s.add_argument("--host", default="127.0.0.1")
+    s.add_argument("--port", type=int, default=8792)
+    s.add_argument("--read-only-file", help="while this file exists, submissions are refused")
+    s.add_argument("--per-client", type=int, default=5, help="submissions per client and hour")
+    s.add_argument(
+        "--per-hour", type=int, default=300, help="accepted submissions per clock hour, all clients"
+    )
+    for name, text in (
+        ("list", "show runs whose hardware label contains TEXT (ids for hide and delete)"),
+        ("hide", "hide runs by id; they stay in the file"),
+        ("unhide", "show hidden runs again"),
+        ("delete", "delete runs by id for good"),
+    ):
+        c = sub.add_parser(name, help=text)
+        c.add_argument("--db", required=True)
+        c.add_argument(
+            "items", nargs="+" if name != "list" else "?", help="TEXT" if name == "list" else "ids"
+        )
+    a = p.parse_args(argv)
+    if a.cmd == "serve":
+        serve(a)
+        return 0
+    store = Store(a.db)
+    if a.cmd == "list":
+        for r in store.find(a.items or ""):
+            print(
+                f"{r[0]}\t{time.strftime('%Y-%m-%d %H:00', time.gmtime(r[1]))}\t{'HIDDEN' if r[2] else 'shown'}\t{r[3]}\t{r[5]}\t{r[6]}"
+            )
+        return 0
+    ids = [int(i) for i in a.items]
+    n = {
+        "hide": lambda: store.set_hidden(ids, 1),
+        "unhide": lambda: store.set_hidden(ids, 0),
+        "delete": lambda: store.delete(ids),
+    }[a.cmd]()
+    print(f"{a.cmd}: {n} run(s)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,42 @@
+[Unit]
+Description=LocalSR public benchmark leaderboard
+After=network.target
+RequiresMountsFor=/var/lib/localsr-leaderboard
+
+[Service]
+Type=simple
+User=localsr-leaderboard
+Group=localsr-leaderboard
+ExecStart=/usr/bin/python3 /opt/localsr-leaderboard/localsr_leaderboard.py serve \
+    --db /var/lib/localsr-leaderboard/leaderboard.sqlite3 \
+    --host 127.0.0.1 --port 8792 \
+    --read-only-file /var/lib/localsr-leaderboard/READONLY
+Restart=always
+RestartSec=3
+# No home directory, no writable system, nothing but the database folder.
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/localsr-leaderboard
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+CapabilityBoundingSet=
+UMask=0027
+Nice=10
+CPUQuota=20%
+MemoryMax=128M
+TasksMax=64
+# The service prints one start line and nothing per request.
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
