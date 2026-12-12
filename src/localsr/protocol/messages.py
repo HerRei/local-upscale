@@ -606,6 +606,8 @@ class JobCompleted:
     output_path: str = ""
     # What the user should know about a job that finished, such as a skipped fix.
     notes: str = ""
+    # True when the notes only state facts (an edit's placement), so none is a skipped fix.
+    notes_are_info: bool = False
     # A photo stopped with its finished part kept: the tiles done, as [x, y, width,
     # height] in the saved image's pixels, of how many.
     partial: bool = False

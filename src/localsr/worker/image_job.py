@@ -40,7 +40,7 @@ from localsr.core.memory_errors import is_device_out_of_memory, is_out_of_memory
 from localsr.core.model_adapter import ModelAdapter, NormalizedModelInfo
 from localsr.core.model_catalog import CATALOG_BY_ID
 from localsr.core.natural_sharpen import default_radius as sharpen_radius
-from localsr.core.output_publish import DiscardOnStop
+from localsr.core.output_publish import DiscardOnStop, save_status_message
 from localsr.core.output_writer import OutputWriter, cleanup_stale_work_files
 from localsr.core.partial_image import (
     TilesStopped,
@@ -512,13 +512,7 @@ def emit_save_status(emit, job_id, writer, info, data):
         final_scale = int(data.get("output_scale") or info.scale)
         width = round(width * final_scale / info.scale)
         height = round(height * final_scale / info.scale)
-    megapixels = width * height / 1_000_000
-    # A large result takes long to write; the old model message would read as still running.
-    size = f"{megapixels:.1f}" if megapixels < 10 else f"{megapixels:.0f}"
-    message = (
-        f"Writing a {width:,} \N{MULTIPLICATION SIGN} {height:,} "
-        f"{str(data['output_format']).upper()} ({size} MP)."
-    )
+    message = save_status_message(width, height, data["output_format"])
     emit(EngineStatus(job_id=job_id, message=message))
     return message
 
