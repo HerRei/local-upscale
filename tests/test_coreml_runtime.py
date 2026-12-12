@@ -1279,3 +1279,95 @@ def test_elapsed_time_counts_from_the_start_of_the_whole_preparation(fake_coreml
     assert "Preparing the faster path (once per model and tile size)" in seen[0]
     assert "0 s so far" in seen[0] and "40 s so far" in seen[1]
     assert "starts on the standard path in 80 s" in seen[1]
+
+
+def test_esrgan_traces_small_while_converting_the_target_shape(tmp_path, monkeypatch):
+    calls = {}
+
+    class Converted:
+        def save(self, path):
+            Path(path).mkdir()
+
+    def convert(traced, **options):
+        calls.update(options)
+        return Converted()
+
+    def compile_model(package):
+        target = Path(package).with_suffix(".mlmodelc")
+        target.mkdir()
+        (target / "coremldata.bin").write_bytes(b"")
+        return str(target)
+
+    fake = SimpleNamespace(
+        __version__="test",
+        convert=convert,
+        TensorType=lambda **options: options,
+        precision=SimpleNamespace(FLOAT16="fp16"),
+        target=SimpleNamespace(macOS14="macOS14"),
+        models=SimpleNamespace(utils=SimpleNamespace(compile_model=compile_model)),
+    )
+    monkeypatch.setitem(__import__("sys").modules, "coremltools", fake)
+
+    class RecordingNet(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv = torch.nn.Conv2d(3, 3, 3, padding=1)
+            self.seen_shapes = []
+
+        def forward(self, x):
+            self.seen_shapes.append(tuple(int(d) for d in x.shape))
+            return self.conv(x)
+
+    esrgan_net = RecordingNet().eval()
+    esrgan_program = coreml_runtime._Program(tmp_path, "ESRGAN", "abc", (576, 576))
+    esrgan_program.ensure_compiled(esrgan_net, 3)
+    assert len(esrgan_net.seen_shapes) == 1
+    assert esrgan_net.seen_shapes[0][2] == esrgan_net.seen_shapes[0][3] <= 32
+    assert calls["inputs"][0]["shape"] == (1, 3, 576, 576)
+    assert coreml_runtime.RECIPE_VERSION == 1
+
+    # Non-ESRGAN architectures (e.g. FBCNN with AdaptiveAvgPool2d) keep full-shape tracing.
+    fbcnn_net = RecordingNet().eval()
+    fbcnn_program = coreml_runtime._Program(tmp_path, "FBCNN", "def", (128, 128))
+    fbcnn_program.ensure_compiled(fbcnn_net, 3)
+    assert fbcnn_net.seen_shapes == [(1, 3, 128, 128)]
+
+
+@pytest.mark.skipif(not coreml_available(), reason="needs Core ML on Apple silicon")
+@pytest.mark.parametrize("shuffle_factor", [None, 2])
+def test_real_esrgan_small_trace_matches_pytorch(tmp_path, monkeypatch, shuffle_factor):
+    from spandrel.architectures.ESRGAN.__arch.RRDB import RRDBNet
+
+    monkeypatch.setenv(coreml_runtime.CACHE_ENV, str(tmp_path))
+    monkeypatch.setattr(
+        coreml_runtime._CoreMLImage,
+        "_time",
+        staticmethod(lambda function, synchronize=None, repeats=2: 1.0),
+    )
+    torch.manual_seed(0)
+    in_nc = 3 * (shuffle_factor**2) if shuffle_factor else 3
+    network = RRDBNet(
+        in_nc=in_nc,
+        out_nc=3,
+        num_filters=8,
+        num_blocks=1,
+        scale=4,
+        shuffle_factor=shuffle_factor,
+    ).eval()
+    with torch.no_grad():
+        for parameter in network.parameters():
+            parameter.mul_(0.2)
+    original = spandrel.ModelLoader().load_from_state_dict(network.state_dict()).eval()
+    assert original.architecture.name == "ESRGAN"
+    converted = CoreMLImageDescriptor(
+        original, units=(NEURAL_ENGINE, CORE_ML_GPU), identity=f"esrgan-{shuffle_factor}"
+    )
+    sample = image(48, 48)[None]
+    converted.prepare_tiles(56, 4)  # 64 px target shape, traced at 16 px
+    assert converted.fixed_input_shape == (64, 64)
+    output = converted(sample)
+    expected = padded_reference(original, sample, 64)
+    assert output.shape == expected.shape == (1, 3, 48 * original.scale, 48 * original.scale)
+    error = float(torch.mean((output.clamp(0, 1) - expected.clamp(0, 1)) ** 2))
+    assert error < 1e-4
+    assert converted.model.active_unit in {NEURAL_ENGINE, CORE_ML_GPU}

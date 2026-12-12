@@ -80,6 +80,12 @@ WHOLE_FRAME_ARCHITECTURES = {"SPAN"}
 COMPILE_BYTES_PER_PIXEL = 1600
 COMPILE_FREE_HEADROOM = 3 * 1024**3
 SIDE_ALIGNMENT = 16
+# RRDBNet uses convolutions, activations, elementwise ops, scale-factor nearest
+# upsampling and aligned pixel-unshuffle, so tracing at a small aligned side
+# produces the identical MIL program without running the 23-block CPU forward
+# pass at full tile resolution.
+SMALL_TRACE_ARCHITECTURES = frozenset({"ESRGAN", "RealESRGAN"})
+SMALL_TRACE_SIDE = 16
 # One budget for everything a job waits for before Core ML runs its first tile:
 # converting, compiling and loading, across all compute units together. When it is
 # spent the job continues on PyTorch.
@@ -340,6 +346,15 @@ class _Program:
         self.directory = root / name
         self.compiled = self.directory / "model.mlmodelc"
         self.verdicts_path = self.directory / "verdicts.json"
+        self.trace_shape: tuple[int, int] | None = None
+
+    def _trace_shape(self) -> tuple[int, int]:
+        if self.architecture not in SMALL_TRACE_ARCHITECTURES:
+            return self.shape
+        candidate = self.trace_shape or (SMALL_TRACE_SIDE, SMALL_TRACE_SIDE)
+        if candidate[0] <= self.shape[0] and candidate[1] <= self.shape[1]:
+            return candidate
+        return self.shape
 
     def _verdict_key(self, unit: str) -> str:
         return f"{unit}|{self.chip}|{self.macos}"
@@ -437,11 +452,11 @@ class _Program:
             started = time.perf_counter()
             _move_tensor_attributes(source, torch.device("cpu"))
             with torch.inference_mode(False), torch.no_grad():
-                example = torch.rand(1, input_channels, *self.shape)
+                example = torch.rand(1, input_channels, *self._trace_shape())
                 traced = torch.jit.trace(source, example, check_trace=False)
             program = ct.convert(
                 traced,
-                inputs=[ct.TensorType(name="image", shape=example.shape)],
+                inputs=[ct.TensorType(name="image", shape=(1, input_channels, *self.shape))],
                 outputs=[ct.TensorType(name="restored")],
                 convert_to="mlprogram",
                 compute_precision=ct.precision.FLOAT16,
@@ -682,6 +697,8 @@ class _CoreMLImage(torch.nn.Module):
             return state
         try:
             program = _Program(cache_directory(), self.architecture, self.identity, shape)
+            if self.architecture in SMALL_TRACE_ARCHITECTURES:
+                program.trace_shape = self._shape_for(SMALL_TRACE_SIDE, SMALL_TRACE_SIDE)
         except Exception:  # noqa: BLE001
             # A broken coremltools installation must not fail the job.
             logger.warning("Core ML is unavailable; using PyTorch", exc_info=True)
