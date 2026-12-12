@@ -15874,6 +15874,83 @@ fn no_model_is_prepared_while_a_job_waits() {
 }
 
 /// EQ H-8: the kind and the label of each job in the list, read from its request.
+/// EQ C32, C33, EQ-7: the list names a job's model and whether it enhances at the same size,
+/// a job refused at its turn carries the code of its reason, and the run names every catalog
+/// model its running and waiting jobs use.
+#[test]
+fn the_job_list_names_models_enhance_and_refusal_codes_and_the_queue_its_models() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(AppPaths::under(directory.path())).unwrap();
+    let hat = json!({"type": "job_request", "data": {"output_scale": 4,
+        "stages": [{"kind": "upscale", "model_id": "hat_s_x4", "model_path": "/m/hat.pth"}]}});
+    let enhance = json!({"type": "job_request", "data": {"output_scale": 1,
+        "stages": [{"kind": "upscale", "model_id": "kandinsky_imagesr_2_q8", "model_path": ""}]}});
+    let restore = json!({"type": "job_request", "data": {"output_scale": 1,
+        "stages": [{"kind": "restore", "fix": "noise", "model_id": "scunet_color_real_psnr",
+                    "model_path": "/m/scunet.pth"}]}});
+    let edit = json!({"type": "edit_job_request", "data": {"prompt": "Warmer"}});
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_media("m", "/in/photo.png", "photo.png", "image")
+            .unwrap();
+        for (id, request) in [
+            ("hat", &hat),
+            ("enhance", &enhance),
+            ("restore", &restore),
+            ("edit", &edit),
+            ("moved", &hat),
+            ("outside", &hat),
+            ("broken", &hat),
+            ("other", &hat),
+        ] {
+            db.insert_job(id, "m", &request.to_string()).unwrap();
+        }
+        db.finish_job(
+            "moved",
+            "failed",
+            "",
+            "photo.png was changed or moved after this job was added. Add it again.",
+        )
+        .unwrap();
+        db.finish_job("outside", "failed", "", QUEUED_PATH_NOT_ALLOWED)
+            .unwrap();
+        db.finish_job("broken", "failed", "", QUEUED_JOB_CANNOT_RUN)
+            .unwrap();
+        db.finish_job("other", "failed", "", "The engine stopped.")
+            .unwrap();
+        // A finished job's models are not in the queue.
+        db.finish_job("restore", "completed", "/out/r.png", "")
+            .unwrap();
+    }
+    let snapshot = serde_json::to_value(state.snapshot().unwrap()).unwrap();
+    let job = |id: &str| -> Value {
+        snapshot["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|job| job["id"] == id)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(job("hat")["model_name"], job("hat")["model_label"]);
+    assert!(job("hat")["model_name"]
+        .as_str()
+        .is_some_and(|name| !name.is_empty()));
+    assert_eq!(job("hat")["enhance"], false);
+    assert_eq!(job("enhance")["enhance"], true);
+    assert_eq!(job("restore")["enhance"], false);
+    assert_eq!(job("edit")["enhance"], Value::Null);
+    assert_eq!(job("moved")["error_code"], "source_changed");
+    assert_eq!(job("outside")["error_code"], "path_not_allowed");
+    assert_eq!(job("broken")["error_code"], "cannot_run");
+    assert_eq!(job("other")["error_code"], Value::Null);
+    assert_eq!(job("hat")["error_code"], Value::Null);
+    assert_eq!(
+        snapshot["runtime"]["models_in_queue"],
+        json!(["hat_s_x4", "kandinsky_imagesr_2_q8"])
+    );
+}
+
 #[test]
 fn every_job_in_the_list_names_its_kind_and_label() {
     let directory = tempfile::tempdir().unwrap();

@@ -1113,6 +1113,19 @@ impl Database {
                 let label = crate::results::job_label(request, kind);
                 (if trial { "trial" } else { kind }.to_owned(), label)
             });
+            // Enhance: a photo job that runs a photo bundle at the same size (C33).
+            let enhance = request
+                .as_ref()
+                .filter(|request| request["type"] == "job_request")
+                .map(|request| {
+                    request["data"]["output_scale"].as_u64() == Some(1)
+                        && crate::catalog::photo_bundle_scales(&model_id).is_some()
+                });
+            let error: String = row.get(7)?;
+            let error_code = (row.get::<_, String>(4)? == "failed")
+                .then(|| crate::commands::queued_refusal_code(&error))
+                .flatten()
+                .map(str::to_owned);
             let (work_key, work_units) = match request {
                 Some(request) => crate::queue_timing::work_profile_of(
                     request,
@@ -1133,7 +1146,7 @@ impl Database {
                 status: row.get(4)?,
                 progress: row.get(5)?,
                 output_path: row.get(6)?,
-                error: row.get(7)?,
+                error,
                 created_at: row.get(8)?,
                 work_key,
                 work_units,
@@ -1141,6 +1154,9 @@ impl Database {
                 seconds_per_unit: 0.0,
                 kind,
                 label,
+                model_name: None,
+                enhance,
+                error_code,
             })
         })?;
         let mut jobs = rows.collect::<Result<Vec<_>, _>>()?;
@@ -1768,6 +1784,32 @@ impl Database {
             }
         }
         Ok(requests)
+    }
+
+    /// Every model id that running and waiting jobs name, in any field (`model_id`,
+    /// `video_model_id`, a stage's, ...), sorted and once each (C32).
+    pub fn queued_model_ids(&self) -> AppResult<Vec<String>> {
+        fn collect(value: &serde_json::Value, ids: &mut std::collections::BTreeSet<String>) {
+            match value {
+                serde_json::Value::Object(map) => {
+                    for (key, value) in map {
+                        if key == "model_id" || key.ends_with("_model_id") {
+                            if let Some(id) = value.as_str().filter(|id| !id.is_empty()) {
+                                ids.insert(id.to_owned());
+                            }
+                        }
+                        collect(value, ids);
+                    }
+                }
+                serde_json::Value::Array(list) => list.iter().for_each(|value| collect(value, ids)),
+                _ => {}
+            }
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        for request in self.unfinished_requests()? {
+            collect(&request["data"], &mut ids);
+        }
+        Ok(ids.into_iter().collect())
     }
 
     pub fn unfinished_output_paths(&self) -> AppResult<Vec<std::path::PathBuf>> {

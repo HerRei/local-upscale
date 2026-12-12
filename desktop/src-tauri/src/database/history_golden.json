@@ -2182,6 +2182,7 @@
     {
       "created_at": 1000275,
       "elapsed_seconds": 17.0,
+      "enhance": false,
       "error": "",
       "id": "j00056",
       "kind": "upscale",
@@ -2258,6 +2259,7 @@
     {
       "created_at": 1000255,
       "elapsed_seconds": 13.0,
+      "enhance": false,
       "error": "",
       "id": "j00052",
       "kind": "upscale",
@@ -2334,6 +2336,7 @@
     {
       "created_at": 1000235,
       "elapsed_seconds": 9.0,
+      "enhance": false,
       "error": "",
       "id": "j00048",
       "kind": "upscale",
@@ -2410,6 +2413,7 @@
     {
       "created_at": 1000215,
       "elapsed_seconds": 5.0,
+      "enhance": false,
       "error": "",
       "id": "j00044",
       "kind": "upscale",
@@ -2486,6 +2490,7 @@
     {
       "created_at": 1000195,
       "elapsed_seconds": 1.0,
+      "enhance": false,
       "error": "",
       "id": "j00040",
       "kind": "upscale",
@@ -2562,6 +2567,7 @@
     {
       "created_at": 1000175,
       "elapsed_seconds": 37.0,
+      "enhance": false,
       "error": "",
       "id": "j00036",
       "kind": "upscale",
@@ -2638,6 +2644,7 @@
     {
       "created_at": 1000155,
       "elapsed_seconds": 33.0,
+      "enhance": false,
       "error": "boom",
       "id": "j00032",
       "kind": "upscale",
@@ -2714,6 +2721,7 @@
     {
       "created_at": 1000135,
       "elapsed_seconds": 29.0,
+      "enhance": false,
       "error": "",
       "id": "j00028",
       "kind": "upscale",
@@ -2790,6 +2798,7 @@
     {
       "created_at": 1000115,
       "elapsed_seconds": 25.0,
+      "enhance": false,
       "error": "",
       "id": "j00024",
       "kind": "upscale",
@@ -2866,6 +2875,7 @@
     {
       "created_at": 1000095,
       "elapsed_seconds": 21.0,
+      "enhance": false,
       "error": "",
       "id": "j00020",
       "kind": "upscale",
@@ -2942,6 +2952,7 @@
     {
       "created_at": 1000075,
       "elapsed_seconds": 17.0,
+      "enhance": false,
       "error": "",
       "id": "j00016",
       "kind": "upscale",
@@ -3018,6 +3029,7 @@
     {
       "created_at": 1000055,
       "elapsed_seconds": 13.0,
+      "enhance": false,
       "error": "",
       "id": "j00012",
       "kind": "upscale",
@@ -3094,6 +3106,7 @@
     {
       "created_at": 1000035,
       "elapsed_seconds": 9.0,
+      "enhance": false,
       "error": "",
       "id": "j00008",
       "kind": "upscale",
@@ -3170,6 +3183,7 @@
     {
       "created_at": 1000015,
       "elapsed_seconds": 5.0,
+      "enhance": false,
       "error": "",
       "id": "j00004",
       "kind": "upscale",
@@ -3246,6 +3260,7 @@
     {
       "created_at": 999995,
       "elapsed_seconds": 1.0,
+      "enhance": false,
       "error": "",
       "id": "j00000",
       "kind": "upscale",

@@ -3505,6 +3505,21 @@ fn queued_engine_refusal(state: &AppState, request: &Value) -> Option<&'static s
 const QUEUED_JOB_CANNOT_RUN: &str = "This job cannot run. Add it to the queue again.";
 const QUEUED_PATH_NOT_ALLOWED: &str =
     "This file is no longer in a folder LocalSR may use. Add it again.";
+const QUEUED_SOURCE_CHANGED: &str = " was changed or moved after this job was added. Add it again.";
+
+/// The code of a reason a queued job was not sent (EQ-7), read from the text the job was
+/// failed with: the window shows its own sentence for it. None for any other error.
+pub(crate) fn queued_refusal_code(error: &str) -> Option<&'static str> {
+    if error == QUEUED_PATH_NOT_ALLOWED {
+        Some("path_not_allowed")
+    } else if error == QUEUED_JOB_CANNOT_RUN {
+        Some("cannot_run")
+    } else if error.ends_with(QUEUED_SOURCE_CHANGED) && error.len() > QUEUED_SOURCE_CHANGED.len() {
+        Some("source_changed")
+    } else {
+        None
+    }
+}
 
 /// Whether every file and folder a queued request has the engine read passes the checks
 /// LocalSR makes now, the same ones Start makes: the photo or video is media the user added,
@@ -3610,8 +3625,7 @@ pub(crate) fn queued_source_changed(request_json: &str) -> Option<String> {
     let name = path
         .file_name()
         .map_or_else(|| "The photo".into(), |name| name.to_string_lossy());
-    (!unchanged)
-        .then(|| format!("{name} was changed or moved after this job was added. Add it again."))
+    (!unchanged).then(|| format!("{name}{QUEUED_SOURCE_CHANGED}"))
 }
 
 /// A reference image the person added, or a copy the host made of one when the edit was

@@ -321,6 +321,17 @@ pub struct JobRecord {
     /// The job's own words for its row (EQ H-8, `results::job_label`).
     #[serde(default)]
     pub label: String,
+    /// The catalog's name for the job's model; None when the catalog does not know it (C33).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_name: Option<String>,
+    /// Whether a photo job runs a photo bundle at the same size, which the window calls
+    /// Enhance; None for an edit or a video (C33).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enhance: Option<bool>,
+    /// Why a job was not sent at its turn, as a code (EQ-7): "source_changed",
+    /// "path_not_allowed" or "cannot_run" (`commands::queued_refusal_code`); None otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -1413,6 +1424,10 @@ pub struct RuntimeStatus {
     /// Queued jobs left from before LocalSR closed that this start-up continues.
     #[serde(default)]
     pub resumed_queued_jobs: u32,
+    /// Ids of the catalog models that running and waiting jobs name, sorted (C32); filled by
+    /// the snapshot, empty and left out when no job waits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models_in_queue: Vec<String>,
     #[serde(default)]
     pub queue_paused: bool,
     #[serde(default)]
@@ -1749,6 +1764,7 @@ impl Default for RuntimeStatus {
             engine_retry: false,
             cancel_grace_seconds: 0,
             resumed_queued_jobs: 0,
+            models_in_queue: Vec::new(),
             queue_paused: false,
             frames_processed: 0,
             total_frames: 0,
