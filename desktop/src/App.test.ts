@@ -190,14 +190,16 @@ const api = vi.hoisted(() => ({
   startBenchmark: vi.fn(async () => undefined),
   exportBenchmark: vi.fn(async () => true),
   fetchBenchmarkLeaderboard: vi.fn(async () => ({
-    status: 'endpoint_not_configured' as const,
+    status: 'ok' as const,
     message: '',
     entries: [],
   })),
   submitBenchmarkLeaderboard: vi.fn(async () => ({
-    status: 'endpoint_not_configured' as const,
+    status: 'uploaded' as const,
     message: '',
   })),
+  benchmarkLeaderboardConfigured: vi.fn(async () => true),
+  openLeaderboardPage: vi.fn(async () => {}),
   cancelVideoComparison: vi.fn(async () => {}),
   listenVideoComparisonProgress: vi.fn(async () => () => {}),
   prepareVideoComparison: vi.fn(async () => ({

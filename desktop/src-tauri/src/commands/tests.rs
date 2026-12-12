@@ -16185,16 +16185,25 @@ fn a_leaderboard_error_serializes_as_a_bare_code() {
 fn leaderboard_statuses_map_to_codes() {
     assert_eq!(leaderboard_status_error(429, None).code, "busy");
     assert_eq!(leaderboard_status_error(503, None).code, "refused");
-    assert_eq!(leaderboard_status_error(422, Some("no".into())).code, "refused");
+    assert_eq!(
+        leaderboard_status_error(422, Some("no".into())).code,
+        "refused"
+    );
     assert_eq!(leaderboard_status_error(500, None).code, "refused");
 }
 
 #[test]
 fn a_build_without_a_usable_address_has_no_leaderboard() {
     let rt = leaderboard_runtime();
-    for endpoint in [None, Some("http://example.invalid/v1/leaderboard"), Some("")] {
+    for endpoint in [
+        None,
+        Some("http://example.invalid/v1/leaderboard"),
+        Some(""),
+    ] {
         assert_eq!(
-            rt.block_on(fetch_leaderboard_from(endpoint)).unwrap_err().code,
+            rt.block_on(fetch_leaderboard_from(endpoint))
+                .unwrap_err()
+                .code,
             "not_configured"
         );
         assert_eq!(
@@ -16250,9 +16259,15 @@ fn only_https_addresses_from_the_server_are_kept() {
 fn only_the_public_boards_own_address_is_opened() {
     assert!(is_public_board_url("https://leaderboard.localsr.com/"));
     assert!(is_public_board_url("https://leaderboard.localsr.com"));
-    assert!(is_public_board_url("https://leaderboard.localsr.com/?os=macOS"));
-    assert!(!is_public_board_url("https://leaderboard.localsr.com.evil.example/"));
-    assert!(!is_public_board_url("https://leaderboard.localsr.com/@evil.example"));
+    assert!(is_public_board_url(
+        "https://leaderboard.localsr.com/?os=macOS"
+    ));
+    assert!(!is_public_board_url(
+        "https://leaderboard.localsr.com.evil.example/"
+    ));
+    assert!(!is_public_board_url(
+        "https://leaderboard.localsr.com/@evil.example"
+    ));
     assert!(!is_public_board_url("http://leaderboard.localsr.com/"));
     assert!(!is_public_board_url("https://example.com/"));
     assert!(!is_public_board_url("file:///etc/passwd"));
@@ -16265,6 +16280,8 @@ fn a_build_knows_whether_it_has_a_leaderboard_without_asking_anyone() {
         benchmark_leaderboard_configured(),
         usable_leaderboard_endpoint(leaderboard_endpoint()).is_ok()
     );
-    assert!(usable_leaderboard_endpoint(Some("https://leaderboard.localsr.com/v1/leaderboard")).is_ok());
+    assert!(
+        usable_leaderboard_endpoint(Some("https://leaderboard.localsr.com/v1/leaderboard")).is_ok()
+    );
     assert!(usable_leaderboard_endpoint(Some("http://leaderboard.localsr.com/")).is_err());
 }

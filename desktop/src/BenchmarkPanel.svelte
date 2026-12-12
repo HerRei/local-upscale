@@ -403,6 +403,10 @@
       : `${date.toLocaleDateString([], { day: 'numeric', month: 'short' })} ${time}`;
   }
 
+  $: boardStats =
+    communityEntries.length > 0
+      ? `${totalCommunityRuns.toLocaleString()} ${totalCommunityRuns === 1 ? 'result' : 'results'} from ${communityEntries.length.toLocaleString()} ${communityEntries.length === 1 ? 'computer' : 'computers'}${boardUpdatedAt ? ` · updated ${when(boardUpdatedAt)}` : ''}`
+      : '';
   $: boardFailureText = boardFailure ? fetchFailureText(boardFailure.code) : '';
   $: noLeaderboard = boardFailure?.code === 'not_configured';
   $: canShare = Boolean(summary?.overallScore) && !noLeaderboard;
@@ -658,13 +662,7 @@
       {/if}
     {:else}
       <p class="setting-desc benchmark-board-stats">
-        {#if communityEntries.length > 0}
-          {totalCommunityRuns.toLocaleString()}
-          {totalCommunityRuns === 1 ? 'result' : 'results'} from {communityEntries.length.toLocaleString()}
-          {communityEntries.length === 1 ? 'computer' : 'computers'}{boardUpdatedAt
-            ? ` · updated ${when(boardUpdatedAt)}`
-            : ''}
-        {/if}
+        {boardStats}
       </p>
 
       {#if boardFailure}
@@ -830,7 +828,7 @@
 {#if showUploadPrompt && summary}
   <div class="modal-backdrop benchmark-upload-backdrop" role="presentation">
     <div
-      class="modal-card benchmark-upload-dialog"
+      class="modal benchmark-upload-dialog"
       role="dialog"
       aria-modal="true"
       aria-labelledby="bench-upload-title"
