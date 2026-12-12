@@ -47,7 +47,7 @@ fn real_root(next_root: &Path) -> AppResult<PathBuf> {
 /// image at the same place have the same name. Nothing is left behind on an error.
 pub fn snapshot(next_root: &Path, originals: &[String]) -> AppResult<(PathBuf, Vec<String>)> {
     let folder = real_root(next_root)?.join(uuid::Uuid::new_v4().to_string());
-    fs::create_dir(&folder)?;
+    private_folder(&folder)?;
     let copied = originals
         .iter()
         .enumerate()
@@ -57,6 +57,14 @@ pub fn snapshot(next_root: &Path, originals: &[String]) -> AppResult<(PathBuf, V
         let _ = fs::remove_dir_all(&folder);
     }
     copied.map(|copies| (folder, copies))
+}
+
+/// A new folder only its user can open: the copies are of the person's own images.
+fn private_folder(folder: &Path) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(folder)
 }
 
 fn copy_one(folder: &Path, index: usize, original: &Path) -> AppResult<String> {
@@ -101,12 +109,20 @@ fn copy_one(folder: &Path, index: usize, original: &Path) -> AppResult<String> {
     Ok(copy.to_string_lossy().into_owned())
 }
 
-/// Whether `path` is a copy in the host's folder: on a local volume, inside the real root
-/// exactly one folder down once links and `..` are resolved, and a plain file with no other
-/// name (a hard link to a file elsewhere is refused).
+/// Whether `path` is a copy in the host's folder: written as `<root>/<folder>/<file>` (the
+/// engine opens the path as written, so a link elsewhere that resolves into the root does not
+/// count), on a local volume, inside the real root exactly one folder down once links are
+/// resolved, and a plain file with no other name (a hard link to a file elsewhere is refused).
 pub fn is_copy(next_root: &Path, path: &Path) -> bool {
     let root = copies_root(next_root);
-    fs::symlink_metadata(&root).is_ok_and(|meta| meta.is_dir())
+    let written_in_root = path.strip_prefix(&root).is_ok_and(|rest| {
+        rest.components().count() == 2
+            && rest
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)))
+    });
+    written_in_root
+        && fs::symlink_metadata(&root).is_ok_and(|meta| meta.is_dir())
         && crate::grants::is_local(&path.to_string_lossy())
         && matches!(
             (crate::grants::resolve_path(path), crate::grants::resolve_path(&root)),
@@ -269,6 +285,43 @@ mod tests {
         let linked_folder = copies_root(&next).join("g");
         std::os::unix::fs::symlink(&outside, &linked_folder).unwrap();
         assert!(!is_copy(&next, &linked_folder.join("secret.png")));
+    }
+
+    /// The engine opens the path as written, later: a link elsewhere that points into the
+    /// folder resolves to a real copy now, but its owner can point it at another file before
+    /// the engine reads it, so only the host's own spelling of the path counts.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_reached_through_a_link_outside_the_folder_is_not_a_copy() {
+        let directory = tempfile::tempdir().unwrap();
+        let next = directory.path().join("next");
+        let photo = directory.path().join("a.png");
+        fs::write(&photo, b"a").unwrap();
+        let (_, copies) = snapshot(&next, &[photo.to_string_lossy().into_owned()]).unwrap();
+        let copy = Path::new(&copies[0]);
+        assert!(is_copy(&next, copy));
+        let elsewhere = directory.path().join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(copies_root(&next), elsewhere.join("edit-refs")).unwrap();
+        let rest = copy.strip_prefix(copies_root(&next)).unwrap();
+        let through_link = elsewhere.join("edit-refs").join(rest);
+        assert_eq!(fs::read(&through_link).unwrap(), b"a");
+        assert!(!is_copy(&next, &through_link));
+        let dotted = copies_root(&next).join("x").join("..").join(rest);
+        assert!(!is_copy(&next, &dotted));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_folder_is_private_to_its_user() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let next = directory.path().join("next");
+        let photo = directory.path().join("a.png");
+        fs::write(&photo, b"a").unwrap();
+        let (folder, _) = snapshot(&next, &[photo.to_string_lossy().into_owned()]).unwrap();
+        let mode = fs::metadata(&folder).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700, "{mode:o}");
     }
 
     #[cfg(unix)]
