@@ -7,7 +7,6 @@ import argparse
 import base64
 import json
 import os
-import resource
 import shutil
 import subprocess
 import sys
@@ -36,6 +35,15 @@ class ScenarioSpec:
     media_key: str | None = None
     bit_depth: int = 8
     output_format: str = "png"
+
+
+def _child_peak_rss() -> int:
+    """Peak resident memory of finished child processes (bytes on macOS, KiB on Linux); 0 where unsupported."""
+    try:
+        import resource  # POSIX only; this harness also has to import on Windows
+    except ImportError:
+        return 0
+    return resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
 
 
 def _build_scenarios() -> dict[str, ScenarioSpec]:
@@ -473,7 +481,7 @@ def _run_completion_preview_scenario(
         output_artifact.parent.mkdir(parents=True, exist_ok=True)
         output_artifact.write_bytes(base64.b64decode(b64))
 
-    child_maxrss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    child_maxrss = _child_peak_rss()
     divisor = (1024.0 * 1024.0) if sys.platform == "darwin" else 1024.0
     child_rss_mb = round(child_maxrss / divisor, 2)
     self_rss_mb = common.peak_rss_mb()
@@ -736,7 +744,7 @@ def _measure_worker_handshake(cmd: list[str], *, cwd: Path, env: dict[str, str])
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
-    child_maxrss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    child_maxrss = _child_peak_rss()
     divisor = (1024.0 * 1024.0) if sys.platform == "darwin" else 1024.0
     return {
         "worker_ready_ms": round(ready_ms, 3),

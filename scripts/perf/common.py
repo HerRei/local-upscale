@@ -6,7 +6,6 @@ import hashlib
 import json
 import math
 import os
-import resource
 import shutil
 import subprocess
 import sys
@@ -524,6 +523,10 @@ def ensure_media(cache_dir: Path) -> dict[str, Any]:
 
 
 def peak_rss_mb() -> float:
+    try:
+        import resource  # POSIX only; the perf scripts also have to import on Windows
+    except ImportError:
+        return 0.0
     usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     divisor = (1024.0 * 1024.0) if sys.platform == "darwin" else 1024.0
     return round(usage / divisor, 2)
