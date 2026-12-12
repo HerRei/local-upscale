@@ -178,7 +178,7 @@
     background: var(--memory-fill);
     border: 1px solid var(--memory-border);
     border-radius: var(--radius);
-    font-size: 12px;
+    font-size: var(--text-md);
   }
   .memory-panel.failed {
     border-color: var(--memory-error-border);
@@ -188,7 +188,7 @@
     align-items: center;
     gap: 9px;
     font-weight: 600;
-    font-size: 13px;
+    font-size: var(--text-lg);
   }
   input {
     accent-color: var(--memory-control);
@@ -231,7 +231,7 @@
     font-variant-numeric: tabular-nums;
   }
   .explanation {
-    font-size: 11px;
+    font-size: var(--text-sm);
   }
   .recovery {
     color: var(--memory-error-text);

@@ -226,7 +226,7 @@
     justify-content: space-between;
     gap: var(--space-5);
     padding: var(--space-5) var(--space-6);
-    font-size: 12px;
+    font-size: var(--text-md);
   }
   header span,
   footer,
@@ -266,7 +266,7 @@
     gap: var(--space-5);
     align-items: center;
     justify-content: center;
-    font-size: 13px;
+    font-size: var(--text-lg);
     color: var(--benchmark-muted-text);
   }
   .working {
@@ -280,7 +280,7 @@
   p {
     margin: 0;
     padding: 0 var(--space-6) 14px;
-    font-size: 11px;
+    font-size: var(--text-sm);
     line-height: 1.6;
   }
   @keyframes pulse {

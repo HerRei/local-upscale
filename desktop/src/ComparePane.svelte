@@ -2093,7 +2093,7 @@
     border-radius: var(--radius);
     background: transparent;
     color: var(--secondary);
-    font-size: 14px;
+    font-size: calc(14px * var(--ui-scale));
     line-height: 1;
   }
   .slot-remove:hover {

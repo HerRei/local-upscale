@@ -13,7 +13,7 @@ const BASELINE = {
   margin: 112,
   borderRadius: 8,
   boxShadow: 41,
-  transition: 21,
+  transition: 0,
   rawColors: 31,
 } as const;
 
@@ -207,4 +207,149 @@ describe('design tokens census', () => {
       expect(counts[family]).toBeLessThanOrEqual(BASELINE[family]);
     },
   );
+});
+
+function collectSources(): string[] {
+  const out = [readFileSync(STYLES_PATH, 'utf8')];
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(svelte|ts)$/.test(entry.name) && !/\.test\.ts$/.test(entry.name)) {
+        out.push(readFileSync(full, 'utf8'));
+      }
+    }
+  };
+  walk(SRC_DIR);
+  return out;
+}
+
+describe('design tokens: base fixes', () => {
+  it('uses no custom property that is defined nowhere', () => {
+    const sources = collectSources();
+    const defined = new Set<string>();
+    const used = new Set<string>();
+    for (const source of sources) {
+      for (const m of source.matchAll(/(?:^|[^\w-])(--[\w-]+)\s*:/g)) defined.add(m[1]);
+      for (const m of source.matchAll(/setProperty\(\s*['"](--[\w-]+)['"]/g)) defined.add(m[1]);
+      for (const m of source.matchAll(/var\(\s*(--[\w-]+)/g)) used.add(m[1]);
+    }
+    const undefinedTokens = [...used].filter((name) => !defined.has(name)).sort();
+    expect(undefinedTokens).toEqual([]);
+  });
+
+  it('has no font size without --ui-scale', () => {
+    const unscaled: string[] = [];
+    const sources: Array<{ name: string; css: string }> = [
+      { name: 'styles.css', css: readFileSync(STYLES_PATH, 'utf8') },
+    ];
+    for (const file of collectSvelteFiles(SRC_DIR)) {
+      for (const match of readFileSync(file, 'utf8').matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)) {
+        sources.push({ name: file.slice(SRC_DIR.length + 1), css: match[1] });
+      }
+    }
+    for (const { name, css } of sources) {
+      for (const { selector, body } of parseRules(css)) {
+        for (const rawDecl of body.split(';')) {
+          const decl = rawDecl.trim();
+          const colon = decl.indexOf(':');
+          if (colon === -1) continue;
+          const prop = decl.slice(0, colon).trim();
+          if (prop !== 'font-size' && prop !== 'font') continue;
+          const value = decl
+            .slice(colon + 1)
+            .replace(/var\(--text-[\w-]+\)/g, '')
+            .replace(/calc\([^()]*var\(--ui-scale\)[^()]*\)/g, '');
+          if (/\d(?:\.\d+)?px\b/.test(value)) unscaled.push(`${name}: ${selector} { ${decl} }`);
+        }
+      }
+    }
+    expect(unscaled).toEqual([]);
+  });
+
+  it('has one focus ring, no scrim blur and no raw motion durations', () => {
+    const sources = [
+      { name: 'styles.css', css: readFileSync(STYLES_PATH, 'utf8') },
+      ...collectSvelteFiles(SRC_DIR).flatMap((file) =>
+        [...readFileSync(file, 'utf8').matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map((m) => ({
+          name: file.slice(SRC_DIR.length + 1),
+          css: m[1],
+        })),
+      ),
+    ];
+    const problems: string[] = [];
+    for (const { name, css } of sources) {
+      for (const { selector, body } of parseRules(css)) {
+        if (/backdrop-filter\s*:/.test(body))
+          problems.push(`${name}: ${selector}: backdrop-filter`);
+        // Forced-colour rules (system colours) and the focus-less resets are the only others.
+        const outline = /outline:\s*([^;]+)/.exec(body)?.[1].trim();
+        if (outline && /var\(--focus\)/.test(outline)) {
+          const offset = /outline-offset:\s*([^;]+)/.exec(body)?.[1].trim();
+          if (outline !== '2px solid var(--focus)')
+            problems.push(`${name}: ${selector}: ${outline}`);
+          if (offset !== '1px' && offset !== '-2px')
+            problems.push(`${name}: ${selector}: offset ${offset}`);
+        }
+        const motion = /(?:^|[;\s])(?:transition|transition-duration)\s*:\s*([^;]+)/.exec(
+          body,
+        )?.[1];
+        if (motion && DURATION_RE.test(motion)) problems.push(`${name}: ${selector}: ${motion}`);
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+
+  it('dims every disabled control by the one --disabled-opacity token', () => {
+    const sources = [
+      { name: 'styles.css', css: readFileSync(STYLES_PATH, 'utf8') },
+      ...collectSvelteFiles(SRC_DIR).flatMap((file) =>
+        [...readFileSync(file, 'utf8').matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map((m) => ({
+          name: file.slice(SRC_DIR.length + 1),
+          css: m[1],
+        })),
+      ),
+    ];
+    const notToken: string[] = [];
+    let dimmed = 0;
+    for (const { name, css } of sources) {
+      for (const { selector, body } of parseRules(css)) {
+        if (!/:disabled|\[aria-disabled=|\.disabled\b/.test(selector)) continue;
+        const opacity = /(?:^|[;\s])opacity\s*:\s*([^;]+)/.exec(body)?.[1].trim();
+        if (!opacity) continue;
+        // The high-contrast rule keeps its own, higher value on purpose.
+        if (selector.includes("[data-contrast='high']")) continue;
+        if (opacity === 'var(--disabled-opacity)') dimmed += 1;
+        else notToken.push(`${name}: ${selector.replace(/\s+/g, ' ')}: ${opacity}`);
+      }
+    }
+    // Disabled controls that keep their own value: resets to 1 (a part of a disabled control that
+    // stays opaque) and values outside the 0.35 / 0.38 / 0.4 / 0.6 family this step unifies.
+    const kept = [
+      "styles.css: .fix-check.disabled input[type='checkbox']: 1",
+      "styles.css: .processing-settings:disabled label input[type='checkbox']: 1",
+      'styles.css: .composer-tool:disabled: 0.55',
+      'styles.css: .switch:disabled: 0.45',
+      'styles.css: .patch-toggle-btn:disabled: 0.52',
+      'styles.css: .patch-back-btn:disabled: 0.52',
+      'EngineRecommendationCard.svelte: .notice-button:disabled: 0.5',
+      'LinuxMenuNotice.svelte: .notice-button:disabled: 0.5',
+      'UpdateNotice.svelte: .notice-button:disabled: 0.5',
+      'ModelPicker.svelte: .picker-option:disabled: 0.6',
+      'ModelPicker.svelte: .picker-option.chosen:disabled: 1',
+      'OutputsList.svelte: .pick-box:disabled: 0.45',
+      "styles.css: :is(button, input, select):disabled, [aria-disabled='true']: 1 !important",
+    ];
+    expect(notToken.sort()).toEqual(kept.sort());
+    expect(dimmed).toBe(21);
+    expect(readFileSync(STYLES_PATH, 'utf8')).toMatch(/--disabled-opacity:\s*0\.4;/);
+  });
+
+  it('uses only the token font weights in styles.css', () => {
+    const css = stripComments(readFileSync(STYLES_PATH, 'utf8'));
+    const odd = [...css.matchAll(/font-weight:\s*(\d+)\s*;/g)]
+      .map((m) => m[1])
+      .filter((w) => !['400', '500', '600'].includes(w));
+    expect(odd).toEqual([]);
+  });
 });
