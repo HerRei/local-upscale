@@ -1485,7 +1485,7 @@ export interface EstimatePart {
 }
 
 export type ImproveEstimateBlock =
-  | 'queue_busy' | 'engine_not_ready' | 'downloading' | 'updating' | 'benchmark_running';
+  'queue_busy' | 'engine_not_ready' | 'downloading' | 'updating' | 'benchmark_running';
 
 export interface Estimate {
   seconds: number;
