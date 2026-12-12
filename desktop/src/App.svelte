@@ -2317,6 +2317,7 @@
     snapshot.runtime.worker === 'ready' &&
     Boolean(settings.task) &&
     hdrModelCompatible &&
+    !videoFormatBlockReason &&
     (!usingTemporalVideo || !temporalUnavailableReason) &&
     !photoModelReason &&
     (settings.task !== 'edit' || !editBlockReason);
