@@ -7228,13 +7228,13 @@ fn a_model_file_is_held_only_for_the_job_the_host_queued() {
     let held = PathBuf::from(&old.diffusion_path);
     state
         .grants
-        .hold_models_for_job("queued-by-host", &[held.clone()]);
+        .hold_models_for_job("queued-by-host", std::slice::from_ref(&held));
     // A file that was never granted is not held, whatever job asks.
     let stranger = dir.join("stranger.gguf");
     std::fs::write(&stranger, b"x").unwrap();
     state
         .grants
-        .hold_models_for_job("queued-by-host", &[stranger.clone()]);
+        .hold_models_for_job("queued-by-host", std::slice::from_ref(&stranger));
     assert!(state
         .grants
         .check_queued_model_path(&stranger, "queued-by-host")
