@@ -610,6 +610,8 @@ class WorkerServer:
         self._batch_save_pipeline = None
         self._batch_has_more = False
         self._early_batch_announced: set[str] = set()
+        # Probes that come while a job runs, and the thread that answers them (EQ E-2).
+        self._probe_queue: queue.Queue | None = None
 
     @property
     def model_adapter(self):
@@ -729,6 +731,114 @@ class WorkerServer:
             daemon=True,
         ).start()
         return True
+
+    def _answer_media_probe(self, data: object) -> None:
+        """Probe a photo, video or frame folder and send its preview, or why it failed."""
+        if not isinstance(data, dict):
+            data = {}
+        media_path = data.get("media_path")
+        media_path = media_path if isinstance(media_path, str) else ""
+        try:
+            validate_probe(data)
+        except InvalidRequest as error:
+            send_message(MediaProbeFailed(media_path=media_path, error_message=str(error)))
+            return
+        maximum = int(data.get("max_dimension", 1600))
+
+        def report_probe(stage, path=media_path):
+            send_message(MediaProbeProgress(media_path=path, stage=stage))
+
+        try:
+            if (
+                data.get("image_sequence")
+                or Path(media_path).is_dir()
+                or is_video_input(media_path)
+            ):
+                from localsr.core.media_bridge import load_media_bridge
+                from localsr.core.video_io import probe_video_preview
+
+                probe, preview = probe_video_preview(
+                    media_path,
+                    maximum,
+                    report_probe,
+                    load_media_bridge(data.get("external_ffmpeg")),
+                    image_sequence=bool(data.get("image_sequence")),
+                    sequence_fps=data.get("sequence_fps"),
+                )
+                preview_base64 = base64.b64encode(preview).decode("ascii")
+                send_message(
+                    MediaInfo(
+                        media_path=media_path,
+                        media_kind="video",
+                        width=int(probe.width),
+                        height=int(probe.height),
+                        frame_count=int(probe.frame_count),
+                        fps=float(probe.fps),
+                        duration_seconds=float(probe.duration_seconds),
+                        jpeg_base64=preview_base64,
+                        hdr_format=probe.hdr_format,
+                        audio_warning=probe.audio_warning,
+                        has_audio=bool(probe.has_audio),
+                        field_order=probe.field_order,
+                    )
+                )
+            else:
+                from localsr.core.image_io import load_preview_probe
+
+                report_probe("decoding_image")
+                pixels, alpha, width, height, frame_count = load_preview_probe(
+                    media_path,
+                    maximum,
+                    expected_source_file_identity=data.get("expected_source_file_identity"),
+                )
+                report_probe("preparing_preview")
+                send_message(
+                    MediaInfo(
+                        media_path=media_path,
+                        media_kind="image",
+                        width=int(width),
+                        height=int(height),
+                        frame_count=int(frame_count),
+                        jpeg_base64=_encode_chw_jpeg(
+                            pixels.transpose(2, 0, 1), maximum, quality=82, alpha=alpha
+                        ),
+                    )
+                )
+                del pixels
+                gc.collect()
+        except Exception as error:  # noqa: BLE001
+            send_message(
+                MediaProbeFailed(
+                    media_path=media_path,
+                    error_message=_probe_error_message(error, media_path),
+                    reason=str(getattr(error, "reason", "") or ""),
+                )
+            )
+
+    def _probe_during_job(self, data: object) -> bool:
+        """Answer a media probe while a job runs, on a thread of its own: the main loop is busy
+        until the job ends, and a photo or reference added meanwhile shows at once (EQ E-2).
+        Probes during a job are answered one after another, in the order they came; an idle
+        worker probes on its main loop as before."""
+        with self.state_lock:
+            if self.active_job_id is None and not self.active_batch_job_ids:
+                return False
+            if self._probe_queue is None:
+                self._probe_queue = queue.Queue()
+                threading.Thread(
+                    target=self._probe_service, name="media-probe", daemon=True
+                ).start()
+            self._probe_queue.put(data)
+        return True
+
+    def _probe_service(self) -> None:
+        probes = self._probe_queue
+        while probes is not None:
+            data = probes.get()
+            try:
+                self._answer_media_probe(data)
+            except Exception as error:  # noqa: BLE001 - the thread must outlive one bad probe
+                send_message(LogMessage(level="error", message=f"Media probe failed: {error}"))
 
     def _request_cancel(
         self, requested_job_id: str, keep_partial: bool = False, whole_batch: bool = False
@@ -964,6 +1074,8 @@ class WorkerServer:
         if request_type == "patch_request":
             self._drop_queued_patches(data)
         if request_type == "capabilities_request" and self._answer_capabilities_during_job():
+            return
+        if request_type == "media_probe_request" and self._probe_during_job(data):
             return
         if request_type == "set_low_priority":
             if isinstance(data, dict) and isinstance(data.get("low_priority"), bool):
@@ -1337,88 +1449,7 @@ class WorkerServer:
                     self._release_patch_colour()
 
                 elif req_type == "media_probe_request":
-                    media_path = data.get("media_path")
-                    media_path = media_path if isinstance(media_path, str) else ""
-                    try:
-                        validate_probe(data)
-                    except InvalidRequest as error:
-                        send_message(
-                            MediaProbeFailed(media_path=media_path, error_message=str(error))
-                        )
-                        continue
-                    maximum = int(data.get("max_dimension", 1600))
-
-                    def report_probe(stage, path=media_path):
-                        send_message(MediaProbeProgress(media_path=path, stage=stage))
-
-                    try:
-                        if (
-                            data.get("image_sequence")
-                            or Path(media_path).is_dir()
-                            or is_video_input(media_path)
-                        ):
-                            from localsr.core.media_bridge import load_media_bridge
-                            from localsr.core.video_io import probe_video_preview
-
-                            probe, preview = probe_video_preview(
-                                media_path,
-                                maximum,
-                                report_probe,
-                                load_media_bridge(data.get("external_ffmpeg")),
-                                image_sequence=bool(data.get("image_sequence")),
-                                sequence_fps=data.get("sequence_fps"),
-                            )
-                            preview_base64 = base64.b64encode(preview).decode("ascii")
-                            send_message(
-                                MediaInfo(
-                                    media_path=media_path,
-                                    media_kind="video",
-                                    width=int(probe.width),
-                                    height=int(probe.height),
-                                    frame_count=int(probe.frame_count),
-                                    fps=float(probe.fps),
-                                    duration_seconds=float(probe.duration_seconds),
-                                    jpeg_base64=preview_base64,
-                                    hdr_format=probe.hdr_format,
-                                    audio_warning=probe.audio_warning,
-                                    has_audio=bool(probe.has_audio),
-                                    field_order=probe.field_order,
-                                )
-                            )
-                        else:
-                            from localsr.core.image_io import load_preview_probe
-
-                            report_probe("decoding_image")
-                            pixels, alpha, width, height, frame_count = load_preview_probe(
-                                media_path,
-                                maximum,
-                                expected_source_file_identity=data.get(
-                                    "expected_source_file_identity"
-                                ),
-                            )
-                            report_probe("preparing_preview")
-                            send_message(
-                                MediaInfo(
-                                    media_path=media_path,
-                                    media_kind="image",
-                                    width=int(width),
-                                    height=int(height),
-                                    frame_count=int(frame_count),
-                                    jpeg_base64=_encode_chw_jpeg(
-                                        pixels.transpose(2, 0, 1), maximum, quality=82, alpha=alpha
-                                    ),
-                                )
-                            )
-                            del pixels
-                            gc.collect()
-                    except Exception as error:  # noqa: BLE001
-                        send_message(
-                            MediaProbeFailed(
-                                media_path=media_path,
-                                error_message=_probe_error_message(error, media_path),
-                                reason=str(getattr(error, "reason", "") or ""),
-                            )
-                        )
+                    self._answer_media_probe(data)
 
                 elif req_type == "cancel_request":
                     # The reader has already signalled an active or queued job.
