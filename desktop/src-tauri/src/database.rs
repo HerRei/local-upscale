@@ -1,3 +1,5 @@
+mod speeds;
+
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -446,6 +448,7 @@ impl Database {
             );
             ",
         )?;
+        speeds::create_tables(&connection)?;
         if let Err(error) = backfill_saved_model_runs(&connection) {
             eprintln!("LocalSR could not copy earlier job speeds: {error}");
         }
@@ -1824,15 +1827,19 @@ impl Database {
     /// The output file the saved request of a job names, which is the only file the
     /// engine may report as that job's result. None for a job that was never queued.
     pub fn requested_output(&self, id: &str) -> AppResult<Option<String>> {
+        Ok(self
+            .job_request(id)?
+            .and_then(|request| request_output(&request).map(str::to_owned)))
+    }
+
+    pub fn job_request(&self, id: &str) -> AppResult<Option<serde_json::Value>> {
         let request: Option<String> = self
             .connection
             .query_row("SELECT request_json FROM jobs WHERE id=?1", [id], |row| {
                 row.get(0)
             })
             .optional()?;
-        Ok(request
-            .and_then(|request| serde_json::from_str::<serde_json::Value>(&request).ok())
-            .and_then(|request| request_output(&request).map(str::to_owned)))
+        Ok(request.and_then(|request| serde_json::from_str(&request).ok()))
     }
 
     pub fn unfinished_job_needs_model(&self, path: &Path) -> AppResult<bool> {

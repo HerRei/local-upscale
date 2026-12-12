@@ -2293,6 +2293,12 @@ fn accept_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppResul
     apply_worker_envelope(state, envelope)?;
     if matches!(
         envelope.message_type.as_str(),
+        "job_completed" | "video_job_completed" | "job_cancelled" | "job_failed"
+    ) {
+        lock(&state.worker.timed_stages)?.remove(&string(&envelope.data, "job_id"));
+    }
+    if matches!(
+        envelope.message_type.as_str(),
         "job_completed" | "video_job_completed"
     ) {
         state.worker.finished_job.store(true, Ordering::SeqCst);
@@ -3137,6 +3143,7 @@ pub(crate) fn apply_job_envelope(
             }
         }
         "stage_started" => {
+            crate::speeds::stage_started(state, data);
             let kind = string(data, "stage_kind");
             let model_id = string(data, "model_id");
             // The name the library shows, not the catalog id; an edit model reports its name.
@@ -3191,6 +3198,9 @@ pub(crate) fn apply_job_envelope(
             };
         }
         "stage_completed" => {
+            if let Err(error) = crate::speeds::stage_completed(state, data) {
+                eprintln!("LocalSR could not save a stage speed: {error}");
+            }
             let mut runtime = lock(&state.runtime)?;
             let Some(at) = job_step_index(&runtime, data) else {
                 let stage = stage_label(&string(data, "stage_kind"));
@@ -4571,6 +4581,9 @@ fn clear_pending_on_engine_exit(state: &AppState) {
         .fail_all("The engine stopped before it answered.");
     state.scan_checks.clear_all();
     state.model_speeds.clear_all();
+    if let Ok(mut stages) = state.worker.timed_stages.lock() {
+        stages.clear();
+    }
     crate::patch_preview::engine_started(state);
     crate::autopilot::engine_started(state);
 }

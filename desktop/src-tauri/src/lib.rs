@@ -70,6 +70,7 @@ mod scan_check;
 mod settings;
 mod shared_files;
 mod snapshot_changes;
+mod speeds;
 mod state;
 mod stay_awake;
 mod step_results;
@@ -547,6 +548,7 @@ fn build_application(
                 commands::add_edit_references,
                 commands::remove_edit_references,
                 commands::start_benchmark,
+                speeds::forget_speeds,
                 commands::export_benchmark,
                 commands::fetch_benchmark_leaderboard,
                 commands::submit_benchmark_leaderboard,
