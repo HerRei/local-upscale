@@ -88,6 +88,7 @@
   import { startUpdateWatcher, updateDialogOpen, updateState } from './lib/updates';
   import { redactDiagnostics, redactDiagnosticText, reportUrl } from './lib/report';
   import BenchmarkStudio from './BenchmarkStudio.svelte';
+  import { trackBenchmarkRun } from './lib/leaderboardShare';
   import { customModels, defaultCustomModelName } from './lib/customModels';
   import CustomEditModelModal from './CustomEditModelModal.svelte';
   import * as api from './lib/api';
@@ -1293,6 +1294,8 @@
         )
       : ({} as Record<string, string>);
   $: benchmarkRunning = snapshot.runtime.active_job_id.startsWith('benchmark-');
+  // The question about sharing a finished result waits for the Benchmark panel (lib/leaderboardShare.ts).
+  $: trackBenchmarkRun(benchmarkRunning, snapshot.latest_benchmark?.completed_at_unix ?? 0);
   $: benchmarkQuickModel = choosePresetModel(snapshot, 'upscale', 'quick', 'photo', {});
   $: benchmarkBestModel = choosePresetModel(snapshot, 'upscale', 'best', 'photo', {});
   $: benchmarkPresetModels = [
@@ -10105,7 +10108,7 @@
               <span class="eyebrow">Benchmark v3</span>
               <h3 id="benchmark-title">CPU & GPU Benchmarks</h3>
             </div>
-            <span class="benchmark-private">Local until uploaded</span>
+            <span class="benchmark-private">On this computer until shared</span>
           </div>
           <p class="benchmark-intro">
             Measures every available processor side by side on your downloaded Quick and Best
