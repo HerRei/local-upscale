@@ -577,3 +577,41 @@ def test_a_url_the_parser_refuses_is_a_400(served):
     for method in (b"GET", b"POST"):
         out = _raw(_port(base), method + b" http://[bad/v1/leaderboard HTTP/1.0\r\nHost: x\r\n\r\n")
         assert out.startswith(b"HTTP/1.0 400"), out[:40]
+
+
+# ------------------------------------------------------------- request framing
+
+_HEAD = b"POST /v1/submissions HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+
+
+@pytest.mark.parametrize(
+    "headers, status",
+    [
+        (b"Content-Length: 2\r\nContent-Length: 2\r\n", b"400"),
+        (b"Content-Length: 2\r\nContent-Length: 40\r\n", b"400"),
+        (b"Content-Length: +2\r\n", b"400"),
+        (b"Content-Length: 1_0\r\n", b"400"),
+        (b"Content-Length: 0x2\r\n", b"400"),
+        (b"Content-Length: 2, 2\r\n", b"400"),
+        (b"Transfer-Encoding: chunked\r\n", b"411"),
+        (b"Transfer-Encoding: chunked\r\nContent-Length: 2\r\n", b"411"),
+        (b"Transfer-Encoding: identity\r\nContent-Length: 2\r\n", b"411"),
+        (b"", b"411"),
+    ],
+)
+def test_framing_headers_are_strict(served, headers, status):
+    _, base = served
+    out = _raw(_port(base), _HEAD + headers + b"\r\n{}", timeout=3)
+    assert out[9:12] == status, out[:60]
+
+
+def test_a_body_shorter_than_its_length_is_a_400(served):
+    _, base = served
+    s = socket.create_connection(("127.0.0.1", _port(base)), timeout=5)
+    s.sendall(_HEAD + b"Content-Length: 50\r\n\r\n{}")
+    s.shutdown(socket.SHUT_WR)  # the client is done after 2 of 50 bytes
+    out = b""
+    while chunk := s.recv(65536):
+        out += chunk
+    s.close()
+    assert out[9:12] == b"400", out[:60]

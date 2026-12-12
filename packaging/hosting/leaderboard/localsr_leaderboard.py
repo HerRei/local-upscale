@@ -860,6 +860,21 @@ def make_handler(app: App):
                 self.json(400, {"message": "Bad request."})
                 return None
 
+        def body_length(self):
+            """The body size from exactly one decimal Content-Length, or None after answering."""
+            if self.headers.get_all("Transfer-Encoding"):
+                self.json(411, {"message": "Send the body with Content-Length."})
+                return None
+            values = self.headers.get_all("Content-Length") or []
+            if not values:
+                self.json(411, {"message": "Content-Length required."})
+                return None
+            value = values[0].strip(" \t")
+            if len(values) != 1 or not re.fullmatch(r"[0-9]{1,9}", value):
+                self.json(400, {"message": "Bad Content-Length."})
+                return None
+            return int(value)
+
         def do_HEAD(self):
             self.do_GET()
 
@@ -924,11 +939,10 @@ def make_handler(app: App):
             ctype = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
             if ctype != "application/json":
                 return self.json(415, {"message": "JSON only."})
-            try:
-                length = int(self.headers.get("Content-Length", ""))
-            except ValueError:
-                return self.json(411, {"message": "Content-Length required."})
-            if length < 0 or length > MAX_BODY:
+            length = self.body_length()
+            if length is None:
+                return
+            if length > MAX_BODY:
                 return self.json(413, {"message": "Submission too large."})
             now = app.clock()
             if not app.limits.allow(self.client(), now):
@@ -937,8 +951,10 @@ def make_handler(app: App):
                     {"message": "Too many submissions. Try again later."},
                     {"Retry-After": "3600", "Cache-Control": "no-store"},
                 )
+            raw = self.rfile.read(length)
+            if len(raw) != length:
+                return self.json(400, {"message": "The body is shorter than its Content-Length."})
             try:
-                raw = self.rfile.read(length)
                 sub = validate(json.loads(raw.decode("utf-8")))
             except (Invalid, ValueError, RecursionError) as error:
                 return self.json(422, {"message": f"Rejected: {error}"})
