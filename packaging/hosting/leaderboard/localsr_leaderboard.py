@@ -780,6 +780,9 @@ class Server(ThreadingHTTPServer):
         finally:
             self.slots.release()
 
+    def handle_error(self, request, client_address):
+        """Nothing: socketserver would print a traceback and the peer to stderr (the journal)."""
+
 
 def make_handler(app: App):
     class Handler(BaseHTTPRequestHandler):
@@ -789,6 +792,7 @@ def make_handler(app: App):
 
         def setup(self):
             super().setup()
+            self.answered = False
             self.rfile.close()
             reader = _DeadlineReader(self.connection, time.monotonic() + REQUEST_DEADLINE)
             self.rfile = io.BufferedReader(reader)
@@ -796,7 +800,21 @@ def make_handler(app: App):
         def send_response(self, code, message=None):
             # Reading may have shortened the timeout; a response gets the normal one.
             self.connection.settimeout(SOCKET_TIMEOUT)
+            self.answered = True
             super().send_response(code, message)
+
+        def guarded(self, method):
+            try:
+                method()
+            except (TimeoutError, ConnectionError):  # the client is gone or too slow: quietly
+                self.close_connection = True
+            except Exception:
+                self.close_connection = True
+                if not self.answered:
+                    try:
+                        self.json(500, {"message": "Server error."})
+                    except OSError:
+                        pass
 
         def log_message(self, *args):  # no request log: it would carry client addresses
             pass
@@ -837,6 +855,12 @@ def make_handler(app: App):
             self.do_GET()
 
         def do_GET(self):
+            self.guarded(self.get)
+
+        def do_POST(self):
+            self.guarded(self.post)
+
+        def get(self):
             url = urlsplit(self.path)
             q = parse_qs(url.query)
             if url.path == "/healthz":
@@ -877,7 +901,7 @@ def make_handler(app: App):
             m = re.search(rb'"updated_at":"[^"]*"', body)
             return m.group(0) if m else b"\0"
 
-        def do_POST(self):
+        def post(self):
             path = urlsplit(self.path).path
             if path not in ("/v1/submissions", "/v1/leaderboard"):
                 return self.json(404, {"message": "not found"})

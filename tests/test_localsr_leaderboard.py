@@ -536,3 +536,32 @@ def test_a_trickling_request_is_cut_at_the_deadline(served, monkeypatch):
             break
     s.close()
     assert closed_after is not None and closed_after < 2.5
+
+
+# ------------------------------------------------------------- errors stay quiet
+
+
+def test_an_unexpected_error_answers_500_and_prints_nothing(served, sample, monkeypatch, capsys):
+    _, base = served
+
+    def boom(data):
+        raise RuntimeError("boom near 203.0.113.9")
+
+    monkeypatch.setattr(lb, "validate", boom)
+    status, body, headers = post(base, sample, headers={"X-Forwarded-For": "203.0.113.9"})
+    assert status == 500 and b"203.0.113.9" not in body and headers["Cache-Control"] == "no-store"
+    out = capsys.readouterr()
+    assert out.err == "" and out.out == ""
+
+
+def test_server_errors_and_disconnects_print_nothing(tmp_path, capsys):
+    srv = lb.Server(("127.0.0.1", 0), lb.make_handler(lb.App(lb.Store(tmp_path / "e.sqlite3"))))
+    try:
+        try:
+            raise BrokenPipeError("client went away")
+        except BrokenPipeError:
+            srv.handle_error(None, ("203.0.113.10", 5555))
+    finally:
+        srv.server_close()
+    out = capsys.readouterr()
+    assert out.err == "" and out.out == ""
