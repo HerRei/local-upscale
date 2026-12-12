@@ -44,6 +44,17 @@ export interface Scenario {
   };
   /** Omit the host's `text_mask` feature from `engine.features` (for testing an older host). */
   noTextMask?: boolean;
+  /**
+   * The Benchmark panel: `finished` has the result of a 36 GB Apple M3 Pro Mac (pass
+   * `memoryGb: 36`); `idle` has none until `finishBenchmark` ends the run `startBenchmark`
+   * began (or the app's own `start_benchmark` call).
+   */
+  benchmark?: 'finished' | 'idle';
+  /**
+   * The public leaderboard the host reaches: the entries as the server lists them. Without it
+   * the build has no leaderboard (`not_configured`). A share adds the result as a new row.
+   */
+  leaderboard?: { entries: Record<string, unknown>[]; totalRuns?: number };
   /** The fake video is a numbered image sequence (a folder of PNG frames) at 24 fps. */
   imageSequence?: boolean;
   /** Completed 15/60 fps outputs with tiny real playback sources. */
@@ -510,8 +521,8 @@ function hostScript(scenario: Scenario): void {
   let sectionJobs = 0;
   // Tests make the host refuse a command (failures), answer one with a fixed value
   // (answers), or deliver an event the way Tauri does (emit).
-  const failures: Record<string, string> = {};
-  const failOnce: Record<string, string> = {};
+  const failures: Record<string, unknown> = {};
+  const failOnce: Record<string, unknown> = {};
   const answers: Record<string, unknown> = {};
   const listeners: Record<string, number[]> = {};
   const events: HostEvent[] = [];
@@ -950,7 +961,90 @@ function hostScript(scenario: Scenario): void {
     finishSave: () => endSave({}),
     failSave: (message: string) => endSave({ fail: message }),
     setPlan: (plan: Scenario['plan']) => (scenario.plan = plan),
+    startBenchmark: () => {
+      snapshot.runtime.active_job_id = 'benchmark-1';
+      emit('state-changed', null);
+    },
+    finishBenchmark: () => {
+      snapshot.latest_benchmark = benchmarkResult();
+      snapshot.runtime.active_job_id = '';
+      emit('state-changed', null);
+    },
   };
+
+  // A Mac with an M3 Pro: CPU, GPU and Neural Engine rows of the v3 benchmark.
+  function benchmarkResult(): Json {
+    const row = (
+      device: string,
+      type: string,
+      name: string,
+      preset: string,
+      model: string,
+      seconds: number,
+      psnr: number | null,
+    ) => ({
+      device,
+      device_type: type,
+      device_name: name,
+      preset,
+      model_id: model,
+      model_name: preset === 'best' ? 'RealPLKSR x4' : 'LocalSR Quick x4',
+      thermal_state: 'nominal',
+      warmup_iterations: 2,
+      stable: true,
+      cv_percent: 1.2,
+      score: 1,
+      seconds_per_input_mp: seconds,
+      matched_cpu: true,
+      psnr_db: psnr,
+      status: 'ok',
+      status_note: null,
+      recommended: false,
+      scenes: [],
+    });
+    return {
+      workload_version: 'localsr-benchmark-v3',
+      completed_at_unix: 1796430000,
+      stable: true,
+      cv_percent: 1.2,
+      thermal_state: 'nominal',
+      total_elapsed_seconds: 192,
+      cpu_threads: {
+        physical_cores: 12,
+        logical_cores: 12,
+        recommended_threads: 12,
+        tested: false,
+      },
+      device_results: [
+        row('cpu', 'cpu', 'Apple M3 Pro', 'quick', 'localsr_quick_x4_v1', 0.53, null),
+        row('mps', 'mps', 'Apple M3 Pro', 'quick', 'localsr_quick_x4_v1', 0.27, 55.1),
+        row(
+          'neural-engine',
+          'coreml',
+          'Apple Neural Engine',
+          'quick',
+          'localsr_quick_x4_v1',
+          0.3,
+          52.3,
+        ),
+        row('mps', 'mps', 'Apple M3 Pro', 'best', 'realplksr_nomoswebphoto_x4', 1.05, 56.4),
+        row('cpu', 'cpu', 'Apple M3 Pro', 'cleanup', 'builtin_cleanup', 0.38, null),
+      ],
+    };
+  }
+
+  // The fake server of the public leaderboard.
+  const board: Json[] = structuredClone(scenario.leaderboard?.entries ?? []);
+  const boardAnswer = (): Json => ({
+    status: 'ok',
+    message: board.length ? '' : 'No results yet. Run the benchmark in LocalSR and share yours.',
+    entries: structuredClone(board),
+    total_runs:
+      scenario.leaderboard?.totalRuns ??
+      board.reduce((sum: number, entry: Json) => sum + (entry.runs ?? 1), 0),
+    updated_at: new Date(Math.floor(Date.now() / 3_600_000) * 3_600_000).toISOString(),
+    leaderboard_url: 'https://leaderboard.localsr.com/',
+  });
 
   async function build(): Promise<Json> {
     const demo = (await import(
@@ -1001,6 +1095,10 @@ function hostScript(scenario: Scenario): void {
         }),
       ];
       s.settings.device_id = 'cuda:0';
+    }
+    if (scenario.benchmark && kind === 'mac') {
+      for (const device of s.capabilities.devices) device.name = 'Apple M3 Pro';
+      if (scenario.benchmark === 'finished') s.latest_benchmark = benchmarkResult();
     }
     if (scenario.editRuntime) s.edit.runtime_path = scenario.editRuntime;
     s.capabilities.system_ram_total = (kind === 'mac' ? (scenario.memoryGb ?? 16) : 16) * GIB;
@@ -2900,6 +2998,53 @@ function hostScript(scenario: Scenario): void {
       case 'choose_media_folder':
       case 'choose_output_directory':
       case 'choose_custom_model':
+      case 'start_benchmark':
+        snapshot.runtime.active_job_id = 'benchmark-1';
+        emit('state-changed', null);
+        return null;
+      case 'benchmark_leaderboard_configured':
+        return Boolean(scenario.leaderboard);
+      case 'fetch_benchmark_leaderboard':
+        if (!scenario.leaderboard) throw { code: 'not_configured' };
+        return boardAnswer();
+      case 'submit_benchmark_leaderboard': {
+        if (!scenario.leaderboard) throw { code: 'not_configured' };
+        const sent = JSON.parse(String(args.body));
+        const mine = {
+          id: 'comm-mine',
+          hardware_combo: sent.hardware_combo,
+          suite_tier: sent.suite_tier,
+          hardware: {
+            cpu: { name: sent.hardware.cpu.name },
+            gpu: sent.hardware.gpu,
+            npu: sent.hardware.npu && { name: sent.hardware.npu.name },
+            ram_gb: sent.hardware.ram_gb,
+            unified_memory: sent.hardware.unified_memory,
+            os: sent.hardware.os,
+          },
+          scores: sent.scores,
+          runs: 1,
+          min_overall: sent.scores.overall,
+          max_overall: sent.scores.overall,
+          app_version: sent.app_version,
+        };
+        board.push(mine);
+        board.sort((a: Json, b: Json) => b.scores.overall - a.scores.overall);
+        const rank =
+          1 + board.filter((entry: Json) => entry.scores.overall > mine.scores.overall).length;
+        return {
+          status: 'uploaded',
+          message: 'Thanks. Your result is on the leaderboard.',
+          rank,
+          percentile: 50,
+          total_entries: board.length,
+          leaderboard_url: 'https://leaderboard.localsr.com/',
+          entries: structuredClone(board),
+        };
+      }
+      case 'open_leaderboard_page':
+      case 'open_privacy_page':
+        return null;
       case 'choose_benchmark_export':
       case 'choose_external_ffmpeg':
       case 'choose_edit_runtime':
@@ -3398,8 +3543,10 @@ type FakeHostControls = {
   playSave: () => Promise<void>;
   finishSave: () => Promise<void>;
   failSave: (message: string) => Promise<void>;
-  failures: Record<string, string>;
-  failOnce: Record<string, string>;
+  failures: Record<string, unknown>;
+  failOnce: Record<string, unknown>;
+  startBenchmark: () => void;
+  finishBenchmark: () => void;
   answers: Record<string, unknown>;
   emit: (event: string, payload: unknown) => void;
   finishDownload: (modelId: string) => void;
@@ -3458,7 +3605,7 @@ export async function failDownload(
   );
 }
 /** From now on the host refuses `command` with this message. */
-export async function refuse(page: Page, command: string, message: string): Promise<void> {
+export async function refuse(page: Page, command: string, message: unknown): Promise<void> {
   await page.evaluate(
     ([name, text]) =>
       ((window as unknown as { __fakeHost: FakeHostControls }).__fakeHost.failures[name] = text),
@@ -3473,6 +3620,24 @@ export async function refuseOnce(page: Page, command: string, message: string): 
       ((window as unknown as { __fakeHost: FakeHostControls }).__fakeHost.failOnce[name] = text),
     [command, message],
   );
+}
+
+/** The host answers `command` as it did before `refuse`. */
+export async function allow(page: Page, command: string): Promise<void> {
+  await page.evaluate(
+    (name) =>
+      delete (window as unknown as { __fakeHost: FakeHostControls }).__fakeHost.failures[name],
+    command,
+  );
+}
+
+/** The benchmark run starts, or ends with the result of the scenario's Mac. */
+export async function benchmarkRun(page: Page, step: 'start' | 'finish'): Promise<void> {
+  await page.evaluate((what) => {
+    const host = (window as unknown as { __fakeHost: FakeHostControls }).__fakeHost;
+    if (what === 'start') host.startBenchmark();
+    else host.finishBenchmark();
+  }, step);
 }
 
 /** From now on the host answers `command` with this value, whatever the arguments. */

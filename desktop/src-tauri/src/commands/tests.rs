@@ -16157,3 +16157,114 @@ mod own_settings_and_queue_end {
         assert_eq!(json["queue_summary"]["skipped"], 1);
     }
 }
+
+fn leaderboard_runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn a_leaderboard_error_serializes_as_a_bare_code() {
+    assert_eq!(
+        serde_json::to_value(LeaderboardError::code("busy")).unwrap(),
+        serde_json::json!({ "code": "busy" })
+    );
+    assert_eq!(
+        serde_json::to_value(LeaderboardError {
+            code: "refused",
+            detail: Some("Rejected: x".into()),
+        })
+        .unwrap(),
+        serde_json::json!({ "code": "refused", "detail": "Rejected: x" })
+    );
+}
+
+#[test]
+fn leaderboard_statuses_map_to_codes() {
+    assert_eq!(leaderboard_status_error(429, None).code, "busy");
+    assert_eq!(leaderboard_status_error(503, None).code, "refused");
+    assert_eq!(leaderboard_status_error(422, Some("no".into())).code, "refused");
+    assert_eq!(leaderboard_status_error(500, None).code, "refused");
+}
+
+#[test]
+fn a_build_without_a_usable_address_has_no_leaderboard() {
+    let rt = leaderboard_runtime();
+    for endpoint in [None, Some("http://example.invalid/v1/leaderboard"), Some("")] {
+        assert_eq!(
+            rt.block_on(fetch_leaderboard_from(endpoint)).unwrap_err().code,
+            "not_configured"
+        );
+        assert_eq!(
+            rt.block_on(submit_leaderboard_to(endpoint, "{}".into()))
+                .unwrap_err()
+                .code,
+            "not_configured"
+        );
+    }
+}
+
+#[test]
+fn an_unreachable_server_is_a_code_never_a_sentence_with_the_raw_error() {
+    let rt = leaderboard_runtime();
+    // Nothing listens on port 1 of the loopback address.
+    let endpoint = Some("https://127.0.0.1:1/v1/leaderboard");
+    let fetched = rt.block_on(fetch_leaderboard_from(endpoint)).unwrap_err();
+    assert_eq!(fetched, LeaderboardError::code("unreachable"));
+    let submitted = rt
+        .block_on(submit_leaderboard_to(endpoint, "{\"a\":1}".into()))
+        .unwrap_err();
+    assert_eq!(submitted, LeaderboardError::code("unreachable"));
+    let text = serde_json::to_string(&fetched).unwrap();
+    assert!(!text.contains("127.0.0.1") && !text.contains("error"));
+}
+
+#[test]
+fn a_body_that_is_not_a_json_object_is_never_sent() {
+    let rt = leaderboard_runtime();
+    for body in ["", "not json", "[1]", "3"] {
+        let error = rt
+            .block_on(submit_leaderboard_to(
+                Some("https://127.0.0.1:1/v1/leaderboard"),
+                body.into(),
+            ))
+            .unwrap_err();
+        assert_eq!(error.code, "refused", "{body}");
+    }
+}
+
+#[test]
+fn only_https_addresses_from_the_server_are_kept() {
+    assert_eq!(
+        sanitize_leaderboard_url(Some(" https://leaderboard.localsr.com/ ")).as_deref(),
+        Some("https://leaderboard.localsr.com/")
+    );
+    assert_eq!(sanitize_leaderboard_url(Some("http://x/")), None);
+    assert_eq!(sanitize_leaderboard_url(Some("javascript:alert(1)")), None);
+    assert_eq!(sanitize_leaderboard_url(None), None);
+}
+
+#[test]
+fn only_the_public_boards_own_address_is_opened() {
+    assert!(is_public_board_url("https://leaderboard.localsr.com/"));
+    assert!(is_public_board_url("https://leaderboard.localsr.com"));
+    assert!(is_public_board_url("https://leaderboard.localsr.com/?os=macOS"));
+    assert!(!is_public_board_url("https://leaderboard.localsr.com.evil.example/"));
+    assert!(!is_public_board_url("https://leaderboard.localsr.com/@evil.example"));
+    assert!(!is_public_board_url("http://leaderboard.localsr.com/"));
+    assert!(!is_public_board_url("https://example.com/"));
+    assert!(!is_public_board_url("file:///etc/passwd"));
+}
+
+#[test]
+fn a_build_knows_whether_it_has_a_leaderboard_without_asking_anyone() {
+    // The address is set when the build is made; this test build has none.
+    assert_eq!(
+        benchmark_leaderboard_configured(),
+        usable_leaderboard_endpoint(leaderboard_endpoint()).is_ok()
+    );
+    assert!(usable_leaderboard_endpoint(Some("https://leaderboard.localsr.com/v1/leaderboard")).is_ok());
+    assert!(usable_leaderboard_endpoint(Some("http://leaderboard.localsr.com/")).is_err());
+}

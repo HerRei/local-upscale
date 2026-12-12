@@ -252,8 +252,21 @@ describe('BenchmarkPanel', () => {
     expect(screen.getByText(/Showing 12 of 22 computers/)).toBeTruthy();
   });
 
-  it('a build without an endpoint has no load button and no share button', async () => {
-    const onFetchLeaderboard = vi.fn(async () => {
+  it('a build without an endpoint has no load button, no share button and fetches nothing', async () => {
+    const onFetchLeaderboard = vi.fn(async () => board());
+    render(BenchmarkPanel, {
+      snapshot: makeSnapshot(true),
+      onFetchLeaderboard,
+      onCheckConfigured: async () => false,
+    });
+    expect(await screen.findByText('This build has no leaderboard.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Load the board' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Share this result/ })).toBeNull();
+    expect(onFetchLeaderboard).not.toHaveBeenCalled();
+  });
+
+  it('a host that answers not_configured to a load ends in the same state', async () => {
+    const onFetchLeaderboard = vi.fn(async (): Promise<ReturnType<typeof board>> => {
       throw { code: 'not_configured' };
     });
     render(BenchmarkPanel, { snapshot: makeSnapshot(true), onFetchLeaderboard });

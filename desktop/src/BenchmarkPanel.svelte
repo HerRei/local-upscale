@@ -59,6 +59,7 @@
     api.fetchBenchmarkLeaderboard();
   export let onSubmitLeaderboard: (body: string) => Promise<LeaderboardSubmitResponse> = (body) =>
     api.submitBenchmarkLeaderboard(body);
+  export let onCheckConfigured: () => Promise<boolean> = () => api.benchmarkLeaderboardConfigured();
   export let onOpenLeaderboard: (url: string) => Promise<void> = (url) =>
     api.openLeaderboardPage(url);
   export let onOpenPrivacy: () => Promise<void> = () => api.openPrivacyPage();
@@ -132,6 +133,13 @@
 
   onMount(() => {
     persistedUpload = readPersistedUpload();
+    // A build without an address has no board and no share button; asking sends nothing.
+    void onCheckConfigured().then(
+      (configured) => {
+        if (!configured) boardFailure = { code: 'not_configured' };
+      },
+      () => {},
+    );
     // Only a board that was asked for once before loads by itself; nothing else is fetched.
     try {
       if (!boardLoaded && localStorage.getItem(LIVE_BOARD_OPT_IN_KEY) === '1') {

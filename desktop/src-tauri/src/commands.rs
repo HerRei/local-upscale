@@ -5377,6 +5377,25 @@ pub async fn submit_benchmark_leaderboard(
     })
 }
 
+/// Only the public board's own address is opened: the address comes from the server's answer.
+fn is_public_board_url(url: &str) -> bool {
+    url == "https://leaderboard.localsr.com"
+        || url
+            .strip_prefix("https://leaderboard.localsr.com/")
+            .is_some_and(|rest| !rest.contains(['@', '\\', ' ']))
+}
+
+#[tauri::command]
+pub fn open_leaderboard_page(url: String) -> AppResult<()> {
+    if !is_public_board_url(&url) {
+        return Err(AppError::Validation(
+            "That is not the address of the public leaderboard.".into(),
+        ));
+    }
+    open::that_detached(&url)
+        .map_err(|error| AppError::Config(format!("could not open the leaderboard: {error}")))
+}
+
 #[tauri::command]
 pub fn export_benchmark(state: State<'_, Arc<AppState>>, destination: String) -> AppResult<()> {
     let resolved = state.grants.check_export_file(Path::new(&destination))?;
