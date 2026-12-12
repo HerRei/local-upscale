@@ -914,3 +914,40 @@ def test_hide_and_delete_from_the_cli_show_at_once(served, sample):
     assert len(json.loads(call(base + "/v1/leaderboard")[1])["entries"]) == 1
     assert lb.main(["delete", "--db", app.store.path, "1"]) == 0
     assert b"No results yet." in call(base + "/")[1]
+
+
+# ------------------------------------------------------------- delete for good
+
+
+def test_delete_leaves_no_bytes_of_the_run_in_the_files(tmp_path):
+    db = tmp_path / "d.sqlite3"
+    service = lb.Store(db)  # stays open, as the running service does
+    marker = "Erasable Marker CPU Qzx"
+    service.add(make(marker), 1_790_000_000)
+    service.add(make("Keeper CPU", 1.3), 1_790_000_000)
+    service.groups()
+    assert lb.main(["delete", "--db", str(db), "1"]) == 0
+    files = [Path(str(db) + suffix) for suffix in ("", "-wal", "-shm")]
+    for f in files:
+        data = f.read_bytes() if f.exists() else b""
+        assert marker.encode() not in data and marker.lower().encode() not in data, f.name
+    assert [g["sub"]["hardware"]["cpu"]["name"] for g in service.groups()] == ["Keeper CPU"]
+
+
+def test_delete_says_not_finished_while_a_reader_holds_the_log_and_a_rerun_finishes(
+    tmp_path, capsys
+):
+    db = tmp_path / "busy.sqlite3"
+    service = lb.Store(db)
+    service.add(make("Busy Marker CPU"), 1_790_000_000)
+    reader = sqlite3.connect(db, isolation_level=None)
+    reader.execute("BEGIN")
+    reader.execute("SELECT COUNT(*) FROM submissions").fetchone()  # a read transaction stays open
+    assert lb.main(["delete", "--db", str(db), "1"]) == 1
+    assert "not finished" in capsys.readouterr().err
+    reader.execute("COMMIT")
+    reader.close()
+    assert lb.main(["delete", "--db", str(db), "1"]) == 0
+    assert b"Busy Marker CPU" not in b"".join(
+        Path(str(db) + x).read_bytes() for x in ("", "-wal", "-shm") if Path(str(db) + x).exists()
+    )

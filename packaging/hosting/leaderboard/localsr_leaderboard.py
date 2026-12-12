@@ -99,6 +99,10 @@ class Invalid(ValueError):
     pass
 
 
+class Scrub(RuntimeError):
+    """A delete removed the rows but could not yet clear every copy from the files."""
+
+
 # ---------------------------------------------------------------- validation
 
 
@@ -589,10 +593,32 @@ class Store:
             )
 
     def delete(self, ids) -> int:
+        """Delete runs for good: the rows, then every copy SQLite keeps (WAL frames, free pages).
+
+        Raises Scrub if a reader blocked the final checkpoint; the rows are gone by then, and
+        running delete again finishes the job."""
         with self.lock:
-            return sum(
-                self.db.execute("DELETE FROM submissions WHERE id=?", (i,)).rowcount for i in ids
-            )
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                n = sum(
+                    self.db.execute("DELETE FROM submissions WHERE id=?", (i,)).rowcount
+                    for i in ids
+                )
+                self.db.execute("COMMIT")
+            except BaseException:
+                if self.db.in_transaction:
+                    self.db.execute("ROLLBACK")
+                raise
+            self._checkpoint()
+            self.db.execute("VACUUM")  # rewrite the file: no free page or slack keeps a byte
+            self._checkpoint()
+        return n
+
+    def _checkpoint(self) -> None:
+        """Copy the WAL into the main file and truncate it to zero bytes."""
+        busy = self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+        if busy:
+            raise Scrub("another connection kept the write-ahead log open")
 
 
 def rank_groups(groups: list[dict], bucket: str, os_name: str | None = None) -> list[dict]:
@@ -1202,11 +1228,15 @@ def main(argv=None) -> int:
             )
         return 0
     ids = [int(i) for i in a.items]
-    n = {
-        "hide": lambda: store.set_hidden(ids, 1),
-        "unhide": lambda: store.set_hidden(ids, 0),
-        "delete": lambda: store.delete(ids),
-    }[a.cmd]()
+    try:
+        n = {
+            "hide": lambda: store.set_hidden(ids, 1),
+            "unhide": lambda: store.set_hidden(ids, 0),
+            "delete": lambda: store.delete(ids),
+        }[a.cmd]()
+    except (Scrub, sqlite3.OperationalError) as error:
+        print(f"{a.cmd}: not finished ({error}). Run the same command again.", file=sys.stderr)
+        return 1
     print(f"{a.cmd}: {n} run(s)")
     return 0
 
