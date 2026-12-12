@@ -504,6 +504,8 @@ class _CoreMLImage(torch.nn.Module):
         # shape -> {"program", "runner", "unit", "pending", "remaining"}
         self.states: OrderedDict[tuple[int, int], dict] = OrderedDict()
         self.active_unit: str | None = None
+        # The last "runs on" sentence, said again only when it changes.
+        self.unit_message: str | None = None
         self.batch_shape: tuple[int, int] | None = None
         self.batch_runners: dict[str, list] = {}
 
@@ -511,6 +513,7 @@ class _CoreMLImage(torch.nn.Module):
         return {
             "states": self.states,
             "active_unit": self.active_unit,
+            "unit_message": self.unit_message,
             "shape": self.shape,
             "batch_shape": self.batch_shape,
             "batch_runners": self.batch_runners,
@@ -519,6 +522,7 @@ class _CoreMLImage(torch.nn.Module):
     def restore_state(self, saved: dict) -> None:
         self.states = saved["states"]
         self.active_unit = saved["active_unit"]
+        self.unit_message = saved.get("unit_message")
         self.shape = saved["shape"]
         self.batch_shape = saved["batch_shape"]
         self.batch_runners = saved["batch_runners"]
@@ -840,7 +844,7 @@ class _CoreMLImage(torch.nn.Module):
         """
         if NEURAL_ENGINE not in self.units or shape != self._shape_for(*shape):
             return []
-        if shape[0] * shape[1] > self.maximum_pixels:
+        if shape[0] * shape[1] > self.maximum_pixels or self.normal_path_gave_up(shape):
             return []
         if self.batch_shape != shape:
             self.batch_shape = shape
@@ -881,20 +885,28 @@ class _CoreMLImage(torch.nn.Module):
         units = [unit for unit in (NEURAL_ENGINE, CORE_ML_GPU) if unit in self.batch_runners]
         units = units if gpu else [NEURAL_ENGINE]
         # The gate announces each unit it accepts; name the pair that shares the work.
-        self.active_unit = NEURAL_ENGINE
-        self._status(
-            f"{self.architecture} runs on {' and '.join(UNIT_LABELS[unit] for unit in units)}."
-        )
+        self._say_units(NEURAL_ENGINE, " and ".join(UNIT_LABELS[unit] for unit in units))
         return lanes
+
+    def normal_path_gave_up(self, shape: tuple[int, int]) -> bool:
+        """Whether the normal path runs PyTorch at this shape for the rest of the run: no
+        runner and no unit left to try (after a resource failure or the time budget)."""
+        state = self.states.get(shape)
+        return state is not None and state["runner"] is None and not state["remaining"]
 
     def forget_batch_unit(self, unit: str) -> None:
         """Drop a unit's batch runners after one failed; the next batch loads new ones."""
         self.batch_runners.pop(unit, None)
 
+    def _say_units(self, unit: str, labels: str) -> None:
+        """Say which units run the model, once: a run of photos or tiles repeats nothing."""
+        message = f"{self.architecture} runs on {labels}."
+        if self.active_unit != unit or self.unit_message != message:
+            self.active_unit, self.unit_message = unit, message
+            self._status(message)
+
     def _announce(self, unit: str) -> None:
-        if self.active_unit != unit:
-            self.active_unit = unit
-            self._status(f"{self.architecture} runs on {UNIT_LABELS.get(unit, unit)}.")
+        self._say_units(unit, UNIT_LABELS.get(unit, unit))
 
     def _gate(self, state: dict, padded: torch.Tensor) -> torch.Tensor | None:
         """Compare Core ML with PyTorch on a real tile and decide.
@@ -1045,6 +1057,9 @@ class CoreMLImageDescriptor:
 
     def forget_batch_unit(self, unit: str) -> None:
         self.model.forget_batch_unit(unit)
+
+    def normal_path_gave_up(self, shape: tuple[int, int]) -> bool:
+        return self.model.normal_path_gave_up(shape)
 
     def set_cancel_event(self, cancel_event):
         self.model.cancel_event = cancel_event

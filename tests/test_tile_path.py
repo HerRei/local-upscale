@@ -1,8 +1,11 @@
 """The tile loop's memory guard in safe-memory mode."""
 
+import gc
 import itertools
 import threading
 import time
+import types
+import weakref
 
 import numpy as np
 import pytest
@@ -25,14 +28,14 @@ class _Upscale(nn.Module):
 
 
 class _Adapter:
-    def __init__(self, scale=2):
+    def __init__(self, scale=2, half=False):
         self.model_info = NormalizedModelInfo(
             architecture="Dummy",
             scale=scale,
             in_channels=3,
             out_channels=3,
             tiling_supported=True,
-            half_supported=False,
+            half_supported=half,
             size_requirements_min=1,
             size_requirements_mult=1,
             filename="dummy.pth",
@@ -325,12 +328,13 @@ class _Conv(nn.Module):
 
 
 def _tiles_against_the_released_tail(device, precision, monkeypatch, *, mult=1, **options):
-    adapter = _Adapter(scale=2)
+    adapter = _Adapter(scale=2, half=True)
     adapter.model_info.size_requirements_mult = mult
     model = _Conv(2)
     monkeypatch.setattr(adapter, "load", lambda path, d, p: (model.to(d).to(p), None))
     engine = InferenceEngine(adapter)
     dev, dtype = engine.load_model("conv", device, precision, adapter.model_info)
+    assert dtype == (torch.float16 if precision == "fp16" and device != "cpu" else torch.float32)
     image = torch.rand((3, 37, 53), generator=torch.Generator().manual_seed(4))
     captured = []
     real_infer = engine._infer_tile
@@ -580,6 +584,10 @@ class _FixedShapeModel:
         self.lanes = lanes
         self.lane_requests = []
         self.forgotten = []
+        # Set to make the normal path give up on Core ML at its first call, as after a
+        # resource failure: it then runs PyTorch for the rest of the run.
+        self.gives_up = False
+        self.gave_up = False
 
     @property
     def fixed_input_shape(self):
@@ -596,11 +604,17 @@ class _FixedShapeModel:
     def forget_batch_unit(self, unit):
         self.forgotten.append(unit)
 
+    def normal_path_gave_up(self, shape):
+        return self.gave_up
+
     def __call__(self, image):
+        self.gave_up = self.gave_up or self.gives_up
         return self.model(image).clamp(0, 1)
 
 
-def _fixed_shape_photo(tmp_path, model, *, architecture="PULSE", bit_depth=8, cancel=None):
+def _fixed_shape_photo(
+    tmp_path, model, *, architecture="PULSE", bit_depth=8, cancel=None, safe=False
+):
     from dataclasses import replace
 
     adapter = _Adapter()
@@ -625,6 +639,7 @@ def _fixed_shape_photo(tmp_path, model, *, architecture="PULSE", bit_depth=8, ca
         8,
         cancel or threading.Event(),
         lambda *_: None,
+        safe_memory=safe,
         tile_callback=on_tile,
         temporary_directory=str(tmp_path),
         output_bit_depth=bit_depth,
@@ -829,19 +844,40 @@ def test_span_extremes_on_the_gpu_queue_go_through_the_normal_recovery(tmp_path)
 
 
 @needs_gpu
-def test_a_stop_lets_the_queued_gpu_copies_land(tmp_path):
+def test_a_stop_lets_the_queued_gpu_copies_land(tmp_path, monkeypatch):
+    serial, *_ = _gpu_photo(tmp_path, safe=True)
+    closes = []
+    real_close = inference._GpuAhead.close
+
+    def close(self):
+        queued = {index: entry[0] for index, entry in self.pending.items()}
+        real_close(self)
+        closes.append((queued, dict(self.pending), dict(self.sources)))
+
+    monkeypatch.setattr(inference._GpuAhead, "close", close)
     with pytest.raises(InterruptedError):
         _gpu_photo(tmp_path, safe=False, cancel=threading.Event())
+    (queued, pending, sources), *_ = closes
+    tiles = list(inference.generate_tiles(170, 150, 48, 8, 2))
+    assert list(queued) == [3]  # stopped before tile 3, which tile 2 had queued
+    for index, pixels in queued.items():
+        tile = tiles[index]
+        region = serial[
+            :, tile.out_y : tile.out_y + tile.out_h, tile.out_x : tile.out_x + tile.out_w
+        ]
+        assert np.array_equal(pixels.numpy(), region)  # the copy landed before the close
+    assert pending == {} and sources == {}
 
 
 @needs_gpu
 @pytest.mark.parametrize("float_output", [False, True])
 def test_video_frames_on_the_gpu_queue_match_one_tile_at_a_time(float_output):
-    adapter = _Adapter()
+    adapter = _Adapter(half=True)
     network = _Conv(2)
     adapter.load = lambda path, d, p: (network.to(d).to(p), None)
     engine = InferenceEngine(adapter)
     engine.load_model("conv", _GPU, "fp16", adapter.model_info)
+    assert engine._loaded_precision == torch.float16
     frame = torch.rand((3, 90, 130), generator=torch.Generator().manual_seed(11))
     results = [
         engine.process_frame(
@@ -877,7 +913,7 @@ def _small_span(seed=12):
 def _span_photo(tmp_path, network, device="cpu", precision="fp32"):
     from dataclasses import replace
 
-    adapter = _Adapter()
+    adapter = _Adapter(half=True)
     adapter.model_info = replace(adapter.model_info, architecture="SPAN")
     adapter.load = lambda path, d, p: (network.to(d).to(p), None)
     engine = InferenceEngine(adapter)
@@ -897,7 +933,7 @@ def _span_photo(tmp_path, network, device="cpu", precision="fp32"):
     )
     pixels = np.array(writer.get_array())
     writer.cleanup()
-    return pixels
+    return pixels, engine._loaded_precision
 
 
 def test_span_fuses_its_convolutions_once_at_load(tmp_path, monkeypatch):
@@ -924,9 +960,10 @@ def test_fused_span_gives_the_bytes_of_fusing_on_every_tile(
 
     network = _small_span()
     reference_network = copy.deepcopy(network)
-    fused = _span_photo(tmp_path, network, device, precision)
+    fused, dtype = _span_photo(tmp_path, network, device, precision)
+    assert dtype == (torch.float16 if precision == "fp16" else torch.float32)
     monkeypatch.setattr(inference, "_fuse_span_once", lambda model: None)
-    reference = _span_photo(tmp_path, reference_network, device, precision)
+    reference, _ = _span_photo(tmp_path, reference_network, device, precision)
     assert np.array_equal(fused, reference)
 
 
@@ -934,6 +971,13 @@ def test_fused_span_gives_the_bytes_of_fusing_on_every_tile(
 # Apple GPU: one launch instead of a tile grid, the same bytes.
 
 needs_mps = pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs an Apple GPU")
+
+
+@pytest.fixture
+def measured_small_networks(monkeypatch):
+    """The small PULSE and SPAN below count as measured, with the real models' memory."""
+    monkeypatch.setitem(inference.WHOLE_FRAME_MEASURED, ("PULSE", 8, 2, 2), 1536)
+    monkeypatch.setitem(inference.WHOLE_FRAME_MEASURED, ("SPAN", 16, 6, 2), 3072)
 
 
 def _small_pulse(fail_above=None):
@@ -952,7 +996,7 @@ def _small_pulse(fail_above=None):
     return network, sizes
 
 
-def _pulse_frames(network, halo, safe, frames=1, tile=32):
+def _pulse_frames(network, halo, safe, frames=1, tile=32, cancel=None):
     from dataclasses import replace
 
     adapter = _Adapter()
@@ -968,26 +1012,29 @@ def _pulse_frames(network, halo, safe, frames=1, tile=32):
             adapter.model_info,
             tile,
             halo,
-            threading.Event(),
+            threading.Event() if cancel is None else cancel(index),
             lambda *_: None,
             safe_memory=safe,
             whole_frame=True,
         )
-        for _ in range(frames)
+        for index in range(frames)
     ]
 
 
 @needs_mps
+@pytest.mark.usefixtures("measured_small_networks")
 def test_a_video_frame_runs_in_one_piece_when_the_network_sees_no_further_than_the_halo():
     network, sizes = _small_pulse()
     tiled = _pulse_frames(network, 8, safe=True)[0]
     sizes.clear()
     whole = _pulse_frames(network, 8, safe=False)[0]
-    assert sizes == [(90 + 2 * 8, 130 + 2 * 8)]  # the frame and its padded border
+    # After the probe: the frame and its padded border, in one piece.
+    assert sizes[-1] == (90 + 2 * 8, 130 + 2 * 8) and len(sizes) == 5 + 1
     assert np.array_equal(whole, tiled)
 
 
 @needs_mps
+@pytest.mark.usefixtures("measured_small_networks")
 def test_a_network_that_sees_past_the_halo_keeps_its_tiles():
     network, sizes = _small_pulse()
     _pulse_frames(network, 4, safe=False)
@@ -995,12 +1042,13 @@ def test_a_network_that_sees_past_the_halo_keeps_its_tiles():
 
 
 @needs_mps
+@pytest.mark.usefixtures("measured_small_networks")
 def test_a_whole_frame_out_of_memory_falls_back_to_the_tiles_and_stays_there():
     network, sizes = _small_pulse(fail_above=100)
     tiled = _pulse_frames(network, 8, safe=True)[0]
     sizes.clear()
     first, second = _pulse_frames(network, 8, safe=False, frames=2)
-    assert sizes[0] == (106, 146)
+    assert sizes[5] == (106, 146)  # right after the probe
     assert sizes.count((106, 146)) == 1  # the second frame went straight to tiles
     assert np.array_equal(first, tiled)
     assert np.array_equal(second, tiled)
@@ -1050,7 +1098,8 @@ def _span_frame(network, safe):
     engine.neural_engine_enabled = False
     engine.load_model("span", "mps", "fp32", adapter.model_info)
     frame = torch.rand((3, 90, 130), generator=torch.Generator().manual_seed(17))
-    frame[:, 40, 60], frame[:, 40, 61] = 0.125, 0.375
+    # Outside the probe's top-left 2 x 2 tiles, which therefore match.
+    frame[:, 40, 100], frame[:, 40, 101] = 0.125, 0.375
     return engine.process_frame(
         frame,
         adapter.model_info,
@@ -1064,16 +1113,18 @@ def _span_frame(network, safe):
 
 
 @needs_mps
+@pytest.mark.usefixtures("measured_small_networks")
 def test_an_unstable_whole_frame_is_recovered_tile_by_tile_as_before():
     network, sizes = _marked_span()
     tiled = _span_frame(network, safe=True)
     sizes.clear()
     whole = _span_frame(network, safe=False)
-    assert sizes[0] == (90 + 48, 130 + 48)  # tried whole first
+    assert sizes[5] == (90 + 48, 130 + 48)  # tried whole first, after the probe
     assert len(sizes) > 2
     assert np.array_equal(whole, tiled)
 
 
+@pytest.mark.usefixtures("measured_small_networks")
 def test_a_whole_frame_the_gpu_refuses_for_another_reason_goes_to_the_tiles(monkeypatch):
     network, sizes = _small_pulse()
 
@@ -1142,6 +1193,7 @@ def test_out_of_memory_lets_the_queued_tile_go_before_clearing(tmp_path, monkeyp
 
 
 @needs_mps
+@pytest.mark.usefixtures("measured_small_networks")
 def test_tiles_off_the_8_pixel_grid_keep_their_tiles():
     # The GPU's convolution blocks would see the pixels at other places in one piece.
     network, sizes = _small_pulse()
@@ -1150,6 +1202,7 @@ def test_tiles_off_the_8_pixel_grid_keep_their_tiles():
 
 
 @needs_mps
+@pytest.mark.usefixtures("measured_small_networks")
 def test_a_whole_frame_that_would_take_much_of_the_memory_cap_keeps_its_tiles(monkeypatch):
     # 106 x 146 padded pixels at 1.5 KB (PULSE), twice that in fp32 (this model has no fp16),
     # need about 48 MB: half of a 40 MB cap is too little, half of 100 MB is enough.
@@ -1160,4 +1213,328 @@ def test_a_whole_frame_that_would_take_much_of_the_memory_cap_keeps_its_tiles(mo
     monkeypatch.setattr(inference, "_device_memory_cap", lambda device, fraction: 100 * 2**20)
     sizes.clear()
     _pulse_frames(network, 8, safe=False)
-    assert len(sizes) == 1
+    assert sizes[-1] == (106, 146) and len(sizes) == 5 + 1  # the probe, then one piece
+
+
+# CUDA and ROCm: the queue marks the stream of the GPU the user chose, and it runs only behind
+# a switch until it has been measured there.
+
+
+class _TwoGpus:
+    """Stands in for torch.cuda on a machine with two GPUs whose current device is cuda:0."""
+
+    def __init__(self, monkeypatch):
+        self.recorded = []
+        gpus = self
+
+        class Stream:
+            def __init__(self, device):
+                self.device = device
+
+        class Event:
+            def record(self, stream=None):
+                gpus.recorded.append((stream or gpus.current_stream()).device)
+
+            def synchronize(self):
+                pass
+
+        self.stream = Stream
+        monkeypatch.setattr(torch.cuda, "Event", Event)
+        monkeypatch.setattr(torch.cuda, "current_stream", self.current_stream)
+        monkeypatch.setattr(torch.cuda, "synchronize", lambda device=None: None)
+        monkeypatch.setattr(inference, "_DEVICE_QUANTISES", {})
+
+    def current_stream(self, device=None):
+        return self.stream(torch.device("cuda", 0) if device is None else torch.device(device))
+
+
+class _HostTiles:
+    """An engine whose tiles run on the host, for the queue's own bookkeeping."""
+
+    def _tile_input(self, tile, image, model, halo):
+        return image[:, :8, :8], 0, 0
+
+    def _launch_tile(self, tile_input, *args, **kwargs):
+        core = tile_input.clone()
+        return types.SimpleNamespace(core=core, finite=torch.tensor(True), unstable=[])
+
+
+def test_the_cuda_queue_marks_the_stream_of_the_chosen_gpu(monkeypatch):
+    gpus = _TwoGpus(monkeypatch)
+    monkeypatch.setenv("LOCALSR_GPU_QUEUE_CUDA", "1")
+    tiles = list(inference.generate_tiles(40, 40, 16, 4, 2))
+    ahead = inference._GpuAhead(
+        _HostTiles(),
+        tiles,
+        torch.rand((3, 40, 40)),
+        _Adapter().model_info,
+        torch.device("cuda", 1),
+        torch.float16,
+        None,
+        4,
+        float_output=False,
+        bit_depth=8,
+    )
+    ahead.take(0)
+    ahead.close()
+    assert gpus.recorded == [torch.device("cuda", 1)] * 2
+
+
+def test_a_cuda_gpu_takes_one_tile_at_a_time_without_the_switch(monkeypatch):
+    _TwoGpus(monkeypatch)
+    monkeypatch.delenv("LOCALSR_GPU_QUEUE_CUDA", raising=False)
+    engine = InferenceEngine(_Adapter())
+    arguments = (
+        _Conv(2),
+        list(inference.generate_tiles(100, 100, 32, 4, 2)),
+        torch.rand((3, 100, 100)),
+        _Adapter().model_info,
+        torch.device("cuda", 1),
+        torch.float16,
+        4,
+    )
+    assert engine._tiles_ahead(*arguments, safe_memory=False) is None
+    monkeypatch.setenv("LOCALSR_GPU_QUEUE_CUDA", "1")
+    assert isinstance(engine._tiles_ahead(*arguments, safe_memory=False), inference._GpuAhead)
+
+
+class _Uploads(TorchFunctionMode):
+    """Weak references to the host tensors of every queued upload to a device."""
+
+    def __init__(self):
+        super().__init__()
+        self.sources = []
+
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+        kwargs = kwargs or {}
+        if (
+            getattr(func, "__name__", "") == "to"
+            and kwargs.get("non_blocking")
+            and isinstance(args[0], torch.Tensor)
+            and args[0].device.type == "cpu"
+        ):
+            self.sources.append(weakref.ref(args[0]))
+        return func(*args, **kwargs)
+
+
+@needs_gpu
+def test_a_queued_upload_keeps_its_source_until_the_queue_lets_it_go():
+    network = _Conv(2).to(_GPU)
+    calls = []
+
+    def fail_second(module, inputs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("the second tile failed")
+
+    network.register_forward_pre_hook(fail_second)
+    image = torch.rand((3, 150, 170), generator=torch.Generator().manual_seed(20))
+    ahead = inference._GpuAhead(
+        InferenceEngine(_Adapter()),
+        list(inference.generate_tiles(170, 150, 48, 8, 2)),
+        image,
+        _Adapter().model_info,
+        torch.device(_GPU),
+        torch.float32,
+        network,
+        8,
+        float_output=False,
+        bit_depth=8,
+    )
+    uploads = _Uploads()
+    try:
+        with uploads:
+            ahead.take(0)  # queues tile 1, whose network fails after its upload was queued
+    except RuntimeError:
+        pass
+    gc.collect()
+    assert len(uploads.sources) == 2
+    assert uploads.sources[1]() is not None
+    ahead.close()
+    gc.collect()
+    assert uploads.sources[1]() is None
+
+
+# Neural Engine lanes: photos only, never in safe mode, and not once the normal path has given
+# up on Core ML.
+
+
+def test_safe_memory_keeps_one_runner(tmp_path):
+    model = _FixedShapeModel(_Network(), 64)
+    serial, _ = _fixed_shape_photo(tmp_path, _FixedShapeModel(_Network(), 64, lanes=False))
+    pixels, _ = _fixed_shape_photo(tmp_path, model, safe=True)
+    assert np.array_equal(pixels, serial)
+    assert model.lane_requests == []
+    assert model.log["peak"] == 0
+
+
+def test_video_frames_take_no_neural_engine_lanes():
+    model = _FixedShapeModel(_Network(), 64)
+    adapter = _Adapter()
+    adapter.load = lambda path, d, p: (model, None)
+    engine = InferenceEngine(adapter)
+    engine.load_model("fixed", "cpu", "fp32", adapter.model_info)
+    frame = torch.rand((3, 150, 170), generator=torch.Generator().manual_seed(9))
+    for _ in range(2):
+        engine.process_frame(
+            frame, adapter.model_info, 48, 8, threading.Event(), lambda *_: None, safe_memory=False
+        )
+    assert model.lane_requests == []
+    assert model.log["peak"] == 0
+
+
+def test_lanes_stop_once_the_normal_path_gives_up_on_core_ml(tmp_path):
+    broken = {_window_key(5): 30.0}  # lane tile 5 goes to the normal path, which gives up
+    serial, _ = _fixed_shape_photo(
+        tmp_path, _FixedShapeModel(_Network(broken), 64, lanes=False), architecture="SPAN"
+    )
+    model = _FixedShapeModel(_Network(broken), 64)
+    model.gives_up = True
+    pixels, events = _fixed_shape_photo(tmp_path, model, architecture="SPAN")
+    assert np.array_equal(pixels, serial)
+    # Tiles 0-6 were started on the lanes (6 before the normal path gave up at 5); none after.
+    assert sum(runner.calls for runner in model.runners) == 7
+    assert [index for kind, index in events if kind == "completed"] == list(range(1, 17))
+
+
+# Device types without measured paths of their own (DirectML, XPU) keep the released tile path.
+
+
+class _OtherDeviceOutput(torch.Tensor):
+    """Output on a device type such as DirectML: no aminmax, and only dense tensors are
+    copied to the host."""
+
+    @property
+    def device(self):
+        return torch.device("privateuseone", 0)
+
+    @classmethod
+    def __torch_function__(cls, func, types, args=(), kwargs=None):
+        kwargs = kwargs or {}
+        name = getattr(func, "__name__", "")
+        if name == "aminmax":
+            raise RuntimeError("aminmax is not implemented for this device")
+        to_host = name == "cpu" or (name == "to" and "cpu" in map(str, args[1:]))
+        if to_host and not args[0].is_contiguous():
+            raise RuntimeError("only dense tensors are copied to the host")
+        result = super().__torch_function__(func, types, args, kwargs)
+        return result.as_subclass(torch.Tensor) if to_host else result
+
+
+class _OnOtherDevice(nn.Module):
+    def __init__(self, network):
+        super().__init__()
+        self.network = network
+
+    def forward(self, x):
+        return self.network(x).as_subclass(_OtherDeviceOutput)
+
+
+@pytest.mark.parametrize("architecture", ["Dummy", "SPAN"])
+@pytest.mark.parametrize("bit_depth", [8, 16])
+def test_another_device_type_keeps_the_released_tile_path(tmp_path, architecture, bit_depth):
+    from dataclasses import replace
+
+    results = []
+    for wrap in (False, True):
+        adapter = _Adapter()
+        adapter.model_info = replace(adapter.model_info, architecture=architecture)
+        network = _Conv(2)
+        model = _OnOtherDevice(network) if wrap else network
+        adapter.load = lambda path, d, p, model=model: (model, None)
+        engine = InferenceEngine(adapter)
+        engine.neural_engine_enabled = False
+        writer = engine.process_image(
+            {"tensor": torch.rand((3, 70, 90), generator=torch.Generator().manual_seed(21))},
+            adapter.model_info,
+            "other",
+            "cpu",
+            "fp32",
+            32,
+            6,
+            threading.Event(),
+            lambda *_: None,
+            safe_memory=False,
+            temporary_directory=str(tmp_path),
+            output_bit_depth=bit_depth,
+        )
+        frame = engine.process_frame(
+            torch.rand((3, 50, 70), generator=torch.Generator().manual_seed(22)),
+            adapter.model_info,
+            32,
+            6,
+            threading.Event(),
+            lambda *_: None,
+            safe_memory=False,
+            float_output=True,
+        )
+        results.append((np.array(writer.get_array()), frame))
+        writer.cleanup()
+    assert np.array_equal(results[0][0], results[1][0])
+    assert np.array_equal(results[0][1], results[1][1])
+
+
+def test_safe_memory_on_another_device_type_clears_after_every_tile(monkeypatch):
+    clears = []
+    monkeypatch.setattr(inference, "_clear_device_cache", lambda device: clears.append(device))
+    engine = InferenceEngine(_Adapter())
+    for _ in range(3):
+        engine.after_tile(torch.device("privateuseone", 0), True)
+    assert len(clears) == 3
+
+
+@needs_mps
+def test_a_network_whose_whole_frames_were_not_measured_keeps_its_tiles():
+    network, sizes = _small_pulse()  # 8 channels and 2 blocks: no measured configuration
+    _pulse_frames(network, 8, safe=False)
+    assert (90 + 2 * 8, 130 + 2 * 8) not in sizes
+
+
+# Whole frames run only after a one-time probe on this device found them equal to the tiles.
+
+
+@needs_mps
+@pytest.mark.usefixtures("measured_small_networks")
+def test_whole_frames_run_after_a_probe_that_matches_the_tiles():
+    network, sizes = _small_pulse()
+    tiled = _pulse_frames(network, 8, safe=True)[0]
+    sizes.clear()
+    first, second = _pulse_frames(network, 8, safe=False, frames=2)
+    whole = (90 + 2 * 8, 130 + 2 * 8)
+    probe = sizes[: sizes.index(whole)]
+    # 64 x 64 pixels, 2 x 2 tiles of 32: once in one piece and once in tiles, then never again.
+    assert probe.count((64 + 2 * 8, 64 + 2 * 8)) == 1 and len(probe) == 5
+    assert sizes[len(probe) :] == [whole, whole]
+    assert np.array_equal(first, tiled) and np.array_equal(second, tiled)
+
+
+@needs_mps
+@pytest.mark.usefixtures("measured_small_networks")
+def test_a_probe_that_sees_a_difference_keeps_the_tiles():
+    network, sizes = _small_pulse()
+
+    def differ_in_one_piece(module, inputs, output):
+        # A GPU whose larger inputs come out with other bytes.
+        if inputs[0].shape[-1] > 64:
+            return output + 2 / 255
+
+    network.register_forward_hook(differ_in_one_piece)
+    tiled = _pulse_frames(network, 8, safe=True)[0]
+    sizes.clear()
+    first, second = _pulse_frames(network, 8, safe=False, frames=2)
+    assert sizes.count((64 + 2 * 8, 64 + 2 * 8)) == 1  # probed once
+    assert (90 + 2 * 8, 130 + 2 * 8) not in sizes
+    assert np.array_equal(first, tiled) and np.array_equal(second, tiled)
+
+
+@needs_mps
+@pytest.mark.usefixtures("measured_small_networks")
+def test_a_stop_is_checked_before_every_whole_frame():
+    network, sizes = _small_pulse()
+    stopped = threading.Event()
+    stopped.set()
+    with pytest.raises(InterruptedError):
+        _pulse_frames(
+            network, 8, safe=False, frames=2, cancel=lambda i: stopped if i else threading.Event()
+        )
+    assert sizes.count((90 + 2 * 8, 130 + 2 * 8)) == 1  # the second frame never started

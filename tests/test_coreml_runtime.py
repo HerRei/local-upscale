@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import logging
 import re
 import threading
 import time
@@ -1224,3 +1225,43 @@ def test_elapsed_time_counts_from_the_start_of_the_whole_preparation(fake_coreml
     assert "Preparing the faster path (once per model and tile size)" in seen[0]
     assert "0 s so far" in seen[0] and "40 s so far" in seen[1]
     assert "starts on the standard path in 80 s" in seen[1]
+
+
+def test_lanes_say_their_unit_once_for_a_run_of_photos(fake_coreml, monkeypatch, caplog):
+    monkeypatch.setattr(coreml_runtime, "_NativeRunner", FakeRunner)
+    descriptor = CoreMLImageDescriptor(
+        fake_coreml.original, units=(NEURAL_ENGINE, CORE_ML_GPU), identity="once"
+    )
+    messages = []
+    descriptor.set_status_callback(messages.append)
+    with caplog.at_level(logging.INFO, logger=coreml_runtime.__name__):
+        for _ in range(3):  # three photos
+            assert len(descriptor.batch_lanes(image(32, 32)[None], (32, 32), gpu=False)) == 2
+    assert [message for message in messages if " runs on " in message] == [
+        "SPAN runs on the Neural Engine."
+    ]
+    assert [r.getMessage() for r in caplog.records].count("SPAN runs on the Neural Engine.") == 1
+
+
+def test_no_lanes_once_the_normal_path_gave_up_on_core_ml(fake_coreml, monkeypatch):
+    monkeypatch.setattr(coreml_runtime, "_NativeRunner", FakeRunner)
+    descriptor = CoreMLImageDescriptor(
+        fake_coreml.original, units=(NEURAL_ENGINE,), identity="gave-up"
+    )
+    messages = []
+    descriptor.set_status_callback(messages.append)
+    run(descriptor)  # the gate accepts the Neural Engine and stores it
+    shape = descriptor.model.shape
+    assert FakeProgram.stores[("gave-up", shape)][NEURAL_ENGINE]["accepted"]
+    assert not descriptor.normal_path_gave_up(shape)
+
+    def out_of_resources(inputs):
+        raise MemoryError("Core ML could not allocate memory")
+
+    fake_coreml.runners[0].predict = out_of_resources
+    run(descriptor)  # this run continues on PyTorch
+    assert descriptor.normal_path_gave_up(shape)
+    loads = len(fake_coreml.loads)
+    assert descriptor.batch_lanes(image(*shape)[None], shape, gpu=False) == []
+    assert len(fake_coreml.loads) == loads  # no runner was loaded for lanes
+    assert messages[-1] == "SPAN runs on the GPU, not the Neural Engine."

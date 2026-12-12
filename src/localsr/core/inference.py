@@ -60,6 +60,23 @@ class UnstableRestorationError(ValueError):
     """Raw restoration values are invalid before descriptor range clipping."""
 
 
+# Device types with the tile path's own, measured paths: one-pass checks (aminmax), the core
+# cropped and rounded where the output is, and safe memory's guard. Any other device type
+# (DirectML, XPU) keeps the released path: the whole output copied to the host, then cropped.
+_OWN_PATH_TYPES = frozenset({"cpu", "mps", "cuda"})
+
+
+def _own_paths(device) -> bool:
+    return getattr(device, "type", None) in _OWN_PATH_TYPES
+
+
+def _value_range(values: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """The lowest and highest value (NaN if any is NaN), in one pass where it is measured."""
+    if _own_paths(values.device):
+        return torch.aminmax(values)
+    return values.amin(), values.amax()
+
+
 def _span_unstable(output: torch.Tensor) -> torch.Tensor:
     """Whether SPAN's raw output is unusable, as a tensor on the output's device.
 
@@ -69,7 +86,7 @@ def _span_unstable(output: torch.Tensor) -> torch.Tensor:
     a NaN makes both ends NaN, and NaN fails both comparisons, so non-finite
     values count as out of range.
     """
-    low, high = torch.aminmax(output)
+    low, high = _value_range(output)
     return ~((low >= -4) & (high <= 5))
 
 
@@ -85,7 +102,7 @@ def _nafnet_unstable(output: torch.Tensor, source: torch.Tensor) -> torch.Tensor
     A denoiser should not invent this much colour or replace half the SDR
     signal in a pixel. Non-finite values fail the range test, as in _span_unstable.
     """
-    low, high = torch.aminmax(output)
+    low, high = _value_range(output)
     added_chroma = (output.amax(dim=1) - output.amin(dim=1)) - (
         source.amax(dim=1) - source.amin(dim=1)
     )
@@ -135,6 +152,8 @@ def _clear_device_cache(device: torch.device) -> None:
 def _all_finite(values: torch.Tensor) -> torch.Tensor:
     """``torch.isfinite(values).all()`` in one pass and without a mask the size of the
     output: a NaN makes both ends NaN, and an infinity is an end itself."""
+    if not _own_paths(values.device):
+        return torch.isfinite(values).all()
     low, high = torch.aminmax(values)
     return torch.isfinite(low) & torch.isfinite(high)
 
@@ -423,9 +442,9 @@ class _LaunchedTile:
     """A tile whose network is queued: its output core, still on the device, and the
     checks that decide whether its pixels may be used."""
 
-    def __init__(self, core, finite, unstable, architecture, source):
+    def __init__(self, core, finite, unstable, architecture):
         self.core, self.finite, self.unstable = core, finite, unstable
-        self.architecture, self.source = architecture, source
+        self.architecture = architecture
 
     def require_usable(self) -> None:
         if any(bool(flag) for flag in self.unstable):
@@ -449,14 +468,33 @@ class _LaunchedTile:
         return pixels.numpy()
 
 
+# The queue was measured on the Apple GPU only. CUDA and ROCm use it only with this set to 1.
+GPU_QUEUE_CUDA_SWITCH = "LOCALSR_GPU_QUEUE_CUDA"
+
+
 def _queue_backend(device) -> tuple[Callable[[], Any], Callable[[], None]] | None:
-    """The event type and the full wait of a GPU whose work runs in queue order."""
+    """For a GPU whose work runs in queue order: an event that marks the end of the work
+    queued so far, and the wait for all of it."""
     if not isinstance(device, torch.device):
         return None
     if device.type == "mps" and hasattr(torch.mps, "Event"):
-        return torch.mps.Event, torch.mps.synchronize
-    if device.type == "cuda":  # CUDA and ROCm
-        return torch.cuda.Event, functools.partial(torch.cuda.synchronize, device)
+
+        def mark_mps():
+            event = torch.mps.Event()
+            event.record()
+            return event
+
+        return mark_mps, torch.mps.synchronize
+    if device.type == "cuda" and os.environ.get(GPU_QUEUE_CUDA_SWITCH) == "1":  # CUDA and ROCm
+
+        def mark_cuda():
+            event = torch.cuda.Event()
+            # The chosen GPU's stream: without one, the event marks the current device's,
+            # which is cuda:0 whatever GPU the job runs on.
+            event.record(torch.cuda.current_stream(device))
+            return event
+
+        return mark_cuda, functools.partial(torch.cuda.synchronize, device)
     return None
 
 
@@ -490,8 +528,11 @@ class _GpuAhead:
         self.float_output, self.bit_depth = float_output, bit_depth
         self.wide = float_output or bit_depth == 16
         self.rounds_here = not self.wide and _quantises_like_cpu(device)
-        self.event, self.synchronize = _queue_backend(device)
+        self.mark, self.synchronize = _queue_backend(device)
         self.pending: dict[int, tuple] = {}
+        # Each queued upload's host memory, kept until its tile is taken or the queue is
+        # closed: the copy may still read it after a failure later in the launch.
+        self.sources: dict[int, list] = {}
 
     def _start(self, index: int) -> None:
         if index >= len(self.tiles) or index in self.pending:
@@ -507,7 +548,7 @@ class _GpuAhead:
             self.model,
             top,
             left,
-            non_blocking=True,
+            keep=self.sources.setdefault(index, []),
         )
         if self.rounds_here:
             core = _quantise_8bit(launched.core)
@@ -517,9 +558,7 @@ class _GpuAhead:
         flags = torch.stack([launched.finite, *launched.unstable])
         pixels = core.to("cpu", non_blocking=True)
         checks = flags.to("cpu", non_blocking=True)
-        event = self.event()
-        event.record()
-        self.pending[index] = (pixels, checks, event, (launched, core, flags))
+        self.pending[index] = (pixels, checks, self.mark(), (launched, core, flags))
 
     def take(self, index: int) -> np.ndarray | None:
         """Tile ``index``'s pixels, or None for the normal path; queues the next tile first."""
@@ -527,6 +566,7 @@ class _GpuAhead:
         self._start(index + 1)
         pixels, checks, event, _ = self.pending.pop(index)
         event.synchronize()
+        self.sources.pop(index, None)
         if not bool(checks[0]) or bool(checks[1:].any()):
             return None
         if self.wide:
@@ -536,10 +576,12 @@ class _GpuAhead:
         return pixels.numpy()
 
     def close(self) -> None:
-        if self.pending:
-            # Queued copies still write into their CPU tensors: let them land first.
+        if self.pending or self.sources:
+            # Queued copies still write into their CPU tensors and read their sources:
+            # let them land first.
             self.synchronize()
-            self.pending.clear()
+        self.pending.clear()
+        self.sources.clear()
 
 
 class _NeuralEngineAhead:
@@ -552,10 +594,23 @@ class _NeuralEngineAhead:
     renders or recovers it; after a failed call no further tile is started here.
     """
 
-    def __init__(self, runners, tiles, img_tensor, model_info, shape, bit_depth: int, forget=None):
+    def __init__(
+        self,
+        runners,
+        tiles,
+        img_tensor,
+        model_info,
+        shape,
+        bit_depth: int,
+        forget=None,
+        gave_up=None,
+    ):
         from concurrent.futures import ThreadPoolExecutor
 
         self.forget = forget  # drops a failed unit's runners, so the next photo loads new ones
+        # Whether the normal path now runs PyTorch: the lanes then stop, so the rest of the
+        # photo comes out as on one runner.
+        self.gave_up = gave_up
         self.runners = runners[:2]
         self.tiles, self.image, self.info = tiles, img_tensor, model_info
         self.shape, self.bit_depth = shape, bit_depth
@@ -563,6 +618,7 @@ class _NeuralEngineAhead:
         self.pool = ThreadPoolExecutor(2, thread_name_prefix="localsr-neural-engine")
         self.futures: dict[int, Any] = {}
         self.failed_unit: str | None = None
+        self.stopped = False
 
     def _render(self, runner, tile) -> np.ndarray | None:
         window = _fixed_window(self.image, tile, self.shape)
@@ -578,7 +634,12 @@ class _NeuralEngineAhead:
             return _fixed_tile_pixels(output, tile, top, left, self.info, self.bit_depth)
 
     def _start(self, index: int) -> None:
-        if index < len(self.tiles) and index not in self.futures and self.failed_unit is None:
+        if (
+            index < len(self.tiles)
+            and index not in self.futures
+            and self.failed_unit is None
+            and not self.stopped
+        ):
             runner = self.runners[index % 2]
             self.futures[index] = (
                 runner,
@@ -587,12 +648,17 @@ class _NeuralEngineAhead:
 
     def take(self, index: int) -> np.ndarray | None:
         """Tile ``index``'s pixels, or None for the normal path; starts the next tile first."""
+        if not self.stopped and callable(self.gave_up) and self.gave_up(self.shape):
+            self.stopped = True
         self._start(index)
         self._start(index + 1)
         entry = self.futures.pop(index, None)
         if entry is None:
             return None
         runner, future = entry
+        if self.stopped:
+            future.cancel()  # started before the normal path gave up, which renders it now
+            return None
         try:
             return future.result()
         except InterruptedError:
@@ -663,10 +729,12 @@ def _fuse_span_once(model) -> None:
 # A video frame of a network whose output pixel sees no further than the halo comes out the
 # same in one piece as in tiles. On a GPU one piece is faster (no halo recomputed, one launch):
 # x4 on an M1 Pro, 720p PULSE 427 -> 341 ms and SPAN 451 -> 376 ms a frame, 1080p PULSE
-# 994 -> 739 ms and SPAN 1074 -> 861 ms. A whole frame needs this much device memory per padded
-# input pixel in FP16 (1080p peaks 3.2 GB PULSE, 6.1 GB SPAN), FP32 twice as much; it runs whole
-# only while that stays within half the allocator's cap.
-WHOLE_FRAME_BYTES_PER_PIXEL = {"PULSE": 1536, "SPAN": 3072}
+# 994 -> 739 ms and SPAN 1074 -> 861 ms. Only the configurations measured there run whole:
+# (architecture, channels, blocks, scale) -> device memory per padded input pixel in FP16
+# (1080p peaks 3.2 GB PULSE-64x8, 6.1 GB SPAN 48x6), FP32 twice as much. A frame runs whole
+# only while that stays within half the allocator's cap. PULSE-96x12 sees 26 pixels, within
+# the halo, but was not measured: its frames keep their tiles.
+WHOLE_FRAME_MEASURED = {("PULSE", 64, 8, 4): 1536, ("SPAN", 48, 6, 4): 3072}
 WHOLE_FRAME_CAP_SHARE = 0.5
 
 
@@ -691,6 +759,25 @@ def _receptive_radius(model, architecture: str) -> int | None:
         # conv_1, three 3x3 Conv3XC per block, conv_2 and the upsampler's 3x3
         return 3 + 3 * len(blocks) if blocks else None
     return None
+
+
+def _network_config(model, architecture: str, scale: int) -> tuple | None:
+    """(architecture, channels, blocks, scale) of a PULSE or SPAN network, as in
+    WHOLE_FRAME_MEASURED; None for any other network."""
+    network = getattr(model, "model", model)
+    if architecture == "PULSE":
+        channels = getattr(getattr(network, "stem", None), "out_channels", None)
+        body = getattr(network, "body", None)
+        blocks = len(body) if isinstance(body, torch.nn.Sequential) else None
+    elif architecture == "SPAN":
+        first = getattr(getattr(network, "conv_1", None), "eval_conv", None)
+        channels = getattr(first, "out_channels", None)
+        blocks = sum(type(m).__name__ == "SPAB" for m in network.modules()) or None
+    else:
+        return None
+    if channels is None or blocks is None:
+        return None
+    return architecture, int(channels), blocks, int(scale)
 
 
 def _integrated_gpu(backend, device: torch.device) -> bool:
@@ -989,6 +1076,8 @@ class InferenceEngine:
         self._memory_cap_fraction: dict[str, float | None] = {}
         self._safe_guards: dict[str, _SafeMemoryGuard] = {}
         self._whole_frames_too_large: set[tuple[str | None, int, int]] = set()
+        # Whether whole frames gave their tiles' bytes, per device, model, precision and kind.
+        self._whole_frame_verdicts: dict[tuple, bool] = {}
         self._loaded_backend_ids: dict[str, str] = {}
         self._loaded_stamps: dict[str, tuple[int, int, int, int, int] | None] = {}
         self._prepared_backends: dict[
@@ -1237,6 +1326,11 @@ class InferenceEngine:
         """In safe memory, clear the device cache and collect garbage when memory runs high
         (see _SafeMemoryGuard); normal mode keeps the cache for the next tile."""
         if not safe_memory:
+            return
+        if not _own_paths(device):
+            # The guard was not measured here: clear after every tile, as released.
+            _clear_device_cache(device)
+            gc.collect()
             return
         key = str(device)
         guard = self._safe_guards.get(key)
@@ -1516,8 +1610,8 @@ class InferenceEngine:
         safe_memory: bool,
     ) -> bool:
         """Whether a video frame runs in one piece on an Apple GPU: the same pixels as
-        tiles, because the network sees no further than the halo, and it fits well
-        within the memory cap (WHOLE_FRAME_BYTES_PER_PIXEL).
+        tiles, because the network sees no further than the halo, a measured configuration
+        that fits well within the memory cap (WHOLE_FRAME_MEASURED).
 
         The GPU's convolutions work in small blocks, so a pixel's value can depend on
         where it sits in the input: tile origins on a multiple of 8 keep every pixel at
@@ -1533,8 +1627,10 @@ class InferenceEngine:
             or device.type != "mps"
         ):
             return False
+        per_pixel = WHOLE_FRAME_MEASURED.get(_network_config(model, architecture, model_info.scale))
+        if per_pixel is None:
+            return False
         cap = _device_memory_cap(device, self._memory_cap_fraction.get(str(device)))
-        per_pixel = WHOLE_FRAME_BYTES_PER_PIXEL.get(architecture, 0)
         need = per_pixel * (height + 2 * halo) * (width + 2 * halo)
         if precision != torch.float16:
             need *= 2
@@ -1547,6 +1643,74 @@ class InferenceEngine:
             and not hasattr(model, "fixed_input_shape")
             and (self._active_path, height, width) not in self._whole_frames_too_large
         )
+
+    def _whole_frames_match_tiles(
+        self,
+        model,
+        model_info,
+        device: torch.device,
+        precision: torch.dtype,
+        img_tensor: torch.Tensor,
+        tile_size: int,
+        halo: int,
+        float_output: bool,
+        cancel_event: threading.Event,
+    ) -> bool:
+        """Whether this device gives a whole frame its tiles' bytes: probed once per device,
+        model, precision and output kind, on the frame's top-left 2 x 2 tiles, run once in one
+        piece and once in tiles. Any difference, or any failure, keeps the tiles."""
+        key = (_device_key(device), self._active_path, str(precision), bool(float_output))
+        known = self._whole_frame_verdicts.get(key)
+        if known is not None:
+            return known
+        _, height, width = img_tensor.shape
+        crop = img_tensor[:, : min(height, 2 * tile_size), : min(width, 2 * tile_size)]
+        _, crop_h, crop_w = crop.shape
+        scale = model_info.scale
+
+        def render(size: int) -> np.ndarray:
+            out = np.zeros(
+                (model_info.out_channels, crop_h * scale, crop_w * scale),
+                dtype=np.float32 if float_output else np.uint8,
+            )
+            for tile in generate_tiles(crop_w, crop_h, size, halo, scale):
+                if cancel_event.is_set():
+                    raise InterruptedError("Cancelled")
+                out[
+                    :, tile.out_y : tile.out_y + tile.out_h, tile.out_x : tile.out_x + tile.out_w
+                ] = self._run_tile_once(
+                    tile,
+                    crop,
+                    model_info,
+                    device,
+                    precision,
+                    halo,
+                    model,
+                    float_output=float_output,
+                )
+            return out
+
+        log = logging.getLogger(__name__)
+        started = time.perf_counter()
+        try:
+            matches = bool(np.array_equal(render(max(crop_h, crop_w)), render(tile_size)))
+        except InterruptedError:
+            raise
+        except Exception as error:  # noqa: BLE001 - out of memory or unstable values: tiles
+            log.warning("Whole video frames keep their tiles: the probe failed: %s", error)
+            if _out_of_memory(error):
+                self._cleared_after_out_of_memory(device)
+            matches = False
+        log.info(
+            "Whole video frames on %s %s (probe of %dx%d px, %.0f ms).",
+            device,
+            "give the tiles' bytes" if matches else "differ from the tiles: tiles",
+            crop_w,
+            crop_h,
+            (time.perf_counter() - started) * 1000,
+        )
+        self._whole_frame_verdicts[key] = matches
+        return matches
 
     def _tiles_ahead(
         self,
@@ -1561,14 +1725,16 @@ class InferenceEngine:
         safe_memory: bool,
         float_output: bool = False,
         bit_depth: int = 8,
+        photo: bool = False,
     ) -> "_GpuAhead | _NeuralEngineAhead | None":
         """The next tile's work, started while the loop handles this one, where the backend
-        allows it: two Neural Engine runners, or a GPU's queue (Apple, CUDA, ROCm) outside
-        safe mode, which keeps one tile at a time."""
+        allows it: two Neural Engine runners for a ``photo``, or a GPU's queue (Apple; CUDA
+        and ROCm behind GPU_QUEUE_CUDA_SWITCH). Safe mode keeps one tile at a time."""
         if len(tiles) < 2:
             return None
         if callable(getattr(model, "batch_lanes", None)):
-            if float_output:
+            # Video frames keep one runner: lanes per frame would load and announce them again.
+            if float_output or safe_memory or not photo:
                 return None
             return self._neural_engine_ahead(model, tiles, img_tensor, model_info, bit_depth)
         if (
@@ -1622,6 +1788,7 @@ class InferenceEngine:
             shape,
             bit_depth,
             forget=getattr(model, "forget_batch_unit", None),
+            gave_up=getattr(model, "normal_path_gave_up", None),
         )
 
     def _tile_input(
@@ -1727,9 +1894,13 @@ class InferenceEngine:
         core_top: int,
         core_left: int,
         *,
-        non_blocking: bool = False,
+        keep: list | None = None,
     ) -> "_LaunchedTile":
-        """Queue one prepared tile's network; its core and checks stay on the device."""
+        """Queue one prepared tile's network; its core and checks stay on the device.
+
+        With ``keep``, the upload is queued without waiting and its host memory is added
+        to ``keep``, which the caller holds until the device has run the copy.
+        """
         mult = model_info.size_requirements_mult
         min_size = model_info.size_requirements_min
         square = getattr(model_info, "size_requirements_square", False)
@@ -1752,9 +1923,9 @@ class InferenceEngine:
         if staging is not None:
             # Core ML reads CPU memory; skip the round trip through the GPU.
             tile_input_device = source.to(staging, torch.float32)
-        elif non_blocking:
-            # The copy runs later on the GPU's queue; ``source`` is kept until it has.
+        elif keep is not None:
             source = source.contiguous()
+            keep.append(source)
             tile_input_device = source.to(device, non_blocking=True).to(precision)
         else:
             tile_input_device = source.to(device).to(precision)
@@ -1795,14 +1966,17 @@ class InferenceEngine:
                 hook.remove()
 
         scale = model_info.scale
+        output = out_device.squeeze(0)
+        if not _own_paths(out_device.device):
+            output = output.to(torch.float32).cpu()
         # Only the core leaves the device; the halo and the size padding stay behind.
-        core = out_device.squeeze(0)[
+        core = output[
             :,
             core_top * scale : (core_top + tile.core_h) * scale,
             core_left * scale : (core_left + tile.core_w) * scale,
         ]
         # Checked on the whole output, read once its pixels are back: no wait of its own.
-        return _LaunchedTile(core, _all_finite(out_device), unstable, architecture, source)
+        return _LaunchedTile(core, _all_finite(out_device), unstable, architecture)
 
     def process_frame(
         self,
@@ -1869,6 +2043,17 @@ class InferenceEngine:
             and not whole
             and self._whole_frame_on_gpu(
                 model, model_info, device, h, w, tile_size, halo, precision, safe_memory
+            )
+            and self._whole_frames_match_tiles(
+                model,
+                model_info,
+                device,
+                precision,
+                img_tensor,
+                tile_size,
+                halo,
+                float_output,
+                cancel_event,
             )
         )
         if whole or whole_on_gpu:
@@ -2211,6 +2396,7 @@ class InferenceEngine:
                             halo,
                             safe_memory=safe_memory,
                             bit_depth=output_bit_depth,
+                            photo=True,
                         )
                         if statistics is None
                         else None
