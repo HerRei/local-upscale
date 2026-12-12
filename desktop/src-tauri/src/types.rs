@@ -1043,6 +1043,24 @@ pub struct LastSteps {
     pub directory: std::path::PathBuf,
 }
 
+/// A photo job whose finished result is being written: from the engine's status that the
+/// write began (or its `result_picture_ready`) until the job's `job_completed`, `job_failed` or
+/// `job_cancelled`. Only `job_completed` says the file is in place. Kept by job id, as an
+/// earlier photo of a batch can still be saving after the next one started.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct SavingResult {
+    pub job_id: String,
+    /// The finished picture's size in pixels once the engine holds it in memory; 0 until
+    /// then, and for a save that never offers it (16-bit, DNG, a kept part).
+    pub width: u32,
+    pub height: u32,
+    /// The finished picture's preview in the preview folder, made from the pixels being
+    /// written; empty until it arrived, and for a photo the window does not show.
+    pub preview_url: String,
+    pub preview_width: u32,
+    pub preview_height: u32,
+}
+
 /// The step files the running lone photo job is asked to write.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StepFilesRun {
@@ -1332,6 +1350,9 @@ pub struct RuntimeStatus {
     /// Set when a lone photo job with step results ends (S6 keeps its full-size files).
     #[serde(default)]
     pub last_steps: Option<LastSteps>,
+    /// The photo jobs whose results are being written, in the order their saves began.
+    #[serde(default)]
+    pub saving: Vec<SavingResult>,
     /// The preview patch's two variants; present when the engine lists `patch_preview`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patches: Option<Patches>,
@@ -1592,6 +1613,16 @@ impl RuntimeStatus {
             .filter(|url| !url.is_empty())
             .collect()
     }
+
+    /// Ends every save the engine was making (it stopped or was stopped); returns their
+    /// pictures for the caller to release from the preview folder.
+    pub fn take_saving(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.saving)
+            .into_iter()
+            .map(|entry| entry.preview_url)
+            .filter(|url| !url.is_empty())
+            .collect()
+    }
 }
 
 impl Default for RuntimeStatus {
@@ -1639,6 +1670,7 @@ impl Default for RuntimeStatus {
             main_model: String::new(),
             job_steps: Vec::new(),
             last_steps: None,
+            saving: Vec::new(),
             patches: None,
             autopilot: None,
             job_step_names: Vec::new(),

@@ -220,6 +220,9 @@ pub(crate) fn runtime_preview_urls(runtime: &RuntimeStatus) -> Vec<&str> {
     for step in &runtime.job_steps {
         urls.push(step.preview_url.as_str());
     }
+    for saving in &runtime.saving {
+        urls.push(saving.preview_url.as_str());
+    }
     urls
 }
 

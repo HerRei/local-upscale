@@ -23,7 +23,7 @@ use crate::{
     state::{emit_state_changed, lock, AppState},
     types::{
         BenchmarkResult, CapabilityInfo, DeviceInfo, EngineInfo, JobStep, RuntimeStatus,
-        StepFilesRun, WorkerEnvelope, PROTOCOL_VERSION,
+        SavingResult, StepFilesRun, WorkerEnvelope, PROTOCOL_VERSION,
     },
 };
 
@@ -655,7 +655,7 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
         install_token: pending_start.as_ref().map(|(_, token)| token.clone()),
     });
     drop(engine_files);
-    {
+    let unsaved = {
         let mut runtime = lock(&state.runtime)?;
         runtime.worker = "starting".into();
         runtime.status_title = "Starting engine".into();
@@ -663,7 +663,9 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
         // A new engine has run nothing yet.
         runtime.hardware_note.clear();
         runtime.engine_retry = false;
-    }
+        runtime.take_saving()
+    };
+    let _ = cleanup_stale_previews(&state, unsaved);
     crate::patch_preview::engine_started(&state);
     crate::autopilot::engine_started(&state);
     emit_state_changed(&app);
@@ -884,6 +886,8 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
             // The killed or crashed engine's job ends here, its route note with it.
             let active = runtime.take_active_job();
             stale_steps = runtime.take_job_steps();
+            // The engine wrote these; whatever it had not renamed into place is gone.
+            stale_steps.extend(runtime.take_saving());
             if let Some(run) = runtime.step_files_run.take() {
                 let _ = std::fs::remove_dir_all(run.directory);
             }
@@ -1940,6 +1944,7 @@ fn handle_worker_envelope(
         }
     }
     attach_preview_url_to_envelope(state, &mut envelope);
+    mark_save_start(&mut envelope);
     // Apply native state first so a frontend callback can immediately issue a
     // command against the state represented by this envelope.
     let _ = app.emit("worker-message", envelope.clone());
@@ -1957,6 +1962,14 @@ fn handle_worker_envelope(
         crate::tray::sync(app);
     }
 
+    // The shown photo's finished picture, while its file is written.
+    if let Some(request) = saving_preview_request(state, &envelope) {
+        if let Err(error) = send(state, &request) {
+            if cfg!(debug_assertions) {
+                eprintln!("Could not request the finished picture: {error}");
+            }
+        }
+    }
     // Request the final full-image preview after updating native state.
     if let Some(request) = completion_preview_request(state, &envelope).filter(|_| !background) {
         if let Err(error) = send(state, &request) {
@@ -2305,6 +2318,7 @@ fn is_job_scoped(message_type: &str) -> bool {
             | "live_preview_frame"
             | "live_preview_warning"
             | "engine_status"
+            | "result_picture_ready"
             | "job_completed"
             | "video_job_completed"
             | "job_cancelled"
@@ -2461,6 +2475,116 @@ fn finalize_run_status(state: &AppState, message_type: &str) -> AppResult<()> {
 }
 
 fn apply_worker_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppResult<()> {
+    if track_saving(state, envelope)? {
+        return Ok(());
+    }
+    apply_job_messages(state, envelope)?;
+    end_saving(state, envelope)
+}
+
+fn pixels(data: &Value, key: &str) -> u32 {
+    u32::try_from(integer(data, key)).unwrap_or(0)
+}
+
+/// The save of a photo's result, kept by job id: from the status that its write began, or
+/// its `result_picture_ready`, until its job ends. Returns
+/// true for a picture answered by job id. It belongs to that job's save only; its empty path
+/// must never be matched by the result and comparison previews, which are found by path.
+fn track_saving(state: &AppState, envelope: &WorkerEnvelope) -> AppResult<bool> {
+    let data = &envelope.data;
+    let id = string(data, "job_id");
+    if id.is_empty() {
+        return Ok(false);
+    }
+    let entry = |runtime: &mut RuntimeStatus| -> usize {
+        if let Some(at) = runtime.saving.iter().position(|entry| entry.job_id == id) {
+            return at;
+        }
+        runtime.saving.push(SavingResult {
+            job_id: id.clone(),
+            ..SavingResult::default()
+        });
+        runtime.saving.len() - 1
+    };
+    match envelope.message_type.as_str() {
+        "engine_status" if is_save_start(envelope) => {
+            let mut runtime = lock(&state.runtime)?;
+            entry(&mut runtime);
+            Ok(false)
+        }
+        "result_picture_ready" => {
+            let mut runtime = lock(&state.runtime)?;
+            let at = entry(&mut runtime);
+            runtime.saving[at].width = pixels(data, "width");
+            runtime.saving[at].height = pixels(data, "height");
+            Ok(false)
+        }
+        "preview_ready" => {
+            let encoded = string(data, "jpeg_base64");
+            let url = if encoded.is_empty() {
+                None
+            } else {
+                crate::preview_cache::save_jpeg_base64(&state.paths.preview_root, &encoded).ok()
+            };
+            let stale = {
+                let mut runtime = lock(&state.runtime)?;
+                match runtime.saving.iter_mut().find(|entry| entry.job_id == id) {
+                    // The answer for a job that ended meanwhile is kept nowhere.
+                    None => url.unwrap_or_default(),
+                    Some(saving) => match url {
+                        None => String::new(),
+                        Some(url) => {
+                            saving.preview_width = pixels(data, "preview_width");
+                            saving.preview_height = pixels(data, "preview_height");
+                            std::mem::replace(&mut saving.preview_url, url)
+                        }
+                    },
+                }
+            };
+            cleanup_stale_previews(state, vec![stale])?;
+            Ok(true)
+        }
+        // The engine no longer holds the picture; the save goes on without it.
+        "preview_failed" => Ok(true),
+        _ => Ok(false),
+    }
+}
+
+/// A job's end ends its save. Only `job_completed` says the file is in place: the shown
+/// photo's picture then stays on screen until the saved file's own preview, asked for by its
+/// path, replaces it. Any other end lets the picture go.
+fn end_saving(state: &AppState, envelope: &WorkerEnvelope) -> AppResult<()> {
+    let kind = envelope.message_type.as_str();
+    if !matches!(kind, "job_completed" | "job_failed" | "job_cancelled") {
+        return Ok(());
+    }
+    let data = &envelope.data;
+    let id = string(data, "job_id");
+    let stale = {
+        let mut runtime = lock(&state.runtime)?;
+        let Some(at) = runtime.saving.iter().position(|entry| entry.job_id == id) else {
+            return Ok(());
+        };
+        let url = runtime.saving.remove(at).preview_url;
+        let shown = kind == "job_completed"
+            && !data
+                .get("partial")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            && runtime.active_job_id.is_empty()
+            && runtime.last_output_path == string(data, "output_path")
+            && runtime.result_preview_data_url.is_empty();
+        if shown {
+            runtime.result_preview_data_url = url;
+            String::new()
+        } else {
+            url
+        }
+    };
+    cleanup_stale_previews(state, vec![stale])
+}
+
+fn apply_job_messages(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppResult<()> {
     let id = string(&envelope.data, "job_id");
     let (member, background, batch_keep, batch_ids) = {
         let runtime = lock(&state.runtime)?;
@@ -3608,7 +3732,9 @@ pub(crate) fn apply_job_envelope(
                 let mut stale = runtime.take_job_steps();
                 // A video frame thumbnail is a live preview, not a completed
                 // before/after result. The full-output request issued by the host
-                // will populate this again only after it has decoded successfully.
+                // will populate this again only after it has decoded successfully;
+                // until then a photo shows the picture its file was written from
+                // (`end_saving`).
                 stale.push(std::mem::take(&mut runtime.result_preview_data_url));
                 runtime.progress = 100.0;
                 runtime.last_output_path = output;
@@ -3821,6 +3947,24 @@ fn attach_preview_url_to_envelope(state: &AppState, envelope: &mut WorkerEnvelop
                 .filter(|url| !url.is_empty());
             if let (Some(url), Some(data)) = (url, envelope.data.as_object_mut()) {
                 data.insert("preview_url".into(), Value::String(url));
+            }
+        }
+        // A saving photo's picture, answered by job id: in the preview folder now.
+        "preview_ready" if !string(&envelope.data, "job_id").is_empty() => {
+            let id = string(&envelope.data, "job_id");
+            let url = state.runtime.lock().ok().and_then(|runtime| {
+                runtime
+                    .saving
+                    .iter()
+                    .find(|entry| entry.job_id == id)
+                    .map(|entry| entry.preview_url.clone())
+                    .filter(|url| !url.is_empty())
+            });
+            if let Some(data) = envelope.data.as_object_mut() {
+                data.remove("jpeg_base64");
+                if let Some(url) = url {
+                    data.insert("preview_url".into(), Value::String(url));
+                }
             }
         }
         // The picture is in the preview folder now; the window loads it by its URL.
@@ -4761,6 +4905,44 @@ fn finished_notice(state: &AppState, data: &Value) -> Option<String> {
     } else {
         format!("{base} A fix was skipped; open LocalSR for details.")
     })
+}
+
+/// The start of the status the engine sends as a photo's result begins to be written
+/// (`emit_save_status` in src/localsr/worker/image_job.py), e.g. "Writing a 6,400 × 4,268
+/// PNG (27 MP).".
+const SAVE_STATUS_PREFIX: &str = "Writing a ";
+
+fn is_save_start(envelope: &WorkerEnvelope) -> bool {
+    envelope.message_type == "engine_status"
+        && string(&envelope.data, "message").starts_with(SAVE_STATUS_PREFIX)
+}
+
+/// The shown photo's finished picture, asked for by its job id as soon as the engine holds it
+/// (`result_picture_ready`), while its file is still being written. A photo off screen (a
+/// batch photo saved while the next one runs) is not asked for: nothing would show it.
+fn saving_preview_request(state: &AppState, envelope: &WorkerEnvelope) -> Option<Value> {
+    if envelope.message_type != "result_picture_ready" {
+        return None;
+    }
+    let id = string(&envelope.data, "job_id");
+    let runtime = state.runtime.lock().ok()?;
+    let saving = runtime.saving.iter().any(|entry| entry.job_id == id);
+    (saving && runtime.active_job_id == id).then(|| {
+        json!({"type": "preview_request", "data": {
+            "job_id": id,
+            "max_dimension": RESULT_PREVIEW_MAX_DIMENSION,
+        }})
+    })
+}
+
+/// The window learns that a photo's write began from the engine's status, marked so that it
+/// need not read the status text.
+fn mark_save_start(envelope: &mut WorkerEnvelope) {
+    if is_save_start(envelope) {
+        if let Some(data) = envelope.data.as_object_mut() {
+            data.insert("saving".into(), Value::Bool(true));
+        }
+    }
 }
 
 /// A completed comparison must come from the full output file, never from the
