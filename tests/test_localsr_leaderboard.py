@@ -67,6 +67,11 @@ BAD = {
     "empty workloads": lambda: mutate(["workloads"], []),
     "too many workloads": lambda: mutate(["workloads"], SAMPLE["workloads"] * 7),
     "unknown preset": lambda: mutate(["workloads", 0, "preset"], "magic"),
+    "preset as object": lambda: mutate(["workloads", 0, "preset"], {}),
+    "preset as list": lambda: mutate(["workloads", 0, "preset"], ["quick"]),
+    "os as list": lambda: mutate(["hardware", "os"], ["macOS"]),
+    "tier as object": lambda: mutate(["suite_tier"], {"standard": 1}),
+    "device type as list": lambda: mutate(["workloads", 0, "device_type"], ["cpu"]),
     "markup in cpu name": lambda: mutate(["hardware", "cpu", "name"], "<script>alert(1)</script>"),
     "email in gpu name": lambda: mutate(["hardware", "gpu", "name"], "alice@example.com gpu"),
     "path in npu name": lambda: mutate(["hardware", "npu", "name"], "C:\\Users\\alice\\npu"),
@@ -565,3 +570,10 @@ def test_server_errors_and_disconnects_print_nothing(tmp_path, capsys):
         srv.server_close()
     out = capsys.readouterr()
     assert out.err == "" and out.out == ""
+
+
+def test_a_url_the_parser_refuses_is_a_400(served):
+    _, base = served
+    for method in (b"GET", b"POST"):
+        out = _raw(_port(base), method + b" http://[bad/v1/leaderboard HTTP/1.0\r\nHost: x\r\n\r\n")
+        assert out.startswith(b"HTTP/1.0 400"), out[:40]
