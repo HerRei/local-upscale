@@ -1200,6 +1200,8 @@ fn sample_media() -> crate::types::MediaItem {
         remove_marks: 0,
         remove_rev: 0,
         step_areas: Default::default(),
+        own_settings: None,
+        skip_reason: None,
         repair_found: 0,
         error: String::new(),
         selected: false,

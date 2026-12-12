@@ -37,6 +37,7 @@ import {
   getStepStrokes,
   importImageSequence,
   setRepairStrokes,
+  setMediaSettings,
   setStepStrokes,
   setImageSequenceFps,
   installEngine,
@@ -430,6 +431,31 @@ it('reads and writes the strokes of a painted step by its id', async () => {
     mediaId: 'm1',
     step: 'noise',
     strokes,
+  });
+});
+
+it('gives a file its own settings, or takes them away with null', async () => {
+  const own = {
+    quality: 'best' as const,
+    content: 'photo' as const,
+    fixes: [],
+    preset_pins: {},
+    selected_model_id: 'hat_s_x4',
+    selected_video_model_id: '',
+    fix_stages: [],
+    output_scale: 2,
+  };
+  invoke.mockResolvedValueOnce(undefined);
+  await setMediaSettings('m1', own);
+  expect(invoke).toHaveBeenLastCalledWith('set_media_settings', {
+    mediaId: 'm1',
+    settings: own,
+  });
+  invoke.mockResolvedValueOnce(undefined);
+  await setMediaSettings('m1', null);
+  expect(invoke).toHaveBeenLastCalledWith('set_media_settings', {
+    mediaId: 'm1',
+    settings: null,
   });
 });
 

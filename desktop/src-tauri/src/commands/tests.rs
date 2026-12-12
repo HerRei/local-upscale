@@ -227,6 +227,8 @@ fn plain_image(path: &str) -> crate::types::MediaItem {
         remove_marks: 0,
         remove_rev: 0,
         step_areas: Default::default(),
+        own_settings: None,
+        skip_reason: None,
         error: String::new(),
         selected: true,
     }
@@ -2173,6 +2175,8 @@ fn image_jobs_request_a_bounded_nonblocking_progressive_preview() {
         remove_marks: 0,
         remove_rev: 0,
         step_areas: Default::default(),
+        own_settings: None,
+        skip_reason: None,
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -2343,6 +2347,8 @@ fn image_recipe_serializes_restore_and_upscale_in_order_and_sends_no_face_stage(
         remove_marks: 0,
         remove_rev: 0,
         step_areas: Default::default(),
+        own_settings: None,
+        skip_reason: None,
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -2654,6 +2660,8 @@ fn video_media() -> crate::types::MediaItem {
         remove_marks: 0,
         remove_rev: 0,
         step_areas: Default::default(),
+        own_settings: None,
+        skip_reason: None,
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -3512,6 +3520,8 @@ fn a_start_that_cannot_be_written_is_refused_before_anything_is_queued() {
         remove_marks: 0,
         remove_rev: 0,
         step_areas: Default::default(),
+        own_settings: None,
+        skip_reason: None,
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -3885,6 +3895,8 @@ fn video_restore_and_fix_first_build_stages_names_and_reject_temporal() {
         remove_marks: 0,
         remove_rev: 0,
         step_areas: Default::default(),
+        own_settings: None,
+        skip_reason: None,
         repair_found: 0,
         audio_warning: String::new(),
         error: String::new(),
@@ -6758,6 +6770,8 @@ fn photo_media() -> crate::types::MediaItem {
         remove_marks: 0,
         remove_rev: 0,
         step_areas: Default::default(),
+        own_settings: None,
+        skip_reason: None,
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -7228,6 +7242,8 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         remove_marks: 0,
         remove_rev: 0,
         step_areas: Default::default(),
+        own_settings: None,
+        skip_reason: None,
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -7866,6 +7882,8 @@ fn precision_auto_validates_and_falls_back_to_fp32_without_engine_feature() {
         remove_marks: 0,
         remove_rev: 0,
         step_areas: Default::default(),
+        own_settings: None,
+        skip_reason: None,
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -15828,4 +15846,314 @@ fn sending_a_job_clears_last_prepare_so_selecting_again_prepares_again() {
 
     prepare_next_photo_job(&state).unwrap();
     assert_eq!(receiver.try_iter().count(), 1);
+}
+
+mod own_settings_and_queue_end {
+    use super::*;
+    use crate::types::EnhanceSettings;
+
+    /// The shared plan of `estimate_input` as one file's own settings.
+    fn own_of(scale: u32, fixes: bool) -> EnhanceSettings {
+        let shared = estimate_input(scale);
+        EnhanceSettings {
+            selected_model_id: shared.model_id,
+            fix_stages: if fixes { shared.fix_stages } else { Vec::new() },
+            output_scale: scale,
+            ..Default::default()
+        }
+    }
+
+    fn batch(ids: &[&str]) -> StartBatchInput {
+        StartBatchInput {
+            media_ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+            batch_mode: true,
+            ..estimate_input(4)
+        }
+    }
+
+    fn requests(state: &AppState) -> Vec<serde_json::Value> {
+        let mut requests = Vec::new();
+        loop {
+            let database = lock(&state.database).unwrap();
+            let Some(job) = database.next_queued_job().unwrap() else {
+                break;
+            };
+            database
+                .finish_job(&job.id, "completed", "out.png", "")
+                .unwrap();
+            let mut request: serde_json::Value = serde_json::from_str(&job.request_json).unwrap();
+            // The test photos are named after their ids.
+            let path = request["data"]["image_path"].as_str().unwrap().to_owned();
+            let name = Path::new(&path)
+                .file_stem()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            request["media_id"] = name.into();
+            requests.push(request);
+        }
+        requests
+    }
+
+    fn scale_of(request: &serde_json::Value) -> u64 {
+        request["data"]["output_scale"].as_u64().unwrap()
+    }
+
+    fn fix_count(request: &serde_json::Value) -> usize {
+        request["data"]["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|stage| stage["fix"].is_string())
+            .count()
+    }
+
+    #[test]
+    fn a_photo_keeps_its_own_settings_and_the_others_do_not() {
+        let (_directory, state) = estimate_state();
+        set_media_settings_checked(&state, "a", Some(&own_of(2, false))).unwrap();
+        let media = lock(&state.database).unwrap().list_media().unwrap();
+        assert_eq!(media[0].own_settings, Some(own_of(2, false)));
+        assert_eq!(media[1].own_settings, None);
+        let snapshot = serde_json::to_value(&media[0]).unwrap();
+        assert_eq!(snapshot["own_settings"]["output_scale"], 2);
+        assert!(serde_json::to_value(&media[1])
+            .unwrap()
+            .get("own_settings")
+            .is_none());
+        set_media_settings_checked(&state, "a", None).unwrap();
+        assert_eq!(
+            lock(&state.database).unwrap().list_media().unwrap()[0].own_settings,
+            None
+        );
+        assert!(set_media_settings_checked(&state, "missing", Some(&own_of(2, false))).is_err());
+    }
+
+    #[test]
+    fn settings_that_the_saved_settings_would_refuse_are_refused() {
+        let (_directory, state) = estimate_state();
+        let mut bad = own_of(2, false);
+        bad.output_scale = 0;
+        assert!(set_media_settings_checked(&state, "a", Some(&bad)).is_err());
+        let mut bad = own_of(2, false);
+        bad.quality = "no_such_quality".into();
+        assert!(set_media_settings_checked(&state, "a", Some(&bad)).is_err());
+        assert_eq!(
+            lock(&state.database)
+                .unwrap()
+                .get_media("a")
+                .unwrap()
+                .unwrap()
+                .own_settings,
+            None
+        );
+    }
+
+    #[test]
+    fn a_job_for_the_photo_uses_its_own_settings() {
+        let (_directory, state) = estimate_state();
+        set_media_settings_checked(&state, "a", Some(&own_of(2, false))).unwrap();
+        start_jobs_checked(&state, batch(&["a", "b"])).unwrap();
+        let queued = requests(&state);
+        assert_eq!(queued.len(), 2);
+        let own = queued.iter().find(|r| r["media_id"] == "a").unwrap();
+        let shared = queued.iter().find(|r| r["media_id"] == "b").unwrap();
+        assert_eq!((scale_of(own), fix_count(own)), (2, 0));
+        assert_eq!((scale_of(shared), fix_count(shared)), (4, 2));
+    }
+
+    #[test]
+    fn a_change_to_the_shared_settings_leaves_the_own_ones_alone() {
+        let (_directory, state) = estimate_state();
+        set_media_settings_checked(&state, "a", Some(&own_of(2, true))).unwrap();
+        let mut shared = batch(&["a", "b"]);
+        shared.output_scale = 4;
+        shared.fix_stages.clear();
+        start_jobs_checked(&state, shared).unwrap();
+        let queued = requests(&state);
+        let own = queued.iter().find(|r| r["media_id"] == "a").unwrap();
+        let other = queued.iter().find(|r| r["media_id"] == "b").unwrap();
+        assert_eq!((scale_of(own), fix_count(own)), (2, 2));
+        assert_eq!((scale_of(other), fix_count(other)), (4, 0));
+    }
+
+    #[test]
+    fn an_item_whose_own_settings_name_a_missing_model_blocks_only_itself() {
+        let (_directory, state) = estimate_state();
+        let mut own = own_of(2, false);
+        own.selected_model_id = "no_such_model".into();
+        set_media_settings_checked(&state, "a", Some(&own)).unwrap();
+        start_jobs_checked(&state, batch(&["a", "b"])).unwrap();
+        let queued = requests(&state);
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0]["media_id"], "b");
+        let snapshot = state.snapshot().unwrap();
+        let blocked = snapshot.media.iter().find(|m| m.id == "a").unwrap();
+        assert!(
+            blocked
+                .skip_reason
+                .as_deref()
+                .is_some_and(|r| !r.is_empty()),
+            "{:?}",
+            blocked.skip_reason
+        );
+        assert_eq!(
+            snapshot
+                .media
+                .iter()
+                .find(|m| m.id == "b")
+                .unwrap()
+                .skip_reason,
+            None
+        );
+    }
+
+    #[test]
+    fn when_every_file_is_blocked_start_fails_with_the_reason() {
+        let (_directory, state) = estimate_state();
+        let mut own = own_of(2, false);
+        own.selected_model_id = "no_such_model".into();
+        set_media_settings_checked(&state, "a", Some(&own)).unwrap();
+        let error = start_jobs_checked(&state, batch(&["a"])).unwrap_err();
+        assert!(error.to_string().contains("unknown image model"), "{error}");
+    }
+
+    /// Makes photo "a" 4200 x 3000: at 4x that is 16800 px wide, over WebP's 16383 (the others,
+    /// 2000 x 1500, come to 8000).
+    fn widen_a(state: &AppState) {
+        let database = lock(&state.database).unwrap();
+        let path = database.get_media("a").unwrap().unwrap().path;
+        database
+            .update_media_probe(
+                &path, "image", 4200, 3000, 1, 0.0, 0.0, "preview", "", "", true, "",
+            )
+            .unwrap();
+    }
+
+    fn webp_at(scale: u32, ids: &[&str]) -> StartBatchInput {
+        StartBatchInput {
+            output_format: "webp".into(),
+            ..{
+                let mut input = batch(ids);
+                input.output_scale = scale;
+                input
+            }
+        }
+    }
+
+    #[test]
+    fn one_photo_too_large_for_the_format_is_skipped_and_the_rest_start() {
+        let (_directory, state) = estimate_state();
+        widen_a(&state);
+        let mut input = webp_at(4, &["a", "b", "c"]);
+        input.fix_stages.clear();
+        start_jobs_checked(&state, input).unwrap();
+        let queued = requests(&state);
+        let started: Vec<_> = queued
+            .iter()
+            .map(|r| r["media_id"].as_str().unwrap())
+            .collect();
+        assert!(!started.contains(&"a"), "{started:?}");
+        assert!(
+            started.contains(&"b") && started.contains(&"c"),
+            "{started:?}"
+        );
+        let reason = state
+            .snapshot()
+            .unwrap()
+            .media
+            .iter()
+            .find(|m| m.id == "a")
+            .unwrap()
+            .skip_reason
+            .clone()
+            .unwrap();
+        assert!(
+            reason.starts_with("A WebP image holds at most 16383 pixels on a side"),
+            "{reason}"
+        );
+        assert!(reason.ends_with('.'), "{reason}");
+    }
+
+    #[test]
+    fn every_photo_too_large_still_fails_start_with_the_size_message() {
+        let (_directory, state) = estimate_state();
+        widen_a(&state);
+        let mut input = webp_at(4, &["a"]);
+        input.fix_stages.clear();
+        let error = start_jobs_checked(&state, input).unwrap_err().to_string();
+        assert!(
+            error.starts_with("Size: a WebP image holds at most"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_skip_reason_goes_away_when_the_file_is_started_again() {
+        let (_directory, state) = estimate_state();
+        widen_a(&state);
+        let mut input = webp_at(4, &["a", "b"]);
+        input.fix_stages.clear();
+        start_jobs_checked(&state, input.clone()).unwrap();
+        requests(&state);
+        assert!(state.snapshot().unwrap().media[0].skip_reason.is_some());
+        // The same photo, started again at a size that fits, loses its reason.
+        input.output_scale = 2;
+        input.media_ids = vec!["a".into()];
+        start_jobs_checked(&state, input).unwrap();
+        assert_eq!(state.snapshot().unwrap().media[0].skip_reason, None);
+        // A reason goes with the file.
+        widen_a(&state);
+        let mut again = webp_at(4, &["a", "b"]);
+        again.fix_stages.clear();
+        requests(&state);
+        start_jobs_checked(&state, again).unwrap();
+        requests(&state);
+        assert!(lock(&state.skip_reasons).unwrap().contains_key("a"));
+        remove_media_checked(&state, "a").unwrap();
+        assert!(!lock(&state.skip_reasons).unwrap().contains_key("a"));
+    }
+
+    #[test]
+    fn the_snapshot_carries_the_summary_once_a_queue_of_two_ends() {
+        let (_directory, state) = estimate_state();
+        widen_a(&state);
+        let mut input = webp_at(4, &["a", "b", "c"]);
+        input.fix_stages.clear();
+        start_jobs_checked(&state, input).unwrap();
+        assert_eq!(state.snapshot().unwrap().runtime.queue_summary, None);
+        let ids: Vec<String> = {
+            let database = lock(&state.database).unwrap();
+            database
+                .list_jobs()
+                .unwrap()
+                .into_iter()
+                .map(|job| job.id)
+                .collect()
+        };
+        assert_eq!(ids.len(), 2);
+        {
+            let database = lock(&state.database).unwrap();
+            database
+                .finish_job(&ids[0], "completed", "o.png", "")
+                .unwrap();
+        }
+        assert_eq!(state.snapshot().unwrap().runtime.queue_summary, None);
+        {
+            let database = lock(&state.database).unwrap();
+            database.finish_job(&ids[1], "failed", "", "boom").unwrap();
+        }
+        let summary = state.snapshot().unwrap().runtime.queue_summary.unwrap();
+        assert_eq!(
+            (
+                summary.done,
+                summary.failed,
+                summary.cancelled,
+                summary.skipped
+            ),
+            (1, 1, 0, 1)
+        );
+        let json = serde_json::to_value(state.snapshot().unwrap().runtime).unwrap();
+        assert_eq!(json["queue_summary"]["skipped"], 1);
+    }
 }

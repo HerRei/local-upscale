@@ -109,6 +109,8 @@ pub struct Database {
     connection: Connection,
     /// The scratch folders of the jobs that were unfinished when the host last stopped.
     interrupted_scratch: Vec<ScratchRecord>,
+    /// The queue run in progress or just ended (`queue_summary`).
+    queue_run: std::sync::Mutex<crate::queue_timing::QueueRun>,
 }
 
 /// The final states of a job.
@@ -294,6 +296,16 @@ impl Database {
             );
             ",
         )?;
+        // A photo's or video's own Enhance settings (`EnhanceSettings`) as JSON, one row per
+        // file; the row goes with the file.
+        connection.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS media_settings (
+                media_id TEXT PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,
+                settings TEXT NOT NULL
+            );
+            ",
+        )?;
         // The copy is a convenience for builds that kept paint in the old columns. If it fails
         // (it rolls back), the queue stays where it is and is used without that paint: a failing
         // statement must never be taken for a damaged file (`is_damage`).
@@ -426,6 +438,7 @@ impl Database {
         let mut database = Self {
             connection,
             interrupted_scratch: Vec::new(),
+            queue_run: Default::default(),
         };
         database.interrupted_scratch = database.interrupt_stale_jobs()?;
         Ok(database)
@@ -529,8 +542,10 @@ impl Database {
         let rows = statement.query_map([], media_from_row)?;
         let mut media = rows.collect::<Result<Vec<_>, _>>()?;
         let mut areas = self.step_areas(None)?;
+        let mut own = self.own_settings(None)?;
         for item in &mut media {
             item.step_areas = areas.remove(&item.id).unwrap_or_default();
+            item.own_settings = own.remove(&item.id);
         }
         Ok(media)
     }
@@ -567,7 +582,62 @@ impl Database {
             .step_areas(Some(&item.id))?
             .remove(&item.id)
             .unwrap_or_default();
+        item.own_settings = self.own_settings(Some(&item.id))?.remove(&item.id);
         Ok(Some(item))
+    }
+
+    /// The own Enhance settings of every file that has them, or of the one `only` names. A row
+    /// that no longer reads (written by another build) is left out: the file then uses the
+    /// shared settings.
+    fn own_settings(
+        &self,
+        only: Option<&str>,
+    ) -> AppResult<HashMap<String, crate::types::EnhanceSettings>> {
+        let mut statement = self.connection.prepare(
+            "SELECT media_id, settings FROM media_settings WHERE (?1 IS NULL OR media_id = ?1)",
+        )?;
+        let rows = statement.query_map([only], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut all = HashMap::new();
+        for row in rows {
+            let (media, json) = row?;
+            if let Ok(settings) = serde_json::from_str(&json) {
+                all.insert(media, settings);
+            }
+        }
+        Ok(all)
+    }
+
+    /// Keeps `settings` as the file's own Enhance settings, or drops them (`None`). Returns
+    /// false for an unknown id.
+    pub fn set_own_settings(
+        &self,
+        id: &str,
+        settings: Option<&crate::types::EnhanceSettings>,
+    ) -> AppResult<bool> {
+        let known: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM media WHERE id=?1)",
+            [id],
+            |row| row.get(0),
+        )?;
+        if !known {
+            return Ok(false);
+        }
+        match settings {
+            Some(settings) => {
+                self.connection.execute(
+                    "INSERT INTO media_settings (media_id, settings) VALUES (?1, ?2)
+                     ON CONFLICT(media_id) DO UPDATE SET settings = ?2",
+                    params![id, serde_json::to_string(settings)?],
+                )?;
+            }
+            None => {
+                self.connection
+                    .execute("DELETE FROM media_settings WHERE media_id=?1", [id])?;
+            }
+        }
+        Ok(true)
     }
 
     pub fn pending_probe_paths(&self) -> AppResult<Vec<String>> {
@@ -1045,6 +1115,19 @@ impl Database {
         let mut reserved: ReservedOutputs = self.unfinished_output_paths()?.into_iter().collect();
         let jobs = build(&mut reserved)?;
         let now = now_millis();
+        // A queue that is empty starts a new run; jobs added while one runs join it.
+        if !jobs.is_empty() && !self.has_inflight_jobs()? {
+            let last: i64 =
+                transaction.query_row("SELECT COALESCE(MAX(rowid), 0) FROM jobs", [], |row| {
+                    row.get(0)
+                })?;
+            if let Ok(mut run) = self.queue_run.lock() {
+                *run = crate::queue_timing::QueueRun {
+                    after_rowid: Some(last),
+                    skipped: 0,
+                };
+            }
+        }
         for job in &jobs {
             transaction.execute(
                 "INSERT INTO jobs (id, media_id, status, request_json, ui_json, created_at, updated_at) VALUES (?1, ?2, 'queued', ?3, ?4, ?5, ?5)",
@@ -1053,6 +1136,40 @@ impl Database {
         }
         transaction.commit()?;
         Ok(())
+    }
+
+    /// Notes files that Start left out of the queue run it just began.
+    pub fn note_skipped(&self, count: u32) {
+        if let Ok(mut run) = self.queue_run.lock() {
+            run.skipped = run.skipped.saturating_add(count);
+        }
+    }
+
+    /// How the current queue run ended, once none of its jobs waits or runs and it had two
+    /// or more (C19). Video sections are not part of a queue.
+    pub fn queue_summary(&self) -> AppResult<Option<crate::types::QueueSummary>> {
+        let run = self.queue_run.lock().map(|run| *run).unwrap_or_default();
+        let Some(after) = run.after_rowid else {
+            return Ok(None);
+        };
+        if self.has_inflight_jobs()? {
+            return Ok(None);
+        }
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT status, COUNT(*), MIN(created_at), MAX(updated_at) FROM jobs
+             WHERE rowid > ?1 AND {NOT_A_SECTION} GROUP BY status"
+        ))?;
+        let rows = statement
+            .query_map([after], |row| {
+                Ok(crate::queue_timing::OutcomeRow {
+                    status: row.get(0)?,
+                    count: u32::try_from(row.get::<_, i64>(1)?).unwrap_or_default(),
+                    first_created: row.get(2)?,
+                    last_updated: row.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(crate::queue_timing::summarize(&rows, run.skipped))
     }
 
     /// The finished attempts of one media, newest first, independently of the
@@ -2106,6 +2223,8 @@ fn media_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaItem> {
         image_sequence: row.get(21)?,
         sequence_fps: row.get(22)?,
         step_areas: Default::default(),
+        own_settings: None,
+        skip_reason: None,
     })
 }
 

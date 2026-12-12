@@ -1833,3 +1833,128 @@ fn image_sequence_result_does_not_claim_file_is_no_longer_available() {
         "expected sequence folder explanation, got: {message}"
     );
 }
+
+fn admit(db: &Database, ids: &[&str]) -> Vec<String> {
+    let mut jobs = Vec::new();
+    db.admit_jobs(ids, |_| {
+        Ok(ids
+            .iter()
+            .map(|media| {
+                let id = format!("job-{media}-{}", uuid::Uuid::new_v4());
+                jobs.push(id.clone());
+                NewJob {
+                    id,
+                    media_id: (*media).to_owned(),
+                    request_json: r#"{"type":"job_request","data":{}}"#.into(),
+                    ui_json: String::new(),
+                }
+            })
+            .collect())
+    })
+    .unwrap();
+    jobs
+}
+
+fn database_with(media: &[&str]) -> (tempfile::TempDir, Database) {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(&directory.path().join("queue.db")).unwrap();
+    for id in media {
+        db.insert_media(id, &format!("/tmp/{id}.png"), id, "image")
+            .unwrap();
+    }
+    (directory, db)
+}
+
+#[test]
+fn a_file_keeps_its_own_settings_until_they_are_dropped_or_the_file_goes() {
+    let (_directory, db) = database_with(&["a", "b"]);
+    let own = crate::types::EnhanceSettings {
+        quality: "best".into(),
+        output_scale: 2,
+        ..Default::default()
+    };
+    assert!(db.set_own_settings("a", Some(&own)).unwrap());
+    assert_eq!(
+        db.get_media("a").unwrap().unwrap().own_settings,
+        Some(own.clone())
+    );
+    assert_eq!(db.get_media("b").unwrap().unwrap().own_settings, None);
+    let listed = db.list_media().unwrap();
+    assert_eq!(listed[0].own_settings, Some(own.clone()));
+    assert_eq!(listed[1].own_settings, None);
+    // A second save replaces the first.
+    let newer = crate::types::EnhanceSettings {
+        output_scale: 4,
+        ..own.clone()
+    };
+    db.set_own_settings("a", Some(&newer)).unwrap();
+    assert_eq!(
+        db.get_media("a").unwrap().unwrap().own_settings,
+        Some(newer)
+    );
+    db.set_own_settings("a", None).unwrap();
+    assert_eq!(db.get_media("a").unwrap().unwrap().own_settings, None);
+    // An unknown id is not stored.
+    assert!(!db.set_own_settings("zzz", Some(&own)).unwrap());
+    // The settings go with the file.
+    db.set_own_settings("b", Some(&own)).unwrap();
+    db.remove_media_guarded("b", &[]).unwrap();
+    let rows: i64 = db
+        .connection
+        .query_row("SELECT COUNT(*) FROM media_settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
+#[test]
+fn own_settings_that_no_longer_read_leave_the_file_on_the_shared_ones() {
+    let (_directory, db) = database_with(&["a"]);
+    db.connection
+        .execute(
+            "INSERT INTO media_settings (media_id, settings) VALUES ('a', '[1,2')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(db.get_media("a").unwrap().unwrap().own_settings, None);
+    assert_eq!(db.list_media().unwrap()[0].own_settings, None);
+}
+
+#[test]
+fn a_queue_of_three_ends_with_one_summary() {
+    let (_directory, db) = database_with(&["a", "b", "c"]);
+    assert_eq!(db.queue_summary().unwrap(), None, "no queue yet");
+    let jobs = admit(&db, &["a", "b", "c"]);
+    db.note_skipped(2);
+    assert_eq!(db.queue_summary().unwrap(), None, "still running");
+    db.finish_job(&jobs[0], "completed", "o.png", "").unwrap();
+    db.finish_job(&jobs[1], "failed", "", "boom").unwrap();
+    assert_eq!(db.queue_summary().unwrap(), None, "one job is still queued");
+    db.finish_job(&jobs[2], "cancelled", "", "").unwrap();
+    let summary = db.queue_summary().unwrap().unwrap();
+    assert_eq!(
+        (
+            summary.done,
+            summary.failed,
+            summary.cancelled,
+            summary.skipped
+        ),
+        (1, 1, 1, 2)
+    );
+    assert!(summary.seconds >= 0.0);
+    // The next queue starts clean.
+    let next = admit(&db, &["a"]);
+    assert_eq!(db.queue_summary().unwrap(), None);
+    db.finish_job(&next[0], "completed", "o.png", "").unwrap();
+    assert_eq!(db.queue_summary().unwrap(), None, "one job is not a queue");
+}
+
+#[test]
+fn jobs_added_while_a_queue_runs_belong_to_its_summary() {
+    let (_directory, db) = database_with(&["a", "b"]);
+    let first = admit(&db, &["a"]);
+    let second = admit(&db, &["b"]);
+    db.finish_job(&first[0], "completed", "o.png", "").unwrap();
+    assert_eq!(db.queue_summary().unwrap(), None);
+    db.finish_job(&second[0], "completed", "o.png", "").unwrap();
+    assert_eq!(db.queue_summary().unwrap().unwrap().done, 2);
+}

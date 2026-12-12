@@ -522,6 +522,7 @@ fn build_application(
                 commands::set_repair_strokes,
                 commands::get_step_strokes,
                 commands::set_step_strokes,
+                commands::set_media_settings,
                 found_marks::find_marks,
                 found_marks::cancel_find_marks,
                 found_marks::clear_found_marks,
