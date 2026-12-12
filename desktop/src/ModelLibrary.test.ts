@@ -546,6 +546,23 @@ describe('Mage-Flow-Edit-Turbo on a PC', () => {
     ).toBe('Larger than this GPU · about 5 GB of system memory free right now');
   });
 
+  it('says no "free right now" while a job runs, only what the computer has', async () => {
+    const user = userEvent.setup();
+    renderLibrary(
+      (snapshot) => {
+        pc(snapshot, 16);
+        snapshot.capabilities.system_ram_available = Math.round(8.9 * 1024 ** 3);
+      },
+      {},
+      { busy: true },
+    );
+    await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
+    await user.click(screen.getByRole('button', { name: /^Mage-Flow-Edit-Turbo/ }));
+    const detail = screen.getByLabelText('Model details');
+    expect(text(detail)).not.toContain('free right now');
+    expect(text(detail)).toContain('Fits this computer');
+  });
+
   it('shows Fits this computer with rounded-down free memory when available RAM is short for Mage-Flow', async () => {
     const user = userEvent.setup();
     renderLibrary((snapshot) => {
@@ -1501,6 +1518,28 @@ describe('Step models', () => {
     expect(screen.getByRole('button', { name: /^BiRefNet\s*Removes the background/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Remove MI-GAN' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Remove BiRefNet' })).toBeTruthy();
+  });
+
+  it('a model a waiting job uses cannot be removed, and says why', async () => {
+    const user = userEvent.setup();
+    renderLibrary((value) => {
+      install(value, ['migan', 'birefnet_general', 'fbcnn_color']);
+      value.runtime.models_in_queue = ['migan'];
+    });
+    await user.click(screen.getByRole('button', { name: /^Installed/ }));
+    const used = screen.getByRole('button', { name: 'Remove MI-GAN' }) as HTMLButtonElement;
+    expect(used.disabled).toBe(true);
+    expect(used.title).toBe('A job in the queue uses this model.');
+    const other = screen.getByRole('button', { name: 'Remove BiRefNet' }) as HTMLButtonElement;
+    expect(other.disabled).toBe(false);
+    expect(other.title).toBe('');
+    await user.click(screen.getByRole('button', { name: /^MI-GAN\s*Fills wider marks/ }));
+    const detail = screen.getByLabelText('Model details');
+    const remove = within(detail).getByRole('button', {
+      name: 'Remove from this computer',
+    }) as HTMLButtonElement;
+    expect(remove.disabled).toBe(true);
+    expect(remove.title).toBe('A job in the queue uses this model.');
   });
 
   it('is not listed while it is not installed', async () => {

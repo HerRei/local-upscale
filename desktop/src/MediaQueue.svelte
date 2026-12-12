@@ -18,6 +18,7 @@
   import { type OutputGroup } from './lib/compareOutputs';
   import type { ComparePick } from './lib/types';
   import { formatDuration } from './lib/format';
+  import { jobFailureSentence } from './lib/plainError';
   import type { StepNameSettings } from './lib/jobSteps';
   import { needThumbnail } from './lib/needThumbnail';
   import type { JobRecord, JobStep, MediaItem } from './lib/types';
@@ -487,6 +488,7 @@
           aria-posinset={drawnIndexes[index] + 1}
           class:selected={media.selected}
           class:running={run.kind === 'running'}
+          class:several={run.lines.length > 1}
         >
           <button
             class="media-select"
@@ -526,8 +528,9 @@
               {#if media.hdr_format}<small class="queue-state">{media.hdr_format} HDR</small>{/if}
               {#if !inflight.has(media.id) && state.failed}<small
                   class="queue-state failed"
-                  title={plainFailureReason(state.failed.error) || undefined}
-                  >Could not finish</small
+                  title={jobFailureSentence(state.failed.error_code, { name: media.name }) ||
+                    plainFailureReason(state.failed.error) ||
+                    undefined}>Could not finish</small
                 >{:else if !inflight.has(media.id) && state.interrupted}<small
                   class="queue-state"
                   title={interruptedReason(state.interrupted.error)}>Interrupted</small
@@ -535,8 +538,13 @@
                   class="queue-state"
                   title={state.cancelled.error}>Cancelled</small
                 >{/if}
-              {#if run.text}<small class="queue-state" title={run.title || undefined}
-                  >{run.text}</small
+              {#if run.lines.length}{#each run.lines as line, index (index)}<small
+                    class="queue-state"
+                    class:waiting={line.text.startsWith('Waiting') || line.text.startsWith('and ')}
+                    title={line.title || undefined}>{line.text}</small
+                  >{/each}{:else if run.text}<small
+                  class="queue-state"
+                  title={run.title || undefined}>{run.text}</small
                 >{/if}
             </div>
           </button>

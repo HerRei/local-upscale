@@ -98,7 +98,8 @@ pub(crate) fn start_edit_checked(
     input: crate::editing::StartEditInput,
 ) -> AppResult<()> {
     crate::updates::ensure_not_installing(state)?;
-    ensure_queue_idle(state)?;
+    // An edit joins a queue that runs (EQ H-1): it waits behind the jobs already in it.
+    ensure_not_moving_models(state)?;
     if lock(&state.runtime)?.worker != "ready" {
         return Err(AppError::Validation(
             "Wait for the editing worker to become ready.".into(),
@@ -242,12 +243,20 @@ pub(crate) fn start_edit_checked(
             mask_paths.insert(media.id.clone(), mask.to_string_lossy().into_owned());
         }
     }
-    let reference_paths = resolve_edit_reference_paths(state, &input.reference_ids, &model)?;
+    // The edits read copies of the references made now (EQ H-3): the reference list and the
+    // files may change while they wait, and the copies are allowed after a restart.
+    let reference_originals = resolve_edit_reference_paths(state, &input.reference_ids, &model)?;
+    let (reference_folder, reference_paths) = if reference_originals.is_empty() {
+        (None, Vec::new())
+    } else {
+        let (folder, copies) =
+            crate::reference_copies::snapshot(&state.paths.next_root, &reference_originals)?;
+        (Some(folder), copies)
+    };
     let mut admitted = Vec::with_capacity(photos.len());
-    let photo_ids: Vec<&str> = photos.iter().map(|media| media.id.as_str()).collect();
     // One job per photo in list order, each with its own id and output name, in one
     // transaction: all of them are queued or none.
-    lock(&state.database)?.admit_jobs(&photo_ids, |reserved| {
+    let admission = lock(&state.database)?.admit_jobs(|reserved| {
         photos
             .iter()
             .map(|media| -> AppResult<NewJob> {
@@ -297,6 +306,11 @@ pub(crate) fn start_edit_checked(
                                 .lock()
                                 .ok()
                                 .and_then(|map| map.get(&media.path).copied())
+                        })
+                        // The photo as it is now (EQ H-4): another file there later fails
+                        // the edit when its turn comes (`queued_source_changed`).
+                        .or_else(|| {
+                            crate::verified_dir::regular_file_identity(Path::new(&media.path)).ok()
                         });
                 }
                 Ok(NewJob {
@@ -308,7 +322,11 @@ pub(crate) fn start_edit_checked(
                 })
             })
             .collect()
-    })?;
+    });
+    if let (Err(_), Some(folder)) = (&admission, &reference_folder) {
+        let _ = fs::remove_dir_all(folder);
+    }
+    hold_queued_models(state, &admission?);
     // Consume the launch plan ONLY after job admission succeeds, so failed checks never burn it.
     state
         .run_outputs
@@ -324,31 +342,15 @@ pub(crate) fn start_edit_checked(
 }
 
 /// The photos an edit runs on, each checked as Start checks the items of a batch (with its
-/// texts): media the user added, a photo, its preview ready, the file still there, and not
-/// already running or queued.
+/// texts): media the user added, a photo, its preview ready and the file still there. A photo
+/// whose other jobs wait or run is taken; the same edit twice is refused when it is admitted.
 fn edit_photos(state: &AppState, ids: &[String]) -> AppResult<Vec<crate::types::MediaItem>> {
     if ids.len() > MAX_MEDIA_ITEMS {
         return Err(AppError::Validation("invalid batch size".into()));
     }
     let database = lock(&state.database)?;
-    let inflight: HashSet<String> = database
-        .list_jobs()?
-        .into_iter()
-        .filter(|job| {
-            matches!(
-                job.status.as_str(),
-                "queued" | "starting" | "running" | "cancelling"
-            )
-        })
-        .map(|job| job.media_id)
-        .collect();
     let mut photos = Vec::with_capacity(ids.len());
     for id in ids {
-        if inflight.contains(id) {
-            return Err(AppError::Validation(
-                "one or more selected items are already running or queued".into(),
-            ));
-        }
         let media = database
             .get_media(id)?
             .ok_or_else(|| AppError::Validation("a selected media item no longer exists".into()))?;
@@ -619,11 +621,7 @@ pub(crate) fn add_edit_references_checked(
     paths: Vec<String>,
 ) -> AppResult<(AddEditReferencesResult, Vec<String>)> {
     crate::updates::ensure_not_installing(state)?;
-    if lock(&state.database)?.has_inflight_jobs()? {
-        return Err(AppError::Validation(
-            "Wait for the current queue to finish before changing reference images.".into(),
-        ));
-    }
+    // References change while a queue runs (EQ H-3): a queued edit reads its own copies.
     if paths.len() > MAX_MEDIA_ITEMS {
         return Err(AppError::Validation(
             "too many media files were selected".into(),
@@ -1692,11 +1690,8 @@ pub(crate) fn set_step_strokes_checked(
             "Marks can be painted on a photo that has been opened.".into(),
         ));
     }
-    if database.has_inflight_jobs()? {
-        return Err(AppError::Validation(
-            "Marks can be changed when the queue is done.".into(),
-        ));
-    }
+    // Paint changes also while jobs wait or run (EQ H-5): a queued job keeps the mask of the
+    // revision it was queued with (`step_mask_path` keeps a mask while a job names it).
     let json = if strokes.is_empty() {
         String::new()
     } else {
@@ -1862,13 +1857,10 @@ pub fn save_settings(
     Ok(())
 }
 
+/// Settings are saved also while jobs wait or run (EQ H-5): a queued job's request was
+/// built when it was queued and does not read them again.
 pub(crate) fn save_settings_checked(state: &AppState, settings: UiSettings) -> AppResult<()> {
     crate::updates::ensure_not_installing(state)?;
-    if !lock(&state.runtime)?.active_job_id.is_empty() {
-        return Err(AppError::Validation(
-            "Finish or cancel the current queue before changing settings.".into(),
-        ));
-    }
     validate_settings(&settings)?;
     {
         let edit_entries = crate::editing::bundled_entries()?;
@@ -2834,26 +2826,12 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     }
     let selection = resolve_model_selection(state, &input)?;
     validate_checkpoint_engine(&selection, lock(&state.engine)?.as_ref())?;
+    // A file whose other jobs wait or run is taken (EQ H-2); the same job twice is refused
+    // when it is admitted.
     let media = {
         let database = lock(&state.database)?;
-        let inflight_media: HashSet<String> = database
-            .list_jobs()?
-            .into_iter()
-            .filter(|job| {
-                matches!(
-                    job.status.as_str(),
-                    "queued" | "starting" | "running" | "cancelling"
-                )
-            })
-            .map(|job| job.media_id)
-            .collect();
         let mut selected = Vec::new();
         for id in &input.media_ids {
-            if inflight_media.contains(id) {
-                return Err(AppError::Validation(
-                    "one or more selected items are already running or queued".into(),
-                ));
-            }
             selected.push(database.get_media(id)?.ok_or_else(|| {
                 AppError::Validation("a selected media item no longer exists".into())
             })?);
@@ -3059,9 +3037,8 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
         ..input.ui.clone().unwrap_or_default()
     }))?;
     let ui_json = ui_json(input.ui.as_ref())?;
-    let media_ids: Vec<&str> = runnable.iter().map(|(item, ..)| item.id.as_str()).collect();
     let mut admitted = Vec::with_capacity(runnable.len());
-    lock(&state.database)?.admit_jobs(&media_ids, |reserved| {
+    let queued = lock(&state.database)?.admit_jobs(|reserved| {
         runnable
             .iter()
             .map(
@@ -3104,6 +3081,11 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
                                     .lock()
                                     .ok()
                                     .and_then(|map| map.get(&item.path).copied())
+                            })
+                            // The photo as it is now (EQ H-4), as for an edit.
+                            .or_else(|| {
+                                crate::verified_dir::regular_file_identity(Path::new(&item.path))
+                                    .ok()
                             });
                     }
                     Ok(NewJob {
@@ -3120,6 +3102,7 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
             )
             .collect()
     })?;
+    hold_queued_models(state, &queued);
     // The files left out are named on their rows until the next Start that names them.
     {
         let mut reasons = lock(&state.skip_reasons)?;
@@ -3522,11 +3505,27 @@ fn queued_engine_refusal(state: &AppState, request: &Value) -> Option<&'static s
 const QUEUED_JOB_CANNOT_RUN: &str = "This job cannot run. Add it to the queue again.";
 const QUEUED_PATH_NOT_ALLOWED: &str =
     "This file is no longer in a folder LocalSR may use. Add it again.";
+const QUEUED_SOURCE_CHANGED: &str = " was changed or moved after this job was added. Add it again.";
+
+/// The code of a reason a queued job was not sent (EQ-7), read from the text the job was
+/// failed with: the window shows its own sentence for it. None for any other error.
+pub(crate) fn queued_refusal_code(error: &str) -> Option<&'static str> {
+    if error == QUEUED_PATH_NOT_ALLOWED {
+        Some("path_not_allowed")
+    } else if error == QUEUED_JOB_CANNOT_RUN {
+        Some("cannot_run")
+    } else if error.ends_with(QUEUED_SOURCE_CHANGED) && error.len() > QUEUED_SOURCE_CHANGED.len() {
+        Some("source_changed")
+    } else {
+        None
+    }
+}
 
 /// Whether every file and folder a queued request has the engine read passes the checks
 /// LocalSR makes now, the same ones Start makes: the photo or video is media the user added,
-/// a stage mask is one the host drew or media the user added, and each model, bundle and own
-/// file is in a model folder or was chosen by the user. An empty or missing field names
+/// a stage mask is one the host drew or media the user added, a reference image is media the
+/// user added or a copy the host made of one, and each model, bundle and own file is in a
+/// model folder or was chosen by the user. An empty or missing field names
 /// nothing. The output folder was checked when the job was queued and is not checked again,
 /// so a job queued before another output folder was saved, also before a restart, still
 /// writes where it was queued to. The folders the host makes for the job
@@ -3550,7 +3549,24 @@ fn queued_paths_allowed(state: &AppState, request: &Value) -> bool {
         .filter_map(|stage| named(&stage["mask_path"]))
         .chain(named(&data["mask_path"]))
         .all(|path| mask_allowed(state, &path));
-    let models = [
+    let job_id = data["job_id"].as_str().unwrap_or_default();
+    let models = request_model_paths(request)
+        .iter()
+        .all(|path| state.grants.check_queued_model_path(path, job_id).is_ok());
+    let references = data["reference_paths"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(named)
+        .all(|path| reference_allowed(state, &path));
+    inputs && masks && models && references
+}
+
+/// Every model file and folder a request has the engine read: its model, face model and
+/// bundles, each stage's model and your own edit model's files. Empty fields name nothing.
+fn request_model_paths(request: &Value) -> Vec<PathBuf> {
+    let data = &request["data"];
+    [
         "model_path",
         "face_model_path",
         "bundle_dir",
@@ -3559,22 +3575,65 @@ fn queued_paths_allowed(state: &AppState, request: &Value) -> bool {
     ]
     .iter()
     .map(|key| &data[*key])
-    .chain(stages.iter().map(|stage| &stage["model_path"]))
+    .chain(
+        data["stages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|stage| &stage["model_path"]),
+    )
     .chain(
         data["custom_files"]
             .as_object()
             .into_iter()
             .flat_map(|files| files.values()),
     )
-    .filter_map(named)
-    .all(|path| state.grants.check_model_path(&path).is_ok());
-    let references = data["reference_paths"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(named)
-        .all(|path| state.grants.check_media_input(&path).is_ok());
-    inputs && masks && models && references
+    .filter_map(Value::as_str)
+    .filter(|path| !path.is_empty())
+    .map(PathBuf::from)
+    .collect()
+}
+
+/// Keeps your own model files that the jobs just queued name usable for those jobs while
+/// they wait, also after the settings stop naming them (EQ-5, `GrantRegistry::
+/// hold_models_for_job`). Read from the requests the host built, not from the queue file.
+fn hold_queued_models(state: &AppState, queued: &[NewJob]) {
+    for job in queued {
+        if let Ok(request) = serde_json::from_str::<Value>(&job.request_json) {
+            state
+                .grants
+                .hold_models_for_job(&job.id, &request_model_paths(&request));
+        }
+    }
+}
+
+/// A photo replaced, moved or deleted since its job was queued (EQ H-4). A photo job or an
+/// edit pins the photo's file identity when it is queued; when its turn comes, another file
+/// at that path, or none, fails the job unsent with a sentence that names the photo. Asked
+/// only after `queued_request_refusal` passed, so the path is one LocalSR may read.
+pub(crate) fn queued_source_changed(request_json: &str) -> Option<String> {
+    let request: Value = serde_json::from_str(request_json).ok()?;
+    let data = &request["data"];
+    let pinned = data
+        .get("expected_source_file_identity")
+        .filter(|pinned| !pinned.is_null())?;
+    let path = Path::new(data["image_path"].as_str()?);
+    let unchanged = serde_json::from_value::<crate::verified_dir::FileIdentity>(pinned.clone())
+        .ok()
+        .zip(crate::verified_dir::regular_file_identity(path).ok())
+        .is_some_and(|(pinned, now)| pinned == now);
+    let name = path
+        .file_name()
+        .map_or_else(|| "The photo".into(), |name| name.to_string_lossy());
+    (!unchanged).then(|| format!("{name}{QUEUED_SOURCE_CHANGED}"))
+}
+
+/// A reference image the person added, or a copy the host made of one when the edit was
+/// queued (`reference_copies::is_copy`: a plain single-link file one folder down in the
+/// host's own folder), never a file because the queue file names it.
+fn reference_allowed(state: &AppState, reference: &Path) -> bool {
+    state.grants.check_media_input(reference).is_ok()
+        || crate::reference_copies::is_copy(&state.paths.next_root, reference)
 }
 
 /// A stage mask the host drew for a photo (`step_mask_path`), or media the user added.
@@ -3906,7 +3965,7 @@ pub(crate) fn retry_job_on_cpu_checked(state: &AppState, job_id: &str) -> AppRes
     let new_job_id = Uuid::new_v4().to_string();
     let media_id = source.media_id.clone();
     let ui_json = source.ui_json;
-    database.admit_jobs(&[media_id.as_str()], |reserved| {
+    let queued = database.admit_jobs(|reserved| {
         let retry_output = reserve_retry_output(output_path, reserved);
         request["data"]["job_id"] = Value::String(new_job_id.clone());
         request["data"]["device"] = Value::String(cpu_device.clone());
@@ -3920,6 +3979,7 @@ pub(crate) fn retry_job_on_cpu_checked(state: &AppState, job_id: &str) -> AppRes
         }])
     })?;
     drop(database);
+    hold_queued_models(state, &queued);
     crate::stay_awake::sync(state);
     Ok(())
 }
@@ -4457,7 +4517,7 @@ fn admit_model_trials(
     )?;
     let engine = lock(&state.engine)?.clone();
     let mut ids = Vec::with_capacity(candidates.len());
-    database.admit_jobs(&[media_id], |reserved| {
+    let queued = database.admit_jobs(|reserved| {
         candidates
             .iter()
             .map(|candidate| -> AppResult<NewJob> {
@@ -4484,12 +4544,17 @@ fn admit_model_trials(
                     id,
                     media_id: media_id.to_owned(),
                     request_json: serde_json::to_string(&message)?,
-                    ui_json: ui_json(candidate.input.ui.as_ref())?,
+                    // Listed as a trial (EQ H-8); its results read as before.
+                    ui_json: ui_json(Some(&ResultUi {
+                        trial: true,
+                        ..candidate.input.ui.clone().unwrap_or_default()
+                    }))?,
                 })
             })
             .collect()
     })?;
     drop(database);
+    hold_queued_models(state, &queued);
     if lock(&state.runtime)?.active_job_id.is_empty() {
         worker::set_queue_paused_locked(state, false);
     }
@@ -7932,11 +7997,7 @@ pub(crate) fn save_custom_edit_model_checked(
     runtime_path: &str,
 ) -> AppResult<()> {
     crate::updates::ensure_not_installing(state)?;
-    if !lock(&state.runtime)?.active_job_id.is_empty() {
-        return Err(AppError::Validation(
-            "Finish or cancel the current queue before changing settings.".into(),
-        ));
-    }
+    // Saved also while jobs run (EQ H-5): a queued edit names the files it was queued with.
     validate_custom_edit_model(&custom)?;
     for path in custom.non_empty_paths() {
         state.grants.check_model_file(Path::new(path))?;
@@ -10341,6 +10402,11 @@ pub(crate) fn prepare_next_photo_job(state: &AppState) -> AppResult<()> {
     if !lock(&state.runtime)?.active_job_id.is_empty() {
         return Ok(());
     }
+    // A job that waits (between two jobs, or with the queue paused) loads its own model when
+    // it is sent; the panel's model would only take its memory meanwhile (EQ H-7).
+    if lock(&state.database)?.has_inflight_jobs()? {
+        return Ok(());
+    }
     let Some((input, features)) = prepare_input(state)? else {
         return Ok(());
     };
@@ -10361,19 +10427,24 @@ pub(crate) fn prepare_next_photo_job(state: &AppState) -> AppResult<()> {
     crate::worker::send(state, &request)
 }
 
+const DEFAULT_TILE_SIZE: u32 = 256;
+const AUTO_LARGE_TILE_SIZE: u32 = 512;
+
+/// The tile a job gets when the person left it at 256 px: 512 px when its models have a
+/// catalog memory estimate and the device has the memory free (`large_tile_fits`). While a
+/// job runs or waits, the free memory now says nothing about a new job's turn: the job keeps
+/// 256 px here and gets its tile when it is sent (`tile_at_turn`, EQ H-6).
 fn apply_effective_tile_size(
     state: &AppState,
     input: &mut StartBatchInput,
     selection: &ModelSelection,
 ) -> AppResult<()> {
-    const DEFAULT_TILE_SIZE: u32 = 256;
-    const AUTO_LARGE_TILE_SIZE: u32 = 512;
-    const MIN_FREE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
-    const VRAM_MULTIPLIER: u64 = 4;
-    const COREML_MAX_SIDE: u32 = 576;
-    const COREML_ESRGAN_MAX_SIDE: u32 = 544;
-
     if input.tile_size != DEFAULT_TILE_SIZE || input.safe_memory {
+        return Ok(());
+    }
+    if !lock(&state.runtime)?.active_job_id.is_empty()
+        || lock(&state.database)?.has_inflight_jobs()?
+    {
         return Ok(());
     }
     let ModelSelection::Image {
@@ -10426,31 +10497,98 @@ fn apply_effective_tile_size(
         return Ok(());
     }
 
-    let mut max_vram_mb = 0u64;
     let is_coreml = input.neural_engine && input.device == "mps";
-    for model in stage_models {
+    if large_tile_fits(free_memory, is_coreml, input.halo, &stage_models) {
+        input.tile_size = AUTO_LARGE_TILE_SIZE;
+    }
+    Ok(())
+}
+
+/// Whether 512 px tiles fit: every model has a catalog memory estimate and no shared tile
+/// statistics, Core ML takes the tile with its halo, and `free_memory` is at least four times
+/// the largest estimate (4 GiB at least).
+fn large_tile_fits(
+    free_memory: u64,
+    is_coreml: bool,
+    halo: u32,
+    models: &[&crate::types::CatalogModel],
+) -> bool {
+    const MIN_FREE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+    const VRAM_MULTIPLIER: u64 = 4;
+    const COREML_MAX_SIDE: u32 = 576;
+    const COREML_ESRGAN_MAX_SIDE: u32 = 544;
+
+    if free_memory == 0 || models.is_empty() {
+        return false;
+    }
+    let mut max_vram_mb = 0u64;
+    for model in models {
         if model.shared_tile_statistics || model.vram_estimate_mb == 0 {
-            return Ok(());
+            return false;
         }
         if is_coreml {
-            let eff_halo = input.halo.max(model.recommended_halo);
+            let eff_halo = halo.max(model.recommended_halo);
             let tile_side = AUTO_LARGE_TILE_SIZE.saturating_add(eff_halo.saturating_mul(2));
             let is_esrgan = matches!(model.architecture.as_str(), "ESRGAN" | "RealESRGAN");
             if (is_esrgan && tile_side > COREML_ESRGAN_MAX_SIDE) || tile_side > COREML_MAX_SIDE {
-                return Ok(());
+                return false;
             }
         }
         max_vram_mb = max_vram_mb.max(model.vram_estimate_mb);
     }
-
     let required_bytes = max_vram_mb
         .saturating_mul(1024 * 1024)
         .saturating_mul(VRAM_MULTIPLIER)
         .max(MIN_FREE_BYTES);
-    if free_memory >= required_bytes {
-        input.tile_size = AUTO_LARGE_TILE_SIZE;
+    free_memory >= required_bytes
+}
+
+/// A queued photo job's request with the tile picked when its turn comes (EQ H-6), or None
+/// when it stays as queued: a tile the person chose, safe memory, a model without a catalog
+/// estimate, or memory that is short. The rule is `apply_effective_tile_size`'s, read from
+/// the request: each stage's catalog model (a step's model only when the catalog has one),
+/// the device's free memory in the last report, Core ML and the halo.
+pub(crate) fn tile_at_turn(state: &AppState, request_json: &str) -> AppResult<Option<String>> {
+    let Ok(mut request) = serde_json::from_str::<Value>(request_json) else {
+        return Ok(None);
+    };
+    let data = &request["data"];
+    if request["type"] != "job_request"
+        || data["tile_size"].as_u64() != Some(u64::from(DEFAULT_TILE_SIZE))
+        || data["safe_memory"].as_bool() == Some(true)
+    {
+        return Ok(None);
     }
-    Ok(())
+    let device = data["device"].as_str().unwrap_or_default();
+    let free_memory = lock(&state.capabilities)?
+        .devices
+        .iter()
+        .find(|candidate| candidate.id == device)
+        .map_or(0, |candidate| candidate.free_memory);
+    let is_coreml = data["neural_engine"].as_bool() == Some(true) && device == "mps";
+    let halo = data["halo"]
+        .as_u64()
+        .and_then(|halo| u32::try_from(halo).ok())
+        .unwrap_or(0);
+    let fits = {
+        let catalog = lock(&state.catalog)?;
+        let mut models = Vec::new();
+        for stage in data["stages"].as_array().into_iter().flatten() {
+            let id = stage["model_id"].as_str().unwrap_or_default();
+            match catalog.models.iter().find(|model| model.model_id == id) {
+                Some(model) => models.push(model),
+                // A step without a catalog model of its own (a filter) adds no memory.
+                None if stage.get("step").is_some_and(Value::is_string) => {}
+                None => return Ok(None),
+            }
+        }
+        large_tile_fits(free_memory, is_coreml, halo, &models)
+    };
+    if !fits {
+        return Ok(None);
+    }
+    request["data"]["tile_size"] = json!(AUTO_LARGE_TILE_SIZE);
+    Ok(Some(request.to_string()))
 }
 
 fn build_job_message_for_engine(

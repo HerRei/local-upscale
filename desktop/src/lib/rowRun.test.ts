@@ -28,7 +28,7 @@ const job = (id: string, media: string, extra: Partial<JobRecord> = {}): JobReco
 describe('rowRun', () => {
   it('shows the running picture with its own progress and moves the model to the tooltip', () => {
     const jobs = [job('a', 'p1', { status: 'running', progress: 37.6 }), job('b', 'p2')];
-    expect(rowRun(jobs, 'p1', 'a')).toEqual({
+    expect(rowRun(jobs, 'p1', 'a')).toMatchObject({
       kind: 'running',
       progress: 37.6,
       text: 'Running · 38%',
@@ -67,7 +67,7 @@ describe('rowRun', () => {
     ];
     expect(rowRun(jobs, 'p1', 'a').progress).toBe(38);
     expect(rowRun(jobs, 'p2', 'a')).toMatchObject({ progress: 71, text: 'Running · 71%' });
-    expect(rowRun(jobs, 'p3', 'a')).toMatchObject({ kind: 'queued', text: 'Queued' });
+    expect(rowRun(jobs, 'p3', 'a')).toMatchObject({ kind: 'queued', text: 'Waiting · 1 of 1' });
   });
 
   it('has no progress yet while the job starts or reports 0', () => {
@@ -85,12 +85,12 @@ describe('rowRun', () => {
     );
   });
 
-  it('says Queued for a waiting picture, with the queue length in the tooltip', () => {
+  it('says Waiting with its place for a waiting picture, with the queue length in the tooltip', () => {
     const jobs = [job('a', 'p1'), job('b', 'p1')];
-    expect(rowRun(jobs, 'p1', '')).toEqual({
+    expect(rowRun(jobs, 'p1', '')).toMatchObject({
       kind: 'queued',
       progress: null,
-      text: 'Queued',
+      text: 'Waiting · 1 of 2',
       title: '2 queued',
     });
   });
@@ -201,7 +201,7 @@ describe('rowRun', () => {
 
     expect(
       rowRun([videoJob], 'v1', 'v1', { progress: 40, steps: sixSteps, stepNameSettings }),
-    ).toEqual({
+    ).toMatchObject({
       kind: 'running',
       progress: 40,
       text: 'Step 3 of 6 · 40%',
@@ -227,7 +227,7 @@ describe('rowRun', () => {
     }));
     expect(
       rowRun([videoJob], 'v1', 'v1', { progress: 0, steps: step4Started, stepNameSettings }),
-    ).toEqual({
+    ).toMatchObject({
       kind: 'running',
       progress: null,
       text: 'Step 4 of 6',

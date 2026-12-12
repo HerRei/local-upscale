@@ -367,7 +367,7 @@ fn admission_keeps_ui_metadata_out_of_worker_requests_and_rolls_back() {
     let ui = r#"{"quality":"custom","content":"photo","recipe_name":"My recipe","fixes":["blur"]}"#;
     // A failing insert (a duplicate id) leaves nothing behind.
     assert!(db
-        .admit_jobs(&["m"], |_| Ok(vec![
+        .admit_jobs(|_| Ok(vec![
             job("one", "m", request, ui),
             job("one", "m", request, ui)
         ]))
@@ -375,22 +375,25 @@ fn admission_keeps_ui_metadata_out_of_worker_requests_and_rolls_back() {
     assert!(db.list_jobs().unwrap().is_empty());
     // A failing build leaves nothing behind either.
     assert!(db
-        .admit_jobs(&["m"], |_| Err(AppError::Validation("no".into())))
+        .admit_jobs(|_| Err(AppError::Validation("no".into())))
         .is_err());
-    db.admit_jobs(&["m"], |reserved| {
+    db.admit_jobs(|reserved| {
         assert!(reserved.is_empty());
         Ok(vec![job("one", "m", request, ui)])
     })
     .unwrap();
     assert_eq!(db.next_queued_job().unwrap().unwrap().request_json, request);
     assert_eq!(db.list_jobs().unwrap()[0].model_label, "swinir");
-    // The in-flight check is part of the same admission.
-    assert!(db
-        .admit_jobs(&["m"], |_| Ok(vec![job("two", "m", request, ui)]))
-        .is_err());
+    // The check for the same job in the queue is part of the same admission.
+    assert_eq!(
+        db.admit_jobs(|_| Ok(vec![job("two", "m", request, ui)]))
+            .unwrap_err()
+            .to_string(),
+        "This file is already in the queue with these settings."
+    );
     db.insert_media("n", "/tmp/n.png", "n.png", "image")
         .unwrap();
-    db.admit_jobs(&["n"], |reserved| {
+    db.admit_jobs(|reserved| {
         assert!(reserved.contains(Path::new("/out/a.png")));
         Ok(vec![])
     })
@@ -434,11 +437,9 @@ fn ui_metadata_leaves_the_timing_profile_alone() {
             r#"{{"type":"job_request","data":{{"job_id":"{media}","image_path":"/tmp/{media}.png","output_path":"/out/{media}.png","model_path":"m.pth","device":"cpu","tile_size":256}}}}"#
         )
     };
-    db.admit_jobs(&["a"], |_| {
-        Ok(vec![job("a", "a", &request("a"), r#"{"quality":"best"}"#)])
-    })
-    .unwrap();
-    db.admit_jobs(&["b"], |_| {
+    db.admit_jobs(|_| Ok(vec![job("a", "a", &request("a"), r#"{"quality":"best"}"#)]))
+        .unwrap();
+    db.admit_jobs(|_| {
         Ok(vec![job(
             "b",
             "b",
@@ -1836,7 +1837,7 @@ fn image_sequence_result_does_not_claim_file_is_no_longer_available() {
 
 fn admit(db: &Database, ids: &[&str]) -> Vec<String> {
     let mut jobs = Vec::new();
-    db.admit_jobs(ids, |_| {
+    db.admit_jobs(|_| {
         Ok(ids
             .iter()
             .map(|media| {
@@ -2300,7 +2301,7 @@ fn only_the_writes_that_must_survive_a_power_cut_ask_for_a_full_sync() {
         (
             "admit_jobs",
             Box::new(|db| {
-                db.admit_jobs(&["m"], |_| {
+                db.admit_jobs(|_| {
                     Ok(vec![NewJob {
                         id: "j2".into(),
                         media_id: "m".into(),

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { referenceNote, referenceToolTip } from './lib/editReferences';
+  import { PAINT_CLOSED } from './lib/maskPaint';
   import type { EditModel, EditReference, MediaItem } from './lib/types';
 
   export let value: string;
@@ -14,6 +15,8 @@
   export let masked = false;
   export let painting = false;
   export let locked = false;
+  /** The photo is the one a running job works on: painting waits until that job is done. */
+  export let paintClosed = false;
   export let dropCount = 0;
   export let dropping = false;
   export let paintMask: () => void = () => {};
@@ -220,8 +223,8 @@
             class="composer-tool painted"
             data-paints="edit"
             aria-pressed={painting}
-            disabled={locked || !photo}
-            title={maskTitle}
+            disabled={locked || paintClosed || !photo}
+            title={paintClosed ? PAINT_CLOSED : maskTitle}
             on:click={paintMask}
             on:pointerenter={() => showMask(true)}
             on:pointerleave={() => showMask(false)}
@@ -258,8 +261,8 @@
             class="composer-tool"
             data-paints="edit"
             aria-pressed={painting}
-            disabled={locked || !photo}
-            title={maskTitle}
+            disabled={locked || paintClosed || !photo}
+            title={paintClosed ? PAINT_CLOSED : maskTitle}
             on:click={paintMask}
             ><svg
               width="13"

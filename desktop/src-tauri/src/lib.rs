@@ -63,6 +63,7 @@ mod process_tree;
 mod programs;
 mod protocol;
 mod queue_timing;
+mod reference_copies;
 mod regular_file;
 mod repair_mask;
 mod results;

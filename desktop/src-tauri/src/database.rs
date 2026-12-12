@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -1092,7 +1092,7 @@ impl Database {
 
     pub fn list_jobs(&self) -> AppResult<Vec<JobRecord>> {
         let mut statement = self.connection.prepare(&format!(
-            "SELECT jobs.id, jobs.media_id, media.name, media.kind, jobs.status, jobs.progress, jobs.output_path, jobs.error, jobs.created_at, jobs.request_json, media.width, media.height, media.frame_count, media.hdr_format, jobs.elapsed_seconds FROM jobs JOIN media ON media.id = jobs.media_id
+            "SELECT jobs.id, jobs.media_id, media.name, media.kind, jobs.status, jobs.progress, jobs.output_path, jobs.error, jobs.created_at, jobs.request_json, media.width, media.height, media.frame_count, media.hdr_format, jobs.elapsed_seconds, COALESCE(jobs.ui_json, '') FROM jobs JOIN media ON media.id = jobs.media_id
              WHERE jobs.status IN ('queued','starting','running','cancelling')
                 OR jobs.rowid IN (SELECT rowid FROM jobs ORDER BY created_at DESC, rowid DESC LIMIT 200)
                 OR jobs.rowid IN (SELECT MAX(rowid) FROM jobs WHERE status='completed' AND {NOT_A_SECTION} GROUP BY media_id)
@@ -1104,6 +1104,28 @@ impl Database {
             let (model_id, model_label) = request
                 .as_ref()
                 .map_or_else(Default::default, crate::results::request_model);
+            let (kind, label) = request.as_ref().map_or_else(Default::default, |request| {
+                let kind = crate::results::request_kind(request);
+                let trial = serde_json::from_str::<crate::results::ResultUi>(
+                    &row.get::<_, String>(15).unwrap_or_default(),
+                )
+                .is_ok_and(|ui| ui.trial);
+                let label = crate::results::job_label(request, kind);
+                (if trial { "trial" } else { kind }.to_owned(), label)
+            });
+            // Enhance: a photo job that runs a photo bundle at the same size (C33).
+            let enhance = request
+                .as_ref()
+                .filter(|request| request["type"] == "job_request")
+                .map(|request| {
+                    request["data"]["output_scale"].as_u64() == Some(1)
+                        && crate::catalog::photo_bundle_scales(&model_id).is_some()
+                });
+            let error: String = row.get(7)?;
+            let error_code = (row.get::<_, String>(4)? == "failed")
+                .then(|| crate::commands::queued_refusal_code(&error))
+                .flatten()
+                .map(str::to_owned);
             let (work_key, work_units) = match request {
                 Some(request) => crate::queue_timing::work_profile_of(
                     request,
@@ -1124,12 +1146,17 @@ impl Database {
                 status: row.get(4)?,
                 progress: row.get(5)?,
                 output_path: row.get(6)?,
-                error: row.get(7)?,
+                error,
                 created_at: row.get(8)?,
                 work_key,
                 work_units,
                 elapsed_seconds: row.get(14)?,
                 seconds_per_unit: 0.0,
+                kind,
+                label,
+                model_name: None,
+                enhance,
+                error_code,
             })
         })?;
         let mut jobs = rows.collect::<Result<Vec<_>, _>>()?;
@@ -1165,30 +1192,42 @@ impl Database {
         Ok(jobs)
     }
 
-    /// Queue jobs in one transaction, with the check that none of their media
-    /// already has unfinished work and the output-name reservation inside it.
-    /// `build` receives every output path that unfinished jobs reserve and
-    /// returns the jobs to insert; nothing is written if it fails.
-    pub fn admit_jobs<F>(&self, media_ids: &[&str], build: F) -> AppResult<()>
+    /// Queue jobs in one transaction, with the output-name reservation and the check that
+    /// none of them is a job that already waits or runs inside it. `build` receives every
+    /// output path that unfinished jobs reserve and returns the jobs to insert; nothing is
+    /// written if it fails or if one job is already in the queue (EQ H-2: a file can have
+    /// several jobs in the queue, but not the same one twice). Returns the jobs it queued.
+    pub fn admit_jobs<F>(&self, build: F) -> AppResult<Vec<NewJob>>
     where
         F: FnOnce(&mut ReservedOutputs) -> AppResult<Vec<NewJob>>,
     {
         self.durable(|| {
         let transaction = self.connection.unchecked_transaction()?;
-        for media_id in media_ids {
-            let busy: bool = transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM jobs WHERE media_id=?1 AND status IN ('queued','starting','running','cancelling'))",
-                [media_id],
-                |row| row.get(0),
-            )?;
-            if busy {
+        let mut reserved: ReservedOutputs = self.unfinished_output_paths()?.into_iter().collect();
+        let jobs = build(&mut reserved)?;
+        // The jobs of each file that wait or run, and those admitted with them, by what they do.
+        let mut queued: HashMap<&str, HashSet<String>> = HashMap::new();
+        for job in &jobs {
+            let media = job.media_id.as_str();
+            if !queued.contains_key(media) {
+                let mut statement = transaction.prepare_cached(
+                    "SELECT request_json FROM jobs WHERE media_id=?1 AND status IN ('queued','starting','running')",
+                )?;
+                let keys = statement
+                    .query_map([media], |row| row.get::<_, String>(0))?
+                    .map(|request| request.map(|request| same_job_key(&request)))
+                    .collect::<rusqlite::Result<HashSet<_>>>()?;
+                queued.insert(media, keys);
+            }
+            let fresh = queued
+                .get_mut(media)
+                .is_some_and(|keys| keys.insert(same_job_key(&job.request_json)));
+            if !fresh {
                 return Err(AppError::Validation(
-                    "one or more selected items are already running or queued".into(),
+                    already_queued_text(&job.request_json).into(),
                 ));
             }
         }
-        let mut reserved: ReservedOutputs = self.unfinished_output_paths()?.into_iter().collect();
-        let jobs = build(&mut reserved)?;
         let now = now_millis();
         // A queue that is empty starts a new run; jobs added while one runs join it.
         if !jobs.is_empty() && !self.has_inflight_jobs()? {
@@ -1210,7 +1249,7 @@ impl Database {
             )?;
         }
         transaction.commit()?;
-        Ok(())
+        Ok(jobs)
         })
     }
 
@@ -1747,6 +1786,32 @@ impl Database {
         Ok(requests)
     }
 
+    /// Every model id that running and waiting jobs name, in any field (`model_id`,
+    /// `video_model_id`, a stage's, ...), sorted and once each (C32).
+    pub fn queued_model_ids(&self) -> AppResult<Vec<String>> {
+        fn collect(value: &serde_json::Value, ids: &mut std::collections::BTreeSet<String>) {
+            match value {
+                serde_json::Value::Object(map) => {
+                    for (key, value) in map {
+                        if key == "model_id" || key.ends_with("_model_id") {
+                            if let Some(id) = value.as_str().filter(|id| !id.is_empty()) {
+                                ids.insert(id.to_owned());
+                            }
+                        }
+                        collect(value, ids);
+                    }
+                }
+                serde_json::Value::Array(list) => list.iter().for_each(|value| collect(value, ids)),
+                _ => {}
+            }
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        for request in self.unfinished_requests()? {
+            collect(&request["data"], &mut ids);
+        }
+        Ok(ids.into_iter().collect())
+    }
+
     pub fn unfinished_output_paths(&self) -> AppResult<Vec<std::path::PathBuf>> {
         Ok(self
             .unfinished_requests()?
@@ -2019,6 +2084,15 @@ impl Database {
 
     /// A job that ended stays as it ended, and one that is being cancelled stays so
     /// when a late start message arrives.
+    /// Replaces the request of a job that still waits: the tile picked at its turn (EQ H-6).
+    pub fn set_queued_request(&self, id: &str, request_json: &str) -> AppResult<()> {
+        self.connection.execute(
+            "UPDATE jobs SET request_json=?2, updated_at=?3 WHERE id=?1 AND status='queued'",
+            params![id, request_json, now_millis()],
+        )?;
+        Ok(())
+    }
+
     pub fn set_job_status(&self, id: &str, status: &str) -> AppResult<()> {
         self.connection.execute(
             "UPDATE jobs SET status=?2, updated_at=?3 WHERE id=?1
@@ -2258,6 +2332,52 @@ fn estimate_from_runs(
         .map(|(_, measured_units, seconds)| (*measured_units, *seconds))
         .collect();
     crate::queue_timing::typical_seconds_per_unit(&same).map(|speed| speed * units)
+}
+
+/// What makes two requests the same job (EQ H-2): the request without its id, its output
+/// names and the tile size, which depends on the memory free when it was queued or sent, and
+/// with only the names of its reference copies.
+/// Anything else (another instruction, seed, mask, model, scale or format) is another job.
+fn same_job_key(request_json: &str) -> String {
+    let Ok(mut request) = serde_json::from_str::<serde_json::Value>(request_json) else {
+        return request_json.to_owned();
+    };
+    if let Some(data) = request
+        .get_mut("data")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        for key in ["job_id", "output_path", "output_video_path", "tile_size"] {
+            data.remove(key);
+        }
+        // Each Start copies its references into a folder of its own; the copy's name says
+        // which image it is (`reference_copies::snapshot`).
+        if let Some(references) = data
+            .get_mut("reference_paths")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for reference in references.iter_mut() {
+                let name = reference
+                    .as_str()
+                    .and_then(|path| std::path::Path::new(path).file_name())
+                    .map(|name| name.to_string_lossy().into_owned());
+                if let Some(name) = name {
+                    *reference = serde_json::Value::String(name);
+                }
+            }
+        }
+    }
+    request.to_string()
+}
+
+/// The refusal when a job is already in the queue, for an edit or for any other job.
+fn already_queued_text(request_json: &str) -> &'static str {
+    let edit = serde_json::from_str::<serde_json::Value>(request_json)
+        .is_ok_and(|request| request["type"] == "edit_job_request");
+    if edit {
+        "This edit is already in the queue."
+    } else {
+        "This file is already in the queue with these settings."
+    }
 }
 
 /// Where a saved job request writes its result: an image or edit output, or a video.

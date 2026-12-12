@@ -175,6 +175,10 @@ pub fn work_profile_of(
         "output_temporary_directory",
         "start_frame",
         "end_frame",
+        // Which file and folders a job pins (EQ H-4 pins every photo) is no part of the work.
+        "expected_source_file_identity",
+        "expected_output_dir_identity",
+        "expected_scratch_dir_identity",
     ] {
         data.remove(field);
     }

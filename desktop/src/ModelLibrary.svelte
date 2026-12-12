@@ -114,6 +114,7 @@
     editSpeedAddon,
     editSystemMemoryState,
     editVariantName,
+    FREE_MEMORY_UNKNOWN,
   } from './lib/editing';
   import {
     isLegacyModel,
@@ -440,7 +441,7 @@
       editRunsQuick(settings, model, editAddons, snapshot.engine?.features ?? [])
         ? editAddons.find((addon) => addon.family === model.family)
         : undefined,
-      snapshot.runtime.live_system_ram_available,
+      busy ? FREE_MEMORY_UNKNOWN : snapshot.runtime.live_system_ram_available,
     );
   // A model's fit counts the speed add-on's memory when its edits run Quick.
   $: editFit = (model: EditModel) => {
@@ -1381,8 +1382,13 @@
     return model.name;
   }
 
+  /** C32: a model a running or waiting job names stays; without it the job would fail at its turn. */
+  const IN_QUEUE = 'A job in the queue uses this model.';
+  $: queued = new Set(snapshot.runtime.models_in_queue ?? []);
+  $: inQueue = (model: { model_id: string }): boolean => queued.has(model.model_id);
+
   async function askRemove(model: RemovableModel, event?: MouseEvent): Promise<void> {
-    if (busy || removing) return;
+    if (busy || removing || inQueue(model)) return;
     removeTriggerEl = (event?.currentTarget as HTMLElement | null) ?? null;
     if (selectedId !== model.model_id) {
       selectedId = model.model_id;
@@ -2210,7 +2216,8 @@
                 <button
                   class="button compact ghost danger"
                   type="button"
-                  disabled={busy || removing}
+                  disabled={busy || removing || inQueue(model)}
+                  title={inQueue(model) ? IN_QUEUE : undefined}
                   aria-label={`Remove ${displayName(model)}`}
                   on:click={(event) => void askRemove(model, event)}>Remove</button
                 >
@@ -2350,7 +2357,8 @@
                 <button
                   class="button compact ghost danger"
                   type="button"
-                  disabled={busy || removing}
+                  disabled={busy || removing || inQueue(model)}
+                  title={inQueue(model) ? IN_QUEUE : undefined}
                   aria-label={`Remove ${model.name}`}
                   on:click={(event) => void askRemove(model, event)}>Remove</button
                 >
@@ -2371,7 +2379,8 @@
                 <button
                   class="button compact ghost danger"
                   type="button"
-                  disabled={busy || removing}
+                  disabled={busy || removing || inQueue(model)}
+                  title={inQueue(model) ? IN_QUEUE : undefined}
                   aria-label={`Remove ${model.name}`}
                   on:click={(event) => void askRemove(model, event)}>Remove</button
                 >
@@ -2392,7 +2401,8 @@
                 <button
                   class="button compact ghost danger"
                   type="button"
-                  disabled={busy || removing}
+                  disabled={busy || removing || inQueue(model)}
+                  title={inQueue(model) ? IN_QUEUE : undefined}
                   aria-label={`Remove ${model.name}`}
                   on:click={(event) => void askRemove(model, event)}>Remove</button
                 >
@@ -2413,7 +2423,8 @@
                 <button
                   class="button compact ghost danger"
                   type="button"
-                  disabled={busy || removing}
+                  disabled={busy || removing || inQueue(model)}
+                  title={inQueue(model) ? IN_QUEUE : undefined}
                   aria-label={`Remove ${model.name}`}
                   on:click={(event) => void askRemove(model, event)}>Remove</button
                 >
@@ -2442,7 +2453,8 @@
                 <button
                   class="button compact ghost danger"
                   type="button"
-                  disabled={busy || removing}
+                  disabled={busy || removing || inQueue(model)}
+                  title={inQueue(model) ? IN_QUEUE : undefined}
                   aria-label={`Remove ${model.name}`}
                   on:click={(event) => void askRemove(model, event)}>Remove</button
                 >
@@ -2566,7 +2578,8 @@
             <button
               class="button danger ghost"
               type="button"
-              disabled={busy || removing}
+              disabled={busy || removing || inQueue(model)}
+              title={inQueue(model) ? IN_QUEUE : undefined}
               on:click={(event) => void askRemove(model, event)}>Remove from this computer</button
             >
             {#if warning}
@@ -3124,7 +3137,8 @@
                     <button
                       type="button"
                       class="link-button"
-                      disabled={busy || removing}
+                      disabled={busy || removing || inQueue(familyAddon)}
+                      title={inQueue(familyAddon) ? IN_QUEUE : undefined}
                       on:click={(event) => void askRemove(familyAddon, event)}>Remove add-on</button
                     >
                   {:else if addonDl}

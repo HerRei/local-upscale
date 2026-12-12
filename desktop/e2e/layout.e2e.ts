@@ -575,7 +575,8 @@ test.describe('overflow and alignment', () => {
         const idle = (await box(heading())).y;
         await openApp(page, { ...ready, running: true });
         await showPane(page, 'enhance');
-        await expect(page.getByText('Locked while running')).toBeVisible();
+        // A run no longer locks the panel (EQ-1).
+        await expect(page.getByText('Locked while running')).toHaveCount(0);
         await expect(page.getByText(/Finish or cancel the queue/)).toHaveCount(0);
         expect((await box(heading())).y).toBe(idle);
       });
