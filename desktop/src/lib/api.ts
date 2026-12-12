@@ -411,6 +411,10 @@ export interface LeaderboardFetchResponse {
   leaderboard_url?: string | null;
 }
 
+/** Whether this build has a leaderboard address at all. Nothing is sent to find out. */
+export const benchmarkLeaderboardConfigured = async (): Promise<boolean> =>
+  isTauri() ? invoke<boolean>('benchmark_leaderboard_configured') : true;
+
 /** Both calls fail with `{ code }` (C29), see `leaderboardFailure` in lib/leaderboardShare.ts. */
 export const fetchBenchmarkLeaderboard = async (): Promise<LeaderboardFetchResponse> => {
   if (!isTauri()) throw { code: 'not_configured' };

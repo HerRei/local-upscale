@@ -586,6 +586,8 @@ fn build_application(
                 commands::reveal_data_folder,
                 commands::open_custom_model_tutorial,
                 commands::open_privacy_page,
+                commands::open_leaderboard_page,
+                commands::benchmark_leaderboard_configured,
                 commands::reveal_result,
                 commands::save_result_as,
                 commands::reveal_saved_copy,
