@@ -634,3 +634,90 @@ def test_duplicate_json_keys_are_rejected(served, sample):
     status, body, _ = post(base, raw=raw.encode())
     assert status == 422 and b"duplicate" in body
     assert app.store.db.execute("SELECT COUNT(*) FROM submissions").fetchone()[0] == 0
+
+
+# ------------------------------------------------------------- shared database
+
+
+def test_ranking_works_on_copies_and_leaves_the_shared_groups_alone(tmp_path):
+    store = lb.Store(tmp_path / "r.sqlite3")
+    for i, name in enumerate(("A CPU", "B CPU", "C CPU")):
+        store.add(make(name, 1 + i / 5), 1_790_000_000 + i)
+    groups = store.groups()
+    gpu = lb.rank_groups(groups, "gpu")
+    lb.render_page(groups, "macOS", now=1_790_000_100)  # another request ranks the same groups
+    assert [g["rank"] for g in gpu] == [1, 2, 3]
+    assert all("rank" not in g for g in groups)
+
+
+def test_reads_and_writes_from_many_threads_agree(tmp_path):
+    store = lb.Store(tmp_path / "m.sqlite3")
+    for i in range(40):
+        store.add(make(f"CPU {i:02d}", 1 + i / 50), 1_790_000_000)
+    dup = make("CPU 00", 1.0)
+    seen, errors = [], []
+
+    def reader():
+        for _ in range(150):
+            try:
+                seen.append(len(store.groups()))
+            except Exception as error:  # noqa: BLE001 - any failure is the bug
+                errors.append(repr(error))
+
+    def writer():
+        for _ in range(300):
+            try:
+                store.add(dup, 1_790_000_000)  # a duplicate: the board never changes
+            except Exception as error:  # noqa: BLE001
+                errors.append(repr(error))
+
+    threads = [threading.Thread(target=reader) for _ in range(6)] + [
+        threading.Thread(target=writer)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == [] and set(seen) == {40}
+
+
+def test_hourly_cap_counts_accepted_runs_and_a_delete_frees_no_slot(served):
+    app, base = served
+    app.global_cap = 2
+    app.limits.per_client = 100
+    for i in range(2):
+        assert post(base, make(f"CPU {i}", 1 + i / 10))[0] == 200
+    app.store.delete([1])
+    assert post(base, make("CPU 2", 1.3))[0] == 429
+
+
+def test_the_hourly_cap_holds_under_concurrent_posts(served):
+    app, base = served
+    app.global_cap = 5
+    app.limits.per_client = 1000
+    subs = [make(f"Race CPU {i:02d}", 1 + i / 40) for i in range(30)]
+    codes = []
+    threads = [threading.Thread(target=lambda s=s: codes.append(post(base, s)[0])) for s in subs]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(codes) == [200] * 5 + [429] * 25
+    assert app.store.db.execute("SELECT COUNT(*) FROM submissions").fetchone()[0] == 5
+
+
+def test_a_locked_database_answers_503_after_a_bounded_wait(served, sample):
+    app, base = served
+    assert app.store.db.execute("PRAGMA busy_timeout").fetchone()[0] <= 2000
+    app.store.db.execute("PRAGMA busy_timeout=300")
+    other = sqlite3.connect(app.store.path, isolation_level=None)
+    other.execute("BEGIN IMMEDIATE")  # the owner CLI holding the write lock
+    try:
+        t0 = time.monotonic()
+        status, _, headers = post(base, sample)
+        assert status == 503 and time.monotonic() - t0 < 3
+        assert headers["Cache-Control"] == "no-store" and "Retry-After" in headers
+    finally:
+        other.execute("ROLLBACK")
+        other.close()
+    assert post(base, sample)[0] == 200
