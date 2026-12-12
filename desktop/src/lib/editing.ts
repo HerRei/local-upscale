@@ -638,10 +638,15 @@ export function editExpertChanges(expert: EditExpertState): string[] {
   return changes;
 }
 
+/** `liveAvailableRam` of -1 says a job is running or waiting: the free memory then read is that
+ *  job's footprint, not what the next one will find, so only the computer's total counts. */
+export const FREE_MEMORY_UNKNOWN = -1;
+
 export function editAvailableSystemRam(
   capabilities: Pick<CapabilityInfo, 'system_ram_available'>,
   liveAvailableRam = 0,
 ): number {
+  if (liveAvailableRam < 0) return 0;
   return liveAvailableRam > 0 ? liveAvailableRam : capabilities.system_ram_available || 0;
 }
 

@@ -354,7 +354,7 @@ impl AppState {
         // mutex would deadlock the first frontend bootstrap.
         self.reconcile_catalog_on_disk()?;
         let catalog = lock(&self.catalog)?.clone();
-        let (mut media, mut jobs, runtime, queue_summary) = {
+        let (mut media, mut jobs, runtime, queue_summary, queued_models) = {
             let database = lock(&self.database)?;
             let mut runtime = lock(&self.runtime)?;
             crate::compare::refresh(&database, &mut runtime.compare)?;
@@ -363,10 +363,16 @@ impl AppState {
                 database.list_jobs()?,
                 runtime.clone(),
                 database.queue_summary()?,
+                database.queued_model_ids()?,
             )
         };
         let mut runtime = runtime;
         runtime.queue_summary = queue_summary;
+        // The library keeps a model a running or waiting job names (C32).
+        runtime.models_in_queue = queued_models
+            .into_iter()
+            .filter(|id| crate::results::catalog_label(&catalog, id).is_some())
+            .collect();
         {
             let reasons = lock(&self.skip_reasons)?;
             if !reasons.is_empty() {
@@ -385,6 +391,7 @@ impl AppState {
         // The queue row says which model runs ("Running SwinIR · 2 queued").
         for job in &mut jobs {
             if let Some(label) = crate::results::catalog_label(&catalog, &job.model_id) {
+                job.model_name = Some(label.clone());
                 job.model_label = label;
             }
         }

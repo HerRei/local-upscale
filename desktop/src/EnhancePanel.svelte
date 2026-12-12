@@ -35,6 +35,7 @@
     editStartNote,
     editSystemMemoryState,
     editVariantName,
+    FREE_MEMORY_UNKNOWN,
   } from './lib/editing';
   import {
     choosePhotoBundleForPreset,
@@ -199,6 +200,8 @@
     defaultSettings,
     selectedMedia,
     settingsLocked,
+    runBusy,
+    paintClosedHere,
     movingModels,
     lockReason,
     activeQuality,
@@ -431,7 +434,7 @@
         editSizeShown,
         editExpertState,
         editSpeed === 'lightning' ? editAddon : undefined,
-        snapshot.runtime.live_system_ram_available,
+        runBusy ? FREE_MEMORY_UNKNOWN : snapshot.runtime.live_system_ram_available,
       )
     : undefined;
   $: expertChanges = editExpertChanges(editExpertState);
@@ -654,7 +657,7 @@
     Boolean(snapshot.runtime.active_job_id) &&
     (!activeJobMediaId || selectedMedia?.id === activeJobMediaId);
   $: activePlanMarks =
-    settingsLocked && jobForSelected && !(planState.status === 'loading' && planState.first)
+    runBusy && jobForSelected && !(planState.status === 'loading' && planState.first)
       ? planMarks(snapshot.runtime.job_steps ?? [], planSteps)
       : [];
   $: planLineText =
@@ -967,16 +970,18 @@
   }
   $: diagnosisSupported = Boolean(snapshot.engine?.features.includes('diagnosis'));
   $: autoRecipeDisabled =
-    settingsLocked || !selectedMedia || (!diagnosisSupported && !settings.suggestions);
+    settingsLocked || runBusy || !selectedMedia || (!diagnosisSupported && !settings.suggestions);
   $: autoRecipeTitle = settingsLocked
     ? lockedTitle
-    : !selectedMedia
-      ? 'Open a photo or video first.'
-      : !diagnosisSupported && !settings.suggestions
-        ? 'This engine cannot inspect media yet.'
-        : selectedMedia.kind === 'video'
-          ? 'Inspect this video and suggest fixes'
-          : 'Inspect this photo and suggest fixes';
+    : runBusy
+      ? 'Available when the queue is done.'
+      : !selectedMedia
+        ? 'Open a photo or video first.'
+        : !diagnosisSupported && !settings.suggestions
+          ? 'This engine cannot inspect media yet.'
+          : selectedMedia.kind === 'video'
+            ? 'Inspect this video and suggest fixes'
+            : 'Inspect this photo and suggest fixes';
 
   async function onAutoRecipeClick(): Promise<void> {
     if (autoRecipeDisabled || !selectedMedia) return;
@@ -1384,6 +1389,7 @@
               masked={Boolean(editMasked)}
               painting={Boolean(editMaskPainting)}
               locked={settingsLocked}
+              paintClosed={paintClosedHere}
               dropCount={editDropCount ?? 0}
               dropping={Boolean(editDropping)}
               paintMask={() => paintEditMask?.()}
@@ -1726,7 +1732,8 @@
                     Every photo is different. <button
                       class="link-button"
                       type="button"
-                      disabled={settingsLocked}
+                      disabled={settingsLocked || runBusy}
+                      title={runBusy ? 'Available when the queue is done.' : undefined}
                       on:click={openUpscaleLibrary}>Try others on this one</button
                     >
                   </p>
@@ -1919,6 +1926,7 @@
                   {removeFacts}
                   {paintRemove}
                   areas={areaFacts}
+                  paintClosed={paintClosedHere}
                   {paintArea}
                   {clearArea}
                   {radioGroupKeydown}
@@ -1962,6 +1970,7 @@
                   {removeFacts}
                   {paintRemove}
                   areas={areaFacts}
+                  paintClosed={paintClosedHere}
                   {paintArea}
                   {clearArea}
                   {radioGroupKeydown}
@@ -1993,6 +2002,7 @@
                   {updateSettings}
                   {radioGroupKeydown}
                   areas={areaFacts}
+                  paintClosed={paintClosedHere}
                   {paintArea}
                   {clearArea}
                   {textFacts}
@@ -2069,6 +2079,7 @@
                   {removeFacts}
                   {paintRemove}
                   areas={areaFacts}
+                  paintClosed={paintClosedHere}
                   {paintArea}
                   {clearArea}
                   {radioGroupKeydown}
@@ -2134,6 +2145,7 @@
                   {updateSettings}
                   {radioGroupKeydown}
                   areas={areaFacts}
+                  paintClosed={paintClosedHere}
                   {paintArea}
                   {clearArea}
                   {textFacts}
@@ -2265,7 +2277,9 @@
             speed={editSpeed}
             addon={editAddon}
             capabilities={snapshot.capabilities}
-            liveAvailableRam={snapshot.runtime.live_system_ram_available}
+            liveAvailableRam={runBusy
+              ? FREE_MEMORY_UNKNOWN
+              : snapshot.runtime.live_system_ram_available}
             features={snapshot.engine?.features ?? []}
             updateSettings={chooseInAdvanced}
             defaults={defaultSettings}

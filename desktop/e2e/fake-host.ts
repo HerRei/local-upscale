@@ -76,6 +76,12 @@ export interface Scenario {
   routeFiles?: Record<string, string>;
   /** With `running`: the host can keep the finished part of the photo that runs. */
   keepPartial?: boolean;
+  /** With `running`: what the running job is, as a host that names it sends (`kind`, `label`, `model_name`). */
+  jobKind?: 'upscale' | 'restore' | 'edit' | 'video';
+  jobLabel?: string;
+  jobModelName?: string;
+  /** `runtime.models_in_queue`: the catalog models a running or waiting job names (C32). */
+  modelsInQueue?: string[];
   /** With `running`: multi-step job entries for `runtime.job_steps`. */
   jobSteps?: {
     kind: string;
@@ -392,6 +398,14 @@ function hostScript(scenario: Scenario): void {
   let snapshot: Json | null = null;
   let compareGeneration = 0;
   let editRuns = 0;
+  /** What the host puts in a job's `label`: the instruction's first 40 characters. */
+  const editLabel = (prompt: unknown): string => {
+    const text = String(prompt ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return text.length > 40 ? `${text.slice(0, 40)}…` : text;
+  };
+  let appended = 0;
   const idlePatch = (): Json => ({
     state: 'idle',
     media_id: '',
@@ -1175,6 +1189,7 @@ function hostScript(scenario: Scenario): void {
       }),
     );
     s.runtime.worker = scenario.worker ?? 'unavailable';
+    if (scenario.modelsInQueue) s.runtime.models_in_queue = scenario.modelsInQueue;
     if (scenario.running) {
       const rows = scenario.rows ?? {};
       const running = Object.entries(rows).find(
@@ -1206,6 +1221,13 @@ function hostScript(scenario: Scenario): void {
         output_path: '',
         error: '',
         created_at: 1794160000, // one enqueue: a batch's jobs are created together
+        ...(scenario.jobKind && index === 0
+          ? {
+              kind: scenario.jobKind,
+              label: scenario.jobLabel ?? '',
+              ...(scenario.jobModelName ? { model_name: scenario.jobModelName } : {}),
+            }
+          : {}),
       }));
     }
     if (scenario.finished) {
@@ -2174,10 +2196,57 @@ function hostScript(scenario: Scenario): void {
           : null;
       }
       case 'start_edit': {
-        // One job per photo, in the order the window sends them, as the host queues them.
-        if (scenario.running || !scenario.rows) return null;
         const input = args.input as Json;
         const ids: string[] = input.media_ids?.length ? input.media_ids : [input.media_id];
+        // While jobs run the host appends: one waiting job per photo, behind the others. An
+        // edit that equals a waiting or running one (apart from ids) is refused.
+        if (snapshot.runtime.active_job_id) {
+          const key = JSON.stringify([
+            input.prompt,
+            input.seed,
+            input.model_id,
+            input.steps,
+            input.max_dimension,
+            input.speed,
+            input.reference_ids ?? [],
+          ]);
+          const open = ['queued', 'starting', 'running'];
+          for (const id of ids) {
+            if (
+              snapshot.jobs.some(
+                (job: Json) =>
+                  job.media_id === id && open.includes(job.status) && job.request_key === key,
+              )
+            ) {
+              throw 'This edit is already in the queue.';
+            }
+          }
+          const added = ids.map((id) => {
+            const media = snapshot.media.find((item: Json) => item.id === id);
+            return {
+              id: `job-queued-${++appended}`,
+              media_id: id,
+              media_name: media?.name ?? id,
+              media_kind: 'image',
+              status: 'queued',
+              progress: 0,
+              elapsed_seconds: 0,
+              output_path: '',
+              error: '',
+              model_id: input.model_id,
+              model_label: 'Qwen Image Edit 2511',
+              created_at: 1794160000 + appended,
+              kind: 'edit',
+              label: editLabel(input.prompt),
+              request_key: key,
+            };
+          });
+          snapshot.jobs = [...added.reverse(), ...snapshot.jobs];
+          emit('state-changed', null);
+          return null;
+        }
+        // One job per photo, in the order the window sends them, as the host queues them.
+        if (scenario.running || !scenario.rows) return null;
         const first = calls.filter((call) => call.command === 'start_edit').length === 1;
         const rows = first ? scenario.rows : { 1: { status: 'running', progress: 1 } };
         const run = ++editRuns;
@@ -2201,6 +2270,8 @@ function hostScript(scenario: Scenario): void {
             error: '',
             model_id: input.model_id,
             model_label: 'Qwen Image Edit 2511',
+            kind: 'edit',
+            label: editLabel(input.prompt),
             created_at: 1794170000 + run,
             // Two measured edits of this size give each one its typical time.
             ...(scenario.editMeasured && scenario.estimateEditSeconds
@@ -2742,6 +2813,58 @@ function hostScript(scenario: Scenario): void {
             job.output_path = `/fixture/sections/${id}.mp4`;
             end('completed');
           }, 200);
+          emit('state-changed', null);
+          return null;
+        }
+        // A start while jobs run appends one waiting job per picture, behind the others.
+        if (snapshot.runtime.active_job_id && !scenario.startRuns) {
+          const input = (args.input ?? {}) as Json;
+          const { media_ids: pictures = [], ...recipe } = input;
+          const key = JSON.stringify(recipe);
+          // The host refuses a job that equals a waiting or running one apart from ids.
+          for (const id of pictures as string[]) {
+            if (
+              snapshot.jobs.some(
+                (job: Json) =>
+                  job.media_id === id &&
+                  ['queued', 'starting', 'running'].includes(job.status) &&
+                  job.request_key === key,
+              )
+            ) {
+              throw 'This file is already in the queue with these settings.';
+            }
+          }
+          const added = (pictures as string[]).map((id) => {
+            const media = snapshot.media.find((item: Json) => item.id === id);
+            return {
+              id: `job-queued-${++appended}`,
+              media_id: id,
+              media_name: media?.name ?? id,
+              media_kind: media?.kind ?? 'image',
+              status: 'queued',
+              progress: 0,
+              elapsed_seconds: 0,
+              output_path: '',
+              error: '',
+              created_at: 1794160000 + appended,
+              kind:
+                media?.kind === 'video'
+                  ? 'video'
+                  : input.task === 'denoise'
+                    ? 'restore'
+                    : 'upscale',
+              label:
+                media?.kind === 'video'
+                  ? 'Video'
+                  : input.task === 'denoise'
+                    ? 'Restore'
+                    : input.output_scale >= 2
+                      ? `Upscale ${input.output_scale}×`
+                      : 'Upscale',
+              request_key: key,
+            };
+          });
+          snapshot.jobs = [...added.reverse(), ...snapshot.jobs];
           emit('state-changed', null);
           return null;
         }

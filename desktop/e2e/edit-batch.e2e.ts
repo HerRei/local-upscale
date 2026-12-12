@@ -87,12 +87,18 @@ test('Edit all 12 queues the list, and Cancel queue keeps the finished edit', as
     .toEqual([Array.from({ length: 12 }, (_, index) => `photo-${index + 1}`)]);
   await expect(bar(page).locator('strong')).toHaveText('Editing · 38% · 10 queued');
   await expect(rows(page).nth(0).locator('.queue-state')).toHaveText('Done · 2 min 5 s');
-  await expect(rows(page).nth(1).locator('.queue-state')).toHaveText('Running · 38%');
+  await expect(rows(page).nth(1).locator('.queue-state')).toHaveText(
+    'Edit · 38% · "Add natural colour to this black-and-whi…"',
+  );
   await expect(
     rows(page).nth(1).getByRole('progressbar', { name: 'Progress of Alpine lake 2.jpg' }),
   ).toBeVisible();
   for (let index = 2; index < 12; index += 1) {
-    await expect(rows(page).nth(index).locator('.queue-state')).toHaveText('Queued');
+    await expect(rows(page).nth(index).locator('.queue-state')).toHaveText(
+      new RegExp(
+        `^Waiting · ${index - 1} of 10 · Edit "Add natural colour to this black-and-whi…"$`,
+      ),
+    );
   }
   await expect(starts(page)).toHaveCount(0);
 
@@ -155,8 +161,10 @@ test('after a stop after 2 of 5, Edit the other 3 runs exactly the remaining thr
     expect(sent[1][key], key).toEqual(sent[0][key]);
   }
   await expect(rows(page).nth(0).locator('.queue-state')).toHaveText(/^Done/);
-  await expect(rows(page).nth(2).locator('.queue-state')).toHaveText(/^Running/);
-  await expect(rows(page).nth(4).locator('.queue-state')).toHaveText('Queued');
+  await expect(rows(page).nth(2).locator('.queue-state')).toHaveText(/^Edit · \d+% · /);
+  await expect(rows(page).nth(4).locator('.queue-state')).toHaveText(
+    /^Waiting · \d+ of \d+ · Edit /,
+  );
 });
 
 // WebKit on macOS moves focus to buttons with Option-Tab (`keyboard.e2e.ts`).

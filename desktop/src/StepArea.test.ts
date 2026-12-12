@@ -52,4 +52,11 @@ describe('StepArea', () => {
     expect(paint.disabled).toBe(true);
     expect(paint.getAttribute('title')).toBe('Open a photo first.');
   });
+
+  it("is closed, with the composer's title, on the photo a running job is processing", () => {
+    render(StepArea, props({ paintClosed: true }));
+    const paint = screen.getByRole('button', { name: 'Paint…' }) as HTMLButtonElement;
+    expect(paint.disabled).toBe(true);
+    expect(paint.title).toBe('This photo is being processed. Paint on it when it is done.');
+  });
 });

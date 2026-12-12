@@ -1519,7 +1519,8 @@ select:focus-visible {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: 0 10px;
+  /* A file with several jobs has a line for each; the row grows and keeps clear of its edges. */
+  padding: var(--space-2) 10px;
   border: 0;
   border-radius: var(--radius);
   text-align: left;
@@ -1527,6 +1528,10 @@ select:focus-visible {
 }
 .media-row:hover {
   background: var(--row-hover);
+}
+/* The last job line of a file with several would sit on the progress line at the row's edge. */
+.media-row.several {
+  padding-bottom: var(--space-5);
 }
 /* Lighter at the thumbnail and fading out, so it reads differently from the flat selected grey. */
 .media-row.running {
@@ -1599,12 +1604,20 @@ select:focus-visible {
 }
 .media-copy .queue-state {
   width: fit-content;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--secondary);
   font-size: var(--text-sm);
   line-height: 1;
 }
 .media-row.running .queue-state {
   color: var(--text);
+}
+/* A waiting job under the running one of the same file keeps the quiet colour. */
+.media-row.running .queue-state.waiting {
+  color: var(--secondary);
 }
 .remove {
   appearance: none;

@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render } from '@testing-library/svelte';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import MediaQueue from './MediaQueue.svelte';
 import type { JobRecord, MediaItem } from './lib/types';
@@ -120,7 +122,7 @@ describe('Inputs list while a batch runs', () => {
     const text = (n: number) => row(container, n).querySelector('.queue-state');
     expect(text(2)?.textContent).toBe('Running · 38%');
     expect(text(2)?.getAttribute('title')).toBe('Running SPAN ×4');
-    expect(text(3)?.textContent).toBe('Queued');
+    expect(text(3)?.textContent).toBe('Waiting · 1 of 1');
     expect(text(1)?.textContent).toBe('Done · 31 s');
     expect(text(4)?.textContent).toBe('Could not finish');
     expect(text(4)?.getAttribute('title')).toBe('boom');
@@ -488,5 +490,123 @@ describe('A long Inputs list', () => {
       'p420.jpg',
     ]);
     expect(list(view.container).scrollTop).toBe(420 * 64 - 640);
+  });
+});
+
+describe('Inputs list with jobs of several kinds (EQ-3)', () => {
+  const lines = (container: HTMLElement, n: number) =>
+    [...row(container, n).querySelectorAll('.queue-state')].map((line) => line.textContent);
+
+  it('a waiting edit shows its state, the word Edit and the label', () => {
+    const jobs = [
+      job(1, { status: 'running', progress: 38 }),
+      job(2, { kind: 'edit', label: 'Remove the cable on the left' }),
+      job(3),
+    ];
+    const { container } = render(MediaQueue, props(jobs));
+    expect(lines(container, 2)).toEqual(['Waiting · 1 of 2 · Edit "Remove the cable on the left"']);
+    expect(row(container, 2).querySelector('.queue-state')?.getAttribute('title')).toContain(
+      'Remove the cable on the left',
+    );
+    // A plain upscale queue shows no kind word.
+    expect(lines(container, 3)).toEqual(['Waiting · 2 of 2']);
+    expect(lines(container, 1)).toEqual(['Running · 38%']);
+  });
+
+  it('shows the label of the host as it is, with … only when the host cut it', () => {
+    const cut = `${'x'.repeat(40)}…`;
+    const jobs = [
+      job(1, { status: 'running' }),
+      job(2, { kind: 'edit', label: cut }),
+      job(3, { kind: 'edit', label: 'x'.repeat(40) }),
+    ];
+    const { container } = render(MediaQueue, props(jobs));
+    expect(lines(container, 2)).toEqual([`Waiting · 1 of 2 · Edit "${cut}"`]);
+    expect(lines(container, 3)).toEqual([`Waiting · 2 of 2 · Edit "${'x'.repeat(40)}"`]);
+  });
+
+  it('a running edit reads Edit, the value and the label', () => {
+    const jobs = [job(1, { status: 'running', progress: 41, kind: 'edit', label: 'Warmer sky' })];
+    const { container } = render(MediaQueue, props(jobs));
+    expect(lines(container, 1)).toEqual(['Edit · 41% · "Warmer sky"']);
+  });
+
+  it('a file with an upscale running and two edits waiting has three lines', () => {
+    const jobs = [
+      job(1, { id: 'a', status: 'running', progress: 38 }),
+      { ...job(1, { id: 'b', kind: 'edit', label: 'First' }), created_at: 2000 },
+      { ...job(1, { id: 'c', kind: 'edit', label: 'Second' }), created_at: 2001 },
+    ];
+    const { container } = render(MediaQueue, props(jobs));
+    expect(lines(container, 1)).toEqual([
+      'Running · 38%',
+      'Waiting · 1 of 2 · Edit "First"',
+      'Waiting · 2 of 2 · Edit "Second"',
+    ]);
+  });
+
+  it('a row with several job lines keeps room under the last one, from tokens only', () => {
+    const jobs = [
+      job(1, { id: 'a', status: 'running', progress: 38 }),
+      { ...job(1, { id: 'b', kind: 'edit', label: 'First' }), created_at: 2000 },
+      job(2, { status: 'running' }),
+    ];
+    const { container } = render(MediaQueue, props(jobs));
+    expect(row(container, 1).classList.contains('several')).toBe(true);
+    expect(row(container, 2).classList.contains('several')).toBe(false);
+    const css = readFileSync(join(process.cwd(), 'src/styles.css'), 'utf8');
+    const rule = css.match(/\.media-row\.several\s*\{([^}]*)\}/);
+    expect(rule?.[1]).toMatch(/padding-bottom:\s*var\(--space-\d\)/);
+  });
+
+  it('names an upscale or restore only when the file has another job', () => {
+    const jobs = [
+      job(1, { id: 'a', status: 'running' }),
+      { ...job(1, { id: 'b', kind: 'upscale' }), created_at: 2000 },
+      { ...job(1, { id: 'c', kind: 'restore' }), created_at: 2001 },
+    ];
+    const { container } = render(MediaQueue, props(jobs));
+    expect(lines(container, 1)).toEqual([
+      'Running · 0%'.replace(' · 0%', ''),
+      'Waiting · 1 of 2 · Upscale',
+      'Waiting · 2 of 2 · Restore',
+    ]);
+  });
+
+  it('folds the jobs beyond four lines into one', () => {
+    const jobs = [
+      job(1, { id: 'a', status: 'running', progress: 10 }),
+      ...[1, 2, 3, 4, 5].map((k) => ({
+        ...job(1, { id: `w${k}`, kind: 'edit' as const, label: `Edit ${k}` }),
+        created_at: 2000 + k,
+      })),
+    ];
+    const { container } = render(MediaQueue, props(jobs));
+    const shown = lines(container, 1);
+    expect(shown).toHaveLength(5);
+    expect(shown[3]).toBe('Waiting · 3 of 5 · Edit "Edit 3"');
+    expect(shown[4]).toBe('and 2 more waiting');
+    expect(row(container, 1).querySelectorAll('.queue-state')[4].getAttribute('title')).toBe(
+      'Edit 4, Edit 5',
+    );
+  });
+
+  it('a job refused for memory at its turn is Failed with the reason, and the next row goes on', () => {
+    const jobs = [
+      job(1, {
+        status: 'failed',
+        error: 'Editing needs about 11.2 GiB available',
+        error_code: 'memory_at_start',
+      }),
+      job(2, { status: 'running', progress: 5 }),
+    ];
+    const { container } = render(MediaQueue, props(jobs, 2));
+    const failed = row(container, 1).querySelector('.queue-state.failed');
+    expect(failed?.textContent).toBe('Could not finish');
+    expect(failed?.getAttribute('title')).toBe(
+      "There was not enough free memory when this job's turn came. Close other apps and try again, or choose a smaller model or size.",
+    );
+    expect(failed?.getAttribute('title')).not.toContain('GiB');
+    expect(lines(container, 2)).toEqual(['Running · 5%']);
   });
 });

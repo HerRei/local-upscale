@@ -1168,6 +1168,7 @@ fn model_trials_queue_ordinary_jobs_in_order_named_by_model() {
         recipe_name: "Mine".into(),
         fixes: vec![],
         launch_folder: false,
+        trial: false,
     });
     let jobs = admit_model_trials(&state, "media", &ids, &base).unwrap();
     assert_eq!(jobs.len(), 3);
@@ -5187,7 +5188,7 @@ fn a_quick_edit_queues_only_with_the_engine_feature_and_the_installed_lightning_
 
 /// A state that can edit photo "m1" on the Mac in Quick: the engine lists `edit_lightning`,
 /// the Lightning file is installed, and your own Qwen Image Edit 2511 files are chosen.
-fn own_qwen_edit_state(dir: &Path) -> AppState {
+pub(crate) fn own_qwen_edit_state(dir: &Path) -> AppState {
     let state = AppState::from_paths(AppPaths::under(&dir.join("app"))).unwrap();
     let addons = crate::editing::addons_in(&state.model_root()).unwrap();
     let folder = state.model_root().join(&addons[0].family);
@@ -6067,7 +6068,7 @@ fn retry_job_on_cpu_queues_only_the_failed_job_on_cpu_without_changing_device_id
     let launched = Uuid::new_v4().to_string();
     {
         let db = lock(&state.database).unwrap();
-        db.admit_jobs(&[media_id.as_str()], |_| {
+        db.admit_jobs(|_| {
             Ok(vec![NewJob {
                 id: launched.clone(),
                 media_id: media_id.clone(),
@@ -8763,27 +8764,36 @@ mod repair {
         assert!(get_repair_strokes_checked(&state, "missing").is_err());
     }
 
+    /// EQ H-5: paint changes while a job of the photo waits. The waiting job keeps the mask
+    /// it was queued with; the photo added again runs with the new one.
     #[test]
-    fn paint_is_refused_while_a_job_waits() {
+    fn paint_changes_while_a_job_waits_and_the_waiting_job_keeps_its_mask() {
         let (_directory, state) = repairing_state();
         set_repair_strokes_checked(&state, "a", &[paint(1.0, 1.0)]).unwrap();
-        start_jobs_checked(
-            &state,
-            StartBatchInput {
-                media_ids: vec!["c".into()],
-                ..estimate_input(4)
-            },
-        )
-        .unwrap();
-        let error = set_repair_strokes_checked(&state, "a", &[paint(1.0, 1.0), paint(9.0, 9.0)])
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("Marks can be changed when the queue is done."),
-            "{error}"
-        );
-        assert_eq!(get_repair_strokes_checked(&state, "a").unwrap().len(), 1);
-        assert_eq!(marks(&state, "a"), (1, 1));
+        start_jobs_checked(&state, repair_alone(&["a"])).unwrap();
+        let mask_of = |request: &Value| -> PathBuf {
+            PathBuf::from(request["data"]["stages"][0]["mask_path"].as_str().unwrap())
+        };
+        let first = lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .unwrap();
+        let first_request: Value = serde_json::from_str(&first.request_json).unwrap();
+        lock(&state.runtime)
+            .unwrap()
+            .begin_active_job("other".into());
+        set_repair_strokes_checked(&state, "a", &[paint(1.0, 1.0), paint(9.0, 9.0)]).unwrap();
+        assert_eq!(get_repair_strokes_checked(&state, "a").unwrap().len(), 2);
+        assert_eq!(marks(&state, "a"), (2, 2));
+        start_jobs_checked(&state, repair_alone(&["a"])).unwrap();
+        let requests = queued_requests(&state);
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0], first_request);
+        assert_ne!(mask_of(&requests[0]), mask_of(&requests[1]));
+        assert_eq!(mask_of(&requests[0]), mask_of(&first_request));
+        assert!(mask_of(&requests[0]).is_file());
+        assert!(mask_of(&requests[1]).is_file());
     }
 
     #[test]
@@ -10405,19 +10415,212 @@ pub(crate) mod edit_batches {
         );
     }
 
+    /// A reference image the person chose for the next edit, loaded and ready: the file is
+    /// `refs/{name}` beside the photos, granted as choosing it in LocalSR's dialog grants it.
+    /// Returns its id.
+    pub(crate) fn ready_reference(state: &AppState, directory: &Path, name: &str) -> String {
+        let folder = directory.join("refs");
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(name);
+        fs::write(&path, format!("reference {name}")).unwrap();
+        state.grants.grant_media_file(&path);
+        {
+            let mut engine = lock(&state.engine).unwrap();
+            let features = &mut engine.as_mut().unwrap().features;
+            if !features.iter().any(|f| f == EDIT_REFERENCES_FEATURE) {
+                features.push(EDIT_REFERENCES_FEATURE.into());
+            }
+        }
+        let id = format!("ref-{name}");
+        lock(&state.edit_references)
+            .unwrap()
+            .push(crate::editing::StoredEditReference {
+                id: id.clone(),
+                path: path.to_string_lossy().into_owned(),
+                name: name.into(),
+                width: 64,
+                height: 64,
+                preview_data_url: String::new(),
+                status: "ready".into(),
+                error: String::new(),
+            });
+        id
+    }
+
+    /// The engine runs job `id`, as after the host sent it.
+    pub(crate) fn running(state: &AppState, id: &str) {
+        lock(&state.database)
+            .unwrap()
+            .set_job_status(id, "running")
+            .unwrap();
+        lock(&state.runtime)
+            .unwrap()
+            .begin_active_job(id.to_owned());
+    }
+
+    /// EQ H-1: an edit is added to a queue that runs, behind the jobs already in it.
     #[test]
-    fn a_batch_is_refused_while_the_queue_runs() {
+    fn an_edit_joins_a_running_queue_and_runs_after_it() {
         let directory = tempfile::tempdir().unwrap();
         let state = edit_state(directory.path());
         start_edit_checked(&state, edit_input(&["a"])).unwrap();
-        let error = start_edit_checked(&state, edit_input(&["b", "c"]))
+        let first = queued(&state)[0].1["data"]["job_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        running(&state, &first);
+        start_edit_checked(&state, edit_input(&["b", "c"])).unwrap();
+        let waiting: Vec<String> = queued(&state).into_iter().map(|(media, _)| media).collect();
+        assert_eq!(waiting, ["b", "c"]);
+        // The running edit keeps the engine; the next to be sent is the first one added.
+        let next = lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .unwrap();
+        assert_ne!(next.id, first);
+        assert_eq!(queued(&state)[0].1["data"]["job_id"], json!(next.id));
+        assert_eq!(lock(&state.runtime).unwrap().active_job_id, first);
+    }
+
+    /// EQ H-2: a photo can have several edits in the queue; only the same edit again (the
+    /// same request apart from its id and output name) is refused.
+    #[test]
+    fn two_instructions_on_one_photo_both_queue_and_the_same_edit_twice_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = edit_state(directory.path());
+        start_edit_checked(&state, edit_input(&["a"])).unwrap();
+        let mut warmer = edit_input(&["a"]);
+        warmer.prompt = "Make the sky warmer".into();
+        start_edit_checked(&state, warmer.clone()).unwrap();
+        // Another seed is another edit too.
+        let mut reseeded = edit_input(&["a"]);
+        reseeded.seed = 7;
+        start_edit_checked(&state, reseeded).unwrap();
+        assert_eq!(queued(&state).len(), 3);
+        for again in [edit_input(&["a"]), warmer] {
+            let error = start_edit_checked(&state, again).unwrap_err().to_string();
+            assert_eq!(error, "This edit is already in the queue.");
+        }
+        // A batch in which one photo already has this edit queues nothing.
+        let error = start_edit_checked(&state, edit_input(&["b", "a"]))
             .unwrap_err()
             .to_string();
+        assert_eq!(error, "This edit is already in the queue.");
+        assert_eq!(queued(&state).len(), 3);
+        // The same edit is refused while it runs, and taken again once it ended.
+        let first = queued(&state)[0].1["data"]["job_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        running(&state, &first);
+        assert!(start_edit_checked(&state, edit_input(&["a"])).is_err());
+        lock(&state.database)
+            .unwrap()
+            .finish_job(&first, "completed", "", "")
+            .unwrap();
+        lock(&state.runtime).unwrap().take_active_job();
+        start_edit_checked(&state, edit_input(&["a"])).unwrap();
+        assert_eq!(queued(&state).len(), 3);
+    }
+
+    /// EQ H-2: an edit of a photo whose upscale waits or runs is queued too.
+    #[test]
+    fn an_edit_of_a_photo_with_an_upscale_in_the_queue_is_queued() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = edit_state(directory.path());
+        let upscale = json!({"type": "job_request", "data": {"job_id": "up",
+            "image_path": directory.path().join("a.png"), "output_path": "/out/a.png",
+            "model_path": "", "output_format": "png", "device": "cpu"}});
+        lock(&state.database)
+            .unwrap()
+            .insert_job("up", "a", &upscale.to_string())
+            .unwrap();
+        start_edit_checked(&state, edit_input(&["a"])).unwrap();
+        running(&state, "up");
+        let mut second = edit_input(&["a"]);
+        second.prompt = "Make the sky warmer".into();
+        start_edit_checked(&state, second).unwrap();
+        let photos: Vec<String> = queued(&state).into_iter().map(|(media, _)| media).collect();
+        assert_eq!(photos, ["a", "a"]);
+    }
+
+    /// EQ H-3: reference images can be added and removed while a queue runs; a queued edit
+    /// keeps the references it was queued with.
+    #[test]
+    fn references_change_while_an_edit_waits_and_it_keeps_its_own() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = edit_state(directory.path());
+        let first = ready_reference(&state, directory.path(), "first.png");
+        let mut with_reference = edit_input(&["a"]);
+        with_reference.reference_ids = vec![first.clone()];
+        start_edit_checked(&state, with_reference).unwrap();
+        let (_, queued_edit) = queued(&state).pop().unwrap();
+        let copy = PathBuf::from(queued_edit["data"]["reference_paths"][0].as_str().unwrap());
+        // The edit reads a copy LocalSR made in its own folder, not the person's file.
+        assert_ne!(copy, directory.path().join("refs").join("first.png"));
         assert!(
-            error.contains("the processing queue is already active"),
-            "{error}"
+            copy.starts_with(state.paths.next_root.join("edit-refs")),
+            "{copy:?}"
         );
-        assert_eq!(queued(&state).len(), 1);
+        assert_eq!(fs::read(&copy).unwrap(), b"reference first.png");
+        // While it waits, the reference list changes.
+        let other = directory.path().join("other.png");
+        fs::write(&other, b"other").unwrap();
+        state.grants.grant_media_file(&other);
+        let (added, _) =
+            add_edit_references_checked(&state, vec![other.to_string_lossy().into_owned()])
+                .unwrap();
+        assert_eq!(added.added, 1);
+        remove_edit_references_checked(&state, &[first]).unwrap();
+        fs::remove_file(directory.path().join("refs").join("first.png")).unwrap();
+        let (_, still) = queued(&state).pop().unwrap();
+        assert_eq!(
+            still["data"]["reference_paths"],
+            queued_edit["data"]["reference_paths"]
+        );
+        assert!(copy.is_file());
+    }
+
+    /// EQ H-8: each job says what kind it is and carries the short label its row shows; for
+    /// an edit, the instruction with its white space made single, cut to 40 characters.
+    #[test]
+    fn a_queued_edit_lists_its_kind_and_the_first_40_characters_of_its_instruction() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = edit_state(directory.path());
+        let mut long = edit_input(&["a"]);
+        long.prompt = "  Remove the cable on the left\n and   the bird on the right side  ".into();
+        start_edit_checked(&state, long).unwrap();
+        let mut forty = edit_input(&["b"]);
+        forty.prompt = "Make the sky warmer and the sea greener!".into();
+        assert_eq!(forty.prompt.chars().count(), 40);
+        start_edit_checked(&state, forty).unwrap();
+        let mut accented = edit_input(&["c"]);
+        accented.prompt = "Färbe den Himmel über dem See wärmer ein, bitte".into();
+        start_edit_checked(&state, accented).unwrap();
+        let jobs: Vec<Value> = lock(&state.database)
+            .unwrap()
+            .list_jobs()
+            .unwrap()
+            .into_iter()
+            .map(|job| serde_json::to_value(job).unwrap())
+            .collect();
+        let of = |media: &str| {
+            jobs.iter()
+                .find(|job| job["media_id"] == media)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(of("a")["kind"], "edit");
+        assert_eq!(
+            of("a")["label"],
+            "Remove the cable on the left and the bir…"
+        );
+        assert_eq!(of("b")["label"], "Make the sky warmer and the sea greener!");
+        assert_eq!(
+            of("c")["label"],
+            "Färbe den Himmel über dem See wärmer ein…"
+        );
     }
 
     #[test]
@@ -15277,8 +15480,13 @@ fn edit_references_add_probe_remove_start_refusals_and_estimate() {
     let wire: Value = serde_json::from_str(&job.request_json).unwrap();
     let sent_refs = wire["data"]["reference_paths"].as_array().unwrap();
     assert_eq!(sent_refs.len(), 2);
-    assert!(sent_refs[0].as_str().unwrap().ends_with("Lamp.jpg"));
-    assert!(sent_refs[1].as_str().unwrap().ends_with("Jacket.png"));
+    // The edit names copies made when it was queued (EQ H-3), in order, with the same content.
+    let copy = |index: usize| PathBuf::from(sent_refs[index].as_str().unwrap());
+    assert!(copy(0).starts_with(crate::reference_copies::copies_root(&state.paths.next_root)));
+    assert_eq!(fs::read(copy(0)).unwrap(), fs::read(&lamp).unwrap());
+    assert!(copy(0).to_string_lossy().ends_with(".jpg"));
+    assert_eq!(fs::read(copy(1)).unwrap(), fs::read(&jacket).unwrap());
+    assert!(copy(1).to_string_lossy().ends_with(".png"));
 }
 
 #[test]
@@ -15639,6 +15847,190 @@ fn an_idle_engine_is_asked_once_to_prepare_the_next_photo_jobs_model() {
     lock(&state.settings).unwrap().task = "upscale".into();
     lock(&state.settings).unwrap().selected_model_id = "no_such_model".into();
     assert!(prepare_request(&state).unwrap().is_none());
+}
+
+/// EQ H-7: between two jobs the engine is idle, but the next job is already waiting: the
+/// engine loads that job's model, so it is not asked to prepare the panel's meanwhile.
+#[test]
+fn no_model_is_prepared_while_a_job_waits() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, _ids, receiver) = prepare_state(directory.path());
+    let edit = json!({"type": "edit_job_request", "data": {"job_id": "edit",
+        "model_id": "qwen_edit_2511_q2_k", "prompt": "Make the sky warmer"}});
+    lock(&state.database)
+        .unwrap()
+        .insert_job("edit", "media", &edit.to_string())
+        .unwrap();
+    assert!(lock(&state.runtime).unwrap().active_job_id.is_empty());
+    prepare_next_photo_job(&state).unwrap();
+    assert_eq!(receiver.try_iter().count(), 0);
+    // Once nothing waits, the panel's model is prepared again.
+    lock(&state.database)
+        .unwrap()
+        .finish_job("edit", "completed", "", "")
+        .unwrap();
+    prepare_next_photo_job(&state).unwrap();
+    assert_eq!(receiver.try_iter().count(), 1);
+}
+
+/// EQ H-8: the kind and the label of each job in the list, read from its request.
+/// EQ C32, C33, EQ-7: the list names a job's model and whether it enhances at the same size,
+/// a job refused at its turn carries the code of its reason, and the run names every catalog
+/// model its running and waiting jobs use.
+#[test]
+fn the_job_list_names_models_enhance_and_refusal_codes_and_the_queue_its_models() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(AppPaths::under(directory.path())).unwrap();
+    let hat = json!({"type": "job_request", "data": {"output_scale": 4,
+        "stages": [{"kind": "upscale", "model_id": "hat_s_x4", "model_path": "/m/hat.pth"}]}});
+    let enhance = json!({"type": "job_request", "data": {"output_scale": 1,
+        "stages": [{"kind": "upscale", "model_id": "kandinsky_imagesr_2_q8", "model_path": ""}]}});
+    let restore = json!({"type": "job_request", "data": {"output_scale": 1,
+        "stages": [{"kind": "restore", "fix": "noise", "model_id": "scunet_color_real_psnr",
+                    "model_path": "/m/scunet.pth"}]}});
+    let edit = json!({"type": "edit_job_request", "data": {"prompt": "Warmer"}});
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_media("m", "/in/photo.png", "photo.png", "image")
+            .unwrap();
+        for (id, request) in [
+            ("hat", &hat),
+            ("enhance", &enhance),
+            ("restore", &restore),
+            ("edit", &edit),
+            ("moved", &hat),
+            ("outside", &hat),
+            ("broken", &hat),
+            ("other", &hat),
+        ] {
+            db.insert_job(id, "m", &request.to_string()).unwrap();
+        }
+        db.finish_job(
+            "moved",
+            "failed",
+            "",
+            "photo.png was changed or moved after this job was added. Add it again.",
+        )
+        .unwrap();
+        db.finish_job("outside", "failed", "", QUEUED_PATH_NOT_ALLOWED)
+            .unwrap();
+        db.finish_job("broken", "failed", "", QUEUED_JOB_CANNOT_RUN)
+            .unwrap();
+        db.finish_job("other", "failed", "", "The engine stopped.")
+            .unwrap();
+        // A finished job's models are not in the queue.
+        db.finish_job("restore", "completed", "/out/r.png", "")
+            .unwrap();
+    }
+    let snapshot = serde_json::to_value(state.snapshot().unwrap()).unwrap();
+    let job = |id: &str| -> Value {
+        snapshot["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|job| job["id"] == id)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(job("hat")["model_name"], job("hat")["model_label"]);
+    assert!(job("hat")["model_name"]
+        .as_str()
+        .is_some_and(|name| !name.is_empty()));
+    assert_eq!(job("hat")["enhance"], false);
+    assert_eq!(job("enhance")["enhance"], true);
+    assert_eq!(job("restore")["enhance"], false);
+    assert_eq!(job("edit")["enhance"], Value::Null);
+    assert_eq!(job("moved")["error_code"], "source_changed");
+    assert_eq!(job("outside")["error_code"], "path_not_allowed");
+    assert_eq!(job("broken")["error_code"], "cannot_run");
+    assert_eq!(job("other")["error_code"], Value::Null);
+    assert_eq!(job("hat")["error_code"], Value::Null);
+    assert_eq!(
+        snapshot["runtime"]["models_in_queue"],
+        json!(["hat_s_x4", "kandinsky_imagesr_2_q8"])
+    );
+}
+
+#[test]
+fn every_job_in_the_list_names_its_kind_and_label() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(AppPaths::under(directory.path())).unwrap();
+    let rows = [
+        (
+            "up4",
+            json!({"type": "job_request", "data": {"output_scale": 4,
+            "stages": [{"kind": "upscale", "model_id": "hat_s_x4", "model_path": "/m/hat.pth"}]}}),
+        ),
+        (
+            "up2",
+            json!({"type": "job_request", "data": {"output_scale": 2,
+            "stages": [{"kind": "upscale", "model_id": "hat_s_x4", "model_path": "/m/hat.pth"}]}}),
+        ),
+        (
+            "target",
+            json!({"type": "job_request", "data": {"target_size": {"long_edge": 4000},
+            "stages": [{"kind": "upscale", "model_id": "hat_s_x4", "model_path": "/m/hat.pth"}]}}),
+        ),
+        (
+            "restore",
+            json!({"type": "job_request", "data": {"output_scale": 1,
+            "stages": [{"kind": "restore", "fix": "noise", "model_id": "scunet_color_real_psnr",
+                        "model_path": "/m/scunet.pth"}]}}),
+        ),
+        (
+            "video",
+            json!({"type": "video_job_request", "data": {"video_model_id": "frame_by_frame"}}),
+        ),
+        (
+            "edit",
+            json!({"type": "edit_job_request", "data": {"prompt": "Make the sky warmer"}}),
+        ),
+    ];
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_media("m", "/in/photo.png", "photo.png", "image")
+            .unwrap();
+        for (id, request) in &rows {
+            db.insert_job(id, "m", &request.to_string()).unwrap();
+        }
+    }
+    let jobs: Vec<Value> = lock(&state.database)
+        .unwrap()
+        .list_jobs()
+        .unwrap()
+        .into_iter()
+        .map(|job| serde_json::to_value(job).unwrap())
+        .collect();
+    let of = |id: &str| -> (String, String) {
+        let job = jobs.iter().find(|job| job["id"] == id).unwrap();
+        (
+            job["kind"].as_str().unwrap_or("missing").to_owned(),
+            job["label"].as_str().unwrap_or("missing").to_owned(),
+        )
+    };
+    assert_eq!(of("up4"), ("upscale".into(), "Upscale 4×".into()));
+    assert_eq!(of("up2"), ("upscale".into(), "Upscale 2×".into()));
+    assert_eq!(of("target"), ("upscale".into(), "Upscale".into()));
+    assert_eq!(of("restore"), ("restore".into(), "Restore".into()));
+    assert_eq!(of("video"), ("video".into(), "Video".into()));
+    assert_eq!(of("edit"), ("edit".into(), "Make the sky warmer".into()));
+}
+
+/// EQ H-8: a model trial ("Try others") is listed as a trial, with its upscale's label.
+#[test]
+fn a_model_trial_is_listed_as_a_trial() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, ids) = trial_state(directory.path(), 2, upscaler);
+    state.grants.grant_output_folder(directory.path());
+    let mut base = input("upscale");
+    base.output_directory = directory.path().to_string_lossy().into_owned();
+    base.model_id = ids[0].clone();
+    admit_model_trials(&state, "media", &ids, &base).unwrap();
+    for job in lock(&state.database).unwrap().list_jobs().unwrap() {
+        let job = serde_json::to_value(job).unwrap();
+        assert_eq!(job["kind"], "trial", "{job}");
+        assert_eq!(job["label"], "Upscale 4×", "{job}");
+    }
 }
 
 #[test]

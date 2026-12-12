@@ -96,3 +96,34 @@ export function plainError(raw: unknown, fallback: string = UNKNOWN_FAILURE): Pl
   }
   return { message: text, details };
 }
+
+/** The sentence for a job that failed at its turn, from the code the host sends (EQ-7). Empty
+ *  when there is none: the caller then falls back to the plain form of the host's text. */
+export function jobFailureSentence(
+  code:
+    | 'memory_at_start'
+    | 'source_changed'
+    | 'path_not_allowed'
+    | 'model_missing'
+    | 'folder_not_writable'
+    | 'cannot_run'
+    | undefined,
+  job: { name: string },
+): string {
+  switch (code) {
+    case 'memory_at_start':
+      return "There was not enough free memory when this job's turn came. Close other apps and try again, or choose a smaller model or size.";
+    case 'source_changed':
+      return `${job.name} was changed or moved after this job was added. Add it again.`;
+    case 'path_not_allowed':
+      return 'This file is no longer in a folder LocalSR may use. Add it again.';
+    case 'model_missing':
+      return 'The model for this job is no longer installed. Download it and add the job again.';
+    case 'folder_not_writable':
+      return "The folder for this result can't be written to any more. Choose another folder and add the job again.";
+    case 'cannot_run':
+      return 'This job cannot run. Add it to the queue again.';
+    default:
+      return '';
+  }
+}

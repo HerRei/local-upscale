@@ -183,7 +183,7 @@ fn a_patch_is_refused_while_a_job_runs_or_waits_and_nothing_is_sent() {
     lock(&harness.state.runtime).unwrap().active_job_id.clear();
     lock(&harness.state.database)
         .unwrap()
-        .admit_jobs(&["media"], |_| {
+        .admit_jobs(|_| {
             Ok(vec![NewJob {
                 id: "queued".into(),
                 media_id: "media".into(),
