@@ -3181,13 +3181,13 @@
     align-items: center;
     gap: 7px;
     max-width: calc(100% - 32px);
-    padding: 4px 8px;
+    padding: var(--space-2) var(--space-4);
     overflow: hidden;
     border: 1px solid var(--chip-border);
     border-radius: var(--radius);
     background: var(--chip-bg);
     color: var(--chip-text);
-    font-size: calc(11px * var(--ui-scale));
+    font-size: var(--text-sm);
     line-height: 1.3;
     white-space: nowrap;
     text-overflow: ellipsis;
@@ -3246,7 +3246,7 @@
   .preview-error {
     width: 100%;
     max-width: 520px;
-    padding: 0 24px;
+    padding: 0 var(--space-7);
     overflow-wrap: anywhere;
   }
   /* The band is a layer as wide as the picture, moved by transform on the compositor. */

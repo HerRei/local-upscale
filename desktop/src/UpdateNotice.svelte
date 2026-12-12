@@ -155,7 +155,7 @@
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
-    gap: 12px;
+    gap: var(--space-5);
     padding: 10px 14px;
     border-bottom: 1px solid var(--border);
     background: var(--panel);
@@ -189,12 +189,12 @@
     min-width: 0;
   }
   .text b {
-    font-size: calc(13px * var(--ui-scale));
+    font-size: var(--text-lg);
     font-weight: 600;
   }
   .text span {
     color: var(--secondary);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
   }
   .text .error {
     color: var(--danger-text-muted);
@@ -202,36 +202,36 @@
   .progress {
     display: block;
     height: 4px;
-    margin-top: 4px;
+    margin-top: var(--space-2);
     overflow: hidden;
-    border-radius: 2px;
+    border-radius: var(--radius);
     background: var(--raised);
   }
   .progress i {
     display: block;
     width: var(--done);
     height: 100%;
-    border-radius: 2px;
+    border-radius: var(--radius);
     background: var(--accent);
     transition: width 0.3s;
   }
   .buttons {
     display: flex;
-    gap: 6px;
+    gap: var(--space-3);
     flex-wrap: wrap;
   }
   .percent {
     color: var(--secondary);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
     font-variant-numeric: tabular-nums;
   }
   .notice-button {
-    padding: 6px 11px;
+    padding: var(--space-3) 11px;
     border: 1px solid var(--border);
     border-radius: var(--radius);
     background: var(--raised);
     color: var(--text);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
     font-weight: 500;
     white-space: nowrap;
   }

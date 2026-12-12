@@ -272,7 +272,7 @@
   }
   h3 {
     margin: 0 0 10px;
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
     font-weight: 600;
     color: var(--text);
     outline: none;
@@ -281,7 +281,7 @@
     margin: 0 0 14px;
   }
   .setup-section {
-    padding-top: 12px;
+    padding-top: var(--space-5);
     border-top: 1px solid var(--border);
   }
   .setup-appearance-toggle {
@@ -291,10 +291,10 @@
   .setup-footer {
     display: flex;
     align-items: center;
-    gap: 12px;
-    margin-top: 16px;
+    gap: var(--space-5);
+    margin-top: var(--space-6);
     border-top: 1px solid var(--border);
-    padding-top: 12px;
+    padding-top: var(--space-5);
   }
   .setup-note {
     margin: 0;
@@ -302,7 +302,7 @@
   .setup-buttons {
     display: flex;
     margin-left: auto;
-    gap: 8px;
+    gap: var(--space-4);
   }
   .setup-error {
     margin: 10px 0 0;
