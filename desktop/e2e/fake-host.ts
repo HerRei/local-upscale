@@ -288,6 +288,32 @@ export interface Scenario {
   removeMarks?: Record<number, { mode: 'paint' | 'erase'; size: number; points: number[] }[]>;
   /** How `save_result_as` answers: `{ name }` (default `Cliffs at dusk.png`), `null` (cancelled), or `{ fail }`. */
   saveAs?: null | { name?: string; fail?: string; delayMs?: number };
+  /**
+   * With `running`: the save of the running photo, in the order the engine and the native
+   * host report it. `playSave` sends, `stepMs` apart (20 by default): the
+   * last tile's `progress`; the `engine_status` that the write began, marked `saving`;
+   * `result_picture_ready`; the picture by job id (`preview_ready` with `preview_url`, or
+   * `preview_failed` when `withdrawn`); then `job_completed`, or `job_failed` with `fail`.
+   * `hold` stops before the end until `finishSave` or `failSave`.
+   */
+  saving?: {
+    stepMs?: number;
+    width?: number;
+    height?: number;
+    format?: string;
+    withdrawn?: boolean;
+    fail?: string;
+    hold?: boolean;
+  };
+}
+
+/** One event the fake host delivered to the window; a worker message's data without pixels. */
+export interface HostEvent {
+  event: string;
+  type?: string;
+  data?: Record<string, unknown>;
+  /** How many of the window's listeners it reached. */
+  listeners: number;
 }
 
 export interface HostCall {
@@ -488,6 +514,46 @@ function hostScript(scenario: Scenario): void {
   const failOnce: Record<string, string> = {};
   const answers: Record<string, unknown> = {};
   const listeners: Record<string, number[]> = {};
+  const events: HostEvent[] = [];
+  // The host's list of photos being written (`runtime.saving`), kept by job id as the
+  // native host keeps it (`track_saving` and `end_saving` in worker.rs).
+  const trackSaving = (type: string, data: Json, jobId: string, shown: boolean) => {
+    if (!jobId || !snapshot) return;
+    const saving: Json[] = (snapshot.runtime.saving ??= []);
+    const entry = () => {
+      let found = saving.find((item) => item.job_id === jobId);
+      if (!found) {
+        found = {
+          job_id: jobId,
+          width: 0,
+          height: 0,
+          preview_url: '',
+          preview_width: 0,
+          preview_height: 0,
+        };
+        saving.push(found);
+      }
+      return found;
+    };
+    if (type === 'engine_status' && data.saving === true) entry();
+    else if (type === 'result_picture_ready')
+      Object.assign(entry(), { width: Number(data.width ?? 0), height: Number(data.height ?? 0) });
+    else if (type === 'preview_ready' && data.preview_url) {
+      const found = saving.find((item) => item.job_id === jobId);
+      if (found)
+        Object.assign(found, {
+          preview_url: String(data.preview_url),
+          preview_width: Number(data.preview_width ?? 0),
+          preview_height: Number(data.preview_height ?? 0),
+        });
+    } else if (['job_completed', 'job_failed', 'job_cancelled'].includes(type)) {
+      const ended = saving.find((item) => item.job_id === jobId);
+      snapshot.runtime.saving = saving.filter((item) => item !== ended);
+      // The shown photo's picture stays until its saved file's preview replaces it.
+      if (ended?.preview_url && type === 'job_completed' && shown && !data.partial)
+        snapshot.runtime.result_preview_data_url = ended.preview_url;
+    }
+  };
   const emit = (event: string, payload: unknown) => {
     let delivered = payload;
     if (event === 'worker-message' && snapshot && payload && typeof payload === 'object') {
@@ -496,6 +562,7 @@ function hostScript(scenario: Scenario): void {
       const jobId = String(data.job_id ?? '');
       const sameJob =
         !snapshot.runtime.active_job_id || !jobId || jobId === snapshot.runtime.active_job_id;
+      trackSaving(String(envelope.type ?? ''), data, jobId, sameJob);
       if (envelope.type === 'job_started') {
         if (Array.isArray(data.job_steps)) {
           snapshot.runtime.job_steps = structuredClone(data.job_steps);
@@ -617,9 +684,18 @@ function hostScript(scenario: Scenario): void {
         snapshot.runtime.job_steps = [];
       }
     }
-    for (const id of listeners[event] ?? []) {
+    const reached = listeners[event] ?? [];
+    for (const id of reached) {
       (callbacks.get(id) as (message: unknown) => void)({ event, id: 0, payload: delivered });
     }
+    const message = delivered as { type?: string; data?: Json } | null;
+    if (event === 'worker-message' && message && typeof message === 'object') {
+      const data = { ...(message.data ?? {}) };
+      delete data.jpeg_base64;
+      events.push({ event, type: message.type, data, listeners: reached.length });
+    } else events.push({ event, listeners: reached.length });
+    // The latest ones are enough for a test; a long run must not grow the page's memory.
+    if (events.length > 2000) events.splice(0, events.length - 2000);
   };
   type DownloadEntry = {
     modelId: string;
@@ -766,8 +842,103 @@ function hostScript(scenario: Scenario): void {
     });
     emit('state-changed', null);
   };
+  // The running photo's save (Scenario.saving): write begun, picture ready, picture, end.
+  let releaseSave: ((ending: { fail?: string }) => void) | null = null;
+  let saveEnded: Promise<void> = Promise.resolve();
+  const runSave = async (reached: () => void) => {
+    const plan = scenario.saving;
+    if (!snapshot || !plan) return;
+    const jobId = String(snapshot.runtime.active_job_id ?? '');
+    const job = snapshot.jobs.find((entry: Json) => entry.id === jobId);
+    const media = snapshot.media.find((entry: Json) => entry.id === job?.media_id);
+    const width = plan.width ?? 6400;
+    const height = plan.height ?? 4268;
+    const format = plan.format ?? 'png';
+    const pause = () => new Promise((resolve) => setTimeout(resolve, plan.stepMs ?? 20));
+    // As the native host does, every message but a progress tick also says the state changed.
+    const send = (type: string, data: Json) => {
+      emit('worker-message', { type, data: { job_id: jobId, ...data } });
+      if (type !== 'progress') emit('state-changed', null);
+    };
+    // The last tile.
+    snapshot.runtime.progress = 100;
+    if (job) job.progress = 100;
+    send('progress', {
+      percentage: 100,
+      completed_tiles: 12,
+      total_tiles: 12,
+      elapsed_seconds: 8,
+      estimated_remaining_seconds: 2,
+    });
+    await pause();
+    // The engine's status as the write begins (`emit_save_status`), which the host marks.
+    const megapixels = (width * height) / 1e6;
+    const writing =
+      `Writing a ${width.toLocaleString('en-US')} × ${height.toLocaleString('en-US')} ` +
+      `${format.toUpperCase()} (${megapixels < 10 ? megapixels.toFixed(1) : Math.round(megapixels)} MP).`;
+    snapshot.runtime.status_detail = writing;
+    snapshot.runtime.hardware_note = writing;
+    send('engine_status', { message: writing, saving: true });
+    await pause();
+    // The finished picture is in the engine's memory; the host asks for it by job id.
+    send('result_picture_ready', { width, height });
+    await pause();
+    const fit = Math.min(1, 2048 / Math.max(width, height));
+    if (plan.withdrawn)
+      send('preview_failed', {
+        image_path: '',
+        error_message: "That result's picture is no longer available.",
+      });
+    else
+      send('preview_ready', {
+        image_path: '',
+        width,
+        height,
+        preview_width: Math.round(width * fit),
+        preview_height: Math.round(height * fit),
+        preview_url: media?.preview_data_url ?? picture(200),
+      });
+    let ending: { fail?: string } = { fail: plan.fail };
+    if (plan.hold) {
+      ending = await new Promise((resolve) => {
+        releaseSave = resolve;
+        reached();
+      });
+    } else await pause();
+    // The rename landed (or the write failed): the job ends.
+    if (ending.fail) {
+      Object.assign(snapshot.runtime, { status_title: 'Could not finish', hardware_note: '' });
+      snapshot.runtime.status_detail = ending.fail;
+      if (job) job.error = ending.fail;
+      send('job_failed', { error_message: ending.fail });
+    } else {
+      Object.assign(snapshot.runtime, {
+        status_title: 'Complete',
+        status_detail: 'The output was written successfully.',
+        hardware_note: '',
+      });
+      send('job_completed', {
+        output_path: `/fixture/results/${jobId}.${format}`,
+        elapsed_seconds: 10,
+        inference_seconds: 8,
+        notes: '',
+        output_sha256: '',
+      });
+    }
+  };
+  const playSave = () =>
+    new Promise<void>((reached) => {
+      saveEnded = runSave(reached).then(reached);
+    });
+  const endSave = async (ending: { fail?: string }) => {
+    const release = releaseSave;
+    releaseSave = null;
+    release?.(ending);
+    await saveEnded;
+  };
   win.__fakeHost = {
     calls,
+    events,
     failures,
     failOnce,
     answers,
@@ -775,6 +946,9 @@ function hostScript(scenario: Scenario): void {
     finishDownload,
     failDownload,
     progressDownload,
+    playSave,
+    finishSave: () => endSave({}),
+    failSave: (message: string) => endSave({ fail: message }),
     setPlan: (plan: Scenario['plan']) => (scenario.plan = plan),
   };
 
@@ -3220,6 +3394,10 @@ export async function hostCalls(page: Page, command: string): Promise<HostCall[]
 }
 
 type FakeHostControls = {
+  events: HostEvent[];
+  playSave: () => Promise<void>;
+  finishSave: () => Promise<void>;
+  failSave: (message: string) => Promise<void>;
   failures: Record<string, string>;
   failOnce: Record<string, string>;
   answers: Record<string, unknown>;
@@ -3304,6 +3482,39 @@ export async function answer(page: Page, command: string, value: unknown): Promi
       ((window as unknown as { __fakeHost: FakeHostControls }).__fakeHost.answers[name as string] =
         result),
     [command, value] as const,
+  );
+}
+
+/**
+ * The running photo's save (`Scenario.saving`): resolves once its events up to the end were
+ * sent, or, with `hold`, once only the end is left (`finishSave` or `failSave` sends it).
+ */
+export async function playSave(page: Page): Promise<void> {
+  await page.evaluate(() =>
+    (window as unknown as { __fakeHost: FakeHostControls }).__fakeHost.playSave(),
+  );
+}
+
+/** The held save's file is in place: `job_completed`. */
+export async function finishSave(page: Page): Promise<void> {
+  await page.evaluate(() =>
+    (window as unknown as { __fakeHost: FakeHostControls }).__fakeHost.finishSave(),
+  );
+}
+
+/** The held save's write failed: `job_failed` with this message. */
+export async function failSave(page: Page, message: string): Promise<void> {
+  await page.evaluate(
+    (text) =>
+      (window as unknown as { __fakeHost: FakeHostControls }).__fakeHost.failSave(text as string),
+    message,
+  );
+}
+
+/** The events the fake host delivered to the window so far, oldest first. */
+export async function hostEvents(page: Page): Promise<HostEvent[]> {
+  return page.evaluate(
+    () => (window as unknown as { __fakeHost: FakeHostControls }).__fakeHost.events,
   );
 }
 

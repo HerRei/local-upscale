@@ -7523,3 +7523,337 @@ fn crop_answers_that_leave_the_zoom_soft_are_kept_for_a_report() {
     assert!(recent[0].ends_with("engine_failed: original: Image exceeds the Compare cache budget"));
     assert!(recent[1].ends_with("store_failed: showing: access denied"));
 }
+
+// The save contract: a photo's result is shown from the moment the engine holds it in memory,
+// by its job id, and the job ends only when its file is in place.
+
+/// One photo job "a" on screen, sent alone (not as a batch).
+fn running_photo(directory: &std::path::Path) -> Arc<AppState> {
+    let state = batch_state(directory);
+    let mut runtime = lock(&state.runtime).unwrap();
+    runtime.worker = "ready".into();
+    runtime.active_job_id = "a".into();
+    drop(runtime);
+    state
+}
+
+/// The engine's status as job `id`'s result begins to be written (`emit_save_status`).
+fn writing(id: &str) -> WorkerEnvelope {
+    envelope(
+        "engine_status",
+        json!({"job_id": id, "message": "Writing a 6,400 × 4,268 PNG (27 MP)."}),
+    )
+}
+
+fn picture_ready(id: &str) -> WorkerEnvelope {
+    envelope(
+        "result_picture_ready",
+        json!({"job_id": id, "width": 6400, "height": 4268}),
+    )
+}
+
+/// The engine's answer to a preview_request by job id: the picture, with no path.
+fn picture_preview(id: &str, bytes: &[u8]) -> WorkerEnvelope {
+    envelope(
+        "preview_ready",
+        json!({"job_id": id, "image_path": "", "width": 6400, "height": 4268,
+               "preview_width": 2048, "preview_height": 1366,
+               "jpeg_base64": base64::engine::general_purpose::STANDARD.encode(bytes)}),
+    )
+}
+
+fn preview_bytes(state: &AppState, url: &str) -> Option<Vec<u8>> {
+    let path = crate::preview_cache::confined_preview_path(&state.paths.preview_root, url)?;
+    std::fs::read(path).ok()
+}
+
+fn preview_files(state: &AppState) -> usize {
+    std::fs::read_dir(&state.paths.preview_root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .count()
+}
+
+#[test]
+fn the_shown_photo_s_finished_picture_is_asked_for_by_its_job_id() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = running_batch(directory.path());
+    assert!(accept_envelope(&state, &envelope("job_started", json!({"job_id": "a"}))).unwrap());
+    assert!(accept_envelope(&state, &writing("a")).unwrap());
+    assert!(accept_envelope(&state, &picture_ready("a")).unwrap());
+    let request = saving_preview_request(&state, &picture_ready("a"));
+    assert_eq!(
+        request,
+        Some(json!({"type": "preview_request", "data": {
+            "job_id": "a", "max_dimension": RESULT_PREVIEW_MAX_DIMENSION
+        }}))
+    );
+    assert!(protocol_validator().is_valid(&request.unwrap()));
+    // Overlapped saves: the next photo starts while "a" is still being written. "a" is off
+    // screen from then on, and nothing would show its picture.
+    assert!(accept_envelope(&state, &envelope("job_started", json!({"job_id": "b"}))).unwrap());
+    assert!(accept_envelope(&state, &picture_ready("a")).unwrap());
+    assert_eq!(saving_preview_request(&state, &picture_ready("a")), None);
+    // The picture of a job the host never sent is ignored; nothing is asked for it.
+    assert!(!accept_envelope(&state, &picture_ready("ghost")).unwrap());
+    assert_eq!(
+        saving_preview_request(&state, &picture_ready("ghost")),
+        None
+    );
+    assert!(lock(&state.runtime)
+        .unwrap()
+        .saving
+        .iter()
+        .all(|entry| entry.job_id != "ghost"));
+}
+
+#[test]
+fn a_saving_photo_is_listed_by_its_job_until_its_file_is_in_place() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = running_photo(directory.path());
+    let output = directory
+        .path()
+        .join("out")
+        .join("a.png")
+        .to_string_lossy()
+        .into_owned();
+    let apply = |message: WorkerEnvelope| apply_worker_envelope(&state, &message).unwrap();
+    let saving = || lock(&state.runtime).unwrap().saving.clone();
+    apply(envelope("job_started", json!({"job_id": "a"})));
+    assert!(saving().is_empty());
+    apply(writing("a"));
+    assert_eq!(
+        saving(),
+        [crate::types::SavingResult {
+            job_id: "a".into(),
+            ..Default::default()
+        }]
+    );
+    apply(picture_ready("a"));
+    assert_eq!((saving()[0].width, saving()[0].height), (6400, 4268));
+    apply(picture_preview("a", b"the picture in memory"));
+    let entry = saving()[0].clone();
+    assert_eq!((entry.preview_width, entry.preview_height), (2048, 1366));
+    assert_eq!(
+        preview_bytes(&state, &entry.preview_url).as_deref(),
+        Some(b"the picture in memory".as_slice())
+    );
+    {
+        // The job's own: not a finished result, not a comparison found by its empty path.
+        let runtime = lock(&state.runtime).unwrap();
+        assert!(runtime.result_preview_data_url.is_empty());
+        assert!(runtime.comparison_preview_data_url.is_empty());
+        assert!(runtime.comparison_error.is_empty());
+        // The folder sweep keeps it while it is shown.
+        let database = lock(&state.database).unwrap();
+        crate::preview_cache::sweep_unreferenced(
+            &state.paths.preview_root,
+            &database,
+            Some(&runtime),
+        )
+        .unwrap();
+    }
+    assert!(preview_bytes(&state, &entry.preview_url).is_some());
+    // A window that reloads while the file is written finds the save in the snapshot.
+    assert_eq!(state.snapshot().unwrap().runtime.saving, saving());
+
+    apply(envelope(
+        "job_completed",
+        json!({"job_id": "a", "output_path": output}),
+    ));
+    assert!(saving().is_empty());
+    // The finished picture stays on screen until the saved file's own preview replaces it.
+    let shown = lock(&state.runtime)
+        .unwrap()
+        .result_preview_data_url
+        .clone();
+    assert_eq!(shown, entry.preview_url);
+    assert!(preview_bytes(&state, &shown).is_some());
+    apply(envelope(
+        "preview_ready",
+        json!({"image_path": output, "width": 6400, "height": 4268,
+               "jpeg_base64": base64::engine::general_purpose::STANDARD.encode(b"the saved file")}),
+    ));
+    let shown = lock(&state.runtime)
+        .unwrap()
+        .result_preview_data_url
+        .clone();
+    assert_eq!(
+        preview_bytes(&state, &shown).as_deref(),
+        Some(b"the saved file".as_slice())
+    );
+    assert_eq!(preview_bytes(&state, &entry.preview_url), None);
+}
+
+#[test]
+fn overlapping_saves_keep_their_own_state_by_job_id() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = running_batch(directory.path());
+    let output = |id: &str| {
+        directory
+            .path()
+            .join("out")
+            .join(format!("{id}.png"))
+            .to_string_lossy()
+            .into_owned()
+    };
+    let apply = |message: WorkerEnvelope| apply_worker_envelope(&state, &message).unwrap();
+    let ids = || -> Vec<String> {
+        lock(&state.runtime)
+            .unwrap()
+            .saving
+            .iter()
+            .map(|entry| entry.job_id.clone())
+            .collect()
+    };
+    apply(envelope("job_started", json!({"job_id": "a"})));
+    apply(writing("a"));
+    // "b" starts before "a" is written; "a"'s picture and end come after that.
+    apply(envelope("job_started", json!({"job_id": "b"})));
+    apply(picture_ready("a"));
+    assert_eq!(ids(), ["a"]);
+    assert_eq!(lock(&state.runtime).unwrap().saving[0].width, 6400);
+    apply(writing("b"));
+    assert_eq!(ids(), ["a", "b"]);
+    apply(envelope(
+        "job_completed",
+        json!({"job_id": "a", "output_path": output("a")}),
+    ));
+    assert_eq!(ids(), ["b"]);
+    assert_eq!(status(&state, "a"), "completed");
+    {
+        let runtime = lock(&state.runtime).unwrap();
+        assert_eq!(runtime.active_job_id, "b");
+        assert!(runtime.result_preview_data_url.is_empty());
+    }
+    // A picture answered for "a" after it ended is kept nowhere.
+    apply(picture_preview("a", b"late"));
+    assert_eq!(preview_files(&state), 0);
+    assert_eq!(ids(), ["b"]);
+    apply(envelope(
+        "job_failed",
+        json!({"job_id": "b", "error_message": "The disk went away."}),
+    ));
+    assert!(ids().is_empty());
+}
+
+#[test]
+fn a_picture_answered_by_job_id_is_never_matched_by_its_empty_path() {
+    let directory = tempfile::tempdir().unwrap();
+    let state =
+        Arc::new(AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap());
+    // Nothing runs, nothing is compared: the result and comparison paths are empty, as the
+    // answer's path is.
+    apply_worker_envelope(&state, &picture_preview("a", b"a job's picture")).unwrap();
+    apply_worker_envelope(
+        &state,
+        &envelope(
+            "preview_failed",
+            json!({"job_id": "a", "image_path": "",
+                   "error_message": "That result's picture is no longer available."}),
+        ),
+    )
+    .unwrap();
+    let runtime = lock(&state.runtime).unwrap().clone();
+    assert!(runtime.result_preview_data_url.is_empty());
+    assert!(runtime.comparison_preview_data_url.is_empty());
+    assert!(runtime.comparison_error.is_empty());
+    assert!(runtime.saving.is_empty());
+    assert_eq!(preview_files(&state), 0);
+}
+
+#[test]
+fn a_withdrawn_or_failed_save_ends_without_a_result() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = running_photo(directory.path());
+    let apply = |message: WorkerEnvelope| apply_worker_envelope(&state, &message).unwrap();
+    apply(envelope("job_started", json!({"job_id": "a"})));
+    apply(writing("a"));
+    apply(picture_ready("a"));
+    // The engine no longer has the picture (a later photo's replaced it): the job is still
+    // being saved, without a preview.
+    apply(envelope(
+        "preview_failed",
+        json!({"job_id": "a", "image_path": "",
+               "error_message": "That result's picture is no longer available."}),
+    ));
+    {
+        let runtime = lock(&state.runtime).unwrap();
+        assert_eq!(runtime.saving.len(), 1);
+        assert!(runtime.saving[0].preview_url.is_empty());
+        assert!(runtime.comparison_error.is_empty());
+    }
+    apply(picture_preview("a", b"offered while it was written"));
+    let offered = lock(&state.runtime).unwrap().saving[0].preview_url.clone();
+    assert!(preview_bytes(&state, &offered).is_some());
+    // The rename refused: a file of that name appeared meanwhile. The job fails with no file
+    // and no result, and its picture is let go.
+    apply(envelope(
+        "job_failed",
+        json!({"job_id": "a", "error_message": "A file named \"a.png\" already exists in the output folder. Nothing was replaced, and this result was not saved."}),
+    ));
+    let runtime = lock(&state.runtime).unwrap().clone();
+    assert!(runtime.saving.is_empty());
+    assert!(runtime.result_preview_data_url.is_empty());
+    assert_eq!(runtime.status_title, "Could not finish");
+    assert_eq!(preview_bytes(&state, &offered), None);
+}
+
+#[test]
+fn the_window_learns_of_a_save_by_its_job_id() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = running_photo(directory.path());
+    let apply = |message: &WorkerEnvelope| apply_worker_envelope(&state, message).unwrap();
+    apply(&envelope("job_started", json!({"job_id": "a"})));
+    // The status that the write began reaches the window marked, keyed by the job.
+    let mut started = writing("a");
+    apply(&started);
+    mark_save_start(&mut started);
+    assert_eq!(started.data["saving"], true);
+    assert_eq!(started.data["job_id"], "a");
+    let mut other = envelope(
+        "engine_status",
+        json!({"job_id": "a", "message": "Preparing the model for the Neural Engine."}),
+    );
+    mark_save_start(&mut other);
+    assert!(other.data.get("saving").is_none());
+    // The picture reaches it as a preview-folder URL, without its pixels.
+    apply(&picture_ready("a"));
+    let mut preview = picture_preview("a", b"the picture in memory");
+    apply(&preview);
+    attach_preview_url_to_envelope(&state, &mut preview);
+    let entry = lock(&state.runtime).unwrap().saving[0].clone();
+    assert!(preview.data.get("jpeg_base64").is_none());
+    assert_eq!(preview.data["preview_url"], entry.preview_url.as_str());
+    assert_eq!(preview.data["job_id"], "a");
+}
+
+#[test]
+fn an_engine_that_stops_ends_every_save_it_was_making() {
+    let mut runtime = RuntimeStatus {
+        saving: vec![
+            crate::types::SavingResult {
+                job_id: "a".into(),
+                preview_url: "asset://localhost/a.jpg".into(),
+                ..Default::default()
+            },
+            crate::types::SavingResult {
+                job_id: "b".into(),
+                ..Default::default()
+            },
+        ],
+        ..RuntimeStatus::default()
+    };
+    assert_eq!(runtime.take_saving(), ["asset://localhost/a.jpg"]);
+    assert!(runtime.saving.is_empty());
+}
+
+#[test]
+fn the_save_status_is_the_one_the_engine_sends() {
+    let engine = include_str!("../../../../src/localsr/worker/image_job.py");
+    assert!(
+        engine.contains(&format!("f\"{SAVE_STATUS_PREFIX}{{width:,}}")),
+        "emit_save_status in image_job.py no longer starts with {SAVE_STATUS_PREFIX:?}"
+    );
+}

@@ -727,6 +727,22 @@ export interface JobStep {
   kept: boolean;
 }
 
+/**
+ * A photo job whose finished result is being written, by job id (`types.rs`, `SavingResult`):
+ * from the engine's status that the write began until the job's `job_completed`, `job_failed`
+ * or `job_cancelled`. Only `job_completed` says the file is in place.
+ */
+export interface SavingResult {
+  job_id: string;
+  /** The finished picture's size once the engine holds it in memory; 0 until then. */
+  width: number;
+  height: number;
+  /** The finished picture's preview, from the pixels being written; empty until it arrived. */
+  preview_url: string;
+  preview_width: number;
+  preview_height: number;
+}
+
 export interface LastSteps {
   job_id: string;
   media_id: string;
@@ -928,6 +944,8 @@ export interface RuntimeStatus {
   /** The running photo job's steps; empty outside a job of two or more steps. */
   job_steps?: JobStep[];
   last_steps?: LastSteps | null;
+  /** The photo jobs whose results are being written, in the order their saves began. */
+  saving?: SavingResult[];
 }
 
 export interface BenchmarkRender {
