@@ -676,9 +676,11 @@ class _CoreMLImage(torch.nn.Module):
             return
         self.fallback.to("cpu")
         self._fallback_parked = True
-        if self.fallback_device.type == "mps":
+        # Only a backend that is really there: emptying the cache of an unusable Metal
+        # device crashes the process (CI's macOS VMs have none).
+        if self.fallback_device.type == "mps" and torch.backends.mps.is_available():
             torch.mps.empty_cache()
-        elif self.fallback_device.type == "cuda":
+        elif self.fallback_device.type == "cuda" and torch.cuda.is_available():
             torch.cuda.empty_cache()
 
     def _unpark_fallback(self) -> None:

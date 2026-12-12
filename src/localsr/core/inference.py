@@ -92,11 +92,13 @@ def _introduced_periodic_signal(output: torch.Tensor, source: torch.Tensor) -> t
 
 
 def _clear_device_cache(device: torch.device) -> None:
-    if device.type == "mps":
+    # Only a backend that is really there: emptying the cache of an unusable Metal device
+    # crashes the process.
+    if device.type == "mps" and torch.backends.mps.is_available():
         torch.mps.empty_cache()
-    elif device.type == "cuda":
+    elif device.type == "cuda" and torch.cuda.is_available():
         torch.cuda.empty_cache()
-    elif device.type == "xpu":
+    elif device.type == "xpu" and hasattr(torch, "xpu") and torch.xpu.is_available():
         torch.xpu.empty_cache()
 
 
