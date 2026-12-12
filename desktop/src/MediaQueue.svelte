@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Progress from './Progress.svelte';
   import { tabFromKey } from './lib/keyboard';
   import {
     CANNOT_REMOVE,
@@ -561,16 +562,12 @@
           >
           {#if run.kind === 'running'}
             <!-- Only running rows carry a progress bar, so a long list stays quiet for screen readers. -->
-            <div
+            <Progress
               class="row-progress"
-              role="progressbar"
-              aria-label={`Progress of ${media.name}`}
-              aria-valuemin="0"
-              aria-valuemax="100"
-              aria-valuenow={run.progress === null ? undefined : Math.round(run.progress)}
-            >
-              {#if run.progress !== null}<i style={`width:${run.progress}%`}></i>{/if}
-            </div>
+              edge="bottom"
+              label={`Progress of ${media.name}`}
+              value={run.progress === null ? null : run.progress / 100}
+            />
           {/if}
         </div>
       {/each}

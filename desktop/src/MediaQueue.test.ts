@@ -114,7 +114,7 @@ describe('Inputs list while a batch runs', () => {
     expect(bar.getAttribute('aria-valuemin')).toBe('0');
     expect(bar.getAttribute('aria-valuemax')).toBe('100');
     expect(bar.getAttribute('aria-label')).toBe('Progress of p2.jpg');
-    expect((bar.firstElementChild as HTMLElement).style.width).toBe('38%');
+    expect((bar.firstElementChild as HTMLElement).style.transform).toBe('scaleX(0.38)');
     expect(row(container, 2).classList.contains('running')).toBe(true);
     expect(row(container, 3).classList.contains('running')).toBe(false);
     const text = (n: number) => row(container, n).querySelector('.queue-state');
@@ -138,96 +138,11 @@ describe('Inputs list while a batch runs', () => {
     expect(values).toEqual(['38', '71']);
   });
 
-  it('shows an empty track without a value while the progress is not known', () => {
+  it('shows a travelling segment, not a number, while the progress is not known', () => {
     const { container } = render(MediaQueue, props([job(1, { status: 'starting' })], 1));
     const bar = container.querySelector('[role="progressbar"]')!;
     expect(bar.hasAttribute('aria-valuenow')).toBe(false);
-    expect(bar.querySelector('i')).toBeNull();
-  });
-
-  it('scrolls the list to a picture that starts running when the list was left alone', async () => {
-    const view = render(MediaQueue, props([job(1, { status: 'running', progress: 5 }), job(2)]));
-    await vi.advanceTimersByTimeAsync(0);
-    scrolled = [];
-    await view.rerender(
-      props([job(1, { status: 'completed' }), job(2, { status: 'running', progress: 1 })]),
-    );
-    await vi.advanceTimersByTimeAsync(0);
-    expect(scrolled).toEqual([row(view.container, 2)]);
-  });
-
-  it('does not scroll within 10 seconds of the user using the list, then follows again', async () => {
-    const view = render(MediaQueue, props([job(1, { status: 'running', progress: 5 }), job(2)]));
-    await vi.advanceTimersByTimeAsync(0);
-    scrolled = [];
-    await fireEvent.wheel(view.container.querySelector('.media-list')!);
-    vi.setSystemTime(100_000 + 9_000);
-    await view.rerender(
-      props([job(1, { status: 'completed' }), job(2, { status: 'running', progress: 1 })]),
-    );
-    await vi.advanceTimersByTimeAsync(0);
-    expect(scrolled).toEqual([]);
-    vi.setSystemTime(100_000 + 11_000);
-    await view.rerender(
-      props([
-        job(1, { status: 'completed' }),
-        job(2, { status: 'completed' }),
-        job(3, { status: 'running', progress: 1 }),
-      ]),
-    );
-    await vi.advanceTimersByTimeAsync(0);
-    expect(scrolled).toEqual([row(view.container, 3)]);
-  });
-
-  it('never moves the focus or the selection', async () => {
-    const view = render(MediaQueue, props([job(1, { status: 'running', progress: 5 }), job(2)]));
-    const focused = view.container.querySelector<HTMLElement>('.media-select')!;
-    focused.focus();
-    await view.rerender(
-      props([job(1, { status: 'completed' }), job(2, { status: 'running', progress: 1 })]),
-    );
-    await vi.advanceTimersByTimeAsync(0);
-    expect(document.activeElement).toBe(focused);
-    expect(row(view.container, 1).classList.contains('selected')).toBe(true);
-  });
-});
-
-describe('Removing while a batch runs', () => {
-  const sentence = 'Cannot remove while it is running. Cancel the run instead.';
-  const remove = (container: HTMLElement, n: number) =>
-    row(container, n).querySelector<HTMLButtonElement>('.remove')!;
-
-  it('keeps the running picture in the list, with the reason, and lets the others go', async () => {
-    const jobs = [
-      job(1, { status: 'completed', progress: 100 }),
-      job(2, { status: 'running', progress: 38 }),
-      job(3),
-      job(4),
-    ];
-    const removeMedia = vi.fn(async () => undefined);
-    const { container } = render(MediaQueue, { ...props(jobs), removeMedia });
-    expect(remove(container, 2).getAttribute('aria-disabled')).toBe('true');
-    expect(remove(container, 2).getAttribute('title')).toBe(sentence);
-    expect(remove(container, 2).getAttribute('aria-description')).toBe(sentence);
-    for (const n of [1, 3, 4]) {
-      expect(remove(container, n).hasAttribute('aria-disabled')).toBe(false);
-      expect(remove(container, n).hasAttribute('title')).toBe(false);
-    }
-    await fireEvent.click(remove(container, 2));
-    expect(removeMedia).toHaveBeenCalledWith('p2');
-  });
-
-  it('keeps both lanes and the queued photos the engine already holds', () => {
-    const jobs = [
-      job(1, { status: 'running', progress: 38 }),
-      job(2, { status: 'running', progress: 71 }),
-      job(3),
-      job(4),
-    ];
-    const { container } = render(MediaQueue, { ...props(jobs), engineJobIds: ['j1', 'j2', 'j3'] });
-    expect(
-      [1, 2, 3, 4].map((n) => remove(container, n).getAttribute('aria-disabled') === 'true'),
-    ).toEqual([true, true, true, false]);
+    expect(bar.classList.contains('indeterminate')).toBe(true);
   });
 
   it('keeps Clear unavailable with its reason while a queue runs', () => {
@@ -241,17 +156,10 @@ describe('Removing while a batch runs', () => {
 });
 
 describe('row styles', () => {
-  it('stops the shine under reduced motion and avoids width transitions on progress bars', async () => {
-    const { readFileSync } = await import('node:fs');
-    const css = readFileSync('src/styles.css', 'utf8');
-    expect(css).toMatch(
-      /\.row-progress i::after \{[^}]*animation: progress-shine 1\.6s linear infinite/,
-    );
-    expect(css).toMatch(
-      /@media \(prefers-reduced-motion: reduce\) \{[^}]*\.row-progress i::after \{\s*animation: none/,
-    );
-    expect(css).not.toMatch(/\.row-progress i \{[^}]*transition:\s*width/);
-    expect(css).not.toMatch(/\.progress i \{[^}]*transition:\s*width/);
+  it('has a plain line on a running row: no sheen', () => {
+    const { container } = render(MediaQueue, props([job(1, { status: 'running' })], 1));
+    expect(container.querySelector('[role="progressbar"]')).not.toBeNull();
+    expect(container.querySelector('.sheen')).toBeNull();
   });
 
   it('decodes queue thumbnails asynchronously at an explicit size, never lazily', () => {

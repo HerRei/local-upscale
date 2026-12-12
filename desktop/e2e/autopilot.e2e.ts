@@ -418,7 +418,7 @@ test('plan comparison uses the same square pill plus A/B and shows the progress 
   // Progress/status pill appears under the square while B runs.
   const loading = page.getByRole('status', { name: 'Previewing' });
   await expect(loading).toBeVisible();
-  await expect(loading.locator('progress.patch-progress')).toHaveCount(1);
+  await expect(loading.locator('[role="progressbar"].patch-progress')).toHaveCount(1);
   const pillBox = (await controls.boundingBox())!;
   const statusBox = (await loading.boundingBox())!;
   const frameBox = (await patchFrame(page).boundingBox())!;

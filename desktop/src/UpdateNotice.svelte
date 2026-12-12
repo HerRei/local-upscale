@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Progress from './Progress.svelte';
   import * as api from './lib/api';
   import { SingleDownloadLine } from './lib/downloadProgress';
   import {
@@ -90,7 +91,7 @@
       {:else if status.stage === 'downloading'}
         <b>Downloading LocalSR {status.version}…</b>
         {#if downloadDetailText}<span>{downloadDetailText}</span>{/if}
-        <span class="progress" style={`--done: ${percent}%`}><i></i></span>
+        <Progress gap="var(--space-2)" value={percent / 100} label="Update download" />
       {:else if status.stage === 'installing'}
         <b>Installing LocalSR {status.version}…</b>
         <span>LocalSR restarts when it is done.</span>
@@ -198,22 +199,6 @@
   }
   .text .error {
     color: var(--danger-text-muted);
-  }
-  .progress {
-    display: block;
-    height: 4px;
-    margin-top: var(--space-2);
-    overflow: hidden;
-    border-radius: var(--radius);
-    background: var(--raised);
-  }
-  .progress i {
-    display: block;
-    width: var(--done);
-    height: 100%;
-    border-radius: var(--radius);
-    background: var(--accent);
-    transition: width 0.3s;
   }
   .buttons {
     display: flex;
