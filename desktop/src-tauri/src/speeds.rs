@@ -103,14 +103,7 @@ fn lower_middle(mut values: Vec<f64>) -> f64 {
 
 impl SampleWindow {
     pub fn add(&mut self, point: SpeedPoint) {
-        // Legacy entries can overlap across request profiles. The newest entry wins.
-        if self
-            .accepted
-            .last()
-            .is_some_and(|last| point.measured_at < last.measured_at)
-        {
-            return;
-        }
+        // Live samples arrive in recording order even when the wall clock goes backward.
         if self.accepted.len() >= 3 {
             let middle = lower_middle(self.accepted.iter().map(|point| point.seconds).collect());
             if point.seconds < middle / 3.0 || point.seconds > middle * 3.0 {

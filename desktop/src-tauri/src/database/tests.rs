@@ -2576,3 +2576,14 @@ fn host_speed_seeds_once_even_after_forgetting_and_reopening() {
     db.seed_speeds(&catalog, None).unwrap();
     assert!(db.speed_rows().unwrap().is_empty());
 }
+
+#[test]
+fn apxh_05_new_samples_survive_a_clock_rollback() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("queue.db")).unwrap();
+    host_record_speed(&db, "mps", "mps", 10.0, u64::MAX);
+    host_record_speed(&db, "mps", "mps", 8.0, 1000);
+    let rows = db.speed_rows().unwrap();
+    assert_eq!((rows[0].samples, rows[0].measured_at), (2, 1000));
+    assert_eq!(rows[0].seconds, 8.0);
+}
