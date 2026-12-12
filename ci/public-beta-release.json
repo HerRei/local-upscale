@@ -2,7 +2,7 @@
   "schema_version": 1,
   "version": "0.7.4-beta",
   "channel": "beta",
-  "contact": "hermes.reisner@gmail.com",
+  "contact": "me@hermesreisner.com",
   "download_page": "https://localsr.com/download/",
   "update_feed": "https://localsr.com/updates/beta.json",
   "update_public_key": "packaging/updates/production.pub",
