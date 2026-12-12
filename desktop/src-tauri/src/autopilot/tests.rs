@@ -1108,17 +1108,15 @@ fn use_ticks_the_fix_at_its_place_in_the_default_order() {
     assert_eq!(order, ["blur", "jpeg", "colour"]);
 }
 
+/// EQ H-5: settings change while a job runs; the job keeps the request it was queued with.
 #[test]
-fn undo_is_refused_while_a_job_runs() {
+fn undo_works_while_a_job_runs() {
     let harness = Harness::new();
     harness.checked(noise("strong"));
     use_checked(&harness.state, &harness.plan().plan_id).unwrap();
     running_job(&harness, "mps");
-    assert!(undo_checked(&harness.state)
-        .unwrap_err()
-        .to_string()
-        .contains("Finish or cancel"));
-    assert_eq!(lock(&harness.state.settings).unwrap().fix_stages.len(), 1);
+    undo_checked(&harness.state).unwrap();
+    assert!(lock(&harness.state.settings).unwrap().fix_stages.is_empty());
 }
 
 // --- the preview's slot b ------------------------------------------------------------------

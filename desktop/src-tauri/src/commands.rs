@@ -1690,11 +1690,8 @@ pub(crate) fn set_step_strokes_checked(
             "Marks can be painted on a photo that has been opened.".into(),
         ));
     }
-    if database.has_inflight_jobs()? {
-        return Err(AppError::Validation(
-            "Marks can be changed when the queue is done.".into(),
-        ));
-    }
+    // Paint changes also while jobs wait or run (EQ H-5): a queued job keeps the mask of the
+    // revision it was queued with (`step_mask_path` keeps a mask while a job names it).
     let json = if strokes.is_empty() {
         String::new()
     } else {
@@ -1860,13 +1857,10 @@ pub fn save_settings(
     Ok(())
 }
 
+/// Settings are saved also while jobs wait or run (EQ H-5): a queued job's request was
+/// built when it was queued and does not read them again.
 pub(crate) fn save_settings_checked(state: &AppState, settings: UiSettings) -> AppResult<()> {
     crate::updates::ensure_not_installing(state)?;
-    if !lock(&state.runtime)?.active_job_id.is_empty() {
-        return Err(AppError::Validation(
-            "Finish or cancel the current queue before changing settings.".into(),
-        ));
-    }
     validate_settings(&settings)?;
     {
         let edit_entries = crate::editing::bundled_entries()?;
@@ -7845,11 +7839,7 @@ pub(crate) fn save_custom_edit_model_checked(
     runtime_path: &str,
 ) -> AppResult<()> {
     crate::updates::ensure_not_installing(state)?;
-    if !lock(&state.runtime)?.active_job_id.is_empty() {
-        return Err(AppError::Validation(
-            "Finish or cancel the current queue before changing settings.".into(),
-        ));
-    }
+    // Saved also while jobs run (EQ H-5): a queued edit names the files it was queued with.
     validate_custom_edit_model(&custom)?;
     for path in custom.non_empty_paths() {
         state.grants.check_model_file(Path::new(path))?;

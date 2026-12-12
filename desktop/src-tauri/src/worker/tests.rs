@@ -6902,6 +6902,40 @@ fn a_photo_is_queued_again_with_another_scale_but_not_twice_with_the_same_settin
     );
 }
 
+/// EQ H-5: settings saved while a job runs. The waiting job's request stays as it was
+/// queued, byte for byte.
+#[test]
+fn a_settings_save_during_a_run_leaves_the_waiting_jobs_request_unchanged() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = ready_to_start(root);
+    choose_output(&state, &root.join("out"));
+    crate::commands::start_jobs_checked(&state, start_into(&root.join("out"))).unwrap();
+    let before = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap()
+        .request_json;
+    lock(&state.runtime)
+        .unwrap()
+        .begin_active_job("running".into());
+    let mut changed = lock(&state.settings).unwrap().clone();
+    changed.output_scale = 2;
+    changed.halo = 8;
+    changed.tile_size = 512;
+    changed.output_format = "tif".into();
+    crate::commands::save_settings_checked(&state, changed).unwrap();
+    assert_eq!(lock(&state.settings).unwrap().output_scale, 2);
+    let after = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap()
+        .request_json;
+    assert_eq!(after, before);
+}
+
 #[test]
 fn an_engine_waiting_for_its_file_list_says_how_to_get_it_online_and_offline() {
     let waiting = AppError::Worker(ENGINE_AWAITS_FILE_LIST.into());

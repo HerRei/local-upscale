@@ -8763,27 +8763,36 @@ mod repair {
         assert!(get_repair_strokes_checked(&state, "missing").is_err());
     }
 
+    /// EQ H-5: paint changes while a job of the photo waits. The waiting job keeps the mask
+    /// it was queued with; the photo added again runs with the new one.
     #[test]
-    fn paint_is_refused_while_a_job_waits() {
+    fn paint_changes_while_a_job_waits_and_the_waiting_job_keeps_its_mask() {
         let (_directory, state) = repairing_state();
         set_repair_strokes_checked(&state, "a", &[paint(1.0, 1.0)]).unwrap();
-        start_jobs_checked(
-            &state,
-            StartBatchInput {
-                media_ids: vec!["c".into()],
-                ..estimate_input(4)
-            },
-        )
-        .unwrap();
-        let error = set_repair_strokes_checked(&state, "a", &[paint(1.0, 1.0), paint(9.0, 9.0)])
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("Marks can be changed when the queue is done."),
-            "{error}"
-        );
-        assert_eq!(get_repair_strokes_checked(&state, "a").unwrap().len(), 1);
-        assert_eq!(marks(&state, "a"), (1, 1));
+        start_jobs_checked(&state, repair_alone(&["a"])).unwrap();
+        let mask_of = |request: &Value| -> PathBuf {
+            PathBuf::from(request["data"]["stages"][0]["mask_path"].as_str().unwrap())
+        };
+        let first = lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .unwrap();
+        let first_request: Value = serde_json::from_str(&first.request_json).unwrap();
+        lock(&state.runtime)
+            .unwrap()
+            .begin_active_job("other".into());
+        set_repair_strokes_checked(&state, "a", &[paint(1.0, 1.0), paint(9.0, 9.0)]).unwrap();
+        assert_eq!(get_repair_strokes_checked(&state, "a").unwrap().len(), 2);
+        assert_eq!(marks(&state, "a"), (2, 2));
+        start_jobs_checked(&state, repair_alone(&["a"])).unwrap();
+        let requests = queued_requests(&state);
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0], first_request);
+        assert_ne!(mask_of(&requests[0]), mask_of(&requests[1]));
+        assert_eq!(mask_of(&requests[0]), mask_of(&first_request));
+        assert!(mask_of(&requests[0]).is_file());
+        assert!(mask_of(&requests[1]).is_file());
     }
 
     #[test]

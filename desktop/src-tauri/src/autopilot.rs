@@ -86,7 +86,6 @@ const NO_FEATURE: &str = "This engine cannot check photos. Update LocalSR.";
 const CPU_JOB: &str = "A job is running on the CPU. Check this photo when it has finished.";
 const NOT_A_PHOTO: &str = "Only a photo or video that has finished loading can be checked.";
 const MODEL_MISSING: &str = "Download the photo check's model first.";
-const QUEUE_LOCKED: &str = "Finish or cancel the current queue before changing settings.";
 const PREVIEW_SLOT: &str = "The suggested plan is previewed in slot b, on its own.";
 
 // ---------------------------------------------------------------------------------------------
@@ -2562,10 +2561,8 @@ pub(crate) fn use_checked(state: &AppState, plan_id: &str) -> AppResult<()> {
 
 pub(crate) fn undo_checked(state: &AppState) -> AppResult<()> {
     crate::updates::ensure_not_installing(state)?;
+    // Also while a job runs (EQ H-5): queued requests do not read the settings again.
     let _scheduler = lock(&state.scheduler)?;
-    if !lock(&state.runtime)?.active_job_id.is_empty() {
-        return Err(AppError::Validation(QUEUE_LOCKED.into()));
-    }
     let _io = lock(&state.settings_io)?;
     let Some(applied) = lock(&state.autopilot)?.applied.clone() else {
         return Ok(());
