@@ -552,6 +552,11 @@ class Store:
             )
         return out
 
+    def data_version(self) -> int:
+        """Changes whenever another connection (the owner CLI) commits to the database."""
+        with self.lock:
+            return self.db.execute("PRAGMA data_version").fetchone()[0]
+
     def _payloads(self, ids: list[int]) -> dict[int, dict]:
         out = {}
         for i in range(0, len(ids), 500):
@@ -821,9 +826,10 @@ class App:
         self.limits = Limits(per_client)
         self.global_cap = per_hour_global
         self.max_rows = max_rows
-        # (built at, version, groups). `version` counts accepted inserts; a cache built at
-        # version v holds every run accepted up to v.
-        self.cache: tuple[float, int, list] | None = None
+        # (built at, version, groups, data version). `version` counts accepted inserts; a cache
+        # built at version v holds every run accepted up to v. The data version is SQLite's
+        # counter of commits by other connections: a hide or delete from the CLI moves it.
+        self.cache: tuple[float, int, list, int] | None = None
         self.version = 0
         self.version_lock = threading.Lock()
         self.rebuild_lock = threading.Lock()
@@ -841,7 +847,12 @@ class App:
 
     def _fresh(self, need: int):
         c = self.cache
-        return c is not None and c[1] >= need and self.clock() - c[0] <= 30
+        return (
+            c is not None
+            and c[1] >= need
+            and self.clock() - c[0] <= 30
+            and c[3] == self.store.data_version()
+        )
 
     def groups(self, need: int = 0) -> list[dict]:
         """The cached groups, rebuilt by one thread at a time when stale or older than `need`."""
@@ -849,7 +860,8 @@ class App:
             with self.rebuild_lock:
                 if not self._fresh(need):
                     version = self.version  # read first: every run up to it is in the rows
-                    self.cache = (self.clock(), version, self.store.groups())
+                    data_version = self.store.data_version()
+                    self.cache = (self.clock(), version, self.store.groups(), data_version)
         return self.cache[2]
 
 
@@ -986,7 +998,7 @@ def make_handler(app: App):
                 status,
                 json.dumps(obj, separators=(",", ":")).encode(),
                 "application/json",
-                extra or {"Cache-Control": "no-store"},
+                {"Cache-Control": "no-store", **(extra or {})},
             )
 
         def url(self):
@@ -1032,12 +1044,8 @@ def make_handler(app: App):
                 body = json.dumps(
                     board_payload(app.groups(), app.clock()), separators=(",", ":")
                 ).encode()
-                etag = (
-                    '"'
-                    + hashlib.sha256(body.replace(self._updated(body), b"")).hexdigest()[:16]
-                    + '"'
-                )
-                if self.headers.get("If-None-Match") == etag:
+                etag = '"' + hashlib.sha256(body).hexdigest()[:16] + '"'
+                if self.not_modified(etag):
                     self.send_response(304)
                     self.send_header("ETag", etag)
                     self.send_header("Cache-Control", "public, max-age=60")
@@ -1059,10 +1067,13 @@ def make_handler(app: App):
                 )
             self.json(404, {"message": "not found"})
 
-        @staticmethod
-        def _updated(body: bytes) -> bytes:
-            m = re.search(rb'"updated_at":"[^"]*"', body)
-            return m.group(0) if m else b"\0"
+        def not_modified(self, etag: str) -> bool:
+            """If-None-Match: `*`, or a comma list of tags, weak (W/) or strong."""
+            header = self.headers.get("If-None-Match", "").strip()
+            if header == "*":
+                return True
+            tags = (t.strip() for t in header.split(","))
+            return etag in (t[2:] if t.startswith("W/") else t for t in tags)
 
         def post(self):
             url = self.url()

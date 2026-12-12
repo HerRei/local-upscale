@@ -866,3 +866,51 @@ def test_a_spelling_variant_does_not_replace_the_group_label(tmp_path):
     assert g["runs"] == 3
     assert g["sub"]["hardware"]["cpu"]["name"] == "Label Target M9"
     assert lb.combo_of(g["sub"]["hardware"]).startswith("Label Target M9 · Label Target M9")
+
+
+# ------------------------------------------------------------- ETag and caching
+
+
+def test_etag_is_the_hash_of_the_exact_bytes_and_if_none_match_is_parsed(served, sample):
+    import hashlib
+
+    _, base = served
+    post(base, sample)
+    _, body, h = call(base + "/v1/leaderboard")
+    etag = h["ETag"]
+    assert etag == '"' + hashlib.sha256(body).hexdigest()[:16] + '"'
+    url = base + "/v1/leaderboard"
+    for value in (etag, f'"nope", {etag}', f"W/{etag}", "*"):
+        assert call(url, headers={"If-None-Match": value})[0] == 304, value
+    assert call(url, headers={"If-None-Match": '"nope", W/"other"'})[0] == 200
+
+
+def test_every_json_error_and_refusal_is_no_store(served, sample, tmp_path):
+    app, base = served
+    responses = {
+        "404": call(base + "/v1/other"),
+        "405": call(base + "/v1/submissions", method="PUT", raw=b"{}"),
+        "415": post(base, raw=b"x", headers={"Content-Type": "text/plain"}),
+        "422": post(base, raw=b"{not json"),
+    }
+    app.limits.per_client = 0
+    responses["429 per client"] = post(base, sample)
+    app.limits.per_client = 100
+    app.global_cap = 0
+    responses["429 per hour"] = post(base, sample)
+    (tmp_path / "READONLY").write_text("")
+    responses["503 read-only"] = post(base, sample)
+    bad = {k: r[2].get("Cache-Control") for k, r in responses.items()}
+    assert bad == dict.fromkeys(responses, "no-store")
+
+
+def test_hide_and_delete_from_the_cli_show_at_once(served, sample):
+    app, base = served
+    post(base, sample)
+    assert len(json.loads(call(base + "/v1/leaderboard")[1])["entries"]) == 1  # cached now
+    assert lb.main(["hide", "--db", app.store.path, "1"]) == 0  # another connection, as the CLI
+    assert json.loads(call(base + "/v1/leaderboard")[1])["entries"] == []
+    assert lb.main(["unhide", "--db", app.store.path, "1"]) == 0
+    assert len(json.loads(call(base + "/v1/leaderboard")[1])["entries"]) == 1
+    assert lb.main(["delete", "--db", app.store.path, "1"]) == 0
+    assert b"No results yet." in call(base + "/")[1]
