@@ -481,6 +481,9 @@ class _CoreMLImage(torch.nn.Module):
         self.fallback_call = descriptor._call_fn
         reference = next(descriptor.model.parameters())
         self.fallback_device, self.fallback_dtype = reference.device, reference.dtype
+        # The fallback is the gate's reference and the path for anything Core ML cannot run.
+        # Once Core ML is accepted it waits on the CPU and returns to fallback_device on demand.
+        self._fallback_parked = False
         self.architecture = descriptor.architecture.name
         self.scale = descriptor.scale
         self.input_channels = descriptor.input_channels
@@ -658,8 +661,32 @@ class _CoreMLImage(torch.nn.Module):
 
     # Execution ------------------------------------------------------------
     def _run_fallback(self, image: torch.Tensor) -> torch.Tensor:
+        self._unpark_fallback()
         image = image.to(self.fallback_device, self.fallback_dtype)
         return self.fallback_call(self.fallback, image)
+
+    def _park_fallback(self) -> None:
+        """Move the PyTorch fallback to the CPU while Core ML runs the tiles.
+
+        The weights sit twice otherwise (compiled program plus PyTorch on the GPU), and the
+        gate's reference run leaves its peak in the driver's cache. ``_run_fallback`` brings
+        the module back when a tile needs it.
+        """
+        if self._fallback_parked or self.fallback_device.type == "cpu":
+            return
+        self.fallback.to("cpu")
+        self._fallback_parked = True
+        # Only a backend that is really there: emptying the cache of an unusable Metal
+        # device crashes the process (CI's macOS VMs have none).
+        if self.fallback_device.type == "mps" and torch.backends.mps.is_available():
+            torch.mps.empty_cache()
+        elif self.fallback_device.type == "cuda" and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    def _unpark_fallback(self) -> None:
+        if self._fallback_parked:
+            self.fallback.to(self.fallback_device)
+            self._fallback_parked = False
 
     def _predict(self, runner, image: torch.Tensor) -> torch.Tensor:
         array = image.detach().to("cpu", torch.float32).contiguous().numpy()
@@ -985,6 +1012,7 @@ class _CoreMLImage(torch.nn.Module):
         if accepted:
             state["pending"] = False
             self._announce(unit)
+            self._park_fallback()
             return candidate
         self._next_runner(state)
         return None
@@ -1025,6 +1053,7 @@ class _CoreMLImage(torch.nn.Module):
                         continue
                 else:
                     output = self._predict(state["runner"], padded)
+                    self._park_fallback()
             except InterruptedError:
                 raise
             except Exception as error:  # noqa: BLE001

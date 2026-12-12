@@ -1124,6 +1124,8 @@ def test_kandinsky_load_lifts_a_prior_spandrel_memory_limit(tmp_path, monkeypatc
 
     fractions: list[tuple[str, float]] = []
     monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+    # The backend is only pretended: the real cache clear crashes where Metal is not usable (CI).
+    monkeypatch.setattr(torch.mps, "empty_cache", lambda: None, raising=False)
     monkeypatch.setattr(
         torch.mps, "set_per_process_memory_fraction", lambda f: fractions.append(("mps", f))
     )

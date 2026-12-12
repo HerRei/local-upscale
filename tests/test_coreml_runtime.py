@@ -749,6 +749,38 @@ def test_gate_times_fallback_on_fallback_device(fake_coreml, monkeypatch):
     assert devices == [None, torch.device("mps")]
 
 
+def test_parking_the_fallback_leaves_an_unusable_gpu_backend_alone(fake_coreml, monkeypatch):
+    """A Mac without a usable Metal device (CI's macOS VMs) crashed in torch.mps.empty_cache.
+
+    The runtime turns an exception in a tile into a quiet fallback, so the test records the
+    call instead of raising."""
+    emptied = []
+    converted = CoreMLImageDescriptor(fake_coreml.original, units=(NEURAL_ENGINE,), identity="park")
+    converted.model.fallback_device = torch.device("mps")
+    monkeypatch.setattr(
+        converted.model, "_run_fallback", lambda tensor: fake_coreml.original(tensor)
+    )
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
+    monkeypatch.setattr(torch.mps, "empty_cache", lambda: emptied.append("mps"))
+    run(converted)
+    assert converted.model._fallback_parked
+    assert emptied == []
+
+
+def test_clearing_a_device_cache_leaves_an_unusable_gpu_backend_alone(monkeypatch):
+    from localsr.core import inference
+
+    def refuse():
+        raise AssertionError("emptied the cache of a backend that is not available")
+
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
+    monkeypatch.setattr(torch.mps, "empty_cache", refuse)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch.cuda, "empty_cache", refuse)
+    inference._clear_device_cache(torch.device("mps"))
+    inference._clear_device_cache(torch.device("cuda"))
+
+
 def test_batch_lanes_gate_both_units_at_one_shape_and_own_their_buffers(fake_coreml, monkeypatch):
     monkeypatch.setattr(coreml_runtime, "_NativeRunner", FakeRunner)
     descriptor = CoreMLImageDescriptor(
