@@ -144,10 +144,24 @@ def _function_level_imports(path: Path) -> set[str]:
 
 
 def test_the_import_check_covers_every_module_the_server_defers():
-    from localsr.worker.server import DEFERRED_IMPORTS
+    from localsr.worker.server import DEFERRED_IMPORTS, OPTIONAL_IMPORTS
 
     server = ROOT / "src" / "localsr" / "worker" / "server.py"
-    assert set(DEFERRED_IMPORTS) == _function_level_imports(server)
+    assert set(DEFERRED_IMPORTS) | set(OPTIONAL_IMPORTS) == _function_level_imports(server)
+
+
+def test_the_import_check_never_asks_for_a_module_a_release_leaves_out():
+    from localsr.worker.server import DEFERRED_IMPORTS, MODEL_IMPORTS, OPTIONAL_IMPORTS
+
+    assert not set(OPTIONAL_IMPORTS) & (set(DEFERRED_IMPORTS) | set(MODEL_IMPORTS))
+
+
+def test_the_import_check_skips_an_optional_module_a_release_leaves_out(monkeypatch, capsys):
+    from localsr.worker import server
+
+    monkeypatch.setattr(server, "OPTIONAL_IMPORTS", ("localsr_module_left_out_of_this_build",))
+    assert server.import_check(("localsr_module_left_out_of_this_build",)) == 0
+    assert '"checked": 0' in capsys.readouterr().out
 
 
 def test_the_import_check_imports_them_all_through_the_worker_entry_point():

@@ -3284,16 +3284,21 @@ MODEL_IMPORTS = (
     "safetensors",
 )
 
+# Modules a release build leaves out on purpose. The server imports them only behind their switch
+# and tolerates their absence, so import_check must not ask for them.
+OPTIONAL_IMPORTS = ("localsr.devdiag",)
+
 
 def import_check(modules: tuple[str, ...] = DEFERRED_IMPORTS + MODEL_IMPORTS) -> int:
     """Import every deferred module; print what failed as JSON and return 1 if any did."""
+    required = tuple(name for name in modules if name not in OPTIONAL_IMPORTS)
     failed: dict[str, str] = {}
-    for name in modules:
+    for name in required:
         try:
             importlib.import_module(name)
         except Exception as error:  # noqa: BLE001 - every missing module is reported, not the first
             failed[name] = f"{type(error).__name__}: {error}"
-    print(json.dumps({"checked": len(modules), "failed": failed}, sort_keys=True))
+    print(json.dumps({"checked": len(required), "failed": failed}, sort_keys=True))
     return 1 if failed else 0
 
 
@@ -3316,7 +3321,7 @@ def main():
         return
     if os.environ.get("LOCALSR_DEVDIAG") == "1":
         try:
-            from localsr import devdiag
+            import localsr.devdiag as devdiag
 
             devdiag.init_sink()
             devdiag.record("startup", "engine", {"version": __version__})
@@ -3326,7 +3331,7 @@ def main():
     server.run()
     if os.environ.get("LOCALSR_DEVDIAG") == "1":
         try:
-            from localsr import devdiag
+            import localsr.devdiag as devdiag
 
             devdiag.record("shutdown", "engine", {"recorded": devdiag.snapshot()["recorded"]})
             devdiag.close_sink()
