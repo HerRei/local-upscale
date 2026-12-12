@@ -6,8 +6,11 @@ Public results from the app's Benchmark panel. The app (`desktop/src-tauri/src/c
 `https://leaderboard.localsr.com/v1/leaderboard`; the service answers GET and POST there
 (and POST on `/v1/submissions`). People see the board at `https://leaderboard.localsr.com/`.
 
-The board starts empty and only ever holds results that people chose to upload. Nothing is
-seeded. The service keeps no IP address, no hash of one, no cookie and no request log.
+The board starts empty and only ever holds results that people chose to upload: no invented
+entries from us, nothing seeded. Each result is checked for consistency (known presets and
+devices, scores that match the times, a workload behind every score), not proven: anyone can
+send a made-up result that adds up. Hiding or deleting it is the remedy (see Owner commands).
+The service keeps no IP address, no hash of one, no cookie and no request log.
 
 ## Install (not run yet)
 
