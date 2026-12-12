@@ -214,6 +214,7 @@ class _DeterministicTraceEngine:
         halo,
         active_model,
         float_output=False,
+        tile_size=None,
     ):
         self.trace.append(
             [

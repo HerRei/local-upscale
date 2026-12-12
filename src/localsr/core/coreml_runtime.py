@@ -537,6 +537,8 @@ class _CoreMLImage(torch.nn.Module):
         # Once Core ML is accepted it waits on the CPU and returns to fallback_device on demand.
         self._fallback_parked = False
         self.architecture = descriptor.architecture.name
+        factor = getattr(descriptor.model, "shuffle_factor", None)
+        self.window_phase = factor if isinstance(factor, int) and factor > 0 else 1
         self.scale = descriptor.scale
         self.input_channels = descriptor.input_channels
         requirements = descriptor.size_requirements
@@ -1175,6 +1177,10 @@ class CoreMLImageDescriptor:
     @property
     def fixed_input_shape(self) -> tuple[int, int] | None:
         return self.model.fixed_shape()
+
+    @property
+    def window_phase(self) -> int:
+        return self.model.window_phase
 
     @property
     def input_device(self) -> torch.device | None:

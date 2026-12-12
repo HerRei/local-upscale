@@ -2,6 +2,7 @@ import functools
 import gc
 import json
 import logging
+import math
 import os
 import threading
 from collections.abc import Callable, Collection, Mapping
@@ -137,7 +138,7 @@ def _resolve_torch_device(device_str: str) -> torch.device:
 
 
 def _fixed_window(
-    img_tensor: torch.Tensor, tile, shape: tuple[int, int]
+    img_tensor: torch.Tensor, tile, shape: tuple[int, int], phase: int = 1
 ) -> tuple[torch.Tensor, int, int] | None:
     """Cut a fixed (height, width) input around a tile's core from real image pixels.
 
@@ -156,6 +157,12 @@ def _fixed_window(
         virtual = length + 2 * halo
         start = core_start + halo - (side - core_size) // 2
         start = max(0, min(start, virtual - side))
+        # Pixel-unshuffle networks depend on the input origin modulo their
+        # shuffle factor. Keep an edge window on the regular tile's grid.
+        if core_start + core_size == length:
+            aligned = start + (core_start - start) % phase
+            if aligned <= core_start:
+                start = aligned
         low, high = start - halo, start - halo + side
         reflect_before = max(0, -low)
         reflect_after = max(0, min(high, length + halo) - length)
@@ -934,6 +941,7 @@ class InferenceEngine:
         float_output: bool = False,
         bit_depth: int = 8,
         cancel_event: threading.Event | None = None,
+        tile_size: int | None = None,
     ) -> np.ndarray:
         """Render a tile, recovering unstable regions with more real context.
 
@@ -964,6 +972,7 @@ class InferenceEngine:
                 model,
                 float_output=float_output,
                 bit_depth=bit_depth,
+                tile_size=tile_size,
             )
 
         try:
@@ -1074,6 +1083,7 @@ class InferenceEngine:
         *,
         float_output: bool = False,
         bit_depth: int = 8,
+        tile_size: int | None = None,
     ) -> np.ndarray:
         """Run inference on a single tile and return the core output as uint8 or uint16 (C, H, W).
 
@@ -1082,8 +1092,31 @@ class InferenceEngine:
         divisibility, inference, and halo/padding stripping.
         """
         fixed_shape = getattr(model, "fixed_input_shape", None)
+        phase = getattr(model, "window_phase", 1)
+        # Match the better-context fixed window on PyTorch's partial ESRGAN
+        # edges too, without changing any full tiles.
+        if (
+            not fixed_shape
+            and tile_size is not None
+            and getattr(model_info, "architecture", "") in {"ESRGAN", "RealESRGAN"}
+            and (tile.core_w < tile_size or tile.core_h < tile_size)
+        ):
+            from .coreml_runtime import (
+                MAXIMUM_PIXELS,
+                MAXIMUM_PIXELS_BY_ARCHITECTURE,
+                SIDE_ALIGNMENT,
+            )
+
+            multiple = math.lcm(SIDE_ALIGNMENT, max(1, model_info.size_requirements_mult))
+            side = max(tile_size + 2 * halo, model_info.size_requirements_min, 1)
+            side = ((side + multiple - 1) // multiple) * multiple
+            limit = MAXIMUM_PIXELS_BY_ARCHITECTURE.get(model_info.architecture, MAXIMUM_PIXELS)
+            if side * side <= limit:
+                fixed_shape = (side, side)
+                factor = getattr(getattr(model, "model", model), "shuffle_factor", phase)
+                phase = factor if isinstance(factor, int) and factor > 0 else 1
         if fixed_shape:
-            window = _fixed_window(img_tensor, tile, fixed_shape)
+            window = _fixed_window(img_tensor, tile, fixed_shape, phase)
             if window is not None:
                 tile_input, core_top, core_left = window
                 return self._infer_tile(
@@ -1356,6 +1389,7 @@ class InferenceEngine:
                         halo,
                         model,
                         cancel_event=cancel_event,
+                        tile_size=current_tile_size,
                         **({"float_output": True} if float_output else {}),
                     )
 
@@ -1629,6 +1663,7 @@ class InferenceEngine:
                                 halo,
                                 model,
                                 cancel_event=cancel_event,
+                                tile_size=current_tile_size,
                                 **({"bit_depth": 16} if output_bit_depth == 16 else {}),
                             )
                         except InterruptedError:

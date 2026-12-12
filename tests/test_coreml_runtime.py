@@ -65,6 +65,29 @@ def test_fixed_window_fills_edge_tiles_with_real_pixels():
         assert 32 - top - tile.core_h >= 4 and 32 - left - tile.core_w >= 4
 
 
+@pytest.mark.parametrize("size", [(41, 37), (42, 38)])
+def test_fixed_window_keeps_shuffle_phase_on_partial_edges(size):
+    width, height = size
+    img = image(height, width)
+    for tile in generate_tiles(width, height, 16, 4, 2):
+        window, top, left = _fixed_window(img, tile, (24, 24), phase=2)
+        assert (top - 4) % 2 == 0 and (left - 4) % 2 == 0
+        assert top >= 4 and left >= 4
+        assert 24 - top - tile.core_h >= 4 and 24 - left - tile.core_w >= 4
+        torch.testing.assert_close(
+            window[:, top : top + tile.core_h, left : left + tile.core_w],
+            img[
+                :, tile.core_y : tile.core_y + tile.core_h, tile.core_x : tile.core_x + tile.core_w
+            ],
+            rtol=0,
+            atol=0,
+        )
+        if tile.core_w == tile.core_h == 16:
+            old, old_top, old_left = _fixed_window(img, tile, (24, 24))
+            assert (top, left) == (old_top, old_left)
+            torch.testing.assert_close(window, old, rtol=0, atol=0)
+
+
 def test_fixed_window_pads_an_image_smaller_than_the_window():
     img = image(10, 12)
     tile = next(generate_tiles(12, 10, 16, 4, 1))
@@ -1462,3 +1485,77 @@ def test_shuffle_esrgan_trace_has_no_size_arithmetic(tmp_path, monkeypatch):
     odd.trace_shape = (65, 65)
     odd.ensure_compiled(network, 3)
     assert "aten::remainder" in seen["graph"]
+
+
+@pytest.mark.skipif(not coreml_available(), reason="needs Core ML on Apple silicon")
+@pytest.mark.parametrize("shuffle_factor", [None, 2])
+@pytest.mark.parametrize("size", [(101, 91), (41, 39)])
+def test_shuffle_esrgan_photo_partial_edges_match_pytorch(
+    tmp_path, monkeypatch, shuffle_factor, size
+):
+    """Partial photo tiles use the same context and shuffle phase on both backends."""
+    from PIL import Image
+    from spandrel.architectures.ESRGAN.__arch.RRDB import RRDBNet
+
+    monkeypatch.setenv(coreml_runtime.CACHE_ENV, str(tmp_path))
+    monkeypatch.setattr(
+        coreml_runtime._CoreMLImage,
+        "_time",
+        staticmethod(lambda function, synchronize=None, repeats=2: 1.0),
+    )
+    torch.manual_seed(1)
+    network = RRDBNet(
+        in_nc=12 if shuffle_factor else 3,
+        out_nc=3,
+        num_filters=8,
+        num_blocks=1,
+        scale=4,
+        shuffle_factor=shuffle_factor,
+    ).eval()
+    # Route the top-left pixel of each shuffle cell through an otherwise zeroed RRDB.
+    # This makes a one-pixel phase shift visible on an ordinary photo.
+    with torch.no_grad():
+        for parameter in network.parameters():
+            parameter.zero_()
+        for channel in range(3):
+            network.model[0].weight[channel, channel * (4 if shuffle_factor else 1), 1, 1] = 1
+            for layer in (3, 6, 8, 10):
+                network.model[layer].weight[channel, channel, 1, 1] = 1
+    original = spandrel.ModelLoader().load_from_state_dict(network.state_dict()).eval()
+    converted = CoreMLImageDescriptor(
+        original, units=(NEURAL_ENGINE, CORE_ML_GPU), identity="edge-photo"
+    )
+    path = Path(__file__).parent / "fixtures/faces/two_faces_colour.jpg"
+    photo = Image.open(path).convert("RGB").resize(size, Image.Resampling.LANCZOS)
+    img = torch.from_numpy(np.array(photo)).permute(2, 0, 1).float().div_(255)
+    info = SimpleNamespace(
+        architecture="ESRGAN",
+        scale=original.scale,
+        out_channels=3,
+        size_requirements_mult=1,
+        size_requirements_min=0,
+    )
+
+    def run(model):
+        engine = InferenceEngine(model_adapter=None)
+        engine._loaded_models["photo"] = (model, torch.device("cpu"), torch.float32)
+        engine._active_path = "photo"
+        engine._sync_legacy_fields()
+        return engine.process_frame(
+            img,
+            info,
+            64,
+            16,
+            threading.Event(),
+            lambda *_: None,
+            safe_memory=False,
+            float_output=True,
+        )
+
+    expected = run(original)
+    actual = run(converted)
+    assert converted.model.active_unit in {NEURAL_ENGINE, CORE_ML_GPU}
+    edge = (64 if min(size) > 64 else 0) * original.scale
+    for band in (np.s_[:, :, edge:], np.s_[:, edge:, :]):
+        error = np.mean((actual[band] - expected[band]) ** 2)
+        assert error < 1e-6, f"edge MSE {error}"
