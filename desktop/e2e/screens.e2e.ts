@@ -129,15 +129,16 @@ test.describe('screens @visual', () => {
     await openApp(page, ready);
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
-    await page.getByRole('checkbox', { name: 'Noise', exact: true }).check();
-    await page.getByRole('checkbox', { name: 'Blur', exact: true }).check();
-    await expect(page.locator('.foot-plan')).toContainText('Blur');
+    const noise = page.getByRole('checkbox', { name: 'Noise', exact: true });
+    const blur = page.getByRole('checkbox', { name: 'Blur', exact: true });
+    await noise.check();
+    await blur.check();
+    const blurValue = blur.locator('../..').locator('.fix-value');
+    if ((await blurValue.getAttribute('aria-expanded')) === 'true') await blurValue.click();
+    await expect(page.locator('.foot-plan')).toHaveAttribute('title', /Blur/);
     await shoot(page, 'panel-fixes');
-    await page
-      .getByRole('checkbox', { name: 'Noise', exact: true })
-      .locator('../..')
-      .getByRole('button')
-      .click();
+    const noiseValue = noise.locator('../..').locator('.fix-value');
+    if ((await noiseValue.getAttribute('aria-expanded')) !== 'true') await noiseValue.click();
     await shoot(page, 'panel-popover');
   });
 
@@ -145,10 +146,12 @@ test.describe('screens @visual', () => {
     await openApp(page, lettered);
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
-    await page.getByRole('button', { name: 'More (3)' }).click();
     await page.getByRole('checkbox', { name: 'Dehalo', exact: true }).check();
-    await page.getByRole('checkbox', { name: 'Natural sharpen', exact: true }).check();
-    await expect(page.locator('.foot-plan')).toContainText('Natural sharpen');
+    const sharpen = page.getByRole('checkbox', { name: 'Natural sharpen', exact: true });
+    await sharpen.check();
+    const sharpenValue = sharpen.locator('../..').locator('.fix-value');
+    if ((await sharpenValue.getAttribute('aria-expanded')) === 'true') await sharpenValue.click();
+    await expect(page.locator('.foot-plan')).toHaveAttribute('title', /Natural sharpen/);
     await shoot(page, 'panel-finish');
   });
 
@@ -156,12 +159,13 @@ test.describe('screens @visual', () => {
     await openApp(page, faced);
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
-    await page.getByRole('button', { name: /^More \(/ }).click();
     await page.getByRole('checkbox', { name: 'Faces', exact: true }).check();
     // The model's 69 MB is still to download (the plan's size); the detector comes with the first job.
-    await expect(page.getByRole('button', { name: /^Faces options/ })).toContainText('70% · 69 MB');
+    const facesValue = page.getByRole('button', { name: /^Faces options/ });
+    await expect(facesValue).toContainText('70% · 69 MB');
+    if ((await facesValue.getAttribute('aria-expanded')) === 'true') await facesValue.click();
     await shoot(page, 'panel-finish-faces');
-    await page.getByRole('button', { name: /^Faces options/ }).click();
+    await facesValue.click();
     await expect(page.getByRole('slider', { name: 'Strength' })).toBeVisible();
     await expect(page.getByText('LocalSR Faces')).toBeVisible();
     await shoot(page, 'panel-finish-faces-popover');
@@ -182,10 +186,9 @@ test.describe('screens @visual', () => {
     await openApp(page, lettered);
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
-    await page.getByRole('button', { name: /^More \(/ }).click();
     await page.getByRole('checkbox', { name: 'Text', exact: true }).check();
     await expect(page.locator('.fix-value[data-paints="text"]')).toHaveText('Check…');
-    await expect(page.locator('.foot-plan')).toContainText('Text');
+    await expect(page.locator('.foot-plan')).toHaveAttribute('title', /Text/);
     await shoot(page, 'panel-finish-text');
   });
 
@@ -290,11 +293,8 @@ test.describe('screens @visual', () => {
     await openApp(page, cutout);
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
-    await page
-      .getByRole('radiogroup', { name: 'Background' })
-      .getByRole('radio', { name: 'Remove' })
-      .click();
-    await expect(page.locator('.foot-plan')).toContainText('Background');
+    await page.getByRole('checkbox', { name: 'Remove background', exact: true }).check();
+    await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Background/);
     await shoot(page, 'panel-background');
   });
 
@@ -305,7 +305,7 @@ test.describe('screens @visual', () => {
     await page
       .getByRole('combobox', { name: 'Scan' })
       .selectOption({ label: 'Double rate · 50 fps' });
-    await expect(page.locator('.foot-plan')).toContainText('Deinterlace to 50 fps');
+    await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Deinterlace to 50 fps/);
     await shoot(page, 'panel-scan');
   });
 
@@ -313,10 +313,10 @@ test.describe('screens @visual', () => {
     await openApp(page, noisyClip);
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
-    await page.getByRole('button', { name: /^More fixes/ }).click();
     const row = page.getByRole('checkbox', { name: 'Temporal denoise', exact: true });
     await row.check();
-    await row.locator('../..').locator('.fix-value').click();
+    const value = row.locator('../..').locator('.fix-value');
+    if ((await value.getAttribute('aria-expanded')) !== 'true') await value.click();
     await expect(page.getByRole('slider', { name: 'Strength' })).toBeVisible();
     await shootStill(page, 'panel-temporal');
   });
@@ -337,8 +337,8 @@ test.describe('screens @visual', () => {
     await page.getByRole('button', { name: 'Not now' }).click();
     await page.getByRole('checkbox', { name: 'Noise', exact: true }).check();
     const value = page.locator('.fix-row[data-step="noise"] .fix-value');
-    await value.click();
-    await page.getByRole('button', { name: 'Paint…' }).click();
+    if ((await value.getAttribute('aria-expanded')) !== 'true') await value.click();
+    await page.getByRole('button', { name: 'Paint mask…' }).click();
     const bar = page.getByRole('toolbar', { name: 'Noise: area' });
     await expect(bar).toBeVisible();
     const box = (await page.locator('.canvas-well').boundingBox())!;
@@ -350,8 +350,9 @@ test.describe('screens @visual', () => {
     await shoot(page, 'paint-area');
     await bar.getByRole('button', { name: 'Done' }).click();
     await showPane(page, 'enhance');
-    await value.click();
-    await expect(page.locator('.area-value')).toHaveText('Painted');
+    if ((await value.getAttribute('aria-expanded')) !== 'true') await value.click();
+    await expect(value.locator('.area-mark')).toHaveCount(1);
+    await expect(page.locator('.tray-area')).toContainText('Painted area');
     await page.mouse.move(0, 0);
     await shoot(page, 'panel-area');
   });
@@ -360,11 +361,11 @@ test.describe('screens @visual', () => {
     await openApp(page, noisyClip);
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
-    await page.getByRole('button', { name: /^More fixes/ }).click();
     await page.getByRole('checkbox', { name: 'Temporal denoise', exact: true }).check();
     await showPane(page, 'preview');
     await expect(page.locator('.video-loading')).toHaveCount(0);
-    await page.getByRole('button', { name: 'Preview section' }).click();
+    const previewButton = page.locator('.status-bar .foot-preview-btn');
+    await previewButton.click();
     await page.getByRole('slider', { name: 'Section start' }).focus();
     await page.keyboard.press('Shift+ArrowRight');
     await page.getByRole('slider', { name: 'Section end' }).focus();
@@ -372,7 +373,7 @@ test.describe('screens @visual', () => {
     await expect(page.getByRole('group', { name: 'Preview section' })).toContainText(
       'Section 0:01.0 – 0:03.0 · 2.0 s',
     );
-    await page.getByRole('button', { name: 'Preview section', exact: true }).focus();
+    await previewButton.focus();
     await page.mouse.move(0, 0);
     await shootStill(page, 'section-range');
   });
@@ -381,18 +382,18 @@ test.describe('screens @visual', () => {
     await openApp(page, sectionClip);
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
-    await page.getByRole('button', { name: /^More fixes/ }).click();
     await page.getByRole('checkbox', { name: 'Temporal denoise', exact: true }).check();
     await showPane(page, 'preview');
     await expect(page.locator('.video-loading')).toHaveCount(0);
-    await page.getByRole('button', { name: 'Preview section' }).click();
+    const previewButton = page.locator('.status-bar .foot-preview-btn');
+    await previewButton.click();
     await page.getByRole('slider', { name: 'Section start' }).focus();
     await page.keyboard.press('Shift+ArrowRight');
     await page.getByRole('slider', { name: 'Section end' }).focus();
     await page.keyboard.press('Shift+ArrowLeft');
     const bar = page.getByRole('group', { name: 'Preview section' });
     await expect(bar.getByRole('button', { name: /^Preview · about \d+ s$/ })).toBeVisible();
-    await page.getByRole('button', { name: 'Preview section', exact: true }).focus();
+    await previewButton.focus();
     await page.mouse.move(0, 0);
     await shootStill(page, 'section-ready');
     await bar.getByRole('button', { name: /^Preview · about/ }).click();
@@ -410,7 +411,6 @@ test.describe('screens @visual', () => {
     await openApp(page, objects);
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
-    await page.getByRole('button', { name: /^More fixes/ }).click();
     await page.getByRole('checkbox', { name: 'Remove objects', exact: true }).check();
     await expect(page.getByRole('toolbar', { name: 'Remove objects' })).toBeVisible();
     await page.mouse.move(0, 0);
@@ -456,9 +456,11 @@ test.describe('screens @visual', () => {
     await page.getByRole('button', { name: 'Not now' }).click();
     const stabilise = page.getByRole('checkbox', { name: 'Stabilise', exact: true });
     await stabilise.check();
-    await stabilise.locator('../..').getByRole('button').click();
+    const stabiliseValue = stabilise.locator('../..').locator('.fix-value');
+    if ((await stabiliseValue.getAttribute('aria-expanded')) !== 'true')
+      await stabiliseValue.click();
     await expect(page.locator('.crop-guide')).toHaveCount(1);
-    await expect(page.locator('.foot-plan')).toHaveText(/^Stabilise/);
+    await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Stabilise/);
     await shoot(page, 'panel-stabilise');
   });
 
@@ -468,7 +470,7 @@ test.describe('screens @visual', () => {
     await page.getByRole('button', { name: 'Not now' }).click();
     await page.getByRole('checkbox', { name: 'Dust & scratches', exact: true }).check();
     await expect(page.locator('.fix-value[data-paints]')).toHaveText('3 marks');
-    await expect(page.locator('.foot-plan')).toHaveText(/^Dust & scratches → /);
+    await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Dust & scratches → /);
     await shoot(page, 'panel-dust');
   });
 
@@ -478,8 +480,10 @@ test.describe('screens @visual', () => {
     await page.getByRole('button', { name: 'Not now' }).click();
     await page.getByRole('checkbox', { name: 'Dust & scratches', exact: true }).check();
     await expect(page.locator('.fix-value[data-paints]')).toHaveText('3 marks');
-    await expect(page.locator('.foot-plan')).toHaveText(/^Dust & scratches → /);
-    await expect(page.locator('.foot-cost')).toContainText('28 MB to download');
+    await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Dust & scratches → /);
+    await expect(
+      page.getByRole('button', { name: 'Download 28 MB, then upscale all 2' }),
+    ).toBeVisible();
     await shoot(page, 'panel-dust-download');
   });
 
@@ -504,8 +508,13 @@ test.describe('screens @visual', () => {
     await page.getByRole('button', { name: 'Not now' }).click();
     const noise = page.getByRole('checkbox', { name: 'Noise', exact: true });
     await noise.check();
-    await noise.locator('../..').getByRole('button').click();
-    await expect(page.getByRole('menu', { name: 'Model for Noise' })).toBeVisible();
+    const noiseValue = noise.locator('../..').locator('.fix-value');
+    if ((await noiseValue.getAttribute('aria-expanded')) !== 'true') await noiseValue.click();
+    await expect(
+      page
+        .getByRole('group', { name: 'Noise options' })
+        .getByRole('combobox', { name: 'Model for Noise' }),
+    ).toBeVisible();
     await page.mouse.move(0, 0);
     await shoot(page, 'panel-picker-noise');
   });
@@ -514,8 +523,9 @@ test.describe('screens @visual', () => {
     await openApp(page, ready);
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
-    await page.getByRole('button', { name: 'Change the upscaler' }).click();
-    await expect(page.getByRole('menu', { name: 'Upscaler model' })).toBeVisible();
+    // The panel no longer opens a menu under the row: Choose others… opens the Model library.
+    const upscale = page.getByRole('region', { name: 'Upscale' });
+    await expect(upscale.getByRole('button', { name: 'Choose others…' })).toBeVisible();
     await page.mouse.move(0, 0);
     await shoot(page, 'panel-picker-upscaler');
   });
@@ -526,12 +536,13 @@ test.describe('screens @visual', () => {
     await page.getByRole('button', { name: 'Not now' }).click();
     const noise = page.getByRole('checkbox', { name: 'Noise', exact: true });
     await noise.check();
-    await noise.locator('../..').getByRole('button').click();
+    const noiseValue = noise.locator('../..').locator('.fix-value');
+    if ((await noiseValue.getAttribute('aria-expanded')) !== 'true') await noiseValue.click();
     await page
       .getByRole('radiogroup', { name: 'Strength' })
       .getByRole('radio', { name: 'Light' })
       .click();
-    await expect(page.locator('.foot-plan')).toContainText('Noise (light)');
+    await expect(page.locator('.foot-plan')).toHaveAttribute('title', /Noise \(light\)/);
     await shoot(page, 'panel-strength');
   });
 
@@ -548,12 +559,13 @@ test.describe('screens @visual', () => {
       .first()
       .click();
     await library.getByRole('button', { name: 'Use for this job' }).click();
-    // The changed line is a row that pushes the Noise row to the pane's foot; checking Noise
-    // scrolls the pane only when it is clipped, so wait for the line first, or the pane is
-    // scrolled in some runs and not in others.
-    await expect(page.locator('.changed-line')).toContainText('1 changed by you');
-    await page.getByRole('checkbox', { name: 'Noise', exact: true }).check();
-    await expect(page.locator('.changed-line')).toContainText('1 changed by you');
+    await expect(page.locator('.preset-meta-copy')).toContainText('1 custom');
+    const noise = page.getByRole('checkbox', { name: 'Noise', exact: true });
+    await noise.check();
+    const noiseValue = noise.locator('../..').locator('.fix-value');
+    if ((await noiseValue.getAttribute('aria-expanded')) === 'true') await noiseValue.click();
+    await expect(page.locator('.preset-meta-copy')).toContainText('1 custom');
+    await page.locator('.preset-meta-copy').scrollIntoViewIfNeeded();
     await page.mouse.move(0, 0);
     await shoot(page, 'panel-changed');
   });
@@ -562,10 +574,13 @@ test.describe('screens @visual', () => {
     await openApp(page, dim);
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
-    await page.getByRole('checkbox', { name: 'Low light', exact: true }).check();
+    const lowLight = page.getByRole('checkbox', { name: 'Low light', exact: true });
+    await lowLight.check();
+    const lowLightValue = lowLight.locator('../..').locator('.fix-value');
+    if ((await lowLightValue.getAttribute('aria-expanded')) === 'true') await lowLightValue.click();
     await expect(page.locator('.fix-value').filter({ hasText: '50% · 8 MB' })).toHaveCount(1);
-    await expect(page.locator('.foot-plan')).toHaveText(/^Low light/);
-    await expect(page.locator('.foot-cost')).toContainText('8 MB to download');
+    await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Low light/);
+    await expect(page.getByRole('button', { name: 'Download 8 MB, then upscale' })).toBeVisible();
     await shoot(page, 'panel-lowlight');
   });
 
@@ -575,9 +590,10 @@ test.describe('screens @visual', () => {
     await page.getByRole('button', { name: 'Not now' }).click();
     const lowLight = page.getByRole('checkbox', { name: 'Low light', exact: true });
     await lowLight.check();
-    await lowLight.locator('../..').getByRole('button').click();
-    await expect(page.getByRole('slider', { name: 'Strength' })).toHaveValue('50');
-    await expect(page.locator('.foot-plan')).toHaveText(/^Low light/);
+    const lowLightValue = lowLight.locator('../..').locator('.fix-value');
+    if ((await lowLightValue.getAttribute('aria-expanded')) !== 'true') await lowLightValue.click();
+    await expect(page.getByRole('slider', { name: 'Lift' })).toHaveValue('50');
+    await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Low light/);
     await shoot(page, 'panel-lowlight-strength');
   });
 
@@ -585,12 +601,19 @@ test.describe('screens @visual', () => {
     await openApp(page, glass);
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
-    await page.getByRole('checkbox', { name: 'Reflections', exact: true }).check();
+    const reflections = page.getByRole('checkbox', { name: 'Reflections', exact: true });
+    await reflections.check();
+    const reflectionsValue = reflections.locator('../..').locator('.fix-value');
+    if ((await reflectionsValue.getAttribute('aria-expanded')) === 'true')
+      await reflectionsValue.click();
+    await expect(reflectionsValue).toHaveText('Medium · 10.2 GB');
+    await expect(reflectionsValue).toHaveAccessibleName(
+      'Reflections options, WindowSeat · Medium · 10.2 GB',
+    );
+    await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Reflections/);
     await expect(
-      page.locator('.fix-value').filter({ hasText: 'WindowSeat · 10.2 GB' }),
-    ).toHaveCount(1);
-    await expect(page.locator('.foot-plan')).toHaveText(/^Reflections/);
-    await expect(page.locator('.foot-cost')).toContainText('10.2 GB to download');
+      page.getByRole('button', { name: 'Download 10.2 GB, then upscale' }),
+    ).toBeVisible();
     await shoot(page, 'panel-reflections');
   });
 
@@ -602,11 +625,13 @@ test.describe('screens @visual', () => {
     await page.getByRole('button', { name: 'Not now' }).click();
     const reflections = page.getByRole('checkbox', { name: 'Reflections', exact: true });
     await reflections.check();
-    await reflections.locator('../..').getByRole('button').click();
+    const reflectionsValue = reflections.locator('../..').locator('.fix-value');
+    if ((await reflectionsValue.getAttribute('aria-expanded')) !== 'true')
+      await reflectionsValue.click();
     const sizes = page.getByRole('radiogroup', { name: 'Model size' });
     await expect(sizes.getByRole('radio', { name: 'Medium' })).toBeChecked();
     await expect(sizes.getByRole('radio', { name: 'Large' })).toBeDisabled();
-    await expect(page.locator('.foot-plan')).toHaveText(/^Reflections/);
+    await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Reflections/);
     await shoot(page, 'panel-reflections-sizes');
   });
 
@@ -614,9 +639,11 @@ test.describe('screens @visual', () => {
     await openApp(page, kandinsky);
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
-    await expect(page.getByText('Kandinsky ImageSR 2.0 Q8 · Labs')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Creativity options, Balanced' })).toBeVisible();
-    await expect(page.locator('.foot-cost')).toContainText('4.4 GB to download');
+    await expect(page.locator('.upscale-model-name-text')).toHaveText('Kandinsky ImageSR 2.0 Q8');
+    await expect(
+      page.getByRole('radiogroup', { name: 'Creativity' }).getByRole('radio', { name: 'Balanced' }),
+    ).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByRole('button', { name: 'Download 4.4 GB, then upscale' })).toBeVisible();
     // At 1024 × 700 the new line is under the fold of the scrolling body.
     await page.locator('.creativity-row').scrollIntoViewIfNeeded();
     await shoot(page, 'panel-kandinsky');
@@ -630,8 +657,10 @@ test.describe('screens @visual', () => {
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
     await page.locator('.creativity-row').scrollIntoViewIfNeeded();
-    await page.getByRole('button', { name: 'Creativity options, Balanced' }).click();
-    await expect(page.getByRole('radio', { name: 'Balanced' })).toBeChecked();
+    // Creativity is an inline row of three stops now, not a popover.
+    await expect(
+      page.getByRole('radiogroup', { name: 'Creativity' }).getByRole('radio', { name: 'Balanced' }),
+    ).toBeChecked();
     await shoot(page, 'panel-kandinsky-creativity');
   });
 
@@ -873,7 +902,7 @@ test.describe('screens @visual', () => {
   });
 
   test('library with no speeds: empty cells and an empty head', async ({ page }) => {
-    await openApp(page, ready);
+    await openApp(page, { ...ready, relativeTime: {} });
     await emit(page, 'native-menu-action', 'view.models');
     const library = page.getByRole('dialog', { name: 'Model library' });
     await library.getByRole('button', { name: /^Upscale photos/ }).click();
@@ -891,10 +920,10 @@ test.describe('screens @visual', () => {
     await emit(page, 'native-menu-action', 'view.models');
     const library = page.getByRole('dialog', { name: 'Model library' });
     await library.getByRole('button', { name: /^Edit with a prompt/ }).click();
-    await library.getByRole('button', { name: /^Balanced\s*Q4_K_M/ }).click();
-    await library
-      .getByRole('list', { name: 'Sizes of this model' })
-      .evaluate((list) => list.scrollIntoView({ block: 'center' }));
+    await library.getByRole('button', { name: /^Qwen Image Edit 2511/ }).click();
+    const quants = library.getByRole('list', { name: 'Quantisations' });
+    await quants.getByRole('button', { name: /^Balanced, Q4_K_M/ }).click();
+    await quants.evaluate((list) => list.scrollIntoView({ block: 'center' }));
     await page.mouse.move(0, 0);
     await shoot(page, 'library-edit-sizes');
   });
@@ -933,11 +962,8 @@ test.describe('screens @visual', () => {
     await page
       .getByLabel('What to change', { exact: true })
       .fill('Add natural colour to this black-and-white photo');
-    await expect(page.getByRole('radio', { name: 'Quick' })).toHaveAttribute(
-      'aria-checked',
-      'true',
-    );
-    await expect(page.locator('.foot-cost')).toContainText('12.4 GB to download');
+    await expect(page.getByRole('switch', { name: 'Lightning' })).toBeChecked();
+    await expect(page.getByRole('button', { name: 'Download 12.4 GB, then edit' })).toBeVisible();
     await page.mouse.move(0, 0);
     await shoot(page, 'edit-quality-mac');
   });
@@ -952,7 +978,8 @@ test.describe('screens @visual', () => {
     await page
       .getByLabel('What to change', { exact: true })
       .fill('Add natural colour to this black-and-white photo');
-    await expect(page.getByRole('radio', { name: 'Quick' })).toBeDisabled();
+    // FLUX.2 klein has no Lightning add-on, so the Lightning switch is not offered.
+    await expect(page.getByRole('switch', { name: 'Lightning' })).toHaveCount(0);
     await page.mouse.move(0, 0);
     await shoot(page, 'edit-quality-fixed');
   });
@@ -980,8 +1007,10 @@ test.describe('screens @visual', () => {
     await emit(page, 'native-menu-action', 'view.models');
     const library = page.getByRole('dialog', { name: 'Model library' });
     await library.getByRole('button', { name: /^Edit with a prompt/ }).click();
-    await library.getByRole('button', { name: /^Lightning 4-step/ }).click();
-    await expect(library.getByRole('heading', { name: 'Lightning 4-step' })).toBeVisible();
+    // Lightning is a checkbox in the details of the chosen Qwen family, not a row of its own.
+    const lightning = library.getByRole('checkbox', { name: /^Lightning 4-step mode/ });
+    await lightning.scrollIntoViewIfNeeded();
+    await expect(lightning).toBeChecked();
     await shoot(page, 'library-edit-lightning');
   });
 
@@ -990,9 +1019,14 @@ test.describe('screens @visual', () => {
     await emit(page, 'native-menu-action', 'view.models');
     const library = page.getByRole('dialog', { name: 'Model library' });
     await library.getByRole('button', { name: /^Fix noise, blur, JPEG, colour/ }).click();
-    await library.getByRole('button', { name: /^Large\s*Q4/ }).click();
+    const familyRow = library.getByRole('button', { name: /^WindowSeat\s*3 quantisations/ });
+    await familyRow.scrollIntoViewIfNeeded();
+    await familyRow.click();
+    await library
+      .getByRole('list', { name: 'Quantisations' })
+      .getByRole('button', { name: /^Large, Q4/ })
+      .click();
     await expect(library.getByRole('heading', { name: 'WindowSeat · Q4' })).toBeVisible();
-    await library.getByRole('button', { name: /^Large\s*Q4/ }).scrollIntoViewIfNeeded();
     await shoot(page, 'library-reflections');
   });
 
@@ -1005,12 +1039,13 @@ test.describe('screens @visual', () => {
     await openUpscalerLibrary(page);
     const library = page.getByRole('dialog', { name: 'Model library' });
     await expect(library.getByText('Generative · Labs')).toBeVisible();
-    const q8 = library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0 Q8/ });
-    await expect(q8).toContainText('Chosen');
-    await expect(q8).toHaveAttribute('aria-pressed', 'true');
-    await expect(
-      library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0 BF16/ }),
-    ).toContainText('Needs 16 GB');
+    const familyRow = library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
+    await expect(familyRow).toContainText('Chosen');
+    await expect(familyRow).toHaveAttribute('aria-pressed', 'true');
+    const quants = library.getByRole('list', { name: 'Quantisations' }).getByRole('button');
+    await expect(quants).toHaveCount(2);
+    await expect(quants.nth(0)).toHaveAttribute('aria-current', 'true');
+    await expect(quants.nth(1)).toContainText('needs 16 GB');
     await expect(
       library.getByRole('heading', { name: 'Kandinsky ImageSR 2.0 Q8 — Labs' }),
     ).toBeVisible();
@@ -1276,7 +1311,15 @@ test.describe('screens @visual', () => {
     await page.getByRole('button', { name: 'Not now' }).click();
     await showPane(page, 'preview');
     await openPatchButton(page).click();
-    await expect(page.getByRole('button', { name: /^Update preview/ })).toBeVisible();
+    await patchSettled(page);
+    await showPane(page, 'enhance');
+    await page.getByRole('checkbox', { name: 'Blur', exact: true }).check();
+    await showPane(page, 'preview');
+    await expect(
+      page
+        .getByRole('group', { name: 'Preview update' })
+        .getByRole('button', { name: /^Update preview/ }),
+    ).toBeVisible();
     await page.mouse.move(0, 0);
     await shoot(page, 'patch-update');
   });
@@ -1340,7 +1383,10 @@ test.describe('screens @visual', () => {
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
     await page.getByRole('button', { name: 'Suggest', exact: true }).click();
-    await page.getByRole('button', { name: 'Preview', exact: true }).click();
+    await page
+      .getByRole('group', { name: 'Custom recipe' })
+      .getByRole('button', { name: 'Preview', exact: true })
+      .click();
     await showPane(page, 'preview');
     await expect(page.getByRole('group', { name: 'Compare plans' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Use B' })).toHaveCount(0);
@@ -1360,7 +1406,10 @@ test.describe('screens @visual', () => {
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
     await page.getByRole('button', { name: 'Suggest', exact: true }).click();
-    await page.getByRole('button', { name: 'Preview', exact: true }).click();
+    await page
+      .getByRole('group', { name: 'Custom recipe' })
+      .getByRole('button', { name: 'Preview', exact: true })
+      .click();
     await showPane(page, 'preview');
     await expect(page.getByRole('group', { name: 'Compare plans' })).toBeVisible();
     await page.getByRole('button', { name: /A As set/ }).click();
